@@ -24,6 +24,21 @@ pub(crate) struct LoadedTrtSources {
 }
 
 impl LoadedTrtSources {
+    /// Worker ownership boundary: a parent cache hit does not prove that a live
+    /// session remains after LRU eviction. Acquire a command pin on both paths.
+    pub(crate) fn acquire_with<T, E>(
+        &mut self,
+        source: &TrtModelSource,
+        session_is_loaded: impl FnOnce() -> bool,
+        load: impl FnOnce() -> Result<T, E>,
+        acquire_loaded: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        match self.load_if_needed(source, session_is_loaded, load)? {
+            Some(acquired) => Ok(acquired),
+            None => acquire_loaded(),
+        }
+    }
+
     pub(crate) fn load_if_needed<T, E>(
         &mut self,
         source: &TrtModelSource,
@@ -92,6 +107,17 @@ impl TrtModelSource {
             onnx_path,
             engine_dir,
         })
+    }
+
+    pub(crate) fn worker_paths(&self) -> (Option<PathBuf>, Option<PathBuf>) {
+        match self {
+            Self::Builtin(_) => (None, None),
+            Self::MangaJaNai {
+                onnx_path,
+                engine_dir,
+                ..
+            } => (Some(onnx_path.clone()), Some(engine_dir.clone())),
+        }
     }
 
     pub fn kind(&self) -> ModelKind {

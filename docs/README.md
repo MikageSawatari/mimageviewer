@@ -88,6 +88,7 @@
 | [subpc-release-checks-brief.md](subpc-release-checks-brief.md) | 公開前にサブ PC で ReleaseChecks を流すときの依頼文の雛形 (キットのコピー、前面の事前確認、ターミナル パネルからの本番、結果の戻し方) |
 | [idle-health-check.md](idle-health-check.md) | ReleaseChecks suiteを正規手順とする静止／背面／動画ピン／tray読込中・完了後の条件と判定値。従来の手動scriptはfallback／診断 |
 | [nightly-combination-test-plan.md](nightly-combination-test-plan.md) | **設計R3・独立設計レビューACCEPT・Q1〜Q4決定済み（2026-11-08）・S0/S1a着手**。サブPCのWindows Sandboxで、設定（pairwise）×内容×操作の組み合わせを夜間に無人で流す試験。Sandbox内の無人入力の確認記録、生成器・判定・縮小・朝の報告、Claudeの役割、利用者判断事項 |
+| [nightly-s1-runbook.md](nightly-s1-runbook.md) | S1 のスクリプト構成・非対話テスト・キット作成とコピー・サブ PC の初回実行／タスク登録・結果の読み方。Sandbox と夜間タスクの実機観測は別途 |
 | [ui-smoke-automation-plan.md](ui-smoke-automation-plan.md) | §1.197 の実アプリ自動検証。診断portable、複数窓PDF、静止画pointer、動画の実OSマウス入力の段階と検証範囲 |
 | [interactive-release-verification.md](interactive-release-verification.md) | 実アプリ起動・操作テストはリリース前等の検証枠で、内容・所要時間を示し利用者の明示了承後に実行する運用 |
 | [v3.7.0-priority-work.md](v3.7.0-priority-work.md) | §1.198 / §1.197 / §1.195 のコード照合、担当移行、設計判断、実行済み検証の台帳 |
@@ -278,6 +279,7 @@
 | [tensorrt-worker-lifecycle-plan.md](tensorrt-worker-lifecycle-plan.md) | **§1.243 実装・自動 gate・独立 completion review・unsigned release build完了、隔離 TensorRT 実機再検証待ち**。決定的起動失敗、全 AI producer、retry、pool identity、backend / pack / exit を単一 typed lifecycle owner へ統合 |
 | [tensorrt-pack-distribution.md](tensorrt-pack-distribution.md) | TensorRT pack の作成・検証・配布 runbook |
 | [tensorrt-pack-release-notes.md](tensorrt-pack-release-notes.md) | TensorRT pack 配布時のリリース本文の正本 |
+| [ai-first-request-950-plan.md](ai-first-request-950-plan.md) | **§1.950 R4**。初回 TRT 待機・本体 DirectML の GPU 選択は実装済みで設計担当が関連 lib 362 件と実 GPU テストの成功を報告。ORT 警告のログと白黒漫画モデルの要求 lease・通常 2 個の LRU を追加実装、今回分のコンパイル・テスト・ログ量とメモリ実測は未実施。v5.10.1 用に v5.10.0 タグから分岐 |
 | [upscale-speed-926-plan.md](upscale-speed-926-plan.md) | **§1.926 段 0 (縮小版) + 段 1 を実装。段 1 のビルド・テスト・計測は未確認**。AI アップスケールの時間の内訳、perf の区間と符号付き残差、request の raw buffer と blender、AI 用 CPU pool、CPU 完全一致テスト、同一機械での速度比較の条件。段 2〜4・作者への問い合わせは行わない |
 | [upscale-speed-926-bench.md](upscale-speed-926-bench.md) | §1.926 の隔離計測キット作成、サブ PC / サブ PC2 への受け渡し、使い捨て data dir による A/B/A/B、JSON・ログ・出力ハッシュの比較手順 |
 | [ffmpeg-lgpl-current-report.txt](ffmpeg-lgpl-current-report.txt) | 現在の同梱 FFmpeg DLL から抽出した版、ライセンス、configure flags、GPL 混入検査の監査記録。依存更新時に `collect-ffmpeg-lgpl-info.ps1` で再生成する |

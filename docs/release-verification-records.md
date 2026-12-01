@@ -12,7 +12,28 @@
 
 ---
 
-## v5.10.0 (2026-12-01、公開前の記録)
+## v5.10.1 (2026-12-01)
+
+- **対象**: §1.950 だけ (v5.10.0 のタグ `54d5f5102` から切ったブランチ `fix-950-ai-first-request` で開発。master の新しい作業は入れない)。(1) TensorRT のモデルは起動直後の 1 枚目も TensorRT の準備を待つ、(2) DirectML は性能優先の GPU を使い選んだ GPU をログに出す、(A) 白黒漫画モデルの DirectML のセッションは最大 2 個、ORT の警告をログに残す。
+- **更新履歴は利用者承認済み (2026-12-01)**。日付は公開日に入れる。本文:
+
+```
+### v5.10.1 (2026-12-0X)
+
+- TensorRT を使う設定で、起動して最初の AI アップスケールだけが DirectML で処理され、環境によっては終わらないように見えた問題を修正しました。最初の 1 枚から、TensorRT の準備ができるのを待って処理します。
+- 白黒漫画モデルを使うと、ページの高さに合わせて読み込んだモデルが残り続け、GPU のメモリを使い続けていた問題を修正しました。白黒漫画モデルは使った順に 2 つまで残し、それより前のものは解放します。
+- DirectML で AI を動かすとき、性能の高い GPU を選ぶようにしました。選んだ GPU はログに記録します。
+```
+
+- **配布ビルドの入力**: ブランチ `fix-950-ai-first-request` の `2eba61b19` (v5.10.0 のタグ `54d5f5102` + §1.950 の修正 `e71faf21d` まで + 設計の記録 + 版番号・更新履歴・既知の問題・サイトマップ)。作業ツリーは `C:\home\mimageviewer\.claude\worktrees\happy-gagarin-e0bd8f`。既知の問題のページに、v5.10.1 でも直らない §1.947 (★固定の PDF を Esc で閉じられない) と §1.949 (A/B が無反応) を「次のバージョンで修正します」として足した。
+- **テスト (2026-12-01 夜、すべて `run-heavy.ps1` 経由)**: `build-release.ps1 -SkipVst3Bridge` (20:09〜20:31)、test-script 版の lib 全件 22,564 件成功 (20:42〜21:11)、MangaJaNai の実モデル 14 個の倍率テスト (`--run-ignored only`、`MIV_TEST_MANGAJANAI_DIR`) 成功、`build-dist.ps1 -SkipVst3Bridge` の全体テスト 24,684 件成功 (crate 群も成功)。ReleaseChecks は利用者の判断で省いた (AI の経路だけの変更で、サブ PC で個別に確認済み)。依存の確認も v5.10.0 と同じなので省いた。
+- **署名・成果物** (build-dist 22:57 完了、全 PE / VC runtime gate 通過): 単体exe・setup.exe・ポータブル版の mimageviewer.exe を `signtool verify /pa /v` で確認 (Open Source Developer Taku Sano、タイムスタンプあり)。Vector 用 zip は手順 11 どおり `Compress-Archive` で別に作った。sha256: 単体exe `5f689409de9a74ce59376b9009224ddef4f5b960827859c0af6983bd15169ac2` (625,478,232 bytes)、setup.exe `0dece31078c74f63fab2302c83953d9749a21635ef520b55c855191253f3a256` (276,387,848 bytes)、ポータブル版 zip `2426f443364995a7b34ace70c6cc8a5d6fbcb8299e5bdcaa22150a6fbf34f08c` (329,059,148 bytes)、Vector 用 zip `ecc612cb68fd750a6c4a44714281697d4866fd8849032eef6a13e7f56bf6d0af` (275,960,326 bytes)。
+- **VirusTotal**: 省略。VST3 host (`-SkipVst3Bridge`、vendor の実体は本体の checkout と同じ) と mIV Sound は v5.10.0 から変更なし (再署名のみ)。
+- **サブ PC の確認 (修正版の dev-runtime ビルド `e71faf21d`、観測者: サブ PC の Claude、RTX 4060 Ti 16 GB)**: TensorRT の起動直後の 1 枚目が TRT で処理された (待ち 90〜99 ms、写真 (質感保持) 約 11 秒 → 約 5 秒)。DirectML の GPU はソフトウェアのアダプタを除いて RTX 4060 Ti を選んだ。白黒漫画モデルの GPU メモリの最大は 8.8 GB → 4.2 GB。
+- **公開 (2026-12-01 23:28〜23:31、利用者の合図「今夜公開でお願いします」)**: 利用者がインストーラ版で確かめた (「いつもと同じくらい」)。統括がログで、`runtime\5.10.1` で動き、TensorRT の 1 枚目が `TRT route wait: 151.8 ms -> trt (attached)` で TensorRT に回ったこと、DirectML が RTX 4090 を選びソフトウェアのアダプタを除いたこと、エラーが無いことを確かめた。日付を 2026-12-01 に直し (`887b1e13c`)、テストのファイル `tests/test_tile_blend.rs` の整形を直して (`af1692a72`、製品の exe に入らない)、タグ `v5.10.1` を `af1692a72` に付けた。ビルドの入力 `2eba61b19` との差は、日付 3 ファイルとこのテストのファイルだけ。push の前の検査は、`.claude\worktrees\` では `cargo fmt --all` がワークスペースを取り違えて失敗し、本体の作業場所から push すると master を検査して長くかかったため、利用者の了承で `PUSH_SKIP_CHECKS=1` で push した (中身の整形は、変えた Rust のファイルを `rustfmt --check` で確かめた。§1.961)。GitHub `main` は動かしていない (v5.10.1 のブランチは master と別の流れ。master へ取り込んだ後に同期する)。GitHub Release に CHANGELOG の節 (715 バイト) と 4 点を添付し、digest が上の sha256 と一致、`releases/latest` が v5.10.1、`releases/latest/download/` の 3 点が 200 でサイズ一致。mikage.to は v5.10.1 のブランチの作業ツリーから `deploy-site.ps1 -Apply` で 6 ファイル (製品ページ・adjustment・changelog・known-issues・settings・sitemap) を上げた。作業ツリーの改行コードが本体と違い、変えていないファイルまで差分に出たので、各ファイルの改行コードを本体の作業場所 (今のサイトの元) に合わせてから上げた。`verify-site.py` は 411 件中 410 件一致 (`.htaccess` の 403 のみ)。
+- **公開の後**: Vector 申請済み・X の告知済み (利用者)。5ch への返信は利用者が別のセッションで進める。v5.10.1 のタグを master に取り込んだ (`7a5984a75`)。GitHub `main` は、v5.10.1 のタグが master と別の流れにあるため強制 push が要るので動かさず、**v5.11.0 の公開まで v5.10.0 の時点 (`079658a16`) のまま置く** (利用者 2026-12-01)。v5.11.0 のタグは v5.10.1 を含む master の上に付くので、そのときに強制なしで進める。
+
+## v5.10.0 (2026-12-01)
 
 - **対象**: §1.925 (白黒漫画モデル MangaJaNai と色味の許容量)・§1.931 (色覚シミュレーション)・§1.926 (AI アップスケールの CPU 側の高速化)・§1.927・§1.913・§1.935・§1.936・§1.937・§1.940・§1.943・§1.933・§1.934・§1.869・§1.923・§1.921、§1.916 は計測だけ。§1.934 以外はサブ PC かサブ PC2 で確認済み (§1.934 は実機で確かめる手段が無い)。更新履歴は利用者承認済み (15 項目、4,413 バイトで短縮版なし)。
 - **配布ビルドの入力**: master `54d5f5102`。ReleaseChecks のキットは `ac23cec6a` で作った。間の差分は、バックログ・設計の文書と、起動時の「重要な変更点」のスナップショット画像 2 枚 (`tests/snapshots/startup_whats_new_*.png`) だけで、製品のコードは変わらない。
@@ -21,7 +42,10 @@
 - **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-11-30 23:3x「流してよい」、事前確認 1 回と本番 1 回)**: キット `relcheck-ac23cec6a-20261130-144030` (manifest SHA-256 `0095323cffffddb144442ea9c9a48e2389af66a7835e24c217684470e4eb4a12`)、run `release-checks-20261130-150548-776951e3`。事前確認 READY。本番 EXIT=0 の **PASS_WITH_WARNINGS**、`Receive-ReleaseCheckResult.ps1` の照合も同じ。idle 5 ケースはすべて PASS。perf-cached / perf-uncached は描けたフレームの 16 ms 未満の割合が 0% (p95 約 32 ms) の WARN だけで、100 ms 超の止まりは 0 件、`pre_grid` の p95 は 0.26 / 0.28 ms。サブ PC の夜間試験 (01:05) は利用者の希望でこの間止め、終わった後に戻した。依頼文を `\\tsclient` から直接読ませたため、サブ PC で許可の確認が出て止まり、利用者が許可した (雛形に「C: へコピーしてから読む」を足した、`a846ee5b8`)。
 - **署名・成果物**: `build-dist.ps1 -SkipVst3Bridge` (02:01 完了、全 PE / VC runtime gate 通過)。単体exe・setup.exe・ポータブル版の mimageviewer.exe を `signtool verify /pa /v` で確認 (Open Source Developer Taku Sano、タイムスタンプあり)。sha256: 単体exe `eb20994152cfa3643833a1c62a4f83a5d4add041da4d9eb06537e0a742c9b78c` (625,461,336 bytes)、setup.exe `40a1adffc128f4bb12871295e62fc4b2518befca420e5bdc02e5e46c250fbe7b` (276,271,184 bytes)、ポータブル版 zip `af2a877e1bf4e5b42b2457323654f970526fd2671df78a428e9e11ae92e8789e` (329,282,681 bytes)、Vector 用 zip `e754520a43a1e902fd6cf61075844aa3e6b77b562ce1e030a85b2567ee8d4d0c` (275,843,670 bytes)。
 - **VirusTotal**: 省略。VST3 host (`a149e9e3…`) と mIV Sound は v5.9.0 から変更なし (再署名のみ)。
-- **利用者の実機確認 (インストーラ版、メイン PC、2026-12-01 午前)**: v5.9.0 の上から入れ、依頼した 1〜3 (起動時の「重要な変更点」に v5.10.0 が出る、白黒漫画モデル、色覚シミュレーションの Ctrl+Alt+V) は問題ないと利用者が確認した。確認中に、★固定の一覧から開いた PDF を全画面の Esc / × で閉じられない件を利用者が見つけた。利用者が v5.9.0 でも同じになることを確かめ、「ページを直接開く」が ON のときだけ起きると観察した。退行ではないので、v5.10.0 では直さずに公開する (§1.947、次の版で優先)。
+- **利用者の実機確認 (インストーラ版、メイン PC、2026-12-01 午前)**: v5.9.0 の上から入れ、依頼した 1〜3 (起動時の「重要な変更点」に v5.10.0 が出る、白黒漫画モデル、色覚シミュレーションの Ctrl+Alt+V) は問題ないと利用者が確認した。確認中に、★固定の一覧から開いた PDF を全画面の Esc / × で閉じられない件を利用者が見つけた。利用者が v5.9.0 でも同じになることを確かめ、「ページを直接開く」が ON のときだけ起きると観察した。退行ではないので、v5.10.0 では直さずに公開する (§1.947、次の版で優先)。同じ日に利用者が見つけた A/B ボタンの無反応 (記憶した場所が消えて親が残るとき) も v5.9.0 から同じコードで、サブ PC2 の比較 (観測者: サブ PC2 の Claude) でもフォルダが在るときは両版に違いがなかったので、直さずに公開する (§1.949、次の版)。
+- **公開 (2026-12-01 昼、利用者の合図「公開をお願いします」)**: タグ `v5.10.0` を `54d5f5102` に付けて push、GitHub `main` を `079658a16` (文書だけの追加) へ同期。GitHub Release に CHANGELOG の節 (4,388 バイト) を本文として 4 点を添付し、各 asset の digest が上の sha256 と一致、`releases/latest` が v5.10.0、`releases/latest/download/` の setup.exe・単体exe・ポータブル版 zip が 200 でサイズ一致。mikage.to は `deploy-site.ps1 -Apply` で 10 ファイル (製品ページ・マニュアル 7 ページ・privacy・sitemap) を上げてサーバ側の SHA-256 が一致、`verify-site.py` は 424 件中 423 件一致 (残りは想定どおりの `.htaccess` の 403)。
+- **配布チャネル (利用者)**: Vector は申請済み。Microsoft Store は前の申請がまだ審査中のため、今回は出さない。X の告知は投稿済み。
+- **後始末**: 本体の incremental 67 GB を削除。取り込み済みで未コミットの変更が無い worktree 9 個を撤去した (利用者了承)。`.claude\worktrees\` の 7 個は登録が外れて中身も消えたが、待機中のセッションが作業場所にしているため空のフォルダが残る。G: の 2 個 (`fix933`・`script927`) はフォルダごと消え、ブランチも削除した。
 
 ## v5.6.0 (2026-11-23)
 

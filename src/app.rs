@@ -672,10 +672,12 @@ mod media_resume_meter_tests;
 pub(crate) use folder_scan::OmittedFolderEntryCounts;
 mod gamepad_input;
 mod grid_scroll;
+mod quick_folder_missing;
 pub(crate) use gamepad_input::{GridSelectionEdge, RightDragGuide, draw_right_drag_guide};
 pub(crate) use grid_scroll::{
     GRID_SCROLL_MIN_VIEWPORT_H, GridAspectLayout, GridScrollGeometry, GridScrollState,
 };
+pub(crate) use quick_folder_missing::QuickFolderMissingPrompt;
 mod container_type_icon_fixture;
 mod folder_background_fixture;
 #[doc(hidden)]
@@ -1042,6 +1044,21 @@ enum RatingPhysicalLoadIntent {
     Restore,
 }
 
+/// A read-only parent decision shared by Rating input and fullscreen close admission.
+pub(super) enum RatingParentNavPlan {
+    Back(RatingViewBackPlan),
+    CancelPending,
+    RestoreOrigin(Box<top_level_grid_view::TopLevelGridOrigin>),
+    ClearInPlace,
+    None,
+}
+
+pub(super) enum RatingViewBackPlan {
+    ZipBack,
+    RatingRoot { opened: PathBuf },
+    PhysicalRestore(top_level_grid_view::RatingPhysicalRestore),
+}
+
 /// One build owns the main Bookmark surface, independently of row hydration/sorting.
 pub(crate) struct BookmarkBrowserBuild {
     source: smart_folder::SmartFolderSourceLease,
@@ -1073,6 +1090,7 @@ pub(crate) struct QuickFolderSwitchLoadOwner {
     source_slot_switch_sequence: u64,
     target_slot: QuickFolderSlotId,
     target_path: PathBuf,
+    expected_remembered: Option<PathBuf>,
 }
 
 enum CollectionHistoryIntent {
@@ -1140,6 +1158,7 @@ enum PhysicalHistoryIntent {
     },
     QuickFolder {
         slot: QuickFolderSlotId,
+        expected_remembered: Option<PathBuf>,
     },
     MainGridArchive {
         owner: MainGridArchiveTransitionIntent,
@@ -18057,6 +18076,8 @@ pub struct App {
     /// Monotonic switch intent identity; even a same-path Current shortcut retires older replay.
     /// Shared main surface-switch epoch; row publication and phase handoff never advance it.
     pub(crate) quick_folder_switch_sequence: u64,
+    /// §1.949: boxed so the rarely-open prompt keeps `App` under its stack footprint bound.
+    pub(crate) quick_folder_missing_prompt: Option<Box<QuickFolderMissingPrompt>>,
     /// 検索クローズで検索前フォルダへ復帰する `load_folder` を履歴に積まないための
     /// ワンショット。検索中は `global_search.active` / `favsearch.active` で判定できるが、
     /// `close_global_search` / `close_favsearch` は `active` を false にしてから
@@ -21964,6 +21985,7 @@ impl App {
             quick_folder_workspaces,
             active_quick_folder_slot,
             quick_folder_switch_sequence: 0,
+            quick_folder_missing_prompt: None,
             suppress_nav_record_for_search_restore: false,
             folder_history: std::collections::HashMap::new(),
             show_search_bar: false,
@@ -24878,6 +24900,7 @@ impl App {
             self.network_data_dir_notice_visible() => "network_data_dir_notice",
             self.show_context_shortcuts_help => "context_shortcuts_help",
             self.show_toolbar_reset_confirm => "toolbar_reset_confirm",
+            self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
             self.show_archive_cache_manager => "archive_cache_manager",
             self.show_epub_cache_manager => "epub_cache_manager",
@@ -25575,7 +25598,14 @@ impl App {
     /// では `effective_folder() == current_folder` なので挙動不変)。親が取れない
     /// (ドライブ root 等) ときは `None` を返し、呼び出し側が close にフォールバックする。
     pub(crate) fn resolve_return_to_parent_nav(&mut self) -> Option<crate::ui_main::AddressBarNav> {
-        let (nav, selection) = self.resolve_close_return_navigation()?;
+        let close_return::CloseReturnTarget::Navigation {
+            nav,
+            select_after_load: selection,
+        } = self.resolve_close_return_navigation()?
+        else {
+            // Tray close keeps its current-list contract for fixed-list returns.
+            return None;
+        };
         if selection.is_some() {
             self.select_after_load = selection.map(crate::app::AfterLoadSelection::Name);
         }
@@ -27187,7 +27217,10 @@ impl App {
             return false;
         }
         self.start_physical_history_transition(
-            PhysicalHistoryIntent::QuickFolder { slot },
+            PhysicalHistoryIntent::QuickFolder {
+                slot,
+                expected_remembered: None,
+            },
             path,
             crate::app::StartupListIntent::ExplicitList,
         )
@@ -27427,6 +27460,17 @@ impl App {
             && self.active_quick_folder_slot == owner.source_slot
             && self.quick_folder_switch_sequence == owner.source_slot_switch_sequence
             && crate::folder_tree::path_eq(path, &owner.target_path)
+            && self
+                .quick_folder_target(owner.target_slot)
+                .is_some_and(|target| {
+                    crate::folder_tree::path_eq(
+                        target,
+                        owner
+                            .expected_remembered
+                            .as_deref()
+                            .unwrap_or(&owner.target_path),
+                    )
+                })
     }
 
     pub(crate) fn view_return_rating_view_stars_for_path(&self, path: Option<&Path>) -> Option<u8> {
@@ -39237,9 +39281,15 @@ impl App {
             PhysicalHistoryIntent::CollectionGrid { owner } => {
                 self.collection_grid_physical_load_owner_is_current(owner, &request.path)
             }
-            PhysicalHistoryIntent::QuickFolder { slot } => self
-                .quick_folder_target(*slot)
-                .is_some_and(|target| crate::folder_tree::path_eq(target, &request.path)),
+            PhysicalHistoryIntent::QuickFolder {
+                slot,
+                expected_remembered,
+            } => self.quick_folder_target(*slot).is_some_and(|target| {
+                crate::folder_tree::path_eq(
+                    target,
+                    expected_remembered.as_deref().unwrap_or(&request.path),
+                )
+            }),
             PhysicalHistoryIntent::MainGridArchive { owner, .. } => {
                 crate::folder_tree::path_eq(&owner.source_path, &request.path)
                     && self.main_grid_archive_transition_is_current(
@@ -40170,16 +40220,18 @@ impl App {
             PhysicalHistoryIntent::MainGridArchive { owner, .. } => {
                 OpenRequestOwner::MainGridArchive(owner.clone())
             }
-            PhysicalHistoryIntent::QuickFolder { slot } => {
-                OpenRequestOwner::QuickFolderSwitch(QuickFolderSwitchLoadOwner {
-                    source_context: request.source_context,
-                    source_surface_generation: request.source_surface_generation,
-                    source_slot: request.source_slot,
-                    source_slot_switch_sequence: request.source_slot_switch_sequence,
-                    target_slot: *slot,
-                    target_path: request.path.clone(),
-                })
-            }
+            PhysicalHistoryIntent::QuickFolder {
+                slot,
+                expected_remembered,
+            } => OpenRequestOwner::QuickFolderSwitch(QuickFolderSwitchLoadOwner {
+                source_context: request.source_context,
+                source_surface_generation: request.source_surface_generation,
+                source_slot: request.source_slot,
+                source_slot_switch_sequence: request.source_slot_switch_sequence,
+                target_slot: *slot,
+                target_path: request.path.clone(),
+                expected_remembered: expected_remembered.clone(),
+            }),
             _ => OpenRequestOwner::Navigation,
         };
         // A pinned archive/document page authorizes its own container load, without admitting the
@@ -40435,6 +40487,14 @@ impl App {
                 restore_intent.clone(),
                 token.with_install_boundary(boundary),
             );
+            // §1.949: a confirmed move to the parent of a missing A/B location is a
+            // SameLocation switch, which never records the slot target. The parent is
+            // always a directory, so this physical-history install is its only adoption.
+            if matches!(&owner, OpenRequestOwner::QuickFolderSwitch(switch)
+                if switch.expected_remembered.is_some())
+            {
+                app.update_active_quick_folder_target(&path);
+            }
             if let Some((continuation, _)) = hydration.as_mut() {
                 continuation.navigation_after_hydration = collection_navigation
                     .take()
@@ -40939,6 +40999,11 @@ impl App {
     }
 
     pub(crate) fn close_rating_view(&mut self) {
+        let plan = self.close_rating_view_plan();
+        self.apply_rating_parent_nav_plan(plan);
+    }
+
+    fn close_rating_view_plan(&self) -> RatingParentNavPlan {
         // A navigation prepare still belongs to its source location. Backspace during that
         // prepare cancels the request; it must not close or rewrite the visible source grid.
         if self
@@ -40946,27 +41011,12 @@ impl App {
             .as_ref()
             .is_some_and(|pending| pending.navigation.is_some())
         {
-            if let Some(pending) = self.rating_view_pending.take() {
-                pending.cancel();
-            }
-            self.rating_view_request_sequence = self.rating_view_request_sequence.wrapping_add(1);
-            return;
+            return RatingParentNavPlan::CancelPending;
         }
-        if let Some(origin) = self.rating_view_return_to.as_deref().cloned() {
-            self.restore_view_return_origin(origin);
+        if let Some(origin) = self.rating_view_return_to.clone() {
+            RatingParentNavPlan::RestoreOrigin(origin)
         } else {
-            if let Some(pending) = self.rating_view_pending.take() {
-                pending.cancel();
-            }
-            self.note_session_grid_positions();
-            self.rating_view_request_sequence = self.rating_view_request_sequence.wrapping_add(1);
-            self.rating_view_rows.clear();
-            self.rating_view_rows_stars = None;
-            self.rating_view_skipped = 0;
-            self.rating_view_nav_stack.clear();
-            self.pending_rating_view_zipdir_open = None;
-            self.items_are_rating_view = false;
-            self.reset_details_sort_if_hidden();
+            RatingParentNavPlan::ClearInPlace
         }
     }
 
@@ -40979,37 +41029,35 @@ impl App {
     }
 
     pub(crate) fn rating_view_parent_nav(&mut self) {
+        let plan = self.rating_parent_nav_plan();
+        self.apply_rating_parent_nav_plan(plan);
+    }
+
+    pub(super) fn rating_parent_nav_plan(&self) -> RatingParentNavPlan {
         if !self.rating_view_nav_stack.is_empty() {
-            self.rating_view_back();
-            return;
+            return self.rating_view_back_plan();
         }
         if self.items_are_rating_view || self.rating_view_pending.is_some() {
-            self.close_rating_view();
+            self.close_rating_view_plan()
+        } else {
+            RatingParentNavPlan::None
         }
     }
 
     pub(crate) fn rating_view_back(&mut self) {
-        if self.zip_nav_back() {
-            return;
+        let plan = self.rating_view_back_plan();
+        self.apply_rating_parent_nav_plan(plan);
+    }
+
+    fn rating_view_back_plan(&self) -> RatingParentNavPlan {
+        if self.zip_nav.as_ref().is_some_and(|nav| !nav.at_root()) {
+            return RatingParentNavPlan::Back(RatingViewBackPlan::ZipBack);
         }
-        if self.rating_view_nav_stack.is_empty() {
-            return;
-        }
-        let opened = self.rating_view_nav_stack.last().cloned().unwrap();
+        let Some(opened) = self.rating_view_nav_stack.last().cloned() else {
+            return RatingParentNavPlan::None;
+        };
         if self.rating_view_nav_stack.len() == 1 {
-            self.start_rating_navigation(
-                self.rating_view_stars.clamp(1, 5),
-                RatingNavigationIntent::Direct {
-                    from: self.folder_nav_current_target(),
-                },
-                self.rating_view_return_to.clone(),
-            );
-            if let Some(pending) = self.rating_view_pending.as_mut()
-                && let Some(transition) = pending.navigation.as_mut()
-            {
-                transition.select_opened_path = Some(opened);
-            }
-            return;
+            return RatingParentNavPlan::Back(RatingViewBackPlan::RatingRoot { opened });
         }
         let mut nav_chain = self.rating_view_nav_stack.clone();
         nav_chain.pop();
@@ -41019,9 +41067,63 @@ impl App {
             nav_chain,
             return_to: self.rating_view_return_to.clone(),
         };
-        // BS restores a copied parent chain, rather than activating a current source row.
-        // The common Direct operation still records this move only after successful adoption.
-        self.start_rating_physical_restore(restore, None, RatingPhysicalLoadIntent::Restore);
+        RatingParentNavPlan::Back(RatingViewBackPlan::PhysicalRestore(restore))
+    }
+
+    pub(super) fn apply_rating_parent_nav_plan(&mut self, plan: RatingParentNavPlan) {
+        match plan {
+            RatingParentNavPlan::Back(RatingViewBackPlan::ZipBack) => {
+                self.zip_nav_back();
+            }
+            RatingParentNavPlan::Back(RatingViewBackPlan::RatingRoot { opened }) => {
+                self.start_rating_navigation(
+                    self.rating_view_stars.clamp(1, 5),
+                    RatingNavigationIntent::Direct {
+                        from: self.folder_nav_current_target(),
+                    },
+                    self.rating_view_return_to.clone(),
+                );
+                if let Some(pending) = self.rating_view_pending.as_mut()
+                    && let Some(transition) = pending.navigation.as_mut()
+                {
+                    transition.select_opened_path = Some(opened);
+                }
+            }
+            RatingParentNavPlan::Back(RatingViewBackPlan::PhysicalRestore(restore)) => {
+                // Restore a copied chain; history records the move only after adoption.
+                self.start_rating_physical_restore(
+                    restore,
+                    None,
+                    RatingPhysicalLoadIntent::Restore,
+                );
+            }
+            RatingParentNavPlan::CancelPending => {
+                if let Some(pending) = self.rating_view_pending.take() {
+                    pending.cancel();
+                }
+                self.rating_view_request_sequence =
+                    self.rating_view_request_sequence.wrapping_add(1);
+            }
+            RatingParentNavPlan::RestoreOrigin(origin) => {
+                self.restore_view_return_origin(*origin);
+            }
+            RatingParentNavPlan::ClearInPlace => {
+                if let Some(pending) = self.rating_view_pending.take() {
+                    pending.cancel();
+                }
+                self.note_session_grid_positions();
+                self.rating_view_request_sequence =
+                    self.rating_view_request_sequence.wrapping_add(1);
+                self.rating_view_rows.clear();
+                self.rating_view_rows_stars = None;
+                self.rating_view_skipped = 0;
+                self.rating_view_nav_stack.clear();
+                self.pending_rating_view_zipdir_open = None;
+                self.items_are_rating_view = false;
+                self.reset_details_sort_if_hidden();
+            }
+            RatingParentNavPlan::None => {}
+        }
     }
 
     fn select_rating_view_row_for_opened_path(&mut self, path: &Path) {
@@ -88346,28 +88448,17 @@ impl App {
         };
         let manager = self.ai_model_manager.clone();
 
-        // デノイズモデル選択・ロード
+        // Only choose kinds on the UI thread; route waiting and GPU preparation
+        // belong to the existing AI worker below.
         let denoise_model = if denoise_enabled && denoise_in_range {
-            let kind = match self.ai_denoise_model {
-                Some(k) => k,
-                None => return, // デノイズ有効だがモデル未設定
-            };
-            let Some(model_path) = manager.model_path(kind) else {
-                // モデル未ダウンロード → スキップ（起動時ダイアログでダウンロード）
-                return;
-            };
-            if !runtime.is_loaded(kind) {
-                if let Err(e) = runtime.load_model(kind, &model_path) {
-                    crate::logger::log(format!("[AI] Denoise model load failed: {e}"));
-                    return;
-                }
+            match self.ai_denoise_model {
+                Some(kind) => Some(kind),
+                None => return,
             }
-            Some(kind)
         } else {
             None
         };
 
-        // アップスケールモデル選択・ロード
         let upscale_model = if upscale_enabled && upscale_in_range {
             let kind = match self.ai_upscale_model_override {
                 Some(k) => k,
@@ -88389,33 +88480,7 @@ impl App {
                     kind
                 }
             };
-            match manager.model_path(kind) {
-                Some(model_path) => {
-                    if !runtime.is_loaded(kind) {
-                        if let Err(e) = runtime.load_model(kind, &model_path) {
-                            crate::logger::log(format!("[AI] Upscale model load failed: {e}"));
-                            if denoise_model.is_none() {
-                                return;
-                            }
-                            None
-                        } else {
-                            Some(kind)
-                        }
-                    } else {
-                        Some(kind)
-                    }
-                }
-                None => {
-                    crate::logger::log(format!(
-                        "[AI] Upscale model {:?} not available, skipping for idx={current_idx}",
-                        kind
-                    ));
-                    if denoise_model.is_none() {
-                        return;
-                    }
-                    None
-                }
-            }
+            Some(kind)
         } else {
             None
         };
@@ -88433,11 +88498,42 @@ impl App {
         let bg_rgb: [u8; 3] = if bg == 1 { [255, 255, 255] } else { [0, 0, 0] };
         // composite-first はアップスケールパスのみ必要 (1x のデノイズは Lanczos 拡大の
         // ズレが生じないため、アルファ保持パスでそのまま処理できる)。
-        let composite_first = upscale_model.is_some();
         let local_ai_activity = self.local_ai_activity_lease();
 
         std::thread::spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            let prepare = |kind: Option<crate::ai::ModelKind>| {
+                kind.and_then(|kind| {
+                    let path = manager.model_path(kind)?;
+                    match crate::ai::upscale::PreparedModel::prepare(
+                        &runtime,
+                        kind,
+                        path,
+                        &cancel_clone,
+                    ) {
+                        Ok(model) => Some(model),
+                        Err(error) => {
+                            crate::logger::log(format!(
+                                "[AI] Model preparation failed {kind:?}: {error}"
+                            ));
+                            None
+                        }
+                    }
+                })
+            };
+            let denoise_requested = denoise_model.is_some();
+            let denoise_model = prepare(denoise_model);
+            if denoise_requested && denoise_model.is_none() {
+                return;
+            }
+            if cancel_clone.load(Ordering::Acquire) {
+                return;
+            }
+            let upscale_model = prepare(upscale_model);
+            if cancel_clone.load(Ordering::Acquire) {
+                return;
+            }
+            let composite_first = upscale_model.is_some();
             // composite-first: アップスケールあり時のみ bg 単色に合成してから AI に渡す。
             // これにより AI モデルがアルファ境界の RGB ガベージに引きずられず、
             // 輪郭がきれいにアップスケールされる。背景色は出力に焼き付くため、
@@ -105886,6 +105982,7 @@ impl App {
         let t_root_input = frame_t0.elapsed();
         mark_update_perf(&mut update_perf, UpdatePerfStage::Input);
 
+        self.discard_stale_quick_folder_missing_prompt();
         // Root input may open a modal; retire old menus before any dialog draws its own popup.
         self.note_main_chrome_pointer_block_transition(ctx);
 
@@ -106036,6 +106133,10 @@ impl App {
             (t_detached_backstop - t_detached_image_windows).as_secs_f64() * 1000.0,
         );
         mark_update_perf(&mut update_perf, UpdatePerfStage::FullscreenViewport);
+        // Root-owned confirmation also draws before fullscreen early returns, regardless
+        // of fullscreen_idx or main_viewer_blocked. Fullscreen input saw its modal gate.
+        self.discard_stale_quick_folder_missing_prompt();
+        self.show_quick_folder_missing_dialog(ctx);
         // Esc/Enter/短い右クリックは root/embedded/fullscreen viewport のどこで処理されても
         // `pending_return_to_parent` を立てる。`handle_keyboard` だけで消化すると、
         // フルスクリーン入力が root 側で処理されたフレームや専用 viewport の repaint だけが
@@ -107736,6 +107837,8 @@ impl eframe::App for App {
         }
         self.publish_main_drop_geometry(ctx, main_drop_geometry);
         self.end_root_input_gate_pass();
+        #[cfg(all(windows, feature = "test-script"))]
+        crate::test_script::publish_tail(ctx, self.test_script_snapshot(ctx));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -110313,6 +110416,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
             image: (*request.source).clone(),
             used_upscale: false,
             info: models.info,
+            routes: Default::default(),
         })
     } else {
         match job

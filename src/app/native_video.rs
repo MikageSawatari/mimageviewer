@@ -13081,7 +13081,9 @@ impl App {
                 return Some(action);
             }
             if action == KeyAction::ToggleAlwaysOnTop && !key.repeat {
-                for script in super::operation_script_runtime::SCRIPT_SLOT_ACTIONS {
+                for script in super::operation_script_runtime::script_slot_actions(
+                    crate::keymap::KeyContext::FsVideo,
+                ) {
                     if matches(script) {
                         return Some(script);
                     }
@@ -17936,6 +17938,70 @@ mod configurable_video_seek_dispatch_tests {
         assert_eq!(player_seek_base(&app, idx), 97.0);
         app.dispatch_native_video_key_event(&ctx, idx, first);
         assert_eq!(player_seek_base(&app, idx), 94.0);
+    }
+
+    #[test]
+    fn script_939_native_screen_slot_precedes_global_runs_once_and_rejects_repeat() {
+        let (mut app, idx) = setup_seek_app();
+        enable_native_seek_script(&mut app, idx);
+        app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+            crate::operation_script::CompiledOperationScript::compile(
+                r#"fn slots() { [#{slot:1,label:"global",run:"back"}, #{slot:20,label:"screen",run:"forward"}] }
+                fn back(s) { ["VideoSeekBackSmall"] }
+                fn forward(s) { ["VideoSeekForwardSmall"] }"#,
+            ).unwrap(),
+        ));
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[Global]\nScriptSlot1 = F16\n[FsVideo]\nFsVideoScriptSlot20 = F16\n",
+        );
+        let ctx = egui::Context::default();
+        let first = native_key(0x7f, false, false);
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, first),
+            NativeVideoKeyOutcome::Action(KeyAction::FsVideoScriptSlot20)
+        );
+        assert_eq!(player_seek_base(&app, idx), 103.0);
+        app.dispatch_native_video_key_event(
+            &ctx,
+            idx,
+            crate::video::native_window::NativeVideoKeyEvent {
+                repeat: true,
+                ..first
+            },
+        );
+        assert_eq!(player_seek_base(&app, idx), 103.0);
+        app.dispatch_native_video_key_event(&ctx, idx, first);
+        assert_eq!(player_seek_base(&app, idx), 106.0);
+    }
+
+    #[test]
+    fn script_939_native_foreign_screen_slot_preserves_video_action_and_existing_prefix() {
+        let (mut app, idx) = setup_seek_app();
+        enable_native_seek_script(&mut app, idx);
+        let ctx = egui::Context::default();
+        for foreign in [
+            "[FsImage]\nFsImageScriptSlot1 = F16\n",
+            "[Grid]\nGridScriptSlot1 = F16\n",
+        ] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "{foreign}[FsVideo]\nVideoSeekForwardSmall = F16\n"
+            ));
+            let before = player_seek_base(&app, idx);
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekForwardSmall)
+            );
+            assert_eq!(player_seek_base(&app, idx), before + 3.0);
+        }
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nFsVideoScriptSlot1 = F16\nVideoPlayPause = F16\n",
+        );
+        let before = player_seek_base(&app, idx);
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoPlayPause)
+        );
+        assert_eq!(player_seek_base(&app, idx), before);
     }
 
     #[test]

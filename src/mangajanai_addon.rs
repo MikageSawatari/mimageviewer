@@ -192,6 +192,28 @@ impl Snapshot {
             }),
         }
     }
+    /// File-backed fixtures for real preparation/queue paths with fake inference only.
+    #[cfg(test)]
+    pub(crate) fn installed_at_for_test(generation: u64, root: &Path) -> Self {
+        std::fs::create_dir_all(root).unwrap();
+        let paths = MODELS
+            .iter()
+            .map(|entry| {
+                let path = root.join(entry.filename);
+                std::fs::write(&path, b"fake worker model; never load through ORT").unwrap();
+                (entry.kind, path)
+            })
+            .collect();
+        Self {
+            generation,
+            state: InstallationState::Installed(InstalledModels {
+                model_id: MODEL_ID.into(),
+                bytes: 14,
+                paths,
+            }),
+        }
+    }
+
     pub fn path(&self, kind: ModelKind) -> Option<&Path> {
         match &self.state {
             InstallationState::Installed(models) => models.path(kind),

@@ -1242,6 +1242,7 @@ impl App {
             .current_folder
             .clone()
             .unwrap_or_else(std::path::PathBuf::new);
+        let list_view_archive_source_override = self.archive_source_override.clone();
         // 検索 view (Ctrl+G / Ctrl+S) から ★固定した場合の戻り先 folder を採用
         // (= deactivate 時に合成 path `__search_results__` から本物 folder に戻るため)。
         // close_searches_for_snapshot が走る前に capture する必要あり。
@@ -1402,6 +1403,7 @@ impl App {
             saved_selected,
             saved_zip_nav,
             list_view_items,
+            list_view_archive_source_override,
             list_view_projection_recipe: self.projection_recipe.clone(),
             list_view_thumbnails,
             list_view_converted_archive_sources,
@@ -1881,26 +1883,57 @@ impl App {
         self.show_feedback_toast("★固定を解除しました".into());
     }
 
-    /// Fix-B (ユーザー指摘): snapshot 内 child folder に居る状態で BS が押されたら、
-    /// snapshot list view (= snapshot.items を render する状態) に戻る。
-    ///
-    /// 戻り値: `true` = snapshot list view に戻った、`false` = inactive or 既に snapshot
-    /// list view 表示中 (= 通常 BS を続行すべき)。
-    ///
-    /// 実装:
-    /// - snapshot.items から `reconstruct_grid_item` で GridItem を再構築 (= Codex P1-1
-    ///   fix で導入した SnapshotTarget 経由なので ZipImage/PdfPage も復元できる)
-    /// - thumbnails は Pending 状態でリセット (= 既存 thumbnail cache が path-keyed なので
-    ///   即座に hit して再描画される)
-    /// - filter suppress を解除 (= snapshot list 自体は filter を suppress しない設計)
-    /// - current_folder = snapshot_origin、address bar 表示も更新
+    /// A close return selects the captured page/container only in its original fixed-list owner.
+    pub(super) fn snapshot_return_to_pinned_list(
+        &mut self,
+        anchor: super::close_return::PinnedListAnchor,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_ref().filter(|snapshot| {
+            self.is_snapshot_active() && snapshot.generation_id == anchor.snapshot_generation
+        }) else {
+            return false;
+        };
+        let cursor = anchor
+            .page
+            .as_ref()
+            .and_then(|key| snapshot.membership.get(key).copied())
+            .or_else(|| {
+                anchor
+                    .container
+                    .as_ref()
+                    .and_then(|key| self.snapshot_owner_entry_for_key(key))
+            });
+        let returned = self.snapshot_return_to_list_view();
+        if returned {
+            self.move_grid_cursor(cursor, crate::app::GridCursorIntent::Automatic);
+            if cursor.is_some() {
+                self.grid_scroll.set_reveal_requested(true);
+            }
+        }
+        returned
+    }
+
+    /// Restore the retained fixed rows, thumbnails and logical origin. Backspace
+    /// keeps its existing no-cursor/top-of-list behavior. At the origin there is
+    /// no replacement (and no EPUB lease acquisition or feedback).
     pub(crate) fn snapshot_return_to_list_view(&mut self) -> bool {
+        let Some(snap) = self.snapshot.as_ref() else {
+            return false;
+        };
+        // No list replacement is needed at the origin, including an EPUB origin
+        // whose display lease may no longer be available.
+        if self.current_folder.as_ref().is_some_and(|path| {
+            snapshot_key_from_path(path) == snapshot_key_from_path(&snap.origin)
+        }) {
+            return false;
+        }
         // 必要な snapshot field を最初に clone して借用を切る (= 後段の mut self call と衝突しない)。
         // list_view_items / list_view_thumbnails は activate_snapshot 時に保存した clone を
         // 使う (= reconstruct だと folder 代表サムネが Pending に戻って「フォルダアイコン」
         // 表示になるユーザー報告対応)。
         let (
             snap_origin,
+            archive_source_override,
             list_items,
             list_thumbs,
             list_sources,
@@ -1915,6 +1948,7 @@ impl App {
             };
             (
                 snap.origin.clone(),
+                snap.list_view_archive_source_override.clone(),
                 snap.list_view_items.clone(),
                 snap.list_view_thumbnails.clone(),
                 snap.list_view_converted_archive_sources.clone(),
@@ -1938,18 +1972,6 @@ impl App {
         let display_epub_source = display_epub_source
             .has_epub_lease()
             .then_some(display_epub_source);
-        // 既に snapshot root に居れば何もしない (= 通常 BS の対象)
-        let at_origin = self
-            .current_folder
-            .as_ref()
-            .map(|p| {
-                crate::snapshot::snapshot_key_from_path(p)
-                    == crate::snapshot::snapshot_key_from_path(&snap_origin)
-            })
-            .unwrap_or(false);
-        if at_origin {
-            return false;
-        }
         let n = list_items.len();
         // filter suppress 解除 (= snapshot list view は filter 通常適用)
         let _ = self.restore_rating_filter_suppression();
@@ -1978,7 +2000,13 @@ impl App {
         self.visible_indices = (0..n).collect();
         self.display_epub_source = display_epub_source;
         self.current_folder = Some(snap_origin.clone());
-        self.address = snap_origin.display().to_string();
+        self.archive_source_override = archive_source_override;
+        self.address = self
+            .archive_source_override
+            .as_ref()
+            .unwrap_or(&snap_origin)
+            .display()
+            .to_string();
         self.grid_scroll.set_position(0.0);
         self.grid_scroll.clear_edge();
         self.move_grid_cursor(None, crate::app::GridCursorIntent::Automatic);
@@ -3509,16 +3537,19 @@ impl App {
     ///
     /// 設計: docs/star-lock-snapshot-design.md §4.6 owner-entry lookup (P1-1)
     pub(crate) fn snapshot_owner_entry(&self, path: &Path) -> Option<usize> {
+        self.snapshot_owner_entry_for_key(&snapshot_key_from_path(path))
+    }
+
+    fn snapshot_owner_entry_for_key(&self, key: &SnapshotKey) -> Option<usize> {
         use crate::snapshot::SnapshotEntryKind;
 
         let snap = self.snapshot.as_ref()?;
-        let key = snapshot_key_from_path(path);
         // 1. 完全一致 (HashMap O(1))
-        if let Some(&idx) = snap.membership.get(&key) {
+        if let Some(&idx) = snap.membership.get(key) {
             return Some(idx);
         }
         // 2. 本の中の画像/ページは container 本体の完全一致で所属先を解決する。
-        if let SnapshotKey::Archive { container, .. } = &key {
+        if let SnapshotKey::Archive { container, .. } = key {
             if let Some(&idx) = snap.membership.get(&SnapshotKey::Fs(container.clone())) {
                 if matches!(
                     snap.items[idx].kind,
@@ -3534,7 +3565,7 @@ impl App {
             .enumerate()
             .filter_map(|(idx, entry)| match &entry.key {
                 SnapshotKey::Fs(fs_path)
-                    if entry.kind.is_container() && is_inside_fs(&key, fs_path) =>
+                    if entry.kind.is_container() && is_inside_fs(key, fs_path) =>
                 {
                     Some((idx, fs_path.len()))
                 }
@@ -3569,6 +3600,96 @@ mod tests {
         app.visible_indices = (0..app.items.len()).collect();
         app.current_folder = Some(PathBuf::from(r"E:\test"));
         app
+    }
+
+    #[test]
+    fn snapshot_list_return_restores_origin_identity_after_aliased_book() {
+        for extension in ["epub", "rar", "7z", "lzh"] {
+            let mut app =
+                test_app_with_items(vec![GridItem::Image(PathBuf::from(r"E:\test\fixed.png"))]);
+            let origin = app.current_folder.clone().unwrap();
+            let fixed_items = app.items.clone();
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            let child = app.tmp.path().join("book-cache.zip");
+            app.start_loading_items(
+                child.clone(),
+                vec![GridItem::ZipImage {
+                    zip_path: child,
+                    entry_name: "page.png".into(),
+                }],
+                vec![None],
+                Default::default(),
+                Vec::new(),
+                None,
+            );
+            app.archive_source_override =
+                Some(PathBuf::from(format!(r"Z:\books\book.{extension}")));
+
+            assert!(app.snapshot_return_to_list_view());
+            assert_eq!(app.items, fixed_items);
+            assert_eq!(app.current_folder.as_ref(), Some(&origin));
+            assert_eq!(app.effective_folder().as_ref(), Some(&origin));
+            assert_eq!(
+                app.current_location_root(),
+                super::super::location_root_for_path(&origin)
+            );
+            assert!(app.archive_source_override.is_none());
+            assert_eq!(app.address, origin.display().to_string());
+            assert!(app.selected.is_none(), "BS keeps its no-cursor behavior");
+
+            app.deactivate_snapshot();
+            assert_eq!(app.effective_folder().as_ref(), Some(&origin));
+            assert!(app.archive_source_override.is_none());
+            assert!(matches!(
+                app.grid_parent_nav_target(),
+                Some(crate::ui_main::AddressBarNav::Direct(path, _))
+                    if Some(path.as_path()) == origin.parent()
+            ));
+        }
+    }
+
+    #[test]
+    fn snapshot_list_return_restores_converted_origin_override_and_address() {
+        let mut app = test_app_with_items(Vec::new());
+        let origin = app.tmp.path().join("origin-cache.zip");
+        let logical = PathBuf::from(r"Z:\books\origin.rar");
+        app.current_folder = Some(origin.clone());
+        app.archive_source_override = Some(logical.clone());
+        app.address = logical.display().to_string();
+        app.items = vec![GridItem::ZipImage {
+            zip_path: origin.clone(),
+            entry_name: "page.png".into(),
+        }];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        let child = app.tmp.path().join("child.pdf");
+        app.start_loading_items(
+            child.clone(),
+            vec![GridItem::PdfPage {
+                pdf_path: child,
+                page_num: 0,
+                content_type: None,
+            }],
+            vec![None],
+            Default::default(),
+            Vec::new(),
+            None,
+        );
+        app.archive_source_override = None;
+
+        assert!(app.snapshot_return_to_list_view());
+        assert_eq!(app.current_folder.as_ref(), Some(&origin));
+        assert_eq!(app.archive_source_override.as_ref(), Some(&logical));
+        assert_eq!(app.effective_folder().as_ref(), Some(&logical));
+        assert_eq!(
+            app.current_location_root(),
+            super::super::location_root_for_path(&logical)
+        );
+        assert_eq!(app.address, logical.display().to_string());
     }
 
     #[test]

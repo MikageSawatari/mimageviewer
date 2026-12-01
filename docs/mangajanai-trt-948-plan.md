@@ -174,13 +174,20 @@
 2. その要求のエンジンの snapshot が `Usable` で、k のエンジンを持つ (index の `model_id` が期待値と一致し、ファイルが揃い、削除予約が無い)。
 3. TensorRT のパックが Valid で、要求されたバックエンドが TensorRT (今の lifecycle が Disabled でない)。
 
-これを**起動の対象**とし、worker の状態で次のように分ける (今の `route_or_begin` の既存モデルと同じ動き):
+これを**起動の対象**とし、worker の状態で次のように分ける。2026-12-02 の master 取り込みで、
+[§1.950 §5.1・§5.4](ai-first-request-950-plan.md) の利用者決定「準備を待つ」に揃える。
+要求を処理する worker スレッドだけで待ち、UI は待たせない。モデルの準備より先に、一つの経路決定入口を通る。
 
 | lifecycle | その要求の経路 |
 | --- | --- |
-| Eligible | worker の起動を始め、この要求は DirectML (今の既存モデルの初回と同じ) |
-| Starting / Failed / Disabled | DirectML |
+| Eligible | 起動を一度だけ始め、接続または起動失敗まで待つ。接続したら、この要求も TensorRT |
+| Starting | 起動・既存の再試行の終端を待ち、接続したら TensorRT。要求の取り消しは待機を中断するが、共通 worker の起動は止めない |
+| Failed | DirectML。待った場合は、待ち時間と失敗理由を既存のログ・perf に残す |
+| Disabled | DirectML。待機中に backend・pack・retire が変わった場合も現在の状態で決める |
 | Attached | worker。`LoadModel` に k・ONNX のパス・エンジンのフォルダを渡す |
+
+取り消しは接続・失敗との競合でも優先する。最初の要求だけ本体のモデル準備・推論が DirectML になる組み合わせをなくすため、
+従来の「Eligible で起動を始めて当該要求は DirectML」は採らない。エンジン snapshot の Checking を待たない規則 (§4.1) はそのまま。
 
 条件 1〜3 のどれかが欠ければ、起動もせず今と同じ DirectML。**グローバルな登録表や「失敗したら次回から外す」状態は作らない。**
 
@@ -189,7 +196,8 @@
 - `TrtModelSource` = 「組み込みのモデル (今の 5 種)」または「MangaJaNai { kind, onnx_path, engine_dir }」。MangaJaNai の値は**受付時の 2 つの snapshot からだけ**作る。
 - 経路の入口 `AiRuntime::trt_route_or_begin` と `trt_route_generation` は、kind に加えて `Option<&TrtModelSource>` を受け取る。MangaJaNai の kind で
   source が無ければ DirectML (今の挙動)。組み込みの 5 種は source を見ずに今の判定 (`model_uses_trt_worker`) のまま。
-- `upscale` の入口 (`upscale_to_max_dim_with_progress` ほか、`final_pipeline.rs` の呼び出し) は source を受け取り、`route_or_begin` へ渡す。
+- `PreparedModel::prepare_with_source` は受付時の組から作った source を共通の経路決定へ渡し、`TrtInferenceRoute` がその source を所有する。
+  `upscale` の入口 (`upscale_to_max_dim_with_progress` ほか) は `PreparedModel` を受け取り、経路を取り直さない (§1.950 §5.6)。
   final pipeline 以外の入口 (本の書き出し・旧経路など) は、実装担当が呼び出し元を列挙し、source を渡さない入口は DirectML のままにする
   (遅くなるだけで結果は変わらない)。列挙の結果を本書に記録する。
 - **診断用の作り方** (R2 #2): `bench_ai` は GUI の snapshot を持たないので、明示の ONNX のパスとエンジンのフォルダから source を作る関数を別に置く
@@ -197,9 +205,10 @@
   `--engine-dir` を**必須**にし、無ければ起動時にエラーにする (黙って DirectML で測らない)。
 - `TrtWorkerPool::load_model` と `WorkerCmd::LoadModel` は MangaJaNai の形 (kind・ONNX のパス・エンジンのフォルダ) を持つ。worker のプロトコルの版の
   定数があれば上げる。
-- Remote の `remote_ai_model_epoch` は、受付時のエンジンの snapshot から作った source で `trt_route_generation` を呼ぶ。エンジンの取得で
-  MangaJaNai の経路が DirectML → worker に変わると epoch が変わるのは、今の既存モデルで worker が Attached になったときと同じ意味の変化で、
-  受け入れる (Remote の既存の挙動に揃える)。
+- Remote の `remote_ai_model_epoch` は、受付時の組から作った source で `trt_route_generation` を呼び、待たずに cache を照会する。
+  実行後の保存キーと保持結果には、§1.950 の `FinalAiRouteGenerations` に記録した実際の経路世代を使う。
+  待機中に Attached になっても照会時の世代で結果を保存しない。同じ受付時の組を epoch と実行要求へ渡し、
+  `manga_snapshot` の比較は引き続きモデルの snapshot だけで行う。
 - `TRT_WORKER_MODEL_KINDS` (パックに入るモデルの正本、`build_trt_pack` が必須のエンジンをここから取る) には**足さない**。
 - 実装担当は着手前に `model_uses_trt_worker`・`TRT_WORKER_MODEL_KINDS`・`is_mangajanai`・`trt_route_or_begin`・`trt_route_generation`・
   `register_eps`・`upscale` の各入口の呼び出し元を grep で列挙し、漏れを確かめる。
@@ -207,7 +216,15 @@
 ### 4.3 worker
 
 - worker は MangaJaNai のとき `ModelManager` を使わず、渡された ONNX のパスで読む。今の明示の拒否 (`handle_load_model`) は「パスの無い MangaJaNai の
-  LoadModel」の拒否に変える。セッションは今どおり種類ごとに持つ。
+  LoadModel」の拒否に変える。種類ごとに持つセッションは §1.950 の `ModelSessions` (pin と LRU) を通す。
+- **セッションの上限は owner ごとに MangaJaNai 2 個**。本体の DirectML runtime と worker の TensorRT runtime は別々に数え、
+  両方に残る場合は通常合計 4 個まで。プロセス間で共通の GPU メモリ枠・LRU・pin を作らず、§1.950 と同じ runtime 所有の上限を適用する。
+  使用中は外さず、全件使用中なら一時超過を許し、lease の返却時に未使用の古いものを外す。作成前に外す順序も共通にする。
+- `LoadModel` と `Infer` は同じ source の検証・セッション準備を使う。`Infer` にも受付時の source のパスを載せ、worker が
+  source identity とセッションの実在を確認し、LRU で外れた場合は読み直して推論の最後まで lease を持つ。
+  worker はコマンドを直列に処理し、pin の範囲は各 Infer (1 タイル)。タイル間に外れた場合は次の Infer で取り直す。
+  本体側の DirectML の pin は §1.950 のとおり画像要求の全タイル・仕上げまで保持する。
+  親 pool の cache は IPC の最適化にとどめ、worker のセッションが残っている証拠として使わない。
 - EP の設定は今と同じ値で、**キャッシュのフォルダだけ**渡されたエンジンのフォルダにする (`register_tensorrt_eps` にフォルダを渡す形)。
 - **エンジンが使われないときの終端は S0 で確かめて成立条件にする** (R1 #2)。ORT 1.24 の TensorRT EP はキャッシュが無い・形が profile の外のとき
   作成の経路に入り、成功するとキャッシュを書く (ORT のソースと文書、Codex の R1 の指摘)。今の登録は TensorRT + CUDA で、登録の失敗時は CPU で続ける
@@ -225,9 +242,9 @@
 
 ### 4.4 倍率の検出・本体側のセッション
 
-- 今は倍率の検出を本体の DirectML のセッションで行う (`detect_scale_factor` のコメント「Scale detection always uses the local session」)。
-  worker に回す MangaJaNai でも本体に DirectML のセッションを読み込むかを実装担当が確かめる。読み込むなら、その時間と VRAM を計測 (§7) に含める。
-  MangaJaNai は倍率が種類で決まっている (2 倍 / 4 倍) ので、検出を省けるなら省く (結果は今の検出と同じ値になることをテストで固定する)。
+- §1.950 §5.3 の倍率表を全経路で使う。MangaJaNai は種類から 2 / 4 を決め、倍率検出の推論や `SCALE_CACHE` は使わない。
+  worker 経路では本体の DirectML セッションを準備しない。DirectML の経路、または T51 のタイル失敗時に、
+  `PreparedModel.path` の固定した ONNX から `acquire_model` し、要求の最後まで lease を保持する。
 
 ### 4.5 結果の鍵
 
@@ -463,7 +480,7 @@ TensorRT の差は平均 1 未満 (§7.2.1 の 4) で、まだらの有無は実
 - 2 倍のモデルは入力を先に半分の大きさに折りたたむ (pixel-unshuffle、§1.925 §4.3 の F5) ので、同じタイルでも 4 倍より計算が軽く、大きなタイルの不利が出にくいと考えられる (推定)。
 
 **4. 8 GB 程度の GPU と内蔵 GPU の見込み** (推定。実機では未確認):
-- 上の GPU メモリは 1 つのモデルで 1 枚を処理している間のプロセスの最大。§1.950 で白黒漫画モデルのセッションの積み上がりを最大 2 個にした (統括の情報。このブランチには未取り込み) ので、作業領域が
+- 上の GPU メモリは 1 つのモデルで 1 枚を処理している間のプロセスの最大。§1.950 で白黒漫画モデルのセッションの積み上がりを最大 2 個にした (計測当時このブランチには未取り込み。2026-12-02 に §4.3 の形で統合) ので、作業領域が
   セッションごとに残るなら最大で約 2 倍になる (DirectML が作業領域を解放するかは未確認)。
 - 8 GB の GPU: 2 倍のタイル 512 (1.4 GiB、2 個で約 2.8 GiB) は、サムネイル・表示のテクスチャ (数百 MB〜1 GB 程度) と合わせても収まる見込み。4 倍のタイル 512 (5 GiB) は無理が出る。
   4 倍の 384 (3.1 GiB) も 2 個で 6 GiB を超え得る。4 倍は 256 (1.4 GiB) までが安全側。
@@ -509,6 +526,7 @@ TensorRT の差は平均 1 未満 (§7.2.1 の 4) で、まだらの有無は実
 | 手 | 採否 | 理由 |
 | --- | --- | --- |
 | エンジンを事前に作って配る (利用者の PC で作らない) | **採用** (利用者決定) | 作成中の待ち・作成中の表示・作成中は DirectML か、の組み合わせが無くなる |
+| 最初の MangaJaNai の要求も共通 worker の準備を待つ | **採用** (§1.950、利用者決定を 2026-12-02 の取り込みで適用) | モデル準備前に経路を一度だけ決め、最初だけ DirectML になる組み合わせをなくす。取消・失敗・世代の扱いを §1.950 と共用する |
 | GPU 世代ごとに作らず AMPERE_PLUS の 1 組 | **採用** | 世代 × 版の組み合わせを作らない。費用は 5〜9% の速度 |
 | 版を `model_id` に入れ、合わなければ使わない | **採用** | 版の比較・移行の処理を作らない。index の検証 1 か所 |
 | 本体のアドオンと別のアドオンにする | **採用** | DirectML の利用者の取得を増やさない。代わりに「本体だけ」「両方」の 2 状態が増えるが、使うかの判定は §4.2 の 1 か所 |
@@ -606,10 +624,13 @@ R1 の遅延起動・Remote の比較の分離・S0 の停止条件・公開前�
   `FinalAiSelection` と `AiJob` から実行要求へそのまま渡す。本・実体化は `AdmissionSnapshot::capture` / `admit` の完了した組を使い、
   実体化の fingerprint に含めるのは従来どおりモデル側だけ。Remote は epoch より前に admit し、同じ組を選択・epoch・実行に使う。
   `RemoteAiNativeCacheKey` / `RemoteAiResultIdentity` の `manga_snapshot` にはモデル側だけを残す。
-- `TrtModelSource` は組から構成し、経路 lease から pool・LoadModel まで保持する。pool は同じ worker lock の中で source identity を検査して推論し、
+- `TrtModelSource` は組から構成し、`PreparedModel` の経路 lease から pool・LoadModel・Infer まで保持する。pool は同じ worker lock の中で source identity を検査して推論し、
   同じ種類の別要求がモデルの読み込みと推論の間にセッションを取り違えない。既存 5 種の表と build_trt_pack の必須の engine は変更しない。
   worker の protocol に版定数は無く、LoadModel に optional な 2 パスを加えた。MangaJaNai のパスの欠落・片方だけを拒否する。
-- 倍率は種類から 2 / 4 に決める。実出力との一致は既存の fp16 CPU fixture を拡張して検査する。
+- §1.950 取り込み: 起動待機・取消・準備前の経路決定を共通化し、worker の MangaJaNai も `ModelSessions` の最大 2 個を適用する (§4.2・§4.3)。
+  Infer も source を運び、親 cache hit と worker の LRU 解放が同時に成立しても取り違えず読み直す。
+- 倍率は §1.950 の `ModelKind::pipeline_scale` の表から決める。合成 fp16/f32 CPU fixture は入出力変換の検査として残し、
+  実モデルとの倍率の一致は §1.950 の実モデルテスト (MangaJaNai は明示実行する ignored テスト) と分ける。
   main の DirectML セッションは local route または fallback で初めて読む。worker で失敗した最初のタイルも同じ受付時の ONNX で処理する。
   worker は本体と同じ `tile_input_tensor` / `tile_output_tensor` を使い、共有メモリは f32 のまま。
 - 経路の入口の列挙 (§4.2):

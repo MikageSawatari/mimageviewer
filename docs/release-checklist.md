@@ -928,7 +928,8 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
   その後に高速化用エンジンを取得する。HTTP アクセスログで `/mangajanai-model/mangajanai-model-index.json` と
   `/mangajanai-trt/mangajanai-trt-index.json` および各資産の GET が成功していることを確かめる。
 - TensorRT パック v3 が有効な対応 GPU 上で、取得前の DirectML と取得完了後の TensorRT、2 倍・4 倍の出力を確認する。
-  worker が未起動・起動中の要求は既存どおり DirectML で、準備後の新しい要求が TensorRT になることをログで区別する。
+  worker が未起動・起動中の要求も準備を待って TensorRT になり、起動失敗時だけ DirectML になることをログで区別する (§1.950)。
+  待機中の要求を取り消せること、起動失敗時には待ち時間と理由がログに残ることも確認する。
   キャッシュ済みの表示だけで判定せず、新しい要求とログを使う。結果には実行者・GPU・ビルド条件・使用データフォルダを記録する。
   アプリ終了後、使い捨てフォルダのログを確認する (上書き URL の根拠は上の HTTP アクセスログ、使用経路の根拠は worker / perf ログを使う)。
 

@@ -299,6 +299,8 @@ pub struct SyntheticKeyCommand {
     pub at: Instant,
     pub kind: SyntheticKeyCommandKind,
     pub(crate) hold_id: Option<u64>,
+    #[cfg(any(test, feature = "test-script"))]
+    test_script_op: u64,
 }
 
 impl SyntheticKeyCommand {
@@ -316,6 +318,8 @@ impl SyntheticKeyCommand {
                 target,
             },
             hold_id: None,
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
         }
     }
 
@@ -328,6 +332,8 @@ impl SyntheticKeyCommand {
             at,
             kind: SyntheticKeyCommandKind::Down { key, modifiers },
             hold_id: None,
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
         }
     }
 
@@ -336,6 +342,8 @@ impl SyntheticKeyCommand {
             at,
             kind: SyntheticKeyCommandKind::Up { key },
             hold_id: None,
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
         }
     }
 
@@ -344,7 +352,15 @@ impl SyntheticKeyCommand {
             at,
             kind: SyntheticKeyCommandKind::CancelAll,
             hold_id: None,
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
         }
+    }
+
+    #[cfg(any(test, feature = "test-script"))]
+    pub const fn with_test_script_op(mut self, op: u64) -> Self {
+        self.test_script_op = op;
+        self
     }
 
     #[cfg(any(test, feature = "test-script"))]
@@ -2409,6 +2425,8 @@ struct HeldSyntheticKey {
 
 #[derive(Clone, Copy, Debug)]
 struct MaterializedSyntheticEvent {
+    #[cfg(any(test, feature = "test-script"))]
+    test_script_op: u64,
     at: Instant,
     key: SyntheticNavigationKey,
     target: SyntheticRoutingTarget,
@@ -2714,6 +2732,8 @@ impl SyntheticTimeline {
             let at = held.next_repeat_at;
             held.materialized_repeat_count = held.materialized_repeat_count.saturating_add(1);
             events.push(MaterializedSyntheticEvent {
+                #[cfg(any(test, feature = "test-script"))]
+                test_script_op: 0,
                 at,
                 key: held.key,
                 target: held.target,
@@ -2743,6 +2763,8 @@ impl SyntheticTimeline {
         let modifiers = self.modifiers();
         let held = self.held.remove(index);
         events.push(MaterializedSyntheticEvent {
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
             at,
             key: held.key,
             target: held.target,
@@ -2779,6 +2801,8 @@ impl SyntheticTimeline {
             let modifiers = self.modifiers();
             let held = self.held.remove(index);
             events.push(MaterializedSyntheticEvent {
+                #[cfg(any(test, feature = "test-script"))]
+                test_script_op: 0,
                 at,
                 key: held.key,
                 target: held.target,
@@ -2923,6 +2947,8 @@ impl SyntheticTimeline {
                         materialized_repeat_count: 0,
                     });
                     events.push(MaterializedSyntheticEvent {
+                        #[cfg(any(test, feature = "test-script"))]
+                        test_script_op: 0,
                         at: queued.command.at,
                         key,
                         target,
@@ -2942,6 +2968,8 @@ impl SyntheticTimeline {
                     }
                 }
                 SyntheticKeyCommandKind::Up { key } => {
+                    #[cfg(any(test, feature = "test-script"))]
+                    let before_release = events.len();
                     self.commands.pop_front();
                     self.release_key(
                         key,
@@ -2951,6 +2979,12 @@ impl SyntheticTimeline {
                         &mut facts,
                         collect_facts,
                     );
+                    #[cfg(any(test, feature = "test-script"))]
+                    if events.len() > before_release {
+                        // release_key appended this command's Up with its exact held HWND
+                        // and viewport. Cancellation/repeats never inherit the operation.
+                        events.last_mut().unwrap().test_script_op = queued.command.test_script_op;
+                    }
                 }
                 SyntheticKeyCommandKind::CancelAll => {
                     self.commands.pop_front();
@@ -3473,6 +3507,9 @@ enum SyntheticKeyPhase {
 /// which cannot establish or restore synthetic release authority.
 #[derive(Clone, Debug, PartialEq)]
 struct PreparedSyntheticKey {
+    // Travels with the Up inside its exact HWND + viewport batch, including retirement.
+    #[cfg(any(test, feature = "test-script"))]
+    test_script_op: u64,
     key: egui::Key,
     physical_key: Option<egui::Key>,
     modifiers: egui::Modifiers,
@@ -3482,6 +3519,8 @@ struct PreparedSyntheticKey {
 impl From<MaterializedSyntheticEvent> for PreparedSyntheticKey {
     fn from(event: MaterializedSyntheticEvent) -> Self {
         Self {
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: event.test_script_op,
             key: event.key.egui_key(),
             physical_key: Some(event.key.egui_key()),
             modifiers: event.modifiers.to_egui(),
@@ -3808,6 +3847,12 @@ impl SyntheticInputPlugin {
             if deliver {
                 append_modifiers(&mut input.events, event.modifiers);
                 input.events.push(event.egui_event());
+                #[cfg(all(windows, any(test, feature = "test-script")))]
+                if event.phase == SyntheticKeyPhase::Up
+                    && !prepared.delivered_viewports.contains(&input.viewport_id)
+                {
+                    crate::test_script::observation::input_released(event.test_script_op);
+                }
                 admitted.push(event);
             }
         }
@@ -9372,6 +9417,7 @@ mod tests {
             panic!("synthetic key fixture requires a key event");
         };
         super::PreparedSyntheticKey {
+            test_script_op: 0,
             key,
             physical_key,
             modifiers,
@@ -10665,6 +10711,180 @@ mod tests {
                 pointer_delivery: super::PreparedSyntheticPointerDelivery::Absent,
             }),
         ));
+    }
+
+    #[cfg(all(windows, feature = "test-script"))]
+    fn prepare_test_script_tap(
+        target: super::SyntheticRoutingTarget,
+        op: u64,
+    ) -> SyntheticInputPlugin {
+        arm_test_synthetic_input(target.hwnd, target.viewport);
+        let now = Instant::now();
+        enqueue_test_synthetic_command(SyntheticKeyCommand::down(
+            now,
+            SyntheticNavigationKey::Right,
+            SyntheticModifiers::default(),
+        ));
+        enqueue_test_synthetic_command(
+            SyntheticKeyCommand::up(now, SyntheticNavigationKey::Right).with_test_script_op(op),
+        );
+        let mut root = raw_input(egui::ViewportId::ROOT, 1.0, true);
+        root.viewports.entry(target.viewport).or_default().focused = Some(true);
+        let mut plugin = SyntheticInputPlugin::default();
+        plugin.prepare_root(&root);
+        let frame = plugin.prepared.as_ref().unwrap().lock().unwrap();
+        assert_eq!(frame.batches.len(), 1);
+        assert_eq!(frame.batches[0].target, target);
+        let events = &frame.batches[0].events;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].test_script_op, 0);
+        assert_eq!(events[1].phase, super::SyntheticKeyPhase::Up);
+        assert_eq!(events[1].test_script_op, op);
+        drop(frame);
+        plugin
+    }
+
+    #[cfg(all(windows, feature = "test-script"))]
+    #[test]
+    fn test_script_key_up_rejected_by_admission_does_not_complete() {
+        let _serial = lock_test_input();
+        let _cleanup = ClearSyntheticInput;
+        for already_held in [false, true] {
+            let ctx = egui::Context::default();
+            let physical = synthetic_key_event(egui::Key::ArrowRight, true, false);
+            if already_held {
+                let mut prior = raw_input(egui::ViewportId::ROOT, 0.5, true);
+                prior.events.push(physical.clone());
+                ctx.run_ui(prior, |_| {}).drop_without_applying_deltas();
+            }
+            let mut plugin = prepare_test_script_tap(
+                super::SyntheticRoutingTarget {
+                    hwnd: 0x891,
+                    viewport: egui::ViewportId::ROOT,
+                },
+                1,
+            );
+            crate::test_script::observation::with_input_release_observer_for_test(|releases| {
+                let mut input = raw_input(egui::ViewportId::ROOT, 1.0, true);
+                if !already_held {
+                    input.events.push(physical.clone());
+                }
+                let physical_events = input.events.clone();
+                plugin.inject_prepared(&ctx, &mut input);
+                assert_eq!(input.events, physical_events);
+                assert!(releases().is_empty());
+                // Discard replay cannot acquire a rejected tap after the physical edge vanishes.
+                let mut replay = raw_input(egui::ViewportId::ROOT, 1.0, true);
+                plugin.inject_prepared(&ctx, &mut replay);
+                assert!(replay.events.is_empty());
+                assert!(releases().is_empty());
+            });
+        }
+    }
+
+    #[cfg(all(windows, feature = "test-script"))]
+    #[test]
+    fn test_script_key_up_retired_hwnd_does_not_complete_for_same_viewport_successor() {
+        let _serial = lock_test_input();
+        let _cleanup = ClearSyntheticInput;
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::ROOT;
+        let old = super::SyntheticRoutingTarget {
+            hwnd: 0x892,
+            viewport,
+        };
+        let successor = super::SyntheticRoutingTarget {
+            hwnd: 0x893,
+            viewport,
+        };
+        let mut plugin = prepare_test_script_tap(old, 1);
+        // Two HWND transports can name one viewport. Retirement must remove both the old
+        // Up and its operation, while a surviving transport remains independently deliverable.
+        {
+            let mut frame = plugin.prepared.as_ref().unwrap().lock().unwrap();
+            let mut events = frame.batches[0].events.clone();
+            events[1].test_script_op = 2;
+            frame.batches.push(super::SyntheticViewportBatch {
+                target: successor,
+                events,
+            });
+        }
+        {
+            let mut input = state().lock().unwrap();
+            input.register_hwnd(successor.hwnd, viewport);
+            assert_eq!(input.unregister_hwnd(old.hwnd), Some(viewport));
+        }
+        crate::test_script::observation::with_input_release_observer_for_test(|releases| {
+            let mut input = raw_input(viewport, 1.0, true);
+            plugin.inject_prepared(&ctx, &mut input);
+            assert_eq!(input.events.len(), 2);
+            assert_eq!(releases(), vec![2], "retired op 1 must remain incomplete");
+        });
+    }
+
+    #[cfg(all(windows, feature = "test-script"))]
+    #[test]
+    fn test_script_key_up_completes_only_in_its_child_raw_input() {
+        let _serial = lock_test_input();
+        let _cleanup = ClearSyntheticInput;
+        let child = egui::ViewportId::from_hash_of("test-script-up-child");
+        let sibling = egui::ViewportId::from_hash_of("test-script-up-sibling");
+        let ctx = synthetic_test_context(&[child, sibling]);
+        let mut plugin = prepare_test_script_tap(
+            super::SyntheticRoutingTarget {
+                hwnd: 0x894,
+                viewport: child,
+            },
+            1,
+        );
+        crate::test_script::observation::with_input_release_observer_for_test(|releases| {
+            for viewport in [egui::ViewportId::ROOT, sibling] {
+                let mut input = raw_input(viewport, 1.0, true);
+                plugin.inject_prepared(&ctx, &mut input);
+                assert!(input.events.is_empty());
+                assert!(releases().is_empty());
+            }
+            let mut input = raw_input(child, 1.0, true);
+            plugin.inject_prepared(&ctx, &mut input);
+            assert_eq!(input.events.len(), 2);
+            assert_eq!(releases(), vec![1]);
+        });
+    }
+
+    #[cfg(all(windows, feature = "test-script"))]
+    #[test]
+    fn test_script_key_up_discard_replay_notifies_exactly_once() {
+        let _serial = lock_test_input();
+        let _cleanup = ClearSyntheticInput;
+        let ctx = egui::Context::default();
+        ctx.add_plugin(prepare_test_script_tap(
+            super::SyntheticRoutingTarget {
+                hwnd: 0x895,
+                viewport: egui::ViewportId::ROOT,
+            },
+            1,
+        ));
+        crate::test_script::observation::with_input_release_observer_for_test(|releases| {
+            let mut passes = 0;
+            ctx.run_ui(raw_input(egui::ViewportId::ROOT, 1.0, true), |ui| {
+                passes += 1;
+                assert!(ui.input(|input| input.events.iter().any(|event| matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        pressed: false,
+                        ..
+                    }
+                ))));
+                assert_eq!(releases(), vec![1]);
+                if passes == 1 {
+                    ui.ctx().request_discard("test-script Up replay");
+                }
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(passes, 2);
+            assert_eq!(releases(), vec![1]);
+        });
     }
 
     #[test]

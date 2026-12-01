@@ -1,0 +1,744 @@
+//! Main-process DirectML policy (§1.950). Adapter choice is process-wide;
+//! provider/session failures are request-local and never change that choice.
+use std::path::Path;
+use std::sync::OnceLock;
+
+use ort::environment::Environment;
+use ort::session::Session;
+use ort::session::builder::{GraphOptimizationLevel, SessionBuilder};
+
+use super::AiError;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdapterLuid {
+    low: u32,
+    high: i32,
+}
+
+#[derive(Clone, Debug)]
+struct Adapter {
+    name: String,
+    luid: AdapterLuid,
+    software: bool,
+    d3d12: Result<(), String>,
+}
+
+#[derive(Clone, Debug)]
+struct SelectedAdapter {
+    name: String,
+    luid: AdapterLuid,
+    device_id: i32,
+}
+
+/// The ORT DML device ID is the unfiltered EnumAdapters1 index, never a
+/// high-performance rank or an index after removing unsuitable candidates.
+fn select_adapter(
+    high_performance: &[Adapter],
+    original_order: &[Adapter],
+) -> Result<SelectedAdapter, String> {
+    let candidate = high_performance
+        .iter()
+        .find(|adapter| !adapter.software && adapter.d3d12.is_ok())
+        .ok_or_else(|| "no hardware D3D12 adapter".to_owned())?;
+    let index = original_order
+        .iter()
+        .position(|adapter| adapter.luid == candidate.luid)
+        .ok_or_else(|| {
+            format!(
+                "selected adapter LUID {:?} absent from EnumAdapters1",
+                candidate.luid
+            )
+        })?;
+    let device_id =
+        i32::try_from(index).map_err(|_| "DXGI adapter index exceeds i32".to_owned())?;
+    Ok(SelectedAdapter {
+        name: candidate.name.clone(),
+        luid: candidate.luid,
+        device_id,
+    })
+}
+
+static SELECTED_ADAPTER: OnceLock<Result<SelectedAdapter, String>> = OnceLock::new();
+
+fn selected_device_id() -> Option<i32> {
+    cached_adapter(&SELECTED_ADAPTER, enumerate_and_select)
+        .as_ref()
+        .ok()
+        .map(|adapter| adapter.device_id)
+}
+
+fn cached_adapter(
+    cache: &OnceLock<Result<SelectedAdapter, String>>,
+    select: impl FnOnce() -> Result<SelectedAdapter, String>,
+) -> &Result<SelectedAdapter, String> {
+    cache.get_or_init(|| {
+            let selected = select();
+            match &selected {
+                Ok(adapter) => crate::logger::log(format!(
+                    "[AI] DirectML selected GPU: name={}, LUID={:?}, device_id={}, preference=high_performance",
+                    adapter.name, adapter.luid, adapter.device_id
+                )),
+                Err(reason) => crate::logger::log(format!(
+                    "[AI] DirectML GPU selection unavailable, using ORT default: {reason}"
+                )),
+            }
+            selected
+        })
+}
+
+#[cfg(not(windows))]
+fn enumerate_and_select() -> Result<SelectedAdapter, String> {
+    Err("DXGI is only available on Windows".to_owned())
+}
+
+#[cfg(windows)]
+fn enumerate_and_select() -> Result<SelectedAdapter, String> {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+        DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6,
+    };
+    use windows::core::Interface;
+
+    // A null output probes support without retaining a device. In particular,
+    // S_FALSE is a successful HRESULT (windows' wrapper accepts it).
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| e.to_string())?;
+        let preferred: IDXGIFactory6 = factory.cast().map_err(|e| e.to_string())?;
+        let describe = |adapter: &IDXGIAdapter1| -> Result<Adapter, String> {
+            let desc = adapter.GetDesc1().map_err(|e| e.to_string())?;
+            let end = desc
+                .Description
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(desc.Description.len());
+            Ok(Adapter {
+                name: String::from_utf16_lossy(&desc.Description[..end]),
+                luid: AdapterLuid {
+                    low: desc.AdapterLuid.LowPart,
+                    high: desc.AdapterLuid.HighPart,
+                },
+                software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+                d3d12: Ok(()),
+            })
+        };
+        let mut original_order = Vec::new();
+        for index in 0.. {
+            let adapter = match factory.EnumAdapters1(index) {
+                Ok(adapter) => adapter,
+                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(error) => return Err(format!("EnumAdapters1: {error}")),
+            };
+            original_order.push(describe(&adapter)?);
+        }
+        let mut high_performance = Vec::new();
+        for index in 0.. {
+            let adapter: IDXGIAdapter1 = match preferred
+                .EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
+            {
+                Ok(adapter) => adapter,
+                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(error) => return Err(format!("EnumAdapterByGpuPreference: {error}")),
+            };
+            let mut info = describe(&adapter)?;
+            if !info.software {
+                #[cfg(test)]
+                crate::test_gpu_group::assert_gpu_test_group();
+                info.d3d12 = D3D12CreateDevice::<_, ID3D12Device>(
+                    &adapter,
+                    D3D_FEATURE_LEVEL_11_0,
+                    std::ptr::null_mut(),
+                )
+                .map_err(|error| error.to_string());
+            }
+            let reason = if info.software {
+                "excluded: software".to_owned()
+            } else {
+                match &info.d3d12 {
+                    Ok(()) => "eligible".to_owned(),
+                    Err(reason) => format!("excluded: D3D12 probe failed: {reason}"),
+                }
+            };
+            crate::logger::log(format!(
+                "[AI] DirectML GPU candidate: rank={index}, name={}, LUID={:?}, {reason}",
+                info.name, info.luid
+            ));
+            high_performance.push(info);
+        }
+        select_adapter(&high_performance, &original_order)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Selected(i32),
+    Default,
+    Cpu,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SessionSettings {
+    intra_threads: usize,
+    optimization: GraphOptimizationLevel,
+}
+
+const SESSION_SETTINGS: SessionSettings = SessionSettings {
+    intra_threads: 4,
+    optimization: GraphOptimizationLevel::Level3,
+};
+
+pub(super) fn session_builder(environment: &Environment) -> Result<SessionBuilder, AiError> {
+    configured_session_builder(environment, SESSION_SETTINGS)
+}
+
+fn configured_session_builder(
+    environment: &Environment,
+    settings: SessionSettings,
+) -> Result<SessionBuilder, AiError> {
+    let mut builder = Session::builder(environment)
+        .map_err(|e| AiError::ort_status(&e, format!("Session::builder: {e}")))?
+        .with_optimization_level(settings.optimization)
+        .map_err(|e| AiError::ort_status(&e, format!("optimization_level: {e}")))?
+        .with_intra_threads(settings.intra_threads)
+        .map_err(|e| AiError::ort_status(&e, format!("intra_threads: {e}")))?;
+    if super::ORT_DIAGNOSTIC_LOGGER.get().is_some() {
+        builder = builder
+            .with_log_level(ort::logging::LogLevel::Verbose)
+            .map_err(|e| AiError::ort_status(&e, format!("log_level: {e}")))?
+            .with_log_verbosity(1)
+            .map_err(|e| AiError::ort_status(&e, format!("log_verbosity: {e}")))?;
+    }
+    Ok(builder)
+}
+
+fn register(builder: SessionBuilder, target: Target) -> Result<SessionBuilder, AiError> {
+    if target == Target::Cpu {
+        return Ok(builder);
+    }
+    #[cfg(test)]
+    crate::test_gpu_group::assert_gpu_test_group();
+    let provider = match target {
+        Target::Selected(index) => ort::ep::DirectML::default().with_device_id(index),
+        Target::Default => ort::ep::DirectML::default(),
+        Target::Cpu => unreachable!(),
+    };
+    builder
+        .with_execution_providers([provider.build().error_on_failure()])
+        .map_err(|e| AiError::ort_status(&e, format!("DirectML {target:?} registration: {e}")))
+}
+
+enum CommitFailure<E> {
+    Provider(E),
+    Model(E),
+}
+
+/// Only provider/device errors are eligible for compatibility fallback.
+/// Missing files, malformed protobuf/graphs and other model errors are returned
+/// unchanged, even when their file names happen to contain "DirectML".
+fn provider_initialization_failure(code: ort::ErrorCode, message: &str) -> bool {
+    use ort::ErrorCode;
+    match code {
+        ErrorCode::ExecutionProviderFailure | ErrorCode::DeviceReset => true,
+        ErrorCode::GenericFailure | ErrorCode::RuntimeException | ErrorCode::EngineError => {
+            let message = message.to_ascii_lowercase();
+            [
+                "dml_execution_provider",
+                "dmlexecutionprovider",
+                "dml_provider_factory",
+                "directml.dll",
+                "\\dml\\",
+                "/dml/",
+                "d3d12",
+                "dml::",
+                "dxgi_error",
+            ]
+            .iter()
+            .any(|marker| message.contains(marker))
+        }
+        _ => false,
+    }
+}
+
+/// Each attempt owns a fresh, identically configured builder. A failed builder
+/// is dropped, never recovered with a previous provider still registered.
+fn create_with_fallback<B, S, E: std::fmt::Display>(
+    use_directml: bool,
+    select: impl FnOnce() -> Option<i32>,
+    mut new_builder: impl FnMut(SessionSettings) -> Result<B, E>,
+    mut register: impl FnMut(B, Target) -> Result<B, E>,
+    mut commit: impl FnMut(B) -> Result<S, CommitFailure<E>>,
+    mut log: impl FnMut(String),
+) -> Result<S, E> {
+    let selected = if use_directml { select() } else { None };
+    let targets = if !use_directml {
+        vec![Target::Cpu]
+    } else if let Some(index) = selected {
+        vec![Target::Selected(index), Target::Default, Target::Cpu]
+    } else {
+        vec![Target::Default, Target::Cpu]
+    };
+    for target in targets {
+        let builder = new_builder(SESSION_SETTINGS)?;
+        let result = match register(builder, target) {
+            Ok(builder) => commit(builder),
+            Err(error) => Err(CommitFailure::Provider(error)),
+        };
+        match result {
+            Ok(session) => {
+                if use_directml {
+                    log(format!(
+                        "[AI] DirectML session initialized: route={target:?}"
+                    ));
+                }
+                return Ok(session);
+            }
+            Err(CommitFailure::Model(error)) => return Err(error),
+            Err(CommitFailure::Provider(error)) if target == Target::Cpu => return Err(error),
+            Err(CommitFailure::Provider(error)) => log(format!(
+                "[AI] DirectML {target:?} registration/session initialization failed: {error}; {}",
+                if matches!(target, Target::Selected(_)) {
+                    "retrying ORT default once with fresh builder"
+                } else {
+                    "ORT default failed, falling back to CPU with fresh builder"
+                }
+            )),
+        }
+    }
+    unreachable!("CPU attempt always returns")
+}
+
+pub(super) fn create_session(
+    environment: &Environment,
+    path: &Path,
+    use_directml: bool,
+) -> Result<Session, AiError> {
+    create_with_fallback(
+        use_directml,
+        selected_device_id,
+        |settings| configured_session_builder(environment, settings),
+        register,
+        |mut builder| {
+            builder.commit_from_file(path).map_err(|error| {
+                let provider_failure =
+                    provider_initialization_failure(error.code(), error.message());
+                let error = AiError::ort_status(
+                    &error,
+                    format!("Failed to load {}: {error}", path.display()),
+                );
+                if provider_failure {
+                    CommitFailure::Provider(error)
+                } else {
+                    CommitFailure::Model(error)
+                }
+            })
+        },
+        crate::logger::log,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    fn adapter(id: u32) -> Adapter {
+        Adapter {
+            name: format!("GPU {id}"),
+            luid: AdapterLuid { low: id, high: 7 },
+            software: false,
+            d3d12: Ok(()),
+        }
+    }
+
+    #[test]
+    fn selection_maps_luid_to_original_unfiltered_adapter_index() {
+        let integrated = adapter(1);
+        let discrete = adapter(2);
+        let mut software = adapter(3);
+        software.software = true;
+        let mut old = adapter(4);
+        old.d3d12 = Err("no D3D12".to_owned());
+        assert_eq!(
+            select_adapter(&[discrete.clone()], &[discrete.clone()])
+                .unwrap()
+                .device_id,
+            0
+        );
+        let selected = select_adapter(
+            &[
+                software.clone(),
+                old.clone(),
+                discrete.clone(),
+                integrated.clone(),
+            ],
+            &[software, integrated, old, discrete.clone()],
+        )
+        .unwrap();
+        assert_eq!(selected.device_id, 3);
+        assert_eq!(selected.luid, discrete.luid);
+    }
+
+    #[test]
+    fn selection_rejects_empty_unsupported_and_missing_luid_lists() {
+        assert!(select_adapter(&[], &[]).is_err());
+        assert!(select_adapter(&[adapter(1)], &[]).is_err());
+        let mut software = adapter(1);
+        software.software = true;
+        let mut old = adapter(2);
+        old.d3d12 = Err("unsupported".to_owned());
+        assert!(select_adapter(&[software, old], &[adapter(1), adapter(2)]).is_err());
+        let mut different_high_part = adapter(1);
+        different_high_part.luid.high += 1;
+        assert!(select_adapter(&[adapter(1)], &[different_high_part]).is_err());
+    }
+
+    #[test]
+    fn process_choice_caches_success_and_enumeration_failure_once() {
+        for fail in [false, true] {
+            let cache = OnceLock::new();
+            let calls = Cell::new(0);
+            for _ in 0..3 {
+                let selected = cached_adapter(&cache, || {
+                    calls.set(calls.get() + 1);
+                    if fail {
+                        Err("DXGI unavailable".to_owned())
+                    } else {
+                        select_adapter(&[adapter(1)], &[adapter(1)])
+                    }
+                });
+                assert_eq!(selected.is_err(), fail);
+            }
+            assert_eq!(calls.get(), 1);
+        }
+    }
+
+    #[derive(Debug)]
+    struct FakeBuilder {
+        id: usize,
+        settings: SessionSettings,
+        target: Option<Target>,
+    }
+
+    fn fallback_case(
+        registration_failures: &[Target],
+        commit_failure: Option<Target>,
+        model_failure: bool,
+        use_directml: bool,
+        selected: Option<i32>,
+    ) -> (
+        Result<Target, &'static str>,
+        Vec<Target>,
+        usize,
+        Vec<String>,
+    ) {
+        let created = Cell::new(0);
+        let selected_count = Cell::new(0);
+        let attempts = RefCell::new(Vec::new());
+        let logs = RefCell::new(Vec::new());
+        let result = create_with_fallback(
+            use_directml,
+            || {
+                selected_count.set(selected_count.get() + 1);
+                selected
+            },
+            |settings| {
+                let id = created.get();
+                created.set(id + 1);
+                Ok(FakeBuilder {
+                    id,
+                    settings,
+                    target: None,
+                })
+            },
+            |mut builder, target| {
+                assert_eq!(builder.settings, SESSION_SETTINGS);
+                assert_eq!(builder.id, attempts.borrow().len());
+                assert!(
+                    builder.target.is_none(),
+                    "fresh builder must have no previous EP"
+                );
+                attempts.borrow_mut().push(target);
+                if registration_failures.contains(&target) {
+                    return Err("registration failure");
+                }
+                builder.target = Some(target);
+                Ok(builder)
+            },
+            |builder| {
+                let target = builder.target.unwrap();
+                if commit_failure == Some(target) {
+                    if model_failure {
+                        Err(CommitFailure::Model("model corruption"))
+                    } else {
+                        Err(CommitFailure::Provider("DML initialization failed"))
+                    }
+                } else {
+                    Ok(target)
+                }
+            },
+            |line| logs.borrow_mut().push(line),
+        );
+        assert_eq!(created.get(), attempts.borrow().len());
+        (
+            result,
+            attempts.into_inner(),
+            selected_count.get(),
+            logs.into_inner(),
+        )
+    }
+
+    #[test]
+    fn selected_success_default_retry_and_cpu_use_fresh_configured_builders() {
+        for (failures, expected, attempts) in [
+            (vec![], Target::Selected(2), vec![Target::Selected(2)]),
+            (
+                vec![Target::Selected(2)],
+                Target::Default,
+                vec![Target::Selected(2), Target::Default],
+            ),
+            (
+                vec![Target::Selected(2), Target::Default],
+                Target::Cpu,
+                vec![Target::Selected(2), Target::Default, Target::Cpu],
+            ),
+        ] {
+            let (result, actual, selects, logs) =
+                fallback_case(&failures, None, false, true, Some(2));
+            assert_eq!(result, Ok(expected));
+            assert_eq!(actual, attempts);
+            assert_eq!(selects, 1);
+            assert_eq!(logs.len(), actual.len());
+            assert!(
+                logs.last()
+                    .unwrap()
+                    .contains(&format!("route={expected:?}"))
+            );
+        }
+    }
+
+    #[test]
+    fn session_provider_failure_retries_default_once_but_model_failure_does_not() {
+        let (result, attempts, _, _) =
+            fallback_case(&[], Some(Target::Selected(2)), false, true, Some(2));
+        assert_eq!(result, Ok(Target::Default));
+        assert_eq!(attempts, [Target::Selected(2), Target::Default]);
+        let (result, attempts, _, _) =
+            fallback_case(&[], Some(Target::Selected(2)), true, true, Some(2));
+        assert_eq!(result, Err("model corruption"));
+        assert_eq!(attempts, [Target::Selected(2)]);
+        let (result, attempts, _, _) = fallback_case(
+            &[Target::Selected(2)],
+            Some(Target::Default),
+            true,
+            true,
+            Some(2),
+        );
+        assert_eq!(result, Err("model corruption"));
+        assert_eq!(attempts, [Target::Selected(2), Target::Default]);
+        let (result, attempts, _, _) = fallback_case(
+            &[Target::Selected(2)],
+            Some(Target::Default),
+            false,
+            true,
+            Some(2),
+        );
+        assert_eq!(result, Ok(Target::Cpu));
+        assert_eq!(
+            attempts,
+            [Target::Selected(2), Target::Default, Target::Cpu]
+        );
+    }
+
+    #[test]
+    fn cpu_only_does_not_select_and_enumeration_failure_uses_default_once() {
+        let (result, attempts, selects, logs) = fallback_case(&[], None, false, false, Some(2));
+        assert_eq!(result, Ok(Target::Cpu));
+        assert_eq!(attempts, [Target::Cpu]);
+        assert_eq!(selects, 0);
+        assert!(logs.is_empty());
+        let (result, attempts, _, _) = fallback_case(&[Target::Default], None, false, true, None);
+        assert_eq!(result, Ok(Target::Cpu));
+        assert_eq!(attempts, [Target::Default, Target::Cpu]);
+    }
+
+    #[test]
+    fn model_error_codes_never_trigger_directml_retry() {
+        use ort::ErrorCode;
+        for code in [
+            ErrorCode::InvalidProtobuf,
+            ErrorCode::InvalidGraph,
+            ErrorCode::NoSuchFile,
+            ErrorCode::NoModel,
+            ErrorCode::InvalidArgument,
+        ] {
+            assert!(!provider_initialization_failure(
+                code,
+                "DirectML/model.onnx malformed"
+            ));
+        }
+        assert!(!provider_initialization_failure(
+            ErrorCode::GenericFailure,
+            "unsupported opset"
+        ));
+        assert!(provider_initialization_failure(
+            ErrorCode::GenericFailure,
+            "DMLExecutionProvider initialization failed"
+        ));
+        assert!(provider_initialization_failure(
+            ErrorCode::ExecutionProviderFailure,
+            "provider failed"
+        ));
+        assert!(provider_initialization_failure(
+            ErrorCode::DeviceReset,
+            "device removed"
+        ));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod gpu_tests {
+    use super::*;
+    use ort::ep::directml::DMLSessionBuilderExt;
+    use windows::Win32::Graphics::Direct3D12::{ID3D12CommandQueue, ID3D12Device};
+    use windows::core::Interface;
+
+    fn queue_luid(builder: &SessionBuilder) -> AdapterLuid {
+        let raw = builder
+            .d3d_command_queue()
+            .expect("vendor ORT supports DML")
+            .expect("DML command queue")
+            .cast();
+        // ORT owns the queue. Borrow without AddRef/Release; builder stays alive
+        // throughout the query. GetDevice separately returns an owned reference.
+        let queue =
+            unsafe { ID3D12CommandQueue::from_raw_borrowed(&raw) }.expect("non-null DML queue");
+        let mut device: Option<ID3D12Device> = None;
+        unsafe { queue.GetDevice(&mut device) }.expect("queue device");
+        let luid = unsafe { device.unwrap().GetAdapterLuid() };
+        AdapterLuid {
+            low: luid.LowPart,
+            high: luid.HighPart,
+        }
+    }
+
+    #[test]
+    fn directml_selected_adapter_and_default_fallback_use_real_vendor_ort() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        const CHILD_ENV: &str = "MIV_DIRECTML_950_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "ai::runtime::directml::gpu_tests::directml_selected_adapter_and_default_fallback_use_real_vendor_ort", "--nocapture"])
+                .env(CHILD_ENV, "1").spawn().expect("isolated DirectML child");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "DirectML child: {status}");
+                    return;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("DirectML child timed out");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        let environment = ort::init_from(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll"),
+        )
+        .expect("vendor DLL")
+        .with_telemetry(false)
+        .build()
+        .expect("vendor environment");
+        let selected = enumerate_and_select().expect("hardware D3D12 adapter required");
+        let selected_builder = register(
+            session_builder(&environment).unwrap(),
+            Target::Selected(selected.device_id),
+        )
+        .expect("selected GPU registration");
+        let selected_luid = queue_luid(&selected_builder);
+        assert_eq!(selected_luid, selected.luid);
+        let default_builder = register(session_builder(&environment).unwrap(), Target::Default)
+            .expect("ORT default registration");
+        let default_luid = queue_luid(&default_builder);
+        eprintln!(
+            "selected={} index={} LUID={selected_luid:?}; ORT default LUID={default_luid:?}",
+            selected.name, selected.device_id
+        );
+        assert!(
+            register(
+                session_builder(&environment).unwrap(),
+                Target::Selected(i32::MAX)
+            )
+            .is_err(),
+            "error_on_failure must reject an invalid ID"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let model_path = directory.path().join("resize.onnx");
+        std::fs::write(
+            &model_path,
+            include_bytes!("upscale/fixtures/resize_f32_2x.onnx"),
+        )
+        .unwrap();
+        for (index, expected_luid) in [
+            (selected.device_id, selected.luid),
+            (i32::MAX, default_luid),
+        ] {
+            let attempts = std::cell::RefCell::new(Vec::new());
+            let observed = std::cell::RefCell::new(Vec::new());
+            let mut session = create_with_fallback(
+                true,
+                || Some(index),
+                |settings| configured_session_builder(&environment, settings),
+                |builder, target| {
+                    attempts.borrow_mut().push(target);
+                    let builder = register(builder, target)?;
+                    assert_ne!(target, Target::Cpu, "test must exercise real DirectML");
+                    observed.borrow_mut().push((target, queue_luid(&builder)));
+                    Ok(builder)
+                },
+                |mut builder| {
+                    builder.commit_from_file(&model_path).map_err(|error| {
+                        let failure =
+                            provider_initialization_failure(error.code(), error.message());
+                        let error = AiError::ort_status(&error, error.to_string());
+                        if failure {
+                            CommitFailure::Provider(error)
+                        } else {
+                            CommitFailure::Model(error)
+                        }
+                    })
+                },
+                |line| eprintln!("{line}"),
+            )
+            .expect("selected/default fallback session");
+            if index == i32::MAX {
+                assert_eq!(
+                    *attempts.borrow(),
+                    [Target::Selected(i32::MAX), Target::Default]
+                );
+            } else {
+                assert_eq!(*attempts.borrow(), [Target::Selected(index)]);
+            }
+            assert_eq!(observed.borrow().last().unwrap().1, expected_luid);
+            assert_eq!(
+                observed.borrow().last().unwrap().0,
+                if index == i32::MAX {
+                    Target::Default
+                } else {
+                    Target::Selected(index)
+                }
+            );
+            let input =
+                ort::value::Tensor::from_array(ndarray::Array4::from_elem((1, 3, 2, 3), 0.5_f32))
+                    .unwrap();
+            let outputs = session
+                .run(ort::inputs![input])
+                .expect("small DML inference");
+            let (shape, values) = outputs[0].try_extract_tensor::<f32>().unwrap();
+            assert_eq!(shape.as_ref(), &[1, 3, 4, 6]);
+            assert!(values.iter().all(|&value| (value - 0.5).abs() < 0.001));
+        }
+    }
+}

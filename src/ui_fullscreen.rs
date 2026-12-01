@@ -18630,6 +18630,16 @@ pub(crate) struct SpreadDisplayUnitsCache {
     continuous_admission: ContinuousAdmissionEpisode,
 }
 
+#[cfg(feature = "test-script")]
+impl SpreadDisplayUnitsCache {
+    pub(crate) fn test_script_mode_transition_pending(&self) -> bool {
+        matches!(
+            self.continuous_admission,
+            ContinuousAdmissionEpisode::ModeTransition(_)
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum FinalDemandCompleteness {
     Complete,
@@ -22302,6 +22312,24 @@ impl App {
             placement,
             eligible,
         )
+    }
+
+    #[cfg(all(windows, feature = "test-script"))]
+    pub(crate) fn test_script_demand_key(&self) -> Option<String> {
+        // Use the composition's read-only resolver, including its installed-token checks
+        // (landscape epoch, navigation, pairing overrides and endpoint policy). An invalid
+        // topology is unknown, never a key shared by two unresolved page sets. S2a compares
+        // page membership, not the rotation/fit geometry of an otherwise unchanged set.
+        let composition = self.peek_spread_display_composition_for_anchor(self.fullscreen_idx?)?;
+        Some(format!(
+            "{}:{:?}:{:?}:{:?}:{:?}:{:?}",
+            self.items_generation,
+            self.fullscreen_idx,
+            self.spread_mode,
+            self.reading_flow,
+            self.reading_direction,
+            composition.pages_in_reading_order()
+        ))
     }
 
     /// A currently shown page may outlive a temporary facet. Keep that one real
@@ -29581,6 +29609,10 @@ impl App {
                     mut spread_pair,
                     mut is_spread_double,
                 ) = self.prepare_paged_viewer_frame(ctx, fs_idx, embedded, &mut fs_render_perf);
+                // Keep the request that produced this composition. The later key handler can
+                // change its mode without rebuilding this pass's selected composition.
+                #[cfg(all(windows, feature = "test-script"))]
+                let mut display_demand_key = self.test_script_demand_key();
                 let FsBookPresentation {
                     composition: mut display_composition,
                     mut continuous,
@@ -29806,6 +29838,8 @@ impl App {
                                     let presentation;
                                     (state, _, presentation, spread_pair, is_spread_double) =
                                         self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                    #[cfg(all(windows, feature = "test-script"))]
+                                    { display_demand_key = self.test_script_demand_key(); }
                                     display_composition = presentation.composition;
                                     continuous = presentation.continuous;
                                     checking_mode_surface = presentation.checking_mode_surface;
@@ -30061,6 +30095,8 @@ impl App {
                                 let presentation;
                                 (state, _, presentation, spread_pair, is_spread_double) =
                                     self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                #[cfg(all(windows, feature = "test-script"))]
+                                { display_demand_key = self.test_script_demand_key(); }
                                 display_composition = presentation.composition;
                                 continuous = presentation.continuous;
                                 checking_mode_surface = presentation.checking_mode_surface;
@@ -30197,6 +30233,8 @@ impl App {
                                     let presentation;
                                     (state, _, presentation, spread_pair, is_spread_double) =
                                         self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                    #[cfg(all(windows, feature = "test-script"))]
+                                    { display_demand_key = self.test_script_demand_key(); }
                                     display_composition = presentation.composition;
                                     continuous = presentation.continuous;
                                     checking_mode_surface = presentation.checking_mode_surface;
@@ -30310,6 +30348,20 @@ impl App {
                         } else {
                             FsNavigatorTextureSources::default()
                         };
+                        #[cfg(all(windows, feature = "test-script"))]
+                        {
+                            if !continuous {
+                                crate::test_script::observation::begin_draw(ctx);
+                                if let Some(key) = display_demand_key.as_ref() {
+                                    crate::test_script::observation::record_demand(
+                                        self.test_script_surface_identity(ctx.viewport_id()),
+                                        key.clone(),
+                                        display_composition.pages_in_reading_order().iter()
+                                            .filter_map(|p| self.test_script_page_identity(p.idx)).collect(),
+                                    );
+                                }
+                            }
+                        }
                         let similar_preview_presentation =
                             similar_preview_asset.as_ref().filter(|_| display_permission_allowed).and_then(|asset| {
                                 let bg_style = self.fs_bg_style(ctx);
@@ -30335,6 +30387,8 @@ impl App {
                             );
                         }
                         if let Some(previous) = checking_mode_surface.as_ref() {
+                            #[cfg(all(windows, feature = "test-script"))]
+                            if !continuous { crate::test_script::observation::begin_draw(ctx); }
                             navigator_texture_sources = self.draw_book_mode_surface(ui, ctx, image_rect, previous);
                         } else if similar_preview_presentation.is_none() && display_permission_allowed {
                             if self.continuous_reading_active_for_idx(paint_idx) {
@@ -30856,6 +30910,8 @@ impl App {
                         if display_permission_allowed && primary_draw.draws_ordinary()
                             && let FsFrameDisplayUnitSelection::Holdover(unit, trace_source, transform) = &selected_display_unit
                         {
+                            #[cfg(all(windows, feature = "test-script"))]
+                            crate::test_script::observation::begin_draw(ctx);
                             for page in &unit.pages {
                                 self.trace_fs_texture_choice("fullscreen_overlay", trace_source,
                                     Some(page.idx()), page.texture.source_texture());
@@ -30864,6 +30920,13 @@ impl App {
                                 ui, ctx, image_rect, unit, still_seek_geometry, *transform,
                             );
                         }
+
+                        #[cfg(all(windows, feature = "test-script"))]
+                        if !continuous { crate::test_script::observation::finish_draw(
+                            ctx, self.test_script_surface_identity(ctx.viewport_id()),
+                            checking_mode_surface.is_some() || similar_preview_presentation.is_some()
+                                || (display_permission_allowed && primary_draw.draws_ordinary() && !selected_display_unit.is_current()),
+                        ); }
 
                         if selected_display_unit.is_current()
                             && checking_mode_surface.is_none()
@@ -36146,6 +36209,109 @@ impl App {
         });
     }
 
+    #[cfg(all(test, windows, feature = "test-script"))]
+    pub(crate) fn test_script_draw_page_for_test(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        failed: bool,
+    ) {
+        let rect = ui.max_rect();
+        self.draw_fs_image(
+            ui,
+            rect,
+            idx,
+            None,
+            FsPageLayoutSource::CurrentItem,
+            None,
+            None,
+            SingletonSpreadPlacement::Center,
+            None,
+            None,
+            false,
+            false,
+            failed,
+            crate::rotation_db::Rotation::None,
+            None,
+            0.0,
+            &FsBgStyle::Solid(egui::Color32::BLACK),
+            "fixture",
+            false,
+            FullscreenFitMode::Page,
+            FullscreenFitScaleLimits::default(),
+            None,
+        );
+    }
+
+    #[cfg(all(test, windows, feature = "test-script"))]
+    pub(crate) fn test_script_draw_spread_loading_for_test(&self, ui: &egui::Ui, idx: usize) {
+        self.paint_fs_spread_loading(ui.painter(), ui.max_rect(), idx, "fixture");
+    }
+
+    #[cfg(all(test, windows, feature = "test-script"))]
+    pub(crate) fn test_script_draw_stored_crop_spread_for_test(&mut self, ui: &egui::Ui) {
+        // Exercise the spread submission boundary with the actual last-drawn layout and
+        // normal prepared image resources. Ordinary spread preparation currently sets crop
+        // to None; bind stored crops explicitly in this fixture so the regression cannot
+        // pass without ever painting a crop frame. This does not change product propagation.
+        let composition = self.spread_display_composition_for_anchor(self.fullscreen_idx.unwrap());
+        let screen = composition.pages_in_screen_order(self.spread_mode);
+        assert_eq!(screen.len(), 2);
+        let mut pages = Vec::new();
+        let mut image_textures = Vec::new();
+        for occurrence in screen {
+            let idx = occurrence.idx;
+            let transform = self
+                .fullscreen_page_layout
+                .page_by_idx(idx)
+                .unwrap()
+                .transform;
+            let resource = self.resolve_fs_processed_material(ui.ctx(), idx, false);
+            let payload = self
+                .fullscreen_paint_payload_for_page(idx, resource, false)
+                .unwrap();
+            let underlay = self.fs_bg_style(ui.ctx());
+            let resource = self
+                .prepare_fs_paged_paint_payload(
+                    &payload,
+                    &transform,
+                    ui.painter(),
+                    &underlay,
+                    FsPageLayoutSource::CurrentItem,
+                    false,
+                )
+                .unwrap();
+            image_textures.push(resource.paint_texture_id());
+            pages.push(PreparedPagedPage {
+                crop: Some(self.resident_export_crop_for_idx(idx).unwrap()),
+                occurrence,
+                transform,
+                resource,
+                painter: ui.painter().clone(),
+                underlay,
+                spine: None,
+                live: false,
+            });
+        }
+        let right = pages.pop().unwrap();
+        let left = pages.pop().unwrap();
+        self.submit_fs_spread_prepared(ui.ctx(), [Some(left), Some(right)], false, true);
+        let last = ui.ctx().graphics(|graphics| {
+            graphics
+                .get(ui.painter().layer_id())
+                .unwrap()
+                .all_entries()
+                .last()
+                .cloned()
+                .unwrap()
+        });
+        let egui::Shape::Mesh(mesh) = last.shape else {
+            panic!("stored crop must submit a real frame mesh after the image");
+        };
+        assert!(!mesh.indices.is_empty());
+        assert!(!image_textures.contains(&mesh.texture_id));
+    }
+
     #[cfg(all(windows, feature = "test-script"))]
     pub(crate) fn test_script_snapshot(
         &self,
@@ -36246,6 +36412,11 @@ impl App {
         let pdf_warm_adoption = crate::test_script::pdf_warm_adoption_checkpoint();
         crate::test_script::TestScriptSnapshot {
             gamepad: self.gamepad.script_snapshot(self.settings.gamepad_enabled),
+            root_pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
+            publish_seq: 0,
+            publish_phase: "head".into(),
+            ops_done: 0,
+            observation: self.test_script_surface_observation(ctx),
             clipboard_capture: {
                 let diagnostics = crate::clipboard_capture::diagnostics::snapshot();
                 let selection = self.clipboard_capture_smoke_selection();
@@ -37502,6 +37673,8 @@ impl App {
         #[cfg(all(windows, feature = "test-script"))]
         crate::test_script::publish_fullscreen_input_state(
             ctx,
+            self.test_script_input_surface(ctx),
+            self.test_script_input_pages(),
             fs_idx,
             has_focus,
             true,
@@ -37516,6 +37689,8 @@ impl App {
                 || self.panorama_projection_popup_open
                 || fs_rotation_popup_open(ctx)
                 || fs_still_seek_strip_popup_open(ctx),
+            self.fs_overflow_panel_state == FsOverflowPanelState::Slideshow
+                && ctx.memory(|memory| memory.focused().is_some()),
         );
         let mut action = FsKeyAction {
             script_slot: None,
@@ -37640,13 +37815,15 @@ impl App {
         }
 
         if !self.ime_input_active(ctx) && !self.is_overlay_edit_mode_active() {
-            for (index, key_action) in crate::app::operation_script_runtime::SCRIPT_SLOT_ACTIONS
-                .iter()
-                .copied()
-                .enumerate()
-            {
+            let context = if self.fs_video_key_context_active(fs_idx) {
+                crate::keymap::KeyContext::FsVideo
+            } else {
+                crate::keymap::KeyContext::FsImage
+            };
+            for key_action in crate::app::operation_script_runtime::script_slot_actions(context) {
                 if self.keymap.consume_action_no_repeat(ctx, key_action) {
-                    action.script_slot = Some((index + 1) as u8);
+                    action.script_slot =
+                        crate::app::operation_script_runtime::script_slot_number(key_action);
                     return action;
                 }
             }
@@ -49481,6 +49658,14 @@ impl App {
             );
         }
         if fs_load_failed {
+            #[cfg(all(windows, feature = "test-script"))]
+            if let Some(identity) = self.test_script_page_identity(page_idx) {
+                crate::test_script::observation::record_page(
+                    ui.ctx(),
+                    identity,
+                    crate::test_script::observation::DrawKind::Error,
+                );
+            }
             ui.painter().text(
                 full_rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -49513,6 +49698,14 @@ impl App {
                 raw_label.as_deref().unwrap_or(loading_label),
                 location_display,
             );
+            #[cfg(all(windows, feature = "test-script"))]
+            if let Some(identity) = self.test_script_page_identity(page_idx) {
+                crate::test_script::observation::record_page(
+                    ui.ctx(),
+                    identity,
+                    crate::test_script::observation::DrawKind::Loading,
+                );
+            }
         }
         None
     }
@@ -56682,6 +56875,14 @@ impl App {
         idx: usize,
         location_display: &str,
     ) {
+        #[cfg(all(windows, feature = "test-script"))]
+        if let Some(identity) = self.test_script_page_identity(idx) {
+            crate::test_script::observation::record_page(
+                painter.ctx(),
+                identity,
+                crate::test_script::observation::DrawKind::Loading,
+            );
+        }
         let label = self
             .raw_loading_label(idx)
             .unwrap_or_else(|| "読込中...".into());
@@ -107360,6 +107561,78 @@ mod operation_script_fullscreen_tests {
                 "{} (copy uses menu refusal; capture uses busy refusal)",
                 operation.action.ini_name()
             );
+        }
+    }
+
+    #[test]
+    fn script_939_fullscreen_screen_slot_uses_current_media_and_precedes_global_and_image_action() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        for media in [0, 1, 2] {
+            for own in [false, true] {
+                #[cfg(windows)]
+                crate::key_input::clear_test_frame();
+                let ctx = egui::Context::default();
+                let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+                if media != 0 {
+                    let path =
+                        app.tmp
+                            .path()
+                            .join(if media == 1 { "scope.mp4" } else { "scope.mp3" });
+                    app.items[0] = if media == 1 {
+                        GridItem::Video(path)
+                    } else {
+                        GridItem::Audio(path)
+                    };
+                }
+                let (context, prefix) = if media == 0 {
+                    ("FsImage", "FsImageScriptSlot")
+                } else {
+                    ("FsVideo", "FsVideoScriptSlot")
+                };
+                let foreign = if media == 0 {
+                    "[FsVideo]\nFsVideoScriptSlot3 = F16\n"
+                } else {
+                    "[FsImage]\nFsImageScriptSlot3 = F16\n"
+                };
+                let bindings = if own {
+                    format!(
+                        "[Global]\nScriptSlot1 = F16\n[{context}]\n{prefix}20 = F16\n[FsImage]\nFsSlideshow = F16\n"
+                    )
+                } else {
+                    foreign.to_owned()
+                };
+                app.keymap = crate::keymap::Keymap::from_ini_str(&bindings);
+                let before = app.fs_zoom;
+                for repeat in [false, true] {
+                    frame(&ctx, vec![key(repeat)], |ctx| {
+                        let action = app.handle_fs_key_input(ctx, 0, false);
+                        assert_eq!(
+                            action.script_slot,
+                            (own && !repeat).then_some(20),
+                            "media={media} own={own} repeat={repeat}"
+                        );
+                        assert!(action.page_nav.is_none() && !action.close);
+                        assert_eq!(app.fs_zoom, before);
+                        assert!(
+                            !app.slideshow_playing,
+                            "script must precede the image action"
+                        );
+                        if !own {
+                            assert!(ctx.input(|input| input.events.iter().any(|event| matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::F16,
+                                    pressed: true,
+                                    ..
+                                }
+                            ))));
+                        }
+                    });
+                    #[cfg(windows)]
+                    crate::key_input::clear_test_frame();
+                }
+            }
         }
     }
 

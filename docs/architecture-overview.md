@@ -1,5 +1,16 @@
 # アーキテクチャ概観
 
+## AI の要求経路 (§1.950、検証待ち)
+
+具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
+初回の TRT 起動待ちと取り消しは既存 lifecycle owner が担い、UI は待たない。
+本体の DirectML は DXGI の性能優先候補をプロセスで一度選ぶ。
+白黒漫画モデルは要求の lease で保護し、同じセッション用ロック内の LRU で通常 2 個まで保持する。
+ORT の警告以上は非同期の通常ログへ記録し、ワーカーのログは本体へ転送しない。
+受入条件と実機確認は [設計 R4](ai-first-request-950-plan.md)、非同期境界は
+[非同期設計](async-architecture.md) を参照。前段の関連 lib 362 件と実 GPU の LUID 照合は設計担当が成功を報告。
+今回追加した警告ログ・セッション保持数の変更は、コンパイル・テスト・実測とも未実施。
+
 ## 白黒漫画モデル (§1.925)
 
 `mangajanai_addon` はApp共通の追加モデルownerで、確認中・導入済み・未導入・削除予約の不変Snapshotを公開する。
@@ -664,7 +675,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | --- | --- |
 | `main.rs` | `windows_subsystem` 属性と `mimageviewer::run()` 呼び出しだけを持つ薄い実行ファイル入口 |
 | `lib.rs` | アプリの単一 crate root。全モジュール宣言、logger / eframe 起動、worker サブコマンド分岐を所有し、unit test・integration test・実行ファイルで同じコンパイル結果を共有する |
-| `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行は通知だけを抑止する。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
+| `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行のErrは通知を抑止し、main境界で診断保存後に終了記録とexit 2（確定済みの1 / 2は維持）へ接続する。scriptの結果は保持し、成功後のErrも終了コードでは失敗とする。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
 | `app.rs` | `App` 構造体と `eframe::App` 実装。非描画の`logic`と、root Uiを受ける`ui`へ状態遷移を接続する |
 | `folder_order.rs` / `folder_order/listing.rs` | `folder_order.db` の単一 FIFO actor、読込前の索引準備と追記専用の記録索引、全順と inventory の合成、移行元優先の改名、物理一覧の共通 eligibility / resolver / context 所有状態を持つ。Remote と Agent IPC の worker も共有 handle を使う |
 | `app/folder_manual_order.rs` | 手動／通常／リセット／保存の共通遷移、書込完了の context と revision 照合、手動適用時だけの投影キー拡張。状態は items と対で Box のまま viewer bundle と snapshot を移り、fork は独立した写しを持つ |

@@ -155,12 +155,15 @@ src/
 §1.948 の MangaJaNai は、通常パックの `TRT_WORKER_MODEL_KINDS` (5 種) には含めない。
 要求の受付で固定した `MangaAdmitted` (モデル・エンジンの 2 snapshot) からだけ `TrtModelSource` を作る。
 モデルが Installed、エンジンが Usable、バックエンドが TensorRT かつパックが Valid の場合が起動対象となる。
-Eligible は起動を開始して当該要求は DirectML、Starting / Failed / Disabled も DirectML、Attached は worker。
+Eligible は起動を開始し、Starting と同じく接続または失敗を待つ。接続した当該要求は TensorRT、起動失敗・Disabled は DirectML。
+待機は取り消せ、取り消しても共通 worker の起動は止めない。モデルの準備前に一度だけ経路を決める §1.950 §5.1・§5.4 の共通入口を使う。
 source を渡さない MangaJaNai の入口は DirectML のままで、既存 5 種は従来の判定を維持する。
 
-`LoadModel` は MangaJaNai の場合だけ ONNX とエンジンのフォルダのパスを運ぶ。worker はパスの無い要求を拒否し、
+`LoadModel` と `Infer` は MangaJaNai の場合だけ ONNX とエンジンのフォルダのパスを運ぶ。worker はパスの無い要求を拒否し、
 `ModelManager` を使わず明示フォルダの TensorRT セッションで読む。プロトコルに版番号の定数は無いため、同じ実行ファイルの親子で
 optional なパスを追加する。pool は source identity を worker lock 内で確認し、同じ種類の別 snapshot のセッションを取り違えない。
+worker のセッションも `ModelSessions` の pin・LRU (MangaJaNai 2 個) を通す。上限は runtime ごとなので本体 DirectML と worker TensorRT は別々に数える。
+推論時にも worker 自身が source と session の実在を確認し、LRU 解放後の親 cache hit でも読み直す。Infer の間は lease を保持する。
 共有メモリは従来の f32 と byte 数検査を維持し、worker 内で本体と共通の入出力関数によって fp16 を変換する。
 MangaJaNai の倍率は種類から 2 / 4 に決定し、worker 受付で本体の DirectML セッションを先に読み込まない。
 具体 14 種のタイルは DirectML・CPU・TensorRT 共通で 2 倍が 512、4 倍が 256。重なりは 32 のまま、入力形は種類から決め、builder と本体の契約を揃える。
@@ -261,7 +264,7 @@ PID 含めることで複数 mIV インスタンス起動時の衝突回避。
 ### 起動
 
 設定で TRT 有効化 + 「TRT 機能が必要なモデルが呼ばれたら」 (lazy):
-- 全 producer の共通 upscale pipeline が `TrtWorkerLifecycleOwner::route_or_begin` を通る
+- 全 producer はモデルの準備前に `PreparedModel` から `TrtWorkerLifecycleOwner::request_route` を一度だけ通り、共通 upscale pipeline に経路を渡す (§1.950)
 - `Eligible` から 1 個だけ `Starting` を作り、ワーカープロセス spawn → ハンドシェイクを背景実行
 - current revision / attempt / requested backend が一致した成功だけを `Attached` にする
 - pack 不在は `Disabled(PackUnavailable)`、決定的起動失敗は `Failed` terminal にし、後続 request は

@@ -145,6 +145,28 @@ enum CloseReturnEffect {
         nav: crate::ui_main::AddressBarNav,
         select_after_load: Option<String>,
     },
+    PinnedList {
+        anchor: PinnedListAnchor,
+    },
+}
+
+#[derive(Debug)]
+pub(super) enum CloseReturnTarget {
+    Navigation {
+        nav: crate::ui_main::AddressBarNav,
+        select_after_load: Option<String>,
+    },
+    PinnedList {
+        anchor: PinnedListAnchor,
+    },
+}
+
+/// Resolve against the same fixed-list owner at consumption, never a retained row index.
+#[derive(Clone, Debug)]
+pub(super) struct PinnedListAnchor {
+    pub(super) page: Option<crate::snapshot::SnapshotKey>,
+    pub(super) container: Option<crate::snapshot::SnapshotKey>,
+    pub(super) snapshot_generation: u64,
 }
 
 impl App {
@@ -570,12 +592,12 @@ impl App {
                 else {
                     unreachable!()
                 };
-                Some((
-                    crate::ui_main::AddressBarNav::ZipListReturn(
+                Some(CloseReturnTarget::Navigation {
+                    nav: crate::ui_main::AddressBarNav::ZipListReturn(
                         ZipListReturnRequest::PreparedTerminal(plan),
                     ),
-                    None,
-                ))
+                    select_after_load: None,
+                })
             } else if app.chosen_zip_list_return().is_some()
                 || app.bookmark_view_back_nav().is_some()
                 || app.auto_open_for_current_container()
@@ -584,25 +606,27 @@ impl App {
             } else {
                 None
             };
-            let Some((nav, selection)) = parent else {
+            let Some(parent) = parent else {
                 return;
             };
-            let effect = if let crate::ui_main::AddressBarNav::ZipListReturn(request) = nav {
-                CloseReturnEffect::Navigation {
-                    nav: crate::ui_main::AddressBarNav::ZipListReturn(request.into_terminal()),
-                    select_after_load: selection,
-                }
-            } else if let Some(BookmarkViewState::Opening { target, grid }) =
-                app.bookmark_view_state.as_ref()
-            {
-                let target = target.clone();
-                let grid = grid.clone();
-                app.bookmark_view_state = None;
-                CloseReturnEffect::BookmarkNavigation { target, grid }
-            } else {
-                CloseReturnEffect::Navigation {
-                    nav,
-                    select_after_load: selection,
+            let effect = match parent {
+                CloseReturnTarget::PinnedList { anchor } => CloseReturnEffect::PinnedList { anchor },
+                CloseReturnTarget::Navigation { nav, select_after_load } => {
+                    if let crate::ui_main::AddressBarNav::ZipListReturn(request) = nav {
+                        CloseReturnEffect::Navigation {
+                            nav: crate::ui_main::AddressBarNav::ZipListReturn(request.into_terminal()),
+                            select_after_load,
+                        }
+                    } else if let Some(BookmarkViewState::Opening { target, grid }) =
+                        app.bookmark_view_state.as_ref()
+                    {
+                        let target = target.clone();
+                        let grid = grid.clone();
+                        app.bookmark_view_state = None;
+                        CloseReturnEffect::BookmarkNavigation { target, grid }
+                    } else {
+                        CloseReturnEffect::Navigation { nav, select_after_load }
+                    }
                 }
             };
             app.pending_return_to_parent.state =
@@ -668,10 +692,82 @@ impl App {
     }
 
     /// Resolve selection intent as a value, without loading/adopting a list.
-    pub(super) fn resolve_close_return_navigation(
+    pub(super) fn resolve_close_return_navigation(&self) -> Option<CloseReturnTarget> {
+        let _span = CloseNavSpan::new(CloseNavStage::ResolveReturn);
+        let (nav, select_after_load) = self.close_return_navigation_candidate()?;
+        if self.fullscreen_close_return_is_main_context()
+            && self.is_snapshot_active()
+            && let Some((path, owner)) = self.close_return_scope_destination(&nav)
+            && !self.snapshot_scope_allows_open(&path, &owner)
+        {
+            return Some(CloseReturnTarget::PinnedList {
+                anchor: PinnedListAnchor {
+                    page: self
+                        .fullscreen_idx
+                        .and_then(|idx| self.items.get(idx))
+                        .and_then(crate::snapshot::snapshot_key_from_grid_item),
+                    container: self
+                        .effective_folder()
+                        .as_deref()
+                        .map(crate::snapshot::snapshot_key_from_path),
+                    snapshot_generation: self.snapshot.as_ref()?.generation_id,
+                },
+            });
+        }
+        Some(CloseReturnTarget::Navigation {
+            nav,
+            select_after_load,
+        })
+    }
+
+    /// Mirror the dispatcher's physical destination and owner; synthetic returns
+    /// and ZIP list tickets do not enter snapshot open admission.
+    fn close_return_scope_destination(
+        &self,
+        nav: &crate::ui_main::AddressBarNav,
+    ) -> Option<(PathBuf, OpenRequestOwner)> {
+        use crate::ui_main::AddressBarNav;
+        match nav {
+            AddressBarNav::Direct(path, _) => Some((path.clone(), OpenRequestOwner::Navigation)),
+            AddressBarNav::CollectionSource { path, owner, .. } => Some((
+                path.clone(),
+                OpenRequestOwner::CollectionGridPhysical(owner.clone()),
+            )),
+            AddressBarNav::RatingViewBack => {
+                let restore = match self.rating_parent_nav_plan() {
+                    RatingParentNavPlan::Back(RatingViewBackPlan::PhysicalRestore(restore)) => {
+                        restore
+                    }
+                    RatingParentNavPlan::RestoreOrigin(origin) => {
+                        match FolderNavHistoryTarget::from_restore(&origin.restore)? {
+                            FolderNavHistoryTarget::Path(path)
+                                if !is_synthetic_view_path(&path) =>
+                            {
+                                return Some((path, OpenRequestOwner::Navigation));
+                            }
+                            FolderNavHistoryTarget::Physical(restore) => {
+                                return Some((restore.visible_path, OpenRequestOwner::Navigation));
+                            }
+                            FolderNavHistoryTarget::RatingPhysical(restore) => restore,
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                let owner = self
+                    .rating_physical_restore_owner(&restore, RatingPhysicalLoadIntent::Restore)?;
+                Some((
+                    restore.visible_path,
+                    OpenRequestOwner::RatingPhysical(owner),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn close_return_navigation_candidate(
         &self,
     ) -> Option<(crate::ui_main::AddressBarNav, Option<String>)> {
-        let _span = CloseNavSpan::new(CloseNavStage::ResolveReturn);
         if let Some(plan) = {
             let _span = CloseNavSpan::new(CloseNavStage::ResolveZipReturn);
             self.chosen_zip_list_return()
@@ -740,24 +836,35 @@ impl App {
                 ZipListReturnRequest::PreparedLive(plan),
             )),
             state @ (State::Live | State::LiveWithPresentation(_)) => {
-                if let Some((nav, selection)) = self.resolve_close_return_navigation() {
-                    if selection.is_some() {
-                        self.select_after_load =
-                            selection.map(crate::app::AfterLoadSelection::Name);
+                match self.resolve_close_return_navigation() {
+                    Some(CloseReturnTarget::Navigation {
+                        nav,
+                        select_after_load: selection,
+                    }) => {
+                        if selection.is_some() {
+                            self.select_after_load =
+                                selection.map(crate::app::AfterLoadSelection::Name);
+                        }
+                        if matches!(
+                            &nav,
+                            crate::ui_main::AddressBarNav::Direct(..)
+                                | crate::ui_main::AddressBarNav::CollectionSource { .. }
+                        ) && let State::LiveWithPresentation(presentation) = state
+                        {
+                            self.pending_return_to_parent.state = State::IssuedLive(presentation);
+                        }
+                        Some(nav)
                     }
-                    if matches!(
-                        &nav,
-                        crate::ui_main::AddressBarNav::Direct(..)
-                            | crate::ui_main::AddressBarNav::CollectionSource { .. }
-                    ) && let State::LiveWithPresentation(presentation) = state
-                    {
-                        self.pending_return_to_parent.state = State::IssuedLive(presentation);
+                    Some(CloseReturnTarget::PinnedList { anchor }) => {
+                        self.change_main_context_for_visible_grid(false);
+                        self.snapshot_return_to_pinned_list(anchor);
+                        None
                     }
-                    Some(nav)
-                } else {
-                    let _span = CloseNavSpan::new(CloseNavStage::RetireNoDestination);
-                    self.change_main_context_for_visible_grid(false);
-                    None
+                    None => {
+                        let _span = CloseNavSpan::new(CloseNavStage::RetireNoDestination);
+                        self.change_main_context_for_visible_grid(false);
+                        None
+                    }
                 }
             }
             State::Terminal(request) => {
@@ -766,6 +873,10 @@ impl App {
                     request.origin.navigation.source_context
                 );
                 match request.effect {
+                    CloseReturnEffect::PinnedList { anchor } => {
+                        self.snapshot_return_to_pinned_list(anchor);
+                        None
+                    }
                     CloseReturnEffect::BookmarkNavigation { target, grid } => {
                         self.bookmark_view_state =
                             Some(BookmarkViewState::Opening { target, grid });

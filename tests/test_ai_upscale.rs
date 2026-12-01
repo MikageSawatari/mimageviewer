@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use mimageviewer::ai::upscale::PreparedModel;
+
 use crate::test_gpu_group;
 
 /// テスト用画像のパスを返す。
@@ -173,10 +175,11 @@ fn test_upscale_all_models() {
         }
 
         println!("\n--- Testing {:?} ({}) ---", kind, filename);
-        runtime.load_model(*kind, &path).expect("Model load failed");
+        let prepared = PreparedModel::prepare(&runtime, *kind, path, &cancel)
+            .expect("Model preparation failed");
 
         let t0 = std::time::Instant::now();
-        let result = mimageviewer::ai::upscale::upscale(&runtime, *kind, &small, &cancel);
+        let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &small, &cancel);
         let elapsed = t0.elapsed();
 
         match result {
@@ -247,10 +250,10 @@ fn test_upscale_full_size() {
             )
         }
     };
-    runtime.load_model(kind, &model_path).unwrap();
+    let prepared = PreparedModel::prepare(&runtime, kind, model_path, &cancel).unwrap();
 
     let t0 = std::time::Instant::now();
-    let result = mimageviewer::ai::upscale::upscale(&runtime, kind, &img, &cancel);
+    let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &img, &cancel);
     let elapsed = t0.elapsed();
 
     match result {

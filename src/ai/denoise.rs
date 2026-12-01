@@ -6,8 +6,9 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use super::AiError;
 use super::runtime::AiRuntime;
-use super::{AiError, ModelKind};
+use super::upscale::PreparedModel;
 
 /// JPEG ノイズ除去を実行する。
 ///
@@ -15,20 +16,21 @@ use super::{AiError, ModelKind};
 /// 1x スケールモデルなので解像度は変わらず、ノイズのみ除去される。
 pub fn denoise(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
 ) -> Result<egui::ColorImage, AiError> {
-    denoise_with_progress(runtime, model_kind, input, cancel, None)
+    denoise_with_progress(runtime, model, input, cancel, None)
 }
 
 pub fn denoise_with_progress(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<egui::ColorImage, AiError> {
+    let model_kind = model.kind;
     let (w, h) = (input.width(), input.height());
     let perf_enabled = crate::perf::is_enabled();
     let t0 = std::time::Instant::now();
@@ -50,10 +52,9 @@ pub fn denoise_with_progress(
     }
     crate::logger::log(format!("[AI] Denoise {}x{} with {:?}", w, h, model_kind));
 
-    // The shared pipeline publishes this model's scale-detect/tile Run at the
+    // The shared pipeline publishes this model's tile Run at the
     // actual execution boundary when the caller adopted a diagnostic job scope.
-    let result =
-        super::upscale::upscale_with_progress(runtime, model_kind, input, cancel, progress)?;
+    let result = super::upscale::upscale_with_progress(runtime, model, input, cancel, progress)?;
 
     crate::logger::log(format!(
         "[AI] Denoise complete: {}x{} with {:?}",

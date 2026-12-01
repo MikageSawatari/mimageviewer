@@ -11,6 +11,12 @@
 | --- | --- | --- | --- |
 | `ScriptSlot1..20` | `ScriptSlot1..20`（同じ番号） | Global / Press、既定キーなし | `script_slot_1`〜`script_slot_20` |
 
+§1.939ではキー専用の `GridScriptSlot1..20` / `FsImageScriptSlot1..20` / `FsVideoScriptSlot1..20` を足す。
+同番号を実行するが、RingActionIdは増やさず、上表のGlobalとの双方向対応を維持する。
+Xリング・リング・ジェスチャ・マウスのスクリプトは、画面別に保存した既存のRingActionIdから番号を直接渡す。
+`apply_ring_action_in_phase` → `script_slot_key_action` → 共通の `script_slot_number` → `apply_ring_script_slot` で、
+スクリプト用の和音合成・再解決は行わない。キーの和音を送る外部入力は通常の3つのキー受付と同じ画面別解決を通る。
+
 表示名は固定の「スクリプト操作 N」。`label` は環境設定のスロット一覧と右クリックだけに表示する。`script_slot_key_action` と
 `for_script_slot_key_action` で双方向に対応し、操作カスタマイズでは同じキー操作の行にまとめる。
 リング・ジェスチャ・マウス3ボタン・ゲームパッド X リングは一覧／画像FS／動画FSの候補として

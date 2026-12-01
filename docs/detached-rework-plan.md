@@ -8587,3 +8587,26 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   修正 (`3ef488e33`・`995816a6c`) の後の再レビュー (同じレビュー担当) で P2 の解消を確認し、合意は変わらない。レビュー担当の言葉:
   「Detached claim: AGREE — 症状パッチではなく、既存の所有境界への構造的な接続です。今回の修正でも製品のviewport・context経路は
   変わっていません。前回述べた「modal所有判定は意図的に拡張されている」という留保も維持します。」 残件は本項の記録だけと指摘された (本項で完了)。
+
+### 2026-12-01: ★固定中に全画面を閉じたときの戻り先を、受付と同じ範囲の判定で決める（§1.947）
+
+- 正本は [★固定中に全画面を閉じたときの戻り先](star-lock-close-return-947-plan.md)。利用者の報告: ★固定の一覧から開いた PDF を、
+  「ページを直接開く」ON で全画面の Esc や × で閉じると、範囲外の警告が出て閉じられない。
+- 触れた範囲 (製品コード):
+  - `src/app/close_return.rs`: 閉じる戻り先の決定 `resolve_close_return_navigation` を、型付きの `CloseReturnTarget`
+    (`Navigation` / `PinnedList { anchor }`) を返す形にした。決めた行き先を受付 (`snapshot_scope_allows_open`) が★固定の範囲として
+    断るなら `PinnedList` にする。Terminal の凍結 (`transfer_terminal_close_return`) と消化 (`take_close_return_navigation`) をこれに合わせた。
+    `transfer_terminal_close_return` の main 判定・呼ばれる順序は変えていない。
+  - `src/app/snapshot_ops.rs`・`src/snapshot.rs`・`src/app/startup_ops.rs`: 固定の一覧への差し替えで、起点の `archive_source_override` を戻す。
+    anchor の世代が今の★固定と一致するときだけ差し替える。
+  - `src/app.rs`: `rating_view_parent_nav` を純粋な計画と実行に分けた (挙動は同じ)。
+  - `src/app/gamepad_input.rs`: テスト用の読み取り関数だけ。
+- 判断の理由: 閉じる要求の入口 (Esc・Enter・右クリック・ゲームパッド・viewport の OS の閉じる・native 動画・連動した F12 の静止画の窓) は、
+  どれも同じ resolver で戻り先を決める。直したのは resolver が作る戻り先の種類と、その消化だけ。detached の述語、viewport の生成・退役、
+  context の mount / swap は変えていない。連動した窓の × は、既存の keep-alive の後始末と viewport の退役をそのまま通る。
+  独立の窓 (main 以外の context) は今までどおり戻り先を持たない。App の bool / Option のフラグ、時間窓、retry、guard は足していない。
+- 合意: 設計担当 ClaudeCode と独立レビュー (GPT-6.1 Sol / xhigh) の双方が、これが症状パッチではなく構造的な修正であることに合意した。
+  - 設計レビュー (1・2 回目、`5a2df0ad2`・`6e028b750`):「Detached claim: AGREE — 共通の帰路所有境界で遷移先と固定範囲を整合させる
+    構造的修正です。detached の述語や viewport 経路への症状依存の分岐追加ではなく、既存 teardown を利用する方針も維持されています。」
+  - 実装レビュー (実装者とは別の会話、`e2187fd22`、ACCEPT):「Detached claim: AGREE — 戻り先の生成境界で受付との不整合を解消する
+    構造的修正です。新しい App フラグや症状回避 guard を追加せず、既存の context 所有・viewport 退役経路を使っています。」

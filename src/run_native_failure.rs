@@ -165,6 +165,15 @@ impl ExitEffects for NativeExit {
 pub struct PreparedRunExit {
     result: eframe::Result,
     notification: Option<String>,
+    #[cfg(all(windows, feature = "test-script"))]
+    disposition: MainExitDisposition,
+}
+
+#[cfg(all(windows, feature = "test-script"))]
+#[derive(Clone, Copy)]
+enum MainExitDisposition {
+    ReturnResult,
+    ScriptedNativeError,
 }
 
 impl PreparedRunExit {
@@ -172,6 +181,8 @@ impl PreparedRunExit {
         Self {
             result,
             notification: None,
+            #[cfg(all(windows, feature = "test-script"))]
+            disposition: MainExitDisposition::ReturnResult,
         }
     }
 }
@@ -183,12 +194,21 @@ pub(crate) fn finish_at_main(
     mut effects: impl ExitEffects,
     save_terminal: impl FnOnce(bool, std::time::Instant),
 ) -> eframe::Result {
-    finish_at_main_until(
+    #[cfg(all(windows, feature = "test-script"))]
+    let disposition = prepared.disposition;
+    let result = finish_at_main_until(
         prepared,
         &mut effects,
         save_terminal,
         crate::shutdown_deadline(),
-    )
+    );
+    // Keep the existing main-boundary terminal, flush and GUI-diagnostic save
+    // ahead of process exit. Scripted errors already suppress the dialog.
+    #[cfg(all(windows, feature = "test-script"))]
+    if matches!(disposition, MainExitDisposition::ScriptedNativeError) {
+        crate::test_script::exit_after_run_native_error();
+    }
+    result
 }
 
 fn finish_at_main_until(
@@ -238,11 +258,19 @@ pub(crate) fn finish_run_native(
         report
     });
     cleanup();
+    #[cfg(all(windows, feature = "test-script"))]
+    let disposition = if scripted_run && result.is_err() {
+        MainExitDisposition::ScriptedNativeError
+    } else {
+        MainExitDisposition::ReturnResult
+    };
     PreparedRunExit {
         result,
         notification: report
             .filter(|_| !scripted_run)
             .map(|report| report.dialog_body),
+        #[cfg(all(windows, feature = "test-script"))]
+        disposition,
     }
 }
 
@@ -554,6 +582,48 @@ mod tests {
     }
 
     #[test]
+    fn main_boundary_returns_regular_results_without_scripted_exit() {
+        for (scripted, failed) in [(false, false), (false, true), (true, false)] {
+            let events = RefCell::new(Vec::new());
+            let prepared = super::finish_run_native(
+                if failed {
+                    Err(eframe::Error::AppCreation(Box::new(std::io::Error::other(
+                        "injected failure",
+                    ))))
+                } else {
+                    Ok(())
+                },
+                scripted,
+                Path::new("relative-data"),
+                || cleanup(&events),
+                FakeExit(&events),
+            );
+            let saved = std::cell::Cell::new(false);
+            let result = super::finish_at_main(prepared, FakeExit(&events), |ok, _| {
+                assert_eq!(ok, !failed);
+                assert_eq!(events.borrow().last().unwrap(), "flushed");
+                saved.set(true);
+            });
+            assert_eq!(result.is_err(), failed);
+            assert!(saved.get());
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|event| event.as_str() == "show")
+                    .count(),
+                usize::from(failed)
+            );
+        }
+        let events = RefCell::new(Vec::new());
+        let early = PreparedRunExit::from_result(Err(eframe::Error::AppCreation(Box::new(
+            std::io::Error::other("injected failure"),
+        ))));
+        assert!(super::finish_at_main(early, FakeExit(&events), |_, _| {}).is_err());
+        assert_eq!(*events.borrow(), ["terminal:Error", "flushed"]);
+    }
+
+    #[test]
     fn returned_error_is_persisted_before_a_slow_notification() {
         use crate::previous_run_diagnostics::{GuiRunDiagnostics, GuiRunOutcome, test_support};
         use std::cell::Cell;
@@ -657,6 +727,8 @@ mod tests {
                 "fixture",
             )))),
             notification: Some("fixture".into()),
+            #[cfg(all(windows, feature = "test-script"))]
+            disposition: MainExitDisposition::ReturnResult,
         };
         assert!(
             finish_at_main_until(

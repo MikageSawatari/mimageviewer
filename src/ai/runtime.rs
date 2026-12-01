@@ -22,13 +22,23 @@ use std::collections::{HashMap, VecDeque};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Instant, SystemTime};
 
 use ort::session::Session;
 
 use super::{AiBackend, AiError, ModelKind};
 use crate::previous_run_diagnostics::checkpoint::{ActivityLease, CheckpointPublisher};
+
+#[path = "directml.rs"]
+mod directml;
+
+#[path = "model_sessions.rs"]
+mod model_sessions;
+use model_sessions::ModelSessions;
+
+#[path = "ort_logging.rs"]
+pub(crate) mod ort_logging;
 
 /// GUI process 全体の DirectML runtime 初期化を一度だけ所有する。
 ///
@@ -325,9 +335,14 @@ fn build_ort_environment(
     if let Some(logger) = ORT_DIAGNOSTIC_LOGGER.get() {
         builder = builder.with_logger(Arc::clone(logger));
     }
+    if ORT_DIAGNOSTIC_LOGGER.get().is_none() {
+        builder = builder.with_logger(ort_logging::logger());
+    }
     let environment = builder.build()?;
     if ORT_DIAGNOSTIC_LOGGER.get().is_some() {
         environment.set_log_level(ort::logging::LogLevel::Verbose);
+    } else {
+        environment.set_log_level(ort::logging::LogLevel::Warning);
     }
     Ok(environment)
 }
@@ -681,6 +696,23 @@ impl ModelSession {
     }
 }
 
+/// A request pin; a weak cache reference avoids extending runtime/session lifetime.
+/// Drop only after returning from any session callback (the same mutex is used).
+#[must_use = "retain the model lease until the request finishes"]
+pub struct ModelLease {
+    sessions: Weak<Mutex<ModelSessions<ModelSession>>>,
+    kind: ModelKind,
+}
+
+impl Drop for ModelLease {
+    fn drop(&mut self) {
+        if let Some(sessions) = self.sessions.upgrade() {
+            let mut sessions = sessions.lock().unwrap_or_else(|error| error.into_inner());
+            sessions.release(self.kind);
+        }
+    }
+}
+
 /// ONNX Runtime ラッパー。
 /// アプリ全体で 1 つだけ作成し、`Arc<AiRuntime>` で共有する。
 ///
@@ -696,7 +728,7 @@ impl ModelSession {
 pub struct AiRuntime {
     /// ModelKind → Session のキャッシュ (DirectML ローカルセッション)。
     /// Session::run() は &mut self なので Mutex が必要。
-    sessions: Mutex<HashMap<ModelKind, ModelSession>>,
+    sessions: Arc<Mutex<ModelSessions<ModelSession>>>,
     external_sessions: Mutex<ExternalModelCache<Session>>,
     /// 現プロセスで実際にロードされたバックエンド情報。
     backend: ActiveBackend,
@@ -710,7 +742,7 @@ impl AiRuntime {
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
         Self {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Arc::new(Mutex::new(ModelSessions::new())),
             external_sessions: Mutex::new(ExternalModelCache::new()),
             backend: ActiveBackend {
                 requested: AiBackend::DirectMl,
@@ -748,6 +780,24 @@ impl AiRuntime {
         (runtime, sources)
     }
 
+    #[cfg(test)]
+    pub(crate) fn empty_with_lifecycle_for_test(
+        owner: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
+    ) -> Self {
+        let mut runtime = Self::empty_for_test();
+        runtime.trt_worker_lifecycle = owner;
+        runtime
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_cpu_session_for_test(&self, kind: ModelKind, session: Session) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions
+            .acquire_with(kind, || Ok::<_, AiError>(ModelSession::new(session)))
+            .unwrap();
+        sessions.release(kind);
+    }
+
     /// CPU session supplied by an isolated test's directly loaded vendor ORT.
     /// Reuse the production cache entry construction without touching data_dir,
     /// DLL extraction, ORT_INIT, or any GPU provider.
@@ -756,11 +806,7 @@ impl AiRuntime {
         let mut runtime = Self::empty_for_test();
         runtime.backend.requested = AiBackend::Cpu;
         runtime.backend.effective = AiBackend::Cpu;
-        runtime
-            .sessions
-            .get_mut()
-            .unwrap()
-            .insert(kind, ModelSession::new(session));
+        runtime.insert_cpu_session_for_test(kind, session);
         runtime
     }
 
@@ -807,7 +853,7 @@ impl AiRuntime {
     ) -> Result<Self, AiError> {
         let active = ensure_ort_initialized(backend)?;
         Ok(AiRuntime {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Arc::new(Mutex::new(ModelSessions::new())),
             external_sessions: Mutex::new(ExternalModelCache::new()),
             backend: active.backend.clone(),
             trt_worker_lifecycle,
@@ -843,8 +889,10 @@ impl AiRuntime {
         &self,
         kind: ModelKind,
         source: Option<&super::trt_model_source::TrtModelSource>,
-    ) -> super::trt_worker_lifecycle::TrtInferenceRoute {
-        self.trt_worker_lifecycle.route_or_begin(kind, source)
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::trt_worker_lifecycle::TrtInferenceRoute, AiError> {
+        self.trt_worker_lifecycle
+            .request_route(kind, source, cancel)
     }
 
     /// 指定モデルのセッションがロード済みか確認する。
@@ -859,7 +907,7 @@ impl AiRuntime {
     }
 
     /// モデルファイルからセッションをロードしてキャッシュする。
-    /// すでにロード済みの場合は何もしない。
+    /// すでにロード済みの場合は何もしない。白黒漫画モデルは acquire_model を使う。
     pub fn load_model(&self, kind: ModelKind, model_path: &Path) -> Result<(), AiError> {
         self.load_model_inner(kind, model_path, false)
     }
@@ -867,12 +915,12 @@ impl AiRuntime {
     /// Explicit in-process TensorRT diagnostic/build session. Normal load_model
     /// retains MangaJaNai's DirectML route. Unload an existing kind before use:
     /// a kind-only cache hit must never silently reuse a different provider/path.
-    pub fn load_model_with_trt_engine_dir(
+    pub fn acquire_model_with_trt_engine_dir(
         &self,
         kind: ModelKind,
         model_path: &Path,
         engine_dir: &Path,
-    ) -> Result<(), AiError> {
+    ) -> Result<ModelLease, AiError> {
         if self.backend.effective != AiBackend::TensorRt {
             return Err(AiError::Ort(
                 "Explicit TRT engine directory requires an effective TensorRT backend".into(),
@@ -884,12 +932,13 @@ impl AiRuntime {
                 "Unload {kind:?} before selecting an explicit TRT engine directory"
             )));
         }
-        std::fs::create_dir_all(engine_dir).map_err(AiError::Io)?;
-        let session = self.create_session_with_providers(model_path, |builder| {
-            self.register_tensorrt_eps_with_cache_dir(builder, kind, engine_dir)
-        })?;
-        sessions.insert(kind, ModelSession::new(session));
-        Ok(())
+        self.acquire_model_locked(&mut sessions, kind, || {
+            std::fs::create_dir_all(engine_dir).map_err(AiError::Io)?;
+            self.create_session_with_providers(model_path, |builder| {
+                self.register_tensorrt_eps_with_cache_dir(builder, kind, engine_dir)
+            })
+            .map(ModelSession::new)
+        })
     }
 
     /// CPU 専用でモデルをロードする（DirectML 非互換モデル用）。
@@ -903,16 +952,91 @@ impl AiRuntime {
         model_path: &Path,
         force_cpu: bool,
     ) -> Result<(), AiError> {
+        if kind.is_mangajanai() {
+            return Err(AiError::ImageProcessing(
+                "MangaJaNai requires acquire_model and a request-owned lease".into(),
+            ));
+        }
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "load_model",
         );
         let mut sessions = self.sessions.lock().unwrap();
         wait.acquired();
-        if sessions.contains_key(&kind) {
-            return Ok(());
-        }
+        sessions.load_unleased_with(kind, || {
+            self.create_model_session(kind, model_path, force_cpu)
+        })
+    }
 
+    /// Acquire before the first tile and retain through blend/finalization.
+    /// Never drop a lease from inside with_session/with_typed_session.
+    pub fn acquire_model(&self, kind: ModelKind, model_path: &Path) -> Result<ModelLease, AiError> {
+        self.acquire_model_with(kind, || self.create_model_session(kind, model_path, false))
+    }
+
+    fn acquire_model_with(
+        &self,
+        kind: ModelKind,
+        create: impl FnOnce() -> Result<ModelSession, AiError>,
+    ) -> Result<ModelLease, AiError> {
+        let wait = crate::perf::close_nav::Wait::new(
+            crate::perf::close_nav::WaitSite::AiSessions,
+            "acquire_model",
+        );
+        let mut sessions = self.sessions.lock().unwrap();
+        wait.acquired();
+        self.acquire_model_locked(&mut sessions, kind, create)
+    }
+
+    fn acquire_model_locked(
+        &self,
+        sessions: &mut ModelSessions<ModelSession>,
+        kind: ModelKind,
+        create: impl FnOnce() -> Result<ModelSession, AiError>,
+    ) -> Result<ModelLease, AiError> {
+        sessions.acquire_with(kind, create)?;
+        Ok(ModelLease {
+            sessions: if kind.is_mangajanai() {
+                Arc::downgrade(&self.sessions)
+            } else {
+                Weak::new()
+            },
+            kind,
+        })
+    }
+
+    /// Worker commands are serialized; pin the loaded session for one infer command.
+    pub(crate) fn acquire_loaded_model(&self, kind: ModelKind) -> Result<ModelLease, AiError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if !sessions.contains_key(&kind) {
+            return Err(AiError::ModelNotFound(kind));
+        }
+        self.acquire_model_locked(&mut sessions, kind, || Err(AiError::ModelNotFound(kind)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acquire_model_with_for_test(
+        &self,
+        kind: ModelKind,
+        create: impl FnOnce() -> Result<Session, AiError>,
+    ) -> Result<ModelLease, AiError> {
+        self.acquire_model_with(kind, || create().map(ModelSession::new))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn model_lease_count_for_test(&self, kind: ModelKind) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .lease_count(kind)
+    }
+
+    fn create_model_session(
+        &self,
+        kind: ModelKind,
+        model_path: &Path,
+        force_cpu: bool,
+    ) -> Result<ModelSession, AiError> {
         let backend_label = if force_cpu {
             "CPU (forced)"
         } else {
@@ -932,8 +1056,7 @@ impl AiRuntime {
         let session = self.create_session(model_path, force_cpu, Some(kind))?;
 
         crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
-        sessions.insert(kind, ModelSession::new(session));
-        Ok(())
+        Ok(ModelSession::new(session))
     }
 
     /// Share optimization, provider registration and loading with fixed models.
@@ -944,17 +1067,19 @@ impl AiRuntime {
         force_cpu: bool,
         kind: Option<ModelKind>,
     ) -> Result<Session, AiError> {
-        self.create_session_with_providers(model_path, |builder| {
-            if force_cpu {
-                return builder;
-            }
-            match kind {
-                Some(kind) => self.register_eps(builder, kind),
-                None => match self.backend.effective {
-                    AiBackend::DirectMl | AiBackend::TensorRt => self.register_directml_ep(builder),
-                    AiBackend::Cpu => builder,
-                },
-            }
+        let initialized = ensure_ort_initialized(self.backend.effective)?;
+        let use_directml = !force_cpu
+            && match self.backend.effective {
+                AiBackend::DirectMl => true,
+                AiBackend::TensorRt => kind.is_none_or(ModelKind::is_mangajanai),
+                AiBackend::Cpu => false,
+            };
+        if use_directml || force_cpu || self.backend.effective == AiBackend::Cpu {
+            return directml::create_session(&initialized.environment, model_path, use_directml);
+        }
+        self.create_session_with_providers(model_path, |builder| match kind {
+            Some(kind) => self.register_tensorrt_eps(builder, kind),
+            None => builder,
         })
     }
 
@@ -966,21 +1091,7 @@ impl AiRuntime {
         ) -> ort::session::builder::SessionBuilder,
     ) -> Result<Session, AiError> {
         let initialized = ensure_ort_initialized(self.backend.effective)?;
-        let mut builder = Session::builder(&initialized.environment)
-            .map_err(|e| AiError::ort_status(&e, format!("Session::builder: {e}")))?;
-        builder = builder
-            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
-            .map_err(|e| AiError::ort_status(&e, format!("optimization_level: {e}")))?;
-        builder = builder
-            .with_intra_threads(4)
-            .map_err(|e| AiError::ort_status(&e, format!("intra_threads: {e}")))?;
-        if ORT_DIAGNOSTIC_LOGGER.get().is_some() {
-            builder = builder
-                .with_log_level(ort::logging::LogLevel::Verbose)
-                .map_err(|e| AiError::ort_status(&e, format!("log_level: {e}")))?
-                .with_log_verbosity(1)
-                .map_err(|e| AiError::ort_status(&e, format!("log_verbosity: {e}")))?;
-        }
+        let builder = directml::session_builder(&initialized.environment)?;
         let mut builder = register(builder);
         builder.commit_from_file(model_path).map_err(|e| {
             AiError::ort_status(&e, format!("Failed to load {}: {e}", model_path.display()))
@@ -1031,38 +1142,6 @@ impl AiRuntime {
         })?;
         drop(prepare);
         f(session)
-    }
-
-    /// 現在のバックエンドに応じて EP を登録する。失敗時は CPU フォールバック。
-    fn register_eps(
-        &self,
-        builder: ort::session::builder::SessionBuilder,
-        kind: ModelKind,
-    ) -> ort::session::builder::SessionBuilder {
-        match self.backend.effective {
-            AiBackend::DirectMl => self.register_directml_ep(builder),
-            AiBackend::TensorRt if kind.is_mangajanai() => self.register_directml_ep(builder),
-            AiBackend::TensorRt => self.register_tensorrt_eps(builder, kind),
-            AiBackend::Cpu => builder, // EP 未登録 = CPU
-        }
-    }
-
-    fn register_directml_ep(
-        &self,
-        builder: ort::session::builder::SessionBuilder,
-    ) -> ort::session::builder::SessionBuilder {
-        #[cfg(test)]
-        crate::test_gpu_group::assert_gpu_test_group();
-        match builder.with_execution_providers([ort::ep::DirectML::default().build()]) {
-            Ok(b) => b,
-            Err(e) => {
-                crate::logger::log(format!(
-                    "[AI] DirectML EP registration failed, falling back to CPU: {}",
-                    e
-                ));
-                e.recover()
-            }
-        }
     }
 
     /// TensorRT + CUDA EP を登録する。
@@ -1214,6 +1293,23 @@ unsafe impl Sync for AiRuntime {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mangajanai_unleased_load_is_rejected_before_session_creation() {
+        let runtime = AiRuntime::empty_for_test();
+        let kind = ModelKind::UpscaleMangaJaNai2x1200p;
+        let path = Path::new("must-not-load-unleased.onnx");
+        assert!(matches!(
+            runtime.load_model(kind, path),
+            Err(AiError::ImageProcessing(_))
+        ));
+        assert!(matches!(
+            runtime.load_model_cpu(kind, path),
+            Err(AiError::ImageProcessing(_))
+        ));
+        assert!(!runtime.is_loaded(kind));
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn fake_runtime() -> AiRuntime {
@@ -1228,12 +1324,13 @@ mod tests {
             let mut runtime = fake_runtime();
             runtime.backend.effective = backend;
             let error = runtime
-                .load_model_with_trt_engine_dir(
+                .acquire_model_with_trt_engine_dir(
                     ModelKind::UpscaleMangaJaNai2x1200p,
                     &temp.path().join("missing.onnx"),
                     &engine_dir,
                 )
-                .unwrap_err();
+                .err()
+                .unwrap();
             assert!(error.to_string().contains("effective TensorRT backend"));
             assert!(!engine_dir.exists());
             assert!(!runtime.is_loaded(ModelKind::UpscaleMangaJaNai2x1200p));

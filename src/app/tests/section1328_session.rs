@@ -467,12 +467,15 @@ fn section1328_session_reading_deep_zip_parent_does_not_return_to_history() {
     session1328_settle(&mut app);
     assert!(app.grid_item_input_allowed());
     assert!(app.reading_history_back_nav().is_none());
-    let (close_nav, _) = app
+    let close_target = app
         .resolve_close_return_navigation()
         .expect("existing physical close target");
     assert!(matches!(
-        close_nav,
-        crate::ui_main::AddressBarNav::Direct(_, _)
+        close_target,
+        crate::app::close_return::CloseReturnTarget::Navigation {
+            nav: crate::ui_main::AddressBarNav::Direct(_, _),
+            ..
+        }
     ));
     let ctx = egui::Context::default();
     assert!(session1328_key_nav(&mut app, &ctx, egui::Key::Backspace).is_none());

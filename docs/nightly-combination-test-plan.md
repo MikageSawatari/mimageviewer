@@ -41,13 +41,16 @@ viewport テスト (第 1 層)・承認つき実アプリ smoke (第 2 層、[ui
 | --- | --- | --- | --- |
 | 2026-11-07 | `C:\miv-sandbox\v500.ps1`: ホストのスクリプトが `.wsb` を起動 → Sandbox 内の LogonCommand がインストール・`explorer.exe` 経由で起動・process 列挙で監視・画面保存・ログ回収 → ホストへ結果を戻す | 人の操作なしで完走 (約 5 分半) | サブ PC 担当 (スクリプト出力) |
 | 2026-11-08 | `C:\miv-sandbox\probe\`: LogonCommand から直接起動した PowerShell が、SendInput で**WinForms のフォーム**へクリックと文字入力。1 回目は Sandbox 窓を表示、2 回目はホストのスクリプトが窓を最小化 | 両方で入力が届いた。最小化中の画面保存も正常 (黒画面ではない)。約 50 秒 | サブ PC 担当 (スクリプト出力)、メイン PC の ClaudeCode が保存 PNG を確認 |
+| 2026-11-08 | S0 キット (`scripts/combo/s0/`、ビルド 423c00109、vGPU Disable): ok / fail / env / timeout / crash の 5 ケース | 5 ケースとも期待どおりの判定 (§12 の S0 結果)。約 2 分半 | サブ PC 担当 (スクリプト出力、結果フォルダ) |
+| 2026-11-08 | 同じキットを vGPU Enable で 2 回 | 2 回とも、mIV の起動の約 6 秒後に Sandbox の VM ごと落ちた (§4.6) | サブ PC 担当 (スクリプト出力・ホストの WER 記録・利用者が共有したエラーダイアログ) |
 
 この 2 件から言えること (範囲はこれだけ):
 
 - Sandbox 内の LogonCommand は**管理者として**動く (11-08 の画面保存で窓の題が `Administrator: Windows PowerShell`)。
 - LogonCommand から直接起動した process では、入力 desktop は `Default`、WinForms の窓が前面になり、
   SendInput のクリックと文字入力が届いた。ホストの Sandbox 窓が最小化されていても続いた。
-- **mIV 自体**の前面取得・targeted action・非昇格での入力成立は、まだ確かめていない (S0)。
+- mIV 自体は、vGPU Disable の Sandbox 内で `--test-script` を完走し、前面を取り、targeted action が通った
+  (S0、サブ PC 担当の結果フォルダから)。runner と mIV は**昇格したまま**動いている (§5.2)。
 
 ### 2.3 mIV 側の自動操作の仕組み (コードから)
 
@@ -56,12 +59,24 @@ viewport テスト (第 1 層)・承認つき実アプリ smoke (第 2 層、[ui
 - 起動: `--test-script <file.rhai> --test-evidence-dir <dir> --data-dir <dir>` と、開く場所の位置引数。
   `--settings-override <json>` で `Settings` の直列化済み項目を深い merge で上書きできる
   (allow-list なし、存在しない項目は exit 2)。単一起動の確認と常駐 listener は script 実行時に省かれる。
-- 結果: exit code (0 成功 / 1 script 失敗・`wait_until` timeout / 2 環境失敗)、`logs/mimageviewer.log` の
+- 結果: exit code (0 成功 / 1 script 失敗・`wait_until` timeout / 2 環境失敗)、終了の正本
+  `<--test-evidence-dir>/exit-record.json`、補助として `logs/mimageviewer.log` の
   `[test-script] finished` 行と `shutdown path=run-native-return` / `shutdown path=forced-watchdog` 行。
   **終了 watchdog は、終了処理が固まって強制終了したときも確定済みの script 結果を exit code にする**
   ([src/test_script.rs:5018](../src/test_script.rs))。exit code だけでは正常終了と区別できない。
-  さらに正常終了の `shutdown path=run-native-return` 行は、`finish_logs()` で logger の受け付けを閉じた**後**に
-  書かれる ([src/lib.rs:2228](../src/lib.rs)) ので、今のコードでは保存されない。終了の証跡は S1a で直す (§12)。
+  S1a では正常終了の補助ログを `finish_logs()` より前へ移し、正常終了 (`run-native-return`)・`run_native` の
+  Err (`run-native-error`)・watchdog 強制終了 (`forced-watchdog`)・watchdog の spawn 失敗 (`watchdog-spawn-failed`)
+  の各 `process::exit` 直前に、logger を介さず同期で終了記録を書く。schema 1 の記録は
+  `schema`・`path`・`exit_code`・`finished_kind` (未確定なら null)・`trigger`・`pid`・`written_at_utc`
+  (RFC 3339 UTC) を持つ。process 内の atomic と、一時ファイルから上書きしない原子的 rename で先勝ちにする。
+  終了専用の owner は保存から `process::exit` までを覆い、競合する終了経路が先行する保存を中断しない。
+  保存先は既存の screenshot evidence と同じ layout・reparse 検査を通した canonical directory だけを保持する。
+  scripted run の Err は、既存の失敗記録・cleanup と main 境界の terminal・ログ終了・GUI 診断保存を終えてから
+  同じ終了 owner へ渡す。script outcome code が 1 / 2 なら維持し、成功 (0) または未確定なら exit 2。
+  終了コードだけを見る既存 runner にも失敗を伝えるためで、script の結果は書き換えず、成功後の Err は
+  `finished_kind=Success` を残す。`run-native-error` の `trigger` は null、未確定の `finished_kind` も null とする。
+  不許可の evidence dir には書かず exit 2 で終わる。
+  書き込み失敗時は再試行せず元の exit code で終わり、欠落を成功にはしない。通常ビルドには適用しない。
 - 操作語彙: `tap_key` / `hold_key`、`run_action(<KeyAction ini 名>)`、`click_widget` などの widget 操作、
   `select_root` / `select_window`、`root_history_input`、smoke 操作、native 動画の実マウス入力、clipboard 系。
   観測は `snapshot()` と `wait_until(述語, timeout)`。
@@ -172,9 +187,22 @@ ZIP、PDF、RAR/CBR、sidecar つきフォルダ、画像だけのフォルダ�
 
 ### 4.6 GPU の有無
 
-`.wsb` の `vGPU Enable/Disable` を batch 単位の軸にする。Disable は WARP (ソフトウェア描画) になり、
-GPU の弱い環境に近い。描画が遅いので、期限は GPU 無しの batch だけ長くする。解像度・DPI・メモリは
-`.wsb` と Sandbox の既定で固定し、`machine.txt` に記録する。
+**v1 は vGPU Disable だけで回す** (2026-11-08 の S0 の結果による)。Disable は WARP (ソフトウェア描画) になり、
+GPU の弱い環境に近い。解像度・DPI・メモリは `.wsb` と Sandbox の既定で固定し、`machine.txt` に記録する。
+
+vGPU Enable では、サブ PC で 2 回とも、mIV の起動の約 6 秒後に Sandbox の VM ごと落ちた。ホストの WER 記録
+(Application id 1001、ContainerCrashDump) の引数は 2 回とも P1=0x3B (SYSTEM_SERVICE_EXCEPTION)・
+P2=0xC0000005・P3=0xFFFFF80681FD3152 で、Sandbox 内の Windows のカーネルのアクセス違反と読める
+(サブ PC 担当が WER 記録から読んだもの。dump は残っておらず、解析していない)。ホストのダイアログは
+「仮想マシンまたはコンテナーが予期せず終了しました。(0x80370106)」(利用者が共有したスクリーンショット)。
+
+- これは Sandbox 内のカーネル側 (GPU の準仮想化) の停止で、mIV の process の crash ではない。利用者の通常の
+  環境 (実 GPU) の不具合を示すものではないので、mIV 側の不具合としては扱わない。
+- GPU が有る経路の試験は v1 では行わない。必要になったら、GPU を割り当てた Hyper-V VM など別の器を S4 で
+  検討する (Sandbox の vGPU は使わない)。
+- 夜間に誤って Enable で回すと、毎回 batch が VM 停止で終わり痕跡も残らない。結果フォルダ名に vGPU の設定を
+  入れ、ホスト側は VM の停止を `SANDBOX GONE`、WER の guest crash を `GUEST KERNEL CRASH` と報告する
+  (S0 キットで実装済み。夜間の実行器にも引き継ぐ)。
 
 ## 5. 実行器
 
@@ -195,8 +223,11 @@ GPU の弱い環境に近い。描画が遅いので、期限は GPU 無しの b
 - LogonCommand (管理者) が行うのは次の 2 つだけ。
   1. WER LocalDumps を、**実際に起動する basename `mimageviewer.exe`** について設定する。保存先は guest 内の
      固定フォルダとし、非昇格の process が書ける ACL を付ける。DumpType・DumpCount も決める。
-  2. runner を昇格なしで起動する。方法 (`explorer.exe` 経由か、制限 token での起動か) は S0 で実際の
-     token の昇格状態・integrity level を記録して決める。
+  2. runner を起動する。S0 では `explorer.exe` 経由で起動したが、runner は**昇格したまま**だった
+     (`IsInRole(Administrator)=True`。Sandbox の利用者 `WDAGUtilityAccount` は分割 token を持たないと読める)。
+     v1 はこの状態を受け入れ、mIV も昇格した process として試す。実際の利用者 (通常は非昇格) との違いは
+     UIPI・ファイルの権限エラーの経路が試されない点で、昇格に依存しそうな不具合が出たときに、Sandbox 内に
+     標準利用者を作って起動する案を検討する (状態の組み合わせを増やさないため、v1 では作らない)。
 - runner は mIV を**自分で直接起動**し、その process handle から exit code を取る (explorer の終了値は使わない)。
 - 実 PC で誤って動かさないための境界は、固定の使い捨て path・ビルドの manifest と hash の照合・
   reparse point の拒否とする。利用者名 `WDAGUtilityAccount` とキットの印の確認は補助にする。
@@ -241,6 +272,9 @@ revision の契約は次に限る (S2a の設計レビューの条件):
   (どの resource を、どの状態から作ったか) で判定する。既存の描画証拠の考え方
   ([src/test_script.rs](../src/test_script.rs) の paint provenance) と同じく、出所を現在の状態から逆算しない。
 - 古い合成画像・凍結した描画を再利用したときに、それへ新しい revision を付け直してはならない。
+- v1 (S2a) は描画の幾何 (zoom・fit・回転の配置) が要求どおりかを比べない。確かめるのは「操作の後に、表示面で
+  最終的に選ばれた現在のページの内容 (またはそのエラー表示) を描いた」ことまで
+  ([nightly-s2a-observation-design.md](nightly-s2a-observation-design.md) §3.4・§3.5)。幾何の比較は S4 で足す。
 
 ### 6.2 不変条件 (script 内、各 step の完了の待ちの後)
 
@@ -261,13 +295,35 @@ revision の契約は次に限る (S2a の設計レビューの条件):
 | --- | --- | --- |
 | 1 | 異常終了 | WER dump がある、または exit code が 0 / 1 / 2 以外 (例 `0xC0000005`)。exit code の原値を保存する。dump が採れていなくても、この行に入る |
 | 2 | 失敗 | 新しい panic 記録、`UI THREAD HANG suspected`、外部 timeout による kill、exit 1 |
-| 3 | 終了処理の固まり | script は成功したが、終了の証跡が強制終了 (`forced-watchdog`) を示す。script の成否とは別の欄に記録する |
+| 3 | 終了処理の固まり | 1・2 に当たらず、終了の証跡が強制終了 (`forced-watchdog`) を示す (script が成功・環境失敗・未確定のいずれでも)。script の成否は理由に残し、別の欄に記録する |
 | 4 | 環境失敗 | exit 2、または 1〜3 に当たらず終了の証跡が欠けている。不具合とは別に数え、率が高ければ実行器の不調として報告する |
 | 5 | 成功 | 1〜4 のどれにも当たらず、`finished kind=Success`・exit 0・正常終了の証跡の 3 つがそろう |
 
 この順序は既存の ReleaseChecks の判定 ([Support.ps1](../scripts/ui-smoke/release-checks/Support.ps1)) と同じ考え方
 (診断上の失敗を成功より優先し、証跡の欠落で既知の異常を環境失敗へ書き換えない)。判定器は非対話のテストで、
 各行と行どうしが重なる組み合わせ (例: 成功の 3 条件と新しい panic 記録が同時にある) を確かめる。
+
+S1a の判定器は [scripts/combo/Judge.ps1](../scripts/combo/Judge.ps1)。dot-source 後、試行ごとに新しく作った
+data / evidence / dump の各 directory と、原の exit code・runner による kill の有無を `Get-ComboRunFacts`
+へ渡し、返された facts を `Get-ComboVerdict -Facts` で判定する。結果は `Verdict`・`Reasons` (配列)・`ExitCode`。
+runner の timeout kill の終了コードは native crash の根拠から除く (dump があれば Crash が優先)。
+終了記録の欠落・不正 JSON / schema・想定外の path、成功条件の不一致は、上位の異常が無ければ Environment。
+記録内の `finished_kind=Success`・exit 0・`run-native-return` の組を成功条件に使う。
+`run-native-error` は有効な終了 path だが成功にはしない。上位の Crash / Failure に該当しなければ Environment。
+panic は [共通 parser](../scripts/panic-log-functions.ps1) で `.bak` と本体を読み、既知も Failure、`fixed` の再発は
+理由に regression と記録する。使い捨て data 前提なので、既存 profile の過去ログを渡してはならない。
+非対話の確認は `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\combo\test-judge.ps1`。
+
+S1a で分かった実行上の制約 (コードから):
+
+- evidence の保存先 (`--test-evidence-dir`) は、**ビルド時のリポジトリの path** (`CARGO_MANIFEST_DIR`) の
+  `target\ui-smoke-runs\<run>` 直下、または release-check の `target\ui-smoke\runs\<run>\<case>` に限られる
+  ([src/test_script/evidence_path.rs](../src/test_script/evidence_path.rs))。外れると screenshot も終了記録も書かれない。
+  Sandbox 内にはそのリポジトリが無いので、runner は Sandbox 内に同じ path (例 `C:\home\mimageviewer\target\ui-smoke-runs\`)
+  を作って使う。Sandbox は使い捨てなので、この path を作ることに害はない。
+- `run_native` の Err が `main` の返す Err で exit 1 になる S1a の取りこぼしは、`run-native-error` 経路で修正する。
+  runner start 失敗・native init の Err・evidence dir 検査拒否を、実アプリを起動しない子プロセス回帰で検査する。
+  `run_native` より前の RuntimePin / CLI 等の早期終了は、この終了記録の対象外のまま。
 
 - `panic.log` の既知のもの (`docs/panic-acknowledged.tsv`) も成功には読み替えない。「既知」として分けて数え、
   修正済み (`fixed`) の記録が再び出たら退行として扱う。
@@ -378,6 +434,89 @@ S0 の確認項目:
 6. runner が Sandbox の外では起動を拒否するか (固定 path・manifest・reparse の検査)
 7. 共有フォルダでの受け渡し (RDP 無し)
 
+#### S0 の結果 (2026-11-08、サブ PC、ビルド 423c00109 + キット 0b6541e94)
+
+観測者はすべてサブ PC 担当 (スクリプト出力と、メイン PC へ戻した結果フォルダ `C:\miv-sandbox\s0-kit\results\`)。
+時間枠の外だったので、サブ PC 担当が利用者に確認してから実行した。
+
+| 項目 | 結果 |
+| --- | --- |
+| 1 ロック・切断中の起動 | **未確認**。RDP 接続中に手でホストのスクリプトを起動しただけ。タスクスケジューラの登録は S1 で行う |
+| 2 token・desktop・前面 | runner と mIV は `WDAGUtilityAccount`、session 1、入力 desktop `Default`、昇格したまま (§5.2)。ok ケースで mIV の窓が起動 2 秒後に前面になり、targeted action (`select_root` の `target_mode=targeted`) が通った |
+| 3 完走と終了コード | vGPU Disable: ok → exit 0 / Success、fail → exit 1 / Failure、env (未知の設定キー) → exit 2 / Environment、timeout (45 秒で runner が kill) → Failure。いずれも期待どおり。vGPU Enable は VM ごと落ちた (§4.6) |
+| 4 正常終了と強制終了の区別 | 正常終了の `exit-record.json` (`path=run-native-return`・`finished_kind`) は ok と fail で残った。env は exit-record が無く (起動前の環境失敗)、判定器は Environment にした。終了 watchdog の強制終了 (`forced-watchdog`) は Sandbox では起こしておらず、S1a の子 process テストで確かめた範囲だけ |
+| 5 WER dump | 代役の `mimageviewer.exe` (アクセス違反で落ちる .NET の exe) で dump 1 個 (約 880 KB) が作られ、ネットワーク無効のまま mapped folder 経由でホストへ戻った。判定器は Crash |
+| 6 Sandbox の外での拒否 | **未確認** (コードの検査のみ。実 PC で runner を動かす試験はしない方針) |
+| 7 共有フォルダでの受け渡し | **未確認**。S0 は RDP のドライブ共有 (`\\tsclient\C`) で受け渡した。共有の作成 (`scripts/combo/setup-subpc-share.ps1`) は利用者がサブ PC で行う |
+
+S0 で直したこと: crash の代役のコンパイルで `/out:` が 2 つの引数に割れていた。VM ごと落ちた回に痕跡が
+残らなかったので、Sandbox 内の 2 秒おきの生存記録 (`heartbeat.txt`、mIV の応答の有無・ログの写し) と、
+ホスト側の VM 停止 (`vmmemWindowsSandbox` の消失) と WER の guest crash の報告を足した。
+なお ok ケースの終了間際に、runner を起動した `cmd.exe` の窓が前面になった。S1 では runner の窓を最小化で起動する。
+
+#### S1 の結果 (2026-11-08、サブ PC、キット 0007ee6cf + ビルド 423c00109)
+
+観測者はサブ PC 担当 (ホスト出力・report.txt・タスクの状態) と、メイン PC へ戻した結果フォルダ
+`C:\miv-sandbox\nightly-results\20261108-182629-796-Disable-38bf1ce4\` を ClaudeCode が読んだもの。
+時間枠の外の昼間に `-RunNow` で 1 回。実行とタスク登録は、サブ PC の利用者がそれぞれ了承した。
+
+- batch `completed`、ホストの exit 0、約 62 秒。試行 `multi-window-stills` は Success
+  (`exit-record.json` は `run-native-return`・`Success`、script のログは開始 0.6 秒から done 6.4 秒まで)。
+- 入力 desktop の preflight は一致 (thread・input・前面窓の desktop がすべて `Default`)。
+- `wsb.exe` はサブ PC にあり、`logon.txt` を見た後の `wsb list` で今回の ID を 1 つに確定し、後始末で
+  `wsb stop --id` を 1 回出した (exit 0)。実行後に `vmmemWindowsSandbox` と窓の process は残っていない。
+- mIV のログの警告は更新確認の DNS 失敗だけ (ネットワーク無効のため、想定どおり)。`native-exception.log` は
+  起動時の見出し行だけで、例外の記録は無い。
+- タスク `mIV Nightly S1` を登録 (毎日 01:05、Interactive、IgnoreNew、上限 5 時間 55 分)。
+
+夜間の実行 (タスク、人の操作なし。観測者はサブ PC 担当の Status・report.txt と、メイン PC へ戻した結果フォルダを
+ClaudeCode が読んだもの):
+
+| 回 | 結果フォルダ | 結果 |
+| --- | --- | --- |
+| 2026-11-09 01:05 | `20261109-010502-545-Disable-3d11b5e5` | batch `completed`、試行 Success (`run-native-return`)、約 67 秒、dump 0。ログの警告は更新確認の DNS 失敗だけ |
+| 2026-11-10 01:05 | `20261110-010502-571-Disable-c5bdc4aa` | 同上 (約 67 秒)。タスクの LastTaskResult 0 |
+
+§12 の S1 の終わりの条件 (人の操作なしに 1 晩で結果が戻り、§6.3 の判定が付く) は、サブ PC の
+`C:\miv-combo\results` までは満たした。メイン PC への受け渡しは、共有がまだ無いのでサブ PC 担当が RDP の
+ドライブ共有でコピーしている。利用者は 11-10 の回で Sandbox が開いてすぐ閉じるのを見ており、試行 1 本の
+正常終了 (約 1 分) と合う。
+
+**未確認**: ロック中・RDP 切断中の 01:05 の実行 (S0 の項目 1)。2 晩とも 01:05 の時点でサブ PC はログイン中
+だった (利用者の記憶)。タスクスケジューラの履歴は無効のままにしている。
+
+#### キットの作り直し (2026-11-29、master への追従後)
+
+§15 の手順で作った。ソースとビルドはどちらも `ad6dac26f` (夜間用ブランチに master 7b4e6af92 まで取り込んだもの、
+`source_dirty=false`)。
+
+| 項目 | 値 |
+| --- | --- |
+| キット | `C:\miv-sandbox\nightly-kit-20261129-ad6dac26f` (メイン PC) |
+| `kit.json` の SHA-256 | `C47F82081F1F96AA6E653013B4CDA0FE49CE010402244E858C376AD3E0896F4E` |
+| `kit.json` の一覧 | 654 ファイル (`kit.json` を含めて 655、589.5 MB) |
+| core の SHA-256 | `d9530bc9e400e19573e4eb58c5df2a16201b29db81d72935c08fe6e4b7e60506` |
+
+サブ PC への配置と、翌晩の結果の確認は統括が行う (**未確認**)。
+
+#### キットの作り直し (2026-12-01、v5.10.0 公開と S2a の master 取り込みの後)
+
+S2a (`nightly-s1a-exit-evidence` 607634879) を master へ取り込んだので、§15 の手順 1 は不要になり、master の作業ツリーから作った。
+ソースとビルドはどちらも master `45670e775` (`source_dirty=false`、`build.source_head` 一致)。取り込み後の lib 全件は、
+既定で 22,370 件成功。test-script 版は 22,554 件中 1 件だけ失敗した (§1.447 の既知のページめくりのテストで、単独では成功)。
+
+| 項目 | 値 |
+| --- | --- |
+| キット | `C:\miv-sandbox\nightly-kit-20261201-45670e775` (メイン PC) |
+| `kit.json` の SHA-256 | `9F182A7EEE0C352883BB3799F648673F46BF87A0AC2BD625D958EEC6F1AFA777` |
+| `kit.json` の一覧 | 654 ファイル (`kit.json` を含めて 655、591.4 MB) |
+| core の SHA-256 | `e7b0220ad2963ab326d6dd7a19db444b6e5a1e64ee11e549215701c7169249b6` (`build\mimageviewer.exe`) |
+
+`scripts\combo\` の 3 ファイル (`Nightly.ps1`・`combo-host.ps1`・`register-nightly-task.ps1`) は、前のキットと改行コードだけが違う
+(前は LF、今回は CRLF。中身は同じ)。
+
+配置 (2026-12-01 14:5x、観測者: サブ PC の Claude、結果は `C:\home\mimageviewer-subpc\nightly-kit-1201\results\`): robocopy 655 ファイル (終了コード 1)、`kit.json` の SHA-256 一致、入れ替え前の `Nightly.ps1` の `Assert-ComboKit` で `ok` (654 ファイル)、ホストの 3 本を新しいキットのものへ入れ替え (前の 3 本は `C:\miv-combo\deploy-20261201\host-before\`)、drop の先頭が新しいキット、Sandbox なし。タスクは Ready、NextRunTime 12-02 01:05。前のキット (`ad6dac26f`) での 11-30 と 12-01 の 01:05 の回は、どちらも Batch completed・Trial 001-multi-window-stills が Success (12-01 00:17 に手で起動した outside-window の回が 1 件ある)。新しいキットでの初回 (12-02 01:05) の結果の確認は統括が行う (**未確認**)。
+
 ## 13. 設計の簡素化について (CLAUDE.md の方針)
 
 - **組み合わせを減らす**: 環境は batch ごとに必ず捨て、試行ごとに data を作り直す。異常終了の後は batch ごと
@@ -433,3 +572,83 @@ R3 に反映した。
 
 判定 **ACCEPT**。2 回目の 4 件はすべて設計上解消、R3 の編集による新たな P1/P2 は無し。進め方は
 「Q1 の了承後に S0、S1a の完了後に S1」で妥当。S2a は別途の独立設計レビューが必要。
+
+### 14.4 S1 の実装レビュー (2026-11-08、実装 GPT-6.1 Sol / high、レビュー 別の GPT-6.1 Sol / xhigh)
+
+指示書は [nightly-s1-first-loop-brief.md](nightly-s1-first-loop-brief.md)、手順は [nightly-s1-runbook.md](nightly-s1-runbook.md)。
+
+| 回 | 対象 | 判定 | 主な指摘と対応 |
+| --- | --- | --- | --- |
+| 1 | cdd85748e | REJECT | P1 timeout で窓だけ止め VM が残り得る → guest の自己停止 + 所有した ID への `wsb stop` 1 回。P2 タスク引数の末尾 `\` → Windows の引数規則で引用 |
+| 2 | 82b020c02 | REJECT | P1 `wsb list` の差分だけでは手で開いた Sandbox を止め得る → 今回の guest が書いた `logon.txt` を見てから ID を確定、所有未確認なら何も止めない。P2 guest の期限を 1 つに・自己停止は常に batch-timeout・後始末 5 分を枠内に確保 |
+| 3 | b1a435f4f | REJECT | P2 後から開いた別 Sandbox の窓を閉じ得る → 所有確認時の PID と StartTime が一致する窓だけ閉じる |
+| 4 | 65ee50d04 | ACCEPT | — |
+| 5 | 0007ee6cf | ACCEPT | ACCEPT 後に ClaudeCode が runbook のキット作成を実行して見つけた、PS 5.1 の param 既定値で `$PSScriptRoot` が空になる件の修正。同型の穴が host・guest の起動経路に無いことも確認 |
+
+所有未確認で Sandbox が残った場合に翌晩が `sandbox-busy` になるのは、利用者が手で開いた Sandbox を壊さないための
+許容した結果として報告だけにする。Sandbox・タスクの実機の動作はサブ PC の 1 周で確かめる (未確認)。
+
+### 14.5 master への追従 (2026-11-29、統括の子セッション。修正 GPT-6.1 Sol / high、レビュー 別の GPT-6.1 Sol / xhigh)
+
+夜間用ブランチが master から 2429 コミット遅れていたので、`git merge master` (40a761d50、master 117af6c7c) で追従した。
+衝突は 5 ファイル 14 か所で、両方の変更を残した: `App::update` の末尾は master の
+`publish_main_drop_geometry`・`end_root_input_gate_pass` の後に S2a の `publish_tail`、`key_input.rs` は master の
+`Arc<Mutex<PreparedSyntheticFrame>>` と `SyntheticRoutingTarget` に `released_ops` を載せ、`TestScriptSnapshot`・
+`RunnerBridge` は master の `gamepad` と S2a の観測の欄を併記、全画面描画は S2a の `finish_draw` の後に master の
+`record_fs_scroll_drawn_unit`。そのうえで master の API の変化に合わせ、test-script とテストのコードだけを直した。
+
+| 回 | 対象 | 判定 | 主な指摘と対応 |
+| --- | --- | --- | --- |
+| 1 | 40a761d50 | ACCEPT WITH CHANGES | P1 単独の横長ページを回転して見開きの組に変わるとき、需要キーが変わらず旧い単ページの描画で完了と認めた → 需要キーに、組み立て済みの見開き構成のページ集合を入れる (読み取り専用の `peek_spread_display_composition_for_anchor`)。P2 RawInput が受け付けていない Up でも完了を通知した → op を同じ batch の Up と routing 先 (hwnd + viewport) に結び付け、受け付けて投入した後に 1 回だけ通知。P2 crop 枠のある見開きで content の観測が枠の mesh を見て記録されない → 画像の mesh の直後に観測 |
+| 2 | 910d43c14 | ACCEPT | なし。既存のモード切替の回帰テストは、master がキーの後に同じ pass で組み直す (`FsKeyPageTransition::Rebased`、117af6c7c にもある) ので、op の pass で新しい構成が描かれ認定される形に改めた。レビューはこの理由を確認した |
+
+既定ビルドへの漏れは無い (レビューの確認)。detached については「structural / not a symptom patch」に同意を得た。
+master の script のゲームパッド入力と clipboard の貼り付け (`down_for_target`) は S2a の op 番号を持たないが、
+S2b の生成器がまだ無いので S2a では許容とした。さらに後から入った master (7b4e6af92、lib テスト 3 件の修正を含む) を
+取り込み (4e06c1674)、`viewer_context_audit` の A4 が `ContextRef::test_script_stability` を未承認の API として
+止めたので、master の前例 (`video_seek_strip_test_script_snapshot`) と同じく許可リストへ足した (dbb9a0d25)。
+本体 lib の全件は既定 22261 件・`--features test-script` 22445 件とも成功。画面に窓が出る段階 3
+(page-turn-smoke・ui-smoke) は省略し、夜間 S1 の結果で代える (統括の判断)。
+
+## 15. キットの更新 (リリースごとに master から作り直す)
+
+夜間試験は、キットに入れた試験用ビルドを試す。キットが古いままだと、出荷する版ではなく
+古い版を毎晩試し続けることになる (2026-11-29 時点でキットは 11-08 のビルド 423c00109 のままで、
+master から 2429 コミット遅れていた)。そこでキットは次のときに作り直す。
+
+| 項目 | 内容 |
+| --- | --- |
+| 担当 | 統括 (ClaudeCode Opus 5.5)。作業は子セッションに任せてよい。サブ PC への配置はサブ PC 担当 |
+| 時期 | (1) リリースを公開した後、そのリリースのタグのコミットから。(2) test-script の観測・runner・判定器の変更が master へ入ったとき |
+| 元にするソース | master (または (1) ではリリースのタグ)。S2a が master に入るまでは、夜間用ブランチ `nightly-s1a-exit-evidence` に先に master を取り込み、取り込んだ HEAD から作る |
+
+手順 (メイン PC、どれもアプリを起動しない):
+
+1. 夜間用の worktree (`G:\home\mimageviewer-nightly`) で `git merge master` を行う。S2a が master に
+   入った後はこの手順は不要で、master の worktree から作る。衝突を解いた結果は独立レビュー (GPT-6.1 Sol / xhigh)
+   にかけ、本体 lib の全件を既定と `--features test-script` の両方で流す
+   (`run-heavy.ps1 -FullTest -Command ".\scripts\test-lib-full.ps1"` と `... -Features test-script`)。
+2. `vendor/` を master の worktree (`C:\home\mimageviewer\vendor`) と揃える。build.rs が不足を名指しで止める。
+3. 試験用の package を作る: `run-heavy.ps1` 経由で `.\scripts\prepare-portable-smoke.ps1 -TestScript`。
+   `target\portable-smoke-package\.test-script-build.json` の flavor が `portable-test-script` になる。
+4. コミット済みで未変更のツリーからキットを作る:
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\combo\stage-nightly-kit.ps1 -Destination C:\miv-sandbox\nightly-kit-<YYYYMMDD>-<短いSHA>
+   ```
+
+   名前には作成日と元のコミットの短い SHA を入れる。`kit.json` の `source_dirty=false` と、
+   `build.source_head` が元のコミットと一致することを確かめる。
+5. `kit.json` の SHA-256 とファイル数を、サブ PC 担当への依頼と本書 §12 に記録する。
+
+サブ PC 側 (サブ PC 担当、昼間に):
+
+1. キットを `\\tsclient\C` 経由で `C:\miv-combo\drop\<キットの名前>` へコピーし、`kit.json` の一覧と
+   SHA-256 を照合する。ホストは `drop` の直下で最終更新が最新のキットを選び、最新が不正なら古いものへ戻らない
+   ([runbook](nightly-s1-runbook.md#結果の読み方))。コピーの途中でタスクを動かさない。
+2. `C:\miv-combo\host` の 3 ファイル (`Nightly.ps1`・`combo-host.ps1`・`register-nightly-task.ps1`) が
+   新しいキットの `scripts\combo\` と違えば、ホストが止まっている昼間に 3 つを同時に入れ替える。
+3. 古いキットは消さずに残す (前のキットへ戻すときは、新しいキットを drop の外へ移す)。
+4. 手で開いた Sandbox が残っていないことを確かめる (残っていると夜間が `sandbox-busy` で始まらない)。
+
+翌朝、§8 のとおり結果を読む。新しいキットで 1 晩 Success が戻ることが、作り直しの完了の条件。

@@ -29,6 +29,64 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn quick_folder_missing_949_long_path_small_viewport() {
+    use mimageviewer::ui_dialogs::{QuickFolderMissingAction as Action, draw_quick_folder_missing_dialog};
+    let parent = std::path::PathBuf::from(format!(
+        r"C:\写真\{}保存先", "とても長いフォルダ名\\".repeat(35)
+    ));
+    let remembered = parent.join("削除された作業フォルダ");
+    let mut harness = test_ui::builder()
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(move |ui, observed: &mut Action| {
+            let ctx = ui.ctx();
+            // Pure renderer fixture. Production uses App's IME-safe dialog helpers.
+            let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+            let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+            let action = draw_quick_folder_missing_dialog(ctx, "B", &remembered, &parent, enter, escape);
+            if action != Action::None {
+                *observed = action;
+            }
+        }, Action::None);
+    harness.run();
+    harness.snapshot("quick_folder_missing_949_long_path_small_viewport");
+    for (label, action) in [
+        ("上の階層へ移る", Action::Move),
+        ("キャンセル", Action::Cancel),
+        ("Close window", Action::Cancel),
+    ] {
+        let node = harness.get_by_label(label);
+        let id = egui_id_from_accesskit(node.accesskit_node().id());
+        let response = harness.ctx.read_response(id).unwrap();
+        assert!(harness.ctx.content_rect().contains_rect(node.rect()), "{label}");
+        assert!(harness.ctx.content_rect().contains_rect(response.rect), "{label}");
+        assert!(response.interact_rect.contains_rect(response.rect), "{label}: clip");
+        let center = response.rect.center();
+        harness.hover_at(center);
+        harness.run();
+        assert!(harness.ctx.read_response(id).unwrap().hovered(), "{label}: hover");
+        *harness.state_mut() = Action::None;
+        harness.get_by_label(label).click();
+        harness.run();
+        assert_eq!(*harness.state(), action, "{label}: click");
+    }
+    for (key, action) in [(egui::Key::Enter, Action::Move), (egui::Key::Escape, Action::Cancel)] {
+        *harness.state_mut() = Action::None;
+        harness.ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        harness.key_press(key);
+        harness.run();
+        assert_eq!(*harness.state(), action);
+    }
+}
+
+#[test]
 fn mangajanai_panel_dark() {
     use mimageviewer::ai::upscale_selection::{
         AiResultInfo, MangaOverlay, MangaScale, MangaScope, MangaUnavailable,

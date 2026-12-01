@@ -594,17 +594,45 @@ fn distribution(values: &[f64]) -> Value {
 fn call_upscale(
     runtime: &AiRuntime,
     model: ModelKind,
+    model_path: &std::path::Path,
     image: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     tile: Option<u32>,
     max_dim: Option<u32>,
     source: Option<&TrtModelSource>,
+    legacy_engine_dir: Option<&Path>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), mimageviewer::ai::AiError> {
+    let model = if let Some(engine_dir) = legacy_engine_dir {
+        upscale::PreparedModel::prepare_with(
+            model,
+            model_path.to_path_buf(),
+            cancel,
+            || runtime.trt_route_or_begin(model, source, cancel),
+            |path| {
+                // Every run uses the same immutable explicit-path mappings.
+                // Re-acquire the cached diagnostic session and keep its lease.
+                if runtime.is_loaded(model) {
+                    runtime.acquire_model(model, path)
+                } else {
+                    runtime.acquire_model_with_trt_engine_dir(model, path, engine_dir)
+                }
+                .map(Some)
+            },
+        )?
+    } else {
+        upscale::PreparedModel::prepare_with_source(
+            runtime,
+            model,
+            model_path.to_path_buf(),
+            source,
+            cancel,
+        )?
+    };
     match max_dim {
-        Some(max_dim) => upscale::upscale_with_timings_to_max_dim(
-            runtime, model, image, cancel, tile, max_dim, source,
-        ),
-        None => upscale::upscale_with_timings(runtime, model, image, cancel, tile, source),
+        Some(max_dim) => {
+            upscale::upscale_with_timings_to_max_dim(runtime, model, image, cancel, tile, max_dim)
+        }
+        None => upscale::upscale_with_timings(runtime, model, image, cancel, tile),
     }
 }
 fn main() {
@@ -713,6 +741,7 @@ fn main() {
     model_manager::ensure_models_extracted();
     let manager = model_manager::ModelManager::new();
     let mut model_loads = Vec::new();
+    let mut resolved_model_paths = std::collections::HashMap::new();
     for (label, model) in &args.models {
         let path = args
             .model_paths
@@ -727,36 +756,19 @@ fn main() {
             })
             .unwrap_or_else(|| panic!("model not found: {label}"));
         let t0 = Instant::now();
-        // MangaJaNai has a fixed scale. Its worker owns the TRT session;
-        // the local DirectML session is loaded lazily only on real fallback.
-        let worker_manga =
-            worker_exe.is_some() && model.is_mangajanai() && trt_sources.contains_key(model);
-        if !worker_manga {
-            args.engine_dirs
-                .get(model)
-                .filter(|_| args.legacy_direct_trt)
-                .map_or_else(
-                    || runtime.load_model(*model, &path),
-                    |engine_dir| {
-                        // Existing CLI ordering can select a kind twice. Both entries
-                        // use the same immutable model-path/engine-dir mappings.
-                        if runtime.is_loaded(*model) {
-                            Ok(())
-                        } else {
-                            runtime.load_model_with_trt_engine_dir(*model, &path, engine_dir)
-                        }
-                    },
-                )
-                .unwrap_or_else(|e| panic!("load_model {label}: {e}"));
-        }
-        let parent_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        model_loads.push((*label, path, parent_load_ms));
+        model
+            .pipeline_scale()
+            .unwrap_or_else(|e| panic!("model {label}: {e}"));
+        assert!(path.is_file(), "model not found: {}", path.display());
+        resolved_model_paths.insert(*model, path.clone());
+        let path_check_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        model_loads.push((*label, path, path_check_ms));
     }
-    let startup_and_model_ms = startup.elapsed().as_secs_f64() * 1000.0;
+    let startup_and_path_check_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let model_files: Vec<_> = model_loads
         .into_iter()
-        .map(|(label, path, parent_load_ms)| {
-            json!({"model": label, "file": file_identity(&path), "parent_load_ms": parent_load_ms})
+        .map(|(label, path, path_check_ms)| {
+            json!({"model": label, "file": file_identity(&path), "parent_load_ms": null, "path_check_ms": path_check_ms, "model_preparation": "per_request"})
         })
         .collect();
     if let Some(dir) = &args.save_output {
@@ -815,11 +827,16 @@ fn main() {
                     match call_upscale(
                         &runtime,
                         *model,
+                        &resolved_model_paths[model],
                         image,
                         &cancel,
                         tile,
                         args.target_max_dim,
                         trt_sources.get(model),
+                        args.engine_dirs
+                            .get(model)
+                            .filter(|_| args.legacy_direct_trt)
+                            .map(PathBuf::as_path),
                     ) {
                         Ok((output, timings)) => {
                             let caller_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -849,11 +866,16 @@ fn main() {
                         let result = call_upscale(
                             &runtime,
                             *model,
+                            &resolved_model_paths[model],
                             image,
                             &cancel,
                             tile,
                             args.target_max_dim,
                             trt_sources.get(model),
+                            args.engine_dirs
+                                .get(model)
+                                .filter(|_| args.legacy_direct_trt)
+                                .map(PathBuf::as_path),
                         );
                         // End the caller clock before hashing, serialization, or result destruction.
                         let caller_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -954,7 +976,7 @@ fn main() {
             "ort_intra_threads": 4, "ort_inter_threads": "runtime default", "rayon_num_threads": std::env::var("RAYON_NUM_THREADS").ok(),
             "rayon_threads": rayon::current_num_threads(), "miv_trt_bench_loop": std::env::var("MIV_TRT_BENCH_LOOP").ok(),
             "build": {"package_version": env!("CARGO_PKG_VERSION"), "debug_assertions": cfg!(debug_assertions), "portable": cfg!(feature = "portable"), "arch": std::env::consts::ARCH, "os": std::env::consts::OS},
-            "worker_start_ms": worker_start_ms, "startup_and_parent_model_load_ms": startup_and_model_ms
+            "worker_start_ms": worker_start_ms, "startup_and_parent_model_load_ms": null, "startup_and_path_check_ms": startup_and_path_check_ms
         }, "records": records, "errors": errors
     });
     if let Some(path) = &args.json_output {

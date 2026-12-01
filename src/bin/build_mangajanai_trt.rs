@@ -380,8 +380,8 @@ fn run(mut args: Args) -> Result<(), String> {
         let onnx = file_summary(&onnx_path)?;
         let before = snapshot_files(&out)?;
         let started = Instant::now();
-        runtime
-            .load_model_with_trt_engine_dir(entry.kind, &onnx_path, &out)
+        let lease = runtime
+            .acquire_model_with_trt_engine_dir(entry.kind, &onnx_path, &out)
             .map_err(|e| e.to_string())?;
         let inference = runtime.with_typed_session(entry.kind, |session, element_type| {
             if element_type != Some(ort::value::TensorElementType::Float16) {
@@ -398,6 +398,7 @@ fn run(mut args: Args) -> Result<(), String> {
                 .map_err(|e| AiError::Ort(format!("Build inference: {e}")))?;
             Ok(())
         });
+        drop(lease);
         runtime.unload_model(entry.kind);
         inference.map_err(|e| e.to_string())?;
         let elapsed_ms = started.elapsed().as_millis() as u64;

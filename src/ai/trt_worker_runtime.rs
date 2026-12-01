@@ -137,12 +137,30 @@ pub fn run_infer_worker() -> ! {
             }
             WorkerCmd::Infer {
                 kind,
+                onnx_path,
+                engine_dir,
                 input_shm,
                 input_bytes,
                 input_shape,
                 output_shm,
                 output_capacity,
             } => {
+                // The parent cache only avoids redundant LoadModel IPC. The worker
+                // owns live sessions and rechecks this identity after every eviction.
+                let _model_lease = match prepare_worker_model(
+                    &runtime,
+                    &mm,
+                    &mut loaded_sources,
+                    &kind,
+                    onnx_path,
+                    engine_dir,
+                ) {
+                    Ok((lease, _)) => lease,
+                    Err(error) => {
+                        emit_resp(&WorkerResp::err(error));
+                        continue;
+                    }
+                };
                 #[cfg(windows)]
                 let resp = handle_infer(
                     &runtime,
@@ -429,40 +447,70 @@ fn handle_load_model(
     onnx_path: Option<PathBuf>,
     engine_dir: Option<PathBuf>,
 ) -> WorkerResp {
-    let source = match worker_model_source(kind_str, onnx_path, engine_dir) {
-        Ok(source) => source,
-        Err(error) => return WorkerResp::err(error),
+    match prepare_worker_model(runtime, mm, loaded_sources, kind_str, onnx_path, engine_dir) {
+        Ok((_lease, elapsed_ms)) => WorkerResp::ok_simple(elapsed_ms),
+        Err(error) => WorkerResp::err(error),
+    }
+}
+
+/// One serial worker command owns one pin. LoadModel releases it on return;
+/// Infer retains it until shared-memory output and the response are complete.
+fn prepare_worker_model(
+    runtime: &super::runtime::AiRuntime,
+    mm: &super::model_manager::ModelManager,
+    loaded_sources: &mut LoadedTrtSources,
+    kind_str: &str,
+    onnx_path: Option<PathBuf>,
+    engine_dir: Option<PathBuf>,
+) -> Result<(super::runtime::ModelLease, u64), String> {
+    let kind =
+        ModelKind::from_str(kind_str).ok_or_else(|| format!("unknown model_kind: {kind_str}"))?;
+    let source = if kind.is_mangajanai() {
+        let (Some(onnx_path), Some(engine_dir)) = (onnx_path, engine_dir) else {
+            return Err("MangaJaNai requires validated ONNX and engine paths".to_owned());
+        };
+        TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path,
+            engine_dir,
+        }
+    } else {
+        worker_model_source(kind_str, onnx_path, engine_dir)?
     };
-    let kind = source.kind();
-    let result = loaded_sources.load_if_needed(
+    loaded_sources.acquire_with(
         &source,
         || runtime.is_loaded(kind),
         || {
+            // Validate only when creating/replacing the session, not on each tile.
+            let (onnx_path, engine_dir) = source.worker_paths();
+            let validated = worker_model_source(kind_str, onnx_path, engine_dir)?;
             runtime.unload_model(kind);
             let t0 = std::time::Instant::now();
-            let result = match &source {
+            let lease = match &validated {
                 TrtModelSource::MangaJaNai {
                     onnx_path,
                     engine_dir,
                     ..
-                } => runtime.load_model_with_trt_engine_dir(kind, onnx_path, engine_dir),
+                } => runtime.acquire_model_with_trt_engine_dir(kind, onnx_path, engine_dir),
                 TrtModelSource::Builtin(_) => match mm.model_path(kind) {
-                    Some(path) => runtime.load_model(kind, &path),
+                    Some(path) => runtime.acquire_model(kind, &path),
                     None => return Err(format!("model file not found for {kind:?}")),
                 },
-            };
-            result.map_err(|error| format!("load_model failed: {error}"))?;
+            }
+            .map_err(|error| format!("load_model failed: {error}"))?;
             let elapsed_ms = t0.elapsed().as_millis() as u64;
             crate::logger::log(format!(
                 "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
             ));
-            Ok(elapsed_ms)
+            Ok((lease, elapsed_ms))
         },
-    );
-    match result {
-        Ok(elapsed_ms) => WorkerResp::ok_simple(elapsed_ms.unwrap_or(0)),
-        Err(error) => WorkerResp::err(error),
-    }
+        || {
+            runtime
+                .acquire_loaded_model(kind)
+                .map(|lease| (lease, 0))
+                .map_err(|error| format!("acquire loaded model failed: {error}"))
+        },
+    )
 }
 
 /// レスポンスを stdout に行単位 JSON で書く。flush も毎回。

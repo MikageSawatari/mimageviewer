@@ -76,9 +76,7 @@ fn main() {
     let mm = model_manager::ModelManager::new();
     let model_path = mm.model_path(args.model).expect("model path not found");
     let runtime = AiRuntime::new().expect("AiRuntime::new");
-    runtime
-        .load_model(args.model, &model_path)
-        .expect("load_model");
+    args.model.pipeline_scale().expect("unsupported model");
 
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&args.src_dir)
         .expect("read_dir")
@@ -117,8 +115,14 @@ fn main() {
         );
 
         // Method A: 現方式 (RGBA upscale を 1 回だけ実行 → 各背景に合成)
-        let upscaled_a =
-            upscale::upscale(&runtime, args.model, &img, &cancel).expect("upscale A failed");
+        let upscaled_a = upscale::upscale(
+            &runtime,
+            upscale::PreparedModel::prepare(&runtime, args.model, model_path.clone(), &cancel)
+                .expect("prepare model"),
+            &img,
+            &cancel,
+        )
+        .expect("upscale A failed");
         let out_w = upscaled_a.size[0] as u32;
         let out_h = upscaled_a.size[1] as u32;
 
@@ -134,8 +138,14 @@ fn main() {
             let bg_in = make_bg(bg, img.width(), img.height());
             let composited_in = composite_rgba_over(&img.to_rgba8(), &bg_in);
             let composited_dyn = DynamicImage::ImageRgb8(composited_in);
-            let upscaled_b = upscale::upscale(&runtime, args.model, &composited_dyn, &cancel)
-                .expect("upscale B failed");
+            let upscaled_b = upscale::upscale(
+                &runtime,
+                upscale::PreparedModel::prepare(&runtime, args.model, model_path.clone(), &cancel)
+                    .expect("prepare model"),
+                &composited_dyn,
+                &cancel,
+            )
+            .expect("upscale B failed");
             let rgb_out = color_image_to_rgb(&upscaled_b);
             let out_path = args.out_dir.join(format!("{stem}_{bg}_composite.png"));
             rgb_out.save(&out_path).expect("save B");

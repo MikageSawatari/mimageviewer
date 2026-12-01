@@ -648,14 +648,7 @@ impl TrtWorkerPool {
                 source,
                 || true,
                 || {
-                    let (onnx_path, engine_dir) = match source {
-                        TrtModelSource::Builtin(_) => (None, None),
-                        TrtModelSource::MangaJaNai {
-                            onnx_path,
-                            engine_dir,
-                            ..
-                        } => (Some(onnx_path.clone()), Some(engine_dir.clone())),
-                    };
+                    let (onnx_path, engine_dir) = source.worker_paths();
                     let resp = match worker.send_cmd(&WorkerCmd::LoadModel {
                         kind: kind.as_str().to_owned(),
                         onnx_path,
@@ -782,8 +775,11 @@ impl TrtWorkerPool {
         drop(in_shm_guard); // 早めに解放 (worker 側の open ロックと干渉しないように)
 
         // コマンド送信 + レスポンス取得
+        let (onnx_path, engine_dir) = source.worker_paths();
         let cmd = WorkerCmd::Infer {
             kind: kind.as_str().to_string(),
+            onnx_path,
+            engine_dir,
             input_shm: self.in_shm_name.clone(),
             input_bytes,
             input_shape,

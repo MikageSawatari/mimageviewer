@@ -182,6 +182,39 @@ pub enum ModelKind {
 }
 
 impl ModelKind {
+    /// 固定のアップスケール / デノイズ pipeline が使う出力倍率。
+    ///
+    /// 経路の選択や初回推論で倍率を変えず、対象外のモデルは明示的に拒否する。
+    pub fn pipeline_scale(self) -> Result<u32, AiError> {
+        match self {
+            Self::UpscaleRealEsrganX4Plus
+            | Self::UpscaleRealEsrganAnime6B
+            | Self::UpscaleRealEsrGeneralV3
+            | Self::UpscaleRealCugan4x
+            | Self::UpscaleNmkdSiax4x
+            | Self::UpscaleMangaJaNai4x1200p
+            | Self::UpscaleMangaJaNai4x1300p
+            | Self::UpscaleMangaJaNai4x1400p
+            | Self::UpscaleMangaJaNai4x1500p
+            | Self::UpscaleMangaJaNai4x1600p
+            | Self::UpscaleMangaJaNai4x1920p
+            | Self::UpscaleMangaJaNai4x2048p => Ok(4),
+            Self::DenoiseRealplksr => Ok(1),
+            Self::UpscaleMangaJaNai2x1200p
+            | Self::UpscaleMangaJaNai2x1300p
+            | Self::UpscaleMangaJaNai2x1400p
+            | Self::UpscaleMangaJaNai2x1500p
+            | Self::UpscaleMangaJaNai2x1600p
+            | Self::UpscaleMangaJaNai2x1920p
+            | Self::UpscaleMangaJaNai2x2048p => Ok(2),
+            Self::InpaintMiGan | Self::SubjectMatte | Self::DepthDa3MonoLarge => {
+                Err(AiError::ImageProcessing(format!(
+                    "Model {self:?} is not supported by the upscale pipeline"
+                )))
+            }
+        }
+    }
+
     /// 設定保存用の文字列表現。
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -329,6 +362,51 @@ impl ImageCategory {
             ImageCategory::Comic => "漫画",
             ImageCategory::ThreeD => "3D CG",
             ImageCategory::RealLife => "写真",
+        }
+    }
+}
+
+#[cfg(test)]
+mod pipeline_scale_tests {
+    use super::{AiError, ModelKind};
+
+    #[test]
+    fn pipeline_scale_covers_bundled_upscale_and_denoise_models() {
+        assert_eq!(ModelKind::upscale_models().len(), 5);
+        for &kind in ModelKind::upscale_models() {
+            assert_eq!(kind.pipeline_scale().unwrap(), 4, "{kind:?}");
+        }
+        assert_eq!(ModelKind::DenoiseRealplksr.pipeline_scale().unwrap(), 1);
+    }
+
+    #[test]
+    fn pipeline_scale_matches_all_fourteen_mangajanai_catalog_entries() {
+        let mut two_x = 0;
+        let mut four_x = 0;
+        for entry in crate::mangajanai_addon::MODELS {
+            let expected = if entry.filename.starts_with("2x_") {
+                two_x += 1;
+                2
+            } else {
+                assert!(entry.filename.starts_with("4x_"));
+                four_x += 1;
+                4
+            };
+            assert_eq!(entry.kind.pipeline_scale().unwrap(), expected, "{entry:?}");
+        }
+        assert_eq!((two_x, four_x), (7, 7));
+    }
+
+    #[test]
+    fn pipeline_scale_rejects_models_outside_upscale_pipeline() {
+        for kind in [
+            ModelKind::InpaintMiGan,
+            ModelKind::SubjectMatte,
+            ModelKind::DepthDa3MonoLarge,
+        ] {
+            let error = kind.pipeline_scale().unwrap_err();
+            assert!(matches!(error, AiError::ImageProcessing(_)), "{kind:?}");
+            assert!(error.to_string().contains(&format!("{kind:?}")));
         }
     }
 }

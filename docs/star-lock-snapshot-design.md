@@ -443,7 +443,7 @@ snapshot は image / video / Folder / ZipFile / PdfFile が混在する可能性
 | **画像 `←→` `↑↓`** | 現在 owner entry の中身 image-like 移動 (= 既存挙動、snapshot scope は使わない)。owner が Folder なら A 内の image を順番に。owner が image entry なら 1 件だけなのでフォルダ境界扱い |
 | **owner 末尾到達** (= ←→ で画像最終枚) | **次の playable snapshot entry** へ進む (= Folder なら最初の image、image entry なら直接 open) |
 | **スライドショー末尾の自動次フォルダ** | 同上 (= 「次の playable snapshot entry」を解決して連続再生) |
-| **`Esc`** | フルスクリーン解除のみ (= snapshot は維持、グリッドに戻る) |
+| **`Esc`** | snapshot を維持して全画面を閉じる。「ページを直接開く」ON で本を閉じると、親が固定の範囲内ならその親の一覧へ戻って本を選び、範囲外なら固定の一覧へ戻る。既に固定の起点にいるときは閉じるだけ。OFF なら本のページ一覧へ戻る |
 | **`Enter`** | 既存 P10-1 どおり、フルスクリーン解除 |
 
 #### terminal rules (= 境界の挙動、P2-mixed nav 残)

@@ -50,6 +50,11 @@ pub enum WorkerCmd {
     /// `output_shape` を返す。
     Infer {
         kind: String,
+        /// Repeat request-owned identity so a parent cache hit cannot hide worker eviction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        onnx_path: Option<std::path::PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine_dir: Option<std::path::PathBuf>,
         input_shm: String,
         input_bytes: usize,
         /// NCHW 形状 (例: [1, 3, 256, 256])
@@ -267,6 +272,8 @@ mod tests {
     fn cmd_roundtrip_infer() {
         let c = WorkerCmd::Infer {
             kind: "realesrgan_anime6b".to_string(),
+            onnx_path: None,
+            engine_dir: None,
             input_shm: "miv_trt_in_1234_0".to_string(),
             input_bytes: 786432,
             input_shape: vec![1, 3, 256, 256],
@@ -284,6 +291,50 @@ mod tests {
             }
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn worker_infer_carries_full_manga_source_identity() {
+        for model in crate::mangajanai_addon::MODELS {
+            let onnx = std::path::PathBuf::from("admitted models").join(model.filename);
+            let engines = std::path::PathBuf::from("admitted engines");
+            let command = WorkerCmd::Infer {
+                kind: model.kind.as_str().to_owned(),
+                onnx_path: Some(onnx.clone()),
+                engine_dir: Some(engines.clone()),
+                input_shm: "input".into(),
+                input_bytes: 12,
+                input_shape: vec![1, 3, 1, 1],
+                output_shm: "output".into(),
+                output_capacity: 192,
+            };
+            let json = serde_json::to_string(&command).unwrap();
+            let decoded: WorkerCmd = serde_json::from_str(&json).unwrap();
+            match decoded {
+                WorkerCmd::Infer {
+                    kind,
+                    onnx_path,
+                    engine_dir,
+                    ..
+                } => {
+                    assert_eq!(kind, model.kind.as_str());
+                    assert_eq!(onnx_path, Some(onnx));
+                    assert_eq!(engine_dir, Some(engines));
+                }
+                _ => panic!("expected Infer"),
+            }
+        }
+        let builtin: WorkerCmd = serde_json::from_str(
+            r#"{"cmd":"infer","kind":"realesrgan_anime6b","input_shm":"i","input_bytes":12,"input_shape":[1,3,1,1],"output_shm":"o","output_capacity":192}"#,
+        ).unwrap();
+        assert!(matches!(
+            builtin,
+            WorkerCmd::Infer {
+                onnx_path: None,
+                engine_dir: None,
+                ..
+            }
+        ));
     }
 
     #[test]
