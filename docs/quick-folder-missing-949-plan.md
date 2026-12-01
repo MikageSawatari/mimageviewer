@@ -78,7 +78,7 @@ A/B は前者 (記憶した作業場所へ戻る) に当たるが、今は警告
   - 題: 「{A/B} の場所が見つかりません」
   - 本文: 「{A/B} の記憶した場所が見つかりません。」+ 記憶した場所のパス。「上の階層へ移ると、{A/B} の記憶した場所をこの場所に変更します。」+ 上の階層のパス。「キャンセルすると今の場所のままで、記憶した場所も残します。」
   - ボタン: 「上の階層へ移る」(Enter)・「キャンセル」(Esc、タイトルの ×)。
-- `default_pos()` (`ctx.content_rect().min + vec2(60, 40)`)、Enter / Esc は `dialog_enter_pressed` / `dialog_escape_pressed` を closure の前で取る。配色は既存の確認画面と同じ helper。長いパスは折り返し、1093×614 でもボタンとタイトルの × が見えて押せること。
+- 初期位置は窓の真ん中 (`pivot(CENTER_CENTER)` + `default_pos(content_rect().center())`。`anchor()` ではないので動かせる)。2026-12-02 の実機確認でフォルダバー (A/B ボタンと今の場所) を覆っていたため、利用者の判断で左上寄せ (`content_rect().min + vec2(60, 40)`) から変えた。Enter / Esc は `dialog_enter_pressed` / `dialog_escape_pressed` を closure の前で取る。配色は既存の確認画面と同じ helper。長いパスは折り返し、1093×614 でもボタンとタイトルの × が見えて押せること。
 
 ### 3.5 簡素化の検討
 
