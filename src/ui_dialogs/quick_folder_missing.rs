@@ -31,7 +31,10 @@ pub fn draw_quick_folder_missing_dialog(
     // The ordinary Window inherits both OS-resolved theme styles from os_theme.
     egui::Window::new(format!("{slot_label} の場所が見つかりません"))
         .id(egui::Id::unique("quick_folder_missing"))
-        .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
+        // Centered so the folder bar (A/B buttons and the current location) stays visible
+        // behind the prompt (user, 2026-12-02). A pivot keeps the window draggable, unlike anchor().
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
         .default_width(width)
         .max_width(width)
         .default_height((ctx.content_rect().height() - 80.0).max(1.0))
