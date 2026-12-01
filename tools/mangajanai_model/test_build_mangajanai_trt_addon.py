@@ -60,14 +60,15 @@ class BuildMangaJaNaiTrtTests(unittest.TestCase):
             onnx = builder.onnx_name(kind)
             size, sha256 = self.models[onnx]
             models.append(dict(
-                kind=kind, onnx=dict(filename=onnx, bytes=size, sha256=sha256),
+                kind=kind, tile=512 if kind.startswith("mangajanai_2x_") else 256,
+                onnx=dict(filename=onnx, bytes=size, sha256=sha256),
                 engine=file_summary(engine, self.bodies[engine]),
                 profile=file_summary(profile, self.bodies[profile]), elapsed_ms=123 + i,
             ))
         self.marker = dict(version=3, trt_version="10.16.1.11", ort_gpu_version="1.24.2",
                            cuda_cudart_version="12.9.79")
         self.summary = dict(
-            tile=256, fp16=True, hardware_compatible=True, builder_optimization_level=3,
+            fp16=True, hardware_compatible=True, builder_optimization_level=3,
             install_ok=json.dumps(self.marker), created_at="2026-12-01T00:00:00Z", models=models,
         )
         for name, body in self.bodies.items():
@@ -121,6 +122,10 @@ class BuildMangaJaNaiTrtTests(unittest.TestCase):
                      "CC BY-NC-SA 4.0", "LICENSE-1.0.0", "applicable terms", builder.ARCHIVE_SHA256]:
             self.assertIn(text, notice)
         self.assertIn(
+            "input 1x3x512x512 for the 2x models and 1x3x256x256 for the 4x models",
+            notice,
+        )
+        self.assertIn(
             "The engines were generated with NVIDIA TensorRT 10.16.1.11. Running them requires "
             "mImageViewer's TensorRT acceleration pack, which is distributed under NVIDIA's license terms.",
             notice,
@@ -146,7 +151,6 @@ class BuildMangaJaNaiTrtTests(unittest.TestCase):
 
     def test_summary_requires_exact_options_and_types(self):
         cases = {
-            "tile": [512, 0, True, "256", None],
             "fp16": [False, 1, "true", None],
             "hardware_compatible": [False, 1, "true", None],
             "builder_optimization_level": [2, True, "3", None],
@@ -161,6 +165,30 @@ class BuildMangaJaNaiTrtTests(unittest.TestCase):
                 summary = copy.deepcopy(self.summary)
                 del summary[field]
                 self.assert_build_rejected(summary)
+
+    def test_summary_requires_fixed_tile_and_integer_type_for_every_model(self):
+        self.assertEqual(len(self.summary["models"]), 14)
+        self.assertNotIn("tile", self.summary)
+        for i, model in enumerate(self.summary["models"]):
+            expected = 512 if model["kind"].split("_")[1] == "2x" else 256
+            self.assertEqual(model["tile"], expected)
+            for value in [256 if expected == 512 else 512, 0, -1, True,
+                          str(expected), float(expected), None]:
+                with self.subTest(kind=model["kind"], tile=value):
+                    summary = copy.deepcopy(self.summary)
+                    summary["models"][i]["tile"] = value
+                    self.assert_build_rejected(summary)
+            with self.subTest(kind=model["kind"], missing="tile"):
+                summary = copy.deepcopy(self.summary)
+                del summary["models"][i]["tile"]
+                self.assert_build_rejected(summary)
+
+    def test_legacy_summary_with_global_tile_and_no_model_tiles_is_rejected(self):
+        summary = copy.deepcopy(self.summary)
+        summary["tile"] = 256
+        for model in summary["models"]:
+            del model["tile"]
+        self.assert_build_rejected(summary)
 
     def test_install_ok_requires_json_text_and_fixed_versions_with_types(self):
         for value in [None, self.marker, "", "not-json", "null", "[]", "3"]:
@@ -408,7 +436,7 @@ class BuildMangaJaNaiTrtTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), index)
 
     def test_cli_invalid_summary_returns_failure_without_output(self):
-        self.summary["tile"] = 512
+        self.summary["models"][0]["tile"] = 256
         self.write_summary()
         output, errors = io.StringIO(), io.StringIO()
         with redirect_stdout(output), redirect_stderr(errors):

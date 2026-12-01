@@ -163,6 +163,7 @@ source を渡さない MangaJaNai の入口は DirectML のままで、既存 5 
 optional なパスを追加する。pool は source identity を worker lock 内で確認し、同じ種類の別 snapshot のセッションを取り違えない。
 共有メモリは従来の f32 と byte 数検査を維持し、worker 内で本体と共通の入出力関数によって fp16 を変換する。
 MangaJaNai の倍率は種類から 2 / 4 に決定し、worker 受付で本体の DirectML セッションを先に読み込まない。
+具体 14 種のタイルは DirectML・CPU・TensorRT 共通で 2 倍が 512、4 倍が 256。重なりは 32 のまま、入力形は種類から決め、builder と本体の契約を揃える。
 初回の local route や worker 失敗時だけ、同じ受付時の ONNX を読み込む。worker 失敗は既存の `WorkerNotice` 枠にも通知し、
 失敗を覚える表や追加の再試行は持たない。詳細・入口の列挙・未実施の検証は [§1.948 §11](mangajanai-trt-948-plan.md#11-段-2-実装の記録) を参照。
 
@@ -232,16 +233,18 @@ DirectML セッションだけ残る
 
 ### サイズ計算
 
-タイルサイズは固定 (デノイズ 256、アップスケール 256 (TRT)、軽量 512)。
+タイルサイズは固定 (デノイズ 256、通常のアップスケール 256 (TRT)、軽量 512、MangaJaNai は 2 倍 512 / 4 倍 256)。
 バッチは 1 (今のところ)。
 
 | モデル | 入力 shm | 出力 shm | 用途 |
 |---|---|---|---|
 | アップスケール (256, 4x) | 786 KB | 12.6 MB | 5 モデル共通 |
 | 軽量アップスケール (512, 4x) | 3.1 MB | 50 MB | UpscaleRealEsrGeneralV3 専用 |
+| MangaJaNai (512, 2x) | 3.1 MB | 12.6 MB | 2 倍の 7 種 |
+| MangaJaNai (256, 4x) | 786 KB | 12.6 MB | 4 倍の 7 種 |
 | デノイズ (256, 1x) | 786 KB | 786 KB | DenoiseRealplksr |
 
-合計 shm 領域: 約 67 MB (ワーカー 1 個分)。アップスケールタイルサイズが
+上表はモデルごとの入出力の大きさで、MangaJaNai の各モデル用にすべてを同時確保する意味ではない。アップスケールタイルサイズが
 将来変わる可能性に備え、shm は最大サイズで pre-allocate しておく。
 
 ### 名前付け

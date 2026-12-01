@@ -34,7 +34,7 @@ python -m unittest discover -s .\tools\mangajanai_model -p test_build_mangajanai
 `bench_ai` は既存どおり `dev-tools` feature付きで作る開発用バイナリである。
 
 ```powershell
-.\target\release\bench_ai.exe --image '<入力画像のパス>' --model-path 'mangajanai_2x_1200p=G:\models\2x_MangaJaNai_1200p_V1_ESRGAN_70k_fp16.onnx' --tile-size 192 --runs 3
+.\target\release\bench_ai.exe --image '<入力画像のパス>' --model-path 'mangajanai_2x_1200p=G:\models\2x_MangaJaNai_1200p_V1_ESRGAN_70k_fp16.onnx' --runs 3
 ```
 
 このセッションでは製品・計測バイナリの起動とRustのビルド・テストは行わず、共有runnerへ引き継ぐ。
@@ -63,8 +63,9 @@ python -I -m unittest discover -s .\tools\mangajanai_model -p test_build_mangaja
 ```
 
 `--engines` は `build-summary.json` とエンジン・profile を置いた `build_mangajanai_trt` の出力先。
+builder の `--tile` は廃止し、具体モデルから 2 倍 512 / 4 倍 256 を決める。summary は全体の `tile` を持たず、`models` の各行に `tile` を記す。
 14 種の元 ONNX の名前・bytes・sha256、engine/profile の固定対応表、実ファイルの bytes/sha256、
-FP16・タイル 256・AMPERE_PLUS・builder opt level 3・pack v3 の版を照合してから資産を作る。
+FP16・各モデル行のタイル (2 倍 512 / 4 倍 256)・AMPERE_PLUS・builder opt level 3・pack v3 の版を照合してから資産を作る。旧形式の summary は拒否する。
 作者の 2 つの LICENSE も ONNX アドオンと同じ固定値に照合する。
 出力は改名・変更しないエンジン 14 個と profile 14 個、`LICENSE`、`LICENSE-1.0.0`、`NOTICE`、
 `mangajanai-trt-index.json` の **32 ファイル** (index の取得対象は 31 ファイル)。
@@ -72,7 +73,7 @@ ONNX、DLL、`build-summary.json` は出力に入れない。`--verify-assets` �
 生成時と同じ LICENSE / NOTICE も照合する。
 
 NOTICE には作者とライセンスの来歴、元アーカイブと 14 個の元 ONNX の sha256 と各エンジンの対応、
-TensorRT / ORT の版・FP16・入力 `1x3x256x256`・対象 GPU、再学習・重みの変更なしと計算精度の差を記す。
+TensorRT / ORT の版・FP16・入力 (2 倍は `1x3x512x512`、4 倍は `1x3x256x256`)・対象 GPU、再学習・重みの変更なしと計算精度の差を記す。
 NVIDIA については TensorRT で生成し実行には NVIDIA の条件で配布される高速化パックが要る事実だけを記す。
 `NOTICE-NVIDIA.txt` や mIV 側の追加ライセンス・利用制限は加えない。
 

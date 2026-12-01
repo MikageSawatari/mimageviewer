@@ -4,7 +4,8 @@ function Assert-MivFixedCargoOutput {
         [string[]] $CargoArgs = @(),
         [string] $WorkingDirectory = (Get-Location).Path,
         [switch] $Portable,
-        [switch] $SmokeTestScript
+        [switch] $SmokeTestScript,
+        [switch] $DebugAssertions
     )
 
     if (Test-Path Env:CARGO_BUILD_TARGET) {
@@ -37,6 +38,7 @@ function Assert-MivFixedCargoOutput {
         $targetName = if ($Portable) {
             if ($SmokeTestScript) { 'target-portable-test-script' } else { 'target-portable' }
         } else { 'target' }
+        if ($Portable -and $DebugAssertions) { $targetName += '-debug-assertions' }
         $expected = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $targetName)).TrimEnd('\', '/')
         if ($Portable) {
             # metadata has no --target-dir option; use Cargo's CLI config for the

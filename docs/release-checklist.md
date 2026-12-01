@@ -869,8 +869,9 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
    `mangajanai-trt-index.json` の **32 資産**を揃える (index 内は 31 ファイル)。ONNX・DLL・summary は添付しない。
    `python -I -m unittest discover -s .\tools\mangajanai_model -p test_build_mangajanai_trt_addon.py` と
    `python tools/mangajanai_model/build_mangajanai_trt_addon.py --verify-assets <資産出力先>` を通す。
-   元 ONNX の固定値、engine/profile の固定対応表と bytes/sha256、pack v3 の版・FP16・タイル 256・AMPERE_PLUS・opt level 3、
+   元 ONNX の固定値、engine/profile の固定対応表と bytes/sha256、pack v3 の版・FP16・各モデル行のタイル (2 倍 512 / 4 倍 256)・AMPERE_PLUS・opt level 3、
    両 LICENSE の全文と NOTICE の来歴・変換内容・元 ONNX の sha256 を確認する。
+   summary 全体の `tile` は使わない。2 倍 512 で再生成した 7 エンジンの名前・profile・bytes/sha256 の設計担当による確認を終えてから次へ進む。
    NVIDIA については生成・実行に必要なパックの事実だけを書き、追加制限・`NOTICE-NVIDIA.txt` を含めない ([設計 §6](mangajanai-trt-948-plan.md#6-ライセンスと表示))。
 4. **公開前に local HTTP から取得して表示する確認を行う**。下記の手順を使い、取得完了後の次の要求から再起動なしで TensorRT の対象になり、worker の準備後に使われることと、
    worker ログの使用 EP・engine/profile の前後の一覧と sha256、2 倍・4 倍の表示を確認する。
@@ -894,24 +895,52 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
   python -I -m http.server 8765 --bind 127.0.0.1 --directory '<配信専用の親フォルダ>'
   ```
 
-- 検証アプリを起動する PowerShell で、`src/addon.rs` の実際の環境変数を指定する。
+- `debug_assertions` と portable を有効にした専用の試験ビルドを準備する。この手順はビルドだけで、製品を起動しない。
 
   ```powershell
-  $env:MIV_MANGAJANAI_MODEL_BASE_URL = 'http://127.0.0.1:8765/mangajanai-model'
-  $env:MIV_MANGAJANAI_TRT_MODEL_BASE_URL = 'http://127.0.0.1:8765/mangajanai-trt'
+  .\scripts\prepare-portable-smoke.ps1 -DebugAssertions
   ```
 
-  これらは **`debug_assertions` が有効なビルドだけ**が読む。通常の release / dev-runtime ビルドでは無視される。
-  試験ビルドの条件を公開担当が確認し、アプリの取得ログと HTTP アクセスログで両 index と資産の取得先が loopback になっていることを確かめる。
-- インストール済み・トレイ常駐の mIV を閉じ、試験用データだけでモデルを取得してから高速化用エンジンを取得する。
-  エージェントが対話実行する場合は明示承認の範囲内で、`prepare-portable-smoke.ps1` で用意した使い捨て
-  `target\portable-smoke\mimageviewer.exe` / `target\portable-smoke\data` だけを使う。
-  通常の portable 準備だけでは `debug_assertions` は有効にならないため、有効な試験ビルドを用意するまで実行を始めない。
-  本物の `%APPDATA%\mimageviewer` や利用者の設定・モデルをコピーして使わない。
+  出力は `target\portable-smoke-debug-assertions\mimageviewer.exe`、データは同じフォルダの `data`。
+  この local HTTP 試験の別出力先は利用者指定 (2026-12-01)。通常の `portable-smoke` だけに限定する一般手順に対し、
+  本手順で準備した専用の使い捨て portable に限る例外であり、対話確認の明示承認と実データ保護の要件は変えない。
+  通常の `target\portable-smoke` とビルドキャッシュ・梱包先も分かれる。自動操作用の `test-script` も有効にする承認済みの試験では `-TestScript -DebugAssertions` とし、
+  `target\portable-smoke-test-script-debug-assertions` を使う。`-FromKit` との併用は不可。
+  `-SkipBuild` で再利用する場合も、この専用ビルドの manifest の source・features・profile・hash が一致することをスクリプトが検証する。
+- 以下の起動は利用者の明示承認を得た対話確認の範囲内でのみ行う。インストール済み・トレイ常駐の mIV を閉じ、
+  `src/addon.rs` の実際の上書き変数を起動元 PowerShell に設定する。起動した子プロセスへの継承後、`finally` で元の値に戻す。
+
+  ```powershell
+  $mangaModelUrlBefore = [Environment]::GetEnvironmentVariable('MIV_MANGAJANAI_MODEL_BASE_URL', 'Process')
+  $mangaTrtUrlBefore = [Environment]::GetEnvironmentVariable('MIV_MANGAJANAI_TRT_MODEL_BASE_URL', 'Process')
+  try {
+      $env:MIV_MANGAJANAI_MODEL_BASE_URL = 'http://127.0.0.1:8765/mangajanai-model'
+      $env:MIV_MANGAJANAI_TRT_MODEL_BASE_URL = 'http://127.0.0.1:8765/mangajanai-trt'
+      Start-Process -FilePath .\target\portable-smoke-debug-assertions\mimageviewer.exe -ArgumentList '--perf-log'
+  } finally {
+      [Environment]::SetEnvironmentVariable('MIV_MANGAJANAI_MODEL_BASE_URL', $mangaModelUrlBefore, 'Process')
+      [Environment]::SetEnvironmentVariable('MIV_MANGAJANAI_TRT_MODEL_BASE_URL', $mangaTrtUrlBefore, 'Process')
+  }
+  ```
+
+  この 2 変数は **`debug_assertions` が有効なビルドだけ**が読む。通常の release / dev-runtime では無視される。
+  本物の `%APPDATA%\mimageviewer` や利用者の設定・モデルをコピーして使わず、試験用の `data` だけで高速化パック v3 とモデルを追加し、
+  その後に高速化用エンジンを取得する。HTTP アクセスログで `/mangajanai-model/mangajanai-model-index.json` と
+  `/mangajanai-trt/mangajanai-trt-index.json` および各資産の GET が成功していることを確かめる。
 - TensorRT パック v3 が有効な対応 GPU 上で、取得前の DirectML と取得完了後の TensorRT、2 倍・4 倍の出力を確認する。
   worker が未起動・起動中の要求は既存どおり DirectML で、準備後の新しい要求が TensorRT になることをログで区別する。
   キャッシュ済みの表示だけで判定せず、新しい要求とログを使う。結果には実行者・GPU・ビルド条件・使用データフォルダを記録する。
-  終了後はサーバーを止め、試験に使った PowerShell を閉じて上書き環境変数を残さない。
+  アプリ終了後、使い捨てフォルダのログを確認する (上書き URL の根拠は上の HTTP アクセスログ、使用経路の根拠は worker / perf ログを使う)。
+
+  ```powershell
+  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\mimageviewer.log -Encoding UTF8 -Tail 200
+  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\trt-worker.log -Encoding UTF8 -Tail 200
+  Select-String -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\perf_events.jsonl -Encoding UTF8 -Pattern '"route":"trt"|trt_fallback_dml'
+  ```
+
+  使用 EP・失敗の有無は worker ログと [設計 §7.3](mangajanai-trt-948-plan.md) の bench 証拠を突き合わせ、ログが無いことだけで成功としない。
+  終了後はアプリを閉じ、HTTP サーバーを実行した PowerShell で `Ctrl+C` を押してサーバーを止め、両 PowerShell を閉じる。
+  試験ログを確認結果とともに保存する。試験フォルダの削除は必須ではなく、本物の設定や別の portable へ削除コマンドを流用しない。
 
 #### 文字起こしの追加モデルの公開（初回・モデル更新時）
 

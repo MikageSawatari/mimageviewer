@@ -66,9 +66,9 @@ pub(crate) fn take_cpu_parallelization_warning() -> Option<&'static str> {
 /// `model_tile_size` に渡すべきバックエンド種別を解決する。
 ///
 /// Phase 3 アーキテクチャではメイン runtime は常に DirectML だが、TRT
-/// ワーカーへルーティングされるモデルでは TRT 用 tile size (256) を使うべき。
+/// ワーカーへルーティングされるモデルでは TRT 用のモデル別 tile size を使うべき。
 /// `active_backend().effective` だけ見ると DirectML になってしまい、TRT 用
-/// engine cache (256) が使えず再コンパイルが走るので、ここで dispatch を
+/// engine cache が使えず再コンパイルが走るので、ここで dispatch を
 /// 反映する。
 fn effective_backend_for_route(
     runtime: &AiRuntime,
@@ -88,11 +88,20 @@ fn effective_backend_for_route(
 ///   特定サイズでピークになる。
 /// - DirectML: per-call overhead が super-linear に増えるため 192 が最適 (軽量
 ///   モデル UpscaleRealEsrGeneralV3 のみ 512 で 18% 高速)。
-/// - TensorRT: 256 が最適 (192/384/512 をスイープして比較。256 比 384 は +20-47%、
+///   白黒漫画モデルは例外: 192 で網点が灰色のまだらになり、2 倍は大きいほど速い
+///   という計測から、全バックエンドで 2 倍は 512、4 倍は 256 に固定する。
+///   根拠・計測は docs/mangajanai-trt-948-plan.md §7.3.2。重なりは 32 のまま。
+/// - TensorRT (白黒漫画モデル以外): 256 が最適 (192/384/512 をスイープして比較。256 比 384 は +20-47%、
 ///   512 は +11-44% 遅い)。原因は L2 キャッシュ飽和と TRT のカーネル最適化が
 ///   power-of-2 単位 (256) でピークになる特性。per-pixel 時間で見ても 256 が
 ///   最小なので、画像が大きくなっても 256 優位は維持される (4K/8K でも検証済み)。
-fn model_tile_size(kind: ModelKind, backend: super::AiBackend) -> u32 {
+/// エンジン作成ツールもこの値を使い、実行時の入力形と一致させる。
+pub fn model_tile_size(kind: ModelKind, backend: super::AiBackend) -> u32 {
+    match mangajanai_scale_factor(kind) {
+        Some(2) => return 512,
+        Some(4) => return 256,
+        _ => {}
+    }
     match (kind, backend) {
         // RealPLKSR は 256x256 固定入力 (バックエンドに依らない)
         (ModelKind::DenoiseRealplksr, _) => 256,
@@ -1558,10 +1567,6 @@ mod tests {
                     .unwrap(),
                 (expected, true)
             );
-            assert_eq!(
-                super::model_tile_size(entry.kind, crate::ai::AiBackend::TensorRt),
-                256
-            );
         }
         assert_eq!(
             super::mangajanai_scale_factor(crate::ai::ModelKind::UpscaleRealEsrganX4Plus),
@@ -1569,13 +1574,58 @@ mod tests {
         );
     }
     #[test]
-    fn mangajanai_concrete_models_use_directml_tile_size() {
-        for entry in crate::mangajanai_addon::MODELS {
-            assert_eq!(
-                super::model_tile_size(entry.kind, crate::ai::AiBackend::DirectMl),
-                192
-            );
+    fn mangajanai_948_model_tile_sizes_are_fixed_and_other_models_unchanged() {
+        use crate::ai::{AiBackend, ModelKind::*};
+        let manga = [
+            (UpscaleMangaJaNai2x1200p, 512),
+            (UpscaleMangaJaNai2x1300p, 512),
+            (UpscaleMangaJaNai2x1400p, 512),
+            (UpscaleMangaJaNai2x1500p, 512),
+            (UpscaleMangaJaNai2x1600p, 512),
+            (UpscaleMangaJaNai2x1920p, 512),
+            (UpscaleMangaJaNai2x2048p, 512),
+            (UpscaleMangaJaNai4x1200p, 256),
+            (UpscaleMangaJaNai4x1300p, 256),
+            (UpscaleMangaJaNai4x1400p, 256),
+            (UpscaleMangaJaNai4x1500p, 256),
+            (UpscaleMangaJaNai4x1600p, 256),
+            (UpscaleMangaJaNai4x1920p, 256),
+            (UpscaleMangaJaNai4x2048p, 256),
+        ];
+        assert_eq!(manga.len(), crate::mangajanai_addon::MODELS.len());
+        for (kind, expected) in manga {
+            for backend in [AiBackend::DirectMl, AiBackend::TensorRt, AiBackend::Cpu] {
+                assert_eq!(
+                    super::model_tile_size(kind, backend),
+                    expected,
+                    "{kind:?}/{backend:?}"
+                );
+            }
         }
+        for (kind, directml, trt) in [
+            (UpscaleRealEsrganX4Plus, 192, 256),
+            (UpscaleRealEsrganAnime6B, 192, 256),
+            (UpscaleRealEsrGeneralV3, 512, 512),
+            (UpscaleRealCugan4x, 192, 256),
+            (UpscaleNmkdSiax4x, 192, 256),
+            (DenoiseRealplksr, 256, 256),
+            (InpaintMiGan, 192, 256),
+            (SubjectMatte, 192, 256),
+            (DepthDa3MonoLarge, 192, 256),
+        ] {
+            for (backend, expected) in [
+                (AiBackend::DirectMl, directml),
+                (AiBackend::Cpu, directml),
+                (AiBackend::TensorRt, trt),
+            ] {
+                assert_eq!(
+                    super::model_tile_size(kind, backend),
+                    expected,
+                    "{kind:?}/{backend:?}"
+                );
+            }
+        }
+        assert_eq!(super::TILE_OVERLAP, 32);
     }
     use super::*;
 

@@ -14,6 +14,7 @@
 #   PS> scripts\build-portable.ps1 -SkipBuild      (re-assemble only, reuse last core build)
 #   PS> scripts\build-portable.ps1 -KeepRunning    (do not stop repo-built app processes)
 #   PS> scripts\build-portable.ps1 -SmokeTestScript (diagnostic package; no dist/zip/sign)
+#   PS> scripts\build-portable.ps1 -DebugAssertions (isolated diagnostic package)
 #   PS> scripts\build-portable.ps1 -PreserveRuntime
 
 [CmdletBinding()]
@@ -22,20 +23,21 @@ param(
     [switch] $Sign,
     [switch] $KeepRunning,
     [switch] $SmokeTestScript,
+    [switch] $DebugAssertions,
     # Never stop mImageViewer processes; fail before build or package replacement.
     [switch] $PreserveRuntime
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'build-output-safety.ps1')
-Assert-MivFixedCargoOutput -WorkingDirectory (Join-Path $PSScriptRoot '..') -Portable -SmokeTestScript:$SmokeTestScript
+Assert-MivFixedCargoOutput -WorkingDirectory (Join-Path $PSScriptRoot '..') -Portable -SmokeTestScript:$SmokeTestScript -DebugAssertions:$DebugAssertions
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'build-process-policy.ps1')
 . (Join-Path $PSScriptRoot 'vlm-worker-identity.ps1')
 . (Join-Path $PSScriptRoot 'vst3-host-identity.ps1')
 . (Join-Path $PSScriptRoot 'effetune-distribution.ps1')
 
-if ($SmokeTestScript -and $Sign) {
+if (($SmokeTestScript -or $DebugAssertions) -and $Sign) {
     throw '[portable-smoke-build] -Sign is not supported for diagnostic smoke artifacts'
 }
 if ($KeepRunning -and $PreserveRuntime) {
@@ -208,17 +210,22 @@ function Write-SmokeBuildManifest {
         [string] $EpubWorkerPath,
         [string] $McpPath,
         [string] $MusicvideoPath,
-        [string] $BrowserHostPath
+        [string] $BrowserHostPath,
+        [bool] $TestScript = $true,
+        [switch] $DebugAssertions
     )
     $head = (& git -C $repoRoot rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $head) {
         throw '[portable-smoke-build] failed to read git HEAD'
     }
+    $expectedFeatures = @(if ($TestScript) { 'portable'; 'test-script' } else { 'portable' })
+    $expectedFlavor = if ($TestScript) { 'portable-test-script' } else { 'portable' }
+    if ($DebugAssertions) { $expectedFlavor += '-debug-assertions' }
     $manifest = [ordered]@{
         schema_version = 1
-        artifact_flavor = 'portable-test-script'
+        artifact_flavor = $expectedFlavor
         cargo_profile = 'release'
-        features = @('portable', 'test-script')
+        features = $expectedFeatures
         source_head = $head
         source_fingerprint_sha256 = $SourceFingerprint
         core_sha256 = (Get-FileHash -LiteralPath $CorePath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -228,6 +235,7 @@ function Write-SmokeBuildManifest {
         musicvideo_sha256 = (Get-FileHash -LiteralPath $MusicvideoPath -Algorithm SHA256).Hash.ToLowerInvariant()
         browser_host_sha256 = (Get-FileHash -LiteralPath $BrowserHostPath -Algorithm SHA256).Hash.ToLowerInvariant()
     }
+    if ($DebugAssertions) { $manifest.debug_assertions = $true }
     $json = $manifest | ConvertTo-Json -Depth 3
     [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -241,7 +249,9 @@ function Assert-SmokeBuildManifest {
         [string] $EpubWorkerPath,
         [string] $McpPath,
         [string] $MusicvideoPath,
-        [string] $BrowserHostPath
+        [string] $BrowserHostPath,
+        [bool] $TestScript = $true,
+        [switch] $DebugAssertions
     )
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "[portable-smoke-build] diagnostic build manifest not found: $Path"
@@ -252,14 +262,23 @@ function Assert-SmokeBuildManifest {
     catch {
         throw "[portable-smoke-build] invalid diagnostic build manifest: $Path"
     }
+    $expectedFeatures = @(if ($TestScript) { 'portable'; 'test-script' } else { 'portable' })
+    $expectedFlavor = if ($TestScript) { 'portable-test-script' } else { 'portable' }
+    if ($DebugAssertions) { $expectedFlavor += '-debug-assertions' }
     $features = @($manifest.features)
     if ($manifest.schema_version -ne 1 -or
-        $manifest.artifact_flavor -ne 'portable-test-script' -or
+        $manifest.artifact_flavor -ne $expectedFlavor -or
         $manifest.cargo_profile -ne 'release' -or
-        $features.Count -ne 2 -or
-        $features[0] -ne 'portable' -or
-        $features[1] -ne 'test-script') {
-        throw '[portable-smoke-build] manifest does not describe portable,test-script release artifacts'
+        $features.Count -ne $expectedFeatures.Count -or
+        ($features -join ',') -cne ($expectedFeatures -join ',')) {
+        throw '[portable-smoke-build] manifest does not describe the requested portable release flavor'
+    }
+    $debugProperty = $manifest.PSObject.Properties['debug_assertions']
+    if ($DebugAssertions -and ($null -eq $debugProperty -or $debugProperty.Value -isnot [bool] -or -not $debugProperty.Value)) {
+        throw '[portable-smoke-build] manifest does not prove debug assertions were enabled'
+    }
+    if (-not $DebugAssertions -and $null -ne $debugProperty -and $debugProperty.Value) {
+        throw '[portable-smoke-build] debug-assertion artifacts cannot be used for release checks'
     }
     if ($manifest.source_fingerprint_sha256 -ne $ExpectedSourceFingerprint) {
         throw '[portable-smoke-build] source changed since the diagnostic artifact was built; rerun without -SkipBuild'
@@ -317,6 +336,7 @@ Write-Host "[portable] version = $version"
 # Resolve every build/package output before deciding which processes may lock it.
 # --target-dir below deliberately overrides CARGO_TARGET_DIR for portable flavor isolation.
 $portableTargetName = if ($SmokeTestScript) { 'target-portable-test-script' } else { 'target-portable' }
+if ($DebugAssertions) { $portableTargetName += '-debug-assertions' }
 $portableTargetDir = Join-Path $repoRoot $portableTargetName
 $coreExe = Join-Path $portableTargetDir 'release\mimageviewer-core.exe'
 $remoteExe = Join-Path $portableTargetDir 'release\mimageviewer-remote.exe'
@@ -326,7 +346,10 @@ $browserHostExe = Join-Path $portableTargetDir 'release\mimageviewer-browser-hos
 $musicvideoExe = Join-Path $portableTargetDir 'release\mimageviewer-musicvideo.exe'
 $pkgName = "mImageViewer_portable_v$version"
 $distRoot = Join-Path $repoRoot 'dist'
-$pkgDir = if ($SmokeTestScript) {
+$pkgDir = if ($DebugAssertions) {
+    $packageName = if ($SmokeTestScript) { 'portable-smoke-test-script-debug-assertions-package' } else { 'portable-smoke-debug-assertions-package' }
+    Join-Path $repoRoot ('target\' + $packageName)
+} elseif ($SmokeTestScript) {
     Join-Path $repoRoot 'target\portable-smoke-package'
 } else {
     Join-Path $distRoot $pkgName
@@ -374,7 +397,7 @@ if ($KeepRunning) {
         $list = ($running | ForEach-Object { "{0}({1})" -f $_.Name, $_.Id }) -join ', '
         throw ("[portable] mImageViewer is running: {0}. -PreserveRuntime refuses to stop it; close it and retry." -f $list)
     }
-} elseif (-not $SmokeTestScript) {
+} elseif (-not $SmokeTestScript -and -not $DebugAssertions) {
     Get-Process -ErrorAction SilentlyContinue |
         Where-Object { $stoppableProcessNames -contains $_.Name } |
         ForEach-Object {
@@ -407,45 +430,47 @@ Assert-NoReparsePath $portableTargetDir $repoRoot 'portable-target'
 & (Join-Path $PSScriptRoot 'build-vlm-worker.ps1') -RepoRoot $repoRoot -SkipBuild:$SkipBuild
 Assert-MivVst3HostIdentity -RepoRoot $repoRoot
 $sourceFingerprint = $null
-if ($SmokeTestScript) {
+if ($SmokeTestScript -or $DebugAssertions) {
     $sourceFingerprint = Get-MivSourceFingerprint $repoRoot
 }
 if (-not $SkipBuild) {
-    if ($SmokeTestScript -and (Test-Path -LiteralPath $smokeBuildManifest -PathType Leaf)) {
+    if (($SmokeTestScript -or $DebugAssertions) -and (Test-Path -LiteralPath $smokeBuildManifest -PathType Leaf)) {
         Assert-NoReparsePath $smokeBuildManifest $repoRoot 'portable-smoke-build-manifest'
         Remove-Item -LiteralPath $smokeBuildManifest -Force
     }
     Ensure-LibclangPath
     $coreFeatures = if ($SmokeTestScript) { 'portable,test-script' } else { 'portable' }
+    $assertionArgs = @(if ($DebugAssertions) { '--config'; 'profile.release.debug-assertions=true' })
+    if ($DebugAssertions) { Write-Host '[portable-smoke-build] --config profile.release.debug-assertions=true' }
     $cargoExit = 0
     Push-Location $repoRoot
     try {
         Write-Host "[portable] cargo build --release --bin mimageviewer-core --features $coreFeatures --target-dir $portableTargetName"
-        & cargo build --release --bin mimageviewer-core --features $coreFeatures --target-dir $portableTargetDir
+        & cargo build --release --bin mimageviewer-core --features $coreFeatures --target-dir $portableTargetDir @assertionArgs
         $cargoExit = $LASTEXITCODE
         if ($cargoExit -eq 0) {
             Write-Host "[portable] cargo build --release -p mimageviewer-remote --bin mimageviewer-remote --features embedded-web-assets --target-dir $portableTargetName"
-            & cargo build --release -p mimageviewer-remote --bin mimageviewer-remote --features embedded-web-assets --target-dir $portableTargetDir
+            & cargo build --release -p mimageviewer-remote --bin mimageviewer-remote --features embedded-web-assets --target-dir $portableTargetDir @assertionArgs
             $cargoExit = $LASTEXITCODE
         }
         if ($cargoExit -eq 0) {
             Write-Host "[portable] cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf --target-dir $portableTargetName"
-            & cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf --target-dir $portableTargetDir
+            & cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf --target-dir $portableTargetDir @assertionArgs
             $cargoExit = $LASTEXITCODE
         }
         if ($cargoExit -eq 0) {
             Write-Host "[portable] cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp --target-dir $portableTargetName"
-            & cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp --target-dir $portableTargetDir
+            & cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp --target-dir $portableTargetDir @assertionArgs
             $cargoExit = $LASTEXITCODE
         }
         if ($cargoExit -eq 0) {
             Write-Host "[portable] cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo --target-dir $portableTargetName"
-            & cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo --target-dir $portableTargetDir
+            & cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo --target-dir $portableTargetDir @assertionArgs
             $cargoExit = $LASTEXITCODE
         }
         if ($cargoExit -eq 0) {
             Write-Host "[portable] cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host --target-dir $portableTargetName"
-            & cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host --target-dir $portableTargetDir
+            & cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host --target-dir $portableTargetDir @assertionArgs
             $cargoExit = $LASTEXITCODE
         }
     }
@@ -453,7 +478,7 @@ if (-not $SkipBuild) {
         Pop-Location
     }
     if ($cargoExit -ne 0) { exit $cargoExit }
-    if ($SmokeTestScript) {
+    if ($SmokeTestScript -or $DebugAssertions) {
         $postBuildFingerprint = Get-MivSourceFingerprint $repoRoot
         if ($postBuildFingerprint -ne $sourceFingerprint) {
             throw '[portable-smoke-build] build sources changed during the diagnostic build; rebuild from a stable tree'
@@ -472,11 +497,12 @@ Assert-NoReparsePath $remoteExe $repoRoot 'portable-remote'
 Assert-NoReparsePath $epubWorkerExe $repoRoot 'portable-epub-worker'
 Assert-NoReparsePath $mcpExe $repoRoot 'portable-mcp'
 Assert-NoReparsePath $musicvideoExe $repoRoot 'portable-musicvideo-editor'
-if ($SmokeTestScript) {
+if ($SmokeTestScript -or $DebugAssertions) {
+    Assert-NoReparsePath $smokeBuildManifest $repoRoot 'portable-smoke-build-manifest'
     if ($SkipBuild) {
-        Assert-SmokeBuildManifest $smokeBuildManifest $sourceFingerprint $coreExe $remoteExe $epubWorkerExe $mcpExe $musicvideoExe $browserHostExe
+        Assert-SmokeBuildManifest $smokeBuildManifest $sourceFingerprint $coreExe $remoteExe $epubWorkerExe $mcpExe $musicvideoExe $browserHostExe -TestScript ([bool]$SmokeTestScript) -DebugAssertions:$DebugAssertions
     } else {
-        Write-SmokeBuildManifest $smokeBuildManifest $sourceFingerprint $coreExe $remoteExe $epubWorkerExe $mcpExe $musicvideoExe $browserHostExe
+        Write-SmokeBuildManifest $smokeBuildManifest $sourceFingerprint $coreExe $remoteExe $epubWorkerExe $mcpExe $musicvideoExe $browserHostExe -TestScript ([bool]$SmokeTestScript) -DebugAssertions:$DebugAssertions
     }
 }
 
@@ -486,7 +512,9 @@ if ($SmokeTestScript) {
 $effetuneStage = New-MivEffetuneStage -RepoRoot $repoRoot
 $effetunePe = @(Get-MivPeFiles -Paths (Join-Path $effetuneStage $MivSound.BUNDLE_NAME))
 if ($effetunePe.Count -eq 0) { throw '[portable] mIV Sound bundle contains no PE files' }
-$expectedPackagePath = if ($SmokeTestScript) {
+$expectedPackagePath = if ($DebugAssertions) {
+    Join-Path $repoRoot ('target\' + $packageName)
+} elseif ($SmokeTestScript) {
     Join-Path $repoRoot 'target\portable-smoke-package'
 } else {
     Join-Path $repoRoot "dist\$pkgName"
@@ -572,8 +600,9 @@ foreach ($c in $copies) {
     Copy-Item -LiteralPath $src -Destination $dst -Force
 }
 
-if ($SmokeTestScript) {
-    Copy-Item -LiteralPath $smokeBuildManifest -Destination (Join-Path $pkgDir '.test-script-build.json') -Force
+if ($SmokeTestScript -or $DebugAssertions) {
+    $manifestName = if ($DebugAssertions) { '.debug-assertions-build.json' } else { '.test-script-build.json' }
+    Copy-Item -LiteralPath $smokeBuildManifest -Destination (Join-Path $pkgDir $manifestName) -Force
 }
 
 if ($missing.Count -gt 0) {
@@ -636,12 +665,12 @@ Assert-MivEffetunePortablePackage -RepoRoot $repoRoot -SourceRoot $effetuneStage
 # ---------------------------------------------------------------------------
 # Zip it.
 # ---------------------------------------------------------------------------
-if ($SmokeTestScript) {
+if ($SmokeTestScript -or $DebugAssertions) {
     Assert-NoReparseTree $pkgDir 'portable-smoke-build'
     Write-Host ""
     Write-Host '[portable-smoke-build] DONE'
     Write-Host "  folder: $pkgDir"
-    Write-Host "  manifest: $(Join-Path $pkgDir '.test-script-build.json')"
+    Write-Host "  manifest: $(Join-Path $pkgDir $manifestName)"
     Write-Output $pkgDir
     exit 0
 }

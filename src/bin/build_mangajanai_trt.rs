@@ -13,7 +13,6 @@ struct Args {
     data_dir: PathBuf,
     onnx_dir: PathBuf,
     out: PathBuf,
-    tile: usize,
     models: Vec<ModelEntry>,
 }
 
@@ -21,11 +20,13 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut data_dir = None;
     let mut onnx_dir = None;
     let mut out = None;
-    let mut tile = 256;
     let mut models = None;
     let mut seen = HashSet::new();
     let mut raw = raw.into_iter();
     while let Some(arg) = raw.next() {
+        if arg == "--tile" || arg.starts_with("--tile=") {
+            return Err("--tile is no longer supported; input size is fixed by the model".into());
+        }
         if !seen.insert(arg.clone()) {
             return Err(format!("Repeated argument: {arg}"));
         }
@@ -39,17 +40,6 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--data-dir" => data_dir = Some(PathBuf::from(value)),
             "--onnx-dir" => onnx_dir = Some(PathBuf::from(value)),
             "--out" => out = Some(PathBuf::from(value)),
-            "--tile" => {
-                tile = value.parse::<usize>().map_err(|_| "Invalid --tile")?;
-                if tile == 0
-                    || tile
-                        .checked_mul(tile)
-                        .and_then(|n| n.checked_mul(3 * std::mem::size_of::<f32>()))
-                        .is_none_or(|n| n > isize::MAX as usize)
-                {
-                    return Err("--tile must be positive and fit tensor memory addressing".into());
-                }
-            }
             "--models" => {
                 let mut selected = Vec::new();
                 let mut kinds = HashSet::new();
@@ -72,7 +62,6 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
         data_dir: data_dir.ok_or("--data-dir is required; the default profile is forbidden")?,
         onnx_dir: onnx_dir.ok_or("--onnx-dir is required")?,
         out: out.ok_or("--out is required")?,
-        tile,
         models: models.unwrap_or_else(|| MODELS.to_vec()),
     })
 }
@@ -243,6 +232,7 @@ fn new_artifacts(
 #[derive(Debug, Serialize)]
 struct ModelSummary {
     kind: String,
+    tile: u32,
     onnx: FileSummary,
     engine: FileSummary,
     profile: Option<FileSummary>,
@@ -251,7 +241,6 @@ struct ModelSummary {
 
 #[derive(Debug, Serialize)]
 struct BuildSummary {
-    tile: usize,
     fp16: bool,
     hardware_compatible: bool,
     builder_optimization_level: u8,
@@ -261,7 +250,6 @@ struct BuildSummary {
 }
 
 fn build_summary(
-    tile: usize,
     install_ok: Option<String>,
     created_at: String,
     models: Vec<ModelSummary>,
@@ -282,7 +270,6 @@ fn build_summary(
         }
     }
     Ok(BuildSummary {
-        tile,
         fp16: runtime::TRT_FP16,
         hardware_compatible: runtime::TRT_HW_COMPAT,
         builder_optimization_level: runtime::TRT_BUILDER_OPT_LEVEL,
@@ -388,6 +375,7 @@ fn run(mut args: Args) -> Result<(), String> {
     };
     let mut models = Vec::new();
     for entry in args.models {
+        let tile = upscale::model_tile_size(entry.kind, AiBackend::TensorRt);
         let onnx_path = args.onnx_dir.join(entry.filename);
         let onnx = file_summary(&onnx_path)?;
         let before = snapshot_files(&out)?;
@@ -402,7 +390,7 @@ fn run(mut args: Args) -> Result<(), String> {
                 )));
             }
             let tensor = upscale::tile_input_tensor(
-                ndarray::Array4::<f32>::zeros((1, 3, args.tile, args.tile)),
+                ndarray::Array4::<f32>::zeros((1, 3, tile as usize, tile as usize)),
                 element_type,
             )?;
             let _ = session
@@ -423,6 +411,7 @@ fn run(mut args: Args) -> Result<(), String> {
         );
         models.push(ModelSummary {
             kind: entry.kind.as_str().into(),
+            tile,
             onnx,
             engine,
             profile,
@@ -432,7 +421,7 @@ fn run(mut args: Args) -> Result<(), String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
-    let summary = build_summary(args.tile, install_ok, utc_timestamp(now.as_secs()), models)?;
+    let summary = build_summary(install_ok, utc_timestamp(now.as_secs()), models)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -445,7 +434,7 @@ fn main() {
     let raw: Vec<_> = std::env::args().skip(1).collect();
     if raw.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "build_mangajanai_trt --data-dir DIR --onnx-dir DIR --out EMPTY_DIR [--tile N] [--models a,b]\nRequires isolated data; loads DLLs from DIR/tensorrt. No product executable is launched."
+            "build_mangajanai_trt --data-dir DIR --onnx-dir DIR --out EMPTY_DIR [--models a,b]\nInput size is fixed by the application per model. Requires isolated data; loads DLLs from DIR/tensorrt. No product executable is launched."
         );
         return;
     }
@@ -481,16 +470,8 @@ mod tests {
     #[test]
     fn builder_args_defaults_and_model_subset() {
         let all = args(&[]).unwrap();
-        assert_eq!(all.tile, 256);
         assert_eq!(all.models.len(), 14);
-        let subset = args(&[
-            "--tile",
-            "512",
-            "--models",
-            "mangajanai_2x_1200p,mangajanai_4x_2048p",
-        ])
-        .unwrap();
-        assert_eq!(subset.tile, 512);
+        let subset = args(&["--models", "mangajanai_2x_1200p,mangajanai_4x_2048p"]).unwrap();
         assert_eq!(
             subset
                 .models
@@ -505,6 +486,9 @@ mod tests {
     fn builder_args_reject_missing_invalid_and_duplicate_values() {
         assert!(parse_args(Vec::<String>::new()).is_err());
         for extra in [
+            vec!["--tile", "256"],
+            vec!["--tile", "512"],
+            vec!["--tile=512"],
             vec!["--tile", "0"],
             vec!["--tile", "-1"],
             vec!["--tile", "18446744073709551615"],
@@ -612,6 +596,7 @@ mod tests {
         };
         ModelSummary {
             kind: kind.as_str().into(),
+            tile: upscale::model_tile_size(kind, AiBackend::TensorRt),
             onnx: file(
                 MODELS
                     .iter()
@@ -622,6 +607,28 @@ mod tests {
             engine: file(engine_name),
             profile: profile.then(|| file("a.profile")),
             elapsed_ms: 123,
+        }
+    }
+
+    #[test]
+    fn builder_summary_records_application_tile_for_all_fourteen_models() {
+        let models = MODELS
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| model(entry.kind, &format!("{index}.engine"), false))
+            .collect();
+        let summary = build_summary(None, "date".into(), models).unwrap();
+        let value = serde_json::to_value(summary).unwrap();
+        assert!(value.get("tile").is_none());
+        assert_eq!(value["models"].as_array().unwrap().len(), 14);
+        for (index, entry) in MODELS.iter().enumerate() {
+            let expected = if index < 7 { 512 } else { 256 };
+            assert_eq!(value["models"][index]["kind"], entry.kind.as_str());
+            assert_eq!(value["models"][index]["tile"], expected);
+            assert_eq!(
+                upscale::model_tile_size(entry.kind, AiBackend::TensorRt),
+                expected
+            );
         }
     }
 
@@ -638,14 +645,14 @@ mod tests {
         );
         for marker in [None, Some("{\"version\":3}".into())] {
             let summary = build_summary(
-                256,
                 marker.clone(),
                 "2026-12-01T00:00:00Z".into(),
                 vec![model(MODELS[0].kind, "a.engine", false)],
             )
             .unwrap();
             let value = serde_json::to_value(summary).unwrap();
-            assert_eq!(value["tile"], 256);
+            assert!(value.get("tile").is_none());
+            assert_eq!(value["models"][0]["tile"], 512);
             assert_eq!(value["fp16"], runtime::TRT_FP16);
             assert_eq!(value["hardware_compatible"], runtime::TRT_HW_COMPAT);
             assert_eq!(
@@ -659,7 +666,6 @@ mod tests {
         }
         let value = serde_json::to_value(
             build_summary(
-                512,
                 None,
                 "date".into(),
                 vec![model(MODELS[0].kind, "a.engine", true)],
@@ -674,7 +680,6 @@ mod tests {
     fn builder_summary_rejects_duplicate_model_and_artifact_names() {
         assert!(
             build_summary(
-                256,
                 None,
                 "date".into(),
                 vec![
@@ -686,7 +691,6 @@ mod tests {
         );
         assert!(
             build_summary(
-                256,
                 None,
                 "date".into(),
                 vec![
@@ -698,7 +702,6 @@ mod tests {
         );
         assert!(
             build_summary(
-                256,
                 None,
                 "date".into(),
                 vec![

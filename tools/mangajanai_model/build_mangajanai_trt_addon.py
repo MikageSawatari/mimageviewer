@@ -133,7 +133,7 @@ def validate_summary(root: Path) -> dict:
     expected_names = {name for kind in ENGINE_HASHES for name in engine_names(kind)}
     require_file_set(root, expected_names | {"build-summary.json"})
     summary = read_json(root / "build-summary.json")
-    require_fields(summary, dict(tile=256, fp16=True, hardware_compatible=True,
+    require_fields(summary, dict(fp16=True, hardware_compatible=True,
                                  builder_optimization_level=3), "summary")
     install_ok = summary.get("install_ok")
     if not isinstance(install_ok, str):
@@ -153,6 +153,8 @@ def validate_summary(root: Path) -> dict:
         if not isinstance(kind, str) or kind not in ENGINE_HASHES or kind in kinds:
             raise ValueError("Missing, duplicate or unexpected model kind")
         kinds.add(kind)
+        require_fields(model, dict(tile=512 if kind.startswith("mangajanai_2x_") else 256),
+                       f"summary model {kind}")
         name = onnx_name(kind)
         if file_identity(model.get("onnx"), name) != MODELS[name]:
             raise ValueError(f"Source ONNX identity mismatch: {name}")
@@ -178,7 +180,8 @@ Source models: MangaJaNai V1 ONNX fp16 by the-database
   MangaJaNai_V1_ONNX_fp16.7z, sha256 {ARCHIVE_SHA256})
 Modification: mImageViewer converted each ONNX file into a TensorRT engine
   (TensorRT 10.16.1.11, ONNX Runtime 1.24.2, FP16, hardware-compatible mode
-  for compute capability 8.0 and later, input 1x3x256x256). The network
+  for compute capability 8.0 and later,
+  input 1x3x512x512 for the 2x models and 1x3x256x256 for the 4x models). The network
   weights were not retrained or otherwise changed; numerical precision of the
   computation may differ from the original files. SHA-256 values of the 14 source
   ONNX files are listed below; those of the engines are in {INDEX_NAME}.

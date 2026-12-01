@@ -14,13 +14,13 @@
 ## 0. 要約
 
 1. **エンジンは今の高速化パックと同じ作り方にする**: メイン PC (RTX 4090) で、ハードウェア互換 (AMPERE_PLUS、sm80 以上) ・FP16・
-   builder opt level 3・タイル 256 で作る (`runtime.rs` の `register_tensorrt_eps` と同じ設定)。RTX 30 / 40 / 50 で動き、
+   builder opt level 3・2 倍はタイル 512、4 倍は 256 で作る (`runtime.rs` の `register_tensorrt_eps` と共通の設定)。RTX 30 / 40 / 50 で動き、
    それ以外 (RTX 20 以前・AMD・Intel) は今と同じ DirectML。今のパックも sm80 以上だけに入る (`tensorrt_installer.rs` の `pick_engine_pack`)。
 2. **エンジンは TensorRT パックの版 (v3: ORT 1.24.2 / TensorRT 10.16.1.11 / CUDA 12.9) に縛られる**。版は配布物の `model_id` に入れ、
    アプリが期待する値と一致しないエンジンは使わない (DirectML に戻る)。パックの版を上げるときは、エンジンも作り直して新しいタグで出す。
 3. **配布は新しい別のアドオン** (タグ `mangajanai-trt-v1`、prerelease、`AddonKind::MangaJaNaiTrt`、保存先 `<data_dir>/addons/mangajanai-trt/`)。
    MangaJaNai 本体 (`mangajanai-model-v1`) は変えず、上書きしない。DirectML の利用者はエンジン (推定 約 1.1 GB) を取得しなくてよい。
-4. **14 個すべてをエンジンにする (利用者決定 2026-12-01)**。入力の形は高さの帯に関係なく `[1, 3, 256, 256]` の 1 種 (タイルの大きさ)。
+4. **14 個すべてをエンジンにする (利用者決定 2026-12-01)**。入力の形は高さの帯に関係なく、2 倍は `[1, 3, 512, 512]`、4 倍は `[1, 3, 256, 256]`。
 5. **worker の通信は f32 のまま**。fp16 への変換は worker の中で行う。worker の `LoadModel` は、MangaJaNai だけ本体から
    検証済みのパス (ONNX とエンジンのフォルダ) を受け取る。
 6. **TensorRT に回すかは、要求の受付時に取った MangaJaNai の 2 つの snapshot (モデル・エンジン) だけで決める** (エンジンはモデルと別の snapshot にし、本体と Remote の結果の比較を変えない)。
@@ -81,7 +81,8 @@
   (`--tensorrt-build`) は使わない。メイン PC で製品の exe を起動しない決まりがあるため (統括の指示)。中身:
   1. `--data-dir <隔離>`・`--onnx-dir <作者の ONNX 14 個>`・`--out <フォルダ>` を受け取る。
   2. TensorRT の EP の設定は本体と**同じ関数**を使う (`register_tensorrt_eps` の値を共有。別に書き写さない)。
-  3. 14 種それぞれについて、セッションを作り `[1, 3, 256, 256]` の fp16 のゼロで 1 回推論し、エンジンを作り切る (今の `warmup_input_shape` と同じ考え方)。
+  3. 14 種それぞれについて、セッションを作り、2 倍は `[1, 3, 512, 512]`、4 倍は `[1, 3, 256, 256]` の fp16 のゼロで 1 回推論し、エンジンを作り切る。
+     タイルの大きさは本体と共通の `model_tile_size` から具体モデルごとに決める。
   4. 1 モデルにつき**新しくできた**エンジンがちょうど 1 つ (グラフが TensorRT で分割されていない)、`.profile` は 0 か 1 つであること、
      ファイル名が 14 種で重ならないことを確かめる (段 1 の実装指示)。既存ファイルの削除・改名・内容の変化も失敗にする。
   5. 結果 (種類 → ファイル名・bytes・sha256、元の ONNX の sha256、各版) を JSON に書く。
@@ -90,12 +91,12 @@
   マーカーは BOM なしで書く (内容は ASCII。PowerShell 5.1 の `-Encoding utf8` が付ける BOM を `serde_json` は受理しない)。
   PE 依存検査の後に最後に書く順序は維持する。スクリプトの 2 つの値は `include_str!` の単体テストで runtime の定数と照合する。
 - 開発用 bin は `--features dev-tools --bin build_mangajanai_trt` で明示してビルドする。`--data-dir`・`--onnx-dir`・`--out` は必須、
-  `--tile` は既定 256、`--models a,b` は `ModelKind::as_str()` の具体モデル名 (省略時は 14 種)。既定プロファイルとその配下は拒否し、
+  `--models a,b` は `ModelKind::as_str()` の具体モデル名 (省略時は 14 種)。`--tile` は廃止し、指定されたら拒否する。既定プロファイルとその配下は拒否し、
   既存の祖先の canonical path も照合する。`--out` は未作成か空 (隠しファイルも不可)。失敗時は生成途中のファイルを残して終了コード 1、全成功で 0。
   製品 exe・worker を起動せず、ONNX を書き換えない。
-- `--out/build-summary.json` の形式: 全体に `tile`・`fp16`・`hardware_compatible`・`builder_optimization_level`・
+- `--out/build-summary.json` の形式: 全体に `fp16`・`hardware_compatible`・`builder_optimization_level`・
   `install_ok` (マーカーの元のテキスト、無ければ null)・`created_at` (UTC ISO 8601)・`models`。
-  `models` の各行は `kind`・`onnx`・`engine`・`profile` (無ければ null)・`elapsed_ms`。
+  `models` の各行は `kind`・`tile`・`onnx`・`engine`・`profile` (無ければ null)・`elapsed_ms`。全体の `tile` は持たない。
   3 つのファイル情報は `filename`・`bytes`・`sha256`。時間はセッション生成から 1 回の推論・アンロードまで。
   FP16・ハードウェア互換・opt level の値は EP と同じ定数を参照し、入力変換は本体の `tile_input_tensor` を使う。
 - `bench_ai --backend tensorrt --legacy-direct-trt --model-path MODEL=ONNX --engine-dir MODEL=DIR` は指定した MangaJaNai のみ
@@ -135,10 +136,12 @@
   2 倍だけにすると「この倍率だけ速い」の表が増え、案内も分かれる。
 - 代案: 2 倍の 7 個だけ (約 0.55 GB と推定)。倍率の自動は元の高さ 1080px 以上で 2 倍 ([mangajanai-925-plan.md](mangajanai-925-plan.md) §6.2) なので、
   作者が想定する 1200〜2048px の原稿は 2 倍だけで足りる。採らなかった (§9 Q2)。
-- 帯ごとの入力の形: 全部 `[1, 3, 256, 256]` (fp16)。帯はモデル (重み) を選ぶだけで、TensorRT へ渡す形はタイルの大きさで決まる
-  (`upscale.rs` の `model_tile_size` で TensorRT は 256、端はゼロ詰め)。出力は 2 倍が `[1, 3, 512, 512]`、4 倍が `[1, 3, 1024, 1024]`。
-- タイルを 256 以外にするかは S0 で 256 と 512 を測って決める (今の他のモデルは 256 が最速だった、`model_tile_size` のコメント)。
-  変えるなら `model_tile_size` に MangaJaNai の TensorRT の行を足し、エンジンもその形で作る。
+- **タイルの大きさは具体モデルで固定 (利用者決定 2026-12-01、§7.3.2)**。MangaJaNai の 14 種だけを対象とし、2 倍は 512、4 倍は 256。
+  DirectML・CPU・TensorRT のすべてで同じ値を使い、重なりは 32 のまま。ほかのモデルの値は変えない。
+- 高さの帯はモデル (重み) を選ぶだけ。入力は 2 倍が `[1, 3, 512, 512]`、4 倍が `[1, 3, 256, 256]` (fp16)、
+  端はゼロ詰め。出力はどちらも `[1, 3, 1024, 1024]`。本体・worker・builder は共通の `model_tile_size` を使う。
+- 公開前の 2 倍のエンジン 7 個は 512 で作り直す。名前・profile・bytes/sha256 と固定対応表の一致は設計担当の再生成確認待ちであり、
+  旧 256 の計測や資産のハッシュを新 512 の検証証拠として使わない。
 
 ---
 
@@ -230,7 +233,7 @@
 
 - 本体の結果の鍵 (`hash_adjust_color_ai_params`) にはエンジンの状態を**入れない**。今の他のモデルもバックエンドを鍵に入れていない。
   エンジンを入れた直後も、表示済みの DirectML の結果をそのまま使う。Remote は §4.2 のとおり経路の世代で区別する (既存と同じ)。
-- 出力の差 (DirectML とタイルの大きさの違う TensorRT) と継ぎ目は、§7.5 の公開前の関門で確かめる。「丸め程度」とは決め打ちしない (R1 #4)。
+- 出力の差 (同じタイルの大きさの DirectML と TensorRT) と継ぎ目は、§7.3 の公開前の関門で確かめる。「丸め程度」とは決め打ちしない (R1 #4)。
 
 ---
 
@@ -268,7 +271,8 @@ Source models: MangaJaNai V1 ONNX fp16 by the-database
   MangaJaNai_V1_ONNX_fp16.7z, sha256 2c3809d7...ba27ab)
 Modification: mImageViewer converted each ONNX file into a TensorRT engine
   (TensorRT 10.16.1.11, ONNX Runtime 1.24.2, FP16, hardware-compatible mode
-  for compute capability 8.0 and later, input 1x3x256x256). The network
+  for compute capability 8.0 and later, input 1x3x512x512 for 2x models and
+  1x3x256x256 for 4x models). The network
   weights were not retrained or otherwise changed; numerical precision of the
   computation may differ from the original files. SHA-256 values of the 14 source
   ONNX files are listed below; those of the engines are in mangajanai-trt-index.json.
@@ -332,6 +336,8 @@ license terms.
 
 ### 7.2 S0 (エージェントがメイン PC で行う。製品の GUI は起動しない)
 
+以下は当初の S0 の計測条件。DirectML 192 / TensorRT 256 の結果は履歴として残す。現在のタイル契約は §3.2、公開前の再確認は §7.3 に従う。
+
 隔離フォルダ (`G:\home\mimageviewer-mangajanai-assets\trt-build\`) で。**配布の候補のエンジンは `build_mangajanai_trt` が空のフォルダに作ったものだけ**とし、
 計測 (bench) の実行はそれぞれ別のキャッシュのフォルダを使う。動的な profile は形が増えると同じ名前のエンジンを作り直すので、計測で配布の候補を書き換えない (R1 #4)。
 
@@ -373,7 +379,7 @@ license terms.
    VRAM (`nvidia-smi` の全体の使用量の最大 − 開始時): DirectML 2 倍 約 +370 MiB・4 倍 約 +920 MiB、TensorRT 2 倍 約 +500 MiB・4 倍 約 +740 MiB
    (他のプロセスの分を含む目安)。
    タイル 512 は測れなかった。bench の倍率の検出がタイルの上書きを使わず 256 で推論し、512 のエンジンの profile の外になって失敗した (道具の制約。
-   段 2 で MangaJaNai の倍率の検出を省いた後に、必要なら測る)。**段 2 はタイル 256 (今の TensorRT の既定) で進める。**
+   段 2 で MangaJaNai の倍率の検出を省いた後に、必要なら測る)。**この時点では段 2 をタイル 256 で進めた。後の計測と利用者決定は §7.3.2。**
 4. **出力の差**: DirectML (192) と TensorRT (256) の差は、3 枚中 2 枚で平均 6〜17 (0〜255)・最大 255 と大きかった。切り分けのため DirectML をタイル 256 で
    流すと、DirectML 192 と DirectML 256 の差が平均 6.2〜9.3 (画素の 19〜26% が 8 を超える)、**DirectML 256 と TensorRT 256 の差は平均 0.74〜0.92
    (8 を超える画素は 0.5〜0.9%)**。差の大半はタイルの大きさで、このモデルが灰色の部分に描く網点の位置がタイルの区切りで変わるため
@@ -387,7 +393,7 @@ license terms.
 - worker 経由 (`bench_ai --backend tensorrt`) は `mimageviewer-core.exe` を画面なしの worker として起動する。統括の可 (§9 Q3) の条件で、
   メイン PC で隔離した `--data-dir` を明示して行い、終わったらプロセスが残っていないことを確かめる。
 - 段 2 の実装 (worker の fp16 変換・本体側のセッションの扱いを含む) で、`bench_ai --backend tensorrt --engine-dir ...` (§4.2 の診断用の source) を使い、
-  基準の DirectML (192) と比べ、速さ (1200px・2048px × 2 倍・4 倍)、
+  基準の DirectML (2 倍は 512、4 倍は 256) と同じタイルの TensorRT を比べ、速さ (1200px・2048px × 2 倍・4 倍)、
   VRAM (本体と worker の両方)、出力の差と継ぎ目を記録する。worker の通信の上乗せは §1.926 の記録で 1 タイル約 7 ms。
 - **関門 (公開前)**: bench の JSON で**全タイルの経路が `trt`** (worker) で、`trt_fallback_dml` が 1 つも無いこと。そのうえで実際の worker 経由で今の DirectML より明らかに速く、出力の差と継ぎ目が §1.925 の評価を損なわない (目視用の切り出しを統括へ渡し、
   必要なら利用者が見る)。満たさなければ公開しない。
@@ -395,6 +401,8 @@ license terms.
   手順は統括へ返す。
 
 ### 7.3.1 worker 経由の計測の結果 (2026-12-01、メイン PC RTX 4090、実行と集計: ClaudeCode)
+
+以下はタイル変更前の履歴。2 倍 512 の再生成後の worker 経由の成立・速度・出力の関門は未確認で、別途確認する (§3.2・§7.3)。
 
 段 2 の実装 (`cd0b0b359`) の release の `bench_ai.exe` と、worker としての `mimageviewer-core.exe` (画面なし、隔離した `--data-dir`、§9 Q3 の条件)。
 TensorRT 側は配布の 17 DLL だけの `data-runtime` と、配布の候補 (`engines-256`) の平らな複製のフォルダ。入力は S0 と同じ利用者の白黒ページ 3 枚、warmup 1・runs 3 の中央値 (ms)。
@@ -416,6 +424,9 @@ elease` に FFmpeg の DLL が無かったため。計測の道具の準備漏�
   `scripts\setup-test-dlls.ps1 -CargoProfile release` で置いてから計測した。
 - **関門 (公開前) の残り**: 出力の見え方の利用者の確認 (切り出し `G:\home\mimageviewer-mangajanai-assets\trt-build\bench\crops\`)、Ampere (サブ PC2) での確認、
   取得から表示までの実機の確認 (§7.5 の手順)。
+- **見え方の利用者の確認 (2026-12-01、観測者: 利用者、`trt-build\bench\crops\` の DirectML 192 と TensorRT 256 の比較)**: 「アップスケール前にあったモヤのような部分が、
+  アップスケールで軽減しむしろきれいになり、DirectML 側のみにあったもやのようなものも解消しています。問題なさそうに見えます。」 → 見え方の関門は通過。
+  残りは Ampere (サブ PC2) での確認と、取得から表示までの実機の確認 (§7.5 の手順)。
 
 ### 7.3.2 タイルの大きさと「灰色のまだら」(2026-12-01、統括からの依頼。実行と集計: ClaudeCode、メイン PC RTX 4090)
 
@@ -425,11 +436,11 @@ elease` に FFmpeg の DLL が無かったため。計測の道具の準備漏�
 **1. 3 枚の比較** (`G:\home\mimageviewer-mangajanai-assets\trt-build\bench\crops3\`、2048px の 2 倍、page_0001 と page_0028。`_3panel` は
 DirectML 192 / DirectML 256 / TensorRT 256、`_4panel` は DirectML 512 を足したもの): 設計担当が見た範囲では、まだらは DirectML 192 だけに出て、
 DirectML 256・TensorRT 256・DirectML 512 には出ていない。**計算の誤差ではなく、タイルの大きさの違い**と考えられる。根拠は、同じタイル 256 なら DirectML と
-TensorRT の差は平均 1 未満 (§7.2.1 の 4) で、まだらの有無は実行環境ではなくタイルの大きさで分かれていること。モデルに見える範囲 (192 は重なり 32 を除くと 160)
+TensorRT の差は平均 1 未満 (§7.2.1 の 4) で、まだらの有無は実行環境ではなくタイルの大きさで分かれていること。モデルに一度に見える範囲 (タイル 192 なら 192×192。重なり 32 を引いた送り幅は 160)
 が狭いと、網点を描くか灰色にするかの判断がタイルごとに分かれる、という統括の見立てと合う。ブロックの平均と標準偏差で「平らな灰色」の割合を数える簡単な指標では差が
 出なかった (まだらは網点が薄く残った灰色で、単純な閾値では拾えない)。見え方の判断は利用者に任せる。
 
-**2. DirectML のタイルが 192 の理由 (コード)**: `src/ai/upscale.rs` の `TILE_SIZE = 192` と `model_tile_size` (DirectML / CPU は 192、TensorRT は 256)。
+**2. 変更前の DirectML のタイルが 192 だった理由 (コード)**: `src/ai/upscale.rs` の `TILE_SIZE = 192` と当時の `model_tile_size` (DirectML / CPU は 192、TensorRT は 256)。
 決めたのは 2026-04-27 の commit `78084ec4c` で、根拠は Real-ESRGAN anime6b (別のモデル) の大きな画像での計測「DirectML はタイル 256 で 2,696 → 3,914 ms と 1.45 倍
 遅くなる」。MangaJaNai の導入 (§1.925) でもこの値をそのまま使った (§1.925 の設計は「192 のまま始め、計測して決める」としていた)。
 
@@ -458,10 +469,11 @@ TensorRT の差は平均 1 未満 (§7.2.1 の 4) で、まだらの有無は実
   4 倍の 384 (3.1 GiB) も 2 個で 6 GiB を超え得る。4 倍は 256 (1.4 GiB) までが安全側。
 - 内蔵 GPU: 専用メモリが小さく、DirectML は共有メモリ (システムの RAM) を使う。大きなタイルは 1 回の推論が長く、メモリの帯域も狭いので、速さの向上は 4090 より
   小さいか、逆になることもあり得る (未確認)。白黒漫画モデル (ESRGAN 系、約 16.7M パラメータ) は内蔵 GPU では元々かなり遅い見込み。
-- 案 (利用者の判断): 白黒漫画モデルだけ、2 倍は DirectML・TensorRT とも 512、4 倍は 256 (DirectML は 192 → 256、TensorRT は今のまま)。他のモデルの 192 は変えない。
-  TensorRT の 2 倍を 512 にするなら、エンジン 7 個を 512 で作り直す (名前のハッシュはモデルのファイル名とグラフで決まり、形には依らない見込み。作り直して確かめる)。
+- **利用者決定 (2026-12-01、統括経由)**: 白黒漫画モデルの具体 14 種だけ、2 倍は DirectML・CPU・TensorRT とも 512、4 倍は 256。重なりは 32 のまま。他のモデルのタイルは変えない。
+  TensorRT の 2 倍のエンジン 7 個を 512 で作り直す (名前のハッシュはモデルのファイル名とグラフで決まり、形には依らない見込み。作り直して確かめる)。
   **エンジンは公開前なので、決まってから作り直せば公開済みの資産に影響しない。**
-- 決めていない点: 表示の結果が変わる (網点の並び・まだら) ので、DirectML の利用者にとっては v5.10.0 から見た目が変わる。良くなる方向と考えられるが、判断は利用者。
+- この決定で DirectML / CPU の表示結果 (網点の並び・まだら) も変わる。見え方の利用者確認、再生成したエンジンの対応表・profile・bytes/sha256、
+  新しい固定タイルでの worker 経由の公開前の関門は確認待ち。上の計測値を新契約の完了証拠に読み替えない。
 
 ### 7.4 段 2 (実装: Codex) — アプリ
 
@@ -477,7 +489,8 @@ TensorRT の差は平均 1 未満 (§7.2.1 の 4) で、まだらの有無は実
 - 資産作成の入口は `--engines <build_mangajanai_trt の出力先> --license <現在の LICENSE> --tag-license <1.0.0 の LICENSE> --output <新規または空の出力先>`。
   summary は入力先の `build-summary.json` を使う。`--verify-assets <資産フォルダ>` は生成済み資産を検査する専用入口とする。
 - summary の 14 種の元 ONNX を既存モデル builder の固定値に照合し、engine/profile の名前はアプリの固定対応表と一致させる。
-  実体の bytes/sha256 と FP16・タイル 256・AMPERE_PLUS・opt level 3・pack v3 の版を検査する。
+  実体の bytes/sha256 と FP16・各モデル行のタイル (2 倍 512 / 4 倍 256)・AMPERE_PLUS・opt level 3・pack v3 の版を検査する。
+  全体の `tile` は使わず、各行の具体モデルに対応する値を求める。旧形式の summary は受け付けない。
   エンジン 14 個・profile 14 個・作者の 2 つの LICENSE・NOTICE の 31 ファイルを index に載せ、index を含む **32 資産**を平らに出力する。
 - 元ファイルのバイト列・名前は変えず、ONNX・DLL・summary・ログを資産に含めない。NOTICE は §6 の変換内容・来歴・元 ONNX の sha256 と engine の対応を記す。
   NVIDIA については §6.1 の生成・実行条件の事実だけを記し、追加制限や `NOTICE-NVIDIA.txt` は加えない。

@@ -12,16 +12,22 @@
 #   .\scripts\prepare-portable-smoke.ps1
 #   .\scripts\prepare-portable-smoke.ps1 -SkipBuild
 #   .\scripts\prepare-portable-smoke.ps1 -TestScript
+#   .\scripts\prepare-portable-smoke.ps1 -DebugAssertions
+#   .\scripts\prepare-portable-smoke.ps1 -TestScript -DebugAssertions
 
 [CmdletBinding()]
 param(
     [switch] $SkipBuild,
     [switch] $TestScript,
+    [switch] $DebugAssertions,
     [switch] $FromKit
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($FromKit -and $DebugAssertions) {
+    throw '[portable-smoke] -FromKit cannot be combined with -DebugAssertions; kits contain release-check artifacts'
+}
 if ($FromKit) {
     if (-not $TestScript) { throw '[portable-smoke] -FromKit requires -TestScript' }
     if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'release-check-kit.json') -PathType Leaf)) {
@@ -29,7 +35,10 @@ if ($FromKit) {
     }
 }
 $targetRoot = (Join-Path $repoRoot 'target')
-$sandbox = (Join-Path $targetRoot 'portable-smoke')
+$sandboxName = if ($DebugAssertions) {
+    if ($TestScript) { 'portable-smoke-test-script-debug-assertions' } else { 'portable-smoke-debug-assertions' }
+} else { 'portable-smoke' }
+$sandbox = Join-Path $targetRoot $sandboxName
 
 function Get-NormalizedPath {
     param([string] $Path)
@@ -116,8 +125,8 @@ function Assert-SmokeNotRunning {
 
 Push-Location $repoRoot
 try {
-    if ($TestScript -and -not $FromKit) {
-        $buildArgs = @{ SmokeTestScript = $true }
+    if (($TestScript -or $DebugAssertions) -and -not $FromKit) {
+        $buildArgs = @{ SmokeTestScript = [bool]$TestScript; DebugAssertions = [bool]$DebugAssertions }
         if ($SkipBuild) { $buildArgs.SkipBuild = $true }
         & (Join-Path $PSScriptRoot 'build-portable.ps1') @buildArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -126,7 +135,7 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    if (-not $TestScript) {
+    if (-not $TestScript -and -not $DebugAssertions) {
         $version = $null
         foreach ($line in (Get-Content (Join-Path $repoRoot 'Cargo.toml'))) {
             if ($line -match '^version\s*=\s*"([^"]+)"') {
@@ -137,12 +146,16 @@ try {
         if (-not $version) { throw '[portable-smoke] could not parse package version' }
     }
 
-    $source = if ($TestScript) {
+    $source = if ($DebugAssertions) {
+        Join-Path $repoRoot ('target\' + $sandboxName + '-package')
+    } elseif ($TestScript) {
         Join-Path $repoRoot 'target\portable-smoke-package'
     } else {
         Join-Path $repoRoot "dist\mImageViewer_portable_v$version"
     }
-    $expectedSource = if ($TestScript) {
+    $expectedSource = if ($DebugAssertions) {
+        Join-Path $repoRoot ('target\' + $sandboxName + '-package')
+    } elseif ($TestScript) {
         Join-Path $repoRoot 'target\portable-smoke-package'
     } else {
         Join-Path $repoRoot "dist\mImageViewer_portable_v$version"
@@ -154,7 +167,7 @@ try {
     Assert-NoReparsePath $source $repoRoot 'portable-smoke-source'
 
     $resolvedTargetRoot = Get-NormalizedPath $targetRoot
-    $resolvedSandbox = Assert-ExactPath $sandbox (Join-Path $repoRoot 'target\portable-smoke') 'portable-smoke'
+    $resolvedSandbox = Assert-ExactPath $sandbox (Join-Path $targetRoot $sandboxName) 'portable-smoke'
     Assert-NoReparsePath $resolvedSandbox $repoRoot 'portable-smoke'
     if (-not $resolvedSandbox.StartsWith(($resolvedTargetRoot + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "[portable-smoke] refusing to replace path outside target: $resolvedSandbox"
@@ -176,7 +189,7 @@ try {
 
     $dataDir = Join-Path $resolvedSandbox 'data'
     if (Test-Path -LiteralPath $dataDir) {
-        $dataDir = Assert-ExactPath $dataDir (Join-Path $repoRoot 'target\portable-smoke\data') 'portable-smoke-data'
+        $dataDir = Assert-ExactPath $dataDir (Join-Path $sandbox 'data') 'portable-smoke-data'
         Assert-NoReparseTree $dataDir 'portable-smoke-data'
         Remove-Item -LiteralPath $dataDir -Recurse -Force
     }
@@ -186,20 +199,23 @@ try {
     } else {
         'mimageviewer-disposable-smoke-v1;test-script=false'
     }
+    if ($DebugAssertions) { $markerValue += ';debug-assertions=true' }
     Set-Content -LiteralPath (Join-Path $dataDir '.disposable-smoke-data') -Value $markerValue -Encoding ASCII
 
     $exe = Join-Path $resolvedSandbox 'mimageviewer.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
         throw "[portable-smoke] executable missing after copy: $exe"
     }
-    if ($TestScript -and -not (Test-Path -LiteralPath (Join-Path $resolvedSandbox '.test-script-build.json') -PathType Leaf)) {
-        throw '[portable-smoke] diagnostic package has no test-script build manifest'
+    $manifestName = if ($DebugAssertions) { '.debug-assertions-build.json' } else { '.test-script-build.json' }
+    if (($TestScript -or $DebugAssertions) -and -not (Test-Path -LiteralPath (Join-Path $resolvedSandbox $manifestName) -PathType Leaf)) {
+        throw '[portable-smoke] diagnostic package has no matching build manifest'
     }
     Assert-NoReparseTree $resolvedSandbox 'portable-smoke'
 
     Write-Host "[portable-smoke] ready: $exe"
     Write-Host "[portable-smoke] isolated data: $dataDir"
     Write-Host "[portable-smoke] test-script: $([bool]$TestScript)"
+    Write-Host "[portable-smoke] debug-assertions: $([bool]$DebugAssertions)"
     Write-Output $exe
 }
 finally {

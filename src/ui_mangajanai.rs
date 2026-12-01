@@ -167,7 +167,7 @@ fn draw_source_links(ui: &mut egui::Ui) {
 
 pub fn draw_trt_credits(ui: &mut egui::Ui) {
     draw_license_history(ui);
-    ui.label("作者の ONNX モデルを mImageViewer が TensorRT 用に変換しました (FP16、入力 1 × 3 × 256 × 256、RTX 30 シリーズ以降)。重みの再学習は行っていません。");
+    ui.label("作者の ONNX モデルを mImageViewer が TensorRT 用に変換しました (FP16、入力は 2 倍モデルが 1 × 3 × 512 × 512、4 倍モデルが 1 × 3 × 256 × 256、RTX 30 シリーズ以降)。重みの再学習は行っていません。");
     ui.label("このエンジンは NVIDIA TensorRT 10.16.1.11 で生成しており、実行には NVIDIA のライセンス条件で配布する mImageViewer の TensorRT 高速化パックが必要です。");
     ui.label("エンジンは現状のまま提供され、作者と mImageViewer は保証しません。");
     draw_source_links(ui);
