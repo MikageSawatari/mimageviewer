@@ -36077,48 +36077,47 @@ impl App {
             ));
             return;
         }
-        let scope = self.resolve_adjust_scope(fs_idx);
-        let mut params = self.effective_params(fs_idx).clone();
-        if params.upscale_model.as_deref() == model_key {
-            self.show_feedback_toast(format!(
-                "[{shortcut_label}:{}アップスケール {}]",
-                scope.label(),
-                label
-            ));
-            return;
-        }
-        params.upscale_model = model_key.map(|s| s.to_string());
-
-        // 切替先がアップスケール有効で、かつ画像サイズが
-        // `ai_upscale_size_limit` のサイズ上限以上なら処理がスキップされる。
-        // 「切り替えたのに見た目が変わらない」違和感を避けるため
-        // トーストに 2 行目で明示する。
-        let mut toast = format!(
-            "[{shortcut_label}:{}アップスケール {}]",
-            scope.label(),
-            label
-        );
-        if model_key.is_some()
-            && let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&fs_idx)
-        {
-            let w = pixels.size[0] as u32;
-            let h = pixels.size[1] as u32;
+        // サイズは書き込みによるキャッシュ失効より前に、対象それぞれで調べる。
+        let pages = self.shortcut_adjust_pages(fs_idx);
+        let mut warnings = Vec::new();
+        if model_key.is_some() {
             let limit = self.settings.ai_upscale_limit();
-            if !crate::ai::upscale::should_process_rect(w, h, limit) {
-                toast.push('\n');
-                toast.push_str(&crate::ui_helpers::processing_size_disabled_toast_line(
-                    "アップスケール",
-                    w,
-                    h,
-                    &format!("{} 未満", limit.label()),
-                ));
+            for page in &pages {
+                if let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&page.idx) {
+                    let [w, h] = [pixels.size[0] as u32, pixels.size[1] as u32];
+                    if !crate::ai::upscale::should_process_rect(w, h, limit) {
+                        let line = crate::ui_helpers::processing_size_disabled_toast_line(
+                            "アップスケール",
+                            w,
+                            h,
+                            &format!("{} 未満", limit.label()),
+                        );
+                        warnings.push(if pages.len() == 2 {
+                            format!("{}: {line}", page.side_label())
+                        } else {
+                            line
+                        });
+                    }
+                }
             }
         }
-        self.show_feedback_warning(toast);
-        self.capture_adjust_full(format!("AI アップスケール: {label}"), |app| {
-            app.write_params_for_scope(fs_idx, scope, params);
-            app.clear_all_adjustment_and_ai_caches(fs_idx);
+        let outcome = self.apply_adjust_shortcut_edit(
+            fs_idx,
+            format!("AI アップスケール: {label}"),
+            |params| params.upscale_model = model_key.map(str::to_owned),
+        );
+        let mut toast = outcome.toast(crate::app::ShortcutAdjustToast::Value, |scope| {
+            format!("[{shortcut_label}:{scope}アップスケール {label}]")
         });
+        for warning in &warnings {
+            toast.push('\n');
+            toast.push_str(warning);
+        }
+        if outcome.pages.iter().any(|page| page.changed) || !warnings.is_empty() {
+            self.show_feedback_warning(toast);
+        } else {
+            self.show_feedback_toast(toast);
+        }
     }
 
     pub(crate) fn anime_upscale_limit_warning(
@@ -36143,43 +36142,45 @@ impl App {
         shortcut_label: &'static str,
         pixels_per_point: f32,
     ) {
-        let scope = self.resolve_adjust_scope(fs_idx);
-        let old_params = self.effective_params(fs_idx).clone();
-        let mut toast = format!(
-            "[{shortcut_label}: {} / {}]",
-            scope.label(),
-            next.display_label()
-        );
-        if next == PostFilter::UpscaleAnime
-            && let Some((size, limit)) = self.anime_upscale_limit_warning(fs_idx, pixels_per_point)
-        {
-            toast.push('\n');
-            toast.push_str(&crate::ui_helpers::processing_size_disabled_toast_line(
-                "アニメ塗り拡大",
-                size[0],
-                size[1],
-                &format!("長辺 {limit}px 以下"),
-            ));
-        }
-        if old_params.post_filter == next {
-            self.show_feedback_warning(toast);
-            return;
-        }
-        let mut params = old_params.clone();
-        params.post_filter = next;
-        self.show_feedback_warning(toast);
-        self.capture_adjust_full(
-            format!("ポストフィルタ: {}", next.display_label()),
-            |app| {
-                app.write_params_for_scope(fs_idx, scope, params.clone());
-                match scope {
-                    AdjustScope::PageOverride => {
-                        app.clear_caches_for_param_change(fs_idx, &old_params, &params)
-                    }
-                    AdjustScope::FavoriteDefault(_) | AdjustScope::Global => {}
+        let pages = self.shortcut_adjust_pages(fs_idx);
+        let mut warnings = Vec::new();
+        if next == PostFilter::UpscaleAnime {
+            for page in &pages {
+                if let Some((size, limit)) =
+                    self.anime_upscale_limit_warning(page.idx, pixels_per_point)
+                {
+                    let line = crate::ui_helpers::processing_size_disabled_toast_line(
+                        "アニメ塗り拡大",
+                        size[0],
+                        size[1],
+                        &format!("長辺 {limit}px 以下"),
+                    );
+                    warnings.push(if pages.len() == 2 {
+                        format!("{}: {line}", page.side_label())
+                    } else {
+                        line
+                    });
                 }
-            },
+            }
+        }
+        let outcome = self.apply_adjust_shortcut_edit(
+            fs_idx,
+            format!("ポストフィルタ: {}", next.display_label()),
+            |params| params.post_filter = next,
         );
+        let mut toast = outcome.toast(crate::app::ShortcutAdjustToast::Value, |scope| {
+            let scope = if scope.is_empty() {
+                String::new()
+            } else {
+                format!("{scope} / ")
+            };
+            format!("[{shortcut_label}: {scope}{}]", next.display_label())
+        });
+        for warning in warnings {
+            toast.push('\n');
+            toast.push_str(&warning);
+        }
+        self.show_feedback_warning(toast);
     }
 
     fn apply_fullscreen_colorize_selection(
@@ -36188,25 +36189,21 @@ impl App {
         palette: crate::colorize::ColorizePalette,
         shortcut_label: &'static str,
     ) {
-        let scope = self.resolve_adjust_scope(fs_idx);
-        let old_params = self.effective_params(fs_idx).clone();
-        let mut params = old_params.clone();
-        params.colorize.enable_with_palette(palette);
         let label = palette.label();
-        self.show_feedback_toast(format!(
-            "[{shortcut_label}: {} / カラー化 {}]",
-            scope.label(),
-            label
-        ));
-        self.capture_adjust_full(format!("カラー化: {label}"), |app| {
-            app.write_params_for_scope(fs_idx, scope, params.clone());
-            match scope {
-                AdjustScope::PageOverride => {
-                    app.clear_caches_for_param_change(fs_idx, &old_params, &params)
-                }
-                AdjustScope::FavoriteDefault(_) | AdjustScope::Global => {}
-            }
-        });
+        let outcome =
+            self.apply_adjust_shortcut_edit(fs_idx, format!("カラー化: {label}"), |params| {
+                params.colorize.enable_with_palette(palette)
+            });
+        self.show_feedback_toast(
+            outcome.toast(crate::app::ShortcutAdjustToast::Value, |scope| {
+                let scope = if scope.is_empty() {
+                    String::new()
+                } else {
+                    format!("{scope} / ")
+                };
+                format!("[{shortcut_label}: {scope}カラー化 {label}]")
+            }),
+        );
     }
 
     #[cfg(all(test, windows, feature = "test-script"))]
@@ -39551,7 +39548,7 @@ impl App {
                 .keymap
                 .consume_action(ctx, KeyAction::FsAdjustCopyGlobalDefaultToFavorite);
 
-        // Ctrl+Backspace / Q: 現在ページの個別補正設定を解除 (標準値に戻す)
+        // Ctrl+Backspace / Q: 表示中のページの個別補正設定を解除 (標準値に戻す)
         // Q は片手で押しやすいショートカット (補正パネルでの操作中に素早く元に戻したい用途)
         let clear_page_key =
             !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsClearAdjust);
@@ -39693,20 +39690,19 @@ impl App {
                     self.settings.ai_feature_mode.label()
                 ));
             } else {
-                let scope = self.resolve_adjust_scope(fs_idx);
-                let mut params = self.effective_params(fs_idx).clone();
-                if params.denoise_model.is_some() {
-                    params.denoise_model = None;
-                    self.show_feedback_toast(format!("[N:{}デノイズ OFF]", scope.label()));
-                } else {
-                    params.denoise_model =
-                        Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().to_string());
-                    self.show_feedback_toast(format!("[N:{}デノイズ ON]", scope.label()));
-                }
-                self.capture_adjust_full("AI デノイズの切替".to_string(), |app| {
-                    app.write_params_for_scope(fs_idx, scope, params);
-                    app.clear_all_adjustment_and_ai_caches(fs_idx);
-                });
+                let enabled = self.effective_params(fs_idx).denoise_model.is_none();
+                let next =
+                    enabled.then(|| crate::ai::ModelKind::DenoiseRealplksr.as_str().to_owned());
+                let outcome = self.apply_adjust_shortcut_edit(
+                    fs_idx,
+                    "AI デノイズの切替".to_owned(),
+                    |params| params.denoise_model = next.clone(),
+                );
+                self.show_feedback_toast(
+                    outcome.toast(crate::app::ShortcutAdjustToast::Value, |scope| {
+                        format!("[N:{scope}デノイズ {}]", if enabled { "ON" } else { "OFF" })
+                    }),
+                );
             }
         }
 
@@ -39739,43 +39735,30 @@ impl App {
             self.apply_fullscreen_post_filter_selection(fs_idx, next, "T", ctx.pixels_per_point());
         }
 
-        // Ctrl+数字キー: 保存スロットを現在ページに適用 (= ページ個別化)
+        // Ctrl+数字: パネルの左右選択によらず、表示中のページへ個別として適用。
         for (slot_idx, &pressed) in slot_keys.iter().enumerate() {
             if pressed {
-                self.capture_adjust_full(
-                    format!(
-                        "スロット{}を適用",
-                        crate::adjustment::slot_key_label(slot_idx)
-                    ),
-                    |app| app.apply_slot_to_current_page(slot_idx),
-                );
+                self.apply_slot_to_shortcut_pages(fs_idx, slot_idx);
             }
         }
 
-        // Ctrl+Alt+数字キー: 保存スロットを標準設定へ適用し、現在ページの個別設定を解除
+        // 標準は基準ページの場所だけを書き、対象ページの個別を解除する。
         for (slot_idx, &pressed) in slot_default_keys.iter().enumerate() {
             if pressed {
+                let pages = self.shortcut_adjust_standard_pages(fs_idx);
                 let key_label = crate::adjustment::slot_key_label(slot_idx);
                 self.capture_adjust_full(
                     format!("スロット{key_label}を標準に適用"),
-                    |app| app.apply_slot_to_default_scope(slot_idx),
+                    |app| app.apply_slot_to_default_scope_for(&pages, slot_idx),
                 );
             }
         }
         if copy_global_default_to_favorite_key {
-            self.copy_global_default_to_current_favorite();
+            let pages = self.shortcut_adjust_standard_pages(fs_idx);
+            self.copy_global_default_to_favorite_for(&pages);
         }
-
-        // Ctrl+Backspace: 個別設定があれば解除、なければフィードバックのみ
         if clear_page_key {
-            if self.adjustment_page_params.contains_key(&fs_idx) {
-                self.capture_adjust_full("個別設定の解除".to_string(), |app| {
-                    app.clear_page_params(fs_idx)
-                });
-                self.show_feedback_toast("[個別設定を解除]".to_string());
-            } else {
-                self.show_feedback_warning("[個別設定なし]".to_string());
-            }
+            self.clear_shortcut_page_params(fs_idx);
         }
 
         if key_compare_x {
