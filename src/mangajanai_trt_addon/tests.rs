@@ -3,6 +3,24 @@ use crate::addon::{ModelFile, ModelPart};
 use crate::vlm_addon_download::tests::{digest, ok, server};
 use std::fs;
 
+#[test]
+fn mangajanai_948_release_builder_fixed_identity_matches_rust() {
+    let builder = include_str!("../../tools/mangajanai_model/build_mangajanai_trt_addon.py");
+    assert!(builder.contains(&format!("MODEL_ID = \"{MODEL_ID}\"")));
+    for entry in ENGINES {
+        let hash = entry
+            .engine_filename
+            .strip_prefix("TensorrtExecutionProvider_TRTKernel_graph_main_graph_")
+            .unwrap()
+            .strip_suffix("_0_0_fp16_sm80+.engine")
+            .unwrap();
+        assert!(
+            builder.contains(&format!("\"{}\": \"{hash}\"", entry.kind.as_str())),
+            "release builder mapping differs for {}",
+            entry.kind.as_str()
+        );
+    }
+}
 pub(crate) fn fixture() -> (ModelIndex, Vec<Vec<u8>>) {
     let names = ENGINES
         .iter()

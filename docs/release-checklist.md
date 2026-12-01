@@ -852,6 +852,67 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
 5. 公開済みのタグ・資産は上書き・削除しない。変更が必要なら新しいタグで別Releaseを作り、
    本体の取得先・固定構成・クレジット・公開文書の変更を開発側へ戻す。
 
+#### 白黒漫画モデルの TensorRT エンジンの公開（初回・エンジン更新時）
+
+`mangajanai-trt-v1` は `mangajanai-model-v1` と別の GitHub Release。**prerelease とし、latest にしない**。
+本体の版ごとには作り直さず、公開済みのモデル用 Release も変更しない。
+Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode Opus) が行う。
+この段の道具実装ではネットワーク送信・Release 作成・製品バイナリの起動を行わない。
+
+1. [設計 §7.2・§7.3](mangajanai-trt-948-plan.md#7-段の分け方と計測) の関門と未確認項目を公開担当が確認する。
+   出力の見え方の利用者確認、Ampere 実機、取得から表示までの確認を残したまま公開済みと扱わない。
+2. [資産作成の手順](../tools/mangajanai_model/README.md#tensorrt-エンジンの配布資産) に従う。
+   repository 外の隔離した `-TargetDir` / `-CacheDir` で setup し、開発専用の `build_mangajanai_trt` で全 14 種を作る。
+   計測には別キャッシュを使い、配布候補を変更しない。builder resource DLL・取得キャッシュ・作業物・summary・ログを repository や配布物に含めない。
+3. `python tools/mangajanai_model/build_mangajanai_trt_addon.py --engines <エンジン出力先> --license <現在のLICENSE> --tag-license <1.0.0のLICENSE> --output <新規または空の資産出力先>` を実行する。
+   `--engines` 内の `build-summary.json` を照合し、14 engine / 14 profile / `LICENSE` / `LICENSE-1.0.0` / `NOTICE` /
+   `mangajanai-trt-index.json` の **32 資産**を揃える (index 内は 31 ファイル)。ONNX・DLL・summary は添付しない。
+   `python -I -m unittest discover -s .\tools\mangajanai_model -p test_build_mangajanai_trt_addon.py` と
+   `python tools/mangajanai_model/build_mangajanai_trt_addon.py --verify-assets <資産出力先>` を通す。
+   元 ONNX の固定値、engine/profile の固定対応表と bytes/sha256、pack v3 の版・FP16・タイル 256・AMPERE_PLUS・opt level 3、
+   両 LICENSE の全文と NOTICE の来歴・変換内容・元 ONNX の sha256 を確認する。
+   NVIDIA については生成・実行に必要なパックの事実だけを書き、追加制限・`NOTICE-NVIDIA.txt` を含めない ([設計 §6](mangajanai-trt-948-plan.md#6-ライセンスと表示))。
+4. **公開前に local HTTP から取得して表示する確認を行う**。下記の手順を使い、取得完了後の次の要求から再起動なしで TensorRT の対象になり、worker の準備後に使われることと、
+   worker ログの使用 EP・engine/profile の前後の一覧と sha256、2 倍・4 倍の表示を確認する。
+   この実行は対話確認のため、具体シナリオ・所要時間・入力使用・使い捨てデータの範囲を提示し、利用者の明示承認後に別途行う。
+5. 公開担当が利用者の了承後にタグ `mangajanai-trt-v1` の prerelease を作り、検証した **32 資産すべて**を添付する。
+   本体・ポータブル zip・Store 配布物・TensorRT 高速化パックへエンジンを混ぜない。
+   取得先の正本は `src/addon.rs::AddonKind::MangaJaNaiTrt` の `default_base_url()` / `index_name()`。
+6. 公開後、上記の URL 正本から全 32 資産を**別の空のディレクトリ**に取り直し、
+   `python tools/mangajanai_model/build_mangajanai_trt_addon.py --verify-assets <再取得先>` を通す。
+   index の bytes/sha256 と各資産を照合し、**index を含む全資産の sha256**を手元の公開元とも比較する。
+   Release が prerelease で latest が本体のままであることも確認し、観測者と結果を記録する。
+7. **公開済みタグ・資産は immutable とし、上書き・削除しない**。変更が要る場合は新しいタグで別 Release を作る。
+   TensorRT パックの版を上げるときも作り直し、`model_id`・アプリの URL・固定対応表・信頼の起点 (index の bytes/sha256)・文書を開発側で揃えてから公開する。
+
+公開前の local HTTP 手順 (ここでは手順を示すだけで、サーバーや製品は起動しない):
+
+- 配信専用の空の親フォルダに、検証済みのモデル資産を `mangajanai-model`、エンジン資産を `mangajanai-trt` として配置する。
+  builder resource、個人データ、作業ログを配信先に置かない。別の PowerShell で loopback だけに HTTP サーバーを立てる。
+
+  ```powershell
+  python -I -m http.server 8765 --bind 127.0.0.1 --directory '<配信専用の親フォルダ>'
+  ```
+
+- 検証アプリを起動する PowerShell で、`src/addon.rs` の実際の環境変数を指定する。
+
+  ```powershell
+  $env:MIV_MANGAJANAI_MODEL_BASE_URL = 'http://127.0.0.1:8765/mangajanai-model'
+  $env:MIV_MANGAJANAI_TRT_MODEL_BASE_URL = 'http://127.0.0.1:8765/mangajanai-trt'
+  ```
+
+  これらは **`debug_assertions` が有効なビルドだけ**が読む。通常の release / dev-runtime ビルドでは無視される。
+  試験ビルドの条件を公開担当が確認し、アプリの取得ログと HTTP アクセスログで両 index と資産の取得先が loopback になっていることを確かめる。
+- インストール済み・トレイ常駐の mIV を閉じ、試験用データだけでモデルを取得してから高速化用エンジンを取得する。
+  エージェントが対話実行する場合は明示承認の範囲内で、`prepare-portable-smoke.ps1` で用意した使い捨て
+  `target\portable-smoke\mimageviewer.exe` / `target\portable-smoke\data` だけを使う。
+  通常の portable 準備だけでは `debug_assertions` は有効にならないため、有効な試験ビルドを用意するまで実行を始めない。
+  本物の `%APPDATA%\mimageviewer` や利用者の設定・モデルをコピーして使わない。
+- TensorRT パック v3 が有効な対応 GPU 上で、取得前の DirectML と取得完了後の TensorRT、2 倍・4 倍の出力を確認する。
+  worker が未起動・起動中の要求は既存どおり DirectML で、準備後の新しい要求が TensorRT になることをログで区別する。
+  キャッシュ済みの表示だけで判定せず、新しい要求とログを使う。結果には実行者・GPU・ビルド条件・使用データフォルダを記録する。
+  終了後はサーバーを止め、試験に使った PowerShell を閉じて上書き環境変数を残さない。
+
 #### 文字起こしの追加モデルの公開（初回・モデル更新時）
 
 `asr-model-v1` も `vlm-model-v1`・`depth-model-v1` と同じく本体と独立した GitHub Release (prerelease、latest にしない)。
