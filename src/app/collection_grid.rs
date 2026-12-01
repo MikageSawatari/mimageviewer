@@ -11606,7 +11606,13 @@ mod tests {
             assert_eq!(owner.stamp.collection_id, collection.collection_id());
         };
         assert_parent(&app.grid_parent_nav_target().unwrap());
-        let (close_nav, selection) = app.resolve_close_return_navigation().unwrap();
+        let super::super::close_return::CloseReturnTarget::Navigation {
+            nav: close_nav,
+            select_after_load: selection,
+        } = app.resolve_close_return_navigation().unwrap()
+        else {
+            panic!("descendant must retain its Collection parent navigation");
+        };
         assert_parent(&close_nav);
         assert_eq!(
             selection.as_deref(),

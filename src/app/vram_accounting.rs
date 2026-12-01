@@ -786,6 +786,7 @@ mod tests {
                 saved_selected: None,
                 saved_zip_nav: None,
                 list_view_items: Vec::new(),
+                list_view_archive_source_override: None,
                 list_view_projection_recipe: owner.projection_recipe.clone(),
                 list_view_thumbnails: vec![loaded(list)],
                 list_view_converted_archive_sources: Default::default(),

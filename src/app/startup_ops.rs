@@ -2869,6 +2869,7 @@ impl App {
             saved_selected,
             saved_zip_nav,
             list_view_items: saved_items,
+            list_view_archive_source_override: self.archive_source_override.clone(),
             list_view_thumbnails: saved_thumbnails,
             list_view_converted_archive_sources: self.converted_archive_cache_paths.clone(),
             list_view_image_metas: saved_image_metas,

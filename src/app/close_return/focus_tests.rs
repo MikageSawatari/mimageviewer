@@ -224,3 +224,147 @@ fn section1853_close_focus_ignored_request_and_non_focus_entry_emit_nothing() {
         .is_empty()
     );
 }
+
+#[test]
+fn section1947_pinned_live_presentation_drops_resources_and_focus_is_sent_once() {
+    for child in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        app.active_quick_folder_slot = None;
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let target = if child {
+            app.fullscreen_viewport_id()
+        } else {
+            egui::ViewportId::ROOT
+        };
+        let root = app.tmp.path().join("shelf");
+        let book = root.join("book.pdf");
+        app.current_folder = Some(root.clone());
+        app.items = vec![GridItem::PdfFile(book.clone())];
+        app.thumbnails = vec![ThumbnailState::Failed];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+        app.finish_page_identity_preparation_for_test();
+        assert!(!app.sidecar_restore_active());
+        app.current_folder = Some(book.clone());
+        app.items = vec![GridItem::PdfPage {
+            pdf_path: book,
+            page_num: 0,
+            content_type: None,
+        }];
+        app.fullscreen_idx = Some(0);
+        app.settings.auto_fullscreen_zip_pdf = true;
+        let pixels = egui::ColorImage::new([2, 1], vec![egui::Color32::WHITE; 2]);
+        let tex = ctx.load_texture(
+            "section1947-retired-presentation",
+            pixels.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+        let texture_id = tex.id();
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex,
+                pixels: Arc::new(pixels),
+                source_dims: Some([2, 1]),
+                load_seq: 0,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        assert_eq!(
+            frame(&ctx, target, || {
+                let outcome = app.handle_fullscreen_close_request();
+                assert_eq!(outcome, FullscreenCloseRequestOutcome::ReturnAccepted);
+                assert!(matches!(
+                    app.pending_return_to_parent.state,
+                    FullscreenCloseState::LiveWithPresentation(_)
+                ));
+                assert!(
+                    ctx.tex_manager().read().meta(texture_id).is_some(),
+                    "accepted close owns the painted resources"
+                );
+                app.route_fullscreen_close_entry_focus(&ctx, outcome, true, "section1947-focus");
+                assert!(
+                    app.take_pending_return_to_parent_nav_with_focus(&ctx)
+                        .is_none()
+                );
+                let generation = app.items_generation;
+                assert!(
+                    app.take_pending_return_to_parent_nav_with_focus(&ctx)
+                        .is_none()
+                );
+                assert_eq!(app.items_generation, generation);
+                assert!(matches!(
+                    app.pending_return_to_parent.state,
+                    FullscreenCloseState::None
+                ));
+                assert!(app.fs_holdover_tex.is_none());
+                assert!(
+                    ctx.tex_manager().read().meta(texture_id).is_none(),
+                    "PinnedList must drop rather than retain the presentation"
+                );
+            }),
+            [target]
+        );
+        assert_eq!(app.fullscreen_idx, None);
+        assert_eq!(app.current_folder.as_ref(), Some(&root));
+        assert_eq!(app.selected, Some(0));
+        assert!(
+            frame(&ctx, egui::ViewportId::ROOT, || {
+                assert!(
+                    app.take_pending_return_to_parent_nav_with_focus(&ctx)
+                        .is_none()
+                );
+            })
+            .is_empty()
+        );
+    }
+}
+
+#[test]
+fn section1947_terminal_freezes_typed_pinned_effect_before_teardown() {
+    let mut app = crate::app::setup_app_for_test();
+    app.active_quick_folder_slot = None;
+    let origin = app.tmp.path().join("books");
+    let book = origin.join("book.pdf");
+    app.current_folder = Some(origin.clone());
+    app.items = vec![GridItem::PdfFile(book.clone())];
+    app.thumbnails = vec![ThumbnailState::Failed];
+    app.image_metas = vec![None];
+    app.visible_indices = vec![0];
+    app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+    app.finish_page_identity_preparation_for_test();
+    assert!(!app.sidecar_restore_active());
+    let generation = app.snapshot.as_ref().unwrap().generation_id;
+    let page = GridItem::PdfPage {
+        pdf_path: book.clone(),
+        page_num: 2,
+        content_type: None,
+    };
+    let page_key = crate::snapshot::snapshot_key_from_grid_item(&page);
+    app.current_folder = Some(book.clone());
+    app.items = vec![page];
+    app.fullscreen_idx = Some(0);
+    app.settings.auto_fullscreen_zip_pdf = true;
+    let main = app.viewer_context_main();
+    app.transfer_terminal_close_return(main, ViewerCloseCause::User);
+    let FullscreenCloseState::Terminal(request) = &app.pending_return_to_parent.state else {
+        panic!("main user close must freeze its return before teardown")
+    };
+    let CloseReturnEffect::PinnedList { anchor } = &request.effect else {
+        panic!("the denied physical parent must freeze PinnedList, not Navigation")
+    };
+    assert_eq!(anchor.snapshot_generation, generation);
+    assert_eq!(anchor.page, page_key);
+    assert_eq!(
+        anchor.container,
+        Some(crate::snapshot::snapshot_key_from_path(&book))
+    );
+    app.close_fullscreen();
+    assert!(app.take_pending_return_to_parent_nav().is_none());
+    assert_eq!(app.current_folder.as_ref(), Some(&origin));
+    assert_eq!(app.selected, Some(0));
+}

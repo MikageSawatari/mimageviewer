@@ -2901,6 +2901,14 @@ impl<'a> ContextRef<'a> {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn visible_indices_for_test(self) -> &'a [usize] {
+        match self.source {
+            ContextRefSource::Mounted(app) => &app.visible_indices,
+            ContextRefSource::AtRest(bundle) => &bundle.visible_indices,
+        }
+    }
+
     /// Normal cache ownership is inspected without mounting or mutating a parked context.
     pub(in crate::app) fn texture_caches(self) -> super::vram_accounting::ViewerTextureCaches<'a> {
         match self.source {
@@ -8416,6 +8424,7 @@ mod tests {
                 saved_selected: Some(0),
                 saved_zip_nav: None,
                 list_view_items: vec![basis.clone(), direct],
+                list_view_archive_source_override: None,
                 list_view_projection_recipe: app.projection_recipe.clone(),
                 list_view_thumbnails: vec![ThumbnailState::Pending; 2],
                 list_view_converted_archive_sources: Default::default(),

@@ -2138,6 +2138,13 @@ pub(crate) struct GamepadDispatchOutcome {
     dispatch_allowed: bool,
     saw_input_event: bool,
 }
+
+#[cfg(test)]
+impl GamepadDispatchOutcome {
+    pub(super) fn dispatch_allowed_for_test(&self) -> bool {
+        self.dispatch_allowed
+    }
+}
 use crate::undo_stack::RatingChange;
 use crate::video::VideoContinuousMode;
 
