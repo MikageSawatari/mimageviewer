@@ -21,7 +21,7 @@
 - **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-11-30 23:3x「流してよい」、事前確認 1 回と本番 1 回)**: キット `relcheck-ac23cec6a-20261130-144030` (manifest SHA-256 `0095323cffffddb144442ea9c9a48e2389af66a7835e24c217684470e4eb4a12`)、run `release-checks-20261130-150548-776951e3`。事前確認 READY。本番 EXIT=0 の **PASS_WITH_WARNINGS**、`Receive-ReleaseCheckResult.ps1` の照合も同じ。idle 5 ケースはすべて PASS。perf-cached / perf-uncached は描けたフレームの 16 ms 未満の割合が 0% (p95 約 32 ms) の WARN だけで、100 ms 超の止まりは 0 件、`pre_grid` の p95 は 0.26 / 0.28 ms。サブ PC の夜間試験 (01:05) は利用者の希望でこの間止め、終わった後に戻した。依頼文を `\\tsclient` から直接読ませたため、サブ PC で許可の確認が出て止まり、利用者が許可した (雛形に「C: へコピーしてから読む」を足した、`a846ee5b8`)。
 - **署名・成果物**: `build-dist.ps1 -SkipVst3Bridge` (02:01 完了、全 PE / VC runtime gate 通過)。単体exe・setup.exe・ポータブル版の mimageviewer.exe を `signtool verify /pa /v` で確認 (Open Source Developer Taku Sano、タイムスタンプあり)。sha256: 単体exe `eb20994152cfa3643833a1c62a4f83a5d4add041da4d9eb06537e0a742c9b78c` (625,461,336 bytes)、setup.exe `40a1adffc128f4bb12871295e62fc4b2518befca420e5bdc02e5e46c250fbe7b` (276,271,184 bytes)、ポータブル版 zip `af2a877e1bf4e5b42b2457323654f970526fd2671df78a428e9e11ae92e8789e` (329,282,681 bytes)、Vector 用 zip `e754520a43a1e902fd6cf61075844aa3e6b77b562ce1e030a85b2567ee8d4d0c` (275,843,670 bytes)。
 - **VirusTotal**: 省略。VST3 host (`a149e9e3…`) と mIV Sound は v5.9.0 から変更なし (再署名のみ)。
-- **利用者の実機確認 (インストーラ版)**: 未 (2026-12-01 午前の予定)。
+- **利用者の実機確認 (インストーラ版、メイン PC、2026-12-01 午前)**: v5.9.0 の上から入れ、依頼した 1〜3 (起動時の「重要な変更点」に v5.10.0 が出る、白黒漫画モデル、色覚シミュレーションの Ctrl+Alt+V) は問題ないと利用者が確認した。確認中に、★固定の一覧から開いた PDF を全画面の Esc / × で閉じられない件を利用者が見つけた。利用者が v5.9.0 でも同じになることを確かめ、「ページを直接開く」が ON のときだけ起きると観察した。退行ではないので、v5.10.0 では直さずに公開する (§1.947、次の版で優先)。
 
 ## v5.6.0 (2026-11-23)
 

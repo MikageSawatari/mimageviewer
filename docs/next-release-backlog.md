@@ -77,7 +77,7 @@
 
 - 状態: **次の版 (v5.10.0 の次) で優先して直す (利用者決定 2026-12-01: 退行でなければ既知の不具合として次回優先)**。v5.10.0 は直さずに公開する。
 - 観測 (利用者、v5.10.0 のインストーラ版の確認、2026-12-01): ★固定した一覧で PDF を開き、全画面を Esc か右上の × で閉じようとすると、「スナップショット中は範囲外のフォルダに移動できません (★固定を解除してください)」と出て閉じられない。
-- 退行かどうか (統括のコード読み、v5.9.0 と master 4b664e512 の比較。実アプリでの v5.9.0 の確認はしていない): 閉じる経路の関数は v5.9.0 と同じ。`handle_fullscreen_close_request` と `auto_open_for_current_container` は本文が一致し、`src/app/close_return.rs` と `src/app/grid_parent.rs` は差分なし。全画面の Esc の処理にも差分なし。このため v5.9.0 からある不具合と判断した。
+- 退行かどうか (統括のコード読み、v5.9.0 と master 4b664e512 の比較。実アプリでの v5.9.0 の確認はしていない): 閉じる経路の関数は v5.9.0 と同じ。`handle_fullscreen_close_request` と `auto_open_for_current_container` は本文が一致し、`src/app/close_return.rs` と `src/app/grid_parent.rs` は差分なし。全画面の Esc の処理にも差分なし。このため v5.9.0 からある不具合と判断した。 利用者が v5.9.0 でも同じになることを確かめ、「ページを直接開く」が ON のときだけ起きると観察した (2026-12-01)。コードの読み (閉じる要求が親フォルダへ戻るのは「ページを直接開く」の経路だけ) と合う。
 - 原因 (統括のコード読み): 「ページを直接開く」が ON で ZIP/PDF を見ているとき、全画面を閉じる要求は `pending_return_to_parent` を立て、`resolve_close_return_navigation` が戻り先を決める。この関数は★固定を見ないので、最後に `AddressBarNav::Direct(PDF の親フォルダ)` を返す。そのナビは `OpenRequestOwner::Navigation` で読み込みを始め、`snapshot_scope_allows_open` が親フォルダを固定の範囲外として断り、トーストを出す。一方、一覧で BS を押す経路 (`grid_parent_action`) は★固定中なら `GridParentAction::SnapshotList` で固定の一覧へ戻るので、閉じる経路だけが固定の一覧への帰り道を持っていない。
 - 回避 (コード読み、未確認): 全画面で BS を押すとページ一覧へ 1 段だけ戻り (`close_fullscreen` を直接呼ぶ)、そこで BS を押すと★固定の一覧へ戻る。★固定を解除しても抜けられる。
 - 直し方の候補: 閉じたときの戻り先の決定に、★固定中で固定の入れ物の中にいる場合は固定の一覧へ戻る経路 (BS と同じ `snapshot_return_to_list_view`) を足し、BS と戻り先をそろえる。ZIP・CBZ・EPUB・変換した書庫、右クリック・ゲームパッドなど同じ閉じる要求の入口、F12 の別窓も同じ型か確かめる。全画面の Esc は「全画面を解除してグリッドに戻る」が★固定の設計 (`docs/star-lock-snapshot-design.md` §4.6 の表) なので、戻り先はその規則に合わせる。
