@@ -70,8 +70,8 @@ A/B は前者 (記憶した作業場所へ戻る) に当たるが、今は警告
 
 ### 3.4 確認画面
 
-- 状態は `Option<QuickFolderMissingPrompt>` の 1 つ。中身は `slot`・`remembered`・`parent` と、**画面を出した時点の証拠**: クリック時に進めた後の `quick_folder_switch_sequence`、選択中の A/B、表示中の場所 (`folder_nav_current_target()`)、`top_level_grid_view.generation()`、メインの viewer context。
-- 毎フレームの描画の前と「上の階層へ移る」の時点で証拠を照合し、一致しなければ何もせず閉じる (ログだけ)。これで、共通モーダルでは止まらない入口 (MCP / agent の Open、二重起動・起動時のパスの受け渡し、mIV Remote の操作権の取得など、設計レビュー 1 回目の P1) が画面中に場所を変えても、古い画面が残らず、古い画面から記憶を書き換えない。これらの入口を新たに止めることはしない (今の受付の挙動を変えない)。
+- 状態は `Option<QuickFolderMissingPrompt>` の 1 つ。中身は `slot`・`remembered`・`parent` と、**画面を出した時点の証拠**: クリック時に進めた後の `quick_folder_switch_sequence`、選択中の A/B、表示中の場所 (`folder_nav_current_target()`)、`top_level_grid_view.generation()`、メインの viewer context、mIV Remote の操作権取得の通し番号 (`acquisition_sequence`)。証拠の有効条件には、さらに「Remote が操作権を持っていない」(`!remote_session_blocks_local_control()`) を含める (通常の一覧から Remote が操作権を取ると、上の値は変わらないまま残るため。設計レビュー 2 回目の P2)。
+- 毎フレームの描画の前 (root の update で、全画面の早期 return より前) と「上の階層へ移る」の時点で証拠を照合し、一致しなければ何もせず閉じる (ログだけ)。これで、共通モーダルでは止まらない入口 (MCP / agent の Open、二重起動・起動時のパスの受け渡し、mIV Remote の操作権の取得など、設計レビュー 1 回目の P1) が画面中に場所を変えても、古い画面が残らず、古い画面から記憶を書き換えない。これらの入口を新たに止めることはしない (今の受付の挙動を変えない)。
 - 開いている間は `modal_dialog_block_reason_filtered` に登録してモーダルにする (フォルダバー・ツリー・ツールバー・キー・リング・マウスの戻る / 進む・ゲームパッド・操作スクリプト・別窓の操作・場所ジャンプ・ドライブ移動が止まる)。
 - 画面はメインの窓 (root) に出し、`fullscreen_idx.is_none()` や `!main_viewer_blocked` を描画の条件にしない (全画面中でもフォルダバーを押せる経路がある)。
 - 文言 (案):
@@ -103,6 +103,7 @@ A/B は前者 (記憶した作業場所へ戻る) に当たるが、今は警告
   7. 確認画面が開いている間に、モーダルで止まらない入口 (agent の Open・二重起動のパスの受け渡しのどちらか) で場所が変わる → 画面が閉じ、記憶は変わらない。古い画面の「上の階層へ移る」相当を呼んでも何もしない。
   8. 上の階層の読み込み中に、その A/B の記憶が `expected_remembered` と違う状態になったら、採用しない (stale の棄却)。
   9. 全画面を保ったメインで、画面が描かれ、キャンセルできる。
+  10. 通常の一覧で確認画面を出した後に Remote が操作権を取る → 画面が閉じる。その後の Enter で要求も記憶も変わらない。
 - UI: 確認画面のスナップショット (1093×614、長いパス)。Enter・Esc・タイトルの × の到達性。
 - 文言は `python scripts/check_ui_glyphs.py` を通す。
 
