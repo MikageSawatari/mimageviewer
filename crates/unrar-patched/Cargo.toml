@@ -43,3 +43,7 @@ version = "0.5"
 
 [dependencies.widestring]
 version = "1"
+
+# mImageViewer: keep this excluded path dependency out of any enclosing
+# workspace (see PATCHES.md, "Standalone workspace table").
+[workspace]
