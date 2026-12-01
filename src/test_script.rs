@@ -27,11 +27,16 @@ mod capture;
 #[cfg(feature = "test-script")]
 mod clipboard_capture;
 mod evidence_path;
+#[cfg(feature = "test-script")]
+mod exit_record;
 mod gamepad_input;
 #[cfg(feature = "test-script")]
 pub(crate) mod grid_observation;
 #[cfg(feature = "test-script")]
 mod history_input;
+pub(crate) mod observation;
+#[cfg(test)]
+mod observation_tests;
 pub(crate) mod pointer_input;
 #[cfg(all(windows, any(test, feature = "test-script")))]
 pub(crate) mod release_checks;
@@ -228,6 +233,11 @@ pub(crate) fn record_drawn_paint<R: TestScriptPaintResource + ?Sized>(
     if mesh.texture_id != resource.paint_texture_id() {
         return;
     }
+    observation::record_page(
+        painter.ctx(),
+        (&content).into(),
+        observation::DrawKind::Content(content.source_kind),
+    );
     let viewport = painter.ctx().viewport_id();
     let size = painter.ctx().viewport_rect().size();
     let pixels_per_point = painter.ctx().pixels_per_point();
@@ -567,6 +577,7 @@ impl TestScriptWindowPresentation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TestScriptWindowSnapshot {
+    pub(crate) observation: observation::SurfaceSnapshot,
     pub(crate) identity: Option<TestScriptWindowIdentity>,
     pub(crate) role: String,
     pub(crate) window_id: Option<u64>,
@@ -685,6 +696,7 @@ impl TestScriptWindowSnapshot {
 
     fn to_rhai_map(&self) -> Map {
         let mut map = Map::new();
+        self.observation.extend_map(&mut map);
         map.insert("role".into(), self.role.clone().into());
         map.insert(
             "window_id".into(),
@@ -1107,6 +1119,11 @@ impl ClipboardCaptureSmokeSnapshot {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TestScriptSnapshot {
     pub(crate) gamepad: crate::gamepad::ScriptPadSnapshot,
+    pub(crate) root_pass: u64,
+    pub(crate) publish_seq: u64,
+    pub(crate) publish_phase: String,
+    pub(crate) ops_done: u64,
+    pub(crate) observation: observation::SurfaceSnapshot,
     pub(crate) clipboard_capture: ClipboardCaptureSmokeSnapshot,
     pub(crate) is_fullscreen: bool,
     pub(crate) always_on_top: bool,
@@ -1126,8 +1143,8 @@ pub(crate) struct TestScriptSnapshot {
     /// `pending_thumbs == 0` だけでは「全部終わった」と「まだ何も始まっていない」を
     /// 区別できない。落ち着いたことを待つ条件には `items_len > 0` を併せて使う。
     pub(crate) items_len: i64,
-    /// Root UI pass that published this snapshot. A selection barrier must observe a later
-    /// pass because the snapshot is captured before grid input is applied in that pass.
+    /// Owning ROOT frame. Head and tail share this value; existing selection barriers that
+    /// require a later frame cannot be satisfied merely by the new tail publication.
     pub(crate) snapshot_frame: i64,
     /// Read-only acquisition state from the publishing pass, not a handler acknowledgement.
     pub(crate) action_wait_diagnostic: String,
@@ -1245,6 +1262,11 @@ impl Default for TestScriptSnapshot {
     fn default() -> Self {
         Self {
             gamepad: crate::gamepad::ScriptPadSnapshot::default(),
+            root_pass: 0,
+            publish_seq: 0,
+            publish_phase: "head".into(),
+            ops_done: 0,
+            observation: Default::default(),
             clipboard_capture: ClipboardCaptureSmokeSnapshot::default(),
             is_fullscreen: false,
             always_on_top: false,
@@ -1318,6 +1340,13 @@ impl Default for TestScriptSnapshot {
 impl TestScriptSnapshot {
     fn to_rhai_map(&self) -> Map {
         let mut map = Map::new();
+        self.observation.extend_map(&mut map);
+        map.insert(
+            "publish_seq".into(),
+            saturating_rhai_int(self.publish_seq).into(),
+        );
+        map.insert("publish_phase".into(), self.publish_phase.clone().into());
+        map.insert("ops_done".into(), saturating_rhai_int(self.ops_done).into());
         map.insert(
             "gamepad".into(),
             gamepad_input::snapshot_map(&self.gamepad).into(),
@@ -1525,6 +1554,7 @@ enum UiCommand {
     },
     SmokeAction(UiSmokeAction),
     ClickWidget {
+        op: u64,
         label: String,
         kind: WidgetClickKind,
         reply: mpsc::SyncSender<Result<(), String>>,
@@ -1614,12 +1644,14 @@ enum WidgetPointerRequestKind {
 }
 
 struct WidgetPointerRequest {
+    op: u64,
     label: String,
     kind: WidgetPointerRequestKind,
     reply: mpsc::SyncSender<Result<(), String>>,
 }
 
 struct WidgetClick {
+    op: u64,
     point: egui::Pos2,
     phase: WidgetClickPhase,
 }
@@ -1746,7 +1778,12 @@ fn request_widget_pointer(
         if driver.requested.is_some() || driver.active.is_some() {
             return Err("another widget click is still in progress".to_string());
         }
-        driver.requested = Some(WidgetPointerRequest { label, kind, reply });
+        driver.requested = Some(WidgetPointerRequest {
+            label,
+            kind,
+            reply,
+            op: 0,
+        });
         Ok(())
     })
 }
@@ -1784,7 +1821,11 @@ pub(crate) fn register_clickable_widget(label: &str, response: &egui::Response) 
             _ => unreachable!("matched enabled widget pointer request"),
         };
         if request.reply.send(Ok(())).is_ok() {
-            driver.active = Some(WidgetClick { point, phase });
+            driver.active = Some(WidgetClick {
+                point,
+                phase,
+                op: request.op,
+            });
         }
     });
 }
@@ -1810,6 +1851,7 @@ fn register_sort_popup_pointer_row(label: &str, response: &egui::Response, clip:
         let request = driver.requested.take().expect("matching request exists");
         if request.reply.send(Ok(())).is_ok() {
             driver.active = Some(WidgetClick {
+                op: 0,
                 point,
                 phase: match kind {
                     SortPopupPointerKind::Hover => WidgetClickPhase::Hover,
@@ -1875,7 +1917,10 @@ pub(crate) fn append_widget_click_events(input: &mut egui::RawInput) {
             WidgetClickPhase::Down => click.phase = WidgetClickPhase::Up,
             WidgetClickPhase::DoubleDown => click.phase = WidgetClickPhase::DoubleUp,
             WidgetClickPhase::DoubleUp => click.phase = WidgetClickPhase::Down,
-            WidgetClickPhase::Up | WidgetClickPhase::Hover => driver.active = None,
+            WidgetClickPhase::Up | WidgetClickPhase::Hover => {
+                observation::input_released(click.op);
+                driver.active = None;
+            }
         }
     });
 }
@@ -2067,6 +2112,8 @@ impl InterruptState {
 #[derive(Clone)]
 struct RunnerBridge {
     gamepad: gamepad_input::WorkerState,
+    observation: Arc<Mutex<observation::WorkerObservation>>,
+    published_seq: Arc<AtomicU64>,
     tx: mpsc::Sender<UiCommand>,
     snapshot: Arc<RwLock<TestScriptSnapshot>>,
     interrupt: Arc<InterruptState>,
@@ -2077,6 +2124,74 @@ struct RunnerBridge {
 }
 
 impl RunnerBridge {
+    fn trace_line(&self, value: serde_json::Value) -> Result<(), String> {
+        let result = self
+            .observation
+            .lock()
+            .map_err(|_| "trace state is poisoned".to_string())
+            .and_then(|mut state| {
+                state
+                    .trace
+                    .as_mut()
+                    .map_or(Ok(()), |trace| trace.write(value))
+            });
+        if let Err(error) = &result {
+            self.interrupt.fail(error.clone());
+        }
+        result
+    }
+
+    fn begin_op(&self, api: &str, args: serde_json::Value) -> Result<u64, String> {
+        // Trace must not wait for a UI snapshot writer before starting an action deadline.
+        let publish_seq = self.published_seq.load(Ordering::Acquire);
+        let op = {
+            let mut state = self
+                .observation
+                .lock()
+                .map_err(|_| "trace state is poisoned")?;
+            state.last_op += 1;
+            state.last_op
+        };
+        self.trace_line(
+            serde_json::json!({"t":"op","op":op,"api":api,"args":args,"publish_seq":publish_seq}),
+        )?;
+        Ok(op)
+    }
+
+    fn require_widget_surface(&self) -> Result<(), String> {
+        let snapshot = self.latest_snapshot()?;
+        if snapshot
+            .observation
+            .surface
+            .as_ref()
+            .is_some_and(|s| s.viewport_id != egui::ViewportId::ROOT)
+            || (snapshot.is_fullscreen && snapshot.target_viewport != "ROOT")
+        {
+            return Err("click_widget requires the ROOT display surface".into());
+        }
+        Ok(())
+    }
+
+    fn wait_done(&self, op: u64, timeout: Duration) -> Result<(), String> {
+        let started = Instant::now();
+        loop {
+            self.interrupt.check()?;
+            let snapshot = self.latest_snapshot()?;
+            if snapshot.ops_done >= op {
+                return self.trace_line(serde_json::json!({"t":"done","op":op,"ms":started.elapsed().as_millis(),"publish_seq":snapshot.publish_seq}));
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "wait_done({op}) timed out after {} ms",
+                    timeout.as_millis()
+                ));
+            }
+            // No UI command or repaint: the owning pass must publish its own tail.
+            self.interrupt.wait(remaining.min(WAIT_POLL_INTERVAL))?;
+        }
+    }
+
     fn send(&self, command: UiCommand) -> Result<(), String> {
         self.interrupt.check()?;
         self.send_unchecked(command)
@@ -2130,19 +2245,26 @@ impl RunnerBridge {
             .ok_or("run_action timeout is too large")?;
         let selection = self.action_selection()?;
         let (applied, acknowledgement) = mpsc::sync_channel(1);
+        let op = self.begin_op(
+            "run_action",
+            serde_json::json!({"action":action.ini_name(),"timeout_ms":timeout.as_millis()}),
+        )?;
         let request = ActionRequest::new(deadline, applied);
+        request.op.store(op, Ordering::Relaxed);
         self.send(UiCommand::RunAction {
             action,
             selection: selection.clone(),
             request: Arc::clone(&request),
         })?;
-        self.await_action(&request, &acknowledgement, timeout, || {
+        let result = self.await_action(&request, &acknowledgement, timeout, || {
             format!(
                 "action={} {}",
                 action.ini_name(),
                 self.wait_diagnostic(&selection)
             )
-        })
+        });
+        self.trace_line(serde_json::json!({"t":"op_ret","op":op,"stage":match &result { Ok(()) => "consumer_delivered".into(), Err(e) => format!("rejected:{e}") }}))?;
+        result
     }
 
     fn await_action(
@@ -3037,6 +3159,7 @@ fn tap_key_impl(
     modifiers: SyntheticModifiers,
 ) -> Result<(), Box<EvalAltResult>> {
     let key = parse_navigation_key(name)?;
+    let op = bridge.begin_op("tap_key", serde_json::json!({"key":name,"ctrl":modifiers.ctrl,"shift":modifiers.shift,"alt":modifiers.alt})).map_err(rhai_error)?;
     bridge.require_key_target().map_err(rhai_error)?;
     bridge
         .send(UiCommand::Key(SyntheticKeyCommand::down(
@@ -3046,7 +3169,12 @@ fn tap_key_impl(
         )))
         .map_err(rhai_error)?;
     bridge
-        .send(UiCommand::Key(SyntheticKeyCommand::up(Instant::now(), key)))
+        .send(UiCommand::Key(
+            SyntheticKeyCommand::up(Instant::now(), key).with_test_script_op(op),
+        ))
+        .map_err(rhai_error)?;
+    bridge
+        .trace_line(serde_json::json!({"t":"op_ret","op":op,"stage":"queued"}))
         .map_err(rhai_error)
 }
 
@@ -3070,6 +3198,28 @@ fn wait_interruptibly(
 
 fn register_runner_api(engine: &mut Engine, bridge: RunnerBridge) {
     gamepad_input::register(engine, bridge.clone());
+    let last_op_bridge = bridge.clone();
+    engine.register_fn("last_op", move || -> rhai::INT {
+        saturating_rhai_int(last_op_bridge.observation.lock().unwrap().last_op)
+    });
+    let done_bridge = bridge.clone();
+    engine.register_fn(
+        "wait_done",
+        move |op: rhai::INT, timeout_ms: rhai::INT| -> Result<(), Box<EvalAltResult>> {
+            done_bridge
+                .wait_done(
+                    checked_u64(op, "wait_done op")?,
+                    checked_duration(timeout_ms, "wait_done timeout_ms")?,
+                )
+                .map_err(rhai_error)
+        },
+    );
+    let trace_bridge = bridge.clone();
+    engine.register_fn("trace", move |map: Map| -> Result<(), Box<EvalAltResult>> {
+        trace_bridge
+            .trace_line(observation::dynamic_json(map.into()).map_err(rhai_error)?)
+            .map_err(rhai_error)
+    });
     #[cfg(feature = "test-script")]
     history_input::register(engine, bridge.clone());
     #[cfg(all(windows, any(test, feature = "test-script")))]
@@ -3159,9 +3309,12 @@ fn register_runner_api(engine: &mut Engine, bridge: RunnerBridge) {
         engine.register_fn(
             name,
             move |label: ImmutableString| -> Result<(), Box<EvalAltResult>> {
+                let op = if kind != WidgetClickKind::Hover { click_widget_bridge.begin_op("click_widget", serde_json::json!({"label":label.as_str(),"double":kind == WidgetClickKind::Double})).map_err(rhai_error)? } else { 0 };
+                if kind != WidgetClickKind::Hover { click_widget_bridge.require_widget_surface().map_err(rhai_error)?; }
                 let (reply, received) = mpsc::sync_channel(1);
                 click_widget_bridge
                     .send(UiCommand::ClickWidget {
+                        op,
                         label: label.to_string(),
                         kind,
                         reply,
@@ -3176,7 +3329,10 @@ fn register_runner_api(engine: &mut Engine, bridge: RunnerBridge) {
                         )));
                     }
                     match received.recv_timeout(WAIT_POLL_INTERVAL) {
-                        Ok(Ok(())) => return Ok(()),
+                        Ok(Ok(())) => {
+                            if op != 0 { click_widget_bridge.trace_line(serde_json::json!({"t":"op_ret","op":op,"stage":"widget_located"})).map_err(rhai_error)?; }
+                            return Ok(());
+                        },
                         Ok(Err(message)) => return Err(rhai_error(message)),
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -3648,13 +3804,22 @@ fn finish_worker(bridge: &RunnerBridge, outcome: ScriptOutcome) {
     let _ = bridge.send_unchecked(UiCommand::Finished(outcome));
 }
 
-fn spawn_script_path(path: PathBuf, bridge: RunnerBridge) -> Result<(), String> {
+fn spawn_script_path(path: PathBuf, run_dir: PathBuf, bridge: RunnerBridge) -> Result<(), String> {
     std::thread::Builder::new()
         .name("test-script-runner".to_string())
         .spawn(move || {
-            let outcome = match load_script(&path) {
-                Ok(source) => evaluate_source(&source, bridge.clone()),
-                Err(error) => ScriptOutcome::script_failure(error),
+            let outcome = match observation::TraceWriter::open(&run_dir) {
+                Ok(trace) => {
+                    bridge.observation.lock().unwrap().trace = Some(trace);
+                    match load_script(&path) {
+                        Ok(source) => evaluate_source(&source, bridge.clone()),
+                        Err(error) => ScriptOutcome::script_failure(error),
+                    }
+                }
+                Err(error) => {
+                    bridge.interrupt.fail(error.clone());
+                    ScriptOutcome::environment_failure(error)
+                }
             };
             finish_worker(&bridge, outcome);
         })
@@ -3695,6 +3860,7 @@ enum ActionRequestAttempt {
 
 #[derive(Debug)]
 struct ActionRequest {
+    op: AtomicU64,
     deadline: Instant,
     state: Mutex<ActionRequestState>,
 }
@@ -3704,6 +3870,7 @@ impl ActionRequest {
         Arc::new(Self {
             deadline,
             state: Mutex::new(ActionRequestState::Undelivered(applied)),
+            op: AtomicU64::new(0),
         })
     }
 
@@ -3899,7 +4066,89 @@ struct FinishState {
     newer_frames: u8,
 }
 
+#[derive(Clone)]
+struct FullscreenInputObservation {
+    root_pass: u64,
+    fs_idx: usize,
+    surface: observation::SurfaceIdentity,
+    pages: Vec<observation::PageIdentity>,
+    focused: bool,
+    target_rendered: bool,
+    raw_key_permit: bool,
+    ime_active: bool,
+    text_input_or_pending_focus: bool,
+    popup_open: bool,
+    keyboard_owner_blocked: bool,
+    discrete_permit: bool,
+}
+
+impl FullscreenInputObservation {
+    fn merge(&self, snapshot: &mut TestScriptSnapshot) {
+        let viewport_label = if self.surface.viewport_id == egui::ViewportId::ROOT {
+            "ROOT".into()
+        } else {
+            format!("{:?}", self.surface.viewport_id)
+        };
+        if self.root_pass != snapshot.root_pass
+            || snapshot.fs_idx != self.fs_idx as i64
+            || snapshot.target_viewport != viewport_label
+        {
+            return;
+        }
+        let root_surface = snapshot.observation.surface.as_ref() == Some(&self.surface)
+            && snapshot.observation.pages == self.pages;
+        // New stability/draw observations stay root-only. Existing detached input fields still
+        // need their old meaning at tail: join the exact existing window/page without mounting.
+        let legacy_window = self.pages.len() == 1
+            && snapshot.windows.iter().any(|window| {
+                window.role == "detached"
+                    && window.identity.as_ref().is_some_and(|owner| {
+                        owner.context_serial() == self.surface.context_serial
+                            && owner.viewport_id() == self.surface.viewport_id
+                            && owner.hwnd() == self.surface.hwnd
+                            && owner.backend_token() == self.surface.backend_token
+                    })
+                    && window.context_serial == self.pages[0].context_serial
+                    && window.items_generation == self.pages[0].items_generation
+                    && window.page_index == Some(self.pages[0].page_index)
+                    && window.item_identity == self.pages[0].item_identity
+            });
+        if !root_surface && !legacy_window {
+            return;
+        }
+        snapshot.focused = self.focused;
+        snapshot.target_rendered = self.target_rendered;
+        snapshot.fullscreen_raw_key_permit = self.raw_key_permit;
+        snapshot.ime_active = self.ime_active;
+        snapshot.text_input_or_pending_focus = self.text_input_or_pending_focus;
+        snapshot.popup_open = self.popup_open;
+        for (condition, name) in [
+            (self.ime_active, "ime_active"),
+            (
+                self.text_input_or_pending_focus,
+                "text_input_or_pending_focus",
+            ),
+            (self.popup_open, "popup_open"),
+            (self.keyboard_owner_blocked, "keyboard_owner"),
+            (!self.discrete_permit, "keyboard_permit"),
+        ] {
+            if root_surface && condition && !snapshot.observation.blockers.iter().any(|b| b == name)
+            {
+                snapshot.observation.blockers.push(name.into());
+            }
+        }
+    }
+}
+
 struct UiRuntime {
+    operations: observation::OperationsDone,
+    input_ops_at_tail: Vec<u64>,
+    publish_seq: u64,
+    published_seq: Arc<AtomicU64>,
+    surface_draws: HashMap<observation::SurfaceIdentity, observation::FrameDraw>,
+    surface_demands:
+        HashMap<observation::SurfaceIdentity, (String, Vec<observation::PageIdentity>)>,
+    fullscreen_input: Option<FullscreenInputObservation>,
     rx: mpsc::Receiver<UiCommand>,
     snapshot: Arc<RwLock<TestScriptSnapshot>>,
     interrupt: Arc<InterruptState>,
@@ -3929,6 +4178,13 @@ impl UiRuntime {
     ) -> Self {
         Self {
             rx,
+            operations: Default::default(),
+            input_ops_at_tail: Vec::new(),
+            publish_seq: 0,
+            published_seq: Arc::new(AtomicU64::new(0)),
+            surface_draws: HashMap::new(),
+            surface_demands: HashMap::new(),
+            fullscreen_input: None,
             snapshot,
             interrupt,
             pending_actions: VecDeque::new(),
@@ -4185,6 +4441,39 @@ impl UiRuntime {
     }
 
     fn publish_snapshot(&mut self, mut snapshot: TestScriptSnapshot) -> Result<(), String> {
+        if snapshot.publish_phase == "tail" {
+            for op in self.input_ops_at_tail.drain(..) {
+                self.operations.mark(op);
+            }
+        }
+        if let Some(input) = &self.fullscreen_input {
+            input.merge(&mut snapshot);
+        }
+        self.publish_seq += 1;
+        snapshot.publish_seq = self.publish_seq;
+        snapshot.ops_done = self.operations.contiguous;
+        snapshot.observation.input_idle = observation::input_idle();
+        if self.pending_actions.iter().any(|p| p.request.is_pending()) {
+            snapshot.observation.blockers.push("semantic_action".into());
+        }
+        if let Some(surface) = &snapshot.observation.surface {
+            snapshot.observation.draw = self.surface_draws.get(surface).cloned();
+            if snapshot
+                .observation
+                .draw
+                .as_ref()
+                .is_some_and(|d| d.root_pass == snapshot.root_pass && d.holdover)
+            {
+                snapshot.observation.blockers.push("holdover".into());
+            }
+        }
+        if let Some(root) = snapshot.windows.iter_mut().find(|w| w.role == "root") {
+            root.observation = snapshot.observation.clone();
+        }
+        self.surface_draws
+            .retain(|s, _| snapshot.observation.surface.as_ref() == Some(s));
+        self.surface_demands
+            .retain(|s, _| snapshot.observation.surface.as_ref() == Some(s));
         self.replace_authoritative_windows(std::mem::take(&mut snapshot.windows));
         snapshot.windows = self.joined_windows();
         let pending = self
@@ -4204,7 +4493,11 @@ impl UiRuntime {
             format!("{} pending=[{pending}]", snapshot.action_wait_diagnostic);
         self.snapshot
             .write()
-            .map(|mut published| *published = snapshot)
+            .map(|mut published| {
+                *published = snapshot;
+                self.published_seq
+                    .store(self.publish_seq, Ordering::Release);
+            })
             .map_err(|_| "test-script snapshot is poisoned".to_string())
     }
 
@@ -4465,13 +4758,33 @@ impl UiRuntime {
         owner: Option<&TestScriptWindowIdentity>,
         action: KeyAction,
     ) -> bool {
-        self.actions_are_live()
-            && consume_pending_action_from(&mut self.pending_actions, owner, action)
+        let op = self
+            .pending_actions
+            .iter()
+            .find(|p| p.action == action && action_matches_owner(&p.dispatch, owner))
+            .map(|p| p.request.op.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        let delivered = self.actions_are_live()
+            && consume_pending_action_from(&mut self.pending_actions, owner, action);
+        if delivered {
+            self.operations.mark(op);
+        }
+        delivered
     }
 
     fn peek_action(&mut self, owner: Option<&TestScriptWindowIdentity>, action: KeyAction) -> bool {
-        self.actions_are_live()
-            && peek_pending_action_from(&mut self.pending_actions, owner, action)
+        let op = self
+            .pending_actions
+            .iter()
+            .find(|p| p.action == action && action_matches_owner(&p.dispatch, owner))
+            .map(|p| p.request.op.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        let delivered = self.actions_are_live()
+            && peek_pending_action_from(&mut self.pending_actions, owner, action);
+        if delivered {
+            self.operations.mark(op);
+        }
+        delivered
     }
 
     fn pending_targeted_detached_action(&self) -> Option<TargetedActionAcquisition> {
@@ -4664,6 +4977,11 @@ pub(crate) fn is_active() -> bool {
 static PROCESS_EXIT_CODE: AtomicI32 = AtomicI32::new(EXIT_NOT_SET);
 static SHUTDOWN_WATCHDOG_ARMED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "test-script")]
+pub(crate) fn configure_exit_evidence_dir(directory: PathBuf) {
+    exit_record::configure(directory);
+}
+
 fn frame_key(ctx: &egui::Context) -> u64 {
     ctx.input(|input| input.time.to_bits())
 }
@@ -4735,6 +5053,7 @@ pub(crate) fn start(path: PathBuf, run_dir: PathBuf, ctx: &egui::Context) -> Res
 
 fn start_inner(path: PathBuf, run_dir: PathBuf, ctx: &egui::Context) -> Result<(), String> {
     let capture = capture::Coordinator::new(&run_dir)?;
+    let canonical_run_dir = capture.evidence_directory();
     if !crate::key_input::arm_synthetic_input() {
         return Err("failed to arm synthetic input timeline".to_string());
     }
@@ -4747,9 +5066,12 @@ fn start_inner(path: PathBuf, run_dir: PathBuf, ctx: &egui::Context) -> Result<(
     let snapshot = Arc::new(RwLock::new(TestScriptSnapshot::default()));
     let interrupt = Arc::new(InterruptState::default());
     let pointer_regions = Arc::new(RwLock::new(pointer_input::RegionCatalog::default()));
+    let published_seq = Arc::new(AtomicU64::new(0));
     let wake_ctx = ctx.clone();
     let bridge = RunnerBridge {
         gamepad: gamepad_input::WorkerState::default(),
+        published_seq: Arc::clone(&published_seq),
+        observation: Arc::new(Mutex::new(Default::default())),
         tx,
         snapshot: Arc::clone(&snapshot),
         interrupt: Arc::clone(&interrupt),
@@ -4769,11 +5091,12 @@ fn start_inner(path: PathBuf, run_dir: PathBuf, ctx: &egui::Context) -> Result<(
         return Err("a test-script runtime is already active".to_string());
     }
     let mut active = UiRuntime::new(rx, snapshot, interrupt, pointer_regions);
+    active.published_seq = published_seq;
     active.capture = Some(capture);
     *guard = Some(active);
     drop(guard);
 
-    if let Err(error) = spawn_script_path(path, bridge) {
+    if let Err(error) = spawn_script_path(path, canonical_run_dir, bridge) {
         if let Ok(mut guard) = runtime().lock() {
             *guard = None;
         }
@@ -5084,6 +5407,9 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
                 "[test-script] shutdown path=forced-watchdog exit_code={exit_code}"
             ));
             flush_exit_logs();
+            #[cfg(feature = "test-script")]
+            exit_record::exit("forced-watchdog", exit_code, Some(trigger));
+            #[cfg(not(feature = "test-script"))]
             std::process::exit(exit_code);
         });
     if let Err(error) = spawned {
@@ -5092,6 +5418,13 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
             EXIT_ENVIRONMENT_FAILURE
         ));
         flush_exit_logs();
+        #[cfg(feature = "test-script")]
+        exit_record::exit(
+            "watchdog-spawn-failed",
+            EXIT_ENVIRONMENT_FAILURE,
+            Some(trigger),
+        );
+        #[cfg(not(feature = "test-script"))]
         std::process::exit(EXIT_ENVIRONMENT_FAILURE);
     }
 }
@@ -5302,7 +5635,12 @@ pub(crate) fn ui_update(
                     runtime.smoke_actions.push_back(action);
                 }
             }
-            UiCommand::ClickWidget { label, kind, reply } => {
+            UiCommand::ClickWidget {
+                op,
+                label,
+                kind,
+                reply,
+            } => {
                 if runtime.finish.is_some() {
                     let _ = reply.send(Err("script is already finishing".to_string()));
                 } else if let Err(message) = request_widget_pointer(
@@ -5312,6 +5650,11 @@ pub(crate) fn ui_update(
                 ) {
                     let _ = reply.send(Err(message));
                 } else {
+                    WIDGET_CLICK_DRIVER.with(|driver| {
+                        if let Some(request) = driver.borrow_mut().requested.as_mut() {
+                            request.op = op;
+                        }
+                    });
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             }
@@ -5718,6 +6061,8 @@ pub(crate) fn reject_pointer_show(
 
 pub(crate) fn publish_fullscreen_input_state(
     ctx: &egui::Context,
+    surface: Option<observation::SurfaceIdentity>,
+    pages: Vec<observation::PageIdentity>,
     fs_idx: usize,
     focused: bool,
     target_rendered: bool,
@@ -5725,13 +6070,34 @@ pub(crate) fn publish_fullscreen_input_state(
     ime_active: bool,
     text_input_or_pending_focus: bool,
     popup_open: bool,
+    keyboard_gate_blocked: bool,
 ) {
-    let Ok(guard) = runtime().lock() else {
+    let Ok(mut guard) = runtime().lock() else {
         return;
     };
-    let Some(runtime) = guard.as_ref() else {
+    let Some(runtime) = guard.as_mut() else {
         return;
     };
+    if let Some(surface) = surface {
+        runtime.fullscreen_input = Some(FullscreenInputObservation {
+            root_pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
+            fs_idx,
+            surface,
+            pages,
+            focused,
+            target_rendered,
+            raw_key_permit,
+            ime_active,
+            text_input_or_pending_focus,
+            popup_open,
+            keyboard_owner_blocked: keyboard_gate_blocked
+                || crate::keyboard_input::cached_keyboard_owner(ctx)
+                    .is_none_or(|o| o.blocks_legacy_keymap_shortcuts()),
+            discrete_permit: crate::keyboard_input::keyboard_input_permits(ctx)
+                .discrete
+                .is_some(),
+        });
+    }
     let Ok(mut snapshot) = runtime.snapshot.write() else {
         return;
     };
@@ -5752,6 +6118,20 @@ pub(crate) fn publish_fullscreen_input_state(
     snapshot.ime_active = ime_active;
     snapshot.text_input_or_pending_focus = text_input_or_pending_focus;
     snapshot.popup_open = popup_open;
+}
+
+pub(crate) fn publish_tail(ctx: &egui::Context, mut snapshot: TestScriptSnapshot) {
+    let Ok(mut guard) = runtime().lock() else {
+        return;
+    };
+    let Some(runtime) = guard.as_mut() else {
+        return;
+    };
+    snapshot.root_pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    snapshot.publish_phase = "tail".into();
+    if let Err(error) = runtime.publish_snapshot(snapshot) {
+        runtime.fail_environment(error, frame_key(ctx));
+    }
 }
 
 pub(crate) fn on_app_exit() {
@@ -5784,11 +6164,28 @@ pub(crate) fn process_exit_code() -> Option<i32> {
 
 pub(crate) fn exit_after_run_native() -> ! {
     let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
+    #[cfg(feature = "test-script")]
+    exit_record::exit("run-native-return", exit_code, None);
+    #[cfg(not(feature = "test-script"))]
+    std::process::exit(exit_code);
+}
+
+#[cfg(feature = "test-script")]
+pub(crate) fn exit_after_run_native_error() -> ! {
+    // Exit-code-only consumers must not accept a native error as success.
+    // Keep PROCESS_EXIT_CODE unchanged so the record retains script Success.
+    let exit_code = match process_exit_code() {
+        Some(0) | None => EXIT_ENVIRONMENT_FAILURE,
+        Some(code) => code,
+    };
+    exit_record::exit("run-native-error", exit_code, None);
+}
+
+pub(crate) fn log_run_native_return() {
+    let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
     crate::logger::log(format!(
         "[test-script] shutdown path=run-native-return exit_code={exit_code}"
     ));
-    flush_exit_logs();
-    std::process::exit(exit_code);
 }
 
 pub(crate) fn cli_script_path_from(args: &[std::ffi::OsString]) -> Result<Option<PathBuf>, String> {
@@ -6949,7 +7346,7 @@ mod tests {
         values.iter().map(OsString::from).collect()
     }
 
-    fn runner_bridge(
+    pub(super) fn runner_bridge(
         snapshot: TestScriptSnapshot,
     ) -> (RunnerBridge, mpsc::Receiver<UiCommand>, Arc<AtomicUsize>) {
         let (tx, rx) = mpsc::channel();
@@ -6958,6 +7355,8 @@ mod tests {
         (
             RunnerBridge {
                 gamepad: gamepad_input::WorkerState::default(),
+                published_seq: Arc::new(AtomicU64::new(snapshot.publish_seq)),
+                observation: Arc::new(Mutex::new(Default::default())),
                 tx,
                 snapshot: Arc::new(RwLock::new(snapshot)),
                 interrupt: Arc::new(InterruptState::default()),
@@ -6973,7 +7372,7 @@ mod tests {
         )
     }
 
-    fn ready_snapshot() -> TestScriptSnapshot {
+    pub(super) fn ready_snapshot() -> TestScriptSnapshot {
         TestScriptSnapshot {
             focused: true,
             target_registered: true,
@@ -7491,7 +7890,7 @@ mod tests {
         assert_eq!(wakes.load(AtomicOrdering::Relaxed), 2);
     }
 
-    fn receive_through_finished(rx: &mpsc::Receiver<UiCommand>) -> Vec<UiCommand> {
+    pub(super) fn receive_through_finished(rx: &mpsc::Receiver<UiCommand>) -> Vec<UiCommand> {
         let mut commands = Vec::new();
         loop {
             let command = rx
@@ -7595,11 +7994,153 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "test-script")]
+    #[test]
+    fn run_native_errors_exit_after_main_flush_with_environment_fallback() {
+        use crate::run_native_failure::{self, ExitEffects, FailureReport, NativeExit};
+
+        const CHILD_DIR: &str = "MIV_TEST_NATIVE_ERROR_EXIT_DIR";
+        const CHILD_CASE: &str = "MIV_TEST_NATIVE_ERROR_EXIT_CASE";
+        if let Some(directory) = std::env::var_os(CHILD_DIR) {
+            let directory = PathBuf::from(directory);
+            let case = std::env::var(CHILD_CASE).unwrap();
+            let evidence = if case == "rejected-evidence" {
+                let rejected = directory.join("rejected");
+                std::fs::create_dir(&rejected).unwrap();
+                rejected
+            } else {
+                directory.clone()
+            };
+            configure_exit_evidence_dir(evidence.clone());
+            let logs = directory.join("logs");
+            std::fs::create_dir(&logs).unwrap();
+            let writer = crate::log_writer::test_support::writer(&logs, 32, 65536);
+            crate::log_writer::test_support::install_global(&writer);
+            let error = if matches!(case.as_str(), "runner-start" | "rejected-evidence") {
+                if case == "runner-start" {
+                    // Fail capture setup before input arming or Focus. The
+                    // configured evidence directory itself remains valid.
+                    std::fs::create_dir(evidence.join("screenshots")).unwrap();
+                }
+                let error = start(
+                    directory.join("unused.rhai"),
+                    evidence,
+                    &egui::Context::default(),
+                )
+                .unwrap_err();
+                assert_eq!(process_exit_code(), Some(EXIT_ENVIRONMENT_FAILURE));
+                assert!(
+                    error.contains(if case == "runner-start" {
+                        "cannot create"
+                    } else {
+                        "exactly"
+                    }),
+                    "{error}"
+                );
+                eframe::Error::AppCreation(Box::new(std::io::Error::other(error)))
+            } else {
+                if let Some(code) = case.strip_prefix("outcome-") {
+                    PROCESS_EXIT_CODE.store(code.parse().unwrap(), Ordering::Release);
+                } else {
+                    assert_eq!(case, "native-init");
+                    assert_eq!(process_exit_code(), None);
+                }
+                // Native init Err without creating a device, window, or App.
+                eframe::Error::Wgpu(egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)
+            };
+
+            struct MainEffects<'a>(&'a RefCell<Vec<&'static str>>);
+            impl ExitEffects for MainEffects<'_> {
+                fn suspend_watchdog(&mut self) {
+                    self.0.borrow_mut().push("suspend");
+                }
+                fn record(&mut self, report: &FailureReport) {
+                    NativeExit.record(report);
+                    self.0.borrow_mut().push("record");
+                }
+                fn terminal(&mut self, outcome: miv_startup::Outcome) {
+                    assert!(matches!(outcome, miv_startup::Outcome::Error));
+                    self.0.borrow_mut().push("terminal");
+                }
+                fn finish_logs(&mut self, deadline: Instant) {
+                    NativeExit.finish_logs(deadline);
+                    self.0.borrow_mut().push("flushed");
+                }
+                fn show(&mut self, _: &str) {
+                    panic!("scripted error showed a dialog");
+                }
+            }
+            let events = RefCell::new(Vec::new());
+            let prepared = run_native_failure::finish_run_native(
+                Err(error),
+                true,
+                &directory,
+                || events.borrow_mut().push("cleanup"),
+                MainEffects(&events),
+            );
+            let returned =
+                run_native_failure::finish_at_main(prepared, MainEffects(&events), |ok, _| {
+                    assert!(!ok);
+                    assert_eq!(
+                        *events.borrow(),
+                        ["suspend", "record", "cleanup", "terminal", "flushed"]
+                    );
+                    let log = std::fs::read_to_string(logs.join("mimageviewer.log")).unwrap();
+                    assert!(log.contains("run_native failed: kind="));
+                    assert!(log.contains("logging shutdown requested"));
+                    assert!(!directory.join("exit-record.json").exists());
+                    std::fs::write(directory.join("main-boundary-saved"), b"saved").unwrap();
+                });
+            panic!("scripted native error returned to main: {returned:?}");
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ui-smoke-runs");
+        std::fs::create_dir_all(&root).unwrap();
+        for (case, code, kind) in [
+            ("runner-start", 2, Some("EnvironmentFailure")),
+            ("native-init", 2, None),
+            ("rejected-evidence", 2, None),
+            ("outcome-0", 2, Some("Success")),
+            ("outcome-1", 1, Some("ScriptFailure")),
+            ("outcome-2", 2, Some("EnvironmentFailure")),
+        ] {
+            let run = tempfile::Builder::new()
+                .prefix("native-error-")
+                .tempdir_in(&root)
+                .unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "test_script::tests::run_native_errors_exit_after_main_flush_with_environment_fallback", "--nocapture"])
+                .env(CHILD_DIR, run.path()).env(CHILD_CASE, case).output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(run.path().join("main-boundary-saved").exists(), "{case}");
+            let record_path = run.path().join("exit-record.json");
+            if case == "rejected-evidence" {
+                assert!(!record_path.exists());
+                assert!(!run.path().join("rejected/exit-record.json").exists());
+            } else {
+                let record: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(record_path).unwrap()).unwrap();
+                assert_eq!(record["path"], "run-native-error", "{case}");
+                assert_eq!(record["exit_code"], code, "{case}");
+                assert_eq!(record["finished_kind"], serde_json::json!(kind), "{case}");
+                assert_eq!(record["trigger"], serde_json::Value::Null, "{case}");
+            }
+        }
+    }
+
     #[test]
     fn failure_capture_watchdog_exits_without_another_frame() {
         const CHILD_ENV: &str = "MIV_TEST_FAILURE_CAPTURE_WATCHDOG_RUN";
         const ORIGINAL_MESSAGE: &str = "original failure before screenshot";
         if let Some(run_dir) = std::env::var_os(CHILD_ENV) {
+            #[cfg(feature = "test-script")]
+            configure_exit_evidence_dir(PathBuf::from(&run_dir));
             let (_tx, rx) = mpsc::channel();
             let mut runtime = UiRuntime::new(
                 rx,
@@ -7664,6 +8205,17 @@ mod tests {
             String::from_utf8_lossy(&output.stdout).contains(ORIGINAL_MESSAGE),
             "original failure message missing from child output"
         );
+        #[cfg(feature = "test-script")]
+        {
+            let record: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(run.path().join("exit-record.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(record["path"], "forced-watchdog");
+            assert_eq!(record["exit_code"], EXIT_SCRIPT_FAILURE);
+            assert_eq!(record["finished_kind"], "ScriptFailure");
+            assert_eq!(record["trigger"], "failure-capture-test");
+        }
     }
 
     #[test]
@@ -8811,7 +9363,7 @@ mod tests {
         }
     }
 
-    fn root_identity(context_serial: u64, hwnd: u64) -> TestScriptWindowIdentity {
+    pub(super) fn root_identity(context_serial: u64, hwnd: u64) -> TestScriptWindowIdentity {
         TestScriptWindowIdentity::Root {
             context_serial,
             hwnd,
@@ -8843,7 +9395,7 @@ mod tests {
         }
     }
 
-    fn local_runtime() -> UiRuntime {
+    pub(super) fn local_runtime() -> UiRuntime {
         let (_tx, rx) = mpsc::channel();
         UiRuntime::new(
             rx,
@@ -8853,7 +9405,7 @@ mod tests {
         )
     }
 
-    fn action_request_for_test(
+    pub(super) fn action_request_for_test(
         applied: mpsc::SyncSender<Result<(), String>>,
     ) -> Arc<ActionRequest> {
         ActionRequest::new(Instant::now() + RUN_ACTION_TIMEOUT, applied)
@@ -10170,7 +10722,7 @@ mod tests {
         assert_eq!(eframe::miv_test_script_window_witness::active(), None);
     }
 
-    fn content_proof(
+    pub(super) fn content_proof(
         context_serial: u64,
         generation: u64,
         page_index: usize,
@@ -10189,13 +10741,14 @@ mod tests {
         }
     }
 
-    fn window_snapshot(
+    pub(super) fn window_snapshot(
         identity: TestScriptWindowIdentity,
         generation: u64,
         page_index: usize,
         item: &str,
     ) -> TestScriptWindowSnapshot {
         TestScriptWindowSnapshot {
+            observation: Default::default(),
             identity: Some(identity.clone()),
             role: identity.role().to_string(),
             window_id: identity.window_id(),

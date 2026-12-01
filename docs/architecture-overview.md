@@ -664,7 +664,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | --- | --- |
 | `main.rs` | `windows_subsystem` 属性と `mimageviewer::run()` 呼び出しだけを持つ薄い実行ファイル入口 |
 | `lib.rs` | アプリの単一 crate root。全モジュール宣言、logger / eframe 起動、worker サブコマンド分岐を所有し、unit test・integration test・実行ファイルで同じコンパイル結果を共有する |
-| `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行は通知だけを抑止する。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
+| `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行のErrは通知を抑止し、main境界で診断保存後に終了記録とexit 2（確定済みの1 / 2は維持）へ接続する。scriptの結果は保持し、成功後のErrも終了コードでは失敗とする。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
 | `app.rs` | `App` 構造体と `eframe::App` 実装。非描画の`logic`と、root Uiを受ける`ui`へ状態遷移を接続する |
 | `folder_order.rs` / `folder_order/listing.rs` | `folder_order.db` の単一 FIFO actor、読込前の索引準備と追記専用の記録索引、全順と inventory の合成、移行元優先の改名、物理一覧の共通 eligibility / resolver / context 所有状態を持つ。Remote と Agent IPC の worker も共有 handle を使う |
 | `app/folder_manual_order.rs` | 手動／通常／リセット／保存の共通遷移、書込完了の context と revision 照合、手動適用時だけの投影キー拡張。状態は items と対で Box のまま viewer bundle と snapshot を移り、fork は独立した写しを持つ |

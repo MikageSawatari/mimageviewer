@@ -332,6 +332,10 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn fs_lanczos_cache (self) -> & 'a crate :: gpu_lanczos :: GpuLanczosCache",
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn similar_panel (self) -> & 'a crate :: ui_metadata_panel :: SimilarPanelState",
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > :: # [cfg (feature = \"test-script\")] pub (in crate :: app) fn video_seek_strip_test_script_snapshot (self ,) -> crate :: test_script :: TestScriptSeekStripSnapshot",
+    // Nightly S2a (docs/nightly-s2a-observation-design.md): test-script-only read of
+    // one context's pending async owners as surface blockers; no mount, drain or
+    // sibling mutation (independent review 2026-11-29: structural, read-only).
+    "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > :: # [cfg (feature = \"test-script\")] pub (in crate :: app) fn test_script_stability (self ,) -> crate :: test_script :: observation :: SurfaceSnapshot",
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn selected (self) -> Option < usize >",
     // 1.670 splits the bookmark view return target from the open request id (detached-rework-plan 2026-11-01).
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn bookmark_open_request_id (self ,) -> Option < crate :: bookmark_browser :: BookmarkOpenRequestId >",

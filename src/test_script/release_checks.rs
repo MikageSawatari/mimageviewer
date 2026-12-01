@@ -1103,6 +1103,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         (
             RunnerBridge {
+                published_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                observation: Arc::new(Mutex::new(Default::default())),
                 gamepad: super::super::gamepad_input::WorkerState::default(),
                 tx,
                 snapshot: Arc::new(RwLock::new(super::super::TestScriptSnapshot::default())),
@@ -1282,6 +1284,8 @@ mod tests {
     fn foreground_wait_failure_registered_api_uses_only_available_cached_identity() {
         let (tx, rx) = mpsc::channel();
         let bridge = RunnerBridge {
+            published_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            observation: Arc::new(Mutex::new(Default::default())),
             gamepad: super::super::gamepad_input::WorkerState::default(),
             tx,
             snapshot: Arc::new(RwLock::new(super::super::TestScriptSnapshot::default())),

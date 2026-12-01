@@ -430,6 +430,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         (
             RunnerBridge {
+                published_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                observation: Arc::new(Mutex::new(Default::default())),
                 tx,
                 gamepad: WorkerState::default(),
                 snapshot: Arc::new(RwLock::new(TestScriptSnapshot::default())),

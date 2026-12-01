@@ -107736,6 +107736,8 @@ impl eframe::App for App {
         }
         self.publish_main_drop_geometry(ctx, main_drop_geometry);
         self.end_root_input_gate_pass();
+        #[cfg(all(windows, feature = "test-script"))]
+        crate::test_script::publish_tail(ctx, self.test_script_snapshot(ctx));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

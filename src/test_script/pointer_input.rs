@@ -1588,6 +1588,7 @@ mod tests {
         item_identity: &str,
     ) -> TestScriptWindowSnapshot {
         TestScriptWindowSnapshot {
+            observation: Default::default(),
             identity: Some(owner.clone()),
             role: "detached".to_string(),
             window_id: owner.window_id(),
@@ -2112,6 +2113,8 @@ mod tests {
         let interrupt = Arc::new(super::super::InterruptState::default());
         let bridge = RunnerBridge {
             gamepad: super::super::gamepad_input::WorkerState::default(),
+            published_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            observation: Arc::new(std::sync::Mutex::new(Default::default())),
             tx,
             snapshot: Arc::clone(&snapshot),
             interrupt: Arc::clone(&interrupt),
