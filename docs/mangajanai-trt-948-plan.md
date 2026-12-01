@@ -472,6 +472,17 @@ R1 の遅延起動・Remote の比較の分離・S0 の停止条件・公開前�
 
 ---
 
+### 実装の独立レビュー (Codex gpt-6.1-sol / xhigh / read-only、実装担当とは別の会話。記録は設計担当)
+
+- **I-R1 (2026-12-01、対象 `a4bd94704..fdda41dac`) — 判定 REVISE**: P2 `build_mangajanai_trt` のテストモジュールで `ModelKind` の import が無くテストが
+  コンパイルできない (設計担当が段 1 のコミットの前に未使用の import を消したため。設計担当が直した)。P3 プライバシーの頁の「端末内に保存されるデータ」に
+  エンジンの保存先が無い (日英に追記)。ほかに、受付の組の引き継ぎ・組み込み 5 種の経路・Remote の比較・source を区別するセッションのキャッシュ・
+  共通 worker の削除と取り消しに不具合は無いとされた。テストの弱点 (実際の enqueue・Remote の実行をまたぐ組の固定、同じ kind・別 source の交互の読み込み)
+  を補うテストを足した (`cd0b0b359`)。
+- **I-R2 (2026-12-01、対象 `cd0b0b359`、同じ会話の継続) — 判定 ACCEPT**: 新規の指摘なし。追加した test fixture は `#[cfg(test)]` の中に閉じている。
+- 設計担当が流したテスト: 関連の filter (MangaJaNai・TensorRT worker・final pipeline・upscale の選択・Remote の AI・アドオン・`bench_ai`・`build_mangajanai_trt`)
+  296 件すべて成功 (cd0b0b359)。途中で既存の MangaJaNai のテスト 2 件が失敗し (本体とエンジンの busy の混同)、実装担当が直した (fdda41dac に含む)。
+
 ## 11. 段 2 実装の記録
 
 2026-12-01。実装担当は利用者の指定により cargo のビルド・テスト・check・clippy、製品 exe の起動、実プロファイルへのアクセスを行っていない。
