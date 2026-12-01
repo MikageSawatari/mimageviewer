@@ -73,7 +73,7 @@
 
 ### 1.961 リリースの手順に、無駄な作業や二重の確認がないかを見直す — v5.10.1 の公開作業から (2026-12-01)
 
-- 状態: **v5.10.1 の公開後に確かめる (利用者 2026-12-01)**。未着手。開発の流れの見直しで、製品の変更ではない。
+- 状態: **(a) は実装・レビュー ACCEPT (2026-12-02、ブランチ `claude/release-flow-961-c0d946`)**。設計と (b) の残りは [release-flow-review-961.md](release-flow-review-961.md)。新しい pre-push の install は v5.11.0 の公開の後に統括が行う。(b) は v5.12.0 以降。以前の状態: v5.10.1 の公開後に確かめる (利用者 2026-12-01)。開発の流れの見直しで、製品の変更ではない。
 - v5.10.1 の公開作業で気づいたこと (統括):
   - **push の前の検査 (`.git/hooks/pre-push`)**: `cargo fmt --all --check`・`cargo clippy --all-targets`・`cargo check --features portable` を、`git push` を実行した作業場所に対して流す。タグだけを push するときも、push する中身 (タグ) ではなく、その作業場所 (今回は master) を検査していた。v5.10.1 の中身は、配布ビルドで全件テスト・ポータブル版の実際のビルドまで済んでいたので、二重 (しかも別の中身) の確認になった。裏で master の全件テストが動いていたため、ビルドの場所の取り合いで push に長くかかった。
   - **本体のフォルダの中の worktree (`.claude\worktrees\`)**: `cargo fmt --all` が、`crates\unrar-patched` のワークスペースを外側の `C:\home\mimageviewer\Cargo.toml` と取り違えて必ず失敗する。そのため、その worktree からは push の検査が通らない。今回は、変えたファイルを `rustfmt --check` で直接確かめ、本体の作業場所から push した。

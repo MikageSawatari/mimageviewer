@@ -1,6 +1,6 @@
 # リリースの手順の無駄と二重の確認の見直し (§1.961)
 
-- 状態: 設計 ACCEPT (2026-12-02、Codex GPT-6.1 Sol / xhigh の 3 回目)。A1・A3 は実装済み、A2 は実装中。設計担当 ClaudeCode Opus 5.5。独立レビューは Codex GPT-6.1 Sol / xhigh (別の会話)。
+- 状態: 設計 ACCEPT (2026-12-02、Codex GPT-6.1 Sol / xhigh の 3 回目)。A1・A2・A3 は実装済み、実装レビュー ACCEPT。A2 の hook の install は v5.11.0 の公開の後に統括が行う。設計担当 ClaudeCode Opus 5.5。独立レビューは Codex GPT-6.1 Sol / xhigh (別の会話)。
 - 目的: v5.10.1 の公開作業 (2026-12-01) で見えた、無駄な作業・二重の確認・環境によって失敗する点を数え上げ、
   (a) v5.11.0 (12-03 の夜に配布ビルド) の前に入れても安全なもの と (b) v5.12.0 以降に回すもの に分ける。
 - 製品の変更ではない。配布ビルド (`build-dist.ps1`) の動き、署名、同梱物、全体テストの範囲は (a) では変えない。
@@ -240,3 +240,7 @@ A2 は雛形と install のスクリプトだけを先に入れ、install は v5
 - 設計 2 回目 (`e6093f935`): REVISE。P2 1 件 (R13: 6.3 のスクリプトは問い合わせの失敗でも exit 0 なので、流しただけでは個別の check の代わりにならない)。
   前回の 3 件は解消と確認。対応: 表のその行の問い合わせが成功しているときだけ重複を省く。あわせて手順書 (`docs/release-checklist.md`) の直しを入れた。
 - 設計 3 回目 (`f289be9b7`、手順書の直しを含む): **ACCEPT** (指摘なし)。
+- 実装 (A2、Codex GPT-6.1 Sol / high、`a60e64d6e`): 雛形・install・テスト。設計担当が `install-git-hooks.ps1` の既定の `-RepoRoot` の不具合
+  (PowerShell 5.1 は param の既定値で `$PSScriptRoot` が空) を直し、その場合のテストを足した。`test-git-hooks.ps1` は 28 件成功 (設計担当が実行。
+  Codex のサンドボックスでは sh.exe が起動できず、hook の 20 件は実装担当・レビュー担当とも未実行)。実リポジトリへは `-DryRun` だけ。
+- 実装レビュー (Codex GPT-6.1 Sol / xhigh、別の会話、`a60e64d6e`): **ACCEPT** (指摘なし)。

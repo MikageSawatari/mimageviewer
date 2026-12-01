@@ -4,6 +4,8 @@
 
 ## Formatting
 
+pre-push の雛形は `scripts/git-hooks/pre-push`、導入は `.\scripts\install-git-hooks.ps1`。push する各 ref を commit まで剥がし、すべての木が作業場所の HEAD と同じ場合に `cargo fmt --all --check`・`cargo clippy --all-targets`・`cargo check --bin mimageviewer-core --features portable` を流す。木が違えば検査せず停止するので、その commit の checkout から push するか、木の違う ref を分ける。削除と木・blob を指すタグだけなら検査を省き、検査済みの中身は `PUSH_SKIP_CHECKS=1` でも省ける。通す経路では元の ref 一覧を git-lfs に渡す。共有 hooks への導入は **v5.11.0 の公開後に統括が行い、公開前には導入しない**。導入は、master を checkout した本体の作業場所から流す (`core.hooksPath` が全 worktree 共通の `C:\home\mimageviewer\.git\hooks` を指すので、入れた時点で全セッションに効く。`-DryRun` で写し先と退避名だけを表示できる)。雛形を変えたら `.\scripts\test-git-hooks.ps1` (偽の cargo・git-lfs で判定を確かめる。製品も cargo も起動しない) を通す。
+
 - **コミット前に必ずワークスペース全体へ `cargo fmt` をかける** (引数なし)。
   リポジトリは常に 100% `cargo fmt` 済みの状態を保つので、全体 `cargo fmt` をかけても
   **編集したファイル以外はゼロ差分**になる (整形すべき箇所が他に残っていないため)。
