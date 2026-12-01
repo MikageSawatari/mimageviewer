@@ -175,7 +175,7 @@ A2 は雛形と install のスクリプトだけを先に入れ、install は v5
 - **全件は run-heavy の `-FullTest` で (R12)**: `build-dist.ps1` (中で全体テストを流す)・`test-full.ps1`・`test-lib-full.ps1` を run-heavy で
   流すときは `-FullTest` を付ける。run-heavy は呼び出し側の指定でしか全件のロックを取らない。
 - **依存物の問い合わせの重なり (R13)**: 6.3 の `check-dependency-updates.ps1` は、PDFium・FFmpeg・LibRaw の `setup-*.sh check` も呼んで表に出す
-  (`scripts/check-dependency-updates.ps1` の `Add-SetupCheck`)。6.3 を流した版では、7・10・10.1 の「更新の確認 (`check`)」はその表で済む。
+  (`scripts/check-dependency-updates.ps1` の `Add-SetupCheck`)。6.3 を流した版では、表の PDFium・FFmpeg・LibRaw の行が問い合わせに成功している (`unavailable`・`skipped`・`unexpected check output` でない) ものに限り、7・10・10.1 の「更新の確認 (`check`)」はその表で済む (スクリプトは問い合わせの失敗でも exit 0 で終わるので、流しただけでは代わりにならない)。成功していない行は、その項目の `check` を個別に流す。
   それぞれのライセンス・実体・同一性の確認 (PDFium のライセンス全文、FFmpeg の `ProductVersion` と対応ソース、LibRaw の SHA-256 など) は残す。
 - **監査の重なり (R6)**: Phase 2 6.5 の viewer context 監査は、9.8 の `test-lib-full.ps1 -Features test-script` が最初に同じ 2 つを
   流して止まるので、9.8 を流す版では 6.5 は `cargo fmt --all --check` だけでよい。9.8 を流さない版はない (毎リリース必須) ので、
@@ -237,3 +237,5 @@ A2 は雛形と install のスクリプトだけを先に入れ、install は v5
   9.5 の bench を依存の不変を理由に省ける)、P3 1 件 (git-lfs を呼ぶ条件)。A1 は問題なし、R6・R5 の根拠は確認済み。
   対応: 省略を「上流への問い合わせ」だけに絞り、再ビルド・同一性・ライセンスの確認と 9.5 を省略から外した。git-lfs は通す経路だけ。
   判定を `^{commit}` で行う形と、テストの場合を足した。6 本のビルドの前提 (vendor・環境) を書いた。R12〜R14 を足した。
+- 設計 2 回目 (`e6093f935`): REVISE。P2 1 件 (R13: 6.3 のスクリプトは問い合わせの失敗でも exit 0 なので、流しただけでは個別の check の代わりにならない)。
+  前回の 3 件は解消と確認。対応: 表のその行の問い合わせが成功しているときだけ重複を省く。あわせて手順書 (`docs/release-checklist.md`) の直しを入れた。
