@@ -25,6 +25,11 @@
 - DirectML で AI を動かすとき、性能の高い GPU を選ぶようにしました。選んだ GPU はログに記録します。
 ```
 
+- **配布ビルドの入力**: ブランチ `fix-950-ai-first-request` の `2eba61b19` (v5.10.0 のタグ `54d5f5102` + §1.950 の修正 `e71faf21d` まで + 設計の記録 + 版番号・更新履歴・既知の問題・サイトマップ)。作業ツリーは `C:\home\mimageviewer\.claude\worktrees\happy-gagarin-e0bd8f`。既知の問題のページに、v5.10.1 でも直らない §1.947 (★固定の PDF を Esc で閉じられない) と §1.949 (A/B が無反応) を「次のバージョンで修正します」として足した。
+- **テスト (2026-12-01 夜、すべて `run-heavy.ps1` 経由)**: `build-release.ps1 -SkipVst3Bridge` (20:09〜20:31)、test-script 版の lib 全件 22,564 件成功 (20:42〜21:11)、MangaJaNai の実モデル 14 個の倍率テスト (`--run-ignored only`、`MIV_TEST_MANGAJANAI_DIR`) 成功、`build-dist.ps1 -SkipVst3Bridge` の全体テスト 24,684 件成功 (crate 群も成功)。ReleaseChecks は利用者の判断で省いた (AI の経路だけの変更で、サブ PC で個別に確認済み)。依存の確認も v5.10.0 と同じなので省いた。
+- **署名・成果物** (build-dist 22:57 完了、全 PE / VC runtime gate 通過): 単体exe・setup.exe・ポータブル版の mimageviewer.exe を `signtool verify /pa /v` で確認 (Open Source Developer Taku Sano、タイムスタンプあり)。Vector 用 zip は手順 11 どおり `Compress-Archive` で別に作った。sha256: 単体exe `5f689409de9a74ce59376b9009224ddef4f5b960827859c0af6983bd15169ac2` (625,478,232 bytes)、setup.exe `0dece31078c74f63fab2302c83953d9749a21635ef520b55c855191253f3a256` (276,387,848 bytes)、ポータブル版 zip `2426f443364995a7b34ace70c6cc8a5d6fbcb8299e5bdcaa22150a6fbf34f08c` (329,059,148 bytes)、Vector 用 zip `ecc612cb68fd750a6c4a44714281697d4866fd8849032eef6a13e7f56bf6d0af` (275,960,326 bytes)。
+- **VirusTotal**: 省略。VST3 host (`-SkipVst3Bridge`、vendor の実体は本体の checkout と同じ) と mIV Sound は v5.10.0 から変更なし (再署名のみ)。
+- **サブ PC の確認 (修正版の dev-runtime ビルド `e71faf21d`、観測者: サブ PC の Claude、RTX 4060 Ti 16 GB)**: TensorRT の起動直後の 1 枚目が TRT で処理された (待ち 90〜99 ms、写真 (質感保持) 約 11 秒 → 約 5 秒)。DirectML の GPU はソフトウェアのアダプタを除いて RTX 4060 Ti を選んだ。白黒漫画モデルの GPU メモリの最大は 8.8 GB → 4.2 GB。
 - **残り**: サブ PC での修正版の確認、本体 lib の全件 (AI の共有の土台に手が入っているので必ず)、MangaJaNai の実モデル 14 個の倍率テスト (`--run-ignored only`、`MIV_TEST_MANGAJANAI_DIR`)、版番号の変更と配布ビルド、公開。サイトは master から全体を上げず、v5.10.1 のブランチの分だけを上げる (master には未公開の §1.949 のマニュアルがある)。
 
 ## v5.10.0 (2026-12-01)
