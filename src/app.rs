@@ -33352,9 +33352,6 @@ impl App {
                     self.top_level_grid_view
                         .replace_surface(top_level_grid_view::TopLevelGridSurface::Folder);
                 }
-                if switch.expected_remembered.is_some() {
-                    self.update_active_quick_folder_target(path);
-                }
                 true
             }
             OpenRequestOwner::MainGridArchive(intent) if intent.rating_grid_owner.is_some() => self
@@ -33970,11 +33967,6 @@ impl App {
                 authority,
                 token.with_install_boundary(boundary),
             );
-            if matches!(&owner, OpenRequestOwner::QuickFolderSwitch(switch)
-                if switch.expected_remembered.is_some())
-            {
-                app.update_active_quick_folder_target(&path);
-            }
             if !detached_physical {
                 app.commit_staged_search_navigation_effects(
                     &path,
@@ -40472,6 +40464,9 @@ impl App {
                 restore_intent.clone(),
                 token.with_install_boundary(boundary),
             );
+            // §1.949: a confirmed move to the parent of a missing A/B location is a
+            // SameLocation switch, which never records the slot target. The parent is
+            // always a directory, so this physical-history install is its only adoption.
             if matches!(&owner, OpenRequestOwner::QuickFolderSwitch(switch)
                 if switch.expected_remembered.is_some())
             {
