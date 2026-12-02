@@ -131,15 +131,15 @@
 
 ### 1.967 App の大きな状態を既存の所有者のまま Box に移し、大きさの上限に余裕を作る — 開発の基盤、利用者の了承 (2026-12-02)
 
-- 状態: **U1〜U3 済み、U4 実装中**。
+- 状態: **ブランチ `claude/app-box-967-775abf` で U1〜U4 済み、master (93197f650) 取り込み済み、統括の master への取り込み待ち (2026-12-03)**。App は 109,960 → 60,480 バイト (master 取り込み後にサイズテストで測定、上限 110,000 まで 49,520 バイト)。上限を下げるかは統括が決める。設計レビュー r1 REVISE → r2 ACCEPT WITH CHANGES、実装の独立レビュー ACCEPT WITH CHANGES (製品コードの指摘なし、文書の P3 のみで本更新で対応)。detached 凍結規則への合意は [detached-rework-plan.md](detached-rework-plan.md) §11。ブランチの検証は master 433c11997 取り込み後に行う (結果は次の更新で追記)。test-full はブランチでは流さず、統括の取り込み後とリリース前に回す。
 - きっかけ: `app::tests::history_transition_storage_keeps_app_stack_footprint_bounded` が `size_of::<App>() < 110_000` を検査している。12-02 の master は 109,872 バイトで、残りは 128 バイトしかない。機能を足すたびに、その場で一部を Box に移す作業が出ている (§1.949 の `quick_folder_missing_prompt`、§1.946)。
 - 上限の理由: Rust の仕様の上限ではない。App は `App::new()` でまずスタックの上で組み立てられ、起動処理の最後に `Ok(Box::new(app))` でヒープへ移る (`src/lib.rs` の creator)。テストは App を値のままいくつも作る。UI スレッドのスタックは 1 MiB、テストのスレッドは既定で 2 MiB。2026-09 に App が 111,584 バイトになり、テストが STATUS_STACK_OVERFLOW で落ちたため、上限の検査を置いた (5fb096007)。外側を丸ごと Box にしても、組み立ての途中にスタックを使う量は減らない。
-- 確定設計 r3: 新しいまとまりのstructは作らず、対象48フィールドをその場で `Box<T>` / `Option<Box<T>>` にする。U1 設定1個 → U2 フォルダ遷移13個 → U3 UI・連携20個 → U4 viewer context14個の順。全段後のAppは約59,872バイトの見込み (未測定)。
+- 確定設計 r3: 新しいまとまりのstructは作らず、対象47フィールドをその場で `Box<T>` / `Option<Box<T>>` にする。U1 設定1個 (3fe756e19) → U2 フォルダ遷移13個 (bd8326337) → U3 UI・連携20個 (18e1ef9b8) → U4 viewer context13個 (b67252546、App と `ViewerContextBundle` の両方)。master の取り込みは 2e354ca21 (リングピッカーの新しいテストを `Some(Box::new(..))` に合わせた)。
 - 進め方:
   - 既存owner・寿命・swapの単位を保つ。常時値があるBoxはApp生成時に一度だけ確保し、全体代入は中身へ行う。bundleとswapする対象はOption型だけで、fresh emptyのmountでは確保しない。
-  - 毎フレーム再構成する `pending_fs_page_turn_ready` / `stack_script_pending` / `page_edit_reconcile_pending` / `capture_region_selection` は除外する。取り出して戻すBoxは同じものを再挿入する。
+  - 毎フレーム再構成する `pending_fs_page_turn_ready` / `stack_script_pending` / `page_edit_reconcile_pending` / `capture_region_selection` / `details_meta_pending` は除外する。取り出して戻すBoxは同じものを再挿入する。
   - 最初からヒープの上に組み立てる unsafe な書き方は使わない。
-  - U1では `App.settings` と利用箇所を変更し、既存のサイズ回帰テストへポインタ幅のassertを追加した。上限110,000は維持する。検証は設計担当が共有ロック経由で実行し、実装担当はビルド・テスト・checkを実行しない。
+  - 既存のサイズ回帰テストへ、47フィールドがポインタ幅であることのassertを追加した。上限110,000は維持する。検証は設計担当が共有ロック経由で実行し、実装担当はビルド・テスト・checkを実行しない。
 
 ### 1.966 AI のタグ付けで、GPU のメモリが 8GB の PC での使用量を測る — §1.946 の出荷後 (2026-12-02)
 
