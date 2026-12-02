@@ -1464,6 +1464,23 @@ const TABLE: &[VersionHighlights] = &[
             },
         ],
     },
+    VersionHighlights {
+        version: "5.11.0",
+        must_read: &[HighlightItem {
+            title: "見開きでの補正のショートカットは、2 ページの両方にかかります",
+            body: "見開きで AI アップスケールなどの補正のショートカット (U・N・T、保存スロットの Ctrl+数字・Ctrl+Alt+数字、Q など) を使うと、表示中の 2 ページに同じ変更を適用します。これまでは片方のページにだけかかっていました。",
+        }],
+        highlights: &[
+            HighlightItem {
+                title: "AI でタグを付ける",
+                body: "一覧で画像や本を選び、右クリックまたは「ツール」メニューの「AI でタグを付ける」で、PC 内の AI がタグと内容の区分を付けます。モデル (約 0.84 GB) は初回に取得します。",
+            },
+            HighlightItem {
+                title: "白黒漫画モデルを TensorRT で",
+                body: "TensorRT を使っているとき、環境設定の「白黒漫画モデル」から TensorRT 用のエンジン (約 1.13 GB) を追加すると、白黒漫画モデルを速く処理できます。",
+            },
+        ],
+    },
 ];
 
 #[cfg(test)]
