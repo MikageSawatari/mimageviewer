@@ -1309,7 +1309,7 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
     撮影位置 (緯度・経度・高度) は撮影位置の設定が ON の時だけ。`UserComment`・MakerNote・未知のタグは送らない。
   - AI 生成情報: 生成ツール名・モデル名・プロンプト・ネガティブプロンプト・主な生成条件 (seed・steps・
     sampler・CFG・寸法)。生の JSON (`raw` / `prompt_json` / `workflow_json`)・未知のチャンク・生の
-    `UserComment` は送らない。結果のキーは一般名にし、生成ツール固有の形式名は出さない (公開文書の規則)。
+    `UserComment` は送らない。結果のキーは一般名にし、生成ツール固有の形式名は出さない (当時の公開文書の規則。2026-12-02 から生成ツールの名前は書いてよくなったが、キーは一般名のまま)。
   - AI 説明文 (V3、local-vlm-caption-plan §21.18): `ai_caption: CaptionField` と `container_ai_caption: Option<CaptionField>`。
     `CaptionField` は `present` (説明文・画像内の文字・検索語・モデル名・UTC Unix ms の作成日時・`stale`)、`none`、`not_permitted`。
     既存の `InfoField` の状態は変えない。部分の指定では項目の説明文は `none`、外側の本の説明文を `container_ai_caption` に返す。
