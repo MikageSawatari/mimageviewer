@@ -3239,7 +3239,7 @@ fn purge_removed_scopes_impl(
     report
 }
 
-fn purge_sidecar_backups(removed: &[PathBuf], report: &mut PurgeReport) {
+pub(crate) fn purge_sidecar_backups(removed: &[PathBuf], report: &mut PurgeReport) {
     purge_sidecar_backups_with_flush(removed, report, |sidecar| sidecar.flush_blocking());
 }
 
@@ -5152,6 +5152,8 @@ mod tests {
         };
         assert!(scan.errors.is_empty(), "{:?}", scan.errors);
         assert_eq!(scan.orphan_total(), 1);
+        assert_eq!(scan.missing_folder_total(), 1);
+        assert!(!scan.include_missing_folders);
         let pending =
             crate::metadata_cleanup::spawn_delete(dir.path().to_path_buf(), books.clone(), scan);
         let WorkerResult::Delete(report) = pending
@@ -5166,8 +5168,8 @@ mod tests {
         assert!(report.store_mutations.transcript_display_stale());
         assert!(report.store_mutations.derived_text_changed());
         assert_eq!(transcript_state(&connection, &existing_key).0, "keep");
-        // Cleanup intentionally excludes the managed bookshelf, even when a
-        // physical page has disappeared. Captions follow the same safety rule.
+        // Missing book folders are opt-in cleanup candidates. The default
+        // selection leaves these rows intact, including book-folder keys.
         assert_eq!(
             transcript_state(&connection, &bookshelf_key).0,
             "protected book page"
@@ -5393,6 +5395,8 @@ mod tests {
         };
         assert!(scan.errors.is_empty(), "{:?}", scan.errors);
         assert_eq!(scan.orphan_total(), 1);
+        assert_eq!(scan.missing_folder_total(), 1);
+        assert!(!scan.include_missing_folders);
         let pending =
             crate::metadata_cleanup::spawn_delete(dir.path().to_path_buf(), books.clone(), scan);
         let WorkerResult::Delete(report) = pending
@@ -5407,8 +5411,8 @@ mod tests {
         assert!(report.store_mutations.caption_display_stale());
         assert!(report.store_mutations.derived_text_changed());
         assert_eq!(caption_state(&connection, &existing_key).0, "keep");
-        // Cleanup intentionally excludes the managed bookshelf, even when a
-        // physical page has disappeared. Captions follow the same safety rule.
+        // Missing book folders are opt-in cleanup candidates. The default
+        // selection leaves these rows intact, including book-folder keys.
         assert_eq!(
             caption_state(&connection, &bookshelf_key).0,
             "protected book page"

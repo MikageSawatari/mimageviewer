@@ -1,6 +1,6 @@
 //! 明示操作の孤児メタデータ整理ダイアログ。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use eframe::egui;
@@ -61,6 +61,7 @@ impl App {
         report: &crate::metadata_cleanup::DeleteReport,
     ) {
         self.apply_content_identity_store_mutations(report.store_mutations.clone());
+        self.purge_loaded_sidecar_roots(&report.deleted_orphan_paths);
         self.reload_book_resume_meters();
         if report.deleted_keys.is_empty() {
             return;
@@ -109,6 +110,7 @@ impl App {
 
     fn metadata_cleanup_can_start(&mut self) -> bool {
         self.metadata_cleanup_pending.is_none()
+            && self.book_structural_op.is_none()
             && self.delete_pending.is_none()
             && self.delete_purge_retry_pending.is_none()
             && self.rename_pending.is_none()
@@ -141,7 +143,7 @@ impl App {
         let Some(scan) = self.metadata_cleanup_scan.clone() else {
             return;
         };
-        if scan.orphan_total() == 0 {
+        if scan.selected_total() == 0 {
             return;
         }
         if !self.admit_book_append_followup_mutation() {
@@ -175,8 +177,8 @@ impl App {
             .resizable(true)
             .show(ctx, |ui| {
                 ui.label("存在しないファイルに残った評価・補正・タグなどを整理します。");
-                ui.label("親フォルダに到達できない外付けドライブや NAS の行は削除しません。");
-                ui.label("スキャン結果を確認してから、整理を実行できます。");
+                ui.label("ドライブ・NAS・マウント先につながっていない場所の行は削除しません。");
+                ui.label("フォルダごと無くなった行は、一覧で確かめてから選んで整理できます。");
                 ui.add_space(8.0);
                 if let Some(pending) = self.metadata_cleanup_pending.as_ref() {
                     let (processed, total, _, deleting) = pending.progress.snapshot();
@@ -222,16 +224,26 @@ impl App {
                     return;
                 }
 
-                if let Some(report) = self.metadata_cleanup_scan.as_ref() {
-                    let total = report.orphan_total();
+                if let Some(report) = self.metadata_cleanup_scan.as_mut() {
+                    let total = report.selected_total();
                     if total == 0 {
                         ui.heading("整理対象はありません");
                     } else {
                         ui.heading(format!("整理対象: 合計 {total} 行"));
-                        for row in &report.orphan_by_store {
-                            ui.label(format!("{}: {}", row.store, row.rows));
+                        let mut counts = BTreeMap::<&str, usize>::new();
+                        for row in report.orphan_by_store.iter().chain(
+                            report
+                                .missing_folder_by_store
+                                .iter()
+                                .filter(|_| report.include_missing_folders),
+                        ) {
+                            *counts.entry(&row.store).or_default() += row.rows;
+                        }
+                        for (store, rows) in counts {
+                            ui.label(format!("{store}: {rows}"));
                         }
                     }
+                    draw_missing_folders(ui, report);
                     if report.protected_total() > 0 {
                         ui.add_space(6.0);
                         ui.label(format!(
@@ -255,7 +267,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(total > 0, egui::Button::new("整理する"))
+                            .add_enabled(report.selected_total() > 0, egui::Button::new("整理する"))
                             .clicked()
                         {
                             start_delete = true;
@@ -292,8 +304,254 @@ impl App {
     }
 }
 
+fn draw_missing_folders(ui: &mut egui::Ui, report: &mut crate::metadata_cleanup::ScanReport) {
+    ui.add_space(6.0);
+    ui.label(format!(
+        "フォルダごと無くなった行: {} 行（{} フォルダ）",
+        report.missing_folder_total(),
+        report.missing_folders.len()
+    ));
+    if !report.missing_folders.is_empty() {
+        ui.collapsing("フォルダの一覧", |ui| {
+            ui.scope(|ui| {
+                ui.spacing_mut().scroll =
+                    super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
+                egui::ScrollArea::vertical()
+                    .id_salt("metadata_cleanup_missing_folders")
+                    .auto_shrink([false, true])
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for row in report.missing_folders.iter().take(200) {
+                            ui.add(
+                                egui::Label::new(format!(
+                                    "{} ({} 行)",
+                                    row.group.display(),
+                                    row.rows
+                                ))
+                                .wrap(),
+                            );
+                        }
+                        if report.missing_folders.len() > 200 {
+                            ui.label(format!(
+                                "ほか {} フォルダ",
+                                report.missing_folders.len() - 200
+                            ));
+                        }
+                    });
+            });
+        });
+    }
+    ui.checkbox(
+        &mut report.include_missing_folders,
+        "フォルダごと無くなった行も整理する",
+    );
+    ui.add(
+        egui::Label::new("別のドライブを同じドライブ文字でつないでいるときは選ばないでください。")
+            .wrap(),
+    );
+}
+
 #[cfg(test)]
 mod watched_tests {
+    use super::*;
+
+    fn missing_folder_report() -> crate::metadata_cleanup::ScanReport {
+        crate::metadata_cleanup::ScanReport {
+            missing_folder_by_store: vec![crate::metadata_cleanup::StoreCount {
+                store: "補正".into(),
+                rows: 40,
+            }],
+            missing_folders: vec![
+                crate::metadata_cleanup::MissingFolderCount {
+                    group: std::path::PathBuf::from("F:/TEST/AAA"),
+                    rows: 32,
+                },
+                crate::metadata_cleanup::MissingFolderCount {
+                    group: std::path::PathBuf::from(
+                        "D:/work/old/長いフォルダ名/一覧で確かめるフォルダ/さらに長い名前のフォルダ/画像",
+                    ),
+                    rows: 6,
+                },
+                crate::metadata_cleanup::MissingFolderCount {
+                    group: std::path::PathBuf::from("D:/work/other"),
+                    rows: 2,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn metadata_cleanup_missing_folder_checkbox_selects_rows_and_rescan_defaults_to_off() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut app = crate::app::setup_app_for_test();
+        app.show_metadata_cleanup = true;
+        app.metadata_cleanup_scan = Some(missing_folder_report());
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(900.0, 650.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, app| app.show_metadata_cleanup_dialog(ui.ctx()), app);
+        harness.run();
+        harness.get_by_label("フォルダごと無くなった行: 40 行（3 フォルダ）");
+        assert!(
+            harness
+                .get_by_label("整理する")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness
+            .get_by_label("フォルダごと無くなった行も整理する")
+            .click();
+        harness.run();
+        harness.get_by_label("整理対象: 合計 40 行");
+        assert!(
+            !harness
+                .get_by_label("整理する")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.state_mut().metadata_cleanup_scan = Some(missing_folder_report());
+        harness.run();
+        assert!(
+            harness
+                .get_by_label("整理する")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn metadata_cleanup_rejects_scan_and_delete_during_book_structure() {
+        let mut app = crate::app::setup_app_for_test();
+        let _held = app.hold_book_structure_for_test();
+        app.metadata_cleanup_scan = Some(missing_folder_report());
+        app.metadata_cleanup_scan
+            .as_mut()
+            .unwrap()
+            .include_missing_folders = true;
+        assert!(!app.metadata_cleanup_can_start());
+        app.start_metadata_cleanup_scan();
+        assert!(app.metadata_cleanup_pending.is_none());
+        assert!(app.metadata_cleanup_scan.is_some());
+        app.start_metadata_cleanup_delete();
+        assert!(app.metadata_cleanup_pending.is_none());
+    }
+
+    #[test]
+    fn metadata_cleanup_sidecar_disk_and_loaded_memory_stay_purged_after_another_edit() {
+        use std::time::Duration;
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("files");
+        std::fs::create_dir(&folder).unwrap();
+        let gone = folder.join("gone.jpg");
+        std::fs::write(folder.join("kept.jpg"), b"existing").unwrap();
+        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+        sidecar.set_adjust("gone.jpg", crate::adjustment::AdjustParams::default());
+        sidecar.set_adjust("kept.jpg", crate::adjustment::AdjustParams::default());
+        assert!(sidecar.flush_blocking());
+        app.sidecars
+            .insert(folder.clone(), crate::sidecar::SidecarFile::load(&folder));
+        // A later edit must survive adopting the worker's cleanup result.
+        app.sidecars
+            .get_mut(&folder)
+            .unwrap()
+            .set_tags("kept.jpg", ["未保存の変更"]);
+        let db = crate::rating_db::RatingDb::open_at(app.tmp.path().join("rating.db")).unwrap();
+        db.set(&crate::adjustment_db::normalize_path(&gone), 3)
+            .unwrap();
+        let books = app.tmp.path().join("books");
+        let pending =
+            crate::metadata_cleanup::spawn_scan(app.tmp.path().to_path_buf(), books.clone());
+        let WorkerResult::Scan(scan) = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap()
+        else {
+            panic!("scan expected")
+        };
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        let pending =
+            crate::metadata_cleanup::spawn_delete(app.tmp.path().to_path_buf(), books, scan);
+        let WorkerResult::Delete(report) =
+            pending.rx.recv_timeout(Duration::from_secs(30)).unwrap()
+        else {
+            panic!("delete expected")
+        };
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_orphan_paths.len(), 1);
+        assert!(
+            !crate::sidecar::SidecarFile::load(&folder)
+                .items()
+                .contains_key("gone.jpg")
+        );
+        app.apply_metadata_cleanup_result(&report);
+        let sidecar = app.sidecars.get_mut(&folder).unwrap();
+        assert!(!sidecar.items().contains_key("gone.jpg"));
+        assert!(sidecar.is_dirty());
+        assert_eq!(
+            sidecar.items()["kept.jpg"].tags.as_deref(),
+            Some(&["#未保存の変更".to_string()][..])
+        );
+        sidecar.set_tags("kept.jpg", ["編集後"]);
+        assert!(sidecar.flush_blocking());
+        let loaded = crate::sidecar::SidecarFile::load(&folder);
+        assert!(!loaded.items().contains_key("gone.jpg"));
+        assert_eq!(
+            loaded.items()["kept.jpg"].tags.as_deref(),
+            Some(&["#編集後".to_string()][..])
+        );
+        assert!(loaded.items()["kept.jpg"].adjust.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metadata_cleanup_loaded_sidecar_matches_normalized_key_case() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("MixedCase");
+        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+        sidecar.set_adjust("gone.jpg", crate::adjustment::AdjustParams::default());
+        app.sidecars.insert(folder.clone(), sidecar);
+        app.apply_metadata_cleanup_result(&crate::metadata_cleanup::DeleteReport {
+            deleted_orphan_paths: vec![std::path::PathBuf::from(
+                crate::adjustment_db::normalize_path(&folder.join("Gone.JPG")),
+            )],
+            ..Default::default()
+        });
+        assert!(!app.sidecars[&folder].items().contains_key("gone.jpg"));
+    }
+
+    #[cfg(test)]
+    mod gpu_tests {
+        use super::*;
+        use egui_kittest::kittest::Queryable;
+
+        #[test]
+        fn metadata_cleanup_missing_folder_snapshots() {
+            for (name, theme) in [
+                (
+                    "metadata_cleanup_missing_folders_light",
+                    crate::os_theme::ResolvedTheme::Light,
+                ),
+                (
+                    "metadata_cleanup_missing_folders_dark",
+                    crate::os_theme::ResolvedTheme::Dark,
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(520.0, 350.0))
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui_state(
+                        move |ui, report| {
+                            crate::os_theme::apply_resolved(ui.ctx(), theme);
+                            draw_missing_folders(ui, report);
+                        },
+                        missing_folder_report(),
+                    );
+                harness.run();
+                harness.get_by_label("フォルダの一覧").click();
+                harness.run();
+                harness.snapshot(name);
+            }
+        }
+    }
+
     #[test]
     fn video_watched_to_end_cleanup_removes_only_committed_keys_and_does_not_resurrect_on_save() {
         let mut app = crate::app::setup_app_for_test();

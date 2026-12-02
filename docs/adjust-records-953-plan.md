@@ -462,6 +462,38 @@ App の状態遷移・handler のテスト (src/app/tests.rs の補正のテス�
   (本への追加の取り消し・本の削除・本の順序の保存) が、この 2 つの判定 (`book_structural_op` と
   `admit_book_append_followup_mutation`) の外にあるかは、実装担当がコードで確かめて報告する。
 
+### 段階 1 の実装引き継ぎ (2026-12-02)
+
+- §4 を実装。段階 2 (§2・§3) と App のフィールドは変更していない。スキーマ・保存値の意味の変更も無い。
+- `PathProbe` で実体・祖先の調査を差し替え、スキャンはディレクトリの到達性を走査中だけキャッシュする。
+  `MissingFolder` は既定で選ばず、実行候補・XMP の取消対象・epoch の開始判定を選択後の範囲へ揃える。
+  削除直前はキャッシュなしで group を含む分類を照合する。削除 purge journal の Orphan 条件は維持した。
+- サイドカーのディスク更新後、削除できた Orphan の実体パスを App へ返す。通常の削除と共通の
+  `purge_loaded_sidecar_roots` でメモリも更新する。DB の復元パスは小文字なので、読み込み済みのフォルダ名の
+  表記が違っても一致するよう既存のパス正規化で親ごとにまとめる。新しい待ち合わせは足していない。
+- §10 のコード調査: 本の削除 (`books::delete_book_at`) はフォルダを削除するが、受付は
+  `start_book_op` → `request_book_structural_op` を通り、整理中は既存の判定で拒否される。
+  本の名前変更・ページの構造変更も同じ owner の存続中は整理のスキャン・実行を拒否する。
+  追加の取り消し (`book_append_undo::undo_append_with`) は receipt が記録した作成済みファイルを Exact scope で消し、
+  本のフォルダは消さない。開始時の `book_append_undo_writers_busy` は整理中を拒否し、整理の実行も
+  `admit_book_append_followup_mutation` で取り消し中を拒否する。本の順序保存 (`book_order::write_order_observed`)
+  は本棚の順序ファイルを置き換え、本のフォルダは移動・削除しない。実行中の相互入力は既存の modal gate も維持する。
+  本のフォルダを一時的に無くす経路が、今回の双方向の受付判定の外にある事実は見つからなかった。
+- `metadata_cleanup::tests` に分類・差し替えたオフライン・キャッシュ・本棚・選択・再確認・サイドカーの回帰を追加。
+  `ui_dialogs::metadata_cleanup::watched_tests` に選択・製本中の拒否・ディスク/メモリ/再保存の回帰、
+  `app::book_structural_op::tests::book_structure_rejects_metadata_cleanup_scan_and_delete_until_terminal_adoption`
+  に逆方向の拒否を追加した。長いパスを含む明暗の snapshot 定義も追加した。
+- 利用者の指示により cargo のビルド・テスト、製品起動は実施しない。Rust の型検査・テストの成功は未確認。
+  snapshot の PNG (`metadata_cleanup_missing_folders_light/dark`) は未生成・未目視・未比較。
+  設計担当が `run-heavy.ps1` 経由で対象 filter を実行し、PNG を生成・目視した後、更新指定なしで比較する。
+  独立の実装レビューと検収は別担当へ引き継ぐ。
+- 引き継ぎ filter (`-p mimageviewer --lib`): `metadata_cleanup`、`orphan_cleanup`、
+  `book_structural_op::tests`、`shared_store_list_hard_purge`、`failed_sidecar_flush`。
+  snapshot の生成だけは `metadata_cleanup_missing_folder_snapshots` に更新指定を付ける。
+  この worktree には `run-heavy.ps1` が無いので、設計担当の共有 runner から実行する。
+- 実施済みの軽量検査: `cargo fmt`、`python scripts/check_ui_glyphs.py` (危険文字 0 件)、
+  `python scripts/check_site_cards.py` (57 カード、上限超過 0 件)。
+
 ## 11. 独立レビュー 1 回目への対応 (`9f3387004`、REJECT)
 
 | 指摘 | 確かめたこと | 対応 |
