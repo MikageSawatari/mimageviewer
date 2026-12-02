@@ -472,6 +472,7 @@ pub(crate) struct AdjustmentRenderSettings {
     pub(crate) ai_feature_mode: crate::settings::AiFeatureMode,
     pub(crate) ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     pub(crate) ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
+    pub(crate) manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     pub(crate) ai_backend: Option<String>,
     pub(crate) erase_inpaint_mono_tolerance: u8,
     pub(crate) retained_final_ai_cache_max_entries: usize,
@@ -491,6 +492,7 @@ impl AdjustmentRenderSettings {
             ai_feature_mode: settings.ai_feature_mode,
             ai_upscale_limit: settings.ai_upscale_limit(),
             ai_denoise_limit: settings.ai_denoise_limit(),
+            manga_upscale_limit: settings.manga_upscale_size_limit,
             ai_backend: settings.ai_backend.clone(),
             erase_inpaint_mono_tolerance: settings.erase_inpaint_mono_tolerance,
             retained_final_ai_cache_max_entries: settings.retained_final_ai_cache_max_entries,
@@ -866,6 +868,11 @@ impl SettingsDb {
                     || None,
                 )?
                 .unwrap_or_else(|| crate::ai::upscale::AiProcessSizeLimit::square(denoise_skip_px)),
+                manga_upscale_limit: read_settings_kv_typed(
+                    &inner.conn,
+                    "manga_upscale_size_limit",
+                    crate::settings::default_manga_upscale_size_limit,
+                )?,
                 ai_backend: read_settings_kv_typed(&inner.conn, "ai_backend", || None)?,
                 erase_inpaint_mono_tolerance: read_settings_kv_typed(
                     &inner.conn,
@@ -7501,6 +7508,57 @@ mod tests {
         assert_eq!(
             second.conceal_preset,
             crate::conceal::ConcealPreset::from_settings(&settings)
+        );
+    }
+
+    #[test]
+    fn manga_size_limit_db_roundtrip_and_missing_key_default() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let default = crate::settings::default_manga_upscale_size_limit();
+        assert_eq!(
+            db.load_adjustment_render_settings()
+                .unwrap()
+                .manga_upscale_limit,
+            default
+        );
+        let mut settings = Settings::default();
+        for &(long_edge_px, short_edge_px) in crate::settings_transfer::stage1::AI_SIZE_OPTIONS {
+            settings.manga_upscale_size_limit = AiProcessSizeLimit {
+                long_edge_px,
+                short_edge_px,
+            };
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().manga_upscale_size_limit,
+                settings.manga_upscale_size_limit
+            );
+            let live = db.load_adjustment_render_settings().unwrap();
+            assert_eq!(live.manga_upscale_limit, settings.manga_upscale_size_limit);
+            assert_eq!(
+                AdjustmentRenderSettings::from_settings(&settings).manga_upscale_limit,
+                live.manga_upscale_limit
+            );
+        }
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'manga_upscale_size_limit'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().manga_upscale_size_limit,
+            default
+        );
+        assert_eq!(
+            db.load_adjustment_render_settings()
+                .unwrap()
+                .manga_upscale_limit,
+            default
         );
     }
 

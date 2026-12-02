@@ -270,6 +270,7 @@ fn mangajanai_panel_dark() {
                 Some(AiResultInfo {
                     upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x),
                     manga_unavailable: Some(MangaUnavailable::NotInstalled),
+                    ..Default::default()
                 }),
             );
         },

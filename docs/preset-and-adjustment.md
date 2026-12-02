@@ -1136,8 +1136,8 @@ Ctrl+E とキャプチャ保存は、補正レイヤーが有効なページで�
 
 `retained_final_ai_cache` は、上表で `final_ai_cache` をクリアする idx 単位の変更では同じ
 ページキーの entry を削除する。`clear_all_final_pipeline_caches()` は fullscreen close /
-folder nav close でも呼ばれるため保持 LRU には触らない。AI 機能モードや AI 処理サイズ上限の
-ように全体の実行判定が変わる設定変更では、保持 LRU も全クリアする。フォーカス復帰などで
+folder nav close でも呼ばれるため保持 LRU には触らない。AI 機能モードや通常／ノイズ除去／白黒漫画の処理サイズ上限の
+ように全体の実行判定が変わる設定変更では、保持 LRU も全クリアする。サイズ上限の変更では §7 のとおり非投影 context の final 資源も失効させる。フォーカス復帰などで
 現在フォルダの実ディスク内容変更を signature 差分として検出した場合も、同じ path / 同じ
 画像寸法の上書き差し替えで旧 AI pixels を流用しないよう保持 LRU を全クリアする。
 `poll_prefetch` の raw decode 取り込みは `fs_cache` の再構築なので、live cache
@@ -1557,6 +1557,19 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 ---
 
 ## 7. AI モジュールの構成
+
+§1.969: `Settings.manga_upscale_size_limit` は直接の `AiProcessSizeLimit` で、欠落時は 4096 x 2048 未満。
+白黒漫画の実効上限は通常と白黒漫画の上限の長辺・短辺それぞれの最大値。
+画素なしの受付は重ね方・機能モード・導入 snapshot を共通の純関数へ渡し、高画質かつ導入済み／確認中なら実効上限を使う。
+確認中はサイズによる終端より先に準備中にする。worker の確定では実際に白黒漫画モデルを選んだページだけ実効上限を使い、
+カラーや通常モデルへの代替では通常の上限へ戻す。上限外も理由を持つ正常な Ready として live／retained に保持し、先読みの再投入を止める。
+ノイズ除去の上限は独立のまま。パノラマの AI による停止は、確定で拡大もノイズ除去も無い場合だけ解除する。
+PDF の原寸描き直し・ズーム・±10% の収束は重ね方によらず通常の上限を使う。保存済み `edit_size` による PDF 保持結果の適合契約も維持する。
+共通 color/AI・最終合成のハッシュ、実体化の指紋、Remote の内部鍵と完了 identity には要求に関係する上限だけを入れる。
+通常・ノイズ除去・白黒漫画のどの上限の変更でも `apply_ai_size_limit_change` で全 context の final AI・失敗・未完了・最終合成を破棄する。
+表示中の別窓も非投影中は bundle を直接失効させ、最終効果・注釈の未完了には取り消しを通知してから捨てる。
+共有の保持 AI は全体で1回だけ破棄する。原本／編集の worker、位置・回転・パン・連結読みの橋渡し、表示の採用規則は変えない。
+詳しくは [確定設計 §12](mangajanai-925-plan.md#122-規則)。
 
 MangaJaNai の TensorRT エンジンは別の追加アドオンで管理する (§1.948)。モデルの snapshot の型・比較・generation は維持し、
 エンジンの snapshot と組にした `MangaAdmitted` を通常表示・先読みの enqueue 前、本と実体化の admit 完了、Remote の model epoch 計算前に固定する。

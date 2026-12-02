@@ -305,7 +305,7 @@ impl SnapshotSource {
     ) -> Option<MangaAdmitted> {
         let admitted = self.admitted();
         if params.manga_overlay().is_none()
-            || mode == crate::settings::AiFeatureMode::Disabled
+            || mode != crate::settings::AiFeatureMode::HighQuality
             || !matches!(admitted.models.state, InstallationState::Checking)
         {
             return Some(admitted);

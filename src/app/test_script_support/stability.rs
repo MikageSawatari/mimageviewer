@@ -254,6 +254,7 @@ impl App {
                                 self.effective_params(idx),
                                 self.settings.ai_feature_mode,
                                 &self.mangajanai_addon.snapshot(),
+                                self.ai_size_limit_key(self.effective_params(idx)),
                             )
                         && !pending.cancel.load(std::sync::atomic::Ordering::Relaxed)
                 }),

@@ -2503,6 +2503,18 @@ fn ui_font_settings_key(settings: &crate::settings::UiFontSettings) -> String {
     serde_json::to_string(settings).unwrap_or_else(|_| format!("{settings:?}"))
 }
 
+/// Any AI size-limit change, including the manga-only limit, takes the existing
+/// broad reset (`apply_ai_size_limit_change`). Displayed composites are adopted by
+/// page identity for interim display, so a key change alone would not rebuild them
+/// (1.969 review). Settings changes are rare; recomputing is the simpler contract.
+fn preferences_ai_size_limits(settings: &Settings) -> [crate::ai::upscale::AiProcessSizeLimit; 3] {
+    [
+        settings.ai_upscale_limit(),
+        settings.ai_denoise_limit(),
+        settings.manga_upscale_size_limit,
+    ]
+}
+
 /// Compare the settings that select a book target, change its editing/reading
 /// policy, or are captured by book_page_source / book_baked_edit_snapshot.
 /// Appearance and unrelated output preferences do not end append Undo.
@@ -2519,6 +2531,7 @@ fn preferences_change_book_append_write_settings(live: &Settings, edited: &Setti
         || live.ai_feature_mode != edited.ai_feature_mode
         || live.ai_upscale_limit() != edited.ai_upscale_limit()
         || live.ai_denoise_limit() != edited.ai_denoise_limit()
+        || live.manga_upscale_size_limit != edited.manga_upscale_size_limit
         || ((live.bake_stage_book.includes_display_adjust()
             || edited.bake_stage_book.includes_display_adjust())
             && live.creative_luts != edited.creative_luts)
@@ -3230,10 +3243,7 @@ impl App {
 
             // AI 処理サイズ上限の変更検出 (final AI cache / failed / pending の
             // 無効化トリガに使う)
-            let old_ai_size_limits = (
-                self.settings.ai_upscale_limit(),
-                self.settings.ai_denoise_limit(),
-            );
+            let old_ai_size_limits = preferences_ai_size_limits(&self.settings);
             let old_retained_final_ai_cache_budget = (
                 self.settings.retained_final_ai_cache_max_entries,
                 self.settings.retained_final_ai_cache_max_mib,
@@ -3513,10 +3523,7 @@ impl App {
             if old_ai_feature_mode != self.settings.ai_feature_mode {
                 self.apply_ai_feature_mode_change();
             }
-            let new_ai_size_limits = (
-                self.settings.ai_upscale_limit(),
-                self.settings.ai_denoise_limit(),
-            );
+            let new_ai_size_limits = preferences_ai_size_limits(&self.settings);
             if old_ai_size_limits != new_ai_size_limits {
                 self.apply_ai_size_limit_change();
             }
@@ -5751,6 +5758,37 @@ mod tests {
                 .settings
                 .file_type_visibility
                 .is_all_visible()
+        );
+    }
+
+    #[test]
+    fn manga_size_limit_preferences_conflicts_with_append_undo_and_takes_broad_invalidation() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+
+        let live = Settings::default();
+        let mut edited = live.clone();
+        edited.manga_upscale_size_limit = AiProcessSizeLimit::square(8192);
+        assert!(preferences_change_book_append_write_settings(
+            &live, &edited
+        ));
+        assert!(preferences_change_book_append_write_settings(
+            &edited, &live
+        ));
+        assert_ne!(
+            preferences_ai_size_limits(&live),
+            preferences_ai_size_limits(&edited)
+        );
+        edited.manga_upscale_size_limit = live.manga_upscale_size_limit;
+        edited.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(4096));
+        assert_ne!(
+            preferences_ai_size_limits(&live),
+            preferences_ai_size_limits(&edited)
+        );
+        edited.ai_upscale_size_limit = live.ai_upscale_size_limit;
+        edited.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(4096));
+        assert_ne!(
+            preferences_ai_size_limits(&live),
+            preferences_ai_size_limits(&edited)
         );
     }
 

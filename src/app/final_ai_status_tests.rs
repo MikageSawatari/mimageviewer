@@ -344,6 +344,7 @@ fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
         params,
         app.settings.ai_feature_mode,
         app.settings.ai_upscale_limit(),
+        app.settings.manga_upscale_size_limit,
         app.settings.ai_denoise_limit(),
         None,
         app.mangajanai_addon.snapshot(),
@@ -542,7 +543,7 @@ fn mangajanai_hash_compatibility_and_availability_invalidation() {
         let mut params = crate::adjustment::AdjustParams::default();
         for base in [None, Some("auto"), Some("realesr_general_v3")] {
             params.upscale_model = base.map(str::to_owned);
-            // Frozen released stream, deliberately omitting the new overlay.
+            // Shared runtime stream includes relevant limits, but no overlay state.
             let legacy = runtime_hash_with(|h| {
                 params.brightness.to_bits().hash(h);
                 params.contrast.to_bits().hash(h);
@@ -556,15 +557,31 @@ fn mangajanai_hash_compatibility_and_availability_invalidation() {
                 params.upscale_model.hash(h);
                 params.denoise_model.hash(h);
                 mode.hash(h);
+                test_size_limit_key(&params, mode, &snapshots[0]).hash(h);
             });
             for snapshot in &snapshots {
-                assert_eq!(hash_adjust_color_ai_params(&params, mode, snapshot), legacy);
+                assert_eq!(
+                    hash_adjust_color_ai_params(
+                        &params,
+                        mode,
+                        snapshot,
+                        test_size_limit_key(&params, mode, snapshot)
+                    ),
+                    legacy
+                );
             }
         }
         params.manga_upscale = Some("mono:auto".into());
         let keys: Vec<_> = snapshots
             .iter()
-            .map(|state| hash_adjust_color_ai_params(&params, mode, state))
+            .map(|state| {
+                hash_adjust_color_ai_params(
+                    &params,
+                    mode,
+                    state,
+                    test_size_limit_key(&params, mode, state),
+                )
+            })
             .collect();
         assert_ne!(keys[0], keys[1]);
         assert_ne!(keys[1], keys[2]);
@@ -572,7 +589,15 @@ fn mangajanai_hash_compatibility_and_availability_invalidation() {
         assert_eq!(keys[2], keys[3]);
         let mut newer = snapshots[1].clone();
         newer.generation += 1;
-        assert_eq!(hash_adjust_color_ai_params(&params, mode, &newer), keys[1]);
+        assert_eq!(
+            hash_adjust_color_ai_params(
+                &params,
+                mode,
+                &newer,
+                test_size_limit_key(&params, mode, &newer)
+            ),
+            keys[1]
+        );
     }
 }
 
@@ -629,6 +654,7 @@ fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
         .unwrap();
     let retained = app.retained_final_ai_key_for(0, key, size).unwrap();
     let info = AiResultInfo {
+        upscale_size_limited: false,
         upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
     };
@@ -820,6 +846,10 @@ fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
                 params: params.clone(),
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),
+                manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit {
+                    long_edge_px: 4096,
+                    short_edge_px: 2048,
+                },
                 denoise_limit: app.settings.ai_denoise_limit(),
                 snapshot: app.mangajanai_addon.snapshot_source().admitted(),
             },
@@ -936,10 +966,26 @@ fn mangajanai_levels_display_prefetch_and_final_hashes_follow_both_scopes() {
                 manga_levels_strength: strength,
                 ..before.clone()
             };
-            hashes.insert(hash_adjust_color_ai_params(&after, mode, &snapshot));
+            hashes.insert(hash_adjust_color_ai_params(
+                &after,
+                mode,
+                &snapshot,
+                test_size_limit_key(&after, mode, &snapshot),
+            ));
             assert_eq!(
-                hash_adjust_final_params(&before, mode, false, &snapshot)
-                    == hash_adjust_final_params(&after, mode, false, &snapshot),
+                hash_adjust_final_params(
+                    &before,
+                    mode,
+                    false,
+                    &snapshot,
+                    test_size_limit_key(&before, mode, &snapshot)
+                ) == hash_adjust_final_params(
+                    &after,
+                    mode,
+                    false,
+                    &snapshot,
+                    test_size_limit_key(&after, mode, &snapshot)
+                ),
                 !active || strength == 100
             );
         }
@@ -1001,14 +1047,408 @@ fn mangajanai_tolerance_display_and_prefetch_hash_changes_only_for_mono() {
         let mut after = before.clone();
         after.manga_mono_tolerance = 28;
         assert_eq!(
-            hash_adjust_color_ai_params(&before, mode, &snapshot)
-                == hash_adjust_color_ai_params(&after, mode, &snapshot),
+            hash_adjust_color_ai_params(
+                &before,
+                mode,
+                &snapshot,
+                test_size_limit_key(&before, mode, &snapshot)
+            ) == hash_adjust_color_ai_params(
+                &after,
+                mode,
+                &snapshot,
+                test_size_limit_key(&after, mode, &snapshot)
+            ),
             overlay != Some("mono:2x"),
         );
         assert_eq!(
-            hash_adjust_final_params(&before, mode, false, &snapshot)
-                == hash_adjust_final_params(&after, mode, false, &snapshot),
+            hash_adjust_final_params(
+                &before,
+                mode,
+                false,
+                &snapshot,
+                test_size_limit_key(&before, mode, &snapshot)
+            ) == hash_adjust_final_params(
+                &after,
+                mode,
+                false,
+                &snapshot,
+                test_size_limit_key(&after, mode, &snapshot)
+            ),
             overlay != Some("mono:2x"),
         );
     }
+}
+
+#[test]
+fn manga_size_limit_checking_precedes_out_of_range_terminal() {
+    use crate::ai::upscale::AiProcessSizeLimit;
+    let ctx = egui::Context::default();
+    let mut app = fixture_with_source_size(&ctx, [2, 6]);
+    if let Some(FsCacheEntry::Static {
+        pixels,
+        source_dims,
+        ..
+    }) = app.fs_cache.get_mut(&0)
+    {
+        *pixels = Arc::new(egui::ColorImage::filled([2, 4096], egui::Color32::WHITE));
+        *source_dims = Some([2, 4096]);
+    }
+    app.settings.global_preset.manga_upscale = Some("mono:2x".into());
+    app.settings.manga_upscale_size_limit = AiProcessSizeLimit {
+        long_edge_px: 4096,
+        short_edge_px: 2048,
+    };
+    let params = app.effective_params(0).clone();
+    let source = app.current_raw_source_pixels(0).unwrap();
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), source.size, &params)
+        .unwrap();
+    assert_job(&app, FinalAiJobState::Waiting, false);
+    assert!(app.maybe_start_final_ai(0, key, source, params, true));
+    assert!(app.final_ai_pending.is_empty());
+    assert!(app.ai_job_queue.is_none());
+    assert!(app.exact_complete_final_composite_entry(0).is_none());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    assert_job(&app, FinalAiJobState::OutOfRange, true);
+}
+
+#[test]
+fn manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch() {
+    use crate::ai::upscale::AiProcessSizeLimit;
+    use crate::ai::upscale_selection::FinalAiSelection;
+    for pdf in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = fixture_with_source_size(&ctx, [2, 2048]);
+        if pdf {
+            app.items[0] = GridItem::PdfPage {
+                pdf_path: PathBuf::from("C:/hud/limit.pdf"),
+                page_num: 0,
+                content_type: Some(crate::pdf_loader::PdfPageContentType::Raster { w: 2, h: 2048 }),
+            };
+        }
+        app.settings.retained_final_ai_cache_max_entries = 8;
+        app.settings.retained_final_ai_cache_max_mib = 8;
+        app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(2048));
+        app.settings.manga_upscale_size_limit = AiProcessSizeLimit {
+            long_edge_px: 4096,
+            short_edge_px: 2048,
+        };
+        app.settings.global_preset.manga_upscale = Some("mono:2x".into());
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        let palette = [
+            egui::Color32::RED,
+            egui::Color32::GREEN,
+            egui::Color32::BLUE,
+            egui::Color32::WHITE,
+            egui::Color32::BLACK,
+        ];
+        let source = Arc::new(egui::ColorImage::new(
+            [2, 2048],
+            (0..4096).map(|i| palette[i % palette.len()]).collect(),
+        ));
+        assert!(!crate::colorize::is_near_monochrome(&source, 12));
+        // Replace the page with colored pixels admitted by its overlay candidate.
+        if let Some(FsCacheEntry::Static { pixels, .. }) = app.fs_cache.get_mut(&0) {
+            *pixels = source.clone();
+        }
+        let params = app.effective_params(0).clone();
+        let key = app
+            .final_ai_key_for_pixels(app.current_edit_result_key(0), source.size, &params)
+            .unwrap();
+        let retained_key = app.retained_final_ai_key_for(0, key, source.size);
+        let job = AiJob {
+            diagnostic: None,
+            canonical_dims: None,
+            job_id: 969,
+            key,
+            priority: AiJobPriority::Prefetch,
+            cancel: Arc::new(AtomicBool::new(false)),
+            retained_key,
+            retained_epoch: app.retained_final_ai_epoch,
+            runtime: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
+                "rejected selection needs no runtime",
+            ),
+            manager: app.ai_model_manager.clone(),
+            source: source.clone(),
+            adjust_before_ai: None,
+            selection: FinalAiSelection {
+                params: params.clone(),
+                mode: app.settings.ai_feature_mode,
+                upscale_limit: app.settings.ai_upscale_limit(),
+                manga_upscale_limit: app.settings.manga_upscale_size_limit,
+                denoise_limit: app.settings.ai_denoise_limit(),
+                snapshot: app.mangajanai_addon.snapshot_source().admitted(),
+            },
+            _local_activity: app.local_ai_activity_lease(),
+        };
+        let result = run_final_ai_job(&job);
+        assert!(
+            matches!(&result,FinalAiResult::Ready {used_upscale:false,info,..} if info.upscale_size_limited)
+        );
+        let mut owner = pending();
+        owner.job_id = 969;
+        app.final_ai_pending.insert(key, owner);
+        app.final_ai_result_backlog.push(result);
+        app.poll_final_ai(&ctx);
+        assert_job(&app, FinalAiJobState::Ready, true);
+        assert!(app.final_ai_cache[&key].info.upscale_size_limited);
+        assert!(!app.ai_will_apply_to(0));
+        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        assert_eq!(
+            app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final),
+            DisplayedFinalAiState::NotApplied(NotAppliedReason::SizeLimit)
+        );
+        for _ in 0..2 {
+            assert!(app.is_idx_final_ai_done_or_skipped(0));
+            app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            assert!(app.final_ai_pending.is_empty());
+            assert!(app.ai_job_queue.is_none());
+        }
+        app.final_ai_cache.clear();
+        let restored = app.lookup_retained_final_ai(0, key, source.size).unwrap();
+        assert!(restored.info.upscale_size_limited);
+        assert!(!restored.used_upscale);
+        assert!(!app.ai_will_apply_to(0));
+    }
+}
+
+#[test]
+fn manga_size_limit_panorama_waits_for_resolution_and_keeps_denoise_stop() {
+    use crate::ai::upscale::AiProcessSizeLimit;
+    use crate::ai::upscale_selection::AiResultInfo;
+    use crate::panorama::{
+        PanoramaSettleDisabledReason as R, PanoramaSettlePolicy as P, SOURCE_KIND_FS,
+    };
+    for denoise in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = fixture_with_source_size(&ctx, [2, 2048]);
+        app.settings.global_preset.manga_upscale = Some("mono:2x".into());
+        app.settings.global_preset.denoise_model =
+            denoise.then(|| crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+        app.settings.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(4096));
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        let key = app
+            .final_ai_key_for_pixels(
+                app.current_edit_result_key(0),
+                [2, 2048],
+                app.effective_params(0),
+            )
+            .unwrap();
+        assert!(app.ai_will_apply_to(0));
+        assert!(matches!(
+            app.compute_settle_policy(0, SOURCE_KIND_FS),
+            P::Disabled {
+                reason: R::AiApplied
+            }
+        ));
+        let pixels = app.current_raw_source_pixels(0).unwrap();
+        app.final_ai_cache.insert(
+            key,
+            FinalAiEntry {
+                source_size: [2, 2048],
+                pixels,
+                used_upscale: false,
+                info: AiResultInfo {
+                    upscale_size_limited: true,
+                    ..Default::default()
+                },
+                canonical_dims: None,
+                diagnostic_metadata: None,
+            },
+        );
+        assert_eq!(app.ai_will_apply_to(0), denoise);
+        let policy = app.compute_settle_policy(0, SOURCE_KIND_FS);
+        assert!(if denoise {
+            matches!(
+                policy,
+                P::Disabled {
+                    reason: R::AiApplied
+                }
+            )
+        } else {
+            matches!(policy, P::EnabledFromRaw)
+        });
+        if !denoise {
+            // Other released stop reasons are independent of AI resolution.
+            app.settings.global_preset.smart_sharpen = 50;
+            assert!(matches!(
+                app.compute_settle_policy(0, SOURCE_KIND_FS),
+                P::Disabled {
+                    reason: R::SmartSharpenApplied
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn manga_size_limit_pdf_native_redraw_zoom_and_convergence_keep_ordinary_limits() {
+    use crate::ai::upscale::AiProcessSizeLimit;
+    let ctx = egui::Context::default();
+    let mut app = fixture_with_source_size(&ctx, [2, 1500]);
+    app.fullscreen_idx = Some(0);
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+    app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(2048));
+    app.settings.manga_upscale_size_limit = AiProcessSizeLimit {
+        long_edge_px: 4096,
+        short_edge_px: 2048,
+    };
+    let set_native = |app: &mut App, h| {
+        app.items[0] = GridItem::PdfPage {
+            pdf_path: PathBuf::from("C:/hud/native.pdf"),
+            page_num: 0,
+            content_type: Some(crate::pdf_loader::PdfPageContentType::Raster { w: 2, h }),
+        };
+    };
+    set_native(&mut app, 3000);
+    // All -> Mono must never leave a new native raster behind for a colored page.
+    for overlay in [None, Some("all:2x"), Some("mono:2x")] {
+        app.settings.global_preset.manga_upscale = overlay.map(str::to_owned);
+        for zoom in [1.0, 2.0] {
+            app.fs_zoom = zoom;
+            assert_eq!(
+                app.pdf_ai_native_render_long_edge(
+                    0,
+                    crate::pdf_loader::PdfPageContentType::Raster { w: 2, h: 3000 }
+                ),
+                None
+            );
+            assert!(!app.should_native_rerender_pdf_for_ai(0));
+            assert!(!app.pdf_prefetch_should_defer_ai(0));
+        }
+    }
+    set_native(&mut app, 2000);
+    for overlay in [None, Some("all:2x"), Some("mono:2x")] {
+        app.settings.global_preset.manga_upscale = overlay.map(str::to_owned);
+        assert_eq!(
+            app.pdf_ai_native_render_long_edge(
+                0,
+                crate::pdf_loader::PdfPageContentType::Raster { w: 2, h: 2000 }
+            ),
+            Some(2000)
+        );
+        for (height, pending) in [
+            (1799, true),
+            (1800, false),
+            (2000, false),
+            (2200, false),
+            (2201, true),
+        ] {
+            if let Some(FsCacheEntry::Static {
+                pixels,
+                source_dims,
+                ..
+            }) = app.fs_cache.get_mut(&0)
+            {
+                *pixels = Arc::new(egui::ColorImage::filled([2, height], egui::Color32::WHITE));
+                *source_dims = None;
+            }
+            app.fs_zoom = 1.0;
+            assert_eq!(
+                app.should_native_rerender_pdf_for_ai(0),
+                pending,
+                "{overlay:?} {height}"
+            );
+            assert_eq!(app.pdf_prefetch_should_defer_ai(0), pending);
+            app.fs_zoom = 2.0;
+            assert!(!app.should_native_rerender_pdf_for_ai(0));
+            assert_eq!(app.pdf_prefetch_should_defer_ai(0), pending);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn manga_size_limit_shared_keys_invalidate_sibling_ready_pending_failed_and_retained() {
+    use crate::ai::upscale::AiProcessSizeLimit;
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.retained_final_ai_cache_max_entries = 8;
+    app.settings.retained_final_ai_cache_max_mib = 8;
+    app.settings.global_preset.manga_upscale = Some("mono:2x".into());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+    let sibling = app.build_window_context_for_test(969, |owner| {
+        owner.items = vec![GridItem::Image(PathBuf::from("C:/hud/sibling.png"))];
+        owner.thumbnails = vec![ThumbnailState::Pending];
+        owner.visible_indices = vec![0];
+    });
+    let old = app
+        .with_viewer_context(sibling, |owner| {
+            let key = ai_key(owner);
+            owner.final_ai_cache.insert(key, ai_entry());
+            owner.final_ai_failed.insert(key);
+            owner.final_ai_pending.insert(key, pending());
+            assert!(owner.insert_retained_final_ai(0, key, [4, 6], ai_entry().pixels));
+            let final_key = owner.final_composite_key_for_pixels(
+                owner.current_edit_result_key(0),
+                [4, 6],
+                owner.effective_params(0),
+            );
+            (key, final_key)
+        })
+        .unwrap();
+    app.settings.manga_upscale_size_limit = AiProcessSizeLimit::square(8192);
+    app.with_viewer_context(sibling, |owner| {
+        let new = ai_key(owner);
+        assert_ne!(new, old.0);
+        assert_ne!(
+            owner.final_composite_key_for_pixels(
+                owner.current_edit_result_key(0),
+                [4, 6],
+                owner.effective_params(0)
+            ),
+            old.1
+        );
+        assert!(!owner.final_ai_cache.contains_key(&new));
+        assert!(!owner.final_ai_failed.contains(&new));
+        assert!(!owner.final_ai_pending.contains_key(&new));
+        assert!(!owner.has_retained_final_ai(0, new, [4, 6]));
+        assert!(owner.final_ai_cache.contains_key(&old.0));
+        assert!(owner.final_ai_pending.contains_key(&old.0));
+        // A sibling without the overlay keeps its exact existing keys.
+        owner.adjustment_page_params.insert(
+            0,
+            crate::adjustment::AdjustParams {
+                upscale_model: Some("auto".into()),
+                ..Default::default()
+            },
+        );
+    });
+    let unrelated = app
+        .with_viewer_context(sibling, |owner| ai_key(owner))
+        .unwrap();
+    app.settings.manga_upscale_size_limit = AiProcessSizeLimit::square(4096);
+    assert_eq!(
+        app.with_viewer_context(sibling, |owner| ai_key(owner))
+            .unwrap(),
+        unrelated
+    );
+    // Ordinary and denoise limits also invalidate every context, fixing the old hole.
+    app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(4096));
+    assert_ne!(
+        app.with_viewer_context(sibling, |owner| ai_key(owner))
+            .unwrap(),
+        unrelated
+    );
+    app.with_viewer_context(sibling, |owner| {
+        owner
+            .adjustment_page_params
+            .get_mut(&0)
+            .unwrap()
+            .denoise_model = Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+    });
+    let before_denoise = app
+        .with_viewer_context(sibling, |owner| ai_key(owner))
+        .unwrap();
+    app.settings.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(4096));
+    assert_ne!(
+        app.with_viewer_context(sibling, |owner| ai_key(owner))
+            .unwrap(),
+        before_denoise
+    );
 }

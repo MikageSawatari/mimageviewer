@@ -10,21 +10,33 @@ fn selection(value: Option<&str>, mode: AiFeatureMode, snapshot: Snapshot) -> Fi
         },
         mode,
         upscale_limit: AiProcessSizeLimit::square(4096),
+        manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit {
+            long_edge_px: 4096,
+            short_edge_px: 2048,
+        },
         denoise_limit: AiProcessSizeLimit::square(4096),
         snapshot: Arc::new(snapshot).into(),
     }
 }
-/// Two hues side by side. A single solid colour lies on one colour axis, which
-/// `colorize::is_near_monochrome` accepts as monochrome (tinted paper), so a
-/// colour page fixture needs at least two hues.
-fn two_hue_image(height: usize, alpha: u8) -> egui::ColorImage {
-    let mut image = egui::ColorImage::filled(
+/// Non-collinear hues prevent a tinted monochrome axis from fitting the fixture.
+fn multihue_image(height: usize, alpha: u8) -> egui::ColorImage {
+    let palette = [
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [255, 255, 255],
+        [0, 0, 0],
+    ];
+    let image = egui::ColorImage::new(
         [2, height],
-        egui::Color32::from_rgba_unmultiplied(255, 0, 0, alpha),
+        (0..2 * height)
+            .map(|index| {
+                let [r, g, b] = palette[index % palette.len()];
+                egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)
+            })
+            .collect(),
     );
-    for y in 0..height {
-        image.pixels[y * 2 + 1] = egui::Color32::from_rgba_unmultiplied(0, 0, 255, alpha);
-    }
+    assert!(!crate::colorize::is_near_monochrome(&image, 12));
     image
 }
 fn missing() -> Snapshot {
@@ -97,7 +109,7 @@ fn mangajanai_admission_and_resolution_matrix() {
                     );
                     choice.params.upscale_model = Some(base.as_str().to_owned());
                     let preparing = value.is_some()
-                        && mode != AiFeatureMode::Disabled
+                        && mode == AiFeatureMode::HighQuality
                         && matches!(state, InstallationState::Checking);
                     assert_eq!(choice.preparing(), preparing);
                     assert_eq!(
@@ -110,7 +122,7 @@ fn mangajanai_admission_and_resolution_matrix() {
                     let image = if mono {
                         egui::ColorImage::filled([2, 1500], egui::Color32::GRAY)
                     } else {
-                        two_hue_image(1500, 255)
+                        multihue_image(1500, 255)
                     };
                     let actual =
                         resolve_upscale(&image, &choice, Some(super::super::ImageCategory::Comic));
@@ -138,7 +150,7 @@ fn mangajanai_admission_and_resolution_matrix() {
 
 #[test]
 fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_background() {
-    let raw = Arc::new(two_hue_image(1761, 128));
+    let raw = Arc::new(multihue_image(1761, 128));
     let mut choice = selection(
         Some("mono:auto"),
         AiFeatureMode::HighQuality,
@@ -162,6 +174,7 @@ fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_backg
         &choice.params,
         choice.mode,
         choice.upscale_limit,
+        choice.manga_upscale_limit,
         choice.denoise_limit,
         None,
         choice.snapshot.clone(),
@@ -273,6 +286,7 @@ fn mangajanai_snapshot_keeps_the_verified_path_after_removal_and_size_gates_do_n
     assert!(crate::ai::final_pipeline::model_path_for_request(&manager, kind, &removed).is_none());
     let mut limited = choice;
     limited.upscale_limit = AiProcessSizeLimit::square(1024);
+    limited.manga_upscale_limit = AiProcessSizeLimit::square(1024);
     let (source, models) = prepare_final_ai(Arc::new(image), true, &limited);
     assert_eq!(source.size, [2, 1761]);
     assert!(models.upscale.is_none());
@@ -310,10 +324,12 @@ fn mangajanai_overlay_admission_and_note_counts_are_explicit() {
     counts.add(AiResultInfo::default());
     assert!(counts.suffix().is_empty());
     counts.add(AiResultInfo {
+        upscale_size_limited: false,
         upscale_model: Some(ModelKind::UpscaleRealCugan4x),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
     });
     counts.add(AiResultInfo {
+        upscale_size_limited: false,
         upscale_model: None,
         manga_unavailable: Some(MangaUnavailable::RemovalPending),
     });
@@ -324,4 +340,154 @@ fn mangajanai_overlay_admission_and_note_counts_are_explicit() {
             .suffix()
             .contains("通常のモデルで拡大 1 件 / 拡大なし 1 件")
     );
+}
+
+#[test]
+fn manga_size_limit_admission_matrix_and_strict_boundaries() {
+    let usual = AiProcessSizeLimit::square(2048);
+    let manga = AiProcessSizeLimit {
+        long_edge_px: 4096,
+        short_edge_px: 2048,
+    };
+    for overlay in [None, Some("mono:auto"), Some("all:2x"), Some("unknown")] {
+        for state in [
+            InstallationState::Checking,
+            Snapshot::installed_for_test(1).state,
+            InstallationState::Missing,
+            InstallationState::RemovalPending,
+        ] {
+            for mode in [
+                AiFeatureMode::Disabled,
+                AiFeatureMode::Light,
+                AiFeatureMode::HighQuality,
+            ] {
+                let snapshot = Snapshot {
+                    generation: 1,
+                    state: state.clone(),
+                };
+                let choice = selection(overlay, mode, snapshot.clone());
+                let wide = choice.params.manga_overlay().is_some()
+                    && mode == AiFeatureMode::HighQuality
+                    && matches!(
+                        state,
+                        InstallationState::Checking | InstallationState::Installed(_)
+                    );
+                let limits = admission_size_limits(
+                    usual,
+                    manga,
+                    usual,
+                    choice.params.manga_overlay(),
+                    mode,
+                    &snapshot,
+                );
+                assert_eq!(limits.upscale, if wide { manga } else { usual });
+                assert_eq!(limits.denoise, usual);
+                for (w, h, fits_wide, fits_usual) in [
+                    (2, 2047, true, true),
+                    (2, 2048, true, false),
+                    (2047, 4095, true, false),
+                    (2048, 4095, false, false),
+                    (2047, 4096, false, false),
+                ] {
+                    assert_eq!(
+                        super::super::upscale::should_process_rect(w, h, limits.upscale),
+                        if wide { fits_wide } else { fits_usual }
+                    );
+                }
+            }
+        }
+    }
+    // Per-axis union preserves a larger ordinary limit, even with crossed axes.
+    assert_eq!(
+        admission_size_limits(
+            AiProcessSizeLimit {
+                long_edge_px: 8192,
+                short_edge_px: 1024
+            },
+            manga,
+            usual,
+            MangaOverlay::parse("all:2x"),
+            AiFeatureMode::HighQuality,
+            &Snapshot::installed_for_test(1)
+        )
+        .upscale,
+        AiProcessSizeLimit {
+            long_edge_px: 8192,
+            short_edge_px: 2048
+        }
+    );
+}
+
+#[test]
+fn manga_size_limit_worker_uses_actual_scope_and_retains_rejection_reason() {
+    for scope in ["mono:2x", "all:2x"] {
+        for color in [false, true] {
+            for height in [2047, 2048, 4095, 4096] {
+                let mut choice = selection(
+                    Some(scope),
+                    AiFeatureMode::HighQuality,
+                    Snapshot::installed_for_test(1),
+                );
+                choice.upscale_limit = AiProcessSizeLimit::square(2048);
+                choice.params.upscale_model = Some(ModelKind::UpscaleRealCugan4x.as_str().into());
+                let image = if color {
+                    multihue_image(height, 255)
+                } else {
+                    egui::ColorImage::filled([2, height], egui::Color32::GRAY)
+                };
+                let (_, models) = prepare_final_ai(Arc::new(image), false, &choice);
+                let manga = scope == "all:2x" || !color;
+                let fits = height < if manga { 4096 } else { 2048 };
+                assert_eq!(
+                    models.upscale.is_some(),
+                    fits,
+                    "{scope} color={color} height={height}"
+                );
+                assert_eq!(
+                    models.upscale.is_some_and(ModelKind::is_mangajanai),
+                    manga && fits
+                );
+                assert_eq!(models.info.upscale_size_limited, !fits);
+                if fits && manga {
+                    assert_eq!(models.upscale, Some(ModelKind::UpscaleMangaJaNai2x2048p));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn manga_size_limit_relevant_keys_ignore_unrelated_or_enclosed_changes() {
+    let usual = AiProcessSizeLimit::square(2048);
+    let manga = AiProcessSizeLimit {
+        long_edge_px: 4096,
+        short_edge_px: 2048,
+    };
+    let installed = Snapshot::installed_for_test(1);
+    for overlay in [None, Some("unknown"), Some("all:2x"), Some("mono:auto")] {
+        for mode in [
+            AiFeatureMode::Disabled,
+            AiFeatureMode::Light,
+            AiFeatureMode::HighQuality,
+        ] {
+            let params = selection(overlay, mode, installed.clone()).params;
+            let key = |normal, manga, denoise| {
+                relevant_size_limits(mode, &params, normal, manga, denoise, &installed)
+            };
+            let before = key(usual, manga, usual);
+            assert_eq!(
+                before == key(usual, AiProcessSizeLimit::square(8192), usual),
+                mode != AiFeatureMode::HighQuality || params.manga_overlay().is_none()
+            );
+            assert_eq!(before, key(usual, manga, AiProcessSizeLimit::square(8192)));
+            assert_eq!(
+                key(AiProcessSizeLimit::square(8192), manga, usual),
+                key(
+                    AiProcessSizeLimit::square(8192),
+                    AiProcessSizeLimit::square(4096),
+                    usual
+                )
+            );
+        }
+    }
 }

@@ -1715,6 +1715,24 @@ fn edit_fingerprint(
     manga_snapshot: Option<&crate::mangajanai_addon::Snapshot>,
 ) -> Result<[u8; 32], String> {
     let mut digest = sha2::Sha256::new();
+    let missing = crate::mangajanai_addon::Snapshot {
+        generation: 0,
+        state: crate::mangajanai_addon::InstallationState::Missing,
+    };
+    let ai_policy = ai_policy.map(|policy| {
+        (
+            policy.feature_mode,
+            policy.transparent_bg_mode,
+            crate::ai::upscale_selection::relevant_size_limits(
+                policy.feature_mode,
+                params,
+                policy.upscale_limit,
+                policy.manga_upscale_limit,
+                policy.denoise_limit,
+                manga_snapshot.unwrap_or(&missing),
+            ),
+        )
+    });
     for (domain, value) in [
         (
             "params",
@@ -1966,6 +1984,174 @@ fn baked_params_and_lut(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn mangajanai_size_limit_materializer_reuses_ready_color_noop_with_reason() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+        let mut pixels = image::RgbaImage::from_pixel(4, 2, image::Rgba([255u8, 0, 0, 255]));
+        pixels.put_pixel(0, 0, image::Rgba([0, 0, 255, 255]));
+        pixels.put_pixel(1, 0, image::Rgba([0, 255, 0, 255]));
+        pixels.put_pixel(2, 0, image::Rgba([255, 255, 255, 255]));
+        pixels.put_pixel(3, 0, image::Rgba([0, 0, 0, 255]));
+        let color_image = crate::canonical_image_loader::dynamic_image_to_color_image(
+            &image::DynamicImage::ImageRgba8(pixels.clone()),
+        );
+        assert!(!crate::colorize::is_near_monochrome(
+            &color_image,
+            crate::adjustment::default_manga_mono_tolerance(),
+        ));
+        let app = crate::app::setup_app_for_test();
+        let source = app.tmp.path().join("size-limited-color.png");
+        pixels.save(&source).unwrap();
+        let mut context = page_edit_context(
+            crate::adjustment::AdjustParams {
+                upscale_model: Some("auto".into()),
+                manga_upscale: Some("mono:2x".into()),
+                ..Default::default()
+            },
+            crate::creative_lut::CreativeLutSnapshot::default(),
+            false,
+        );
+        context.stage = crate::bake_stage::BakeStage::Ai;
+        context.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("unused");
+        context.ai_materials = Some(crate::books::BookAiMaterials {
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
+                Arc::new(crate::mangajanai_addon::Snapshot::installed_for_test(1)).into(),
+            ),
+            manager: context.ai_model_manager.clone(),
+            policy: crate::books::BookAiPolicy {
+                feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                upscale_limit: AiProcessSizeLimit::square(2),
+                manga_upscale_limit: AiProcessSizeLimit::square(8),
+                denoise_limit: AiProcessSizeLimit::square(2),
+                transparent_bg_mode: 0,
+            },
+        });
+        let request = MaterializeRequest {
+            source: MaterializeSource::File {
+                path: source,
+                image_page: true,
+            },
+            policy: MaterializePolicy::TempEdited,
+            page_edits: Some(MaterializePageEdits::Single(context)),
+            pdf_render_long_edge: 4096,
+            raw_brightness: crate::raw::RawBrightness::None,
+        };
+        let materializer = Materializer::new_at(app.tmp.path().join("size-outputs"), 969, false);
+        let generation = materializer.begin_generation();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut session = materializer.session();
+        let mut first = session.materialize(&request, &cancel, generation).unwrap();
+        assert_eq!(first.ai_results.len(), 1);
+        assert!(first.ai_results[0].upscale_size_limited);
+        let path = first.path().to_owned();
+        let info = first.ai_results.clone();
+        first.transfer_to_process_directory(false);
+        let reused = session.materialize(&request, &cancel, generation).unwrap();
+        assert_eq!(reused.path(), path);
+        assert_eq!(reused.ai_results, info);
+    }
+
+    #[test]
+    fn mangajanai_size_limit_materializer_fingerprint_tracks_only_relevant_limits() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+        use crate::settings::AiFeatureMode;
+        let installed = crate::mangajanai_addon::Snapshot::installed_for_test(1);
+        let policy = crate::books::BookAiPolicy {
+            feature_mode: AiFeatureMode::HighQuality,
+            upscale_limit: AiProcessSizeLimit::square(2048),
+            manga_upscale_limit: AiProcessSizeLimit {
+                long_edge_px: 4096,
+                short_edge_px: 2048,
+            },
+            denoise_limit: AiProcessSizeLimit::square(2048),
+            transparent_bg_mode: 0,
+        };
+        let fingerprint = |params: &crate::adjustment::AdjustParams, policy| {
+            edit_fingerprint(
+                params,
+                crate::rotation_db::Rotation::None,
+                None,
+                None,
+                None,
+                &crate::conceal::ConcealPreset::default(),
+                None,
+                None,
+                0,
+                None,
+                crate::bake_stage::BakeStage::Ai,
+                Some(policy),
+                Some(&installed),
+            )
+            .unwrap()
+        };
+        for overlay in [None, Some("future:8x"), Some("mono:auto"), Some("all:auto")] {
+            let params = crate::adjustment::AdjustParams {
+                upscale_model: Some("auto".into()),
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            let changed = crate::books::BookAiPolicy {
+                manga_upscale_limit: AiProcessSizeLimit::square(8192),
+                ..policy
+            };
+            assert_eq!(
+                fingerprint(&params, policy) == fingerprint(&params, changed),
+                params.manga_overlay().is_none()
+            );
+            let covering = crate::books::BookAiPolicy {
+                upscale_limit: AiProcessSizeLimit::square(8192),
+                ..policy
+            };
+            assert_eq!(
+                fingerprint(&params, covering),
+                fingerprint(
+                    &params,
+                    crate::books::BookAiPolicy {
+                        manga_upscale_limit: AiProcessSizeLimit::square(8192),
+                        ..covering
+                    }
+                )
+            );
+            assert_eq!(
+                fingerprint(&params, policy),
+                fingerprint(
+                    &params,
+                    crate::books::BookAiPolicy {
+                        denoise_limit: AiProcessSizeLimit::square(8192),
+                        ..policy
+                    }
+                )
+            );
+            let disabled = crate::books::BookAiPolicy {
+                feature_mode: AiFeatureMode::Disabled,
+                ..policy
+            };
+            assert_eq!(
+                fingerprint(&params, disabled),
+                fingerprint(
+                    &params,
+                    crate::books::BookAiPolicy {
+                        manga_upscale_limit: AiProcessSizeLimit::square(8192),
+                        upscale_limit: AiProcessSizeLimit::square(8192),
+                        denoise_limit: AiProcessSizeLimit::square(8192),
+                        ..disabled
+                    }
+                )
+            );
+        }
+        let params = crate::adjustment::AdjustParams::default();
+        assert_eq!(
+            fingerprint(&params, policy),
+            fingerprint(
+                &params,
+                crate::books::BookAiPolicy {
+                    upscale_limit: AiProcessSizeLimit::square(8192),
+                    ..policy
+                }
+            )
+        );
+    }
+
+    #[test]
     fn mangajanai_materialization_keeps_notes_on_cache_reuse_and_fingerprints_availability() {
         use crate::mangajanai_addon::{AdmissionSnapshot, InstallationState, Snapshot};
         let app = crate::app::setup_app_for_test();
@@ -1993,6 +2179,7 @@ mod tests {
             policy: crate::books::BookAiPolicy {
                 feature_mode: crate::settings::AiFeatureMode::HighQuality,
                 upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
                 denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
                 transparent_bg_mode: 1,
             },
@@ -3294,12 +3481,16 @@ mod tests {
         let policy = |transparent_bg_mode, long_edge_px| crate::books::BookAiPolicy {
             feature_mode: crate::settings::AiFeatureMode::HighQuality,
             upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(long_edge_px),
+            manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(long_edge_px),
             denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(long_edge_px),
             transparent_bg_mode,
         };
         let fingerprint = |ai_policy| {
             edit_fingerprint(
-                &crate::adjustment::AdjustParams::default(),
+                &crate::adjustment::AdjustParams {
+                    upscale_model: Some("auto".into()),
+                    ..Default::default()
+                },
                 crate::rotation_db::Rotation::None,
                 None,
                 None,
