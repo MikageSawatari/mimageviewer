@@ -446,6 +446,9 @@ pub struct AdjustParams {
     /// Monochrome admission tolerance, independent of colorize (1..=64).
     #[serde(default = "default_manga_mono_tolerance")]
     pub manga_mono_tolerance: u8,
+    /// MangaJaNai input levels strength (0..=100); zero preserves RGB.
+    #[serde(default = "default_manga_levels_strength")]
+    pub manga_levels_strength: u8,
     /// AI デノイズモデル。None = off
     #[serde(default)]
     pub denoise_model: Option<String>,
@@ -492,6 +495,7 @@ impl Default for AdjustParams {
             upscale_model: None,
             manga_upscale: None,
             manga_mono_tolerance: default_manga_mono_tolerance(),
+            manga_levels_strength: default_manga_levels_strength(),
             denoise_model: None,
             post_filter: PostFilter::None,
             creative_lut: crate::creative_lut::CreativeLutSelection::default(),
@@ -522,6 +526,8 @@ struct AdjustParamsWire {
     manga_upscale: Option<String>,
     #[serde(skip_serializing_if = "is_default_manga_mono_tolerance")]
     manga_mono_tolerance: u8,
+    #[serde(skip_serializing_if = "is_default_manga_levels_strength")]
+    manga_levels_strength: u8,
     denoise_model: Option<String>,
     post_filter: PostFilter,
     creative_lut: crate::creative_lut::CreativeLutSelection,
@@ -535,6 +541,14 @@ pub const fn default_manga_mono_tolerance() -> u8 {
 
 fn is_default_manga_mono_tolerance(value: &u8) -> bool {
     *value == default_manga_mono_tolerance()
+}
+
+pub const fn default_manga_levels_strength() -> u8 {
+    100
+}
+
+fn is_default_manga_levels_strength(value: &u8) -> bool {
+    *value == default_manga_levels_strength()
 }
 
 // Inactive manga settings must not turn an unchanged page into an override.
@@ -556,6 +570,7 @@ impl PartialEq for AdjustParams {
             && self.creative_lut == other.creative_lut
             && self.colorize == other.colorize
             && self.smart_sharpen == other.smart_sharpen
+            && self.effective_manga_levels_strength() == other.effective_manga_levels_strength()
             && (self.manga_upscale.is_none()
                 || self.manga_mono_tolerance == other.manga_mono_tolerance)
     }
@@ -563,6 +578,9 @@ impl PartialEq for AdjustParams {
 
 impl From<AdjustParams> for AdjustParamsWire {
     fn from(params: AdjustParams) -> Self {
+        let manga_levels_strength = params
+            .effective_manga_levels_strength()
+            .unwrap_or_else(default_manga_levels_strength);
         let manga_mono_tolerance = if params.manga_upscale.is_some() {
             params.manga_mono_tolerance.clamp(1, 64)
         } else {
@@ -587,6 +605,7 @@ impl From<AdjustParams> for AdjustParamsWire {
             smart_sharpen: params.smart_sharpen,
             // Keep the exact released JSON stream when no overlay is selected.
             manga_mono_tolerance,
+            manga_levels_strength,
         }
     }
 }
@@ -606,6 +625,7 @@ impl Default for AdjustParamsWire {
             auto_mode: params.auto_mode,
             upscale_model: params.upscale_model,
             manga_mono_tolerance: params.manga_mono_tolerance,
+            manga_levels_strength: params.manga_levels_strength,
             manga_upscale: params.manga_upscale,
             denoise_model: params.denoise_model,
             post_filter: params.post_filter,
@@ -654,6 +674,7 @@ impl From<AdjustParamsWire> for AdjustParams {
             upscale_model: wire.upscale_model,
             manga_upscale: wire.manga_upscale,
             manga_mono_tolerance: wire.manga_mono_tolerance.clamp(1, 64),
+            manga_levels_strength: wire.manga_levels_strength.min(100),
             denoise_model: wire.denoise_model,
             post_filter,
             creative_lut,
@@ -703,15 +724,25 @@ impl AdjustParams {
             .map(|_| self.manga_mono_tolerance.clamp(1, 64))
     }
 
+    /// Both valid overlay scopes consume levels; absent/unknown overlays leave it dormant.
+    pub(crate) fn effective_manga_levels_strength(&self) -> Option<u8> {
+        self.manga_overlay()
+            .map(|_| self.manga_levels_strength.min(100))
+    }
+
     pub(crate) fn output_cache_params(&self) -> std::borrow::Cow<'_, Self> {
         let tolerance = self
             .effective_manga_mono_tolerance()
             .unwrap_or_else(default_manga_mono_tolerance);
-        if tolerance == self.manga_mono_tolerance {
+        let strength = self
+            .effective_manga_levels_strength()
+            .unwrap_or_else(default_manga_levels_strength);
+        if tolerance == self.manga_mono_tolerance && strength == self.manga_levels_strength {
             std::borrow::Cow::Borrowed(self)
         } else {
             let mut params = self.clone();
             params.manga_mono_tolerance = tolerance;
+            params.manga_levels_strength = strength;
             std::borrow::Cow::Owned(params)
         }
     }
@@ -739,6 +770,7 @@ impl AdjustParams {
         self.upscale_model == other.upscale_model
             && self.manga_upscale == other.manga_upscale
             && self.effective_manga_mono_tolerance() == other.effective_manga_mono_tolerance()
+            && self.effective_manga_levels_strength() == other.effective_manga_levels_strength()
             && self.denoise_model == other.denoise_model
     }
 
@@ -1276,6 +1308,76 @@ mod tests {
                 assert!(loaded.needs_upscale());
             }
             assert!(!loaded.ai_settings_eq(&AdjustParams::default()));
+        }
+    }
+
+    #[test]
+    fn mangajanai_levels_json_defaults_clamps_and_omits_dormant_values() {
+        for overlay in [None, Some("mono:2x"), Some("all:4x"), Some("future:8x")] {
+            let base: AdjustParams = serde_json::from_value(serde_json::json!({
+                "manga_upscale": overlay,
+            }))
+            .unwrap();
+            assert_eq!(base.manga_levels_strength, 100);
+            assert!(
+                serde_json::to_value(&base)
+                    .unwrap()
+                    .get("manga_levels_strength")
+                    .is_none()
+            );
+            let active = matches!(overlay, Some("mono:2x" | "all:4x"));
+            for (input, expected) in [(0, 0), (1, 1), (50, 50), (100, 100), (255, 100)] {
+                let params: AdjustParams = serde_json::from_value(serde_json::json!({
+                    "manga_upscale": overlay, "manga_levels_strength": input,
+                }))
+                .unwrap();
+                assert_eq!(params.manga_levels_strength, expected);
+                let wire = serde_json::to_value(&params).unwrap();
+                assert_eq!(
+                    wire.get("manga_levels_strength").is_some(),
+                    active && expected != 100
+                );
+                let loaded: AdjustParams = serde_json::from_value(wire).unwrap();
+                assert_eq!(
+                    loaded.manga_levels_strength,
+                    if active { expected } else { 100 }
+                );
+                assert_eq!(params, loaded);
+            }
+        }
+        let mut dormant = AdjustParams::default();
+        dormant.manga_levels_strength = 0;
+        assert!(dormant.is_removable());
+        assert_eq!(
+            serde_json::to_vec(&dormant).unwrap(),
+            serde_json::to_vec(&AdjustParams::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn mangajanai_levels_affect_ai_comparison_and_cache_for_both_scopes() {
+        for overlay in [None, Some("mono:2x"), Some("all:4x"), Some("future:8x")] {
+            let before = AdjustParams {
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            let active = before.manga_overlay().is_some();
+            for strength in [0, 1, 50, 99] {
+                let after = AdjustParams {
+                    manga_levels_strength: strength,
+                    ..before.clone()
+                };
+                assert_eq!(before == after, !active);
+                assert_eq!(before.ai_settings_eq(&after), !active);
+                assert_eq!(before.output_settings_eq(&after), !active);
+                assert_eq!(before.differs_only_in_final_stage(&after), !active);
+                assert!(before.color_settings_eq(&after));
+                assert_eq!(
+                    serde_json::to_vec(before.output_cache_params().as_ref()).unwrap()
+                        == serde_json::to_vec(after.output_cache_params().as_ref()).unwrap(),
+                    !active
+                );
+            }
         }
     }
 
