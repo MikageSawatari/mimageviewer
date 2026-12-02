@@ -129,7 +129,32 @@
 
 ### 1.963 全件テストの実行を、サブ PC・サブ PC2 に分けられるか試す — 開発の基盤、利用者の発案 (2026-12-02)
 
-- 状態: **v5.11.0 の公開の後に、サブ PC で 1 回試す (利用者 2026-12-02)**。未着手。開発の流れの改善で、製品の変更ではない。
+- 状態: **サブ PC で 1 回試した (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)。実行はでき、落ちたのは環境に依存する 3 件だけ。続けて使うかは利用者の判断待ち** (下の「続けて使うなら」)。開発の流れの改善で、製品の変更ではない。
+- 試しの形 (2026-12-02、§1.963 のセッション):
+  - 包み: メイン PC で `cargo nextest archive -p mimageviewer --lib --cargo-profile test` (run-heavy 経由)。**395 MB** (`.tar.zst`、テスト 22,857 件)。新しい worktree からのビルドで 13 分、包むのは 2 秒。
+  - テストの実行ファイルには、ビルドしたときの `env!("CARGO_MANIFEST_DIR")` (絶対パス) が埋め込まれ、約 150 か所がそこからソース・`testdata/`・`vendor/`・`target/` を読む。nextest の `--workspace-remap` は実行時の環境変数しか変えないので、**サブ PC でもビルドしたときと同じ絶対パスに**、git 管理のファイル一式と gitignore の vendor (pdfium・ort・ffmpeg・models・raw-samples・vlm-worker・miv-sound・vst3-host など) を置く。この包みが **1,015 MB** (zip、8,024 ファイル、作成 31 秒)。
+  - FFmpeg の DLL は包みに入らない (`target\<profile>\` へ写す決まりのため)。サブ PC では `vendor\ffmpeg\bin` を PATH の先頭に足す。
+  - 偽の VLM ワーカー (`ai/vlm_worker_tests.rs` の `fake_worker()`) は初回に rustc で作られる。サブ PC には MSVC のリンカが無いので、メイン PC で作った `target\vlm-fake-worker\` を包みに入れる。
+  - 外したテスト 1 件: `agent_ipc::tests::stdio_exe_uses_real_core_fixture_handlers` (`env!("CARGO")` で `cargo build -p mimageviewer-mcp` を流す。包みから実行するとメイン PC でも落ちた)。
+  - テストが前提にする外部のもの (2026-12-02、コードを読んだ範囲。実行しての確認は未): **Everything・ExifTool・WebView2 は、無くても落ちるテストは無い** (Everything の実機を探すのは `#[ignore]` の probe だけ。ほかは偽のサーバー)。無いと落ちるのは、python (`ui_dialogs/about.rs` の PDFium の notices のテスト)、ffmpeg / ffprobe の CLI (`video/decoder.rs` の歌詞のメタデータのテスト)、GPU のアダプタ (`request_adapter(...).unwrap()` を使うテスト、DirectML)、Meiryo のフォント。「見つからなければ return」で成功になるのは、env で指定するモデルの比較 (`MIV_*_when_configured` など) と vst3-host が無いときだけで、どれも今の lib 全件でも同じ扱い。
+  - 道具: `C:\home\mimageviewer-subpc\nextest-963\` (`pack-workspace.ps1`・`run-on-subpc.ps1`・`cargo-nextest.exe`。サブ PC は cargo-nextest を入れず、メイン PC の exe を写して使う)。依頼文は side-session-notes の `subpc-brief-963-nextest.md`。
+  - メイン PC での予行 (同じ包み・同じスクリプト、run-heavy の全件の枠): 22,743 件の実行で 1 件 (上の外したテスト) だけが落ちた。テストの時間 **1,416 秒**。同じ日の `test-lib-full` の記録 (12-02、22,9xx 件) はテストの時間 1,012〜1,023 秒・全体 1,256〜1,304 秒で、予行のほうが 4 割遅い (原因は未確認。予行では TEMP を C: に置いた)。CLAUDE.md の「約 6〜7 分」は、件数の増えた今は当たらない (12-02 の記録で約 17 分)。
+- サブ PC での結果 (2026-12-02 21:46〜22:11。観測者: サブ PC の Claude、統括が中継。結果のファイルは `C:\home\mimageviewer-subpc\nextest-963\result-subpc\`):
+  - 受け渡し: robocopy で 6 ファイル・1.379 GB を **52 秒** (約 28.5 MB/秒)。展開 (8,025 ファイル) **16 秒**。DLL の不足は無し。
+  - 実行: 22,742 件のうち **22,739 件成功・3 件失敗**、115 件は対象外。nextest のテストの時間 **1,386 秒** (全体 1,393 秒、12 本並行)。メイン PC のふだんの全件 (テストの時間 約 1,020 秒) の **約 1.36 倍**で、統括の見立て (25〜35 分) より速い。メイン PC の予行 (1,416 秒) とはほぼ同じ。
+  - サブ PC の事前確認: exiftool・ffmpeg・ffprobe は無し。python・cargo・Meiryo・WebView2 はあり。Everything は動いていた。
+  - 落ちた 3 件 (どれも製品ではなくテストの環境の問題。メイン PC の `test-lib-full` の記録 158 回分の junit には、1 の失敗は無い):
+    1. `app::multiwindow_scenario_tests::multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint`: `multiwindow_scenario_tests.rs:2438` の `stable_content(..).expect("parked paint is stable")` で panic。park の前の基準は 10 秒の期限で「読み込みの途中でない」ことを待つ (10-15 に時間の都合で直した、`docs/test-speed-report.md`) が、park の後は 1 フレームで読むだけで待たない。遅い PC では final の読み込みが残っていて `None` になる、と見ている (コードを読んだ推定。サブ PC で 1 件だけ流し直せば、時間によるものかを確かめられる)。
+    2. `ui_dialogs::preferences::tests::preferences_parallelism_pdf_count_snapshot`: 環境設定の「自動」のスレッド数 (`preferences.rs:2121`、`available_parallelism() / 2`) を実機から取って描いている。スナップショットはメイン PC (24 スレッド) の「12」で、サブ PC (20 スレッド) は「10」。テストが実行する PC に依存している (コードで確認)。
+    3. `video::decoder::audio_track_fixture_tests::lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info`: PATH の ffmpeg の CLI で試験用のファイルを作る。`#[ignore]` が無く、ffmpeg の CLI が無い PC では必ず落ちる (メイン PC は利用者が入れた ffmpeg 9.0.2 が PATH にある)。
+  - スクリプトの不備 (次に使う前に直す): `Tee-Object` の記録が UTF-16 になり、罫線が化けた。nextest の表示が既定の `status-level = "slow"` なので、途中の進み具合が記録に出ない。stderr の行ごとに `RemoteException` の行が入る (PowerShell 5.1 で native の stderr をパイプしたため)。
+- 得失 (2026-12-02 の 1 回の結果から):
+  - 得: メイン PC の全件の枠 (run-heavy の `test-lib-full` の錠、約 17 分) が空く。サブ PC での 1 回は、包みから結果まで約 25 分 (包み 0.5 分・受け渡し 1 分・展開 0.3 分・実行 23 分)。
+  - 失: ビルド (変更の後で数分〜13 分) はメイン PC のまま。サブ PC の Claude との往復 (依頼・結果の中継) が毎回要る。ソースの包みが毎回 1 GB 前後 (git 管理の分 約 600 MB のうち `htdocs` が約 300 MB)。ビルドした場所と同じ絶対パスに置く必要があるので、worktree ごとにサブ PC に置き場ができる。`test-lib-full` の成功の記録 (receipt) にはならない (環境の ID が違う)。上の 3 件をサブ PC で外すか直すまで、毎回「失敗 3 件」を読み分ける手間がある。
+- 続けて使うなら (提案、利用者の判断待ち):
+  - 対象を「統括が master への取り込みの後に流す全件」に絞る。master は `C:\home\mimageviewer` の固定の場所なので、サブ PC は同じ場所の写しを 1 つだけ持てばよい。vendor は変わったときだけ送り、ふだんは git 管理のファイルの差分 (robocopy の `/MIR`) だけを送る。
+  - scripts を 2 本にする: メイン PC の `scripts/subpc-test-pack.ps1` (run-heavy で archive、包み、commit と vendor のハッシュを書いた manifest) と、サブ PC の `scripts/subpc-test-run.ps1` (今回の `run-on-subpc.ps1` に上の不備の修正を入れる)。結果は `target/test-lib-full` の receipt とは別の「サブ PC の記録」として、commit・件数・失敗の一覧を残す。
+  - 落ちた 3 件は、テストの側で直す (1 は park の後も期限つきで待つ、2 はスレッド数をテストの中で固定する、3 は ffmpeg の CLI が無ければ「対象外」と分かる形にするか、vendor の DLL で作る)。新しい番号で扱う。
 - きっかけ: 12-02、複数のセッションの全件テスト (同時に 1 本の決まり) が順番待ちになり、ビルドやテストの待ち時間が長くなった。
 - 3 台の性能 (12-02 に各 PC で読むだけのコマンドで確認。観測者: メイン PC は統括、サブ PC・サブ PC2 は各 PC の Claude):
   - メイン PC: Core Ultra 9 285 (24 コア)・127 GB・RTX 4090。cargo-nextest 0.9.148 あり。
