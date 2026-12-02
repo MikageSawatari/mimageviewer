@@ -121,7 +121,7 @@ Assert-True ($portableResidentGuards.Count -eq 1) 'build-portable preserve-runti
 $portableGuard = $portableResidentGuards[0]
 Assert-True ($portableGuard.Clauses.Count -eq 3) 'build-portable process policy clauses are missing'
 Assert-True ($portableGuard.Clauses[1].Item1.Extent.Text -eq '$PreserveRuntime') 'build-portable preserve-runtime clause condition changed'
-Assert-True ($portableGuard.Clauses[2].Item1.Extent.Text -eq '-not $SmokeTestScript') 'build-portable default process-stop clause condition changed'
+Assert-True ($portableGuard.Clauses[2].Item1.Extent.Text -eq '-not $SmokeTestScript -and -not $DebugAssertions') 'build-portable default process-stop clause condition changed'
 $portableKeepRunningBody = $portableGuard.Clauses[0].Item2.Extent.Text
 $portablePreserveBody = $portableGuard.Clauses[1].Item2.Extent.Text
 $portableDefaultBody = $portableGuard.Clauses[2].Item2.Extent.Text

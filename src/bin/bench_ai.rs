@@ -1,4 +1,5 @@
 //! AI upscale benchmark: disjoint wall intervals and exact premultiplied output hashes.
+use mimageviewer::ai::trt_model_source::TrtModelSource;
 use mimageviewer::ai::upscale::UpscaleTimings;
 use mimageviewer::ai::{
     AiBackend, ModelKind, model_manager, runtime::AiRuntime, tensorrt_pack, upscale,
@@ -90,12 +91,18 @@ impl Synthetic {
     }
 }
 fn parse_model_path(value: &str) -> Result<(ModelKind, PathBuf), String> {
+    parse_named_path(value, "--model-path")
+}
+
+fn parse_named_path(value: &str, flag: &str) -> Result<(ModelKind, PathBuf), String> {
     let (name, path) = value
         .split_once('=')
-        .ok_or("--model-path expects MODEL=PATH")?;
+        .ok_or_else(|| format!("{flag} expects MODEL=PATH"))?;
     let kind = ModelKind::from_str(name).ok_or("Unknown explicit model kind")?;
     if !kind.is_mangajanai() || path.is_empty() {
-        return Err("--model-path requires a concrete MangaJaNai model and nonempty path".into());
+        return Err(format!(
+            "{flag} requires a concrete MangaJaNai model and nonempty path"
+        ));
     }
     Ok((kind, PathBuf::from(path)))
 }
@@ -125,10 +132,189 @@ mod mangajanai_tests {
             assert!(parse_model_path(value).is_err());
         }
     }
+
+    fn parse(raw: &[&str]) -> Result<Args, String> {
+        parse_args_from(raw.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn mangajanai_bench_engine_dirs_require_trt_and_explicit_models() {
+        let args = parse(&[
+            "--engine-dir",
+            "mangajanai_2x_1200p=C:\\cache=one",
+            "--engine-dir",
+            "mangajanai_4x_2048p=C:\\cache-two",
+            "--legacy-direct-trt",
+            "--backend",
+            "tensorrt",
+            "--ort-verbose",
+            "--model-path",
+            "mangajanai_2x_1200p=C:\\models\\2x.onnx",
+            "--model-path",
+            "mangajanai_4x_2048p=C:\\models\\4x.onnx",
+        ])
+        .unwrap();
+        assert!(args.ort_verbose);
+        assert!(args.legacy_direct_trt);
+        assert_eq!(args.engine_dirs.len(), 2);
+        assert_eq!(
+            args.engine_dirs[&ModelKind::UpscaleMangaJaNai2x1200p],
+            PathBuf::from("C:\\cache=one")
+        );
+        assert_eq!(args.models.len(), 2);
+        for raw in [
+            vec!["--engine-dir", "mangajanai_2x_1200p=cache"],
+            vec![
+                "--backend",
+                "tensorrt",
+                "--engine-dir",
+                "mangajanai_2x_1200p=cache",
+            ],
+            vec![
+                "--legacy-direct-trt",
+                "--engine-dir",
+                "mangajanai_2x_1200p=cache",
+            ],
+            vec![
+                "--legacy-direct-trt",
+                "--backend",
+                "tensorrt",
+                "--engine-dir",
+                "mangajanai_2x_1200p=cache",
+            ],
+            vec!["--engine-dir"],
+            vec!["--model-path", "--ort-verbose"],
+        ] {
+            assert!(parse(&raw).is_err(), "{raw:?}");
+        }
+        for value in [
+            "mangajanai_2x_1200p",
+            "mangajanai_2x_1200p=",
+            "unknown=cache",
+            "realesrgan_anime6b=cache",
+        ] {
+            assert!(parse_named_path(value, "--engine-dir").is_err());
+        }
+    }
+
+    #[test]
+    fn mangajanai_bench_duplicate_engine_dir_is_rejected() {
+        assert!(
+            parse(&[
+                "--backend",
+                "tensorrt",
+                "--legacy-direct-trt",
+                "--model-path",
+                "mangajanai_2x_1200p=model.onnx",
+                "--engine-dir",
+                "mangajanai_2x_1200p=one",
+                "--engine-dir",
+                "mangajanai_2x_1200p=two",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn mangajanai_worker_bench_requires_an_engine_dir_for_every_selected_model() {
+        let raw = [
+            "--backend",
+            "tensorrt",
+            "--model-path",
+            "mangajanai_2x_1200p=2x.onnx",
+            "--model-path",
+            "mangajanai_4x_2048p=4x.onnx",
+            "--engine-dir",
+            "mangajanai_2x_1200p=engines",
+        ];
+        assert!(
+            parse(&raw)
+                .unwrap_err()
+                .contains("--engine-dir mangajanai_4x_2048p=DIR")
+        );
+        let mut complete = raw.to_vec();
+        complete.extend(["--engine-dir", "mangajanai_4x_2048p=engines"]);
+        let args = parse(&complete).unwrap();
+        assert!(!args.legacy_direct_trt);
+        assert_eq!(args.engine_dirs.len(), 2);
+        for backend in ["directml", "cpu"] {
+            assert!(
+                parse(&[
+                    "--backend",
+                    backend,
+                    "--model-path",
+                    "mangajanai_2x_1200p=model.onnx"
+                ])
+                .is_ok()
+            );
+            assert!(
+                parse(&[
+                    "--backend",
+                    backend,
+                    "--model-path",
+                    "mangajanai_2x_1200p=model.onnx",
+                    "--engine-dir",
+                    "mangajanai_2x_1200p=engines"
+                ])
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn mangajanai_bench_old_arguments_keep_defaults_and_optional_diagnostics() {
+        let defaults = parse(&[]).unwrap();
+        assert_eq!(defaults.runs, 3);
+        assert_eq!(defaults.warmup, 1);
+        assert_eq!(defaults.backend, AiBackend::DirectMl);
+        assert_eq!(defaults.models.len(), 2);
+        assert!(defaults.engine_dirs.is_empty());
+        assert!(!defaults.ort_verbose);
+        let args = parse(&[
+            "--backend",
+            "tensorrt",
+            "--legacy-direct-trt",
+            "--ort-verbose",
+            "--model-path",
+            "mangajanai_2x_1200p=model.onnx",
+            "--synthetic",
+            "16x32:alpha",
+            "--runs",
+            "2",
+            "--warmup",
+            "0",
+            "--tile-size",
+            "192,256",
+            "--data-dir",
+            "isolated",
+            "--json",
+            "bench.json",
+            "--target-max-dim",
+            "2048",
+            "--save-output",
+            "output",
+        ])
+        .unwrap();
+        assert!(args.engine_dirs.is_empty());
+        assert_eq!(args.tile_sizes, [192, 256]);
+        assert_eq!(args.runs, 2);
+        assert_eq!(args.warmup, 0);
+        assert_eq!(
+            args.synthetic[0],
+            Synthetic {
+                width: 16,
+                height: 32,
+                alpha: true
+            }
+        );
+        assert_eq!(args.json_output, Some(PathBuf::from("bench.json")));
+    }
 }
 
+#[derive(Debug)]
 struct Args {
     model_paths: HashMap<ModelKind, PathBuf>,
+    engine_dirs: HashMap<ModelKind, PathBuf>,
     images: Vec<PathBuf>,
     synthetic: Vec<Synthetic>,
     models: Vec<(&'static str, ModelKind)>,
@@ -141,10 +327,24 @@ struct Args {
     data_dir: Option<PathBuf>,
     target_max_dim: Option<u32>,
     legacy_direct_trt: bool,
+    ort_verbose: bool,
 }
 fn parse_args() -> Args {
+    let raw: Vec<_> = std::env::args().skip(1).collect();
+    if raw.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print_help();
+        std::process::exit(0);
+    }
+    parse_args_from(raw).unwrap_or_else(|error| {
+        eprintln!("ERROR: {error}");
+        std::process::exit(1);
+    })
+}
+
+fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
         model_paths: HashMap::new(),
+        engine_dirs: HashMap::new(),
         images: Vec::new(),
         synthetic: Vec::new(),
         models: Vec::new(),
@@ -157,73 +357,91 @@ fn parse_args() -> Args {
         data_dir: None,
         target_max_dim: None,
         legacy_direct_trt: false,
+        ort_verbose: false,
     };
-    let mut raw = std::env::args().skip(1);
+    let mut raw = raw.into_iter();
     while let Some(arg) = raw.next() {
-        if arg == "--help" || arg == "-h" {
-            print_help();
-            std::process::exit(0);
-        }
         if arg == "--legacy-direct-trt" {
             args.legacy_direct_trt = true;
             continue;
         }
+        if arg == "--ort-verbose" {
+            args.ort_verbose = true;
+            continue;
+        }
         let value = raw
             .next()
-            .unwrap_or_else(|| panic!("{arg} requires a value"));
+            .ok_or_else(|| format!("{arg} requires a value"))?;
+        if value.starts_with("--") {
+            return Err(format!("{arg} requires a value"));
+        }
         match arg.as_str() {
             "--image" => args.images.push(value.into()),
-            "--synthetic" => args
-                .synthetic
-                .push(Synthetic::parse(&value).unwrap_or_else(|e| panic!("{e}"))),
+            "--synthetic" => args.synthetic.push(Synthetic::parse(&value)?),
             "--models" => {
                 for name in value.split(',').map(str::trim) {
                     let model = ModelKind::from_str(name)
-                        .unwrap_or_else(|| panic!("unknown model: {name}"));
+                        .ok_or_else(|| format!("unknown model: {name}"))?;
                     args.models.push((model.as_str(), model));
                 }
             }
             "--model-path" => {
-                let (kind, path) = parse_model_path(&value).unwrap_or_else(|e| panic!("{e}"));
+                let (kind, path) = parse_model_path(&value)?;
                 args.model_paths.insert(kind, path);
                 if !args.models.iter().any(|(_, model)| *model == kind) {
                     args.models.push((kind.as_str(), kind));
                 }
             }
-            "--runs" => args.runs = value.parse().expect("--runs expects integer"),
-            "--warmup" => args.warmup = value.parse().expect("--warmup expects integer"),
+            "--engine-dir" => {
+                let (kind, path) = parse_named_path(&value, "--engine-dir")?;
+                if args.engine_dirs.insert(kind, path).is_some() {
+                    return Err(format!("Repeated --engine-dir for {}", kind.as_str()));
+                }
+            }
+            "--runs" => args.runs = value.parse().map_err(|_| "--runs expects integer")?,
+            "--warmup" => args.warmup = value.parse().map_err(|_| "--warmup expects integer")?,
             "--tile-size" => {
                 for size in value.split(',') {
                     let size = size
                         .trim()
                         .parse()
-                        .expect("--tile-size expects comma-separated integers");
-                    assert!(size > 0, "tile size must be positive");
+                        .map_err(|_| "--tile-size expects comma-separated integers")?;
+                    if size == 0 {
+                        return Err("tile size must be positive".into());
+                    }
                     args.tile_sizes.push(size);
                 }
             }
             "--save-output" => args.save_output = Some(value.into()),
             "--backend" => {
                 args.backend = AiBackend::from_str(&value)
-                    .unwrap_or_else(|| panic!("unknown backend: {value}"))
+                    .ok_or_else(|| format!("unknown backend: {value}"))?
             }
             "--json" => args.json_output = Some(value.into()),
             "--data-dir" => {
-                assert!(
-                    args.data_dir.is_none(),
-                    "--data-dir may be specified only once"
-                );
+                if args.data_dir.is_some() {
+                    return Err("--data-dir may be specified only once".into());
+                }
                 args.data_dir = Some(value.into());
             }
             "--target-max-dim" => {
-                let size = value.parse().expect("--target-max-dim expects integer");
-                assert!(size > 0, "target max dimension must be positive");
+                let size = value
+                    .parse()
+                    .map_err(|_| "--target-max-dim expects integer")?;
+                if size == 0 {
+                    return Err("target max dimension must be positive".into());
+                }
                 args.target_max_dim = Some(size);
             }
-            _ => panic!("unknown arg: {arg}"),
+            _ => return Err(format!("unknown arg: {arg}")),
         }
     }
-    assert!(args.runs > 0, "--runs must be positive");
+    if args.runs == 0 {
+        return Err("--runs must be positive".into());
+    }
+    if !args.engine_dirs.is_empty() && args.backend != AiBackend::TensorRt {
+        return Err("--engine-dir requires --backend tensorrt".into());
+    }
     if args.images.is_empty() && args.synthetic.is_empty() {
         args.images = DEFAULT_IMAGES.iter().map(PathBuf::from).collect();
     }
@@ -235,14 +453,35 @@ fn parse_args() -> Args {
     }
     for (_, kind) in &args.models {
         if kind.is_mangajanai() && !args.model_paths.contains_key(kind) {
-            panic!("MangaJaNai requires --model-path {}=PATH", kind.as_str());
+            return Err(format!(
+                "MangaJaNai requires --model-path {}=PATH",
+                kind.as_str()
+            ));
+        }
+        if kind.is_mangajanai()
+            && args.backend == AiBackend::TensorRt
+            && !args.legacy_direct_trt
+            && !args.engine_dirs.contains_key(kind)
+        {
+            return Err(format!(
+                "MangaJaNai worker benchmark requires --engine-dir {}=DIR",
+                kind.as_str()
+            ));
         }
     }
-    args
+    for kind in args.engine_dirs.keys() {
+        if !args.models.iter().any(|(_, model)| model == kind) {
+            return Err(format!(
+                "--engine-dir model {} is not selected; supply --model-path",
+                kind.as_str()
+            ));
+        }
+    }
+    Ok(args)
 }
 fn print_help() {
     println!(
-        "bench_ai [OPTIONS]\n\n  --image PATH             Input image (repeatable)\n  --synthetic WxH[:alpha]   Fixed-seed gradient/noise input (repeatable)\n  --models a,b,c           Model names\n  --model-path MODEL=PATH  MangaJaNai concrete model and explicit ONNX path (repeatable)\n  --backend NAME           directml (default), tensorrt, cpu\n  --data-dir DIR           Models/pack/engines/logs; passed to worker\n  --warmup N               Warmup calls [default: 1]\n  --runs N                 Measured calls [default: 3]\n  --tile-size a,b,c         Positive tile-size sweep\n  --target-max-dim N       Use the capped production output route\n  --save-output DIR        Save final PNG (premultiplied diagnostic only)\n  --json PATH              Environment, per-run timings and hashes\n  --legacy-direct-trt      Diagnostic in-process TRT, no worker\n  --help, -h               Show help"
+        "bench_ai [OPTIONS]\n\n  --image PATH             Input image (repeatable)\n  --synthetic WxH[:alpha]   Fixed-seed gradient/noise input (repeatable)\n  --models a,b,c           Model names\n  --model-path MODEL=PATH  MangaJaNai concrete model and explicit ONNX path (repeatable)\n  --engine-dir MODEL=DIR   MangaJaNai cache (repeatable; requires --backend tensorrt; mandatory for MangaJaNai worker)\n  --ort-verbose            In-process ORT verbose diagnostics on stderr\n  --backend NAME           directml (default), tensorrt, cpu\n  --data-dir DIR           Models/pack/engines/logs; passed to worker\n  --warmup N               Warmup calls [default: 1]\n  --runs N                 Measured calls [default: 3]\n  --tile-size a,b,c         Positive tile-size sweep\n  --target-max-dim N       Use the capped production output route\n  --save-output DIR        Save final PNG (premultiplied diagnostic only)\n  --json PATH              Environment, per-run timings and hashes\n  --legacy-direct-trt      Diagnostic in-process TRT, no worker\n  --help, -h               Show help"
     );
 }
 struct LoggingShutdown;
@@ -360,8 +599,35 @@ fn call_upscale(
     cancel: &Arc<AtomicBool>,
     tile: Option<u32>,
     max_dim: Option<u32>,
+    source: Option<&TrtModelSource>,
+    legacy_engine_dir: Option<&Path>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), mimageviewer::ai::AiError> {
-    let model = upscale::PreparedModel::prepare(runtime, model, model_path.to_path_buf(), cancel)?;
+    let model = if let Some(engine_dir) = legacy_engine_dir {
+        upscale::PreparedModel::prepare_with(
+            model,
+            model_path.to_path_buf(),
+            cancel,
+            || runtime.trt_route_or_begin(model, source, cancel),
+            |path| {
+                // Every run uses the same immutable explicit-path mappings.
+                // Re-acquire the cached diagnostic session and keep its lease.
+                if runtime.is_loaded(model) {
+                    runtime.acquire_model(model, path)
+                } else {
+                    runtime.acquire_model_with_trt_engine_dir(model, path, engine_dir)
+                }
+                .map(Some)
+            },
+        )?
+    } else {
+        upscale::PreparedModel::prepare_with_source(
+            runtime,
+            model,
+            model_path.to_path_buf(),
+            source,
+            cancel,
+        )?
+    };
     match max_dim {
         Some(max_dim) => {
             upscale::upscale_with_timings_to_max_dim(runtime, model, image, cancel, tile, max_dim)
@@ -372,6 +638,30 @@ fn call_upscale(
 fn main() {
     // Publish the resolved directory before logger, model extraction, or runtime access.
     let args = parse_args();
+    // Diagnostic sources use only the explicit files; no GUI add-on state is read.
+    // The legacy route deliberately has no worker source and keeps in-process TRT.
+    let mut trt_sources = HashMap::new();
+    if args.backend == AiBackend::TensorRt && !args.legacy_direct_trt {
+        for (_, kind) in &args.models {
+            if kind.is_mangajanai() {
+                let source = TrtModelSource::for_worker_diagnostic(
+                    *kind,
+                    args.model_paths[kind].clone(),
+                    args.engine_dirs[kind].clone(),
+                )
+                .unwrap_or_else(|error| {
+                    eprintln!("ERROR: {}: {error}", kind.as_str());
+                    std::process::exit(1);
+                });
+                trt_sources.insert(*kind, source);
+            }
+        }
+    }
+    if args.ort_verbose {
+        mimageviewer::ai::runtime::enable_ort_verbose_logging()
+            .expect("enable ORT verbose logging");
+        eprintln!("ORT verbose diagnostics for the in-process runtime are written to stderr");
+    }
     mimageviewer::data_dir::init();
     let parent_data_dir = mimageviewer::data_dir::get();
     std::fs::create_dir_all(&parent_data_dir).expect("create data dir");
@@ -542,6 +832,11 @@ fn main() {
                         &cancel,
                         tile,
                         args.target_max_dim,
+                        trt_sources.get(model),
+                        args.engine_dirs
+                            .get(model)
+                            .filter(|_| args.legacy_direct_trt)
+                            .map(PathBuf::as_path),
                     ) {
                         Ok((output, timings)) => {
                             let caller_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -576,6 +871,11 @@ fn main() {
                             &cancel,
                             tile,
                             args.target_max_dim,
+                            trt_sources.get(model),
+                            args.engine_dirs
+                                .get(model)
+                                .filter(|_| args.legacy_direct_trt)
+                                .map(PathBuf::as_path),
                         );
                         // End the caller clock before hashing, serialization, or result destruction.
                         let caller_ms = t0.elapsed().as_secs_f64() * 1000.0;

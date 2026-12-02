@@ -50,6 +50,7 @@ foreach ($name in $variables) {
 }
 $env:CARGO_HOME = 'cargo-home'
 $script:cases = 0
+$DebugAssertions = $false
 Push-Location $fakeRepo
 try {
     foreach ($scriptName in @('build-dev.ps1', 'build-release.ps1', 'build-dist.ps1', 'build-portable.ps1')) {

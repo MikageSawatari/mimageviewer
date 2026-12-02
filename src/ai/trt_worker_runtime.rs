@@ -19,8 +19,10 @@
 
 use std::io::{BufRead, BufReader, Write};
 
+use super::trt_model_source::{LoadedTrtSources, TrtModelSource};
 use super::trt_worker_proto::{TRT_INFER_WORKER_ARG, WorkerCmd, WorkerInferBreakdown, WorkerResp};
 use super::{AiBackend, ModelKind};
+use std::path::PathBuf;
 
 /// 子プロセス側のエントリ。`main.rs` から `--tensorrt-infer-worker` 引数で
 /// 呼ばれたときに実行される。`!` (never) を返す = 関数内で `std::process::exit`。
@@ -85,6 +87,7 @@ pub fn run_infer_worker() -> ! {
     crate::logger::log("[TRT-worker] 初期化完了、コマンド待機開始".to_string());
 
     let mm = super::model_manager::ModelManager::new();
+    let mut loaded_sources = LoadedTrtSources::default();
 
     // 永続共有メモリのキャッシュ。Infer cmd で渡される shm 名が同じなら
     // 開き直さない (親側も pool 起動時の 1 回だけ create するので名前は固定)。
@@ -117,18 +120,47 @@ pub fn run_infer_worker() -> ! {
         };
 
         match cmd {
-            WorkerCmd::LoadModel { kind } => {
-                let resp = handle_load_model(&runtime, &mm, &kind);
+            WorkerCmd::LoadModel {
+                kind,
+                onnx_path,
+                engine_dir,
+            } => {
+                let resp = handle_load_model(
+                    &runtime,
+                    &mm,
+                    &mut loaded_sources,
+                    &kind,
+                    onnx_path,
+                    engine_dir,
+                );
                 emit_resp(&resp);
             }
             WorkerCmd::Infer {
                 kind,
+                onnx_path,
+                engine_dir,
                 input_shm,
                 input_bytes,
                 input_shape,
                 output_shm,
                 output_capacity,
             } => {
+                // The parent cache only avoids redundant LoadModel IPC. The worker
+                // owns live sessions and rechecks this identity after every eviction.
+                let _model_lease = match prepare_worker_model(
+                    &runtime,
+                    &mm,
+                    &mut loaded_sources,
+                    &kind,
+                    onnx_path,
+                    engine_dir,
+                ) {
+                    Ok((lease, _)) => lease,
+                    Err(error) => {
+                        emit_resp(&WorkerResp::err(error));
+                        continue;
+                    }
+                };
                 #[cfg(windows)]
                 let resp = handle_infer(
                     &runtime,
@@ -270,11 +302,7 @@ fn handle_infer(
         Ok(a) => a,
         Err(e) => return WorkerResp::err(format!("ndarray reshape: {e}")),
     };
-    let tensor = match ort::value::Tensor::from_array(array) {
-        Ok(t) => t,
-        Err(e) => return WorkerResp::err(format!("Tensor::from_array: {e}")),
-    };
-    let tensor_build_ms = t_phase.elapsed().as_secs_f64() * 1000.0;
+    let mut tensor_build_ms = t_phase.elapsed().as_secs_f64() * 1000.0;
 
     // ── 計装 phase 3+4: session.run() (純粋) + extract + 出力 shm 書き込み ──
     // closure 内では session.run のみを別個に計測し、extract+write は外で計測する
@@ -292,66 +320,69 @@ fn handle_infer(
     let t_total = std::time::Instant::now();
     let out_shm_slot = &mut shm_cache.out_shm;
     let mut session_run_ms_inner: f64 = 0.0;
-    let result: Result<Vec<i64>, super::AiError> = runtime.with_session(kind, |session| {
-        // phase 3: pure session.run() 計測 (オプションで連続 N 回)
-        let t_run = std::time::Instant::now();
-        let mut consec_times: Vec<f64> = Vec::with_capacity(bench_loop_n);
-        // 最初の N-1 回は出力をすぐ drop して計測のみ (借用衝突回避)
-        for _ in 0..bench_loop_n.saturating_sub(1) {
+    let mut tensor_conversion_ms: f64 = 0.0;
+    let result: Result<Vec<i64>, super::AiError> =
+        runtime.with_typed_session(kind, |session, element_type| {
+            let t_tensor = std::time::Instant::now();
+            let tensor = super::upscale::tile_input_tensor(array, element_type)?;
+            tensor_conversion_ms = t_tensor.elapsed().as_secs_f64() * 1000.0;
+            tensor_build_ms += tensor_conversion_ms;
+            // phase 3: pure session.run() 計測 (オプションで連続 N 回)
+            let t_run = std::time::Instant::now();
+            let mut consec_times: Vec<f64> = Vec::with_capacity(bench_loop_n);
+            // 最初の N-1 回は出力をすぐ drop して計測のみ (借用衝突回避)
+            for _ in 0..bench_loop_n.saturating_sub(1) {
+                let t_one = std::time::Instant::now();
+                let _outputs = session
+                    .run(ort::inputs![tensor.view()])
+                    .map_err(|e| super::AiError::Ort(format!("session.run: {e}")))?;
+                consec_times.push(t_one.elapsed().as_secs_f64() * 1000.0);
+                // _outputs はこのスコープで drop
+            }
+            // 最後の 1 回 (loop_n=1 の場合は唯一の) — 出力を保持
             let t_one = std::time::Instant::now();
-            let _outputs = session
+            let outputs = session
                 .run(ort::inputs![tensor.view()])
                 .map_err(|e| super::AiError::Ort(format!("session.run: {e}")))?;
             consec_times.push(t_one.elapsed().as_secs_f64() * 1000.0);
-            // _outputs はこのスコープで drop
-        }
-        // 最後の 1 回 (loop_n=1 の場合は唯一の) — 出力を保持
-        let t_one = std::time::Instant::now();
-        let outputs = session
-            .run(ort::inputs![tensor.view()])
-            .map_err(|e| super::AiError::Ort(format!("session.run: {e}")))?;
-        consec_times.push(t_one.elapsed().as_secs_f64() * 1000.0);
-        session_run_ms_inner = t_run.elapsed().as_secs_f64() * 1000.0;
-        if bench_loop_n > 1 {
-            crate::logger::log(format!(
-                "[TRT-worker] consecutive session.run times (n={}): {:?}",
-                bench_loop_n, consec_times
-            ));
-        }
+            session_run_ms_inner = t_run.elapsed().as_secs_f64() * 1000.0;
+            if bench_loop_n > 1 {
+                crate::logger::log(format!(
+                    "[TRT-worker] consecutive session.run times (n={}): {:?}",
+                    bench_loop_n, consec_times
+                ));
+            }
 
-        // phase 4: extract + shm write
-        let (shape, raw) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| super::AiError::Ort(format!("extract_tensor: {e}")))?;
+            // phase 4: extract + shm write
+            let (output_shape, raw) = super::upscale::tile_output_tensor(&outputs[0])?;
+            let total_count: i64 = output_shape.iter().product();
+            let total_bytes = total_count as usize * 4;
 
-        let output_shape: Vec<i64> = shape.iter().copied().collect();
-        let total_count: i64 = output_shape.iter().product();
-        let total_bytes = total_count as usize * 4;
+            if total_bytes > output_capacity {
+                return Err(super::AiError::Ort(format!(
+                    "output too large: needed {total_bytes} bytes, shm capacity {output_capacity}"
+                )));
+            }
+            if raw.len() < total_count as usize {
+                return Err(super::AiError::Ort(format!(
+                    "output tensor shorter than expected: {} < {}",
+                    raw.len(),
+                    total_count
+                )));
+            }
 
-        if total_bytes > output_capacity {
-            return Err(super::AiError::Ort(format!(
-                "output too large: needed {total_bytes} bytes, shm capacity {output_capacity}"
-            )));
-        }
-        if raw.len() < total_count as usize {
-            return Err(super::AiError::Ort(format!(
-                "output tensor shorter than expected: {} < {}",
-                raw.len(),
-                total_count
-            )));
-        }
-
-        let raw_bytes: &[u8] =
-            unsafe { std::slice::from_raw_parts(raw.as_ptr() as *const u8, total_bytes) };
-        let out_shm = ShmCache::get_or_open(out_shm_slot, output_shm, output_capacity)
-            .map_err(|e| super::AiError::Ort(format!("get_or_open output shm: {e}")))?;
-        out_shm.write(raw_bytes);
-        Ok(output_shape)
-    });
+            let raw_bytes: &[u8] =
+                unsafe { std::slice::from_raw_parts(raw.as_ptr() as *const u8, total_bytes) };
+            let out_shm = ShmCache::get_or_open(out_shm_slot, output_shm, output_capacity)
+                .map_err(|e| super::AiError::Ort(format!("get_or_open output shm: {e}")))?;
+            out_shm.write(raw_bytes);
+            Ok(output_shape)
+        });
 
     let total_with_session_ms = t_total.elapsed().as_secs_f64() * 1000.0;
     // extract + shm write の時間 = with_session 全体 - 純粋 session_run 時間
-    let extract_and_write_ms = (total_with_session_ms - session_run_ms_inner).max(0.0);
+    let extract_and_write_ms =
+        (total_with_session_ms - session_run_ms_inner - tensor_conversion_ms).max(0.0);
 
     match result {
         Ok(shape) => {
@@ -386,35 +417,100 @@ fn handle_infer(
     WorkerResp::err("Infer は Windows 専用 (共有メモリ依存)".to_string())
 }
 
+fn worker_model_source(
+    kind_str: &str,
+    onnx_path: Option<PathBuf>,
+    engine_dir: Option<PathBuf>,
+) -> Result<TrtModelSource, String> {
+    let kind =
+        ModelKind::from_str(kind_str).ok_or_else(|| format!("unknown model_kind: {kind_str}"))?;
+    if kind.is_mangajanai() {
+        let (Some(onnx_path), Some(engine_dir)) = (onnx_path, engine_dir) else {
+            return Err("MangaJaNai requires validated ONNX and engine paths".to_owned());
+        };
+        TrtModelSource::for_worker_diagnostic(kind, onnx_path, engine_dir)
+    } else if super::trt_worker_lifecycle::model_uses_trt_worker(kind)
+        && onnx_path.is_none()
+        && engine_dir.is_none()
+    {
+        Ok(TrtModelSource::Builtin(kind))
+    } else {
+        Err("TensorRT worker model/source is not supported".to_owned())
+    }
+}
+
 fn handle_load_model(
     runtime: &super::runtime::AiRuntime,
     mm: &super::model_manager::ModelManager,
+    loaded_sources: &mut LoadedTrtSources,
     kind_str: &str,
+    onnx_path: Option<PathBuf>,
+    engine_dir: Option<PathBuf>,
 ) -> WorkerResp {
-    let Some(kind) = ModelKind::from_str(kind_str) else {
-        return WorkerResp::err(format!("unknown model_kind: {kind_str}"));
-    };
-    if kind.is_mangajanai() {
-        return WorkerResp::err(format!(
-            "model is not supported by TensorRT worker: {kind_str}"
-        ));
+    match prepare_worker_model(runtime, mm, loaded_sources, kind_str, onnx_path, engine_dir) {
+        Ok((_lease, elapsed_ms)) => WorkerResp::ok_simple(elapsed_ms),
+        Err(error) => WorkerResp::err(error),
     }
-    let model_path = match mm.model_path(kind) {
-        Some(p) => p,
-        None => {
-            return WorkerResp::err(format!("model file not found for {kind:?}"));
-        }
-    };
+}
 
-    let t0 = std::time::Instant::now();
-    if let Err(e) = runtime.load_model(kind, &model_path) {
-        return WorkerResp::err(format!("load_model failed: {e}"));
-    }
-    let elapsed_ms = t0.elapsed().as_millis() as u64;
-    crate::logger::log(format!(
-        "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
-    ));
-    WorkerResp::ok_simple(elapsed_ms)
+/// One serial worker command owns one pin. LoadModel releases it on return;
+/// Infer retains it until shared-memory output and the response are complete.
+fn prepare_worker_model(
+    runtime: &super::runtime::AiRuntime,
+    mm: &super::model_manager::ModelManager,
+    loaded_sources: &mut LoadedTrtSources,
+    kind_str: &str,
+    onnx_path: Option<PathBuf>,
+    engine_dir: Option<PathBuf>,
+) -> Result<(super::runtime::ModelLease, u64), String> {
+    let kind =
+        ModelKind::from_str(kind_str).ok_or_else(|| format!("unknown model_kind: {kind_str}"))?;
+    let source = if kind.is_mangajanai() {
+        let (Some(onnx_path), Some(engine_dir)) = (onnx_path, engine_dir) else {
+            return Err("MangaJaNai requires validated ONNX and engine paths".to_owned());
+        };
+        TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path,
+            engine_dir,
+        }
+    } else {
+        worker_model_source(kind_str, onnx_path, engine_dir)?
+    };
+    loaded_sources.acquire_with(
+        &source,
+        || runtime.is_loaded(kind),
+        || {
+            // Validate only when creating/replacing the session, not on each tile.
+            let (onnx_path, engine_dir) = source.worker_paths();
+            let validated = worker_model_source(kind_str, onnx_path, engine_dir)?;
+            runtime.unload_model(kind);
+            let t0 = std::time::Instant::now();
+            let lease = match &validated {
+                TrtModelSource::MangaJaNai {
+                    onnx_path,
+                    engine_dir,
+                    ..
+                } => runtime.acquire_model_with_trt_engine_dir(kind, onnx_path, engine_dir),
+                TrtModelSource::Builtin(_) => match mm.model_path(kind) {
+                    Some(path) => runtime.acquire_model(kind, &path),
+                    None => return Err(format!("model file not found for {kind:?}")),
+                },
+            }
+            .map_err(|error| format!("load_model failed: {error}"))?;
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            crate::logger::log(format!(
+                "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
+            ));
+            Ok((lease, elapsed_ms))
+        },
+        || {
+            runtime
+                .acquire_loaded_model(kind)
+                .map(|lease| (lease, 0))
+                .map_err(|error| format!("acquire loaded model failed: {error}"))
+        },
+    )
 }
 
 /// レスポンスを stdout に行単位 JSON で書く。flush も毎回。
@@ -437,24 +533,162 @@ mod mangajanai_tests {
     use super::*;
 
     #[test]
-    fn mangajanai_load_model_rejects_before_model_resolution_or_runtime_use() {
-        let runtime = super::super::runtime::AiRuntime::empty_for_test();
-        let manager = super::super::model_manager::ModelManager::new();
+    fn worker_948_worker_source_cache_requires_full_identity_and_a_live_session() {
+        let kind = crate::mangajanai_addon::MODELS[0].kind;
+        let source_a = TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: "admission-a/model.onnx".into(),
+            engine_dir: "admission-a/engines".into(),
+        };
+        for source_b in [
+            TrtModelSource::Builtin(kind),
+            TrtModelSource::MangaJaNai {
+                kind,
+                onnx_path: "admission-b/model.onnx".into(),
+                engine_dir: "admission-a/engines".into(),
+            },
+            TrtModelSource::MangaJaNai {
+                kind,
+                onnx_path: "admission-a/model.onnx".into(),
+                engine_dir: "admission-b/engines".into(),
+            },
+        ] {
+            let mut loaded = LoadedTrtSources::default();
+            for source in [&source_a, &source_b, &source_a] {
+                assert_eq!(
+                    loaded.load_if_needed(
+                        source,
+                        || panic!("a different source cannot reuse the runtime session"),
+                        || Ok::<_, ()>(23)
+                    ),
+                    Ok(Some(23))
+                );
+                assert_eq!(
+                    loaded.load_if_needed(
+                        source,
+                        || true,
+                        || -> Result<u64, ()> {
+                            panic!("same source and live session must be a cache hit")
+                        }
+                    ),
+                    Ok(None)
+                );
+                assert_eq!(
+                    loaded.load_if_needed(source, || false, || Ok::<_, ()>(29)),
+                    Ok(Some(29)),
+                    "runtime.is_loaded=false must force reload even for the same source"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn worker_948_worker_source_cache_failed_load_leaves_neither_old_nor_new_identity() {
+        let kind = crate::mangajanai_addon::MODELS[0].kind;
+        let other_kind = crate::mangajanai_addon::MODELS[1].kind;
+        let source_a = TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: "model.onnx".into(),
+            engine_dir: "engines-a".into(),
+        };
+        let source_b = TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: "model.onnx".into(),
+            engine_dir: "engines-b".into(),
+        };
+        let other = TrtModelSource::MangaJaNai {
+            kind: other_kind,
+            onnx_path: "model.onnx".into(),
+            engine_dir: "engines-a".into(),
+        };
+        for failed in [&source_a, &source_b] {
+            for retried in [&source_a, &source_b] {
+                let mut loaded = LoadedTrtSources::default();
+                for source in [&source_a, &other] {
+                    assert_eq!(
+                        loaded.load_if_needed(source, || true, || Ok::<_, &str>(())),
+                        Ok(Some(()))
+                    );
+                }
+                assert_eq!(
+                    loaded.load_if_needed(failed, || false, || Err::<(), _>("runtime load failed")),
+                    Err("runtime load failed")
+                );
+                assert_eq!(
+                    loaded.load_if_needed(
+                        &other,
+                        || true,
+                        || -> Result<(), &str> {
+                            panic!("unload/load failure must not affect another kind")
+                        }
+                    ),
+                    Ok(None)
+                );
+                assert_eq!(
+                    loaded.load_if_needed(retried, || true, || Ok::<_, &str>(())),
+                    Ok(Some(())),
+                    "neither old nor failed identity may survive a failed load"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn worker_948_pathless_and_partial_manga_reject_before_runtime_or_model_resolution() {
         for entry in crate::mangajanai_addon::MODELS {
-            let response = handle_load_model(&runtime, &manager, entry.kind.as_str());
-            assert!(!response.ok);
+            assert!(worker_model_source(entry.kind.as_str(), None, None).is_err());
             assert!(
-                response
-                    .error
-                    .unwrap()
-                    .contains("not supported by TensorRT worker")
+                worker_model_source(
+                    entry.kind.as_str(),
+                    Some(PathBuf::from(entry.filename)),
+                    None
+                )
+                .is_err()
             );
-            assert!(!runtime.is_loaded(entry.kind));
+            assert!(
+                worker_model_source(entry.kind.as_str(), None, Some(PathBuf::from("engines")))
+                    .is_err()
+            );
         }
         for kind in super::super::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS {
-            // Preserve the accepted names and routing contract of all five models.
-            assert_eq!(ModelKind::from_str(kind.as_str()), Some(kind));
-            assert!(!kind.is_mangajanai());
+            assert_eq!(
+                worker_model_source(kind.as_str(), None, None).unwrap(),
+                TrtModelSource::Builtin(kind)
+            );
+            assert!(
+                worker_model_source(kind.as_str(), Some(PathBuf::from("override.onnx")), None)
+                    .is_err()
+            );
+            assert!(
+                worker_model_source(kind.as_str(), None, Some(PathBuf::from("engines"))).is_err()
+            );
+        }
+        assert!(worker_model_source(ModelKind::InpaintMiGan.as_str(), None, None).is_err());
+    }
+
+    #[test]
+    fn worker_948_explicit_manga_source_keeps_onnx_and_engine_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        for entry in crate::mangajanai_addon::MODELS {
+            let engine = crate::mangajanai_trt_addon::engine_entry(entry.kind).unwrap();
+            let onnx = temp.path().join(entry.filename);
+            std::fs::write(&onnx, b"onnx").unwrap();
+            std::fs::write(temp.path().join(engine.engine_filename), b"engine").unwrap();
+            std::fs::write(temp.path().join(engine.profile_filename), b"profile").unwrap();
+            let source = worker_model_source(
+                entry.kind.as_str(),
+                Some(onnx.clone()),
+                Some(temp.path().to_owned()),
+            )
+            .unwrap();
+            assert_eq!(
+                source,
+                TrtModelSource::MangaJaNai {
+                    kind: entry.kind,
+                    onnx_path: onnx.canonicalize().unwrap(),
+                    engine_dir: temp.path().canonicalize().unwrap()
+                }
+            );
         }
     }
 }

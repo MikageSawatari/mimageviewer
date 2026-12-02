@@ -5693,7 +5693,7 @@ impl ContainerEngine {
             .ok_or_else(|| {
                 RemoteAiRunError::Failed("address does not identify an image page".to_owned())
             })?;
-            let manga_snapshot = if prepared.params.manga_overlay().is_some()
+            let manga_admitted = if prepared.params.manga_overlay().is_some()
                 && prepared.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled {
                 let source = self.session.as_ref().and_then(|session| session.ai_bridge())
                     .map(|bridge| bridge.manga_source)
@@ -5702,9 +5702,10 @@ impl ContainerEngine {
                 Some(source.admit(&prepared.params, prepared.settings.ai_feature_mode, cancel)
                     .ok_or_else(|| RemoteAiRunError::Failed("AI job was cancelled".to_owned()))?)
             } else { None };
-            let selection_snapshot = manga_snapshot.clone().unwrap_or_else(|| Arc::new(
+            let manga_snapshot = manga_admitted.as_ref().map(|admitted| admitted.models.clone());
+            let selection_snapshot = manga_admitted.unwrap_or_else(|| Arc::new(
                 crate::mangajanai_addon::Snapshot { generation: 0, state: crate::mangajanai_addon::InstallationState::Missing }
-            ));
+            ).into());
             let (source, decoded_source_dims) = if let Some(spec) = raw_spec {
                 let developed = raw_pins.get(&spec.identity).expect("admitted RAW is pinned");
                 let dims = [developed.image.width() as usize, developed.image.height() as usize];
@@ -9371,7 +9372,7 @@ fn remote_ai_model_epoch(
     runtime: &crate::ai::runtime::AiRuntime,
     manager: &crate::ai::model_manager::ModelManager,
     selected: crate::ai::final_pipeline::SelectedFinalAiModels,
-    snapshot: &crate::mangajanai_addon::Snapshot,
+    snapshot: &crate::mangajanai_addon::MangaAdmitted,
 ) -> RemoteAiModelEpoch {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
@@ -9389,11 +9390,12 @@ fn remote_ai_model_epoch(
         };
         digest.update(format!("{kind:?}").as_bytes());
         if let Some(path) =
-            crate::ai::final_pipeline::model_path_for_request(manager, kind, snapshot)
+            crate::ai::final_pipeline::model_path_for_request(manager, kind, &snapshot.models)
         {
             // An unavailable stage cannot produce a PreparedModel; keep its
             // lookup identity absent too so unchanged partial results can hit.
-            *generation = Some(runtime.trt_route_generation(kind));
+            let source = crate::ai::trt_model_source::TrtModelSource::from_admitted(kind, snapshot);
+            *generation = Some(runtime.trt_route_generation(kind, source.as_ref()));
             digest.update(path.as_os_str().to_string_lossy().as_bytes());
             if let Ok(metadata) = std::fs::metadata(path) {
                 digest.update(metadata.len().to_le_bytes());
@@ -17742,6 +17744,202 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn mangajanai_948_remote_executor_freezes_admission_before_decode_epoch_and_inference() {
+        use super::super::session::{RemoteAiExecutionBridge, SessionHandle};
+        use crate::ai::{
+            ModelKind, final_pipeline::SelectedFinalAiModels, trt_model_source::TrtModelSource,
+        };
+        use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+        let data = crate::settings_db::DataDirOverrideGuard::new();
+        initialize_remote_page_edit_databases();
+        let folder = data.path().join("manga-admitted-page");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("page.png");
+        std::fs::write(&path, remote_ai_test_png(4, 6)).unwrap();
+        let mut settings = crate::settings::Settings {
+            favorites: vec![FavoriteEntry::new("Manga".into(), folder)],
+            ..Default::default()
+        };
+        settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        settings.ai_backend = Some("tensorrt".into());
+        settings.global_preset.upscale_model = None;
+        settings.global_preset.manga_upscale = Some("all:2x".into());
+        settings.retained_final_ai_cache_max_entries = 2;
+        settings.retained_final_ai_cache_max_mib = 8;
+        crate::settings_db::with_db_result(|db| db.save_full(&settings)).unwrap();
+        let mut owner = crate::mangajanai_addon::MangaJaNaiAddon::new_with_roots(
+            data.path().join("models"),
+            data.path().join("engines"),
+        );
+        owner.set_state_for_test(
+            crate::mangajanai_addon::Snapshot::installed_at_for_test(
+                1,
+                &data.path().join("models"),
+            )
+            .state,
+        );
+        owner.set_engine_state_for_test(TrtEngineSnapshot::usable_for_test(1).state);
+        let admitted = owner.snapshot_source().admitted();
+        let kind = ModelKind::UpscaleMangaJaNai2x1200p;
+        let expected = TrtModelSource::from_admitted(kind, &admitted).unwrap();
+        let (runtime, observed) = crate::ai::runtime::AiRuntime::observed_trt_for_test();
+        let runtime = Arc::new(runtime);
+        let manager = Arc::new(crate::ai::model_manager::ModelManager::new());
+        let bridge = RemoteAiExecutionBridge::new(
+            crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone()),
+            manager.clone(),
+            0,
+            owner.snapshot_source(),
+        );
+        let session = SessionHandle::new();
+        session.install_ai_bridge(bridge);
+        let engine = ContainerEngine::new_with_session(settings, session);
+        let owner = std::cell::RefCell::new(owner);
+        let decode_ran = std::cell::Cell::new(false);
+        let request =
+            remote_ai_test_request(RemoteAddress::file(path.to_string_lossy().into_owned()));
+        let result = engine
+            .execute_remote_ai_inner_with(
+                "manga-admission",
+                &request,
+                &NoRemoteAiProgress,
+                &Arc::new(AtomicBool::new(false)),
+                &|engine,
+                  address,
+                  logical,
+                  mtime,
+                  size,
+                  target,
+                  rotation,
+                  context,
+                  settings,
+                  brightness| {
+                    engine.prepare_remote_composite_timed(
+                        address,
+                        logical,
+                        mtime,
+                        size,
+                        target,
+                        rotation,
+                        None,
+                        context,
+                        None,
+                        None,
+                        Some(settings),
+                        brightness,
+                    )
+                },
+                &|engine,
+                  address,
+                  resolved,
+                  metadata,
+                  page,
+                  cancel,
+                  brightness,
+                  catalog_admission| {
+                    // This seam runs after actual admit(), but before model_epoch
+                    // and FinalAiExecutionRequest construction in the real handler.
+                    decode_ran.set(true);
+                    owner
+                        .borrow_mut()
+                        .set_engine_state_for_test(TrtEngineSnapshot::missing().state);
+                    engine.decode_remote_ai_source(
+                        address,
+                        resolved,
+                        metadata,
+                        page,
+                        cancel,
+                        brightness,
+                        catalog_admission,
+                    )
+                },
+                &|engine, cancel| {
+                    engine
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.remote_ai_resources(cancel))
+                },
+            )
+            .unwrap_or_else(|_| {
+                panic!("remote admitted request must survive engine-only state change")
+            });
+        assert_eq!(result.len(), 1);
+        assert!(decode_ran.get());
+        let live = owner.borrow().snapshot_source().admitted();
+        assert!(Arc::ptr_eq(&admitted.models, &live.models));
+        assert!(TrtModelSource::from_admitted(kind, &live).is_none());
+        let sources = observed.lock().unwrap();
+        assert!(sources.len() >= 2);
+        assert!(sources.iter().all(|source| source == &expected));
+        let selected = SelectedFinalAiModels {
+            upscale: Some(kind),
+            ..Default::default()
+        };
+        let original_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &admitted);
+        assert_ne!(
+            original_epoch,
+            remote_ai_model_epoch(&runtime, &manager, selected, &live)
+        );
+        let cache = engine.remote_ai_native_cache.lock().unwrap();
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.entries[0].key.model_epoch, original_epoch);
+        assert_eq!(
+            cache.entries[0].key.manga_snapshot.as_ref(),
+            Some(&admitted.models)
+        );
+    }
+
+    #[test]
+    fn mangajanai_948_remote_engine_install_keeps_model_identity_and_changes_route_epoch() {
+        use crate::ai::{ModelKind, final_pipeline::SelectedFinalAiModels};
+        use crate::mangajanai_addon::{MangaAdmitted, Snapshot};
+        use crate::mangajanai_trt_addon::{TrtEngineSnapshot, TrtEngineState};
+        let models = Arc::new(Snapshot::installed_for_test(925));
+        let before = MangaAdmitted::models_only(models.clone());
+        let checking = MangaAdmitted {
+            models: models.clone(),
+            engines: Arc::new(TrtEngineSnapshot {
+                generation: 1,
+                state: TrtEngineState::Checking,
+            }),
+        };
+        let after = MangaAdmitted {
+            models: models.clone(),
+            engines: Arc::new(TrtEngineSnapshot::usable_for_test(2)),
+        };
+        assert!(Arc::ptr_eq(&before.models, &after.models));
+        assert_eq!(before.models, after.models);
+        let runtime = crate::ai::runtime::AiRuntime::attached_trt_for_test();
+        let manager = crate::ai::model_manager::ModelManager::new();
+        let selected = SelectedFinalAiModels {
+            upscale: Some(ModelKind::UpscaleMangaJaNai2x1200p),
+            ..Default::default()
+        };
+        let old_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &before);
+        assert_eq!(
+            old_epoch,
+            remote_ai_model_epoch(&runtime, &manager, selected, &checking)
+        );
+        let installed_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &after);
+        assert_eq!(old_epoch.model_identity, installed_epoch.model_identity);
+        assert_ne!(old_epoch.routes, installed_epoch.routes);
+        let mut old_key = remote_ai_cache_key("manga-engine-install");
+        old_key.manga_snapshot = Some(before.models.clone());
+        let mut same_key = old_key.clone();
+        same_key.manga_snapshot = Some(after.models.clone());
+        assert!(
+            old_key == same_key,
+            "engine changes must not enter model snapshot identity"
+        );
+        same_key.model_epoch = installed_epoch;
+        old_key.model_epoch = old_epoch;
+        assert!(
+            old_key != same_key,
+            "route generation belongs in the existing epoch"
+        );
+    }
+
+    #[test]
     fn mangajanai_remote_native_key_result_info_and_completion_supersession() {
         use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
         use crate::mangajanai_addon::{InstallationState, Snapshot};
@@ -18238,7 +18436,12 @@ pub(super) mod tests {
             ai_backend: prepared.settings.ai_backend.clone(),
             background_mode: 0,
             pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
-            model_epoch: remote_ai_model_epoch(&runtime, &manager, selected, &snapshot),
+            model_epoch: remote_ai_model_epoch(
+                &runtime,
+                &manager,
+                selected,
+                &Arc::new(snapshot).into(),
+            ),
         };
         let cached_pixels = Arc::new(egui::ColorImage::filled([16, 12], egui::Color32::GREEN));
         let (max_entries, max_bytes) = remote_ai_native_budget(&prepared.settings).unwrap();

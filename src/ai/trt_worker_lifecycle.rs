@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use ndarray::Array4;
 
 use super::tensorrt_pack::PackStatus;
+use super::trt_model_source::TrtModelSource;
 use super::trt_worker_pool::{
     TrtInferenceResult, TrtInferenceTimings, TrtWorkerPool, WorkerStartError,
     WorkerStartFailureKind,
@@ -103,6 +104,7 @@ pub enum WorkerNoticeKind {
     SpawnFailed(WorkerStartFailureKind),
     DiedDuringInfer,
     LifecycleFailed,
+    MangaJaNaiFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,10 +196,10 @@ struct TrtStartTicket {
 }
 
 trait TrtWorkerEndpoint: Send + Sync {
-    fn load_model(&self, kind: ModelKind) -> Result<u64, String>;
+    fn load_model(&self, source: &TrtModelSource) -> Result<u64, String>;
     fn infer(
         &self,
-        kind: ModelKind,
+        source: &TrtModelSource,
         input: &Array4<f32>,
         output: &mut Vec<f32>,
         measure_timings: bool,
@@ -207,18 +209,18 @@ trait TrtWorkerEndpoint: Send + Sync {
 }
 
 impl TrtWorkerEndpoint for TrtWorkerPool {
-    fn load_model(&self, kind: ModelKind) -> Result<u64, String> {
-        TrtWorkerPool::load_model(self, kind)
+    fn load_model(&self, source: &TrtModelSource) -> Result<u64, String> {
+        TrtWorkerPool::load_model(self, source)
     }
 
     fn infer(
         &self,
-        kind: ModelKind,
+        source: &TrtModelSource,
         input: &Array4<f32>,
         output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<String> {
-        TrtWorkerPool::infer(self, kind, input, output, measure_timings)
+        TrtWorkerPool::infer(self, source, input, output, measure_timings)
     }
 
     fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
@@ -417,18 +419,18 @@ impl TrtAttachedPool {
 }
 
 impl TrtWorkerEndpoint for TrtAttachedPool {
-    fn load_model(&self, kind: ModelKind) -> Result<u64, String> {
-        self.with_endpoint(|endpoint| endpoint.load_model(kind))
+    fn load_model(&self, source: &TrtModelSource) -> Result<u64, String> {
+        self.with_endpoint(|endpoint| endpoint.load_model(source))
     }
 
     fn infer(
         &self,
-        kind: ModelKind,
+        source: &TrtModelSource,
         input: &Array4<f32>,
         output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<String> {
-        self.with_endpoint(|endpoint| endpoint.infer(kind, input, output, measure_timings))
+        self.with_endpoint(|endpoint| endpoint.infer(source, input, output, measure_timings))
     }
 
     fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
@@ -554,6 +556,16 @@ pub struct TrtWorkerLifecycleOwner {
 }
 
 impl TrtWorkerLifecycleOwner {
+    #[cfg(test)]
+    pub(crate) fn attached_for_route_test() -> Arc<Self> {
+        tests::attached_owner()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observed_upscale_for_test() -> (Arc<Self>, Arc<Mutex<Vec<TrtModelSource>>>) {
+        tests::observed_upscale_owner()
+    }
+
     pub fn new() -> Arc<Self> {
         Self::new_with_worker_exe(None)
     }
@@ -903,9 +915,13 @@ impl TrtWorkerLifecycleOwner {
             .take()
     }
 
-    pub fn route_generation(&self, kind: ModelKind) -> TrtRouteGeneration {
+    pub fn route_generation(
+        &self,
+        kind: ModelKind,
+        source: Option<&TrtModelSource>,
+    ) -> TrtRouteGeneration {
         let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if model_uses_trt_worker(kind)
+        if TrtModelSource::for_route(kind, source).is_some()
             && let TrtWorkerState::Attached {
                 revision, pool_id, ..
             } = &inner.state
@@ -926,8 +942,10 @@ impl TrtWorkerLifecycleOwner {
     pub fn request_route(
         self: &Arc<Self>,
         kind: ModelKind,
+        source: Option<&TrtModelSource>,
         cancel: &AtomicBool,
     ) -> Result<TrtInferenceRoute, AiError> {
+        let source = TrtModelSource::for_route(kind, source);
         let mut wait_started = None;
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let (result, outcome, reason) = loop {
@@ -936,7 +954,7 @@ impl TrtWorkerLifecycleOwner {
             if cancel.load(Ordering::Acquire) {
                 break (Err(AiError::Cancelled), "cancelled", "cancelled".to_owned());
             }
-            if !model_uses_trt_worker(kind) {
+            if source.is_none() {
                 break (
                     Ok(TrtInferenceRoute::direct_ml_at_revision(
                         inner.state.revision(),
@@ -958,6 +976,7 @@ impl TrtWorkerLifecycleOwner {
                             *pool_id,
                             Arc::clone(pool),
                             Arc::downgrade(self),
+                            source.expect("eligible route owns a source"),
                         )),
                         "trt",
                         "attached".to_owned(),
@@ -1481,6 +1500,7 @@ struct TrtWorkerLease {
     pool_id: TrtWorkerPoolId,
     pool: Arc<TrtAttachedPool>,
     owner: Weak<TrtWorkerLifecycleOwner>,
+    source: TrtModelSource,
 }
 
 impl TrtInferenceRoute {
@@ -1502,6 +1522,7 @@ impl TrtInferenceRoute {
         pool_id: TrtWorkerPoolId,
         pool: Arc<TrtAttachedPool>,
         owner: Weak<TrtWorkerLifecycleOwner>,
+        source: TrtModelSource,
     ) -> Self {
         Self {
             generation: TrtRouteGeneration::Worker { revision, pool_id },
@@ -1510,6 +1531,7 @@ impl TrtInferenceRoute {
                 pool_id,
                 pool,
                 owner,
+                source,
             }),
         }
     }
@@ -1551,8 +1573,14 @@ impl TrtInferenceRoute {
                 TrtInferenceTimings::default(),
             )
         })?;
+        if kind != lease.source.kind() {
+            return Err((
+                AiError::Ort("TRT route model/source mismatch".to_owned()),
+                TrtInferenceTimings::default(),
+            ));
+        }
         let model_load_start = measure_timings.then(Instant::now);
-        let model_load_result = lease.pool.load_model(kind);
+        let model_load_result = lease.pool.load_model(&lease.source);
         let model_load_ms =
             model_load_start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
         if let Err(error) = model_load_result {
@@ -1565,7 +1593,10 @@ impl TrtInferenceRoute {
                 },
             ));
         }
-        match lease.pool.infer(kind, input, output, measure_timings) {
+        match lease
+            .pool
+            .infer(&lease.source, input, output, measure_timings)
+        {
             Ok((shape, mut timings)) => {
                 timings.model_load_ms += model_load_ms;
                 if let Some(owner) = lease.owner.upgrade() {
@@ -1592,6 +1623,23 @@ impl TrtInferenceRoute {
 
 impl TrtWorkerLease {
     fn report_failure(&self, detail: String) {
+        if matches!(self.source, TrtModelSource::MangaJaNai { .. }) {
+            crate::logger::log(format!("[AI] MangaJaNai TensorRT fallback: {detail}"));
+            if let Some(owner) = self.owner.upgrade() {
+                let mut inner = owner
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if matches!(&inner.state, TrtWorkerState::Attached { pool_id, .. } if *pool_id == self.pool_id)
+                {
+                    inner.notice = Some(WorkerNotice {
+                        revision: self.revision,
+                        kind: WorkerNoticeKind::MangaJaNaiFallback,
+                        detail: detail.clone(),
+                    });
+                }
+            }
+        }
         if !self.pool.is_dead() {
             return;
         }
@@ -1669,17 +1717,18 @@ pub(crate) mod test_support {
     }
 
     impl TrtWorkerEndpoint for PipelineEndpoint {
-        fn load_model(&self, _kind: ModelKind) -> Result<u64, String> {
+        fn load_model(&self, _source: &TrtModelSource) -> Result<u64, String> {
             Ok(0)
         }
 
         fn infer(
             &self,
-            kind: ModelKind,
+            source: &TrtModelSource,
             input: &Array4<f32>,
             output: &mut Vec<f32>,
             _measure_timings: bool,
         ) -> TrtInferenceResult<String> {
+            let kind = source.kind();
             self.infer_calls.fetch_add(1, Ordering::AcqRel);
             let timings = TrtInferenceTimings::default();
             if self.fail.load(Ordering::Acquire) {
@@ -1791,6 +1840,164 @@ mod tests {
 
     use super::*;
 
+    pub(super) fn attached_owner() -> Arc<TrtWorkerLifecycleOwner> {
+        let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        route(&owner, anime_kind());
+        owner
+    }
+
+    pub(super) fn observed_upscale_owner() -> (
+        Arc<TrtWorkerLifecycleOwner>,
+        Arc<Mutex<Vec<TrtModelSource>>>,
+    ) {
+        let mut endpoint = FakeEndpoint::healthy();
+        Arc::get_mut(&mut endpoint).unwrap().output = FakeOutput::Upscale;
+        let sources = endpoint.sources.clone();
+        let factory = FakeFactory::new([FactoryOutcome::Success(endpoint)]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        route(&owner, anime_kind());
+        (owner, sources)
+    }
+
+    fn manga_source(kind: ModelKind, folder: &str) -> TrtModelSource {
+        let entry = crate::mangajanai_addon::MODELS
+            .iter()
+            .find(|entry| entry.kind == kind)
+            .unwrap();
+        TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: PathBuf::from(folder).join(entry.filename),
+            engine_dir: PathBuf::from(folder).join("engines"),
+        }
+    }
+
+    #[test]
+    fn worker_948_manga_all_fourteen_lifecycle_routes_and_generation_matrix() {
+        for entry in crate::mangajanai_addon::MODELS {
+            let kind = entry.kind;
+            let source = manga_source(kind, "admitted");
+            let other_kind = crate::mangajanai_addon::MODELS
+                .iter()
+                .find(|entry| entry.kind != kind)
+                .unwrap()
+                .kind;
+            let mismatched = manga_source(other_kind, "other");
+            let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
+            let spawner = QueuedSpawner::new();
+            let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+            // Disabled: even a matching source cannot start a worker.
+            assert!(!route_source(&owner, kind, Some(&source)).uses_worker());
+            assert!(matches!(
+                owner.route_generation(kind, Some(&source)),
+                TrtRouteGeneration::DirectMl { .. }
+            ));
+            owner.configure_at_app_start(AiBackend::TensorRt);
+            // Eligible: absent/mismatched source preserves lazy eligibility without starting.
+            assert!(!route_source(&owner, kind, None).uses_worker());
+            assert!(!route_source(&owner, kind, Some(&mismatched)).uses_worker());
+            assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+            assert!(matches!(
+                owner.route_generation(kind, Some(&source)),
+                TrtRouteGeneration::DirectMl { .. }
+            ));
+            assert_eq!(spawner.pending(), 0);
+            let (_, first_request) = spawn_source_request(&owner, kind, Some(source.clone()));
+            spawner.wait_for_pending(1);
+            assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
+            assert_request_waiting(&first_request);
+            let (_, second_request) = spawn_source_request(&owner, kind, Some(source.clone()));
+            assert_request_waiting(&second_request);
+            assert!(matches!(
+                owner.route_generation(kind, Some(&source)),
+                TrtRouteGeneration::DirectMl { .. }
+            ));
+            spawner.run_next();
+            assert!(receive_route(&first_request).uses_worker());
+            assert!(receive_route(&second_request).uses_worker());
+            assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
+            assert!(route_source(&owner, kind, Some(&source)).uses_worker());
+            assert!(!route_source(&owner, kind, None).uses_worker());
+            assert!(!route_source(&owner, kind, Some(&mismatched)).uses_worker());
+            assert!(matches!(
+                owner.route_generation(kind, Some(&source)),
+                TrtRouteGeneration::Worker { .. }
+            ));
+            assert!(matches!(
+                owner.route_generation(kind, None),
+                TrtRouteGeneration::DirectMl { .. }
+            ));
+            assert!(matches!(
+                owner.route_generation(kind, Some(&mismatched)),
+                TrtRouteGeneration::DirectMl { .. }
+            ));
+            assert_eq!(factory.starts.load(Ordering::Acquire), 1);
+
+            let failed_factory =
+                FakeFactory::new([FactoryOutcome::Failure(WorkerStartFailureKind::RuntimeInit)]);
+            let failed = TrtWorkerLifecycleOwner::new_for_test(
+                failed_factory.clone(),
+                InlineSpawner::success(),
+            );
+            failed.configure_at_app_start(AiBackend::TensorRt);
+            assert!(!route_source(&failed, kind, Some(&source)).uses_worker());
+            assert_eq!(failed.snapshot().phase, TrtWorkerPhase::Failed);
+            assert!(!route_source(&failed, kind, Some(&source)).uses_worker());
+            assert!(matches!(
+                failed.route_generation(kind, Some(&source)),
+                TrtRouteGeneration::DirectMl { .. }
+            ));
+            assert_eq!(failed_factory.starts.load(Ordering::Acquire), 1);
+        }
+    }
+
+    #[test]
+    fn worker_948_manga_lease_keeps_request_source_and_failure_only_publishes_notice() {
+        let endpoint = FakeEndpoint::healthy();
+        let factory = FakeFactory::new([FactoryOutcome::Success(endpoint.clone())]);
+        let owner =
+            TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        let kind = crate::mangajanai_addon::MODELS[0].kind;
+        let old_source = manga_source(kind, "old-admitted");
+        route_source(&owner, kind, Some(&old_source));
+        let old_route = route_source(&owner, kind, Some(&old_source));
+        let new_source = manga_source(kind, "new-admitted");
+        let new_route = route_source(&owner, kind, Some(&new_source));
+        let input = Array4::<f32>::zeros((1, 3, 2, 2));
+        let mut output = Vec::new();
+        old_route.infer(kind, &input, &mut output, false).unwrap();
+        new_route.infer(kind, &input, &mut output, false).unwrap();
+        old_route.infer(kind, &input, &mut output, false).unwrap();
+        assert_eq!(
+            *endpoint.sources.lock().unwrap(),
+            vec![old_source.clone(), new_source, old_source]
+        );
+        endpoint.load_error.store(true, Ordering::Release);
+        let before = owner.snapshot();
+        assert!(old_route.infer(kind, &input, &mut output, false).is_err());
+        assert_eq!(owner.snapshot(), before);
+        assert_eq!(
+            owner.take_notice().unwrap().kind,
+            WorkerNoticeKind::MangaJaNaiFallback
+        );
+        assert!(owner.take_notice().is_none());
+        endpoint.load_error.store(false, Ordering::Release);
+        endpoint.fail.store(true, Ordering::Release);
+        assert!(old_route.infer(kind, &input, &mut output, false).is_err());
+        assert_eq!(
+            owner.take_notice().unwrap().kind,
+            WorkerNoticeKind::MangaJaNaiFallback
+        );
+        assert_eq!(owner.snapshot(), before);
+        endpoint.fail.store(false, Ordering::Release);
+        old_route.infer(kind, &input, &mut output, false).unwrap();
+        assert_eq!(factory.starts.load(Ordering::Acquire), 1);
+        assert_eq!(owner.snapshot(), before);
+    }
+
     #[test]
     fn upscale_926_route_preserves_output_and_failed_inference_timings() {
         let endpoint = FakeEndpoint::healthy();
@@ -1886,10 +2093,17 @@ mod tests {
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
     }
 
+    enum FakeOutput {
+        Legacy,
+        Upscale,
+    }
+
     struct FakeEndpoint {
         dead: AtomicBool,
         fail: AtomicBool,
         load_error: AtomicBool,
+        sources: Arc<Mutex<Vec<TrtModelSource>>>,
+        output: FakeOutput,
     }
 
     impl FakeEndpoint {
@@ -1898,6 +2112,8 @@ mod tests {
                 dead: AtomicBool::new(false),
                 fail: AtomicBool::new(false),
                 load_error: AtomicBool::new(false),
+                sources: Arc::new(Mutex::new(Vec::new())),
+                output: FakeOutput::Legacy,
             })
         }
 
@@ -1908,7 +2124,8 @@ mod tests {
     }
 
     impl TrtWorkerEndpoint for FakeEndpoint {
-        fn load_model(&self, _kind: ModelKind) -> Result<u64, String> {
+        fn load_model(&self, source: &TrtModelSource) -> Result<u64, String> {
+            self.sources.lock().unwrap().push(source.clone());
             if self.dead.load(Ordering::Acquire) || self.load_error.load(Ordering::Acquire) {
                 Err("fake dead worker".to_owned())
             } else {
@@ -1918,8 +2135,8 @@ mod tests {
 
         fn infer(
             &self,
-            _kind: ModelKind,
-            _input: &Array4<f32>,
+            source: &TrtModelSource,
+            input: &Array4<f32>,
             output: &mut Vec<f32>,
             measure_timings: bool,
         ) -> TrtInferenceResult<String> {
@@ -1942,6 +2159,16 @@ mod tests {
             if self.fail.load(Ordering::Acquire) {
                 Err(("fake infer failure".to_owned(), timings))
             } else {
+                if matches!(self.output, FakeOutput::Upscale) {
+                    self.sources.lock().unwrap().push(source.clone());
+                    let scale = super::super::upscale::mangajanai_scale_factor(source.kind())
+                        .expect("MangaJaNai fixture") as usize;
+                    let shape = input.shape();
+                    let (height, width) = (shape[2] * scale, shape[3] * scale);
+                    output.resize(3 * height * width, 0.0);
+                    output.fill(0.0);
+                    return Ok((vec![1, 3, height as i64, width as i64], timings));
+                }
                 output.resize(3, 0.0);
                 output.fill(0.0);
                 Ok((vec![1, 3, 1, 1], timings))
@@ -2095,11 +2322,32 @@ mod tests {
     }
 
     fn route(owner: &Arc<TrtWorkerLifecycleOwner>, kind: ModelKind) -> TrtInferenceRoute {
-        owner.request_route(kind, &AtomicBool::new(false)).unwrap()
+        route_source(owner, kind, None)
+    }
+
+    fn route_source(
+        owner: &Arc<TrtWorkerLifecycleOwner>,
+        kind: ModelKind,
+        source: Option<&TrtModelSource>,
+    ) -> TrtInferenceRoute {
+        owner
+            .request_route(kind, source, &AtomicBool::new(false))
+            .unwrap()
     }
 
     fn spawn_request(
         owner: &Arc<TrtWorkerLifecycleOwner>,
+    ) -> (
+        Arc<AtomicBool>,
+        mpsc::Receiver<Result<TrtInferenceRoute, AiError>>,
+    ) {
+        spawn_source_request(owner, anime_kind(), None)
+    }
+
+    fn spawn_source_request(
+        owner: &Arc<TrtWorkerLifecycleOwner>,
+        kind: ModelKind,
+        source: Option<TrtModelSource>,
     ) -> (
         Arc<AtomicBool>,
         mpsc::Receiver<Result<TrtInferenceRoute, AiError>>,
@@ -2109,7 +2357,7 @@ mod tests {
         let owner = Arc::clone(owner);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = owner.request_route(anime_kind(), &request_cancel);
+            let result = owner.request_route(kind, source.as_ref(), &request_cancel);
             tx.send(result).unwrap();
         });
         (cancel, rx)
@@ -2387,7 +2635,7 @@ mod tests {
         let spawner = QueuedSpawner::new();
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        let eligible_generation = owner.route_generation(anime_kind());
+        let eligible_generation = owner.route_generation(anime_kind(), None);
 
         let (_, request) = spawn_request(&owner);
         spawner.wait_for_pending(1);
@@ -2396,12 +2644,18 @@ mod tests {
         let mut attached_route = receive_route(&request);
         assert!(attached_route.uses_worker());
         let acquired_generation = attached_route.generation();
-        assert_eq!(acquired_generation, owner.route_generation(anime_kind()));
+        assert_eq!(
+            acquired_generation,
+            owner.route_generation(anime_kind(), None)
+        );
         assert_ne!(acquired_generation, eligible_generation);
         owner.select_backend(AiBackend::DirectMl);
         assert!(attached_route.uses_worker());
         assert!(!route(&owner, anime_kind()).uses_worker());
-        assert_ne!(acquired_generation, owner.route_generation(anime_kind()));
+        assert_ne!(
+            acquired_generation,
+            owner.route_generation(anime_kind(), None)
+        );
         attached_route.fall_back_to_direct_ml();
         assert!(!attached_route.uses_worker());
         assert_eq!(attached_route.generation(), acquired_generation);
@@ -2436,7 +2690,7 @@ mod tests {
             assert_eq!(acquired_route.uses_worker(), succeeds);
             assert_eq!(
                 acquired_route.generation(),
-                owner.route_generation(anime_kind())
+                owner.route_generation(anime_kind(), None)
             );
             assert_eq!(factory.starts.load(Ordering::Acquire), 2);
         }
@@ -2526,83 +2780,95 @@ mod tests {
 
     #[test]
     fn request_route_cancel_returns_without_notification_and_shared_start_continues() {
-        let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
-        let spawner = QueuedSpawner::new();
-        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
-        owner.configure_at_app_start(AiBackend::TensorRt);
-        let (cancel, request) = spawn_request(&owner);
-        spawner.wait_for_pending(1);
-        assert_request_waiting(&request);
-        cancel.store(true, Ordering::Release);
-        assert!(matches!(
-            request.recv_timeout(Duration::from_secs(1)).unwrap(),
-            Err(AiError::Cancelled)
-        ));
-        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
-        let (_, next_request) = spawn_request(&owner);
-        assert_request_waiting(&next_request);
-        assert_eq!(spawner.pending(), 1, "all waiters share one start");
-        spawner.run_next();
-        assert!(receive_route(&next_request).uses_worker());
-        assert_eq!(factory.starts.load(Ordering::Acquire), 1);
-    }
-
-    #[test]
-    fn request_route_cancel_wins_when_attach_or_failure_becomes_available() {
-        // Hold the owner mutex while publishing both conditions, so the waiter must
-        // observe cancellation and the lifecycle terminal in the same iteration.
-        for succeeds in [true, false] {
-            let factory = FakeFactory::new([]);
+        let manga_kind = ModelKind::UpscaleMangaJaNai2x1200p;
+        for (kind, source) in [
+            (anime_kind(), None),
+            (manga_kind, Some(manga_source(manga_kind, "admitted"))),
+        ] {
+            let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
             let spawner = QueuedSpawner::new();
             let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
             owner.configure_at_app_start(AiBackend::TensorRt);
-            let (cancel, request) = spawn_request(&owner);
+            let (cancel, request) = spawn_source_request(&owner, kind, source.clone());
             spawner.wait_for_pending(1);
             assert_request_waiting(&request);
-            owner.ensure_reaper().unwrap();
-            {
-                let mut inner = owner.inner.lock().unwrap();
-                let revision = inner.state.revision();
-                if succeeds {
-                    let pool_id = inner.allocate_pool_id();
-                    let pool = TrtAttachedPool::new(
-                        FakeEndpoint::healthy(),
-                        inner.retire_group.begin().unwrap(),
-                        owner.reaper_sender().unwrap(),
-                    );
-                    inner.state = TrtWorkerState::Attached {
-                        revision,
-                        pool_id,
-                        pool,
-                        budget: TrtRecoveryBudget::default(),
-                    };
-                } else {
-                    TrtWorkerLifecycleOwner::publish_failed(
-                        &mut inner,
-                        revision,
-                        TrtLifecycleFailure::Start(WorkerStartError::new(
-                            WorkerStartFailureKind::RuntimeInit,
-                            "racing failure".to_owned(),
-                        )),
-                    );
-                }
-                cancel.store(true, Ordering::Release);
-            }
-            owner.changed.notify_all();
+            cancel.store(true, Ordering::Release);
             assert!(matches!(
                 request.recv_timeout(Duration::from_secs(1)).unwrap(),
                 Err(AiError::Cancelled)
             ));
-            assert_eq!(
-                owner.snapshot().phase,
-                if succeeds {
-                    TrtWorkerPhase::Attached
-                } else {
-                    TrtWorkerPhase::Failed
-                }
-            );
+            assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
+            let (_, next_request) = spawn_source_request(&owner, kind, source.clone());
+            assert_request_waiting(&next_request);
+            assert_eq!(spawner.pending(), 1, "all waiters share one start");
             spawner.run_next();
-            assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+            assert!(receive_route(&next_request).uses_worker());
+            assert_eq!(factory.starts.load(Ordering::Acquire), 1);
+        }
+    }
+
+    #[test]
+    fn request_route_cancel_wins_when_attach_or_failure_becomes_available() {
+        let manga_kind = ModelKind::UpscaleMangaJaNai2x1200p;
+        for (kind, source) in [
+            (anime_kind(), None),
+            (manga_kind, Some(manga_source(manga_kind, "admitted"))),
+        ] {
+            // Hold the owner mutex while publishing both conditions, so the waiter must
+            // observe cancellation and the lifecycle terminal in the same iteration.
+            for succeeds in [true, false] {
+                let factory = FakeFactory::new([]);
+                let spawner = QueuedSpawner::new();
+                let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+                owner.configure_at_app_start(AiBackend::TensorRt);
+                let (cancel, request) = spawn_source_request(&owner, kind, source.clone());
+                spawner.wait_for_pending(1);
+                assert_request_waiting(&request);
+                owner.ensure_reaper().unwrap();
+                {
+                    let mut inner = owner.inner.lock().unwrap();
+                    let revision = inner.state.revision();
+                    if succeeds {
+                        let pool_id = inner.allocate_pool_id();
+                        let pool = TrtAttachedPool::new(
+                            FakeEndpoint::healthy(),
+                            inner.retire_group.begin().unwrap(),
+                            owner.reaper_sender().unwrap(),
+                        );
+                        inner.state = TrtWorkerState::Attached {
+                            revision,
+                            pool_id,
+                            pool,
+                            budget: TrtRecoveryBudget::default(),
+                        };
+                    } else {
+                        TrtWorkerLifecycleOwner::publish_failed(
+                            &mut inner,
+                            revision,
+                            TrtLifecycleFailure::Start(WorkerStartError::new(
+                                WorkerStartFailureKind::RuntimeInit,
+                                "racing failure".to_owned(),
+                            )),
+                        );
+                    }
+                    cancel.store(true, Ordering::Release);
+                }
+                owner.changed.notify_all();
+                assert!(matches!(
+                    request.recv_timeout(Duration::from_secs(1)).unwrap(),
+                    Err(AiError::Cancelled)
+                ));
+                assert_eq!(
+                    owner.snapshot().phase,
+                    if succeeds {
+                        TrtWorkerPhase::Attached
+                    } else {
+                        TrtWorkerPhase::Failed
+                    }
+                );
+                spawner.run_next();
+                assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+            }
         }
     }
 
@@ -2614,7 +2880,14 @@ mod tests {
         owner.configure_at_app_start(AiBackend::TensorRt);
         for kind in [anime_kind(), ModelKind::UpscaleRealEsrGeneralV3] {
             assert!(matches!(
-                owner.request_route(kind, &AtomicBool::new(true)),
+                owner.request_route(kind, None, &AtomicBool::new(true)),
+                Err(AiError::Cancelled)
+            ));
+        }
+        for entry in crate::mangajanai_addon::MODELS {
+            let source = manga_source(entry.kind, "admitted");
+            assert!(matches!(
+                owner.request_route(entry.kind, Some(&source), &AtomicBool::new(true)),
                 Err(AiError::Cancelled)
             ));
         }
@@ -2661,7 +2934,7 @@ mod tests {
                     Err(AiError::Cancelled)
                 ));
                 assert!(matches!(
-                    owner.request_route(anime_kind(), &cancel),
+                    owner.request_route(anime_kind(), None, &cancel),
                     Err(AiError::Cancelled)
                 ));
                 spawner.run_next();
@@ -2756,20 +3029,20 @@ mod tests {
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
 
-        let eligible = owner.route_generation(anime_kind());
+        let eligible = owner.route_generation(anime_kind(), None);
         assert_eq!(factory.starts.load(Ordering::Acquire), 0);
         assert_eq!(spawner.pending(), 0);
-        assert_eq!(owner.route_generation(anime_kind()), eligible);
+        assert_eq!(owner.route_generation(anime_kind(), None), eligible);
 
         let (_, request) = spawn_request(&owner);
         spawner.wait_for_pending(1);
         spawner.run_next();
         drop(receive_route(&request));
-        let attached = owner.route_generation(anime_kind());
+        let attached = owner.route_generation(anime_kind(), None);
         assert_ne!(attached.digest_bytes(), eligible.digest_bytes());
         owner.select_backend(AiBackend::TensorRt);
         spawner.run_next();
-        let replaced = owner.route_generation(anime_kind());
+        let replaced = owner.route_generation(anime_kind(), None);
         assert_ne!(replaced.digest_bytes(), attached.digest_bytes());
     }
 
@@ -2816,7 +3089,7 @@ mod tests {
         fixture.wait_for_start();
         assert_eq!(fixture.owner.snapshot().phase, TrtWorkerPhase::Starting);
         assert_eq!(fixture.owner.snapshot().revision, revision);
-        let pending_generation = fixture.owner.route_generation(anime_kind());
+        let pending_generation = fixture.owner.route_generation(anime_kind(), None);
         assert_eq!(
             pending_generation,
             TrtRouteGeneration::DirectMl { revision }

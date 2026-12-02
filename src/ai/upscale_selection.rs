@@ -1,4 +1,5 @@
 //! Logical overlay selection. Admission never inspects pixels or the filesystem.
+#[cfg(test)]
 use std::sync::Arc;
 
 use super::ModelKind;
@@ -150,13 +151,13 @@ pub(crate) struct FinalAiSelection {
     pub(crate) mode: AiFeatureMode,
     pub(crate) upscale_limit: super::upscale::AiProcessSizeLimit,
     pub(crate) denoise_limit: super::upscale::AiProcessSizeLimit,
-    pub(crate) snapshot: Arc<Snapshot>,
+    pub(crate) snapshot: crate::mangajanai_addon::MangaAdmitted,
 }
 impl FinalAiSelection {
     pub(crate) fn preparing(&self) -> bool {
         self.mode != AiFeatureMode::Disabled
             && self.params.manga_overlay().is_some()
-            && availability(&self.snapshot) == Availability::Checking
+            && availability(&self.snapshot.models) == Availability::Checking
     }
 }
 
@@ -209,7 +210,7 @@ pub(crate) fn resolve_upscale(
             }
         };
         if applies {
-            match &selection.snapshot.state {
+            match &selection.snapshot.models.state {
                 InstallationState::Checking => unreachable!("admission must await verification"),
                 InstallationState::Installed(_) if mode == AiFeatureMode::HighQuality => {
                     let heights = [1200usize, 1300, 1400, 1500, 1600, 1920, 2048];
@@ -231,8 +232,10 @@ pub(crate) fn resolve_upscale(
                 _ => {
                     info.manga_unavailable = Some(if mode == AiFeatureMode::Light {
                         MangaUnavailable::LightMode
-                    } else if matches!(selection.snapshot.state, InstallationState::RemovalPending)
-                    {
+                    } else if matches!(
+                        selection.snapshot.models.state,
+                        InstallationState::RemovalPending
+                    ) {
                         MangaUnavailable::RemovalPending
                     } else {
                         MangaUnavailable::NotInstalled

@@ -652,6 +652,97 @@ fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
 }
 
 #[test]
+fn mangajanai_948_actual_display_and_prefetch_enqueue_freeze_sources_through_execution() {
+    use crate::ai::trt_model_source::TrtModelSource;
+    use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+    for priority in [AiJobPriority::Display, AiJobPriority::Prefetch] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let (runtime, observed) = crate::ai::runtime::AiRuntime::observed_trt_for_test();
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(Arc::new(runtime));
+        let models = crate::mangajanai_addon::Snapshot::installed_at_for_test(
+            1,
+            &app.tmp.path().join("models"),
+        );
+        app.mangajanai_addon.set_state_for_test(models.state);
+        app.mangajanai_addon
+            .set_engine_state_for_test(TrtEngineSnapshot::usable_for_test(1).state);
+        app.settings.global_preset.upscale_model = None;
+        app.settings.global_preset.manga_upscale = Some("all:2x".into());
+        app.fullscreen_idx = (priority == AiJobPriority::Display).then_some(0);
+        // Keep the real queue producer/priority logic, but leave its consumer
+        // stopped until after a later installation snapshot is published.
+        app.ai_job_queue = Some(AiJobQueue {
+            inner: Arc::new((
+                std::sync::Mutex::new(AiJobQueueState {
+                    display: Default::default(),
+                    prefetch: Default::default(),
+                    shutdown: false,
+                }),
+                std::sync::Condvar::new(),
+            )),
+        });
+        let admitted = app.mangajanai_addon.snapshot_source().admitted();
+        let kind = crate::ai::ModelKind::UpscaleMangaJaNai2x1200p;
+        let expected = TrtModelSource::from_admitted(kind, &admitted).unwrap();
+        let params = app.effective_params(0).clone();
+        let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+        let key = app
+            .final_ai_key_for_pixels(app.current_edit_result_key(0), pixels.size, &params)
+            .unwrap();
+        assert!(app.maybe_start_final_ai(
+            0,
+            key,
+            pixels,
+            params,
+            priority == AiJobPriority::Display
+        ));
+        app.mangajanai_addon
+            .set_engine_state_for_test(TrtEngineSnapshot::missing().state);
+        let live = app.mangajanai_addon.snapshot_source().admitted();
+        assert!(TrtModelSource::from_admitted(kind, &live).is_none());
+        assert!(Arc::ptr_eq(&admitted.models, &live.models));
+        let job = app
+            .ai_job_queue
+            .as_ref()
+            .unwrap()
+            .inner
+            .0
+            .lock()
+            .unwrap()
+            .pop_next()
+            .unwrap();
+        assert_eq!(job.priority, priority);
+        assert!(Arc::ptr_eq(
+            &admitted.engines,
+            &job.selection.snapshot.engines
+        ));
+        assert_eq!(
+            TrtModelSource::from_admitted(kind, &job.selection.snapshot),
+            Some(expected.clone())
+        );
+        match run_final_ai_job(&job) {
+            FinalAiResult::Ready {
+                image,
+                used_upscale,
+                ..
+            } => {
+                assert!(used_upscale);
+                assert_eq!(image.size, [8, 12]);
+            }
+            _ => panic!("queued admitted MangaJaNai must execute on its original worker source"),
+        }
+        let sources = observed.lock().unwrap();
+        assert!(
+            sources.len() >= 2,
+            "observe both model load and tile inference"
+        );
+        assert!(sources.iter().all(|source| source == &expected));
+    }
+}
+
+#[test]
 fn first_request_950_retained_display_hit_does_not_start_or_wait_for_trt() {
     use crate::ai::trt_worker_lifecycle::{TrtWorkerPhase, test_support};
     let ctx = egui::Context::default();
@@ -730,7 +821,7 @@ fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),
                 denoise_limit: app.settings.ai_denoise_limit(),
-                snapshot: app.mangajanai_addon.snapshot(),
+                snapshot: app.mangajanai_addon.snapshot_source().admitted(),
             },
             _local_activity: app.local_ai_activity_lease(),
         };

@@ -432,4 +432,187 @@ mod tests {
         drop(sessions);
         assert_eq!(lifetime.borrow().live, 0);
     }
+
+    struct WorkerLease {
+        sessions: Rc<RefCell<ModelSessions<FakeSession>>>,
+        kind: ModelKind,
+    }
+
+    impl Drop for WorkerLease {
+        fn drop(&mut self) {
+            self.sessions.borrow_mut().release(self.kind);
+        }
+    }
+
+    fn worker_acquire(
+        sources: &mut crate::ai::trt_model_source::LoadedTrtSources,
+        sessions: &Rc<RefCell<ModelSessions<FakeSession>>>,
+        lifetime: &Rc<RefCell<Lifetime>>,
+        source: &crate::ai::trt_model_source::TrtModelSource,
+    ) -> WorkerLease {
+        let kind = source.kind();
+        sources
+            .acquire_with(
+                source,
+                || sessions.borrow().contains_key(&kind),
+                || {
+                    let mut store = sessions.borrow_mut();
+                    drop(store.remove(&kind));
+                    acquire(&mut store, kind, lifetime);
+                    Ok::<_, ()>(WorkerLease {
+                        sessions: sessions.clone(),
+                        kind,
+                    })
+                },
+                || {
+                    sessions
+                        .borrow_mut()
+                        .acquire_with(kind, || -> Result<FakeSession, ()> {
+                            panic!("a live source hit must acquire without creating")
+                        })
+                        .unwrap();
+                    Ok(WorkerLease {
+                        sessions: sessions.clone(),
+                        kind,
+                    })
+                },
+            )
+            .unwrap()
+    }
+
+    fn worker_source(
+        kind: ModelKind,
+        admission: &str,
+    ) -> crate::ai::trt_model_source::TrtModelSource {
+        crate::ai::trt_model_source::TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: format!("{admission}/{}.onnx", kind.as_str()).into(),
+            engine_dir: format!("{admission}/engines").into(),
+        }
+    }
+
+    #[test]
+    fn worker_infer_reloads_evicted_session_even_when_parent_source_cache_hits() {
+        use crate::ai::trt_model_source::LoadedTrtSources;
+
+        let lifetime = Rc::default();
+        let sessions = Rc::new(RefCell::new(ModelSessions::new()));
+        let mut parent = LoadedTrtSources::default();
+        let mut worker = LoadedTrtSources::default();
+        let mut load_commands = 0;
+        // Each request first uses the parent's LoadModel optimization, then
+        // repeats its source on Infer, as the production pool does.
+        for kind in [A, B, A, C, B] {
+            let source = worker_source(kind, "admission-a");
+            parent
+                .load_if_needed(
+                    &source,
+                    || true,
+                    || {
+                        load_commands += 1;
+                        drop(worker_acquire(&mut worker, &sessions, &lifetime, &source));
+                        Ok::<_, ()>(())
+                    },
+                )
+                .unwrap();
+            let lease = worker_acquire(&mut worker, &sessions, &lifetime, &source);
+            let mut store = sessions.borrow_mut();
+            assert_eq!(store.lease_count(kind), 1);
+            store.get_mut(&kind).unwrap().tiles += 1;
+            drop(store);
+            drop(lease);
+            assert!(lifetime.borrow().live <= 2);
+        }
+        assert_eq!(
+            load_commands, 3,
+            "the final B request was a stale parent hit"
+        );
+        assert_eq!(lifetime.borrow().peak, 2);
+        assert_eq!(
+            lifetime
+                .borrow()
+                .events
+                .iter()
+                .filter(|(_, event)| *event == "create")
+                .count(),
+            4
+        );
+        assert!(sessions.borrow().contains_key(&B));
+        assert!(sessions.borrow().contains_key(&C));
+        assert!(!sessions.borrow().contains_key(&A));
+        assert_eq!(sessions.borrow().lease_count(B), 0);
+    }
+
+    #[test]
+    fn worker_infer_replaces_same_kind_source_after_another_request_changed_it() {
+        use crate::ai::trt_model_source::LoadedTrtSources;
+
+        let lifetime = Rc::default();
+        let sessions = Rc::new(RefCell::new(ModelSessions::new()));
+        let mut worker = LoadedTrtSources::default();
+        let source_a = worker_source(A, "admission-a");
+        let source_b = worker_source(A, "admission-b");
+        for source in [&source_a, &source_b, &source_a] {
+            let lease = worker_acquire(&mut worker, &sessions, &lifetime, source);
+            assert_eq!(sessions.borrow().lease_count(A), 1);
+            drop(lease);
+        }
+        assert_eq!(lifetime.borrow().peak, 1);
+        assert_eq!(
+            lifetime.borrow().events,
+            [
+                (A, "create"),
+                (A, "drop"),
+                (A, "create"),
+                (A, "drop"),
+                (A, "create")
+            ]
+        );
+    }
+
+    #[test]
+    fn main_and_worker_manga_limits_remain_independent_across_fourteen_model_cycles() {
+        use crate::ai::trt_model_source::LoadedTrtSources;
+
+        let main_lifetime = Rc::default();
+        let worker_lifetime = Rc::default();
+        let mut main = ModelSessions::new();
+        cache(&mut main, A, &main_lifetime);
+        cache(&mut main, B, &main_lifetime);
+        let worker = Rc::new(RefCell::new(ModelSessions::new()));
+        let mut worker_sources = LoadedTrtSources::default();
+        for _ in 0..2 {
+            for model in crate::mangajanai_addon::MODELS {
+                let source = worker_source(model.kind, "worker-admission");
+                let lease = worker_acquire(&mut worker_sources, &worker, &worker_lifetime, &source);
+                assert_eq!(worker.borrow().lease_count(model.kind), 1);
+                drop(lease);
+                assert!(worker_lifetime.borrow().live <= 2);
+                assert!(main.contains_key(&A));
+                assert!(main.contains_key(&B));
+            }
+        }
+        assert_eq!(main_lifetime.borrow().peak, 2);
+        assert_eq!(
+            main_lifetime.borrow().events,
+            [(A, "create"), (B, "create")]
+        );
+        assert_eq!(worker_lifetime.borrow().peak, 2);
+        assert_eq!(
+            worker_lifetime
+                .borrow()
+                .events
+                .iter()
+                .filter(|(_, event)| *event == "create")
+                .count(),
+            28
+        );
+        assert_eq!(
+            main_lifetime.borrow().live + worker_lifetime.borrow().live,
+            4
+        );
+        drop(worker);
+        assert_eq!(worker_lifetime.borrow().live, 0);
+        assert_eq!(main_lifetime.borrow().live, 2);
+    }
 }

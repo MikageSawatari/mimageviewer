@@ -95,5 +95,27 @@ fn notice_text(notice: &WorkerNotice) -> (&'static str, String, bool) {
             ),
             true,
         ),
+        WorkerNoticeKind::MangaJaNaiFallback => (
+            "白黒漫画モデルの TensorRT エンジン",
+            format!(
+                "TensorRT のエンジンを使えなかったため、白黒漫画モデルを DirectML で処理しました。\n\n詳細: {}",
+                notice.detail
+            ),
+            false,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mangajanai_fallback_notice_reports_directml_without_a_restart_action() {
+        let notice = WorkerNotice::for_test(WorkerNoticeKind::MangaJaNaiFallback);
+        let (title, body, can_retry) = notice_text(&notice);
+        assert!(title.contains("白黒漫画モデル"));
+        assert!(body.contains("DirectML で処理しました"));
+        assert!(!can_retry);
     }
 }

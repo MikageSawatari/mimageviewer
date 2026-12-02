@@ -8252,6 +8252,13 @@ pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
         state.manga_download_requested |= download;
         state.manga_remove_requested |= remove;
         state.manga_folder_requested |= folder;
+        if let Some(engine) = &state.manga_view.engine {
+            let (download, remove, folder) =
+                super::super::mangajanai_addon::draw_engine_preferences(ui, engine);
+            state.manga_engine_download_requested |= download;
+            state.manga_engine_remove_requested |= remove;
+            state.manga_engine_folder_requested |= folder;
+        }
     });
 }
 

@@ -11,7 +11,7 @@ fn selection(value: Option<&str>, mode: AiFeatureMode, snapshot: Snapshot) -> Fi
         mode,
         upscale_limit: AiProcessSizeLimit::square(4096),
         denoise_limit: AiProcessSizeLimit::square(4096),
-        snapshot: Arc::new(snapshot),
+        snapshot: Arc::new(snapshot).into(),
     }
 }
 /// Two hues side by side. A single solid colour lies on one colour axis, which

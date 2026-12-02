@@ -19,7 +19,7 @@ pub(crate) struct FinalAiExecutionRequest {
     pub(crate) denoise_kind: Option<ModelKind>,
     pub(crate) upscale_kind: Option<ModelKind>,
     pub(crate) background_mode: u8,
-    pub(crate) snapshot: Arc<crate::mangajanai_addon::Snapshot>,
+    pub(crate) snapshot: crate::mangajanai_addon::MangaAdmitted,
     pub(crate) info: AiResultInfo,
 }
 
@@ -121,14 +121,14 @@ pub(crate) fn select_final_ai_models(
     upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
     category_override: Option<crate::ai::ImageCategory>,
-    snapshot: Arc<crate::mangajanai_addon::Snapshot>,
+    snapshot: impl Into<crate::mangajanai_addon::MangaAdmitted>,
 ) -> Option<SelectedFinalAiModels> {
     let selection = FinalAiSelection {
         params: params.clone(),
         mode,
         upscale_limit,
         denoise_limit,
-        snapshot,
+        snapshot: snapshot.into(),
     };
     assert!(
         !selection.preparing(),
@@ -187,13 +187,17 @@ pub(crate) fn execute_selected_final_ai(
         return Err(FinalAiExecutionError::Cancelled);
     }
     let source_size = request.source.size;
+    let trt_source = request.upscale_kind.and_then(|kind| {
+        super::trt_model_source::TrtModelSource::from_admitted(kind, &request.snapshot)
+    });
     let denoise_load = load_requested_model(
         runtime,
         manager,
         request.denoise_kind,
-        &request.snapshot,
+        &request.snapshot.models,
         cancel,
         progress,
+        None,
     );
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
@@ -202,9 +206,10 @@ pub(crate) fn execute_selected_final_ai(
         runtime,
         manager,
         request.upscale_kind,
-        &request.snapshot,
+        &request.snapshot.models,
         cancel,
         progress,
+        trt_source.as_ref(),
     );
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
@@ -372,12 +377,13 @@ fn load_requested_model(
     snapshot: &crate::mangajanai_addon::Snapshot,
     cancel: &AtomicBool,
     progress: &dyn FinalAiProgressSink,
+    trt_source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
     load_requested_model_with(
         kind,
         progress,
         |kind| model_path_for_request(manager, kind, snapshot),
-        |kind, path| PreparedModel::prepare(runtime, kind, path, cancel),
+        |kind, path| PreparedModel::prepare_with_source(runtime, kind, path, trt_source, cancel),
     )
 }
 

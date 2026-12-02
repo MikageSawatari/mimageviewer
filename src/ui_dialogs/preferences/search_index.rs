@@ -865,6 +865,8 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         "白黒漫画モデル",
         [
             "MangaJaNai",
+            "TensorRT",
+            "エンジン",
             "漫画",
             "高画質",
             "モデル",

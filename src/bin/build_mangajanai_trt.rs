@@ -1,0 +1,723 @@
+//! Isolated, development-only MangaJaNai TensorRT engine builder (no GUI/worker).
+use mimageviewer::ai::{AiBackend, AiError, runtime, upscale};
+use mimageviewer::mangajanai_addon::{MODELS, ModelEntry};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug)]
+struct Args {
+    data_dir: PathBuf,
+    onnx_dir: PathBuf,
+    out: PathBuf,
+    models: Vec<ModelEntry>,
+}
+
+fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut data_dir = None;
+    let mut onnx_dir = None;
+    let mut out = None;
+    let mut models = None;
+    let mut seen = HashSet::new();
+    let mut raw = raw.into_iter();
+    while let Some(arg) = raw.next() {
+        if arg == "--tile" || arg.starts_with("--tile=") {
+            return Err("--tile is no longer supported; input size is fixed by the model".into());
+        }
+        if !seen.insert(arg.clone()) {
+            return Err(format!("Repeated argument: {arg}"));
+        }
+        let value = raw
+            .next()
+            .ok_or_else(|| format!("{arg} requires a value"))?;
+        if value.is_empty() || value.starts_with("--") {
+            return Err(format!("{arg} requires a nonempty value"));
+        }
+        match arg.as_str() {
+            "--data-dir" => data_dir = Some(PathBuf::from(value)),
+            "--onnx-dir" => onnx_dir = Some(PathBuf::from(value)),
+            "--out" => out = Some(PathBuf::from(value)),
+            "--models" => {
+                let mut selected = Vec::new();
+                let mut kinds = HashSet::new();
+                for name in value.split(',').map(str::trim) {
+                    let entry = MODELS
+                        .iter()
+                        .find(|entry| entry.kind.as_str() == name)
+                        .ok_or_else(|| format!("Unknown concrete MangaJaNai model: {name}"))?;
+                    if !kinds.insert(entry.kind) {
+                        return Err(format!("Duplicate model: {name}"));
+                    }
+                    selected.push(*entry);
+                }
+                models = Some(selected);
+            }
+            _ => return Err(format!("Unknown argument: {arg}")),
+        }
+    }
+    Ok(Args {
+        data_dir: data_dir.ok_or("--data-dir is required; the default profile is forbidden")?,
+        onnx_dir: onnx_dir.ok_or("--onnx-dir is required")?,
+        out: out.ok_or("--out is required")?,
+        models: models.unwrap_or_else(|| MODELS.to_vec()),
+    })
+}
+
+fn absolute_normalized(path: &Path) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let mut result = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                result.pop();
+            }
+            _ => result.push(component.as_os_str()),
+        }
+    }
+    Ok(result)
+}
+
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("//?/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+fn reject_default_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<(), String> {
+    let key = path_key(&absolute_normalized(path)?);
+    for default in forbidden {
+        let default_key = path_key(&absolute_normalized(default)?);
+        if key == default_key || key.starts_with(&format!("{default_key}/")) {
+            return Err("--data-dir must be outside the default mImageViewer profile".into());
+        }
+    }
+    Ok(())
+}
+
+/// Resolve existing ancestors too, so a junction/alias cannot hide the real profile.
+/// The textual default check happens first and never opens the default directory.
+fn isolated_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, String> {
+    let path = absolute_normalized(path)?;
+    reject_default_data_dir(&path, forbidden)?;
+    let resolved = resolve_existing_ancestor(&path)?;
+    reject_default_data_dir(&resolved, forbidden)?;
+    Ok(resolved)
+}
+
+fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
+    match std::fs::canonicalize(path) {
+        Ok(path) => Ok(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path.parent().ok_or_else(|| e.to_string())?;
+            let name = path.file_name().ok_or_else(|| e.to_string())?;
+            Ok(resolve_existing_ancestor(parent)?.join(name))
+        }
+        Err(e) => Err(format!("Resolve {}: {e}", path.display())),
+    }
+}
+
+fn prepare_empty_output(path: &Path) -> Result<(), String> {
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => match entries.next() {
+            None => Ok(()),
+            Some(Ok(_)) => {
+                Err("--out must be nonexistent or empty (including hidden files)".into())
+            }
+            Some(Err(e)) => Err(e.to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(path).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(format!("Read --out: {e}")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct FileSummary {
+    filename: String,
+    bytes: u64,
+    sha256: String,
+}
+
+fn file_summary(path: &Path) -> Result<FileSummary, String> {
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Non-UTF8 filename")?
+        .to_owned();
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("Open {}: {e}", path.display()))?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
+        }
+        bytes += count as u64;
+        hash.update(&buffer[..count]);
+    }
+    Ok(FileSummary {
+        filename,
+        bytes,
+        sha256: format!("{:x}", hash.finalize()),
+    })
+}
+
+type Files = BTreeMap<String, FileSummary>;
+
+fn snapshot_files(directory: &Path) -> Result<Files, String> {
+    let mut files = Files::new();
+    for entry in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            return Err(format!(
+                "Unexpected non-file in --out: {}",
+                entry.path().display()
+            ));
+        }
+        let info = file_summary(&entry.path())?;
+        if files.insert(info.filename.to_lowercase(), info).is_some() {
+            return Err("Case-insensitive filename collision in --out".into());
+        }
+    }
+    Ok(files)
+}
+
+fn new_artifacts(
+    before: &Files,
+    after: &Files,
+) -> Result<(FileSummary, Option<FileSummary>), String> {
+    for (name, info) in before {
+        if after.get(name) != Some(info) {
+            return Err(format!(
+                "Existing output was overwritten, renamed, or removed: {}",
+                info.filename
+            ));
+        }
+    }
+    let new: Vec<_> = after
+        .iter()
+        .filter(|(name, _)| !before.contains_key(*name))
+        .map(|(_, info)| info.clone())
+        .collect();
+    let engines: Vec<_> = new
+        .iter()
+        .filter(|info| info.filename.to_lowercase().ends_with(".engine"))
+        .collect();
+    let profiles: Vec<_> = new
+        .iter()
+        .filter(|info| info.filename.to_lowercase().ends_with(".profile"))
+        .collect();
+    if engines.len() != 1 || profiles.len() > 1 {
+        return Err(format!(
+            "Expected exactly one NEW .engine and zero or one NEW .profile; found {} and {}",
+            engines.len(),
+            profiles.len()
+        ));
+    }
+    Ok((
+        (*engines[0]).clone(),
+        profiles.first().map(|info| (**info).clone()),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct ModelSummary {
+    kind: String,
+    tile: u32,
+    onnx: FileSummary,
+    engine: FileSummary,
+    profile: Option<FileSummary>,
+    elapsed_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct BuildSummary {
+    fp16: bool,
+    hardware_compatible: bool,
+    builder_optimization_level: u8,
+    install_ok: Option<String>,
+    created_at: String,
+    models: Vec<ModelSummary>,
+}
+
+fn build_summary(
+    install_ok: Option<String>,
+    created_at: String,
+    models: Vec<ModelSummary>,
+) -> Result<BuildSummary, String> {
+    let mut kinds = HashSet::new();
+    let mut names = HashSet::new();
+    for model in &models {
+        if !kinds.insert(&model.kind) {
+            return Err(format!("Duplicate model summary: {}", model.kind));
+        }
+        for file in std::iter::once(&model.engine).chain(model.profile.iter()) {
+            if !names.insert(file.filename.to_lowercase()) {
+                return Err(format!(
+                    "Engine/profile filename collision: {}",
+                    file.filename
+                ));
+            }
+        }
+    }
+    Ok(BuildSummary {
+        fp16: runtime::TRT_FP16,
+        hardware_compatible: runtime::TRT_HW_COMPAT,
+        builder_optimization_level: runtime::TRT_BUILDER_OPT_LEVEL,
+        install_ok,
+        created_at,
+        models,
+    })
+}
+
+fn utc_timestamp(seconds: u64) -> String {
+    let mut days = seconds / 86400;
+    let leap = |year: u64| year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let mut year = 1970;
+    loop {
+        let count = if leap(year) { 366 } else { 365 };
+        if days < count {
+            break;
+        }
+        days -= count;
+        year += 1;
+    }
+    let months = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1;
+    for count in months {
+        if days < count {
+            break;
+        }
+        days -= count;
+        month += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{:02}T{:02}:{:02}:{:02}Z",
+        days + 1,
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+fn run(mut args: Args) -> Result<(), String> {
+    let forbidden = vec![
+        PathBuf::from(
+            std::env::var_os("APPDATA")
+                .ok_or("APPDATA is required to identify the forbidden normal profile")?,
+        )
+        .join("mimageviewer"),
+    ];
+    #[cfg(feature = "portable")]
+    let forbidden = {
+        let mut paths = forbidden;
+        paths.push(
+            std::env::current_exe()
+                .map_err(|e| e.to_string())?
+                .parent()
+                .ok_or("Missing exe parent")?
+                .join("data"),
+        );
+        paths
+    };
+    args.data_dir = isolated_data_dir(&args.data_dir, &forbidden)?;
+    // Validate all source filenames before loading any DLL or compiling any model.
+    for entry in &args.models {
+        if !args.onnx_dir.join(entry.filename).is_file() {
+            return Err(format!(
+                "Missing ONNX: {}",
+                args.onnx_dir.join(entry.filename).display()
+            ));
+        }
+    }
+    prepare_empty_output(&args.out)?;
+    let out = std::fs::canonicalize(&args.out).map_err(|e| e.to_string())?;
+    mimageviewer::data_dir::DATA_DIR
+        .set(args.data_dir.clone())
+        .map_err(|_| "data_dir was already initialized")?;
+    std::fs::create_dir_all(&args.data_dir).map_err(|e| e.to_string())?;
+    mimageviewer::logger::init();
+    let runtime =
+        runtime::AiRuntime::new_with_backend(AiBackend::TensorRt).map_err(|e| e.to_string())?;
+    if runtime.active_backend().effective != AiBackend::TensorRt {
+        return Err(format!(
+            "TensorRT backend unavailable: {:?}",
+            runtime.active_backend()
+        ));
+    }
+    let sentinel = args.data_dir.join("tensorrt/INSTALL_OK");
+    let install_ok = match std::fs::read_to_string(sentinel) {
+        Ok(raw) => Some(raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Read INSTALL_OK: {e}")),
+    };
+    let mut models = Vec::new();
+    for entry in args.models {
+        let tile = upscale::model_tile_size(entry.kind, AiBackend::TensorRt);
+        let onnx_path = args.onnx_dir.join(entry.filename);
+        let onnx = file_summary(&onnx_path)?;
+        let before = snapshot_files(&out)?;
+        let started = Instant::now();
+        let lease = runtime
+            .acquire_model_with_trt_engine_dir(entry.kind, &onnx_path, &out)
+            .map_err(|e| e.to_string())?;
+        let inference = runtime.with_typed_session(entry.kind, |session, element_type| {
+            if element_type != Some(ort::value::TensorElementType::Float16) {
+                return Err(AiError::Ort(format!(
+                    "Expected fp16 MangaJaNai input, got {element_type:?}"
+                )));
+            }
+            let tensor = upscale::tile_input_tensor(
+                ndarray::Array4::<f32>::zeros((1, 3, tile as usize, tile as usize)),
+                element_type,
+            )?;
+            let _ = session
+                .run(ort::inputs![tensor])
+                .map_err(|e| AiError::Ort(format!("Build inference: {e}")))?;
+            Ok(())
+        });
+        drop(lease);
+        runtime.unload_model(entry.kind);
+        inference.map_err(|e| e.to_string())?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let (engine, profile) = new_artifacts(&before, &snapshot_files(&out)?)?;
+        println!(
+            "[done] {} {} ms {} ({} bytes)",
+            entry.kind.as_str(),
+            elapsed_ms,
+            engine.filename,
+            engine.bytes
+        );
+        models.push(ModelSummary {
+            kind: entry.kind.as_str().into(),
+            tile,
+            onnx,
+            engine,
+            profile,
+            elapsed_ms,
+        });
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    let summary = build_summary(install_ok, utc_timestamp(now.as_secs()), models)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out.join("build-summary.json"))
+        .map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut file, &summary).map_err(|e| e.to_string())
+}
+
+fn main() {
+    let raw: Vec<_> = std::env::args().skip(1).collect();
+    if raw.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!(
+            "build_mangajanai_trt --data-dir DIR --onnx-dir DIR --out EMPTY_DIR [--models a,b]\nInput size is fixed by the application per model. Requires isolated data; loads DLLs from DIR/tensorrt. No product executable is launched."
+        );
+        return;
+    }
+    let result = parse_args(raw).and_then(run);
+    mimageviewer::finish_logs();
+    if let Err(error) = result {
+        eprintln!("[error] {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimageviewer::ai::ModelKind;
+
+    fn args(extra: &[&str]) -> Result<Args, String> {
+        parse_args(
+            [
+                "--data-dir",
+                "isolated/data",
+                "--onnx-dir",
+                "onnx",
+                "--out",
+                "engines",
+            ]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .map(str::to_owned),
+        )
+    }
+
+    #[test]
+    fn builder_args_defaults_and_model_subset() {
+        let all = args(&[]).unwrap();
+        assert_eq!(all.models.len(), 14);
+        let subset = args(&["--models", "mangajanai_2x_1200p,mangajanai_4x_2048p"]).unwrap();
+        assert_eq!(
+            subset
+                .models
+                .iter()
+                .map(|entry| entry.kind)
+                .collect::<Vec<_>>(),
+            [MODELS[0].kind, MODELS[13].kind]
+        );
+    }
+
+    #[test]
+    fn builder_args_reject_missing_invalid_and_duplicate_values() {
+        assert!(parse_args(Vec::<String>::new()).is_err());
+        for extra in [
+            vec!["--tile", "256"],
+            vec!["--tile", "512"],
+            vec!["--tile=512"],
+            vec!["--tile", "0"],
+            vec!["--tile", "-1"],
+            vec!["--tile", "18446744073709551615"],
+            vec!["--tile"],
+            vec!["--models", ""],
+            vec!["--models", "realesrgan_anime6b"],
+            vec!["--models", "mangajanai_2x_1200p,mangajanai_2x_1200p"],
+            vec!["--data-dir", "other"],
+            vec!["--unknown", "value"],
+        ] {
+            assert!(args(&extra).is_err(), "{extra:?}");
+        }
+        for missing in ["--data-dir", "--onnx-dir", "--out"] {
+            let raw = ["--data-dir", "data", "--onnx-dir", "onnx", "--out", "out"]
+                .chunks(2)
+                .filter(|pair| pair[0] != missing)
+                .flatten()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>();
+            assert!(parse_args(raw).is_err());
+        }
+    }
+
+    #[test]
+    fn builder_rejects_default_data_dir_spellings_and_descendants() {
+        let temp = tempfile::tempdir().unwrap();
+        let default = temp.path().join("mimageviewer");
+        let forbidden = [default.clone()];
+        for path in [
+            default.clone(),
+            default.join("."),
+            default.join("../mimageviewer"),
+            default.join("isolated"),
+        ] {
+            assert!(isolated_data_dir(&path, &forbidden).is_err(), "{path:?}");
+        }
+        let case_variant = PathBuf::from(default.to_string_lossy().to_uppercase());
+        assert!(reject_default_data_dir(&case_variant, &forbidden).is_err());
+        assert!(isolated_data_dir(&temp.path().join("isolated/data"), &forbidden).is_ok());
+        assert!(
+            !default.exists(),
+            "validation must not create the default profile"
+        );
+    }
+
+    #[test]
+    fn builder_output_must_be_empty_including_non_engine_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("out");
+        prepare_empty_output(&out).unwrap();
+        prepare_empty_output(&out).unwrap();
+        std::fs::write(out.join(".hidden"), "keep").unwrap();
+        assert!(prepare_empty_output(&out).is_err());
+        assert!(prepare_empty_output(&out.join(".hidden")).is_err());
+        assert_eq!(std::fs::read(out.join(".hidden")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn builder_artifacts_require_one_new_engine_and_optional_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty = snapshot_files(temp.path()).unwrap();
+        assert!(new_artifacts(&empty, &empty).is_err());
+        std::fs::write(temp.path().join("a.engine"), "first").unwrap();
+        let one = snapshot_files(temp.path()).unwrap();
+        let (engine, profile) = new_artifacts(&empty, &one).unwrap();
+        assert_eq!(engine.filename, "a.engine");
+        assert!(profile.is_none());
+        assert!(new_artifacts(&one, &one).is_err());
+        std::fs::write(temp.path().join("a.profile"), "profile").unwrap();
+        let paired = snapshot_files(temp.path()).unwrap();
+        assert!(new_artifacts(&empty, &paired).unwrap().1.is_some());
+        std::fs::write(temp.path().join("b.profile"), "profile").unwrap();
+        assert!(new_artifacts(&empty, &snapshot_files(temp.path()).unwrap()).is_err());
+        std::fs::write(temp.path().join("b.engine"), "second").unwrap();
+        assert!(new_artifacts(&empty, &snapshot_files(temp.path()).unwrap()).is_err());
+        assert_eq!(
+            new_artifacts(&paired, &snapshot_files(temp.path()).unwrap())
+                .unwrap()
+                .0
+                .filename,
+            "b.engine"
+        );
+    }
+
+    #[test]
+    fn builder_artifacts_reject_overwrite_removal_and_case_collisions() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("a.engine"), "first").unwrap();
+        let before = snapshot_files(temp.path()).unwrap();
+        std::fs::write(temp.path().join("a.engine"), "changed").unwrap();
+        std::fs::write(temp.path().join("b.engine"), "new").unwrap();
+        let after = snapshot_files(temp.path()).unwrap();
+        assert!(new_artifacts(&before, &after).is_err());
+        assert!(new_artifacts(&before, &Files::new()).is_err());
+        let mut case_changed = before.clone();
+        case_changed.get_mut("a.engine").unwrap().filename = "A.engine".into();
+        assert!(new_artifacts(&before, &case_changed).is_err());
+    }
+
+    fn model(kind: ModelKind, engine_name: &str, profile: bool) -> ModelSummary {
+        let file = |filename: &str| FileSummary {
+            filename: filename.into(),
+            bytes: 5,
+            sha256: "abc".into(),
+        };
+        ModelSummary {
+            kind: kind.as_str().into(),
+            tile: upscale::model_tile_size(kind, AiBackend::TensorRt),
+            onnx: file(
+                MODELS
+                    .iter()
+                    .find(|entry| entry.kind == kind)
+                    .unwrap()
+                    .filename,
+            ),
+            engine: file(engine_name),
+            profile: profile.then(|| file("a.profile")),
+            elapsed_ms: 123,
+        }
+    }
+
+    #[test]
+    fn builder_summary_records_application_tile_for_all_fourteen_models() {
+        let models = MODELS
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| model(entry.kind, &format!("{index}.engine"), false))
+            .collect();
+        let summary = build_summary(None, "date".into(), models).unwrap();
+        let value = serde_json::to_value(summary).unwrap();
+        assert!(value.get("tile").is_none());
+        assert_eq!(value["models"].as_array().unwrap().len(), 14);
+        for (index, entry) in MODELS.iter().enumerate() {
+            let expected = if index < 7 { 512 } else { 256 };
+            assert_eq!(value["models"][index]["kind"], entry.kind.as_str());
+            assert_eq!(value["models"][index]["tile"], expected);
+            assert_eq!(
+                upscale::model_tile_size(entry.kind, AiBackend::TensorRt),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn builder_summary_records_shared_options_hashes_marker_and_null_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("source.onnx");
+        std::fs::write(&path, b"abc").unwrap();
+        let identity = file_summary(&path).unwrap();
+        assert_eq!(identity.bytes, 3);
+        assert_eq!(
+            identity.sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        for marker in [None, Some("{\"version\":3}".into())] {
+            let summary = build_summary(
+                marker.clone(),
+                "2026-12-01T00:00:00Z".into(),
+                vec![model(MODELS[0].kind, "a.engine", false)],
+            )
+            .unwrap();
+            let value = serde_json::to_value(summary).unwrap();
+            assert!(value.get("tile").is_none());
+            assert_eq!(value["models"][0]["tile"], 512);
+            assert_eq!(value["fp16"], runtime::TRT_FP16);
+            assert_eq!(value["hardware_compatible"], runtime::TRT_HW_COMPAT);
+            assert_eq!(
+                value["builder_optimization_level"],
+                runtime::TRT_BUILDER_OPT_LEVEL
+            );
+            assert_eq!(value["install_ok"], serde_json::to_value(marker).unwrap());
+            assert!(value["models"][0]["profile"].is_null());
+            assert_eq!(value["models"][0]["elapsed_ms"], 123);
+            assert_eq!(value["models"][0]["onnx"]["filename"], MODELS[0].filename);
+        }
+        let value = serde_json::to_value(
+            build_summary(
+                None,
+                "date".into(),
+                vec![model(MODELS[0].kind, "a.engine", true)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["models"][0]["profile"]["filename"], "a.profile");
+    }
+
+    #[test]
+    fn builder_summary_rejects_duplicate_model_and_artifact_names() {
+        assert!(
+            build_summary(
+                None,
+                "date".into(),
+                vec![
+                    model(MODELS[0].kind, "a.engine", false),
+                    model(MODELS[1].kind, "A.engine", false)
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            build_summary(
+                None,
+                "date".into(),
+                vec![
+                    model(MODELS[0].kind, "a.engine", false),
+                    model(MODELS[0].kind, "b.engine", false)
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            build_summary(
+                None,
+                "date".into(),
+                vec![
+                    model(MODELS[0].kind, "a.engine", true),
+                    model(MODELS[1].kind, "b.engine", true)
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn builder_utc_dates_include_leap_day() {
+        assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_timestamp(1709251199), "2024-02-29T23:59:59Z");
+        assert_eq!(utc_timestamp(1709251200), "2024-03-01T00:00:00Z");
+    }
+}

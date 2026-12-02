@@ -4,6 +4,10 @@ use crate::vlm_addon_download::tests::{digest, ok, response, server};
 use std::fs;
 use std::time::{Duration, Instant};
 
+fn test_owner(root: PathBuf) -> MangaJaNaiAddon {
+    MangaJaNaiAddon::new_with_roots(root.clone(), root.join("test-engine-addon"))
+}
+
 fn fixture() -> (ModelIndex, Vec<Vec<u8>>) {
     let names = MODELS
         .iter()
@@ -63,7 +67,10 @@ fn wait(owner: &mut MangaJaNaiAddon) -> AddonEvent {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(event) = owner.poll() {
-            return event;
+            return match event {
+                MangaAddonEvent::Models(event) => event,
+                MangaAddonEvent::Engines(_) => panic!("unexpected engine event"),
+            };
         }
         assert!(
             Instant::now() < deadline,
@@ -328,7 +335,7 @@ fn mangajanai_startup_accepts_same_size_hash_mismatches_without_scanning_again()
     for file in &index.files {
         fs::write(pack.join(&file.name), vec![b'x'; file.bytes as usize]).unwrap();
     }
-    let mut owner = MangaJaNaiAddon::new(temp.path().to_owned());
+    let mut owner = test_owner(temp.path().to_owned());
     assert!(matches!(wait(&mut owner), AddonEvent::StatusChanged));
     let snapshot = owner.snapshot();
     let InstallationState::Installed(models) = &snapshot.state else {
@@ -451,7 +458,7 @@ fn mangajanai_explicit_rescan_rehashes_after_lightweight_startup() {
         vec![b'x'; index.files[0].bytes as usize],
     )
     .unwrap();
-    let mut owner = MangaJaNaiAddon::new(temp.path().to_owned());
+    let mut owner = test_owner(temp.path().to_owned());
     wait(&mut owner);
     assert!(matches!(
         owner.snapshot().state,
@@ -471,7 +478,7 @@ fn mangajanai_owner_snapshot_reservation_readd_and_next_startup() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("mangajanai");
     let (index, bodies) = installed_fixture(&root);
-    let mut owner = MangaJaNaiAddon::new(root.clone());
+    let mut owner = test_owner(root.clone());
     assert!(matches!(
         owner.snapshot().state,
         InstallationState::Checking
@@ -523,7 +530,7 @@ fn mangajanai_owner_snapshot_reservation_readd_and_next_startup() {
     wait(&mut owner);
     drop(owner);
     // Startup consumes the reservation before it can publish installed paths.
-    let mut next = MangaJaNaiAddon::new(root.clone());
+    let mut next = test_owner(root.clone());
     assert!(next.snapshot().path(kind).is_none());
     wait(&mut next);
     assert!(matches!(next.snapshot().state, InstallationState::Missing));
@@ -547,7 +554,7 @@ fn mangajanai_scan_requested_once_during_startup_settles_by_polling_only() {
             )
             .unwrap();
         }
-        let mut owner = MangaJaNaiAddon::new(temp.path().to_owned());
+        let mut owner = test_owner(temp.path().to_owned());
         owner.start(Task::Startup).unwrap();
         // Do not poll before admission: the owner still has Startup running,
         // even if its lightweight completion has already reached the channel.
@@ -557,7 +564,7 @@ fn mangajanai_scan_requested_once_during_startup_settles_by_polling_only() {
         owner.request_scan().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while owner.is_busy() {
-            if let Some(AddonEvent::Error { message }) = owner.poll() {
+            if let Some(MangaAddonEvent::Models(AddonEvent::Error { message })) = owner.poll() {
                 panic!("startup/scan failed: {message}");
             }
             assert!(
@@ -644,7 +651,7 @@ fn mangajanai_generic_owner_cannot_replace_or_remove_an_admitted_pack() {
 fn mangajanai_worker_admission_waits_for_the_owners_scan_and_freezes_its_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     installed_fixture(dir.path());
-    let mut owner = MangaJaNaiAddon::new(dir.path().to_owned());
+    let mut owner = test_owner(dir.path().to_owned());
     let source = owner.snapshot_source();
     let (tx, rx) = mpsc::channel();
     let join = std::thread::spawn(move || {
@@ -669,14 +676,616 @@ fn mangajanai_worker_admission_waits_for_the_owners_scan_and_freezes_its_snapsho
         std::thread::yield_now();
     };
     join.join().unwrap();
-    assert!(matches!(accepted.state, InstallationState::Installed(_)));
-    let path = accepted.path(MODELS[0].kind).unwrap().to_owned();
+    assert!(matches!(
+        accepted.models.state,
+        InstallationState::Installed(_)
+    ));
+    let path = accepted.models.path(MODELS[0].kind).unwrap().to_owned();
     owner.start_remove().unwrap();
     wait(&mut owner);
     assert!(matches!(
         owner.snapshot().state,
         InstallationState::RemovalPending
     ));
-    assert_eq!(accepted.path(MODELS[0].kind), Some(path.as_path()));
+    assert_eq!(accepted.models.path(MODELS[0].kind), Some(path.as_path()));
     assert!(path.exists());
+}
+
+fn wait_target(owner: &mut MangaJaNaiAddon) -> MangaAddonEvent {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(event) = owner.poll() {
+            return event;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+#[test]
+fn startup_scans_all_model_engine_presence_combinations_on_one_owner() {
+    for models_present in [false, true] {
+        for engines_present in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("mangajanai");
+            let engine_root = temp.path().join("mangajanai-trt");
+            if models_present {
+                installed_fixture(&root);
+            }
+            if engines_present {
+                trt::tests::installed_fixture(&engine_root);
+            }
+            let mut owner = MangaJaNaiAddon::new_with_roots(root, engine_root);
+            assert!(matches!(
+                wait_target(&mut owner),
+                MangaAddonEvent::Models(AddonEvent::StatusChanged)
+            ));
+            let pair = owner.snapshot_source().admitted();
+            assert_eq!(
+                matches!(pair.models.state, InstallationState::Installed(_)),
+                models_present
+            );
+            assert_eq!(
+                matches!(pair.engines.state, TrtEngineState::Usable(_)),
+                engines_present
+            );
+        }
+    }
+}
+#[test]
+fn parent_removal_reserves_both_and_readds_clear_only_their_own_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("mangajanai");
+    let engine_root = temp.path().join("mangajanai-trt");
+    installed_fixture(&root);
+    trt::tests::installed_fixture(&engine_root);
+    let mut owner = MangaJaNaiAddon::new_with_roots(root.clone(), engine_root.clone());
+    wait_target(&mut owner);
+    let admitted = owner.snapshot_source().admitted();
+    owner.start_remove().unwrap();
+    assert!(matches!(
+        owner.engine_snapshot().state,
+        TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending)
+    ));
+    assert!(matches!(
+        wait_target(&mut owner),
+        MangaAddonEvent::Models(AddonEvent::Removed)
+    ));
+    assert!(root.join(REMOVE_PENDING).exists());
+    assert!(engine_root.join(REMOVE_PENDING).exists());
+    assert!(admitted.models.path(MODELS[0].kind).unwrap().exists());
+    assert!(
+        admitted
+            .engines
+            .engine_dir(MODELS[0].kind)
+            .unwrap()
+            .exists()
+    );
+    owner.start_install().unwrap();
+    assert!(matches!(
+        wait_target(&mut owner),
+        MangaAddonEvent::Models(AddonEvent::Installed { .. })
+    ));
+    assert!(!root.join(REMOVE_PENDING).exists());
+    assert!(engine_root.join(REMOVE_PENDING).exists());
+    let model_snapshot = owner.snapshot();
+    owner.start_engine_install().unwrap();
+    assert!(matches!(
+        wait_target(&mut owner),
+        MangaAddonEvent::Engines(AddonEvent::Installed { .. })
+    ));
+    assert!(!engine_root.join(REMOVE_PENDING).exists());
+    assert!(Arc::ptr_eq(&model_snapshot, &owner.snapshot()));
+    assert_eq!(model_snapshot.generation, owner.snapshot().generation);
+    owner.start_engine_remove().unwrap();
+    wait_target(&mut owner);
+    assert!(Arc::ptr_eq(&model_snapshot, &owner.snapshot()));
+    assert!(!root.join(REMOVE_PENDING).exists());
+    assert!(engine_root.join(REMOVE_PENDING).exists());
+    drop(owner);
+    let mut next = MangaJaNaiAddon::new_with_roots(root, engine_root.clone());
+    wait_target(&mut next);
+    assert!(matches!(
+        next.snapshot().state,
+        InstallationState::Installed(_)
+    ));
+    assert_eq!(
+        next.engine_snapshot().state,
+        TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+    );
+    assert!(!engine_root.join("packs").exists());
+}
+#[test]
+fn checking_engines_never_wait_and_admission_freezes_both_resources() {
+    let params = crate::adjustment::AdjustParams {
+        manga_upscale: Some("all:auto".into()),
+        ..Default::default()
+    };
+    let pair = MangaAdmitted {
+        models: Arc::new(Snapshot::installed_for_test(7)),
+        engines: Arc::new(TrtEngineSnapshot {
+            generation: 3,
+            state: TrtEngineState::Checking,
+        }),
+    };
+    let source = SnapshotSource::fixed_admitted(pair.clone());
+    let admission = AdmissionSnapshot::capture(source.clone());
+    assert!(matches!(admission, AdmissionSnapshot::Ready(_)));
+    // Cancel would terminate a Checking-model wait. An already settled model is
+    // admitted immediately even while its independent engine snapshot is Checking.
+    let admitted = source
+        .admit(
+            &params,
+            crate::settings::AiFeatureMode::HighQuality,
+            &AtomicBool::new(true),
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&pair.models, &admitted.models));
+    assert!(Arc::ptr_eq(&pair.engines, &admitted.engines));
+    {
+        let mut current = source.shared.0.lock().unwrap();
+        current.engines = Arc::new(TrtEngineSnapshot::usable_for_test(4));
+    }
+    let frozen = admission
+        .admit(
+            &params,
+            crate::settings::AiFeatureMode::HighQuality,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(frozen.engines.state, TrtEngineState::Checking);
+    assert!(Arc::ptr_eq(&frozen.models, &source.snapshot()));
+    assert!(
+        source
+            .admitted()
+            .engines
+            .engine_dir(MODELS[0].kind)
+            .is_some()
+    );
+}
+#[test]
+fn model_readiness_message_allows_admission_before_engine_scan_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut owner = test_owner(temp.path().to_owned());
+    owner.worker = Worker::Idle;
+    let (tx, rx) = mpsc::sync_channel(8);
+    let (next, _requests) = mpsc::channel();
+    owner.worker = Worker::Running(Running {
+        task: Task::Startup,
+        rx,
+        cancel: Arc::new(AtomicBool::new(false)),
+        next,
+    });
+    tx.send(Message::ModelsReady(Snapshot::installed_for_test(0).state))
+        .unwrap();
+    assert!(owner.poll().is_none());
+    assert!(matches!(
+        owner.snapshot().state,
+        InstallationState::Installed(_)
+    ));
+    assert!(matches!(
+        owner.engine_snapshot().state,
+        TrtEngineState::Checking
+    ));
+    let params = crate::adjustment::AdjustParams {
+        manga_upscale: Some("all:auto".into()),
+        ..Default::default()
+    };
+    let admitted = owner
+        .snapshot_source()
+        .admit(
+            &params,
+            crate::settings::AiFeatureMode::HighQuality,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert!(matches!(admitted.engines.state, TrtEngineState::Checking));
+}
+#[test]
+fn mangajanai_busy_model_demand_ignores_checking_engines_for_every_settled_state() {
+    for state in [
+        InstallationState::Missing,
+        InstallationState::RemovalPending,
+        Snapshot::installed_for_test(1).state,
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut owner = test_owner(temp.path().to_owned());
+        owner.set_state_for_test(state);
+        let before = owner.snapshot_source().admitted();
+        owner.request_scan().unwrap();
+        owner.snapshot_source().request_scan();
+        assert!(owner.poll().is_none());
+        assert!(!owner.is_busy());
+        assert!(!owner.engine_is_busy());
+        assert!(matches!(owner.worker, Worker::Idle));
+        let after = owner.snapshot_source().admitted();
+        assert!(Arc::ptr_eq(&before.models, &after.models));
+        assert!(Arc::ptr_eq(&before.engines, &after.engines));
+        assert_eq!(after.engines.state, TrtEngineState::Checking);
+    }
+}
+
+struct BlockedEngineWorker {
+    tx: mpsc::SyncSender<Message>,
+    release: mpsc::Sender<bool>,
+    worker: std::thread::JoinHandle<()>,
+}
+impl BlockedEngineWorker {
+    fn send(&self, message: Message) -> Result<(), mpsc::SendError<Message>> {
+        let complete = matches!(&message, Message::Complete { .. });
+        let result = self.tx.send(message);
+        if complete {
+            let _ = self.release.send(true);
+        }
+        result
+    }
+    fn join(self) {
+        self.worker.join().unwrap();
+    }
+    fn disconnect(self) {
+        self.release.send(false).unwrap();
+        self.worker.join().unwrap();
+    }
+}
+
+fn blocked_engine_worker(
+    owner: &mut MangaJaNaiAddon,
+    task: Task,
+) -> (BlockedEngineWorker, Arc<AtomicBool>) {
+    let (tx, rx) = mpsc::sync_channel(8);
+    let (next, requests) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    owner.worker = Worker::Running(Running {
+        task,
+        rx,
+        cancel: cancel.clone(),
+        next,
+    });
+    let root = owner.root().to_owned();
+    let engine_root = owner.engine_root().to_owned();
+    let worker_tx = tx.clone();
+    let worker = std::thread::spawn(move || {
+        // The test owns the active engine phase. After its explicit I/O barrier,
+        // run accepted commands through the real production task loop.
+        if gate.recv() == Ok(true) {
+            if let Ok(request) = requests.recv() {
+                run_worker_tasks(request, &root, &engine_root, worker_tx, requests);
+            }
+        }
+    });
+    (
+        BlockedEngineWorker {
+            tx,
+            release,
+            worker,
+        },
+        cancel,
+    )
+}
+
+#[test]
+fn mangajanai_busy_model_removal_is_accepted_before_engine_startup_finishes() {
+    for phase in [Task::Startup, Task::Scan] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("models");
+        let engines = temp.path().join("engines");
+        installed_fixture(&root);
+        trt::tests::installed_fixture(&engines);
+        let mut owner = MangaJaNaiAddon::new_with_roots(root.clone(), engines.clone());
+        let (tx, cancel) = blocked_engine_worker(&mut owner, phase);
+        tx.send(Message::ModelsReady(
+            scan(&root, &AtomicBool::new(false)).unwrap(),
+        ))
+        .unwrap();
+        assert!(owner.poll().is_none());
+        assert!(!owner.is_busy());
+        assert!(owner.engine_is_busy());
+        assert!(
+            matches!(&owner.worker, Worker::Running(running) if matches!(running.task, Task::EngineStartup | Task::EngineScan))
+        );
+        owner.start_remove().unwrap();
+        let pending = owner.snapshot_source().admitted();
+        assert!(matches!(
+            pending.models.state,
+            InstallationState::RemovalPending
+        ));
+        assert_eq!(
+            pending.engines.state,
+            TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending)
+        );
+        assert!(owner.is_busy());
+        assert_eq!(owner.operation(), AddonOperation::Removing);
+        assert_eq!(
+            cancel.load(Ordering::Relaxed),
+            matches!(phase, Task::Scan),
+            "startup cleanup drains; superseded verification cancels"
+        );
+        assert!(!root.join(REMOVE_PENDING).exists());
+        assert!(!engines.join(REMOVE_PENDING).exists());
+        tx.send(Message::Complete {
+            models: None,
+            engines: Some(TrtEngineSnapshot::usable_for_test(0).state),
+            event: MangaAddonEvent::Models(AddonEvent::StatusChanged),
+        })
+        .unwrap();
+        assert!(matches!(
+            wait_target(&mut owner),
+            MangaAddonEvent::Models(AddonEvent::Removed)
+        ));
+        assert!(
+            Arc::ptr_eq(&pending.engines, &owner.engine_snapshot()),
+            "the stale engine result must never undo removal"
+        );
+        assert!(root.join(REMOVE_PENDING).exists());
+        assert!(engines.join(REMOVE_PENDING).exists());
+        assert!(root.join("packs").exists());
+        assert!(engines.join("packs").exists());
+        assert!(!owner.is_busy());
+        tx.join();
+    }
+}
+
+#[test]
+fn mangajanai_busy_parent_removal_cancels_engine_download_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("models");
+    let engines = temp.path().join("engines");
+    installed_fixture(&root);
+    let mut owner = MangaJaNaiAddon::new_with_roots(root.clone(), engines.clone());
+    owner.set_state_for_test(scan(&root, &AtomicBool::new(false)).unwrap());
+    let models = owner.snapshot();
+    let (tx, cancel) = blocked_engine_worker(&mut owner, Task::EngineInstall);
+    assert!(!owner.is_busy());
+    assert!(owner.engine_is_busy());
+    owner.start_install().unwrap(); // Installed models remain an immediate no-op.
+    assert!(Arc::ptr_eq(&models, &owner.snapshot()));
+    assert!(!cancel.load(Ordering::Relaxed));
+    owner.start_remove().unwrap();
+    assert!(cancel.load(Ordering::Relaxed));
+    assert_eq!(owner.engine_operation(), AddonOperation::Cancelling);
+    let pending = owner.engine_snapshot();
+    assert!(!root.join(REMOVE_PENDING).exists());
+    assert!(!engines.join(REMOVE_PENDING).exists());
+    // Completion may already have won the cancellation race. It still cannot
+    // republish Usable or emit an Installed event after the accepted removal.
+    tx.send(Message::Complete {
+        models: None,
+        engines: Some(TrtEngineSnapshot::usable_for_test(0).state),
+        event: MangaAddonEvent::Engines(AddonEvent::Installed {
+            model_id: trt::MODEL_ID.into(),
+        }),
+    })
+    .unwrap();
+    assert!(matches!(
+        wait_target(&mut owner),
+        MangaAddonEvent::Models(AddonEvent::Removed)
+    ));
+    assert!(Arc::ptr_eq(&pending, &owner.engine_snapshot()));
+    assert!(owner.poll().is_none());
+    assert!(root.join(REMOVE_PENDING).exists());
+    assert!(engines.join(REMOVE_PENDING).exists());
+    tx.join();
+}
+
+#[test]
+fn mangajanai_busy_queued_model_cancellation_survives_engine_scan_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut owner = test_owner(temp.path().to_owned());
+    owner.set_state_for_test(InstallationState::Missing);
+    let (tx, engine_cancel) = blocked_engine_worker(&mut owner, Task::EngineScan);
+    owner.start_install().unwrap();
+    assert!(!engine_cancel.load(Ordering::Relaxed));
+    owner.cancel();
+    assert_eq!(owner.operation(), AddonOperation::Cancelling);
+    tx.send(Message::Complete {
+        models: None,
+        engines: Some(TrtEngineSnapshot::missing().state),
+        event: MangaAddonEvent::Engines(AddonEvent::StatusChanged),
+    })
+    .unwrap();
+    // The cancelled install must stop before fetching any index or writing files.
+    assert!(matches!(
+        wait_target(&mut owner),
+        MangaAddonEvent::Models(AddonEvent::Cancelled)
+    ));
+    assert!(!temp.path().join("downloads").exists());
+    assert_eq!(owner.snapshot().state, InstallationState::Missing);
+    tx.join();
+}
+
+#[test]
+fn mangajanai_busy_engine_disconnect_preserves_published_model_readiness() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut owner = test_owner(temp.path().to_owned());
+    let (tx, _) = blocked_engine_worker(&mut owner, Task::Startup);
+    tx.send(Message::ModelsReady(Snapshot::installed_for_test(1).state))
+        .unwrap();
+    owner.poll();
+    let models = owner.snapshot();
+    tx.disconnect();
+    assert!(matches!(
+        owner.poll(),
+        Some(MangaAddonEvent::Engines(AddonEvent::Error { .. }))
+    ));
+    assert!(Arc::ptr_eq(&models, &owner.snapshot()));
+    assert!(!owner.is_busy());
+}
+
+#[test]
+fn mangajanai_busy_drop_cancels_both_active_and_accepted_tasks() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut owner = test_owner(temp.path().to_owned());
+    owner.set_state_for_test(InstallationState::Missing);
+    let (_tx, active_cancel) = blocked_engine_worker(&mut owner, Task::EngineScan);
+    owner.start_install().unwrap();
+    let Worker::DrainingFor { next, .. } = &owner.worker else {
+        panic!("accepted model task")
+    };
+    let next_cancel = next.cancel.clone();
+    drop(owner);
+    assert!(active_cancel.load(Ordering::Relaxed));
+    assert!(next_cancel.load(Ordering::Relaxed));
+}
+
+#[test]
+fn mangajanai_busy_accepted_removal_survives_owner_close_before_engine_completion() {
+    for task in [Task::EngineInstall, Task::EngineStartup] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("models");
+        let engines = temp.path().join("engines");
+        installed_fixture(&root);
+        trt::tests::installed_fixture(&engines);
+        let mut owner = MangaJaNaiAddon::new_with_roots(root.clone(), engines.clone());
+        owner.set_state_for_test(scan(&root, &AtomicBool::new(false)).unwrap());
+        let (blocked, _) = blocked_engine_worker(&mut owner, task);
+        owner.start_remove().unwrap();
+        assert!(!root.join(REMOVE_PENDING).exists());
+        assert!(!engines.join(REMOVE_PENDING).exists());
+        drop(owner);
+        // Even with no result receiver, the worker must drain its already-owned
+        // removal command rather than depending on another UI poll to launch it.
+        assert!(
+            blocked
+                .send(Message::Complete {
+                    models: None,
+                    engines: None,
+                    event: MangaAddonEvent::Engines(AddonEvent::Cancelled)
+                })
+                .is_err()
+        );
+        blocked.join();
+        assert!(root.join(REMOVE_PENDING).exists());
+        assert!(engines.join(REMOVE_PENDING).exists());
+        assert!(root.join("packs").exists());
+        assert!(engines.join("packs").exists());
+    }
+}
+
+#[test]
+fn mangajanai_busy_worker_drains_accepted_removal_when_results_are_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("models");
+    let engines = temp.path().join("engines");
+    installed_fixture(&root);
+    trt::tests::installed_fixture(&engines);
+    let (tx, results) = mpsc::sync_channel(8);
+    let (commands, requests) = mpsc::channel();
+    commands
+        .send(ScheduledTask {
+            task: Task::ReserveRemoval,
+            cancel: Arc::new(AtomicBool::new(true)),
+        })
+        .unwrap_or_else(|_| panic!("queue removal"));
+    drop(results);
+    drop(commands);
+    // Exercise the production loop's failed engine-completion send itself:
+    // the closed GUI must not prevent receiving the buffered removal command.
+    run_worker_tasks(
+        ScheduledTask {
+            task: Task::EngineScan,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+        &root,
+        &engines,
+        tx,
+        requests,
+    );
+    assert!(root.join(REMOVE_PENDING).exists());
+    assert!(engines.join(REMOVE_PENDING).exists());
+    assert!(root.join("packs").exists());
+    assert!(engines.join("packs").exists());
+}
+
+#[test]
+fn mangajanai_busy_model_readd_keeps_a_still_applicable_engine_scan_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("models");
+    let engines = temp.path().join("engines");
+    installed_fixture(&root);
+    trt::tests::installed_fixture(&engines);
+    let mut owner = MangaJaNaiAddon::new_with_roots(root, engines.clone());
+    owner.set_state_for_test(InstallationState::RemovalPending);
+    let (blocked, cancel) = blocked_engine_worker(&mut owner, Task::EngineScan);
+    owner.start_install().unwrap();
+    assert!(!cancel.load(Ordering::Relaxed));
+    let state = trt::scan(
+        &engines,
+        &AtomicBool::new(false),
+        crate::addon::PackVerification::Sha256,
+    );
+    assert!(matches!(state, TrtEngineState::Usable(_)));
+    blocked
+        .send(Message::Complete {
+            models: None,
+            engines: Some(state.clone()),
+            event: MangaAddonEvent::Engines(AddonEvent::StatusChanged),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_target(&mut owner),
+        MangaAddonEvent::Models(AddonEvent::Installed { .. })
+    ));
+    assert!(matches!(
+        owner.snapshot().state,
+        InstallationState::Installed(_)
+    ));
+    assert_eq!(owner.engine_snapshot().state, state);
+    blocked.join();
+}
+
+#[test]
+fn broken_engine_readd_is_unusable_and_does_not_change_model_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("mangajanai");
+    let engine_root = temp.path().join("mangajanai-trt");
+    installed_fixture(&root);
+    let (index, _) = trt::tests::installed_fixture(&engine_root);
+    let mut owner = MangaJaNaiAddon::new_with_roots(root, engine_root.clone());
+    wait_target(&mut owner);
+    let models = owner.snapshot();
+    owner.start_engine_remove().unwrap();
+    wait_target(&mut owner);
+    fs::write(
+        engine_root
+            .join("packs")
+            .join(trt::MODEL_ID)
+            .join(&index.files[0].name),
+        vec![b'x'; index.files[0].bytes as usize],
+    )
+    .unwrap();
+    owner.start_engine_install().unwrap();
+    assert!(matches!(
+        wait_target(&mut owner),
+        MangaAddonEvent::Engines(AddonEvent::Error { .. })
+    ));
+    assert!(matches!(
+        owner.engine_snapshot().state,
+        TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(_))
+    ));
+    assert!(Arc::ptr_eq(&models, &owner.snapshot()));
+}
+
+#[test]
+fn startup_links_a_preexisting_parent_marker_before_consuming_both_packs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("mangajanai");
+    let engine_root = temp.path().join("mangajanai-trt");
+    installed_fixture(&root);
+    trt::tests::installed_fixture(&engine_root);
+    reserve_removal(&root).unwrap();
+    let sibling = temp.path().join("depth");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("kept"), b"sibling").unwrap();
+    let mut owner = MangaJaNaiAddon::new_with_roots(root.clone(), engine_root.clone());
+    wait_target(&mut owner);
+    assert_eq!(owner.snapshot().state, InstallationState::Missing);
+    assert_eq!(
+        owner.engine_snapshot().state,
+        TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+    );
+    assert!(!root.join("packs").exists());
+    assert!(!engine_root.join("packs").exists());
+    assert!(!root.join(REMOVE_PENDING).exists());
+    assert!(!engine_root.join(REMOVE_PENDING).exists());
+    assert_eq!(fs::read(sibling.join("kept")).unwrap(), b"sibling");
 }

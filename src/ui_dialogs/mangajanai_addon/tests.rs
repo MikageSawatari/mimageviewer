@@ -3,6 +3,261 @@ use crate::ai::upscale_selection::AiResultInfo;
 use crate::keymap::{KeyAction, KeyContext, KeyTrigger, Keymap};
 use egui_kittest::kittest::{NodeT, Queryable};
 
+#[test]
+fn mangajanai_trt_preferences_download_requires_cached_valid_pack_and_installed_models() {
+    let mut app = app();
+    app.mangajanai_addon
+        .set_engine_state_for_test(crate::mangajanai_trt_addon::TrtEngineSnapshot::missing().state);
+    let ctx = egui::Context::default();
+    app.open_preferences_page(super::super::preferences::PreferencesPage::MangaAddon);
+    app.ensure_preferences_state_for_test();
+    for pack_valid in [false, true] {
+        app.pref_state.as_mut().unwrap().trt_pack_installed = pack_valid;
+        let view = app.manga_preferences_view();
+        assert_eq!(view.engine.is_some(), pack_valid);
+        app.pref_state
+            .as_mut()
+            .unwrap()
+            .manga_engine_download_requested = true;
+        app.process_manga_preferences_requests(&ctx);
+        assert_eq!(app.mangajanai_setup.dialog.is_some(), pack_valid);
+    }
+    assert!(!app.show_preferences);
+    let dialog = app.mangajanai_setup.dialog.as_ref().unwrap();
+    assert_eq!(dialog.target, AddonKind::MangaJaNaiTrt);
+    assert_eq!(dialog.owner, None);
+    assert!(matches!(dialog.phase, Phase::Checking));
+    app.mangajanai_setup.close();
+    app.mangajanai_addon
+        .set_state_for_test(InstallationState::Missing);
+    app.open_preferences_page(super::super::preferences::PreferencesPage::MangaAddon);
+    app.ensure_preferences_state_for_test();
+    app.pref_state.as_mut().unwrap().trt_pack_installed = true;
+    app.pref_state
+        .as_mut()
+        .unwrap()
+        .manga_engine_download_requested = true;
+    app.process_manga_preferences_requests(&ctx);
+    assert!(app.mangajanai_setup.dialog.is_none());
+}
+
+#[test]
+fn mangajanai_trt_preferences_states_do_not_change_model_snapshot() {
+    use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+    let mut app = app();
+    let model_snapshot = app.mangajanai_addon.snapshot();
+    for (state, text, installed, removal) in [
+        (
+            TrtEngineSnapshot::missing().state,
+            "未導入です",
+            false,
+            false,
+        ),
+        (
+            TrtEngineSnapshot::usable_for_test(1).state,
+            "導入済みです",
+            true,
+            false,
+        ),
+        (
+            TrtEngineState::Unusable(TrtEngineUnavailable::VersionMismatch),
+            "版が合いません",
+            false,
+            false,
+        ),
+        (
+            TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending),
+            "次回起動時に削除します",
+            false,
+            true,
+        ),
+    ] {
+        app.mangajanai_addon.set_engine_state_for_test(state);
+        app.open_preferences_page(super::super::preferences::PreferencesPage::MangaAddon);
+        app.ensure_preferences_state_for_test();
+        app.pref_state.as_mut().unwrap().trt_pack_installed = true;
+        app.settings.ai_backend = Some("tensorrt".into());
+        let view = app.manga_preferences_view().engine.unwrap();
+        assert!(view.status.starts_with(text), "{}", view.status);
+        assert_eq!(view.installed, installed);
+        assert_eq!(view.removal_pending, removal);
+        assert!(view.can_download);
+        assert_eq!(app.mangajanai_addon.snapshot(), model_snapshot);
+        if installed {
+            app.settings.ai_backend = Some("directml".into());
+            assert!(
+                app.manga_preferences_view()
+                    .engine
+                    .unwrap()
+                    .status
+                    .contains("使われません")
+            );
+        }
+    }
+}
+
+#[test]
+fn mangajanai_trt_completion_changes_only_the_matching_dialog() {
+    let mut app = app();
+    app.mangajanai_setup.dialog = Some(Dialog {
+        owner: None,
+        target: AddonKind::MangaJaNaiTrt,
+        phase: Phase::Confirm {
+            bytes: 1_122_625_012,
+        },
+    });
+    app.manga_setup_event(
+        AddonKind::MangaJaNai,
+        AddonEvent::Installed {
+            model_id: crate::mangajanai_addon::MODEL_ID.into(),
+        },
+    );
+    assert!(matches!(
+        app.mangajanai_setup.dialog.as_ref().unwrap().phase,
+        Phase::Confirm { .. }
+    ));
+    app.manga_setup_event(
+        AddonKind::MangaJaNaiTrt,
+        AddonEvent::Installed {
+            model_id: crate::mangajanai_trt_addon::MODEL_ID.into(),
+        },
+    );
+    assert!(matches!(
+        app.mangajanai_setup.dialog.as_ref().unwrap().phase,
+        Phase::Done
+    ));
+    assert_eq!(app.effective_params(0).manga_upscale, None);
+}
+
+#[test]
+fn mangajanai_trt_remove_and_readd_confirmations_keep_models_installed() {
+    let mut app = app();
+    let before = app.mangajanai_addon.snapshot();
+    let ctx = egui::Context::default();
+    app.mangajanai_addon.set_engine_state_for_test(
+        crate::mangajanai_trt_addon::TrtEngineSnapshot::usable_for_test(1).state,
+    );
+    app.open_preferences_page(super::super::preferences::PreferencesPage::MangaAddon);
+    app.ensure_preferences_state_for_test();
+    app.pref_state
+        .as_mut()
+        .unwrap()
+        .manga_engine_remove_requested = true;
+    app.process_manga_preferences_requests(&ctx);
+    let dialog = app.mangajanai_setup.dialog.as_ref().unwrap();
+    assert_eq!(dialog.target, AddonKind::MangaJaNaiTrt);
+    assert!(matches!(dialog.phase, Phase::RemoveConfirm));
+    app.mangajanai_setup.close();
+    app.mangajanai_addon
+        .set_engine_state_for_test(TrtEngineState::Unusable(
+            TrtEngineUnavailable::RemovalPending,
+        ));
+    app.request_manga_engine_setup(&ctx);
+    assert!(matches!(
+        app.mangajanai_setup.dialog.as_ref().unwrap().phase,
+        Phase::ReaddConfirm
+    ));
+    assert!(!app.mangajanai_addon.engine_is_busy());
+    assert_eq!(app.mangajanai_addon.snapshot(), before);
+}
+
+#[test]
+fn mangajanai_trt_confirm_actions_remain_visible_in_small_viewports() {
+    for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+        for (label, expected) in [
+            ("ダウンロード", Action::Download),
+            ("今はしない", Action::Close),
+            ("Close window", Action::Close),
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .build_ui_state(
+                    |ui, last| {
+                        let action = draw_dialog_for_kind(
+                            ui.ctx(),
+                            &Phase::Confirm {
+                                bytes: 1_122_625_012,
+                            },
+                            &InstallProgress::Idle,
+                            AddonOperation::None,
+                            Path::new("C:/disposable/addons/mangajanai-trt"),
+                            AddonKind::MangaJaNaiTrt,
+                        );
+                        if action != Action::None {
+                            *last = action;
+                        }
+                    },
+                    Action::None,
+                );
+            harness.run_steps(6);
+            assert!(
+                harness
+                    .ctx
+                    .content_rect()
+                    .contains_rect(harness.get_by_label(label).rect())
+            );
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            assert_eq!(*harness.state(), expected);
+        }
+    }
+}
+
+#[test]
+fn mangajanai_trt_download_snapshot_small_light() {
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui(|ui| {
+            crate::os_theme::apply_resolved(ui.ctx(), crate::os_theme::ResolvedTheme::Light);
+            draw_dialog_for_kind(
+                ui.ctx(),
+                &Phase::Confirm {
+                    bytes: 1_122_625_012,
+                },
+                &InstallProgress::Idle,
+                AddonOperation::None,
+                Path::new("C:/disposable/addons/mangajanai-trt"),
+                AddonKind::MangaJaNaiTrt,
+            );
+        });
+    harness.run_steps(6);
+    harness.snapshot("mangajanai_trt_download_small_light");
+}
+
+#[test]
+fn mangajanai_trt_preferences_snapshot_dark() {
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(680.0, 700.0))
+        .build_ui(|ui| {
+            crate::os_theme::apply_resolved(ui.ctx(), crate::os_theme::ResolvedTheme::Dark);
+            let _ = draw_preferences(
+                ui,
+                &PreferencesView {
+                    status: "導入済みです".into(),
+                    size: Some(475_266_838),
+                    installed: true,
+                    can_remove: true,
+                    path: PathBuf::from("C:/disposable/addons/mangajanai"),
+                    ..Default::default()
+                },
+            );
+            let _ = draw_engine_preferences(
+                ui,
+                &EnginePreferencesView {
+                    status: "未導入です".into(),
+                    can_download: true,
+                    path: PathBuf::from("C:/disposable/addons/mangajanai-trt"),
+                    ..Default::default()
+                },
+            );
+        });
+    harness.run_steps(6);
+    harness.snapshot("mangajanai_trt_preferences_dark");
+}
+
 fn app() -> crate::app::AppTestEnvForTest {
     let mut app = crate::app::setup_app_for_test();
     app.settings.ai_feature_mode = AiFeatureMode::HighQuality;
@@ -338,9 +593,12 @@ fn mangajanai_missing_admission_and_install_completion_do_not_apply_first_operat
     assert_eq!(app.effective_params(0).manga_upscale, None);
     app.mangajanai_addon
         .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(2).state);
-    app.manga_setup_event(AddonEvent::Installed {
-        model_id: crate::mangajanai_addon::MODEL_ID.into(),
-    });
+    app.manga_setup_event(
+        AddonKind::MangaJaNai,
+        AddonEvent::Installed {
+            model_id: crate::mangajanai_addon::MODEL_ID.into(),
+        },
+    );
     assert!(matches!(
         app.mangajanai_setup.dialog.as_ref().unwrap().phase,
         Phase::Done
@@ -360,7 +618,10 @@ fn mangajanai_installed_startup_first_panel_selection_applies_without_dialog() {
     let mut app = app();
     let root = app.tmp.path().join("installed-mangajanai");
     crate::mangajanai_addon::tests::installed_fixture(&root);
-    app.mangajanai_addon = Box::new(crate::mangajanai_addon::MangaJaNaiAddon::new(root));
+    app.mangajanai_addon = Box::new(crate::mangajanai_addon::MangaJaNaiAddon::new_with_roots(
+        root,
+        app.tmp.path().join("installed-mangajanai-trt"),
+    ));
     let ctx = egui::Context::default();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while app.mangajanai_addon.is_busy() {
@@ -414,7 +675,10 @@ fn mangajanai_selection_during_startup_keeps_preparing_dialog_path() {
     let mut app = app();
     let root = app.tmp.path().join("starting-mangajanai");
     crate::mangajanai_addon::tests::installed_fixture(&root);
-    app.mangajanai_addon = Box::new(crate::mangajanai_addon::MangaJaNaiAddon::new(root));
+    app.mangajanai_addon = Box::new(crate::mangajanai_addon::MangaJaNaiAddon::new_with_roots(
+        root,
+        app.tmp.path().join("starting-mangajanai-trt"),
+    ));
     let ctx = egui::Context::default();
     app.apply_manga_selection(
         &ctx,

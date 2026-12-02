@@ -498,6 +498,7 @@ pub enum AddonKind {
     Depth,
     Asr,
     MangaJaNai,
+    MangaJaNaiTrt,
     Tagger,
 }
 
@@ -508,6 +509,7 @@ impl AddonKind {
             Self::Depth => "Depth",
             Self::Asr => "ASR",
             Self::MangaJaNai => "MangaJaNai",
+            Self::MangaJaNaiTrt => "MangaJaNai TensorRT",
             Self::Tagger => "Tagger",
         }
     }
@@ -517,6 +519,7 @@ impl AddonKind {
             Self::Depth => "Depth installation cancelled",
             Self::Asr => "ASR installation cancelled",
             Self::MangaJaNai => "MangaJaNai installation cancelled",
+            Self::MangaJaNaiTrt => "MangaJaNai TensorRT installation cancelled",
             Self::Tagger => "Tagger installation cancelled",
         }
     }
@@ -526,6 +529,7 @@ impl AddonKind {
             Self::Depth => "depth-model-scan",
             Self::Asr => "asr-model-scan",
             Self::MangaJaNai => "mangajanai-model-scan",
+            Self::MangaJaNaiTrt => "mangajanai-trt-scan",
             Self::Tagger => "tagger-model-scan",
         }
     }
@@ -535,6 +539,7 @@ impl AddonKind {
             Self::Depth => "depth-model-install",
             Self::Asr => "asr-model-install",
             Self::MangaJaNai => "mangajanai-model-install",
+            Self::MangaJaNaiTrt => "mangajanai-trt-install",
             Self::Tagger => "tagger-model-install",
         }
     }
@@ -544,6 +549,7 @@ impl AddonKind {
             Self::Depth => "depth-model-remove",
             Self::Asr => "asr-model-remove",
             Self::MangaJaNai => "mangajanai-model-remove",
+            Self::MangaJaNaiTrt => "mangajanai-trt-remove",
             Self::Tagger => "tagger-model-remove",
         }
     }
@@ -553,6 +559,7 @@ impl AddonKind {
             Self::Depth => "depth-model-index.json",
             Self::Asr => "asr-model-index.json",
             Self::MangaJaNai => "mangajanai-model-index.json",
+            Self::MangaJaNaiTrt => "mangajanai-trt-index.json",
             Self::Tagger => "tagger-model-index.json",
         }
     }
@@ -568,6 +575,9 @@ impl AddonKind {
             Self::MangaJaNai => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/mangajanai-model-v1"
             }
+            Self::MangaJaNaiTrt => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/mangajanai-trt-v1"
+            }
             Self::Tagger => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/tagger-model-v1"
             }
@@ -579,6 +589,7 @@ impl AddonKind {
             Self::Depth => "MIV_DEPTH_MODEL_BASE_URL",
             Self::Asr => "MIV_ASR_MODEL_BASE_URL",
             Self::MangaJaNai => "MIV_MANGAJANAI_MODEL_BASE_URL",
+            Self::MangaJaNaiTrt => "MIV_MANGAJANAI_TRT_MODEL_BASE_URL",
             Self::Tagger => "MIV_TAGGER_MODEL_BASE_URL",
         };
         #[cfg(debug_assertions)]
@@ -608,6 +619,8 @@ pub struct ModelIndex {
 pub enum FileKind {
     Model,
     Mmproj,
+    /// TensorRT profile data is executable model metadata, not a model or notice.
+    Profile,
     License,
     Notice,
     Vocabulary,
@@ -644,6 +657,7 @@ impl ModelIndex {
             AddonKind::Depth => crate::depth_addon::validate_index(self),
             AddonKind::Asr => crate::asr_addon::validate_index(self),
             AddonKind::MangaJaNai => crate::mangajanai_addon::validate_index(self),
+            AddonKind::MangaJaNaiTrt => crate::mangajanai_trt_addon::validate_index(self),
             AddonKind::Tagger => crate::tagger_addon::validate_index(self),
         }
     }
@@ -676,10 +690,11 @@ pub(crate) fn validate_name_for_kind(kind: AddonKind, name: &str) -> Result<(), 
     let label = kind.label();
     crate::editing_addon::validate_safe_filename(name)?;
     // Also reject Windows device names, ADS, trailing dots and URL metacharacters.
-    if !name
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        || name.ends_with('.')
+    if !name.bytes().all(|c| {
+        c.is_ascii_alphanumeric()
+            || b"-_.".contains(&c)
+            || (kind == AddonKind::MangaJaNaiTrt && c == b'+')
+    }) || name.ends_with('.')
     {
         return Err(format!("Invalid {label} filename characters"));
     }
@@ -898,7 +913,7 @@ impl ModelAddon {
 
     pub fn start_install(&mut self) -> Result<(), String> {
         self.ensure_idle()?;
-        if self.kind == AddonKind::MangaJaNai {
+        if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
         }
         let kind = self.kind;
@@ -929,7 +944,7 @@ impl ModelAddon {
 
     pub fn start_remove(&mut self) -> Result<(), String> {
         self.ensure_idle()?;
-        if self.kind == AddonKind::MangaJaNai {
+        if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
         }
         let kind = self.kind;

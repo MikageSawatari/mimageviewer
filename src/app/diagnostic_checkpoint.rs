@@ -238,7 +238,7 @@ mod tests {
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),
                 denoise_limit: app.settings.ai_denoise_limit(),
-                snapshot: app.mangajanai_addon.snapshot(),
+                snapshot: app.mangajanai_addon.snapshot_source().admitted(),
             },
             _local_activity: LocalAiActivityLease::new(worker_activity.clone()),
         };

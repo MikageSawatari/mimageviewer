@@ -305,6 +305,53 @@ static ORT_PROVIDERS_SHARED_BYTES: &[u8] =
 /// バックエンド切り替え時は再起動が必要。
 static ORT_INIT: OnceLock<Result<InitializedOrt, String>> = OnceLock::new();
 
+static ORT_DIAGNOSTIC_LOGGER: OnceLock<ort::logging::LoggerFunction> = OnceLock::new();
+
+/// Development tools only: call before constructing the process's first runtime.
+/// Bypass tracing filters so ORT provider placement/build diagnostics reach stderr.
+#[cfg(feature = "dev-tools")]
+pub fn enable_ort_verbose_logging() -> Result<(), AiError> {
+    if ORT_INIT.get().is_some() {
+        return Err(AiError::Ort(
+            "Enable ORT logging before runtime initialization".into(),
+        ));
+    }
+    ORT_DIAGNOSTIC_LOGGER.get_or_init(|| {
+        Arc::new(|level, category, id, location, message| {
+            use std::io::Write;
+            // Never panic across ORT's C callback if the diagnostic sink closes.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "[ORT {level:?}] [{category}] [{id}] {location}: {message}"
+            );
+        })
+    });
+    Ok(())
+}
+
+fn build_ort_environment(
+    mut builder: ort::environment::EnvironmentBuilder,
+) -> Result<ort::environment::Environment, ort::Error> {
+    if let Some(logger) = ORT_DIAGNOSTIC_LOGGER.get() {
+        builder = builder.with_logger(Arc::clone(logger));
+    }
+    if ORT_DIAGNOSTIC_LOGGER.get().is_none() {
+        builder = builder.with_logger(ort_logging::logger());
+    }
+    let environment = builder.build()?;
+    if ORT_DIAGNOSTIC_LOGGER.get().is_some() {
+        environment.set_log_level(ort::logging::LogLevel::Verbose);
+    } else {
+        environment.set_log_level(ort::logging::LogLevel::Warning);
+    }
+    Ok(environment)
+}
+
+/// Shared with development build summaries; the EP consumes these exact values.
+pub const TRT_BUILDER_OPT_LEVEL: u8 = 3;
+pub const TRT_FP16: bool = true;
+pub const TRT_HW_COMPAT: bool = true;
+
 /// rc.15 は環境を暗黙に保持しないため、DLL 選択と同じ process lifetime で所有する。
 struct InitializedOrt {
     backend: ActiveBackend,
@@ -440,11 +487,8 @@ fn ensure_ort_initialized(requested: AiBackend) -> Result<&'static InitializedOr
                 match ort::init_from(&pack_dll) {
                     Ok(env_builder) => {
                         // init_from 成功後は DLL が固定済み。環境生成の失敗は再試行しない。
-                        let environment = env_builder
-                            .with_logger(ort_logging::logger())
-                            .build()
+                        let environment = build_ort_environment(env_builder)
                             .map_err(|e| format!("TensorRT pack の ORT environment build: {e}"))?;
-                        environment.set_log_level(ort::logging::LogLevel::Warning);
                         crate::logger::log(format!(
                             "[AI] ORT initialized with TensorRT pack: {}",
                             pack_dll.display()
@@ -499,13 +543,10 @@ fn ensure_ort_initialized(requested: AiBackend) -> Result<&'static InitializedOr
             dll_path
         };
 
-        let environment = ort::init_from(&dll_path)
-            .map_err(|e| format!("ort::init_from: {e}"))?
-            .with_logger(ort_logging::logger())
-            .build()
-            .map_err(|e| format!("ORT environment build: {e}"))?;
-
-        environment.set_log_level(ort::logging::LogLevel::Warning);
+        let environment = build_ort_environment(
+            ort::init_from(&dll_path).map_err(|e| format!("ort::init_from: {e}"))?,
+        )
+        .map_err(|e| format!("ORT environment build: {e}"))?;
 
         let fallback_reason = if requested == AiBackend::TensorRt {
             Some(trt_fallback_reason.unwrap_or_else(|| {
@@ -713,6 +754,32 @@ impl AiRuntime {
         }
     }
 
+    /// Attached lifecycle fixture with no ORT environment, GPU, worker process, or model.
+    #[cfg(test)]
+    pub(crate) fn attached_trt_for_test() -> Self {
+        let mut runtime = Self::empty_for_test();
+        runtime.backend.requested = AiBackend::TensorRt;
+        runtime.backend.effective = AiBackend::TensorRt;
+        runtime.trt_worker_lifecycle =
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::attached_for_route_test();
+        runtime
+    }
+
+    /// Observe real handler/queue routing while replacing only native tile work.
+    #[cfg(test)]
+    pub(crate) fn observed_trt_for_test() -> (
+        Self,
+        Arc<Mutex<Vec<super::trt_model_source::TrtModelSource>>>,
+    ) {
+        let (owner, sources) =
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::observed_upscale_for_test();
+        let mut runtime = Self::empty_for_test();
+        runtime.backend.requested = AiBackend::TensorRt;
+        runtime.backend.effective = AiBackend::TensorRt;
+        runtime.trt_worker_lifecycle = owner;
+        (runtime, sources)
+    }
+
     #[cfg(test)]
     pub(crate) fn empty_with_lifecycle_for_test(
         owner: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
@@ -813,16 +880,19 @@ impl AiRuntime {
     pub fn trt_route_generation(
         &self,
         kind: ModelKind,
+        source: Option<&super::trt_model_source::TrtModelSource>,
     ) -> super::trt_worker_lifecycle::TrtRouteGeneration {
-        self.trt_worker_lifecycle.route_generation(kind)
+        self.trt_worker_lifecycle.route_generation(kind, source)
     }
 
-    pub fn trt_request_route(
+    pub fn trt_route_or_begin(
         &self,
         kind: ModelKind,
+        source: Option<&super::trt_model_source::TrtModelSource>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<super::trt_worker_lifecycle::TrtInferenceRoute, AiError> {
-        self.trt_worker_lifecycle.request_route(kind, cancel)
+        self.trt_worker_lifecycle
+            .request_route(kind, source, cancel)
     }
 
     /// 指定モデルのセッションがロード済みか確認する。
@@ -842,7 +912,36 @@ impl AiRuntime {
         self.load_model_inner(kind, model_path, false)
     }
 
-    /// CPU 専用でモデルをロードする（DirectML 非互換モデル用）。白黒漫画モデルは拒否する。
+    /// Explicit in-process TensorRT diagnostic/build session. Normal load_model
+    /// retains MangaJaNai's DirectML route. Unload an existing kind before use:
+    /// a kind-only cache hit must never silently reuse a different provider/path.
+    pub fn acquire_model_with_trt_engine_dir(
+        &self,
+        kind: ModelKind,
+        model_path: &Path,
+        engine_dir: &Path,
+    ) -> Result<ModelLease, AiError> {
+        if self.backend.effective != AiBackend::TensorRt {
+            return Err(AiError::Ort(
+                "Explicit TRT engine directory requires an effective TensorRT backend".into(),
+            ));
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.contains_key(&kind) {
+            return Err(AiError::Ort(format!(
+                "Unload {kind:?} before selecting an explicit TRT engine directory"
+            )));
+        }
+        self.acquire_model_locked(&mut sessions, kind, || {
+            std::fs::create_dir_all(engine_dir).map_err(AiError::Io)?;
+            self.create_session_with_providers(model_path, |builder| {
+                self.register_tensorrt_eps_with_cache_dir(builder, kind, engine_dir)
+            })
+            .map(ModelSession::new)
+        })
+    }
+
+    /// CPU 専用でモデルをロードする（DirectML 非互換モデル用）。
     pub fn load_model_cpu(&self, kind: ModelKind, model_path: &Path) -> Result<(), AiError> {
         self.load_model_inner(kind, model_path, true)
     }
@@ -886,6 +985,15 @@ impl AiRuntime {
         );
         let mut sessions = self.sessions.lock().unwrap();
         wait.acquired();
+        self.acquire_model_locked(&mut sessions, kind, create)
+    }
+
+    fn acquire_model_locked(
+        &self,
+        sessions: &mut ModelSessions<ModelSession>,
+        kind: ModelKind,
+        create: impl FnOnce() -> Result<ModelSession, AiError>,
+    ) -> Result<ModelLease, AiError> {
         sessions.acquire_with(kind, create)?;
         Ok(ModelLease {
             sessions: if kind.is_mangajanai() {
@@ -895,6 +1003,15 @@ impl AiRuntime {
             },
             kind,
         })
+    }
+
+    /// Worker commands are serialized; pin the loaded session for one infer command.
+    pub(crate) fn acquire_loaded_model(&self, kind: ModelKind) -> Result<ModelLease, AiError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if !sessions.contains_key(&kind) {
+            return Err(AiError::ModelNotFound(kind));
+        }
+        self.acquire_model_locked(&mut sessions, kind, || Err(AiError::ModelNotFound(kind)))
     }
 
     #[cfg(test)]
@@ -951,21 +1068,31 @@ impl AiRuntime {
         kind: Option<ModelKind>,
     ) -> Result<Session, AiError> {
         let initialized = ensure_ort_initialized(self.backend.effective)?;
-        let directml = !force_cpu
+        let use_directml = !force_cpu
             && match self.backend.effective {
                 AiBackend::DirectMl => true,
                 AiBackend::TensorRt => kind.is_none_or(ModelKind::is_mangajanai),
                 AiBackend::Cpu => false,
             };
-        if directml || force_cpu || self.backend.effective == AiBackend::Cpu {
-            return directml::create_session(&initialized.environment, model_path, directml);
+        if use_directml || force_cpu || self.backend.effective == AiBackend::Cpu {
+            return directml::create_session(&initialized.environment, model_path, use_directml);
         }
-        let mut builder = directml::session_builder(&initialized.environment)?;
-        if !force_cpu && self.backend.effective == AiBackend::TensorRt {
-            if let Some(kind) = kind {
-                builder = self.register_tensorrt_eps(builder, kind);
-            }
-        }
+        self.create_session_with_providers(model_path, |builder| match kind {
+            Some(kind) => self.register_tensorrt_eps(builder, kind),
+            None => builder,
+        })
+    }
+
+    fn create_session_with_providers(
+        &self,
+        model_path: &Path,
+        register: impl FnOnce(
+            ort::session::builder::SessionBuilder,
+        ) -> ort::session::builder::SessionBuilder,
+    ) -> Result<Session, AiError> {
+        let initialized = ensure_ort_initialized(self.backend.effective)?;
+        let builder = directml::session_builder(&initialized.environment)?;
+        let mut builder = register(builder);
         builder.commit_from_file(model_path).map_err(|e| {
             AiError::ort_status(&e, format!("Failed to load {}: {e}", model_path.display()))
         })
@@ -1020,7 +1147,7 @@ impl AiRuntime {
     /// TensorRT + CUDA EP を登録する。
     /// - エンジンキャッシュは `%APPDATA%/mimageviewer/tensorrt-engines/<model_kind>/` に
     ///   モデルごとに分ける (キャッシュ削除時にモデル単位で消せる)
-    /// - FP16 は Settings から制御 (デフォルト ON)
+    /// - FP16 は常時 ON
     /// - max_workspace_size は VRAM の 30% (上限 4 GiB) を割り当て
     /// - TRT EP が失敗した場合 CUDA EP がフォールバック、両方失敗で CPU
     fn register_tensorrt_eps(
@@ -1029,6 +1156,15 @@ impl AiRuntime {
         kind: ModelKind,
     ) -> ort::session::builder::SessionBuilder {
         let cache_dir = super::tensorrt_pack::engine_cache_dir().join(kind.as_str());
+        self.register_tensorrt_eps_with_cache_dir(builder, kind, &cache_dir)
+    }
+
+    fn register_tensorrt_eps_with_cache_dir(
+        &self,
+        builder: ort::session::builder::SessionBuilder,
+        kind: ModelKind,
+        cache_dir: &Path,
+    ) -> ort::session::builder::SessionBuilder {
         if let Err(e) = std::fs::create_dir_all(&cache_dir) {
             crate::logger::log(format!(
                 "[AI] TRT engine cache dir create failed ({}): {} — そのまま続行",
@@ -1054,12 +1190,10 @@ impl AiRuntime {
         //
         // 一般のビューワー利用では「初回セットアップを早く終わらせる」ほうが
         // 「runtime 推論が 5% 速い」より価値が高いと判断して 3 に固定。
-        const TRT_BUILDER_OPT_LEVEL: u8 = 3;
 
         // FP16 推論は常時 ON。画質劣化は ESRGAN クラスのモデルでは知覚不能
         // (1 ピクセル平均 0.05-0.2/255、PSNR -0.05 dB 程度)、1.5-2x 高速化が
         // 効くため利点が大きい。FP32 比較が必要な場面のため設定 UI には出さない。
-        const TRT_FP16: bool = true;
 
         // ハードウェア互換 (kAMPERE_PLUS) モードを常時 ON。
         // ORT の `trt_engine_hw_compatible=1` を立てると、生成 engine が sm80+
@@ -1071,7 +1205,6 @@ impl AiRuntime {
         //   - wall time 増分: 平均 +5.4%、最大 +8.8%
         //   - session_run/tile: 平均 +8.8%、最大 +15.8% (anime6b)
         //   - DirectML 比では依然 1.8-4x 高速で、ユーザー体感差はほぼなし
-        const TRT_HW_COMPAT: bool = true;
 
         crate::logger::log(format!(
             "[AI] TRT EP options: cache_path={}, fp16={}, hw_compat={}, workspace={} MiB, builder_opt_level={}",
@@ -1116,7 +1249,7 @@ impl AiRuntime {
         self.with_typed_session(kind, |session, _| f(session))
     }
 
-    pub(crate) fn with_typed_session<F, R>(&self, kind: ModelKind, f: F) -> Result<R, AiError>
+    pub fn with_typed_session<F, R>(&self, kind: ModelKind, f: F) -> Result<R, AiError>
     where
         F: FnOnce(&mut Session, Option<ort::value::TensorElementType>) -> Result<R, AiError>,
     {
@@ -1181,6 +1314,27 @@ mod tests {
 
     fn fake_runtime() -> AiRuntime {
         AiRuntime::empty_for_test()
+    }
+
+    #[test]
+    fn explicit_trt_engine_dir_rejects_other_backends_before_io() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine_dir = temp.path().join("must-not-be-created");
+        for backend in [AiBackend::DirectMl, AiBackend::Cpu] {
+            let mut runtime = fake_runtime();
+            runtime.backend.effective = backend;
+            let error = runtime
+                .acquire_model_with_trt_engine_dir(
+                    ModelKind::UpscaleMangaJaNai2x1200p,
+                    &temp.path().join("missing.onnx"),
+                    &engine_dir,
+                )
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("effective TensorRT backend"));
+            assert!(!engine_dir.exists());
+            assert!(!runtime.is_loaded(ModelKind::UpscaleMangaJaNai2x1200p));
+        }
     }
 
     fn external_model_key(path: &str, size: u64, seconds: u64) -> ExternalModelKey {

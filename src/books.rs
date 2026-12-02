@@ -3088,12 +3088,13 @@ mod tests {
             crate::bake_stage::BakeStage::Ai
         ));
         let materials = BookAiMaterials {
-            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(Arc::new(
-                crate::mangajanai_addon::Snapshot {
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
+                Arc::new(crate::mangajanai_addon::Snapshot {
                     generation: 1,
                     state: crate::mangajanai_addon::InstallationState::Missing,
-                },
-            )),
+                })
+                .into(),
+            ),
             manager: Arc::new(crate::ai::model_manager::ModelManager::new()),
             policy: BookAiPolicy {
                 feature_mode: mode,
@@ -4220,12 +4221,13 @@ mod tests {
         let mut wants = crate::adjustment::AdjustParams::default();
         wants.upscale_model = Some("auto".to_string());
         let materials = BookAiMaterials {
-            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(std::sync::Arc::new(
-                crate::mangajanai_addon::Snapshot {
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
+                std::sync::Arc::new(crate::mangajanai_addon::Snapshot {
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
-                },
-            )),
+                })
+                .into(),
+            ),
             manager: Arc::new(crate::ai::model_manager::ModelManager::new()),
             policy: BookAiPolicy {
                 feature_mode: crate::settings::AiFeatureMode::HighQuality,

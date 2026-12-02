@@ -1,9 +1,11 @@
 """Small fake 7z archives; no real models, network, GPU or product processes."""
 import hashlib
 import json
+import shutil
 import stat
 import tempfile
 import unittest
+import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
@@ -22,7 +24,12 @@ class BuildMangaJaNaiTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        # Python 3.13's owner-only TemporaryDirectory ACL can exclude the
+        # Windows sandbox token. Inherit the parent's DACL instead, retaining
+        # a random 128-bit name and exclusive creation for fixture isolation.
+        self.root = Path(tempfile.gettempdir()) / ("miv-model-assets-" + uuid.uuid4().hex)
+        self.root.mkdir()
+        self.addCleanup(shutil.rmtree, self.root)
         # Same fourteen names as production, with tiny bodies and replaced hashes.
         self.bodies = {name: f"fake-model-{i}".encode() for i, name in enumerate(builder.MODELS)}
         self.models = {name: identity(body) for name, body in self.bodies.items()}

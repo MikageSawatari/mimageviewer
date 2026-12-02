@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $policyScriptRoot = $PSScriptRoot
+$DebugAssertions = $false
 . (Join-Path $PSScriptRoot 'build-process-policy.ps1')
 
 function Assert-Policy {

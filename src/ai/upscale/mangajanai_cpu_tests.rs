@@ -107,6 +107,41 @@ fn synthetic_resize_cpu_tensor_processing() {
             build_tile_output(&raw, &dims, 3 * scale as usize, 2 * scale as usize).unwrap();
         assert_eq!((tile.width, tile.height), (3 * scale, 2 * scale));
         assert_nearest_values(&tile.data, &expected, scale, true);
+        drop(raw);
+        drop(outputs);
+
+        // Preserve the production typed-session and tile boundary coverage, separate
+        // from validating real product models against the fixed scale table.
+        let kind = if scale == 2 {
+            ModelKind::UpscaleMangaJaNai2x1200p
+        } else {
+            ModelKind::UpscaleMangaJaNai4x1200p
+        };
+        let runtime = AiRuntime::cpu_with_session_for_test(kind, session);
+        let mut route = runtime
+            .trt_route_or_begin(kind, None, &AtomicBool::new(false))
+            .unwrap();
+        assert!(!route.uses_worker());
+        let mut buffers = TileBufferPool::Retired;
+        let (message, _) = run_tile_inference(
+            &runtime,
+            &mut route,
+            kind,
+            Path::new("synthetic-fixture.onnx"),
+            input.clone(),
+            3 * scale as usize,
+            2 * scale as usize,
+            &mut buffers,
+            JobUpdate::default(),
+            &|_, _| panic!("preloaded CPU fixture must not load again"),
+            &mut None,
+        )
+        .unwrap();
+        let TileMessage::Converted(tile) = message else {
+            panic!("the local CPU route must return a converted tile");
+        };
+        assert_eq!((tile.width, tile.height), (3 * scale, 2 * scale));
+        assert_nearest_values(&tile.data, &expected, scale, true);
     }
 }
 
@@ -225,62 +260,88 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
     ) {
         return;
     }
-    let crate::ai::trt_worker_lifecycle::test_support::FakePipeline {
-        owner,
-        fail,
-        infer_calls,
-        ..
-    } = crate::ai::trt_worker_lifecycle::test_support::fake_pipeline();
-    let runtime = AiRuntime::empty_with_lifecycle_for_test(owner);
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("resolved-manager-model.onnx");
-    std::fs::write(&path, include_bytes!("fixtures/resize_f32_4x.onnx")).unwrap();
-    let kind = ModelKind::UpscaleRealEsrganAnime6B;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let prepared = PreparedModel::prepare(&runtime, kind, path.clone(), &cancel).unwrap();
-    assert!(prepared.route.uses_worker());
-    assert!(!runtime.is_loaded(kind));
     let environment = cpu_environment();
-    let loads = std::sync::atomic::AtomicUsize::new(0);
-    fail.store(true, Ordering::Release);
-    let (output, timings) = upscale_with_timings_using(
-        &runtime,
-        prepared,
-        &image::DynamicImage::new_rgb8(9, 7),
-        &cancel,
-        Some(8),
-        None,
-        None,
-        &|loaded_kind, loaded_path| {
-            assert_eq!(loaded_kind, kind);
-            assert_eq!(loaded_path, path.as_path());
-            assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
-            assert!(!runtime.is_loaded(kind));
-            let session = Session::builder(&environment)
-                .unwrap()
-                .with_execution_providers([ort::ep::CPU::default().build().error_on_failure()])
-                .unwrap()
-                .with_intra_threads(1)
-                .unwrap()
-                .commit_from_file(loaded_path)
-                .unwrap();
-            runtime
-                .acquire_model_with_for_test(kind, || Ok(session))
-                .map(Some)
-        },
-    )
-    .unwrap();
-    assert_eq!(output.image.size, [36, 28]);
-    assert_eq!(loads.load(Ordering::Acquire), 1);
-    assert_eq!(infer_calls.load(Ordering::Acquire), 1);
-    assert!(runtime.is_loaded(kind));
-    assert!(timings.tiles.len() > 1);
-    assert_eq!(timings.tiles[0].route, "trt_fallback_dml");
-    assert!(
-        timings.tiles[1..]
-            .iter()
-            .all(|timing| timing.route == "dml")
-    );
+    for kind in [
+        ModelKind::UpscaleRealEsrganAnime6B,
+        ModelKind::UpscaleMangaJaNai4x1200p,
+    ] {
+        let crate::ai::trt_worker_lifecycle::test_support::FakePipeline {
+            owner,
+            fail,
+            infer_calls,
+            ..
+        } = crate::ai::trt_worker_lifecycle::test_support::fake_pipeline();
+        let runtime = AiRuntime::empty_with_lifecycle_for_test(owner);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("resolved-manager-model.onnx");
+        std::fs::write(&path, include_bytes!("fixtures/resize_f32_4x.onnx")).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let source = kind.is_mangajanai().then(|| {
+            super::super::trt_model_source::TrtModelSource::MangaJaNai {
+                kind,
+                onnx_path: path.clone(),
+                engine_dir: directory.path().join("engines"),
+            }
+        });
+        let prepared = PreparedModel::prepare_with_source(
+            &runtime,
+            kind,
+            path.clone(),
+            source.as_ref(),
+            &cancel,
+        )
+        .unwrap();
+        assert!(prepared.route.uses_worker());
+        assert!(!runtime.is_loaded(kind));
+        let loads = std::sync::atomic::AtomicUsize::new(0);
+        fail.store(true, Ordering::Release);
+        let (output, timings) = upscale_with_timings_using(
+            &runtime,
+            prepared,
+            &image::DynamicImage::new_rgb8(9, 7),
+            &cancel,
+            Some(8),
+            None,
+            Some(&|completed, _| {
+                if completed > 0 {
+                    assert_eq!(
+                        runtime.model_lease_count_for_test(kind),
+                        usize::from(kind.is_mangajanai())
+                    );
+                }
+            }),
+            &|loaded_kind, loaded_path| {
+                assert_eq!(loaded_kind, kind);
+                assert_eq!(loaded_path, path.as_path());
+                assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
+                assert!(!runtime.is_loaded(kind));
+                let session = Session::builder(&environment)
+                    .unwrap()
+                    .with_execution_providers([ort::ep::CPU::default().build().error_on_failure()])
+                    .unwrap()
+                    .with_intra_threads(1)
+                    .unwrap()
+                    .commit_from_file(loaded_path)
+                    .unwrap();
+                runtime
+                    .acquire_model_with_for_test(kind, || Ok(session))
+                    .map(Some)
+            },
+        )
+        .unwrap();
+        assert_eq!(output.image.size, [36, 28]);
+        assert_eq!(loads.load(Ordering::Acquire), 1);
+        assert_eq!(infer_calls.load(Ordering::Acquire), 1);
+        assert!(runtime.is_loaded(kind));
+        assert!(timings.tiles.len() > 1);
+        assert_eq!(timings.tiles[0].route, "trt_fallback_dml");
+        assert!(
+            timings.tiles[1..]
+                .iter()
+                .all(|timing| timing.route == "dml")
+        );
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    }
 }
 
 /// Returns true in the parent after the isolated test has completed.

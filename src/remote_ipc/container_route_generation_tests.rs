@@ -130,7 +130,7 @@ fn first_request_950_cold_remote_result_is_cached_under_acquired_worker_generati
     let data = crate::data_dir::TestDataDirGuard::new();
     let worker = test_support::controlled_pipeline();
     let (engine, request, _) = fixture(data.path(), &worker);
-    let lookup_generation = worker.owner.route_generation(KIND);
+    let lookup_generation = worker.owner.route_generation(KIND, None);
     assert!(matches!(
         lookup_generation,
         TrtRouteGeneration::DirectMl { .. }
@@ -147,7 +147,7 @@ fn first_request_950_cold_remote_result_is_cached_under_acquired_worker_generati
     ));
     worker.run_start();
     finish(join, done);
-    let actual = worker.owner.route_generation(KIND);
+    let actual = worker.owner.route_generation(KIND, None);
     assert!(matches!(actual, TrtRouteGeneration::Worker { .. }));
     assert_eq!(stored_epoch(&engine).routes.upscale, Some(actual));
     assert_ne!(
@@ -181,7 +181,7 @@ fn first_request_950_old_pool_completion_cannot_hit_during_same_revision_restart
     worker.wait_for_start();
     assert_eq!(worker.owner.snapshot().phase, TrtWorkerPhase::Starting);
     let stored = stored_epoch(&engine).routes.upscale.unwrap();
-    let pending = worker.owner.route_generation(KIND);
+    let pending = worker.owner.route_generation(KIND, None);
     assert!(matches!(stored, TrtRouteGeneration::Worker { .. }));
     assert!(matches!(pending, TrtRouteGeneration::DirectMl { .. }));
     assert_ne!(
@@ -204,7 +204,7 @@ fn first_request_950_old_pool_completion_cannot_hit_during_same_revision_restart
     );
     worker.run_start();
     finish(join, done);
-    let replacement = worker.owner.route_generation(KIND);
+    let replacement = worker.owner.route_generation(KIND, None);
     match (stored, replacement) {
         (
             TrtRouteGeneration::Worker {

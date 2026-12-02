@@ -196,12 +196,20 @@ fn configured_session_builder(
     environment: &Environment,
     settings: SessionSettings,
 ) -> Result<SessionBuilder, AiError> {
-    Session::builder(environment)
+    let mut builder = Session::builder(environment)
         .map_err(|e| AiError::ort_status(&e, format!("Session::builder: {e}")))?
         .with_optimization_level(settings.optimization)
         .map_err(|e| AiError::ort_status(&e, format!("optimization_level: {e}")))?
         .with_intra_threads(settings.intra_threads)
-        .map_err(|e| AiError::ort_status(&e, format!("intra_threads: {e}")))
+        .map_err(|e| AiError::ort_status(&e, format!("intra_threads: {e}")))?;
+    if super::ORT_DIAGNOSTIC_LOGGER.get().is_some() {
+        builder = builder
+            .with_log_level(ort::logging::LogLevel::Verbose)
+            .map_err(|e| AiError::ort_status(&e, format!("log_level: {e}")))?
+            .with_log_verbosity(1)
+            .map_err(|e| AiError::ort_status(&e, format!("log_verbosity: {e}")))?;
+    }
+    Ok(builder)
 }
 
 fn register(builder: SessionBuilder, target: Target) -> Result<SessionBuilder, AiError> {

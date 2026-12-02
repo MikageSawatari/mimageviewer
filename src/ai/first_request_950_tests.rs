@@ -26,7 +26,7 @@ fn selection(snapshot: Snapshot) -> FinalAiSelection {
         mode: crate::settings::AiFeatureMode::HighQuality,
         upscale_limit: AiProcessSizeLimit::square(4096),
         denoise_limit: AiProcessSizeLimit::square(4096),
-        snapshot: Arc::new(snapshot),
+        snapshot: Arc::new(snapshot).into(),
     }
 }
 
@@ -55,7 +55,7 @@ fn prepare_selected(
                 &cancel,
                 || {
                     assert_eq!(progress.0.lock().unwrap().last(), Some(&kind));
-                    owner.request_route(prepared_kind, &cancel)
+                    owner.request_route(prepared_kind, None, &cancel)
                 },
                 |loaded_path: &Path| {
                     local_loads
@@ -175,4 +175,68 @@ fn first_request_950_missing_manga_resolves_to_trt_base_before_route_selection()
         *progress.0.lock().unwrap(),
         vec![ModelKind::UpscaleRealEsrganAnime6B]
     );
+}
+
+#[test]
+fn first_request_950_admitted_manga_runs_cold_worker_without_parent_session() {
+    use crate::mangajanai_addon::MangaAdmitted;
+    use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+
+    let directory = tempfile::tempdir().unwrap();
+    let admitted = MangaAdmitted {
+        models: Arc::new(Snapshot::installed_at_for_test(3, directory.path())),
+        engines: Arc::new(TrtEngineSnapshot::usable_for_test(4)),
+    };
+    let manager = ModelManager::at_for_test(directory.path().join("unused-builtin-models"));
+    for kind in [
+        ModelKind::UpscaleMangaJaNai2x1200p,
+        ModelKind::UpscaleMangaJaNai4x1200p,
+    ] {
+        let test_support::FakePipeline {
+            owner,
+            starts,
+            infer_calls,
+            ..
+        } = test_support::fake_pipeline();
+        let runtime = AiRuntime::empty_with_lifecycle_for_test(owner.clone());
+        let progress = LoadingProgress::default();
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+        let output = execute_selected_final_ai(
+            &runtime,
+            &manager,
+            FinalAiExecutionRequest {
+                source: Arc::new(egui::ColorImage::filled([2, 6], egui::Color32::WHITE)),
+                denoise_kind: None,
+                upscale_kind: Some(kind),
+                background_mode: 0,
+                snapshot: admitted.clone(),
+                info: AiResultInfo {
+                    upscale_model: Some(kind),
+                    ..Default::default()
+                },
+            },
+            &Arc::new(AtomicBool::new(false)),
+            &progress,
+        )
+        .unwrap_or_else(|_| panic!("admitted MangaJaNai must complete through cold fake worker"));
+        let scale = kind.pipeline_scale().unwrap() as usize;
+        assert_eq!(output.image.size, [2 * scale, 6 * scale]);
+        assert!(output.used_upscale);
+        assert_eq!(
+            output.routes.upscale,
+            Some(
+                owner.route_generation(
+                    kind,
+                    super::super::trt_model_source::TrtModelSource::from_admitted(kind, &admitted)
+                        .as_ref(),
+                )
+            )
+        );
+        assert_eq!(output.routes.denoise, None);
+        assert!(!runtime.is_loaded(kind));
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        assert_eq!(starts.load(Ordering::Acquire), 1);
+        assert_eq!(infer_calls.load(Ordering::Acquire), 1);
+        assert_eq!(*progress.0.lock().unwrap(), vec![kind]);
+    }
 }
