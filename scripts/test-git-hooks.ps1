@@ -53,8 +53,23 @@ function Run-Process {
     foreach ($key in $Environment.Keys) { $info.EnvironmentVariables[$key] = [string] $Environment[$key] }
     $process = New-Object Diagnostics.Process
     $process.StartInfo = $info
+    # .NET Framework builds the redirected stdin writer from [Console]::InputEncoding
+    # and writes that encoding's preamble when the process starts. A host whose input
+    # encoding is UTF-8 with BOM (e.g. the agent's PowerShell tool) would prepend
+    # EF BB BF to every child's stdin. Use BOM-less UTF-8 for the start only.
+    $savedInputEncoding = $null
     try {
-        [void] $process.Start()
+        $savedInputEncoding = [Console]::InputEncoding
+        [Console]::InputEncoding = $utf8
+    } catch {
+        $savedInputEncoding = $null
+        if ([Console]::InputEncoding.GetPreamble().Length -ne 0) {
+            throw "Cannot set a BOM-less console input encoding for child stdin: $_"
+        }
+    }
+    try {
+        try { [void] $process.Start() }
+        finally { if ($null -ne $savedInputEncoding) { [Console]::InputEncoding = $savedInputEncoding } }
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         $inputBytes = $utf8.GetBytes($InputText)
@@ -124,7 +139,10 @@ function Check-Hook {
     Assert-That ((File-Text $cargoInput) -ceq '') 'Cargo consumed stdin'
     if ($Lfs) {
         Assert-That ((File-Text $lfsArgs) -ceq "pre-push`norigin`n$remoteUrl`n") 'LFS argv changed'
-        Assert-That ((Bytes-Key $lfsInput) -ceq [Convert]::ToBase64String($utf8.GetBytes($Lines))) 'LFS stdin bytes changed'
+        $actualInput = [IO.File]::ReadAllBytes($lfsInput)
+        $expectedInput = $utf8.GetBytes($Lines)
+        $head = ($actualInput | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') }) -join ' '
+        Assert-That ([Convert]::ToBase64String($actualInput) -ceq [Convert]::ToBase64String($expectedInput)) "LFS stdin bytes changed: expected $($expectedInput.Length) bytes, got $($actualInput.Length) (first bytes: $head)"
     } else {
         Assert-That (-not [IO.File]::Exists($lfsArgs)) 'LFS must not be called'
     }
