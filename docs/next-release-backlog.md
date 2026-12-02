@@ -115,7 +115,16 @@
 
 ### 1.963 全件テストの実行を、サブ PC・サブ PC2 に分けられるか試す — 開発の基盤、利用者の発案 (2026-12-02)
 
-- 状態: **v5.11.0 の公開の後に、サブ PC で 1 回試す (利用者 2026-12-02)**。未着手。開発の流れの改善で、製品の変更ではない。
+- 状態: **準備済み、サブ PC での実行の結果待ち (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)**。v5.11.0 の公開の後に、サブ PC で 1 回試す (利用者 2026-12-02)。開発の流れの改善で、製品の変更ではない。
+- 試しの形 (2026-12-02、§1.963 のセッション):
+  - 包み: メイン PC で `cargo nextest archive -p mimageviewer --lib --cargo-profile test` (run-heavy 経由)。**395 MB** (`.tar.zst`、テスト 22,857 件)。新しい worktree からのビルドで 13 分、包むのは 2 秒。
+  - テストの実行ファイルには、ビルドしたときの `env!("CARGO_MANIFEST_DIR")` (絶対パス) が埋め込まれ、約 150 か所がそこからソース・`testdata/`・`vendor/`・`target/` を読む。nextest の `--workspace-remap` は実行時の環境変数しか変えないので、**サブ PC でもビルドしたときと同じ絶対パスに**、git 管理のファイル一式と gitignore の vendor (pdfium・ort・ffmpeg・models・raw-samples・vlm-worker・miv-sound・vst3-host など) を置く。この包みが **1,015 MB** (zip、8,024 ファイル、作成 31 秒)。
+  - FFmpeg の DLL は包みに入らない (`target\<profile>\` へ写す決まりのため)。サブ PC では `vendor\ffmpeg\bin` を PATH の先頭に足す。
+  - 偽の VLM ワーカー (`ai/vlm_worker_tests.rs` の `fake_worker()`) は初回に rustc で作られる。サブ PC には MSVC のリンカが無いので、メイン PC で作った `target\vlm-fake-worker\` を包みに入れる。
+  - 外したテスト 1 件: `agent_ipc::tests::stdio_exe_uses_real_core_fixture_handlers` (`env!("CARGO")` で `cargo build -p mimageviewer-mcp` を流す。包みから実行するとメイン PC でも落ちた)。
+  - テストが前提にする外部のもの (2026-12-02、コードを読んだ範囲。実行しての確認は未): **Everything・ExifTool・WebView2 は、無くても落ちるテストは無い** (Everything の実機を探すのは `#[ignore]` の probe だけ。ほかは偽のサーバー)。無いと落ちるのは、python (`ui_dialogs/about.rs` の PDFium の notices のテスト)、ffmpeg / ffprobe の CLI (`video/decoder.rs` の歌詞のメタデータのテスト)、GPU のアダプタ (`request_adapter(...).unwrap()` を使うテスト、DirectML)、Meiryo のフォント。「見つからなければ return」で成功になるのは、env で指定するモデルの比較 (`MIV_*_when_configured` など) と vst3-host が無いときだけで、どれも今の lib 全件でも同じ扱い。
+  - 道具: `C:\home\mimageviewer-subpc\nextest-963\` (`pack-workspace.ps1`・`run-on-subpc.ps1`・`cargo-nextest.exe`。サブ PC は cargo-nextest を入れず、メイン PC の exe を写して使う)。依頼文は side-session-notes の `subpc-brief-963-nextest.md`。
+  - メイン PC での予行 (同じ包み・同じスクリプト、run-heavy の全件の枠): 22,743 件の実行で 1 件 (上の外したテスト) だけが落ちた。テストの時間 **1,416 秒**。同じ日の `test-lib-full` の記録 (12-02、22,9xx 件) はテストの時間 1,012〜1,023 秒・全体 1,256〜1,304 秒で、予行のほうが 4 割遅い (原因は未確認。予行では TEMP を C: に置いた)。CLAUDE.md の「約 6〜7 分」は、件数の増えた今は当たらない (12-02 の記録で約 17 分)。
 - きっかけ: 12-02、複数のセッションの全件テスト (同時に 1 本の決まり) が順番待ちになり、ビルドやテストの待ち時間が長くなった。
 - 3 台の性能 (12-02 に各 PC で読むだけのコマンドで確認。観測者: メイン PC は統括、サブ PC・サブ PC2 は各 PC の Claude):
   - メイン PC: Core Ultra 9 285 (24 コア)・127 GB・RTX 4090。cargo-nextest 0.9.148 あり。
