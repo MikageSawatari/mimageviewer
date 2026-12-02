@@ -82,7 +82,7 @@ fn empty() -> BoardState {
 }
 fn ticket(state: &BoardState) -> Ticket {
     match state.display {
-        DisplayState::Shown {
+        RuntimeDisplayState::Shown {
             phase: ShownPhase::Loading(ticket),
             ..
         } => ticket,
@@ -152,7 +152,7 @@ fn display_switch_hide_and_restore_close_then_load_with_new_tickets() {
     let adopted = loaded(shown.state);
     assert_eq!(
         adopted.state.display,
-        DisplayState::Shown {
+        RuntimeDisplayState::Shown {
             workspace: A,
             phase: ShownPhase::Ready
         }
@@ -167,7 +167,7 @@ fn display_switch_hide_and_restore_close_then_load_with_new_tickets() {
     let switched = cmd(adopted.state, Command::Switch(B));
     assert!(ticket(&switched.state).0 > t1.0);
     let hidden = cmd(switched.state, Command::Hide);
-    assert_eq!(hidden.state.display, DisplayState::Hidden(B));
+    assert_eq!(hidden.state.display, RuntimeDisplayState::Hidden(B));
     let restored = cmd(hidden.state, Command::ToggleDisplay);
     assert_eq!(restored.state.display.selected(), Some(B));
     assert!(ticket(&restored.state).0 > t1.0 + 1);
@@ -285,7 +285,7 @@ fn hidden_placement_shows_at_acceptance_but_not_on_later_reply() {
     let (state, placement) = accepted(hidden(), 1);
     assert!(matches!(
         state.display,
-        DisplayState::Shown {
+        RuntimeDisplayState::Shown {
             workspace: A,
             phase: ShownPhase::Loading(_)
         }
@@ -295,19 +295,22 @@ fn hidden_placement_shows_at_acceptance_but_not_on_later_reply() {
         placement,
         result: AddResult::Added(ITEM),
     });
-    assert_eq!(reply.state.display, DisplayState::Hidden(A));
+    assert_eq!(reply.state.display, RuntimeDisplayState::Hidden(A));
     assert!(reply.effects.is_empty());
 }
 
 #[test]
-fn deleted_destination_and_budget_refusals_only_notify() {
-    let (state, placement) = accepted(ready(), 1);
+fn deleted_destination_replies_are_discarded_and_live_refusals_notify() {
+    let state =
+        loaded(BoardState::new(vec![A], SavedDisplayState::Shown(A), OperationMode::Movable).state)
+            .state;
+    let (state, placement) = accepted(state, 1);
     let state = cmd(state, Command::DeleteWorkspace(A)).state;
     let deleted = state.reduce(Event::WorkspaceDeleted {
         workspace: A,
         remaining: vec![],
     });
-    assert_eq!(deleted.state.display, DisplayState::Empty);
+    assert_eq!(deleted.state.display, RuntimeDisplayState::Empty);
     let state = deleted
         .state
         .reduce(Event::WorkspaceCreated {
@@ -316,6 +319,19 @@ fn deleted_destination_and_budget_refusals_only_notify() {
         })
         .state;
     let state = loaded(cmd(state, Command::Switch(C)).state).state;
+    for result in [
+        AddResult::Added(ITEM),
+        AddResult::WorkspaceMissing,
+        AddResult::OverBudget,
+    ] {
+        let reply = state.clone().reduce(Event::Added {
+            placement: placement.clone(),
+            result,
+        });
+        assert_eq!(reply.state, state);
+        assert!(reply.effects.is_empty());
+    }
+    let (state, placement) = accepted(state, 2);
     for (result, notice) in [
         (AddResult::WorkspaceMissing, Notification::WorkspaceMissing),
         (AddResult::OverBudget, Notification::OverBudget),
@@ -345,7 +361,7 @@ fn empty_placement_creates_board_one_once_then_shows_and_prepares_all() {
     });
     assert!(matches!(
         created.state.display,
-        DisplayState::Shown { workspace: A, .. }
+        RuntimeDisplayState::Shown { workspace: A, .. }
     ));
     let requests = created
         .effects
@@ -376,7 +392,7 @@ fn hide_during_initial_creation_prevents_reshow_and_creation_failure_can_be_retr
         reason,
         workspace: A,
     });
-    assert_eq!(created.state.display, DisplayState::Hidden(A));
+    assert_eq!(created.state.display, RuntimeDisplayState::Hidden(A));
     assert!(
         !created
             .effects
@@ -408,25 +424,42 @@ fn management_creation_and_selected_or_unselected_deletion_follow_store_order() 
         reason: CreationReason::Management,
         workspace: C,
     });
-    assert_eq!(created.state.display, DisplayState::Hidden(C));
-    for state in [hidden(), ready()] {
-        let other = state.clone().reduce(Event::WorkspaceDeleted {
+    assert_eq!(created.state.display, RuntimeDisplayState::Hidden(C));
+    for saved in [SavedDisplayState::Hidden(A), SavedDisplayState::Shown(A)] {
+        // The store snapshot is ordered by (sort_order, id), not by ID alone.
+        let state = BoardState::new(vec![C, A, B], saved, OperationMode::Movable).state;
+        let state = if matches!(state.display, RuntimeDisplayState::Shown { .. }) {
+            loaded(state).state
+        } else {
+            state
+        };
+        let other = cmd(state.clone(), Command::DeleteWorkspace(B));
+        assert_eq!(other.state.display, state.display);
+        assert_eq!(other.state.workspaces(), &[C, A]);
+        let other = other.state.reduce(Event::WorkspaceDeleted {
             workspace: B,
-            remaining: vec![A],
+            remaining: vec![C, A],
         });
         assert_eq!(other.state.display, state.display);
         assert!(other.effects.is_empty());
-        let selected = state.reduce(Event::WorkspaceDeleted {
+        let selected = cmd(other.state, Command::DeleteWorkspace(A));
+        assert_eq!(selected.state.display, RuntimeDisplayState::Hidden(C));
+        assert_eq!(selected.state.workspaces(), &[C]);
+        let selected = selected.state.reduce(Event::WorkspaceDeleted {
             workspace: A,
-            remaining: vec![C, B],
+            remaining: vec![C],
         });
-        assert_eq!(selected.state.display, DisplayState::Hidden(C));
-        assert_eq!(selected.state.workspaces(), &[C, B]);
-        let last = selected.state.reduce(Event::WorkspaceDeleted {
+        assert_eq!(selected.state.display, RuntimeDisplayState::Hidden(C));
+        assert!(selected.effects.is_empty());
+        let last = cmd(selected.state, Command::DeleteWorkspace(C));
+        assert_eq!(last.state.display, RuntimeDisplayState::Empty);
+        assert!(last.state.workspaces().is_empty());
+        let last = last.state.reduce(Event::WorkspaceDeleted {
             workspace: C,
             remaining: vec![],
         });
-        assert_eq!(last.state.display, DisplayState::Empty);
+        assert_eq!(last.state.display, RuntimeDisplayState::Empty);
+        assert!(last.effects.is_empty());
     }
 }
 
@@ -745,7 +778,7 @@ fn menu_key_direct_hotkeys_and_shutdown_close_menu_before_processing() {
             match command {
                 Command::MenuKey => assert!(closed.effects.is_empty()),
                 Command::Direct(DirectHotkey::ToggleDisplay) => {
-                    assert_eq!(closed.state.display, DisplayState::Hidden(A))
+                    assert_eq!(closed.state.display, RuntimeDisplayState::Hidden(A))
                 }
                 Command::Direct(DirectHotkey::ToggleMode) => {
                     assert_eq!(closed.state.mode, OperationMode::ViewOnly)
@@ -775,7 +808,7 @@ fn closing_menu_emits_end_once_and_replays_fifo_across_another_menu() {
         vec![Effect::OpenMenu(MenuOwner::Item(ITEM))]
     );
     let last = deliver(closed.state, Event::MenuClosed(MenuOwner::Item(ITEM)));
-    assert_eq!(last.state.display, DisplayState::Hidden(A));
+    assert_eq!(last.state.display, RuntimeDisplayState::Hidden(A));
 }
 
 #[test]
@@ -923,7 +956,7 @@ fn unselected_delete_keeps_current_loading_ticket_and_hidden_load_never_reopens(
         ticket: current,
         items: vec![ITEM],
     });
-    assert_eq!(stale.state.display, DisplayState::Hidden(A));
+    assert_eq!(stale.state.display, RuntimeDisplayState::Hidden(A));
     assert!(stale.effects.is_empty());
 }
 
@@ -951,4 +984,231 @@ fn drop_captures_position_and_monitor_and_main_place_does_not_interrupt_crop() {
         placed.effects.as_slice(),
         [Effect::PreparePlacement(_)]
     ));
+}
+
+#[test]
+fn delete_request_retires_selected_board_before_reply() {
+    for state in [hidden(), ready()] {
+        let placement = AcceptedPlacement {
+            request: request(1, PlaceSource::Main),
+            workspace: A,
+        };
+        let deleted = cmd(state, Command::DeleteWorkspace(A));
+        assert_eq!(deleted.state.display, RuntimeDisplayState::Hidden(B));
+        assert_eq!(deleted.state.workspaces(), &[B]);
+        assert_eq!(
+            deleted.effects,
+            vec![Effect::CloseAllItems, Effect::DeleteWorkspace(A)]
+        );
+        assert!(
+            cmd(deleted.state.clone(), Command::Switch(A))
+                .effects
+                .is_empty()
+        );
+        for command in [
+            Command::Show,
+            Command::ToggleDisplay,
+            Command::NextBoard,
+            Command::PreviousBoard,
+        ] {
+            let displayed = cmd(deleted.state.clone(), command);
+            assert_eq!(displayed.state.display.selected(), Some(B));
+            assert!(
+                !displayed
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::LoadBoard { workspace: A, .. }))
+            );
+        }
+        let (_, accepted) = accepted(deleted.state.clone(), 2);
+        assert_eq!(accepted.workspace, B);
+        for result in [
+            AddResult::Added(ITEM),
+            AddResult::WorkspaceMissing,
+            AddResult::OverBudget,
+        ] {
+            let reply = deleted.state.clone().reduce(Event::Added {
+                placement: placement.clone(),
+                result,
+            });
+            assert_eq!(reply.state, deleted.state);
+            assert!(reply.effects.is_empty());
+        }
+    }
+}
+
+#[test]
+fn delete_last_board_rejects_old_display_and_placement_destination_before_reply() {
+    for saved in [SavedDisplayState::Hidden(A), SavedDisplayState::Shown(A)] {
+        let state = BoardState::new(vec![A], saved, OperationMode::Movable).state;
+        let old_ticket = state.ticket;
+        let deleted = cmd(state, Command::DeleteWorkspace(A));
+        assert_eq!(deleted.state.display, RuntimeDisplayState::Empty);
+        assert!(deleted.state.workspaces().is_empty());
+        for command in [
+            Command::Show,
+            Command::Switch(A),
+            Command::ToggleDisplay,
+            Command::NextBoard,
+            Command::PreviousBoard,
+        ] {
+            let rejected = cmd(deleted.state.clone(), command);
+            assert_eq!(rejected.state, deleted.state);
+            assert!(rejected.effects.is_empty());
+        }
+        let loaded = deleted.state.clone().reduce(Event::Loaded {
+            workspace: A,
+            ticket: old_ticket,
+            items: vec![ITEM],
+        });
+        assert!(loaded.effects.is_empty());
+        let placed = cmd(deleted.state, Command::Place(request(2, PlaceSource::Main)));
+        assert!(matches!(
+            placed.effects.as_slice(),
+            [Effect::CreateWorkspace {
+                reason: CreationReason::Placement(_),
+                ..
+            }]
+        ));
+    }
+}
+
+#[test]
+fn delete_confirmations_cannot_restore_removed_boards_or_reset_later_selection() {
+    let state = BoardState::new(
+        vec![A, B, C],
+        SavedDisplayState::Hidden(A),
+        OperationMode::Movable,
+    )
+    .state;
+    let state = cmd(state, Command::DeleteWorkspace(A)).state;
+    let state = cmd(state, Command::DeleteWorkspace(B)).state;
+    let state = state
+        .reduce(Event::WorkspaceCreated {
+            reason: CreationReason::Management,
+            workspace: WorkspaceId(4),
+        })
+        .state;
+    let state = cmd(state, Command::Switch(WorkspaceId(4))).state;
+    let before = state.clone();
+    let confirmed = state.reduce(Event::WorkspaceDeleted {
+        workspace: A,
+        remaining: vec![B, C],
+    });
+    assert_eq!(confirmed.state, before);
+    assert!(confirmed.effects.is_empty());
+    let confirmed = confirmed.state.reduce(Event::WorkspaceDeleted {
+        workspace: B,
+        remaining: vec![C],
+    });
+    assert_eq!(confirmed.state, before);
+    assert!(confirmed.effects.is_empty());
+    assert_eq!(confirmed.state.workspaces(), &[C, WorkspaceId(4)]);
+    let restored = loaded(confirmed.state);
+    assert!(matches!(
+        restored.effects.as_slice(),
+        [Effect::CreateWindows {
+            workspace: WorkspaceId(4),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn initial_creation_place_hide_place_shows_and_preserves_both_requests() {
+    for place_again in [false, true] {
+        let started = cmd(empty(), Command::Place(request(1, PlaceSource::Main)));
+        let reason = match started.effects[0] {
+            Effect::CreateWorkspace { reason, .. } => reason,
+            _ => unreachable!(),
+        };
+        let state = cmd(started.state, Command::Hide).state;
+        let state = if place_again {
+            let placed = cmd(state, Command::Place(request(2, PlaceSource::Main)));
+            assert!(placed.effects.is_empty());
+            placed.state
+        } else {
+            state
+        };
+        let created = state.reduce(Event::WorkspaceCreated {
+            reason,
+            workspace: A,
+        });
+        if place_again {
+            assert!(matches!(
+                created.state.display,
+                RuntimeDisplayState::Shown {
+                    workspace: A,
+                    phase: ShownPhase::Loading(_)
+                }
+            ));
+            assert!(
+                created
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::LoadBoard { workspace: A, .. }))
+            );
+        } else {
+            assert_eq!(created.state.display, RuntimeDisplayState::Hidden(A));
+            assert!(
+                !created
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::LoadBoard { .. }))
+            );
+        }
+        let placed = created
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::PreparePlacement(placement) => {
+                    Some((placement.request.id, placement.workspace))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed,
+            if place_again {
+                vec![(RequestId(1), A), (RequestId(2), A)]
+            } else {
+                vec![(RequestId(1), A)]
+            }
+        );
+    }
+}
+
+#[test]
+fn pending_creation_show_and_toggle_use_latest_display_intent() {
+    for (commands, shown) in [
+        (vec![Command::Hide, Command::Show], true),
+        (vec![Command::ToggleDisplay], false),
+        (vec![Command::ToggleDisplay, Command::ToggleDisplay], true),
+    ] {
+        let started = cmd(empty(), Command::Place(request(1, PlaceSource::Main)));
+        let reason = match started.effects[0] {
+            Effect::CreateWorkspace { reason, .. } => reason,
+            _ => unreachable!(),
+        };
+        let mut state = started.state;
+        for command in commands {
+            state = cmd(state, command).state;
+        }
+        let created = state.reduce(Event::WorkspaceCreated {
+            reason,
+            workspace: A,
+        });
+        assert_eq!(
+            matches!(created.state.display, RuntimeDisplayState::Shown { .. }),
+            shown
+        );
+        assert_eq!(
+            created
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::PreparePlacement(_)))
+                .count(),
+            1
+        );
+    }
 }

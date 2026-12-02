@@ -24,9 +24,9 @@ pub(crate) enum ShownPhase {
     Ready,
 }
 
-/// Runtime refinement of model::DisplayState; loading is never persisted.
+/// Unlike saved model::DisplayState, this runtime state owns loading tickets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DisplayState {
+pub(crate) enum RuntimeDisplayState {
     Empty,
     Hidden(WorkspaceId),
     Shown {
@@ -35,7 +35,7 @@ pub(crate) enum DisplayState {
     },
 }
 
-impl DisplayState {
+impl RuntimeDisplayState {
     pub fn saved(self) -> SavedDisplayState {
         match self {
             Self::Empty => SavedDisplayState::Empty,
@@ -173,8 +173,15 @@ enum CreationState {
     Idle,
     Placing {
         ticket: Ticket,
+        intent: DisplayIntent,
         requests: Vec<PlaceRequest>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayIntent {
+    Show,
+    Hide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,7 +270,8 @@ pub(crate) enum Event {
         workspace: WorkspaceId,
     },
     WorkspaceCreationFailed(CreationReason),
-    /// Remaining IDs are the store's creation-order list after deletion.
+    /// Confirmation only. `remaining` is the store snapshot at deletion time;
+    /// later commands may already have removed more boards or selected another.
     WorkspaceDeleted {
         workspace: WorkspaceId,
         remaining: Vec<WorkspaceId>,
@@ -363,7 +371,7 @@ pub(crate) enum RunState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BoardState {
-    display: DisplayState,
+    display: RuntimeDisplayState,
     mode: OperationMode,
     gesture: Gesture,
     modal: ModalState,
@@ -380,14 +388,15 @@ pub(crate) struct Transition {
 }
 
 impl BoardState {
-    /// Called with the initial store snapshot. Service/channel startup is P2.
+    /// Called with the initial store snapshot, ordered by (sort_order, id).
+    /// Creation replies append in store FIFO order. Service startup is P2.
     pub fn new(
         workspaces: Vec<WorkspaceId>,
         saved: SavedDisplayState,
         mode: OperationMode,
     ) -> Transition {
         let mut state = Self {
-            display: DisplayState::Empty,
+            display: RuntimeDisplayState::Empty,
             mode,
             gesture: Gesture::Idle,
             modal: ModalState::None,
@@ -399,13 +408,13 @@ impl BoardState {
         let mut effects = Vec::new();
         match saved {
             SavedDisplayState::Shown(ws) => state.show(ws, &mut effects, false),
-            SavedDisplayState::Hidden(ws) => state.display = DisplayState::Hidden(ws),
+            SavedDisplayState::Hidden(ws) => state.display = RuntimeDisplayState::Hidden(ws),
             SavedDisplayState::Empty => {}
         }
         Transition { state, effects }
     }
 
-    pub fn display(&self) -> DisplayState {
+    pub fn display(&self) -> RuntimeDisplayState {
         self.display
     }
     pub fn mode(&self) -> OperationMode {
@@ -446,7 +455,7 @@ impl BoardState {
     fn ready(&self) -> bool {
         matches!(
             self.display,
-            DisplayState::Shown {
+            RuntimeDisplayState::Shown {
                 phase: ShownPhase::Ready,
                 ..
             }
@@ -478,9 +487,12 @@ impl BoardState {
     }
 
     fn show(&mut self, workspace: WorkspaceId, effects: &mut Vec<Effect>, persist: bool) {
+        if !self.workspaces.contains(&workspace) {
+            return;
+        }
         self.cancel_gesture(effects);
         let ticket = self.next_ticket();
-        self.display = DisplayState::Shown {
+        self.display = RuntimeDisplayState::Shown {
             workspace,
             phase: ShownPhase::Loading(ticket),
         };
@@ -494,10 +506,13 @@ impl BoardState {
     fn hide(&mut self, effects: &mut Vec<Effect>) {
         self.cancel_gesture(effects);
         self.next_ticket();
+        if let CreationState::Placing { intent, .. } = &mut self.creation {
+            *intent = DisplayIntent::Hide;
+        }
         self.display = self
             .display
             .selected()
-            .map_or(DisplayState::Empty, DisplayState::Hidden);
+            .map_or(RuntimeDisplayState::Empty, RuntimeDisplayState::Hidden);
         effects.push(Effect::CloseAllItems);
         effects.push(Effect::SaveDisplay(self.display.saved()));
     }
@@ -569,12 +584,12 @@ impl BoardState {
                 items,
             } => {
                 if self.display
-                    == (DisplayState::Shown {
+                    == (RuntimeDisplayState::Shown {
                         workspace,
                         phase: ShownPhase::Loading(ticket),
                     })
                 {
-                    self.display = DisplayState::Shown {
+                    self.display = RuntimeDisplayState::Shown {
                         workspace,
                         phase: ShownPhase::Ready,
                     };
@@ -582,9 +597,10 @@ impl BoardState {
                 }
             }
             Event::Added { placement, result } => match result {
+                _ if !self.workspaces.contains(&placement.workspace) => {}
                 AddResult::Added(item)
                     if self.display
-                        == (DisplayState::Shown {
+                        == (RuntimeDisplayState::Shown {
                             workspace: placement.workspace,
                             phase: ShownPhase::Ready,
                         }) =>
@@ -610,23 +626,9 @@ impl BoardState {
                 }
                 effects.push(Effect::Notify(Notification::CreationFailed));
             }
-            Event::WorkspaceDeleted {
-                workspace,
-                remaining,
-            } => {
-                self.workspaces = remaining;
-                self.next_ticket();
-                if self.display.selected() == Some(workspace) {
-                    self.cancel_gesture(effects);
-                    self.display = self
-                        .workspaces
-                        .first()
-                        .copied()
-                        .map_or(DisplayState::Empty, DisplayState::Hidden);
-                    effects.push(Effect::CloseAllItems);
-                    // The store deletion already persisted this exact transition.
-                }
-            }
+            // Deletion already changed the runtime state at request acceptance.
+            // Never reapply an older store snapshot over later commands.
+            Event::WorkspaceDeleted { .. } => {}
             Event::CaptureLost => self.capture_lost(effects),
             Event::DpiChanged {
                 item,
@@ -663,25 +665,35 @@ impl BoardState {
     fn command(&mut self, command: Command, effects: &mut Vec<Effect>) {
         match command {
             Command::Show => {
+                if let CreationState::Placing { intent, .. } = &mut self.creation {
+                    *intent = DisplayIntent::Show;
+                }
                 if let Some(ws) = self.display.selected() {
-                    if !matches!(self.display, DisplayState::Shown { .. }) {
+                    if !matches!(self.display, RuntimeDisplayState::Shown { .. }) {
                         self.show(ws, effects, true);
                     }
                 }
             }
             Command::Hide => self.hide(effects),
             Command::ToggleDisplay => {
-                if matches!(self.display, DisplayState::Shown { .. }) {
+                if matches!(self.display, RuntimeDisplayState::Shown { .. })
+                    || (self.display == RuntimeDisplayState::Empty
+                        && matches!(
+                            self.creation,
+                            CreationState::Placing {
+                                intent: DisplayIntent::Show,
+                                ..
+                            }
+                        ))
+                {
                     self.hide(effects);
                 } else if let Some(ws) = self.display.selected() {
                     self.show(ws, effects, true);
+                } else if let CreationState::Placing { intent, .. } = &mut self.creation {
+                    *intent = DisplayIntent::Show;
                 }
             }
-            Command::Switch(ws) => {
-                if self.workspaces.contains(&ws) {
-                    self.show(ws, effects, true);
-                }
-            }
+            Command::Switch(ws) => self.show(ws, effects, true),
             Command::NextBoard | Command::PreviousBoard => {
                 if !self.workspaces.is_empty() {
                     let index = self
@@ -724,11 +736,21 @@ impl BoardState {
                 reason: CreationReason::Management,
             }),
             Command::DeleteWorkspace(ws) => {
+                if !self.workspaces.contains(&ws) {
+                    return;
+                }
                 self.cancel_gesture(effects);
                 self.next_ticket();
-                if matches!(self.display, DisplayState::Shown { workspace, .. } if workspace == ws)
-                {
-                    self.display = DisplayState::Hidden(ws);
+                // Keep the snapshot's (sort_order, id) order, matching the store.
+                // A retired ID must stop being a display/placement destination
+                // immediately, before the store confirmation reaches us.
+                self.workspaces.retain(|workspace| *workspace != ws);
+                if self.display.selected() == Some(ws) {
+                    self.display = self
+                        .workspaces
+                        .first()
+                        .copied()
+                        .map_or(RuntimeDisplayState::Empty, RuntimeDisplayState::Hidden);
                     effects.push(Effect::CloseAllItems);
                 }
                 effects.push(Effect::DeleteWorkspace(ws));
@@ -910,7 +932,7 @@ impl BoardState {
             return;
         }
         if let Some(workspace) = self.display.selected() {
-            if matches!(self.display, DisplayState::Hidden(_)) {
+            if matches!(self.display, RuntimeDisplayState::Hidden(_)) {
                 self.show(workspace, effects, true);
             }
             effects.push(Effect::PreparePlacement(AcceptedPlacement {
@@ -919,11 +941,17 @@ impl BoardState {
             }));
         } else {
             match &mut self.creation {
-                CreationState::Placing { requests, .. } => requests.push(request),
+                CreationState::Placing {
+                    intent, requests, ..
+                } => {
+                    *intent = DisplayIntent::Show;
+                    requests.push(request);
+                }
                 CreationState::Idle => {
                     let ticket = self.next_ticket();
                     self.creation = CreationState::Placing {
                         ticket,
+                        intent: DisplayIntent::Show,
                         requests: vec![request],
                     };
                     effects.push(Effect::CreateWorkspace {
@@ -946,8 +974,8 @@ impl BoardState {
         }
         match reason {
             CreationReason::Management => {
-                if self.display == DisplayState::Empty {
-                    self.display = DisplayState::Hidden(workspace);
+                if self.display == RuntimeDisplayState::Empty {
+                    self.display = RuntimeDisplayState::Hidden(workspace);
                 }
             }
             CreationReason::Placement(reply) => {
@@ -955,16 +983,17 @@ impl BoardState {
                 {
                     return;
                 }
-                let CreationState::Placing { ticket, requests } =
-                    std::mem::take(&mut self.creation)
+                let CreationState::Placing {
+                    intent, requests, ..
+                } = std::mem::take(&mut self.creation)
                 else {
                     unreachable!()
                 };
-                if self.display == DisplayState::Empty {
-                    if ticket == self.ticket {
+                if self.display == RuntimeDisplayState::Empty {
+                    if intent == DisplayIntent::Show {
                         self.show(workspace, effects, true);
                     } else {
-                        self.display = DisplayState::Hidden(workspace);
+                        self.display = RuntimeDisplayState::Hidden(workspace);
                         effects.push(Effect::SaveDisplay(self.display.saved()));
                     }
                 }

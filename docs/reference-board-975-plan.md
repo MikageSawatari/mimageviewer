@@ -604,11 +604,11 @@ App とつなぐ段階 (P2 以降) への申し送り:
 - 画像の RGBA を上限のない channel にためない (準備の worker から store worker へは 1 件ずつ渡す)。ボードの容量を超える画像は、符号化の前に断れるようにする (今は拒否される画像も先に符号化する)。
 - 任意のテストの補強 (P3): 未知の版の保持を、WAL 形式の DB (checkpoint 前の WAL に未知の `user_version` がある場合を含む) でも確かめる。
 
-### 14.2 P1b の実装記録 (2026-12-03、ref_board のテスト 64 件成功 (P1a の 27 件を含む)、独立レビュー待ち)
+### 14.2 P1b の実装記録 (2026-12-03、初版の ref_board テスト 64 件成功 (P1a の 27 件を含む)、指摘修正分は未検証)
 
 純粋な reducer・幾何・ホットキーの値とテストを追加した。App・Win32・UI・Settings・DB の
 呼び出しと board スレッドの接続は無い。P1a の保存用 `model::DisplayState` は変更せず、
-`board_state::DisplayState` が `Shown { workspace, phase: Loading(ticket) | Ready }` を持ち、
+`board_state::RuntimeDisplayState` が `Shown { workspace, phase: Loading(ticket) | Ready }` を持ち、
 `saved()` で保存用に投影する。§5.2 の単一表示・単一 Gesture・単一 modal owner を採り、
 メニュー中の割り込みの組み合わせは `Open / Closing` と終了通知で除く。時間窓は使わない。
 
@@ -616,7 +616,7 @@ App とつなぐ段階 (P2 以降) への申し送り:
 
 | ファイル | 公開した型・関数 |
 | --- | --- |
-| `src/ref_board/board_state.rs` | `Ticket`、`ShownPhase`、`DisplayState` (`saved` / `selected`)、`Monitor` (`work_area`)、`Drag`、`CropDrag`、`CropEdit`、`Gesture`、`MenuOwner`、`ModalState`、`RequestId`、`PlaceSource`、`PlacePosition`、`PlaceRequest`、`AcceptedPlacement`、`CreationReason`、`AddResult`、`DirectHotkey`、`Command`、`Event`、`Notification`、`Effect`、`RunState`、`BoardState` (`new` / `reduce` / `display` / `mode` / `gesture` / `modal` / `run_state` / `workspaces`)、`Transition` |
+| `src/ref_board/board_state.rs` | `Ticket`、`ShownPhase`、`RuntimeDisplayState` (`saved` / `selected`)、`Monitor` (`work_area`)、`Drag`、`CropDrag`、`CropEdit`、`Gesture`、`MenuOwner`、`ModalState`、`RequestId`、`PlaceSource`、`PlacePosition`、`PlaceRequest`、`AcceptedPlacement`、`CreationReason`、`AddResult`、`DirectHotkey`、`Command`、`Event`、`Notification`、`Effect`、`RunState`、`BoardState` (`new` / `reduce` / `display` / `mode` / `gesture` / `modal` / `run_state` / `workspaces`)、`Transition` |
 | `src/ref_board/board_state_tests.rs` | reducer の状態遷移テスト (公開 API なし) |
 | `src/ref_board/geometry.rs` | `Point`、`Rect` (`is_valid` / `overlaps`)、`ImageSize`、`WindowGeometry` (`is_valid`)、`CropSession`。`transformed_bounds` / `window_geometry` / `initial_placement` / `zoom_at` / `wheel_zoom` / `actual_size` / `wheel_opacity` / `enter_crop` / `commit_crop` / `cancel_crop` / `relocate_offscreen` / `dpi_changed` |
 | `src/ref_board/hotkey.rs` | `Key` (`ALL` / `virtual_key` / `is_function`、Display / FromStr)、`Modifiers` (`NONE` / `new` / `ctrl` / `shift` / `alt`)、`Hotkey` (`registration`、Display / FromStr)、`HotkeyError`、`validate`、`Hotkeys` (Default / `any_enabled`) |
@@ -630,8 +630,9 @@ reducer が所有する状態:
   開始前と現在の窓の矩形を保持するが、保存する配置を途中で更新しない。
 - native modal loop: `None / Open { owner, deferred } / Closing { owner, deferred }`。
   owner は `Hotkey / Item(id)`。終了待ち中の繰り返しのキーで `CloseMenu` を重ねない。
-- 初回の配置用ボード作成: 内部 `CreationState::Idle / Placing { ticket, requests }`。
-  連続要求はすべて保持し、作成応答で宛先を同じ作成 ID に束縛する。作成待ち中に隠した場合は再表示しない。
+- 初回の配置用ボード作成: 内部 `CreationState::Idle / Placing { ticket, intent, requests }`。
+  連続要求はすべて保持し、作成応答で宛先を同じ作成 ID に束縛する。
+  `DisplayIntent::Show / Hide` に最新の表示意図を保持し、Hide の後に Place を受けた場合は表示する。
 - 終了: `Running / Stopped`。停止後の応答・入力を無視する。
 - 作成順のボード ID 一覧と単調増加 ticket。選択外ボードの削除は現在の `Loading` の ticket を差し替えない。
 
@@ -655,7 +656,8 @@ adapter の契約・実装上の判断:
   App から置く要求は「見るだけ」でも受ける。切り抜き中の付箋への貼り付け・ドロップは拒否する。
 - 変換順は元画像の軸で反転してから時計回りに回転。切り抜き確定時の「同じ位置」は変換後の枠の左上を基準とする。
   一時縮小から元の倍率に戻すときに両辺を同時には固定できないため、この点を固定する。
-  編集へ入るときは旧枠の左上を合わせ、全画像を作業領域に収める必要があれば一時縮小し、原点を作業領域へ制限する。
+  編集へ入るときは旧枠の左上を合わせ、その位置から作業領域の四辺までの余裕で一時倍率を求める。
+  左上を固定したまま全画像が収まる正の倍率が存在しない場合だけ、作業領域に収まる倍率・原点へ移す。
   この場合の一時移動・縮小は保存しない。取消は元の矩形へ戻す。
 - DPI は推奨矩形をそのまま採用し、回転・切り抜き後の画像幅で倍率を求める (OS の高さの丸め差を許す)。
   移動・サイズ変更中は `RebaseDrag` でポインターの基準も更新する。DPI・画面外の一時移動では配置を保存しない。
@@ -663,12 +665,12 @@ adapter の契約・実装上の判断:
   修飾順の違いは読めるが、書き出しは Ctrl → Shift → Alt に統一。大小文字違い・空白・重複修飾・対象外のキーは拒否する。
 - 指示と衝突する P1a の前提は見つかっていない。Settings の保存・転送、実登録、スレッドの起床、画像の画素、store の終了 drain の実動作は P1b の接続対象外。
 
-設計節と追加テストの対応 (各名前の前に `ref_board::` が付く。全 37 件、設計担当が共有ランナーで実行し成功):
+設計節と当初追加したテストの対応 (各名前の前に `ref_board::` が付く。初版の 37 件は設計担当が共有ランナーで実行し成功。以下は修正後の名前で、今回の修正後は未実行):
 
 | 設計節 | テスト名 (`board_state::tests::` から) |
 | --- | --- |
 | §5.2-1・§5.3 表示・復元 | `display_switch_hide_and_restore_close_then_load_with_new_tickets` |
-| §5.2-1・§6.1 相関 | `stale_a_b_a_loads_and_adds_during_loading_are_discarded`、`add_reply_uses_accepted_destination_after_switch_or_hide_without_reshowing`、`multiple_placements_keep_every_request_and_ready_reply_creates_each_window`、`hidden_placement_shows_at_acceptance_but_not_on_later_reply`、`deleted_destination_and_budget_refusals_only_notify` |
+| §5.2-1・§6.1 相関 | `stale_a_b_a_loads_and_adds_during_loading_are_discarded`、`add_reply_uses_accepted_destination_after_switch_or_hide_without_reshowing`、`multiple_placements_keep_every_request_and_ready_reply_creates_each_window`、`hidden_placement_shows_at_acceptance_but_not_on_later_reply`、`deleted_destination_replies_are_discarded_and_live_refusals_notify` |
 | §5.4・§6.1 作成・削除 | `empty_placement_creates_board_one_once_then_shows_and_prepares_all`、`hide_during_initial_creation_prevents_reshow_and_creation_failure_can_be_retried`、`management_creation_and_selected_or_unselected_deletion_follow_store_order`、`unselected_delete_keeps_current_loading_ticket_and_hidden_load_never_reopens` |
 | §5.2-6・§7・§8 Gesture | `hide_switch_view_only_delete_shutdown_and_menu_cancel_each_gesture_before_effects`、`one_gesture_and_crop_blocks_other_items_mutations_paste_and_drop`、`view_only_rejects_paste_drop_and_item_operations_but_main_can_place`、`normal_drag_commit_saves_once_and_own_capture_changed_is_noop`、`unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag`、`crop_drag_release_preserves_edit_and_confirm_is_only_crop_save`、`drop_captures_position_and_monitor_and_main_place_does_not_interrupt_crop` |
 | §5.2-6・§11 DPI | `dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first` |
@@ -702,7 +704,58 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
 ```
 
 実装担当は指示に従って `cargo fmt` のみを実行する。ビルド・テスト・アプリ起動・コミットは行わない。
-テスト成功・独立レビュー・設計担当の検収は未確認。
+初版 (`e63eb41fc`) の ref_board 計 64 件の成功は設計担当が報告。以下の修正後のビルド・テスト・再レビュー・検収は未確認。
+
+#### P1b 独立レビュー指摘への修正 (2026-12-03、未コミット・ビルドとテスト未実行)
+
+別担当の独立レビューで出た 4 件と推奨 1 件を、設計担当の確認と修正方針に従って対応した。
+Win32・App・Settings・DB の呼び出しや保存用の型は変更していない。
+
+1. **削除要求時に宛先を失効させる (P2、§5.4・§6.1)**。
+   `DeleteWorkspace` の受付時に ID を一覧から外し、選択中なら残りの先頭の `Hidden`、無ければ `Empty` にする。
+   初期一覧は store の `ORDER BY sort_order,id` 順を受け取り、作成応答は FIFO 順に末尾へ追加し、削除は `retain` で順序を保つ。
+   表示入口はこの一覧にある ID だけを受ける。Place は更新済みの選択に束縛し、削除済み宛先への追加応答は
+   `Added / WorkspaceMissing / OverBudget` のどれでも捨てる。存続中の宛先の通常拒否だけ通知する。
+   `WorkspaceDeleted` は確認だけとし、応答内の古い一覧で後の削除・作成・選択・読み込み ticket を上書きしない。
+   受付時に無効な組み合わせを除けるため、削除中の状態は追加していない。
+   追加テスト (`board_state::tests::`):
+   `delete_request_retires_selected_board_before_reply`、
+   `delete_last_board_rejects_old_display_and_placement_destination_before_reply`、
+   `delete_confirmations_cannot_restore_removed_boards_or_reset_later_selection`。
+   既存の `management_creation_and_selected_or_unselected_deletion_follow_store_order` を受付時の遷移と順序の検証へ更新し、
+   `deleted_destination_and_budget_refusals_only_notify` は `deleted_destination_replies_are_discarded_and_live_refusals_notify` へ改名・更新した。
+2. **切り抜き開始時の原点を考慮して倍率を求める (P2、§7)**。
+   旧範囲の左上から四辺までの利用可能距離を、それぞれ全画像の左・右・上・下に必要な長さで割り、
+   その最小値と元の倍率の小さい方を一時倍率にする。正の倍率で固定できない場合だけ位置をずらす。
+   幅 800 / crop 0.25〜0.75 / x=100 の例は一時倍率 0.5 となり、無変更の確定で元の矩形と倍率へ戻す。
+   追加テスト (`geometry::tests::`):
+   `crop_entry_near_left_edge_reduces_scale_before_moving_frame`、
+   `unchanged_crop_at_all_screen_edges_restores_rect_and_scale_with_rotation_and_flips`、
+   `crop_entry_moves_only_when_no_positive_anchored_scale_can_fit`。
+   左・右・上・下の各端、全 4 回転、左右・上下反転の全 4 組を計算で検証する。
+3. **初回作成待ちの最新の表示意図を保持する (P2、§6.1)**。
+   `CreationState::Placing` に内部 enum `DisplayIntent::Show / Hide` を持たせ、Hide は Hide、Place は Show にする。
+   Show と表示トグルも同じ意図を更新する。作成応答の相関には ticket を使うが、表示可否には ticket の新旧を流用しない。
+   作成応答では意図に従って表示 / Hidden を選び、どちらでも保留要求をすべて同じ新ボードへ送る。
+   追加テスト (`board_state::tests::`):
+   `initial_creation_place_hide_place_shows_and_preserves_both_requests`、
+   `pending_creation_show_and_toggle_use_latest_display_intent`。
+   Place①→Hide→Place② と Place①→Hide の両方、および Show / トグルの同等入口を検証する。
+4. **極小 crop の寸法と計算結果を検証する (P3、§7・§11)**。
+   幅・高さは反転前の差から計算し、回転の原点も左右 / 上下の元の境界から求める。
+   反転後の境界の差や、大きな座標から極小の幅を引く計算で寸法を失わない。
+   変換後の矩形、DPI・画面外の一時配置の計算結果は有限かつ寸法・倍率が正である場合だけ返す。
+   追加テスト (`geometry::tests::`):
+   `tiny_crops_keep_positive_dimensions_through_flips_and_rotation`、
+   `geometry_rejects_overflowed_or_underflowed_scale_and_rect`。
+   全回転・反転、最小の正の f64 を含む crop、倍率の無限大・ゼロと寸法の underflow を検証する。
+5. **実行時の型名を明示 (推奨)**。
+   `board_state::DisplayState` を `RuntimeDisplayState` に改名し、保存用 `model::DisplayState` と違って
+   読み込み ticket を所有することを型の直前に 1 行で記載した。
+
+新規テストは 10 件 (P1b 全体 47 件、P1a を含む ref_board 全体 74 件)。追加・更新したテストは実装担当では実行していない。
+設計担当は上の `cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'` で実行する。
+実装担当の確認は `cargo fmt` と差分の点検まで。今回の修正に対する独立レビューの判定は別担当が行う。
 
 ## 15. 実装前のスパイク (未確認事項)
 

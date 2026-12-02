@@ -65,20 +65,28 @@ pub(crate) fn transformed_bounds(size: ImageSize, view: &ItemView) -> Option<Rec
         return None;
     }
     let NormRect {
-        mut left,
-        mut top,
-        mut right,
-        mut bottom,
+        left,
+        top,
+        right,
+        bottom,
     } = view.crop;
-    if view.flip_h {
-        (left, right) = (1.0 - right, 1.0 - left);
-    }
-    if view.flip_v {
-        (top, bottom) = (1.0 - bottom, 1.0 - top);
-    }
     let w = f64::from(size.width);
     let h = f64::from(size.height);
-    let (x, y, width, height) = (left * w, top * h, (right - left) * w, (bottom - top) * h);
+    // Measure before reflecting: 1-right and 1-left can round to the same
+    // value for a tiny crop. Keep both possible origins so rotation does not
+    // reintroduce the same cancellation by subtracting a tiny width from w.
+    let width = (right - left) * w;
+    let height = (bottom - top) * h;
+    let (x, opposite_x) = if view.flip_h {
+        ((1.0 - right) * w, left * w)
+    } else {
+        (left * w, (1.0 - right) * w)
+    };
+    let (y, opposite_y) = if view.flip_v {
+        ((1.0 - bottom) * h, top * h)
+    } else {
+        (top * h, (1.0 - bottom) * h)
+    };
     let rect = match view.rotation {
         Rotation90::Deg0 => Rect {
             x,
@@ -87,25 +95,25 @@ pub(crate) fn transformed_bounds(size: ImageSize, view: &ItemView) -> Option<Rec
             height,
         },
         Rotation90::Deg90 => Rect {
-            x: h - y - height,
+            x: opposite_y,
             y: x,
             width: height,
             height: width,
         },
         Rotation90::Deg180 => Rect {
-            x: w - x - width,
-            y: h - y - height,
+            x: opposite_x,
+            y: opposite_y,
             width,
             height,
         },
         Rotation90::Deg270 => Rect {
             x: y,
-            y: w - x - width,
+            y: opposite_x,
             width: height,
             height: width,
         },
     };
-    Some(rect)
+    rect.is_valid().then_some(rect)
 }
 
 pub(crate) fn window_geometry(
@@ -207,6 +215,26 @@ fn fit_origin(rect: Rect, work: Rect) -> Rect {
     }
 }
 
+/// Largest scale that fits the full image while keeping the old crop's screen
+/// upper-left fixed. A zero/outside margin can make any positive scale impossible.
+fn anchored_crop_scale(crop: Rect, full: Rect, window: WindowGeometry, work: Rect) -> Option<f64> {
+    let mut scale = window.scale;
+    for (available, extent) in [
+        (window.rect.x - work.x, crop.x),
+        (work.x + work.width - window.rect.x, full.width - crop.x),
+        (window.rect.y - work.y, crop.y),
+        (work.y + work.height - window.rect.y, full.height - crop.y),
+    ] {
+        if available < 0.0 {
+            return None;
+        }
+        if extent > 0.0 {
+            scale = scale.min(available / extent);
+        }
+    }
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
 pub(crate) fn enter_crop(
     size: ImageSize,
     view: &ItemView,
@@ -222,12 +250,14 @@ pub(crate) fn enter_crop(
         ..view.clone()
     };
     let full = transformed_bounds(size, &full_view)?;
-    let scale = window
-        .scale
-        .min(work.width / full.width)
-        .min(work.height / full.height);
-    // Anchor the old crop's transformed upper-left corner. When the full image
-    // cannot fit at that origin, containment takes precedence and shifts it.
+    let anchored = anchored_crop_scale(crop, full, window, work);
+    let scale = anchored.unwrap_or_else(|| {
+        window
+            .scale
+            .min(work.width / full.width)
+            .min(work.height / full.height)
+    });
+    // Try reducing scale at the fixed frame origin before moving any pixels.
     let mut editor = window_geometry(
         size,
         &full_view,
@@ -237,7 +267,12 @@ pub(crate) fn enter_crop(
         },
         scale,
     )?;
-    editor.rect = fit_origin(editor.rect, work);
+    if anchored.is_none() {
+        editor.rect = fit_origin(editor.rect, work);
+    }
+    if !editor.is_valid() {
+        return None;
+    }
     Some(CropSession {
         original: window,
         editor,
@@ -286,7 +321,7 @@ pub(crate) fn relocate_offscreen(
     let ratio = (primary.width / saved.rect.width)
         .min(primary.height / saved.rect.height)
         .min(1.0);
-    Some(WindowGeometry {
+    let geometry = WindowGeometry {
         rect: Rect {
             x: primary.x + (primary.width - saved.rect.width * ratio) / 2.0,
             y: primary.y + (primary.height - saved.rect.height * ratio) / 2.0,
@@ -294,7 +329,8 @@ pub(crate) fn relocate_offscreen(
             height: saved.rect.height * ratio,
         },
         scale: saved.scale * ratio,
-    })
+    };
+    geometry.is_valid().then_some(geometry)
 }
 
 /// Adopt the OS rectangle exactly. Its width determines scale; height can differ
@@ -308,10 +344,11 @@ pub(crate) fn dpi_changed(
         return None;
     }
     let bounds = transformed_bounds(size, view)?;
-    Some(WindowGeometry {
+    let geometry = WindowGeometry {
         rect: suggested,
         scale: suggested.width / bounds.width,
-    })
+    };
+    geometry.is_valid().then_some(geometry)
 }
 
 #[cfg(test)]
@@ -578,5 +615,249 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn crop_entry_near_left_edge_reduces_scale_before_moving_frame() {
+        let view = ItemView {
+            crop: NormRect {
+                left: 0.25,
+                right: 0.75,
+                ..NormRect::default()
+            },
+            ..ItemView::default()
+        };
+        let work = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        let before = window_geometry(size(), &view, Point { x: 100.0, y: 200.0 }, 1.0).unwrap();
+        let session = enter_crop(size(), &view, before, work).unwrap();
+        assert_eq!(session.editor.scale, 0.5);
+        assert_eq!(session.editor.rect.x, 0.0);
+        assert_eq!(commit_crop(&session, view.crop), Some(before));
+    }
+
+    #[test]
+    fn unchanged_crop_at_all_screen_edges_restores_rect_and_scale_with_rotation_and_flips() {
+        let size = ImageSize {
+            width: 800,
+            height: 600,
+        };
+        let work = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 1000.0,
+        };
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                let view = ItemView {
+                    rotation,
+                    flip_h,
+                    flip_v,
+                    crop: NormRect {
+                        left: 0.25,
+                        top: 0.25,
+                        right: 0.75,
+                        bottom: 0.75,
+                    },
+                    ..ItemView::default()
+                };
+                let bounds = transformed_bounds(size, &view).unwrap();
+                let center = Point {
+                    x: (work.width - bounds.width) / 2.0,
+                    y: (work.height - bounds.height) / 2.0,
+                };
+                for origin in [
+                    Point { x: 100.0, ..center },
+                    Point {
+                        x: work.width - bounds.width - 100.0,
+                        ..center
+                    },
+                    Point { y: 100.0, ..center },
+                    Point {
+                        y: work.height - bounds.height - 100.0,
+                        ..center
+                    },
+                ] {
+                    let before = window_geometry(size, &view, origin, 1.0).unwrap();
+                    let session = enter_crop(size, &view, before, work).unwrap();
+                    assert!(session.editor.scale < before.scale);
+                    let editor = session.editor.rect;
+                    assert!(editor.x >= work.x - 1e-8 && editor.y >= work.y - 1e-8);
+                    assert!(editor.x + editor.width <= work.x + work.width + 1e-8);
+                    assert!(editor.y + editor.height <= work.y + work.height + 1e-8);
+                    near(editor.x + bounds.x * session.editor.scale, before.rect.x);
+                    near(editor.y + bounds.y * session.editor.scale, before.rect.y);
+                    let committed = commit_crop(&session, view.crop).unwrap();
+                    near(committed.rect.x, before.rect.x);
+                    near(committed.rect.y, before.rect.y);
+                    near(committed.rect.width, before.rect.width);
+                    near(committed.rect.height, before.rect.height);
+                    assert_eq!(committed.scale, before.scale);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crop_entry_moves_only_when_no_positive_anchored_scale_can_fit() {
+        let view = ItemView {
+            crop: NormRect {
+                left: 0.25,
+                right: 0.75,
+                ..NormRect::default()
+            },
+            ..ItemView::default()
+        };
+        let work = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        // Any positive scale would put the full image left of this anchor.
+        let before = window_geometry(size(), &view, Point { x: 0.0, y: 100.0 }, 1.0).unwrap();
+        let session = enter_crop(size(), &view, before, work).unwrap();
+        assert_eq!(session.editor.scale, 1.0);
+        assert_eq!(session.editor.rect.x, work.x);
+        assert!(commit_crop(&session, view.crop).unwrap().rect.x > before.rect.x);
+    }
+
+    #[test]
+    fn tiny_crops_keep_positive_dimensions_through_flips_and_rotation() {
+        let size = ImageSize {
+            width: 1,
+            height: 1,
+        };
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                let view = ItemView {
+                    rotation,
+                    flip_h,
+                    flip_v,
+                    crop: NormRect {
+                        left: 0.0,
+                        top: 0.0,
+                        right: 1e-20,
+                        bottom: 2e-20,
+                    },
+                    ..ItemView::default()
+                };
+                let bounds = transformed_bounds(size, &view).unwrap();
+                let swapped = matches!(rotation, Rotation90::Deg90 | Rotation90::Deg270);
+                assert_eq!(
+                    (bounds.width, bounds.height),
+                    if swapped {
+                        (2e-20, 1e-20)
+                    } else {
+                        (1e-20, 2e-20)
+                    }
+                );
+                let dpi = dpi_changed(
+                    size,
+                    &view,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 600.0,
+                        height: 300.0,
+                    },
+                )
+                .unwrap();
+                assert!(dpi.is_valid());
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_rejects_overflowed_or_underflowed_scale_and_rect() {
+        let tiny = f64::from_bits(1);
+        let size = ImageSize {
+            width: 1,
+            height: 1,
+        };
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                let view = ItemView {
+                    rotation,
+                    flip_h,
+                    flip_v,
+                    crop: NormRect {
+                        left: 0.0,
+                        top: 0.0,
+                        right: tiny,
+                        bottom: tiny,
+                    },
+                    ..ItemView::default()
+                };
+                let bounds = transformed_bounds(size, &view).unwrap();
+                assert_eq!((bounds.width, bounds.height), (tiny, tiny));
+                assert!(
+                    dpi_changed(
+                        size,
+                        &view,
+                        Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 600.0,
+                            height: 300.0
+                        }
+                    )
+                    .is_none()
+                );
+                assert!(window_geometry(size, &view, Point { x: 0.0, y: 0.0 }, tiny).is_none());
+            }
+        }
+        assert!(
+            dpi_changed(
+                ImageSize {
+                    width: u32::MAX,
+                    height: u32::MAX
+                },
+                &ItemView::default(),
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: tiny,
+                    height: 1.0
+                }
+            )
+            .is_none()
+        );
+        let saved = WindowGeometry {
+            rect: Rect {
+                x: 300.0,
+                y: 300.0,
+                width: 1e300,
+                height: 1e300,
+            },
+            scale: 1.0,
+        };
+        let primary = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1e-300,
+            height: 1e-300,
+        };
+        assert!(relocate_offscreen(saved, &[primary], primary).is_none());
     }
 }
