@@ -193,7 +193,7 @@ fn section1853_resolve_and_scan_share_stage_predicate_and_visual_grace() {
     );
     let base = Instant::now();
     request.started_at = base;
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     assert!(app.main_startup_scan_elapsed().is_none());
     assert!(!app.location_navigation_pending());
     assert!(app.grid_item_input_allowed());
@@ -253,7 +253,7 @@ fn section1853_main_scan_does_not_block_independent_mounted_grid_or_detached_own
     );
     request.scan_phase = scan_phase_at(Instant::now());
     let cancel = Arc::clone(&request.cancel);
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     assert!(!app.grid_item_input_allowed());
     app.with_active_viewer_context(|reader| {
         assert!(reader.startup_open_path_resolve_pending.is_some());
@@ -300,7 +300,7 @@ fn section1853_bookmark_scan_timeout_exemption_requires_same_request_and_scan_st
         if mode != "resolving" {
             request.scan_phase = scan_phase_at(base);
         }
-        app.startup_open_path_resolve_pending = Some(request);
+        app.startup_open_path_resolve_pending = Some(Box::new(request));
         assert_eq!(
             app.main_startup_scan_owns_bookmark(owner.request_id),
             mode == "scan"
@@ -353,7 +353,7 @@ fn section1853_spawn_failure_and_disconnected_initial_are_terminal_without_defau
                 StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
                 &target,
             );
-            app.startup_open_path_resolve_pending = Some(request);
+            app.startup_open_path_resolve_pending = Some(Box::new(request));
             drop(tx);
             app.poll_startup_open_path_resolve(&egui::Context::default());
         }
@@ -399,7 +399,7 @@ fn section1853_activation_spawn_failure_and_disconnect_resume_exact_held_resolve
                 &target,
             );
             activation.held_resolve_for_activation_admission = Some(Box::new(held));
-            app.startup_open_path_resolve_pending = Some(activation);
+            app.startup_open_path_resolve_pending = Some(Box::new(activation));
             drop(tx);
             app.poll_startup_open_path_resolve(&egui::Context::default());
         }
@@ -437,7 +437,7 @@ fn start_policy_rescan(
     let phase = Arc::clone(&request.scan_phase);
     let cancel = Arc::clone(&request.cancel);
     tx.send(obsolete_scan_result(app, target)).unwrap();
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let observed_at = base + Duration::from_secs(46);
     app.poll_startup_open_path_resolve_at(&egui::Context::default(), observed_at);
     let continued = app.startup_open_path_resolve_pending.as_ref().unwrap();
@@ -483,7 +483,7 @@ fn section1853_policy_rescan_spawn_failure_is_terminal_without_synchronous_retry
     request.scan_phase.begin();
     let cancel = Arc::clone(&request.cancel);
     tx.send(obsolete_scan_result(&app, &target)).unwrap();
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let scans = folder_scan::caller_scan_count_for_test();
     let _failure = ForceSpawnFailure::new();
     app.poll_startup_open_path_resolve(&egui::Context::default());
@@ -631,7 +631,7 @@ fn section1853_media_bookmark_scan_timeout_exemption_requires_same_request_and_s
             if mode != "resolving" {
                 request.scan_phase = scan_phase_at(base + Duration::from_secs(3));
             }
-            app.startup_open_path_resolve_pending = Some(request);
+            app.startup_open_path_resolve_pending = Some(Box::new(request));
             app.poll_bookmark_media_open_at(
                 &egui::Context::default(),
                 base + Duration::from_secs(64),
@@ -676,7 +676,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
     let mut result = obsolete_scan_result(&app, &folder);
     result.requested = target;
     tx.send(result).unwrap();
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let ctx = egui::Context::default();
     app.poll_startup_open_path_resolve_at(&ctx, base + Duration::from_secs(40));
     for elapsed in [40, 70] {

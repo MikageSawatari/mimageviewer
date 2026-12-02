@@ -17132,7 +17132,7 @@ pub struct App {
     /// folder pane と detached image open のどちらも bundle ownership で保持する。
     folder_pane_open_pending: Option<FolderPaneOpenPending>,
     /// Main-list owned resolution; never exchanged with a viewer bundle.
-    drive_jump_pending: Option<drive_jump::DriveJumpPending>,
+    drive_jump_pending: Option<Box<drive_jump::DriveJumpPending>>,
     #[cfg(test)]
     drive_jump_resolver: Option<drive_jump::TestDriveJumpResolver>,
     #[cfg(test)]
@@ -17595,7 +17595,7 @@ pub struct App {
     // ── Ctrl+T タグビュー UI 状態 ─────────────────────────────────
     pub(crate) tag_view: crate::tag_view::TagViewState,
     pub(crate) tag_view_subfolder_restore:
-        Option<subfolder_expansion::SubfolderExpansionRestoreState>,
+        Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
 
     // ── フォルダを開く ダイアログ (アドレスバーを隠したとき用) ───
     pub(crate) show_open_folder_dialog: bool,
@@ -17792,7 +17792,7 @@ pub struct App {
     pub(crate) book_manager_delete_confirm: Option<String>,
     pub(crate) book_shelf: book_shelf::BookShelfOwner,
     saved_group_open_sequence: u64,
-    saved_group_open: Option<saved_group_actions::SavedGroupOpenTransition>,
+    saved_group_open: Option<Box<saved_group_actions::SavedGroupOpenTransition>>,
     /// タグセクションがプルダウン表示のときに、コンボで選択中のタグ名 (非永続)。
     /// `None` のときは先頭のピン留めタグを使う。v2.0.0。
     pub(crate) toolbar_tag_dropdown_pick: Option<String>,
@@ -18087,7 +18087,7 @@ pub struct App {
     /// 実フォルダへの遷移で active state が破棄される直前に移し、履歴が
     /// `__subfolder_expansion__` を指したときに再インストールする。
     pub(crate) folder_nav_subfolder_restore:
-        Option<subfolder_expansion::SubfolderExpansionRestoreState>,
+        Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
     /// フォルダバー A/B クイックフォルダのターゲットと、スロットごとの履歴。
     pub(crate) quick_folder_workspaces: [QuickFolderWorkspace; 2],
     /// 現在ナビゲーション履歴を受け持つクイックフォルダスロット。
@@ -18899,7 +18899,7 @@ pub struct App {
     /// `Settings` には保存せず、初回 update で通常の起動復元より優先して消費する。
     pub(crate) startup_open_path: Option<ExplicitOpenPath>,
     /// 起動引数 / 2 重起動 activation で渡されたパスを UI スレッド外で解決中。
-    pub(crate) startup_open_path_resolve_pending: Option<StartupOpenPathResolvePending>,
+    pub(crate) startup_open_path_resolve_pending: Option<Box<StartupOpenPathResolvePending>>,
     ask_ai_registration: ask_ai::AskAiRegistration,
     external_open_failure_tx: mpsc::Sender<crate::external_links::ExternalOpenFailure>,
     external_open_failures: mpsc::Receiver<crate::external_links::ExternalOpenFailure>,
@@ -19016,7 +19016,7 @@ pub struct App {
     pub(crate) subfolder_expansion_saved_folder: Option<PathBuf>,
     /// ボタン押下時点の走査結果。ソート変更ではこれを再利用し、ファイルシステムを再走査しない。
     pub(crate) subfolder_expansion_snapshot:
-        Option<subfolder_expansion::SubfolderExpansionSnapshot>,
+        Option<Box<subfolder_expansion::SubfolderExpansionSnapshot>>,
     /// snapshot を prepare worker と共有中に削除された実パス。巨大 Arc を UI
     /// スレッドで copy-on-write せず、以後の再構築で除外する tombstone。
     pub(crate) subfolder_expansion_removed_paths: std::collections::HashSet<String>,
@@ -19027,18 +19027,19 @@ pub struct App {
     pub(crate) main_chrome_pointer_was_blocked: bool,
     /// 初回 sidecar 復旧の全ライフサイクルと load continuation を所有する。
     /// `Some` 自体が全入力を止める共通 modal の根拠になる。
-    pub(crate) sidecar_restore: Option<sidecar_restore::SidecarRestoreState>,
+    pub(crate) sidecar_restore: Option<Box<sidecar_restore::SidecarRestoreState>>,
     /// App-global hydration identity; survives cancellation and context swaps.
     pub(crate) sidecar_restore_request_seq: u64,
     pub(crate) sidecar_probe_reuse: sidecar_restore::SidecarProbeReuseCache,
     /// サブ展開 worker の進行中状態。
-    pub(crate) subfolder_expansion_pending: Option<subfolder_expansion::SubfolderExpansionPending>,
+    pub(crate) subfolder_expansion_pending:
+        Option<Box<subfolder_expansion::SubfolderExpansionPending>>,
     /// サブ展開 worker 完了後、ソート・一覧構築・メタ DB 読み込みを行う非同期準備。
     pub(crate) subfolder_expansion_install_pending:
-        Option<subfolder_expansion::SubfolderExpansionInstallPending>,
+        Option<Box<subfolder_expansion::SubfolderExpansionInstallPending>>,
     /// 10 万件以上の走査結果を一覧準備へ進める前の確認。
     pub(crate) subfolder_expansion_confirm_pending:
-        Option<subfolder_expansion::SubfolderExpansionConfirmPending>,
+        Option<Box<subfolder_expansion::SubfolderExpansionConfirmPending>>,
     /// フォルダバーに出す軽量進捗。
     pub(crate) subfolder_expansion_progress:
         Option<subfolder_expansion::SubfolderExpansionProgress>,
@@ -19059,7 +19060,7 @@ pub struct App {
     pub(crate) page_edit_revision: u64,
     /// Source view captured when a smart-folder scan starts. Search result synthetic paths are
     /// never stored here; their pre-search return context is transferred directly instead.
-    pub(crate) smart_folder_open_origin: Option<smart_folder::SmartFolderOpenOrigin>,
+    pub(crate) smart_folder_open_origin: Option<Box<smart_folder::SmartFolderOpenOrigin>>,
     /// Ctrl+F is an in-view filter for an installed smart folder. A prepare replaces item indices,
     /// so the query is re-run against the new order after installation.
     pub(crate) smart_folder_local_search_reapply: Option<LocalSearchReplay>,
@@ -19070,11 +19071,11 @@ pub struct App {
     pub(crate) smart_folder_generation: u64,
     /// The unadopted next navigation owns its own scan/prepare work. Installed Smart rows and
     /// their presentation workers stay in the visible owner until this request adopts.
-    pub(crate) smart_folder_transition: Option<smart_folder::SmartFolderTransition>,
+    pub(crate) smart_folder_transition: Option<Box<smart_folder::SmartFolderTransition>>,
     pub(crate) smart_folder_transition_sequence: u64,
     pub(crate) smart_folder_pending: Option<smart_folder::SmartFolderPending>,
     pub(crate) smart_folder_prepare_pending: Option<smart_folder::SmartFolderPreparePending>,
-    pub(crate) smart_folder_confirm_pending: Option<smart_folder::SmartFolderConfirmPending>,
+    pub(crate) smart_folder_confirm_pending: Option<Box<smart_folder::SmartFolderConfirmPending>>,
     pub(crate) smart_folder_progress: Option<smart_folder::SmartFolderProgress>,
     /// 表示中の保存条件に関係し得る★・タグ・編集状態変更をまとめて再評価する期限。
     pub(crate) smart_folder_metadata_refresh_due: Option<std::time::Instant>,
@@ -27598,7 +27599,7 @@ impl App {
                         root: self.subfolder_expansion_root.clone(),
                         roots: self.subfolder_expansion_roots.clone(),
                         saved_folder: self.subfolder_expansion_saved_folder.clone(),
-                        snapshot: self.subfolder_expansion_snapshot.clone(),
+                        snapshot: self.subfolder_expansion_snapshot.as_deref().cloned(),
                         removed_paths: self.subfolder_expansion_removed_paths.clone(),
                     },
                 ))
@@ -28494,7 +28495,7 @@ impl App {
                 let restored = if let Some(state) = self.folder_nav_subfolder_restore.take() {
                     self.restore_subfolder_expansion_for_synthetic_path_with_state(
                         target,
-                        Some(state),
+                        Some(*state),
                     )
                 } else if self.subfolder_expansion_snapshot.is_some() {
                     self.reinstall_subfolder_expansion_snapshot()
@@ -30774,8 +30775,9 @@ impl App {
         self.cancel_stack_script_pending();
         if self.items_are_subfolder_expansion_view {
             let synthetic = subfolder_expansion_synthetic_path();
-            self.folder_nav_subfolder_restore =
-                self.take_subfolder_expansion_restore_for_synthetic_path(Some(&synthetic));
+            self.folder_nav_subfolder_restore = self
+                .take_subfolder_expansion_restore_for_synthetic_path(Some(&synthetic))
+                .map(Box::new);
         }
         self.cancel_subfolder_expansion_pending();
         self.clear_subfolder_expansion_view_state();
@@ -36441,7 +36443,7 @@ impl App {
         self.tag_view.focus_request = focus_request;
         if let Some(origin) = transferred_origin {
             self.tag_view.saved_folder = origin.restore.legacy_path().or(fallback_origin);
-            self.tag_view_subfolder_restore = origin.restore.subfolder_restore();
+            self.tag_view_subfolder_restore = origin.restore.subfolder_restore().map(Box::new);
         } else {
             self.tag_view.saved_folder = fallback_origin;
             self.tag_view_subfolder_restore = None;
@@ -36700,7 +36702,7 @@ impl App {
             || {
                 (
                     self.tag_view.saved_folder.clone(),
-                    self.tag_view_subfolder_restore.clone(),
+                    self.tag_view_subfolder_restore.as_deref().cloned(),
                 )
             },
         )
@@ -36734,7 +36736,7 @@ impl App {
         self.tag_view_applied_times.clear();
         self.reset_details_sort_if_hidden();
         let path = self.tag_view.saved_folder.take();
-        let subfolder_restore = self.tag_view_subfolder_restore.take();
+        let subfolder_restore = self.tag_view_subfolder_restore.take().map(|state| *state);
         let canonical = self.top_level_grid_view.take_return_origin();
         canonical.unwrap_or_else(|| top_level_grid_view::TopLevelGridOrigin {
             restore: self
@@ -37029,7 +37031,7 @@ impl App {
         if let Some(restore_state) =
             self.take_subfolder_expansion_restore_for_synthetic_path(saved_folder.as_deref())
         {
-            self.tag_view_subfolder_restore = Some(restore_state);
+            self.tag_view_subfolder_restore = Some(Box::new(restore_state));
         }
         if self.items_are_tag_view {
             // 同じ検索surfaceの再検索はsource-openではない。★一覧と同じ既存の
@@ -46646,8 +46648,9 @@ impl App {
                 // explicit synthetic-to-synthetic transfer at its ownership boundary.
                 if !is_synthetic_view_path(&source_path) {
                     let synthetic = subfolder_expansion_synthetic_path();
-                    self.folder_nav_subfolder_restore =
-                        self.take_subfolder_expansion_restore_for_synthetic_path(Some(&synthetic));
+                    self.folder_nav_subfolder_restore = self
+                        .take_subfolder_expansion_restore_for_synthetic_path(Some(&synthetic))
+                        .map(Box::new);
                 }
             }
             self.cancel_subfolder_expansion_pending();

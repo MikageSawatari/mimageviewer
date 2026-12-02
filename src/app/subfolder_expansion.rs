@@ -1904,7 +1904,7 @@ impl App {
         ) {
             Ok(mut pending) => {
                 pending.navigation = navigation;
-                self.subfolder_expansion_pending = Some(pending);
+                self.subfolder_expansion_pending = Some(Box::new(pending));
             }
             Err(message) => {
                 self.subfolder_expansion_progress = None;
@@ -1973,7 +1973,7 @@ impl App {
     }
 
     pub(crate) fn restore_subfolder_expansion_view_state_after_items_install(&mut self) {
-        let Some(snapshot) = self.subfolder_expansion_snapshot.clone() else {
+        let Some(snapshot) = self.subfolder_expansion_snapshot.as_deref().cloned() else {
             return;
         };
         let root = self
@@ -2216,11 +2216,12 @@ impl App {
                 &snapshot.roots,
                 Some(&snapshot.scan_filter),
             );
-            self.subfolder_expansion_confirm_pending = Some(SubfolderExpansionConfirmPending {
-                snapshot,
-                show_toast,
-                navigation,
-            });
+            self.subfolder_expansion_confirm_pending =
+                Some(Box::new(SubfolderExpansionConfirmPending {
+                    snapshot,
+                    show_toast,
+                    navigation,
+                }));
             ctx.request_repaint();
             return;
         }
@@ -2322,7 +2323,7 @@ impl App {
         match spawn_subfolder_expansion_prepare(snapshot, show_toast, options) {
             Ok(mut pending) => {
                 pending.navigation = navigation;
-                self.subfolder_expansion_install_pending = Some(pending);
+                self.subfolder_expansion_install_pending = Some(Box::new(pending));
             }
             Err(message) => {
                 self.subfolder_expansion_progress = None;
@@ -2373,7 +2374,7 @@ impl App {
     }
 
     pub(crate) fn reinstall_subfolder_expansion_snapshot(&mut self) -> bool {
-        let Some(snapshot) = self.subfolder_expansion_snapshot.clone() else {
+        let Some(snapshot) = self.subfolder_expansion_snapshot.as_deref().cloned() else {
             return false;
         };
         let reused_metadata = self.current_subfolder_metadata_for_resort();
@@ -2417,7 +2418,7 @@ impl App {
             if let Some(pending) = self.subfolder_expansion_install_pending.take() {
                 pending.cancel();
             }
-            if let Some(snapshot) = self.subfolder_expansion_snapshot.clone() {
+            if let Some(snapshot) = self.subfolder_expansion_snapshot.as_deref().cloned() {
                 self.start_subfolder_expansion_prepare(snapshot, false);
             }
         }
@@ -2446,7 +2447,7 @@ impl App {
             root: self.subfolder_expansion_root.clone(),
             roots: self.subfolder_expansion_roots.clone(),
             saved_folder: self.subfolder_expansion_saved_folder.clone(),
-            snapshot: self.subfolder_expansion_snapshot.clone(),
+            snapshot: self.subfolder_expansion_snapshot.as_deref().cloned(),
             removed_paths: self.subfolder_expansion_removed_paths.clone(),
         })
     }
@@ -2462,7 +2463,10 @@ impl App {
             root: self.subfolder_expansion_root.clone(),
             roots: self.subfolder_expansion_roots.clone(),
             saved_folder: self.subfolder_expansion_saved_folder.clone(),
-            snapshot: self.subfolder_expansion_snapshot.take(),
+            snapshot: self
+                .subfolder_expansion_snapshot
+                .take()
+                .map(|snapshot| *snapshot),
             removed_paths: std::mem::take(&mut self.subfolder_expansion_removed_paths),
         })
     }
@@ -2477,12 +2481,13 @@ impl App {
         }
         let state = self
             .folder_nav_subfolder_restore
-            .clone()
+            .as_deref()
+            .cloned()
             .unwrap_or_else(|| SubfolderExpansionRestoreState {
                 root: self.subfolder_expansion_root.clone(),
                 roots: self.subfolder_expansion_roots.clone(),
                 saved_folder: self.subfolder_expansion_saved_folder.clone(),
-                snapshot: self.subfolder_expansion_snapshot.clone(),
+                snapshot: self.subfolder_expansion_snapshot.as_deref().cloned(),
                 removed_paths: self.subfolder_expansion_removed_paths.clone(),
             });
         self.restore_subfolder_expansion_navigation_with_state(state, navigation)
@@ -2571,7 +2576,7 @@ impl App {
         if !crate::folder_tree::path_eq(path, &subfolder_expansion_synthetic_path()) {
             return false;
         }
-        if let Some(snapshot) = self.subfolder_expansion_snapshot.clone() {
+        if let Some(snapshot) = self.subfolder_expansion_snapshot.as_deref().cloned() {
             let owned = self.capture_subfolder_expansion_adoption(
                 MainHistoryOperation::Restore { route: None },
                 SubfolderInstallPurpose::Return,
@@ -2811,7 +2816,7 @@ impl App {
         self.subfolder_expansion_root = Some(root.clone());
         self.subfolder_expansion_roots = roots.clone();
         self.subfolder_expansion_saved_folder = Some(root.clone());
-        self.subfolder_expansion_snapshot = Some(snapshot);
+        self.subfolder_expansion_snapshot = Some(Box::new(snapshot));
         self.subfolder_expansion_progress = None;
         self.subfolder_expansion_diag = Some(diag.clone());
         self.address =
@@ -3227,20 +3232,20 @@ mod tests {
             app.subfolder_expansion_root = Some(root.clone());
             app.subfolder_expansion_roots = vec![root.clone()];
             app.subfolder_expansion_saved_folder = Some(root.clone());
-            app.subfolder_expansion_snapshot = Some(snapshot.clone());
+            app.subfolder_expansion_snapshot = Some(Box::new(snapshot.clone()));
             app.subfolder_expansion_removed_paths = HashSet::from(["old tombstone".into()]);
             app.subfolder_expansion_diag = Some(Default::default());
             app.address = "Subfolder display before return".into();
             let refresh_cancel = Arc::new(AtomicBool::new(false));
             let (refresh_tx, refresh_rx) = mpsc::channel();
             if action == "cancel-refresh" {
-                app.subfolder_expansion_pending = Some(SubfolderExpansionPending {
+                app.subfolder_expansion_pending = Some(Box::new(SubfolderExpansionPending {
                     navigation: None,
                     root: root.clone(),
                     roots: vec![root.clone()],
                     cancel: Arc::clone(&refresh_cancel),
                     rx: refresh_rx,
-                });
+                }));
                 app.subfolder_expansion_progress = Some(Default::default());
             }
             let scans = super::super::folder_scan::caller_scan_count_for_test();
@@ -3392,7 +3397,7 @@ mod tests {
     ) -> (mpsc::Sender<StartupOpenPathResolveResult>, Arc<AtomicBool>) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             requested: crate::pdf_loader::LeasedEpubPath::try_new(requested).unwrap(),
             owner,
             navigation: None,
@@ -3406,7 +3411,7 @@ mod tests {
             ),
             held_resolve_for_activation_admission: None,
             diagnostic: None,
-        });
+        }));
         (tx, cancel)
     }
 

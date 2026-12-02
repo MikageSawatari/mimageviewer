@@ -170,7 +170,7 @@ fn check_policy_refresh(change: Change) {
     // A fresh physical row makes using the old scan observable even when only
     // the Susie publication changed or the result was marked mixed.
     std::fs::write(target.join("fresh.jpg"), b"fixture").unwrap();
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     assert!(tx.send(old).is_ok());
     let caller_scans = folder_scan::caller_scan_count_for_test();
     let ctx = egui::Context::default();
@@ -322,7 +322,7 @@ fn section1853_scan_continuation_keeps_pending_identity_and_full_resolved_payloa
         cursor: Some(("saved-cursor.png".into(), Some(37))),
     });
     result.scan_policy_mixed = true;
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     assert!(tx.send(result).is_ok());
     app.poll_startup_open_path_resolve_at(
         &egui::Context::default(),
@@ -390,7 +390,7 @@ fn section1853_scan_continuation_cancel_discards_late_result() {
     result.scan_policy_mixed = true;
     let (request, tx) = pending(target);
     let cancel = Arc::clone(&request.cancel);
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let original = app.current_folder.clone();
     assert!(tx.send(result).is_ok());
     let ctx = egui::Context::default();
@@ -413,7 +413,7 @@ fn section1853_scan_continuation_disconnected_is_terminal_without_default_fallba
     result.scan_policy_mixed = true;
     let (request, tx) = pending(target);
     let cancel = Arc::clone(&request.cancel);
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let original = app.current_folder.clone();
     assert!(tx.send(result).is_ok());
     let ctx = egui::Context::default();

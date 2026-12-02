@@ -168,7 +168,7 @@ fn page_edit_920_smart_root_ready(app: &mut App, prepared: PreparedSmartFolder) 
     let navigation = app.capture_smart_list_navigation(&intent).unwrap();
     let request_id = app.smart_folder_transition_sequence.wrapping_add(1);
     app.smart_folder_transition_sequence = request_id;
-    app.smart_folder_transition = Some(SmartFolderTransition {
+    app.smart_folder_transition = Some(Box::new(SmartFolderTransition {
         request_id,
         restore_intent: StartupListIntent::ExplicitList,
         navigation,
@@ -178,7 +178,7 @@ fn page_edit_920_smart_root_ready(app: &mut App, prepared: PreparedSmartFolder) 
         ),
         progress: SmartFolderProgress::default(),
         phase: SmartFolderTransitionPhase::RootReady(Box::new(prepared)),
-    });
+    }));
 }
 
 #[test]

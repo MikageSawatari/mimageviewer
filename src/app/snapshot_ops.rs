@@ -1266,7 +1266,7 @@ impl App {
                 } else if self.favsearch.active {
                     self.favsearch_subfolder_restore.clone()
                 } else {
-                    self.tag_view_subfolder_restore.clone()
+                    self.tag_view_subfolder_restore.as_deref().cloned()
                 };
                 Some(self.view_return_context_from_parts(
                     pre_snapshot_search_origin.clone(),

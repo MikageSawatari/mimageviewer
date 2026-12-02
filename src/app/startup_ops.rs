@@ -801,7 +801,7 @@ impl App {
                     if let Some(watch) = pending.diagnostic.as_ref().and_then(|trace| trace.watch) {
                         watch.suspend();
                     }
-                    held_resolve_for_activation_admission = Some(Box::new(pending));
+                    held_resolve_for_activation_admission = Some(pending);
                 }
             } else {
                 crate::logger::log(format!(
@@ -809,7 +809,7 @@ impl App {
                     pending.owner.perf_tag(),
                     pending.requested.display()
                 ));
-                self.finish_replaced_startup_open_pending(pending, "resolver_replaced");
+                self.finish_replaced_startup_open_pending(*pending, "resolver_replaced");
             }
         }
 
@@ -1043,7 +1043,7 @@ impl App {
                 self.finish_replaced_startup_open_pending(*previous, "resolver_replaced");
             }
         } else {
-            self.startup_open_path_resolve_pending = Some(pending);
+            self.startup_open_path_resolve_pending = Some(Box::new(pending));
         }
     }
 
@@ -1144,7 +1144,7 @@ impl App {
                     pending.owner.perf_tag(),
                     pending.requested.display()
                 ));
-                self.fail_startup_resolver(pending, "resolve_disconnected");
+                self.fail_startup_resolver(*pending, "resolve_disconnected");
                 ctx.request_repaint();
             }
         }
@@ -1236,7 +1236,7 @@ impl App {
                     "startup open: scan continuation spawn failed: {error}"
                 ));
                 let pending = self.startup_open_path_resolve_pending.take().unwrap();
-                self.fail_startup_resolver(pending, "scan_spawn_failed");
+                self.fail_startup_resolver(*pending, "scan_spawn_failed");
             }
         }
     }
@@ -1477,7 +1477,7 @@ impl App {
             held.requested.display()
         ));
         debug_assert!(self.startup_open_path_resolve_pending.is_none());
-        self.startup_open_path_resolve_pending = Some(*held);
+        self.startup_open_path_resolve_pending = Some(held);
     }
 
     fn defer_current_bookmark_open_timeout_by(&mut self, duration: std::time::Duration) {
@@ -1721,7 +1721,7 @@ impl App {
         if self.startup_open_path.is_some() {
             return true;
         }
-        let mut pending = self.startup_open_path_resolve_pending.as_ref();
+        let mut pending = self.startup_open_path_resolve_pending.as_deref();
         while let Some(request) = pending {
             if unresolved_open_owner_is_main(&request.owner) {
                 return true;
@@ -1745,12 +1745,12 @@ impl App {
 
     fn retire_unresolved_main_open_pending(
         &mut self,
-        mut pending: StartupOpenPathResolvePending,
-    ) -> Option<StartupOpenPathResolvePending> {
+        mut pending: Box<StartupOpenPathResolvePending>,
+    ) -> Option<Box<StartupOpenPathResolvePending>> {
         let held = pending.held_resolve_for_activation_admission.take();
-        let held = held.and_then(|held| self.retire_unresolved_main_open_pending(*held));
+        let held = held.and_then(|held| self.retire_unresolved_main_open_pending(held));
         if !unresolved_open_owner_is_main(&pending.owner) {
-            pending.held_resolve_for_activation_admission = held.map(Box::new);
+            pending.held_resolve_for_activation_admission = held;
             return Some(pending);
         }
         // Detach the held chain before finishing this owner: replacement of main cannot
@@ -1761,7 +1761,7 @@ impl App {
             pending.owner.perf_tag(),
             pending.requested.display()
         ));
-        self.finish_replaced_startup_open_pending(pending, "normal_navigation");
+        self.finish_replaced_startup_open_pending(*pending, "normal_navigation");
         held
     }
 
@@ -1771,7 +1771,7 @@ impl App {
         }
         // The worker result is stale after Remote acquires, but the explicit command line
         // target must remain pending until Local owns the viewer again.
-        let mut held = self.startup_open_path_resolve_pending.as_ref();
+        let mut held = self.startup_open_path_resolve_pending.as_deref();
         while let Some(pending) = held {
             if matches!(pending.input_kind, StartupResolveInputKind::Explicit(_))
                 && let StartupOpenPathOwner::InitialStartup(request) = &pending.owner
@@ -1795,7 +1795,7 @@ impl App {
             pending.owner.perf_tag(),
             pending.requested.display()
         ));
-        self.finish_replaced_startup_open_pending(pending, reason);
+        self.finish_replaced_startup_open_pending(*pending, reason);
     }
 
     /// A main surface switch owns only its mounted bookmark request, never a reader lease.
@@ -2688,7 +2688,7 @@ impl App {
         let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
         // This is a typed default input to the same resolver, never an explicit empty path.
         if let Some(pending) = self.startup_open_path_resolve_pending.take() {
-            self.finish_replaced_startup_open_pending(pending, "resolver_replaced");
+            self.finish_replaced_startup_open_pending(*pending, "resolver_replaced");
         }
         let requested = crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::new())
             .expect("an empty default placeholder cannot hold an EPUB lease");
@@ -3672,7 +3672,7 @@ mod tests {
     ) -> (mpsc::Sender<StartupOpenPathResolveResult>, Arc<AtomicBool>) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             requested: crate::pdf_loader::LeasedEpubPath::try_new(requested.to_path_buf()).unwrap(),
             owner,
             navigation: None,
@@ -3686,7 +3686,7 @@ mod tests {
             ),
             held_resolve_for_activation_admission: None,
             diagnostic: None,
-        });
+        }));
         (tx, cancel)
     }
 
@@ -5016,7 +5016,7 @@ mod tests {
                 app.startup_open_path_resolve_pending
                     .as_mut()
                     .unwrap()
-                    .held_resolve_for_activation_admission = Some(Box::new(previous));
+                    .held_resolve_for_activation_admission = Some(previous);
             }
             app.open_collection_grid_from_navigation(crate::collection_store::CollectionId::new());
             assert!(!cancel.load(Ordering::Relaxed));

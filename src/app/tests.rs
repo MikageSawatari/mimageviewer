@@ -1035,7 +1035,7 @@ pub(crate) fn expansion_origin_for_test(app: &App) -> Box<top_level_grid_view::T
                 root: app.subfolder_expansion_root.clone(),
                 roots: app.subfolder_expansion_roots.clone(),
                 saved_folder: app.subfolder_expansion_saved_folder.clone(),
-                snapshot: app.subfolder_expansion_snapshot.clone(),
+                snapshot: app.subfolder_expansion_snapshot.as_deref().cloned(),
                 removed_paths: app.subfolder_expansion_removed_paths.clone(),
             },
         ),
@@ -3764,6 +3764,49 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
     );
     for (name, bytes) in [
         ("settings", storage(|app| &app.settings)),
+        ("sidecar_restore", storage(|app| &app.sidecar_restore)),
+        (
+            "smart_folder_transition",
+            storage(|app| &app.smart_folder_transition),
+        ),
+        ("saved_group_open", storage(|app| &app.saved_group_open)),
+        (
+            "subfolder_expansion_confirm_pending",
+            storage(|app| &app.subfolder_expansion_confirm_pending),
+        ),
+        (
+            "startup_open_path_resolve_pending",
+            storage(|app| &app.startup_open_path_resolve_pending),
+        ),
+        ("drive_jump_pending", storage(|app| &app.drive_jump_pending)),
+        (
+            "subfolder_expansion_pending",
+            storage(|app| &app.subfolder_expansion_pending),
+        ),
+        (
+            "subfolder_expansion_install_pending",
+            storage(|app| &app.subfolder_expansion_install_pending),
+        ),
+        (
+            "smart_folder_confirm_pending",
+            storage(|app| &app.smart_folder_confirm_pending),
+        ),
+        (
+            "smart_folder_open_origin",
+            storage(|app| &app.smart_folder_open_origin),
+        ),
+        (
+            "tag_view_subfolder_restore",
+            storage(|app| &app.tag_view_subfolder_restore),
+        ),
+        (
+            "folder_nav_subfolder_restore",
+            storage(|app| &app.folder_nav_subfolder_restore),
+        ),
+        (
+            "subfolder_expansion_snapshot",
+            storage(|app| &app.subfolder_expansion_snapshot),
+        ),
         (
             "main_auto_tag_listing",
             storage(|app| &app.main_auto_tag_listing),
@@ -17970,7 +18013,7 @@ mod startup_open_path_resolve_tests {
                 super::MainListSourceProof::Bookmark(owner.clone()),
             )
         });
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(requested).unwrap(),
@@ -17984,7 +18027,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
         (tx, cancel)
     }
 
@@ -18426,7 +18469,7 @@ mod startup_open_path_resolve_tests {
         activate_single_archive_snapshot(&mut app, &source);
         let (_resolve_tx, resolve_rx) = mpsc::channel::<StartupOpenPathResolveResult>();
         let cancel = Arc::new(AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(
@@ -18443,7 +18486,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
         let outside = app.tmp.path().join("outside-startup-snapshot");
         std::fs::create_dir_all(&outside).unwrap();
 
@@ -19380,7 +19423,7 @@ mod startup_open_path_resolve_tests {
     fn startup_open_path_resolve_shows_delayed_toast() {
         let mut app = setup_app();
         let (_tx, rx) = mpsc::channel();
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from(
@@ -19397,7 +19440,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
 
         let ctx = egui::Context::default();
         app.poll_startup_open_path_resolve(&ctx);
@@ -19419,7 +19462,7 @@ mod startup_open_path_resolve_tests {
         let mut app = setup_app();
         let (_tx, rx) = mpsc::channel();
         let old_cancel = Arc::new(AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from(
@@ -19436,7 +19479,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
 
         let ctx = egui::Context::default();
         let new_target = app.tmp.path().join("new-target");
@@ -29834,7 +29877,7 @@ mod phase_c_folder_nav_history_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![root.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![root],
@@ -29852,7 +29895,7 @@ mod phase_c_folder_nav_history_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.load_folder_and_finish_for_test(real);
         assert!(app.subfolder_expansion_snapshot.is_none());
@@ -30045,7 +30088,7 @@ mod phase_c_folder_nav_history_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -30063,7 +30106,7 @@ mod phase_c_folder_nav_history_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         app.favsearch.active = true;
         app.favsearch.saved_folder = Some(crate::app::subfolder_expansion_synthetic_path());
 
@@ -33956,7 +33999,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![a.clone()],
@@ -33974,7 +34017,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.install_new_items(vec![GridItem::Image(image)], vec![Some((1, 10))]);
         assert!(
@@ -34011,7 +34054,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![a],
@@ -34029,7 +34072,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.reload_current_folder_preserving_override();
         app.finish_subfolder_expansion_prepare_for_test();
@@ -34065,7 +34108,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -34083,7 +34126,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.close_global_search();
         app.finish_subfolder_expansion_prepare_for_test();
@@ -34117,7 +34160,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -34135,7 +34178,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         app.tag_view.active = true;
         app.tag_view.saved_folder = Some(subfolder_expansion_synthetic_path());
         app.tag_view.query = "#猫".to_string();
@@ -34230,7 +34273,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -34248,7 +34291,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         app.rating_view_stars = 3;
         app.rating_view_return_to = Some(crate::app::tests::expansion_origin_for_test(&app));
 
@@ -75669,7 +75712,7 @@ mod still_window_mode_key_tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let resolver_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(media.clone()).unwrap(),
@@ -75689,7 +75732,7 @@ mod still_window_mode_key_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
 
         assert!(app.cancel_bookmark_open_request(request_id, "test_resolve_cancel"));
         assert!(resolver_cancel.load(std::sync::atomic::Ordering::Relaxed));
@@ -80483,7 +80526,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             std::fs::create_dir(&target).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+            app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
                 navigation: None,
                 diagnostic: None,
                 requested: crate::pdf_loader::LeasedEpubPath::try_new(target.clone()).unwrap(),
@@ -80497,7 +80540,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     StartupOpenPathSource::InitialStartup,
                 ),
                 held_resolve_for_activation_admission: None,
-            });
+            }));
             let result = || StartupOpenPathResolveResult {
                 rar_volume_proof: None,
                 requested: target.clone(),
@@ -105905,7 +105948,7 @@ mod smart_folder_transition_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![root.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![root],
@@ -105923,7 +105966,7 @@ mod smart_folder_transition_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         let definition = definition("Smart", smart_source);
         let id = definition.id;
         app.settings.smart_folders = vec![definition];
@@ -106059,19 +106102,20 @@ fn subfolder_display_prepare_blocks_background_input() {
     let mut app = phase_c_support::setup_app();
     let root = PathBuf::from(r"C:\photos");
     let (_tx, rx) = std::sync::mpsc::channel();
-    app.subfolder_expansion_pending = Some(subfolder_expansion::SubfolderExpansionPending {
-        navigation: None,
-        root: root.clone(),
-        roots: vec![root.clone()],
-        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        rx,
-    });
+    app.subfolder_expansion_pending =
+        Some(Box::new(subfolder_expansion::SubfolderExpansionPending {
+            navigation: None,
+            root: root.clone(),
+            roots: vec![root.clone()],
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rx,
+        }));
     assert!(app.any_dialog_open());
     assert!(app.any_modal_dialog_open_for_fullscreen_keys());
 
     app.subfolder_expansion_pending = None;
-    app.subfolder_expansion_confirm_pending =
-        Some(subfolder_expansion::SubfolderExpansionConfirmPending {
+    app.subfolder_expansion_confirm_pending = Some(Box::new(
+        subfolder_expansion::SubfolderExpansionConfirmPending {
             navigation: None,
             snapshot: subfolder_expansion::SubfolderExpansionSnapshot {
                 file_type_visibility: Default::default(),
@@ -106087,14 +106131,15 @@ fn subfolder_display_prepare_blocks_background_input() {
                 ),
             },
             show_toast: false,
-        });
+        },
+    ));
     assert!(app.any_dialog_open());
     assert!(app.any_modal_dialog_open_for_fullscreen_keys());
 
     app.subfolder_expansion_confirm_pending = None;
     let (_tx, rx) = std::sync::mpsc::channel();
-    app.subfolder_expansion_install_pending =
-        Some(subfolder_expansion::SubfolderExpansionInstallPending {
+    app.subfolder_expansion_install_pending = Some(Box::new(
+        subfolder_expansion::SubfolderExpansionInstallPending {
             navigation: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx,
@@ -106103,7 +106148,8 @@ fn subfolder_display_prepare_blocks_background_input() {
                 completed: 0,
                 total: 1,
             },
-        });
+        },
+    ));
     assert!(app.any_dialog_open());
     assert!(app.any_modal_dialog_open_for_fullscreen_keys());
 }

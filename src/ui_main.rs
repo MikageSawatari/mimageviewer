@@ -40803,7 +40803,12 @@ mod section292_tests {
         assert!(app.borrow().items_are_subfolder_expansion_view);
         assert_eq!(app.borrow().items.len(), 2);
         assert_eq!(app.borrow().items[0].name(), "a.jpg");
-        let snapshot = app.borrow().subfolder_expansion_snapshot.clone().unwrap();
+        let snapshot = app
+            .borrow()
+            .subfolder_expansion_snapshot
+            .as_deref()
+            .cloned()
+            .unwrap();
         harness.run();
         harness
             .get_all_by_role(egui::accesskit::Role::ComboBox)

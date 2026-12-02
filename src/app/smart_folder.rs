@@ -205,7 +205,7 @@ pub(crate) type RetiredSmartFolderPayload = Box<dyn Send + 'static>;
 fn cancelled_smart_folder_payloads(
     scan: Option<SmartFolderPending>,
     prepare: Option<SmartFolderPreparePending>,
-    confirm: Option<SmartFolderConfirmPending>,
+    confirm: Option<Box<SmartFolderConfirmPending>>,
 ) -> Vec<RetiredSmartFolderPayload> {
     let mut retired = Vec::with_capacity(3);
     if let Some(pending) = scan {
@@ -217,7 +217,7 @@ fn cancelled_smart_folder_payloads(
         retired.push(Box::new(pending) as RetiredSmartFolderPayload);
     }
     if let Some(confirm) = confirm {
-        retired.push(Box::new(confirm) as RetiredSmartFolderPayload);
+        retired.push(confirm as RetiredSmartFolderPayload);
     }
     retired
 }
@@ -2303,7 +2303,7 @@ impl App {
         self.retire_smart_folder_transition(
             crate::ui_dialogs::epub_convert::EpubConvertExit::Superseded,
         );
-        self.smart_folder_transition = Some(SmartFolderTransition {
+        self.smart_folder_transition = Some(Box::new(SmartFolderTransition {
             restore_intent: if matches!(intent, SmartTransitionIntent::Refresh) {
                 super::StartupListIntent::PreservePresentation
             } else {
@@ -2316,7 +2316,7 @@ impl App {
             target,
             progress: SmartFolderProgress::default(),
             phase: SmartFolderTransitionPhase::RootScan(pending),
-        });
+        }));
         #[cfg(all(windows, feature = "test-script"))]
         if self
             .smart_folder_transition
@@ -2378,7 +2378,7 @@ impl App {
         self.retire_smart_folder_transition(
             crate::ui_dialogs::epub_convert::EpubConvertExit::Superseded,
         );
-        self.smart_folder_transition = Some(transition);
+        self.smart_folder_transition = Some(Box::new(transition));
         Ok(request_id)
     }
 
@@ -2628,7 +2628,7 @@ impl App {
         self.retire_smart_folder_transition(
             crate::ui_dialogs::epub_convert::EpubConvertExit::Superseded,
         );
-        self.smart_folder_transition = Some(SmartFolderTransition {
+        self.smart_folder_transition = Some(Box::new(SmartFolderTransition {
             restore_intent: restore_intent.clone(),
 
             request_id,
@@ -2651,7 +2651,7 @@ impl App {
             },
             progress: SmartFolderProgress::default(),
             phase,
-        });
+        }));
         #[cfg(all(windows, feature = "test-script"))]
         if self
             .smart_folder_transition
@@ -3628,14 +3628,14 @@ impl App {
                 .effective_folder()
                 .filter(|path| !is_synthetic_view_path(path));
         }
-        self.smart_folder_open_origin = Some(if record_history {
+        self.smart_folder_open_origin = Some(Box::new(if record_history {
             SmartFolderOpenOrigin::Direct(prior.clone())
         } else {
             SmartFolderOpenOrigin::ReturnReprepare {
                 prior: prior.clone(),
                 anchor,
             }
-        });
+        }));
         self.smart_folder_generation = self.top_level_grid_view.begin(
             super::top_level_grid_view::TopLevelGridSurface::SmartFolder(
                 super::top_level_grid_view::SmartFolderViewState::root(definition_id, Vec::new()),
@@ -7901,7 +7901,7 @@ impl App {
         self.cancel_smart_folder_pending();
         staged_search_return.or_else(|| {
             origin.map(|origin| super::top_level_grid_view::TopLevelGridOrigin {
-                restore: origin.into_prior(),
+                restore: (*origin).into_prior(),
                 route: self.facet_navigation.route().clone(),
             })
         })
@@ -8302,11 +8302,14 @@ impl App {
         self.restore_cancelled_smart_folder_origin(origin);
     }
 
-    fn restore_cancelled_smart_folder_origin(&mut self, origin: Option<SmartFolderOpenOrigin>) {
+    fn restore_cancelled_smart_folder_origin(
+        &mut self,
+        origin: Option<Box<SmartFolderOpenOrigin>>,
+    ) {
         let Some(origin) = origin else {
             return;
         };
-        self.restore_cancelled_smart_folder_prior(origin.into_prior());
+        self.restore_cancelled_smart_folder_prior((*origin).into_prior());
     }
 
     fn restore_cancelled_smart_folder_prior(
@@ -8629,7 +8632,7 @@ impl App {
         definition_id: uuid::Uuid,
         returned_root_entry: Option<&Path>,
     ) {
-        self.smart_folder_open_origin = Some(SmartFolderOpenOrigin::ReturnReprepare {
+        self.smart_folder_open_origin = Some(Box::new(SmartFolderOpenOrigin::ReturnReprepare {
             prior: super::top_level_grid_view::TopLevelGridRestore::SmartFolder(
                 self.smart_folder_restore_snapshot(
                     super::top_level_grid_view::SmartFolderViewState::root(
@@ -8639,7 +8642,7 @@ impl App {
                 ),
             ),
             anchor: returned_root_entry.map(Path::to_path_buf),
-        });
+        }));
     }
 
     fn install_adopted_smart_root_payload(
@@ -9132,19 +9135,19 @@ impl App {
                         );
                     } else if result.snapshot.entries.len() >= SMART_FOLDER_CONFIRM_THRESHOLD {
                         let result_count = result.snapshot.entries.len();
-                        let replaced =
-                            self.smart_folder_confirm_pending
-                                .replace(SmartFolderConfirmPending {
-                                    snapshot: result.snapshot,
-                                    result_count,
-                                    membership: None,
-                                    membership_revision: None,
-                                    generation: pending.generation,
-                                    refresh: pending.refresh,
-                                    tombstones_at_start: pending.tombstones_at_start,
-                                });
+                        let replaced = self.smart_folder_confirm_pending.replace(Box::new(
+                            SmartFolderConfirmPending {
+                                snapshot: result.snapshot,
+                                result_count,
+                                membership: None,
+                                membership_revision: None,
+                                generation: pending.generation,
+                                refresh: pending.refresh,
+                                tombstones_at_start: pending.tombstones_at_start,
+                            },
+                        ));
                         self.retire_smart_folder_payloads(
-                            replaced.map(|confirm| Box::new(confirm) as RetiredSmartFolderPayload),
+                            replaced.map(|confirm| confirm as RetiredSmartFolderPayload),
                         );
                     } else {
                         self.start_smart_folder_prepare_after_scan(
@@ -9240,19 +9243,19 @@ impl App {
                             counted.tombstones_at_start,
                         );
                     } else if counted.result_count >= SMART_FOLDER_CONFIRM_THRESHOLD {
-                        let replaced =
-                            self.smart_folder_confirm_pending
-                                .replace(SmartFolderConfirmPending {
-                                    snapshot: counted.snapshot,
-                                    result_count: counted.result_count,
-                                    membership: Some(counted.membership),
-                                    membership_revision: Some(counted.metadata_revision),
-                                    generation: pending.generation,
-                                    refresh: counted.refresh,
-                                    tombstones_at_start: counted.tombstones_at_start,
-                                });
+                        let replaced = self.smart_folder_confirm_pending.replace(Box::new(
+                            SmartFolderConfirmPending {
+                                snapshot: counted.snapshot,
+                                result_count: counted.result_count,
+                                membership: Some(counted.membership),
+                                membership_revision: Some(counted.metadata_revision),
+                                generation: pending.generation,
+                                refresh: counted.refresh,
+                                tombstones_at_start: counted.tombstones_at_start,
+                            },
+                        ));
                         self.retire_smart_folder_payloads(
-                            replaced.map(|confirm| Box::new(confirm) as RetiredSmartFolderPayload),
+                            replaced.map(|confirm| confirm as RetiredSmartFolderPayload),
                         );
                     } else {
                         self.start_smart_folder_prepare_after_count(
@@ -9492,7 +9495,7 @@ impl App {
             authoritative_ignored_tombstones,
             applied_tombstones,
         };
-        let intent = match self.smart_folder_open_origin.as_ref() {
+        let intent = match self.smart_folder_open_origin.as_deref() {
             Some(SmartFolderOpenOrigin::Direct(_)) => {
                 SmartTransitionIntent::Direct { origin: None }
             }
@@ -9577,11 +9580,12 @@ impl App {
             .as_ref()
             .and_then(|origin| origin.prior().subfolder_restore())
         {
-            self.folder_nav_subfolder_restore = Some(restore);
+            self.folder_nav_subfolder_restore = Some(Box::new(restore));
         } else if self.items_are_subfolder_expansion_view {
             let subfolder_path = super::subfolder_expansion_synthetic_path();
-            self.folder_nav_subfolder_restore =
-                self.take_subfolder_expansion_restore_for_synthetic_path(Some(&subfolder_path));
+            self.folder_nav_subfolder_restore = self
+                .take_subfolder_expansion_restore_for_synthetic_path(Some(&subfolder_path))
+                .map(Box::new);
         }
         // The common adoption reducer has already handled the facet lineage.
         if let Some((anchor, _)) = self.rating_filter_suppressed_at.as_mut() {
@@ -9642,7 +9646,7 @@ impl App {
         }
         if let Some(SmartFolderOpenOrigin::ReturnReprepare {
             anchor: Some(path), ..
-        }) = open_origin.as_ref()
+        }) = open_origin.as_deref()
             && let Some(index) = self.items.iter().position(|item| {
                 item.drag_source_path()
                     .is_some_and(|source| crate::folder_tree::path_eq(source, path))
@@ -10730,7 +10734,7 @@ mod tests {
         let lease = app.smart_folder_source_lease().unwrap();
         let request_id = app.smart_folder_transition_sequence.wrapping_add(1);
         app.smart_folder_transition_sequence = request_id;
-        app.smart_folder_transition = Some(SmartFolderTransition {
+        app.smart_folder_transition = Some(Box::new(SmartFolderTransition {
             restore_intent: super::StartupListIntent::ExplicitList,
 
             request_id,
@@ -10757,7 +10761,7 @@ mod tests {
                 root: SmartFolderTransitionRoot::Resident,
                 child: SmartPhysicalPreflight::EpubConvert,
             },
-        });
+        }));
         let owner = OpenRequestOwner::MainGridArchive(MainGridArchiveTransitionIntent {
             source_path: path.clone(),
             reading_history_return_from: None,
@@ -13474,7 +13478,7 @@ mod tests {
         let mut retired = cancelled_smart_folder_payloads(
             Some(scan_pending),
             Some(prepare_pending),
-            Some(confirm),
+            Some(Box::new(confirm)),
         );
         assert!(scan_cancel.load(Ordering::Relaxed));
         assert!(prepare_cancel.load(Ordering::Relaxed));
