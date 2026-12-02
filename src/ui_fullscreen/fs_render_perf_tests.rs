@@ -199,6 +199,9 @@ fn still_app(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
 
 #[cfg(windows)]
 fn render_still(app: &mut App, ctx: &egui::Context, key: Option<egui::Key>) -> egui::FullOutput {
+    // Match the production frame boundary, including paced edit uploads after a rebase.
+    // The immediate viewport's layout passes below still share this one frame counter.
+    app.frame_counter += 1;
     let events = key
         .into_iter()
         .flat_map(|key| {
@@ -225,19 +228,48 @@ fn render_still(app: &mut App, ctx: &egui::Context, key: Option<egui::Key>) -> e
 }
 
 #[cfg(windows)]
+fn assert_still_painted(app: &App, output: &egui::FullOutput, idx: usize) {
+    let page = app
+        .fullscreen_page_layout
+        .single_page()
+        .expect("the still renderer must publish the drawn single-page layout");
+    assert_eq!(page.page_idx(), idx);
+    assert!(page.transform.paint_rect.is_positive());
+
+    // ready_app seeds fs_cache with LINEAR textures, while the ordinary edit/final
+    // pipeline requires DISPLAY_IMAGE_TEXTURE_OPTIONS (including mipmaps) to share
+    // that allocation. It can therefore upload another texture on the very first
+    // frame. Inspect the final material actually selected by this unedited fixture,
+    // rather than assuming the raw fs_cache texture ID is the painted one.
+    let texture = app
+        .current_final_composite_texture(idx)
+        .expect("the unedited still must have its selected final composite")
+        .id();
+    fn uses_texture(shape: &egui::Shape, texture: egui::TextureId) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| uses_texture(shape, texture)),
+            _ => shape.texture_id() == texture,
+        }
+    }
+    assert!(
+        output.shapes.iter().any(|shape| {
+            uses_texture(&shape.shape, texture)
+                && shape.clip_rect.intersects(page.transform.paint_rect)
+                && shape.shape.visual_bounding_rect().is_positive()
+        }),
+        "the output must paint page {idx}'s selected final texture {texture:?}"
+    );
+}
+
+#[cfg(windows)]
 #[test]
 fn fs_render_perf_1968_app_still_frame_and_overview_rebase() {
     let ctx = egui::Context::default();
     ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
     let mut app = still_app(&ctx);
     assert!(app.fullscreen_embedded_still_active());
-    let FsCacheEntry::Static { tex, .. } = app.fs_cache.get(&0).unwrap() else {
-        panic!("ready still image");
-    };
-    let texture = tex.id();
     let output = render_still(&mut app, &ctx, None);
-    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
-        egui::Shape::Mesh(mesh) if mesh.texture_id == texture)));
+    assert_still_painted(&app, &output, 0);
     render_still(&mut app, &ctx, Some(egui::Key::O));
     assert!(app.page_overview.session().is_some());
     render_still(&mut app, &ctx, Some(egui::Key::End));
@@ -247,7 +279,8 @@ fn fs_render_perf_1968_app_still_frame_and_overview_rebase() {
     render_still(&mut app, &ctx, Some(egui::Key::Enter));
     assert!(app.page_overview.session().is_none());
     assert_eq!(app.fullscreen_idx, Some(3));
-    render_still(&mut app, &ctx, None);
+    let output = render_still(&mut app, &ctx, None);
+    assert_still_painted(&app, &output, 3);
 }
 
 #[cfg(windows)]
@@ -264,6 +297,8 @@ fn fs_render_perf_1968_app_immediate_viewport_multiple_passes() {
         ctx.set_embed_viewports(false);
         let passes = std::rc::Rc::new(std::cell::Cell::new(0));
         let counted = passes.clone();
+        let child_output = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured = child_output.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
             let mut input = egui::RawInput {
                 viewport_id: viewport.ids.this,
@@ -277,7 +312,7 @@ fn fs_render_perf_1968_app_immediate_viewport_multiple_passes() {
                 .viewports
                 .insert(viewport.ids.this, egui::ViewportInfo::default());
             let mut child_passes = 0;
-            ctx.run_ui(input, |ui| {
+            let output = ctx.run_ui(input, |ui| {
                 child_passes += 1;
                 counted.set(counted.get() + 1);
                 (viewport.viewport_ui_cb)(ui);
@@ -285,8 +320,10 @@ fn fs_render_perf_1968_app_immediate_viewport_multiple_passes() {
                     ui.ctx()
                         .request_discard("§1.968: exercise a second fullscreen layout pass");
                 }
-            })
-            .drop_without_applying_deltas();
+            });
+            // The child's accepted second-pass output owns the image shapes. The
+            // outer ROOT output returned by render_still does not contain them.
+            *captured.borrow_mut() = Some(crate::test_ui::headless_paint_output(output));
             assert_eq!(child_passes, 2);
         });
         render_still(&mut app, &ctx, None);
@@ -295,6 +332,14 @@ fn fs_render_perf_1968_app_immediate_viewport_multiple_passes() {
             "the real child viewport must be drawn twice"
         );
         assert_eq!(app.fullscreen_idx, Some(0));
+        assert_still_painted(
+            &app,
+            child_output
+                .borrow()
+                .as_ref()
+                .expect("child viewport output"),
+            0,
+        );
     })
     .join()
     .unwrap();
