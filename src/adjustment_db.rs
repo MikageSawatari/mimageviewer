@@ -17,6 +17,50 @@ pub struct AdjustmentDb {
     conn: rusqlite::Connection,
 }
 
+/// 同じトランザクションで確定した、ページキーごとの保存値の前後。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageParamStoreChange {
+    pub page_key: String,
+    pub before: Option<AdjustParams>,
+    pub after: Option<AdjustParams>,
+}
+
+#[derive(Debug)]
+pub enum PageParamWriteError {
+    Sqlite(rusqlite::Error),
+    /// Undo に必要な原本を読めない場合は、書き込み全体を行わない。
+    Unreadable {
+        page_key: String,
+        source: serde_json::Error,
+    },
+}
+
+impl std::fmt::Display for PageParamWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sqlite(error) => write!(f, "{error}"),
+            Self::Unreadable { page_key, source } => {
+                write!(f, "page_params JSON is invalid for {page_key}: {source}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PageParamWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite(error) => Some(error),
+            Self::Unreadable { source, .. } => Some(source),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for PageParamWriteError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
 impl AdjustmentDb {
     pub(crate) fn favorite_view_for_copy(
         &self,
@@ -235,19 +279,65 @@ impl AdjustmentDb {
     }
 
     /// 書き込みと削除を同じトランザクションで確定し、対象キーだけを失効させる。
+    /// `capture_before` の場合だけ前値を復号し、同値・未登録を含む全対象キーの前後を返す。
+    /// 同じキーが複数回現れる場合も、操作前と最後の書き込みの値を 1 件にまとめる。
+    /// 通常の編集では従来どおり書き込みだけを行い、空の Vec を返す。
     pub fn apply_page_param_writes(
         &mut self,
         writes: &[(String, Option<AdjustParams>)],
-    ) -> Result<(), rusqlite::Error> {
+        capture_before: bool,
+    ) -> Result<Vec<PageParamStoreChange>, PageParamWriteError> {
         let keys: Vec<_> = writes.iter().map(|(key, _)| key.clone()).collect();
         let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin_for_keys(&keys);
         let tx = self.conn.transaction()?;
+        let mut before = HashMap::new();
+        if capture_before {
+            // 上書き対象は、書く前に集合として 1 文で読む。削除だけのキーは
+            // DELETE RETURNING が原本を返すので、ここでは読まない。
+            for (key, params) in writes {
+                if params.is_some() {
+                    before.insert(key.clone(), None);
+                }
+            }
+            if !before.is_empty() {
+                let set_keys: Vec<_> = before.keys().collect();
+                let key_json = serde_json::to_string(&set_keys).expect("page keys are strings");
+                let mut read = tx.prepare(
+                    "SELECT page_path, params_json FROM page_params
+                     WHERE page_path IN (SELECT value FROM json_each(?1))",
+                )?;
+                let rows = read.query_map([key_json], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (key, json) = row?;
+                    let params = serde_json::from_str(&json).map_err(|source| {
+                        PageParamWriteError::Unreadable {
+                            page_key: key.clone(),
+                            source,
+                        }
+                    })?;
+                    before.insert(key, Some(params));
+                }
+            }
+        }
+        let mut changes: Vec<PageParamStoreChange> = Vec::new();
+        let mut change_indices: HashMap<String, usize> = HashMap::new();
         {
             let mut set = tx.prepare(
                 "INSERT INTO page_params (page_path, params_json) VALUES (?1, ?2)
                  ON CONFLICT(page_path) DO UPDATE SET params_json = ?2",
             )?;
-            let mut remove = tx.prepare("DELETE FROM page_params WHERE page_path = ?1")?;
+            let mut remove = if capture_before && !writes.iter().any(|(_, params)| params.is_none())
+            {
+                None
+            } else {
+                Some(tx.prepare(if capture_before {
+                    "DELETE FROM page_params WHERE page_path = ?1 RETURNING params_json"
+                } else {
+                    "DELETE FROM page_params WHERE page_path = ?1"
+                })?)
+            };
             for (key, params) in writes {
                 match params {
                     Some(params) => {
@@ -255,12 +345,49 @@ impl AdjustmentDb {
                         set.execute(rusqlite::params![key, json])?;
                     }
                     None => {
-                        remove.execute([key])?;
+                        let remove = remove
+                            .as_mut()
+                            .expect("delete statement prepared for delete writes");
+                        if capture_before {
+                            use rusqlite::OptionalExtension;
+                            let json = remove
+                                .query_row([key], |row| row.get::<_, String>(0))
+                                .optional()?;
+                            // 同じキーの先行 set/delete は原本ではない。
+                            if !change_indices.contains_key(key) && !before.contains_key(key) {
+                                let previous = json
+                                    .map(|json| {
+                                        serde_json::from_str(&json).map_err(|source| {
+                                            PageParamWriteError::Unreadable {
+                                                page_key: key.clone(),
+                                                source,
+                                            }
+                                        })
+                                    })
+                                    .transpose()?;
+                                before.insert(key.clone(), previous);
+                            }
+                        } else {
+                            remove.execute([key])?;
+                        }
+                    }
+                }
+                if capture_before {
+                    if let Some(&idx) = change_indices.get(key) {
+                        changes[idx].after = params.clone();
+                    } else {
+                        change_indices.insert(key.clone(), changes.len());
+                        changes.push(PageParamStoreChange {
+                            page_key: key.clone(),
+                            before: before.remove(key).unwrap_or(None),
+                            after: params.clone(),
+                        });
                     }
                 }
             }
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(changes)
     }
 
     /// 複数ページに同じパラメータを一括書込する (「全画像に適用」ボタン用)。
@@ -640,6 +767,274 @@ pub fn escape_like_pattern(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn params_with_brightness(brightness: f32) -> AdjustParams {
+        AdjustParams {
+            brightness,
+            ..Default::default()
+        }
+    }
+
+    fn raw_page_rows(db: &AdjustmentDb) -> Vec<(String, String)> {
+        db.conn
+            .prepare("SELECT page_path, params_json FROM page_params ORDER BY page_path")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn db_page_param_writes_capture_committed_before_and_after_for_all_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+        let old = params_with_brightness(12.0);
+        let new = params_with_brightness(24.0);
+        for key in ["replace", "delete", "unchanged", "untouched"] {
+            db.set_page_params(key, &old).unwrap();
+        }
+        db.conn
+            .execute(
+                "INSERT INTO page_params VALUES ('unrelated-broken', 'not JSON')",
+                [],
+            )
+            .unwrap();
+        let writes = vec![
+            ("replace".into(), Some(new.clone())),
+            ("delete".into(), None),
+            ("new".into(), Some(new.clone())),
+            ("absent".into(), None),
+            ("unchanged".into(), Some(old.clone())),
+        ];
+        let changes = db.apply_page_param_writes(&writes, true).unwrap();
+        assert_eq!(changes.len(), writes.len());
+        for ((key, after), change) in writes.iter().zip(&changes) {
+            assert_eq!(&change.page_key, key);
+            assert_eq!(&change.after, after);
+            let before = match key.as_str() {
+                "replace" | "delete" | "unchanged" => Some(old.clone()),
+                _ => None,
+            };
+            assert_eq!(change.before, before);
+            assert_eq!(db.get_page_params(key), *after);
+        }
+        assert_eq!(db.get_page_params("untouched"), Some(old));
+        assert!(raw_page_rows(&db).contains(&("unrelated-broken".into(), "not JSON".into())));
+    }
+
+    #[test]
+    fn db_page_param_writes_capture_duplicate_keys_once_with_original_before() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+        let old = params_with_brightness(12.0);
+        let new = params_with_brightness(24.0);
+        db.set_page_params("mixed", &old).unwrap();
+        db.set_page_params("delete", &old).unwrap();
+        let changes = db
+            .apply_page_param_writes(
+                &[
+                    ("mixed".into(), None),
+                    ("mixed".into(), Some(new.clone())),
+                    ("mixed".into(), None),
+                    ("new".into(), Some(new)),
+                    ("new".into(), None),
+                    ("delete".into(), None),
+                    ("delete".into(), None),
+                ],
+                true,
+            )
+            .unwrap();
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0].before, Some(old.clone()));
+        assert_eq!(changes[1].before, None);
+        assert_eq!(changes[2].before, Some(old));
+        assert!(changes.iter().all(|change| change.after.is_none()));
+        assert!(raw_page_rows(&db).is_empty());
+    }
+
+    #[test]
+    fn db_page_param_writes_unreadable_set_preserves_all_original_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+        let params = params_with_brightness(12.0);
+        db.set_page_params("valid", &params).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO page_params VALUES (?1, ?2)",
+                ["broken", "{invalid JSON"],
+            )
+            .unwrap();
+        let original = raw_page_rows(&db);
+        let error = db
+            .apply_page_param_writes(
+                &[
+                    ("valid".into(), None),
+                    ("new".into(), Some(params.clone())),
+                    ("broken".into(), Some(params)),
+                ],
+                true,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PageParamWriteError::Unreadable { page_key, .. } if page_key == "broken"
+        ));
+        assert_eq!(raw_page_rows(&db), original);
+        assert!(db.conn.is_autocommit());
+    }
+
+    #[test]
+    fn db_page_param_writes_unreadable_delete_rolls_back_earlier_set_and_delete() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+        let params = params_with_brightness(12.0);
+        db.set_page_params("valid", &params).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO page_params VALUES (?1, ?2)",
+                ["broken", "not JSON"],
+            )
+            .unwrap();
+        let original = raw_page_rows(&db);
+        let error = db
+            .apply_page_param_writes(
+                &[
+                    ("valid".into(), None),
+                    ("new".into(), Some(params)),
+                    ("broken".into(), None),
+                ],
+                true,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PageParamWriteError::Unreadable { page_key, .. } if page_key == "broken"
+        ));
+        assert_eq!(raw_page_rows(&db), original);
+        assert!(db.conn.is_autocommit());
+    }
+
+    #[test]
+    fn db_page_param_writes_sqlite_rejection_rolls_back_without_committed_changes() {
+        for capture_before in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+            let params = params_with_brightness(12.0);
+            db.set_page_params("delete", &params).unwrap();
+            db.conn
+                .execute_batch(
+                    "CREATE TEMP TRIGGER reject_page_param BEFORE INSERT ON page_params
+                     WHEN NEW.page_path = 'reject'
+                     BEGIN SELECT RAISE(ABORT, 'test write rejected'); END;",
+                )
+                .unwrap();
+            let original = raw_page_rows(&db);
+            let error = db
+                .apply_page_param_writes(
+                    &[
+                        ("delete".into(), None),
+                        ("new".into(), Some(params.clone())),
+                        ("reject".into(), Some(params)),
+                    ],
+                    capture_before,
+                )
+                .unwrap_err();
+            assert!(matches!(error, PageParamWriteError::Sqlite(_)));
+            assert_eq!(raw_page_rows(&db), original);
+            assert!(db.conn.is_autocommit());
+        }
+    }
+
+    #[test]
+    fn db_page_param_writes_without_capture_never_reads_or_decodes_previous_params() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+        for key in ["replace", "delete"] {
+            db.conn
+                .execute("INSERT INTO page_params VALUES (?1, 'not JSON')", [key])
+                .unwrap();
+        }
+        // 通常の編集/スロットは旧値の SELECT も RETURNING も許可しない条件で成功する。
+        db.conn
+            .authorizer(Some(|context: AuthContext<'_>| match context.action {
+                AuthAction::Read {
+                    table_name: "page_params",
+                    column_name: "params_json",
+                } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }));
+        let params = params_with_brightness(24.0);
+        let changes = db
+            .apply_page_param_writes(
+                &[("replace".into(), Some(params)), ("delete".into(), None)],
+                false,
+            )
+            .unwrap();
+        assert!(changes.is_empty());
+        // 読みを要する指定だけが拒否されるので、authorizer が効くことも確かめる。
+        assert!(matches!(
+            db.apply_page_param_writes(&[("replace".into(), None)], true),
+            Err(PageParamWriteError::Sqlite(_))
+        ));
+    }
+
+    #[test]
+    fn db_page_param_writes_capture_reads_set_keys_in_one_statement() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+        let params = params_with_brightness(12.0);
+        let writes: Vec<_> = (0..200)
+            .map(|idx| (format!("page-{idx}"), Some(params.clone())))
+            .collect();
+        db.apply_page_param_writes(&writes, false).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed_reads = reads.clone();
+        // authorizer は SQL prepare ごとの列 read を数える。鍵数によらず 1 回。
+        db.conn.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "page_params",
+                    column_name: "params_json",
+                }
+            ) {
+                observed_reads.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }));
+        let changes = db.apply_page_param_writes(&writes, true).unwrap();
+        assert_eq!(changes.len(), writes.len());
+        assert!(changes.iter().all(|change| change.before == change.after));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn db_page_param_writes_capture_delete_uses_returning_without_select() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = AdjustmentDb::open_at(&temp.path().join("adjustment.db")).unwrap();
+        let params = params_with_brightness(12.0);
+        db.set_page_params("delete", &params).unwrap();
+        db.conn
+            .authorizer(Some(|context: AuthContext<'_>| match context.action {
+                AuthAction::Select => Authorization::Deny,
+                _ => Authorization::Allow,
+            }));
+        let changes = db
+            .apply_page_param_writes(&[("delete".into(), None), ("absent".into(), None)], true)
+            .unwrap();
+        assert_eq!(changes[0].before, Some(params));
+        assert_eq!(changes[1].before, None);
+        assert!(changes.iter().all(|change| change.after.is_none()));
+    }
 
     #[test]
     fn db_page_params_roundtrip() {

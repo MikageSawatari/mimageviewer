@@ -24,6 +24,19 @@ use crate::undo_stack::{
     AdjustUndoScope, AdjustmentChange, LocalAdjustmentChange, RatingChange, TagChange, UndoEntry,
 };
 
+/// Ordinary edits have only memory differences; bulk edits can also return
+/// authoritative changes captured by the store's write transaction.
+pub(crate) trait AdjustCaptureResult {
+    fn take_store_changes(&mut self) -> Vec<AdjustmentChange>;
+    fn record_capture_perf(&self, _started: std::time::Instant) {}
+}
+
+impl AdjustCaptureResult for () {
+    fn take_store_changes(&mut self) -> Vec<AdjustmentChange> {
+        Vec::new()
+    }
+}
+
 impl App {
     // ── 積み込み (操作直後に呼ぶ) ────────────────────────────────────
 
@@ -168,6 +181,7 @@ impl App {
     /// Ctrl+Z ハンドラ。スタック先頭を取り出し、`before` 状態を再適用してから
     /// Redo スタックへ移す。スタックが空なら no-op。
     pub(crate) fn apply_meta_undo(&mut self) {
+        let adjust_started = crate::perf::is_enabled().then(std::time::Instant::now);
         if self.tag_maintenance_in_progress()
             && matches!(self.meta_undo.peek_undo(), Some(UndoEntry::Tag { .. }))
         {
@@ -187,6 +201,7 @@ impl App {
         let Some(mut entry) = self.meta_undo.pop_undo() else {
             return;
         };
+        let is_adjustment = matches!(&entry, UndoEntry::Adjustment { .. });
         let summary = entry.summary().to_string();
         crate::logger::log(format!("[UNDO] applying undo: {summary}"));
         let mut notice = None;
@@ -240,11 +255,15 @@ impl App {
         }
         self.show_feedback_result(feedback, kind);
         self.meta_undo.push_redo(entry);
+        if is_adjustment {
+            record_adjust_history_perf("undo", adjust_started);
+        }
     }
 
     /// Ctrl+Y / Ctrl+Shift+Z ハンドラ。Redo スタック先頭を取り出し、`after` 状態を
     /// 再適用してから Undo スタックへ戻す。
     pub(crate) fn apply_meta_redo(&mut self) {
+        let adjust_started = crate::perf::is_enabled().then(std::time::Instant::now);
         if self.tag_maintenance_in_progress()
             && matches!(self.meta_undo.peek_redo(), Some(UndoEntry::Tag { .. }))
         {
@@ -267,6 +286,7 @@ impl App {
         let Some(mut entry) = self.meta_undo.pop_redo() else {
             return;
         };
+        let is_adjustment = matches!(&entry, UndoEntry::Adjustment { .. });
         let summary = entry.summary().to_string();
         crate::logger::log(format!("[UNDO] applying redo: {summary}"));
         let mut notice = None;
@@ -317,6 +337,9 @@ impl App {
         }
         self.show_feedback_result(feedback, kind);
         self.meta_undo.push_undo_from_redo(entry);
+        if is_adjustment {
+            record_adjust_history_perf("redo", adjust_started);
+        }
     }
 
     /// All edit-history consumers share this owner/popup issuance boundary.
@@ -726,11 +749,21 @@ impl App {
     /// このヘルパーは write_op 前後の `adjustment_page_params` / `adjustment_favorite_params`
     /// / `settings.global_preset` をそれぞれ比較し、変化したエントリすべてを
     /// `AdjustmentChange` として記録する。
-    pub(crate) fn capture_adjust_full<F>(&mut self, summary: String, write_op: F)
+    pub(crate) fn capture_adjust_full<F, R>(&mut self, summary: String, write_op: F) -> R
     where
-        F: FnOnce(&mut App),
+        F: FnOnce(&mut App) -> R,
+        R: AdjustCaptureResult,
     {
-        self.capture_adjust_full_inner(None, summary, write_op);
+        let started = crate::perf::is_enabled().then(std::time::Instant::now);
+        let result = self.capture_adjust_full_with_store_changes(summary, |app| {
+            let mut result = write_op(app);
+            let changes = result.take_store_changes();
+            (result, changes)
+        });
+        if let Some(started) = started {
+            result.record_capture_perf(started);
+        }
+        result
     }
 
     /// mount されていない remote ページも、上層スコープの副作用と同じ Undo 1 件へまとめる。
@@ -742,31 +775,84 @@ impl App {
     ) where
         F: FnOnce(&mut App),
     {
-        self.capture_adjust_full_inner(Some(target), summary, write_op);
+        self.capture_adjust_full_with_store_changes(summary, |app| {
+            let before = app.stored_page_params_for_target(&target);
+            let mounted_before: Vec<_> = app
+                .page_adjustment_indices(&target)
+                .into_iter()
+                .map(|idx| (idx, app.adjustment_page_params.get(&idx).cloned()))
+                .collect();
+            write_op(app);
+            // This legacy single-target entry is not a transaction receipt.
+            // A rejected mounted edit still owns a runtime change (in
+            // particular, clearing must not read the unchanged DB as after).
+            let memory_change = mounted_before.into_iter().find_map(|(idx, before)| {
+                let after = app.adjustment_page_params.get(&idx).cloned();
+                (before != after).then_some((before, after))
+            });
+            let (before, after) = memory_change
+                .unwrap_or_else(|| (before, app.stored_page_params_for_target(&target)));
+            (
+                (),
+                vec![AdjustmentChange {
+                    scope: AdjustUndoScope::PageKey(target),
+                    before,
+                    after,
+                }],
+            )
+        });
     }
 
-    fn capture_adjust_full_inner<F>(
+    pub(crate) fn capture_adjust_full_with_store_changes<F, R>(
         &mut self,
-        external_target: Option<crate::app::PageAdjustmentTarget>,
         summary: String,
         write_op: F,
-    ) where
-        F: FnOnce(&mut App),
+    ) -> R
+    where
+        F: FnOnce(&mut App) -> (R, Vec<AdjustmentChange>),
+    {
+        self.capture_adjust_full_inner(summary, write_op)
+    }
+
+    fn capture_adjust_full_inner<F, R>(&mut self, summary: String, write_op: F) -> R
+    where
+        F: FnOnce(&mut App) -> (R, Vec<AdjustmentChange>),
     {
         self.prepare_page_edit_history_boundary();
         let pages_before = self.adjustment_page_params.clone();
         let favs_before = self.adjustment_favorite_params.clone();
         let global_before = self.settings.global_preset.clone();
-        let external_before = external_target
-            .as_ref()
-            .and_then(|target| self.stored_page_params_for_target(target));
-
-        write_op(self);
+        let (result, store_changes) = write_op(self);
+        // Include unchanged keys too: a stale memory projection is not a
+        // second source of history for any key covered by this transaction.
+        let store_keys: std::collections::HashSet<_> = store_changes
+            .iter()
+            .filter_map(|change| match &change.scope {
+                AdjustUndoScope::PageKey(target) => Some(target.page_key.as_str()),
+                _ => None,
+            })
+            .collect();
+        let covered_indices: std::collections::HashSet<_> = if store_keys.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            pages_before
+                .keys()
+                .chain(self.adjustment_page_params.keys())
+                .filter(|idx| {
+                    self.page_path_key(**idx)
+                        .is_some_and(|key| store_keys.contains(key.as_str()))
+                })
+                .copied()
+                .collect()
+        };
 
         let mut changes: Vec<AdjustmentChange> = Vec::new();
 
         // Page 差分: 旧側のキー全部走査 (削除と更新)
         for (idx, before_p) in &pages_before {
+            if covered_indices.contains(idx) {
+                continue;
+            }
             let after_p = self.adjustment_page_params.get(idx);
             if Some(before_p) != after_p {
                 changes.push(AdjustmentChange {
@@ -780,7 +866,7 @@ impl App {
         let added: Vec<usize> = self
             .adjustment_page_params
             .keys()
-            .filter(|idx| !pages_before.contains_key(idx))
+            .filter(|idx| !pages_before.contains_key(idx) && !covered_indices.contains(idx))
             .copied()
             .collect();
         for idx in added {
@@ -822,25 +908,10 @@ impl App {
             });
         }
 
-        if let Some(target) = external_target {
-            let represented_by_page_change = changes.iter().any(|change| match &change.scope {
-                AdjustUndoScope::Page(idx) => {
-                    self.page_path_key(*idx).as_deref() == Some(target.page_key.as_str())
-                }
-                AdjustUndoScope::PageKey(other) => other.page_key == target.page_key,
-                _ => false,
-            });
-            let external_after = self.stored_page_params_for_target(&target);
-            if !represented_by_page_change && external_before != external_after {
-                changes.push(AdjustmentChange {
-                    scope: AdjustUndoScope::PageKey(target),
-                    before: external_before,
-                    after: external_after,
-                });
-            }
-        }
+        changes.extend(store_changes);
 
         self.push_adjustment_undo_entry(changes, summary);
+        result
     }
 
     /// タグ Undo/Redo の worker 投入。`use_before=true` なら各 path の `before` を
@@ -890,6 +961,24 @@ fn adjust_scope_priority(scope: &AdjustUndoScope) -> u8 {
         AdjustUndoScope::Global => 0,
         AdjustUndoScope::Favorite(_) => 1,
         AdjustUndoScope::Page(_) | AdjustUndoScope::PageKey(_) => 2,
+    }
+}
+
+fn record_adjust_history_perf(operation: &'static str, started: Option<std::time::Instant>) {
+    if let Some(started) = started {
+        crate::perf::event(
+            "adjust",
+            "history_apply",
+            None,
+            0,
+            &[
+                ("operation", serde_json::json!(operation)),
+                (
+                    "total_ms",
+                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                ),
+            ],
+        );
     }
 }
 

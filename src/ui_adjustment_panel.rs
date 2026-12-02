@@ -17858,20 +17858,19 @@ impl App {
         if align_all_clicked {
             match effective_scope_selection_after {
                 AdjustScopeSelection::Standard => {
-                    self.capture_adjust_full("全画像を標準に揃える".to_string(), |app| {
-                        app.clear_all_page_params();
-                    });
-                    self.show_feedback_toast("全画像を標準に揃える".to_string());
+                    let result = self
+                        .capture_adjust_full("全画像を標準に揃える".to_string(), |app| {
+                            app.clear_all_page_params()
+                        });
+                    self.show_align_all_completion(result.outcome, "全画像を標準に揃える");
                 }
                 AdjustScopeSelection::Page => {
                     let params = self.effective_params(fs_idx).clone();
-                    self.capture_adjust_full(
+                    let result = self.capture_adjust_full(
                         "全画像をこのページに揃える".to_string(),
-                        |app| {
-                            app.apply_params_to_all_pages(params);
-                        },
+                        |app| app.apply_params_to_all_pages(params),
                     );
-                    self.show_feedback_toast("全画像をこのページに揃える".to_string());
+                    self.show_align_all_completion(result.outcome, "全画像をこのページに揃える");
                 }
             }
         }
