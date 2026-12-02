@@ -268,6 +268,22 @@ impl ReadingHistoryDb {
         )
     }
 
+    /// 本の既存行の位置だけを更新する。MRU・メタ情報・履歴件数は変えない。
+    pub fn update_book_progress(
+        &self,
+        key: &str,
+        last_page: i64,
+        page_count: i64,
+    ) -> Result<usize, rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE reading_history
+             SET last_page = ?2, page_count = ?3
+             WHERE key = ?1 AND kind IN ('folder', 'zip', 'pdf', 'archive')
+               AND (last_page IS NOT ?2 OR page_count IS NOT ?3)",
+            rusqlite::params![key, last_page, page_count],
+        )
+    }
+
     pub fn remove_key(&self, key: &str) -> Result<(), rusqlite::Error> {
         self.conn
             .execute("DELETE FROM reading_history WHERE key = ?1", [key])?;
@@ -331,6 +347,11 @@ enum ReadingHistoryCommand {
     ),
     Upsert(ReadingHistoryEntry, usize),
     UpdateMediaProgress(MediaProgressUpdate),
+    UpdateBookProgress {
+        key: String,
+        last_page: i64,
+        page_count: i64,
+    },
     RemoveKeys(Vec<String>),
     Prune(usize),
     #[cfg(test)]
@@ -418,6 +439,13 @@ impl ReadingHistoryWriter {
                                 update.position_ms,
                                 update.duration_ms,
                             )
+                            .map(|_| ()),
+                        ReadingHistoryCommand::UpdateBookProgress {
+                            key,
+                            last_page,
+                            page_count,
+                        } => db
+                            .update_book_progress(&key, last_page, page_count)
                             .map(|_| ()),
                         ReadingHistoryCommand::RemoveKeys(keys) => {
                             db.remove_keys(&keys).map(|_| ())
@@ -522,6 +550,22 @@ impl ReadingHistoryWriter {
             self.pending.fetch_add(1, Ordering::AcqRel);
             if tx
                 .send(ReadingHistoryCommand::UpdateMediaProgress(update))
+                .is_err()
+            {
+                self.pending.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    pub(crate) fn update_book_progress(&self, key: String, last_page: i64, page_count: i64) {
+        if let Some(tx) = &self.tx {
+            self.pending.fetch_add(1, Ordering::AcqRel);
+            if tx
+                .send(ReadingHistoryCommand::UpdateBookProgress {
+                    key,
+                    last_page,
+                    page_count,
+                })
                 .is_err()
             {
                 self.pending.fetch_sub(1, Ordering::AcqRel);
@@ -894,6 +938,59 @@ mod tests {
             .unwrap();
         assert!(columns.iter().any(|column| column == "media_position_ms"));
         assert!(columns.iter().any(|column| column == "media_duration_ms"));
+    }
+
+    #[test]
+    fn reading_history_book_progress_changes_only_position_without_touch_or_insert() {
+        let (_dir, db) = temp_db();
+        for (i, kind) in [
+            ReadingHistoryKind::Folder,
+            ReadingHistoryKind::Zip,
+            ReadingHistoryKind::Pdf,
+            ReadingHistoryKind::Archive,
+            ReadingHistoryKind::Video,
+            ReadingHistoryKind::Audio,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut row = entry(&format!("C:/Books/{i}"), i as i64);
+            row.kind = kind;
+            if kind == ReadingHistoryKind::Folder {
+                row.last_page = None;
+                row.page_count = None;
+            }
+            row.file_size = Some(123);
+            row.mtime_ms = Some(456);
+            db.upsert(row, 1000).unwrap();
+        }
+        let before = db.list_recent(1000).unwrap();
+        for row in &before {
+            let is_book = !matches!(
+                row.kind,
+                ReadingHistoryKind::Video | ReadingHistoryKind::Audio
+            );
+            assert_eq!(
+                db.update_book_progress(&row.key, 64, 209).unwrap(),
+                usize::from(is_book)
+            );
+            assert_eq!(db.update_book_progress(&row.key, 64, 209).unwrap(), 0);
+        }
+        assert_eq!(db.update_book_progress("missing", 64, 209).unwrap(), 0);
+        let expected: Vec<_> = before
+            .into_iter()
+            .map(|mut row| {
+                if !matches!(
+                    row.kind,
+                    ReadingHistoryKind::Video | ReadingHistoryKind::Audio
+                ) {
+                    row.last_page = Some(64);
+                    row.page_count = Some(209);
+                }
+                row
+            })
+            .collect();
+        assert_eq!(db.list_recent(1000).unwrap(), expected);
     }
 
     #[test]
