@@ -121,7 +121,7 @@ mod duration_762_context_tests {
 #[cfg(windows)]
 fn clear_independent_zip_list_choices(
     zip_nav: &mut Option<crate::zip_tree::ZipNavState>,
-    snapshot: &mut Option<crate::snapshot::SnapshotState>,
+    snapshot: &mut Option<Box<crate::snapshot::SnapshotState>>,
 ) {
     // The saved list can be restored later, so its authority belongs to this
     // same ownership boundary even while the active list has no ZIP nav.
@@ -1805,7 +1805,7 @@ impl App {
                             }))
                     {
                         snapshot_changed |= update_snapshot(
-                            state.page_edit_snapshot.as_mut(),
+                            state.page_edit_snapshot.as_deref_mut(),
                             key,
                             !layers.is_empty(),
                             pending_keys.contains(key.as_str()),
@@ -1827,7 +1827,7 @@ impl App {
                         continue;
                     };
                     snapshot_changed |= update_snapshot(
-                        state.page_edit_snapshot.as_mut(),
+                        state.page_edit_snapshot.as_deref_mut(),
                         &key,
                         !layers.is_empty(),
                         pending_keys.contains(key.as_str()),
@@ -2080,7 +2080,7 @@ pub(in crate::app) struct ViewerContextBundle {
     vis_first_logged: bool,
     vis_all_logged: bool,
     folder_nav_pending: Option<FolderNavPending>,
-    folder_pane_open_pending: Option<FolderPaneOpenPending>,
+    folder_pane_open_pending: Option<Box<FolderPaneOpenPending>>,
     pending_folder_nav_steps: i32,
     pending_folder_nav_mode: FolderNavMode,
     search_filter: Option<super::LocalSearchFilter>,
@@ -2106,7 +2106,7 @@ pub(in crate::app) struct ViewerContextBundle {
     spread_presentation_source: super::SpreadPresentationSource,
     current_folder_watch: Option<CurrentFolderWatch>,
     current_folder_watch_failed: Option<PathBuf>,
-    external_rescan_pending: Option<ExternalRescanPending>,
+    external_rescan_pending: Option<Box<ExternalRescanPending>>,
     folder_refresh_pending: Option<book_append_refresh::FolderRefreshRequest>,
     folder_pin_map: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
     converted_archive_cache_paths: super::ConvertedArchiveSources,
@@ -2195,14 +2195,15 @@ pub(in crate::app) struct ViewerContextBundle {
     /// ① 2 つ目の context が snapshot を張ると 1 つ目の退避を上書きして復元不能にし、
     /// ② 両者が同じフォルダを指していると解除時に他 context の一覧を書き戻した
     /// (監査 A2b の既知の指摘、docs/detached-rework-plan.md §9.5)。
-    snapshot: Option<crate::snapshot::SnapshotState>,
+    snapshot: Option<Box<crate::snapshot::SnapshotState>>,
     /// Ctrl+G / Ctrl+S の検索由来 snapshot が synthetic サブ展開へ戻るための fallback。
     /// search state 自体は App の UI projection だが、この restore payload は snapshot と
     /// 一緒に fork / mount / retire されなければ sibling の `take()` で失われる。
     global_search_subfolder_restore:
-        Option<super::subfolder_expansion::SubfolderExpansionRestoreState>,
+        Option<Box<super::subfolder_expansion::SubfolderExpansionRestoreState>>,
     global_search: crate::global_search_ui::GlobalSearchState,
-    favsearch_subfolder_restore: Option<super::subfolder_expansion::SubfolderExpansionRestoreState>,
+    favsearch_subfolder_restore:
+        Option<Box<super::subfolder_expansion::SubfolderExpansionRestoreState>>,
     items_are_global_search_view: bool,
     items_are_tag_view: bool,
     tag_view_applied_times: std::collections::HashMap<String, i64>,
@@ -2213,7 +2214,7 @@ pub(in crate::app) struct ViewerContextBundle {
     rating_view_sort: crate::rating_view::RatingViewSort,
     rating_view_rows: Vec<crate::rating_view::RatingViewRow>,
     rating_view_rows_stars: Option<u8>,
-    rating_view_pending: Option<crate::rating_view::RatingViewPending>,
+    rating_view_pending: Option<Box<crate::rating_view::RatingViewPending>>,
     rating_view_request_sequence: u64,
     rating_view_accepted_write_generation: u64,
     rating_view_skipped: usize,
@@ -2224,7 +2225,7 @@ pub(in crate::app) struct ViewerContextBundle {
     items_are_drive_list: bool,
     reading_history_return_from: Option<super::ReadingHistoryBookReturn>,
     bookmark_view_state: Option<BookmarkViewState>,
-    bookmark_open_pending: Option<crate::bookmark_browser::PendingBookmarkOpen>,
+    bookmark_open_pending: Option<Box<crate::bookmark_browser::PendingBookmarkOpen>>,
     fs_open_intent_from_grid: bool,
     video_presentation_transition: PresentationTransitionOwner,
     fs_zoom: f32,
@@ -2280,9 +2281,9 @@ pub(in crate::app) struct ViewerContextBundle {
     pdf_password_request: Option<PdfPasswordRequest>,
     pdf_current_password: Option<String>,
     pdf_password_pending_save: Option<(PathBuf, String)>,
-    pdf_enumerate_pending: Option<super::PdfEnumeratePending>,
+    pdf_enumerate_pending: Option<Box<super::PdfEnumeratePending>>,
     epub_convert: Option<Box<crate::ui_dialogs::epub_convert::EpubConvertState>>,
-    zip_enumerate_pending: Option<ZipEnumeratePending>,
+    zip_enumerate_pending: Option<Box<ZipEnumeratePending>>,
     fs_nav_after_pdf_enumerate: Option<DeferredFsReopen>,
     pending_auto_fs_open: bool,
     pending_return_to_parent: super::FullscreenCloseContinuation,
@@ -2292,7 +2293,7 @@ pub(in crate::app) struct ViewerContextBundle {
     fs_nav_dropped_block_signature: Option<String>,
     fs_nav_dropped_block_count: u32,
     fs_load_skip_signature: Option<String>,
-    fs_holdover_tex: Option<FsHoldover>,
+    fs_holdover_tex: Option<Box<FsHoldover>>,
     fs_boundary_hint: Option<crate::ui_fullscreen::FsBoundaryHint>,
     virtual_folder_parent: Option<Box<VirtualFolderParent>>,
     pdf_prefetch_grace_until: Option<std::time::Instant>,
@@ -2307,8 +2308,8 @@ pub(in crate::app) struct ViewerContextBundle {
     page_edit_revision: u64,
     local_page_edit_document: LocalPageEditDocument,
     local_adjust_spread_ctx: Option<LocalPageEditSpreadPivot>,
-    adjustment_drag_session: Option<AdjustmentDragSession>,
-    adjustment_standard_drag_session: Option<AdjustmentStandardDragSession>,
+    adjustment_drag_session: Option<Box<AdjustmentDragSession>>,
+    adjustment_standard_drag_session: Option<Box<AdjustmentStandardDragSession>>,
     adjustment_dragging: bool,
     thumb_adjust_drag_color_dirty: bool,
     adjustment_mode: crate::ui_helpers::MetadataPanelOpenState,
@@ -2351,7 +2352,7 @@ pub(in crate::app) struct ViewerContextBundle {
     export_crop_page_settings: std::collections::HashMap<usize, crate::export_crop::CropSettings>,
     export_crop_pages: std::collections::HashSet<usize>,
     mask_pages: std::collections::HashSet<usize>,
-    page_edit_snapshot: Option<super::page_edit_snapshot::PageEditSnapshot>,
+    page_edit_snapshot: Option<Box<super::page_edit_snapshot::PageEditSnapshot>>,
     page_edit_reconcile_pending: Option<super::page_edit_snapshot::ReconcileStatus>,
     comic_pages: std::collections::HashSet<usize>,
     conceal_pages: std::collections::HashSet<usize>,
@@ -2480,10 +2481,10 @@ impl ViewerContextBundle {
         }
         self.local_adjust_brush_deferred_render = None;
         if let Some(session) = self.adjustment_drag_session.take() {
-            commits.push(PageEditCommit::Page(session));
+            commits.push(PageEditCommit::Page(*session));
         }
         if let Some(session) = self.adjustment_standard_drag_session.take() {
-            commits.push(PageEditCommit::Standard(session));
+            commits.push(PageEditCommit::Standard(*session));
         }
         self.adjustment_dragging = false;
         commits
@@ -2743,7 +2744,7 @@ impl ContextAsyncOwner {
             Self::BookmarkOpen => {
                 if let Some(request_id) = app
                     .bookmark_open_pending
-                    .as_ref()
+                    .as_deref()
                     .map(|pending| pending.request_id())
                 {
                     app.cancel_bookmark_open_request(request_id, "context_parked");
@@ -2928,7 +2929,7 @@ impl<'a> ContextRef<'a> {
                     .as_ref()
                     .map(|entry| &entry.0),
                 analysis_sv_texture: bundle.analysis_sv_cache.as_ref().map(|entry| &entry.3),
-                snapshot: bundle.snapshot.as_ref(),
+                snapshot: bundle.snapshot.as_deref(),
                 composition_editor: &bundle.composition_editor,
                 local_adjust_cache: &bundle.local_adjust_cache,
                 conceal_cache: &bundle.conceal_cache,
@@ -3156,8 +3157,8 @@ impl<'a> ContextRef<'a> {
         self,
     ) -> Option<crate::bookmark_browser::BookmarkOpenRequestId> {
         let pending = match self.source {
-            ContextRefSource::Mounted(app) => app.bookmark_open_pending.as_ref(),
-            ContextRefSource::AtRest(bundle) => bundle.bookmark_open_pending.as_ref(),
+            ContextRefSource::Mounted(app) => app.bookmark_open_pending.as_deref(),
+            ContextRefSource::AtRest(bundle) => bundle.bookmark_open_pending.as_deref(),
         };
         pending.map(crate::bookmark_browser::PendingBookmarkOpen::request_id)
     }
@@ -3297,7 +3298,7 @@ impl ViewerContextBundle {
         if let Some(pending) = self.folder_pane_open_pending.as_mut() {
             pending.cancel_with_diagnostic("context_retired");
         }
-        if let Some(holdover) = self.fs_holdover_tex.as_mut() {
+        if let Some(holdover) = self.fs_holdover_tex.as_deref_mut() {
             holdover.finish_navigation_diagnostic("context_retired");
         }
         for (key, pending) in &self.final_effect_pending {
@@ -3741,7 +3742,7 @@ impl App {
     pub(in crate::app) fn pause_mounted_background_work_keep_current_frame(&mut self) {
         self.retire_exclusive_view_for_owner_change("context_pause");
         self.grid_scroll.renew_session();
-        if let Some(holdover) = self.fs_holdover_tex.as_mut() {
+        if let Some(holdover) = self.fs_holdover_tex.as_deref_mut() {
             holdover.finish_navigation_diagnostic("context_parked");
         }
         for owner in ContextAsyncOwner::ALL {
@@ -5900,7 +5901,7 @@ impl App {
                 .retain_similar_preview_resource(None);
             bundle.fullscreen_navigator_interaction.invalidate();
             if matches!(
-                bundle.fs_holdover_tex,
+                bundle.fs_holdover_tex.as_deref(),
                 Some(crate::app::FsHoldover::FinalEffectSourceReload(_))
             ) {
                 bundle.fs_holdover_tex = None;
@@ -5943,7 +5944,7 @@ impl App {
                 .retain_similar_preview_resource(None);
             bundle.fullscreen_navigator_interaction.invalidate();
             if matches!(
-                bundle.fs_holdover_tex,
+                bundle.fs_holdover_tex.as_deref(),
                 Some(crate::app::FsHoldover::FinalEffectSourceReload(_))
             ) {
                 bundle.fs_holdover_tex = None;
@@ -5989,7 +5990,7 @@ impl App {
                 .retain_similar_preview_resource(None);
             bundle.fullscreen_navigator_interaction.invalidate();
             if matches!(
-                bundle.fs_holdover_tex,
+                bundle.fs_holdover_tex.as_deref(),
                 Some(crate::app::FsHoldover::FinalEffectSourceReload(_))
             ) {
                 bundle.fs_holdover_tex = None;
@@ -7836,7 +7837,7 @@ mod tests {
         app.current_folder_watch = Some(watch);
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        app.external_rescan_pending = Some(ExternalRescanPending {
+        app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
             proof: Some(FolderRescanProof {
                 baseline: None,
                 projection_key: 0,
@@ -7852,7 +7853,7 @@ mod tests {
             cancel: Arc::clone(&cancel),
             rx,
             restart_requested: true,
-        });
+        }));
         cancel
     }
 
@@ -8397,7 +8398,7 @@ mod tests {
             app.image_metas = vec![None; 2];
             app.visible_indices = vec![0, 1];
             app.fullscreen_idx = Some(1);
-            app.snapshot = Some(crate::snapshot::SnapshotState {
+            app.snapshot = Some(Box::new(crate::snapshot::SnapshotState {
                 page_edit_source: crate::snapshot::SnapshotPageEditSource::PhysicalPrefix,
                 items: Vec::new(),
                 membership: Default::default(),
@@ -8431,7 +8432,7 @@ mod tests {
                 list_view_image_metas: vec![None; 2],
                 list_view_page_identity_index: app.page_identity_index.clone(),
                 pre_snapshot_search_origin: None,
-            });
+            }));
             let main = app.pdf_render_epoch.snapshot();
             app.pdf_visible_promotion = pdf_promotion_for_test(&main, true);
             let sibling = ViewerContextBundle::empty();
@@ -9715,8 +9716,8 @@ mod tests {
             navigation_trace,
             Arc::clone(&cancel),
         );
-        app.folder_pane_open_pending = Some(pending);
-        app.fs_holdover_tex = Some(holdover);
+        app.folder_pane_open_pending = Some(Box::new(pending));
+        app.fs_holdover_tex = Some(Box::new(holdover));
 
         app.pause_mounted_background_work_keep_current_frame();
 
@@ -9867,14 +9868,16 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         let address = bookmark.address.clone();
         let rows = bookmark.items.clone();
-        bookmark.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-            crate::bookmark_browser::PendingMediaOpen {
-                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-                path: source.path().join("later.mp4"),
-                pts_secs: 0.0,
-                started_at: std::time::Instant::now(),
-                last_wait: None,
-            },
+        bookmark.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Media(
+                crate::bookmark_browser::PendingMediaOpen {
+                    request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                    path: source.path().join("later.mp4"),
+                    pts_secs: 0.0,
+                    started_at: std::time::Instant::now(),
+                    last_wait: None,
+                },
+            ),
         ));
         assert!(ContextAsyncOwner::BookmarkOpen.is_pending(ContextRef::mounted(&bookmark)));
         bookmark.pause_mounted_background_work_keep_current_frame();
@@ -10343,8 +10346,8 @@ mod tests {
         let mut bundle = ViewerContextBundle::empty();
         let (pending, holdover) =
             similar_trace_owners(0, pending_trace, navigation_trace, Arc::clone(&cancel));
-        bundle.folder_pane_open_pending = Some(pending);
-        bundle.fs_holdover_tex = Some(holdover);
+        bundle.folder_pane_open_pending = Some(Box::new(pending));
+        bundle.fs_holdover_tex = Some(Box::new(holdover));
 
         drop(bundle);
 

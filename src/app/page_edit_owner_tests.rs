@@ -40,10 +40,10 @@ fn install(app: &mut App, paths: &[PathBuf], layers: &[LocalAdjustmentLayers]) {
     for (idx, layers) in layers.iter().enumerate() {
         app.set_local_adjust_layers_for_idx_memory_only(idx, layers.clone());
     }
-    app.page_edit_snapshot = Some(page_edit_snapshot::PageEditSnapshot {
+    app.page_edit_snapshot = Some(Box::new(page_edit_snapshot::PageEditSnapshot {
         order: Arc::new(page_edit_snapshot::PageKeyOrder::from_items(&app.items).unwrap()),
         ..Default::default()
-    });
+    }));
 }
 
 fn pages(names: &[&str]) -> (AppTestEnv, Vec<PathBuf>) {

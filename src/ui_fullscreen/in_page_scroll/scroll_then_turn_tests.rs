@@ -155,15 +155,17 @@ fn terminal_failure_does_not_bypass_navigation_sequence_or_surface() {
         app.final_composite_cache.clear();
         app.fs_cache.insert(0, FsCacheEntry::Failed);
         app.fullscreen_page_layout.drawn_unit = None;
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: app.items_generation,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: app.items_generation,
+                },
             },
-        }));
+        )));
         assert!(app.fs_navigation_sequence_blocks_new_target());
         assert_eq!(
             app.fs_page_scroll_or_turn_key(ctx, true, InitialPress),

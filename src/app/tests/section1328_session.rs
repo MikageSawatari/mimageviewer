@@ -710,7 +710,7 @@ fn section1328_session_subfolder_large_mixed_zip_pdf_folder_returns() {
             // Direct GridVirtual PDF opens use the enumeration owner, not staged history.
             // lib tests have no PDF worker entry point; inject pages at that existing boundary.
             app.pdf_enumerate_pending
-                .as_mut()
+                .as_deref_mut()
                 .expect("direct PDF enumeration")
                 .2 = crate::pdf_loader::completed_enumerate_result_handle(
                 &paths[index],

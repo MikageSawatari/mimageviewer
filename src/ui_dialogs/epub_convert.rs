@@ -643,7 +643,7 @@ impl App {
             crate::app::FolderOpenOutcome::Loaded
         );
         if reopened
-            && let Some(pending) = self.pdf_enumerate_pending.as_mut()
+            && let Some(pending) = self.pdf_enumerate_pending.as_deref_mut()
             && crate::folder_tree::path_eq(&pending.0, &path)
             && pending.3.as_ref() == &owner
         {
@@ -917,7 +917,7 @@ mod tests {
         assert!(app.epub_convert.is_none());
         assert!(
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|pending| pending.0 == destination),
             "the real SaveDone handler accepted and opened the saved PDF"
         );
@@ -968,7 +968,7 @@ mod tests {
         );
         assert!(
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|pending| pending.0 == destination)
         );
         assert!(app.feedback_toasts_for_test.iter().any(|(text, kind)| {
@@ -1309,13 +1309,13 @@ mod tests {
         assert!(app.epub_convert.is_none());
         assert!(
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|pending| { pending.0 == source && pending.3.as_ref() == &owner })
         );
         assert!(app.fs_nav_after_pdf_enumerate.is_some());
         assert_eq!(app.fs_nav_locked_gen, Some(7));
         assert!(matches!(
-            &app.pdf_enumerate_pending.as_ref().unwrap().5,
+            &app.pdf_enumerate_pending.as_deref().unwrap().5,
             crate::app::PdfOpenPhase::ColdCandidate {
                 restore_intent: crate::app::StartupListIntent::PageContinuation,
                 ..
@@ -1356,12 +1356,12 @@ mod tests {
         assert!(app.epub_convert.is_none());
         assert!(
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|pending| pending.0 == pdf && pending.3.as_ref() == &owner)
         );
         assert!(app.fs_nav_after_pdf_enumerate.is_some());
         assert!(matches!(
-            &app.pdf_enumerate_pending.as_ref().unwrap().5,
+            &app.pdf_enumerate_pending.as_deref().unwrap().5,
             crate::app::PdfOpenPhase::ColdCandidate {
                 restore_intent: crate::app::StartupListIntent::PageContinuation,
                 ..

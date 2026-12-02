@@ -132,7 +132,7 @@ pub(in crate::app) struct ViewerTextureCaches<'a> {
     pub(in crate::app) continuous_page_transitions:
         &'a std::collections::HashMap<usize, ContinuousPageTransition>,
     pub(in crate::app) passthrough_rendition_cache: &'a PassthroughRenditionCache,
-    pub(in crate::app) fs_holdover_tex: &'a Option<FsHoldover>,
+    pub(in crate::app) fs_holdover_tex: &'a Option<Box<FsHoldover>>,
     pub(in crate::app) thumbnails: &'a [ThumbnailState],
     pub(in crate::app) thumb_adjust_tex: &'a std::collections::HashMap<usize, egui::TextureHandle>,
 }
@@ -263,7 +263,7 @@ impl ViewerTextureCaches<'_> {
         if indices.is_none() {
             let unit = self
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(|holdover| match holdover {
                     FsHoldover::FolderNavigation(unit, _) => unit.as_ref(),
                     FsHoldover::PresentationSwitch(unit) => Some(unit),
@@ -395,7 +395,7 @@ impl App {
             erase_preview_cache: &self.erase_preview_cache,
             analysis_overlay_texture: self.analysis_overlay_cache.as_ref().map(|entry| &entry.0),
             analysis_sv_texture: self.analysis_sv_cache.as_ref().map(|entry| &entry.3),
-            snapshot: self.snapshot.as_ref(),
+            snapshot: self.snapshot.as_deref(),
             composition_editor: &self.composition_editor,
             local_adjust_cache: &self.local_adjust_cache,
             conceal_cache: &self.conceal_cache,
@@ -759,7 +759,7 @@ mod tests {
         let b = app.build_window_context_for_test(27105, |owner| {
             owner.thumbnails = vec![loaded(saved.clone())];
             let root = PathBuf::from("C:/vram-accounting/snapshot");
-            owner.snapshot = Some(crate::snapshot::SnapshotState {
+            owner.snapshot = Some(Box::new(crate::snapshot::SnapshotState {
                 page_edit_source: crate::snapshot::SnapshotPageEditSource::PhysicalPrefix,
                 items: Vec::new(),
                 membership: Default::default(),
@@ -793,7 +793,7 @@ mod tests {
                 list_view_image_metas: Vec::new(),
                 list_view_page_identity_index: owner.page_identity_index.clone(),
                 pre_snapshot_search_origin: None,
-            });
+            }));
         });
         assert_eq!(app.vram_accounting_snapshot().total_texels, 16);
         app.with_viewer_context(b, |owner| {

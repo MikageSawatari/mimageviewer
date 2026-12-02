@@ -34,7 +34,7 @@ fn arm_bookmark(app: &mut App, path: &Path, id: u64) -> BookmarkOpenRequestOwner
             scroll_offset_y: 0.0,
         },
     });
-    app.bookmark_open_pending = Some(PendingBookmarkOpen::Book(PendingBookOpen {
+    app.bookmark_open_pending = Some(Box::new(PendingBookmarkOpen::Book(PendingBookOpen {
         request_id,
         bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.to_path_buf()).unwrap(),
         bookmark: crate::book_bookmarks::BookBookmark {
@@ -50,7 +50,7 @@ fn arm_bookmark(app: &mut App, path: &Path, id: u64) -> BookmarkOpenRequestOwner
         relative_page_provenance: None,
         started_at: Instant::now(),
         stage: PendingBookOpenStage::Resolving,
-    }));
+    })));
     BookmarkOpenRequestOwner {
         request_id,
         target,
@@ -287,7 +287,7 @@ fn section1853_bookmark_scan_timeout_exemption_requires_same_request_and_scan_st
         let owner = arm_bookmark(&mut app, &target, 853);
         let base = Instant::now();
         app.bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .unwrap()
             .book_mut()
             .unwrap()
@@ -508,7 +508,7 @@ fn section1853_detached_bookmark_resolver_worker_does_not_scan_or_block_main() {
     owner.detached_lease = Some(DetachedSessionLease { window_id: 185_304 });
     let bookmark = app
         .bookmark_open_pending
-        .as_ref()
+        .as_deref()
         .unwrap()
         .book()
         .unwrap()
@@ -554,7 +554,7 @@ fn section1853_bookmark_over_deadline_keeps_timeout_exemption_through_policy_res
     let owner = arm_bookmark(&mut app, &target, 853);
     let base = Instant::now();
     app.bookmark_open_pending
-        .as_mut()
+        .as_deref_mut()
         .unwrap()
         .book_mut()
         .unwrap()
@@ -567,7 +567,7 @@ fn section1853_bookmark_over_deadline_keeps_timeout_exemption_through_policy_res
     app.poll_bookmark_book_open_at(&egui::Context::default(), base + Duration::from_secs(46));
     assert_eq!(
         app.bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .map(PendingBookmarkOpen::request_id),
         Some(owner.request_id)
     );
@@ -591,7 +591,7 @@ fn arm_media_bookmark(
     if let Some(BookmarkViewState::Opening { target, .. }) = &mut app.bookmark_view_state {
         *target = owner.target.clone();
     }
-    app.bookmark_open_pending = Some(PendingBookmarkOpen::Media(
+    app.bookmark_open_pending = Some(Box::new(PendingBookmarkOpen::Media(
         crate::bookmark_browser::PendingMediaOpen {
             request_id: owner.request_id,
             path: path.to_path_buf(),
@@ -599,7 +599,7 @@ fn arm_media_bookmark(
             started_at,
             last_wait: None,
         },
-    ));
+    )));
     owner
 }
 
@@ -638,7 +638,12 @@ fn section1853_media_bookmark_scan_timeout_exemption_requires_same_request_and_s
             );
             assert_eq!(app.bookmark_open_pending.is_some(), mode == "scan");
             if mode == "scan" {
-                let media = app.bookmark_open_pending.as_ref().unwrap().media().unwrap();
+                let media = app
+                    .bookmark_open_pending
+                    .as_deref()
+                    .unwrap()
+                    .media()
+                    .unwrap();
                 assert_eq!(media.request_id, owner.request_id);
                 assert_eq!(media.started_at, base, "no per-poll time credit");
                 assert_eq!(media.last_wait, None);
@@ -690,7 +695,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
         app.poll_bookmark_media_open_at(&ctx, base + Duration::from_secs(elapsed));
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .media()
                 .unwrap()
@@ -709,7 +714,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
     assert_eq!(app.current_folder.as_deref(), Some(folder.as_path()));
     let credited = app
         .bookmark_open_pending
-        .as_ref()
+        .as_deref()
         .unwrap()
         .media()
         .unwrap()
@@ -718,7 +723,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
     app.poll_startup_open_path_resolve_at(&ctx, adopted_at + Duration::from_secs(1));
     assert_eq!(
         app.bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .unwrap()
             .media()
             .unwrap()
@@ -750,7 +755,7 @@ fn section1853_media_bookmark_scan_adoption_never_credits_another_request() {
     app.credit_startup_media_bookmark_scan_at(&request, base + Duration::from_secs(64));
     assert_eq!(
         app.bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .unwrap()
             .media()
             .unwrap()
@@ -779,7 +784,7 @@ fn section1853_media_bookmark_activation_hold_and_scan_credit_do_not_overlap() {
         app.credit_startup_media_bookmark_scan_at(&held, base + Duration::from_secs(64));
         let active_elapsed = (base + Duration::from_secs(64)).duration_since(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .media()
                 .unwrap()
@@ -796,7 +801,7 @@ fn section1853_book_bookmark_page_wait_starts_fresh_after_scan() {
     let owner = arm_bookmark(&mut app, &path, 1853);
     let base = Instant::now();
     app.bookmark_open_pending
-        .as_mut()
+        .as_deref_mut()
         .unwrap()
         .book_mut()
         .unwrap()
@@ -807,7 +812,12 @@ fn section1853_book_bookmark_page_wait_starts_fresh_after_scan() {
     let before = Instant::now();
     assert!(app.begin_bookmark_page_wait(&owner));
     let after = Instant::now();
-    let book = app.bookmark_open_pending.as_ref().unwrap().book().unwrap();
+    let book = app
+        .bookmark_open_pending
+        .as_deref()
+        .unwrap()
+        .book()
+        .unwrap();
     assert_eq!(
         book.started_at, base,
         "media credit must not change the book clock"

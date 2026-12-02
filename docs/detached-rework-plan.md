@@ -1458,6 +1458,30 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-02: viewer context の大きな Option 状態を Box に移す（§1.967 U4）
+
+対象は `folder_pane_open_pending`、`global_search_subfolder_restore`、`external_rescan_pending`、
+`favsearch_subfolder_restore`、`rating_view_pending`、`bookmark_open_pending`、
+`zip_enumerate_pending`、`pdf_enumerate_pending`、`page_edit_snapshot`、`adjustment_drag_session`、
+`adjustment_standard_drag_session`、`fs_holdover_tex`、`snapshot` の13個。
+App と `ViewerContextBundle` の同名フィールドを、インラインの `Option<T>` から
+`Option<Box<T>>` へ揃える保存場所だけの変更である。
+
+当初対象14個のうち `details_meta_pending` は実装時の調査で除外した。
+`App::advance_details_meta_target_plan` は走査計画が未完了の各フレームで状態を分解し、
+`Some(DetailsMetaPending { ... })` で組み直すため、毎フレームの Some 再構成経路は対象外とする
+実装指示に従い、App／bundle とも従来のインライン型を維持する。
+
+mount／park／swap／fork／取消／Drop、述語、viewport、入力経路の意味は変えない。
+`swap_field!` の交換は維持し、take 後に戻す経路では同じ Box を再挿入する。
+live fork の複製・直接 reader の移譲、materialized fork、snapshot の交換、VRAM 集計、
+ContextRef の参照型も従来の所有と値の意味を保つ。常時型の bundle フィールドは、
+mount の fresh empty での確保を避けるため対象外とし、対象 Option の fresh empty は None のままとする。
+
+独立設計レビュー担当（GPT-6.1 Sol / xhigh、セッション
+`01a23682-f798-75f3-8a0f-94d7ac907709`）は r1・r2 で、構造的変更であり症状パッチではないという判断に合意済み。
+設計担当 ClaudeCode Opus 5.5 も同意している。実装レビューの結果は後で設計担当が追記する。
+
 ### 2026-12-01: MangaJaNai の TensorRT エンジン (§1.948 段 2)
 
 - 共有の final AI の受付・実行材料を、モデルの snapshot から `MangaAdmitted` (モデルと独立したエンジンの snapshot の組) に広げる。

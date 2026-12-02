@@ -268,7 +268,7 @@ fn plain_folder_service_continuous_single_keeps_cold_metadata_bounded_to_admissi
 fn target_phase(app: &App) -> FsNavigationTargetPhase {
     let sequence = app
         .fs_holdover_tex
-        .as_ref()
+        .as_deref()
         .and_then(FsHoldover::navigation_sequence)
         .unwrap();
     let FsNavigationSequenceTarget::Display(target) = &sequence.target else {

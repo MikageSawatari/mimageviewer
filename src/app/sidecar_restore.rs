@@ -1840,9 +1840,13 @@ impl App {
             .as_deref()
             .is_some_and(|source| crate::folder_tree::path_eq(source, &continuation.source_path))
         {
-            if self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
-                crate::folder_tree::path_eq(&pending.0, &continuation.source_path)
-            }) {
+            if self
+                .pdf_enumerate_pending
+                .as_deref()
+                .is_some_and(|pending| {
+                    crate::folder_tree::path_eq(&pending.0, &continuation.source_path)
+                })
+            {
                 self.pdf_enumerate_pending = None;
             }
             if self.zip_enumerate_pending.as_ref().is_some_and(|pending| {
@@ -2738,13 +2742,15 @@ impl App {
                         "読書位置の準備に失敗しました。一覧を再読み込みしてください".into(),
                     );
                     state.common.discard_target();
-                    if self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
-                        state
-                            .common
-                            .source_path
-                            .as_deref()
-                            .is_some_and(|source| crate::folder_tree::path_eq(&pending.0, source))
-                    }) {
+                    if self
+                        .pdf_enumerate_pending
+                        .as_deref()
+                        .is_some_and(|pending| {
+                            state.common.source_path.as_deref().is_some_and(|source| {
+                                crate::folder_tree::path_eq(&pending.0, source)
+                            })
+                        })
+                    {
                         self.pdf_enumerate_pending = None;
                     }
                     if self.zip_enumerate_pending.as_ref().is_some_and(|pending| {
@@ -5077,7 +5083,7 @@ mod tests {
                     owner.capture_fs_nav_holdover(0);
                     assert!(owner.fs_nav_is_locked());
                     if warm_pdf {
-                        owner.pdf_enumerate_pending = Some((
+                        owner.pdf_enumerate_pending = Some(Box::new((
                             folder.clone(),
                             None,
                             crate::pdf_loader::completed_enumerate_result_handle(
@@ -5098,7 +5104,7 @@ mod tests {
                                 placeholder_count: 1,
                             },
                             crate::pdf_loader::LeasedEpubPath::try_new(folder.clone()).unwrap(),
-                        ));
+                        )));
                     }
                     (cancel, previous)
                 })
@@ -6253,14 +6259,16 @@ mod tests {
                 scroll_offset_y: 125.0,
             },
         });
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-            crate::bookmark_browser::PendingMediaOpen {
-                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-                path: media.clone(),
-                pts_secs: 42.0,
-                started_at: std::time::Instant::now(),
-                last_wait: None,
-            },
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Media(
+                crate::bookmark_browser::PendingMediaOpen {
+                    request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                    path: media.clone(),
+                    pts_secs: 42.0,
+                    started_at: std::time::Instant::now(),
+                    last_wait: None,
+                },
+            ),
         ));
         let main_rows = app.items.clone();
         let main_generation = app.items_generation;

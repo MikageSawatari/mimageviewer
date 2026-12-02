@@ -1119,7 +1119,7 @@ impl App {
     /// 1. **capture first**: 現在 visible_indices の path 一覧 + filter state を
     ///    local 変数に持つ (= state 上書きの前に確保)
     /// 2. **close search**: 検索系 mode を解除 (= Ctrl+F/S/G の query / active flag clear)
-    /// 3. **activate snapshot**: `self.snapshot = Some(SnapshotState { ... })`、
+    /// 3. **activate snapshot**: `self.snapshot = Some(Box::new(SnapshotState { ... }))`、
     ///    items / thumbnails / visible_indices / scroll_offset / selected を退避して
     ///    snapshot subset で置き換え
     /// Compose the external reader with a normal fixed snapshot at its ownership
@@ -1262,9 +1262,9 @@ impl App {
         if self.global_search.active || self.favsearch.active || self.tag_view.active {
             top_level_return = self.top_level_grid_view.return_to().cloned().or_else(|| {
                 let subfolder_restore = if self.global_search.active {
-                    self.global_search_subfolder_restore.clone()
+                    self.global_search_subfolder_restore.as_deref().cloned()
                 } else if self.favsearch.active {
-                    self.favsearch_subfolder_restore.clone()
+                    self.favsearch_subfolder_restore.as_deref().cloned()
                 } else {
                     self.tag_view_subfolder_restore.as_deref().cloned()
                 };
@@ -1378,7 +1378,7 @@ impl App {
         self.clear_tags_cache();
         self.mark_color_filter_scope_dirty();
 
-        self.snapshot = Some(SnapshotState {
+        self.snapshot = Some(Box::new(SnapshotState {
             page_edit_source: if source_had_exact_page_edits {
                 crate::snapshot::SnapshotPageEditSource::PreparedExact
             } else {
@@ -1410,7 +1410,7 @@ impl App {
             list_view_image_metas,
             list_view_page_identity_index: Default::default(),
             pre_snapshot_search_origin,
-        });
+        }));
         // The original shift owner is parked above; the extracted list has no Book scope.
         self.spread_shift.detach_book_scope_for_ordinary_list();
         self.top_level_grid_view.begin_with_origin(
@@ -1521,10 +1521,10 @@ impl App {
                     let subfolder_restore =
                         match self.snapshot_subfolder_restore_slot(snap, path.as_deref()) {
                             Some(SnapshotSubfolderRestoreSlot::FavSearch) => {
-                                self.favsearch_subfolder_restore.clone()
+                                self.favsearch_subfolder_restore.as_deref().cloned()
                             }
                             Some(SnapshotSubfolderRestoreSlot::GlobalSearch) => {
-                                self.global_search_subfolder_restore.clone()
+                                self.global_search_subfolder_restore.as_deref().cloned()
                             }
                             Some(SnapshotSubfolderRestoreSlot::Expansion) => {
                                 self.subfolder_expansion_restore_for_synthetic_path(path.as_deref())
@@ -1561,11 +1561,12 @@ impl App {
             let subfolder_restore =
                 match self.snapshot_subfolder_restore_slot(&snap, path.as_deref()) {
                     Some(SnapshotSubfolderRestoreSlot::FavSearch) => {
-                        self.favsearch_subfolder_restore.take()
+                        self.favsearch_subfolder_restore.take().map(|state| *state)
                     }
-                    Some(SnapshotSubfolderRestoreSlot::GlobalSearch) => {
-                        self.global_search_subfolder_restore.take()
-                    }
+                    Some(SnapshotSubfolderRestoreSlot::GlobalSearch) => self
+                        .global_search_subfolder_restore
+                        .take()
+                        .map(|state| *state),
                     Some(SnapshotSubfolderRestoreSlot::Expansion) => {
                         self.take_subfolder_expansion_restore_for_synthetic_path(path.as_deref())
                     }
@@ -1691,11 +1692,12 @@ impl App {
             if let Some(restore_to) = snap.pre_snapshot_search_origin.clone() {
                 let subfolder_restore = match snap.source_label {
                     SnapshotSourceLabel::FavSearch { .. } => {
-                        self.favsearch_subfolder_restore.take()
+                        self.favsearch_subfolder_restore.take().map(|state| *state)
                     }
-                    SnapshotSourceLabel::GlobalSearch { .. } => {
-                        self.global_search_subfolder_restore.take()
-                    }
+                    SnapshotSourceLabel::GlobalSearch { .. } => self
+                        .global_search_subfolder_restore
+                        .take()
+                        .map(|state| *state),
                     _ => None,
                 }
                 .or_else(|| {

@@ -4102,7 +4102,7 @@ impl App {
                         collection_navigation_continuation: None,
                     },
                 );
-                self.pdf_enumerate_pending = Some((
+                self.pdf_enumerate_pending = Some(Box::new((
                     path,
                     password,
                     handle,
@@ -4112,7 +4112,7 @@ impl App {
                         placeholder_count: page_count,
                     },
                     source.logical_source.clone(),
-                ));
+                )));
                 hydration
             }
             SmartPhysicalReady::PdfWarm {
@@ -4158,7 +4158,7 @@ impl App {
                         collection_navigation_continuation: None,
                     },
                 );
-                self.pdf_enumerate_pending = Some((
+                self.pdf_enumerate_pending = Some(Box::new((
                     path,
                     password,
                     handle,
@@ -4168,7 +4168,7 @@ impl App {
                         placeholder_count: page_count,
                     },
                     source.logical_source.clone(),
-                ));
+                )));
                 hydration
             }
             SmartPhysicalReady::ZipPrepared(prepared) => self.install_prepared_zip_grid(

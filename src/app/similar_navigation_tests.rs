@@ -119,7 +119,7 @@ fn control_required_scan(app: &mut App) -> (ControlledScanSender, Arc<AtomicBool
 
     let (tx, rx) = controlled_scan_channel(app);
     let cancel = Arc::new(AtomicBool::new(false));
-    app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+    app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
         started_at: std::time::Instant::now(),
         navigation: None,
         epub_restore: None,
@@ -127,7 +127,7 @@ fn control_required_scan(app: &mut App) -> (ControlledScanSender, Arc<AtomicBool
         cancel: Arc::clone(&cancel),
         rx,
         purpose: pending.purpose,
-    });
+    }));
     (tx, cancel)
 }
 
@@ -150,13 +150,15 @@ fn install_navigation_sequence_with_purpose(
     target: FsNavigationSequenceTarget,
     purpose: FsNavigationPurpose,
 ) {
-    app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-        previous: None,
-        chrome: FsNavigationChromeContinuation::None,
-        purpose,
-        opened_at: std::time::Instant::now(),
-        target,
-    }));
+    app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+        FsNavigationSequence {
+            previous: None,
+            chrome: FsNavigationChromeContinuation::None,
+            purpose,
+            opened_at: std::time::Instant::now(),
+            target,
+        },
+    )));
 }
 
 fn install_navigation_sequence(app: &mut App, target: FsNavigationSequenceTarget) {
@@ -611,7 +613,7 @@ fn book_relation_move_button_reaches_the_exact_physical_target() {
     let (tx, _) = control_required_scan(&mut app);
     assert!(matches!(
         app.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| &sequence.purpose),
         Some(FsNavigationPurpose::Ordinary)
@@ -634,7 +636,7 @@ fn book_relation_move_button_reaches_the_exact_physical_target() {
     assert!(app.bind_fs_navigation_sequence_to_current_target());
     let sequence = app
         .fs_holdover_tex
-        .as_ref()
+        .as_deref()
         .and_then(FsHoldover::navigation_sequence)
         .expect("the actual button route owns the destination presentation");
     assert!(matches!(
@@ -730,7 +732,7 @@ fn embedded_similar_move_update_pump_materializes_controlled_physical_scan() {
         matches!(opened, GridItem::Image(path) if crate::folder_tree::path_eq(path, &requested))
     );
     assert!(matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::NavigationSequence(_))
     ));
 }
@@ -834,7 +836,7 @@ fn embedded_similar_move_update_pump_leaves_non_required_scan_for_normal_tail() 
     install_embedded_update_scene(&mut app, &ctx, std::slice::from_ref(&origin));
     let (pane_tx, pane_rx) = controlled_scan_channel(&app);
     let pane_cancel = Arc::new(AtomicBool::new(false));
-    app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+    app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
         started_at: std::time::Instant::now(),
         navigation: None,
         epub_restore: None,
@@ -842,7 +844,7 @@ fn embedded_similar_move_update_pump_leaves_non_required_scan_for_normal_tail() 
         cancel: Arc::clone(&pane_cancel),
         rx: pane_rx,
         purpose: FolderOpenScanPurpose::PaneNavigation,
-    });
+    }));
     pane_tx.send(Ok(image_scan(&[]))).unwrap();
 
     let _ = run_root_app_update(
@@ -886,7 +888,7 @@ fn embedded_similar_move_update_pump_does_not_consume_a_passive_context_scan() {
     let sibling_folder_for_context = sibling_folder.clone();
     let sibling_page_for_context = sibling_page.clone();
     let sibling = app.push_window_context_for_test(&ctx, 9901, move |context| {
-        context.folder_pane_open_pending = Some(FolderPaneOpenPending {
+        context.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
             started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
@@ -898,7 +900,7 @@ fn embedded_similar_move_update_pump_does_not_consume_a_passive_context_scan() {
                 history_trigger: HistoryTrigger::UserChosen,
                 navigation_purpose: FsNavigationPurpose::Ordinary,
             },
-        });
+        }));
     });
     sibling_tx
         .send(Ok(image_scan(std::slice::from_ref(&sibling_page))))
@@ -1002,7 +1004,7 @@ fn physical_similar_move_waits_for_scan_then_opens_only_the_requested_leaf() {
         "viewer-internal move keeps panel lock"
     );
     assert!(matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::NavigationSequence(_))
     ));
     assert!(
@@ -1011,7 +1013,7 @@ fn physical_similar_move_waits_for_scan_then_opens_only_the_requested_leaf() {
     );
     assert_eq!(
         app.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| sequence.purpose.diagnostic_trace())
             .map(|trace| trace.id),
@@ -1021,7 +1023,7 @@ fn physical_similar_move_waits_for_scan_then_opens_only_the_requested_leaf() {
     let presented_pages = {
         let sequence = app
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             .expect("successful scan keeps the typed presentation owner");
         let FsNavigationSequenceTarget::Display(target) = &mut sequence.target else {
@@ -1075,7 +1077,7 @@ fn failed_physical_scan_keeps_existing_snapshot_page_and_panel_but_retires_old_d
     app.finish_page_identity_preparation_for_test();
     app.capture_fs_nav_holdover(0);
     assert!(matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::FolderNavigation(
             None,
             crate::app::FsFolderNavigationOrigin::Ordinary
@@ -1270,7 +1272,7 @@ fn detached_required_scan_failure_without_a_page_exits_the_password_wait_owner()
         "controlled detached failure",
     )))
     .unwrap();
-    app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+    app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
         started_at: std::time::Instant::now(),
         navigation: None,
         epub_restore: None,
@@ -1282,7 +1284,7 @@ fn detached_required_scan_failure_without_a_page_exits_the_password_wait_owner()
             target: SnapshotTarget::Fs(folder.join("missing.jpg")),
             history_trigger: HistoryTrigger::UserChosen,
         },
-    });
+    }));
 
     assert!(matches!(
         app.poll_detached_physical_folder_open(&ctx),
@@ -1305,7 +1307,7 @@ fn disconnected_required_scan_uses_the_same_terminal_failure_boundary() {
     install_awaiting_password_sequence(&mut app);
     let (tx, rx) = mpsc::channel::<FolderOpenScanResult>();
     drop(tx);
-    app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+    app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
         started_at: std::time::Instant::now(),
         navigation: None,
         epub_restore: None,
@@ -1317,7 +1319,7 @@ fn disconnected_required_scan_uses_the_same_terminal_failure_boundary() {
             target: SnapshotTarget::Fs(app.tmp.path().join("worker-disconnected/p.jpg")),
             history_trigger: HistoryTrigger::UserChosen,
         },
-    });
+    }));
 
     assert!(app.poll_folder_pane_open(&ctx).is_none());
     assert!(app.folder_pane_open_pending.is_none());
@@ -1360,7 +1362,7 @@ fn page_handler_supersedes_a_pending_required_scan_and_preserves_panel_lock() {
     assert_eq!(app.fullscreen_idx, Some(1));
     assert!(app.fs_info_panel.locked);
     assert!(!matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::FolderNavigation(_, _))
     ));
 }
@@ -1617,7 +1619,7 @@ fn similar_move_p2_target_aware_open_preserves_the_new_display_trace() {
     assert_eq!(app.fullscreen_idx, Some(1));
     assert_eq!(
         app.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| sequence.purpose.diagnostic_trace())
             .map(|trace| trace.id),
@@ -1670,7 +1672,7 @@ fn similar_move_p2_folder_items_setup_survives_the_reopen_accept_boundary() {
 
     assert_eq!(
         app.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| sequence.purpose.diagnostic_trace())
             .map(|trace| trace.id),
@@ -1905,20 +1907,20 @@ fn presentation_switch_exposes_and_expires_its_asset_without_overwriting_navigat
     app.fs_info_panel.locked = true;
     app.capture_fs_nav_holdover(0);
     assert!(matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::FolderNavigation(Some(_), _))
     ));
     app.settings.video_in_window_mode = true;
     app.toggle_still_window_mode();
     assert!(matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::FolderNavigation(Some(_), _))
     ));
     app.still_fullscreen_viewport_enter_suppress_until =
         Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
     assert!(!app.still_fullscreen_viewport_enter_suppressed());
     assert!(matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::FolderNavigation(Some(_), _))
     ));
 }

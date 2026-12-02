@@ -69,7 +69,7 @@ fn seed_ready_page_edit(
             ))))
             .is_ok()
     );
-    app.page_edit_snapshot = Some(snapshot);
+    app.page_edit_snapshot = Some(Box::new(snapshot));
     app.page_edit_reconcile_pending = Some(page_edit_snapshot::ReconcileStatus::Running(
         page_edit_snapshot::ReconcilePending {
             context_id: app.virtual_list_context_id(),

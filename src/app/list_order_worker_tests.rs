@@ -376,7 +376,7 @@ fn list_order_owner_survives_recapture_and_drawable_release_until_terminal_finis
     );
     assert!(app.fs_nav_holdover_for_draw().is_none());
     assert!(matches!(
-        app.fs_holdover_tex,
+        app.fs_holdover_tex.as_deref(),
         Some(FsHoldover::FolderNavigation(
             None,
             FsFolderNavigationOrigin::ListOrder
@@ -425,7 +425,7 @@ fn list_order_terminal_rendition_failure_admits_ctrl_sibling_and_common_targets(
             // The production resolver must end the lock while retaining its old pixels.
             let generation = app.items_generation;
             app.fs_holdover_tex
-                .as_mut()
+                .as_deref_mut()
                 .unwrap()
                 .navigation_sequence_mut()
                 .unwrap()
@@ -441,7 +441,7 @@ fn list_order_terminal_rendition_failure_admits_ctrl_sibling_and_common_targets(
             app.poll_fs_nav_lock(&ctx);
             let owner = app
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .expect("failure keeps the display owner");
             assert_eq!(
                 owner.folder_navigation_origin(),
@@ -469,7 +469,7 @@ fn list_order_terminal_rendition_failure_admits_ctrl_sibling_and_common_targets(
                     app.capture_fs_nav_holdover(0);
                     assert_eq!(
                         app.fs_holdover_tex
-                            .as_ref()
+                            .as_deref()
                             .unwrap()
                             .folder_navigation_origin(),
                         FsFolderNavigationOrigin::Ordinary

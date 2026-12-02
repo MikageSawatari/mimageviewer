@@ -807,7 +807,7 @@ fn realmachine50_forwarded_warm_pdf_keeps_main_origin_without_delaying_cached_ro
         if crate::path_key::eq_keep_drive(pdf_path, &pdf)))
     );
     assert!(matches!(
-        &env.pdf_enumerate_pending.as_ref().unwrap().5,
+        &env.pdf_enumerate_pending.as_deref().unwrap().5,
         PdfOpenPhase::CommittedVerification {
             placeholder_count: 2
         }
@@ -859,7 +859,9 @@ fn section1335_warm_pdf_verification_does_not_reinterpret_original_presentation_
         env.finish_page_identity_preparation_for_test();
         assert_eq!(env.items.len(), 2);
         assert!(matches!(
-            env.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+            env.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
             Some(PdfOpenPhase::CommittedVerification {
                 placeholder_count: 2
             })
@@ -870,7 +872,7 @@ fn section1335_warm_pdf_verification_does_not_reinterpret_original_presentation_
             assert_physical(&env, &parent, None);
         }
         let adopted = env.settings.startup_list_restore.clone();
-        env.pdf_enumerate_pending.as_mut().unwrap().2 =
+        env.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -1423,7 +1425,7 @@ fn section1335_tray_direct_book_close_retires_pending_required_page_navigation()
     assert!(env.fullscreen_idx.is_some());
     assert!(
         env.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some()
     );
@@ -1436,7 +1438,7 @@ fn section1335_tray_direct_book_close_retires_pending_required_page_navigation()
     assert!(!env.fs_info_panel.locked);
     assert!(
         env.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_none()
     );

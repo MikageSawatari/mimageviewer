@@ -905,7 +905,7 @@ impl App {
                         self.test_script_record_folder_load_owner(
                             &super::StartupListIntent::ExplicitList,
                         );
-                        Phase::ParentScan(pending)
+                        Phase::ParentScan(*pending)
                     }
                     None => op.failed("親のフォルダの読取を開始できませんでした。".into()),
                 };

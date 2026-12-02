@@ -390,7 +390,7 @@ mod tests {
             .folder_pane_open_pending
             .take()
             .expect("physical jump scan");
-        complete_physical_jump_request(app, pending, destination);
+        complete_physical_jump_request(app, *pending, destination);
     }
 
     fn complete_physical_jump_request(
@@ -517,7 +517,7 @@ mod tests {
                     app.main_list_navigation_is_current(pending.navigation.as_ref().unwrap()),
                     !new_query
                 );
-                complete_physical_jump_request(&mut app, pending, &destination);
+                complete_physical_jump_request(&mut app, *pending, &destination);
                 if new_query {
                     assert_search_active(&app, kind);
                     assert_eq!(app.items.len(), 1);

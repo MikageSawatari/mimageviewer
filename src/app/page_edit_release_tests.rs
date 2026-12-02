@@ -68,10 +68,10 @@ fn pages() -> (AppTestEnv, Vec<PathBuf>) {
     for (idx, name) in ["a", "b"].into_iter().enumerate() {
         app.set_local_adjust_layers_for_idx_memory_only(idx, document(name));
     }
-    app.page_edit_snapshot = Some(page_edit_snapshot::PageEditSnapshot {
+    app.page_edit_snapshot = Some(Box::new(page_edit_snapshot::PageEditSnapshot {
         order: Arc::new(page_edit_snapshot::PageKeyOrder::from_items(&app.items).unwrap()),
         ..Default::default()
-    });
+    }));
     for (idx, name) in ["a", "b"].into_iter().enumerate() {
         let target = app.page_adjustment_target_for_idx(idx).unwrap();
         app.set_local_adjust_layers_for_target(&target, document(name));

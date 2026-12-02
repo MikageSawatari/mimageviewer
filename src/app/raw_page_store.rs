@@ -2298,7 +2298,7 @@ pub(crate) mod tests {
                     );
                 } else {
                     assert_eq!(
-                        app.fs_holdover_tex.as_ref().unwrap().primary_texture_id(),
+                        app.fs_holdover_tex.as_deref().unwrap().primary_texture_id(),
                         presented.unwrap()
                     );
                 }

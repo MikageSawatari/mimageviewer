@@ -34537,7 +34537,7 @@ mod grid_reclick_open_tests {
             );
             let app = &mut harness.state_mut().app;
             let (_, rx) = std::sync::mpsc::channel();
-            app.rating_view_pending = Some(crate::rating_view::RatingViewPending {
+            app.rating_view_pending = Some(Box::new(crate::rating_view::RatingViewPending {
                 stars: 3,
                 sequence: 1,
                 source_generation: app.items_generation,
@@ -34552,7 +34552,7 @@ mod grid_reclick_open_tests {
                 navigation: None,
                 cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 rx,
-            });
+            }));
             if secondary {
                 let center = cell_rect(1).center();
                 harness.hover_at(center);

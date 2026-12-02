@@ -5273,13 +5273,14 @@ impl App {
         if in_window {
             self.still_fullscreen_viewport_enter_suppress_until = None;
         } else {
-            if self.fs_holdover_tex.as_ref().is_none_or(|holdover| {
+            if self.fs_holdover_tex.as_deref().is_none_or(|holdover| {
                 !holdover.continues_viewer_during_content_teardown()
                     && holdover.navigation_sequence().is_none()
             }) && let Some(fs_idx) = self.fullscreen_idx
                 && let Some(unit) = self.capture_fs_display_unit(fs_idx)
             {
-                self.fs_holdover_tex = Some(crate::app::FsHoldover::PresentationSwitch(unit));
+                self.fs_holdover_tex =
+                    Some(Box::new(crate::app::FsHoldover::PresentationSwitch(unit)));
             }
             self.still_fullscreen_viewport_enter_suppress_until =
                 Some(now + std::time::Duration::from_millis(260));

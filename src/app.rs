@@ -17130,7 +17130,7 @@ pub struct App {
         Option<Box<folder_manual_order::FolderOrderResetConfirmation>>,
     /// 実フォルダ open の worker scan 待ち ([`FolderPaneOpenPending`])。
     /// folder pane と detached image open のどちらも bundle ownership で保持する。
-    folder_pane_open_pending: Option<FolderPaneOpenPending>,
+    folder_pane_open_pending: Option<Box<FolderPaneOpenPending>>,
     /// Main-list owned resolution; never exchanged with a viewer bundle.
     drive_jump_pending: Option<Box<drive_jump::DriveJumpPending>>,
     #[cfg(test)]
@@ -17590,7 +17590,7 @@ pub struct App {
     // ── Ctrl+G グローバルメタ検索 UI 状態 (docs §10.3) ──────────────
     pub(crate) global_search: crate::global_search_ui::GlobalSearchState,
     pub(crate) global_search_subfolder_restore:
-        Option<subfolder_expansion::SubfolderExpansionRestoreState>,
+        Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
 
     // ── Ctrl+T タグビュー UI 状態 ─────────────────────────────────
     pub(crate) tag_view: crate::tag_view::TagViewState,
@@ -17763,7 +17763,7 @@ pub struct App {
     pub(crate) pending_reload: bool,
     /// 現在表示中の実フォルダを監視し、外部変更や Shell 標準メニュー操作を
     /// 外部変更の確認に使う、走らせ中のフォルダー再走査 (UI スレッドで走らせない)。
-    pub(crate) external_rescan_pending: Option<ExternalRescanPending>,
+    pub(crate) external_rescan_pending: Option<Box<ExternalRescanPending>>,
     /// debounce 後に `check_external_folder_changes` へ流す。
     pub(crate) current_folder_watch: Option<CurrentFolderWatch>,
     /// watcher 起動に失敗したフォルダ。毎フレーム同じ失敗ログを出さないため、
@@ -18128,7 +18128,7 @@ pub struct App {
     /// `poll_favsearch` で受信 → `start_loading_items` を呼ぶ。
     pub(crate) favsearch_pending: Option<FavSearchPending>,
     pub(crate) favsearch_subfolder_restore:
-        Option<subfolder_expansion::SubfolderExpansionRestoreState>,
+        Option<Box<subfolder_expansion::SubfolderExpansionRestoreState>>,
     /// 非同期実行中のタグビュー検索 (Ctrl+T)。
     pub(crate) tag_view_pending: Option<crate::tag_view::TagViewPending>,
     /// フルスクリーン画像の AI/EXIF/XMP メタデータを非同期読み込み中。
@@ -18528,7 +18528,7 @@ pub struct App {
     pub(crate) rating_view_rows: Vec<crate::rating_view::RatingViewRow>,
     /// rating_view_rows がどの星の build 完了結果か。空の正規結果と未ロードを区別する。
     pub(crate) rating_view_rows_stars: Option<u8>,
-    pub(crate) rating_view_pending: Option<crate::rating_view::RatingViewPending>,
+    pub(crate) rating_view_pending: Option<Box<crate::rating_view::RatingViewPending>>,
     pub(crate) rating_view_request_sequence: u64,
     pub(crate) rating_view_accepted_write_generation: u64,
     pub(crate) rating_view_skipped: usize,
@@ -18553,7 +18553,7 @@ pub struct App {
     /// Main-grid convertible archive opens carry this request identity through probe/conversion.
     /// It is also advanced when the current request is cancelled, making late completions stale.
     pub(crate) detached_grid_archive_open_request_seq: u64,
-    pub(crate) bookmark_open_pending: Option<crate::bookmark_browser::PendingBookmarkOpen>,
+    pub(crate) bookmark_open_pending: Option<Box<crate::bookmark_browser::PendingBookmarkOpen>>,
     /// ブックマークから既存 items の relative page を開く1回だけの loader trust root。
     /// `open_fullscreen` が同期的に fs / metadata worker へ snapshot した直後に破棄する。
     bookmark_relative_page_open_once:
@@ -18960,7 +18960,7 @@ pub struct App {
     /// grid は「読み込み中…」を表示する。BS / Ctrl+↑↓ はこのタイミングで発火しても
     /// `load_folder` に入って pending を Drop するだけなので、worker は cancel を見て
     /// harmless に抜ける (Drop の自動 cancel と同じ構造)。
-    pub(crate) zip_enumerate_pending: Option<ZipEnumeratePending>,
+    pub(crate) zip_enumerate_pending: Option<Box<ZipEnumeratePending>>,
 
     /// ネスト ZIP ツリーナビ状態 (v1.3.0、`docs/nested-zip-tree-plan.md`)。
     /// ZIP を開いている間だけ `Some`。`finalize_zip_enumerate` がツリー構築後に設定し、
@@ -19087,7 +19087,7 @@ pub struct App {
     ///
     /// `handle` を drop (新しい pending への置き換え含む) すると `PdfEnumerateHandle::Drop`
     /// が自動的に cancel を立て、pool dispatcher が pop 時に IPC 前で古いジョブを捨てる。
-    pub(crate) pdf_enumerate_pending: Option<PdfEnumeratePending>,
+    pub(crate) pdf_enumerate_pending: Option<Box<PdfEnumeratePending>>,
     /// Ctrl+↑↓ フォルダナビで非同期 PDF / ZIP に着地したときに保存する deferred reopen 状態。
     /// `poll_pdf_enumerate` / `poll_zip_enumerate` が items を埋めたあとで fullscreen を
     /// 開き直すために使う (poll 側でフラグを take して先頭/末尾画像を open_fullscreen する)。
@@ -19409,7 +19409,7 @@ pub struct App {
     pub(crate) mask_pages: std::collections::HashSet<usize>,
     /// Exact-key owner for the prepared cross-folder page-edit generation. The idx maps above
     /// and below are projections of this snapshot only while it is present.
-    pub(crate) page_edit_snapshot: Option<page_edit_snapshot::PageEditSnapshot>,
+    pub(crate) page_edit_snapshot: Option<Box<page_edit_snapshot::PageEditSnapshot>>,
     page_edit_reconcile_pending: Option<page_edit_snapshot::ReconcileStatus>,
     /// 現フォルダでテキスト注釈 (comic) を持つページの item_idx 集合 (サムネイル「文」
     /// バッジ描画用)。フォルダロード時に comic_db.load_comic_keys から一括取得し、
@@ -19836,9 +19836,9 @@ pub struct App {
     /// 中身は「ドラッグ開始時の `adjustment_page_params[fs_idx]`」のスナップショット。
     /// ドラッグ中は DB 書き込みをスキップし in-memory のみ更新、ドラッグ終了時に
     /// 一括で `set_page_params` を呼んで永続化 + Undo エントリを 1 件積む。
-    pub(crate) adjustment_drag_session: Option<AdjustmentDragSession>,
+    pub(crate) adjustment_drag_session: Option<Box<AdjustmentDragSession>>,
     /// 標準スコープのドラッグセッション。書き込み先はドラッグ開始時に固定する。
-    pub(crate) adjustment_standard_drag_session: Option<AdjustmentStandardDragSession>,
+    pub(crate) adjustment_standard_drag_session: Option<Box<AdjustmentStandardDragSession>>,
     /// タグ操作の保留 Undo 集計バッファ。`request_tag_*_for_selection` が tx_id を発行し
     /// `PendingTagUndo` を入れ、`poll_tag_write_results` が worker 結果 1 件ごとに
     /// `TagChange` を accumulate する。完了時に「tags.db の before/after」で構築した
@@ -20220,7 +20220,7 @@ pub struct App {
     /// 旧表示を保持する単一 typed state。folder navigation / final-effect source reload とも
     /// 単ページ / 見開き全体を 1 unit として持ち、variant ごとに解放条件を分離する。
     /// legacy 名は context bundle の機械的な差分を抑えるため維持している。
-    pub(crate) fs_holdover_tex: Option<FsHoldover>,
+    pub(crate) fs_holdover_tex: Option<Box<FsHoldover>>,
 
     /// PDF/ZIP listing's first-page correspondence. Matching pool requests carry
     /// it to the worker, which copies the persisted row before Finalized.
@@ -20598,7 +20598,7 @@ pub struct App {
     /// - fullscreen Ctrl+↑↓ は snapshot 内 entry を巡回
     ///
     /// 永続化しない (= app 再起動で消える)。
-    pub(crate) snapshot: Option<crate::snapshot::SnapshotState>,
+    pub(crate) snapshot: Option<Box<crate::snapshot::SnapshotState>>,
 
     /// 次に発行する `SnapshotState::generation_id` の seed。
     /// snapshot ON 毎に increment して、pending folder nav が古い generation の結果を
@@ -20860,7 +20860,7 @@ impl App {
             || self.bookmark_open_pending.is_some()
             || self
                 .pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|p| matches!(p.5, PdfOpenPhase::ColdCandidate { .. }))
     }
 
@@ -29128,7 +29128,7 @@ impl App {
         {
             return;
         }
-        self.external_rescan_pending = Some(ExternalRescanPending {
+        self.external_rescan_pending = Some(Box::new(ExternalRescanPending {
             proof: Some(FolderRescanProof {
                 baseline,
                 projection_key,
@@ -29144,7 +29144,7 @@ impl App {
             cancel,
             rx,
             restart_requested: false,
-        });
+        }));
     }
 
     /// 走査結果を、**要求を出した viewer context** へ適用する。
@@ -29184,7 +29184,7 @@ impl App {
             scan_options,
             restart_requested,
             ..
-        } = pending;
+        } = *pending;
 
         if self.edit_request_owner_context() == owner_context_id
             && self.defer_book_append_observation(&folder, owner_context_id)
@@ -33238,10 +33238,13 @@ impl App {
                     let _span = CloseNavSpan::new(CloseNavStage::RetireClassification);
                     self.top_level_grid_view.set_open_path_classification(None);
                 }
-                let retire_cold = self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
-                    matches!(pending.5, PdfOpenPhase::ColdCandidate { .. })
-                        && !crate::folder_tree::path_eq(&pending.0, path)
-                });
+                let retire_cold = self
+                    .pdf_enumerate_pending
+                    .as_deref()
+                    .is_some_and(|pending| {
+                        matches!(pending.5, PdfOpenPhase::ColdCandidate { .. })
+                            && !crate::folder_tree::path_eq(&pending.0, path)
+                    });
                 if retire_cold {
                     let _span = CloseNavSpan::new(CloseNavStage::RetireColdDocument);
                     self.retire_direct_document_open_for_history_admission();
@@ -33832,7 +33835,7 @@ impl App {
             }
             self.clear_pending_folder_nav_steps();
             if matches!(
-                self.fs_holdover_tex.as_ref(),
+                self.fs_holdover_tex.as_deref(),
                 Some(FsHoldover::FolderNavigation(_, _) | FsHoldover::NavigationSequence(_))
             ) {
                 self.finish_fs_navigation_sequence(FsNavigationSequenceFinish::Superseded);
@@ -36401,7 +36404,7 @@ impl App {
         // 検索モードに入る際、現在のフォルダを保存して戻れるようにする
         if let Some(origin) = transferred_origin {
             self.favsearch.saved_folder = origin.restore.legacy_path().or(fallback_origin);
-            self.favsearch_subfolder_restore = origin.restore.subfolder_restore();
+            self.favsearch_subfolder_restore = origin.restore.subfolder_restore().map(Box::new);
         } else if self.favsearch.saved_folder.is_none() {
             self.favsearch.saved_folder = fallback_origin;
             self.favsearch_subfolder_restore = None;
@@ -36593,7 +36596,7 @@ impl App {
             || {
                 (
                     self.favsearch.saved_folder.clone(),
-                    self.favsearch_subfolder_restore.clone(),
+                    self.favsearch_subfolder_restore.as_deref().cloned(),
                 )
             },
         )
@@ -36619,7 +36622,7 @@ impl App {
             pending.cancel.store(true, Ordering::Relaxed);
         }
         let path = self.favsearch.saved_folder.take();
-        let subfolder_restore = self.favsearch_subfolder_restore.take();
+        let subfolder_restore = self.favsearch_subfolder_restore.take().map(|state| *state);
         let canonical = self.top_level_grid_view.take_return_origin();
         canonical.unwrap_or_else(|| top_level_grid_view::TopLevelGridOrigin {
             restore: self
@@ -37517,7 +37520,7 @@ impl App {
         if let Some(restore_state) =
             self.take_subfolder_expansion_restore_for_synthetic_path(saved_folder.as_deref())
         {
-            self.favsearch_subfolder_restore = Some(restore_state);
+            self.favsearch_subfolder_restore = Some(Box::new(restore_state));
         }
         self.start_loading_extracted_items(
             book_materialization::ExtractedSurface::Search(
@@ -38540,19 +38543,23 @@ impl App {
         {
             return Some(MainListRequestKind::Native(MainListRequestOwner::Physical));
         }
-        if self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
-            matches!(&pending.5, PdfOpenPhase::ColdCandidate { .. })
-                && pending
-                    .4
-                    .as_ref()
-                    .and_then(|restore| restore.adoption.as_ref())
-                    .is_some_and(|adoption| {
-                        matches!(
-                            &adoption.navigation.source_proof,
-                            MainListSourceProof::Snapshot(_)
-                        )
-                    })
-        }) {
+        if self
+            .pdf_enumerate_pending
+            .as_deref()
+            .is_some_and(|pending| {
+                matches!(&pending.5, PdfOpenPhase::ColdCandidate { .. })
+                    && pending
+                        .4
+                        .as_ref()
+                        .and_then(|restore| restore.adoption.as_ref())
+                        .is_some_and(|adoption| {
+                            matches!(
+                                &adoption.navigation.source_proof,
+                                MainListSourceProof::Snapshot(_)
+                            )
+                        })
+            })
+        {
             return Some(MainListRequestKind::DirectDocument);
         }
         None
@@ -39126,7 +39133,7 @@ impl App {
         path: &Path,
         effects: &GridVirtualOpenEffects,
     ) -> bool {
-        let Some(pending) = self.pdf_enumerate_pending.as_mut() else {
+        let Some(pending) = self.pdf_enumerate_pending.as_deref_mut() else {
             return false;
         };
         if !crate::folder_tree::path_eq(&pending.0, path)
@@ -41728,7 +41735,7 @@ impl App {
         );
         pending.navigation = navigation;
         pending.rating_adoption = adoption_intent;
-        self.rating_view_pending = Some(pending);
+        self.rating_view_pending = Some(Box::new(pending));
     }
 
     fn apply_rating_view_result(&mut self, result: crate::rating_view::RatingViewBuildResult) {
@@ -42507,14 +42514,14 @@ impl App {
             return;
         }
 
-        self.zip_enumerate_pending = Some(ZipEnumeratePending {
+        self.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
             zip_path,
             input_seq,
             cancel,
             rx,
 
             presentation,
-        });
+        }));
     }
 
     /// `zip_enumerate_pending` の結果を毎フレーム polling する。
@@ -44448,7 +44455,7 @@ impl App {
                         .pdf_placeholder_count
                         .take()
                         .unwrap_or(*placeholder_count);
-                    retained_source = previous_pdf_enumerate.take().map(Box::new);
+                    retained_source = previous_pdf_enumerate.take();
                 }
             }
         }
@@ -44506,7 +44513,7 @@ impl App {
         // cancel してしまう。別 path は従来どおりここで直ちに cancel する。
         // ZIP 側 pending も一緒に捨てる (ZIP → PDF 遷移時の取り残し防止、Codex P2)。
         if previous_pdf_enumerate
-            .as_ref()
+            .as_deref()
             .is_some_and(|(path, _, _, _, _, _, _)| {
                 !crate::path_key::eq_keep_drive(path, &pdf_path)
             })
@@ -44546,7 +44553,7 @@ impl App {
         let password: Option<String> =
             password_override.or_else(|| self.pdf_open_password(&pdf_path));
         if previous_pdf_enumerate
-            .as_ref()
+            .as_deref()
             .is_some_and(|(_, previous_password, _, _, _, _, _)| previous_password != &password)
         {
             // 同じ path でも password が違えば別 request。旧 source はここで cancel する。
@@ -44636,7 +44643,7 @@ impl App {
                 if let Some(restore) = open_restore {
                     self.restore_epub_open(restore);
                 }
-                self.pdf_enumerate_pending = retained_source.map(|source| *source);
+                self.pdf_enumerate_pending = retained_source;
                 return FolderOpenOutcome::Ignored;
             }
             #[cfg(all(windows, feature = "test-script"))]
@@ -44663,7 +44670,7 @@ impl App {
                 restore_intent: restore_intent.clone(),
             }
         };
-        self.pdf_enumerate_pending = Some((
+        self.pdf_enumerate_pending = Some(Box::new((
             pdf_path.clone(),
             password,
             handle,
@@ -44671,7 +44678,7 @@ impl App {
             open_restore,
             phase,
             candidate_source,
-        ));
+        )));
         // 同じ key なら新 handle が既に waiter として登録済みなので、ここで旧 handle を
         // drop しても source request は継続する。
         drop(previous_pdf_enumerate);
@@ -45255,7 +45262,7 @@ impl App {
             if let PdfOpenPhase::CommittedVerification { placeholder_count } = &source.5 {
                 self.pdf_placeholder_count = Some(*placeholder_count);
             }
-            self.pdf_enumerate_pending = Some(*source);
+            self.pdf_enumerate_pending = Some(source);
         }
     }
 
@@ -45265,7 +45272,7 @@ impl App {
         if self.sidecar_restore_active() {
             return;
         }
-        let Some((ref pdf_path, _, ref handle, _, _, ref phase, _)) = self.pdf_enumerate_pending
+        let Some((pdf_path, _, handle, _, _, phase, _)) = self.pdf_enumerate_pending.as_deref()
         else {
             return;
         };
@@ -45344,7 +45351,7 @@ impl App {
         };
 
         let (pdf_path, password, _handle, owner, mut open_restore, phase, candidate_source) =
-            self.pdf_enumerate_pending.take().unwrap();
+            *self.pdf_enumerate_pending.take().unwrap();
 
         let restore_intent = match &phase {
             PdfOpenPhase::ColdCandidate { restore_intent, .. } => restore_intent.clone(),
@@ -45396,7 +45403,7 @@ impl App {
                         if let Some(restore) = open_restore {
                             self.restore_epub_open(restore);
                         }
-                        self.pdf_enumerate_pending = retained_source.map(|source| *source);
+                        self.pdf_enumerate_pending = retained_source;
                         return;
                     }
                 }
@@ -46693,7 +46700,7 @@ impl App {
         // enumerate pending を無効化する。放置すると遅れて届いた結果を
         // `poll_pdf_enumerate` が適用して現在表示を古い PDF 仮想フォルダに戻す。
         // pending.Drop で自動 cancel されるので take するだけでよい。
-        if let Some((pending_path, _, _, _, _, _, _)) = self.pdf_enumerate_pending.as_ref() {
+        if let Some((pending_path, _, _, _, _, _, _)) = self.pdf_enumerate_pending.as_deref() {
             if pending_path != &source_path {
                 self.pdf_enumerate_pending = None;
                 self.fs_nav_after_pdf_enumerate = None;
@@ -47394,7 +47401,7 @@ impl App {
         });
         self.page_edit_snapshot = prepared_page_edits
             .as_mut()
-            .map(|(snapshot, _)| std::mem::take(snapshot));
+            .map(|(snapshot, _)| Box::new(std::mem::take(snapshot)));
         modal_observation.record_import(sli_seq, restore_started_at);
         let adj_t0 = std::time::Instant::now();
         if let Some((_, projection)) = prepared_page_edits.as_mut() {
@@ -48160,7 +48167,7 @@ impl App {
             // spans the folder install and binds to the new generation after the items arrive.
             let superseded_display_target = self
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .is_some_and(|sequence| {
                     matches!(&sequence.target, FsNavigationSequenceTarget::Display(_))
@@ -50606,7 +50613,7 @@ impl App {
             projection,
             ..
         } = prepared;
-        self.page_edit_snapshot = Some(snapshot);
+        self.page_edit_snapshot = Some(Box::new(snapshot));
         self.adjustment_page_params = projection.adjustment;
         self.export_crop_page_settings = projection.export_crop;
         self.export_crop_pages = projection.export_crop_pages;
@@ -57063,7 +57070,7 @@ impl App {
     fn start_detached_bookmark_loading_context(
         &mut self,
         ctx: &egui::Context,
-        pending: crate::bookmark_browser::PendingBookmarkOpen,
+        pending: Box<crate::bookmark_browser::PendingBookmarkOpen>,
         target: crate::bookmark_browser::BookmarkViewReturnTarget,
         source: DetachedSource,
         requested: PathBuf,
@@ -57184,7 +57191,7 @@ impl App {
         self.retire_close_returns_for_main_admission();
         if let Some(previous_request_id) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .map(crate::bookmark_browser::PendingBookmarkOpen::request_id)
         {
             self.cancel_bookmark_open_request(previous_request_id, "bookmark_replaced");
@@ -57235,7 +57242,7 @@ impl App {
                     return ActionAdmission::from_accepted(
                         self.start_detached_bookmark_loading_context(
                             ctx,
-                            pending,
+                            Box::new(pending),
                             target,
                             source,
                             path.clone(),
@@ -57246,7 +57253,7 @@ impl App {
                     target: target.clone(),
                     grid: return_grid,
                 });
-                self.bookmark_open_pending = Some(pending);
+                self.bookmark_open_pending = Some(Box::new(pending));
                 let admission = self.start_startup_open_path_resolve(
                     path.clone(),
                     StartupOpenPathSource::Bookmark,
@@ -57289,8 +57296,9 @@ impl App {
                             return_grid,
                         }),
                     );
-                    self.bookmark_open_pending =
-                        Some(crate::bookmark_browser::PendingBookmarkOpen::Book(pending));
+                    self.bookmark_open_pending = Some(Box::new(
+                        crate::bookmark_browser::PendingBookmarkOpen::Book(pending),
+                    ));
                     self.poll_bookmark_book_open(ctx);
                     ActionAdmission::Accepted
                 } else {
@@ -57328,7 +57336,7 @@ impl App {
         if self.settings.detached_viewer_open_images_in_window {
             return ActionAdmission::from_accepted(self.start_detached_bookmark_loading_context(
                 ctx,
-                pending,
+                Box::new(pending),
                 target,
                 DetachedSource::Book,
                 bookmark.container_path.clone(),
@@ -57338,7 +57346,7 @@ impl App {
             target: target.clone(),
             grid: return_grid,
         });
-        self.bookmark_open_pending = Some(pending);
+        self.bookmark_open_pending = Some(Box::new(pending));
         let navigation = navigation.map(|mut navigation| {
             let StartupOpenPathOwner::Bookmark(owner) = self
                 .startup_open_path_owner(StartupOpenPathSource::Bookmark)
@@ -57515,7 +57523,7 @@ impl App {
     ) {
         let Some(pending) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
         else {
             return;
@@ -57555,7 +57563,7 @@ impl App {
         ));
         if let Some(pending) = self
             .bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::media_mut)
         {
             pending.last_wait = Some(wait);
@@ -57572,7 +57580,7 @@ impl App {
         }
         let Some(pending) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
             .cloned()
         else {
@@ -57674,7 +57682,7 @@ impl App {
         ));
         if self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .is_some_and(|current| current.request_id() == pending.request_id)
         {
             self.bookmark_open_pending = None;
@@ -57691,7 +57699,7 @@ impl App {
         }
         let Some(mut pending) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)
             .cloned()
         else {
@@ -57819,7 +57827,7 @@ impl App {
         if let Some(idx) = self.book_bookmark_item_idx(&pending.bookmark) {
             if self
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|current| current.request_id() == pending.request_id)
             {
                 self.bookmark_open_pending = None;
@@ -57845,8 +57853,9 @@ impl App {
                 started_at,
                 entered_archive_prefix,
             };
-            self.bookmark_open_pending =
-                Some(crate::bookmark_browser::PendingBookmarkOpen::Book(pending));
+            self.bookmark_open_pending = Some(Box::new(
+                crate::bookmark_browser::PendingBookmarkOpen::Book(pending),
+            ));
             return;
         }
 
@@ -60173,7 +60182,7 @@ impl App {
 
     fn current_navigation_thumbnail_pages(&self) -> Vec<usize> {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| {
                 sequence.target_presentation_page_indices_for_generation(self.items_generation)
@@ -63292,7 +63301,7 @@ impl App {
             }
         ) && let Some(sequence) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
         {
             sequence.purpose = FsNavigationPurpose::ListOrderNavigation;
@@ -64260,7 +64269,7 @@ impl App {
         ) {
             CURRENT_VIEW_ORDER_REFRESH_STARTS_FOR_TEST.with(|count| count.set(count.get() + 1));
         }
-        self.folder_pane_open_pending = Some(FolderPaneOpenPending {
+        self.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
             started_at,
             path,
             cancel,
@@ -64268,7 +64277,7 @@ impl App {
             purpose,
             epub_restore,
             navigation,
-        });
+        }));
         if let Some(trace) = self
             .folder_pane_open_pending
             .as_ref()
@@ -65210,7 +65219,7 @@ impl App {
                     || self.sidecar_restore_deferred_fullscreen_wait_active()
                     || self.sidecar_restore_detached_auto_fullscreen_wait_active()
                     || matches!(
-                        self.bookmark_open_pending,
+                        self.bookmark_open_pending.as_deref(),
                         Some(crate::bookmark_browser::PendingBookmarkOpen::Book(_))
                     )
                 {
@@ -68343,7 +68352,7 @@ impl App {
 
         let bookmark_request = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .map(crate::bookmark_browser::PendingBookmarkOpen::request_id);
         if let Some(request_id) = bookmark_request {
             self.cancel_bookmark_open_request(request_id, reason);
@@ -68606,7 +68615,7 @@ impl App {
             || self.fs_nav_deferred_reopen_wait_active()
             || self.pdf_password_request.is_some()
             || matches!(
-                self.bookmark_open_pending,
+                self.bookmark_open_pending.as_deref(),
                 Some(crate::bookmark_browser::PendingBookmarkOpen::Book(_))
             )
     }
@@ -70366,7 +70375,7 @@ impl App {
         self.zip_enumerate_pending = None;
         if let Some(request_id) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .map(crate::bookmark_browser::PendingBookmarkOpen::request_id)
         {
             self.cancel_bookmark_open_request(request_id, "remote_session_acquired");
@@ -71503,7 +71512,7 @@ impl App {
         descriptor: ViewerContextDescriptor,
         ctx: &egui::Context,
         placement_seed: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
-        bookmark_pending: Option<crate::bookmark_browser::PendingBookOpen>,
+        bookmark_pending: Option<Box<crate::bookmark_browser::PendingBookmarkOpen>>,
     ) -> bool {
         self.start_active_detached_book_context_with_start(
             DetachedBookContextStart::Descriptor(descriptor),
@@ -71613,7 +71622,7 @@ impl App {
         if !matches!(outcome, FolderOpenOutcome::Loaded) {
             if let Some(request_id) = self
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .map(crate::bookmark_browser::PendingBookmarkOpen::request_id)
             {
                 self.cancel_bookmark_open_request(request_id, "detached_descriptor_open_refused");
@@ -71624,7 +71633,7 @@ impl App {
         }
         if let Some(pending) = self
             .bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book_mut)
         {
             pending.begin_page_wait();
@@ -71653,7 +71662,7 @@ impl App {
         start: DetachedBookContextStart,
         ctx: &egui::Context,
         placement_seed: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
-        mut bookmark_pending: Option<crate::bookmark_browser::PendingBookOpen>,
+        mut bookmark_pending: Option<Box<crate::bookmark_browser::PendingBookmarkOpen>>,
         resume_window_id: Option<u64>,
         collection_restore: Option<top_level_grid_view::CollectionGridRestore>,
     ) -> bool {
@@ -71698,7 +71707,10 @@ impl App {
                 // independent detached still viewer.  The scope travels with the bundle
                 // and is restored whenever that viewer is mounted.
                 app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
-                if let Some(pending) = bookmark_pending.as_mut() {
+                if let Some(pending) = bookmark_pending
+                    .as_deref_mut()
+                    .and_then(crate::bookmark_browser::PendingBookmarkOpen::book_mut)
+                {
                     pending.begin_page_wait();
                     app.bookmark_view_state = Some(BookmarkViewState::Detached {
                         target: crate::bookmark_browser::BookmarkViewReturnTarget::Book(
@@ -71706,8 +71718,7 @@ impl App {
                         ),
                     });
                 }
-                app.bookmark_open_pending =
-                    bookmark_pending.map(crate::bookmark_browser::PendingBookmarkOpen::Book);
+                app.bookmark_open_pending = bookmark_pending;
                 let context_serial = reserved.serial();
                 let window_id =
                     resume_window_id.unwrap_or_else(|| app.allocate_detached_viewer_window_id());
@@ -72561,7 +72572,7 @@ impl App {
         }
         let pending = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)?;
         if pending.request_id != owner.request_id {
             return Some(false);
@@ -72593,7 +72604,14 @@ impl App {
             return Some(opened);
         }
         let pending = match self.bookmark_open_pending.take() {
-            Some(crate::bookmark_browser::PendingBookmarkOpen::Book(pending)) => pending,
+            Some(pending)
+                if matches!(
+                    *pending,
+                    crate::bookmark_browser::PendingBookmarkOpen::Book(_)
+                ) =>
+            {
+                pending
+            }
             other => {
                 self.bookmark_open_pending = other;
                 return None;
@@ -72603,8 +72621,7 @@ impl App {
             self.capture_active_detached_placement_at_decision("converted_bookmark_seed");
         let had_active_detached = self.active_detached_context_exists();
         if !self.park_and_close_current_active_detached_viewer(ctx) {
-            self.bookmark_open_pending =
-                Some(crate::bookmark_browser::PendingBookmarkOpen::Book(pending));
+            self.bookmark_open_pending = Some(pending);
             return Some(false);
         }
         let placement_seed = had_active_detached
@@ -76091,7 +76108,7 @@ impl App {
         self.cancel_original_material_entry_intents(Some(idx));
         let superseded = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -76457,7 +76474,7 @@ impl App {
 
         let sequence_is_awaiting_folder_target = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -87556,12 +87573,12 @@ impl App {
         }
         if self.fs_nav_locked_gen.is_none()
             && matches!(
-                self.fs_holdover_tex.as_ref(),
+                self.fs_holdover_tex.as_deref(),
                 Some(FsHoldover::NavigationSequence(sequence))
                     if !sequence.continues_viewer_during_content_teardown()
             )
         {
-            if let Some(holdover) = self.fs_holdover_tex.as_mut() {
+            if let Some(holdover) = self.fs_holdover_tex.as_deref_mut() {
                 holdover.finish_navigation_diagnostic("navigation_released");
             }
             self.fs_holdover_tex = None;
@@ -92446,7 +92463,7 @@ impl App {
         if self.fs_nav_locked_gen.is_some()
             || self
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .is_some()
             || !self.colorize_display_requires_final_effect(idx)
@@ -92464,13 +92481,13 @@ impl App {
                 && (idx == fs_idx || self.displayed_spread_partner(fs_idx) == Some(idx))
                 && let Some(previous) = self.capture_fs_display_unit(fs_idx)
             {
-                self.fs_holdover_tex = Some(FsHoldover::FinalEffectSourceReload(
+                self.fs_holdover_tex = Some(Box::new(FsHoldover::FinalEffectSourceReload(
                     FinalEffectSourceReloadHoldover {
                         target_idx: fs_idx,
                         previous,
                         started_at: std::time::Instant::now(),
                     },
-                ));
+                )));
             }
         }
     }

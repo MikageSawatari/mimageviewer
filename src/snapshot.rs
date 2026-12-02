@@ -574,7 +574,7 @@ impl Clone for SnapshotViewingState {
     }
 }
 
-/// `App` が snapshot active 中に保持する state。`App.snapshot: Option<SnapshotState>` で
+/// `App` が snapshot active 中に保持する state。`App.snapshot: Option<Box<SnapshotState>>` で
 /// active/inactive を表現する (= `is_some()` で判定)。
 ///
 /// snapshot ON 時に既存の `App.items` / `App.thumbnails` / `App.image_metas` /

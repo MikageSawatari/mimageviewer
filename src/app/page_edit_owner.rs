@@ -645,10 +645,10 @@ impl App {
     pub(crate) fn finish_adjustment_drag_context_boundary(&mut self) {
         let mut commits = Vec::new();
         if let Some(session) = self.adjustment_drag_session.take() {
-            commits.push(PageEditCommit::Page(session));
+            commits.push(PageEditCommit::Page(*session));
         }
         if let Some(session) = self.adjustment_standard_drag_session.take() {
-            commits.push(PageEditCommit::Standard(session));
+            commits.push(PageEditCommit::Standard(*session));
         }
         self.deliver_page_edit_commits(commits);
         self.adjustment_dragging = false;

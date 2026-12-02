@@ -1729,7 +1729,7 @@ impl App {
         };
         let Some(FsNavigationSequenceTarget::Display(target)) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| &sequence.target)
         else {

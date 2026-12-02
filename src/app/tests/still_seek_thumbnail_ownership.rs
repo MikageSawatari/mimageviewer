@@ -643,7 +643,7 @@ fn overview_detached_range_change_prunes_local_queue_but_preserves_popped_termin
     install_overview_demand(&mut app);
     app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_holdover_tex = Some(navigation_sequence(app.items_generation, vec![2]));
+    app.fs_holdover_tex = Some(Box::new(navigation_sequence(app.items_generation, vec![2])));
     app.ensure_page_overview_requests(&ctx, &[4, 6]);
     let popped = app
         .reload_queue
@@ -859,7 +859,7 @@ fn bookmark_panel_reachability_matches_fullscreen_priority_branches() {
 fn details_hover_seek_and_navigation_release_only_their_own_thumbnail_pages() {
     let ctx = egui::Context::default();
     let mut app = setup_thumbnail_app(6);
-    app.fs_holdover_tex = Some(navigation_sequence(app.items_generation, vec![2]));
+    app.fs_holdover_tex = Some(Box::new(navigation_sequence(app.items_generation, vec![2])));
     app.ensure_still_seek_thumbnail_requests(&ctx, &[4]);
     app.set_details_hover_thumbnail_idx(Some(4));
     app.thumbnails[2] = loaded_thumbnail(&ctx, "section_1200_nav");
@@ -885,10 +885,10 @@ fn details_hover_seek_and_navigation_release_only_their_own_thumbnail_pages() {
     assert_eq!(app.keep_set, HashSet::from([2]));
     assert!(matches!(app.thumbnails[4], ThumbnailState::Evicted));
 
-    app.fs_holdover_tex = Some(navigation_sequence(
+    app.fs_holdover_tex = Some(Box::new(navigation_sequence(
         app.items_generation.wrapping_add(1),
         vec![2],
-    ));
+    )));
     app.reconcile_details_thumbnail_keep_owners();
     assert!(
         app.keep_set.is_empty(),
@@ -1242,7 +1242,7 @@ fn bookmark_navigation_hover_and_seek_share_union_bbox_but_release_independently
     let mut app = setup_thumbnail_app(8);
     let bookmark = book_bookmark_for_item(&app, 7, 70);
     show_bookmark_panel(&mut app, 1, vec![bookmark]);
-    app.fs_holdover_tex = Some(navigation_sequence(app.items_generation, vec![0]));
+    app.fs_holdover_tex = Some(Box::new(navigation_sequence(app.items_generation, vec![0])));
     app.reconcile_details_thumbnail_keep_owners();
     assert_eq!(app.keep_range, (0, 1));
     app.ensure_bookmark_panel_thumbnails(&[7]);
