@@ -1458,6 +1458,21 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-02: リングの表示エフェクトのプレビューを所有 context へ配送 (§1.962 P2-2)
+
+- `app/gamepad_input.rs` の PostFilter 行だけを、確定と同じ `with_owner_viewer_context(picker.owner)`
+  へ配送し、所有 context 内で anchor を照合してからプレビュー・復元基点の捕捉を行う。
+  owner が消滅していればプレビューしない。他の行の配送、detached の述語・viewport・窓の寿命は変えない。
+- 同じ画像を表示する別 context は anchor が同じでも別の補正層を持つ。書込み・取消・確定の所有先を
+  同じ owner に揃える構造的修正であり、同一画像の判定を追加して症状を回避する修正ではない。
+  設計担当が採用方針として指定し、実装担当 Codex もこの構造的修正の主張に同意する。
+- P2-3 の通常終了・トレイ退避も同じ未確定終端を再利用し、最初の設定保存より前に所有 context の
+  プレビューを戻す。App/bundle のフィールド、HWND・配置・focus の処理は追加/変更しない。
+- 同じ画像の A/B で B からプレビュー・取消して A だけが変更/復元されるテストと、owner 不在の
+  プレビュー拒否、終了・トレイ退避後に設定を読み直すテストを追加。関連テスト (reading_history・ring_picker・
+  post_filter・gamepad・tray・exit) 559 件成功 (設計担当が run-heavy で実行)。構造的修正であることの独立レビューの合意は再レビューで確認する。
+  別の補正編集との排他 (P2-1) は入口の分散を確認したため実装せず、[棚卸しと入力側の代案](preset-and-adjustment.md) を設計担当へ返す。
+
 ### 2026-12-01: MangaJaNai の TensorRT エンジン (§1.948 段 2)
 
 - 共有の final AI の受付・実行材料を、モデルの snapshot から `MangaAdmitted` (モデルと独立したエンジンの snapshot の組) に広げる。
