@@ -41,10 +41,9 @@ pub(crate) fn draw_auto_tag_section(
             ui.weak(label);
             for tag in tags {
                 let name = dictionary.display_name(&tag.tag, mode).into_owned();
-                let response = ui.add(egui::Button::new(egui::RichText::new(format!("AI {name}")).small()
-                    .color(ui.visuals().hyperlink_color))
-                    .fill(ui.visuals().faint_bg_color)
-                    .stroke(ui.visuals().selection.stroke));
+                let response = ui.add(crate::ui_metadata_panel::metadata_tag_button(
+                    egui::RichText::new(format!("AI {name}")).small(),
+                    crate::ui_metadata_panel::TagButtonState::On));
                 let hint = if mode == AutoTagNameMode::Both {
                     format!("{}\n確からしさ: {:.1}%", tag.tag, tag.score * 100.0)
                 } else { format!("確からしさ: {:.1}%", tag.score * 100.0) };

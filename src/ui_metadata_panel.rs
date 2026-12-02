@@ -2889,13 +2889,16 @@ impl App {
                         if row.value.item.is_none() {
                             continue;
                         }
-                        for action in crate::auto_tag_panel::draw_auto_tag_section(
-                            ui,
-                            &row.value,
-                            &context.dictionary,
-                            self.settings.auto_tag_name_mode,
-                            row.book,
-                        ) {
+                        let actions = with_metadata_auto_tag_style(ui, |ui| {
+                            crate::auto_tag_panel::draw_auto_tag_section(
+                                ui,
+                                &row.value,
+                                &context.dictionary,
+                                self.settings.auto_tag_name_mode,
+                                row.book,
+                            )
+                        });
+                        for action in actions {
                             auto_tag_actions.push((row.target.clone(), action));
                         }
                     }
@@ -3720,10 +3723,206 @@ fn apply_metadata_panel_dark_widget_style(ui: &mut egui::Ui) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TagButtonState {
+pub(crate) enum TagButtonState {
     Off,
     Mixed,
     On,
+}
+
+/// Share the established manual-tag palette with inferred, already-present tags.
+pub(crate) fn metadata_tag_button(
+    label: egui::RichText,
+    state: TagButtonState,
+) -> egui::Button<'static> {
+    let (text, fill, stroke) = tag_button_visuals(state);
+    egui::Button::new(label.color(text).strong())
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.15, stroke))
+}
+
+fn with_metadata_auto_tag_style<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // The metadata surface is dark even when its parent uses the light theme.
+    // Keep semantic label colors local, as in the AI caption section.
+    ui.scope(|ui| {
+        crate::os_theme::apply_dark_ui(ui);
+        apply_metadata_panel_dark_widget_style(ui);
+        draw(ui)
+    })
+    .inner
+}
+
+/// Pure fixture using the real manual-tag renderer and the metadata section's style scope.
+#[doc(hidden)]
+pub fn draw_auto_tag_metadata_panel_snapshot_fixture(ui: &mut egui::Ui) {
+    ui.scope(|ui| {
+        apply_metadata_panel_dark_widget_style(ui);
+        let dark = crate::os_theme::dark_visuals(crate::os_theme::current_text_contrast(ui.ctx()));
+        egui::Frame::NONE
+            .fill(dark.panel_fill)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                let name = "手のタグ";
+                let choices = [TagPanelChoice {
+                    name: name.into(),
+                    tag_key: crate::tags_db::normalize_tag_key(name),
+                    count: 1,
+                    pinned: true,
+                    last_applied_at: 0,
+                }];
+                let rows = [TagPanelRow {
+                    label: None,
+                    note: None,
+                    targets: vec![TagTarget {
+                        path: PathBuf::from("fixture.png"),
+                        tag_sidecar: None,
+                    }],
+                    tags_by_target: vec![vec![format!("#{name}")]],
+                }];
+                let mut picker_open = false;
+                let mut picker_input = String::new();
+                let mut picker_row = None;
+                let mut focus = false;
+                let mut recent = false;
+                let mut clicked = None;
+                let mut searched = None;
+                draw_tag_panel(
+                    ui,
+                    &choices,
+                    &rows,
+                    &mut picker_open,
+                    &mut picker_input,
+                    &mut picker_row,
+                    &mut focus,
+                    &mut recent,
+                    &mut clicked,
+                    &mut searched,
+                );
+                ui.separator();
+                with_metadata_auto_tag_style(ui, |ui| {
+                    crate::auto_tag_panel::draw_auto_tag_snapshot_fixture(
+                        ui,
+                        crate::settings::AutoTagNameMode::Both,
+                        true,
+                    );
+                });
+            });
+    });
+}
+
+#[cfg(test)]
+mod auto_tag_panel_colour_tests {
+    use super::*;
+
+    fn flatten<'a>(shape: &'a egui::Shape, flat: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    flatten(shape, flat);
+                }
+            }
+            _ => flat.push(shape),
+        }
+    }
+
+    fn painted_text(shapes: &[&egui::Shape], prefix: &str) -> (egui::Color32, egui::Pos2) {
+        shapes
+            .iter()
+            .find_map(|shape| {
+                let egui::Shape::Text(text) = shape else {
+                    return None;
+                };
+                if !text.galley.job.text.starts_with(prefix) {
+                    return None;
+                }
+                let color = text
+                    .override_text_color
+                    .unwrap_or(text.galley.job.sections[0].format.color);
+                Some((
+                    if color == egui::Color32::PLACEHOLDER {
+                        text.fallback_color
+                    } else {
+                        color
+                    },
+                    text.pos + text.galley.rect.center().to_vec2(),
+                ))
+            })
+            .expect("fixture text must actually be painted")
+    }
+
+    fn painted_chip(shapes: &[&egui::Shape], prefix: &str) -> (egui::Color32, egui::Color32) {
+        let (text, center) = painted_text(shapes, prefix);
+        let fill = shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.contains(center) && rect.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .expect("tag button background must actually be painted");
+        (text, fill)
+    }
+
+    #[test]
+    fn auto_tag_metadata_panel_paints_manual_chip_colours_and_readable_labels() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(480.0, 360.0))
+                    .build_ui(|ui| {
+                        let style = ui.style().clone();
+                        let light = ui.ctx().style_of(egui::Theme::Light);
+                        let dark = ui.ctx().style_of(egui::Theme::Dark);
+                        draw_auto_tag_metadata_panel_snapshot_fixture(ui);
+                        assert_eq!(ui.style(), &style);
+                        assert_eq!(ui.ctx().style_of(egui::Theme::Light), light);
+                        assert_eq!(ui.ctx().style_of(egui::Theme::Dark), dark);
+                    });
+                harness.run();
+                let mut shapes = Vec::new();
+                for shape in &harness.output().shapes {
+                    flatten(&shape.shape, &mut shapes);
+                }
+                let manual = painted_chip(&shapes, "#手のタグ");
+                let automatic = painted_chip(&shapes, "AI 長い髪");
+                let (text, fill, _) = tag_button_visuals(TagButtonState::On);
+                assert_eq!(manual, (text, fill));
+                assert_eq!(automatic, manual, "{theme:?}/{contrast:?}");
+                assert!(crate::os_theme::contrast_ratio(text, fill) >= 4.5);
+                let dark = crate::os_theme::dark_visuals(contrast);
+                // ui.strong uses the section's active-widget foreground, rather
+                // than the regular label foreground. Both must remain readable.
+                assert!(
+                    crate::os_theme::contrast_ratio(
+                        painted_text(&shapes, "AI のタグ").0,
+                        dark.panel_fill
+                    ) >= 4.5
+                );
+                for (label, expected) in [
+                    ("作品名", dark.weak_text_color()),
+                    ("一般", dark.weak_text_color()),
+                    ("内容の区分:", dark.text_color()),
+                ] {
+                    let actual = painted_text(&shapes, label).0;
+                    assert_eq!(actual, expected, "{theme:?}/{contrast:?}: {label}");
+                    assert!(crate::os_theme::contrast_ratio(actual, dark.panel_fill) >= 4.5);
+                }
+            }
+        }
+    }
 }
 
 /// タグパネル描画 (docs/archive/search-metadata/tag-feature.md §4.4)。
@@ -3824,11 +4023,7 @@ fn draw_tag_panel(
                 for def in visible_tags {
                     let with_hash = format!("#{}", def.name);
                     let state = tag_button_state(row, &def.tag_key);
-                    let (text_color, fill_color, stroke_color) = tag_button_visuals(state);
-                    let label = egui::RichText::new(&with_hash).color(text_color).strong();
-                    let btn = egui::Button::new(label)
-                        .fill(fill_color)
-                        .stroke(egui::Stroke::new(1.15, stroke_color));
+                    let btn = metadata_tag_button(egui::RichText::new(&with_hash), state);
                     let is_taggable = !row.targets.is_empty();
                     let resp = ui.add_enabled(is_taggable, btn);
                     let resp = resp.on_hover_text(match state {

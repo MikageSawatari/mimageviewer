@@ -2723,6 +2723,168 @@ fn facet_auto_tag_choice(
 mod auto_tag_menu_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    fn painted_text_and_background(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+    ) -> (egui::Color32, egui::Color32) {
+        fn flatten<'a>(shape: &'a egui::Shape, flat: &mut Vec<&'a egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, flat);
+                    }
+                }
+                _ => flat.push(shape),
+            }
+        }
+        let mut flat = Vec::new();
+        for shape in shapes {
+            flatten(&shape.shape, &mut flat);
+        }
+        let (index, text) = flat
+            .iter()
+            .enumerate()
+            .find_map(|(index, shape)| match shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => Some((index, text)),
+                _ => None,
+            })
+            .expect("the production helper must actually paint the requested text");
+        let color = text
+            .override_text_color
+            .unwrap_or(text.galley.job.sections[0].format.color);
+        let color = if color == egui::Color32::PLACEHOLDER {
+            text.fallback_color
+        } else {
+            color
+        };
+        let center = text.pos + text.galley.rect.center().to_vec2();
+        let background = flat[..index]
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.rect.contains(center) && rect.fill.a() == 255 => {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .expect("an opaque popup or panel frame must be painted behind the text");
+        (color, background)
+    }
+
+    #[test]
+    fn auto_tag_view_menu_paints_matching_popup_colours_for_every_theme_and_contrast() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(900.0, 700.0))
+                    .build_ui(|ui| {
+                        ui.menu_button("一覧▼", |ui| {
+                            ui.set_min_width(260.0);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            draw_auto_tag_view_menu_section(ui, &choices(), &mut None);
+                        });
+                    });
+                harness.get_by_label("一覧▼").click();
+                harness.run();
+                harness.hover_at(egui::pos2(850.0, 650.0));
+                harness.run();
+                let visuals = crate::os_theme::app_visuals(theme, contrast);
+                for (label, expected) in [
+                    ("AI のタグ (多い順)", visuals.strong_text_color()),
+                    ("AI #長い髪 (12)", visuals.widgets.inactive.text_color()),
+                ] {
+                    let (text, background) =
+                        painted_text_and_background(&harness.output().shapes, label);
+                    assert_eq!(text, expected, "{theme:?}/{contrast:?}: {label}");
+                    assert_eq!(background, visuals.window_fill(), "{label}");
+                    assert!(crate::os_theme::contrast_ratio(text, background) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auto_tag_facet_choices_and_chip_paint_matching_surfaces_for_every_theme_and_contrast() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+        let chip = format!("タグ:{} AI #長い髪", FacetTagMode::Any.label());
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let chip_label = chip.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(900.0, 700.0))
+                    .build_ui(move |root| {
+                        egui::Panel::top("facet_filter_bar").show(root, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                egui::containers::menu::MenuButton::new("タグ (1)")
+                                    .config(sticky_facet_menu_config())
+                                    .ui(ui, |ui| {
+                                        prepare_facet_menu_popup(ui);
+                                        ui.set_width(TAG_FACET_MENU_WIDTH);
+                                        show_virtualized_facet_choice_rows(
+                                            ui,
+                                            TAG_FACET_MENU_WIDTH,
+                                            2,
+                                            |ui, index| {
+                                                let mut selected = index == 0;
+                                                let label = if selected {
+                                                    "AI #長い髪 (12)"
+                                                } else {
+                                                    "AI #青い目 (3)"
+                                                };
+                                                draw_facet_checkbox_choice(
+                                                    ui,
+                                                    &mut selected,
+                                                    label.into(),
+                                                    label,
+                                                );
+                                            },
+                                        );
+                                    });
+                                facet_chip(ui, chip_label.clone());
+                            });
+                        });
+                    });
+                harness.get_by_label("タグ (1)").click();
+                harness.run();
+                harness.hover_at(egui::pos2(850.0, 650.0));
+                harness.run();
+                let visuals = crate::os_theme::app_visuals(theme, contrast);
+                for label in ["AI #長い髪 (12)", "AI #青い目 (3)"] {
+                    let (text, background) =
+                        painted_text_and_background(&harness.output().shapes, label);
+                    assert_eq!(text, visuals.widgets.inactive.text_color());
+                    assert_eq!(background, visuals.window_fill());
+                    assert!(crate::os_theme::contrast_ratio(text, background) >= 4.5);
+                }
+                let (text, background) =
+                    painted_text_and_background(&harness.output().shapes, &chip);
+                assert_eq!(text, visuals.strong_text_color());
+                assert_eq!(background, visuals.panel_fill);
+                assert!(crate::os_theme::contrast_ratio(text, background) >= 4.5);
+            }
+        }
+    }
+
     fn choices() -> Vec<TagViewMenuChoice> {
         vec![TagViewMenuChoice {
             name: "長い髪".into(),

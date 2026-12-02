@@ -755,6 +755,100 @@ mod auto_tag_tests {
     }
 
     #[test]
+    fn auto_tag_completion_paints_readable_semantic_colours_on_window_in_every_theme_and_contrast()
+    {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+
+        fn flatten<'a>(shape: &'a egui::Shape, flat: &mut Vec<&'a egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, flat);
+                    }
+                }
+                _ => flat.push(shape),
+            }
+        }
+
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(800.0, 600.0))
+                    .build_ui(|ui| {
+                        egui::Window::new("タグを付ける/外す")
+                            .fade_in(false)
+                            .fade_out(false)
+                            .default_pos(egui::pos2(70.0, 60.0))
+                            .show(ui.ctx(), |ui| {
+                                draw_auto_tag_choices(ui, &choices(), &mut None);
+                            });
+                    });
+                harness.run();
+                let mut shapes = Vec::new();
+                for shape in &harness.output().shapes {
+                    flatten(&shape.shape, &mut shapes);
+                }
+                let visuals = crate::os_theme::app_visuals(theme, contrast);
+                for (label, expected) in [
+                    ("AI のタグ", visuals.strong_text_color()),
+                    ("AI #長い髪", visuals.hyperlink_color),
+                    ("12件", visuals.weak_text_color()),
+                    ("付ける", visuals.widgets.inactive.text_color()),
+                ] {
+                    let (index, text) = shapes
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, shape)| match shape {
+                            egui::Shape::Text(text) if text.galley.job.text == label => {
+                                Some((index, text))
+                            }
+                            _ => None,
+                        })
+                        .expect("the completion helper must actually paint the requested text");
+                    let color = text
+                        .override_text_color
+                        .unwrap_or(text.galley.job.sections[0].format.color);
+                    let color = if color == egui::Color32::PLACEHOLDER {
+                        text.fallback_color
+                    } else {
+                        color
+                    };
+                    let center = text.pos + text.galley.rect.center().to_vec2();
+                    let background = shapes[..index]
+                        .iter()
+                        .rev()
+                        .find_map(|shape| match shape {
+                            egui::Shape::Rect(rect)
+                                if rect.rect.contains(center) && rect.fill.a() == 255 =>
+                            {
+                                Some(rect.fill)
+                            }
+                            _ => None,
+                        })
+                        .expect("the Window or button background must actually be painted");
+                    assert_eq!(color, expected, "{theme:?}/{contrast:?}: {label}");
+                    let expected_background = if label == "付ける" {
+                        visuals.widgets.inactive.weak_bg_fill
+                    } else {
+                        visuals.window_fill()
+                    };
+                    assert_eq!(background, expected_background, "{label}");
+                    assert!(crate::os_theme::contrast_ratio(color, background) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn auto_tag_completion_choice_uses_shown_name_and_ordinary_manual_tag_admission() {
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)

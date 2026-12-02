@@ -29,15 +29,53 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn auto_tag_metadata_panel_colours() {
+    use mimageviewer::os_theme::ResolvedTheme;
+    use mimageviewer::settings::TextContrast;
+    let mut snapshots = egui_kittest::SnapshotResults::default();
+    for (name, theme) in [
+        ("auto_tag_metadata_panel_light", ResolvedTheme::Light),
+        ("auto_tag_metadata_panel_dark", ResolvedTheme::Dark),
+    ] {
+        snapshots.extend(snapshot_with_theme_options_collect(
+            name,
+            theme,
+            TextContrast::Standard,
+            egui::vec2(480.0, 360.0),
+            None,
+            mimageviewer::draw_auto_tag_metadata_panel_snapshot_fixture,
+            |_| {},
+        ));
+    }
+    snapshots.unwrap();
+}
+
+#[test]
 fn auto_tag_panel_colours() {
     use mimageviewer::os_theme::ResolvedTheme;
     use mimageviewer::settings::{AutoTagNameMode, TextContrast};
     let mut snapshots = egui_kittest::SnapshotResults::default();
     for (name, theme, contrast) in [
-        ("auto_tag_panel_light", ResolvedTheme::Light, TextContrast::Standard),
-        ("auto_tag_panel_dark", ResolvedTheme::Dark, TextContrast::Standard),
-        ("auto_tag_panel_light_strong", ResolvedTheme::Light, TextContrast::Strong),
-        ("auto_tag_panel_dark_strong", ResolvedTheme::Dark, TextContrast::Strong),
+        (
+            "auto_tag_panel_light",
+            ResolvedTheme::Light,
+            TextContrast::Standard,
+        ),
+        (
+            "auto_tag_panel_dark",
+            ResolvedTheme::Dark,
+            TextContrast::Standard,
+        ),
+        (
+            "auto_tag_panel_light_strong",
+            ResolvedTheme::Light,
+            TextContrast::Strong,
+        ),
+        (
+            "auto_tag_panel_dark_strong",
+            ResolvedTheme::Dark,
+            TextContrast::Strong,
+        ),
     ] {
         snapshots.extend(snapshot_with_theme_options_collect(
             name,
@@ -56,27 +94,37 @@ fn auto_tag_panel_colours() {
 
 #[test]
 fn quick_folder_missing_949_long_path_small_viewport() {
-    use mimageviewer::ui_dialogs::{QuickFolderMissingAction as Action, draw_quick_folder_missing_dialog};
+    use mimageviewer::ui_dialogs::{
+        QuickFolderMissingAction as Action, draw_quick_folder_missing_dialog,
+    };
     let parent = std::path::PathBuf::from(format!(
-        r"C:\写真\{}保存先", "とても長いフォルダ名\\".repeat(35)
+        r"C:\写真\{}保存先",
+        "とても長いフォルダ名\\".repeat(35)
     ));
     let remembered = parent.join("削除された作業フォルダ");
     let mut harness = test_ui::builder()
         .with_context_setup(|ctx| {
             install_app_fonts(ctx);
-            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+            mimageviewer::os_theme::apply_resolved(
+                ctx,
+                mimageviewer::os_theme::ResolvedTheme::Light,
+            );
         })
         .with_size(egui::vec2(1093.0, 614.0))
-        .build_ui_state(move |ui, observed: &mut Action| {
-            let ctx = ui.ctx();
-            // Pure renderer fixture. Production uses App's IME-safe dialog helpers.
-            let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
-            let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-            let action = draw_quick_folder_missing_dialog(ctx, "B", &remembered, &parent, enter, escape);
-            if action != Action::None {
-                *observed = action;
-            }
-        }, Action::None);
+        .build_ui_state(
+            move |ui, observed: &mut Action| {
+                let ctx = ui.ctx();
+                // Pure renderer fixture. Production uses App's IME-safe dialog helpers.
+                let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+                let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+                let action =
+                    draw_quick_folder_missing_dialog(ctx, "B", &remembered, &parent, enter, escape);
+                if action != Action::None {
+                    *observed = action;
+                }
+            },
+            Action::None,
+        );
     harness.run();
     harness.snapshot("quick_folder_missing_949_long_path_small_viewport");
     for (label, action) in [
@@ -87,19 +135,34 @@ fn quick_folder_missing_949_long_path_small_viewport() {
         let node = harness.get_by_label(label);
         let id = egui_id_from_accesskit(node.accesskit_node().id());
         let response = harness.ctx.read_response(id).unwrap();
-        assert!(harness.ctx.content_rect().contains_rect(node.rect()), "{label}");
-        assert!(harness.ctx.content_rect().contains_rect(response.rect), "{label}");
-        assert!(response.interact_rect.contains_rect(response.rect), "{label}: clip");
+        assert!(
+            harness.ctx.content_rect().contains_rect(node.rect()),
+            "{label}"
+        );
+        assert!(
+            harness.ctx.content_rect().contains_rect(response.rect),
+            "{label}"
+        );
+        assert!(
+            response.interact_rect.contains_rect(response.rect),
+            "{label}: clip"
+        );
         let center = response.rect.center();
         harness.hover_at(center);
         harness.run();
-        assert!(harness.ctx.read_response(id).unwrap().hovered(), "{label}: hover");
+        assert!(
+            harness.ctx.read_response(id).unwrap().hovered(),
+            "{label}: hover"
+        );
         *harness.state_mut() = Action::None;
         harness.get_by_label(label).click();
         harness.run();
         assert_eq!(*harness.state(), action, "{label}: click");
     }
-    for (key, action) in [(egui::Key::Enter, Action::Move), (egui::Key::Escape, Action::Cancel)] {
+    for (key, action) in [
+        (egui::Key::Enter, Action::Move),
+        (egui::Key::Escape, Action::Cancel),
+    ] {
         *harness.state_mut() = Action::None;
         harness.ctx.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -133,7 +196,10 @@ fn mangajanai_panel_dark() {
             );
             let _ = mimageviewer::ui_mangajanai::draw_controls(
                 ui,
-                Some(MangaOverlay { scope: MangaScope::Mono, scale: MangaScale::Auto }),
+                Some(MangaOverlay {
+                    scope: MangaScope::Mono,
+                    scale: MangaScale::Auto,
+                }),
                 &mut params.manga_mono_tolerance,
                 &mut false,
                 &mut false,
@@ -174,12 +240,16 @@ fn mangajanai_tolerance_slider_visibility_edit_and_reset() {
     harness.run();
     let role = egui::accesskit::Role::Slider;
     assert!(
-        harness.query_by_role_and_label(role, "色味の許容量").is_none()
+        harness
+            .query_by_role_and_label(role, "色味の許容量")
+            .is_none()
     );
     harness.get_by_label("モノクロのページだけ").click();
     harness.run();
     assert!(
-        harness.query_by_role_and_label(role, "色味の許容量").is_some()
+        harness
+            .query_by_role_and_label(role, "色味の許容量")
+            .is_some()
     );
     harness
         .get_by_role_and_label(egui::accesskit::Role::SpinButton, "色味の許容量")
@@ -200,12 +270,16 @@ fn mangajanai_tolerance_slider_visibility_edit_and_reset() {
         .click();
     harness.run();
     assert!(
-        harness.query_by_role_and_label(role, "色味の許容量").is_none()
+        harness
+            .query_by_role_and_label(role, "色味の許容量")
+            .is_none()
     );
     harness.get_by_label("使わない").click();
     harness.run();
     assert!(
-        harness.query_by_role_and_label(role, "色味の許容量").is_none()
+        harness
+            .query_by_role_and_label(role, "色味の許容量")
+            .is_none()
     );
 }
 
@@ -4203,7 +4277,10 @@ fn content_category_filter_toolbar_snapshot(
             let buttons = mimageviewer::draw_content_category_filter_snapshot_fixture(ui);
             assert_eq!(buttons.len(), 5);
             for (idx, rect) in buttons.iter().enumerate() {
-                assert!(ui.clip_rect().contains_rect(*rect), "category {idx} is clipped: {rect:?}");
+                assert!(
+                    ui.clip_rect().contains_rect(*rect),
+                    "category {idx} is clipped: {rect:?}"
+                );
                 assert!(buttons[..idx].iter().all(|other| !other.intersects(*rect)));
             }
         },
