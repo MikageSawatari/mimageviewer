@@ -79738,7 +79738,7 @@ impl App {
             {
                 continue;
             }
-            if !self.passes_content_category_filter(i) {
+            if ignore != FacetField::ContentCategory && !self.passes_content_category_filter(i) {
                 continue;
             }
             if self.passes_facet_filter(i, Some(ignore)) {

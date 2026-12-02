@@ -438,6 +438,19 @@ VIEW all_item_tags AS
 - **保存**: 1 画像に 1 組の値なので、§4.1 の処理済みの印 `auto_tag_items` に 4 つの確からしさの列を足す形が最も単純 (未リリースの表なので移行は要らない)。
   タグの層と同じく読み取り専用で、作り直しで更新される。手で区分を直せるようにするかは U14 で決める (直せる形にすると、手の値と自動の値の 2 層と、
   その優先の規則が要る)。
+- **§1.976 の移設 (2026-12-02、実装済み・自動検証と画像確認待ち)**: 下記の 5 ボタンは上部ツールバーから絞り込みのツールバーの「内容の区分」プルダウンへ移した。
+  `ToolbarFacetFilterItem::ContentCategory` は任意表示で既定には加えない。保存済み `[bool; 5]` が全 ON でない間は、表示項目が空でも重複なく強制表示する。
+  ★と同じく「(1)」で絞り込み中を示し、「すべて表示」と 5 区分のチェック・件数を出す。Ctrl / Shift / Ctrl+Shift と二度目の解除は既存の操作関数を共用する。
+  本の中など既存の `auto_tag_listing_available` が偽になる一覧では「(固定)」の無効ボタンと理由を出す。状態と読み込みの所有、App のフィールドは変えない。
+  件数は `FacetField::ContentCategory` で自分の条件だけを除いた候補と、採用済み `auto_tag_listing_row` から数える。未読込・構造用の行・未判定フォルダは数えず、動画・音声は未判定に数える。UI から同期 I/O を足さない。
+  プルダウンの変更も従来の `settings.save()` → `auto_tag_listing_filter_changed()` (色候補の失効・一覧の再構築・選択の追従) へ合流する。
+  状態の組合せを増やす必要はなく、既存の同期操作とメニュー helper を共用する形を採用した。新しい modal / pending / App 状態は不要。
+  旧 4 PNG は削除し、新しい開いたプルダウンの明暗 2 PNG とマニュアル WebP 1 枚は設計担当が生成・目視・通常比較する。実装担当は cargo のビルド・テスト・check、画像生成、コミットをしていない。
+  前提の補足: 場所の強制表示には「項目一覧が空なら出さない」という既存条件があるが、区分は更新前の条件が見えなくならないよう空一覧でも強制表示する。バー全体の表示設定は従来どおり。
+  別入口の検索: Remote Web UI / IPC、MCP、ゲームパッド、キー・リング・マウスの操作定義には区分の絞り込みや旧ボタンの呼び出しが無く、変更不要。MCP のタグ・区分の読取は UI とは独立して維持する。
+  設定転送では `content_category_filter` と `toolbar_facet_filter_items` はともに対象外のまま。SmartFolder の保存しない条件の案内と色候補は既存の区分述語を維持する。`keymap-spec.md` に移設前の記述は無かった。
+  run-heavy 向け nextest: lib は `test(content_category) | test(auto_tag_listing::tests) | test(facet_filter_bar_tests) | test(toolbar_facet_filter_items) | test(duration_facet_toolbar_migration)`、integration は `test(ui_snapshot::content_category_filter_menu_)`。
+  lib の追加・置換対象は `ui_main::content_category_facet_tests` (クリック4通り・二度目の解除・すべて表示、強制表示、実バーからの解除、無効、上部に無いこと、wheel と件数の遅延評価)、`app::auto_tag_listing::tests` の `content_category_counts_*` 2 件と既存の本内部の回帰、`settings::tests::content_category_facet_settings_roundtrip_and_legacy_values`。実行結果は未取得。
 - **絞り込み (2026-12-01 利用者の案: ★の絞り込みと同じ形)**: 絞り込みのツールバーに、★の絞り込みと並べて区分のボタンを置く。
   - ボタンは「未判定」と 4 区分の 5 つ。★のボタン (`ui_main.rs` の `draw_rating_filter_button`。「なし」と★1〜★5 の 6 つ) と同じ操作にする:
     クリックで表示する・しないの切り替え、Ctrl+クリックでその区分だけ、Shift+クリックで「その区分以上」(★の「★N 以上」と同じ)、

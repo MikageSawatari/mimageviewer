@@ -71,7 +71,7 @@ impl App {
             && matches!(self.navigation_scope, ViewerNavigationScope::Main)
     }
 
-    fn auto_tag_listing_available(&self) -> bool {
+    pub(crate) fn auto_tag_listing_available(&self) -> bool {
         use book_materialization::{BookScope, ProjectionRecipe};
         self.auto_tag_listing_owned_by_main()
             && !self.items_are_drive_list
@@ -278,21 +278,37 @@ impl App {
         {
             return true;
         }
-        let Some(item) = self.items.get(idx) else {
+        if idx >= self.items.len() {
             return false;
-        };
-        if !item.accepts_rating() {
-            return true;
         }
-        let Some(known) = self.auto_tag_listing_row(idx) else {
-            return true;
-        };
+        self.content_category_bucket(idx)
+            .is_none_or(|bucket| self.settings.content_category_filter[bucket])
+    }
+
+    /// Only classify rows from the already adopted table. Pending/structural rows
+    /// pass the predicate and are not counted as confirmed unclassified items.
+    fn content_category_bucket(&self, idx: usize) -> Option<usize> {
+        let item = self.items.get(idx)?;
+        if !item.accepts_rating() {
+            return None;
+        }
+        let known = self.auto_tag_listing_row(idx)?;
         let bucket = match (item, known) {
-            (GridItem::Folder(_), None) => return true,
+            (GridItem::Folder(_), None) => return None,
             (GridItem::Video(_) | GridItem::Audio(_), _) | (_, None) => 0,
             (_, Some(row)) => crate::content_category_filter::category_bucket(&row.ratings),
         };
-        self.settings.content_category_filter[bucket]
+        Some(bucket)
+    }
+
+    pub(crate) fn facet_content_category_counts(&mut self) -> [usize; 5] {
+        let mut counts = [0; 5];
+        for idx in self.facet_candidate_indices(FacetField::ContentCategory) {
+            if let Some(bucket) = self.content_category_bucket(idx) {
+                counts[bucket] += 1;
+            }
+        }
+        counts
     }
 
     /// One Any/All selection across both layers, inside the existing Tags facet.
