@@ -1048,6 +1048,28 @@ pub fn draw_agent_registration_snapshot_fixture(ui: &mut egui::Ui) {
     draw_registration_dialog(ui.ctx(), &mut state, false, false, false);
 }
 
+/// Manual-only permission section. All optional exposure remains at its default (off).
+/// The generator crops after the auto-tags checkbox, using its actual response bounds.
+#[doc(hidden)]
+pub fn draw_agent_auto_tag_manual_fixture(ui: &mut egui::Ui) -> egui::Rect {
+    let mut selection = PermissionSelection {
+        level: AgentLevel::ReadOnly,
+        thumbnails: false,
+        gps: false,
+        ai_captions: false,
+        auto_tags: false,
+        transcripts: false,
+        current_view: false,
+        settings: false,
+    };
+    ui.scope(|ui| {
+        ui.label(egui::RichText::new("AI に渡す情報・任せる操作").strong());
+        draw_images(ui, &mut selection);
+    })
+    .response
+    .rect
+}
+
 /// No environment capture, filesystem access, process enumeration, or workers.
 pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
     let mut settings = PermissionSelection {

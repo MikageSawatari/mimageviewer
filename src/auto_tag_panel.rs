@@ -97,6 +97,67 @@ pub fn draw_auto_tag_snapshot_fixture(ui: &mut egui::Ui, mode: AutoTagNameMode, 
     );
 }
 
+/// Manual-only data: general dictionary words, no character/copyright or real files.
+pub(crate) fn draw_auto_tag_manual_fixture(ui: &mut egui::Ui) {
+    use crate::auto_tags::{AutoItem, AutoTag, AutoTagHidden, AutoTagRatings, AutoTagRecord};
+    let dictionary = TagDictionary::bundled(0);
+    let value = AutoTagDisplayValue {
+        item: Some(AutoItem {
+            item_key: "manual-general-tags".into(),
+            record: AutoTagRecord {
+                run_id: 1,
+                model_id: "manual".into(),
+                vocab_version: dictionary.vocab().into(),
+                score_floor: 0.2,
+                mtime: Some(10),
+                size: Some(20),
+                cover_ref: Some(String::new()),
+                rotation: Some(0),
+                created_at: 1,
+            },
+            ratings: AutoTagRatings {
+                general: 0.98,
+                sensitive: 0.01,
+                questionable: 0.005,
+                explicit: 0.005,
+            },
+            tags: [
+                ("long_hair", "長い髪", 0.98),
+                ("smile", "笑顔", 0.96),
+                ("blue_sky", "青空", 0.94),
+                ("outdoors", "屋外", 0.92),
+                ("flower", "花", 0.90),
+                ("dress", "ドレス", 0.88),
+            ]
+            .into_iter()
+            .map(|(tag, japanese, score)| {
+                // Fail regeneration if a dictionary edit changes the reviewed public words.
+                assert_eq!(dictionary.japanese_name(tag), Some(japanese));
+                assert_eq!(dictionary.category(tag), Some(AutoTagCategory::General));
+                AutoTag {
+                    tag: tag.into(),
+                    category: AutoTagCategory::General,
+                    score,
+                }
+            })
+            .collect(),
+            hidden_tags: vec![AutoTagHidden {
+                tag: "blue_eyes".into(),
+                hidden_at: 1,
+            }],
+        }),
+        current: Some(crate::auto_tag_display_cache::CurrentAutoTagSource {
+            signature: crate::ai_caption_db::FileSignature {
+                mtime_ms: 10,
+                size: 20,
+            },
+            cover_ref: String::new(),
+        }),
+        rotation: crate::rotation_db::Rotation::None,
+    };
+    draw_auto_tag_section(ui, &value, &dictionary, AutoTagNameMode::Japanese, false);
+}
+
 fn snapshot_value(stale: bool) -> AutoTagDisplayValue {
     use crate::auto_tags::{AutoItem, AutoTag, AutoTagHidden, AutoTagRatings, AutoTagRecord};
     let dictionary = TagDictionary::bundled(0);

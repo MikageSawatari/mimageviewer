@@ -3564,6 +3564,21 @@ pub(crate) enum RingPickerGridSortTarget {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RingPickerPostFilterLayer {
+    Page(Option<crate::adjustment::AdjustParams>),
+    Favorite(uuid::Uuid, Option<crate::adjustment::AdjustParams>),
+    Global(crate::adjustment::AdjustParams),
+}
+
+/// The one layer written by the first effective PostFilter preview.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RingPickerPostFilterPreviewBase {
+    pub(crate) fs_idx: usize,
+    pub(crate) item_key: String,
+    pub(crate) layer: RingPickerPostFilterLayer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct RingPickerState {
     pub context: RingShortcutContext,
     /// リングを開いた **viewer context**。確定はここを mount した状態で行う。
@@ -3579,6 +3594,7 @@ pub struct RingPickerState {
     /// Own durable preview receipts and their candidate membership policy.
     pub(crate) preview_recipe: crate::rating_membership::RatingPreviewRecipe,
     pub(crate) rating_origin: Option<crate::rating_membership::RatingOrigin>,
+    pub(crate) post_filter_preview_base: Option<Box<RingPickerPostFilterPreviewBase>>,
     pub row: usize,
     pub dirty_rows: Vec<RingPickerRowId>,
     pub x_close_armed: bool,

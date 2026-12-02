@@ -4962,8 +4962,9 @@ impl App {
     ///
     /// Rating rows are live previews: successful writes before the modal are authoritative and
     /// need an Undo record, but must not be written again. Other picker rows are either already
-    /// previewed or commit-only; dropping the picker keeps the former and does not synthesize the
-    /// latter. All physical holds and overlays become terminal, so nothing can replay on resume.
+    /// previewed or commit-only; PostFilter alone restores its exact pre-preview layer. Other
+    /// previews stay applied and commit-only rows are not synthesized. All physical holds and
+    /// overlays become terminal, so nothing can replay on resume.
     pub(crate) fn finish_gamepad_input_for_sidecar_restore(&mut self, ctx: &egui::Context) {
         self.finish_rating_picker_without_commit(
             crate::rating_membership::RatingAdoptionIntent::Reconcile,
@@ -5733,6 +5734,7 @@ impl App {
             original,
             preview_recipe: Default::default(),
             rating_origin: self.capture_rating_origin(),
+            post_filter_preview_base: None,
             row: 0,
             dirty_rows: Vec::new(),
             x_close_armed: false,
@@ -6525,14 +6527,21 @@ impl App {
     }
 
     fn preview_ring_picker_row(&mut self, ctx: &egui::Context, row: RingPickerRowId) {
-        let Some(picker) = self.ring_picker.as_deref().cloned() else {
+        let Some(mut picker) = self.ring_picker.as_deref().cloned() else {
             return;
         };
         match picker.context {
             RingShortcutContext::Grid => self.preview_grid_picker_row(&picker, row),
+            RingShortcutContext::ImageFullscreen if row == RingPickerRowId::PostFilter => {
+                self.with_owner_viewer_context(picker.owner, |app| {
+                    if let Some(fs_idx) = app.picker_owner_fullscreen_idx(&picker) {
+                        app.preview_image_picker_row(ctx, fs_idx, &mut picker, row);
+                    }
+                });
+            }
             RingShortcutContext::ImageFullscreen => {
                 if let Some(fs_idx) = self.fullscreen_idx {
-                    self.preview_image_picker_row(ctx, fs_idx, &picker, row);
+                    self.preview_image_picker_row(ctx, fs_idx, &mut picker, row);
                 }
             }
             RingShortcutContext::VideoFullscreen => {
@@ -6540,6 +6549,9 @@ impl App {
                     self.preview_video_picker_row(ctx, fs_idx, &picker, row);
                 }
             }
+        }
+        if let Some(live) = self.ring_picker.as_mut() {
+            live.post_filter_preview_base = picker.post_filter_preview_base;
         }
     }
 
@@ -6586,7 +6598,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,
-        picker: &RingPickerState,
+        picker: &mut RingPickerState,
         row: RingPickerRowId,
     ) {
         let layout_supported = self.vertical_reading_supported_idx(fs_idx);
@@ -6919,6 +6931,15 @@ impl App {
         }
         ctx.request_repaint();
         self.sync_native_video_picker_overlay(ctx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_ring_picker_post_filter_selection_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        filter: PostFilter,
+    ) {
+        self.set_ring_picker_post_filter_selection(ctx, filter);
     }
 
     fn set_ring_picker_row_value_selection(
@@ -7468,6 +7489,10 @@ impl App {
                 .as_deref()
                 .cloned()
                 .unwrap_or_else(|| picker.clone());
+            if let Some(live) = app.ring_picker.as_mut() {
+                // The finalized state now owns rollback; other row handlers may end the live ring.
+                live.post_filter_preview_base = None;
+            }
             let toast = Self::picker_success_rating_toast(&finalized);
             app.apply_ring_picker_state_in_owner(ctx, finalized);
             app.ring_picker.take();
@@ -7522,6 +7547,15 @@ impl App {
         }
     }
 
+    /// Exit/tray persistence is App-wide: end the picker in its owner even when
+    /// a different viewer context is currently mounted.
+    pub(crate) fn finish_ring_picker_before_persistence(&mut self) {
+        self.finish_rating_picker_without_commit(
+            crate::rating_membership::RatingAdoptionIntent::Manual,
+            None,
+        );
+    }
+
     fn terminate_rating_picker(
         &mut self,
         terminal: RatingPickerTermination,
@@ -7542,13 +7576,14 @@ impl App {
         terminal: RatingPickerTermination,
         ctx: Option<&egui::Context>,
     ) {
-        let Some(picker) = self.ring_picker.take() else {
+        let Some(mut picker) = self.ring_picker.take() else {
             return;
         };
         let (items, container) = self.published_live_picker_rating_changes(&picker);
         let RatingPickerTermination::Release(intent) = terminal else {
             // This boundary is already mounted and its request owner may be
             // temporarily local to poll. Do not mount, rebuild, or navigate here.
+            self.restore_picker_post_filter_preview(&mut picker, true);
             self.commit_live_picker_undo_with_origin(
                 items,
                 container,
@@ -7570,6 +7605,7 @@ impl App {
         .flatten();
         let mut records = Some((items, container));
         let applied = self.with_owner_viewer_context(owner, |app| {
+            app.restore_picker_post_filter_preview(&mut picker, true);
             let (items, container) = records.take().unwrap();
             app.commit_live_picker_undo_with_origin(items, container, picker.rating_origin.clone());
             if let Some(ctx) = ctx {
@@ -7584,6 +7620,7 @@ impl App {
             }
         });
         if applied.is_none() {
+            self.restore_picker_post_filter_preview(&mut picker, false);
             let (items, container) = records.take().unwrap();
             // A retired owner still has durable stable-key writes. Keep their
             // Undo record without dispatching any reader work to a sibling.
@@ -7826,7 +7863,7 @@ impl App {
     /// 失う。配送先がメイン一覧なら `fullscreen_idx` が `None` で確定ごと落ちる
     /// (v3.5.0 レビュー S01)。
     ///
-    /// 所有 context が既に無ければ (窓を閉じた等) 反映先が無いので何もしない。
+    /// 所有 context が既に無ければ (窓を閉じた等)、プレビューの共有標準だけを戻し、確定しない。
     /// 戻り値はリング HUD を消せた player の idx (動画以外・届かなかった場合は `None`)。
     pub(crate) fn apply_ring_picker_state(
         &mut self,
@@ -7834,16 +7871,20 @@ impl App {
         picker: RingPickerState,
     ) -> Option<usize> {
         let owner = picker.owner;
-        self.with_owner_viewer_context(owner, move |app| {
-            app.apply_ring_picker_state_in_owner(ctx, picker)
-        })
-        .flatten()
+        let mut pending = Some(picker);
+        let applied = self.with_owner_viewer_context(owner, |app| {
+            app.apply_ring_picker_state_in_owner(ctx, pending.take().unwrap())
+        });
+        if let Some(mut picker) = pending {
+            self.restore_picker_post_filter_preview(&mut picker, false);
+        }
+        applied.flatten()
     }
 
     fn apply_ring_picker_state_in_owner(
         &mut self,
         ctx: &egui::Context,
-        picker: RingPickerState,
+        mut picker: RingPickerState,
     ) -> Option<usize> {
         // **native HUD の後始末も開いた窓の上で。** setter は mount 中の `fullscreen_idx` と
         // `fs_cache` から player を引くので、前面の窓で呼んでも開いた窓の presenter には
@@ -7852,6 +7893,7 @@ impl App {
         let hud_cleared = (picker.context == RingShortcutContext::VideoFullscreen)
             .then(|| self.clear_native_video_picker_overlay(ctx))
             .flatten();
+        self.restore_picker_post_filter_preview(&mut picker, true);
         match picker.context {
             RingShortcutContext::Grid
                 if self.grid_item_input_allowed()
@@ -8027,16 +8069,6 @@ impl App {
             }
         }
         if picker.dirty_rows.contains(&RingPickerRowId::PostFilter) {
-            let current = self.effective_params(fs_idx);
-            if current.post_filter != picker.original.post_filter
-                || current.colorize != picker.original.colorize
-            {
-                self.preview_picker_post_filter_selection(
-                    fs_idx,
-                    picker.original.post_filter,
-                    &picker.original.colorize,
-                );
-            }
             self.apply_picker_post_filter(fs_idx, picker.post_filter, &picker.original.colorize);
         }
         if picker.dirty_rows.contains(&RingPickerRowId::UpscaleModel) {
@@ -8110,25 +8142,36 @@ impl App {
         params
     }
 
-    fn preview_picker_post_filter(&mut self, fs_idx: usize, picker: &RingPickerState) {
-        self.preview_picker_post_filter_selection(
-            fs_idx,
+    fn preview_picker_post_filter(&mut self, fs_idx: usize, picker: &mut RingPickerState) {
+        use crate::ring_shortcut::{
+            RingPickerPostFilterLayer as Layer, RingPickerPostFilterPreviewBase,
+        };
+        let scope = self.resolve_adjust_scope(fs_idx);
+        let old_params = self.effective_params(fs_idx).clone();
+        let params = Self::picker_post_filter_params(
+            old_params.clone(),
             picker.post_filter,
             &picker.original.colorize,
         );
-    }
-
-    fn preview_picker_post_filter_selection(
-        &mut self,
-        fs_idx: usize,
-        next: PostFilter,
-        original_colorize: &crate::colorize::ColorizeParams,
-    ) {
-        let scope = self.resolve_adjust_scope(fs_idx);
-        let old_params = self.effective_params(fs_idx).clone();
-        let params = Self::picker_post_filter_params(old_params.clone(), next, original_colorize);
         if old_params == params {
             return;
+        }
+        if picker.post_filter_preview_base.is_none() {
+            picker.post_filter_preview_base = Some(Box::new(RingPickerPostFilterPreviewBase {
+                fs_idx,
+                item_key: self.items[fs_idx].perf_key(),
+                layer: match scope {
+                    crate::ui_fullscreen::AdjustScope::PageOverride => {
+                        Layer::Page(self.adjustment_page_params.get(&fs_idx).cloned())
+                    }
+                    crate::ui_fullscreen::AdjustScope::FavoriteDefault(id) => {
+                        Layer::Favorite(id, self.adjustment_favorite_params.get(&id).cloned())
+                    }
+                    crate::ui_fullscreen::AdjustScope::Global => {
+                        Layer::Global(self.settings.global_preset.clone())
+                    }
+                },
+            }));
         }
         match scope {
             crate::ui_fullscreen::AdjustScope::PageOverride => {
@@ -8142,6 +8185,64 @@ impl App {
             }
         }
         self.clear_caches_for_param_change(fs_idx, &old_params, &params);
+    }
+
+    /// Page maps belong to the mounted context; shared defaults survive retirement.
+    /// An index may have been rehydrated for a different item before stale cleanup.
+    fn restore_picker_post_filter_preview(
+        &mut self,
+        picker: &mut RingPickerState,
+        owner_available: bool,
+    ) {
+        use crate::ring_shortcut::RingPickerPostFilterLayer as Layer;
+        let Some(base) = picker.post_filter_preview_base.take() else {
+            return;
+        };
+        let base = *base;
+        let same_page = owner_available
+            && self
+                .items
+                .get(base.fs_idx)
+                .is_some_and(|item| item.perf_key() == base.item_key);
+        let old = same_page.then(|| self.effective_params(base.fs_idx).clone());
+        match base.layer {
+            Layer::Page(before) if same_page => match before {
+                Some(params) => {
+                    self.adjustment_page_params.insert(base.fs_idx, params);
+                }
+                None => {
+                    self.adjustment_page_params.remove(&base.fs_idx);
+                }
+            },
+            Layer::Favorite(id, before)
+                if self
+                    .settings
+                    .favorites
+                    .iter()
+                    .any(|favorite| favorite.id == id) =>
+            {
+                match before {
+                    Some(params) => {
+                        self.adjustment_favorite_params.insert(id, params);
+                    }
+                    None => {
+                        self.adjustment_favorite_params.remove(&id);
+                    }
+                }
+            }
+            Layer::Global(before) => {
+                self.settings.global_preset = before;
+                // Another picker row/settings action may already have saved the preview.
+                self.settings.save();
+            }
+            Layer::Page(_) | Layer::Favorite(_, _) => {}
+        }
+        if let Some(old) = old {
+            let restored = self.effective_params(base.fs_idx).clone();
+            if old != restored {
+                self.clear_caches_for_param_change(base.fs_idx, &old, &restored);
+            }
+        }
     }
 
     fn apply_picker_post_filter(
@@ -14476,6 +14577,366 @@ mod next_input_tests {
     use crate::settings::{FullscreenFitMode, ReadingFlow};
     use crate::ui_dialogs::file_organize::FileOrganizeRequest;
 
+    fn ring_picker_post_filter_app(book: bool) -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = if book {
+            let root = app.tmp.path().join("books");
+            let folder = crate::books::book_folder(&root, "PreviewBook");
+            app.settings.book_root = Some(root);
+            folder
+        } else {
+            app.tmp.path().join("images")
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("01.jpg");
+        std::fs::write(&path, b"image").unwrap();
+        app.current_folder = Some(folder);
+        app.items = vec![GridItem::Image(path)];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.fullscreen_idx = Some(0);
+        app.selected = Some(0);
+        app.settings.favorites.clear();
+        app.adjustment_favorite_params.clear();
+        app.adjustment_page_params.clear();
+        app.settings.global_preset = crate::adjustment::AdjustParams {
+            brightness: 7.0,
+            ..Default::default()
+        };
+        app.meta_undo.clear();
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+        ));
+        app
+    }
+
+    #[test]
+    fn ring_picker_post_filter_manual_navigation_restores_global_without_undo() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = app.settings.global_preset.clone();
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        assert_eq!(app.settings.global_preset.post_filter, PostFilter::Sepia);
+        app.finish_rating_picker_for_manual_navigation();
+        assert_eq!(app.settings.global_preset, before);
+        assert_eq!(app.meta_undo.undo_len(), 0);
+        assert!(app.ring_picker.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn ring_picker_post_filter_preview_from_same_image_sibling_routes_to_owner() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = crate::adjustment::AdjustParams {
+            brightness: 23.0,
+            ..Default::default()
+        };
+        app.adjustment_page_params.insert(0, before.clone());
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+        ));
+        let item = app.items[0].clone();
+        let folder = app.current_folder.clone();
+        let sibling = crate::adjustment::AdjustParams {
+            brightness: 31.0,
+            ..Default::default()
+        };
+        let other = app.build_window_context_for_test(962, |viewer| {
+            viewer.items = vec![item];
+            viewer.current_folder = folder;
+            viewer.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+            viewer.fullscreen_idx = Some(0);
+            viewer.adjustment_page_params.insert(0, sibling.clone());
+        });
+        app.with_owner_viewer_context(other, |viewer| {
+            assert!(
+                !viewer.ring_picker_is_stale(),
+                "same image and folder share the anchor"
+            );
+            viewer.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+            assert_eq!(viewer.adjustment_page_params.get(&0), Some(&sibling));
+        })
+        .unwrap();
+        let mut preview = before.clone();
+        preview.post_filter = PostFilter::Sepia;
+        assert_eq!(app.adjustment_page_params.get(&0), Some(&preview));
+        app.with_owner_viewer_context(other, |viewer| {
+            viewer.finish_rating_picker_without_commit(
+                crate::rating_membership::RatingAdoptionIntent::Manual,
+                None,
+            );
+            assert_eq!(viewer.adjustment_page_params.get(&0), Some(&sibling));
+        })
+        .unwrap();
+        assert_eq!(app.adjustment_page_params.get(&0), Some(&before));
+        assert_eq!(app.meta_undo.undo_len(), 0);
+        assert!(app.ring_picker.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn ring_picker_post_filter_missing_owner_does_not_preview() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = app.settings.global_preset.clone();
+        app.ring_picker.as_mut().unwrap().owner = crate::app::ViewerContextId::for_test(9_999);
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        assert_eq!(app.settings.global_preset, before);
+        assert!(
+            app.ring_picker
+                .as_ref()
+                .unwrap()
+                .post_filter_preview_base
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ring_picker_post_filter_exit_persists_original_global() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = app.settings.global_preset.clone();
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        assert_eq!(app.settings.global_preset.post_filter, PostFilter::Sepia);
+        app.on_exit_inner();
+        assert_eq!(crate::settings::Settings::load().global_preset, before);
+        assert!(app.ring_picker.is_none());
+        assert_eq!(app.meta_undo.undo_len(), 0);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_tray_hide_persists_original_global() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = app.settings.global_preset.clone();
+        app.window_visible = true;
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        app.hide_to_tray(&ctx);
+        assert_eq!(crate::settings::Settings::load().global_preset, before);
+        assert!(app.ring_picker.is_none());
+        assert_eq!(app.meta_undo.undo_len(), 0);
+        assert!(!app.window_visible);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_source_adoption_restores_global_without_undo() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = app.settings.global_preset.clone();
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        // Other row commits may persist the live preview before the picker ends.
+        app.settings.save();
+        app.finish_rating_picker_before_source_adoption();
+        assert_eq!(app.settings.global_preset, before);
+        assert_eq!(app.meta_undo.undo_len(), 0);
+        assert!(app.ring_picker.is_none());
+    }
+
+    #[test]
+    fn ring_picker_post_filter_cancel_removes_preview_only_page_override() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(true);
+        assert!(app.idx_is_compiled_book_page(0));
+        assert!(!app.adjustment_page_params.contains_key(&0));
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        assert!(app.adjustment_page_params.contains_key(&0));
+        app.finish_rating_picker_for_manual_navigation();
+        assert!(!app.adjustment_page_params.contains_key(&0));
+        assert_eq!(app.meta_undo.undo_len(), 0);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_commit_records_one_undo_from_original_layer() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(true);
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        app.commit_ring_picker(&ctx);
+        assert_eq!(app.effective_params(0).post_filter, PostFilter::Sepia);
+        assert_eq!(app.meta_undo.undo_len(), 1);
+        app.apply_meta_undo();
+        assert!(!app.adjustment_page_params.contains_key(&0));
+    }
+
+    #[test]
+    fn ring_picker_post_filter_commit_original_does_not_leave_override_or_undo() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(true);
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::None);
+        assert!(app.adjustment_page_params.contains_key(&0));
+        app.commit_ring_picker(&ctx);
+        assert!(!app.adjustment_page_params.contains_key(&0));
+        assert_eq!(app.meta_undo.undo_len(), 0);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_repeated_preview_restores_first_base() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = app.settings.global_preset.clone();
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        let base = app
+            .ring_picker
+            .as_ref()
+            .unwrap()
+            .post_filter_preview_base
+            .clone();
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::PseudoColor4);
+        assert_eq!(
+            app.ring_picker.as_ref().unwrap().post_filter_preview_base,
+            base
+        );
+        app.finish_rating_picker_before_source_adoption();
+        assert_eq!(app.settings.global_preset, before);
+        assert_eq!(app.meta_undo.undo_len(), 0);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_stale_page_key_preserves_rehydrated_override() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(true);
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        app.items[0] = GridItem::Image(app.tmp.path().join("replacement.jpg"));
+        let replacement = crate::adjustment::AdjustParams {
+            brightness: 31.0,
+            ..Default::default()
+        };
+        app.adjustment_page_params.clear();
+        app.adjustment_page_params.insert(0, replacement.clone());
+        app.close_stale_ring_picker(&ctx);
+        assert_eq!(app.adjustment_page_params.get(&0), Some(&replacement));
+        assert_eq!(app.meta_undo.undo_len(), 0);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_sidecar_restore_restores_existing_page_layer() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = crate::adjustment::AdjustParams {
+            brightness: 19.0,
+            ..Default::default()
+        };
+        app.adjustment_page_params.insert(0, before.clone());
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+        ));
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        app.finish_gamepad_input_for_sidecar_restore(&ctx);
+        assert_eq!(app.adjustment_page_params.get(&0), Some(&before));
+        assert_eq!(app.meta_undo.undo_len(), 0);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_cancel_restores_favorite_layer() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let favorite = crate::settings::FavoriteEntry::new(
+            "Preview".into(),
+            app.current_folder.clone().unwrap(),
+        );
+        let id = favorite.id;
+        app.settings.favorites.push(favorite);
+        let before = crate::adjustment::AdjustParams {
+            brightness: 23.0,
+            ..Default::default()
+        };
+        app.adjustment_favorite_params.insert(id, before.clone());
+        let global = app.settings.global_preset.clone();
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+        ));
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        assert_eq!(
+            app.adjustment_favorite_params[&id].post_filter,
+            PostFilter::Sepia
+        );
+        app.finish_rating_picker_for_manual_navigation();
+        assert_eq!(app.adjustment_favorite_params.get(&id), Some(&before));
+        assert_eq!(app.settings.global_preset, global);
+        assert!(app.adjustment_page_params.is_empty());
+        assert_eq!(app.meta_undo.undo_len(), 0);
+    }
+
+    #[test]
+    fn ring_picker_post_filter_global_commit_records_one_undo() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let before = app.settings.global_preset.clone();
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::PseudoColor4);
+        app.commit_ring_picker(&ctx);
+        assert!(app.settings.global_preset.colorize.is_enabled());
+        assert_eq!(app.meta_undo.undo_len(), 1);
+        app.apply_meta_undo();
+        assert_eq!(app.settings.global_preset, before);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn ring_picker_post_filter_retired_owner_restores_favorite_layer() {
+        let ctx = egui::Context::default();
+        let mut app = ring_picker_post_filter_app(false);
+        let favorite = crate::settings::FavoriteEntry::new(
+            "Preview".into(),
+            app.current_folder.clone().unwrap(),
+        );
+        let id = favorite.id;
+        app.settings.favorites.push(favorite);
+        let before = crate::adjustment::AdjustParams {
+            brightness: 23.0,
+            ..Default::default()
+        };
+        app.adjustment_favorite_params.insert(id, before.clone());
+        let global = app.settings.global_preset.clone();
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+        ));
+        app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+        assert_eq!(
+            app.adjustment_favorite_params[&id].post_filter,
+            PostFilter::Sepia
+        );
+        let retired = app.stash_mounted_and_start_fresh("test_post_filter_favorite_park");
+        app.retire_context(retired, "test_post_filter_favorite_retire", |_| ())
+            .unwrap();
+        let sibling = crate::adjustment::AdjustParams {
+            brightness: 31.0,
+            ..Default::default()
+        };
+        app.adjustment_page_params.insert(0, sibling.clone());
+        app.close_stale_ring_picker(&ctx);
+        assert_eq!(app.adjustment_favorite_params.get(&id), Some(&before));
+        assert_eq!(app.settings.global_preset, global);
+        assert_eq!(app.adjustment_page_params.get(&0), Some(&sibling));
+        assert_eq!(app.meta_undo.undo_len(), 0);
+        assert!(app.ring_picker.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn ring_picker_post_filter_retired_owner_restores_global_and_keeps_sibling_page() {
+        for book in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = ring_picker_post_filter_app(book);
+            let before = app.settings.global_preset.clone();
+            app.set_ring_picker_post_filter_selection(&ctx, PostFilter::Sepia);
+            let retired = app.stash_mounted_and_start_fresh("test_post_filter_park");
+            app.retire_context(retired, "test_post_filter_retire", |_| ())
+                .unwrap();
+            let sibling = crate::adjustment::AdjustParams {
+                brightness: 31.0,
+                ..Default::default()
+            };
+            app.adjustment_page_params.insert(0, sibling.clone());
+            app.close_stale_ring_picker(&ctx);
+            assert_eq!(app.settings.global_preset, before);
+            assert_eq!(app.adjustment_page_params.get(&0), Some(&sibling));
+            assert_eq!(app.meta_undo.undo_len(), 0);
+        }
+    }
+
     #[test]
     fn spread_shortcut_12_ring_picker_commit_keeps_partner_override() {
         let ctx = egui::Context::default();
@@ -14528,7 +14989,7 @@ mod next_input_tests {
         );
         picker.fit_mode = FullscreenFitMode::Width;
         picker.dirty_rows.push(RingPickerRowId::FitMode);
-        app.preview_image_picker_row(&ctx, 0, &picker, RingPickerRowId::FitMode);
+        app.preview_image_picker_row(&ctx, 0, &mut picker, RingPickerRowId::FitMode);
         assert_eq!(app.settings.fullscreen_fit_mode, FullscreenFitMode::Page);
         app.apply_image_picker_state(&ctx, 0, picker);
         assert_eq!(app.settings.fullscreen_fit_mode, FullscreenFitMode::Page);

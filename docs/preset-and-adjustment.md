@@ -115,6 +115,59 @@ content-identity restore 完了時は `is_physical_folder_listing()` が true �
 (`App::hydrate_adjustment_favorite_params`) 全件ロードされ、
 `settings.favorites` に存在しない orphan 行は `prune_favorite_params` で掃除される。
 
+### リングピッカーの表示エフェクトのプレビュー (§1.962)
+
+PostFilter のプレビューは確定と同じ `picker.owner` を `with_owner_viewer_context` で取り付け、
+その中で anchor を照合してから基準ページの一つの層へ書く。所有 context が無ければ書かない。
+最初の書き込み直前の値を `RingPickerState` に保持する。
+個別・お気に入りは行の非存在も区別する。確定しない終了 (手動移動・一覧採用・stale・sidecar restore・通常終了・トレイ退避)
+では書く前の層へ戻し、Undo は作らない。共通標準は、途中の別設定の保存に混入した可能性もあるため
+復元値を `settings.save()` する。確定も同じ復元を通してから通常の保存と Undo 1 件を行い、
+元と同じ値での確定ではプレビューだけで作った個別項目を残さない。
+
+一時の補正状態を全読取経路へ追加する案は、`effective_params`・キャッシュ鍵・見開き相方などへ
+変更が広がるため採らず、一つの層の元の値だけを持つ。見開き専用の復元は不要。
+ページ個別は context 所有なので、所有 context 内で、捕捉した index のページキーが一致するときだけ
+戻す。手動移動はページ変更前、一覧採用は元の一覧がある境界で終了する。stale が別キーを指す場合は
+新しい一覧の clear / hydration 済みの個別値を保持する。共通標準は context 交換の対象外で、
+所有 context が無くても復元する。お気に入り標準も App 共有なので、所有 context が無くても
+捕捉したお気に入り ID の元の値へ戻し、元の行が無かった場合は remove する。
+そのお気に入り ID 自体が削除済みなら何もしない。
+`on_exit_inner` の最初と `hide_to_tray` の受付直後は、共有の `finish_ring_picker_before_persistence`
+から所有 context を考慮した未確定終端を通す。終了前の bridge 等の保存や GPU 解放より前に
+プレビューを戻し、後続の設定保存へ未確定の値を混ぜない。
+まれな保存失敗は既存のログ・通知に委ね、新しい回復処理は足さない。
+
+#### 独立レビュー P2-1: 別の補正編集の受付 (利用者の判断で割り切り、2026-12-02)
+
+利用者の判断 (2026-12-02、「1 割り切る」) により、この組み合わせは塞がない。残る影響: ピッカーを開いたままキーボード・マウスなどで補正を変え、そのあとピッカーを確定せずに閉じると、その間の変更もプレビュー前の層へ戻る。また、その変更の Undo の変更前の値にプレビューの値が混ざる。以下は判断に使った棚卸し。
+
+別の補正編集がプレビュー値を読む前にピッカーを終了する必要がある。共有の保存・Undo 関数での
+終端は遅い (呼出元で実効値やスコープを取得済み)。入口の棚卸しは次のとおり。
+
+| 入口 | 共有の保存・Undo 境界だけでは足りない理由 |
+| --- | --- |
+| `shortcut_adjust.rs`: `apply_adjust_shortcut_edit` (U/N/T・直接モデル/エフェクト・カラー化等) | `capture_adjust_full` より前に `effective_params` を読む |
+| 同: `apply_slot_to_shortcut_pages`、`apply_slot_to_default_scope_for`、`copy_global_default_to_favorite_for`、`clear_shortcut_page_params` | スロット・標準・個別解除は別入口。個別の存在や標準を呼出元でも読む |
+| `ui_adjustment_panel.rs`: `draw_adjustment_panel` → `apply_adjustment_panel_edit_frame` | 描画前に標準/実効値を複製。スライダーの初回・ドラッグ中・release・非ドラッグ編集は別処理で、全てが `capture_adjust_full` を通るわけではない |
+| 同: `apply_current_params_to_standard`、`create_favorite_specific_default`、`request_favorite_specific_default_clear`、`load_slot_from_panel`、スロット保存ダイアログの受付 | 標準の作成/解除、現在値のコピー、スロット読込/保存も独立。コピーする値を先に捕捉する経路がある |
+| `app.rs` のグリッドの `GridAdjustSlot*` / `GridClearAdjust`、見開き補正コピー | フルスクリーンの補正キー共通処理とは別入口 |
+| `undo_ops.rs`: `apply_meta_undo` / `apply_meta_redo` | 通常の補正キー・パネル・`capture_adjust_full` を経由しない |
+| `remote_ipc/ui.rs`: `persist_remote_adjustment` | target の標準/実効値を取得して差分を作ってから `capture_adjust_full_for_target` を呼ぶ (Remote の占有切替とは別に確認が必要) |
+
+少数の既存受付で全経路を塞げる構造ではないため、キーの一部だけを終端する修正は入れていない。
+代案は、**ゲームパッド以外の操作を受けたら未確定終端する**という入力側の契約に広げること。
+候補は root の `input_update_begin` (キー・ポインター処理と UI 描画より前) と、fullscreen の
+viewport ごとの入力開始 (`update_ime_state` / `begin_page_turn_viewer_frame` の近傍、補正パネル描画より前)。
+KeyAction だけなら `input_main_grid_shortcuts` / `handle_fs_key_input_with_operation` に置けるが、
+それだけではパネル・メニュー・マウス操作を塞げない。native のキー、IME、同一入力の複数 pass、
+script/Remote の非ポインター入口の適用範囲も含め、設計担当の決定後に入力側で実装する。
+ピッカー自身の PostFilter プレビュー・確定は終了対象にしない (自身の保存と Undo を成立させるため)。
+
+PostFilter 以外のプレビュー配送は今回変更していない。見開き・読む方向・合わせ方は現在 mount 中の
+`fullscreen_idx` で呼ばれ、同一 anchor の別 context に届く同型の候補がある。動画行も現在の player を
+使う経路がある。★行は保存先の安定キーを持つが表示への反映は現在 context であり、別途の配送監査対象。
+
 ### 1.2 自動個別化
 
 補正パネルのスライダーや AI モデル選択を操作した瞬間に、その変更を含む

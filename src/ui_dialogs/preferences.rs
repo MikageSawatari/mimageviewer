@@ -1191,6 +1191,30 @@ pub(super) enum ClipboardCaptureFolderResult {
     Opened,
 }
 
+/// Manual-only installed AI-tagging page. No display discovery, real settings or workers.
+#[doc(hidden)]
+pub fn draw_auto_tag_preferences_manual_fixture(ui: &mut egui::Ui) -> egui::Rect {
+    let mut state = PreferencesState::for_commit(
+        &Settings::default(),
+        #[cfg(windows)]
+        &[],
+    );
+    state.tagger_view = super::tagger_addon::TaggerPreferencesView {
+        status: "導入済みです".into(),
+        size: "0.84 GB".into(),
+        path: PathBuf::from(r"C:\data\addons\tagger"),
+        can_remove: true,
+        ..Default::default()
+    };
+    ui.scope(|ui| {
+        ui.heading(PreferencesPage::AiTagging.label());
+        ui.add_space(8.0);
+        pages::page_ai_tagging(ui, &mut state);
+    })
+    .response
+    .rect
+}
+
 #[doc(hidden)]
 pub fn draw_browser_integration_snapshot_fixture(ui: &mut egui::Ui, scenario: &str) {
     browser_integration::snapshot(ui, scenario);

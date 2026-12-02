@@ -91,6 +91,8 @@ mod front_pointer_ownership_tests;
 #[cfg(test)]
 mod front_popup_input_tests;
 #[cfg(test)]
+mod fs_render_perf_tests;
+#[cfg(test)]
 mod native_focus_tests;
 #[cfg(test)]
 mod overflow_input_tests;
@@ -1205,14 +1207,14 @@ const FS_RENDER_PERF_STAGE_COUNT: usize = 56;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FsRenderPerfStage {
     FrameStart,
+    NativeVideoBackdrop,
+    StatePrecompute,
+    ViewportPreparation,
     HarvestPageDims,
     ReconcileFullscreenPageSlice,
     FsPageTurnDecisionForFrame,
     PageTurnTargetLoadAndPrefetchWindow,
     PollPrefetch,
-    NativeVideoBackdrop,
-    StatePrecompute,
-    ViewportPreparation,
     ViewportRender,
     FsViewportBreakdownEmit,
     ViewportShownStateUpdate,
@@ -1265,14 +1267,14 @@ enum FsRenderPerfStage {
 impl FsRenderPerfStage {
     const ALL: [Self; FS_RENDER_PERF_STAGE_COUNT] = [
         Self::FrameStart,
+        Self::NativeVideoBackdrop,
+        Self::StatePrecompute,
+        Self::ViewportPreparation,
         Self::HarvestPageDims,
         Self::ReconcileFullscreenPageSlice,
         Self::FsPageTurnDecisionForFrame,
         Self::PageTurnTargetLoadAndPrefetchWindow,
         Self::PollPrefetch,
-        Self::NativeVideoBackdrop,
-        Self::StatePrecompute,
-        Self::ViewportPreparation,
         Self::ViewportRender,
         Self::FsViewportBreakdownEmit,
         Self::ViewportShownStateUpdate,
@@ -1565,16 +1567,23 @@ impl FsRenderPerfRecorder {
     }
 
     fn mark_at(&mut self, stage: FsRenderPerfStage, now: std::time::Instant, cycles: u64) {
-        debug_assert_eq!(
-            FsRenderPerfStage::ALL.get(self.next_stage).copied(),
-            Some(stage)
-        );
+        self.advance_stage(stage);
         self.stage_ms[stage as usize] =
             now.duration_since(self.last_mark_at).as_secs_f64() * 1000.0;
         self.stage_cycles[stage as usize] = cycles.saturating_sub(self.last_mark_cycles);
         self.last_mark_at = now;
         self.last_mark_cycles = cycles;
-        self.next_stage += 1;
+    }
+
+    fn advance_stage(&mut self, stage: FsRenderPerfStage) {
+        // Some paths omit stages (native media skips viewport preparation). Each boundary
+        // may be recorded only once, in forward order; omitted intervals remain zero.
+        debug_assert!(
+            stage as usize >= self.next_stage,
+            "fullscreen perf stage {stage:?} is repeated or out of order (next index: {})",
+            self.next_stage
+        );
+        self.next_stage = stage as usize + 1;
     }
 
     fn mark_navigation_at(
@@ -1865,12 +1874,8 @@ impl FsRenderPerfRecorder {
             (FsRenderPerfStage::FsNavigationRemainder, remainder),
         ];
         for (stage, elapsed) in stages {
-            debug_assert_eq!(
-                FsRenderPerfStage::ALL.get(self.next_stage).copied(),
-                Some(stage)
-            );
+            self.advance_stage(stage);
             self.stage_ms[stage as usize] = elapsed.as_secs_f64() * 1000.0;
-            self.next_stage += 1;
         }
         let cycle_stages = [
             (
@@ -2125,7 +2130,7 @@ fn fs_render_perf_start_with(
 }
 
 #[inline]
-fn mark_fs_render_perf(recorder: &mut Option<FsRenderPerfRecorder>, stage: FsRenderPerfStage) {
+fn mark_fs_render_perf(recorder: Option<&mut FsRenderPerfRecorder>, stage: FsRenderPerfStage) {
     if let Some(recorder) = recorder {
         recorder.mark(stage);
     }
@@ -2286,6 +2291,15 @@ struct FsRenderPerfBreakdown {
 impl FsRenderPerfBreakdown {
     const EVENT_FIELDS: [(&'static str, FsRenderPerfStage); FS_RENDER_PERF_STAGE_COUNT] = [
         ("frame_start_ms", FsRenderPerfStage::FrameStart),
+        (
+            "native_video_backdrop_ms",
+            FsRenderPerfStage::NativeVideoBackdrop,
+        ),
+        ("state_precompute_ms", FsRenderPerfStage::StatePrecompute),
+        (
+            "viewport_preparation_ms",
+            FsRenderPerfStage::ViewportPreparation,
+        ),
         ("harvest_page_dims_ms", FsRenderPerfStage::HarvestPageDims),
         (
             "reconcile_fullscreen_page_slice_ms",
@@ -2300,15 +2314,6 @@ impl FsRenderPerfBreakdown {
             FsRenderPerfStage::PageTurnTargetLoadAndPrefetchWindow,
         ),
         ("poll_prefetch_ms", FsRenderPerfStage::PollPrefetch),
-        (
-            "native_video_backdrop_ms",
-            FsRenderPerfStage::NativeVideoBackdrop,
-        ),
-        ("state_precompute_ms", FsRenderPerfStage::StatePrecompute),
-        (
-            "viewport_preparation_ms",
-            FsRenderPerfStage::ViewportPreparation,
-        ),
         ("viewport_render_ms", FsRenderPerfStage::ViewportRender),
         (
             "fs_viewport_breakdown_emit_ms",
@@ -29144,7 +29149,7 @@ impl App {
             );
             return;
         };
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::FrameStart);
+        mark_fs_render_perf(fs_render_perf.as_mut(), FsRenderPerfStage::FrameStart);
 
         // ── 状態の事前計算 ──
         // 動画フルスクリーンの黒 backdrop は **presenter HWND が未確定の起動中だけ**
@@ -29162,7 +29167,7 @@ impl App {
             && !self.viewer_session_is_detached_or_switching()
         {
             self.retire_fs_initial_placement_request();
-            self.prepare_viewer_target_for_frame(ctx, fs_idx, &mut fs_render_perf);
+            self.prepare_viewer_target_for_frame(ctx, fs_idx, fs_render_perf.as_mut());
             self.similar_panel.retain_book_query();
             let hwnd_ready = self.native_video_presenter_hwnd_for_fs(fs_idx).is_some();
             let startup_cover = matches!(self.viewer_presentation, ViewerPresentation::Fullscreen)
@@ -29182,7 +29187,10 @@ impl App {
             );
             return;
         }
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::NativeVideoBackdrop);
+        mark_fs_render_perf(
+            fs_render_perf.as_mut(),
+            FsRenderPerfStage::NativeVideoBackdrop,
+        );
 
         #[cfg(windows)]
         let embedded = self.fullscreen_embedded_still_active();
@@ -29213,7 +29221,7 @@ impl App {
         let hint_start_before = self.fs_boundary_hint.map(|h| h.started_at());
         let mut had_user_input_in_frame = false;
         let prev_foreground_hwnd = self.fs_prev_foreground_hwnd;
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::StatePrecompute);
+        mark_fs_render_perf(fs_render_perf.as_mut(), FsRenderPerfStage::StatePrecompute);
 
         // ── ビューポート構築 ──
         #[cfg(windows)]
@@ -29386,7 +29394,10 @@ impl App {
             // window の表示フェード露出を動画 backdrop と同じ手順で避ける。
             fs_builder = fs_builder.with_visible(false);
         }
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::ViewportPreparation);
+        mark_fs_render_perf(
+            fs_render_perf.as_mut(),
+            FsRenderPerfStage::ViewportPreparation,
+        );
         let fs_viewport_t0 = std::time::Instant::now();
         let mut fs_setup_ms = 0.0_f64;
         let mut fs_input_ms = 0.0_f64;
@@ -29462,6 +29473,9 @@ impl App {
 
         let mut slideshow_timer_pass = SlideshowTimerPass::InputOnly;
         {
+            // The immediate viewport can run multiple layout passes. Lend the recorder only
+            // to the first preparation; later preparations belong to ViewportRender.
+            let mut fs_preparation_perf = fs_render_perf.as_mut();
             let mut render_fs_body = |root_ui: &mut egui::Ui, embedded: bool| {
                 let ctx = &root_ui.ctx().clone();
                 if crate::perf::is_enabled() {
@@ -29616,7 +29630,12 @@ impl App {
                     presentation,
                     mut spread_pair,
                     mut is_spread_double,
-                ) = self.prepare_paged_viewer_frame(ctx, fs_idx, embedded, &mut fs_render_perf);
+                ) = self.prepare_paged_viewer_frame(
+                    ctx,
+                    fs_idx,
+                    embedded,
+                    fs_preparation_perf.take(),
+                );
                 // Keep the request that produced this composition. The later key handler can
                 // change its mode without rebuilding this pass's selected composition.
                 #[cfg(all(windows, feature = "test-script"))]
@@ -29844,8 +29863,10 @@ impl App {
                                         return;
                                     }
                                     let presentation;
+                                    // Re-preparation belongs to the ongoing ViewportRender interval;
+                                    // recording its stages again would overwrite the first preparation.
                                     (state, _, presentation, spread_pair, is_spread_double) =
-                                        self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                        self.prepare_paged_viewer_frame(ctx, idx, embedded, None);
                                     #[cfg(all(windows, feature = "test-script"))]
                                     { display_demand_key = self.test_script_demand_key(); }
                                     display_composition = presentation.composition;
@@ -30101,8 +30122,9 @@ impl App {
                                 }
                                 fs_idx = idx;
                                 let presentation;
+                                // Re-preparation stays in ViewportRender, without re-marking stages.
                                 (state, _, presentation, spread_pair, is_spread_double) =
-                                    self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                    self.prepare_paged_viewer_frame(ctx, idx, embedded, None);
                                 #[cfg(all(windows, feature = "test-script"))]
                                 { display_demand_key = self.test_script_demand_key(); }
                                 display_composition = presentation.composition;
@@ -30239,8 +30261,9 @@ impl App {
                                         return;
                                     }
                                     let presentation;
+                                    // Re-preparation stays in ViewportRender, without re-marking stages.
                                     (state, _, presentation, spread_pair, is_spread_double) =
-                                        self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                        self.prepare_paged_viewer_frame(ctx, idx, embedded, None);
                                     #[cfg(all(windows, feature = "test-script"))]
                                     { display_demand_key = self.test_script_demand_key(); }
                                     display_composition = presentation.composition;
@@ -32139,7 +32162,7 @@ impl App {
             test_script_current_item_paint,
         );
         let fs_viewport_ms = fs_viewport_t0.elapsed().as_secs_f64() * 1000.0;
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::ViewportRender);
+        mark_fs_render_perf(fs_render_perf.as_mut(), FsRenderPerfStage::ViewportRender);
         if crate::perf::is_enabled() && fs_viewport_ms > 8.0 {
             let fs_outer_ms = (fs_viewport_ms - fs_closure_ms).max(0.0);
             let fs_closure_tracked_ms = fs_setup_ms + fs_central_ms + fs_vst_manager_ms;
@@ -32297,7 +32320,7 @@ impl App {
             );
         }
         mark_fs_render_perf(
-            &mut fs_render_perf,
+            fs_render_perf.as_mut(),
             FsRenderPerfStage::FsViewportBreakdownEmit,
         );
 
@@ -32311,7 +32334,7 @@ impl App {
             }
         }
         mark_fs_render_perf(
-            &mut fs_render_perf,
+            fs_render_perf.as_mut(),
             FsRenderPerfStage::ViewportShownStateUpdate,
         );
 
@@ -32385,10 +32408,10 @@ impl App {
                 self.fs_boundary_hint = None;
             }
         }
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::FsBoundaryHint);
+        mark_fs_render_perf(fs_render_perf.as_mut(), FsRenderPerfStage::FsBoundaryHint);
         self.handle_fs_repaint(ctx, fs_idx, fs_state_is_video);
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::HandleFsRepaint);
-        mark_fs_render_perf(&mut fs_render_perf, FsRenderPerfStage::Tail);
+        mark_fs_render_perf(fs_render_perf.as_mut(), FsRenderPerfStage::HandleFsRepaint);
+        mark_fs_render_perf(fs_render_perf.as_mut(), FsRenderPerfStage::Tail);
         finish_fs_render_perf(
             &mut fs_render_perf,
             self.frame_counter,
@@ -36588,16 +36611,19 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,
-        fs_render_perf: &mut Option<FsRenderPerfRecorder>,
+        mut fs_render_perf: Option<&mut FsRenderPerfRecorder>,
     ) -> FsPageTurnDecision {
         self.harvest_page_dims();
         if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale {
             self.adopt_retained_pdf_page_metadata(fs_idx);
         }
-        mark_fs_render_perf(fs_render_perf, FsRenderPerfStage::HarvestPageDims);
+        mark_fs_render_perf(
+            fs_render_perf.as_deref_mut(),
+            FsRenderPerfStage::HarvestPageDims,
+        );
         self.reconcile_fullscreen_page_slice(fs_idx);
         mark_fs_render_perf(
-            fs_render_perf,
+            fs_render_perf.as_deref_mut(),
             FsRenderPerfStage::ReconcileFullscreenPageSlice,
         );
 
@@ -36617,7 +36643,7 @@ impl App {
             FsPageLoadState::NeedsLoad
         );
         mark_fs_render_perf(
-            fs_render_perf,
+            fs_render_perf.as_deref_mut(),
             FsRenderPerfStage::FsPageTurnDecisionForFrame,
         );
         if target_load_allowed
@@ -36633,7 +36659,7 @@ impl App {
             }
         }
         mark_fs_render_perf(
-            fs_render_perf,
+            fs_render_perf.as_deref_mut(),
             FsRenderPerfStage::PageTurnTargetLoadAndPrefetchWindow,
         );
 
@@ -36641,7 +36667,10 @@ impl App {
         // show_viewport_immediate 内では &mut self が使えるので、
         // メインの update() を待たずにここで直接 poll する。
         self.poll_prefetch(ctx, PollPrefetchOrigin::FullscreenViewport);
-        mark_fs_render_perf(fs_render_perf, FsRenderPerfStage::PollPrefetch);
+        mark_fs_render_perf(
+            fs_render_perf.as_deref_mut(),
+            FsRenderPerfStage::PollPrefetch,
+        );
 
         page_turn_decision
     }
@@ -36651,7 +36680,7 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         embedded: bool,
-        fs_render_perf: &mut Option<FsRenderPerfRecorder>,
+        fs_render_perf: Option<&mut FsRenderPerfRecorder>,
     ) -> (
         FsFrameState,
         FsPageTurnDecision,
@@ -67925,7 +67954,7 @@ mod tests {
             },
         );
         for stage in FsRenderPerfStage::ALL {
-            mark_fs_render_perf(&mut recorder, stage);
+            mark_fs_render_perf(recorder.as_mut(), stage);
         }
         finish_fs_render_perf(&mut recorder, 0, 0, None);
 
@@ -68224,6 +68253,12 @@ mod tests {
     fn fs_render_perf_event_fields_follow_stage_order() {
         let event_stages = FsRenderPerfBreakdown::EVENT_FIELDS.map(|(_, stage)| stage);
         assert_eq!(event_stages, FsRenderPerfStage::ALL);
+        for (index, stage) in FsRenderPerfStage::ALL.into_iter().enumerate() {
+            assert_eq!(
+                stage as usize, index,
+                "stage storage follows execution order"
+            );
+        }
         assert!(
             FsRenderPerfBreakdown::EVENT_FIELDS
                 .iter()

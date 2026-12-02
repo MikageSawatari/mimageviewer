@@ -868,6 +868,37 @@ mod tests {
     }
 
     #[test]
+    fn book_structure_rejects_metadata_cleanup_scan_and_delete_until_terminal_adoption() {
+        let mut app = setup_app_for_test();
+        app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+        for deleting in [false, true] {
+            app.metadata_cleanup_pending = Some(if deleting {
+                crate::metadata_cleanup::spawn_delete(
+                    app.tmp.path().to_path_buf(),
+                    app.tmp.path().join("books"),
+                    Default::default(),
+                )
+            } else {
+                crate::metadata_cleanup::spawn_scan(
+                    app.tmp.path().to_path_buf(),
+                    app.tmp.path().join("books"),
+                )
+            });
+            assert_eq!(
+                app.book_structural_admission_block_reason(),
+                Some("ファイル・編集情報の変更中です。完了後にやり直してください")
+            );
+            assert!(!request(&mut app, || unreachable!()));
+            assert!(app.book_structural_op.is_none());
+            let pending = app.metadata_cleanup_pending.take().unwrap();
+            pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn book_structure_rejects_generic_queue_source_delete_and_remote_lease_conflicts() {
         let mut app = setup_app_for_test();
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;

@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QuickViewer から乗り換える｜mImageViewer 移行ガイド</title>
+  <!-- meta:begin (generated) -->
+  <meta name="description" content="QuickViewer から乗り換える方へ。Windows 11 向けの無料画像・漫画ビューア mImageViewer への移行案内です。機能の対応、キー操作の対応表、設定の移し方、おすすめの初期設定をまとめています。">
+  <link rel="canonical" href="https://mikage.to/mimageviewer/migrate-quickviewer.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="mImageViewer">
+  <meta property="og:locale" content="ja_JP">
+  <meta property="og:url" content="https://mikage.to/mimageviewer/migrate-quickviewer.html">
+  <meta property="og:title" content="QuickViewer から乗り換える｜mImageViewer 移行ガイド">
+  <meta property="og:description" content="QuickViewer から乗り換える方へ。Windows 11 向けの無料画像・漫画ビューア mImageViewer への移行案内です。機能の対応、キー操作の対応表、設定の移し方、おすすめの初期設定をまとめています。">
+  <meta property="og:image" content="https://mikage.to/mimageviewer/ogp.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="QuickViewer から乗り換える｜mImageViewer 移行ガイド">
+  <meta name="twitter:description" content="QuickViewer から乗り換える方へ。Windows 11 向けの無料画像・漫画ビューア mImageViewer への移行案内です。機能の対応、キー操作の対応表、設定の移し方、おすすめの初期設定をまとめています。">
+  <meta name="twitter:image" content="https://mikage.to/mimageviewer/ogp.jpg">
+  <!-- meta:end -->
+  
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial,
+                   "游ゴシック体", YuGothic, "Yu Gothic", "メイリオ", Meiryo, sans-serif;
+      background: linear-gradient(135deg, #fff5f9 0%, #ffeef7 100%);
+      background-attachment: fixed;
+      color: #333; line-height: 1.7; min-height: 100vh;
+    }
+    a { color: #d63384; text-decoration: none; }
+    a:hover { text-decoration: underline; color: #a02860; }
+
+    header {
+      background: rgba(255, 255, 255, 0.85); backdrop-filter: blur(8px);
+      border-bottom: 1px solid #ffb0d9; padding: 0 2rem;
+      position: sticky; top: 0; z-index: 100;
+    }
+    .header-inner { max-width: 900px; margin: 0 auto; display: flex; align-items: center; gap: 2rem; height: 56px; }
+    .logo { font-size: 1.2rem; font-weight: 700; background: linear-gradient(90deg, #ff60c0, #d63384);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+    .site-nav a { color: #a02860; font-size: 0.9rem; font-weight: 600; }
+    .site-nav a:hover { color: #d63384; text-decoration: none; }
+
+    .hero {
+      background: linear-gradient(135deg, #fff0f7 0%, #ffe0f0 50%, #ffd0eb 100%);
+      border-bottom: 1px solid #ffb0d9; padding: 2.75rem 2rem 2.5rem; text-align: center;
+    }
+    .hero .crumb { font-size: 0.82rem; color: #a02860; opacity: 0.85; margin-bottom: 0.6rem; }
+    .hero h1 {
+      font-size: 2.1rem; font-weight: 700;
+      background: linear-gradient(135deg, #ff60c0, #d63384);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+      margin-bottom: 0.5rem;
+    }
+    .hero .tagline { font-size: 1rem; color: #a02860; }
+
+    main { max-width: 820px; margin: 0 auto; padding: 2.75rem 2rem 1rem; }
+    section { margin-bottom: 2.75rem; }
+    .lead { color: #555; font-size: 1rem; }
+
+    h2 {
+      font-size: 1.3rem; font-weight: 700; color: #c0255a;
+      margin-bottom: 1.1rem; padding-bottom: 0.5rem; border-bottom: 2px solid #ffb0d9; position: relative;
+    }
+    h2::after { content: ""; position: absolute; left: 0; bottom: -2px; width: 60px; height: 2px;
+      background: linear-gradient(90deg, #ff60c0, #d63384); }
+    h3 { font-size: 1.02rem; font-weight: 700; color: #d63384; margin: 1.4rem 0 0.5rem; }
+    p { margin-bottom: 0.8rem; color: #444; }
+    strong { color: #c0255a; }
+
+    .pink-list { list-style: none; padding: 0; }
+    .pink-list li { padding: 0.45rem 0 0.45rem 1.4rem; border-bottom: 1px solid #ffeef7;
+      font-size: 0.95rem; color: #444; position: relative; }
+    .pink-list li::before { content: "♦"; position: absolute; left: 0; color: #ff60c0; font-size: 0.65rem; top: 0.7rem; }
+    .pink-list li:last-child { border-bottom: none; }
+
+    .steps { counter-reset: step; list-style: none; padding: 0; margin: 0.4rem 0; }
+    .steps li { position: relative; padding: 0.55rem 0 0.55rem 2.5rem; border-bottom: 1px solid #ffeef7;
+      color: #444; font-size: 0.95rem; }
+    .steps li:last-child { border-bottom: none; }
+    .steps li::before { counter-increment: step; content: counter(step);
+      position: absolute; left: 0; top: 0.5rem; width: 1.65rem; height: 1.65rem; line-height: 1.65rem;
+      text-align: center; border-radius: 50%; background: linear-gradient(135deg, #ff60c0, #d63384);
+      color: #fff; font-size: 0.8rem; font-weight: 700; }
+
+    kbd { display: inline-block; background: #ffeef7; border: 1px solid #ffb0d9; border-radius: 5px;
+      padding: 0.1em 0.55em; font-family: "Consolas", "Courier New", monospace; font-size: 0.83em;
+      color: #c0255a; white-space: nowrap; }
+    code { background: #ffeef7; border: 1px solid #ffb0d9; border-radius: 4px; padding: 0.1em 0.45em;
+      font-family: "Consolas", "Courier New", monospace; font-size: 0.88em; color: #c0255a; }
+
+    .info-box { background: #fff; border: 1px solid #ffe0ec; border-left: 4px solid #ff60c0;
+      border-radius: 8px; padding: 0.85rem 1.1rem; font-size: 0.9rem; color: #666; margin-top: 0.75rem; }
+
+    .table-scroll { overflow-x: auto; margin: 0.75rem 0 1rem; background: #fff;
+      border: 1px solid #ffe0ec; border-radius: 8px; }
+    .compare-table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 0.9rem; }
+    .compare-table th, .compare-table td { padding: 0.65rem 0.8rem; border-bottom: 1px solid #ffeef7;
+      vertical-align: top; text-align: left; }
+    .compare-table th { background: #fff0f7; color: #c0255a; font-weight: 700; white-space: nowrap; }
+    .compare-table td:first-child { width: 24%; color: #a02860; font-weight: 700; }
+    .compare-table tr:last-child td { border-bottom: none; }
+
+    .shot { width: 100%; border-radius: 12px; border: 1px solid #ffe0ec;
+      box-shadow: 0 4px 16px rgba(214, 51, 132, 0.12); display: block; margin: 0.5rem 0 0; }
+    .shot-cap { font-size: 0.82rem; color: #a02860; opacity: 0.8; text-align: center; margin-top: 0.5rem; }
+
+    .showcase { background: #fff; border: 1px solid #ffe0ec; border-radius: 14px;
+      padding: 1rem; box-shadow: 0 4px 16px rgba(214, 51, 132, 0.12); margin-top: 1rem; }
+    .showcase-grid { display: grid; grid-template-columns: minmax(185px, 0.8fr) minmax(0, 2.2fr);
+      gap: 1rem; align-items: start; }
+    .showcase-list { display: flex; flex-direction: column; gap: 0.45rem; max-height: 520px;
+      overflow: auto; padding-right: 0.15rem; }
+    .showcase-button { width: 100%; border: 1px solid #ffd2e8; background: #fff7fb;
+      border-radius: 9px; padding: 0.62rem 0.75rem; color: #a02860; font-weight: 700;
+      text-align: left; cursor: pointer; font: inherit; line-height: 1.35; }
+    .showcase-button:hover, .showcase-button:focus, .showcase-button.is-active {
+      background: #d63384; border-color: #d63384; color: #fff; outline: none; }
+    .showcase-stage { min-width: 0; }
+    .showcase-link { display: block; border-radius: 10px; overflow: hidden; background: #111;
+      border: 1px solid #ffe0ec; }
+    .showcase-frame { position: relative; display: block; aspect-ratio: 16 / 9; background: #111; }
+    .showcase-frame img { position: absolute; inset: 0; width: 100%; height: 100%;
+      object-fit: contain; display: block; }
+    .showcase-image-alt { opacity: 0; }
+    .showcase-stage.is-animated .showcase-image-main { animation: showcase-main 2.8s steps(1, end) infinite; }
+    .showcase-stage.is-animated .showcase-image-alt { animation: showcase-alt 2.8s steps(1, end) infinite; }
+    .showcase-caption { margin-top: 0.65rem; color: #666; font-size: 0.9rem; }
+    .showcase-caption strong { color: #c0255a; display: block; margin-bottom: 0.15rem; }
+    .showcase-credit { margin-top: 0.55rem; color: #888; font-size: 0.78rem; text-align: right; }
+    @keyframes showcase-main { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @keyframes showcase-alt { 0%, 49% { opacity: 0; } 50%, 100% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) {
+      .showcase-stage.is-animated .showcase-image-main,
+      .showcase-stage.is-animated .showcase-image-alt { animation: none; }
+      .showcase-stage.is-animated .showcase-image-main { opacity: 1; }
+      .showcase-stage.is-animated .showcase-image-alt { opacity: 0; }
+    }
+
+    .features { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1.1rem; }
+    .feature-card { background: #fff; border: 1px solid #ffe0ec; border-radius: 15px; padding: 1.2rem 1.3rem;
+      box-shadow: 0 3px 12px rgba(255, 96, 192, 0.08); }
+    .feature-card .icon { font-size: 1.6rem; margin-bottom: 0.4rem; }
+    .feature-card h3 { margin: 0 0 0.35rem; font-size: 0.97rem; color: #c0255a; }
+    .feature-card p { font-size: 0.88rem; color: #666; margin: 0; }
+
+    .manual-cta { background: linear-gradient(135deg, #fff0f7 0%, #ffe0f0 100%);
+      border: 1px solid #ffb0d9; border-radius: 16px; padding: 1.8rem 2.2rem; display: flex;
+      align-items: center; justify-content: space-between; gap: 1.5rem; flex-wrap: wrap; }
+    .manual-cta-body { flex: 1; min-width: 200px; }
+    .manual-cta-title { font-size: 1.12rem; font-weight: 700; color: #c0255a; margin-bottom: 0.3rem; }
+    .manual-cta-body p { font-size: 0.92rem; color: #a02860; margin: 0; }
+    .btn-download { display: inline-block; background: linear-gradient(135deg, #ff60c0, #d63384);
+      color: #fff; padding: 0.7rem 2rem; border-radius: 30px; font-size: 1rem; font-weight: 700;
+      box-shadow: 0 4px 15px rgba(214, 51, 132, 0.35); white-space: nowrap; }
+    .btn-download:hover { text-decoration: none; color: #fff; transform: translateY(-2px); }
+
+    .related { display: flex; gap: 0.7rem; flex-wrap: wrap; }
+    .related a { display: inline-block; background: #fff; border: 1px solid #ffb0d9; border-radius: 20px;
+      padding: 0.4rem 1.1rem; font-size: 0.88rem; color: #a02860; font-weight: 600; }
+    .related a:hover { background: #d63384; color: #fff; text-decoration: none; }
+
+    footer { border-top: 1px solid #ffb0d9; background: rgba(255, 255, 255, 0.6); padding: 2rem;
+      text-align: center; color: #a02860; font-size: 0.85rem; }
+
+    @media (max-width: 700px) {
+      .hero h1 { font-size: 1.7rem; }
+      main { padding: 2rem 1rem; }
+      .showcase-grid { grid-template-columns: 1fr; }
+      .showcase-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: none; }
+      .showcase-button { font-size: 0.84rem; padding: 0.55rem 0.65rem; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <span class="logo">mikage.to</span>
+    <nav class="site-nav">
+      <a href="index.html">mImageViewer</a>
+      <a href="manual/index.html">マニュアル</a>
+      <a href="index.html#download">ダウンロード</a>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="crumb"><a href="index.html">mImageViewer</a> ＞ 移行ガイド</div>
+  <h1>QuickViewer からの移行ガイド</h1>
+  <p class="tagline">QuickViewer をお使いの方が mImageViewer に乗り換えるために</p>
+</div>
+
+<main>
+
+  <section>
+    <p class="lead">QuickViewer は、先読みと OpenGL による速い画像の切り替え、インストールせずに動く手軽さ、書庫の直接読み込み、見開き表示、タッチパネルでの操作などを特長とする、オープンソースの画像・漫画ビューアです。このページでは、QuickViewer で画像や漫画を読んできた方が mImageViewer に移るときのために、<strong>機能の対応・キー操作の対応・設定の移し方・できないこと</strong>をまとめています。mImageViewer は、<strong>無料・広告なしの Windows 11 向け画像・漫画ビューア</strong>です。</p>
+    <p>QuickViewer は、<a href="https://github.com/kanryu/quickviewer">公式リポジトリ</a> の README で開発の終了が告知されています。2025 年 11 月 8 日の v1.2.7-final が「THE FINAL RELEASE」として公開され、その後 2025 年 12 月 12 日に、RAR の読み込みにかかわる脆弱性を修正した <a href="https://github.com/kanryu/quickviewer/releases/tag/v1.2.8">v1.2.8</a> が公開されています。</p>
+    <div class="showcase" data-showcase>
+      <div class="showcase-grid">
+        <div class="showcase-list" role="listbox" aria-label="漫画向け表示例">
+          <button class="showcase-button is-active" type="button" data-showcase-button data-src="ss_comic_spread_4px.webp" data-title="見開き表示" data-desc="右→左の表紙あり見開き。漫画ビューアとしての基本表示です。" data-alt="mImageViewer の漫画見開き表示">見開き表示</button>
+          <button class="showcase-button" type="button" data-showcase-button data-src="ss_comic_trim_off.webp" data-alt-src="ss_comic_trim_on.webp" data-title="見開き表示＋自動トリム" data-desc="余白のあるページを、読むときだけ自動で詰めて表示します。元ファイルは変更しません。" data-alt="mImageViewer の自動トリム表示">見開き＋自動トリム</button>
+          <button class="showcase-button" type="button" data-showcase-button data-src="ss_comic_zzoom_off.webp" data-alt-src="ss_comic_zzoom_on.webp" data-title="Zキー部分拡大ズーム" data-desc="Zキーで必要な部分だけ拡大。細かい文字や描き込みを確認しやすくします。" data-alt="mImageViewer のZキー部分拡大ズーム">Zキー部分拡大</button>
+          <button class="showcase-button" type="button" data-showcase-button data-src="ss_comic_vertical.webp" data-title="縦連結表示" data-desc="複数ページを縦方向につなげて、ズームアウト気味に流れを確認できます。" data-alt="mImageViewer の縦連結表示">縦連結表示</button>
+          <button class="showcase-button" type="button" data-showcase-button data-src="ss_comic_horizontal.webp" data-title="横連結表示" data-desc="ページを横方向につなげて、前後の流れを横長に見渡せます。" data-alt="mImageViewer の横連結表示">横連結表示</button>
+          <button class="showcase-button" type="button" data-showcase-button data-src="ss_comic_pseudocolor.webp" data-title="カラー化（肌色系）" data-desc="モノクロ漫画に肌色系の階調カラー化をかける補正例です。表示・書き出し用途に使えます。" data-alt="mImageViewer のカラー化補正">カラー化</button>
+        </div>
+        <div class="showcase-stage" data-showcase-stage>
+          <a class="showcase-link" data-showcase-link href="ss_comic_spread_4px.webp" target="_blank">
+            <span class="showcase-frame">
+              <img class="showcase-image-main" data-showcase-main src="ss_comic_spread_4px.webp" alt="mImageViewer の漫画見開き表示">
+              <img class="showcase-image-alt" data-showcase-alt alt="" hidden>
+            </span>
+          </a>
+          <p class="showcase-caption"><strong data-showcase-title>見開き表示</strong><span data-showcase-desc>右→左の表紙あり見開き。漫画ビューアとしての基本表示です。</span></p>
+        </div>
+      </div>
+      <p class="showcase-credit">使用素材: ブラックジャックによろしく 佐藤秀峰</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>はじめに知っておきたいこと</h2>
+    <ul class="pink-list">
+      <li><strong>動作環境は Windows 11（64bit）</strong>です（メモリ 4 GB 以上、DirectX 12 対応の GPU。<a href="manual/getting-started.html">動作環境</a>）。QuickViewer には Windows のほか macOS・Linux 向けの公式配布もあります（最後の配布は macOS 用が v1.1.1、Linux 用が v1.2.2）が、mImageViewer は Windows 専用です。</li>
+      <li><strong>mImageViewer はサムネイル一覧が基本の画面です。</strong>フォルダを開くと、中の画像・ZIP・PDF・動画がサムネイルで並びます。画像や動画はダブルクリックか <kbd>Enter</kbd> で開き、ZIP・PDF は既定ではページの一覧が開きます。QuickViewer のように 1 枚目から直接読む使い方には、下の「おすすめの初期設定」で近づけられます。</li>
+      <li><strong>ページ構成の既定は単ページ表示</strong>です。フルスクリーン中に <kbd>1</kbd>〜<kbd>5</kbd> キーで単ページ・見開き・表紙あり見開きを切り替えられます。最初から見開きで開きたい場合は、設定画面でデフォルトを変更できます。</li>
+      <li><strong>書庫の扱いが一部ちがいます。</strong>ZIP / CBZ と、パスワードがなく、ソリッド圧縮でなく、入れ子の書庫を含まない RAR / CBR は展開せずそのまま開きます。ソリッド圧縮・入れ子・パスワード付きの RAR と、7z / CB7 / LZH は、<strong>最初に開くときに閲覧用の ZIP キャッシュを作ってから表示</strong>します（有効なキャッシュが残っていれば、次回からはそれを使います）。QuickViewer の README が挙げる CAB や tar.gz / tar.bz2 / tar.xz には対応していません。</li>
+      <li><strong>PDF もそのまま読めます。</strong>PDF 表示エンジンを内蔵していて、ページごとのサムネイル表示とフルスクリーン閲覧ができます。DRM のない EPUB は、固定レイアウトの PDF に変換して読めます（<a href="manual/formats.html">対応フォーマット</a>）。</li>
+      <li><strong>QuickViewer の設定を取り込む機能はありません。</strong>キーの割り当て、しおり、読んだ位置、カタログの内容は引き継げないため、下の「設定の移し方」の手順で mImageViewer 側に作り直してください。mImageViewer は QuickViewer の設定ファイルを書き換えないので、しばらく両方を使い比べることもできます。ただし、mImageViewer で行った画像・書庫の名前の変更や削除は、共有しているファイルそのものに反映されます。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>機能比較</h2>
+    <p>QuickViewer でよく使われる機能を、mImageViewer 側の機能に置き換えて見るための表です。QuickViewer 側は <a href="https://kanryu.github.io/quickviewer/">公式サイト</a>・<a href="https://github.com/kanryu/quickviewer">公式リポジトリ</a> の記載とソースコードの既定値に基づきます。</p>
+    <div class="table-scroll">
+      <table class="compare-table">
+        <thead>
+          <tr><th>項目</th><th>QuickViewer</th><th>mImageViewer</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>画像形式</td><td>bmp / png / jpeg / ico / dds / tga / tiff / gif、JPEG 2000、JPEG XR、WebP、AVIF、SVG、アニメーション GIF / APNG、主要メーカーの RAW に対応しています。</td><td>JPEG / PNG / GIF / WebP / BMP / AVIF の表示と各社 RAW の表示・現像を内蔵しています。HEIC / JPEG XL / TIFF は Windows の表示機能を使います。アニメーション GIF・APNG・アニメーション WebP も再生します。JPEG 2000・JPEG XR・DDS・TGA・ICO・SVG は標準の対応形式に含まれません（<a href="manual/formats.html">対応フォーマット</a>）。</td></tr>
+          <tr><td>書庫</td><td>zip / 7z / rar / cbz / cb7 / cbr / cab / tar.gz / tar.bz2 / tar.xz などを直接読めます。</td><td>ZIP / CBZ と一般的な RAR / CBR は直接開きます。ソリッド圧縮・入れ子・パスワード付きの RAR と 7z / CB7 / LZH は、初回に閲覧用の ZIP キャッシュを作ってから表示します。CAB と TAR 系には対応していません。</td></tr>
+          <tr><td>PDF</td><td>README の対応形式の一覧には PDF は含まれていません。</td><td>PDF 表示エンジンを内蔵し、ZIP と同じように一覧から開いて読めます。</td></tr>
+          <tr><td>見開き</td><td>見開き表示の ON / OFF と、右綴じ、最初の画像を 1 枚で表示、横長画像を 1 枚で表示、横長画像を 2 ページに分割、を個別に切り替えます。右綴じは日本語環境では既定で ON です。</td><td>数字キーで、単ページ・見開き（左→右 / 右→左）・表紙あり見開き・横長分割を直接選びます。途中で組がずれた本は 1 ページずらしで直せます。</td></tr>
+          <tr><td>拡大縮小の補間</td><td>拡大縮小の方式（Nearest Neighbor / Bilinear / Bicubic / Lanczos など）を選べます。既定は Bilinear です。</td><td>閲覧中の表示では、Bicubic・Lanczos などの補間方式を名前で選ぶ設定はありません（画像の書き出しでは選べます）。ポストフィルタで、標準（補間あり）・ニアレスト（補間なし）・シャープ拡大・アニメ塗り拡大・ドット絵拡大を切り替えられます。</td></tr>
+          <tr><td>カタログ / 本棚</td><td>カタログに本を登録し、表紙を並べてタイトルで検索したり、自動で作られたタグで絞り込んだりできます。</td><td>よく見る場所を「お気に入り」に登録し、フォルダ・ZIP・PDF を表紙のサムネイルで並べます。お気に入りの索引を ON にすると、<kbd>Ctrl</kbd>+<kbd>S</kbd> で本の名前を横断検索できます。付けたタグ（手で付けるほか、AI で付けることもできます）は <kbd>Ctrl</kbd>+<kbd>T</kbd> で探します。</td></tr>
+          <tr><td>しおり・読んだ位置</td><td>しおりの保存（<kbd>W</kbd>）と読み込み（<kbd>Q</kbd>）があり、読んだ位置を保存して前回のページから開けます。</td><td>本ごとに読んだ位置を自動で記録し、次に開くと続きから表示します。残しておきたいページには <kbd>B</kbd> でブックマークを付けられます。最近開いた本は閲覧履歴から開けます。</td></tr>
+          <tr><td>明るさなどの調整</td><td>明るさ・コントラスト・ガンマを調整できます。</td><td>明るさ・コントラスト・色合いなどを、元のファイルを変えずに調整できます。余白を読むときだけ詰める表示トリムもあります。</td></tr>
+          <tr><td>ファイル操作</td><td>画像やファイルのクリップボードへのコピー、ごみ箱へ移す、名前の変更などがメニューにあります。完全に削除する操作もあり、既定のキーは <kbd>Shift</kbd>+<kbd>Delete</kbd> です。</td><td>一覧でのコピー（<kbd>Ctrl</kbd>+<kbd>C</kbd>）・切り取り・削除（<kbd>Delete</kbd>）と、整理先へのコピー / 移動ができます。名前の変更は一覧の右クリックメニューから行います。表示中の画像のクリップボードへのコピーは、操作カスタマイズでキーを割り当てて使います。</td></tr>
+          <tr><td>タッチ操作</td><td>タッチパネルで、ページの切り替え（1 ページだけの移動を含む）、全画面の切り替え、拡大縮小、回転ができます。</td><td>フルスクリーンでは、画面の左右のタップでページを送り、ピンチで拡大・縮小、2 本指の移動でパンできます。右上の × のタップで閉じられます。回転のジェスチャーは画像の回転には使いません。</td></tr>
+          <tr><td>操作のカスタマイズ</td><td>Help メニューの「Key Config」「Mouse Config」でキーとマウスの割り当てを変えます。設定は <code>quickviewer.ini</code> に保存されます。</td><td>設定メニューの <strong>操作カスタマイズ…</strong> で、キー、右ドラッグ（リング / ジェスチャ）、マウスの戻る / 進む・ホイールクリック、ゲームパッドの割り当てを変えます。QuickViewer の設定ファイルは読み込めません。</td></tr>
+          <tr><td>対応 OS</td><td>Windows のほか、macOS・Linux 向けの公式配布もあります（最後の配布は macOS 用が v1.1.1、Linux 用が v1.2.2）。</td><td>Windows 11（64bit）専用です。メモリ 4 GB 以上と DirectX 12 対応の GPU が必要です。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>操作対応表</h2>
+    <p>QuickViewer の既定のキー割り当て（公式リポジトリのソースコードの既定値）と、mImageViewer のフルスクリーン表示中の既定の操作を並べました。mImageViewer のキーは設定メニューの「操作カスタマイズ…」で変更できます。</p>
+    <div class="table-scroll">
+      <table class="compare-table">
+        <thead>
+          <tr><th>やりたいこと</th><th>QuickViewer の既定</th><th>mImageViewer の操作</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>次 / 前のページ</td><td><kbd>→</kbd> <kbd>L</kbd> <kbd>Space</kbd> / <kbd>←</kbd> <kbd>H</kbd> <kbd>BS</kbd>、ホイール、窓の左右端のクリック</td><td><kbd>→</kbd> / <kbd>←</kbd>、マウスホイール、画面の左右クリック。右→左読みでは左右の意味が反転します。<kbd>Space</kbd> と <kbd>BS</kbd> は別の操作に使われています（下の「設定の移し方」を参照）。</td></tr>
+          <tr><td>最初 / 最後のページ</td><td><kbd>Home</kbd> <kbd>Ctrl</kbd>+<kbd>H</kbd> / <kbd>End</kbd> <kbd>Ctrl</kbd>+<kbd>L</kbd></td><td><kbd>Home</kbd> / <kbd>End</kbd></td></tr>
+          <tr><td>まとめて進む / 戻る</td><td><kbd>Shift</kbd>+<kbd>L</kbd> / <kbd>Shift</kbd>+<kbd>H</kbd>（10 ページ）</td><td><kbd>Shift</kbd>+<kbd>→</kbd> / <kbd>Shift</kbd>+<kbd>←</kbd>、または <kbd>PageDown</kbd> / <kbd>PageUp</kbd>。進む量は既定で全ページの 10% で、環境設定で固定ページ数にもできます。</td></tr>
+          <tr><td>次 / 前の本（隣のフォルダ・書庫）</td><td><kbd>PageDown</kbd> <kbd>Ctrl</kbd>+<kbd>J</kbd> <kbd>X</kbd> / <kbd>PageUp</kbd> <kbd>Ctrl</kbd>+<kbd>K</kbd> <kbd>Z</kbd></td><td><kbd>Ctrl</kbd>+<kbd>↓</kbd> / <kbd>Ctrl</kbd>+<kbd>↑</kbd>（フォルダ・ZIP・PDF を順にたどります）</td></tr>
+          <tr><td>見開きにする</td><td><kbd>Y</kbd> / <kbd>F10</kbd>（見開きの ON / OFF）</td><td><kbd>4</kbd>（右→左）/ <kbd>5</kbd>（右→左・表紙あり）、<kbd>1</kbd> で単ページ。<kbd>2</kbd> / <kbd>3</kbd> は左→右です。</td></tr>
+          <tr><td>見開きで 1 ページだけ送る</td><td>既定キーなし（割り当て可能）</td><td><kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>Ctrl</kbd>+<kbd>→</kbd> で組を 1 ページずらします。「見開きのまま 1 ページ進む / 戻る」もキーを割り当てて使えます。</td></tr>
+          <tr><td>横長の画像を 2 ページに分ける</td><td>メニューで切り替え</td><td><kbd>8</kbd>（左→右）/ <kbd>9</kbd>（右→左）</td></tr>
+          <tr><td>拡大 / 縮小</td><td><kbd>K</kbd> テンキー<kbd>+</kbd> / <kbd>J</kbd> テンキー<kbd>-</kbd>、<kbd>Ctrl</kbd>+ホイール、右ボタン+ホイール</td><td><kbd>.</kbd> テンキー<kbd>+</kbd> / <kbd>,</kbd> テンキー<kbd>-</kbd>、<kbd>Ctrl</kbd>+ホイール。<kbd>Z</kbd> で部分拡大ズーム、<kbd>Shift</kbd> を押している間はルーペです。</td></tr>
+          <tr><td>画面に合わせる</td><td><kbd>M</kbd> <kbd>F12</kbd> テンキー<kbd>*</kbd>（フィット表示の切り替え）</td><td><kbd>0</kbd> でページ全体・横幅・縦幅・100% 原寸・指定サイズを順に切り替えます。</td></tr>
+          <tr><td>回転</td><td><kbd>R</kbd>（右へ 90°）</td><td><kbd>R</kbd>（右へ 90°）/ <kbd>L</kbd>（左へ 90°）。元のファイルは書き換えません。</td></tr>
+          <tr><td>全画面</td><td><kbd>F11</kbd>、ホイールクリック</td><td><kbd>F11</kbd>（全画面 ⇔ ウィンドウ内）</td></tr>
+          <tr><td>閉じる</td><td><kbd>Esc</kbd>（全画面を解除、全画面でなければ終了）</td><td><kbd>Esc</kbd> で一覧に戻ります。</td></tr>
+          <tr><td>スライドショー</td><td><kbd>F7</kbd></td><td><kbd>S</kbd>。間隔は「環境設定 → 表示 → スライドショー」で変えられます（既定 3 秒）。</td></tr>
+          <tr><td>フォルダツリー</td><td><kbd>F4</kbd>（フォルダパネル）</td><td><kbd>F</kbd>、またはツールバーの <strong>ツリー</strong> ボタン（一覧画面）</td></tr>
+          <tr><td>カタログ</td><td><kbd>F6</kbd> <kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>一覧画面で、お気に入りの横断検索 <kbd>Ctrl</kbd>+<kbd>S</kbd>、タグビュー <kbd>Ctrl</kbd>+<kbd>T</kbd>（画像フルスクリーン中のこの 2 つのキーは、キャプチャ保存とテキスト注釈です）</td></tr>
+          <tr><td>しおり</td><td><kbd>W</kbd>（保存）/ <kbd>Q</kbd>（読み込み）</td><td><kbd>B</kbd> でブックマークを付け、フォルダバーの <strong>場所▼ → ブックマーク</strong> の一覧から開きます。読んだ位置は自動で記録されます。</td></tr>
+          <tr><td>撮影情報（EXIF）</td><td>右クリックメニューの「Exif Information」</td><td>画面の右端にマウスを寄せると、情報パネルに表示されます（<kbd>I</kbd> / <kbd>Tab</kbd> は、左右のパネルの出し方をマウスを寄せる方式とクリックする方式で切り替えます）</td></tr>
+          <tr><td>常に手前に表示</td><td><kbd>F8</kbd></td><td>設定メニュー先頭の「常に最前面」。キーを割り当てることもできます。</td></tr>
+          <tr><td>ファイルを削除する</td><td><kbd>Delete</kbd>（ごみ箱へ）/ <kbd>Shift</kbd>+<kbd>Delete</kbd>（完全に削除）</td><td>一覧で選んで <kbd>Delete</kbd>。通常はごみ箱へ移します。保存場所やごみ箱の設定によって完全に削除される可能性があるときは確認画面が出ます。</td></tr>
+          <tr><td>名前の変更</td><td><kbd>F2</kbd></td><td>一覧で右クリック →「名前の変更…」。既定のキーはなく、<kbd>F2</kbd> は★2 の付与に使われています（<a href="manual/shortcuts.html#explorer-style-keys">エクスプローラーに近い F2 にする手順</a>）。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>設定の移し方</h2>
+    <p>mImageViewer には QuickViewer の設定ファイル（<code>quickviewer.ini</code>）や、しおり・読んだ位置・カタログを読み込む機能がありません。次の手順で、使っていた設定を mImageViewer 側に作り直してください。</p>
+    <ul class="steps">
+      <li><strong>QuickViewer で変えていたキーを書き出しておく</strong> ―― QuickViewer の Help メニューの「Key Config」「Mouse Config」で、自分で変えた割り当てを控えます。</li>
+      <li><strong>mImageViewer で同じ操作にキーを割り当てる</strong> ―― 設定メニューの <strong>操作カスタマイズ…</strong> を開き、画像フルスクリーンの操作を表示します。たとえば <kbd>Space</kbd> や <kbd>L</kbd> でページを送りたい場合は、「次のページへ移動する」「前のページへ移動する」にキーを割り当てます（この 2 つは既定のキーがありません）。</li>
+      <li><strong>ぶつかるキーを外す</strong> ―― mImageViewer の画像フルスクリーンでは、<kbd>Space</kbd> がチェックの切り替え、<kbd>L</kbd> が左へ回転、<kbd>J</kbd> / <kbd>K</kbd> がページ内を順に読む操作、<kbd>BS</kbd> が一覧へ戻る操作に使われています。同じキーを使う場合は、もとの操作の割り当てを外してください。</li>
+      <li><strong>よく読む場所をお気に入りに登録する</strong> ―― QuickViewer のカタログに入れていた本の置き場所を「お気に入り」に登録します。本の名前で探したい場合は、お気に入り編集で索引を ON にします。</li>
+      <li><strong>読みかけの本は一度開き直す</strong> ―― 読んだ位置は引き継げないので、読みかけの本は一度開いて、読んでいたページまで移ってください。以後は mImageViewer が位置を記録します。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>おすすめの初期設定</h2>
+    <p>QuickViewer の使い心地に近づけるための初期設定です。一度設定すると共通の初期設定として使われます（本ごとに保存したページ構成などがあれば、そちらが優先されます）。</p>
+    <ul class="steps">
+      <li><strong>見開き（右→左）を既定にする</strong> ―― 「環境設定 → 表示 → 閲覧表示」の <strong>デフォルトのページ構成</strong> を <strong>見開き 右→左</strong> に設定します。</li>
+      <li><strong>開いたらすぐ読書を始める</strong> ―― 「環境設定 → 全体設定」の「本の表示モード」で <strong>開いたとき、ページを表示</strong> を選びます。</li>
+      <li><strong>変換が必要な書庫を毎回確認なしで変換する</strong> ―― 「環境設定 → パフォーマンス → キャッシュ」の「RAR / 7z / LZH の処理」を <strong>確認せずキャッシュを作成する</strong> にします。</li>
+      <li><strong>エクスプローラーから開けるようにする</strong> ―― 環境設定の「起動と連携 → エクスプローラ連携」で「送る」メニューに登録すると、右クリックの <strong>送る → mImageViewer</strong> から開けます。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>見開き・表示の操作（フルスクリーン）</h2>
+    <p>フルスクリーン表示中は、次のキーで切り替えられます。</p>
+    <ul class="pink-list">
+      <li><strong>ページ構成の切り替え（数字キー）</strong>：<kbd>1</kbd> 単ページ ／ <kbd>2</kbd> 見開き 左→右 ／ <kbd>3</kbd> 見開き 左→右（表紙あり）／ <kbd>4</kbd> 見開き 右→左 ／ <kbd>5</kbd> 見開き 右→左（表紙あり）。<br>QuickViewer の「最初の画像を 1 枚で表示」に当たるのが、表紙ありの <kbd>3</kbd> / <kbd>5</kbd> です。</li>
+      <li><strong>途中でページの組がずれたとき</strong>：<kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>Ctrl</kbd>+<kbd>→</kbd>（1 ページずらし）</li>
+      <li><strong>読み方向の切り替え</strong>（右→左 ⇄ 左→右）：<kbd>7</kbd></li>
+      <li><strong>横長分割</strong>：<kbd>8</kbd>（左→右）／ <kbd>9</kbd>（右→左）</li>
+      <li><strong>表示の流れ</strong>（ページ単位／縦連結／横連結スクロール）：<kbd>6</kbd></li>
+      <li><strong>表示倍率</strong>（ページ全体／横幅／縦幅／100%原寸／指定サイズ）：<kbd>0</kbd></li>
+      <li><strong>部分拡大ズーム</strong>：<kbd>Z</kbd>（押している間に拡大範囲を指定＋ホイールで倍率、離すと拡大、もう一度 <kbd>Z</kbd> で戻る）</li>
+      <li><strong>フルスクリーンの切替</strong>：<kbd>F11</kbd>、<strong>終了</strong>：<kbd>Esc</kbd></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>移行で使える便利な機能</h2>
+    <div class="features">
+      <div class="feature-card"><div class="icon">🔍</div><h3>AI アップスケール</h3><p>解像度の低い古いスキャンや小さな画像を、4 倍に高精細化して読めます。</p></div>
+      <div class="feature-card"><div class="icon">✂️</div><h3>読書用表示トリム</h3><p>白/黒い余白を読むときだけ自動・手動でカット。本全体・このページだけ・見開き左右別に調整できます（元ファイルは無改変）。</p></div>
+      <div class="feature-card"><div class="icon">🎨</div><h3>色調補正・ポストフィルタ</h3><p>明るさ・コントラスト・色調の補正に加え、モノクロを四色刷り風にする効果なども。</p></div>
+      <div class="feature-card"><div class="icon">🏷️</div><h3>★・タグで整理</h3><p>★1〜5 やタグを付けて、フォルダをまたいで呼び出せます。既定では元のファイルを書き換えません。</p></div>
+      <div class="feature-card"><div class="icon">🎬</div><h3>動画・音楽の再生</h3><p>画像や漫画と同じ一覧で、動画や音声ファイルも外部プレイヤーなしで再生できます。</p></div>
+      <div class="feature-card"><div class="icon">📱</div><h3>外出先から見る</h3><p>自宅 PC のライブラリを、スマートフォンのブラウザから開けます（<a href="guide-remote.html">案内</a>）。</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="manual-cta">
+      <div class="manual-cta-body">
+        <div class="manual-cta-title">mImageViewer を使ってみる</div>
+        <p>無料でダウンロードできます。インストール不要の単体 exe 版・ポータブル版もあります。</p>
+      </div>
+      <a class="btn-download" href="index.html#download">ダウンロード</a>
+    </div>
+    <p style="margin-top:1rem;font-size:0.9rem;">操作やショートカットの詳細は <a href="manual/index.html">オンラインマニュアル</a> を参照してください。</p>
+  </section>
+
+  <section>
+    <h2>ほかのビューアから移行する方</h2>
+    <div class="related">
+      <a href="migrate-vix.html">ViX からの移行</a>
+      <a href="migrate-leeyes.html">Leeyes からの移行</a>
+      <a href="migrate-mangameeya.html">マンガミーヤからの移行</a>
+      <a href="migrate-zippla.html">ZipPla からの移行</a>
+      <a href="migrate-honeyview.html">Honeyview からの移行</a>
+      <a href="migrate-massigra.html">MassiGra からの移行</a>
+      <a href="migrate-photos.html">Windows フォトからの移行</a>
+      <a href="guide-ai-images.html">AI 生成画像を整理・検索する</a>
+      <a href="guide-remote.html">外出先のスマホから見る</a>
+      <a href="guide-fast-browsing.html">大量の画像を軽く見られる画像ビューア</a>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <p>mImageViewer &nbsp;·&nbsp; <a href="/">mikage.to</a></p>
+</footer>
+
+<script src="showcase.js"></script>
+</body>
+</html>

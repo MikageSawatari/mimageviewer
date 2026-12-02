@@ -244,3 +244,7 @@ A2 は雛形と install のスクリプトだけを先に入れ、install は v5
   (PowerShell 5.1 は param の既定値で `$PSScriptRoot` が空) を直し、その場合のテストを足した。`test-git-hooks.ps1` は 28 件成功 (設計担当が実行。
   Codex のサンドボックスでは sh.exe が起動できず、hook の 20 件は実装担当・レビュー担当とも未実行)。実リポジトリへは `-DryRun` だけ。
 - 実装レビュー (Codex GPT-6.1 Sol / xhigh、別の会話、`a60e64d6e`): **ACCEPT** (指摘なし)。
+- 導入前の確認 (統括、2026-12-03、master `8981ea183`): `test-git-hooks.ps1` が PowerShell ツールからだと 13 件失敗 (LFS への入力の照合)。
+  原因はテストの側: .NET Framework の `Process` が `[Console]::InputEncoding` (PowerShell ツールでは BOM 付きの UTF-8) で標準入力を作り、
+  起動時に BOM (`EF BB BF`) を書いていた。hook の雛形は変えていない (実際の `git push` は入力をそのまま渡す)。テストは起動の間だけ
+  BOM の無い UTF-8 にし、失敗時にバイト数と先頭のバイトを出すようにした。Bash 経由・PowerShell ツールの両方で 28 件成功。

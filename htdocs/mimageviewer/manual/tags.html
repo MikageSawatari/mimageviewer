@@ -281,6 +281,14 @@
     <p>フルスクリーンの情報パネルでは、手で付けたタグの下に<strong>「AI のタグ」</strong>を表示します（<a href="fullscreen.html#ai-tags">AI のタグを見る</a>）。
     「キャラクター」「作品名」「一般」に分けて、確からしさの高い順に並び、最後に<strong>「内容の区分」</strong>を表示します。本では表紙から付けたタグを「この本の表紙」として表示します。
     タグを付けた後で画像・表紙・回転が変わると「古い」と表示し、もう一度「AI でタグを付ける」を選ぶと付け直せます。</p>
+    <figure class="tut-shot tut-shot-natural">
+      <img src="images/fig-ai-tag-panel.webp" alt="暗い配色の情報パネルの「AI のタグ」。一般のタグに「長い髪」「笑顔」「青空」「屋外」「花」「ドレス」が並び、内容の区分は「全年齢」。「すべて手のタグとしてコピー」ボタンと、閉じた「外した AI のタグ (1)」がある">
+      <figcaption>AI のタグには「AI」の印が付きます。外したタグは下の折りたたみから確認できます。</figcaption>
+    </figure>
+    <figure class="tut-shot tut-shot-natural">
+      <img src="images/fig-ai-tag-menu.webp" alt="AI のタグを右クリックしたメニュー。「手のタグとしてコピー」「この AI のタグを外す」「このタグで探す」の順に並んでいる">
+      <figcaption>タグを右クリックすると、コピー・取り外し・検索を選べます。</figcaption>
+    </figure>
     <div class="table-wrap">
       <table>
         <thead><tr><th>操作</th><th>動き</th><th>元に戻す</th></tr></thead>
@@ -305,9 +313,23 @@
     <p>本（ZIP・PDF・EPUB など）の中の一覧では、AI のタグと内容の区分の絞り込みは効きません。本そのものは、親の一覧で表紙のタグと区分を使って絞り込みます。
     スマートフォルダの「現在のアイテム表示条件を追加」では、AI のタグと内容の区分の条件は保存されません。Ctrl+F / Ctrl+G の全文検索には、手のタグと同じく含めません。</p>
 
+    <figure class="tut-shot">
+      <img src="images/fig-ai-tag-content-category.webp" alt="一覧の絞り込みツールバーを、上に明るい配色、下に暗い配色で並べたもの。「★:」の「なし」と星 1〜5 個のボタンに続いて、「内容の区分:」の「未判定」「全年齢」「やや注意」が並び、「成人向け寄り」「成人向け」は次の行に折り返している。未判定・全年齢・やや注意が選ばれている">
+      <figcaption>★の右に内容の区分のボタンが並びます。上が明るい配色、下が暗い配色です。</figcaption>
+    </figure>
+    <figure class="tut-shot">
+      <img src="images/fig-ai-tag-content-category-narrow.webp" alt="幅の狭い一覧の絞り込みツールバーを、左に明るい配色、右に暗い配色で並べたもの。「★:」のボタンと「内容の区分:」の未判定・全年齢・やや注意・成人向け寄り・成人向けのボタンが、幅に合わせて複数行に折り返している">
+      <figcaption>幅が狭いと、ボタンは折り返して並びます。左が明るい配色、右が暗い配色です。</figcaption>
+    </figure>
+
     <h3 id="ai-tags-settings">表示するタグと名前</h3>
     <p>環境設定の<a href="settings.html#ai-tagging">「拡張と診断 → AI タグ付け」</a>で、区分ごとのしきい値と上限、名前の表示（日本語名 / 英語 / 両方）を変えられます。
     タグ付けのときに確からしさの低めのタグまで保存しているので、変えても付け直す必要はありません。日本語名は辞書から表示し、<code>ja-overrides.json</code> で直せます（<a href="tut-ai-tag.html#dictionary">書き方</a>）。</p>
+
+    <figure class="tut-shot">
+      <img src="images/fig-ai-tag-preferences.webp" alt="暗い配色の環境設定「AI タグ付け」。追加モデルは導入済みで、一般・キャラクター・作品名のしきい値は各 0.35、上限は順に 20・3・2。名前の表示は「両方」が選ばれ、「辞書を読み直す」と「上書きの辞書のフォルダを開く」ボタンがある。保存先は説明用の場所">
+      <figcaption>しきい値・上限・名前の表示を変えられます。保存先は説明用の例です。</figcaption>
+    </figure>
 
     <h3 id="ai-tags-delete">消す</h3>
     <p>一覧で画像や本を選んで右クリック → <strong>AI が付けたタグを消す</strong>を選びます。対象の選び方は「AI でタグを付ける」と同じです。

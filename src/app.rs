@@ -52238,17 +52238,34 @@ impl App {
             self.pdf_passwords.remove(path);
         }
         self.refresh_similar_index_password_config();
+        self.purge_loaded_sidecar_roots(removed);
+        self.sidecars
+            .retain(|folder, _| !matches_key(&crate::adjustment_db::normalize_path(folder)));
+        self.invalidate_tag_apply_suggestions();
+    }
+
+    pub(crate) fn purge_loaded_sidecar_roots(&mut self, removed: &[PathBuf]) {
+        let mut roots_by_parent = HashMap::<String, Vec<String>>::new();
         for path in removed {
             let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
                 continue;
             };
-            if let Some(sidecar) = self.sidecars.get_mut(parent) {
-                sidecar.purge_deleted_root(&file_name.to_string_lossy().to_lowercase());
+            roots_by_parent
+                .entry(crate::adjustment_db::normalize_path(parent))
+                .or_default()
+                .push(file_name.to_string_lossy().to_lowercase());
+        }
+        // Cleanup reconstructs normalized DB paths; loaded folder paths can
+        // retain their original case. Group once instead of searching every
+        // loaded folder for each removed path.
+        for (folder, sidecar) in &mut self.sidecars {
+            if let Some(roots) = roots_by_parent.get(&crate::adjustment_db::normalize_path(folder))
+            {
+                for root in roots {
+                    sidecar.purge_deleted_root(root);
+                }
             }
         }
-        self.sidecars
-            .retain(|folder, _| !matches_key(&crate::adjustment_db::normalize_path(folder)));
-        self.invalidate_tag_apply_suggestions();
     }
 
     /// Only the owner whose existing reload replaces its rows may discard these
@@ -67433,6 +67450,11 @@ impl App {
                         < crate::reading_history_db::READING_HISTORY_TOUCH_THROTTLE
             })
         {
+            if let (Some(writer), Some(last_page), Some(page_count)) =
+                (&self.reading_history_writer, last_page, page_count)
+            {
+                writer.update_book_progress(key, last_page, page_count);
+            }
             return;
         }
         let title = reading_history_title_for_path(&path);

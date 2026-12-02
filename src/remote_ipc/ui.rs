@@ -3412,6 +3412,10 @@ impl crate::app::App {
                     writer.record(entry, self.settings.reading_history_limit);
                 }
                 self.last_reading_history_touch = Some((key, now));
+            } else if validated.history_has_position {
+                if let Some(writer) = &self.reading_history_writer {
+                    writer.update_book_progress(key, i64::from(page_number), i64::from(page_count));
+                }
             }
         }
         RemoteWriteResponse::Success(RemoteWriteResult::applied())
@@ -8168,6 +8172,56 @@ mod tests {
             std::thread::yield_now();
         }
         worker.join().unwrap().unwrap()
+    }
+
+    #[test]
+    fn reading_history_remote_throttled_book_progress_keeps_initial_touch() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        app.settings.reading_history_enabled = true;
+        let folder = app.tmp.path().join("remote-book");
+        std::fs::create_dir(&folder).unwrap();
+        let address = mimageviewer_ipc::RemoteAddress::file(
+            folder.join("01.jpg").to_string_lossy().into_owned(),
+        );
+        let context = mimageviewer_ipc::RemoteAddress::file(folder.to_string_lossy().into_owned());
+        let validated = super::super::session::ValidatedRemoteReadingProgress {
+            resume: None,
+            history_has_position: true,
+        };
+        assert!(matches!(
+            app.persist_validated_remote_reading_progress(
+                &address, &context, 60, 209, true, &validated
+            ),
+            RemoteWriteResponse::Success(_)
+        ));
+        let before = app
+            .reading_history_writer
+            .as_ref()
+            .unwrap()
+            .read_recent_for_test()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let touch = app.last_reading_history_touch.clone();
+        assert!(matches!(
+            app.persist_validated_remote_reading_progress(
+                &address, &context, 64, 209, true, &validated
+            ),
+            RemoteWriteResponse::Success(_)
+        ));
+        let rows = app
+            .reading_history_writer
+            .as_ref()
+            .unwrap()
+            .read_recent_for_test()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let mut expected = before;
+        assert_eq!(expected.len(), 1);
+        expected[0].last_page = Some(64);
+        assert_eq!(rows, expected);
+        assert_eq!(app.last_reading_history_touch, touch);
     }
 
     #[test]

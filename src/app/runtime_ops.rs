@@ -541,6 +541,7 @@ impl App {
     /// scroll_settle helper 群を inherent impl に逃がす都合上、本体を inherent
     /// メソッドに移して trait impl 側から委譲する。
     pub(super) fn on_exit_inner(&mut self) {
+        self.finish_ring_picker_before_persistence();
         // Normal root-close admission already waited through registration and
         // persistence. Fence a bypassed close before any exit-time Settings save.
         self.browser_integration.finish_for_exit(&mut self.settings);

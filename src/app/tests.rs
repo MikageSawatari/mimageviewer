@@ -34737,6 +34737,67 @@ mod phase_c_drill_nav_tests {
     }
 
     #[test]
+    fn reading_history_throttled_book_progress_keeps_initial_touch() {
+        use crate::reading_history_db::ReadingHistoryKind;
+        let mut app = setup_app();
+        app.settings.reading_history_enabled = true;
+        let path = app.tmp.path().join("book.zip");
+        app.record_reading_history_path(
+            path.clone(),
+            ReadingHistoryKind::Zip,
+            None,
+            Some(60),
+            Some(209),
+        );
+        let read = || {
+            app.reading_history_writer
+                .as_ref()
+                .unwrap()
+                .read_recent_for_test()
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+                .unwrap()
+        };
+        let before = read();
+        let touch = app.last_reading_history_touch.clone();
+        app.record_reading_history_path(path, ReadingHistoryKind::Zip, None, Some(64), Some(209));
+        let rows = app
+            .reading_history_writer
+            .as_ref()
+            .unwrap()
+            .read_recent_for_test()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let mut expected = before;
+        assert_eq!(expected.len(), 1);
+        expected[0].last_page = Some(64);
+        assert_eq!(rows, expected);
+        assert_eq!(app.last_reading_history_touch, touch);
+    }
+
+    #[test]
+    fn reading_history_auto_advance_book_does_not_insert() {
+        let mut app = setup_app();
+        app.settings.reading_history_enabled = true;
+        let folder = app.tmp.path().join("unread");
+        app.current_folder = Some(folder.clone());
+        app.items = vec![crate::grid_item::GridItem::Image(folder.join("01.jpg"))];
+        app.visible_indices = vec![0];
+        app.record_reading_history(0, crate::app::HistoryTrigger::AutoAdvance);
+        let rows = app
+            .reading_history_writer
+            .as_ref()
+            .unwrap()
+            .read_recent_for_test()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(rows.is_empty());
+        assert!(app.last_reading_history_touch.is_none());
+    }
+
+    #[test]
     fn manual_media_open_is_recordable_but_auto_advance_is_not() {
         use crate::grid_item::GridItem;
 
@@ -110652,8 +110713,9 @@ mod adjustment_undo_target_tests {
 ///
 /// 評価行は保存先を識別子で固定したが (レビュー Q01)、画像行は確定時に
 /// 「いまフルスクリーンの何番目か」を引き直していた。リングを開いたまま別の窓が配送先に
-/// なると、操作していない窓のページへ保存し、表示エフェクトは確定前に「開いたときの値」
-/// へ戻す処理までその窓に当たるので、その窓の変更前値ごと失われる (レビュー S01)。
+/// なると、操作していない窓のページへ保存してしまう (レビュー S01)。表示エフェクトは
+/// 最初のプレビュー前の層を保持し、確定前に所有 context で復元してから保存・Undo を行う。
+/// テストも実際の選択・プレビュー経路を通し、復元する層と確定先の所有を確認する。
 mod ring_picker_owner_tests {
     use super::phase_c_support::setup_app;
     use super::*;
@@ -110686,6 +110748,25 @@ mod ring_picker_owner_tests {
             .insert(0, page_params(post_filter));
     }
 
+    fn open_and_preview_display_effect(app: &mut App, ctx: &egui::Context) {
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+        ));
+        // 実際の行選択を通し、最初のプレビュー前の GameBoy を層ごと保持する。
+        app.set_ring_picker_post_filter_selection_for_test(ctx, PostFilter::Pc98);
+        assert_eq!(page_filter(app), Some(PostFilter::Pc98));
+        assert!(
+            app.ring_picker
+                .as_ref()
+                .unwrap()
+                .post_filter_preview_base
+                .is_some()
+        );
+        // さらに別の値をプレビューしても、Undo の変更前値は最初の GameBoy のまま。
+        app.set_ring_picker_post_filter_selection_for_test(ctx, PostFilter::Nearest);
+        assert_eq!(page_filter(app), Some(PostFilter::Nearest));
+    }
+
     #[test]
     #[cfg(windows)]
     fn a_ring_display_effect_lands_on_the_page_the_ring_was_opened_on() {
@@ -110693,13 +110774,7 @@ mod ring_picker_owner_tests {
         let mut app = setup_app();
         setup_owner_window(&mut app, PostFilter::GameBoy);
 
-        let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
-        picker.dirty_rows.push(RingPickerRowId::PostFilter);
-        // 行を回している途中のプレビューが B に残り、最後に別の値で止まった状態。
-        app.adjustment_page_params
-            .insert(0, page_params(PostFilter::Pc98));
-        picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(Box::new(picker));
+        open_and_preview_display_effect(&mut app, &ctx);
 
         // 後から配送先になる別の画像窓 C。B とは別のフォルダ・別のエフェクト。
         let other = app.build_window_context_for_test(941, |c| {
@@ -110788,12 +110863,7 @@ mod ring_picker_owner_tests {
         let mut app = setup_app();
         setup_owner_window(&mut app, PostFilter::GameBoy);
 
-        let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
-        picker.dirty_rows.push(RingPickerRowId::PostFilter);
-        app.adjustment_page_params
-            .insert(0, page_params(PostFilter::Pc98));
-        picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(Box::new(picker));
+        open_and_preview_display_effect(&mut app, &ctx);
 
         let grid_window = app.build_window_context_for_test(943, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/grid/c.jpg"))];
@@ -111202,12 +111272,7 @@ mod ring_picker_owner_tests {
         let mut app = setup_app();
         setup_owner_window(&mut app, PostFilter::GameBoy);
 
-        let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
-        picker.dirty_rows.push(RingPickerRowId::PostFilter);
-        app.adjustment_page_params
-            .insert(0, page_params(PostFilter::Pc98));
-        picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(Box::new(picker));
+        open_and_preview_display_effect(&mut app, &ctx);
 
         app.commit_ring_picker(&ctx);
 
