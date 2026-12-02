@@ -124,13 +124,20 @@ pub(super) fn draw_ref_board_hotkey_row(
                 });
             crate::ui_helpers::set_accessibility_label(&combo.response, &format!("{label} キー"));
             if combo.inner.is_some() {
-                // ComboBox owns a scrolling popup; don't pass its wheel to the page behind it.
-                ui.ctx().input_mut(|input| {
-                    input.smooth_scroll_delta = egui::Vec2::ZERO;
-                    input
-                        .events
-                        .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
-                });
+                crate::wheel_input::consume_popup_wheel_input(ui.ctx());
+            }
+            // `inner` is still Some on the pass that selects an item or presses
+            // Escape. Read the retained open state after show_ui to catch that
+            // termination before the parent ScrollArea handles this pass.
+            let is_open = egui::ComboBox::is_open(ui.ctx(), combo.response.id);
+            let was_open = ui.ctx().data_mut(|data| {
+                let id = combo.response.id.with("ref_board_hotkey_popup_open");
+                let was_open = data.get_temp::<bool>(id).unwrap_or(false);
+                data.insert_temp(id, is_open);
+                was_open
+            });
+            if was_open && !is_open {
+                ui.ctx().input_mut(|input| input.discard_pending_scroll());
             }
         })
     });
