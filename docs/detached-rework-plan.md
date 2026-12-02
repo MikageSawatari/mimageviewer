@@ -1470,7 +1470,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   プレビューを戻す。App/bundle のフィールド、HWND・配置・focus の処理は追加/変更しない。
 - 同じ画像の A/B で B からプレビュー・取消して A だけが変更/復元されるテストと、owner 不在の
   プレビュー拒否、終了・トレイ退避後に設定を読み直すテストを追加。関連テスト (reading_history・ring_picker・
-  post_filter・gamepad・tray・exit) 559 件成功 (設計担当が run-heavy で実行)。構造的修正であることの独立レビューの合意は再レビューで確認する。
+  post_filter・gamepad・tray・exit) 559 件成功 (設計担当が run-heavy で実行)。独立レビュー (GPT-6.1 Sol / xhigh、再レビュー) は P2-2・P2-3 を ACCEPT し、
+  「プレビューと確定の所有境界を一致させる構造的修正であり、症状パッチではない」ことに同意した。設計担当 (ClaudeCode) も同じ判断。
+  P2-1 (プレビュー中の別の補正編集) は利用者の判断で割り切り (2026-12-02)。
   別の補正編集との排他 (P2-1) は入口の分散を確認したため実装せず、[棚卸しと入力側の代案](preset-and-adjustment.md) を設計担当へ返す。
 
 ### 2026-12-01: MangaJaNai の TensorRT エンジン (§1.948 段 2)
