@@ -46,6 +46,12 @@ try {
     Write-Pack "repo=$RepoRoot commit=$commit dirty=$($dirty.Count)"
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
+    # The viewer-context static audit that test-lib-full.ps1 runs before every full run. It
+    # needs the build toolchain, so it runs here rather than on the sub PC.
+    . (Join-Path $PSScriptRoot 'test-tools-common.ps1')
+    $auditExit = Invoke-MivViewerContextAudit $RepoRoot
+    if ($auditExit -ne 0) { throw "viewer context audit failed ($auditExit); no kit was written" }
+
     # 2. Test archive (builds the lib tests when needed).
     & (Join-Path $PSScriptRoot 'setup-test-dlls.ps1') -RepoRoot $RepoRoot -CargoProfile test
     $archive = Join-Path $OutDir 'miv-lib-tests.tar.zst'

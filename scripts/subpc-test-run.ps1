@@ -16,6 +16,7 @@ param(
     [int] $Threads = 0
 )
 $ErrorActionPreference = 'Stop'
+$Kit = $Kit.TrimEnd('\')
 $markerName = '.miv-subpc-test-copy'
 $runDir = Join-Path $Kit 'run'
 $logPath = Join-Path $runDir 'nextest.log'
@@ -95,6 +96,21 @@ if ($Step -eq 'sync') {
     if (-not (Test-Path -LiteralPath $marker)) {
         [IO.File]::WriteAllText($marker, "copy made by scripts/subpc-test-run.ps1; safe to delete`r`n")
     }
+    # Deleting and mirroring must stay inside the copy: refuse any junction / symlink on the
+    # workspace path, its ancestors or anywhere below it (robocopy /MIR follows them otherwise).
+    $links = New-Object System.Collections.Generic.List[string]
+    $cursor = Get-Item -LiteralPath $ws -Force
+    while ($cursor) {
+        if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { $links.Add($cursor.FullName) }
+        $cursor = $cursor.Parent
+    }
+    Get-ChildItem -LiteralPath $ws -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue |
+        ForEach-Object { $links.Add($_.FullName) }
+    if ($links.Count -gt 0) {
+        Write-Run 'STOP: junctions or symbolic links in or above the workspace; nothing was changed:'
+        $links | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }
+        exit 3
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $sw = [Diagnostics.Stopwatch]::StartNew()
     # Vendor: re-extract only when the kit's vendor_id differs from the placed one.
@@ -116,7 +132,7 @@ if ($Step -eq 'sync') {
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Kit 'source.zip'), $staging)
     $excludeDirs = @((Join-Path $ws 'target')) + @($m.vendor_paths | ForEach-Object { Join-Path $ws ($_.Replace('/', '\')) })
-    & robocopy $staging $ws /MIR /XD @excludeDirs /XF $markerName '.miv-subpc-vendor-id' '.miv-subpc-commit' /NP /NFL /NDL /NJH /NJS /R:2 /W:5
+    & robocopy $staging $ws /MIR /XD @excludeDirs /XF $markerName '.miv-subpc-vendor-id' '.miv-subpc-commit' /XJ /NP /NFL /NDL /NJH /NJS /R:2 /W:5
     $rc = $LASTEXITCODE
     Remove-Item -LiteralPath $staging -Recurse -Force
     if ($rc -ge 8) { Write-Run "STOP: robocopy /MIR failed (exit $rc)"; exit 3 }
@@ -136,9 +152,11 @@ if ($Step -eq 'start') {
     }
     if (Test-Path -LiteralPath $runDir) { Remove-Item -LiteralPath $runDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    # Start-Process joins -ArgumentList with spaces, so quote every value (paths may contain spaces).
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Kit 'subpc-test-run.ps1'), '-Step', 'run', '-Kit', $Kit, '-ReturnRoot', $ReturnRoot)
     if ($Threads -gt 0) { $argList += @('-Threads', [string]$Threads) }
-    $p = Start-Process powershell -WindowStyle Hidden -ArgumentList $argList -RedirectStandardOutput $consolePath -RedirectStandardError (Join-Path $runDir 'console-err.txt') -PassThru
+    $argLineStart = ($argList | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $p = Start-Process powershell -WindowStyle Hidden -ArgumentList $argLineStart -RedirectStandardOutput $consolePath -RedirectStandardError (Join-Path $runDir 'console-err.txt') -PassThru
     Write-Run ("started pid {0} for commit {1}; check with -Step status" -f $p.Id, $m.commit)
     exit 0
 }
@@ -184,6 +202,10 @@ Write-Run ("start commit={0} threads={1}" -f $m.commit, $env:NEXTEST_TEST_THREAD
 # UTF-8 bytes to the log, so PowerShell never wraps native stderr lines (RemoteException) or
 # re-encodes them (UTF-16).
 Set-Location -LiteralPath $Kit
+# With --workspace-remap, nextest writes junit under <workspace>\target\nextest\<profile>\.
+# Remove the previous one first so a run that stops before writing it can never reuse it.
+$junitPath = Join-Path $ws 'target\nextest\default\junit.xml'
+if (Test-Path -LiteralPath $junitPath) { Remove-Item -LiteralPath $junitPath -Force }
 $cmdFile = Join-Path $runDir 'run-nextest.cmd'
 [IO.File]::WriteAllText($cmdFile, ("@`"{0}`" {1} > `"{2}`" 2>&1`r`n@exit /b %ERRORLEVEL%`r`n" -f $nextest, $argLine, $logPath), [Text.Encoding]::ASCII)
 $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -198,10 +220,8 @@ $summary = [ordered]@{
     wall_seconds = [int]$sw.Elapsed.TotalSeconds; threads = [int]$env:NEXTEST_TEST_THREADS
     filter = $m.filter
 }
-# With --workspace-remap, nextest writes junit under <workspace>\target\nextest\<profile>\.
-$junitPath = Join-Path $ws 'target\nextest\default\junit.xml'
 $failed = New-Object System.Collections.Generic.List[string]
-if ((Test-Path -LiteralPath $junitPath) -and (Get-Item -LiteralPath $junitPath).LastWriteTime -gt (Get-Date).AddSeconds(-$sw.Elapsed.TotalSeconds - 60)) {
+if (Test-Path -LiteralPath $junitPath) {
     Copy-Item -LiteralPath $junitPath -Destination (Join-Path $runDir 'junit.xml') -Force
     [xml]$x = [IO.File]::ReadAllText($junitPath)
     $suites = $x.testsuites
@@ -217,7 +237,9 @@ if ((Test-Path -LiteralPath $junitPath) -and (Get-Item -LiteralPath $junitPath).
     $summary.passed = $summary.executed - $failed.Count
     $summary.test_seconds = [double]$suites.time
 } else { $summary.junit = 'missing'; Write-Run 'junit.xml was not written by this run' }
-[IO.File]::WriteAllLines((Join-Path $runDir 'failed-tests.txt'), [string[]]($failed | Sort-Object), (New-Object Text.UTF8Encoding($false)))
+# The one verdict to read: nextest succeeded AND this run's junit shows tests ran with no failure.
+$summary.ok = ($code -eq 0) -and $summary.Contains('executed') -and ($summary.executed -gt 0) -and ($failed.Count -eq 0)
+[IO.File]::WriteAllLines((Join-Path $runDir 'failed-tests.txt'), [string[]]@($failed | Sort-Object), (New-Object Text.UTF8Encoding($false)))
 [IO.File]::WriteAllText($summaryPath, ($summary | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 $summary.GetEnumerator() | ForEach-Object { Write-Run ("{0} = {1}" -f $_.Key, $_.Value) }
 $dest = Join-Path $ReturnRoot ("{0}-{1}-{2}" -f (Get-Date -Format 'yyyyMMdd-HHmm'), $m.commit.Substring(0, 9), $env:COMPUTERNAME)

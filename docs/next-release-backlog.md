@@ -46,7 +46,11 @@
 
 ### 1.973 実行する PC の環境に依存して落ちるテスト 3 件を直す — §1.963 のサブ PC での実行から (2026-12-02)
 
-- 状態: **起票のみ (番号の予約)**。対象: `multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint` (park の後の待ち)、`preferences_parallelism_pdf_count_snapshot` (CPU のスレッド数を描く)、`lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info` (PATH の ffmpeg に依存)。詳細は §1.963 の記録 (ブランチ `claude/subpc-tests-963-3f6b53`)。
+- 状態: **2 件を直し、1 件は原因が未確定 (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)**。対象: `multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint` (park の後の待ち)、`preferences_parallelism_pdf_count_snapshot` (CPU のスレッド数を描く)、`lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info` (PATH の ffmpeg に依存)。詳細は §1.963 の記録。
+- 直した 2 件:
+  - `preferences_parallelism_pdf_count_snapshot`: 環境設定の「自動」の表示と、無効の手動の欄 (どちらも `available_parallelism() / 2`) を、テストの中で 12 に固定した。スナップショットは変えていない。
+  - `lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info`: PATH の ffmpeg / ffprobe で素材を作るのをやめ、`testdata/audio-tracks/lyrics-{timed,plain}.{mp3,flac,m4a}` (6 個、約 21 KB、FFmpeg 9.0.2 で生成) を読む。素材は `scripts/ui-smoke/generate_audio_tracks_fixture.py --only-lyrics` で作り直せる。各形式の標準の歌詞タグがファイルにあることと、リンクした FFmpeg での読み取りは今までどおり確かめる。
+- 未確定の 1 件 (`multiwindow_i2_...`): park の後に現在のページの読み込み (`fs_pending`) が残ると `stable_content` が `None` になって落ちる。**待ちは足さない**。独立レビュー (Codex gpt-6.1-sol / xhigh、2026-12-02) もコードから同じ判断: park は `fs_pending` を全部取り消し (`src/app/viewer_context_registry.rs` の停止の経路)、parked の窓の描画は保存した描画の情報を使って読み込みを待たない。park の後に読み込みが残るのは、再び投入されたか所有の境界の食い違いで、待っても片付く保証が無い (製品の不具合の疑い。detached のリワーク中の領域)。今回は、落ちたときに何が残っていたか (読み込みの目的・`load_seq`・残っているページ・sidecar の復元) を表示するようにしただけ。メイン PC では負荷をかけた 6 回の繰り返し (82 件 × 6) で再現しなかった。次にサブ PC で落ちたら、その表示を記録して原因を追う。
 
 ### 1.972 QuickViewer から移る方への移行ガイド (`migrate-quickviewer.html`) — 利用者の判断 (2026-12-02)
 
@@ -129,7 +133,12 @@
 
 ### 1.963 全件テストの実行を、サブ PC・サブ PC2 に分けられるか試す — 開発の基盤、利用者の発案 (2026-12-02)
 
-- 状態: **サブ PC で 1 回試した (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)。実行はでき、落ちたのは環境に依存する 3 件だけ。続けて使うかは利用者の判断待ち** (下の「続けて使うなら」)。開発の流れの改善で、製品の変更ではない。
+- 状態: **続けて使うための scripts を作った (2026-12-02、利用者「作る」、ブランチ `claude/subpc-tests-963-3f6b53`)。サブ PC での 2 回目の実行は、統括が依頼する**。開発の流れの改善で、製品の変更ではない。
+  - `scripts/subpc-test-pack.ps1` (メイン PC) と `scripts/subpc-test-run.ps1` (サブ PC)。使い方は `docs/development-build-and-test.md` の「②をサブ PC で流す」。対象は統括が master へ取り込んだ後の全件 (②)。
+  - 1 回目の不備を直した: 記録は cmd の書き出しで UTF-8 のまま (罫線が化けない、`RemoteException` の行が入らない)、`--show-progress counter` で 1 件ごとに `(n/全件)` が出る (`-Step status` で見る)。
+  - 独立レビュー (Codex gpt-6.1-sol / xhigh、2026-12-02) の指摘 4 件を直した: 置き場所・親・中の junction / シンボリックリンクを拒否する (`/MIR` が外を消さないように、`/XJ` も付けた)、前回の junit を消してから流し、結論は `ok` (終了コード 0・今回の junit・1 件以上の実行・失敗 0) だけで読む、キットを作る前に `test-lib-full.ps1` と同じ viewer context の静的監査を流す、空白を含むパスでも裏の起動が壊れないように引数を引用する。
+  - メイン PC の使い捨ての場所で、fetch・check・sync (2 回目の差分・ミラーの削除・`target` を残すこと・junction の拒否)・start・status・run (失敗 1 件 / 失敗 0 件 / filter の誤りで junit が無いとき `ok = False`) を流して確かめた。サブ PC では未実行。
+  - 2 回目のキットの大きさ (12-02 の作り直し): archive 376 MB・source.zip 236 MB・vendor.zip 604 MB (vendor は変わらなければ 2 回目から送らない)。静的監査を含むキットの作成は、ビルドが済んでいれば約 3〜4 分。
 - 試しの形 (2026-12-02、§1.963 のセッション):
   - 包み: メイン PC で `cargo nextest archive -p mimageviewer --lib --cargo-profile test` (run-heavy 経由)。**395 MB** (`.tar.zst`、テスト 22,857 件)。新しい worktree からのビルドで 13 分、包むのは 2 秒。
   - テストの実行ファイルには、ビルドしたときの `env!("CARGO_MANIFEST_DIR")` (絶対パス) が埋め込まれ、約 150 か所がそこからソース・`testdata/`・`vendor/`・`target/` を読む。nextest の `--workspace-remap` は実行時の環境変数しか変えないので、**サブ PC でもビルドしたときと同じ絶対パスに**、git 管理のファイル一式と gitignore の vendor (pdfium・ort・ffmpeg・models・raw-samples・vlm-worker・miv-sound・vst3-host など) を置く。この包みが **1,015 MB** (zip、8,024 ファイル、作成 31 秒)。
