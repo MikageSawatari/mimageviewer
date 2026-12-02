@@ -7042,7 +7042,7 @@ pub(crate) mod tests {
                     .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
                 picker.item_rating = 0;
             }
-            app.ring_picker = Some(picker.clone());
+            app.ring_picker = Some(Box::new(picker.clone()));
             if preview {
                 app.preview_picker_item_rating(&picker, 0);
             }
@@ -7226,7 +7226,7 @@ pub(crate) mod tests {
                 .dirty_rows
                 .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
             picker.item_rating = 0;
-            app.ring_picker = Some(picker.clone());
+            app.ring_picker = Some(Box::new(picker.clone()));
             app.preview_picker_item_rating(&picker, 0);
             let write_generation = app.rating_session_write_generation;
 

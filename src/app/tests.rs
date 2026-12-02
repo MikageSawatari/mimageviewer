@@ -3763,6 +3763,48 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
         size_of::<crate::tag_ops::TagWriteCompletion>(),
     );
     for (name, bytes) in [
+        ("remote_session_ui", storage(|app| &app.remote_session_ui)),
+        ("collection_ui", storage(|app| &app.collection_ui)),
+        (
+            "agent_integration_dialog",
+            storage(|app| &app.agent_integration_dialog),
+        ),
+        ("metadata_transfer", storage(|app| &app.metadata_transfer)),
+        (
+            "external_tool_operation",
+            storage(|app| &app.external_tool_operation),
+        ),
+        ("folder_pane", storage(|app| &app.folder_pane)),
+        ("ring_picker", storage(|app| &app.ring_picker)),
+        ("music_spectrum", storage(|app| &app.music_spectrum)),
+        ("mouse_ring_nav", storage(|app| &app.mouse_ring_nav)),
+        (
+            "compare_preparation",
+            storage(|app| &app.compare_preparation),
+        ),
+        (
+            "edit_bundle_bulk_pending",
+            storage(|app| &app.edit_bundle_bulk_pending),
+        ),
+        (
+            "edit_bundle_clipboard",
+            storage(|app| &app.edit_bundle_clipboard),
+        ),
+        (
+            "ask_ai_registration",
+            storage(|app| &app.ask_ai_registration),
+        ),
+        ("cut_clipboard", storage(|app| &app.cut_clipboard)),
+        (
+            "export_batch_dialog",
+            storage(|app| &app.export_batch_dialog),
+        ),
+        (
+            "browser_integration",
+            storage(|app| &app.browser_integration),
+        ),
+        ("vlm_setup", storage(|app| &app.vlm_setup)),
+        ("book_shelf", storage(|app| &app.book_shelf)),
         ("settings", storage(|app| &app.settings)),
         ("sidecar_restore", storage(|app| &app.sidecar_restore)),
         (
@@ -3831,6 +3873,13 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
             "{name} must stay off the App stack"
         );
     }
+    #[cfg(windows)]
+    assert_eq!(
+        storage(|app| &app.native_video_source_swap_pending),
+        size_of::<usize>()
+    );
+    #[cfg(windows)]
+    assert_eq!(storage(|app| &app.effetune), size_of::<usize>());
     println!(
         "MangaJaNai storage setup={} addon={}; payload MangaSetup={} MangaJaNaiAddon={}",
         storage(|app| &app.mangajanai_setup),
@@ -68767,7 +68816,7 @@ mod still_window_mode_key_tests {
         let now = std::time::Instant::now();
         let mut source = source_swap_pending_for_test(app, target_idx, owner);
         source.from_idx = from_idx;
-        app.native_video_source_swap_pending = Some(source);
+        app.native_video_source_swap_pending = Some(Box::new(source));
         app.native_video_open_pending = Some(native_video::NativeVideoOpenPending {
             last_declined: None,
             idx: target_idx,
@@ -71463,7 +71512,7 @@ mod still_window_mode_key_tests {
 
         let picker =
             app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::ImageFullscreen);
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         assert!(app.right_drag_guide_for_owner(owner, context).is_none());
         app.ring_picker = None;
 
@@ -71638,9 +71687,9 @@ mod still_window_mode_key_tests {
         assert!(app.native_video_mouse_gesture_overlay(owner).is_none());
         app.settings.ring_shortcuts.mouse_gesture_help_visible = true;
 
-        app.ring_picker = Some(
-            app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::VideoFullscreen),
-        );
+        app.ring_picker = Some(Box::new(app.build_ring_picker_state(
+            crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
+        )));
         assert!(app.right_drag_guide_for_owner(owner, context).is_none());
         assert!(app.native_video_mouse_gesture_overlay(owner).is_none());
         app.ring_picker = None;
@@ -81648,7 +81697,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.requested.insert(video, false);
         app.requested.mark_finalized_for_test(video);
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
         let video_path = match &app.items[video] {
             GridItem::Video(path) => path.clone(),
             _ => unreachable!(),
@@ -91552,8 +91601,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
         app.transition_detached_window_state(72, DetachedWindowState::ParkedLive, "test_setup");
 
-        app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(72)));
+        app.native_video_source_swap_pending = Some(Box::new(source_swap_pending_for_test(
+            &app,
+            video,
+            Some(72),
+        )));
         assert!(app.activate_existing_detached_viewer_for_grid_open(&ctx, video));
 
         assert!(app.detached_image_windows.is_empty());
@@ -92787,7 +92839,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         let video = push_video(&mut app, r"C:\clips\parked-pending.mp4");
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(7)));
+            Some(Box::new(source_swap_pending_for_test(&app, video, Some(7))));
 
         app.close_fullscreen();
 
@@ -92904,12 +92956,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // the established predicate counts it, the tag field does not.
         app.native_video_parked_live_input_window_id = Some(111);
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
         assert!(app.projected_viewer_session_open());
         assert!(!app.tag_view_edit_waits_for_submit());
         // The same swap owned by this context's parked window waits for a submit.
-        app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(111)));
+        app.native_video_source_swap_pending = Some(Box::new(source_swap_pending_for_test(
+            &app,
+            video,
+            Some(111),
+        )));
         assert!(app.tag_view_edit_waits_for_submit());
         app.native_video_source_swap_pending = None;
         app.native_video_parked_live_input_window_id = None;
@@ -92926,7 +92981,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.native_video_parked_live_input_window_id = Some(109);
         let pending = source_swap_pending_for_test(&app, video, Some(109));
         pending.native_output.mark_closed_for_test();
-        app.native_video_source_swap_pending = Some(pending);
+        app.native_video_source_swap_pending = Some(Box::new(pending));
 
         app.poll_native_video_source_swap_pending(&ctx);
 
@@ -92948,7 +93003,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.native_video_parked_live_input_window_id = Some(110);
         let mut pending = source_swap_pending_for_test(&app, video, Some(110));
         pending.deadline = std::time::Instant::now() - std::time::Duration::from_millis(1);
-        app.native_video_source_swap_pending = Some(pending);
+        app.native_video_source_swap_pending = Some(Box::new(pending));
 
         let before = crate::video::decoder::LIVE_VIDEO_DECODE_THREADS.swap(
             crate::video::decoder::MAX_LIVE_VIDEO_DECODE_THREADS,
@@ -92977,7 +93032,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             bundle.fullscreen_idx = Some(video);
         });
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
 
         app.close_fullscreen();
 
@@ -92990,7 +93045,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         let video = push_video(&mut app, r"C:\clips\mounted-pending.mp4");
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
 
         app.close_fullscreen();
 
@@ -93009,7 +93064,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             bundle.fullscreen_idx = Some(video);
         });
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(7)));
+            Some(Box::new(source_swap_pending_for_test(&app, video, Some(7))));
 
         let path = match &app.items[video] {
             GridItem::Video(path) => path.clone(),
@@ -94831,7 +94886,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.viewer_presentation = ViewerPresentation::Fullscreen;
         app.settings.detached_viewer_enabled = false;
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
 
         app.toggle_detached_viewer_mode();
 
@@ -94855,7 +94910,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         let video = push_video(&mut app, r"C:\clips\next.mp4");
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(7)));
+            Some(Box::new(source_swap_pending_for_test(&app, video, Some(7))));
         assert!(!app.current_context_owns_source_swap_pending());
 
         app.native_video_parked_live_input_window_id = Some(7);
@@ -95301,7 +95356,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             picker.item_rating,
             picker.dirty_rows.clone(),
         );
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         assert_eq!(
             app.page_overview_unavailable_reason(),
             Some("選択画面を閉じてからページ一覧を開いてください")
@@ -109251,7 +109306,7 @@ mod rating_write_failure_tests {
 
         // A successful live preview carries the operation's durable receipt.
         // Final confirmation must not submit a second unchanged write.
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 4);
         let (records, container) = app.finalize_live_picker_ratings(&picker);
         assert_eq!(records.len(), 1);
@@ -109295,7 +109350,7 @@ mod rating_write_failure_tests {
         app.set_current_folder_rating(1).unwrap();
         let undo_before = app.meta_undo.undo_len();
 
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         let (items, container) = app.finalize_live_picker_ratings(&picker);
         assert!(items.is_empty());
         app.commit_live_picker_undo(items, container);
@@ -109330,8 +109385,9 @@ mod rating_write_failure_tests {
         let ctx = egui::Context::default();
         let mut app = setup_app();
         app.settings.gamepad_enabled = true;
-        app.ring_picker =
-            Some(app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid));
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid),
+        ));
         // 保持中の入力も作っておく (物理側は sample で終わること)。
         app.gamepad
             .push_for_test(crate::gamepad::PadEvent::AxisChanged(
@@ -109381,7 +109437,7 @@ mod rating_write_failure_tests {
             .dirty_rows
             .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
         picker.item_rating = 4;
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         // 通常のプレビュー保存により picker 所有の成功 receipt を作る。
         app.preview_picker_item_rating(&picker, 4);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 4);
@@ -109467,7 +109523,7 @@ mod rating_write_failure_tests {
         app.rating_cache.insert(1, 1);
         app.selected = Some(1);
 
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 4);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key_a), 4);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key_b), 2);
@@ -110515,7 +110571,7 @@ mod ring_picker_owner_tests {
         app.adjustment_page_params
             .insert(0, page_params(PostFilter::Pc98));
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         // 後から配送先になる別の画像窓 C。B とは別のフォルダ・別のエフェクト。
         let other = app.build_window_context_for_test(941, |c| {
@@ -110563,7 +110619,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::UpscaleModel);
         picker.upscale_model_key = Some("picked-in-b".to_string());
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         let other = app.build_window_context_for_test(942, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/other/b.jpg"))];
@@ -110609,7 +110665,7 @@ mod ring_picker_owner_tests {
         app.adjustment_page_params
             .insert(0, page_params(PostFilter::Pc98));
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         let grid_window = app.build_window_context_for_test(943, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/grid/c.jpg"))];
@@ -110638,7 +110694,7 @@ mod ring_picker_owner_tests {
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
         picker.owner = crate::app::ViewerContextId::for_test(9_999);
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         let undo_before = app.meta_undo.undo_len();
 
         app.commit_ring_picker(&ctx);
@@ -110663,7 +110719,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         // 同じ index が別のファイルを指すようになる。
         app.items = vec![GridItem::Image(PathBuf::from("C:/opened/z.jpg"))];
@@ -110701,7 +110757,7 @@ mod ring_picker_owner_tests {
         picker.dirty_rows.push(RingPickerRowId::GridSortOrder);
         picker.grid_sort_choice =
             crate::app::FolderSortChoice::Standard(crate::settings::SortOrder::DateDesc);
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         // 組み直しが所有窓へ届いたかを見るため、いったん空にする。
         app.items.clear();
 
@@ -110766,7 +110822,7 @@ mod ring_picker_owner_tests {
             picker.post_filter = PostFilter::Nearest;
             a.adjustment_page_params
                 .insert(0, page_params(PostFilter::Pc98));
-            a.ring_picker = Some(picker);
+            a.ring_picker = Some(Box::new(picker));
         })
         .expect("別 context を mount できる");
 
@@ -110809,7 +110865,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         let other = app.build_window_context_for_test(946, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/other/b.jpg"))];
@@ -110870,7 +110926,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         let other = app.build_window_context_for_test(947, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/other/b.jpg"))];
@@ -111023,7 +111079,7 @@ mod ring_picker_owner_tests {
         app.adjustment_page_params
             .insert(0, page_params(PostFilter::Pc98));
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         app.commit_ring_picker(&ctx);
 
@@ -116556,7 +116612,10 @@ mod section1732_folder_selection_tests {
             let ctx = egui::Context::default();
             app.launch_grid_external_tool_slot(&ctx, 1);
             for _ in 0..12 {
-                if !matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+                if !matches!(
+                    *app.external_tool_operation,
+                    ExternalOperation::Preparing(_)
+                ) {
                     break;
                 }
                 app.frame_counter += 1;
@@ -116565,7 +116624,7 @@ mod section1732_folder_selection_tests {
             }
             assert!(
                 matches!(
-                    app.external_tool_operation,
+                    *app.external_tool_operation,
                     ExternalOperation::Materializing(_)
                 ),
                 "{selection:?}: one file must pass Single / threshold / limit"
@@ -116577,7 +116636,10 @@ mod section1732_folder_selection_tests {
         app.settings.external_tools[0].selection = SelectionPolicy::Single;
         app.request_grid_external_tool_picker();
         for _ in 0..12 {
-            if !matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+            if !matches!(
+                *app.external_tool_operation,
+                ExternalOperation::Preparing(_)
+            ) {
                 break;
             }
             app.frame_counter += 1;
@@ -116586,7 +116648,7 @@ mod section1732_folder_selection_tests {
                 .drop_without_applying_deltas();
         }
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             ExternalOperation::Picker(_)
         ));
     }

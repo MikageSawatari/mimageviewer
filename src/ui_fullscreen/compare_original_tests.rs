@@ -60,7 +60,7 @@ mod compare_original_tests {
         )
         .unwrap()
         .pixels;
-        app.compare_preparation = ComparePreparationState::Ready(ComparePreparedPair {
+        *app.compare_preparation = ComparePreparationState::Ready(ComparePreparedPair {
             key,
             current_idx: 0,
             pinned_source_idx: 1,
@@ -98,7 +98,7 @@ mod compare_original_tests {
     fn finish(app: &mut App, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             ComparePreparationState::PreparingOriginal { .. }
                 | ComparePreparationState::Preparing(_)
                 | ComparePreparationState::Draining(_)
@@ -115,7 +115,7 @@ mod compare_original_tests {
     fn controlled_pending(
         app: &mut App,
     ) -> std::sync::mpsc::Sender<Result<ComparePrepareResult, String>> {
-        let ComparePreparationState::Ready(pair) = std::mem::take(&mut app.compare_preparation)
+        let ComparePreparationState::Ready(pair) = std::mem::take(&mut *app.compare_preparation)
         else {
             panic!("ready fixture");
         };
@@ -136,7 +136,7 @@ mod compare_original_tests {
             started_at: std::time::Instant::now(),
             rx,
         };
-        app.compare_preparation = ComparePreparationState::PreparingOriginal { pair, pending };
+        *app.compare_preparation = ComparePreparationState::PreparingOriginal { pair, pending };
         tx
     }
 
@@ -175,7 +175,7 @@ mod compare_original_tests {
             ));
             assert!(app.ensure_compare_prepared_pair(&ctx, 0));
             assert!(matches!(
-                app.compare_preparation,
+                *app.compare_preparation,
                 ComparePreparationState::PreparingOriginal { .. }
             ));
             assert!(app.compare_preparation.is_pending());
@@ -207,7 +207,7 @@ mod compare_original_tests {
             next_frame(&ctx);
             assert!(app.ensure_compare_prepared_pair(&ctx, 0));
             assert!(matches!(
-                app.compare_preparation,
+                *app.compare_preparation,
                 ComparePreparationState::Ready(_)
             ));
             assert!(app.compare_original_for_frame(&ctx, 0));
@@ -334,7 +334,7 @@ mod compare_original_tests {
                 assert!(app.current_raw_source_pixels(0).is_none());
                 if completion != 0 {
                     assert!(matches!(
-                        app.compare_preparation,
+                        *app.compare_preparation,
                         ComparePreparationState::PreparingOriginal { .. }
                     ));
                     if completion == 1 {
@@ -360,20 +360,20 @@ mod compare_original_tests {
                 assert!(!app.compare_original_for_frame(&ctx, 0));
                 if completion == 2 {
                     assert!(matches!(
-                        app.compare_preparation,
+                        *app.compare_preparation,
                         ComparePreparationState::Draining(_)
                     ));
                     assert!(!app.ensure_compare_prepared_pair(&ctx, 0));
                     assert_eq!(app.compare_prepared_next_key, next_key);
                     assert!(matches!(
-                        app.compare_preparation,
+                        *app.compare_preparation,
                         ComparePreparationState::Draining(_)
                     ));
                     tx.send(Ok(old_result.take().unwrap())).unwrap();
                     app.poll_compare_prepare_pending(&ctx);
                 }
                 assert!(matches!(
-                    app.compare_preparation,
+                    *app.compare_preparation,
                     ComparePreparationState::Unprepared
                 ));
                 // Supply the completed current material for the new input generation.
@@ -386,7 +386,7 @@ mod compare_original_tests {
                 );
                 assert!(!app.ensure_compare_prepared_pair(&ctx, 0));
                 assert!(matches!(
-                    app.compare_preparation,
+                    *app.compare_preparation,
                     ComparePreparationState::Preparing(_)
                 ));
                 finish(&mut app, &ctx);
@@ -424,7 +424,7 @@ mod compare_original_tests {
             }
             assert!(
                 matches!(
-                    app.compare_preparation,
+                    *app.compare_preparation,
                     ComparePreparationState::Draining(_)
                 ),
                 "route={route}"
@@ -433,13 +433,13 @@ mod compare_original_tests {
             app.compare_view_mode = crate::app::CompareViewMode::wipe(0.5);
             assert!(!app.ensure_compare_prepared_pair(&ctx, 1));
             assert!(matches!(
-                app.compare_preparation,
+                *app.compare_preparation,
                 ComparePreparationState::Draining(_)
             ));
             tx.send(Ok(old_result)).unwrap();
             app.poll_compare_prepare_pending(&ctx);
             assert!(matches!(
-                app.compare_preparation,
+                *app.compare_preparation,
                 ComparePreparationState::Unprepared
             ));
         }
@@ -457,7 +457,7 @@ mod compare_original_tests {
             crate::app::CompareViewMode::Off
         ));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             ComparePreparationState::PreparingOriginal { .. }
         ));
         tx.send(Ok(result)).unwrap();
@@ -580,7 +580,7 @@ mod compare_original_tests {
         let key = app.compare_preparation.prepared_pair().unwrap().key;
         assert!(app.ensure_compare_prepared_pair(&ctx, 0));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             ComparePreparationState::Ready(_)
         ));
         assert_eq!(app.compare_preparation.prepared_pair().unwrap().key, key);
@@ -618,7 +618,7 @@ mod compare_original_tests {
         next_frame(&ctx);
         assert!(app.ensure_compare_prepared_pair(&ctx, 0));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             ComparePreparationState::PreparingOriginal { .. }
         ));
         assert_eq!(app.compare_preparation.prepared_pair().unwrap().key, key);
@@ -952,7 +952,7 @@ mod compare_original_tests {
             PinnedOriginalSource::SameAsProcessed
         ));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             ComparePreparationState::Draining(_)
         ));
         drop(tx);
@@ -988,7 +988,7 @@ mod compare_original_tests {
             source_size: [8, 12],
         });
         app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
-        app.compare_preparation = ComparePreparationState::Ready(ComparePreparedPair {
+        *app.compare_preparation = ComparePreparationState::Ready(ComparePreparedPair {
             key,
             current_idx: 0,
             pinned_source_idx: 2,
@@ -1008,7 +1008,7 @@ mod compare_original_tests {
         app.invalidate_all_compare_prepared();
         assert!(!app.ensure_compare_prepared_pair(&ctx, 0));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             ComparePreparationState::Draining(_)
         ));
         tx.send(Ok(result)).unwrap();
@@ -1017,7 +1017,7 @@ mod compare_original_tests {
         app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
         app.ensure_compare_prepared_pair(&ctx, 0);
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             ComparePreparationState::Preparing(_)
         ));
         finish(&mut app, &ctx);

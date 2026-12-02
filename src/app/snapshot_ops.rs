@@ -5393,7 +5393,7 @@ mod tests {
             },
         );
         let picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         let now = std::time::Instant::now();
         let pos = egui::pos2(100.0, 120.0);
         app.mouse_ring_flick = Some(MouseFlickState::new(
@@ -5447,7 +5447,7 @@ mod tests {
         assert_eq!(tex.id(), texture_id);
         assert!(std::sync::Arc::ptr_eq(kept, &pixels));
         assert_eq!(*load_seq, 41);
-        assert_eq!(app.ring_picker, Some(picker));
+        assert_eq!(app.ring_picker.as_deref(), Some(&picker));
         assert!(app.mouse_ring_flick.is_some());
         assert_eq!(app.mouse_ring_grid_target_idx, Some(2));
         assert_eq!(app.mouse_gesture_grid_target_idx, Some(1));

@@ -7709,7 +7709,8 @@ mod tests {
         app.settings.vst3_enabled = false;
         let (migration, tx) = crate::effetune::startup::StartupMigration::pending_for_test();
         app.dsp_bridge = crate::video::dsp::DspBridge::new_waiting_for_migration(migration.gate());
-        app.effetune = crate::effetune::EffetuneController::new_with_startup_gate(migration.gate());
+        *app.effetune =
+            crate::effetune::EffetuneController::new_with_startup_gate(migration.gate());
         // Isolate host creation; later tests deliver the loader boundary through
         // its existing fake completion, without starting a plugin process.
         app.effetune.runtime = crate::effetune::EffetuneRuntime::Unavailable(

@@ -3978,7 +3978,7 @@ impl App {
             match owner {
                 RightDragOwner::Root => {
                     if let Some(nav) = self.execute_right_drag_command(ctx, command) {
-                        self.mouse_ring_nav = Some(nav);
+                        self.mouse_ring_nav = Some(Box::new(nav));
                     }
                 }
                 RightDragOwner::DetachedWindow(window_id) => {
@@ -5581,7 +5581,7 @@ impl App {
         self.gamepad_favorite_picker = None;
         self.gamepad_location_picker = None;
         self.gamepad_video_marker_picker = None;
-        self.ring_picker = Some(picker);
+        self.ring_picker = Some(Box::new(picker));
         self.clear_native_video_ring_guide_overlay(ctx);
         ctx.request_repaint();
         self.sync_native_video_picker_overlay(ctx);
@@ -6525,7 +6525,7 @@ impl App {
     }
 
     fn preview_ring_picker_row(&mut self, ctx: &egui::Context, row: RingPickerRowId) {
-        let Some(picker) = self.ring_picker.clone() else {
+        let Some(picker) = self.ring_picker.as_deref().cloned() else {
             return;
         };
         match picker.context {
@@ -7449,7 +7449,7 @@ impl App {
     /// End a preview belonging to an earlier physical session without changing
     /// the current physical owner: a new press or axis may follow its terminal.
     fn commit_ring_picker_in_owner(&mut self, ctx: &egui::Context) {
-        let Some(picker) = self.ring_picker.clone() else {
+        let Some(picker) = self.ring_picker.as_deref().cloned() else {
             return;
         };
         let owner = picker.owner;
@@ -7463,7 +7463,11 @@ impl App {
             );
             // Keep the successful preview policy installed for every final row.
             // Removing it is one explicit adoption after non-rating rows finish.
-            let finalized = app.ring_picker.clone().unwrap_or_else(|| picker.clone());
+            let finalized = app
+                .ring_picker
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| picker.clone());
             let toast = Self::picker_success_rating_toast(&finalized);
             app.apply_ring_picker_state_in_owner(ctx, finalized);
             app.ring_picker.take();
@@ -7704,7 +7708,7 @@ impl App {
     ) {
         let operation = self
             .ring_picker
-            .as_ref()
+            .as_deref()
             .filter(|live| live.owner == picker.owner && live.anchor == picker.anchor)
             .unwrap_or(picker);
         let item_changes = if picker.dirty_rows.contains(&RingPickerRowId::ItemRating) {
@@ -12749,7 +12753,7 @@ mod tests {
             let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
             picker.item_rating = 0;
             mark_picker_dirty(&mut picker, RingPickerRowId::ItemRating);
-            app.ring_picker = Some(picker.clone());
+            app.ring_picker = Some(Box::new(picker.clone()));
             app.preview_picker_item_rating(&picker, 0);
             assert_eq!(app.selected, Some(1));
             assert_eq!(app.visible_indices, vec![0, 1]);
@@ -12808,7 +12812,7 @@ mod tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
         picker.item_rating = 0;
         mark_picker_dirty(&mut picker, RingPickerRowId::ItemRating);
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 0);
         assert_eq!(
             app.visible_indices,
@@ -12853,7 +12857,7 @@ mod tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
         picker.item_rating = 0;
         mark_picker_dirty(&mut picker, RingPickerRowId::ItemRating);
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 0);
         app.write_user_rating_shared(&key, 2, None).unwrap();
         let generation = app.rating_session_write_generation;
@@ -12991,8 +12995,9 @@ mod tests {
         );
         app.items_are_subfolder_expansion_view = true;
         app.settings.sort_order = SortOrder::SizeDesc;
-        app.ring_picker =
-            Some(app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid));
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid),
+        ));
         let ctx = egui::Context::default();
         app.change_ring_picker_value(&ctx, RingPickerRowId::GridSortOrder, 1);
         assert_eq!(
@@ -13485,7 +13490,7 @@ mod tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
         picker.dirty_rows.push(RingPickerRowId::ItemRating);
         picker.item_rating = 4;
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 4);
         let published_generation = app.rating_session_write_generation;
         assert_eq!(app.get_rating(0), 4);
@@ -13631,7 +13636,7 @@ mod tests {
             captured.content.expected_revision
         );
 
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         app.commit_ring_picker(&ctx);
         assert!(app.ring_picker.is_none());
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
@@ -13656,7 +13661,7 @@ mod tests {
             RingPickerGridSortTarget::Locked(crate::app::GridSortLockReason::DetailsHeaderSort)
         );
         let locked_sort = locked.grid_sort_choice;
-        app.ring_picker = Some(locked);
+        app.ring_picker = Some(Box::new(locked));
         app.change_ring_picker_value(&ctx, RingPickerRowId::GridSortOrder, 1);
         let locked = app.ring_picker.as_ref().unwrap();
         assert_eq!(locked.grid_sort_choice, locked_sort);
@@ -13679,7 +13684,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(3))
             .unwrap()
             .unwrap();
-        app.ring_picker = Some(stale);
+        app.ring_picker = Some(Box::new(stale));
         app.commit_ring_picker(&ctx);
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         while !app.collection_export_all_available() {
@@ -13711,7 +13716,7 @@ mod tests {
         let mut stale = app.build_ring_picker_state(RingShortcutContext::Grid);
         stale.grid_sort_choice = FolderSortChoice::Standard(SortOrder::FileName);
         mark_picker_dirty(&mut stale, RingPickerRowId::GridSortOrder);
-        app.ring_picker = Some(stale);
+        app.ring_picker = Some(Box::new(stale));
         let session = app.top_level_grid_view.collection_session_mut().unwrap();
         let prepared = session.prepared().unwrap();
         let first = prepared.entries[0].clone();
@@ -13760,7 +13765,9 @@ mod tests {
         let mut app = folder_manual_picker_fixture();
         let ctx = egui::Context::default();
         let revision = app.folder_order.order_revision;
-        app.ring_picker = Some(app.build_ring_picker_state(RingShortcutContext::Grid));
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::Grid),
+        ));
         app.change_ring_picker_value(&ctx, RingPickerRowId::GridSortOrder, -1);
         let picker = app.ring_picker.take().unwrap();
         assert_eq!(picker.grid_sort_choice, FolderSortChoice::Manual);
@@ -13777,7 +13784,7 @@ mod tests {
             .unwrap()
             .cancel
             .clone();
-        app.apply_grid_picker_state(picker);
+        app.apply_grid_picker_state(*picker);
         assert_eq!(app.folder_order.order_revision, revision + 1);
         assert!(std::sync::Arc::ptr_eq(
             &cancel,
@@ -13830,7 +13837,7 @@ mod tests {
             picker.grid_sort_target,
             crate::ring_shortcut::RingPickerGridSortTarget::Global
         );
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         app.change_ring_picker_value(&egui::Context::default(), RingPickerRowId::GridSortOrder, 1);
         assert_eq!(
             app.ring_picker.as_ref().unwrap().grid_sort_choice,
@@ -14511,7 +14518,7 @@ mod next_input_tests {
             .iter()
             .position(|row| *row == RingPickerRowId::FitMode)
             .unwrap();
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.change_ring_picker_value(&ctx, RingPickerRowId::FitMode, 1);
         app.set_ring_picker_row_value_selection(&ctx, RingPickerRowId::FitMode, 1);
         assert!(!app.enter_ring_picker_list_for_current_row(&ctx));
@@ -15428,7 +15435,7 @@ mod physical_boundary_tests {
             picker.dirty_rows.push(RingPickerRowId::ItemRating);
             picker.item_rating = 4;
             picker.x_close_armed = true;
-            app.ring_picker = Some(picker.clone());
+            app.ring_picker = Some(Box::new(picker.clone()));
             app.preview_picker_item_rating(&picker, 4);
             let generation = app.rating_session_write_generation;
             let retired = app.stash_mounted_and_start_fresh("test_gamepad_picker_park");
@@ -15527,7 +15534,7 @@ mod physical_boundary_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
         picker.dirty_rows.push(RingPickerRowId::ItemRating);
         picker.item_rating = 4;
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 4);
         let generation = app.rating_session_write_generation;
         let now = Instant::now();

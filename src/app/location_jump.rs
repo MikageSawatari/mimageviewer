@@ -1637,7 +1637,7 @@ mod tests {
             std::fs::create_dir(&target).unwrap();
             app.settings.folder_tree_pane_visible = true;
             let tree_root = app.tmp.path().to_path_buf();
-            app.folder_pane =
+            *app.folder_pane =
                 crate::folder_pane::FolderPaneState::test_tree(&tree_root, vec![target.clone()]);
             app.folder_pane.set_cursor(target.clone());
             assert!(

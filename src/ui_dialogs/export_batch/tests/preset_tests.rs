@@ -658,7 +658,7 @@ fn batch_export_presets_dialog_save_settings_reopen_recall_and_worker_effect() {
 #[test]
 fn batch_export_presets_ui_replace_delete_persist_and_failure_notifies_without_rollback() {
     let mut app = crate::app::tests::phase_c_support::setup_app_with_fresh_data_dir();
-    app.export_batch_dialog = Some(dialog(false));
+    app.export_batch_dialog = Some(Box::new(dialog(false)));
     let mut h = app_harness(app);
     h.run_steps(12);
     save_from_name_field(&mut h, "保存済み");

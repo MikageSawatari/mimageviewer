@@ -3277,25 +3277,26 @@ fn install_extra_video_source_swap(
         unreachable!()
     };
     let now = std::time::Instant::now();
-    app.native_video_source_swap_pending = Some(native_video::NativeVideoSourceSwapPending {
-        from_idx: index,
-        target_idx: index,
-        target_path: path.clone(),
-        native_output,
-        autoplay_override: None,
-        ignore_resume: false,
-        show_preparing_overlay: false,
-        reason: "navigation",
-        // Hold the existing debounce seam open so rejected events can be polled without
-        // opening a real decoder. Accepted closes return before this seam is consulted.
-        requested_at: now + std::time::Duration::from_secs(60),
-        deadline: now + std::time::Duration::from_secs(120),
-        input_seq: app.input_seq,
-        history_trigger: HistoryTrigger::UserChosen,
-        cursor_state: app.fullscreen_cursor_state(),
-        parked_live_window_id,
-        audio_mode_after_swap: false,
-    });
+    app.native_video_source_swap_pending =
+        Some(Box::new(native_video::NativeVideoSourceSwapPending {
+            from_idx: index,
+            target_idx: index,
+            target_path: path.clone(),
+            native_output,
+            autoplay_override: None,
+            ignore_resume: false,
+            show_preparing_overlay: false,
+            reason: "navigation",
+            // Hold the existing debounce seam open so rejected events can be polled without
+            // opening a real decoder. Accepted closes return before this seam is consulted.
+            requested_at: now + std::time::Duration::from_secs(60),
+            deadline: now + std::time::Duration::from_secs(120),
+            input_seq: app.input_seq,
+            history_trigger: HistoryTrigger::UserChosen,
+            cursor_state: app.fullscreen_cursor_state(),
+            parked_live_window_id,
+            audio_mode_after_swap: false,
+        }));
     probe
 }
 

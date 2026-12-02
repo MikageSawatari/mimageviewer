@@ -3950,7 +3950,7 @@ impl App {
             self.detached_viewer_window_id()
         ));
         if let Some(nav) = self.execute_right_drag_command_before_fullscreen_render(ctx, command) {
-            self.mouse_ring_nav = Some(nav);
+            self.mouse_ring_nav = Some(Box::new(nav));
         }
         true
     }
@@ -16887,7 +16887,7 @@ impl Drop for CurrentViewPinRefresh {
 pub struct App {
     /// Display proofing is global runtime state, never part of a viewer bundle.
     pub(crate) cvd_sim: crate::cvd_sim::CvdSimState,
-    pub(crate) remote_session_ui: crate::remote_ipc::ui::RemoteSessionUiState,
+    pub(crate) remote_session_ui: Box<crate::remote_ipc::ui::RemoteSessionUiState>,
     pub(crate) address: String,
     pub(crate) current_folder: Option<PathBuf>,
     /// The mounted visible EPUB owns its lease until this viewer context changes source.
@@ -16961,11 +16961,11 @@ pub struct App {
     pub(crate) settings: Box<crate::settings::Settings>,
     /// Process-global collection actor/catalog/editor owner. App::defaultはinertで、production
     /// `lib.rs`から明示runtimeを注入したときだけcollection.dbを開く。
-    pub(crate) collection_ui: crate::ui_dialogs::collections::CollectionUiState,
+    pub(crate) collection_ui: Box<crate::ui_dialogs::collections::CollectionUiState>,
     pub(crate) creative_lut_library: crate::creative_lut::CreativeLutLibrary,
     pub(crate) keymap: crate::keymap::Keymap,
     pub(crate) gamepad: gamepad_input::GamepadPhysicalInput,
-    pub(crate) ring_picker: Option<crate::ring_shortcut::RingPickerState>,
+    pub(crate) ring_picker: Option<Box<crate::ring_shortcut::RingPickerState>>,
     pub(crate) gamepad_favorite_picker: Option<crate::ring_shortcut::GamepadFavoritePickerState>,
     pub(crate) gamepad_location_picker: Option<crate::ring_shortcut::GamepadLocationPickerState>,
     pub(crate) gamepad_video_marker_picker:
@@ -17645,7 +17645,7 @@ pub struct App {
     // ── 統合環境設定ダイアログ ─────────────────────────────────────
     pub(crate) show_preferences: bool,
     pub(crate) agent_integration_dialog:
-        Option<crate::ui_dialogs::agent_integration::AgentIntegrationState>,
+        Option<Box<crate::ui_dialogs::agent_integration::AgentIntegrationState>>,
     pub(crate) diagnostics_export: crate::diagnostics::ExportOwner,
     previous_run_notice: previous_run_notice::PreviousRunNotice,
     diagnostic_checkpoint: Option<CheckpointPublisher>,
@@ -17707,7 +17707,7 @@ pub struct App {
     /// フリック成立 / 長押しメニュー後の release が従来右クリックメニューを再発火しないための抑止。
     pub(crate) mouse_ring_suppress_context_menu_once: bool,
     /// グリッドのリングアクションから発生したナビゲーションをフレーム後段に合流させる予約。
-    pub(crate) mouse_ring_nav: Option<crate::ui_main::AddressBarNav>,
+    pub(crate) mouse_ring_nav: Option<Box<crate::ui_main::AddressBarNav>>,
     /// 既存ユーザー向け: マウス戻る/進むボタンの既定変更を一度だけ確認する。
     pub(crate) show_mouse_nav_migration_prompt: bool,
     /// ツールバーを既定に戻す前の確認ダイアログ (v2.0.0)。影響が大きい操作なので
@@ -17744,7 +17744,7 @@ pub struct App {
     // ── 削除確認ダイアログ ───────────────────────────────────────
     pub(crate) show_delete_confirm: bool,
     /// アプリ内の画像編集 bundle clipboard。OS の file/image clipboard とは独立。
-    pub(crate) edit_bundle_clipboard: Option<crate::edit_bundle::EditBundleClipboard>,
+    pub(crate) edit_bundle_clipboard: Option<Box<crate::edit_bundle::EditBundleClipboard>>,
     /// 編集 bundle の DB 読み込み worker。
     pub(crate) edit_bundle_copy_pending: Option<crate::edit_bundle::EditBundleCopyPending>,
     /// 既存編集を全置換する貼り付けの確認待ち。None が通常状態。
@@ -17752,7 +17752,7 @@ pub struct App {
     /// 異サイズ変換 + 6 DB transaction の worker。
     pub(crate) edit_bundle_apply_pending: Option<crate::edit_bundle::EditBundleApplyPending>,
     /// 複数ページの貼り付け / リセット。確認・実行・キャンセルを1つの型で所有する。
-    pub(crate) edit_bundle_bulk_pending: Option<crate::edit_bundle_bulk::BulkPageEditPending>,
+    pub(crate) edit_bundle_bulk_pending: Option<Box<crate::edit_bundle_bulk::BulkPageEditPending>>,
     /// 対象決定時の実パスとフォルダ種別を保持する削除要求。
     pub(crate) delete_targets: Vec<crate::ui_dialogs::context_menu::DeleteTarget>,
     /// 削除確認ダイアログの文言。ドライブ種別 / ゴミ箱設定 / 容量判定を毎フレーム
@@ -17790,7 +17790,7 @@ pub struct App {
     pub(crate) book_manager_rename_name: String,
     pub(crate) book_manager_rename_inputs: std::collections::BTreeMap<String, String>,
     pub(crate) book_manager_delete_confirm: Option<String>,
-    pub(crate) book_shelf: book_shelf::BookShelfOwner,
+    pub(crate) book_shelf: Box<book_shelf::BookShelfOwner>,
     saved_group_open_sequence: u64,
     saved_group_open: Option<Box<saved_group_actions::SavedGroupOpenTransition>>,
     /// タグセクションがプルダウン表示のときに、コンボで選択中のタグ名 (非永続)。
@@ -17812,7 +17812,8 @@ pub struct App {
     /// Ctrl+E / 編集済み画像エクスポートのダイアログ状態。
     pub(crate) export_dialog: Option<Box<crate::export_dialog::ExportDialogState>>,
     /// Ctrl+E / グリッド選択の一括エクスポートのダイアログ状態。
-    pub(crate) export_batch_dialog: Option<crate::ui_dialogs::export_batch::ExportBatchDialogState>,
+    pub(crate) export_batch_dialog:
+        Option<Box<crate::ui_dialogs::export_batch::ExportBatchDialogState>>,
     /// Grid image-combine state stays off the App stack, including menu snapshots.
     pub(crate) image_combine: Box<crate::ui_dialogs::image_combine::ImageCombineState>,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
@@ -17829,7 +17830,7 @@ pub struct App {
     pub(crate) compare_view_mode: CompareViewMode,
     pub(crate) compare_pin_load_pending: Option<ComparePinLoadPending>,
     pub(crate) compare_pin_pending: Option<ComparePinPending>,
-    pub(crate) compare_preparation: ComparePreparationState,
+    pub(crate) compare_preparation: Box<ComparePreparationState>,
     pub(crate) compare_prepared_next_key: u64,
     /// 読み込み後の選択要求。通常は名前、複数の親を含む結果一覧へ戻るときは完全パス。
     pub(crate) select_after_load: Option<AfterLoadSelection>,
@@ -17850,7 +17851,7 @@ pub struct App {
     pub(crate) metadata_cleanup_result: Option<crate::metadata_cleanup::DeleteReport>,
     /// 明示メタ情報エクスポート / インポートの完全モーダル状態。
     pub(crate) metadata_transfer:
-        Option<crate::ui_dialogs::metadata_transfer::MetadataTransferState>,
+        Option<Box<crate::ui_dialogs::metadata_transfer::MetadataTransferState>>,
     /// import開始前に行うApp-globalなtag write workerの接続解放状態。
     pub(crate) metadata_transfer_tag_db_release_state: MetadataTransferTagDbReleaseState,
     /// キャッシュ管理の「◯日以上古い」入力値
@@ -18070,7 +18071,7 @@ pub struct App {
     /// true のときアドレスバーが入力中 → キーショートカットを無効化
     pub(crate) address_has_focus: bool,
     /// 左側の実フォルダツリーペインの状態。ZIP/PDF などの仮想フォルダは含めない。
-    pub(crate) folder_pane: crate::folder_pane::FolderPaneState,
+    pub(crate) folder_pane: Box<crate::folder_pane::FolderPaneState>,
     pub(crate) folder_pane_visibility_request:
         Option<crate::ui_folder_pane::FolderPaneVisibilityRequest>,
 
@@ -18362,7 +18363,8 @@ pub struct App {
     #[cfg(windows)]
     pub(crate) native_video_open_pending: Option<native_video::NativeVideoOpenPending>,
     #[cfg(windows)]
-    pub(crate) native_video_source_swap_pending: Option<native_video::NativeVideoSourceSwapPending>,
+    pub(crate) native_video_source_swap_pending:
+        Option<Box<native_video::NativeVideoSourceSwapPending>>,
     #[cfg(windows)]
     pub(crate) native_video_source_epoch_next: u64,
     /// `navigate_native_video_fullscreen` が tile/fast swap pending 中に
@@ -18900,7 +18902,7 @@ pub struct App {
     pub(crate) startup_open_path: Option<ExplicitOpenPath>,
     /// 起動引数 / 2 重起動 activation で渡されたパスを UI スレッド外で解決中。
     pub(crate) startup_open_path_resolve_pending: Option<Box<StartupOpenPathResolvePending>>,
-    ask_ai_registration: ask_ai::AskAiRegistration,
+    ask_ai_registration: Box<ask_ai::AskAiRegistration>,
     external_open_failure_tx: mpsc::Sender<crate::external_links::ExternalOpenFailure>,
     external_open_failures: mpsc::Receiver<crate::external_links::ExternalOpenFailure>,
 
@@ -19170,7 +19172,7 @@ pub struct App {
     /// 全 viewer viewport より後なので、この 1 個で「所有者が描かなかった」が判る。
     pub(crate) external_tool_modal_owner_drawn_frame: Option<u64>,
     /// ネットワーク EXE / 20 件超の個別起動を、起動計画ごと保持する確認要求。
-    pub(crate) external_tool_operation: crate::external_tool::ExternalOperation,
+    pub(crate) external_tool_operation: Box<crate::external_tool::ExternalOperation>,
     pub(crate) musicvideo_launches: Vec<crate::musicvideo_launch::MusicVideoLaunchPending>,
 
     // ── viewer navigation の導出一覧キャッシュ ──────────────────
@@ -19629,7 +19631,7 @@ pub struct App {
     /// 周辺 ±1 秒を切り出して `SpectrumAnalyzer` に食わせる。開くファイルが変わったら破棄。
     pub(crate) music_pcm: Option<std::sync::Arc<crate::ui_music_spectrum::MusicPcm>>,
     /// 下段スペクトラム (Inc 4) の常駐ワーカー + 描画状態。開くファイルが変わったら clear。
-    pub(crate) music_spectrum: crate::ui_music_spectrum::MusicSpectrumState,
+    pub(crate) music_spectrum: Box<crate::ui_music_spectrum::MusicSpectrumState>,
     /// 右パネル (Inc 5) の音楽情報。解析ワーカーが軽量 probe で追送。ファイル変更で破棄。
     pub(crate) music_probe: Option<crate::audio_decode::AudioProbe>,
     /// 音楽 HUD 音量フェーダーのドラッグ確定用の frame 跨ぎ state (Inc 5c-B1)。
@@ -19750,7 +19752,7 @@ pub struct App {
         Option<crate::ui_dialogs::transcript_delete::TranscriptDeleteState>,
     #[cfg(windows)]
     pub(crate) show_transcript_progress: bool,
-    pub(crate) vlm_setup: crate::ui_dialogs::vlm_addon::VlmSetup,
+    pub(crate) vlm_setup: Box<crate::ui_dialogs::vlm_addon::VlmSetup>,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
@@ -20495,8 +20497,8 @@ pub struct App {
     pub(crate) activation_listener: Option<crate::single_instance::ActivationListener>,
     /// Process-global Windows file clipboard observation. Viewer contexts only read the
     /// normalized path snapshot; OS listener/reader ownership stays outside every bundle.
-    pub(crate) cut_clipboard: crate::cut_clipboard::CutClipboardObserver,
-    pub(crate) browser_integration: crate::browser_integration::BrowserIntegration,
+    pub(crate) cut_clipboard: Box<crate::cut_clipboard::CutClipboardObserver>,
+    pub(crate) browser_integration: Box<crate::browser_integration::BrowserIntegration>,
     pub(crate) clipboard_capture_service: crate::clipboard_capture::ClipboardCaptureService,
     pub(crate) capture_fetch_service: Option<crate::clipboard_capture::fetch::CaptureFetchService>,
     pub(crate) capture_selection: Option<crate::ui_dialogs::clipboard_capture::CaptureSelection>,
@@ -20554,7 +20556,7 @@ pub struct App {
     pub(crate) dsp_processing:
         std::sync::Arc<crate::video::dsp::coordinator::DspProcessingCoordinator>,
     #[cfg(windows)]
-    pub(crate) effetune: crate::effetune::EffetuneController,
+    pub(crate) effetune: Box<crate::effetune::EffetuneController>,
     #[cfg(windows)]
     pub(crate) audio_plugin_migration: crate::effetune::startup::StartupMigration,
     /// VST3 プラグイン管理ウィンドウ (= プレイバックパネル) の表示状態。
@@ -21567,7 +21569,7 @@ impl App {
             grid_click_selection_anchor: None,
             settings: Box::new(settings),
             cvd_sim: Default::default(),
-            collection_ui: crate::ui_dialogs::collections::CollectionUiState::default(),
+            collection_ui: Box::new(crate::ui_dialogs::collections::CollectionUiState::default()),
             creative_lut_library,
             keymap,
             gamepad: gamepad_input::GamepadPhysicalInput::default(),
@@ -21891,7 +21893,7 @@ impl App {
             book_manager_rename_name: String::new(),
             book_manager_rename_inputs: std::collections::BTreeMap::new(),
             book_manager_delete_confirm: None,
-            book_shelf: Default::default(),
+            book_shelf: Box::new(Default::default()),
             saved_group_open_sequence: 0,
             saved_group_open: None,
             toolbar_tag_dropdown_pick: None,
@@ -21909,7 +21911,7 @@ impl App {
             compare_view_mode: CompareViewMode::Off,
             compare_pin_load_pending: None,
             compare_pin_pending: None,
-            compare_preparation: ComparePreparationState::Unprepared,
+            compare_preparation: Box::new(ComparePreparationState::Unprepared),
             compare_prepared_next_key: 1,
             select_after_load: None,
             video_thumb_overrides: std::collections::HashMap::new(),
@@ -22007,7 +22009,7 @@ impl App {
             metadata_show_raw_workflow: false,
             exif_sections_open: std::collections::HashMap::new(),
             address_has_focus: false,
-            folder_pane: crate::folder_pane::FolderPaneState::default(),
+            folder_pane: Box::new(crate::folder_pane::FolderPaneState::default()),
             folder_pane_visibility_request: None,
             folder_nav_back_stack: Vec::new(),
             folder_nav_forward_stack: Vec::new(),
@@ -22321,7 +22323,7 @@ impl App {
             initialized: false,
             startup_open_path: None,
             startup_open_path_resolve_pending: None,
-            ask_ai_registration: Default::default(),
+            ask_ai_registration: Box::new(Default::default()),
             external_open_failure_tx,
             external_open_failures,
             applied_ui_theme: None,
@@ -22403,7 +22405,7 @@ impl App {
             external_tool_launch_ui_frame: None,
             external_tool_modal_viewport: egui::ViewportId::ROOT,
             external_tool_modal_owner_drawn_frame: None,
-            external_tool_operation: crate::external_tool::ExternalOperation::Idle,
+            external_tool_operation: Box::new(crate::external_tool::ExternalOperation::Idle),
             musicvideo_launches: Vec::new(),
             viewer_navigation_caches: crate::ui_fullscreen::ViewerNavigationCaches::default(),
 
@@ -22577,7 +22579,7 @@ impl App {
             music_timeline_scroll_req: 0.0,
             music_timeline_reanchor_playhead_once: false,
             music_pcm: None,
-            music_spectrum: crate::ui_music_spectrum::MusicSpectrumState::default(),
+            music_spectrum: Box::new(crate::ui_music_spectrum::MusicSpectrumState::default()),
             music_probe: None,
             music_hud_last_volume_target: None,
             music_speed_popup_open: false,
@@ -22615,7 +22617,7 @@ impl App {
             transcript_delete: None,
             #[cfg(windows)]
             show_transcript_progress: false,
-            vlm_setup: Default::default(),
+            vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
             mangajanai_setup: Default::default(),
             mangajanai_addon: Default::default(),
@@ -22887,8 +22889,8 @@ impl App {
             last_ui_frame_started: None,
             placement_slot: None,
             activation_listener: None,
-            cut_clipboard: crate::cut_clipboard::CutClipboardObserver::default(),
-            browser_integration: crate::browser_integration::BrowserIntegration::default(),
+            cut_clipboard: Box::new(crate::cut_clipboard::CutClipboardObserver::default()),
+            browser_integration: Box::new(crate::browser_integration::BrowserIntegration::default()),
             clipboard_capture_service: crate::clipboard_capture::ClipboardCaptureService::default(),
             capture_fetch_service: {
                 #[cfg(not(test))]
@@ -22928,9 +22930,9 @@ impl App {
                 crate::video::dsp::coordinator::DspProcessingCoordinator::default(),
             ),
             #[cfg(windows)]
-            effetune: crate::effetune::EffetuneController::new_with_startup_gate(
+            effetune: Box::new(crate::effetune::EffetuneController::new_with_startup_gate(
                 audio_plugin_migration.gate(),
-            ),
+            )),
             #[cfg(windows)]
             audio_plugin_migration,
             show_vst3_manager: false,
@@ -22950,7 +22952,7 @@ impl App {
             snapshot: None,
             snapshot_next_generation_id: 1,
             snapshot_internal_nav: false,
-            remote_session_ui: crate::remote_ipc::ui::RemoteSessionUiState::default(),
+            remote_session_ui: Box::new(crate::remote_ipc::ui::RemoteSessionUiState::default()),
         };
 
         let initial_ai_backend = app
@@ -55438,7 +55440,7 @@ impl App {
     }
 
     pub(crate) fn poll_compare_prepare_pending(&mut self, ctx: &egui::Context) {
-        let (pending, draining) = match &self.compare_preparation {
+        let (pending, draining) = match &*self.compare_preparation {
             ComparePreparationState::Preparing(pending) => (pending, false),
             ComparePreparationState::PreparingOriginal { pending, .. } => (pending, false),
             ComparePreparationState::Draining(pending) => (pending, true),
@@ -55454,7 +55456,7 @@ impl App {
             }
         };
         // 完了を受信済みなので、この take は実行中 worker の所有を落とさない。
-        let (pending, original_pair) = match std::mem::take(&mut self.compare_preparation) {
+        let (pending, original_pair) = match std::mem::take(&mut *self.compare_preparation) {
             ComparePreparationState::Preparing(pending)
             | ComparePreparationState::Draining(pending) => (pending, None),
             ComparePreparationState::PreparingOriginal { pair, pending } => (pending, Some(pair)),
@@ -55508,7 +55510,7 @@ impl App {
                     CompareOriginalVariant::Failed
                 }
             };
-            self.compare_preparation = ComparePreparationState::Ready(pair);
+            *self.compare_preparation = ComparePreparationState::Ready(pair);
             ctx.request_repaint();
             return;
         }
@@ -55553,7 +55555,7 @@ impl App {
                     .iter()
                     .any(|idx| self.fs_pending.contains_key(idx))
                 {
-                    self.compare_preparation = ComparePreparationState::WaitingForSource(request);
+                    *self.compare_preparation = ComparePreparationState::WaitingForSource(request);
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
                 }
@@ -55574,7 +55576,7 @@ impl App {
                         result.pixels.output().label(),
                         result.pixels.allocated_bytes(),
                     ));
-                    self.compare_preparation = ComparePreparationState::WaitingForSource(request);
+                    *self.compare_preparation = ComparePreparationState::WaitingForSource(request);
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
                 }
@@ -55593,7 +55595,7 @@ impl App {
                     result.pixels.allocated_bytes(),
                     result.pixels.buffer_count(),
                 ));
-                self.compare_preparation = ComparePreparationState::Ready(ComparePreparedPair {
+                *self.compare_preparation = ComparePreparationState::Ready(ComparePreparedPair {
                     key: pending.key,
                     current_geometry: pending.current_geometry,
                     original: CompareOriginalVariant::Absent,

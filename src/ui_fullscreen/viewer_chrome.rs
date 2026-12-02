@@ -13,7 +13,7 @@ impl App {
             "fullscreen-middle-mouse",
         );
         if let Some(nav) = result.navigation {
-            self.mouse_ring_nav = Some(nav);
+            self.mouse_ring_nav = Some(Box::new(nav));
         }
         result.script_slot
     }

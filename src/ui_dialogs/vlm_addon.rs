@@ -688,7 +688,7 @@ mod tests {
                 Vec::new()
             }
             .into();
-            app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
+            *app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
             app.vlm_setup.addon = VlmAddon::with_test_operation(
                 app.tmp.path().join("vlm"),
                 AddonOperation::Installing,
@@ -750,7 +750,7 @@ mod tests {
                 "C:/caption/image.png".into(),
             )];
             app.selected = Some(0);
-            app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
+            *app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
             app.caption_delete = Some(match phase {
                 0 => CaptionDeleteState::Counting {
                     rx: mpsc::channel().1,

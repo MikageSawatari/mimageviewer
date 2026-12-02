@@ -104,7 +104,7 @@ fn pane_enter_with_input(
         app.settings.show_toolbar_search_everything = false;
         app.settings.show_toolbar_search_container = false;
         app.settings.folder_tree_pane_visible = true;
-        app.folder_pane = FolderPaneState::test_tree(&root, vec![target.clone()]);
+        *app.folder_pane = FolderPaneState::test_tree(&root, vec![target.clone()]);
         app.folder_pane.test_seed_listing(&target, vec![], false);
         // Establish the initial current location while the fixture's tree scope
         // is explicit. Later grid focus may follow a *new* location, as in the UI.

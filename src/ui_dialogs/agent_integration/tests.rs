@@ -804,7 +804,7 @@ fn app_harness_at_size(
     let mut app = crate::app::setup_app_for_test();
     app.open_agent_integration_dialog();
     let integration = injected(&app.settings);
-    app.agent_integration_dialog = Some(integration);
+    app.agent_integration_dialog = Some(Box::new(integration));
     crate::test_ui::builder()
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
@@ -1806,7 +1806,7 @@ fn agent_integration_footer_close_stays_visible_after_scroll_and_preserves_saved
             app.settings.agent_allow_settings = true;
             assert!(app.settings.save_checked());
             app.open_agent_integration_dialog();
-            app.agent_integration_dialog = Some(injected(&app.settings));
+            app.agent_integration_dialog = Some(Box::new(injected(&app.settings)));
             let read_saved = || {
                 crate::settings_db::with_db_result(|db| {
                     Ok((
@@ -2142,7 +2142,7 @@ fn agent_integration_window_small_200_percent_controls_and_end_reachable() {
             }
         }
         integration.instructions = Some(AppTarget::ChatGpt);
-        app.agent_integration_dialog = Some(integration);
+        app.agent_integration_dialog = Some(Box::new(integration));
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
             .with_context_setup(move |ctx| {
@@ -2543,7 +2543,7 @@ fn agent_integration_is_nonmodal_until_registration_and_preserves_preferences_pe
     let mut app = crate::app::setup_app_for_test();
     let mut edited = (*app.settings).clone();
     app.open_agent_integration_dialog();
-    app.agent_integration_dialog = Some(injected(&app.settings));
+    app.agent_integration_dialog = Some(Box::new(injected(&app.settings)));
     assert!(!app.agent_registration_dialog_open());
     app.settings.agent_level = AgentLevel::Organize;
     app.settings.agent_show_thumbnails = true;

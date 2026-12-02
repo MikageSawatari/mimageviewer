@@ -699,7 +699,7 @@ fn draw_app(
 impl App {
     pub(crate) fn open_agent_integration_dialog(&mut self) {
         if self.agent_integration_dialog.is_none() {
-            self.agent_integration_dialog = Some(AgentIntegrationState::new());
+            self.agent_integration_dialog = Some(Box::new(AgentIntegrationState::new()));
         }
     }
 

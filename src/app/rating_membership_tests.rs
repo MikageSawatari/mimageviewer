@@ -1751,7 +1751,7 @@ fn rating_ring_poll_adopts_new_candidates_while_preview_and_live_sort_remain_own
                 .dirty_rows
                 .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
         }
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         if preview {
             app.preview_picker_item_rating(&picker, 0);
         }
@@ -1883,7 +1883,7 @@ fn rating_ring_recipe_and_ready_tokens_stay_with_owner_across_sibling_publicatio
     picker
         .dirty_rows
         .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
-    app.ring_picker = Some(picker.clone());
+    app.ring_picker = Some(Box::new(picker.clone()));
     app.preview_picker_item_rating(&picker, 0);
     let main_recipe = app.rating_preview_recipe();
     let sender = controlled_rating_request(&mut app, RatingAdoptionIntent::Reconcile);

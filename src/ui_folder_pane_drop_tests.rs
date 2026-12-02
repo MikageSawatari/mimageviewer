@@ -30,7 +30,7 @@ impl TreeDropTest {
                 Ok(())
             });
         app.current_folder = Some(root.clone());
-        app.folder_pane = folder_pane::FolderPaneState::test_tree(&root, vec![target.clone()]);
+        *app.folder_pane = folder_pane::FolderPaneState::test_tree(&root, vec![target.clone()]);
         app.folder_pane
             .test_seed_listing(&target, vec![target.join("nested")], false);
         app.folder_pane.set_cursor(root.clone());

@@ -45977,7 +45977,7 @@ impl App {
                     let (nav, script_slot) =
                         self.execute_right_drag_command_for_fullscreen_render(ctx, command);
                     if let Some(nav) = nav {
-                        self.mouse_ring_nav = Some(nav);
+                        self.mouse_ring_nav = Some(Box::new(nav));
                     }
                     if let Some(slot) = script_slot {
                         return FsSecondaryInputOutcome::ScriptSlot(FsScriptRequest {
@@ -48107,7 +48107,7 @@ impl App {
                 "mouse_context_navigation",
                 operation,
             );
-            self.mouse_ring_nav = Some(nav);
+            self.mouse_ring_nav = Some(Box::new(nav));
             finish_fs_navigation_perf_span(
                 &mut fs_navigation_perf,
                 FsNavigationPerfSpan::CtrlSiblingMouse,
@@ -53411,7 +53411,7 @@ impl App {
             output,
         };
         if matches!(
-            self.compare_preparation,
+            *self.compare_preparation,
             crate::app::ComparePreparationState::PreparingOriginal { .. }
         ) {
             self.compare_preparation.invalidate();
@@ -53420,7 +53420,7 @@ impl App {
         // run_pixel_work自体は途中cancelできない。別ページの要求へ受信口を差し替えると、
         // 旧workerも巨大RGBAを作り切る間に次workerが並走するため、常に1本へ直列化する。
         if matches!(
-            &self.compare_preparation,
+            &*self.compare_preparation,
             crate::app::ComparePreparationState::Preparing(_)
                 | crate::app::ComparePreparationState::Draining(_)
         ) {
@@ -53438,13 +53438,13 @@ impl App {
                 }) => (job, scope, source_indices),
                 Ok(CompareCurrentJobPreparation::WaitingForSource) => {
                     let already_waiting = matches!(
-                        self.compare_preparation,
+                        *self.compare_preparation,
                         crate::app::ComparePreparationState::WaitingForSource(waiting)
                             if waiting == request
                     );
                     if !already_waiting {
                         self.compare_preparation.invalidate();
-                        self.compare_preparation =
+                        *self.compare_preparation =
                             crate::app::ComparePreparationState::WaitingForSource(request);
                         self.clear_compare_gpu_pair();
                         self.compare_view_mode.cancel_wipe_drag();
@@ -53515,7 +53515,7 @@ impl App {
 
         match thread {
             Ok(_) => {
-                self.compare_preparation = crate::app::ComparePreparationState::Preparing(
+                *self.compare_preparation = crate::app::ComparePreparationState::Preparing(
                     crate::app::ComparePreparePending {
                         key,
                         current_geometry,
@@ -81351,7 +81351,7 @@ mod tests {
                 source_size: [1900, 1300],
             });
             app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
-            app.compare_preparation =
+            *app.compare_preparation =
                 crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                     original: crate::app::CompareOriginalVariant::Absent,
                     current_geometry: crate::app::CompareSourceGeometry {
@@ -84088,7 +84088,7 @@ mod tests {
         let ctx = egui::Context::default();
         let image_rect =
             egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(320.0, 240.0));
-        app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(
+        *app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(
             crate::app::ComparePrepareRequest {
                 current_idx: 7,
                 pinned_source_idx: 2,
@@ -84130,7 +84130,7 @@ mod tests {
         );
 
         app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                 original: crate::app::CompareOriginalVariant::Absent,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84318,7 +84318,7 @@ mod tests {
             pinned_source_idx: 2,
             output: crate::app::ComparePrepareOutput::WipeTextures,
         };
-        app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
+        *app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
         app.compare_view_mode = CompareViewMode::Wipe {
             fraction: 0.25,
             interaction: CompareWipeInteraction::Ready,
@@ -84332,7 +84332,7 @@ mod tests {
             }
         ));
 
-        app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
+        *app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
         app.compare_view_mode = CompareViewMode::Wipe {
             fraction: 0.25,
             interaction: CompareWipeInteraction::Dragging,
@@ -84364,7 +84364,7 @@ mod tests {
             source_size: [8, 12],
         });
         app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                 original: crate::app::CompareOriginalVariant::Absent,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84390,7 +84390,7 @@ mod tests {
             crate::app::CompareViewMode::Off
         ));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::Ready(ref pair) if pair.key == 41
         ));
 
@@ -84400,14 +84400,14 @@ mod tests {
             crate::app::CompareViewMode::PinnedNormal
         ));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::Ready(ref pair) if pair.key == 41
         ));
 
         app.toggle_compare_pinned_view(&ctx, 7);
         app.invalidate_compare_prepared_for_idx(7);
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::Unprepared
         ));
     }
@@ -84534,7 +84534,7 @@ mod tests {
             },
         }))
         .unwrap();
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Preparing(crate::app::ComparePreparePending {
                 key: 1,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84555,7 +84555,7 @@ mod tests {
         app.poll_compare_prepare_pending(&egui::Context::default());
 
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::WaitingForSource(waiting)
                 if waiting == request
         ));
@@ -84608,7 +84608,7 @@ mod tests {
                 crate::app::FsLoadPurpose::for_page(true),
             ),
         );
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Preparing(crate::app::ComparePreparePending {
                 key: 1,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84629,7 +84629,7 @@ mod tests {
         app.poll_compare_prepare_pending(&egui::Context::default());
 
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::WaitingForSource(waiting)
                 if waiting == request
         ));

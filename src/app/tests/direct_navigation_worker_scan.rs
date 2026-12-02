@@ -382,7 +382,9 @@ fn direct_navigation_worker_dispatch_has_zero_caller_scans_and_adopts_once() {
             }
             "keyboard" => frame.keyboard_nav = Some(AddressBarNav::WorkerFavorite(target.clone())),
             "gamepad" => frame.gamepad_nav = Some(AddressBarNav::WorkerFavorite(target.clone())),
-            "ring" => app.mouse_ring_nav = Some(AddressBarNav::WorkerFavorite(target.clone())),
+            "ring" => {
+                app.mouse_ring_nav = Some(Box::new(AddressBarNav::WorkerFavorite(target.clone())))
+            }
             "address" => {
                 frame.address_nav = Some(AddressBarNav::AddressEnterPhysical(target.clone()))
             }

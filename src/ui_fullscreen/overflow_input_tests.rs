@@ -1264,7 +1264,7 @@ fn overflow_real_wipe_drag_respects_panel_press_origin_in_both_directions() {
                 external_item_key: None,
                 source_size: [320, 160],
             });
-            app.compare_preparation =
+            *app.compare_preparation =
                 crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                     original: crate::app::CompareOriginalVariant::Absent,
                     current_geometry: crate::app::CompareSourceGeometry {
@@ -2545,7 +2545,7 @@ fn overflow_nonoverlapping_front_region_still_shields_the_real_wipe_with_seek_po
         external_item_key: None,
         source_size: [320, 160],
     });
-    app.compare_preparation =
+    *app.compare_preparation =
         crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
             original: crate::app::CompareOriginalVariant::Absent,
             current_geometry: crate::app::CompareSourceGeometry {

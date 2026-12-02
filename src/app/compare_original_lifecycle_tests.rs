@@ -18,7 +18,7 @@ fn compare_original_detached_park_drains_the_foreground_worker() {
         output: ComparePrepareOutput::PinnedTexture,
     };
     let (tx, rx) = mpsc::channel();
-    app.compare_preparation = ComparePreparationState::PreparingOriginal {
+    *app.compare_preparation = ComparePreparationState::PreparingOriginal {
         pair: ComparePreparedPair {
             key: 1,
             current_idx: 0,
@@ -49,13 +49,13 @@ fn compare_original_detached_park_drains_the_foreground_worker() {
     app.reset_detached_pause_foreground_modes(0);
     assert!(matches!(app.compare_view_mode, CompareViewMode::Off));
     assert!(matches!(
-        app.compare_preparation,
+        *app.compare_preparation,
         ComparePreparationState::Draining(_)
     ));
     tx.send(Err("discarded completion".into())).unwrap();
     app.poll_compare_prepare_pending(&egui::Context::default());
     assert!(matches!(
-        app.compare_preparation,
+        *app.compare_preparation,
         ComparePreparationState::Unprepared
     ));
     assert!(app.feedback_toasts_for_test.is_empty());

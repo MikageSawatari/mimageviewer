@@ -202,7 +202,7 @@ impl App {
         if self.defer_single_page_edit_apply_for_local_adjust(request.clone()) {
             return;
         }
-        let Some(clipboard) = self.edit_bundle_clipboard.clone() else {
+        let Some(clipboard) = self.edit_bundle_clipboard.as_deref().cloned() else {
             return;
         };
         let source_label = clipboard.source_label.clone();
@@ -448,10 +448,10 @@ impl App {
             let pending = self.edit_bundle_copy_pending.take().unwrap();
             match result {
                 Ok(bundle) if bundle.has_any() => {
-                    self.edit_bundle_clipboard = Some(EditBundleClipboard {
+                    self.edit_bundle_clipboard = Some(Box::new(EditBundleClipboard {
                         source_label: pending.source_label.clone(),
                         bundle,
-                    });
+                    }));
                     self.show_feedback_toast(format!(
                         "編集内容をコピーしました: {}",
                         pending.source_label
