@@ -12,6 +12,19 @@
 
 ---
 
+## v5.11.0 (2026-12-02)
+
+- **対象**: §1.946 (AI でタグを付ける)・§1.948 (白黒漫画モデルの TensorRT エンジン)・§1.939 (操作スクリプトの画面ごとのキー)・§1.959 (見開きでの補正のショートカット)・§1.947・§1.949。更新履歴は利用者承認済み (2026-12-02「更新履歴の内容は問題ないと思います。すすめてください」)。CHANGELOG の節は 3,906 バイトで、そのまま Release の本文にした。
+- **配布ビルドの入力**: master `ef3ae49dc`。最初の配布ビルドは `c6698e8a3` で作ったが、利用者がインストーラ版の確認で Ctrl+T の「一覧▼」が小さい窓からはみ出すのを見つけ (AI タグの区分が画面外になる)、「直してから公開」の判断で §1.946 の修正 `ef3ae49dc` を入れて作り直した。タグ `v5.11.0` はその後の文書だけのコミット `2d784d462` (バックログ §1.971) に付けた。
+- **依存**: 今回は上げない (egui 0.38・PDFium 8193・Rust 1.100.1・mIV Sound の元 EffeTune v0.20.0・通常のクレートの小さな更新 11 件)。Susie の 32bit worker は Rust 1.100.0 に i686 の target が入っておらず作り直せなかったため、v5.0.0 から元のコードが変わっていないことを確かめて vendor の exe (`529d8553…`) を使った。ONNX Runtime 1.24.4 の配置は確認済み。
+- **自動テスト**: test-script 版の lib 全件は `ef3ae49dc` で 22,927 件すべて成功。途中で見つかった `typing_ctrl_t_zero` の失敗は、§1.946 で辞書が後から使えるようになったときにタグの表示を閉じていた本物の不具合で、`c6698e8a3` で直した (独立レビュー ACCEPT)。配布ビルドの test-full は `ef3ae49dc` で 25,035 件成功・120 件対象外 (`c6698e8a3` の 1 回目は 25,028 件成功、成果物は使っていない)。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-12-02「流してよい」)**: キット `relcheck-c6698e8a3-20261202-035333` (run `release-checks-20261202-035642-70e2f9a1`) と、作り直した後のキット `relcheck-ef3ae49dc-20261202-080246` (run `release-checks-20261202-080506-d6f2e1f5`)。どちらも PASS_WITH_WARNINGS で、警告は起動の最初の描画の既知の間 (2026-10-11 に利用者が受け入れ済み、最大 500 ms) と、16 ms 未満の描画の割合が目標の 97% を下回ったこと (WARN のみ) だけ。`Receive-ReleaseCheckResult` で照合した。
+- **署名・成果物** (`build-dist.ps1 -SkipVst3Bridge`、2026-12-02 19:17 完了、全 PE / VC runtime gate 通過): 単体exe・setup.exe・core を `signtool verify /pa` で確認。SHA-256: `mimageviewer.exe` `462d11067225782f15c6a94a9a4ec89e55f9d3d1694a419df2938b274f46e9e8` (629,282,904 bytes)、`mImageViewer_setup.exe` `ef4780f00595b0e1a503f14d341f84ff1b2fae55fba1c984da21242477630019` (277,046,744)、`mImageViewer_portable_v5.11.0.zip` `205729e44453c8561e2565dc508920dab2777e461f5855673e959d4b3de41af7` (330,005,073)、`mImageViewer_installer_v5.11.0.zip` `38ea59aabe74495e44ba78a24345a78c1cd8ba6b522561147af2b104ee8fcb58` (276,619,377)。
+- **VirusTotal**: 省略。VST3 host (`a149e9e3…`) と mIV Sound は v5.10.1 から変更なし (再署名のみ)。
+- **白黒漫画モデルの TensorRT エンジン**: アドオン `mangajanai-trt-v1` を GitHub Release の prerelease (latest にしない) として先に公開した (利用者「TensorRTバックエンドは今すぐ公開して問題ありません」)。32 ファイル・1,134,317,933 bytes で、全ファイルの digest が手元と一致。
+- **確認**: 各項目はサブ PC・サブ PC2 で確認済み (§1.939・§1.947・§1.949・§1.959・§1.946・§1.948、観測者はそれぞれの PC の Claude)。利用者がメイン PC のインストーラ版で、AI でタグを付ける・白黒漫画モデルの TensorRT を確かめた (「タグ、TensorRTでの白黒漫画アップスケールも問題なさそう」)。作り直した後の「一覧▼」についての個別の返答は記録していない。統括が利用者のログで、TensorRT の経路 (`TRT route wait: 93.4 ms -> trt (attached)`) と、約 1630×2376 の 2 倍が 16 ページ平均 0.92 秒であることを確かめた。例外の記録は無かった。
+- **公開 (2026-12-02 夜、利用者の合図「公開して」)**: タグ `v5.11.0` を `2d784d462` に付け、`git push origin v5.11.0 master:main` で GitHub `main` を `079658a16` から同期。GitHub Release に 4 つの成果物を添付し、digest が手元と一致、latest が v5.11.0、`releases/latest/download/` の 3 つが 200 でサイズ一致。サイトは `deploy-site.ps1 -Apply` で 25 ファイルを上げ、`verify-site.py` は 425 件中 424 件が一致 (`.htaccess` の 403 は想定どおり)。
+
 ## v5.10.1 (2026-12-01)
 
 - **対象**: §1.950 だけ (v5.10.0 のタグ `54d5f5102` から切ったブランチ `fix-950-ai-first-request` で開発。master の新しい作業は入れない)。(1) TensorRT のモデルは起動直後の 1 枚目も TensorRT の準備を待つ、(2) DirectML は性能優先の GPU を使い選んだ GPU をログに出す、(A) 白黒漫画モデルの DirectML のセッションは最大 2 個、ORT の警告をログに残す。
