@@ -572,6 +572,16 @@ launch ACK を返すまで待つ。進捗表示後に積まれた新要求は次
 ACK 後はキャンセル操作を表示しない。準備 cursor と worker の待ちを UI の sleep / try_lock で代用しない。
 一時 directory の起動時孤児回収と終了時削除も専用 worker で行い、UI から `read_dir` / 再帰削除を呼ばない。
 
+§1.975 P0 では、素材の読み込みと画素の出力を `materializer::EditRenderer` へ分離する。
+worker が `EditRenderer::new(Option<RawDecodeContext>)` で作り、補正 DB 群を初回に read-only で開く。
+`render` は `MaterializeSource`、任意の `MaterializePageEdits`、PDF 長辺、RAW 明るさ、cancel と
+呼び出し側の継続確認関数を受け、`ColorImage` と AI 結果を返す。単ページと見開きが対象で、
+`VideoFrame` は拒否する。一時ファイル・cache・generation・起動 ACK は持たない。
+外部ツールでは `MaterializeSession` がこの部品を所有し、cache 判定前の編集読み込みと、
+stamp / decode で共有する EPUB read target の寿命を従来どおり保つ内部経路を使う。
+DB / フォント読み込みの継続確認位置は変えず、従来の `check_current` を呼び出し側から渡す。
+付箋ボードの App / UI / worker からの呼び出しと、既存 clipboard 経路の載せ替えは P0 に含めない。
+
 ### 2.1.2 AI runtime 初期化 owner
 
 DirectML用DLLの展開と `ort::init_from` は `AiRuntimeInitOwner` の専用 worker が一度だけ実行する。
