@@ -1933,6 +1933,22 @@ fn stable_content(app: &mut App, window_id: u64) -> Option<StableContent> {
     .expect("window retains its viewer context")
 }
 
+fn stable_content_blocker(app: &mut App, window_id: u64) -> String {
+    app.with_window_viewer_context(window_id, |owner| {
+        let page = owner.fullscreen_idx;
+        let pending = page
+            .and_then(|page| owner.fs_pending.get(&page))
+            .map(|value| format!("{:?} load_seq={}", value.purpose, value.load_seq));
+        format!(
+            "page={page:?} items={} pending={pending:?} pending_pages={:?} sidecar_restore={}",
+            owner.items.len(),
+            owner.fs_pending.keys().copied().collect::<Vec<_>>(),
+            owner.sidecar_restore.is_some(),
+        )
+    })
+    .expect("window retains its viewer context")
+}
+
 // I2 compares completed content before and after parking. A preview may paint
 // while its final load is still pending, so every baseline uses both facts.
 fn stable_paint_frame(
@@ -2334,7 +2350,12 @@ fn multiwindow_scenario_b_activation_keeps_singleton_paint() {
             Some(DetachedWindowState::Parked)
         );
         let after = driver.deferred(first_viewport);
-        let after_state = stable_content(&mut app, 100).expect("parked paint is stable");
+        let after_state = stable_content(&mut app, 100).unwrap_or_else(|| {
+            panic!(
+                "parked paint is stable; {}",
+                stable_content_blocker(&mut app, 100)
+            )
+        });
         assert_eq!(before_state, after_state, "S-B changes only activation");
         assert_i2_stable_paint(
             "S-B portrait endpoint",
@@ -2435,7 +2456,12 @@ fn scenario_b_endpoint_paint_center(
         Some(DetachedWindowState::Parked)
     );
     let after = driver.deferred(first_viewport);
-    let after_state = stable_content(&mut app, 100).expect("parked paint is stable");
+    let after_state = stable_content(&mut app, 100).unwrap_or_else(|| {
+        panic!(
+            "parked paint is stable; {}",
+            stable_content_blocker(&mut app, 100)
+        )
+    });
     assert_eq!(
         before_state, after_state,
         "{label}: only activation changes"

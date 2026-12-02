@@ -104,8 +104,31 @@ def generate_tail_audio(output: Path) -> None:
     )
 
 
+LYRICS_FIXTURES = (
+    # (extension, metadata key, file name stem, lyrics text)
+    ("mp3", "lyrics", "timed", "[00:00.00]trial lyrics"),
+    ("mp3", "lyrics", "plain", "trial lyrics"),
+    ("flac", "LYRICS", "timed", "[00:00.00]trial lyrics"),
+    ("flac", "LYRICS", "plain", "trial lyrics"),
+    ("m4a", "lyrics", "timed", "[00:00.00]trial lyrics"),
+    ("m4a", "lyrics", "plain", "trial lyrics"),
+)
+
+
+def generate_lyrics(output: Path) -> None:
+    """0.1 s of silence carrying the container's native lyrics tag (USLT / LYRICS / ©lyr)."""
+    for extension, key, stem, text in LYRICS_FIXTURES:
+        run_ffmpeg(
+            output / f"lyrics-{stem}.{extension}",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+            "-t", "0.1",
+            "-metadata", f"{key}={text}",
+        )
+
+
 def generate(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
+    generate_lyrics(output)
     run_ffmpeg(
         output / "multi.mkv",
         "-f", "lavfi", "-i", VIDEO_SOURCE,
@@ -164,8 +187,17 @@ def generate(output: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, nargs="?", default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--only-lyrics",
+        action="store_true",
+        help="regenerate only the lyrics-*.{mp3,flac,m4a} fixtures",
+    )
     args = parser.parse_args()
-    generate(args.output)
+    if args.only_lyrics:
+        args.output.mkdir(parents=True, exist_ok=True)
+        generate_lyrics(args.output)
+    else:
+        generate(args.output)
     return 0
 
 
