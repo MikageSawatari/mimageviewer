@@ -1,6 +1,6 @@
 # §1.948 MangaJaNai (白黒漫画モデル) を TensorRT で動かす — 設計
 
-状態: **実装 ACCEPT・公開前の関門を通過 (2026-12-02)。残りは公開 (タグ mangajanai-trt-v1、統括と利用者の了承の後)。** 以前: 設計 ACCEPT (2026-12-01、独立設計レビュー R3)。Q1〜Q4 は決定済み (§9)**。方式は利用者が選んだ案 (a)「事前に作ったエンジンを MangaJaNai 側のアドオンに入れて配る」。
+状態: **実装 ACCEPT・公開前の関門を通過・資産を公開済み (2026-12-02)。** タグ `mangajanai-trt-v1` (prerelease、latest にしない、target main、32 資産 1,134,317,933 bytes。名前・大きさ・SHA-256 が手元の `release-assets-final` と一致、利用者の了承を得て統括が公開)。残りは master への取り込み (統括)。 以前: 設計 ACCEPT (2026-12-01、独立設計レビュー R3)。Q1〜Q4 は決定済み (§9)**。方式は利用者が選んだ案 (a)「事前に作ったエンジンを MangaJaNai 側のアドオンに入れて配る」。
 収録予定は v5.11.0。起票は [next-release-backlog.md §1.948](next-release-backlog.md)。
 
 - 前提として読む設計: [mangajanai-925-plan.md](mangajanai-925-plan.md) (アドオン `mangajanai-model-v1`、ライセンスの来歴、§2.4・§5.5)、
@@ -669,6 +669,7 @@ R1 の遅延起動・Remote の比較の分離・S0 の停止条件・公開前�
 - **I-R2 (2026-12-01、対象 `cd0b0b359`、同じ会話の継続) — 判定 ACCEPT**: 新規の指摘なし。追加した test fixture は `#[cfg(test)]` の中に閉じている。
 - **I-R3 (2026-12-02、段 3 の道具 `e7c1cb07f`) — 判定 ACCEPT-WITH-CHANGES**: P3 local HTTP の手順が release の portable では実行できない (debug_assertions の試験ビルドの作り方が無い) → `prepare-portable-smoke.ps1 -DebugAssertions` を足した。P3 §7.3.2 の「見える範囲 160」の誤り → 直した。
 - **I-R4 (2026-12-02、タイルの変更 `805d35f75` と §1.950 の取り込み `7160f5061`) — 判定 ACCEPT**: 指摘なし。取り込みで §1.950・§1.948 のどちらも落ちていないこと、経路の決定が 1 回であること、両方のプロセスの pin と LRU、worker の待ちの取り消しと起動失敗、Remote の取得済みの世代を確かめたとされた。
+- **I-R5 (2026-12-02、master `c7b38ffb2` (§1.946 AI 自動タグ) の取り込み `5aa548932`) — 判定 ACCEPT**: 指摘なし。`AddonKind` の Tagger と MangaJaNaiTrt の両方、取得・削除、設定・About・取得の画面、privacy (日英) に欠落なし。関連テスト 707 件成功、`App` = 109,960 bytes (< 110,000)。
 - 設計担当が流したテスト: 関連の filter (MangaJaNai・TensorRT worker・final pipeline・upscale の選択・Remote の AI・アドオン・`bench_ai`・`build_mangajanai_trt`)
   296 件すべて成功 (cd0b0b359)。途中で既存の MangaJaNai のテスト 2 件が失敗し (本体とエンジンの busy の混同)、実装担当が直した (fdda41dac に含む)。
 
