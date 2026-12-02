@@ -1,5 +1,16 @@
 # 非同期・並列アーキテクチャ
 
+## 付箋ボードの保存 worker (§1.975 P1a、テスト済み・App 未接続)
+
+`ref_board/store_worker.rs` の 1 本の FIFO actor が `ref_board.db` を開き、SQLite と画像の
+縮小・hash・WebP 符号化 / 復号を行う。App / board / UI からの接続は後続段階であり、まだ起動しない。
+要求ごとの reply channel へ型付きの応答を送った後、要求の wake callback を呼ぶ。
+clone した `StoreClient` は共通の受付口だけを使い、`retire` は全送り口の受付停止だけを行う。
+`StoreWorker` はプロセス外側が持つ join owner とし、UI 終了後の `shutdown_and_join` で
+受け付け済みの要求をすべて処理する。応答回収を join の条件にしない。
+書き込み失敗後は変更停止・読み取り継続、panic 後は利用不能の応答だけを返す。再試行・再起動はしない。
+公開 API と未実行のテスト一覧は [設計書 §14](reference-board-975-plan.md#14-永続データ) を参照。
+
 ## tags.db の世代バックアップ（§1.935）
 
 `tags_db` の path 共通 registry が初回 claim・snapshot 固定・短命 `tags.db-backup` worker の

@@ -1,0 +1,677 @@
+//! One FIFO actor owns SQLite and image coding. Clients submit/poll only.
+//! Keep this join owner outside run_native; UI on_exit only calls `retire`.
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread::{self, JoinHandle},
+};
+
+use image::RgbaImage;
+
+use super::{
+    image_codec,
+    model::*,
+    store::{AddItemResult, Store, StoreError, StoreResult},
+};
+
+#[derive(Debug)]
+pub(crate) enum Request {
+    LoadSummary,
+    LoadItems(WorkspaceId),
+    /// Encoded BLOB and metadata, when the caller needs the persisted representation.
+    LoadImage(ImageHash),
+    /// Display preparation also decodes on this worker, never on the board/UI thread.
+    DecodeImage(ImageHash),
+    CreateWorkspace(String),
+    RenameWorkspace {
+        workspace: WorkspaceId,
+        name: String,
+    },
+    SetTopmost {
+        workspace: WorkspaceId,
+        topmost: bool,
+    },
+    DeleteWorkspace(WorkspaceId),
+    /// Raster ownership transfers here; limit/hash/encode all run on the actor.
+    AddItem {
+        workspace: WorkspaceId,
+        image: RgbaImage,
+        source_label: String,
+        item: NewItem,
+        budget_bytes: u64,
+    },
+    DuplicateItem(ItemId),
+    RemoveItem(ItemId),
+    UpdatePlacement {
+        item: ItemId,
+        placement: Placement,
+    },
+    UpdateView {
+        item: ItemId,
+        view: ItemView,
+    },
+    SetZ {
+        item: ItemId,
+        z: i64,
+    },
+    SetDisplayState(DisplayState),
+    SetOperationMode(OperationMode),
+    #[cfg(test)]
+    Panic,
+}
+
+impl Request {
+    fn is_mutation(&self) -> bool {
+        !matches!(
+            self,
+            Self::LoadSummary | Self::LoadItems(_) | Self::LoadImage(_) | Self::DecodeImage(_)
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct DecodedImage {
+    pub meta: ImageMeta,
+    pub rgba: RgbaImage,
+}
+
+#[derive(Debug)]
+pub(crate) enum Response {
+    Summary(Summary),
+    Items(Vec<ItemRow>),
+    Image(Option<StoredImage>),
+    DecodedImage(Option<DecodedImage>),
+    Workspace(Workspace),
+    Added(AddItemResult),
+    Duplicated(Option<ItemId>),
+    Changed(bool),
+    Saved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerError {
+    Store(StoreError),
+    ChangesStopped,
+    Unavailable,
+    Stopped,
+}
+
+impl std::fmt::Display for WorkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => std::fmt::Display::fmt(error, f),
+            Self::ChangesStopped => f.write_str("付箋ボードの変更を止めています"),
+            Self::Unavailable => f.write_str("このセッションでは付箋ボードを使えません"),
+            Self::Stopped => f.write_str("付箋ボードの受付は終了しています"),
+        }
+    }
+}
+impl std::error::Error for WorkerError {}
+
+pub(crate) type WorkerResult = Result<Response, WorkerError>;
+
+struct Envelope {
+    request: Request,
+    reply: mpsc::Sender<WorkerResult>,
+    wake: Box<dyn Fn() + Send>,
+}
+
+/// The single sender stays inside admission's lock. No clone can bypass retire.
+#[derive(Clone)]
+pub(crate) struct StoreClient(Arc<Mutex<Option<mpsc::Sender<Envelope>>>>);
+
+impl StoreClient {
+    /// Ok means accepted into the FIFO, not that persistence has completed.
+    /// The unbounded channel's send does no DB/codec work and waits on no worker.
+    pub fn send(
+        &self,
+        request: Request,
+        reply: mpsc::Sender<WorkerResult>,
+        wake: Box<dyn Fn() + Send>,
+    ) -> Result<(), WorkerError> {
+        let admission = self.0.lock().unwrap();
+        let tx = admission.as_ref().ok_or(WorkerError::Stopped)?;
+        tx.send(Envelope {
+            request,
+            reply,
+            wake,
+        })
+        .map_err(|_| WorkerError::Unavailable)
+    }
+
+    /// Nonblocking UI-side stop, shared by every client clone. Accepted work drains.
+    pub fn retire(&self) {
+        self.0.lock().unwrap().take();
+    }
+}
+
+pub(crate) struct StoreWorker {
+    client: StoreClient,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl StoreWorker {
+    pub fn start() -> std::io::Result<Self> {
+        Self::start_with(Store::open)
+    }
+
+    pub fn start_at(path: PathBuf) -> std::io::Result<Self> {
+        Self::start_with(move || Store::open_at(&path))
+    }
+
+    fn start_with(
+        open: impl FnOnce() -> StoreResult<Store> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("ref-board-store".into())
+            .spawn(move || run(rx, open))?;
+        Ok(Self {
+            client: StoreClient(Arc::new(Mutex::new(Some(tx)))),
+            thread: Some(thread),
+        })
+    }
+
+    pub fn client(&self) -> StoreClient {
+        self.client.clone()
+    }
+
+    /// Process-owner only, after UI/board shutdown. Never joins from an App pass.
+    pub fn shutdown_and_join(&mut self) {
+        self.client.retire();
+        if let Some(thread) = self.thread.take() {
+            if thread.join().is_err() {
+                crate::logger::log("[RefBoard] store worker terminated unexpectedly");
+            }
+        }
+    }
+}
+
+impl Drop for StoreWorker {
+    fn drop(&mut self) {
+        self.shutdown_and_join();
+    }
+}
+
+enum Session {
+    Writable(Store),
+    ChangesStopped(Store),
+    Unavailable(WorkerError),
+}
+
+impl Session {
+    fn process(&mut self, request: Request) -> WorkerResult {
+        let mutation = request.is_mutation();
+        let result = match self {
+            Self::Unavailable(error) => return Err(error.clone()),
+            Self::ChangesStopped(_) if mutation => return Err(WorkerError::ChangesStopped),
+            Self::Writable(store) | Self::ChangesStopped(store) => execute(store, request),
+        };
+        if let Err(error) = &result {
+            crate::logger::log(&format!("[RefBoard] store request failed: {error}"));
+            // Normal refusals are AddItemResult, not errors. Codec/validation failures
+            // before a DB write do not activate the persistent-write failure policy.
+            if mutation && matches!(error, StoreError::Database(_)) {
+                if let Self::Writable(store) =
+                    std::mem::replace(self, Self::Unavailable(WorkerError::Unavailable))
+                {
+                    *self = Self::ChangesStopped(store);
+                }
+                crate::logger::log("[RefBoard] 付箋ボードの変更を止めています");
+            }
+        }
+        result.map_err(WorkerError::Store)
+    }
+}
+
+fn run(rx: mpsc::Receiver<Envelope>, open: impl FnOnce() -> StoreResult<Store>) {
+    let mut session = match catch_unwind(AssertUnwindSafe(|| {
+        let store = open()?;
+        // Startup's one initial state read is also confined to this worker.
+        store.load_summary()?;
+        Ok::<_, StoreError>(store)
+    })) {
+        Ok(Ok(store)) => Session::Writable(store),
+        Ok(Err(error)) => {
+            crate::logger::log(&format!("[RefBoard] cannot open store: {error}"));
+            Session::Unavailable(WorkerError::Store(error))
+        }
+        Err(_) => {
+            crate::logger::log(
+                "[RefBoard] store worker panicked while opening; unavailable for this session",
+            );
+            Session::Unavailable(WorkerError::Unavailable)
+        }
+    };
+    // Disconnect means all senders were retired. recv drains every accepted request.
+    for Envelope {
+        request,
+        reply,
+        wake,
+    } in rx
+    {
+        let result = match catch_unwind(AssertUnwindSafe(|| session.process(request))) {
+            Ok(result) => result,
+            Err(_) => {
+                crate::logger::log(
+                    "[RefBoard] store worker panicked; unavailable for this session",
+                );
+                session = Session::Unavailable(WorkerError::Unavailable);
+                Err(WorkerError::Unavailable)
+            }
+        };
+        let _ = reply.send(result);
+        // A disconnected recipient doesn't prevent draining or require an ACK.
+        if catch_unwind(AssertUnwindSafe(wake)).is_err() {
+            crate::logger::log(
+                "[RefBoard] store wake callback panicked; unavailable for this session",
+            );
+            session = Session::Unavailable(WorkerError::Unavailable);
+        }
+    }
+}
+
+fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
+    Ok(match request {
+        Request::LoadSummary => Response::Summary(store.load_summary()?),
+        Request::LoadItems(ws) => Response::Items(store.load_items(ws)?),
+        Request::LoadImage(hash) => Response::Image(store.load_image(hash)?),
+        Request::DecodeImage(hash) => Response::DecodedImage(
+            store
+                .load_image(hash)?
+                .map(|image| {
+                    let rgba = image_codec::decode_webp(&image.webp)?;
+                    if rgba.dimensions() != (image.meta.width, image.meta.height) {
+                        return Err(StoreError::InvalidData(
+                            "saved image dimensions do not match WebP".into(),
+                        ));
+                    }
+                    Ok(DecodedImage {
+                        meta: image.meta,
+                        rgba,
+                    })
+                })
+                .transpose()?,
+        ),
+        Request::CreateWorkspace(name) => Response::Workspace(store.create_workspace(&name)?),
+        Request::RenameWorkspace { workspace, name } => {
+            Response::Changed(store.rename_workspace(workspace, &name)?)
+        }
+        Request::SetTopmost { workspace, topmost } => {
+            Response::Changed(store.set_topmost(workspace, topmost)?)
+        }
+        Request::DeleteWorkspace(ws) => Response::Changed(store.delete_workspace(ws)?),
+        Request::AddItem {
+            workspace,
+            image,
+            source_label,
+            item,
+            budget_bytes,
+        } => {
+            let image = image_codec::prepare_image(image, source_label)?;
+            Response::Added(store.add_item(workspace, &image, &item, budget_bytes)?)
+        }
+        Request::DuplicateItem(item) => Response::Duplicated(store.duplicate_item(item)?),
+        Request::RemoveItem(item) => Response::Changed(store.remove_item(item)?),
+        Request::UpdatePlacement { item, placement } => {
+            Response::Changed(store.update_placement(item, &placement)?)
+        }
+        Request::UpdateView { item, view } => Response::Changed(store.update_view(item, &view)?),
+        Request::SetZ { item, z } => Response::Changed(store.set_z(item, z)?),
+        Request::SetDisplayState(state) => {
+            store.set_display_state(state)?;
+            Response::Saved
+        }
+        Request::SetOperationMode(mode) => {
+            store.set_operation_mode(mode)?;
+            Response::Saved
+        }
+        #[cfg(test)]
+        Request::Panic => panic!("injected store worker panic"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::store::DB_NAME;
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    fn submit(client: &StoreClient, request: Request) -> mpsc::Receiver<WorkerResult> {
+        let (tx, rx) = mpsc::channel();
+        client.send(request, tx, Box::new(|| {})).unwrap();
+        rx
+    }
+
+    fn receive(rx: mpsc::Receiver<WorkerResult>) -> WorkerResult {
+        rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    fn created(response: WorkerResult) -> WorkspaceId {
+        match response.unwrap() {
+            Response::Workspace(ws) => ws.id,
+            other => panic!("unexpected response {other:?}"),
+        }
+    }
+
+    #[test]
+    fn requests_execute_fifo_and_shutdown_drains_accepted_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let mut worker = StoreWorker::start_at(path.clone()).unwrap();
+        let client = worker.client();
+        let clone = client.clone();
+        let ws = created(receive(submit(
+            &client,
+            Request::CreateWorkspace("initial".into()),
+        )));
+        let mut replies = Vec::new();
+        for index in 0..64 {
+            replies.push(submit(
+                &clone,
+                Request::RenameWorkspace {
+                    workspace: ws,
+                    name: format!("name-{index}"),
+                },
+            ));
+            replies.push(submit(&client, Request::LoadSummary));
+        }
+        // Do not collect responses as a precondition for join.
+        worker.shutdown_and_join();
+        let (tx, _) = mpsc::channel();
+        assert_eq!(
+            clone.send(Request::LoadSummary, tx, Box::new(|| {})),
+            Err(WorkerError::Stopped)
+        );
+        for index in 0..64 {
+            assert!(matches!(
+                replies.remove(0).recv().unwrap().unwrap(),
+                Response::Changed(true)
+            ));
+            match replies.remove(0).recv().unwrap().unwrap() {
+                Response::Summary(summary) => {
+                    assert_eq!(summary.workspaces[0].name, format!("name-{index}"))
+                }
+                other => panic!("unexpected response {other:?}"),
+            }
+        }
+        assert_eq!(
+            Store::open_at(&path)
+                .unwrap()
+                .load_summary()
+                .unwrap()
+                .workspaces[0]
+                .name,
+            "name-63"
+        );
+        worker.shutdown_and_join(); // Idempotent, including Drop.
+    }
+
+    #[test]
+    fn retire_stops_all_clones_but_keeps_accepted_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut worker = StoreWorker::start_at(temp.path().join(DB_NAME)).unwrap();
+        let client = worker.client();
+        let clone = client.clone();
+        let first = submit(&client, Request::CreateWorkspace("accepted".into()));
+        client.retire();
+        let (tx, _) = mpsc::channel();
+        assert_eq!(
+            clone.send(
+                Request::CreateWorkspace("rejected".into()),
+                tx,
+                Box::new(|| {})
+            ),
+            Err(WorkerError::Stopped)
+        );
+        worker.shutdown_and_join();
+        created(receive(first));
+        assert_eq!(
+            Store::open_at(&temp.path().join(DB_NAME))
+                .unwrap()
+                .load_summary()
+                .unwrap()
+                .workspaces
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn write_failure_stops_queued_changes_but_reads_continue() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let ws = {
+            let mut store = Store::open_at(&path).unwrap();
+            store.create_workspace("original").unwrap().id
+        };
+        let mut worker = StoreWorker::start_with(move || Store::open_query_only_at(&path)).unwrap();
+        let client = worker.client();
+        let fail = submit(
+            &client,
+            Request::RenameWorkspace {
+                workspace: ws,
+                name: "cannot-save".into(),
+            },
+        );
+        let reject = submit(&client, Request::CreateWorkspace("also-rejected".into()));
+        let read = submit(&client, Request::LoadSummary);
+        worker.shutdown_and_join();
+        assert!(matches!(
+            receive(fail),
+            Err(WorkerError::Store(StoreError::Database(_)))
+        ));
+        assert!(matches!(receive(reject), Err(WorkerError::ChangesStopped)));
+        match receive(read).unwrap() {
+            Response::Summary(summary) => {
+                assert_eq!(summary.workspaces.len(), 1);
+                assert_eq!(summary.workspaces[0].name, "original");
+            }
+            other => panic!("unexpected response {other:?}"),
+        }
+    }
+
+    #[test]
+    fn normal_add_refusals_do_not_stop_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut worker = StoreWorker::start_at(temp.path().join(DB_NAME)).unwrap();
+        let client = worker.client();
+        let ws = created(receive(submit(
+            &client,
+            Request::CreateWorkspace("first".into()),
+        )));
+        let request = |workspace, budget_bytes| Request::AddItem {
+            workspace,
+            image: RgbaImage::new(1, 1),
+            source_label: "source".into(),
+            item: NewItem::default(),
+            budget_bytes,
+        };
+        assert!(matches!(
+            receive(submit(&client, request(ws, 0))),
+            Ok(Response::Added(AddItemResult::OverBudget))
+        ));
+        assert!(matches!(
+            receive(submit(&client, request(WorkspaceId(ws.0 + 1), 4))),
+            Ok(Response::Added(AddItemResult::WorkspaceMissing))
+        ));
+        created(receive(submit(
+            &client,
+            Request::CreateWorkspace("still-writable".into()),
+        )));
+        assert!(matches!(
+            receive(submit(&client, request(ws, 4))),
+            Ok(Response::Added(AddItemResult::Added(_)))
+        ));
+        worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn reply_is_sent_before_wake_and_disconnected_recipients_do_not_block_drain() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut worker = StoreWorker::start_at(temp.path().join(DB_NAME)).unwrap();
+        let client = worker.client();
+        let (reply, response) = mpsc::channel();
+        let (notice, observed) = mpsc::channel();
+        client
+            .send(
+                Request::LoadSummary,
+                reply,
+                Box::new(move || {
+                    notice
+                        .send(matches!(response.try_recv(), Ok(Ok(Response::Summary(_)))))
+                        .unwrap();
+                }),
+            )
+            .unwrap();
+        assert!(observed.recv_timeout(Duration::from_secs(10)).unwrap());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let (reply, response) = mpsc::channel();
+        drop(response);
+        let count = wakes.clone();
+        client
+            .send(
+                Request::CreateWorkspace("saved-without-recipient".into()),
+                reply,
+                Box::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .unwrap();
+        worker.shutdown_and_join();
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            Store::open_at(&temp.path().join(DB_NAME))
+                .unwrap()
+                .load_summary()
+                .unwrap()
+                .workspaces
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn panic_disables_session_and_replies_to_remaining_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut worker = StoreWorker::start_at(temp.path().join(DB_NAME)).unwrap();
+        let client = worker.client();
+        let panic = submit(&client, Request::Panic);
+        let write = submit(&client, Request::CreateWorkspace("must-not-write".into()));
+        let read = submit(&client, Request::LoadSummary);
+        worker.shutdown_and_join();
+        for rx in [panic, write, read] {
+            assert!(matches!(receive(rx), Err(WorkerError::Unavailable)));
+        }
+        assert!(
+            Store::open_at(&temp.path().join(DB_NAME))
+                .unwrap()
+                .load_summary()
+                .unwrap()
+                .workspaces
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn open_panic_and_wake_panic_disable_session_without_restart() {
+        let mut worker = StoreWorker::start_with(|| panic!("injected open panic")).unwrap();
+        assert!(matches!(
+            receive(submit(&worker.client(), Request::LoadSummary)),
+            Err(WorkerError::Unavailable)
+        ));
+        worker.shutdown_and_join();
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut worker = StoreWorker::start_at(temp.path().join(DB_NAME)).unwrap();
+        let client = worker.client();
+        let (tx, rx) = mpsc::channel();
+        client
+            .send(
+                Request::LoadSummary,
+                tx,
+                Box::new(|| panic!("injected wake panic")),
+            )
+            .unwrap();
+        assert!(matches!(receive(rx), Ok(Response::Summary(_))));
+        assert!(matches!(
+            receive(submit(&client, Request::LoadSummary)),
+            Err(WorkerError::Unavailable)
+        ));
+        worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn unknown_version_is_typed_and_preserved_by_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE original(value TEXT); INSERT INTO original VALUES('keep'); PRAGMA user_version=99;").unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let mut worker = StoreWorker::start_at(path.clone()).unwrap();
+        let client = worker.client();
+        for request in [Request::LoadSummary, Request::CreateWorkspace("no".into())] {
+            assert!(matches!(
+                receive(submit(&client, request)),
+                Err(WorkerError::Store(StoreError::UnsupportedVersion(99)))
+            ));
+        }
+        worker.shutdown_and_join();
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn open_failure_is_reported_without_recreating_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        std::fs::create_dir(&path).unwrap();
+        let mut worker = StoreWorker::start_at(path.clone()).unwrap();
+        assert!(matches!(
+            receive(submit(&worker.client(), Request::LoadSummary)),
+            Err(WorkerError::Store(StoreError::Database(_)))
+        ));
+        worker.shutdown_and_join();
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn image_prepare_and_decode_run_through_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut worker = StoreWorker::start_at(temp.path().join(DB_NAME)).unwrap();
+        let client = worker.client();
+        let ws = created(receive(submit(
+            &client,
+            Request::CreateWorkspace("board".into()),
+        )));
+        let image = RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 120]));
+        let hash = image_codec::image_hash(2, 1, image.as_raw());
+        assert!(matches!(
+            receive(submit(
+                &client,
+                Request::AddItem {
+                    workspace: ws,
+                    image: image.clone(),
+                    source_label: "label".into(),
+                    item: NewItem::default(),
+                    budget_bytes: 8
+                }
+            )),
+            Ok(Response::Added(AddItemResult::Added(_)))
+        ));
+        match receive(submit(&client, Request::DecodeImage(hash))).unwrap() {
+            Response::DecodedImage(Some(decoded)) => {
+                assert_eq!(decoded.rgba, image);
+                assert_eq!(decoded.meta.hash, hash);
+                assert_eq!(decoded.meta.source_label, "label");
+            }
+            other => panic!("unexpected response {other:?}"),
+        }
+        worker.shutdown_and_join();
+    }
+}

@@ -536,6 +536,68 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - 画像の BLOB が読めない付箋: 窓は出し、「画像を読めません」を表示する。行を消さない。
 - board スレッド・store worker が落ちた: そのセッションは付箋ボードを使えないと通知する。自動で再起動しない (§5.3)。
 
+### 14.1 P1a の実装記録 (2026-12-03、対象テスト 27 件成功、独立レビュー待ち)
+
+`src/ref_board/` に保存層だけを追加した。App・board スレッド・UI・Settings・materializer からの
+呼び出しはまだ無い。`src/lib.rs` の変更はモジュール登録 1 行だけ。未リリースのため移行なし。
+
+| ファイル | crate 内に公開する型・関数 |
+| --- | --- |
+| `mod.rs` | `model` / `image_codec` / `store` / `store_worker` の登録 |
+| `model.rs` | `WorkspaceId`、`ItemId`、`ImageHash` (小文字 hex の Display / FromStr)、`DisplayState`、`OperationMode`、`Placement`、`Rotation90` (TryFrom)、`NormRect`、`ItemView`、`Workspace`、`ItemRow`、`ImageMeta`、追加用の `NewItem`、BLOB と metadata の `StoredImage`、一覧の `Summary`。`Placement` / `NormRect` / `ItemView` に `is_valid` |
+| `image_codec.rs` | `MAX_LONG_EDGE`、`image_hash`、`limit_long_edge`、`encode_lossless_webp`、`decode_webp`、`prepare_image` |
+| `store.rs` | `DB_NAME`、`StoreError`、`StoreResult`、`AddItemResult`、`Store::{open, open_at, load_summary, load_items, load_image, create_workspace, rename_workspace, set_topmost, delete_workspace, add_item, duplicate_item, remove_item, update_placement, update_view, set_z, set_display_state, set_operation_mode}` |
+| `store_worker.rs` | `Request` / `Response`、`DecodedImage`、`WorkerError` / `WorkerResult`、`StoreWorker::{start, start_at, client, shutdown_and_join}`、clone 可能な `StoreClient::{send, retire}` |
+
+設計との対応:
+
+- §5.4: 最初の管理作成は `Hidden(new)`。選択中の削除は残りの作成順の先頭の `Hidden`、最後なら `Empty`。選択外の削除は表示状態を変えない。
+- §5.5: 追加 transaction 内で宛先の全 item に対する画像の `EXISTS` を使い、ハッシュごとに `width * height * 4` を 1 回数える。`OverBudget` / `WorkspaceMissing` は通常の結果で変更停止にしない。
+- §6.3: 所有権を渡された RGBA を worker 内で長辺 8192 へ縮小し、寸法の little-endian u32 と RGBA を SHA-256 に入力、lossless WebP を保存する。`LoadImage` は BLOB、`DecodeImage` は worker で復号した RGBA を返す。
+- §10: sender を共通の受付 lock 内だけに置き、`retire` で全 clone の受付を止める。受信側は切断後も FIFO の残りを処理し、外側の owner が join する。応答の回収・ACK を終了条件にしない。
+- §11 / §14: 配置と view と z はそれぞれの列だけを更新する。`monitor_work_rect` は `[left,top,right,bottom]` の JSON TEXT。操作の状態は `movable` / `view_only`。
+- §14: 既存ファイルを最初に read-only で版検査し、未知版には read/write 接続・WAL 設定を行わない。新規は表作成前に INCREMENTAL を設定。画像の掃除は全ボードの参照を基準に同一 transaction で行い、削除後の領域返却は最大 128 ページ。DB 書き込み失敗後は `ChangesStopped` を返し、読み取りだけ続ける。符号化・入力検証の失敗は DB 書き込み失敗と区別する。panic 後は `Unavailable` を返し続ける。
+
+追加テスト (設計担当が共有ランナーで実行し 27 件成功。DB fixture は一時ディレクトリだけを使用):
+
+- `model::tests::hash_text_is_canonical_lowercase`
+- `model::tests::normalized_crop_rejects_empty_outside_and_nonfinite_bounds`
+- `image_codec::tests::hash_includes_dimensions_and_pixels`
+- `image_codec::tests::long_edge_limit_only_shrinks_above_8192_and_preserves_aspect`
+- `image_codec::tests::lossless_webp_roundtrip_preserves_alpha`
+- `store::tests::new_database_has_version_incremental_vacuum_wal_and_foreign_keys`
+- `store::tests::unknown_version_preserves_original_bytes_schema_rows_and_pragmas`
+- `store::tests::workspace_ids_never_reused_and_deleted_destination_writes_nothing`
+- `store::tests::delete_selected_shown_or_hidden_selects_first_remaining_hidden`
+- `store::tests::delete_unselected_workspace_preserves_display_state`
+- `store::tests::image_gc_uses_all_boards_and_last_item_removes_image`
+- `store::tests::budget_counts_unique_board_images_and_refusal_is_atomic`
+- `store::tests::placement_view_and_z_updates_preserve_other_columns`
+- `store::tests::unknown_state_values_use_defaults_without_rewriting`
+- `store::tests::failed_item_insert_rolls_back_new_image`
+- `store::tests::failed_workspace_delete_rolls_back_items_images_and_state`
+- `store::tests::workspace_properties_and_mode_roundtrip_after_reopen`
+- `store_worker::tests::requests_execute_fifo_and_shutdown_drains_accepted_writes`
+- `store_worker::tests::retire_stops_all_clones_but_keeps_accepted_requests`
+- `store_worker::tests::write_failure_stops_queued_changes_but_reads_continue`
+- `store_worker::tests::normal_add_refusals_do_not_stop_changes`
+- `store_worker::tests::reply_is_sent_before_wake_and_disconnected_recipients_do_not_block_drain`
+- `store_worker::tests::panic_disables_session_and_replies_to_remaining_requests`
+- `store_worker::tests::open_panic_and_wake_panic_disable_session_without_restart`
+- `store_worker::tests::unknown_version_is_typed_and_preserved_by_worker`
+- `store_worker::tests::open_failure_is_reported_without_recreating_path`
+- `store_worker::tests::image_prepare_and_decode_run_through_worker`
+
+設計担当が実行する filter (各名前には先頭に `ref_board::` が付く):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+実装者は指示に従い `cargo fmt` だけを実行し、cargo のビルド・テスト、アプリの起動、コミットは行わない。
+指示と衝突する既存コードの前提は見つかっていない。上の TEXT 表現、内部 API の返却型、縮小フィルタ
+(`fast_resize` の Lanczos3)、領域返却のページ数は P1a の実装上の選択である。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

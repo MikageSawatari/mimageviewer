@@ -291,6 +291,7 @@ pub mod fts_writer_dispatcher;
 pub mod gamepad;
 pub mod global_search;
 mod global_search_ui;
+pub(crate) mod ref_board;
 pub use global_search_ui::{
     draw_everything_progress_snapshot_fixture,
     draw_everything_search_disabled_menu_snapshot_fixture, draw_everything_search_snapshot_fixture,
