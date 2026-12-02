@@ -88095,10 +88095,9 @@ impl App {
         }
     }
 
-    /// AI 処理サイズ上限 (`ai_upscale_size_limit` / `ai_denoise_size_limit`) の変更を
-    /// 反映する。キャッシュ key にサイズ上限は含まれないため、明示的に破棄しないと
-    /// 旧判定での結果 (failed 含む) が残り続ける。final AI cache / failed / pending と
-    /// 旧 AI cache の両系統を無効化する。
+    /// 通常・ノイズ除去・白黒漫画の処理サイズ上限の変更を反映する。
+    /// 鍵にも上限を含めるが、暫定表示はページの同一性で合成を採用するため、
+    /// 全 context の final AI / failed / pending / composite と旧 AI cache を失効させる。
     pub(crate) fn apply_ai_size_limit_change(&mut self) {
         for (_, (cancel, _)) in self.ai_upscale_pending.drain() {
             cancel.store(true, Ordering::Relaxed);
@@ -88109,6 +88108,8 @@ impl App {
         // bump_all_ai_generations が clear_all_final_pipeline_caches を内包する
         // (= final_ai_pending cancel + final_ai_cache / failed / composite 破棄)。
         self.bump_all_ai_generations();
+        #[cfg(windows)]
+        self.invalidate_ai_size_limit_in_parked_contexts();
     }
 
     /// AI バックエンド設定変更をホットリロードする (Phase 3、再起動不要)。

@@ -11,8 +11,8 @@
 >   を追加。`None` (= 旧設定) は `Settings::ai_upscale_limit()` / `ai_denoise_limit()` が
 >   旧 `*_skip_px` を `N x N` として読み替える。旧フィールドは downgrade 互換のため残置。
 > - 環境設定 UI はラジオボタン → コンボボックス (`AI_SIZE_LIMIT_OPTIONS`)。
->   通常／ノイズ除去の上限変更時は `App::apply_ai_size_limit_change` が final AI cache / failed / pending と
->   旧 AI cache を無効化する。
+>   通常／ノイズ除去／白黒漫画の上限変更時は `App::apply_ai_size_limit_change` が全 context の final AI cache / failed / pending と
+>   合成・最終効果・注釈の資源および旧 AI cache を無効化する。共有の保持 AI は全体で1回だけ破棄する。
 > - final pipeline のアップスケールは 4x 全面 `ColorImage` を作らず、upscaler が
 >   `MAX_TEXTURE_DIM` 以下の target へタイルを直接合成する。`clamp_color_image_for_gpu` は
 >   安全網として残す。`final_ai_cache` entry は pixels と `used_upscale` を持ち、
@@ -69,7 +69,9 @@
 PDF の原寸描き直し・ズーム・±10% の収束はいつも通常の上限を使い、表示ラスタと保存済み `edit_size` の契約を保つ。
 パノラマの停止解除は確定で拡大もデノイズも無いときだけ。デノイズの上限と濃淡の自動補正の処理順は変えない。
 共通ハッシュ・実体化指紋・Remote の内部鍵と identity には要求に関係する上限だけを入れる。
-通常／デノイズの変更は既存の全破棄も行い、白黒漫画の上限だけの変更は鍵で各 context の該当要求を失効させる。
+通常・デノイズ・白黒漫画のどの上限の変更でも既存の全破棄を行い、非投影 context（別窓で表示中のものも含む）の bundle へも同じ final 資源の失効を適用する。
+未完了の AI・最終効果・注釈ベイクは取り消してから捨て、共有の保持 AI は全体で1回だけ破棄する。
+表示の採用規則と、位置・回転・パン・連結読みの橋渡し・無関係な worker は変更しない。
 ビルド・テストと実機の確認状況は §12 の実装記録に記す。
 
 AI アップスケール / AI ノイズ除去の適用サイズを、現在の単一しきい値から

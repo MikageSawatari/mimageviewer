@@ -1578,7 +1578,9 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
     表示に合成を採用する所 (`current_final_composite_material` など) は、暫定表示のためにページの同一性で採用する作りで、鍵の違いだけでは作り直されない。
     照合を鍵全体へ広げると、連結読みのページの切り替えの橋渡し・ページ送りの準備・保持の素材の既存のテスト 5 件が落ちた。設定の変更はまれなので、
     既存の全部を捨てる経路に乗せるほうが状態が少ない (CLAUDE.md「設定変更で閉じて作り直せないか」)。鍵に関係する上限だけを入れる規則は残す)。
-    既知の制限 (今の通常の上限にも前からある): 表示中でない別の viewer context の表示の合成は、ページの同一性で採用されるので、上限を変えた後も古い合成が残り得る。別件として扱う。
+    既知の制限だった非投影 viewer context の旧合成の残存は、設定変更の境界で各 bundle の final 資源も失効させることで解消した。
+    表示中の別窓も非投影中は `AtRest` の bundle として対象にし、`Retiring` の payload にも同じ取り消し・破棄を適用する。
+    共有の保持 AI は全体で1回だけ破棄し、原本／編集の worker・位置・回転・パン・連結読みの橋渡しには触らない。
   - 実体化の方針の指紋 (`BookAiPolicy`、materializer.rs) とリモートの鍵・identity も、同じ「関係する上限だけ」の規則にする。
   - 専用の世代・保留の状態は足さない。
 - ノイズ除去の上限は変えない。
@@ -1643,7 +1645,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 
 - 実装担当の確認: §1.967 の Box 化後の `Settings` に直接値 `manga_upscale_size_limit` を追加し、欠落時は 4096 x 2048。
   App のフィールドは増やさない。設定 DB の通常保存・直接の render settings 読取、9 候補の厳密な検査、環境設定の3行目と説明、
-  本への追加 Undo と競合する比較を接続した。白黒漫画の上限だけの変更は `apply_ai_size_limit_change` を呼ばない。
+  本への追加 Undo と競合する比較を接続した。初版は漫画上限の変更で全破棄しなかったが、`a6c32d33e` の設計変更以降は全3上限で `apply_ai_size_limit_change` を呼ぶ。
 - 受付は `admission_size_limits` に集約し、要求に関係する上限の射影 `relevant_size_limits` を共通ハッシュ・実体化・Remote の内部鍵と identity に使う。
   通常モデル・白黒漫画・デノイズの保存値と、解析済み重ね方・機能モード・導入 Snapshot だけを使い、UI の画素走査・同期 I/O は増やさない。
   確認中はサイズによる終端に先行する。worker の確定で上限外になった結果は `AiResultInfo.upscale_size_limited` に理由を持ち、正常な Ready として保持する。
@@ -1739,6 +1741,27 @@ App の大きさは `test(history_transition_storage_keeps_app_stack_footprint_b
 - 修正後のテストは実装担当では未実行。再実行 filter:
   `test(manga_size_limit_third_row_explanation_and_edit_preserve_other_limits) | test(mangajanai_pending_status_labels_match_top_bar_when_only_one_stage_is_in_range)`。
   cargo のビルド・テスト・check、確認用ビルド、コミットは指示により実行しない。独立レビューの結果は設計担当の記録に委ねる。
+
+#### 非投影 context のサイズ上限変更の失効（独立レビュー P2／P3 対応）
+
+- 設計担当の報告: `a6c32d33e` で採用規則を鍵全体へ広げる案を取りやめ、全3上限で既存の全破棄を呼ぶ形へ変更。lib 関連2,013件成功。
+  この成功は今回の修正前の証拠であり、今回追加した回帰の成功とは扱わない。
+- `apply_ai_size_limit_change` から `invalidate_ai_size_limit_in_parked_contexts` を呼ぶ。
+  `other_ids()` で投影中を除き、表示中の別窓を含む `at_rest_mut` の bundle と `retiring_slot_mut` の終了中の bundle を処理する。
+  final AI の結果・失敗・未完了、最終合成、最終効果の未完了、注釈合成・注釈ベイクの未完了を同じ所有境界で失効させる。
+  未完了には取り消しを通知し、最終効果の disposition は既存の記録関数で残してから破棄する。
+  旧 AI の map と AI 世代は App 共通であり、bundle に複製せず既存経路で処理する。共有の保持 AI も既存の呼出し1回だけ。
+- 表示中の窓と `AtRest` は排他的ではない。単一の投影以外は window binding を保ったまま `Slot::AtRest` に資源を持つ。
+  終了中の `Retiring` も処理し、投影の交換・全 context の teardown・worker の再作成は行わない。
+  原本デコード、編集、位置・回転・パン・ズーム・連結読みの橋渡しを変更しない。詳細は [detached 記録 §11](detached-rework-plan.md#11-リワーク外からの変更記録)。
+- P3 の残存記述を `display-pipeline.md`、`preset-and-adjustment.md`、`ai-processing-size-threshold-plan.md` と本節で現行方針へ統一。
+- 追加回帰は `app::viewer_context_registry::ai_size_limit_context_tests` の3件（Windows、実装担当では未実行）。nextest filter:
+  - `test(ai_size_limit_change_rebuilds_nonprojected_window_composites_on_return)`：3上限それぞれの変更で別窓の合成を破棄し、連結読み context へ戻ると再合成。保持 AI の epoch 更新は1回。
+  - `test(ai_size_limit_unchanged_reuses_nonprojected_composite_on_return)`：上限を変えずに戻る場合は元の texture を再利用する。
+  - `test(ai_size_limit_change_cancels_only_final_work_and_preserves_context_state)`：AtRest／Retiring の両方で AI・最終効果・注釈の未完了を取り消し、遅着の最終効果は受け口を失う。
+    原本デコードの cancel・受け口・原本、入力世代、位置・回転・パン・ズーム、連結読みの keep-set と橋渡しを維持する。
+  一括 filter は `test(ai_size_limit_context_tests)`。cargo のビルド・テスト・check・確認用ビルドとコミットは指示により実行しない。
+  実装担当の確認は `cargo fmt`（引数なし）と `git diff --check` の成功。レビューの判定は記録せず、設計担当の検証へ引き継ぐ。
 
 ## 13. 白黒漫画モデルの濃淡の自動補正 (§1.977、2026-12-03 設計、v5.12.0 向け)
 
