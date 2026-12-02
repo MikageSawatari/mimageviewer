@@ -198,7 +198,8 @@
 <main>
 
   <section>
-    <p class="lead">QuickViewer で画像や漫画を読んできた方へ。QuickViewer は、<a href="https://github.com/kanryu/quickviewer">公式リポジトリ</a> の README で開発の終了が告知されています。2025 年 11 月 8 日の v1.2.7-final が「THE FINAL RELEASE」として公開され、その後 2025 年 12 月 12 日に、RAR の読み込みにかかわる脆弱性を修正した <a href="https://github.com/kanryu/quickviewer/releases/tag/v1.2.8">v1.2.8</a> が公開されています。mImageViewer は、<strong>無料・広告なしで Windows 11 向けに開発を続けている画像・漫画ビューア</strong>です。このページでは、QuickViewer から移る方に向けて、<strong>機能の対応・キー操作の対応・設定の移し方・できないこと</strong>をまとめています。</p>
+    <p class="lead">QuickViewer は、先読みと OpenGL による速い画像の切り替え、インストールせずに動く手軽さ、書庫の直接読み込み、見開き表示、タッチパネルでの操作などを特長とする、オープンソースの画像・漫画ビューアです。このページでは、QuickViewer で画像や漫画を読んできた方が mImageViewer に移るときのために、<strong>機能の対応・キー操作の対応・設定の移し方・できないこと</strong>をまとめています。mImageViewer は、<strong>無料・広告なしの Windows 11 向け画像・漫画ビューア</strong>です。</p>
+    <p>QuickViewer は、<a href="https://github.com/kanryu/quickviewer">公式リポジトリ</a> の README で開発の終了が告知されています。2025 年 11 月 8 日の v1.2.7-final が「THE FINAL RELEASE」として公開され、その後 2025 年 12 月 12 日に、RAR の読み込みにかかわる脆弱性を修正した <a href="https://github.com/kanryu/quickviewer/releases/tag/v1.2.8">v1.2.8</a> が公開されています。</p>
     <div class="showcase" data-showcase>
       <div class="showcase-grid">
         <div class="showcase-list" role="listbox" aria-label="漫画向け表示例">
@@ -226,12 +227,12 @@
   <section>
     <h2>はじめに知っておきたいこと</h2>
     <ul class="pink-list">
-      <li><strong>動作環境は Windows 11（64bit）</strong>です。QuickViewer の README には Windows のほか macOS・Linux 向けの記載がありますが、mImageViewer は Windows 専用です。</li>
-      <li><strong>mImageViewer はサムネイル一覧が基本の画面です。</strong>フォルダを開くと、中の画像・ZIP・PDF・動画がサムネイルで並び、クリックでフルスクリーン表示に切り替わります。QuickViewer のように 1 枚目から直接読む使い方には、下の「おすすめの初期設定」で近づけられます。</li>
-      <li><strong>画像ビューアと漫画ビューアを兼ねるため、デフォルトは単ページ表示</strong>です。フルスクリーン中に <kbd>1</kbd>〜<kbd>5</kbd> キーで単ページ・見開き・表紙あり見開きを切り替えられます。最初から見開きで開きたい場合は、設定画面でデフォルトを変更できます。</li>
-      <li><strong>書庫の扱いが一部ちがいます。</strong>ZIP / CBZ と、ソリッド圧縮でなく入れ子の書庫を含まない RAR / CBR は展開せずそのまま開きます。ソリッド圧縮・入れ子・パスワード付きの RAR と、7z / CB7 / LZH は、<strong>最初に開くときに一度 ZIP へまとめ直してから表示</strong>します（2 回目以降はそのまま開けます）。QuickViewer の README が挙げる CAB や tar.gz / tar.bz2 / tar.xz には対応していません。</li>
+      <li><strong>動作環境は Windows 11（64bit）</strong>です（メモリ 4 GB 以上、DirectX 12 対応の GPU。<a href="manual/getting-started.html">動作環境</a>）。QuickViewer には Windows のほか macOS・Linux 向けの公式配布もあります（最後の配布は macOS 用が v1.1.1、Linux 用が v1.2.2）が、mImageViewer は Windows 専用です。</li>
+      <li><strong>mImageViewer はサムネイル一覧が基本の画面です。</strong>フォルダを開くと、中の画像・ZIP・PDF・動画がサムネイルで並びます。画像や動画はダブルクリックか <kbd>Enter</kbd> で開き、ZIP・PDF は既定ではページの一覧が開きます。QuickViewer のように 1 枚目から直接読む使い方には、下の「おすすめの初期設定」で近づけられます。</li>
+      <li><strong>ページ構成の既定は単ページ表示</strong>です。フルスクリーン中に <kbd>1</kbd>〜<kbd>5</kbd> キーで単ページ・見開き・表紙あり見開きを切り替えられます。最初から見開きで開きたい場合は、設定画面でデフォルトを変更できます。</li>
+      <li><strong>書庫の扱いが一部ちがいます。</strong>ZIP / CBZ と、パスワードがなく、ソリッド圧縮でなく、入れ子の書庫を含まない RAR / CBR は展開せずそのまま開きます。ソリッド圧縮・入れ子・パスワード付きの RAR と、7z / CB7 / LZH は、<strong>最初に開くときに閲覧用の ZIP キャッシュを作ってから表示</strong>します（有効なキャッシュが残っていれば、次回からはそれを使います）。QuickViewer の README が挙げる CAB や tar.gz / tar.bz2 / tar.xz には対応していません。</li>
       <li><strong>PDF もそのまま読めます。</strong>PDF 表示エンジンを内蔵していて、ページごとのサムネイル表示とフルスクリーン閲覧ができます。DRM のない EPUB は、固定レイアウトの PDF に変換して読めます（<a href="manual/formats.html">対応フォーマット</a>）。</li>
-      <li><strong>QuickViewer の設定を取り込む機能はありません。</strong>キーの割り当て、しおり、読んだ位置、カタログの内容は引き継げないため、下の「設定の移し方」の手順で mImageViewer 側に作り直してください。QuickViewer 側のファイルは mImageViewer から変更しないので、しばらく両方を使い比べることもできます。</li>
+      <li><strong>QuickViewer の設定を取り込む機能はありません。</strong>キーの割り当て、しおり、読んだ位置、カタログの内容は引き継げないため、下の「設定の移し方」の手順で mImageViewer 側に作り直してください。mImageViewer は QuickViewer の設定ファイルを書き換えないので、しばらく両方を使い比べることもできます。ただし、mImageViewer で行った画像・書庫の名前の変更や削除は、共有しているファイルそのものに反映されます。</li>
     </ul>
   </section>
 
@@ -245,16 +246,17 @@
         </thead>
         <tbody>
           <tr><td>画像形式</td><td>bmp / png / jpeg / ico / dds / tga / tiff / gif、JPEG 2000、JPEG XR、WebP、AVIF、SVG、アニメーション GIF / APNG、主要メーカーの RAW に対応しています。</td><td>JPEG / PNG / GIF / WebP / BMP / AVIF の表示と各社 RAW の表示・現像を内蔵しています。HEIC / JPEG XL / TIFF は Windows の表示機能を使います。アニメーション GIF・APNG・アニメーション WebP も再生します。JPEG 2000・JPEG XR・DDS・TGA・ICO・SVG は標準の対応形式に含まれません（<a href="manual/formats.html">対応フォーマット</a>）。</td></tr>
-          <tr><td>書庫</td><td>zip / 7z / rar / cbz / cb7 / cbr / cab / tar.gz / tar.bz2 / tar.xz などを直接読めます。</td><td>ZIP / CBZ と一般的な RAR / CBR は直接開きます。ソリッド圧縮・入れ子・パスワード付きの RAR と 7z / CB7 / LZH は初回に ZIP へまとめ直してから表示します。CAB と TAR 系には対応していません。</td></tr>
+          <tr><td>書庫</td><td>zip / 7z / rar / cbz / cb7 / cbr / cab / tar.gz / tar.bz2 / tar.xz などを直接読めます。</td><td>ZIP / CBZ と一般的な RAR / CBR は直接開きます。ソリッド圧縮・入れ子・パスワード付きの RAR と 7z / CB7 / LZH は、初回に閲覧用の ZIP キャッシュを作ってから表示します。CAB と TAR 系には対応していません。</td></tr>
           <tr><td>PDF</td><td>README の対応形式の一覧には PDF は含まれていません。</td><td>PDF 表示エンジンを内蔵し、ZIP と同じように一覧から開いて読めます。</td></tr>
           <tr><td>見開き</td><td>見開き表示の ON / OFF と、右綴じ、最初の画像を 1 枚で表示、横長画像を 1 枚で表示、横長画像を 2 ページに分割、を個別に切り替えます。右綴じは日本語環境では既定で ON です。</td><td>数字キーで、単ページ・見開き（左→右 / 右→左）・表紙あり見開き・横長分割を直接選びます。途中で組がずれた本は 1 ページずらしで直せます。</td></tr>
-          <tr><td>拡大縮小の補間</td><td>拡大縮小の方式（Nearest Neighbor / Bilinear / Bicubic / Lanczos など）を選べます。既定は Bilinear です。</td><td>ポストフィルタで、ニアレスト（補間なし）やシャープ拡大などに切り替えられます。小さな画像や古いスキャンは、AI アップスケールで 4 倍に高精細化して表示できます。</td></tr>
-          <tr><td>カタログ / 本棚</td><td>カタログに本を登録し、表紙を並べてタイトルで検索したり、自動で作られたタグで絞り込んだりできます。</td><td>よく見る場所を「お気に入り」に登録し、フォルダ・ZIP・PDF を表紙のサムネイルで並べます。お気に入りの索引を ON にすると、<kbd>Ctrl</kbd>+<kbd>S</kbd> で本の名前を横断検索できます。タグは自分で付けて <kbd>Ctrl</kbd>+<kbd>T</kbd> で探します。</td></tr>
+          <tr><td>拡大縮小の補間</td><td>拡大縮小の方式（Nearest Neighbor / Bilinear / Bicubic / Lanczos など）を選べます。既定は Bilinear です。</td><td>閲覧中の表示では、Bicubic・Lanczos などの補間方式を名前で選ぶ設定はありません（画像の書き出しでは選べます）。ポストフィルタで、標準（補間あり）・ニアレスト（補間なし）・シャープ拡大・アニメ塗り拡大・ドット絵拡大を切り替えられます。</td></tr>
+          <tr><td>カタログ / 本棚</td><td>カタログに本を登録し、表紙を並べてタイトルで検索したり、自動で作られたタグで絞り込んだりできます。</td><td>よく見る場所を「お気に入り」に登録し、フォルダ・ZIP・PDF を表紙のサムネイルで並べます。お気に入りの索引を ON にすると、<kbd>Ctrl</kbd>+<kbd>S</kbd> で本の名前を横断検索できます。付けたタグ（手で付けるほか、AI で付けることもできます）は <kbd>Ctrl</kbd>+<kbd>T</kbd> で探します。</td></tr>
           <tr><td>しおり・読んだ位置</td><td>しおりの保存（<kbd>W</kbd>）と読み込み（<kbd>Q</kbd>）があり、読んだ位置を保存して前回のページから開けます。</td><td>本ごとに読んだ位置を自動で記録し、次に開くと続きから表示します。残しておきたいページには <kbd>B</kbd> でブックマークを付けられます。最近開いた本は閲覧履歴から開けます。</td></tr>
           <tr><td>明るさなどの調整</td><td>明るさ・コントラスト・ガンマを調整できます。</td><td>明るさ・コントラスト・色合いなどを、元のファイルを変えずに調整できます。余白を読むときだけ詰める表示トリムもあります。</td></tr>
-          <tr><td>ファイル操作</td><td>画像やファイルのクリップボードへのコピー、ごみ箱へ移す、完全に削除、名前の変更などがメニューにあります。</td><td>一覧でのコピー（<kbd>Ctrl</kbd>+<kbd>C</kbd>）・切り取り・削除（<kbd>Delete</kbd>）と、整理先へのコピー / 移動ができます。名前の変更や、表示中の画像のクリップボードへのコピーは、操作カスタマイズでキーを割り当てて使います。</td></tr>
+          <tr><td>ファイル操作</td><td>画像やファイルのクリップボードへのコピー、ごみ箱へ移す、名前の変更などがメニューにあります。完全に削除する操作もあり、既定のキーは <kbd>Shift</kbd>+<kbd>Delete</kbd> です。</td><td>一覧でのコピー（<kbd>Ctrl</kbd>+<kbd>C</kbd>）・切り取り・削除（<kbd>Delete</kbd>）と、整理先へのコピー / 移動ができます。名前の変更は一覧の右クリックメニューから行います。表示中の画像のクリップボードへのコピーは、操作カスタマイズでキーを割り当てて使います。</td></tr>
+          <tr><td>タッチ操作</td><td>タッチパネルで、ページの切り替え（1 ページだけの移動を含む）、全画面の切り替え、拡大縮小、回転ができます。</td><td>フルスクリーンでは、画面の左右のタップでページを送り、ピンチで拡大・縮小、2 本指の移動でパンできます。右上の × のタップで閉じられます。回転のジェスチャーは画像の回転には使いません。</td></tr>
           <tr><td>操作のカスタマイズ</td><td>Help メニューの「Key Config」「Mouse Config」でキーとマウスの割り当てを変えます。設定は <code>quickviewer.ini</code> に保存されます。</td><td>設定メニューの <strong>操作カスタマイズ…</strong> で、キー、右ドラッグ（リング / ジェスチャ）、マウスの戻る / 進む・ホイールクリック、ゲームパッドの割り当てを変えます。QuickViewer の設定ファイルは読み込めません。</td></tr>
-          <tr><td>対応 OS</td><td>Windows のほか、README には macOS・Linux 向けの記載があります。</td><td>Windows 11（64bit）専用です。</td></tr>
+          <tr><td>対応 OS</td><td>Windows のほか、macOS・Linux 向けの公式配布もあります（最後の配布は macOS 用が v1.1.1、Linux 用が v1.2.2）。</td><td>Windows 11（64bit）専用です。メモリ 4 GB 以上と DirectX 12 対応の GPU が必要です。</td></tr>
         </tbody>
       </table>
     </div>
@@ -283,12 +285,12 @@
           <tr><td>閉じる</td><td><kbd>Esc</kbd>（全画面を解除、全画面でなければ終了）</td><td><kbd>Esc</kbd> で一覧に戻ります。</td></tr>
           <tr><td>スライドショー</td><td><kbd>F7</kbd></td><td><kbd>S</kbd>。間隔は「環境設定 → 表示 → スライドショー」で変えられます（既定 3 秒）。</td></tr>
           <tr><td>フォルダツリー</td><td><kbd>F4</kbd>（フォルダパネル）</td><td><kbd>F</kbd>、またはツールバーの <strong>ツリー</strong> ボタン（一覧画面）</td></tr>
-          <tr><td>カタログ</td><td><kbd>F6</kbd> <kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>お気に入りの横断検索 <kbd>Ctrl</kbd>+<kbd>S</kbd>、タグビュー <kbd>Ctrl</kbd>+<kbd>T</kbd></td></tr>
+          <tr><td>カタログ</td><td><kbd>F6</kbd> <kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>一覧画面で、お気に入りの横断検索 <kbd>Ctrl</kbd>+<kbd>S</kbd>、タグビュー <kbd>Ctrl</kbd>+<kbd>T</kbd>（画像フルスクリーン中のこの 2 つのキーは、キャプチャ保存とテキスト注釈です）</td></tr>
           <tr><td>しおり</td><td><kbd>W</kbd>（保存）/ <kbd>Q</kbd>（読み込み）</td><td><kbd>B</kbd> でブックマークを付け、フォルダバーの <strong>場所▼ → ブックマーク</strong> の一覧から開きます。読んだ位置は自動で記録されます。</td></tr>
-          <tr><td>撮影情報（EXIF）</td><td>右クリックメニューの「Exif Information」</td><td><kbd>I</kbd> / <kbd>Tab</kbd>、または画面の右端にマウスを寄せる</td></tr>
+          <tr><td>撮影情報（EXIF）</td><td>右クリックメニューの「Exif Information」</td><td>画面の右端にマウスを寄せると、情報パネルに表示されます（<kbd>I</kbd> / <kbd>Tab</kbd> は、左右のパネルの出し方をマウスを寄せる方式とクリックする方式で切り替えます）</td></tr>
           <tr><td>常に手前に表示</td><td><kbd>F8</kbd></td><td>設定メニュー先頭の「常に最前面」。キーを割り当てることもできます。</td></tr>
           <tr><td>ファイルを削除する</td><td><kbd>Delete</kbd>（ごみ箱へ）/ <kbd>Shift</kbd>+<kbd>Delete</kbd>（完全に削除）</td><td>一覧で選んで <kbd>Delete</kbd>。通常はごみ箱へ移します。保存場所やごみ箱の設定によって完全に削除される可能性があるときは確認画面が出ます。</td></tr>
-          <tr><td>名前の変更</td><td><kbd>F2</kbd></td><td>一覧の「名前を変更する」。既定のキーはなく、<kbd>F2</kbd> は★2 の付与に使われています（<a href="manual/shortcuts.html#explorer-style-keys">エクスプローラーに近い F2 にする手順</a>）。</td></tr>
+          <tr><td>名前の変更</td><td><kbd>F2</kbd></td><td>一覧で右クリック →「名前の変更…」。既定のキーはなく、<kbd>F2</kbd> は★2 の付与に使われています（<a href="manual/shortcuts.html#explorer-style-keys">エクスプローラーに近い F2 にする手順</a>）。</td></tr>
         </tbody>
       </table>
     </div>
@@ -308,10 +310,10 @@
 
   <section>
     <h2>おすすめの初期設定</h2>
-    <p>QuickViewer の使い心地に近づけるための初期設定です。最初に一度だけ設定しておけば、以降の本すべてに適用されます。</p>
+    <p>QuickViewer の使い心地に近づけるための初期設定です。一度設定すると共通の初期設定として使われます（本ごとに保存したページ構成などがあれば、そちらが優先されます）。</p>
     <ul class="steps">
       <li><strong>見開き（右→左）を既定にする</strong> ―― 「環境設定 → 表示 → 閲覧表示」の <strong>デフォルトのページ構成</strong> を <strong>見開き 右→左</strong> に設定します。</li>
-      <li><strong>開いたらすぐ読書を始める</strong> ―― 「環境設定 → 全体設定」の「ZIP/PDF/対応アーカイブ」で <strong>開いたとき、ページをフルスクリーン表示</strong> を選びます。</li>
+      <li><strong>開いたらすぐ読書を始める</strong> ―― 「環境設定 → 全体設定」の「本の表示モード」で <strong>開いたとき、ページを表示</strong> を選びます。</li>
       <li><strong>変換が必要な書庫を毎回確認なしで変換する</strong> ―― 「環境設定 → パフォーマンス → キャッシュ」の「RAR / 7z / LZH の処理」を <strong>確認せずキャッシュを作成する</strong> にします。</li>
       <li><strong>エクスプローラーから開けるようにする</strong> ―― 環境設定の「起動と連携 → エクスプローラ連携」で「送る」メニューに登録すると、右クリックの <strong>送る → mImageViewer</strong> から開けます。</li>
     </ul>
@@ -326,7 +328,7 @@
       <li><strong>読み方向の切り替え</strong>（右→左 ⇄ 左→右）：<kbd>7</kbd></li>
       <li><strong>横長分割</strong>：<kbd>8</kbd>（左→右）／ <kbd>9</kbd>（右→左）</li>
       <li><strong>表示の流れ</strong>（ページ単位／縦連結／横連結スクロール）：<kbd>6</kbd></li>
-      <li><strong>表示倍率</strong>（ページ全体／横幅／縦幅／100%原寸）：<kbd>0</kbd></li>
+      <li><strong>表示倍率</strong>（ページ全体／横幅／縦幅／100%原寸／指定サイズ）：<kbd>0</kbd></li>
       <li><strong>部分拡大ズーム</strong>：<kbd>Z</kbd>（押している間に拡大範囲を指定＋ホイールで倍率、離すと拡大、もう一度 <kbd>Z</kbd> で戻る）</li>
       <li><strong>フルスクリーンの切替</strong>：<kbd>F11</kbd>、<strong>終了</strong>：<kbd>Esc</kbd></li>
     </ul>
