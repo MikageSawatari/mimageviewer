@@ -1428,12 +1428,14 @@ impl PathClassifier {
         if !is_under_bookshelf(path, books_root) {
             return Some(self.classify(path));
         }
-        // Compare with the existing case-insensitive rule, while retaining the
-        // original book-folder spelling for the cleanup list.
+        // Use the containment rule's normalization, then compare components so
+        // trailing separators do not matter. Keep the original ancestor for display.
+        let root = PathBuf::from(crate::search_index_db::normalize_path(books_root));
         let Some(book) = path.ancestors().find(|ancestor| {
-            ancestor
-                .parent()
-                .is_some_and(|parent| crate::folder_tree::path_eq(parent, books_root))
+            ancestor.parent().is_some_and(|parent| {
+                let parent = PathBuf::from(crate::search_index_db::normalize_path(parent));
+                parent.components().eq(root.components())
+            })
         }) else {
             return None; // The shelf itself stays excluded.
         };
@@ -1741,6 +1743,50 @@ mod tests {
         );
         assert_eq!(report.selected_total(), 0);
         assert_eq!(report.candidate_keys().count(), 0);
+    }
+
+    #[test]
+    fn bookshelf_cleanup_ignores_trailing_separators_case_and_separator_style() {
+        let temp = tempfile::tempdir().unwrap();
+        let shelf = temp.path().join("Books");
+        let missing_book = shelf.join("MissingBook");
+        let missing_page = missing_book.join("page.jpg");
+        let kept_book = shelf.join("KeptBook");
+        let kept_page = kept_book.join("page.jpg");
+        let mut probe = ProbeFixture::default();
+        probe.directory(&shelf);
+        probe.directory(&kept_book);
+        let normalized = crate::search_index_db::normalize_path(&shelf);
+        for (separator, suffix) in [("\\", "\\"), ("/", "/"), ("\\", ""), ("/", "")] {
+            for uppercase in [false, true] {
+                let spelling = if uppercase {
+                    normalized.to_uppercase()
+                } else {
+                    normalized.clone()
+                };
+                let root = PathBuf::from(format!("{}{suffix}", spelling.replace('/', separator)));
+                let mut classifier = probe.classifier(false);
+                for path in [&missing_book, &missing_page] {
+                    assert!(is_under_bookshelf(path, &root), "{}", root.display());
+                    assert_eq!(
+                        classifier.classify_for_cleanup(path, &root),
+                        Some(PathClassification::MissingFolder {
+                            group: missing_book.clone()
+                        }),
+                        "root={} path={}",
+                        root.display(),
+                        path.display(),
+                    );
+                }
+                assert!(is_under_bookshelf(&kept_page, &root));
+                assert_eq!(
+                    classifier.classify_for_cleanup(&kept_page, &root),
+                    None,
+                    "{}",
+                    root.display()
+                );
+            }
+        }
     }
 
     #[test]
