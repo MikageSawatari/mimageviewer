@@ -40,6 +40,14 @@
 
 ## 1. 優先候補
 
+### 1.974 一覧の再準備中に「全画像を標準に揃える」を押すと、DB にだけある個別設定が消え、Undo で戻らない — §1.953 の作業から (2026-12-02)
+
+- 状態: **起票のみ (番号の予約)。今からある不具合**。報告と詳細は adjust-records-953 のセッション (ブランチ `claude/adjust-records-953-fe6d46`) が書く。
+
+### 1.973 実行する PC の環境に依存して落ちるテスト 3 件を直す — §1.963 のサブ PC での実行から (2026-12-02)
+
+- 状態: **起票のみ (番号の予約)**。対象: `multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint` (park の後の待ち)、`preferences_parallelism_pdf_count_snapshot` (CPU のスレッド数を描く)、`lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info` (PATH の ffmpeg に依存)。詳細は §1.963 の記録 (ブランチ `claude/subpc-tests-963-3f6b53`)。
+
 ### 1.972 QuickViewer から移る方への移行ガイド (`migrate-quickviewer.html`) — 利用者の判断 (2026-12-02)
 
 - 状態: **着手 (2026-12-02、別セッション)**。製品のコードは変えない、サイトのページの追加。
