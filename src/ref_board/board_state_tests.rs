@@ -5,6 +5,15 @@ const B: WorkspaceId = WorkspaceId(2);
 const C: WorkspaceId = WorkspaceId(3);
 const ITEM: ItemId = ItemId(10);
 
+// Legacy event fixtures start from an already persisted, resolved selection.
+fn stored_state(
+    workspaces: Vec<WorkspaceId>,
+    display: SavedDisplayState,
+    mode: OperationMode,
+) -> Transition {
+    BoardState::new(workspaces, DisplayRestore::Stored(display), mode)
+}
+
 /// Seed from the initial store snapshot, then retain the last emitted save
 /// across events. This checks the effect stream, without simulating a DB.
 fn assert_display_save(last_saved: &mut SavedDisplayState, transition: &Transition) {
@@ -96,7 +105,7 @@ fn deliver(state: BoardState, event: Event) -> Transition {
     }
 }
 fn hidden() -> BoardState {
-    BoardState::new(
+    stored_state(
         vec![A, B],
         SavedDisplayState::Hidden(A),
         OperationMode::Movable,
@@ -104,7 +113,7 @@ fn hidden() -> BoardState {
     .state
 }
 fn empty() -> BoardState {
-    BoardState::new(vec![], SavedDisplayState::Empty, OperationMode::Movable).state
+    stored_state(vec![], SavedDisplayState::Empty, OperationMode::Movable).state
 }
 fn ticket(state: &BoardState) -> Ticket {
     match state.display {
@@ -197,7 +206,7 @@ fn display_switch_hide_and_restore_close_then_load_with_new_tickets() {
     let restored = cmd(hidden.state, Command::ToggleDisplay);
     assert_eq!(restored.state.display.selected(), Some(B));
     assert!(ticket(&restored.state).0 > t1.0 + 1);
-    let startup = BoardState::new(
+    let startup = stored_state(
         vec![A],
         SavedDisplayState::Shown(A),
         OperationMode::ViewOnly,
@@ -328,7 +337,7 @@ fn hidden_placement_shows_at_acceptance_but_not_on_later_reply() {
 #[test]
 fn deleted_destination_replies_are_discarded_and_live_refusals_notify() {
     let state =
-        loaded(BoardState::new(vec![A], SavedDisplayState::Shown(A), OperationMode::Movable).state)
+        loaded(stored_state(vec![A], SavedDisplayState::Shown(A), OperationMode::Movable).state)
             .state;
     let (state, placement) = accepted(state, 1);
     let state = cmd(state, Command::DeleteWorkspace(A)).state;
@@ -455,7 +464,7 @@ fn management_creation_and_selected_or_unselected_deletion_follow_store_order() 
     assert_eq!(created.state.display, RuntimeDisplayState::Hidden(C));
     for saved in [SavedDisplayState::Hidden(A), SavedDisplayState::Shown(A)] {
         // The store snapshot is ordered by (sort_order, id), not by ID alone.
-        let state = BoardState::new(vec![C, A, B], saved, OperationMode::Movable).state;
+        let state = stored_state(vec![C, A, B], saved, OperationMode::Movable).state;
         let state = if matches!(state.display, RuntimeDisplayState::Shown { .. }) {
             loaded(state).state
         } else {
@@ -1083,7 +1092,7 @@ fn delete_request_retires_selected_board_before_reply() {
 #[test]
 fn delete_last_board_rejects_old_display_and_placement_destination_before_reply() {
     for saved in [SavedDisplayState::Hidden(A), SavedDisplayState::Shown(A)] {
-        let state = BoardState::new(vec![A], saved, OperationMode::Movable).state;
+        let state = stored_state(vec![A], saved, OperationMode::Movable).state;
         let old_ticket = state.ticket;
         let deleted = cmd(state, Command::DeleteWorkspace(A));
         assert_eq!(deleted.state.display, RuntimeDisplayState::Empty);
@@ -1118,7 +1127,7 @@ fn delete_last_board_rejects_old_display_and_placement_destination_before_reply(
 
 #[test]
 fn delete_confirmations_cannot_restore_removed_boards_or_reset_later_selection() {
-    let state = BoardState::new(
+    let state = stored_state(
         vec![A, B, C],
         SavedDisplayState::Hidden(A),
         OperationMode::Movable,
@@ -1258,7 +1267,7 @@ fn pending_creation_show_and_toggle_use_latest_display_intent() {
 
 #[test]
 fn late_management_creation_after_delete_and_hide_saves_selected_board() {
-    let mut state = BoardState::new(
+    let mut state = stored_state(
         vec![A],
         SavedDisplayState::Hidden(A),
         OperationMode::Movable,
@@ -1366,7 +1375,7 @@ fn display_save_effects_follow_projection_changes_in_major_event_sequences() {
         ),
     ];
     for (workspaces, initial, events) in cases {
-        let mut state = BoardState::new(workspaces, initial, OperationMode::Movable).state;
+        let mut state = stored_state(workspaces, initial, OperationMode::Movable).state;
         let mut last_saved = initial;
         for event in events {
             let before = state.display().saved();
@@ -1390,5 +1399,44 @@ fn display_save_effects_follow_projection_changes_in_major_event_sequences() {
             }
             state = transition.state;
         }
+    }
+}
+
+#[test]
+fn startup_correction_emits_one_save_then_events_keep_the_single_writer_invariant() {
+    for display in [
+        SavedDisplayState::Empty,
+        SavedDisplayState::Hidden(A),
+        SavedDisplayState::Shown(A),
+    ] {
+        let workspaces = if display == SavedDisplayState::Empty {
+            vec![]
+        } else {
+            vec![A]
+        };
+        let startup = BoardState::new(
+            workspaces,
+            DisplayRestore::Corrected(display),
+            OperationMode::Movable,
+        );
+        let mut last_saved = SavedDisplayState::Empty;
+        assert_display_save(&mut last_saved, &startup);
+        assert_eq!(
+            startup
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::SaveDisplay(_)))
+                .count(),
+            1
+        );
+        assert_eq!(startup.effects.last(), Some(&Effect::SaveDisplay(display)));
+        let next = cmd(startup.state, Command::CreateWorkspace("B".into()));
+        assert_display_save(&mut last_saved, &next);
+        assert!(
+            !next
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SaveDisplay(_)))
+        );
     }
 }

@@ -178,7 +178,14 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let display_state = resolve_display_state(&tx, read_display_state(&tx)?)?;
+        let raw = read_state(&tx, "display_state")?;
+        let resolved = resolve_display_state(&tx, parse_display_state(raw.as_deref()))?;
+        let canonical = display_state_value(resolved);
+        let display_state = if raw.as_deref() == Some(canonical.as_str()) {
+            DisplayRestore::Stored(resolved)
+        } else {
+            DisplayRestore::Corrected(resolved)
+        };
         let operation_mode = read_mode(&tx)?;
         tx.commit()?;
         Ok(Summary {
@@ -226,7 +233,7 @@ impl Store {
         Ok(image)
     }
 
-    /// Management creation selects the first board as Hidden (§5.4).
+    /// Rows only. The reducer owns selection, including the first board (§5.4).
     pub fn create_workspace(&mut self, name: &str) -> StoreResult<Workspace> {
         self.write(|tx| {
             let sort_order: i64 = tx.query_row("SELECT COALESCE(MAX(sort_order),-1)+1 FROM workspaces", [], |r| r.get(0))?;
@@ -234,7 +241,6 @@ impl Store {
             tx.execute("INSERT INTO workspaces(name,sort_order,topmost,created_ms,updated_ms) VALUES(?1,?2,1,?3,?3)",
                 params![name, sort_order, now])?;
             let id = WorkspaceId(tx.last_insert_rowid());
-            if read_display_state(tx)? == DisplayState::Empty { write_display_state(tx, DisplayState::Hidden(id))?; }
             Ok(Workspace { id, name: name.to_owned(), sort_order, topmost: true })
         })
     }
@@ -264,11 +270,6 @@ impl Store {
                 return Ok((false, 0));
             }
             let deleted_images = delete_unreferenced_images(tx)?;
-            let preferred = read_display_state(tx)?;
-            let resolved = resolve_display_state(tx, preferred)?;
-            if resolved != preferred {
-                write_display_state(tx, resolved)?;
-            }
             Ok((changed, deleted_images))
         })?;
         self.vacuum_after_delete(deleted_images)?;
@@ -592,8 +593,8 @@ fn write_state(conn: &Connection, key: &str, value: &str) -> StoreResult<()> {
 }
 
 /// `state.display_state` is a preference, not proof that its board still exists
-/// or that all creation replies were consumed before shutdown. Share this rule
-/// between snapshot reads and the automatic transition inside a deletion.
+/// or that all creation replies were consumed before shutdown. This read-only
+/// rule resolves a startup snapshot; store mutations never choose a selection.
 fn resolve_display_state(conn: &Connection, preferred: DisplayState) -> StoreResult<DisplayState> {
     if let DisplayState::Shown(ws) | DisplayState::Hidden(ws) = preferred {
         let exists: bool = conn.query_row(
@@ -615,19 +616,19 @@ fn resolve_display_state(conn: &Connection, preferred: DisplayState) -> StoreRes
     Ok(first.map_or(DisplayState::Empty, DisplayState::Hidden))
 }
 
-fn read_display_state(conn: &Connection) -> StoreResult<DisplayState> {
-    let Some(value) = read_state(conn, "display_state")? else {
-        return Ok(DisplayState::Empty);
+fn parse_display_state(value: Option<&str>) -> DisplayState {
+    let Some(value) = value else {
+        return DisplayState::Empty;
     };
     if value == "empty" {
-        return Ok(DisplayState::Empty);
+        return DisplayState::Empty;
     }
     if let Some((kind, id)) = value.split_once(':') {
         if let Ok(id) = id.parse::<i64>() {
             if id > 0 {
                 match kind {
-                    "hidden" => return Ok(DisplayState::Hidden(WorkspaceId(id))),
-                    "shown" => return Ok(DisplayState::Shown(WorkspaceId(id))),
+                    "hidden" => return DisplayState::Hidden(WorkspaceId(id)),
+                    "shown" => return DisplayState::Shown(WorkspaceId(id)),
                     _ => {}
                 }
             }
@@ -636,15 +637,17 @@ fn read_display_state(conn: &Connection) -> StoreResult<DisplayState> {
     crate::logger::log(&format!(
         "[RefBoard] unknown display state {value:?}; reading as Empty"
     ));
-    Ok(DisplayState::Empty)
+    DisplayState::Empty
 }
-fn write_display_state(conn: &Connection, state: DisplayState) -> StoreResult<()> {
-    let value = match state {
+fn display_state_value(state: DisplayState) -> String {
+    match state {
         DisplayState::Empty => "empty".into(),
         DisplayState::Hidden(id) => format!("hidden:{}", id.0),
         DisplayState::Shown(id) => format!("shown:{}", id.0),
-    };
-    write_state(conn, "display_state", &value)
+    }
+}
+fn write_display_state(conn: &Connection, state: DisplayState) -> StoreResult<()> {
+    write_state(conn, "display_state", &display_state_value(state))
 }
 fn read_mode(conn: &Connection) -> StoreResult<OperationMode> {
     match read_state(conn, "operation_mode")?.as_deref() {
@@ -674,6 +677,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open_at(&temp.path().join(DB_NAME)).unwrap();
         (temp, store)
+    }
+
+    fn read_display_state(conn: &Connection) -> StoreResult<DisplayState> {
+        Ok(parse_display_state(
+            read_state(conn, "display_state")?.as_deref(),
+        ))
     }
 
     fn image(color: u8) -> StoredImage {
@@ -725,7 +734,7 @@ mod tests {
             store.load_summary().unwrap(),
             Summary {
                 workspaces: vec![],
-                display_state: DisplayState::Empty,
+                display_state: DisplayRestore::Stored(DisplayState::Empty),
                 operation_mode: OperationMode::Movable
             }
         );
@@ -811,34 +820,36 @@ mod tests {
     }
 
     #[test]
-    fn delete_selected_shown_or_hidden_selects_first_remaining_hidden() {
+    fn delete_selected_keeps_preference_while_summary_resolves_remaining_board() {
         for shown in [false, true] {
             let (_temp, mut store) = fixture();
             let first = store.create_workspace("first").unwrap().id;
             let middle = store.create_workspace("middle").unwrap().id;
             let last = store.create_workspace("last").unwrap().id;
-            store
-                .set_display_state(if shown {
-                    DisplayState::Shown(middle)
-                } else {
-                    DisplayState::Hidden(middle)
-                })
-                .unwrap();
+            let preferred = if shown {
+                DisplayState::Shown(middle)
+            } else {
+                DisplayState::Hidden(middle)
+            };
+            store.set_display_state(preferred).unwrap();
             store.delete_workspace(middle).unwrap();
             assert_eq!(
                 store.load_summary().unwrap().display_state,
-                DisplayState::Hidden(first)
+                DisplayRestore::Corrected(DisplayState::Hidden(first))
             );
+            assert_eq!(read_display_state(&store.conn).unwrap(), preferred);
             store.delete_workspace(first).unwrap();
             assert_eq!(
                 store.load_summary().unwrap().display_state,
-                DisplayState::Hidden(last)
+                DisplayRestore::Corrected(DisplayState::Hidden(last))
             );
+            assert_eq!(read_display_state(&store.conn).unwrap(), preferred);
             store.delete_workspace(last).unwrap();
             assert_eq!(
                 store.load_summary().unwrap().display_state,
-                DisplayState::Empty
+                DisplayRestore::Corrected(DisplayState::Empty)
             );
+            assert_eq!(read_display_state(&store.conn).unwrap(), preferred);
         }
     }
 
@@ -855,7 +866,10 @@ mod tests {
             };
             store.set_display_state(state).unwrap();
             store.delete_workspace(other).unwrap();
-            assert_eq!(store.load_summary().unwrap().display_state, state);
+            assert_eq!(
+                store.load_summary().unwrap().display_state,
+                DisplayRestore::Stored(state)
+            );
         }
     }
 
@@ -999,7 +1013,10 @@ mod tests {
             .execute("UPDATE state SET value='future'", [])
             .unwrap();
         let summary = store.load_summary().unwrap();
-        assert_eq!(summary.display_state, DisplayState::Empty);
+        assert_eq!(
+            summary.display_state,
+            DisplayRestore::Corrected(DisplayState::Empty)
+        );
         assert_eq!(summary.operation_mode, OperationMode::Movable);
         assert_eq!(
             read_state(&store.conn, "display_state").unwrap().as_deref(),
@@ -1052,7 +1069,12 @@ mod tests {
                     .first()
                     .copied()
                     .map_or(DisplayState::Empty, DisplayState::Hidden);
-                assert_eq!(summary.display_state, expected);
+                let restore = if before.as_deref() == Some(display_state_value(expected).as_str()) {
+                    DisplayRestore::Stored(expected)
+                } else {
+                    DisplayRestore::Corrected(expected)
+                };
+                assert_eq!(summary.display_state, restore);
                 assert_eq!(
                     summary
                         .workspaces
@@ -1068,7 +1090,12 @@ mod tests {
                     summary.operation_mode,
                 );
                 assert_eq!(startup.state.display().saved(), expected);
-                assert!(startup.effects.is_empty());
+                match restore {
+                    DisplayRestore::Stored(_) => assert!(startup.effects.is_empty()),
+                    DisplayRestore::Corrected(_) => {
+                        assert_eq!(startup.effects, vec![Effect::SaveDisplay(expected)])
+                    }
+                }
             }
         }
     }
@@ -1089,7 +1116,7 @@ mod tests {
             let before = read_state(&store.conn, "display_state").unwrap();
             store.conn.execute_batch("PRAGMA query_only=ON;").unwrap();
             let summary = store.load_summary().unwrap();
-            assert_eq!(summary.display_state, expected);
+            assert_eq!(summary.display_state, DisplayRestore::Stored(expected));
             assert_eq!(read_state(&store.conn, "display_state").unwrap(), before);
             let startup = BoardState::new(
                 summary.workspaces.iter().map(|ws| ws.id).collect(),
@@ -1119,12 +1146,17 @@ mod tests {
         let (temp, mut store) = fixture();
         let a = store.create_workspace("A").unwrap().id;
         let initial = store.load_summary().unwrap();
-        let mut state = BoardState::new(
+        let startup = BoardState::new(
             initial.workspaces.iter().map(|ws| ws.id).collect(),
             initial.display_state,
             initial.operation_mode,
-        )
-        .state;
+        );
+        assert_eq!(
+            startup.effects,
+            vec![Effect::SaveDisplay(DisplayState::Hidden(a))]
+        );
+        store.set_display_state(DisplayState::Hidden(a)).unwrap();
+        let mut state = startup.state;
         let mut queued = Vec::new();
         for command in [
             Command::CreateWorkspace("B".into()),
@@ -1174,7 +1206,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![b]
         );
-        assert_eq!(summary.display_state, DisplayState::Hidden(b));
+        assert_eq!(
+            summary.display_state,
+            DisplayRestore::Corrected(DisplayState::Hidden(b))
+        );
         assert_eq!(
             read_display_state(&reopened.conn).unwrap(),
             DisplayState::Empty
@@ -1185,7 +1220,116 @@ mod tests {
             summary.operation_mode,
         );
         assert_eq!(startup.state.display(), RuntimeDisplayState::Hidden(b));
-        assert!(startup.effects.is_empty());
+        assert_eq!(
+            startup.effects,
+            vec![Effect::SaveDisplay(DisplayState::Hidden(b))]
+        );
+    }
+
+    #[test]
+    fn create_and_delete_workspaces_never_write_display_state() {
+        for kind in ["empty", "hidden", "shown"] {
+            let (_temp, mut store) = fixture();
+            let a = store.create_workspace("A").unwrap().id;
+            let preferred = match kind {
+                "empty" => DisplayState::Empty,
+                "hidden" => DisplayState::Hidden(a),
+                _ => DisplayState::Shown(a),
+            };
+            store.set_display_state(preferred).unwrap();
+            let before = read_state(&store.conn, "display_state").unwrap();
+            // Any insert/update/delete of the display row makes this test fail.
+            store.conn.execute_batch(
+                "CREATE TRIGGER no_display_insert BEFORE INSERT ON state WHEN NEW.key='display_state'
+                   BEGIN SELECT RAISE(ABORT,'unexpected display insert'); END;
+                 CREATE TRIGGER no_display_update BEFORE UPDATE ON state WHEN OLD.key='display_state' OR NEW.key='display_state'
+                   BEGIN SELECT RAISE(ABORT,'unexpected display update'); END;
+                 CREATE TRIGGER no_display_delete BEFORE DELETE ON state WHEN OLD.key='display_state'
+                   BEGIN SELECT RAISE(ABORT,'unexpected display delete'); END;"
+            ).unwrap();
+            let b = store.create_workspace("B").unwrap().id;
+            assert_eq!(read_state(&store.conn, "display_state").unwrap(), before);
+            assert!(store.delete_workspace(a).unwrap());
+            assert_eq!(read_state(&store.conn, "display_state").unwrap(), before);
+            assert_eq!(
+                store.load_summary().unwrap().display_state.resolved(),
+                DisplayState::Hidden(b)
+            );
+            assert!(store.delete_workspace(b).unwrap());
+            assert_eq!(read_state(&store.conn, "display_state").unwrap(), before);
+            assert_eq!(
+                store.load_summary().unwrap().display_state.resolved(),
+                DisplayState::Empty
+            );
+        }
+    }
+
+    #[test]
+    fn corrected_startup_then_management_creation_preserves_original_selection_on_reload() {
+        let (_temp, mut store) = fixture();
+        let b = store.create_workspace("B").unwrap().id;
+        assert_eq!(
+            read_display_state(&store.conn).unwrap(),
+            DisplayState::Empty
+        );
+        let summary = store.load_summary().unwrap();
+        assert_eq!(
+            summary.display_state,
+            DisplayRestore::Corrected(DisplayState::Hidden(b))
+        );
+        let startup = BoardState::new(
+            summary.workspaces.iter().map(|ws| ws.id).collect(),
+            summary.display_state,
+            summary.operation_mode,
+        );
+        assert_eq!(
+            startup.effects,
+            vec![Effect::SaveDisplay(DisplayState::Hidden(b))]
+        );
+        // Apply the reducer's startup effect before accepting another command.
+        for effect in startup.effects {
+            let Effect::SaveDisplay(display) = effect else {
+                panic!("unexpected startup effect");
+            };
+            store.set_display_state(display).unwrap();
+        }
+        let create = startup
+            .state
+            .reduce(Event::Command(Command::CreateWorkspace("C".into())));
+        let [Effect::CreateWorkspace { name, reason }] = create.effects.as_slice() else {
+            panic!("unexpected creation effects");
+        };
+        let c = store.create_workspace(name).unwrap().id;
+        assert_eq!(
+            read_display_state(&store.conn).unwrap(),
+            DisplayState::Hidden(b)
+        );
+        let created = create.state.reduce(Event::WorkspaceCreated {
+            reason: *reason,
+            workspace: c,
+        });
+        assert!(created.effects.is_empty());
+        assert_eq!(created.state.display(), RuntimeDisplayState::Hidden(b));
+        let reloaded = store.load_summary().unwrap();
+        assert_eq!(
+            reloaded
+                .workspaces
+                .iter()
+                .map(|ws| ws.id)
+                .collect::<Vec<_>>(),
+            vec![b, c]
+        );
+        assert_eq!(
+            reloaded.display_state,
+            DisplayRestore::Stored(DisplayState::Hidden(b))
+        );
+        let restarted = BoardState::new(
+            reloaded.workspaces.iter().map(|ws| ws.id).collect(),
+            reloaded.display_state,
+            reloaded.operation_mode,
+        );
+        assert_eq!(restarted.state.display(), RuntimeDisplayState::Hidden(b));
+        assert!(restarted.effects.is_empty());
     }
 
     #[test]
@@ -1202,18 +1346,22 @@ mod tests {
     }
 
     #[test]
-    fn failed_workspace_delete_rolls_back_items_images_and_state() {
+    fn failed_workspace_delete_rolls_back_items_and_images_without_touching_display() {
         let (_temp, mut store) = fixture();
         let ws = store.create_workspace("board").unwrap().id;
         let image = image(1);
         add(&mut store, ws, &image);
         store.set_display_state(DisplayState::Shown(ws)).unwrap();
         let summary = store.load_summary().unwrap();
-        store.conn.execute_batch("CREATE TRIGGER reject_state BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'injected state failure'); END;").unwrap();
+        store.conn.execute_batch("CREATE TRIGGER reject_image BEFORE DELETE ON images BEGIN SELECT RAISE(ABORT,'injected image deletion failure'); END;").unwrap();
         assert!(store.delete_workspace(ws).is_err());
         assert_eq!(store.load_summary().unwrap(), summary);
         assert_eq!(store.load_items(ws).unwrap().len(), 1);
         assert_eq!(store.load_image(image.meta.hash).unwrap(), Some(image));
+        assert_eq!(
+            read_display_state(&store.conn).unwrap(),
+            DisplayState::Shown(ws)
+        );
     }
 
     #[test]
@@ -1222,7 +1370,7 @@ mod tests {
         let ws = store.create_workspace("before").unwrap().id;
         assert_eq!(
             store.load_summary().unwrap().display_state,
-            DisplayState::Hidden(ws)
+            DisplayRestore::Corrected(DisplayState::Hidden(ws))
         );
         store.rename_workspace(ws, "after").unwrap();
         store.set_topmost(ws, false).unwrap();

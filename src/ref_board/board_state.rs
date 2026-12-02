@@ -10,8 +10,8 @@ mod tests;
 use super::{
     geometry::{self, CropSession, ImageSize, Point, Rect, WindowGeometry},
     model::{
-        DisplayState as SavedDisplayState, ItemId, ItemView, NormRect, OperationMode, Placement,
-        WorkspaceId,
+        DisplayRestore, DisplayState as SavedDisplayState, ItemId, ItemView, NormRect,
+        OperationMode, Placement, WorkspaceId,
     },
 };
 
@@ -388,12 +388,12 @@ pub(crate) struct Transition {
 }
 
 impl BoardState {
-    /// Use the resolved selection from Store::load_summary, not the raw saved
-    /// preference. Its workspace snapshot is ordered by (sort_order, id).
+    /// Use the resolved selection and correction obligation from load_summary.
+    /// Its workspace snapshot is ordered by (sort_order, id).
     /// Creation replies append in store FIFO order. Service startup is P2.
     pub fn new(
         workspaces: Vec<WorkspaceId>,
-        resolved_display: SavedDisplayState,
+        display_restore: DisplayRestore,
         mode: OperationMode,
     ) -> Transition {
         let mut state = Self {
@@ -407,10 +407,13 @@ impl BoardState {
             run: RunState::Running,
         };
         let mut effects = Vec::new();
-        match resolved_display {
+        match display_restore.resolved() {
             SavedDisplayState::Shown(ws) => state.show(ws, &mut effects),
             SavedDisplayState::Hidden(ws) => state.display = RuntimeDisplayState::Hidden(ws),
             SavedDisplayState::Empty => {}
+        }
+        if let DisplayRestore::Corrected(display) = display_restore {
+            effects.push(Effect::SaveDisplay(display));
         }
         Transition { state, effects }
     }
@@ -439,8 +442,8 @@ impl BoardState {
         let mut effects = Vec::new();
         self.handle(event, &mut effects);
         // One persistence boundary for every event, including async replies.
-        // Emit after store mutations so their implicit selection changes cannot
-        // overwrite the runtime projection. Loading/Ready alone is not a change.
+        // The store only executes these explicit saves; create/delete never
+        // choose a selection. Loading/Ready alone is not a persisted change.
         let after = self.display.saved();
         if after != before {
             effects.push(Effect::SaveDisplay(after));

@@ -532,13 +532,19 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   - 選択が無い、存在しない ID を指す、欠落・未知の保存値を既定の `Empty` として読んだ場合は、
     ボードがあれば `ORDER BY sort_order,id` の先頭の `Hidden`、無ければ `Empty` を返す。
   - reducer の初期値には、この補正済み snapshot の表示値と一覧を一緒に渡す。
-    起動時の `Empty` はボードが無い場合だけとなる。補正結果の書き戻しや未回収の作成応答の待ち合わせは行わない。
-  - store の削除 transaction 内の自動選択も同じ `resolve_display_state` 関数を使い、
-    削除後の一覧に対して補正した値が保存値と異なる場合に更新する。読み込みと削除に別々の選択規則を持たない。
+    起動時の `Empty` はボードが無い場合だけとなる。未回収の作成応答の待ち合わせは行わない。
+  - **表示状態の書き込みの所有者は reducer だけ**。store の `create_workspace` / `delete_workspace` は表示状態を決めず、
+    `state.display_state` を書き換えない。作成・削除後の選択は reducer が決め、`SaveDisplay` を store worker の
+    `SetDisplayState` / `Store::set_display_state` で実行する (新規 DB の初期値 `empty` の表作成を除く)。
+  - `Summary.display_state` は `DisplayRestore::Stored(value) / Corrected(value)` とし、解決済みの値と起動時の保存義務を 1 つの値で渡す。
+    `load_summary` 自体は書かない。補正済みの場合だけ、reducer の `new` が初期効果として `SaveDisplay` を 1 回返す。
+    初期効果は次のコマンドを受け付ける前に実行する。保存値と一致している場合は初期化で保存を出さない。
+    欠落・未知値・表記の差も含め、保存した文字列と補正後の正規表記が違う場合は `Corrected` とする。
 - **transaction の単位**:
   - 画像を置く: 合計の上限の検査 (§5.5)、`images` への追加 (同じハッシュがあれば追加しない)、`items` への追加を 1 つの transaction で行う。
   - 付箋を外す: `items` の削除と、その画像がどの `items` からも参照されなくなった場合の `images` の削除を 1 つの transaction で行う。
-  - ボードの削除: `workspaces` の削除 (items は cascade)、参照されなくなった `images` の削除、`state` の更新を 1 つの transaction で行う。
+  - ボードの削除: `workspaces` の削除 (items は cascade) と、参照されなくなった `images` の削除を 1 つの transaction で行う。
+    表示状態の保存は reducer の別の `SaveDisplay` 要求だけで行い、この transaction には含めない。
   - 「参照されていない」の判定は、**表示中か否かに関係なく、すべてのボードの `items`** を基準にする (SQL の `NOT EXISTS`)。
   - 変更は行・列の単位で書く。**ボード全体を書き直す保存はしない** (読めなかった行を含まない写しで上書きしないため)。
 - 書き込みは store worker 1 本が受付順に行う。UI スレッド・board スレッドは待たない (終了時の drain だけは §10)。
@@ -559,6 +565,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 
 `src/ref_board/` に保存層だけを追加した。App・board スレッド・UI・Settings・materializer からの
 呼び出しはまだ無い。`src/lib.rs` の変更はモジュール登録 1 行だけ。未リリースのため移行なし。
+以下は P1a 実装時の記録。作成・削除時の store の自動選択と対応テストは、第 4 回の確認レビュー修正 (§14.2) で置き換えた。
 
 | ファイル | crate 内に公開する型・関数 |
 | --- | --- |
@@ -637,6 +644,7 @@ App とつなぐ段階 (P2 以降) への申し送り:
 | --- | --- |
 | `src/ref_board/board_state.rs` | `Ticket`、`ShownPhase`、`RuntimeDisplayState` (`saved` / `selected`)、`Monitor` (`work_area`)、`Drag`、`CropDrag`、`CropEdit`、`Gesture`、`MenuOwner`、`ModalState`、`RequestId`、`PlaceSource`、`PlacePosition`、`PlaceRequest`、`AcceptedPlacement`、`CreationReason`、`AddResult`、`DirectHotkey`、`Command`、`Event`、`Notification`、`Effect`、`RunState`、`BoardState` (`new` / `reduce` / `display` / `mode` / `gesture` / `modal` / `run_state` / `workspaces`)、`Transition` |
 | `src/ref_board/board_state_tests.rs` | reducer の状態遷移テスト (公開 API なし) |
+| `src/ref_board/model.rs` | `DisplayRestore::{Stored, Corrected}` と `resolved`。`Summary.display_state` に補正結果と起動時の保存義務を持たせる |
 | `src/ref_board/geometry.rs` | `Point`、`Rect` (`is_valid` / `overlaps`)、`ImageSize`、`WindowGeometry` (`is_valid`)、`CropSession`。`transformed_bounds` / `window_geometry` / `initial_placement` / `zoom_at` / `wheel_zoom` / `actual_size` / `wheel_opacity` / `enter_crop` / `commit_crop` / `cancel_crop` / `relocate_offscreen` / `dpi_changed` |
 | `src/ref_board/hotkey.rs` | `Key` (`ALL` / `virtual_key` / `is_function`、Display / FromStr)、`Modifiers` (`NONE` / `new` / `ctrl` / `shift` / `alt`)、`Hotkey` (`registration`、Display / FromStr)、`HotkeyError`、`validate`、`Hotkeys` (Default / `any_enabled`) |
 | `src/ref_board/mod.rs` | `board_state` / `geometry` / `hotkey` の登録とモジュール説明 |
@@ -654,7 +662,7 @@ reducer が所有する状態:
   `DisplayIntent::Show / Hide` に最新の表示意図を保持し、Hide の後に Place を受けた場合は表示する。
 - 終了: `Running / Stopped`。停止後の応答・入力を無視する。
 - 作成順のボード ID 一覧と単調増加 ticket。選択外ボードの削除は現在の `Loading` の ticket を差し替えない。
-- 表示の保存: 初期値は `load_summary` の補正済み snapshot から復元する。以後は `reduce` がイベント処理前後の保存用の値を比較し、
+- 表示の保存: 初期値は `load_summary` の `DisplayRestore` から復元し、`Corrected` なら初期効果で 1 回保存する。以後は `reduce` がイベント処理前後の保存用の値を比較し、
   変わったら効果の末尾に必ず `SaveDisplay` を出す。作成・削除の暗黙の保存処理には依存しない。
 
 効果の一覧 (実行するのは後続段階の adapter):
@@ -789,7 +797,7 @@ B の作成応答で `Empty → Hidden(B)` へ移る経路に `SaveDisplay` が�
 不変条件は **イベント処理前後で `display().saved()` が変わったら、末尾に必ず `SaveDisplay` を 1 件出す**。
 先行する作成・削除の store 側の暗黙の状態更新より後に明示保存する。投影が変わらない `Loading → Ready`、
 同じボードの再読み込み、作成待ちの表示意図だけの変更、古い応答では保存を出さない。
-初期 snapshot は読み込み時に選択の希望を補正した値から復元し、補正結果を再保存しない (第 3 回の修正規則は下記)。Deleting の状態は追加していない。
+初期 snapshot は読み込み時に選択の希望を補正した値から復元する。第 4 回の修正により、補正があれば reducer が初期効果として 1 回保存する (下記)。Deleting の状態は追加していない。
 
 テスト用 `assert_display_save` helper は、初期 snapshot の保存値を起点に、効果列の最後の `SaveDisplay` を追い、
 イベントごとの実行時の投影値との一致を検査する。既存の board_state の全イベント配送を `reduce_checked` に通して
@@ -814,7 +822,7 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
 
 今回の変更後のビルド・テスト・独立レビューの判定は未確認。
 
-#### P1b 第 3 回の確認レビュー: 通常終了時の選択の希望 (2026-12-03、未コミット・ビルドとテスト未実行)
+#### P1b 第 3 回の確認レビュー: 通常終了時の選択の希望 (2026-12-03、以下は第 3 回の実装時の記録)
 
 未回収の作成応答があるまま `[A], Hidden(A) → CreateWorkspace(B) → DeleteWorkspace(A) → Shutdown` を受けると、
 store が B を作り、A を削除して `Hidden(B)` にした後、reducer の `SaveDisplay(Empty)` が保存される P2 を設計担当が確認した。
@@ -844,6 +852,55 @@ store の返値を実際に渡すテストで、補正後の `Hidden(B)` は非�
 新規テストは 3 件 (ref_board 全体 79 件)。実装担当では実行していない。
 変更した `store.rs` と `board_state.rs` だけ `rustfmt --edition 2024` で整形する。ビルド・テスト・アプリ起動・コミットは行わない。
 設計担当の実行用 filter は従来と同じ:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の変更後のビルド・テスト・独立レビューの判定は未確認。
+
+#### P1b 第 4 回の確認レビュー: 表示状態の書き込みを reducer に集約 (2026-12-03、未コミット・ビルドとテスト未実行)
+
+B が存在し、生の保存値が `Empty` のとき、読み込みは `Hidden(B)` を返すが、管理作成 C が生の `Empty` を見て
+`Hidden(C)` を書く P2 を設計担当が確認した。選択を決める書き込みを store と reducer がそれぞれ持っていたことが原因で、
+§14 の所有規則に一本化した。store の作成・削除から表示行の更新を取り除き、解決関数は読み込みだけで使う。
+表作成時の既定値以外、表示状態を書く store の入口は `set_display_state` だけとなり、reducer の `SaveDisplay` を実行する。
+
+従来の初期化は補正後の値しか受け取らず、保存義務を判定できなかったため、pure model に enum
+`DisplayRestore::Stored(DisplayState) / Corrected(DisplayState)` を追加した。`Summary.display_state` と `BoardState::new` は
+この型を使う。既存の 3 引数の初期化の形は維持し、追加の bool・pending・応答待ちは作らない。
+保存した文字列と補正後の正規表記を比較し、異なる場合だけ `Corrected` を返す。
+読み込みは常に非更新で、reducer が `Corrected` を受けた初期効果に `SaveDisplay` を 1 件加える。
+既存の保存値と一致する `Stored` は保存不要。初期効果を実行してから次のコマンドを受ける。
+
+第 1〜3 回の削除応答待ち・作成応答前の終了・各イベントの保存効果の回帰テストは残した。
+既存の純粋なイベントテストの初期 fixture は `DisplayRestore::Stored` を明示する helper を使い、
+store の補正テストは読み込みが書かないことに加えて、reducer の初期保存効果を検査するよう更新した。
+
+追加テスト:
+
+- `store::tests::corrected_startup_then_management_creation_preserves_original_selection_on_reload`:
+  生の `Empty` と B がある DB を読み、起動時の `SaveDisplay(Hidden(B))` を実行する。
+  C の管理作成とその応答の後も実行時・保存値・再読み込みが B を選び、再起動時の追加保存が不要になることを検査する。
+- `store::tests::create_and_delete_workspaces_never_write_display_state`:
+  表示行の INSERT / UPDATE / DELETE を SQLite trigger で拒否し、Empty / Hidden / Shown の各値で作成・選択中削除・最後の削除が成功し、
+  生の保存値が一切変わらないことを検査する。
+- `board_state::tests::startup_correction_emits_one_save_then_events_keep_the_single_writer_invariant`:
+  補正された Empty / Hidden / Shown の初期化で一回だけ保存を出し、次のイベントでも従来の保存効果の不変条件が成り立つことを検査する。
+
+方針に合わせて書き換えた P1a のテスト:
+
+- `delete_selected_shown_or_hidden_selects_first_remaining_hidden` →
+  `delete_selected_keeps_preference_while_summary_resolves_remaining_board`。
+  選択の移動を store の書き込みで行う旧期待を除き、削除後も生の保存値は不変、読み込みだけが残りの先頭 / Empty を返すことを検査する。
+- `failed_workspace_delete_rolls_back_items_images_and_state` →
+  `failed_workspace_delete_rolls_back_items_and_images_without_touching_display`。
+  表示行を書かない削除では state 更新の失敗を注入できないため、画像行の削除失敗を注入する。
+  workspace・cascade した item・画像の rollback と、生の表示保存値の不変を引き続き検査する。
+
+新規テストは 3 件。第 1〜3 回の回帰テストは維持した。実装担当では実行していない。
+変更した ref_board のファイルだけ `rustfmt --edition 2024` で整形する。cargo・ビルド・テスト・コミットは実行しない。
+settings・preferences・ui_snapshot・Win32・App の変更は無い。設計担当の実行用 filter:
 
 ```powershell
 cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'

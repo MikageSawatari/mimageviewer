@@ -211,8 +211,24 @@ pub(crate) struct StoredImage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Summary {
     pub workspaces: Vec<Workspace>,
-    pub display_state: DisplayState,
+    pub display_state: DisplayRestore,
     pub operation_mode: OperationMode,
+}
+
+/// One resolved selection plus its startup persistence obligation. Only the
+/// reducer turns Corrected into SaveDisplay; reading the snapshot never writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisplayRestore {
+    Stored(DisplayState),
+    Corrected(DisplayState),
+}
+
+impl DisplayRestore {
+    pub fn resolved(self) -> DisplayState {
+        match self {
+            Self::Stored(display) | Self::Corrected(display) => display,
+        }
+    }
 }
 
 #[cfg(test)]
