@@ -249,6 +249,35 @@ impl AdjustmentDb {
             .unwrap()
     }
 
+    /// SQL prepare 時の補正値の列読み取りを数える。集約 SELECT / DELETE RETURNING
+    /// も含むため、一括処理に個別 SELECT が紛れ込むと回数が増える。
+    #[cfg(test)]
+    pub(crate) fn count_page_param_reads_for_test(
+        &self,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&reads);
+        self.conn.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "page_params",
+                    column_name: "params_json",
+                }
+            ) {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }));
+        reads
+    }
+
     /// ページのパラメータを取得する。未登録なら None。
     pub fn get_page_params(&self, page_key: &str) -> Option<AdjustParams> {
         let mut stmt = self

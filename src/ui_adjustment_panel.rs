@@ -17705,7 +17705,7 @@ impl App {
                             }
                             ui.add_space(4.0);
                             if ui.add(egui::Button::new(ADJUST_ALIGN_ALL_PAGE_LABEL).min_size(wide))
-                                .on_hover_text("このフォルダ/ZIP/PDF の全画像に、現在のページの実効値を個別設定として書き込みます。個別設定は標準より優先されるので、以後この一覧は標準設定の変更を受けなくなる")
+                                .on_hover_text("このフォルダ/ZIP/PDF の全画像に、現在のページの補正値を適用します。各画像の標準と同じ値なら個別設定を解除し、違えば個別設定として保存します。個別設定になった画像は、その後の標準設定の変更を受けなくなります")
                                 .clicked() {
                                 align_all_page_clicked = true;
                             }

@@ -87,6 +87,7 @@
    1 件の経路は、この一般の入口の特別な場合として整理する (同じ規則を 2 か所に書かない)。
 4. `clear_all_page_params` / `apply_params_to_all_pages` は、書き込みが成功したら確定した変更を返す。失敗したら返さない。
    サイドカー・他の context への公開は今の経路 (成功のときだけ、`publish_accepted_adjustment_page_edits`) のまま。
+   本のページは両方の一括操作とも既存の共通経路 (with_sidecar_mut) でサイドカーから除外し、Undo / Redo でもサイドカーを作らない。
 5. Undo / Redo の適用 (`apply_adjustment_changes_in_order` の `PageKey`) は今のまま。**戻すのは実効値で、行の有無ではない**
    (レビュー P2-2): 記録した前の値が、Undo の時点の標準と同じなら行は作られない ([preset-and-adjustment.md](preset-and-adjustment.md)
    §8.X「副作用に乗る点」の今の規則。標準と同じ値の行は冗長として消す、が全体の規則で、`prune_page_params_matching_default` も同じ)。

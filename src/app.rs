@@ -99031,10 +99031,6 @@ impl App {
                 )
             })
             .collect();
-        let sidecar_coords: Vec<_> = indices
-            .iter()
-            .map(|&idx| (self.sidecar_folder(idx), self.sidecar_relative_key(idx)))
-            .collect();
         let db_started = crate::perf::is_enabled().then(std::time::Instant::now);
         let attempt = self
             .adjustment_db
@@ -99096,7 +99092,7 @@ impl App {
         };
         let committed = self.edit_store_write_succeeded(what, persisted);
         let documents: HashMap<_, _> = writes.into_iter().collect();
-        for ((&idx, key), (folder, rel)) in indices.iter().zip(&keys).zip(sidecar_coords) {
+        for (&idx, key) in indices.iter().zip(&keys) {
             let document = &documents[key];
             match document {
                 Some(params) => {
@@ -99108,14 +99104,11 @@ impl App {
             }
             self.sync_prepared_page_edit_key_for_idx(idx);
             Self::set_page_key_presence(&mut self.adjusted_page_keys, key, document.is_some());
-            if committed
-                && let (Some(folder), Some(rel)) = (folder, rel)
-                && let Some(sc) = self.sidecar_mut(&folder)
-            {
-                match document {
-                    Some(params) => sc.set_adjust(&rel, params.clone()),
-                    None => sc.remove_adjust(&rel),
-                }
+            if committed {
+                self.with_sidecar_mut(idx, |sc, rel| match document {
+                    Some(params) => sc.set_adjust(rel, params.clone()),
+                    None => sc.remove_adjust(rel),
+                });
             }
         }
         self.clear_all_color_caches();

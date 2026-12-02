@@ -161,8 +161,9 @@ pub(crate) enum AdjustmentStandard {
   消せなくする (レビュー P2-6)。何も無かったかは、押した後の DB の DELETE の影響行数で判断する (§3.2)。
 - 押した後の分岐はボタンごとの別のフラグにする (`align_all_standard_clicked` / `align_all_page_clicked`)。表示した
   ボタンと実行する操作が必ず一致する。
-- ラベルは今の 2 つのまま (`ADJUST_ALIGN_ALL_STANDARD_LABEL` / `ADJUST_ALIGN_ALL_PAGE_LABEL`)。ツールチップも今の文言を保ち、
-  標準の名前だけ §2.1 のラベルにする。
+- ラベルは今の 2 つのまま (`ADJUST_ALIGN_ALL_STANDARD_LABEL` / `ADJUST_ALIGN_ALL_PAGE_LABEL`)。標準に揃えるツールチップでは §2.1 の標準名を使う。
+  このページに揃えるツールチップは「各画像の標準と同じ値なら個別設定を解除し、違えば個別として保存する。
+  個別設定になった画像は、その後の標準の変更を受けない」と条件付きで説明する (旧「既存文言を保つ」の指示を訂正)。
 
 ### 3.2 結果に応じた通知
 
@@ -212,6 +213,7 @@ pub(crate) enum AlignAllOutcome {
 - サイドカー (set / remove をページごとに)・他の context への反映 (`publish_accepted_adjustment_page_edits`)・
   `pinned_adjustment_refresh_keys`・Smart Folder の再計算は、今の 2 つの関数が行っているものを、set / delete が
   混ざる形に合わせて保つ。
+- 本のページは両方の一括操作ともサイドカーを書かない。反映は本を除外する既存の共通経路 (with_sidecar_mut) に揃え、Undo / Redo でも作らない。
 - 一覧の全ページが同じ標準の場合 (普通のフォルダ) の結果は今と同じ。
 
 ## 4. §1.956 「メタデータを整理…」でフォルダごと無くなった行を消せるようにする
@@ -413,7 +415,9 @@ App の状態遷移・handler のテスト (src/app/tests.rs の補正のテス�
     「全画像を標準に揃える」を押すと一覧の個別設定がすべて消える (報告の手順の回帰)。
 13. 標準が混ざる一覧 (§3.3): 普通の画像・本のページ・別のお気に入りの下の画像を並べ、並び順を逆にしても、
     「このページに揃える」「標準に揃える」の結果 (各ページの実効値・行の有無)・AI のキャッシュの失効・Undo / Redo が同じ。
-    個別設定の無いページのために DB を引かない (計画が DB に触れないこと)。
+    個別設定の無いページのために DB を引かない。SQLite authorizer で補正値の列 read を数え、
+    一括保存に必要なまとめ SELECT / DELETE RETURNING 以外の個別読み取りが無いことを検査する。
+    本のページのサイドカーは操作前後・Undo / Redo 後ともメモリ・ファイルの両方で作られない。
 14. 整理の分類: `Exists` / `Orphan` / `MissingFolder` (group が一番上の無くなったフォルダ) / `Protected`。差し替えた調査関数で、
     マウント先の切断 (reparse point の参照先が無い)・UNC・割り当てドライブ・権限のエラー・ルートまで何も無い場合。
     スキャンのキャッシュで同じフォルダを 1 回しか確かめない。削除の再確認はキャッシュを使わない。

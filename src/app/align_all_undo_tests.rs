@@ -123,6 +123,25 @@ fn sidecar_adjust(app: &App, idx: usize) -> Option<AdjustParams> {
         .and_then(|entry| entry.adjust.clone())
 }
 
+fn assert_book_has_no_sidecar(app: &App, idx: usize) {
+    assert!(app.idx_is_compiled_book_page(idx));
+    assert!(
+        app.page_adjustment_target_for_idx(idx)
+            .unwrap()
+            .sidecar_coords
+            .is_none()
+    );
+    let folder = app.sidecar_folder(idx).unwrap();
+    assert!(
+        !app.sidecars.contains_key(&folder),
+        "book must not load or dirty a sidecar"
+    );
+    assert!(
+        !folder.join(crate::sidecar::SIDECAR_FILENAME).exists(),
+        "book must not create a sidecar file"
+    );
+}
+
 fn connection() -> rusqlite::Connection {
     rusqlite::Connection::open(crate::adjustment_db::AdjustmentDb::db_path()).unwrap()
 }
@@ -920,6 +939,7 @@ fn adjust_records953_13_mixed_standards_ignore_list_order_and_roundtrip() {
                     .insert((idx, 0), (Arc::new(AtomicBool::new(false)), rx));
             }
             app.meta_undo.clear();
+            assert_book_has_no_sidecar(&app, book_idx);
             let cancels: Vec<_> = (0..3)
                 .map(|idx| app.ai_upscale_pending[&(idx, 0)].0.clone())
                 .collect();
@@ -961,10 +981,13 @@ fn adjust_records953_13_mixed_standards_ignore_list_order_and_roundtrip() {
             }
             assert_eq!(stored(&app, global_idx), None);
             assert_eq!(sidecar_adjust(&app, global_idx), None);
+            assert_book_has_no_sidecar(&app, book_idx);
             for idx in [book_idx, favorite_idx] {
                 let expected = matches!(operation, Operation::Apply).then_some(global.clone());
                 assert_eq!(stored(&app, idx), expected);
-                assert_eq!(sidecar_adjust(&app, idx), expected);
+                if idx == favorite_idx {
+                    assert_eq!(sidecar_adjust(&app, idx), expected);
+                }
             }
             if matches!(operation, Operation::Clear) {
                 assert_unique_key_changes(&app, 2);
@@ -972,21 +995,78 @@ fn adjust_records953_13_mixed_standards_ignore_list_order_and_roundtrip() {
                 for idx in 0..3 {
                     assert_eq!(app.effective_params(idx), &global);
                 }
+                assert_eq!(stored(&app, book_idx), Some(global.clone()));
+                assert_book_has_no_sidecar(&app, book_idx);
                 app.apply_meta_redo();
                 assert_eq!(app.effective_params(book_idx), &AdjustParams::default());
                 assert_eq!(app.effective_params(favorite_idx), &params(40.0));
+                assert_eq!(stored(&app, book_idx), None);
+                assert_book_has_no_sidecar(&app, book_idx);
             } else {
                 assert_unique_key_changes(&app, 3);
                 app.apply_meta_undo();
                 for idx in 0..3 {
                     assert_eq!(app.effective_params(idx), &params(5.0));
                 }
+                assert_eq!(stored(&app, book_idx), Some(params(5.0)));
+                assert_book_has_no_sidecar(&app, book_idx);
                 app.apply_meta_redo();
                 for idx in 0..3 {
                     assert_eq!(app.effective_params(idx), &global);
                 }
                 assert_eq!(stored(&app, global_idx), None);
+                assert_eq!(stored(&app, book_idx), Some(global.clone()));
+                assert_book_has_no_sidecar(&app, book_idx);
             }
+        }
+    }
+}
+
+#[test]
+fn adjust_records953_13_align_all_does_not_read_each_unoverridden_page() {
+    use std::sync::atomic::Ordering;
+
+    for count in [1, 17] {
+        for operation in [Operation::Clear, Operation::Apply] {
+            let mut app = pages(count);
+            // Include pages with no override in either memory or the DB. A planner
+            // using effective_params_for_target would query these individually.
+            if count > 1 {
+                seed_store(&app, 0, &params(5.0));
+                app.adjustment_page_params.insert(0, params(5.0));
+            }
+            let reads = app
+                .adjustment_db
+                .as_ref()
+                .unwrap()
+                .count_page_param_reads_for_test();
+            let result = match operation {
+                Operation::Clear => app.clear_all_page_params(),
+                Operation::Apply => app.apply_params_to_all_pages(params(20.0)),
+            };
+            assert_eq!(
+                result.outcome,
+                AlignAllOutcome::Done {
+                    pages: match operation {
+                        Operation::Clear => usize::from(count > 1),
+                        Operation::Apply => count,
+                    }
+                }
+            );
+            // The only params_json read is the transaction's bulk SELECT (apply)
+            // or DELETE RETURNING (clear), independent of the number of pages.
+            assert_eq!(
+                reads.load(Ordering::Relaxed),
+                1,
+                "{operation:?}, {count} pages"
+            );
+            // Verify that an individual lookup really is observed by the spy.
+            app.adjustment_db
+                .as_ref()
+                .unwrap()
+                .get_page_params_checked("missing-page-for-read-counter")
+                .unwrap();
+            assert_eq!(reads.load(Ordering::Relaxed), 2);
         }
     }
 }
