@@ -112,7 +112,8 @@
 
 ### 1.964 AI のタグ付けの公開文書に画面の画像を足す — §1.946 の出荷後 (2026-12-02)
 
-- 状態: **起票のみ、v5.12.0 の候補**。マニュアルの AI のタグの節・AI 連携の画面・内容の区分のボタン (明暗・狭い幅) の画像。v5.11.0 は文章だけで出す。
+- 状態: **画像 6 枚とマニュアルの更新済み (2026-12-02、ブランチ claude/ai-followups-964-5787fc)**。通常は走らない生成用テストと新しい一般語の fixture で egui_kittest から WebP を作り、tags.html・ai-integration.html・tut-ai-tag.html に figure を追加。文字列と配置の確認表: [ai-tag-manual-figures-964.md](ai-tag-manual-figures-964.md)。
+- 生成: `cargo test -p mimageviewer --test integration ui_snapshot::manual_figures::generate_ai_tag_manual_figures -- --ignored`
 
 ### 1.963 全件テストの実行を、サブ PC・サブ PC2 に分けられるか試す — 開発の基盤、利用者の発案 (2026-12-02)
 

@@ -3751,6 +3751,20 @@ fn with_metadata_auto_tag_style<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egu
     .inner
 }
 
+/// Manual-only AI section in the production metadata palette; returns its tight bounds.
+#[doc(hidden)]
+pub fn draw_auto_tag_metadata_manual_fixture(ui: &mut egui::Ui) -> egui::Rect {
+    let dark = crate::os_theme::dark_visuals(crate::os_theme::current_text_contrast(ui.ctx()));
+    egui::Frame::NONE
+        .fill(dark.panel_fill)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            with_metadata_auto_tag_style(ui, crate::auto_tag_panel::draw_auto_tag_manual_fixture);
+        })
+        .response
+        .rect
+}
+
 /// Pure fixture using the real manual-tag renderer and the metadata section's style scope.
 #[doc(hidden)]
 pub fn draw_auto_tag_metadata_panel_snapshot_fixture(ui: &mut egui::Ui) {

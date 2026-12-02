@@ -28,6 +28,9 @@
 use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
+#[path = "manual_figures/mod.rs"]
+mod manual_figures;
+
 #[test]
 fn auto_tag_view_menu_small_window() {
     use mimageviewer::os_theme::ResolvedTheme;
