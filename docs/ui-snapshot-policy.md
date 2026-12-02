@@ -1,3 +1,10 @@
+§1.969 は環境設定の本体 renderer を使う headless 回帰
+`ui_dialogs::preferences::pages::ai_size_limit_preferences_tests::manga_size_limit_third_row_explanation_and_edit_preserve_other_limits`
+で明暗の3行の順序・注記の到達性・9候補の表示と編集を検査する。新しい PNG は追加せず、既存の AI size combo の候補と型の対応も共有する。
+設計担当の run-heavy では関連スナップショット33件成功、lib の本テストは末尾候補の選択で失敗したとの報告。
+スクロールの要らない候補 (2048 x 2048 未満) を選び、クリック中心の hit 領域と次フレームの選択表示を検査するようテストを修正した。
+修正後のテストは設計担当が実行し成功。PNG の追加・更新は無い。
+
 §1.976 は従来の `content_category_filter_toolbar_{light,dark,narrow_light,narrow_dark}` 4 PNG を削除し、
 開いたプルダウンの `content_category_filter_menu_light` / `content_category_filter_menu_dark` (340×280) へ置き換える。
 製品と同じメニュー・checkbox・popup 幅・wheel helper に固定の 5 件数を渡す。App・実ファイル・worker は使わない。

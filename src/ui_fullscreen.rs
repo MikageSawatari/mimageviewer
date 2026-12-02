@@ -36118,7 +36118,7 @@ impl App {
                     let [w, h] = [pixels.size[0] as u32, pixels.size[1] as u32];
                     if !crate::ai::upscale::should_process_rect(w, h, limit) {
                         let line = crate::ui_helpers::processing_size_disabled_toast_line(
-                            "アップスケール",
+                            "通常のモデルのアップスケール",
                             w,
                             h,
                             &format!("{} 未満", limit.label()),
@@ -62444,6 +62444,7 @@ impl App {
             &params,
             self.book_ai_materials().policy,
             source_dims,
+            &self.mangajanai_addon.snapshot(),
         );
         let display_dims = if ai_will_run {
             self.ensure_final_composite_pixels(ctx, idx)
@@ -99429,6 +99430,7 @@ mod tests {
         );
         let model = ModelKind::UpscaleMangaJaNai2x1500p;
         let info = AiResultInfo {
+            upscale_size_limited: false,
             upscale_model: Some(model),
             manga_unavailable: None,
         };
@@ -99467,6 +99469,7 @@ mod tests {
         );
         let base = ModelKind::UpscaleRealEsrGeneralV3;
         entry.ai_applied.as_mut().unwrap().info = AiResultInfo {
+            upscale_size_limited: false,
             upscale_model: Some(base),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
         };
@@ -99617,9 +99620,33 @@ mod tests {
         use crate::ai::upscale::AiProcessSizeLimit;
         use crate::app::DisplayedFinalAiState as D;
         let denoise = ModelKind::DenoiseRealplksr;
-        for (upscale_limit, denoise_limit, expected, used_upscale) in [
-            (1024, 4096, denoise.display_label(), false),
-            (4096, 1024, "MangaJaNai", true),
+        let all_requested = format!("{} + MangaJaNai", denoise.display_label());
+        // The 1200 x 1600 input exceeds the ordinary 1024 limit, but §12 admits
+        // an installed manga overlay up to max(ordinary, manga). Keep the
+        // denoise-only case by explicitly limiting manga to 1024 too, and also
+        // cover the default manga limit where both pending labels are correct.
+        for (upscale_limit, manga_limit, denoise_limit, expected, used_upscale) in [
+            (
+                1024,
+                AiProcessSizeLimit::square(1024),
+                4096,
+                denoise.display_label().to_owned(),
+                false,
+            ),
+            (
+                1024,
+                crate::settings::default_manga_upscale_size_limit(),
+                4096,
+                all_requested.clone(),
+                true,
+            ),
+            (
+                4096,
+                crate::settings::default_manga_upscale_size_limit(),
+                1024,
+                "MangaJaNai".to_owned(),
+                true,
+            ),
         ] {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
@@ -99629,16 +99656,16 @@ mod tests {
             app.settings.global_preset.manga_upscale = Some("all:2x".into());
             app.settings.global_preset.denoise_model = Some(denoise.as_str().into());
             app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(upscale_limit));
+            app.settings.manga_upscale_size_limit = manga_limit;
             app.settings.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(denoise_limit));
             app.mangajanai_addon
                 .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
 
             // Unknown input dimensions list both requested stages on either surface.
-            let all_requested = format!("{} + MangaJaNai", denoise.display_label());
             assert_eq!(app.ai_model_label(0, true), all_requested);
             assert_eq!(
                 app.top_bar_ai_upscale_info(0, FsDisplayStage::Final),
-                Some((all_requested, D::Waiting))
+                Some((all_requested.clone(), D::Waiting))
             );
 
             let size = [1200, 1600];

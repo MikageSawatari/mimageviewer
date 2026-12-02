@@ -239,10 +239,20 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
 メイン PC の全件ロック (約 17 分) が空く。サブ PC で 1 回試した結果は、実行 1,386 秒 (メイン PC の約 1.36 倍)、
 受け渡し約 1 分 (§1.963)。サブ PC には cargo-nextest もビルドの道具も入れない (キットの `cargo-nextest.exe` を使う)。
 
-1. **メイン PC (統括)**: master の作業場所 (`C:\home\mimageviewer`) で、run-heavy 経由でキットを作る。
+1. **メイン PC (統括)**: run-heavy 経由でキットを作る。
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\mikag\AppData\Local\miv-locks\run-heavy.ps1 -Owner "<who>/subpc-pack" -WorkDir C:\home\mimageviewer -Command ".\scripts\subpc-test-pack.ps1"
    ```
+   ビルドは master の作業場所 (`C:\home\mimageviewer`) ではなく、**キット専用の worktree `C:\miv-nextest\mimageviewer`**
+   (`-RepoRoot`) で行う。テストの実行ファイルにはビルドした場所の絶対パスが埋め込まれ、サブ PC はそこへ書き込むので、
+   サブ PC がほかに使っていない場所でなければならない (2026-12-03、サブ PC の `C:\home\mimageviewer` はサブ PC の
+   Claude が使う git の作業ツリーで、2 回目を止めた)。この worktree は初回に `git worktree add --detach` で作られ、毎回
+   `-Ref` (既定 `master`) の commit へ切り替わる。gitignore の vendor は master の作業場所 (`-VendorFrom`) から
+   `robocopy /MIR` で実体を写す (junction にしない)。この worktree には手で変更を置かない (変更があると止まる)。
+   作ったときに目印 `.miv-nextest-build-root` を置き、目印の無い既存のフォルダ・worktree は切り替えずに止まる。
+   master の作業場所、ほかの git の作業ツリーの中、経路や vendor・target に junction / シンボリックリンクがある場所も止まる。
+   同じ worktree・同じキットの置き場所で 2 本同時に作ろうとすると、後の 1 本が止まる (`*.pack.lock`)。
+   初回は target が空なので、全体のビルドの分だけ時間が掛かる。撤去するときは `scripts/safe-worktree-remove.ps1` を使う。
    `C:\home\mimageviewer-subpc\nextest-kit\` に、テストの archive (`miv-lib-tests.tar.zst`、約 400 MB)・
    git 管理のファイル一式 (`source.zip`、約 600 MB)・gitignore の実行時ファイル (`vendor.zip`、vendor の
    DLL・モデル・RAW の見本・偽の VLM ワーカー。中身が変わったときだけ作り直す)・`cargo-nextest.exe`・
@@ -259,12 +269,15 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
    ```
    - `fetch` は `\\tsclient` からキットを写し、manifest のハッシュと照合する。`check` は空き容量・VC ランタイム・
      夜間試験 (Windows Sandbox) が動いていないこと・置き場所が他のものでないことを確かめ、駄目なら `STOP` で止まる。
-   - `sync` は、ビルドしたときと同じ絶対パス (manifest の `workspace_root`、ふつうは `C:\home\mimageviewer`) に
+   - `sync` は、ビルドしたときと同じ絶対パス (manifest の `workspace_root`、ふつうは `C:\miv-nextest\mimageviewer`) に
      ファイルを置く。テストの実行ファイルに `env!("CARGO_MANIFEST_DIR")` が埋め込まれているため、別の場所では動かない。
      source は `robocopy /MIR` で git 管理のファイルと同じにし (`target\` と vendor は残す)、vendor は変わったときだけ置き直す。
-     この場所に、このスクリプトが作ったのでないフォルダがあれば止まる。置き場所・その親・その中に junction や
+     この場所に、このスクリプトが作ったのでない (目印 `.miv-subpc-test-copy` の無い) フォルダがあれば止まる。
+     親のどれかに `.git` がある (誰かの git の作業ツリーの中になる) ときも止まる。置き場所・その親・その中に junction や
      シンボリックリンクがあっても、何も変えずに止まる (`/MIR` が外のフォルダを消さないように)。
    - `start` はテストを別のプロセスとして裏で始めてすぐ戻る (Claude のツールの時間の上限に掛からない)。
+     00:00〜07:00 は始めない (サブ PC の夜間試験が 01:00〜07:00。1 回が約 25 分なので 1 時間の余裕を取る)。
+     `check` も同じ時間帯は止まる。
      `status` は進み具合 (`(12345/22742)` の数) と、それまでの失敗を出す。終わると要約を出す。
    - 結果 (`summary.json`・`failed-tests.txt`・`junit.xml`・`nextest.log`) は
      `\\tsclient\C\home\mimageviewer-subpc\nextest-kit-results\<日時>-<commit>-<PC 名>\` に写る。
@@ -276,8 +289,8 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
   `cargo build` を流すので、ビルドの道具の無い PC では動かない)。`subpc-test-pack.ps1` の `-ExcludeTests` が正本。
 - テストが前提にする外部のもの (2026-12-02 に洗い出し): Everything・ExifTool・WebView2 が無くても落ちるテストは無い。
   python (PDFium の notices のテスト)・GPU のアダプタ・Meiryo のフォントは要る。サブ PC はどれもある。
-- 夜間試験や実機確認とぶつけない: `check` は Windows Sandbox が動いていれば止まる。実機確認の依頼と同じ時間に
-  流さない (テストが一瞬窓を出すことがある)。
+- 夜間試験や実機確認とぶつけない: `check` と `start` は 00:00〜07:00 と、Windows Sandbox が動いているときは止まる。
+  実機確認の依頼と同じ時間に流さない (テストが一瞬窓を出すことがある)。
 - 1 回目の試し (2026-12-02) で環境によって落ちた 3 件のうち 2 件 (スレッド数を描くスナップショット、PATH の ffmpeg を
   使う歌詞のテスト) は §1.973 でテストの側を直した。残りの 1 件 (`multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint`、
   park の直後に読み込みが残る) は原因が未確定で、失敗の表示に診断を足しただけ。サブ PC で落ちたら、その表示を §1.973 に記録する。

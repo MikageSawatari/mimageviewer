@@ -6598,6 +6598,11 @@ pub struct Settings {
     #[serde(default)]
     pub ai_denoise_size_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
 
+    /// 白黒漫画モデルの処理対象サイズ上限。通常のアップスケールの上限と
+    /// 長辺・短辺それぞれの大きいほうを白黒漫画ページへ適用する。
+    #[serde(default = "default_manga_upscale_size_limit")]
+    pub manga_upscale_size_limit: crate::ai::upscale::AiProcessSizeLimit,
+
     /// AI バックエンド (Execution Provider グループ)
     /// None = DirectML (デフォルト)、"directml" / "tensorrt" / "cpu"
     /// 値は AiBackend::as_str() の文字列。バックエンド切り替えはアプリ再起動が必要。
@@ -8310,6 +8315,12 @@ fn default_ai_upscale_skip_px() -> u32 {
 fn default_ai_denoise_skip_px() -> u32 {
     2048
 }
+pub(crate) const fn default_manga_upscale_size_limit() -> crate::ai::upscale::AiProcessSizeLimit {
+    crate::ai::upscale::AiProcessSizeLimit {
+        long_edge_px: 4096,
+        short_edge_px: 2048,
+    }
+}
 pub(crate) const fn default_erase_inpaint_mono_tolerance() -> u8 {
     12
 }
@@ -8991,6 +9002,7 @@ impl Default for Settings {
             ai_denoise_skip_px: default_ai_denoise_skip_px(),
             ai_upscale_size_limit: None,
             ai_denoise_size_limit: None,
+            manga_upscale_size_limit: default_manga_upscale_size_limit(),
             ai_backend: None,
             erase_inpaint_mono_tolerance: default_erase_inpaint_mono_tolerance(),
             global_preset: crate::adjustment::AdjustParams::default(),
@@ -17620,6 +17632,38 @@ mod tests {
         assert_eq!(s.ai_upscale_limit(), limit);
         // denoise 側は引き続き旧値から読み替え
         assert_eq!(s.ai_denoise_limit(), AiProcessSizeLimit::square(512));
+    }
+
+    #[test]
+    fn manga_size_limit_defaults_missing_and_roundtrips_direct_value() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+
+        let expected = AiProcessSizeLimit {
+            long_edge_px: 4096,
+            short_edge_px: 2048,
+        };
+        assert_eq!(Settings::default().manga_upscale_size_limit, expected);
+        let mut persisted = serde_json::to_value(Settings::default()).unwrap();
+        persisted
+            .as_object_mut()
+            .unwrap()
+            .remove("manga_upscale_size_limit");
+        // A legacy ordinary limit never supplies the new manga-only default.
+        persisted["ai_upscale_skip_px"] = 8192.into();
+        let mut loaded: Settings = serde_json::from_value(persisted).unwrap();
+        assert_eq!(loaded.manga_upscale_size_limit, expected);
+        for &(long_edge_px, short_edge_px) in crate::settings_transfer::stage1::AI_SIZE_OPTIONS {
+            loaded.manga_upscale_size_limit = AiProcessSizeLimit {
+                long_edge_px,
+                short_edge_px,
+            };
+            let restored: Settings =
+                serde_json::from_value(serde_json::to_value(&loaded).unwrap()).unwrap();
+            assert_eq!(
+                restored.manga_upscale_size_limit,
+                loaded.manga_upscale_size_limit
+            );
+        }
     }
 
     /// 新フィールドが無い JSON (旧バージョンが保存した設定) を deserialize すると

@@ -8338,10 +8338,28 @@ fn runtime_hash_with(f: impl FnOnce(&mut std::collections::hash_map::DefaultHash
     hasher.finish()
 }
 
+#[cfg(test)]
+fn test_size_limit_key(
+    params: &crate::adjustment::AdjustParams,
+    mode: crate::settings::AiFeatureMode,
+    snapshot: &crate::mangajanai_addon::Snapshot,
+) -> crate::ai::upscale_selection::AiSizeLimitKey {
+    let settings = crate::settings::Settings::default();
+    crate::ai::upscale_selection::relevant_size_limits(
+        mode,
+        params,
+        settings.ai_upscale_limit(),
+        settings.manga_upscale_size_limit,
+        settings.ai_denoise_limit(),
+        snapshot,
+    )
+}
+
 fn hash_adjust_color_ai_params(
     params: &crate::adjustment::AdjustParams,
     ai_feature_mode: crate::settings::AiFeatureMode,
     manga_snapshot: &crate::mangajanai_addon::Snapshot,
+    size_limits: crate::ai::upscale_selection::AiSizeLimitKey,
 ) -> u64 {
     use std::hash::Hash;
     runtime_hash_with(|h| {
@@ -8357,7 +8375,8 @@ fn hash_adjust_color_ai_params(
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
         ai_feature_mode.hash(h);
-        // Preserve the released hash stream when the overlay is absent/unknown.
+        size_limits.hash(h);
+        // Overlay-independent settings do not consume the addon snapshot.
         if params.manga_overlay().is_some() {
             params.manga_upscale.hash(h);
             if let Some(tolerance) = params.effective_manga_mono_tolerance() {
@@ -8374,10 +8393,11 @@ fn hash_adjust_final_params(
     ai_feature_mode: crate::settings::AiFeatureMode,
     post_filter_bypassed: bool,
     manga_snapshot: &crate::mangajanai_addon::Snapshot,
+    size_limits: crate::ai::upscale_selection::AiSizeLimitKey,
 ) -> u64 {
     use std::hash::Hash;
     runtime_hash_with(|h| {
-        hash_adjust_color_ai_params(params, ai_feature_mode, manga_snapshot).hash(h);
+        hash_adjust_color_ai_params(params, ai_feature_mode, manga_snapshot, size_limits).hash(h);
         post_filter_bypassed.hash(h);
         if !post_filter_bypassed {
             format!("{:?}", params.colorize).hash(h);
@@ -88126,10 +88146,9 @@ impl App {
         }
     }
 
-    /// AI 処理サイズ上限 (`ai_upscale_size_limit` / `ai_denoise_size_limit`) の変更を
-    /// 反映する。キャッシュ key にサイズ上限は含まれないため、明示的に破棄しないと
-    /// 旧判定での結果 (failed 含む) が残り続ける。final AI cache / failed / pending と
-    /// 旧 AI cache の両系統を無効化する。
+    /// 通常・ノイズ除去・白黒漫画の処理サイズ上限の変更を反映する。
+    /// 鍵にも上限を含めるが、暫定表示はページの同一性で合成を採用するため、
+    /// 全 context の final AI / failed / pending / composite と旧 AI cache を失効させる。
     pub(crate) fn apply_ai_size_limit_change(&mut self) {
         for (_, (cancel, _)) in self.ai_upscale_pending.drain() {
             cancel.store(true, Ordering::Relaxed);
@@ -88140,6 +88159,8 @@ impl App {
         // bump_all_ai_generations が clear_all_final_pipeline_caches を内包する
         // (= final_ai_pending cancel + final_ai_cache / failed / composite 破棄)。
         self.bump_all_ai_generations();
+        #[cfg(windows)]
+        self.invalidate_ai_size_limit_in_parked_contexts();
     }
 
     /// AI バックエンド設定変更をホットリロードする (Phase 3、再起動不要)。
@@ -88323,6 +88344,7 @@ impl App {
             policy: crate::books::BookAiPolicy {
                 feature_mode: self.settings.ai_feature_mode,
                 upscale_limit: self.settings.ai_upscale_limit(),
+                manga_upscale_limit: self.settings.manga_upscale_size_limit,
                 denoise_limit: self.settings.ai_denoise_limit(),
                 transparent_bg_mode: self.effective_upscale_bg_mode(),
             },
@@ -89056,6 +89078,9 @@ impl App {
         }
         if let Some((_, entry)) = self.exact_complete_final_composite_entry(idx) {
             if let Some(stages) = entry.ai_applied {
+                if !stages.upscale && !stages.denoise && stages.info.upscale_size_limited {
+                    return D::NotApplied(R::SizeLimit);
+                }
                 let [width, height] = entry.texture.size();
                 return D::Applied {
                     width: width as u32,
@@ -93445,6 +93470,7 @@ impl App {
                 params,
                 self.settings.ai_feature_mode,
                 &self.mangajanai_addon.snapshot(),
+                self.ai_size_limit_key(params),
             ),
             bg,
         })
@@ -95193,6 +95219,7 @@ impl App {
                 self.settings.ai_feature_mode,
                 self.post_filter_bypassed,
                 &self.mangajanai_addon.snapshot(),
+                self.ai_size_limit_key(params),
             ),
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
@@ -95210,7 +95237,23 @@ impl App {
             params,
             source_size,
             self.settings.ai_upscale_limit(),
+            self.settings.manga_upscale_size_limit,
             self.settings.ai_denoise_limit(),
+            &self.mangajanai_addon.snapshot(),
+        )
+    }
+
+    pub(crate) fn ai_size_limit_key(
+        &self,
+        params: &crate::adjustment::AdjustParams,
+    ) -> crate::ai::upscale_selection::AiSizeLimitKey {
+        crate::ai::upscale_selection::relevant_size_limits(
+            self.settings.ai_feature_mode,
+            params,
+            self.settings.ai_upscale_limit(),
+            self.settings.manga_upscale_size_limit,
+            self.settings.ai_denoise_limit(),
+            &self.mangajanai_addon.snapshot(),
         )
     }
 
@@ -95309,6 +95352,7 @@ impl App {
             params: params.clone(),
             mode: self.settings.ai_feature_mode,
             upscale_limit: self.settings.ai_upscale_limit(),
+            manga_upscale_limit: self.settings.manga_upscale_size_limit,
             denoise_limit: self.settings.ai_denoise_limit(),
             snapshot,
         };
@@ -101719,6 +101763,44 @@ impl App {
         if !upscale_on && !denoise_on {
             return false;
         }
+        if let Some((_, entry)) = self.exact_complete_final_composite_entry(fs_idx)
+            && let Some(stages) = entry.ai_applied
+        {
+            return stages.upscale || stages.denoise;
+        }
+        let edit_key = self.current_edit_result_key(fs_idx);
+        if let Some((_, entry)) = self.final_ai_cache.iter().find(|(key, entry)| {
+            key.edit_key == edit_key
+                && self.final_ai_key_for_pixels(edit_key, entry.source_size, params) == Some(**key)
+        }) {
+            let stages = self.final_ai_result_stages(
+                params,
+                entry.source_size,
+                entry.used_upscale,
+                entry.info,
+            );
+            return stages.upscale || stages.denoise;
+        }
+        if let Some((key, size)) = self.retained_final_ai_matches_current(fs_idx, params) {
+            let result = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) {
+                self.retained_pdf_page_key_for(fs_idx)
+                    .and_then(|key| self.retained_pdf_page_cache.get(&key))
+                    .and_then(|entry| match &entry.kind {
+                        RetainedPdfPageCacheKind::FinalAi {
+                            used_upscale, info, ..
+                        } => Some((*used_upscale, *info)),
+                        _ => None,
+                    })
+            } else {
+                self.retained_final_ai_key_for(fs_idx, key, size)
+                    .and_then(|key| self.retained_final_ai_cache.get(&key))
+                    .map(|entry| (entry.used_upscale, entry.info))
+            };
+            if let Some((used_upscale, info)) = result {
+                let stages = self.final_ai_result_stages(params, size, used_upscale, info);
+                return stages.upscale || stages.denoise;
+            }
+        }
         // 源解像度を fs_cache から取得 (clamp 前の source_dims 優先)。
         // **fs_cache が evict された / Animated / 未ロード**等で見つからない場合は
         // 他の cache 層 (adjustment_cache / ai_upscale_cache) からも探す (Codex P3 第 5、
@@ -101756,11 +101838,8 @@ impl App {
             // 寸法が確定したら次フレで再評価される。
             return true;
         };
-        let upscale_will_apply = upscale_on
-            && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_upscale_limit());
-        let denoise_will_apply = denoise_on
-            && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_denoise_limit());
-        upscale_will_apply || denoise_will_apply
+        let stages = self.final_ai_stages_in_range(params, [w as usize, h as usize]);
+        stages.upscale || stages.denoise
     }
 
     /// 先読みスケジューラ用: 表示中画像 (`fs_idx`) の AI 処理が「完了」または

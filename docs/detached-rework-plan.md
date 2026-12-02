@@ -8660,3 +8660,20 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
     構造的修正です。detached の述語や viewport 経路への症状依存の分岐追加ではなく、既存 teardown を利用する方針も維持されています。」
   - 実装レビュー (実装者とは別の会話、`e2187fd22`、ACCEPT):「Detached claim: AGREE — 戻り先の生成境界で受付との不整合を解消する
     構造的修正です。新しい App フラグや症状回避 guard を追加せず、既存の context 所有・viewport 退役経路を使っています。」
+
+### §1.969: AI 処理サイズ上限の変更を非投影 context にも適用する
+
+- 設計担当の今回の実装指示に基づく構造的な修正。`a6c32d33e` の採用規則は維持し、設定変更を所有する境界から、
+  それぞれの context が所有する final 資源へ同じ失効を適用する。実装担当も §2 と所有経路を読んだうえで、症状パッチではないと判断した。
+- 触れた範囲は `src/app.rs::apply_ai_size_limit_change` と
+  `src/app/viewer_context_registry.rs::invalidate_ai_size_limit_in_parked_contexts`。
+  通常・ノイズ除去・白黒漫画のどの上限でも、`other_ids()` で投影以外を列挙し、`at_rest_mut`／`retiring_slot_mut` で所有 bundle を処理する。
+  final AI の結果・失敗・未完了、最終合成、最終効果の未完了、注釈合成・注釈ベイクの未完了だけを捨てる。
+  未完了は取り消しの印を立て、最終効果の取消理由も既存の記録関数で残す。共有の保持 AI は既存経路で全体1回だけ破棄する。
+- 表示中の別窓も、描画時に App へ投影されていなければ window binding を保持する `Slot::AtRest` が資源を所有する。
+  終了中の `Slot::Retiring` も同じ資源を破棄する。viewport の生成・退役、HWND、context の mount／swap、表示の採用規則は変更しない。
+  全体 teardown や worker の再作成は使わず、原本・編集の処理、位置・回転・パン・ズーム、連結読みの橋渡しを保持する。
+  App のフィールド、時間窓、retry、症状別の分岐は追加しない。
+- 回帰3件は `test(ai_size_limit_context_tests)`（Windows）。3上限の別窓の再合成、変更なしの再利用、
+  AtRest／Retiring の取消と無関係な原本 worker・表示状態の維持を検査する。
+  今回の cargo のビルド・テスト・check は指示により未実行。実装担当の作業の中の確認として記録し、独立レビューの判定は記載しない。

@@ -738,6 +738,8 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "長辺",
             "短辺",
             "アップスケール",
+            "白黒漫画モデル",
+            "MangaJaNai",
             "ノイズ除去",
             "デノイズ",
             "denoise",

@@ -7723,40 +7723,61 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(4.0);
 
     anchored(ui, state, "prefetch/ai-size-limit", |ui, state| {
-        let s = &mut state.settings;
-        ui.horizontal(|ui| {
-            let label = ui.label("アップスケール:");
-            if let Some(new_limit) = ai_size_limit_combo(
-                ui,
-                "pref_ai_upscale_size_limit",
-                s.ai_upscale_limit(),
-                label.id,
-            ) {
-                s.ai_upscale_size_limit = Some(new_limit);
-            }
-        });
-        ui.horizontal(|ui| {
-            let label = ui.label("ノイズ除去:");
-            if let Some(new_limit) = ai_size_limit_combo(
-                ui,
-                "pref_ai_denoise_size_limit",
-                s.ai_denoise_limit(),
-                label.id,
-            ) {
-                s.ai_denoise_size_limit = Some(new_limit);
-            }
-        });
-        ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new(
-                "アップスケールは最終結果を長辺 8192px 以下へ直接組み立てますが、上限が大きい\n\
+        draw_ai_size_limit_preferences(ui, &mut state.settings);
+    });
+}
+
+fn draw_ai_size_limit_preferences(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.horizontal(|ui| {
+        let label = ui.label("アップスケール:");
+        if let Some(new_limit) = ai_size_limit_combo(
+            ui,
+            "pref_ai_upscale_size_limit",
+            s.ai_upscale_limit(),
+            label.id,
+        ) {
+            s.ai_upscale_size_limit = Some(new_limit);
+        }
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("ノイズ除去:");
+        if let Some(new_limit) = ai_size_limit_combo(
+            ui,
+            "pref_ai_denoise_size_limit",
+            s.ai_denoise_limit(),
+            label.id,
+        ) {
+            s.ai_denoise_size_limit = Some(new_limit);
+        }
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("白黒漫画モデル:");
+        if let Some(new_limit) = ai_size_limit_combo(
+            ui,
+            "pref_manga_upscale_size_limit",
+            s.manga_upscale_size_limit,
+            label.id,
+        ) {
+            s.manga_upscale_size_limit = new_limit;
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "白黒漫画モデルを使うページは、アップスケールの上限とこの上限の広いほうで判定します。",
+        )
+        .size(11.0)
+        .weak(),
+    );
+    ui.add_space(2.0);
+    ui.label(
+        egui::RichText::new(
+            "アップスケールは最終結果を長辺 8192px 以下へ直接組み立てますが、上限が大きい\n\
              ほどタイル数・合成バッファ・処理時間が増えます。メモリが不足する環境では\n\
              小さい上限を選んでください。",
-            )
-            .size(11.0)
-            .weak(),
-        );
-    });
+        )
+        .size(11.0)
+        .weak(),
+    );
 }
 
 /// AI 処理サイズ上限の候補 (長辺, 短辺, 表示ラベル)。
@@ -13290,6 +13311,95 @@ fn open_in_explorer(path: &std::path::Path) {
     #[cfg(not(windows))]
     {
         let _ = path;
+    }
+}
+
+#[cfg(test)]
+mod ai_size_limit_preferences_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn manga_size_limit_third_row_explanation_and_edit_preserve_other_limits() {
+        let explanation =
+            "白黒漫画モデルを使うページは、アップスケールの上限とこの上限の広いほうで判定します。";
+        let size = egui::vec2(600.0, 360.0);
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .build_ui_state(
+                    move |root_ui, settings| {
+                        crate::os_theme::apply_resolved(root_ui.ctx(), theme);
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            draw_ai_size_limit_preferences(ui, settings);
+                        });
+                    },
+                    Settings::default(),
+                );
+            harness.run();
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut previous_bottom = 0.0;
+            for label in ["アップスケール:", "ノイズ除去:", "白黒漫画モデル:"] {
+                let control = harness.get_by_role_and_label(egui::accesskit::Role::ComboBox, label);
+                let rect = control.rect();
+                assert!(viewport.contains_rect(rect), "{label}: {rect:?}");
+                assert!(
+                    rect.top() >= previous_bottom,
+                    "the manga limit must be the third row"
+                );
+                previous_bottom = rect.bottom();
+            }
+            assert!(viewport.contains_rect(harness.get_by_label(explanation).rect()));
+            assert_eq!(
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::ComboBox, "白黒漫画モデル:")
+                    .value()
+                    .as_deref(),
+                Some("4096 x 2048 未満"),
+            );
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "白黒漫画モデル:")
+                .click();
+            harness.run();
+            for label in AI_SIZE_LIMIT_LABELS {
+                harness.get_by_role_and_label(egui::accesskit::Role::Button, label);
+            }
+            // Every candidate exists (checked above). Pick a non-default one that is
+            // visible without scrolling in this small window, so the click goes
+            // through the ordinary pointer path and the real setter.
+            let choice = "2048 x 2048 未満";
+            let node = harness.get_by_role_and_label(egui::accesskit::Role::Button, choice);
+            // FullNodeId packs egui's local widget ID above the tree index,
+            // matching the existing UI snapshot helpers.
+            let full_id: u128 = node.accesskit_node().id().into();
+            let id = unsafe { egui::Id::from_high_entropy_bits((full_id >> 64) as u64) };
+            let response = harness.ctx.read_response(id).unwrap();
+            assert!(
+                response.interact_rect.contains(node.rect().center()),
+                "the chosen candidate must be pointer-clickable: {response:?}"
+            );
+            node.click();
+            harness.run();
+            assert_eq!(
+                harness.state().manga_upscale_size_limit,
+                crate::ai::upscale::AiProcessSizeLimit::square(2048)
+            );
+            assert_eq!(harness.state().ai_upscale_size_limit, None);
+            assert_eq!(harness.state().ai_denoise_size_limit, None);
+            harness.run();
+            assert_eq!(
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::ComboBox, "白黒漫画モデル:")
+                    .value()
+                    .as_deref(),
+                Some(choice),
+                "the real setting edit must persist into the next frame"
+            );
+        }
     }
 }
 

@@ -301,6 +301,7 @@ mod worker_tests {
                 manga_unavailable: Some(
                     crate::ai::upscale_selection::MangaUnavailable::NotInstalled,
                 ),
+                ..Default::default()
             }],
         })
         .unwrap();

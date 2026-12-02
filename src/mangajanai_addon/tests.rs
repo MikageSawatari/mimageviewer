@@ -4,6 +4,44 @@ use crate::vlm_addon_download::tests::{digest, ok, response, server};
 use std::fs;
 use std::time::{Duration, Instant};
 
+#[test]
+fn mangajanai_size_limit_checking_wait_is_only_for_high_quality_overlay() {
+    use crate::settings::AiFeatureMode;
+
+    let source = SnapshotSource::fixed(Snapshot {
+        generation: 969,
+        state: InstallationState::Checking,
+    });
+    // Cancellation makes the waiting branch terminate deterministically; modes
+    // which cannot use MangaJaNai must admit their ordinary-model snapshot first.
+    let cancel = AtomicBool::new(true);
+    for overlay in [
+        None,
+        Some("unknown:auto"),
+        Some("mono:auto"),
+        Some("all:2x"),
+    ] {
+        let params = crate::adjustment::AdjustParams {
+            manga_upscale: overlay.map(str::to_owned),
+            ..Default::default()
+        };
+        for mode in [
+            AiFeatureMode::Disabled,
+            AiFeatureMode::Light,
+            AiFeatureMode::HighQuality,
+        ] {
+            let admitted = source.admit(&params, mode, &cancel);
+            let should_wait =
+                mode == AiFeatureMode::HighQuality && params.manga_overlay().is_some();
+            assert_eq!(admitted.is_none(), should_wait, "{overlay:?} / {mode:?}");
+            if let Some(admitted) = admitted {
+                assert_eq!(admitted.models.generation, 969);
+                assert!(matches!(admitted.models.state, InstallationState::Checking));
+            }
+        }
+    }
+}
+
 fn test_owner(root: PathBuf) -> MangaJaNaiAddon {
     MangaJaNaiAddon::new_with_roots(root.clone(), root.join("test-engine-addon"))
 }

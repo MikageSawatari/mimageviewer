@@ -152,7 +152,7 @@
 
 ### 1.969 AI アップスケールの大きさの上限の既定 (2048×2048 未満) で、白黒漫画モデルの 2048p の帯がほとんど使われない — §1.948 のサブ PC2 の確認から (2026-12-02)
 
-- 状態: **相談の材料を作成済み、利用者の判断待ち (2026-12-02)**。既定値を変える案で、今の使い方が変わるので、着手の前に利用者へ相談する。§1.948 の前からの動き。案 A (文書だけ)・B (既定を 4096 x 2048 未満に)・C (白黒漫画モデルのときだけ広げる)・D (「未満」を「以下」に) の影響と費用は、統括の共有メモ `ai-followups-969-consult.md`。コードで確認: 帯は入力の高さに最も近いものを選ぶので、2048p は高さ 1985px 以上。既定の上限では 1985〜2047px だけで、高さ 2048px 以上のページは AI アップスケールそのものが行われない。
+- 状態: **実装済み (2026-12-04、ブランチ `claude/manga-size-limit-969`)、実装の独立レビュー ACCEPT。v5.12.0 に入れる**。設計と記録は [mangajanai-925-plan.md](mangajanai-925-plan.md) §12。白黒漫画モデルで処理するページの上限 (既定 4096 x 2048 未満、利用者の決定 2026-12-02) を足し、白黒漫画のページは通常の上限との長辺・短辺それぞれの大きいほうで判定する。上限の変更では、投影中でない viewer context を含め、AI の結果と合成を捨てて作り直す。
 - 観測 (観測者: サブ PC2 の Claude、§1.948 のセッションが判定): 高さ 2048px の合成の漫画のページ 2 枚は、TensorRT のエンジンを取る前も後も「AI 未適用: 大きさの上限」で処理されなかった。
 - コード (統括が確認): `Settings::ai_upscale_limit()` は、新しい設定 `ai_upscale_size_limit` が無いときに、旧 `ai_upscale_skip_px` (既定 `default_ai_upscale_skip_px()` = 2048) を `AiProcessSizeLimit::square(2048)` に読み替える。長辺と短辺がどちらも上限未満のときだけ処理する (`src/settings.rs`)。
 - 影響: 白黒漫画モデル (MangaJaNai) は元の高さ 1200〜2048px を想定し、高さで 1200p と 2048p のモデルを選ぶ。既定のままでは、2048p の帯のモデルは高さ 1985〜2047px のときだけ対象になる (§1.948 のセッションの読み、統括は未確認)。高さ 2048px ちょうどのスキャンは処理されない。
@@ -193,12 +193,16 @@
 
 ### 1.963 全件テストの実行を、サブ PC・サブ PC2 に分けられるか試す — 開発の基盤、利用者の発案 (2026-12-02)
 
-- 状態: **続けて使うための scripts を作った (2026-12-02、利用者「作る」、ブランチ `claude/subpc-tests-963-3f6b53`)。サブ PC での 2 回目の実行は、統括が依頼する**。開発の流れの改善で、製品の変更ではない。
+- 状態: **続けて使うための scripts を作った (2026-12-02、利用者「作る」、ブランチ `claude/subpc-tests-963-3f6b53`)。サブ PC での 2 回目の実行は、統括が依頼する (12-03 の 1 度目はサブ PC が止めた。下の「2 回目は」)**。開発の流れの改善で、製品の変更ではない。
   - `scripts/subpc-test-pack.ps1` (メイン PC) と `scripts/subpc-test-run.ps1` (サブ PC)。使い方は `docs/development-build-and-test.md` の「②をサブ PC で流す」。対象は統括が master へ取り込んだ後の全件 (②)。
   - 1 回目の不備を直した: 記録は cmd の書き出しで UTF-8 のまま (罫線が化けない、`RemoteException` の行が入らない)、`--show-progress counter` で 1 件ごとに `(n/全件)` が出る (`-Step status` で見る)。
   - 独立レビュー (Codex gpt-6.1-sol / xhigh、2026-12-02) の指摘 4 件を直した: 置き場所・親・中の junction / シンボリックリンクを拒否する (`/MIR` が外を消さないように、`/XJ` も付けた)、前回の junit を消してから流し、結論は `ok` (終了コード 0・今回の junit・1 件以上の実行・失敗 0) だけで読む、キットを作る前に `test-lib-full.ps1` と同じ viewer context の静的監査を流す、空白を含むパスでも裏の起動が壊れないように引数を引用する。
   - メイン PC の使い捨ての場所で、fetch・check・sync (2 回目の差分・ミラーの削除・`target` を残すこと・junction の拒否)・start・status・run (失敗 1 件 / 失敗 0 件 / filter の誤りで junit が無いとき `ok = False`) を流して確かめた。サブ PC では未実行。
   - 2 回目のキットの大きさ (12-02 の作り直し): archive 376 MB・source.zip 236 MB・vendor.zip 604 MB (vendor は変わらなければ 2 回目から送らない)。静的監査を含むキットの作成は、ビルドが済んでいれば約 3〜4 分。
+  - **2 回目はサブ PC が手順 2 の手前で止めた (2026-12-03 03:34 頃、何も消していない。観測者: サブ PC の Claude、統括経由)**。理由は 2 つ。(1) サブ PC の `C:\home\mimageviewer` は、サブ PC の Claude が普段使う git の作業ツリー (ブランチ `wv2-fallback`、未コミットの変更あり) で、1 回目の写しはその `.claude\worktrees` の中にあった。キットはメイン PC の `C:\home\mimageviewer` でビルドしていたので、サブ PC の同じ場所へ書き込む作りだった (今の `check` の「別のものがあれば STOP」で止まりはするが、片付けのスクリプトが親フォルダに手を出す作りだった)。(2) 01:00〜07:00 はサブ PC の夜間試験の時間帯。
+  - 直したこと (2026-12-03): キットは master の作業場所ではなく、専用の worktree `C:\miv-nextest\mimageviewer` (`subpc-test-pack.ps1` の `-RepoRoot` の既定。初回に作り、毎回 `-Ref` の commit へ切り替え、vendor は master の作業場所から実体を写す) でビルドする。`subpc-test-run.ps1` は、置き場所の親に `.git` があれば止まり、00:00〜07:00 は `check` と `start` で止まる。1 回目の写しの片付け (依頼文に付けるスクリプト) は、目印のある写しと 1 回目のキットの 2 か所だけを消し、親フォルダには触れない。
+  - 独立レビュー (Codex gpt-6.1-sol / xhigh、2026-12-03、4 往復) の指摘 P1 4 件・P2 2 件をすべて直した: 専用の worktree は作ったときの目印 `.miv-nextest-build-root` が無ければ切り替えない (ほかの worktree を流用しない)、checkout の前に worktree 全体 (target を含む) の junction / シンボリックリンクを拒否する、同じ worktree・キットの置き場所での同時の作成を排他にする、`--git-common-dir` を絶対パスで読む、相対パスを PowerShell の現在位置で解決する、キットの置き場所を worktree の中に置かない。片付けのスクリプトは対象を固定し、1 回目のキットには `run-on-subpc.ps1` があることを確かめてから消す。
+  - 専用の worktree での初回のビルドは 16 分 (キットの作成全体で 03:56〜04:13)。2 回目からは、ビルド済みなら約 3 分。
 - 試しの形 (2026-12-02、§1.963 のセッション):
   - 包み: メイン PC で `cargo nextest archive -p mimageviewer --lib --cargo-profile test` (run-heavy 経由)。**395 MB** (`.tar.zst`、テスト 22,857 件)。新しい worktree からのビルドで 13 分、包むのは 2 秒。
   - テストの実行ファイルには、ビルドしたときの `env!("CARGO_MANIFEST_DIR")` (絶対パス) が埋め込まれ、約 150 か所がそこからソース・`testdata/`・`vendor/`・`target/` を読む。nextest の `--workspace-remap` は実行時の環境変数しか変えないので、**サブ PC でもビルドしたときと同じ絶対パスに**、git 管理のファイル一式と gitignore の vendor (pdfium・ort・ffmpeg・models・raw-samples・vlm-worker・miv-sound・vst3-host など) を置く。この包みが **1,015 MB** (zip、8,024 ファイル、作成 31 秒)。

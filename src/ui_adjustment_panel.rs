@@ -10817,10 +10817,13 @@ fn draw_sliders(
             );
             if let Some(limit) = ai_upscale_disabled_limit {
                 ui.label(
-                    egui::RichText::new(crate::ui_helpers::processing_size_outside_note(&format!(
-                        "{} 未満",
-                        limit.label()
-                    )))
+                    egui::RichText::new(format!(
+                        "通常のモデル: {}",
+                        crate::ui_helpers::processing_size_outside_note(&format!(
+                            "{} 未満",
+                            limit.label()
+                        ))
+                    ))
                     .size(SECTION_FONT - 1.0)
                     .weak()
                     .italics(),
@@ -10873,9 +10876,12 @@ fn draw_sliders(
                 // AI アップスケールが実行される画像では掛からない (固定動作。チェックボックス
                 // 案は「強度 0 のとき意味を持たないフラグが個別設定として残る」問題が UX と
                 // 両立せず撤回、2026-06-10 ユーザー判断)。サイズ上限の無効表示と同じ形で案内する。
-                let upscale_will_run = params.upscale_model.is_some()
-                    && !current_upscale_blocked
-                    && ai_upscale_disabled_limit.is_none();
+                let upscale_will_run = manga_result.map_or(
+                    params.upscale_model.is_some()
+                        && !current_upscale_blocked
+                        && ai_upscale_disabled_limit.is_none(),
+                    |result| result.upscale_model.is_some(),
+                );
                 if upscale_will_run {
                     ui.label(
                         egui::RichText::new("（AI アップスケール実行時は適用されません）")

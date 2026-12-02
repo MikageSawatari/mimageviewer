@@ -1775,16 +1775,23 @@ fn mangajanai_live_retained_and_both_prepared_after_ai_inputs_keep_result_info()
     use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
     for info in [
         AiResultInfo {
+            upscale_size_limited: true,
+            ..Default::default()
+        },
+        AiResultInfo {
             upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1500p),
             manga_unavailable: None,
+            ..Default::default()
         },
         AiResultInfo {
             upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
+            ..Default::default()
         },
         AiResultInfo {
             upscale_model: None,
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
+            ..Default::default()
         },
     ] {
         let ctx = egui::Context::default();
@@ -1841,6 +1848,7 @@ fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
     let sibling_info = AiResultInfo {
         upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
         manga_unavailable: Some(MangaUnavailable::RemovalPending),
+        ..Default::default()
     };
     let window = 991925;
     let sibling = app.build_active_context_for_test(Some(window), DetachedSource::Image, |owner| {
@@ -1877,6 +1885,7 @@ fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
     let info = AiResultInfo {
         upscale_model: None,
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        ..Default::default()
     };
     mangajanai_ai_result(&mut app, 1, info);
     let input = app.prepared_edit_input(1).unwrap();

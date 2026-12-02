@@ -2,6 +2,341 @@ use super::*;
 use std::collections::HashMap;
 
 #[cfg(all(test, windows))]
+mod ai_size_limit_context_tests {
+    // Size-limit changes retire each context's final resources at the settings boundary.
+    use super::*;
+    use crate::ai::upscale::AiProcessSizeLimit;
+
+    fn ai_entry() -> FinalAiEntry {
+        FinalAiEntry {
+            diagnostic_metadata: None,
+            canonical_dims: None,
+            source_size: [4, 6],
+            pixels: Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::GOLD)),
+            used_upscale: true,
+            info: crate::ai::upscale_selection::AiResultInfo {
+                upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1200p),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn seed(
+        owner: &mut App,
+        ctx: &egui::Context,
+    ) -> (FinalAiKey, FinalCompositeKey, egui::TextureId) {
+        owner.items = vec![GridItem::Image(PathBuf::from(
+            "C:/test/size-limit-context.png",
+        ))];
+        owner.thumbnails = vec![ThumbnailState::Pending];
+        owner.visible_indices = vec![0];
+        owner.fullscreen_idx = Some(0);
+        owner.reading_flow = crate::settings::ReadingFlow::Vertical;
+        owner.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        owner.settings.global_preset = crate::adjustment::AdjustParams {
+            manga_upscale: Some("all:2x".into()),
+            ..Default::default()
+        };
+        owner
+            .mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::GRAY));
+        let texture = ctx.load_texture(
+            "size-limit-source",
+            pixels.clone(),
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        owner.fs_cache.insert(
+            0,
+            FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex: texture,
+                pixels,
+                source_dims: Some([4, 6]),
+                load_seq: 1,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        let ai_key = owner
+            .final_ai_key_for_pixels(
+                owner.current_edit_result_key(0),
+                [4, 6],
+                owner.effective_params(0),
+            )
+            .unwrap();
+        owner.final_ai_cache.insert(ai_key, ai_entry());
+        let texture = owner.ensure_final_composite_texture(ctx, 0).unwrap();
+        let key = owner.final_composite_key_for_pixels(
+            owner.current_edit_result_key(0),
+            [4, 6],
+            owner.effective_params(0),
+        );
+        assert!(owner.final_composite_cache[&key].complete);
+        let bridge = owner.current_final_composite_material(0).unwrap();
+        owner.continuous_page_transitions.insert(
+            0,
+            ContinuousPageTransition {
+                texture: bridge,
+                items_generation: owner.items_generation,
+            },
+        );
+        owner.fs_vertical_scroll = 123.0;
+        owner.fs_pan = egui::vec2(7.0, 11.0);
+        owner.fs_zoom = 2.0;
+        owner.fs_free_rotation = 19.0;
+        owner.fs_vertical_cache_keep_set.insert(0);
+        (ai_key, key, texture.id())
+    }
+
+    #[test]
+    fn ai_size_limit_change_rebuilds_nonprojected_window_composites_on_return() {
+        // All three settings enter the same invalidation boundary. Window bindings
+        // remain live; a nonprojected visible window still owns an AtRest bundle.
+        for limit in 0..3 {
+            for change_from_window in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = crate::app::setup_app_for_test();
+                let (_, main_key, _) = seed(&mut app, &ctx);
+                let mut seeded = None;
+                let other = app
+                    .build_window_context_for_test(19690, |owner| seeded = Some(seed(owner, &ctx)));
+                let (_, old_key, old_texture) = seeded.unwrap();
+                assert_eq!(
+                    app.viewer_contexts.table.residence(other),
+                    ContextResidence::AtRest
+                );
+                assert_eq!(
+                    app.viewer_contexts.table.window_for_context(other),
+                    Some(19690)
+                );
+                let before_epoch = app.retained_final_ai_epoch;
+                match limit {
+                    0 => {
+                        app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(4096))
+                    }
+                    1 => {
+                        app.settings.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(4096))
+                    }
+                    _ => app.settings.manga_upscale_size_limit = AiProcessSizeLimit::square(8192),
+                }
+                if change_from_window {
+                    app.with_window_context_for_test(other, |owner| {
+                        owner.apply_ai_size_limit_change()
+                    });
+                } else {
+                    app.apply_ai_size_limit_change();
+                }
+                assert_eq!(
+                    app.retained_final_ai_epoch,
+                    before_epoch.wrapping_add(1),
+                    "shared retained invalidation runs once"
+                );
+                assert!(!app.final_composite_cache.contains_key(&main_key));
+                let bundle = app.viewer_contexts.table.at_rest(other).unwrap();
+                assert!(bundle.final_ai_cache.is_empty());
+                assert!(!bundle.final_composite_cache.contains_key(&old_key));
+                assert_eq!(
+                    app.viewer_contexts.table.window_for_context(other),
+                    Some(19690)
+                );
+                app.with_window_context_for_test(other, |owner| {
+                    // The continuous reader's cache-only lookup must miss before the
+                    // ordinary pipeline regenerates this context's composite.
+                    assert!(owner.current_final_composite_material(0).is_none());
+                    let ai_key = owner
+                        .final_ai_key_for_pixels(
+                            owner.current_edit_result_key(0),
+                            [4, 6],
+                            owner.effective_params(0),
+                        )
+                        .unwrap();
+                    owner.final_ai_cache.insert(ai_key, ai_entry());
+                    let rebuilt = owner.ensure_final_composite_texture(&ctx, 0).unwrap();
+                    assert_ne!(rebuilt.id(), old_texture);
+                    assert_eq!(
+                        owner.current_final_composite_texture(0).unwrap().id(),
+                        rebuilt.id()
+                    );
+                    assert_eq!(owner.reading_flow, crate::settings::ReadingFlow::Vertical);
+                    assert_eq!(owner.fs_pan, egui::vec2(7.0, 11.0));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn ai_size_limit_unchanged_reuses_nonprojected_composite_on_return() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        seed(&mut app, &ctx);
+        let mut seeded = None;
+        let other =
+            app.build_window_context_for_test(19691, |owner| seeded = Some(seed(owner, &ctx)));
+        let (_, key, texture) = seeded.unwrap();
+        for _ in 0..2 {
+            app.with_window_context_for_test(other, |owner| {
+                assert_eq!(
+                    owner.current_final_composite_texture(0).unwrap().id(),
+                    texture
+                );
+                assert_eq!(
+                    owner.ensure_final_composite_texture(&ctx, 0).unwrap().id(),
+                    texture
+                );
+                assert!(owner.final_composite_cache.contains_key(&key));
+            });
+        }
+    }
+
+    #[test]
+    fn ai_size_limit_change_cancels_only_final_work_and_preserves_context_state() {
+        for retiring in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::setup_app_for_test();
+            seed(&mut app, &ctx);
+            let mut seeded = None;
+            let other =
+                app.build_window_context_for_test(19692, |owner| seeded = Some(seed(owner, &ctx)));
+            let (ai_key, final_key, texture) = seeded.unwrap();
+            let ai_cancel = Arc::new(AtomicBool::new(false));
+            let effect_cancel = Arc::new(AtomicBool::new(false));
+            let comic_cancel = Arc::new(AtomicBool::new(false));
+            let decode_cancel = Arc::new(AtomicBool::new(false));
+            let (decode_tx, decode_rx) = mpsc::channel();
+            let (effect_tx, effect_rx) = mpsc::channel();
+            let (comic_tx, comic_rx) = mpsc::channel();
+            let bundle = app.viewer_contexts.table.at_rest_mut(other).unwrap();
+            let basis = bundle.final_composite_cache[&final_key].display_basis;
+            let base = bundle.final_composite_cache[&final_key].pixels.clone();
+            bundle.final_ai_failed.insert(ai_key);
+            bundle.final_ai_pending.insert(
+                ai_key,
+                FinalAiPending {
+                    feedback_request: Default::default(),
+                    job_id: 1969,
+                    cancel: ai_cancel.clone(),
+                    retained_key: None,
+                    retained_epoch: 0,
+                    allow_retained_orphan: false,
+                    cancel_on_drop: true,
+                },
+            );
+            bundle.final_effect_pending.insert(
+                final_key,
+                FinalEffectPending {
+                    diagnostic: None,
+                    pdf_metadata: None,
+                    canonical_dims: None,
+                    source_size: [4, 6],
+                    cancel: effect_cancel.clone(),
+                    state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(effect_rx)),
+                    items_generation: bundle.items_generation,
+                    output_complete: true,
+                    ai_applied: None,
+                    nearest_sampler: false,
+                    origin: FinalEffectOrigin::LegacyDisplay,
+                    gpu_diagnostics: Default::default(),
+                },
+            );
+            bundle.comic_cache.insert(
+                0,
+                ComicCacheEntry {
+                    display_basis: basis,
+                    pixels: base.clone(),
+                    texture: bundle.final_composite_cache[&final_key].texture.clone(),
+                    texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                    base: base.clone(),
+                    comic_gen: 0,
+                    dims: base.size,
+                    preview_scale: 1,
+                },
+            );
+            bundle.comic_bake_pending.insert(
+                0,
+                ComicBakePending {
+                    display_basis: basis,
+                    comic_gen: 0,
+                    items_gen: bundle.items_generation,
+                    base: base.clone(),
+                    dims: base.size,
+                    preview_scale: 1,
+                    started: std::time::Instant::now(),
+                    cancel: comic_cancel.clone(),
+                    rx: comic_rx,
+                },
+            );
+            bundle.fs_pending.insert(
+                0,
+                FsPendingValue::new(
+                    decode_cancel.clone(),
+                    decode_rx,
+                    7,
+                    FsLoadPurpose::for_page(true),
+                ),
+            );
+            let input_generation = bundle.input_generation.clone();
+            let original_items_generation = bundle.items_generation;
+            // Exercise the non-AtRest case too, without running teardown (which would
+            // cancel unrelated decode work before this boundary can be inspected).
+            if retiring {
+                app.viewer_contexts.table.begin_retire(other).unwrap();
+                assert!(app.viewer_contexts.table.at_rest(other).is_none());
+            }
+            app.apply_ai_size_limit_change();
+            assert!(ai_cancel.load(Ordering::Relaxed));
+            assert!(effect_cancel.load(Ordering::Relaxed));
+            assert!(comic_cancel.load(Ordering::Relaxed));
+            assert!(!decode_cancel.load(Ordering::Relaxed));
+            let bundle = if retiring {
+                app.viewer_contexts.table.retiring_slot_mut(other)
+            } else {
+                app.viewer_contexts.table.at_rest_mut(other)
+            }
+            .unwrap();
+            assert!(bundle.final_ai_cache.is_empty());
+            assert!(bundle.final_ai_failed.is_empty());
+            assert!(bundle.final_ai_pending.is_empty());
+            assert!(bundle.final_composite_cache.is_empty());
+            assert!(bundle.final_effect_pending.is_empty());
+            assert!(bundle.comic_cache.is_empty());
+            assert!(bundle.comic_bake_pending.is_empty());
+            assert_eq!(bundle.fs_pending.len(), 1);
+            assert_eq!(bundle.fs_cache.len(), 1);
+            assert_eq!(bundle.items_generation, original_items_generation);
+            assert_eq!(bundle.input_generation, input_generation);
+            assert_eq!(bundle.reading_flow, crate::settings::ReadingFlow::Vertical);
+            assert_eq!(bundle.fs_vertical_scroll, 123.0);
+            assert_eq!(bundle.fs_pan, egui::vec2(7.0, 11.0));
+            assert_eq!(bundle.fs_zoom, 2.0);
+            assert_eq!(bundle.fs_free_rotation, 19.0);
+            assert!(bundle.fs_vertical_cache_keep_set.contains(&0));
+            assert_eq!(
+                bundle.continuous_page_transitions[&0]
+                    .texture
+                    .source_texture_id(),
+                texture
+            );
+            assert_eq!(
+                bundle.continuous_page_transitions[&0].items_generation,
+                original_items_generation
+            );
+            assert!(
+                effect_tx
+                    .send(FinalCompositeResult::Ready {
+                        pixels: base.clone(),
+                        elapsed_ms: 0.0,
+                        timing: FinalCompositeTiming::default(),
+                    })
+                    .is_err(),
+                "cancelled pending no longer accepts completion"
+            );
+            drop((decode_tx, comic_tx));
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
 mod duration_762_context_tests {
     use super::*;
 
@@ -5846,6 +6181,54 @@ impl App {
     /// Every context except the one currently projected onto `App`. See `ContextTable::other_ids`.
     pub(in crate::app) fn other_viewer_context_ids(&self) -> Vec<ViewerContextId> {
         self.viewer_contexts.table.other_ids()
+    }
+
+    /// Nonprojected windows keep their payload at rest even while visible. Clear
+    /// only the final pipeline resources that the projected size-limit boundary
+    /// clears; decoding, geometry and display-only transitions keep their owners.
+    pub(in crate::app) fn invalidate_ai_size_limit_in_parked_contexts(&mut self) {
+        let frame = self.frame_counter;
+        let pass = self
+            .edit_preview_repaint_ctx
+            .as_ref()
+            .map(egui::Context::current_pass_index);
+        for id in self.viewer_contexts.table.other_ids() {
+            // Retiring windows cannot be mounted again, but may still hold a
+            // payload until close completes. Apply the same resource rule there.
+            let bundle = if self.viewer_contexts.table.residence(id) == ContextResidence::Retiring {
+                self.viewer_contexts.table.retiring_slot_mut(id)
+            } else {
+                self.viewer_contexts.table.at_rest_mut(id)
+            };
+            let Some(bundle) = bundle else { continue };
+            for pending in bundle.final_ai_pending.values() {
+                pending.cancel.store(true, Ordering::Relaxed);
+            }
+            bundle.final_ai_pending.clear();
+            bundle.final_ai_cache.clear();
+            bundle.final_ai_failed.clear();
+            for (key, pending) in bundle.final_effect_pending.drain() {
+                super::prepared_edit::rejection::record_pending_disposition(
+                    &pending,
+                    key,
+                    PreparedEditDisposition::Cancelled(PreparedEditCancel::PipelineInvalidation(
+                        FinalPipelineInvalidation::AiGenerationChanged,
+                    )),
+                    Some(frame),
+                    pass,
+                    std::panic::Location::caller(),
+                    None,
+                );
+                pending.cancel.store(true, Ordering::Relaxed);
+            }
+            bundle
+                .final_composite_cache
+                .clear_with_drop_reason("ai_size_limit_change");
+            bundle.comic_cache.clear();
+            for (_, pending) in bundle.comic_bake_pending.drain() {
+                pending.cancel.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Trim changes affect display geometry, not source pixels or detection results.

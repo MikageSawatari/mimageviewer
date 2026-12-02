@@ -65543,6 +65543,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params),
             ),
             bg: 0,
         };
@@ -65660,6 +65661,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params),
             ),
             bg: 0,
         };
@@ -65916,6 +65918,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &sharpened,
@@ -65925,6 +65935,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "smart_sharpen must invalidate the final composite cache"
         );
@@ -65936,6 +65954,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_color_ai_params(
                 &sharpened,
@@ -65944,6 +65970,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "smart_sharpen must NOT invalidate the final AI cache"
         );
@@ -65961,6 +65995,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &stronger,
@@ -65970,6 +66012,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &stronger,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
         );
         // post_filter バイパス中 (消しゴム / 隠蔽 / 分析) もシャープ化は hash に乗る
@@ -65983,6 +66033,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &sharpened,
@@ -65992,6 +66050,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
         );
     }
@@ -66013,6 +66079,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &normalized,
@@ -66022,6 +66096,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &normalized,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "着色前補正の変更では final composite を再生成する"
         );
@@ -66033,6 +66115,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_color_ai_params(
                 &normalized,
@@ -66041,6 +66131,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &normalized,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "着色前補正の変更では final AI を再実行しない"
         );
@@ -66095,6 +66193,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params),
             ),
             bg: 0,
         };
@@ -66144,6 +66243,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params_dn),
             ),
             bg: 0,
         };
