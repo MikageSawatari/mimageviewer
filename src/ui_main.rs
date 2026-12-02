@@ -2641,6 +2641,242 @@ mod sticky_settings_menu_header_tests {
     }
 }
 
+// Area repositions a popup inside content_rect, but does not constrain its content.
+// Leave the column menu's placement slack around the anchor. total_margin includes
+// menu padding, outer margin and stroke; the cursor includes all preceding row gaps.
+fn menu_scroll_body_max_height(ui: &egui::Ui) -> f32 {
+    let frame_height = ui
+        .stack()
+        .iter()
+        .find(|stack| stack.kind() == Some(egui::UiKind::Frame))
+        .map_or_else(
+            || egui::Frame::popup(ui.style()).total_margin().sum().y,
+            |stack| stack.frame().total_margin().sum().y,
+        );
+    let preceding_content = (ui.cursor().min.y - ui.min_rect().top()).max(0.0);
+    (ui.ctx().content_rect().height()
+        - DETAILS_COLUMN_MENU_SCREEN_MARGIN
+        - frame_height
+        - preceding_content)
+        .max(1.0)
+}
+
+fn show_tag_view_choice_menu(
+    ui: &mut egui::Ui,
+    pinned: &[TagViewMenuChoice],
+    recent: &[TagViewMenuChoice],
+    popular: &[TagViewMenuChoice],
+    automatic: &[TagViewMenuChoice],
+    clicked_tag: &mut Option<String>,
+) -> egui::Response {
+    let response = ui
+        .menu_button("一覧▼", |ui| {
+            // Reuse the column menu's two-pane width budget, not its pane-specific
+            // controls. Tag cells are positioned from this frame's measured sizes.
+            let menu_width = (DETAILS_COLUMN_MENU_COLUMNS_WIDTH
+                + DETAILS_COLUMN_MENU_FORMAT_WIDTH
+                + DETAILS_COLUMN_MENU_SEPARATOR_WIDTH
+                + 2.0 * ui.spacing().item_spacing.x)
+                .min(
+                    (ui.ctx().content_rect().width()
+                        - DETAILS_COLUMN_MENU_SCREEN_MARGIN
+                        - egui::Frame::popup(ui.style()).total_margin().sum().x)
+                        .max(1.0),
+                );
+            ui.set_width(menu_width);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            // Keep the last grid column clear of the vertical scrollbar.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            // Reserve the same gutter before ScrollArea knows whether it needs a
+            // bar, so the first visible frame uses the final column widths too.
+            let choice_width = (menu_width - ui.spacing().scroll.allocated_width()).max(1.0);
+            let body_height = menu_scroll_body_max_height(ui);
+            // Explicitly offer the screen budget instead of the Area's previous
+            // (possibly short) height. Short menus still shrink to their natural height.
+            let output = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(menu_width, body_height),
+                    egui::Layout::top_down_justified(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("tag_view_choices")
+                            .max_height(body_height)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_width(choice_width);
+                                draw_tag_view_menu_section(
+                                    ui,
+                                    "ピン留めしたタグ",
+                                    pinned,
+                                    clicked_tag,
+                                );
+                                ui.separator();
+                                draw_tag_view_menu_section(
+                                    ui,
+                                    "最近使ったタグ",
+                                    recent,
+                                    clicked_tag,
+                                );
+                                ui.separator();
+                                draw_tag_view_menu_section(
+                                    ui,
+                                    "数が多いタグ",
+                                    popular,
+                                    clicked_tag,
+                                );
+                                ui.separator();
+                                draw_auto_tag_view_menu_section(ui, automatic, clicked_tag);
+                            })
+                    },
+                )
+                .inner;
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("tag_view_menu_scroll_layout"),
+                    crate::test_ui::scroll_layout::ScrollLayout::from_output(&output),
+                );
+            });
+            #[cfg(not(test))]
+            let _ = output;
+        })
+        .response;
+    suppress_menu_button_wheel_passthrough(ui.ctx(), &response);
+    response
+}
+
+/// The production popup with an unlimited pinned section and three twenty-entry
+/// sections. Painting this fixture needs no App, worker or database.
+#[doc(hidden)]
+pub fn draw_tag_view_choice_menu_snapshot_fixture(ui: &mut egui::Ui) {
+    let choices = |prefix: &str, count| {
+        (0..count)
+            .map(|index| TagViewMenuChoice {
+                name: format!("{prefix}_{index:02}"),
+                tag_key: format!("{prefix}_{index:02}"),
+                count: 100 - index,
+            })
+            .collect::<Vec<_>>()
+    };
+    show_tag_view_choice_menu(
+        ui,
+        &choices("pinned", 40),
+        &choices("recent", 20),
+        &choices("popular", 20),
+        &choices("automatic", 20),
+        &mut None,
+    );
+}
+
+fn tag_view_menu_column_count(longest_width: f32, available_width: f32, gap: f32) -> usize {
+    (((available_width + gap) / (longest_width.max(1.0) + gap)).floor() as usize).clamp(2, 4)
+}
+
+fn draw_tag_view_choice_grid(
+    ui: &mut egui::Ui,
+    section: &str,
+    choices: &[TagViewMenuChoice],
+    automatic: bool,
+    clicked_tag: &mut Option<String>,
+) {
+    let labels: Vec<_> = choices
+        .iter()
+        .map(|choice| {
+            format!(
+                "{}#{} ({})",
+                if automatic { "AI " } else { "" },
+                choice.name,
+                choice.count
+            )
+        })
+        .collect();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label_size = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.clone(), font.clone(), ui.visuals().text_color())
+                .size()
+        })
+        .fold(egui::Vec2::ZERO, egui::Vec2::max);
+    let longest = label_size.x + 2.0 * ui.spacing().button_padding.x;
+    let columns =
+        tag_view_menu_column_count(longest, ui.available_width(), ui.spacing().item_spacing.x);
+    // Round down so rounding individual cells cannot widen the popup past its budget.
+    let cell_width = ((ui.available_width() - (columns - 1) as f32 * ui.spacing().item_spacing.x)
+        / columns as f32)
+        .floor()
+        .max(1.0);
+    let stroke_width = [
+        ui.visuals().widgets.inactive.bg_stroke.width,
+        ui.visuals().widgets.hovered.bg_stroke.width,
+        ui.visuals().widgets.active.bg_stroke.width,
+    ]
+    .into_iter()
+    .fold(0.0, f32::max);
+    let cell_height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(label_size.y + 2.0 * ui.spacing().button_padding.y + 2.0 * stroke_width);
+    let rows = choices.len().div_ceil(columns);
+    let size = egui::vec2(
+        ui.available_width(),
+        rows as f32 * cell_height + rows.saturating_sub(1) as f32 * ui.spacing().item_spacing.y,
+    );
+    // Grid uses previous-frame measurements even with equal min/max widths.
+    // Reserve the whole block once and place each cell directly; no row/column
+    // measurement state or repaint-to-settle is involved.
+    ui.push_id(("tag_view_choice_grid", section), |ui| {
+        let (block, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        #[cfg(test)]
+        let mut measured_cells = Vec::with_capacity(choices.len());
+        for (index, (choice, label)) in choices.iter().zip(labels).enumerate() {
+            let cell = egui::Rect::from_min_size(
+                block.min
+                    + egui::vec2(
+                        (index % columns) as f32 * (cell_width + ui.spacing().item_spacing.x),
+                        (index / columns) as f32 * (cell_height + ui.spacing().item_spacing.y),
+                    ),
+                egui::vec2(cell_width, cell_height),
+            );
+            let tooltip = if automatic {
+                format!("{label}\n{}", choice.tag_key)
+            } else {
+                label.clone()
+            };
+            let response = ui
+                .new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(&choice.tag_key)
+                        .max_rect(cell)
+                        .layout(egui::Layout::centered_and_justified(
+                            egui::Direction::TopDown,
+                        )),
+                )
+                .add(egui::Button::new(label).wrap_mode(egui::TextWrapMode::Truncate))
+                .on_hover_text(tooltip);
+            #[cfg(test)]
+            measured_cells.push(response.rect);
+            if response.clicked() {
+                *clicked_tag = Some(if automatic {
+                    choice.tag_key.clone()
+                } else {
+                    crate::tags_db::format_display_tag(&choice.name)
+                });
+                ui.close();
+            }
+        }
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new(("tag_view_choice_cells", section)),
+                measured_cells,
+            )
+        });
+    });
+}
+
 fn draw_tag_view_menu_section(
     ui: &mut egui::Ui,
     title: &str,
@@ -2654,13 +2890,7 @@ fn draw_tag_view_menu_section(
         return;
     }
 
-    for choice in choices {
-        let label = format!("#{} ({})", choice.name, choice.count);
-        if ui.button(&label).clicked() {
-            *clicked_tag = Some(crate::tags_db::format_display_tag(&choice.name));
-            ui.close();
-        }
-    }
+    draw_tag_view_choice_grid(ui, title, choices, false, clicked_tag);
 }
 
 fn draw_auto_tag_view_menu_section(
@@ -2671,21 +2901,9 @@ fn draw_auto_tag_view_menu_section(
     ui.label(egui::RichText::new("AI のタグ (多い順)").strong());
     if choices.is_empty() {
         ui.weak("なし");
+        return;
     }
-    ui.push_id("auto-tag-menu", |ui| {
-        for choice in choices {
-            ui.push_id(&choice.tag_key, |ui| {
-                if ui
-                    .button(format!("AI #{} ({})", choice.name, choice.count))
-                    .on_hover_text(&choice.tag_key)
-                    .clicked()
-                {
-                    *clicked_tag = Some(choice.tag_key.clone());
-                    ui.close();
-                }
-            });
-        }
-    });
+    draw_tag_view_choice_grid(ui, "auto-tag-menu", choices, true, clicked_tag);
 }
 
 fn facet_auto_tag_choice(
@@ -2723,6 +2941,348 @@ fn facet_auto_tag_choice(
 mod auto_tag_menu_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[derive(Default)]
+    struct ChoiceMenuState {
+        selected: Option<String>,
+        popup_id: Option<egui::Id>,
+        wheel_remaining: bool,
+    }
+
+    fn many_choices(prefix: &str, count: usize) -> Vec<TagViewMenuChoice> {
+        (0..count)
+            .map(|index| TagViewMenuChoice {
+                name: format!("{prefix}_{index:02}"),
+                tag_key: format!("{prefix}_{index:02}"),
+                count: 100 - index,
+            })
+            .collect()
+    }
+
+    fn choice_menu_layout(ctx: &egui::Context) -> crate::test_ui::scroll_layout::ScrollLayout {
+        ctx.data(|data| data.get_temp(egui::Id::unique("tag_view_menu_scroll_layout")))
+            .expect("the complete production menu was drawn")
+    }
+
+    #[test]
+    fn tag_view_menu_columns_follow_longest_label_width_and_available_width() {
+        for (longest, width, gap, expected) in [
+            (90.0, 460.0, 8.0, 4),
+            (140.0, 460.0, 8.0, 3),
+            (220.0, 460.0, 8.0, 2),
+            (900.0, 460.0, 8.0, 2), // Long names truncate inside a cell.
+            (90.0, 300.0, 8.0, 3),
+            (90.0, 200.0, 8.0, 2),
+            (100.0, 300.0, 0.0, 3),
+            (100.0, 300.0, 8.0, 2), // Include the gaps between columns.
+        ] {
+            assert_eq!(tag_view_menu_column_count(longest, width, gap), expected);
+        }
+    }
+
+    #[test]
+    fn tag_view_choice_grid_keeps_sorted_order_from_left_to_right_then_next_row() {
+        let first_cells = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture_first_cells = std::rc::Rc::clone(&first_cells);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                move |ui, selected| {
+                    ui.set_width(460.0);
+                    draw_tag_view_menu_section(ui, "数が多いタグ", &many_choices("t", 8), selected);
+                    // Harness construction itself settles frames. Capture the very
+                    // first pass, before any later frame can mask a layout defect.
+                    if capture_first_cells.borrow().is_none() {
+                        *capture_first_cells.borrow_mut() = Some(ui.ctx().data(|data| {
+                            data.get_temp::<Vec<egui::Rect>>(egui::Id::new((
+                                "tag_view_choice_cells",
+                                "数が多いタグ",
+                            )))
+                            .unwrap()
+                        }));
+                    }
+                },
+                None,
+            );
+        {
+            let measured = first_cells.borrow();
+            let cells = measured.as_ref().unwrap();
+            assert!((cells[0].top() - cells[1].top()).abs() < 1.0);
+            assert!((cells[0].top() - cells[3].top()).abs() < 1.0);
+            assert!(cells[1].left() > cells[0].right());
+            assert!(cells[4].top() > cells[0].bottom());
+            assert!((cells[4].left() - cells[0].left()).abs() < 1.0);
+        }
+        harness.run();
+        let first = harness.get_by_label("#t_00 (100)").rect();
+        let second = harness.get_by_label("#t_01 (99)").rect();
+        let fourth = harness.get_by_label("#t_03 (97)").rect();
+        let next_row = harness.get_by_label("#t_04 (96)").rect();
+        assert!((first.top() - second.top()).abs() < 1.0);
+        assert!((first.top() - fourth.top()).abs() < 1.0);
+        assert!(second.left() > first.right());
+        assert!(next_row.top() > first.bottom());
+        assert!((next_row.left() - first.left()).abs() < 1.0);
+        harness.get_by_label("#t_04 (96)").click();
+        harness.run();
+        assert_eq!(harness.state().as_deref(), Some("#t_04"));
+    }
+
+    #[test]
+    fn tag_view_choice_grid_truncates_long_names_and_hover_shows_full_name_and_english_key() {
+        let choice = TagViewMenuChoice {
+            name: "とても長いタグ名".repeat(8),
+            tag_key: "long_name".into(),
+            count: 1,
+        };
+        let label = format!("AI #{} (1)", choice.name);
+        let tooltip = format!("{label}\nlong_name");
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_max_steps(8)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                move |ui, state: &mut ChoiceMenuState| {
+                    let response = show_tag_view_choice_menu(
+                        ui,
+                        &[],
+                        &[],
+                        &[],
+                        std::slice::from_ref(&choice),
+                        &mut state.selected,
+                    );
+                    state.popup_id = Some(egui::Popup::default_response_id(&response));
+                },
+                ChoiceMenuState::default(),
+            );
+        harness.run();
+        harness.get_by_label("一覧▼").click();
+        harness.run();
+        let cell = harness.get_by_label(&label).rect();
+        assert!(cell.width() < 240.0);
+        assert!(
+            choice_menu_layout(&harness.ctx)
+                .inner
+                .expand(1.0)
+                .contains_rect(cell)
+        );
+        let popup = harness
+            .ctx
+            .memory(|memory| memory.area_rect(harness.state().popup_id.unwrap()))
+            .unwrap();
+        assert!(harness.ctx.content_rect().expand(1.0).contains_rect(popup));
+        harness.get_by_label(&label).hover();
+        harness.run_steps(8);
+        harness
+            .get_by_role(egui::accesskit::Role::Tooltip)
+            .get_by_label(&tooltip);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, &label)
+            .click();
+        harness.run();
+        assert_eq!(harness.state().selected.as_deref(), Some("long_name"));
+    }
+
+    #[test]
+    fn tag_view_choice_menu_small_window_reaches_last_ai_tag_without_wheel_passthrough() {
+        use crate::test_ui::scroll_layout::HeightExpectation;
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            // The second case also stresses spacing and frame margins,
+            // fractional native scaling, and placement from the lower screen edge.
+            for (size, anchor_y, enlarged) in [
+                (egui::vec2(1093.0, 614.0), 0.0, false),
+                (egui::vec2(1093.0, 614.0), 540.0, true),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_pixels_per_point(1.25)
+                    .with_max_steps(8)
+                    .with_size(size)
+                    .build_ui_state(
+                        move |root_ui, state: &mut ChoiceMenuState| {
+                            crate::os_theme::apply_resolved(root_ui.ctx(), theme);
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                root_ui,
+                                |ui| {
+                                    ui.add_space(anchor_y);
+                                    if enlarged {
+                                        ui.spacing_mut().item_spacing.y = 9.0;
+                                        ui.spacing_mut().button_padding.y = 8.0;
+                                        ui.spacing_mut().menu_margin =
+                                            egui::Margin::symmetric(12, 16);
+                                    }
+                                    let response = show_tag_view_choice_menu(
+                                        ui,
+                                        &many_choices("pinned", 40),
+                                        &many_choices("recent", 20),
+                                        &many_choices("popular", 20),
+                                        &many_choices("automatic", 20),
+                                        &mut state.selected,
+                                    );
+                                    state.popup_id =
+                                        Some(egui::Popup::default_response_id(&response));
+                                    let options = ui.ctx().options(|options| options.input_options);
+                                    state.wheel_remaining = ui.ctx().input(|input| {
+                                        crate::wheel_input::remaining_wheel_delta(input, options)
+                                            != egui::Vec2::ZERO
+                                            || input.smooth_scroll_delta != egui::Vec2::ZERO
+                                            || input.events.iter().any(|event| {
+                                                matches!(event, egui::Event::MouseWheel { .. })
+                                            })
+                                    });
+                                },
+                            );
+                        },
+                        ChoiceMenuState::default(),
+                    );
+                harness.run();
+                harness.get_by_label("一覧▼").click();
+                harness.run();
+                let before = choice_menu_layout(&harness.ctx);
+                before.assert_height(
+                    HeightExpectation::Scrolls,
+                    harness.ctx.content_rect(),
+                    harness.ctx.pixels_per_point(),
+                );
+                let popup_rect = harness
+                    .ctx
+                    .memory(|memory| memory.area_rect(harness.state().popup_id.unwrap()))
+                    .unwrap();
+                assert!(
+                    harness
+                        .ctx
+                        .content_rect()
+                        .expand(1.0)
+                        .contains_rect(popup_rect),
+                    "popup overflow: {popup_rect:?}"
+                );
+                harness.hover_at(before.inner.center());
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -10000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                harness.step();
+                assert!(
+                    !harness.state().wheel_remaining,
+                    "popup wheel must not reach the grid handler"
+                );
+                harness.run();
+                let after = choice_menu_layout(&harness.ctx);
+                after.assert_scrolled_to_end(before, harness.ctx.pixels_per_point());
+                let last = harness.get_by_label("AI #automatic_19 (81)").rect();
+                assert!(
+                    after.inner.expand(1.0).contains_rect(last),
+                    "last AI tag is clipped: {last:?}"
+                );
+                harness.get_by_label("AI #automatic_19 (81)").click();
+                harness.run();
+                assert_eq!(harness.state().selected.as_deref(), Some("automatic_19"));
+                assert!(!egui::Popup::is_id_open(
+                    &harness.ctx,
+                    harness.state().popup_id.unwrap()
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn tag_view_choice_menu_short_content_does_not_scroll() {
+        use crate::test_ui::scroll_layout::HeightExpectation;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui(|ui| {
+                show_tag_view_choice_menu(ui, &[], &[], &[], &choices(), &mut None);
+            });
+        harness.run();
+        harness.get_by_label("一覧▼").click();
+        harness.run();
+        choice_menu_layout(&harness.ctx).assert_height(
+            HeightExpectation::Fits,
+            harness.ctx.content_rect(),
+            harness.ctx.pixels_per_point(),
+        );
+    }
+
+    #[test]
+    fn calculated_menu_body_height_includes_frame_header_gaps_and_padding() {
+        use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+        for gap in [0.0, 3.0, 9.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui_state(
+                    |root_ui, measured| {
+                        let ctx = root_ui.ctx().clone();
+                        egui::Area::new(egui::Id::new("menu_height_budget"))
+                            .fixed_pos(egui::pos2(20.0, 20.0))
+                            .movable(false)
+                            .show(&ctx, |ui| {
+                                ui.spacing_mut().item_spacing.y = gap;
+                                ui.spacing_mut().menu_margin = egui::Margin::symmetric(12, 16);
+                                ui.spacing_mut().button_padding.y = 8.0;
+                                let frame = egui::Frame::popup(ui.style());
+                                let popup = frame.show(ui, |ui| {
+                                    let start_y = ui.cursor().min.y;
+                                    ui.label("見出し");
+                                    ui.add_space(7.0);
+                                    ui.separator();
+                                    let _ = ui.button("固定の操作");
+                                    let header_height = ui.cursor().min.y - start_y;
+                                    let body_height = menu_scroll_body_max_height(ui);
+                                    let output = ui
+                                        .allocate_ui_with_layout(
+                                            egui::vec2(260.0, body_height),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                egui::ScrollArea::vertical()
+                                                    .max_height(body_height)
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        for _ in 0..100 {
+                                                            let _ = ui.button("候補");
+                                                        }
+                                                    })
+                                            },
+                                        )
+                                        .inner;
+                                    (
+                                        ScrollLayout::from_output(&output),
+                                        header_height,
+                                        body_height,
+                                    )
+                                });
+                                *measured = Some((
+                                    popup.inner,
+                                    popup.response.rect,
+                                    frame.total_margin().sum().y,
+                                ));
+                            });
+                    },
+                    None,
+                );
+            harness.run();
+            let ((layout, header, budget), popup, margins) = harness.state().unwrap();
+            layout.assert_height(
+                HeightExpectation::Scrolls,
+                harness.ctx.content_rect(),
+                harness.ctx.pixels_per_point(),
+            );
+            let expected = harness.ctx.content_rect().height() - DETAILS_COLUMN_MENU_SCREEN_MARGIN;
+            assert!((header + budget + margins - expected).abs() <= 1.0);
+            assert!(
+                (popup.height() - expected).abs() <= 1.0,
+                "unaccounted spacing or frame margin: {popup:?}"
+            );
+        }
+    }
 
     fn painted_text_and_background(
         shapes: &[egui::epaint::ClippedShape],
@@ -19372,17 +19932,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.auto_tag_read_context().as_ref(),
                     self.settings.auto_tag_name_mode,
                 );
-                ui.menu_button("一覧▼", |ui| {
-                    ui.set_min_width(260.0);
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    draw_tag_view_menu_section(ui, "ピン留めしたタグ", &pinned, &mut clicked_tag);
-                    ui.separator();
-                    draw_tag_view_menu_section(ui, "最近使ったタグ", &recent, &mut clicked_tag);
-                    ui.separator();
-                    draw_tag_view_menu_section(ui, "数が多いタグ", &popular, &mut clicked_tag);
-                    ui.separator();
-                    draw_auto_tag_view_menu_section(ui, &auto_choices, &mut clicked_tag);
-                });
+                show_tag_view_choice_menu(
+                    ui,
+                    &pinned,
+                    &recent,
+                    &popular,
+                    &auto_choices,
+                    &mut clicked_tag,
+                );
 
                 if ui
                     .small_button("×")

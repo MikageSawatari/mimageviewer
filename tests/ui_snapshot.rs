@@ -29,6 +29,65 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn auto_tag_view_menu_small_window() {
+    use mimageviewer::os_theme::ResolvedTheme;
+    use mimageviewer::settings::TextContrast;
+    let mut snapshots = egui_kittest::SnapshotResults::default();
+    for (theme, suffix) in [
+        (ResolvedTheme::Light, "light"),
+        (ResolvedTheme::Dark, "dark"),
+    ] {
+        for scrolled in [false, true] {
+            let name = if scrolled {
+                format!("auto_tag_view_menu_small_scrolled_{suffix}")
+            } else {
+                format!("auto_tag_view_menu_small_{suffix}")
+            };
+            snapshots.extend(snapshot_with_theme_options_collect(
+                &name,
+                theme,
+                TextContrast::Standard,
+                egui::vec2(1093.0, 614.0),
+                None,
+                mimageviewer::draw_tag_view_choice_menu_snapshot_fixture,
+                |harness| {
+                    harness.get_by_label("一覧▼").click();
+                    harness.run();
+                    // Keep the default four-step settle limit. The first visible
+                    // row must already align and must not move on the next frame.
+                    let first = harness.get_by_label("#pinned_00 (100)").rect();
+                    let second = harness.get_by_label("#pinned_01 (99)").rect();
+                    assert!((first.top() - second.top()).abs() < 1.0);
+                    assert!(second.left() > first.right());
+                    harness.step();
+                    assert_eq!(harness.get_by_label("#pinned_00 (100)").rect(), first);
+                    assert_eq!(harness.get_by_label("#pinned_01 (99)").rect(), second);
+                    if scrolled {
+                        let first = harness.get_by_label("#pinned_00 (100)").rect();
+                        harness.hover_at(first.center());
+                        harness.event(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -10000.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
+                        });
+                        // Let the real wheel smoothing tail finish before the
+                        // shared snapshot helper's short idle-settle check.
+                        harness.run_steps(8);
+                        let last = harness.get_by_label("AI #automatic_19 (81)").rect();
+                        assert!(harness.ctx.content_rect().contains_rect(last));
+                    }
+                    harness.event(egui::Event::PointerGone);
+                    harness.run();
+                },
+            ));
+        }
+    }
+    snapshots.unwrap();
+}
+
+#[test]
 fn auto_tag_metadata_panel_colours() {
     use mimageviewer::os_theme::ResolvedTheme;
     use mimageviewer::settings::TextContrast;

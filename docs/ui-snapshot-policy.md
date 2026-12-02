@@ -1,3 +1,11 @@
+§1.946 の小窓タグメニュー修正は integration の `ui_snapshot::auto_tag_view_menu_small_window` に
+`auto_tag_view_menu_small_light/dark` と `auto_tag_view_menu_small_scrolled_light/dark` の4枚を追加する。
+1093×614で製品と共通のpopup rendererにピン留め40件・ほか各20件を渡し、区画内を2〜4列で描き、実wheelで末尾まで動かす。
+セルは初回から実測寸法で固定配置し、popup開始時の既定4ステップの上限は増やさず、行の位置の安定も検査する。
+PNG生成・目視・比較は未実施で設計担当へ引き継ぐ。既存の `auto_tag_view_menu_light/dark` も、区画単体の
+fixtureが同じ格子rendererを使いボタンの幅・配置が変わるため更新対象。幾何・操作の検査と今回の範囲は
+[修正記録](autotag-946-tagmenu-fix.md) を参照。
+
 §1.917: `plane_view_lens_settings_light` / `plane_view_lens_settings_dark` (420×100) と
 `plane_export_size_choices_dark` (460×230、テスト名 `plane_export_size_choices_snapshot_dark`) を追加する。
 環境設定の1行と書き出しの寸法の選択は製品と同じ renderer を使う。PNGは未生成・未目視・比較未実行。
