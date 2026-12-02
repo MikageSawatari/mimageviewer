@@ -536,7 +536,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - 画像の BLOB が読めない付箋: 窓は出し、「画像を読めません」を表示する。行を消さない。
 - board スレッド・store worker が落ちた: そのセッションは付箋ボードを使えないと通知する。自動で再起動しない (§5.3)。
 
-### 14.1 P1a の実装記録 (2026-12-03、対象テスト 27 件成功、独立レビュー待ち)
+### 14.1 P1a の実装記録 (2026-12-03、対象テスト 27 件成功、独立レビュー ACCEPT)
 
 `src/ref_board/` に保存層だけを追加した。App・board スレッド・UI・Settings・materializer からの
 呼び出しはまだ無い。`src/lib.rs` の変更はモジュール登録 1 行だけ。未リリースのため移行なし。
@@ -597,6 +597,112 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
 実装者は指示に従い `cargo fmt` だけを実行し、cargo のビルド・テスト、アプリの起動、コミットは行わない。
 指示と衝突する既存コードの前提は見つかっていない。上の TEXT 表現、内部 API の返却型、縮小フィルタ
 (`fast_resize` の Lanczos3)、領域返却のページ数は P1a の実装上の選択である。
+
+P1a の独立レビュー (2026-12-03、Codex `gpt-6.1-sol` / xhigh / read-only、実装者とは別のセッション、`5bc3b4f5f` に対して): **ACCEPT** (P1・P2 なし)。
+App とつなぐ段階 (P2 以降) への申し送り:
+
+- 画像の RGBA を上限のない channel にためない (準備の worker から store worker へは 1 件ずつ渡す)。ボードの容量を超える画像は、符号化の前に断れるようにする (今は拒否される画像も先に符号化する)。
+- 任意のテストの補強 (P3): 未知の版の保持を、WAL 形式の DB (checkpoint 前の WAL に未知の `user_version` がある場合を含む) でも確かめる。
+
+### 14.2 P1b の実装記録 (2026-12-03、ref_board のテスト 64 件成功 (P1a の 27 件を含む)、独立レビュー待ち)
+
+純粋な reducer・幾何・ホットキーの値とテストを追加した。App・Win32・UI・Settings・DB の
+呼び出しと board スレッドの接続は無い。P1a の保存用 `model::DisplayState` は変更せず、
+`board_state::DisplayState` が `Shown { workspace, phase: Loading(ticket) | Ready }` を持ち、
+`saved()` で保存用に投影する。§5.2 の単一表示・単一 Gesture・単一 modal owner を採り、
+メニュー中の割り込みの組み合わせは `Open / Closing` と終了通知で除く。時間窓は使わない。
+
+実装の一覧 (いずれも crate 内向け):
+
+| ファイル | 公開した型・関数 |
+| --- | --- |
+| `src/ref_board/board_state.rs` | `Ticket`、`ShownPhase`、`DisplayState` (`saved` / `selected`)、`Monitor` (`work_area`)、`Drag`、`CropDrag`、`CropEdit`、`Gesture`、`MenuOwner`、`ModalState`、`RequestId`、`PlaceSource`、`PlacePosition`、`PlaceRequest`、`AcceptedPlacement`、`CreationReason`、`AddResult`、`DirectHotkey`、`Command`、`Event`、`Notification`、`Effect`、`RunState`、`BoardState` (`new` / `reduce` / `display` / `mode` / `gesture` / `modal` / `run_state` / `workspaces`)、`Transition` |
+| `src/ref_board/board_state_tests.rs` | reducer の状態遷移テスト (公開 API なし) |
+| `src/ref_board/geometry.rs` | `Point`、`Rect` (`is_valid` / `overlaps`)、`ImageSize`、`WindowGeometry` (`is_valid`)、`CropSession`。`transformed_bounds` / `window_geometry` / `initial_placement` / `zoom_at` / `wheel_zoom` / `actual_size` / `wheel_opacity` / `enter_crop` / `commit_crop` / `cancel_crop` / `relocate_offscreen` / `dpi_changed` |
+| `src/ref_board/hotkey.rs` | `Key` (`ALL` / `virtual_key` / `is_function`、Display / FromStr)、`Modifiers` (`NONE` / `new` / `ctrl` / `shift` / `alt`)、`Hotkey` (`registration`、Display / FromStr)、`HotkeyError`、`validate`、`Hotkeys` (Default / `any_enabled`) |
+| `src/ref_board/mod.rs` | `board_state` / `geometry` / `hotkey` の登録とモジュール説明 |
+
+reducer が所有する状態:
+
+- 表示: `Empty / Hidden(ws) / Shown { workspace, phase }`。読み込み応答は現在の `Loading(ticket)` と宛先の両方が一致するときだけ採用する。
+- 操作モード: P1a の `OperationMode::Movable / ViewOnly`。
+- 手の操作: `Idle / Moving(Drag) / Resizing(Drag) / Cropping { edit, drag: Option<CropDrag> }`。
+  開始前と現在の窓の矩形を保持するが、保存する配置を途中で更新しない。
+- native modal loop: `None / Open { owner, deferred } / Closing { owner, deferred }`。
+  owner は `Hotkey / Item(id)`。終了待ち中の繰り返しのキーで `CloseMenu` を重ねない。
+- 初回の配置用ボード作成: 内部 `CreationState::Idle / Placing { ticket, requests }`。
+  連続要求はすべて保持し、作成応答で宛先を同じ作成 ID に束縛する。作成待ち中に隠した場合は再表示しない。
+- 終了: `Running / Stopped`。停止後の応答・入力を無視する。
+- 作成順のボード ID 一覧と単調増加 ticket。選択外ボードの削除は現在の `Loading` の ticket を差し替えない。
+
+効果の一覧 (実行するのは後続段階の adapter):
+
+- 表示: `CloseAllItems`、`LoadBoard`、`CreateWindows`、`CreateItemWindow`、`SaveDisplay`。
+- モード・ボード管理・取り込み: `ApplyMode`、`SaveMode`、`CreateWorkspace`、`DeleteWorkspace`、`PreparePlacement`、`Notify`。
+- 一時表示・手の操作: `SetWindow`、`PreviewCrop`、`RebaseDrag`、`AcquireCapture`、`ReleaseCapture`。
+- メニュー: `OpenMenu`、`CloseMenu`、`DispatchDeferred`。
+- 確定時の保存: `SavePlacement`、`ApplyView`、`SaveView`、`SaveCrop`、`RemoveItem`。
+  view だけの変更に配置の値は含めない。切り抜きの確定は view と配置を一緒に引き渡す。
+- 終了: `CancelPreparation`、`DrainStoreAndStop` (受付済みの store 書き込みを取り消さない)。
+
+adapter の契約・実装上の判断:
+
+- **必ず返された状態を先に据え、効果を順番に実行する**。`ReleaseCapture` の同期通知は遷移後の状態が受ける。
+  `MenuClosed` が返す `DispatchDeferred` は、新しい channel コマンドより先に、一件ごとの `reduce` → 状態の設置 → 効果の実行で配送する。
+  複数イベントを先に reduce して効果だけをまとめると、古い capture 解放が後の Gesture を取り消すため禁止。
+- `PlaceRequest::id` は service 内で一意にし、受付時の位置・モニターと `AcceptedPlacement` の宛先を準備・追加応答まで変えずに運ぶ。
+  Loaded/Added の画像・行の payload は adapter が所有し、reducer は ID の採否だけを決める。
+  App から置く要求は「見るだけ」でも受ける。切り抜き中の付箋への貼り付け・ドロップは拒否する。
+- 変換順は元画像の軸で反転してから時計回りに回転。切り抜き確定時の「同じ位置」は変換後の枠の左上を基準とする。
+  一時縮小から元の倍率に戻すときに両辺を同時には固定できないため、この点を固定する。
+  編集へ入るときは旧枠の左上を合わせ、全画像を作業領域に収める必要があれば一時縮小し、原点を作業領域へ制限する。
+  この場合の一時移動・縮小は保存しない。取消は元の矩形へ戻す。
+- DPI は推奨矩形をそのまま採用し、回転・切り抜き後の画像幅で倍率を求める (OS の高さの丸め差を許す)。
+  移動・サイズ変更中は `RebaseDrag` でポインターの基準も更新する。DPI・画面外の一時移動では配置を保存しない。
+- ホットキーの保存表記は `none` または `Ctrl+Shift+Alt+Z` 形式。数字は上段と明示する `D0`〜`D9`。
+  修飾順の違いは読めるが、書き出しは Ctrl → Shift → Alt に統一。大小文字違い・空白・重複修飾・対象外のキーは拒否する。
+- 指示と衝突する P1a の前提は見つかっていない。Settings の保存・転送、実登録、スレッドの起床、画像の画素、store の終了 drain の実動作は P1b の接続対象外。
+
+設計節と追加テストの対応 (各名前の前に `ref_board::` が付く。全 37 件、設計担当が共有ランナーで実行し成功):
+
+| 設計節 | テスト名 (`board_state::tests::` から) |
+| --- | --- |
+| §5.2-1・§5.3 表示・復元 | `display_switch_hide_and_restore_close_then_load_with_new_tickets` |
+| §5.2-1・§6.1 相関 | `stale_a_b_a_loads_and_adds_during_loading_are_discarded`、`add_reply_uses_accepted_destination_after_switch_or_hide_without_reshowing`、`multiple_placements_keep_every_request_and_ready_reply_creates_each_window`、`hidden_placement_shows_at_acceptance_but_not_on_later_reply`、`deleted_destination_and_budget_refusals_only_notify` |
+| §5.4・§6.1 作成・削除 | `empty_placement_creates_board_one_once_then_shows_and_prepares_all`、`hide_during_initial_creation_prevents_reshow_and_creation_failure_can_be_retried`、`management_creation_and_selected_or_unselected_deletion_follow_store_order`、`unselected_delete_keeps_current_loading_ticket_and_hidden_load_never_reopens` |
+| §5.2-6・§7・§8 Gesture | `hide_switch_view_only_delete_shutdown_and_menu_cancel_each_gesture_before_effects`、`one_gesture_and_crop_blocks_other_items_mutations_paste_and_drop`、`view_only_rejects_paste_drop_and_item_operations_but_main_can_place`、`normal_drag_commit_saves_once_and_own_capture_changed_is_noop`、`unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag`、`crop_drag_release_preserves_edit_and_confirm_is_only_crop_save`、`drop_captures_position_and_monitor_and_main_place_does_not_interrupt_crop` |
+| §5.2-6・§11 DPI | `dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first` |
+| §9.3 modal 所有 | `menus_defer_commands_and_store_replies_until_matching_close`、`menu_key_direct_hotkeys_and_shutdown_close_menu_before_processing`、`closing_menu_emits_end_once_and_replays_fifo_across_another_menu`、`deferred_replay_preserves_each_capture_transition_boundary` |
+| §9.1・§11 保存の列 | `view_changes_never_save_placement_and_middle_click_commits_both` |
+| §5.3・§6.1・§10 終了 | `shutdown_cancels_preparation_drains_accepted_writes_and_ignores_late_events` |
+
+幾何 (`geometry::tests::` から、§6.1・§7・§9.1・§11):
+
+- `quarter_turns_swap_dimensions_and_flips_precede_rotation`
+- `initial_size_fits_one_third_and_never_upscales`
+- `wheel_preserves_cursor_source_point_and_middle_resets_scale_and_opacity`
+- `crop_entry_preserves_frame_and_cancel_restores_original`
+- `crop_commit_preserves_frame_origin_and_restores_scale_for_all_transforms`
+- `offscreen_relocation_is_temporary_and_partial_overlap_stays`
+- `dpi_uses_exact_suggested_rect_and_rotated_crop_width`
+- `invalid_geometry_is_rejected`
+
+ホットキー (`hotkey::tests::` から、§9.3・§16):
+
+- `defaults_assign_only_ctrl_shift_alt_z_menu`
+- `validation_requires_modifiers_only_for_letters_and_digits`
+- `registration_maps_native_numbers_and_always_disables_repeat`
+- `all_allowed_keys_and_modifier_combinations_roundtrip`
+- `invalid_text_reserved_and_layout_dependent_keys_are_rejected`
+
+設計担当の実行用 filter (既存の P1a も含む):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+実装担当は指示に従って `cargo fmt` のみを実行する。ビルド・テスト・アプリ起動・コミットは行わない。
+テスト成功・独立レビュー・設計担当の検収は未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

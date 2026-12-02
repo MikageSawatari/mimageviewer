@@ -1,4 +1,5 @@
-//! Persistent snapshots for sticky-note boards. No App or window ownership lives here.
+//! Sticky-note board values, pure transitions/geometry and persistent snapshots.
+//! No App or window ownership lives here yet.
 //!
 //! Production callers use `store_worker`; `store` is the synchronous worker-side
 //! implementation. Opening, image coding and SQLite work must stay off the UI thread.
@@ -7,6 +8,9 @@
 // worker-side parts are exercised only by their tests; remove this when they gain callers.
 #![allow(dead_code)]
 
+pub(crate) mod board_state;
+pub(crate) mod geometry;
+pub(crate) mod hotkey;
 pub(crate) mod image_codec;
 pub(crate) mod model;
 pub(crate) mod store;
