@@ -275,6 +275,7 @@ pub(super) fn stage1_key_error(key: &str, reason: &str) -> String {
     }
 }
 no_choices!(
+    crate::ref_board::hotkey_preferences::RefBoardHotkeys,
     FullscreenChromeSuppression,
     FullscreenSpecifiedScale,
     GridDisplayOrder,
@@ -1027,6 +1028,54 @@ fn external_tool_lines(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ref_board_hotkeys_stage1_accepts_valid_values_and_rejects_invalid_values() {
+        let settings = default_settings();
+        let mut hotkeys = serde_json::to_value(&settings.ref_board_hotkeys).unwrap();
+        // Duplicates are allowed: there is deliberately no conflict detection.
+        for operation in [
+            "menu",
+            "toggle_display",
+            "toggle_mode",
+            "next_board",
+            "previous_board",
+        ] {
+            hotkeys[operation] = json!("Ctrl+Shift+Alt+Z");
+        }
+        let candidate =
+            stage1_validate(&settings, &change("ref_board_hotkeys", hotkeys.clone())).unwrap();
+        assert_eq!(
+            serde_json::to_value(candidate.ref_board_hotkeys).unwrap(),
+            hotkeys
+        );
+        for invalid in [
+            json!("A"),
+            json!("F12"),
+            json!("Ctrl+F12"),
+            json!("Ctrl+Unknown"),
+            json!(null),
+            json!(42),
+        ] {
+            for operation in [
+                "menu",
+                "toggle_display",
+                "toggle_mode",
+                "next_board",
+                "previous_board",
+            ] {
+                let mut invalid_hotkeys = hotkeys.clone();
+                invalid_hotkeys[operation] = invalid.clone();
+                assert!(
+                    stage1_validate(&settings, &change("ref_board_hotkeys", invalid_hotkeys))
+                        .is_err()
+                );
+            }
+        }
+        let mut incomplete = hotkeys;
+        incomplete.as_object_mut().unwrap().remove("menu");
+        assert!(stage1_validate(&settings, &change("ref_board_hotkeys", incomplete)).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -1049,9 +1098,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 180);
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 64);
-        assert_eq!(rows.len(), 237);
+        assert_eq!(export.len(), 181);
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 65);
+        assert_eq!(rows.len(), 238);
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1813,6 +1862,11 @@ mod tests {
                 .map(|choice| choice.value)
                 .collect::<Vec<_>>();
             match row.key.as_str() {
+                "ref_board_hotkeys" => {
+                    let mut hotkeys = settings.ref_board_hotkeys.clone();
+                    hotkeys.menu.set(crate::ref_board::hotkey::Hotkey::None);
+                    alternatives.push(json!(hotkeys));
+                }
                 "ai_backend" => alternatives.push(json!("directml")),
                 "auto_tag_threshold_general"
                 | "auto_tag_threshold_character"

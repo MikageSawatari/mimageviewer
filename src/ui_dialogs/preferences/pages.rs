@@ -30,6 +30,137 @@ use crate::settings::{
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 
+pub(super) fn page_ref_board(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "ref-board/hotkeys", |ui, _| {
+        ui.label(egui::RichText::new("付箋ボードのホットキー").strong());
+        ui.label("OS 全体で効き、mIV の操作より優先します。他のアプリでも同じキーの操作は使えなくなります。競合は検出しません。");
+        ui.label("全画面のゲームなど、フォーカスが移ると困る場合は、メニューを出さない直接のキーを使ってください。");
+        ui.small("英数字には Ctrl / Shift / Alt が 1 つ以上必要です。数字は上段のキーです。");
+    });
+    ui.add_space(8.0);
+    anchored(ui, state, "ref-board/menu", |ui, state| {
+        draw_ref_board_hotkey_row(ui, "メニュー", &mut state.settings.ref_board_hotkeys.menu);
+    });
+    ui.label(egui::RichText::new("直接のキー").strong());
+    anchored(ui, state, "ref-board/toggle-display", |ui, state| {
+        draw_ref_board_hotkey_row(
+            ui,
+            "付箋を出す / 隠す",
+            &mut state.settings.ref_board_hotkeys.toggle_display,
+        );
+    });
+    anchored(ui, state, "ref-board/toggle-mode", |ui, state| {
+        draw_ref_board_hotkey_row(
+            ui,
+            "見るだけ / 動かせる",
+            &mut state.settings.ref_board_hotkeys.toggle_mode,
+        );
+    });
+    anchored(ui, state, "ref-board/next-board", |ui, state| {
+        draw_ref_board_hotkey_row(
+            ui,
+            "次のボード",
+            &mut state.settings.ref_board_hotkeys.next_board,
+        );
+    });
+    anchored(ui, state, "ref-board/previous-board", |ui, state| {
+        draw_ref_board_hotkey_row(
+            ui,
+            "前のボード",
+            &mut state.settings.ref_board_hotkeys.previous_board,
+        );
+    });
+}
+
+pub(super) fn draw_ref_board_hotkey_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    stored: &mut crate::ref_board::hotkey_preferences::StoredHotkey,
+) {
+    use crate::ref_board::hotkey::{Hotkey, Key, Modifiers, validate};
+    let (mut key, mut modifiers) = match stored.effective() {
+        Hotkey::None => (None, [false; 3]),
+        Hotkey::Chord { modifiers, key } => (
+            Some(key),
+            [modifiers.ctrl(), modifiers.shift(), modifiers.alt()],
+        ),
+    };
+    let mut changed = false;
+    ui.push_id(label, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [150.0, ui.spacing().interact_size.y],
+                egui::Label::new(label),
+            );
+            for (index, name) in ["Ctrl", "Shift", "Alt"].into_iter().enumerate() {
+                let mut proposed = modifiers;
+                proposed[index] = !proposed[index];
+                let enabled = key.is_some_and(|key| {
+                    validate(Hotkey::Chord {
+                        modifiers: Modifiers::new(proposed[0], proposed[1], proposed[2]),
+                        key,
+                    })
+                    .is_ok()
+                });
+                let response =
+                    ui.add_enabled(enabled, egui::Checkbox::new(&mut modifiers[index], name));
+                crate::ui_helpers::set_accessibility_label(&response, &format!("{label} {name}"));
+                changed |= response.changed();
+            }
+            let selected_text = key
+                .map(ref_board_key_label)
+                .unwrap_or_else(|| "なし".into());
+            let combo = egui::ComboBox::from_id_salt("key")
+                .width(64.0)
+                .height(200.0)
+                .selected_text(selected_text)
+                .show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(&mut key, None, "なし").changed();
+                    for &choice in Key::ALL {
+                        changed |= ui
+                            .selectable_value(&mut key, Some(choice), ref_board_key_label(choice))
+                            .changed();
+                    }
+                });
+            crate::ui_helpers::set_accessibility_label(&combo.response, &format!("{label} キー"));
+            if combo.inner.is_some() {
+                // ComboBox owns a scrolling popup; don't pass its wheel to the page behind it.
+                ui.ctx().input_mut(|input| {
+                    input.smooth_scroll_delta = egui::Vec2::ZERO;
+                    input
+                        .events
+                        .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
+                });
+            }
+        })
+    });
+    if changed {
+        let hotkey = key.map_or(Hotkey::None, |key| {
+            let mut chord = Hotkey::Chord {
+                modifiers: Modifiers::new(modifiers[0], modifiers[1], modifiers[2]),
+                key,
+            };
+            if validate(chord).is_err() {
+                modifiers[0] = true;
+                chord = Hotkey::Chord {
+                    modifiers: Modifiers::new(modifiers[0], modifiers[1], modifiers[2]),
+                    key,
+                };
+            }
+            chord
+        });
+        stored.set(hotkey);
+    }
+}
+
+fn ref_board_key_label(key: crate::ref_board::hotkey::Key) -> String {
+    let name = key.to_string();
+    name.strip_prefix('D')
+        .filter(|digit| !digit.is_empty())
+        .unwrap_or(&name)
+        .to_owned()
+}
+
 pub(super) fn draw_preferences_restore_position_setting(
     ui: &mut egui::Ui,
     settings: &mut Settings,

@@ -5131,6 +5131,9 @@ pub(crate) struct FavoriteViewOverlay {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(remote = "Settings")]
 pub struct Settings {
+    /// OS-global board shortcuts are preferences, separate from the application keymap.
+    #[serde(default)]
+    pub(crate) ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
     #[serde(default = "default_grid_cols")]
     pub grid_cols: usize,
     #[serde(default)]
@@ -8575,6 +8578,7 @@ fn sanitize_optional_details_column_width(width: &mut Option<f32>) {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ref_board_hotkeys: Default::default(),
             grid_cols: default_grid_cols(),
             grid_view_mode: GridViewMode::default(),
             grid_click_selection_mode: GridClickSelectionMode::default(),

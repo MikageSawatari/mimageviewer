@@ -1676,6 +1676,42 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["最小化", "閉じる", "常駐", "tray"]
     ),
     entry!(
+        "ref-board/hotkeys",
+        RefBoard,
+        "付箋ボードのホットキー",
+        ["付箋ボード", "ホットキー", "OS 全体", "競合", "直接のキー"]
+    ),
+    entry!(
+        "ref-board/menu",
+        RefBoard,
+        "メニュー",
+        ["付箋", "ホットキー", "Ctrl", "Shift", "Alt"]
+    ),
+    entry!(
+        "ref-board/toggle-display",
+        RefBoard,
+        "付箋を出す / 隠す",
+        ["付箋", "表示", "非表示", "ホットキー"]
+    ),
+    entry!(
+        "ref-board/toggle-mode",
+        RefBoard,
+        "見るだけ / 動かせる",
+        ["付箋", "切り替え", "ホットキー"]
+    ),
+    entry!(
+        "ref-board/next-board",
+        RefBoard,
+        "次のボード",
+        ["付箋", "ホットキー"]
+    ),
+    entry!(
+        "ref-board/previous-board",
+        RefBoard,
+        "前のボード",
+        ["付箋", "ホットキー"]
+    ),
+    entry!(
         "tray/pause-indexer",
         TrayResidency,
         "常駐中はインデックス更新を一時停止する",
@@ -1946,6 +1982,25 @@ pub(super) fn search_preferences(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn ref_board_hotkeys_search_finds_page_and_all_operations() {
+        for (query, anchor) in [
+            ("付箋ボード ホットキー", "ref-board/hotkeys"),
+            ("付箋 メニュー", "ref-board/menu"),
+            ("付箋 隠す", "ref-board/toggle-display"),
+            ("付箋 動かせる", "ref-board/toggle-mode"),
+            ("付箋 次のボード", "ref-board/next-board"),
+            ("付箋 前のボード", "ref-board/previous-board"),
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::RefBoard && entry.anchor == anchor),
+                "{query}"
+            );
+        }
+    }
 
     #[test]
     fn settings_window_hints_match_window_titles_and_main_items_only() {

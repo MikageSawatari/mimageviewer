@@ -420,6 +420,15 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - `Settings` の全体差し替え: ホットキーは環境設定が編集する値なので、`overwrite_non_preferences_from` の移送対象に加えない。board は登録の結果を公開するだけで、設定値を書き戻さない。
 - 設定の世代の復元は、既存どおり mIV の終了後の次回起動で反映される。起動時にも同じ送信の処理を呼ぶので、復元した設定もそこで登録される。
 
+#### P2a の設定側の実装 (2026-12-03)
+
+- `Settings.ref_board_hotkeys` は `menu` / `toggle_display` / `toggle_mode` / `next_board` / `previous_board` の文字列を持つ JSON オブジェクトとして、既存の `settings_kv` に保存する。`none` や `Ctrl+Shift+Alt+Z` など、解析・検証と既定値は `hotkey.rs` に集約したまま使う。未リリースなので移行なし。
+- 保存用の `StoredHotkey` は元の JSON を保持し、不正な値を読み込んだらログへ記録する。有効値の取得時だけその操作を `Hotkey::None` として扱い、単なる画面の表示や別の設定の保存では元の値を書き換えない。取り込み・MCP は同じ解析と検証で項目全体を拒否する。
+- 「起動と連携 → タスクトレイ常駐」の次に「付箋ボード」を配置。修飾キーと一覧による 5 行の編集・検索を追加。`overwrite_non_preferences_from` の移送対象にはしない。
+- 転送の環境設定分類を共用し、MCP の既存 `stage1_validate` → `apply_preferences_dialog` を使う。新しい値型の Stage1 表示用の trait 実装は追加するが、独立した検証経路は作らない。
+- 追加テストの filter は lib の `ref_board_hotkeys`。関連する既存の網羅性・所有境界テストは `settings_transfer::` と `ui_dialogs::preferences::search_index::tests::`。integration の `ui_snapshot::ref_board_hotkeys_preferences_light` / `ui_snapshot::ref_board_hotkeys_preferences_dark` は `UPDATE_SNAPSHOTS=1` で初回 PNG を作り、目視確認する。
+- 実装担当は指示に従い cargo のビルド・テストと PNG の作成・更新を実行しない。独立レビューとテストの実行は設計担当へ引き継ぐ。OS への登録、board / App の配線、登録結果の表示はこの段階に含めない。
+
 #### 競合は検出しない (利用者決定 2026-12-03)
 - **付箋ボードのホットキーは mIV の操作 (操作カスタマイズの割り当て) より優先する**。OS 全体のホットキーは mIV が前面のときも OS に先に取られるので、
   同じキーを mIV の操作にも割り当てていると、その操作は動かなくなる。**この競合を mIV は検出・警告しない**。

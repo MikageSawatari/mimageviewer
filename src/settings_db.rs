@@ -7189,6 +7189,68 @@ mod tests {
     }
 
     #[test]
+    fn ref_board_hotkeys_db_defaults_roundtrip_and_invalid_values_are_retained() {
+        use crate::ref_board::hotkey::{Hotkey, Hotkeys};
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        assert_eq!(
+            db.load_into_settings()
+                .unwrap()
+                .ref_board_hotkeys
+                .resolved(),
+            Hotkeys::default()
+        );
+        let mut settings = Settings::default();
+        settings
+            .ref_board_hotkeys
+            .toggle_display
+            .set("F13".parse().unwrap());
+        db.save_full(&settings).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().ref_board_hotkeys,
+            settings.ref_board_hotkeys
+        );
+        let mut raw = serde_json::to_value(&settings.ref_board_hotkeys).unwrap();
+        raw["menu"] = serde_json::json!("F12");
+        let raw_text = raw.to_string();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value = ?1 WHERE key = 'ref_board_hotkeys'",
+                [&raw_text],
+            )
+            .unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.ref_board_hotkeys.resolved().menu, Hotkey::None);
+        assert_eq!(
+            loaded.ref_board_hotkeys.resolved().toggle_display,
+            "F13".parse().unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&loaded.ref_board_hotkeys).unwrap(),
+            raw
+        );
+        // Even an unrelated subsequent save retains the invalid original value.
+        db.save_full(&loaded).unwrap();
+        let saved: String = db
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "SELECT value FROM settings_kv WHERE key = 'ref_board_hotkeys'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+            raw
+        );
+    }
+
+    #[test]
     fn auto_view_trim_default_kv_roundtrip_and_missing_key_are_off() {
         let db = SettingsDb::open_in_memory_for_test().unwrap();
         for enabled in [true, false] {

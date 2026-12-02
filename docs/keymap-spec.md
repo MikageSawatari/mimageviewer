@@ -1192,6 +1192,7 @@ claim は backend frame 内の再 pass でも保持し、edge は消費しない
 | 分類 | 固定扱いの入力 | 理由 / 備考 |
 |---|---|---|
 | OS 予約 | <kbd>Alt</kbd>+<kbd>F4</kbd>、<kbd>Alt</kbd>+<kbd>Tab</kbd>、<kbd>Win</kbd> キー系など | Windows 側が先に処理する。mIV の keymap では上書きしない |
+| 付箋ボードの OS 全体のホットキー（§1.975） | メニュー、付箋を出す / 隠す、見るだけ / 動かせる、次 / 前のボード | mIV の外でも効く入力なので `KeyAction` / `KeyContext` へ追加せず、環境設定「起動と連携 → 付箋ボード」で選ぶ。mIV の操作より優先し、重複・競合は検出しない。Ctrl / Shift / Alt のチェックとキーの一覧を使い、「押して入力」は使わない。P2a は設定の保存・編集・転送・MCP の検証までで、OS への登録は P2c 以降。詳細は [付箋ボードの設計 §9.3](reference-board-975-plan.md#93-os-全体のホットキー-利用者決定-2026-12-02) |
 | keyboard focus 移動 | <kbd>Tab</kbd> traversal | 非テキスト widget へ focus が移って `wants_keyboard_input()` が true のまま残り、全 shortcut が停止した履歴と、TextEdit から 1 hop だけ移動する不統一を避けるため、アプリ全体で常に無効。Tab chord 自体は `KeyAction` へ割り当て可能 |
 | フォーカスローカル UI | テキスト入力、IME 変換、コンボボックス、リスト、フォルダツリー、製本並べ替えダイアログ内の矢印 / Enter / Esc / PageUp / PageDown / Home / End など | その UI 部品の中だけで意味を持ち、グローバルショートカットとして外へ漏らさない |
 | 単一行入力の右クリックメニュー（§1.768） | 開いていたメニューの Esc = メニューだけ閉じる | `KeyAction` 対象外。IME を優先し、受理した Esc は修飾付きも同 viewport / delivery frame の egui・native で共有 claim。開く release と同時の Esc は親へ残す。二度目の新しい Esc は検索・dialog の従来経路へ届く |

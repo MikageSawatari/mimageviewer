@@ -563,6 +563,7 @@ preferences_policy! {
         music_nav_resume: ResumeMode => ("移動時の音声の位置復元", |_, _| true, plain, plain);
     }
     prefs_export {
+        ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys => @prefs("付箋ボードのホットキー", "ref-board/hotkeys", |v, _| v.is_valid(), plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_copyright: f32 => @prefs("作品名のしきい値", "ai-tagging/threshold-copyright", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -1078,6 +1079,83 @@ pub fn write_preferences(path: &Path, json: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn ref_board_hotkeys_transfer_roundtrip_and_rejects_invalid_values() {
+        let mut source = Settings::default();
+        source
+            .ref_board_hotkeys
+            .menu
+            .set("Alt+F13".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .toggle_display
+            .set("Ctrl+D9".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .toggle_mode
+            .set("Shift+M".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .next_board
+            .set("F1".parse().unwrap());
+        source
+            .ref_board_hotkeys
+            .previous_board
+            .set("Ctrl+F24".parse().unwrap());
+        let exported = export_preferences(&source).unwrap();
+        assert!(exported.issues.is_empty());
+        let wire: Value = serde_json::from_str(&exported.json).unwrap();
+        assert_eq!(
+            wire["preferences"]["ref_board_hotkeys"],
+            serde_json::to_value(&source.ref_board_hotkeys).unwrap()
+        );
+        assert!(
+            classifications()
+                .iter()
+                .any(|(key, reason)| *key == "ref_board_hotkeys" && reason.is_none())
+        );
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert_eq!(destination.ref_board_hotkeys, source.ref_board_hotkeys);
+        for invalid in [
+            json!("A"),
+            json!("D0"),
+            json!("F12"),
+            json!("Ctrl+F12"),
+            json!("Ctrl+Unknown"),
+            json!(null),
+            json!(42),
+        ] {
+            for operation in [
+                "menu",
+                "toggle_display",
+                "toggle_mode",
+                "next_board",
+                "previous_board",
+            ] {
+                let mut hotkeys = serde_json::to_value(&source.ref_board_hotkeys).unwrap();
+                hotkeys[operation] = invalid.clone();
+                let before = destination.ref_board_hotkeys.clone();
+                let report = parse_preferences(&document(json!({"ref_board_hotkeys": hotkeys})))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(report.accepted_count, 0);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(report.unknown_count, 0);
+                assert_eq!(destination.ref_board_hotkeys, before);
+                let mut invalid_source = source.clone();
+                invalid_source.ref_board_hotkeys = serde_json::from_value(hotkeys).unwrap();
+                let rejected_export = export_preferences(&invalid_source).unwrap();
+                assert_eq!(rejected_export.issues.len(), 1);
+                let rejected: Value = serde_json::from_str(&rejected_export.json).unwrap();
+                assert!(rejected["preferences"].get("ref_board_hotkeys").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn container_icon_kinds_legacy_transfer_partial_and_new_precedence() {
         use crate::grid_item::ContainerIconKinds as Kinds;
         let partial = Kinds {
@@ -1393,6 +1471,10 @@ mod tests {
     }
     fn nondefault_source() -> Settings {
         let mut settings = Settings::default();
+        settings
+            .ref_board_hotkeys
+            .menu
+            .set(crate::ref_board::hotkey::Hotkey::None);
         settings.auto_tag_threshold_general = 0.6;
         settings.auto_tag_threshold_character = 0.7;
         settings.auto_tag_threshold_copyright = 0.8;
@@ -2951,13 +3033,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 539);
+        assert_eq!(entries.len(), 540);
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            182 // AT1b exports the seven automatic-tag display preferences.
+            183 // Includes the board hotkey preferences.
         );
         assert_eq!(
             entries
@@ -3025,7 +3107,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 180);
+        assert_eq!(wire.len(), 181);
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

@@ -150,6 +150,8 @@ mod hover_809;
 #[cfg(test)]
 mod hover_perf;
 mod pages;
+#[cfg(test)]
+mod ref_board_tests;
 mod search_index;
 mod transfer;
 
@@ -511,6 +513,7 @@ pub(crate) enum PreferencesPage {
     IndexerSpeed,
     /// v0.9: タスクトレイ常駐 / 常駐中 pause 設定
     TrayResidency,
+    RefBoard,
     /// v0.8.1: レーティング XMP 書き込み設定
     Rating,
     /// 起動時 / 定期的なバージョン更新確認
@@ -718,6 +721,7 @@ impl PreferencesPage {
         Self::RawDevelop,
         Self::IndexerSpeed,
         Self::TrayResidency,
+        Self::RefBoard,
         Self::Rating,
         Self::UpdateCheck,
         Self::Video,
@@ -763,6 +767,7 @@ impl PreferencesPage {
             Self::RawDevelop => "RAW 現像",
             Self::IndexerSpeed => "検索インデックス",
             Self::TrayResidency => "タスクトレイ常駐",
+            Self::RefBoard => "付箋ボード",
             Self::Rating => "レーティング",
             Self::UpdateCheck => "更新確認",
             Self::Video => "動画",
@@ -972,6 +977,7 @@ const TREE: &[TreeCategory] = &[
             PreferencesPage::ClipboardCapture,
             PreferencesPage::BrowserIntegration,
             PreferencesPage::TrayResidency,
+            PreferencesPage::RefBoard,
             PreferencesPage::UpdateCheck,
         ],
     },
@@ -4908,6 +4914,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::RawDevelop => page_raw_develop(ui, state),
         PreferencesPage::IndexerSpeed => page_indexer_speed(ui, state),
         PreferencesPage::TrayResidency => page_tray_residency(ui, state),
+        PreferencesPage::RefBoard => page_ref_board(ui, state),
         PreferencesPage::Rating => page_rating(ui, state),
         PreferencesPage::UpdateCheck => page_update_check(ui, state),
         PreferencesPage::Video => page_video(ui, state),
@@ -4919,6 +4926,22 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
 }
 
 // 個別ページ実装は `preferences/pages.rs` に分離。
+
+#[doc(hidden)]
+pub fn draw_ref_board_hotkeys_snapshot_fixture(ui: &mut egui::Ui) {
+    let mut state = PreferencesState::from_settings(
+        &Settings::default(),
+        crate::external_tool::LaunchTarget::None,
+        None,
+        crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new().snapshot(),
+        false,
+        0,
+        0,
+        0,
+    );
+    state.selected = PreferencesPage::RefBoard;
+    draw_page(ui, &mut state, false);
+}
 
 pub(crate) fn draw_raw_settings_snapshot_fixture(ui: &mut egui::Ui) {
     let mut state = PreferencesState::from_settings(

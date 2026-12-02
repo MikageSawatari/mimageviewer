@@ -11,6 +11,7 @@
 pub(crate) mod board_state;
 pub(crate) mod geometry;
 pub(crate) mod hotkey;
+pub(crate) mod hotkey_preferences;
 pub(crate) mod image_codec;
 pub(crate) mod model;
 pub(crate) mod store;
