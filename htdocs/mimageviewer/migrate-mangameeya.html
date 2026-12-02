@@ -232,7 +232,7 @@
     <h2>はじめに知っておきたいこと</h2>
     <ul class="pink-list">
       <li><strong>動作環境は Windows 11</strong> です。</li>
-      <li><strong>画像ビューアと漫画ビューアを兼ねるため、デフォルトは単ページ表示</strong>です。フルスクリーン中に <kbd>1</kbd>〜<kbd>5</kbd> キーで単ページ・見開き・表紙あり見開きを切り替えられます。最初から見開きで開きたい場合は、設定画面でデフォルトを変更できます。</li>
+      <li><strong>ページ構成の既定は単ページ表示</strong>です。フルスクリーン中に <kbd>1</kbd>〜<kbd>5</kbd> キーで単ページ・見開き・表紙あり見開きを切り替えられます。最初から見開きで開きたい場合は、設定画面でデフォルトを変更できます。</li>
       <li><strong>mImageViewer はサムネイル一覧が基本のビューです。</strong>マンガミーヤのフォルダツリーやファイル一覧から場所を選ぶ感覚とは少し違い、mImageViewer はフォルダ・ZIP・PDF・画像・動画をサムネイルで見渡して開く設計です。よく見る場所は「お気に入り」に登録しておくと移動しやすくなります。</li>
       <li><strong>左側のフォルダツリーは初期状態では表示しません。</strong>フォルダツリーで移動したい場合は、ツールバーの <strong>ツリー</strong> ボタン（または <kbd>F</kbd>）で左側に表示できます。</li>
       <li><strong>フォルダにも表紙のようなサムネイルを出せます。</strong>フォルダ・ZIP・PDF の代表サムネイルは自動で選ばれますが、好きな画像やページを <kbd>P</kbd> キーやフォルダバーのピンで固定できます。フォルダを表紙つきの本棚のように整理する使い方を想定しています。</li>
@@ -270,10 +270,10 @@
 
   <section>
     <h2>おすすめの初期設定</h2>
-    <p>マンガミーヤの使い心地に近づけるための初期設定です。最初に一度だけ設定しておけば、以降の本すべてに適用されます。</p>
+    <p>マンガミーヤの使い心地に近づけるための初期設定です。一度設定すると共通の初期設定として使われます（本ごとに保存したページ構成などがあれば、そちらが優先されます）。</p>
     <ul class="steps">
       <li><strong>見開き（右→左）を既定にする</strong> ―― 「環境設定 → 表示 → 閲覧表示」の <strong>デフォルトのページ構成</strong> を <strong>見開き 右→左</strong> に設定します。</li>
-      <li><strong>開いたらすぐ読書を始める</strong> ―― 「環境設定 → 全体設定」の「ZIP/PDF/対応アーカイブ」で <strong>開いたとき、ページをフルスクリーン表示</strong> を選びます。</li>
+      <li><strong>開いたらすぐ読書を始める</strong> ―― 「環境設定 → 全体設定」の「本の表示モード」で <strong>開いたとき、ページを表示</strong> を選びます。</li>
       <li><strong>変換が必要な書庫を毎回確認なしで変換する</strong> ―― 「環境設定 → パフォーマンス → キャッシュ」の「RAR / 7z / LZH の処理」を <strong>確認せずキャッシュを作成する</strong> にします。ソリッド圧縮でない RAR は変換せずそのまま開くので、確認も変換も行われません。</li>
     </ul>
   </section>
@@ -292,7 +292,7 @@
           <tr><td>日本の漫画向け見開き</td><td><kbd>4</kbd> が見開き 右→左、<kbd>5</kbd> が表紙ありの見開き 右→左。</td><td><kbd>1</kbd>〜<kbd>5</kbd> で単ページ/見開き/表紙ありを切り替えます。</td></tr>
           <tr><td>見開きの組ずれを直す</td><td><kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>Ctrl</kbd>+<kbd>→</kbd></td><td>途中でページの組がずれた本を、現在の閲覧中だけ 1 ページずらして読めます。</td></tr>
           <tr><td>縦スクロール/横スクロール風に読む</td><td><kbd>6</kbd> でページ単位、縦連結、横連結を切り替えます。</td><td>連結中は矢印キーやホイールがスクロールとして働きます。</td></tr>
-          <tr><td>表示倍率を変える</td><td><kbd>0</kbd> でフィット方式を巡回。<kbd>Ctrl</kbd>+ホイールでズーム。</td><td>ページ全体、横幅、縦幅、100% 原寸を切り替えられます。</td></tr>
+          <tr><td>表示倍率を変える</td><td><kbd>0</kbd> でフィット方式を巡回。<kbd>Ctrl</kbd>+ホイールでズーム。</td><td>ページ全体、横幅、縦幅、100% 原寸、指定サイズを切り替えられます。</td></tr>
           <tr><td>細部を拡大して読む</td><td><kbd>Z</kbd> で部分拡大ズーム。<kbd>M</kbd> または <kbd>Shift</kbd> 押しっぱなしでルーペ。</td><td><kbd>Z</kbd> は拡大範囲を決めてから読む方式、ルーペは一時確認向けです。</td></tr>
           <tr><td>次の本・前の本へ移動</td><td><kbd>Ctrl</kbd>+<kbd>↑</kbd> / <kbd>Ctrl</kbd>+<kbd>↓</kbd></td><td>ツリー順で前後のフォルダ / ZIP / PDF / 変換アーカイブへ移動します。★固定中は、固定したリストの前後へ移動します。</td></tr>
           <tr><td>左側ツリーで移動する</td><td>ツールバーの <strong>ツリー</strong> ボタン、または <kbd>F</kbd> でフォルダツリーを表示します。</td><td>初期状態では非表示です。現在フォルダに合わせて必要な範囲が展開されます。</td></tr>
@@ -312,7 +312,7 @@
       <li><strong>途中でページの組がずれたとき</strong>：<kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>Ctrl</kbd>+<kbd>→</kbd>（1 ページずらし）</li>
       <li><strong>読み方向の切り替え</strong>（右→左 ⇄ 左→右）：<kbd>7</kbd></li>
       <li><strong>表示の流れ</strong>（ページ単位／縦連結／横連結スクロール）：<kbd>6</kbd></li>
-      <li><strong>表示倍率</strong>（ページ全体／横幅／縦幅／100%原寸）：<kbd>0</kbd></li>
+      <li><strong>表示倍率</strong>（ページ全体／横幅／縦幅／100%原寸／指定サイズ）：<kbd>0</kbd></li>
       <li><strong>部分拡大ズーム</strong>：<kbd>Z</kbd>（押している間に拡大範囲を指定＋ホイールで倍率、離すと拡大、もう一度 <kbd>Z</kbd> で戻る）</li>
       <li><strong>ページ送り</strong>：画像の左右クリック／<kbd>←</kbd> <kbd>→</kbd>／マウスホイール（右→左ではクリックの向きも反転します）</li>
       <li><strong>フルスクリーンの切替</strong>：<kbd>F11</kbd>、<strong>終了</strong>：<kbd>Esc</kbd></li>
@@ -375,6 +375,7 @@
       <a href="migrate-honeyview.html">Honeyview からの移行</a>
       <a href="migrate-massigra.html">MassiGra からの移行</a>
       <a href="migrate-photos.html">Windows フォトからの移行</a>
+      <a href="migrate-quickviewer.html">QuickViewer からの移行</a>
       <a href="guide-ai-images.html">AI 生成画像を整理・検索する</a>
       <a href="guide-remote.html">外出先のスマホから見る</a>
       <a href="guide-fast-browsing.html">大量の画像を軽く見られる画像ビューア</a>
