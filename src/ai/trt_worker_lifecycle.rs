@@ -1673,6 +1673,10 @@ pub(crate) mod test_support {
 
     use super::*;
 
+    type PipelineObserver = dyn Fn(ModelKind, &Array4<f32>, &mut Vec<f32>, &mut Vec<i64>) -> Result<(), String>
+        + Send
+        + Sync;
+
     pub(crate) struct FakePipeline {
         pub(crate) owner: Arc<TrtWorkerLifecycleOwner>,
         pub(crate) fail: Arc<AtomicBool>,
@@ -1714,6 +1718,7 @@ pub(crate) mod test_support {
         fail: Arc<AtomicBool>,
         dead: AtomicBool,
         infer_calls: Arc<AtomicUsize>,
+        observer: Option<Arc<PipelineObserver>>,
     }
 
     impl TrtWorkerEndpoint for PipelineEndpoint {
@@ -1748,15 +1753,16 @@ pub(crate) mod test_support {
                     }
                 }
             }
-            Ok((
-                vec![
-                    batch as i64,
-                    channels as i64,
-                    (height * scale) as i64,
-                    (width * scale) as i64,
-                ],
-                timings,
-            ))
+            let mut shape = vec![
+                batch as i64,
+                channels as i64,
+                (height * scale) as i64,
+                (width * scale) as i64,
+            ];
+            if let Some(observer) = &self.observer {
+                observer(kind, input, output, &mut shape).map_err(|error| (error, timings))?;
+            }
+            Ok((shape, timings))
         }
 
         fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
@@ -1772,6 +1778,7 @@ pub(crate) mod test_support {
         fail: Arc<AtomicBool>,
         infer_calls: Arc<AtomicUsize>,
         starts: Arc<AtomicUsize>,
+        observer: Option<Arc<PipelineObserver>>,
     }
 
     impl TrtPoolFactory for PipelineFactory {
@@ -1788,12 +1795,27 @@ pub(crate) mod test_support {
                 fail: self.fail.clone(),
                 dead: AtomicBool::new(false),
                 infer_calls: self.infer_calls.clone(),
+                observer: self.observer.clone(),
             }))
         }
     }
 
     pub(crate) fn fake_pipeline() -> FakePipeline {
         pipeline_with_spawner(super::tests::InlineSpawner::success())
+    }
+
+    /// Identity inference with request-local input observation/output injection.
+    /// Observer errors model inference failures without killing the fake worker.
+    pub(crate) fn observed_pipeline(
+        observer: impl Fn(ModelKind, &Array4<f32>, &mut Vec<f32>, &mut Vec<i64>) -> Result<(), String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> FakePipeline {
+        pipeline_with_observer(
+            super::tests::InlineSpawner::success(),
+            Some(Arc::new(observer)),
+        )
     }
 
     pub(crate) fn controlled_pipeline() -> ControlledPipeline {
@@ -1814,6 +1836,13 @@ pub(crate) mod test_support {
     }
 
     fn pipeline_with_spawner(spawner: Arc<dyn TrtTaskSpawner>) -> FakePipeline {
+        pipeline_with_observer(spawner, None)
+    }
+
+    fn pipeline_with_observer(
+        spawner: Arc<dyn TrtTaskSpawner>,
+        observer: Option<Arc<PipelineObserver>>,
+    ) -> FakePipeline {
         let fail = Arc::new(AtomicBool::new(false));
         let infer_calls = Arc::new(AtomicUsize::new(0));
         let starts = Arc::new(AtomicUsize::new(0));
@@ -1821,6 +1850,7 @@ pub(crate) mod test_support {
             fail: fail.clone(),
             infer_calls: infer_calls.clone(),
             starts: starts.clone(),
+            observer,
         });
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner);
         owner.configure_at_app_start(AiBackend::TensorRt);

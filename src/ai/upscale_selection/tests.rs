@@ -221,6 +221,7 @@ fn mangajanai_unavailable_noop_carries_note_and_does_not_need_a_runtime_model() 
             denoise_kind: models.denoise,
             upscale_kind: models.upscale,
             background_mode: 1,
+            manga_levels_strength: choice.params.manga_levels_strength,
             snapshot: choice.snapshot,
             info: models.info,
         },

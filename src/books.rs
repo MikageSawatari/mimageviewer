@@ -611,6 +611,7 @@ pub fn book_ai_snapshot(
             snapshot,
             info: models.info,
             background_mode: materials.policy.transparent_bg_mode,
+            manga_levels_strength: params.manga_levels_strength,
         };
         match crate::ai::final_pipeline::execute_selected_final_ai(
             &runtime,
@@ -3065,6 +3066,100 @@ fn sanitize_filename(input: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_levels_book_runner_uses_confirmed_strength_and_overlay_scope() {
+        use crate::mangajanai_addon::{AdmissionSnapshot, MangaAdmitted, Snapshot};
+        use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+
+        let temp = tempfile::tempdir().unwrap();
+        let admitted = MangaAdmitted {
+            models: Arc::new(Snapshot::installed_at_for_test(1, temp.path())),
+            engines: Arc::new(TrtEngineSnapshot::usable_for_test(1)),
+        };
+        let manager = Arc::new(crate::ai::model_manager::ModelManager::at_for_test(
+            temp.path().to_path_buf(),
+        ));
+        let fake = crate::ai::trt_worker_lifecycle::test_support::fake_pipeline();
+        let runtime =
+            Arc::new(crate::ai::runtime::AiRuntime::empty_with_lifecycle_for_test(fake.owner));
+        for color in [false, true] {
+            let dark = egui::Color32::from_gray(28);
+            let light = egui::Color32::from_gray(232);
+            let mut pixels = vec![dark; 8];
+            pixels.extend(vec![light; 8]);
+            if color {
+                // Distinct hues leave residuals off the monochrome color axis.
+                // Keep gray endpoints so the existing levels assertions still
+                // check the darkest/lightest input, including the RGB-off case.
+                pixels[2..6].fill(egui::Color32::RED);
+                pixels[10..14].fill(egui::Color32::BLUE);
+            }
+            let image = egui::ColorImage::new([8, 2], pixels);
+            assert_eq!(
+                crate::colorize::is_near_monochrome(
+                    &image,
+                    crate::adjustment::default_manga_mono_tolerance(),
+                ),
+                !color,
+                "book fixture must match its intended monochrome/color classification",
+            );
+            for overlay in ["mono:2x", "all:2x"] {
+                for strength in [0, 50, 100] {
+                    let materials = BookAiMaterials {
+                        manga: AdmissionSnapshot::Ready(admitted.clone()),
+                        manager: manager.clone(),
+                        policy: BookAiPolicy {
+                            feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                            upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                            denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                            transparent_bg_mode: 0,
+                        },
+                    };
+                    let params = crate::adjustment::AdjustParams {
+                        manga_upscale: Some(overlay.to_owned()),
+                        manga_levels_strength: strength,
+                        ..Default::default()
+                    };
+                    let snapshot = book_ai_snapshot(
+                        materials,
+                        crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone()),
+                        params,
+                    );
+                    let result = (snapshot.run)(&image, &Arc::new(AtomicBool::new(false))).unwrap();
+                    if color && overlay == "mono:2x" {
+                        assert_eq!(result.image, image);
+                        assert!(!result.used_upscale);
+                        continue;
+                    }
+                    assert!(result.used_upscale);
+                    assert_eq!(result.image.size, [16, 4]);
+                    let first = result.image.pixels[0];
+                    let last = *result.image.pixels.last().unwrap();
+                    match strength {
+                        0 => {
+                            assert_eq!(first, dark);
+                            assert_eq!(last, light);
+                        }
+                        100 => {
+                            assert_eq!(first, egui::Color32::BLACK);
+                            assert_eq!(last, egui::Color32::WHITE);
+                        }
+                        _ => {
+                            assert_eq!(first.r(), first.g());
+                            assert_eq!(first.g(), first.b());
+                            assert_eq!(last.r(), last.g());
+                            assert_eq!(last.g(), last.b());
+                            if !color {
+                                assert_eq!(first.r(), 14);
+                                assert_eq!(last.r(), 244);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn mangajanai_overlay_only_book_noop_keeps_the_note_without_runtime() {
         let params = crate::adjustment::AdjustParams {
