@@ -32,6 +32,8 @@ MP4 muxer は指定した `title` を `name` タグとして格納するため�
 `range-mp4.mp4` (120,368 bytes) と `range-mkv.mkv` (233,219 bytes) は 64×36、2 fps、20 秒の映像と長尺 A (440 Hz、約 20 秒) を持ちます。映像の長さは demux の先読み制限より長くしています。MP4 の短尺 B (880 Hz、AAC) は約 3.976〜9.999 秒で、stream の `start_time` と `duration` から両端を取得できます。MKV の短尺 B (880 Hz、FLAC) は 0〜6.000 秒で、stream metadata の `DURATION` タグから終端を取得します。MKV の追加トラック C (1320 Hz、FLAC) は 4.000〜10.000 秒ですが、開始が 0 でない `DURATION` タグは終了時刻にも長さにも解釈できるため、列挙時の `end_secs` は `None` です。各ファイルの A と B の間で保留と再選択を検証します。
 `tail-audio.mkv` (220,233 bytes) は最後の映像フレームが 5.9 秒で、440 / 880 Hz の音声が約 6.82 秒まで続きます。最後のフレーム直前で切り替えても準備量が残る状態を検証します。
 
+`lyrics-timed.{mp3,flac,m4a}` と `lyrics-plain.{mp3,flac,m4a}` は 0.1 秒の無音 (44100 Hz・mono) に、各形式の標準の歌詞タグ (MP3 は ID3v2 の `USLT`、FLAC は `LYRICS`、M4A は `©lyr`) を付けたものです。歌詞は timed が `[00:00.00]trial lyrics`、plain が `trial lyrics` です。埋め込みの歌詞の読み取りのテストに使います (2026-12-02 に FFmpeg 9.0.2 で生成。歌詞の素材だけを作り直すときは `--only-lyrics` を付けます)。
+
 PowerShell でリポジトリのルートから再生成:
 
 ```powershell

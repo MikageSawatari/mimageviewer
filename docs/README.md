@@ -8,6 +8,7 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [reference-board-975-plan.md](reference-board-975-plan.md) | §1.975 資料ボード。画像をフレームレスの窓でデスクトップに置き、ワークスペースとして保存・切り替える。他アプリ (PureRef・Snipaste・PixPin ほか) の調査、専用スレッドのネイティブ窓 (egui viewport・detached とは別)、取り込み時の複製の保存 (`ref_board.db`)、非破壊の切り抜き、配置 / 固定モード、利用者への質問。設計段階・未実装 |
 | [cvd-simulation-plan.md](cvd-simulation-plan.md) | §1.931 色覚の多様性の見え方シミュレーション。他ソフトの実装の調査 (変換モデル・線形 RGB・程度・表示だけか補正か)、LUT プリセット案との比較、推奨の表示だけの校正 (描く surface ごとの最後の pass)、利用者の判断事項。設計段階・未実装 |
 | [folder-manual-order-plan.md](folder-manual-order-plan.md) | §1.911 フォルダごとの手動順。単一 DB actor と記録索引、context 所有状態、物理一覧の resolver、ソート UI とリセット、サムネイルの並べ替えドラッグ、Remote の読取専用表示。実装記録は各段の小節 |
 | [operation-script-plan.md](operation-script-plan.md) | §1.363 操作のスクリプト。段1〜5実装（段5は実装済み、自動検証・独立実装レビュー・設計担当の検収・実機は未確認）。環境設定の下書きと初回確認、単一FIFOのLoad/Open/Reset、状態表示と公開マニュアル。イベント可は同期32＋open限定2、動画の再生・ループ・全シーク9操作は不可。段4は関連253テスト成功・独立レビューACCEPT、費用の実測と実機は未実施。段5の確定設計は§4.1.1、段4の詳細は§16。§18はF12の画像窓の手動スロット対応、所有passと通知面の照合。今回差分のRustビルド・テストと実機は未実施 |

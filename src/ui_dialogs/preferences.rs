@@ -9965,6 +9965,12 @@ mod tests {
             0,
             0,
         );
+        // from_settings reads the machine's core count for the "auto" label and the
+        // disabled manual field (half of available_parallelism). Pin both to the value the
+        // committed snapshot was taken with (24-thread machine) so the image does not
+        // depend on the PC that runs the test (section 1.973).
+        state.auto_thread_count = 12;
+        state.manual_threads = 12;
         let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(560.0, 340.0))

@@ -4290,60 +4290,40 @@ fn duration_facet_bar_dark() {
 }
 
 #[test]
-fn content_category_filter_toolbar_light() {
-    content_category_filter_toolbar_snapshot(
-        "content_category_filter_toolbar_light",
+fn content_category_filter_menu_light() {
+    content_category_filter_menu_snapshot(
+        "content_category_filter_menu_light",
         mimageviewer::os_theme::ResolvedTheme::Light,
-        760.0,
     );
 }
 
 #[test]
-fn content_category_filter_toolbar_dark() {
-    content_category_filter_toolbar_snapshot(
-        "content_category_filter_toolbar_dark",
+fn content_category_filter_menu_dark() {
+    content_category_filter_menu_snapshot(
+        "content_category_filter_menu_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
-        760.0,
     );
 }
 
-#[test]
-fn content_category_filter_toolbar_narrow_light() {
-    content_category_filter_toolbar_snapshot(
-        "content_category_filter_toolbar_narrow_light",
-        mimageviewer::os_theme::ResolvedTheme::Light,
-        320.0,
-    );
-}
-
-#[test]
-fn content_category_filter_toolbar_narrow_dark() {
-    content_category_filter_toolbar_snapshot(
-        "content_category_filter_toolbar_narrow_dark",
-        mimageviewer::os_theme::ResolvedTheme::Dark,
-        320.0,
-    );
-}
-
-fn content_category_filter_toolbar_snapshot(
-    name: &str,
-    theme: mimageviewer::os_theme::ResolvedTheme,
-    width: f32,
-) {
-    snapshot_with_theme_contrast_and_size(
+fn content_category_filter_menu_snapshot(name: &str, theme: mimageviewer::os_theme::ResolvedTheme) {
+    snapshot_with_theme_contrast_and_size_with_interaction(
         name,
         theme,
         mimageviewer::settings::TextContrast::Standard,
-        egui::vec2(width, 160.0),
+        egui::vec2(340.0, 280.0),
         |ui| {
-            let buttons = mimageviewer::draw_content_category_filter_snapshot_fixture(ui);
-            assert_eq!(buttons.len(), 5);
-            for (idx, rect) in buttons.iter().enumerate() {
-                assert!(
-                    ui.clip_rect().contains_rect(*rect),
-                    "category {idx} is clipped: {rect:?}"
-                );
-                assert!(buttons[..idx].iter().all(|other| !other.intersects(*rect)));
+            let bounds = mimageviewer::draw_content_category_facet_fixture(ui);
+            assert!(
+                ui.ctx().content_rect().contains_rect(bounds),
+                "category popup is clipped: {bounds:?}"
+            );
+        },
+        |harness| {
+            for label in [
+                "内容の区分 (1)", "すべて表示", "未判定 (3)", "全年齢 (12)",
+                "やや注意 (5)", "成人向け寄り (2)", "成人向け (1)",
+            ] {
+                let _ = harness.get_by_label(label);
             }
         },
     );

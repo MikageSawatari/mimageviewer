@@ -336,10 +336,92 @@ fn content_category_and_ai_tags_skip_book_interiors_but_not_real_image_folders()
         assert!(app.passes_content_category_filter(0));
         assert!(app.passes_facet_filter(0, None));
         assert!(app.facet_auto_tag_counts().is_empty());
+        assert!(!app.auto_tag_listing_available());
+        assert_eq!(app.facet_content_category_counts(), [0; 5]);
     }
     app.projection_recipe = ProjectionRecipe::Book(BookScope::ImageFolder(root));
+    assert!(app.auto_tag_listing_available());
     assert!(!app.passes_content_category_filter(0));
     assert!(!app.passes_facet_filter(0, None));
+}
+
+#[test]
+fn content_category_counts_exclude_own_filter_but_keep_other_candidates() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    images(app, &root, 6);
+    seed(
+        app,
+        vec![
+            None,
+            Some(row(1, &[])),
+            Some(row(2, &[])),
+            Some(row(3, &[])),
+            Some(row(4, &[])),
+            Some(row(4, &[])),
+        ],
+    );
+    app.settings.content_category_filter = [false, true, false, false, false];
+    assert_eq!(app.facet_content_category_counts(), [1, 1, 1, 1, 2]);
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, [1]);
+    assert_eq!(app.facet_candidate_indices(FacetField::Ext), [1]);
+
+    app.search_filter = Some(vec![0, 1, 3, 4].into_iter().collect());
+    app.settings.rating_filter = [false, false, true, false, false, false];
+    app.rating_cache.insert(0, 2);
+    app.rating_cache.insert(1, 2);
+    app.rating_cache.insert(3, 2);
+    app.rating_cache.insert(4, 1);
+    assert_eq!(app.facet_content_category_counts(), [1, 1, 0, 1, 0]);
+    app.settings.facet_filter.exts.insert("png".into());
+    assert_eq!(app.facet_content_category_counts(), [1, 1, 0, 1, 0]);
+    app.settings.facet_filter.exts = BTreeSet::from(["jpg".into()]);
+    assert_eq!(app.facet_content_category_counts(), [0; 5]);
+}
+
+#[test]
+fn content_category_counts_do_not_misclassify_pending_or_structural_rows() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    install(
+        app,
+        vec![
+            GridItem::Image(root.join("pending.png")),
+            GridItem::Image(root.join("unknown.png")),
+            GridItem::Folder(root.join("ordinary")),
+            GridItem::Folder(root.join("cover")),
+            GridItem::Video(root.join("video.mp4")),
+            GridItem::Audio(root.join("audio.mp3")),
+            GridItem::ZipFile(root.join("cover.zip")),
+        ],
+    );
+    assert_eq!(app.facet_content_category_counts(), [0; 5]);
+    // A partial table must not turn an as-yet-unread image into unclassified.
+    let pending_key = app.auto_tag_listing_key(0).unwrap();
+    let mut values = rows(
+        app,
+        vec![
+            None,
+            None,
+            None,
+            Some(row(2, &[])),
+            Some(row(4, &[])),
+            None,
+            Some(row(3, &[])),
+        ],
+    );
+    values.remove(&pending_key);
+    let stamp = app.auto_tag_listing_stamp(0);
+    app.main_auto_tag_listing
+        .reader
+        .seed_for_test(stamp, values);
+    app.settings.content_category_filter = [false; 5];
+    assert_eq!(app.facet_content_category_counts(), [3, 0, 1, 1, 0]);
+    assert!(app.passes_content_category_filter(0));
+    assert!(app.passes_content_category_filter(2));
 }
 
 #[test]

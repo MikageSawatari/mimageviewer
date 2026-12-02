@@ -113,6 +113,7 @@ pub(crate) enum FacetField {
     AiModel,
     AiTool,
     Rating,
+    ContentCategory,
     Tags,
     Date,
     Size,

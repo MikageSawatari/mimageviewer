@@ -181,25 +181,41 @@ fn generate_ai_tag_manual_figures() {
     );
     write_webp(&directory, "menu", &menu);
 
-    for (name, width, vertically) in [
-        ("content-category", 760.0, true),
-        ("content-category-narrow", 320.0, false),
-    ] {
-        let toolbar = |theme| {
-            capture(
-                theme,
-                egui::vec2(width, 160.0),
-                mimageviewer::draw_content_category_filter_manual_fixture,
-                unchanged_bounds,
-            )
-        };
-        let image = join(
-            toolbar(ResolvedTheme::Light),
-            toolbar(ResolvedTheme::Dark),
-            vertically,
-        );
-        write_webp(&directory, name, &image);
-    }
+    let category_menu = |theme| {
+        capture(
+            theme,
+            egui::vec2(340.0, 280.0),
+            mimageviewer::draw_content_category_facet_fixture,
+            |harness, bounds| {
+                for label in ["内容の区分 (1)", "すべて表示"] {
+                    let _ = harness.get_by_label(label);
+                }
+                for (label, selected) in [
+                    ("未判定 (3)", true),
+                    ("全年齢 (12)", true),
+                    ("やや注意 (5)", true),
+                    ("成人向け寄り (2)", false),
+                    ("成人向け (1)", false),
+                ] {
+                    assert_eq!(
+                        harness.get_by_label(label).accesskit_node().toggled(),
+                        Some(if selected {
+                            egui::accesskit::Toggled::True
+                        } else {
+                            egui::accesskit::Toggled::False
+                        }),
+                    );
+                }
+                unchanged_bounds(harness, bounds)
+            },
+        )
+    };
+    let image = join(
+        category_menu(ResolvedTheme::Light),
+        category_menu(ResolvedTheme::Dark),
+        false,
+    );
+    write_webp(&directory, "content-category", &image);
 
     let agent = capture(
         ResolvedTheme::Dark,
