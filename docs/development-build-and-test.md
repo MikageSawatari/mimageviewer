@@ -249,6 +249,9 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
    Claude が使う git の作業ツリーで、2 回目を止めた)。この worktree は初回に `git worktree add --detach` で作られ、毎回
    `-Ref` (既定 `master`) の commit へ切り替わる。gitignore の vendor は master の作業場所 (`-VendorFrom`) から
    `robocopy /MIR` で実体を写す (junction にしない)。この worktree には手で変更を置かない (変更があると止まる)。
+   作ったときに目印 `.miv-nextest-build-root` を置き、目印の無い既存のフォルダ・worktree は切り替えずに止まる。
+   master の作業場所、ほかの git の作業ツリーの中、経路や vendor・target に junction / シンボリックリンクがある場所も止まる。
+   同じ worktree・同じキットの置き場所で 2 本同時に作ろうとすると、後の 1 本が止まる (`*.pack.lock`)。
    初回は target が空なので、全体のビルドの分だけ時間が掛かる。撤去するときは `scripts/safe-worktree-remove.ps1` を使う。
    `C:\home\mimageviewer-subpc\nextest-kit\` に、テストの archive (`miv-lib-tests.tar.zst`、約 400 MB)・
    git 管理のファイル一式 (`source.zip`、約 600 MB)・gitignore の実行時ファイル (`vendor.zip`、vendor の

@@ -32,18 +32,52 @@ $ErrorActionPreference = 'Stop'
 function Write-Pack([string] $m) { Write-Host ("[subpc-pack {0}] {1}" -f (Get-Date -Format HH:mm:ss), $m) }
 
 # 0. The dedicated build worktree.
+function Resolve-MivPath([string] $p) {
+    # Relative paths resolve against the PowerShell location (not the .NET current directory).
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p).TrimEnd('\', '/')
+}
+function Get-MivLinksOnPath([string] $p) {
+    # Junctions / symbolic links on $p and every existing ancestor.
+    $found = @()
+    $probe = $p
+    while ($probe -and -not (Test-Path -LiteralPath $probe)) { $probe = Split-Path -Parent $probe }
+    if ($probe) {
+        $cursor = Get-Item -LiteralPath $probe -Force
+        while ($cursor) {
+            if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { $found += $cursor.FullName }
+            $cursor = $cursor.Parent
+        }
+    }
+    return ,$found
+}
+$buildMarker = '.miv-nextest-build-root'
 $scriptRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
 $wtFirst = @(& git -C $scriptRepo worktree list --porcelain | Where-Object { $_ -like 'worktree *' }) | Select-Object -First 1
 if ($LASTEXITCODE -ne 0 -or -not $wtFirst) { throw 'git worktree list failed' }
 $mainTree = [IO.Path]::GetFullPath($wtFirst.Substring(9)).TrimEnd('\')
-if (-not $VendorFrom) { $VendorFrom = $mainTree }
-$RepoRoot = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+$VendorFrom = if ($VendorFrom) { Resolve-MivPath $VendorFrom } else { $mainTree }
+$RepoRoot = Resolve-MivPath $RepoRoot
+$OutDir = Resolve-MivPath $OutDir
 if ($RepoRoot -ieq $mainTree) { throw "RepoRoot must be the dedicated build worktree, not the main checkout ($mainTree)" }
 $probe = Split-Path -Parent $RepoRoot
 while ($probe) {
     if (Test-Path -LiteralPath (Join-Path $probe '.git')) { throw "RepoRoot must not be inside another git work tree ($probe)" }
     $probe = Split-Path -Parent $probe
 }
+$links = Get-MivLinksOnPath $RepoRoot
+if ($links.Count -gt 0) { throw ("junction / symbolic link on the build worktree path: {0}" -f ($links -join ', ')) }
+
+# One pack at a time per build worktree and per kit folder: from the checkout until the manifest is
+# written, another pack must not switch the worktree or overwrite the kit. The OS releases the
+# locks when this process ends.
+$parent = Split-Path -Parent $RepoRoot
+New-Item -ItemType Directory -Force -Path $parent, $OutDir | Out-Null
+$packLocks = @()
+foreach ($lockPath in @(($RepoRoot + '.pack.lock'), (Join-Path $OutDir '.pack.lock'))) {
+    try { $packLocks += [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch { foreach ($l in $packLocks) { $l.Dispose() }; throw "another subpc-test-pack is running ($lockPath is in use)" }
+}
+
 $targetCommit = (& git -C $scriptRepo rev-parse --verify ($Ref + '^{commit}'))
 if ($LASTEXITCODE -ne 0) { throw "unknown ref: $Ref" }
 $targetCommit = $targetCommit.Trim()
@@ -51,12 +85,17 @@ if (-not (Test-Path -LiteralPath $RepoRoot)) {
     Write-Pack "creating the dedicated build worktree $RepoRoot"
     & git -C $scriptRepo worktree add --detach $RepoRoot $targetCommit
     if ($LASTEXITCODE -ne 0) { throw 'git worktree add failed' }
+    [IO.File]::WriteAllText((Join-Path $RepoRoot $buildMarker), "dedicated build worktree of scripts/subpc-test-pack.ps1`r`n")
 }
-$commonHere = [IO.Path]::GetFullPath((Join-Path $scriptRepo (& git -C $scriptRepo rev-parse --git-common-dir).Trim()))
-$commonThere = (& git -C $RepoRoot rev-parse --git-common-dir)
-if ($LASTEXITCODE -ne 0) { throw "$RepoRoot exists but is not a git worktree; move it away or pass another -RepoRoot" }
-$commonThere = [IO.Path]::GetFullPath((Join-Path $RepoRoot $commonThere.Trim()))
-if ($commonHere.TrimEnd('\') -ine $commonThere.TrimEnd('\')) { throw "$RepoRoot is a worktree of another repository ($commonThere)" }
+if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $buildMarker) -PathType Leaf)) {
+    throw "$RepoRoot was not created by subpc-test-pack.ps1 (no $buildMarker); it is not switched or overwritten"
+}
+$commonHere = (& git -C $scriptRepo rev-parse --path-format=absolute --git-common-dir)
+$commonThere = (& git -C $RepoRoot rev-parse --path-format=absolute --git-common-dir)
+if ($LASTEXITCODE -ne 0 -or -not $commonThere) { throw "$RepoRoot is not a git worktree" }
+$commonHere = [IO.Path]::GetFullPath($commonHere.Trim()).TrimEnd('\')
+$commonThere = [IO.Path]::GetFullPath($commonThere.Trim()).TrimEnd('\')
+if ($commonHere -ine $commonThere) { throw "$RepoRoot is a worktree of another repository ($commonThere)" }
 $pending = @(& git -C $RepoRoot status --porcelain --untracked-files=no)
 if ($pending.Count -gt 0 -and -not $AllowDirty) { throw "the build worktree has uncommitted changes ($($pending.Count)); it must stay clean" }
 & git -C $RepoRoot checkout --quiet --detach $targetCommit
@@ -72,13 +111,23 @@ $vendorPaths = @(
 )
 
 # Mirror the gitignored vendor paths from the main checkout (the build needs them; never a junction).
-if ((Get-Item -LiteralPath $RepoRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$RepoRoot is a link" }
+# Refuse any link on the way to, or inside, what is mirrored or built into.
+$linkScan = @()
+foreach ($top in @('vendor', 'target')) {
+    $full = Join-Path $RepoRoot $top
+    $linkScan += (Get-MivLinksOnPath $full)
+}
+$linkScan += (Get-MivLinksOnPath (Join-Path $RepoRoot 'target\vlm-fake-worker'))
+$vendorDir = Join-Path $RepoRoot 'vendor'
+if (Test-Path -LiteralPath $vendorDir) {
+    $linkScan += @(Get-ChildItem -LiteralPath $vendorDir -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+}
+if ($linkScan.Count -gt 0) { throw ("junction / symbolic link in the build worktree; nothing was mirrored: {0}" -f (($linkScan | Select-Object -Unique) -join ', ')) }
 foreach ($p in $vendorPaths) {
     if ($p -notlike 'vendor/*') { continue }
     $from = Join-Path $VendorFrom $p
     $to = Join-Path $RepoRoot $p
     if (-not (Test-Path -LiteralPath $from)) { throw "missing $from (see docs/native-dependencies.md)" }
-    if ((Test-Path -LiteralPath $to) -and ((Get-Item -LiteralPath $to -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$to is a link" }
     & robocopy $from $to /MIR /XJ /NP /NFL /NDL /NJH /NJS /R:2 /W:5 | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy $from failed ($LASTEXITCODE)" }
 }
@@ -194,4 +243,7 @@ try {
     }
     [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
     Write-Pack "kit ready: $OutDir (commit $commit)"
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    foreach ($l in $packLocks) { $l.Dispose() }
+}
