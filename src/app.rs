@@ -67419,6 +67419,11 @@ impl App {
                         < crate::reading_history_db::READING_HISTORY_TOUCH_THROTTLE
             })
         {
+            if let (Some(writer), Some(last_page), Some(page_count)) =
+                (&self.reading_history_writer, last_page, page_count)
+            {
+                writer.update_book_progress(key, last_page, page_count);
+            }
             return;
         }
         let title = reading_history_title_for_path(&path);

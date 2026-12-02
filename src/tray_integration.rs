@@ -302,6 +302,7 @@ impl App {
         if !self.window_visible {
             return;
         }
+        self.finish_ring_picker_before_persistence();
         self.deactivate_all_page_turn_presentations("hidden_to_tray");
         // Preserve the media session and transport. Native presenters enter their existing
         // consume-and-hold state; egui hosts remain registered but become explicitly hidden.

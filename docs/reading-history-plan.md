@@ -359,9 +359,12 @@ WHERE key NOT IN (
 
 保持件数の設定変更時は、設定保存後に `ReadingHistoryCommand::Prune { limit }` を送る。
 
-`last_read_at_ms` / `last_page` の更新も key 単位で dedup / throttle する。ページ位置は補助表示で
-あり、多少 stale でも open source of truth ではない。必要なら「同一 key は N 秒に 1 回まで」
-または「フルスクリーン終了時に最終位置を flush」のような方針にする。
+MRU の touch (upsert・stat・prune) は同一 key で 30 秒に 1 回に間引く。本のページ位置は
+間引き中も既存行へ毎回 UPDATE し、同じ値なら SQL の条件で書かない。位置更新では行を作らず、
+最終閲覧日時・並び順・メタ情報を変えない。
+
+§1.960: 本体・Remote の間引き中のページ位置の欠落を修正。
+AutoAdvance は §5 の仕様どおり記録対象外のまま (位置の更新もしない)。
 
 ---
 
