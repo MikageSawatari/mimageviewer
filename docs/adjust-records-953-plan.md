@@ -544,3 +544,26 @@ App の状態遷移・handler のテスト (src/app/tests.rs の補正のテス�
 | --- | --- |
 | P2 メモリの件数が 0 でも DB の行を消していることがあり、「ありません」と断定できない | §3.2 で、今の DELETE の影響行数を返して件数に使う (追加の SELECT なし) |
 | P3 「ドラッグの開始は `Standard(_)` のときだけ」がページ個別のドラッグも外すように読める | §2.2 で、標準のドラッグとページ個別のドラッグを分けて書いた |
+
+
+### 段階 2 の実装引き継ぎ (2026-12-03)
+
+- §2・§3 を実装。App のフィールド・スキーマ・段階1の整理は変更しない。
+  §1.974 の DB → runtime、確定した保存値による Undo、Unreadable の rollback は維持した。
+- 自己確認: 旧 adjustment_standard_scope_for_idx / for_target と暫定 shortcut_adjust_standard_pages の
+  コード中の呼び出しを撤去。記録済みの標準ドラッグの確定と Undo / Redo は、現在地の固定標準で拒否しない。
+  計画は effective_default_for_idx / effective_params のメモリ参照のみ。キー単位に重複を除いて
+  set/delete を一括保存し、通知件数は保存層の前後から set 行 + 実際に消えた行を数える。
+- 追加回帰は adjust_records953_ を共通 filter とし、名前の番号を §8 に対応させた:
+  01=型・対象パスとラベル、02=読み取り専用の UI と残す操作、03_04=本の標準選択・Undo と全解除、
+  05=相手だけ本の標準操作、06=値変更時だけのキー注記、07_08=記録した標準のドラッグ・Undo/Redo
+  (ページ移動・context 境界)、10_12=固定の位置とページ選択中の全解除、12=見開きの個別側から全解除、
+  11=保存行の件数・対象なし・順序保存中の受付拒否、13=混在する標準の逆順・AI 失効・サイドカー・Undo/Redo。
+  基準が本の拒否は既存 spread_shortcut_14_ を新しい仕様へ更新した。§1.974 のテストは残し、
+  Done の件数を検証する期待値だけを育てた。リモートは既存 compiled_book_remote_adjustment_ で検収する。
+- 利用者指定により cargo のビルド・テストと検証バイナリの作成は実施しない (cargo fmt のみ)。
+  独立実装レビューは未実施。テストの通過は検収側で確認する。
+- §8.20 の前提との差: tests/ui_snapshot.rs には補正パネル全体の snapshot は存在しない。
+  関連する部分 UI は mangajanai_panel_dark、mangajanai_levels_slider_visibility_edit_and_reset、
+  mangajanai_tolerance_slider_visibility_edit_and_reset (独立した MangaJaNai controls の fixture)。
+  パネル全体の配置・disabled は追加の headless UI 回帰で検査する。snapshot の更新・PNG の目視は未実施。

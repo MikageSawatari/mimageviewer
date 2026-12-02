@@ -135,7 +135,10 @@ fn align_all_undo_974_01_clear_restores_store_only_rows() {
     seed_store(&app, 1, &params(9.0));
     app.current_folder = Some(search_results_synthetic_path());
     assert!(app.adjustment_page_params.is_empty());
-    assert_eq!(run(&mut app, Operation::Clear), AlignAllOutcome::Done);
+    assert_eq!(
+        run(&mut app, Operation::Clear),
+        AlignAllOutcome::Done { pages: 2 }
+    );
     assert_eq!(stored(&app, 0), None);
     assert_eq!(stored(&app, 1), None);
     assert_unique_key_changes(&app, 2);
@@ -154,7 +157,10 @@ fn align_all_undo_974_02_apply_uses_store_before_and_ignores_equal_rows() {
     let mut app = pages(2);
     seed_store(&app, 0, &params(5.0));
     seed_store(&app, 1, &params(20.0));
-    assert_eq!(run(&mut app, Operation::Apply), AlignAllOutcome::Done);
+    assert_eq!(
+        run(&mut app, Operation::Apply),
+        AlignAllOutcome::Done { pages: 2 }
+    );
     assert_unique_key_changes(&app, 1);
     assert_eq!(changes(&app)[0].before, Some(params(5.0)));
     app.apply_meta_undo();
@@ -182,7 +188,16 @@ fn align_all_undo_974_unchanged_store_keys_suppress_stale_memory_without_targets
                 Operation::Clear => app.clear_all_page_params(),
                 Operation::Apply => app.apply_params_to_all_pages(params(20.0)),
             };
-            assert_eq!(result.outcome, AlignAllOutcome::Done);
+            assert_eq!(
+                result.outcome,
+                AlignAllOutcome::Done {
+                    pages: if matches!(operation, Operation::Clear) {
+                        0
+                    } else {
+                        1
+                    }
+                }
+            );
             assert_eq!(result.store_changes.keys.len(), 1);
             assert!(
                 result.store_changes.changes.is_empty(),
@@ -222,7 +237,16 @@ fn align_all_undo_974_only_changed_keys_get_first_index_restore_targets() {
                 Operation::Clear => app.clear_all_page_params(),
                 Operation::Apply => app.apply_params_to_all_pages(params(20.0)),
             };
-            assert_eq!(result.outcome, AlignAllOutcome::Done);
+            assert_eq!(
+                result.outcome,
+                AlignAllOutcome::Done {
+                    pages: if matches!(operation, Operation::Clear) {
+                        1
+                    } else {
+                        2
+                    }
+                }
+            );
             assert_eq!(result.store_changes.keys.len(), 2);
             assert_eq!(result.store_changes.changes.len(), 1);
             let AdjustUndoScope::PageKey(target) = &result.store_changes.changes[0].scope else {
@@ -262,7 +286,7 @@ fn align_all_undo_974_03_complete_index_roundtrips_without_duplicate_records() {
         for idx in 0..3 {
             app.set_page_params(idx, params(5.0 + idx as f32));
         }
-        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done { pages: 3 });
         assert_unique_key_changes(&app, 3);
         app.apply_meta_undo();
         for idx in 0..3 {
@@ -289,7 +313,7 @@ fn align_all_undo_974_04_duplicate_key_with_partial_projection_is_recorded_once(
         app.items[1] = app.items[0].clone();
         app.set_page_params(0, params(5.0));
         app.adjustment_page_params.remove(&1);
-        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done { pages: 1 });
         assert_unique_key_changes(&app, 1);
         app.apply_meta_undo();
         assert_eq!(app.effective_params(0), &params(5.0));
@@ -305,7 +329,7 @@ fn align_all_undo_974_05_mixed_projected_and_store_only_rows_undo_together() {
         let mut app = pages(2);
         app.set_page_params(0, params(5.0));
         seed_store(&app, 1, &params(9.0));
-        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done { pages: 2 });
         assert_unique_key_changes(&app, 2);
         app.apply_meta_undo();
         assert_eq!(app.effective_params(0), &params(5.0));
@@ -514,7 +538,7 @@ fn align_all_undo_974_08_stale_projection_after_operation_and_after_undo_is_reje
         app.install_prepared_page_edits(initial);
         let before_write = prepared(&app);
         let sender = delayed_projection(&mut app);
-        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done { pages: 1 });
         match_pending_projection_revision(&mut app);
         assert!(!crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(before_write.stamp));
         assert!(
@@ -584,7 +608,7 @@ fn align_all_undo_974_09_unprepared_search_snapshot_roundtrips_store_rows() {
         assert!(app.snapshot.is_some());
         assert!(app.adjustment_page_params.is_empty());
         assert!(app.page_edit_snapshot.is_none());
-        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done { pages: 2 });
         assert_unique_key_changes(&app, 2);
         app.apply_meta_undo();
         assert_eq!(app.effective_params(0), &params(5.0));
@@ -615,7 +639,7 @@ fn align_all_undo_974_10_reordered_other_context_undo_redo_publishes_same_keys()
             owner.adjustment_page_params.insert(0, params(9.0));
             owner.adjustment_page_params.insert(1, params(5.0));
         });
-        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done { pages: 2 });
         // Inspect the published bundle before Undo and without mount-time
         // reconciliation being able to supply the missing operation update.
         app.with_viewer_context_state(sibling, |owner| {
@@ -673,7 +697,7 @@ fn align_all_undo_974_11_sidecar_set_remove_and_undo_restore() {
         app.set_page_params(0, params(5.0));
         app.set_page_params(1, params(9.0));
         app.adjustment_page_params.clear();
-        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::Done { pages: 2 });
         for idx in 0..2 {
             assert_eq!(
                 sidecar_adjust(&app, idx),
@@ -807,5 +831,162 @@ fn align_all_undo_974_external_target_refusal_records_mounted_memory_before_and_
         app.apply_meta_undo();
         assert_eq!(app.adjustment_page_params.get(&0), Some(&params(5.0)));
         assert_eq!(stored(&app, 0), Some(params(5.0)));
+    }
+}
+
+// adjust-records §8 tests 11/13.
+#[test]
+fn adjust_records953_11_align_counts_durable_rows_and_empty_targets() {
+    let mut app = pages(2);
+    assert_eq!(
+        run(&mut app, Operation::Clear),
+        AlignAllOutcome::Done { pages: 0 }
+    );
+    assert_eq!(
+        app.fs_feedback_toast.as_ref().unwrap().0,
+        "個別設定のある画像はありません"
+    );
+    seed_store(&app, 1, &params(9.0));
+    assert!(app.adjustment_page_params.is_empty());
+    assert_eq!(
+        run(&mut app, Operation::Clear),
+        AlignAllOutcome::Done { pages: 1 }
+    );
+    assert_eq!(
+        app.fs_feedback_toast.as_ref().unwrap().0,
+        "全画像を標準に揃えました（1 枚の個別設定を解除）"
+    );
+    assert_eq!(
+        run(&mut app, Operation::Apply),
+        AlignAllOutcome::Done { pages: 2 }
+    );
+    assert_eq!(
+        app.fs_feedback_toast.as_ref().unwrap().0,
+        "全画像をこのページに揃える（2 枚）"
+    );
+    // Identical SETs still write two rows; count is independent of Undo differences.
+    assert_eq!(
+        run(&mut app, Operation::Apply),
+        AlignAllOutcome::Done { pages: 2 }
+    );
+    app.items.clear();
+    for operation in [Operation::Clear, Operation::Apply] {
+        assert_eq!(run(&mut app, operation), AlignAllOutcome::NothingToDo);
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "揃える画像がありません"
+        );
+    }
+}
+
+#[test]
+fn adjust_records953_13_mixed_standards_ignore_list_order_and_roundtrip() {
+    for reversed in [false, true] {
+        for operation in [Operation::Clear, Operation::Apply] {
+            let mut app = pages(3);
+            let root = app.tmp.path().join("books");
+            let book = crate::books::book_folder(&root, "MixedBook");
+            let favorite_folder = app.tmp.path().join("favorite");
+            std::fs::create_dir_all(&book).unwrap();
+            std::fs::create_dir_all(&favorite_folder).unwrap();
+            app.settings.book_root = Some(root);
+            app.items[1] = GridItem::Image(book.join("1.jpg"));
+            app.items[2] = GridItem::Image(favorite_folder.join("2.jpg"));
+            let favorite = crate::settings::FavoriteEntry::new("mixed".into(), favorite_folder);
+            let favorite_id = favorite.id;
+            app.settings.favorites.push(favorite);
+            let mut global = params(20.0);
+            global.upscale_model = Some("auto".into());
+            app.settings.global_preset = global.clone();
+            app.adjustment_favorite_params
+                .insert(favorite_id, params(40.0));
+            if reversed {
+                app.items.reverse();
+            }
+            let book_idx = 1;
+            let global_idx = if reversed { 2 } else { 0 };
+            let favorite_idx = if reversed { 0 } else { 2 };
+            for idx in 0..3 {
+                // AI equals only the global standard. Clearing must preserve its job
+                // and cancel the book/favorite jobs, whichever page is first.
+                let before = if matches!(operation, Operation::Clear) {
+                    global.clone()
+                } else {
+                    params(5.0)
+                };
+                app.set_page_params(idx, before);
+                let (_, rx) = mpsc::channel();
+                app.ai_upscale_pending
+                    .insert((idx, 0), (Arc::new(AtomicBool::new(false)), rx));
+            }
+            app.meta_undo.clear();
+            let cancels: Vec<_> = (0..3)
+                .map(|idx| app.ai_upscale_pending[&(idx, 0)].0.clone())
+                .collect();
+            let result = app.capture_adjust_full("mixed".into(), |app| match operation {
+                Operation::Clear => app.clear_all_page_params(),
+                Operation::Apply => app.apply_params_to_all_pages(global.clone()),
+            });
+            let expected_count = if matches!(operation, Operation::Clear) {
+                2
+            } else {
+                3
+            };
+            // set_page_params already folds the global page into its standard.
+            assert_eq!(
+                result.outcome,
+                AlignAllOutcome::Done {
+                    pages: expected_count
+                }
+            );
+            match operation {
+                Operation::Clear => {
+                    assert_eq!(app.effective_params(global_idx), &global);
+                    assert_eq!(app.effective_params(book_idx), &AdjustParams::default());
+                    assert_eq!(app.effective_params(favorite_idx), &params(40.0));
+                    assert!(!cancels[global_idx].load(std::sync::atomic::Ordering::Relaxed));
+                    assert!(cancels[book_idx].load(std::sync::atomic::Ordering::Relaxed));
+                    assert!(cancels[favorite_idx].load(std::sync::atomic::Ordering::Relaxed));
+                }
+                Operation::Apply => {
+                    for idx in 0..3 {
+                        assert_eq!(app.effective_params(idx), &global);
+                    }
+                    assert!(
+                        cancels
+                            .iter()
+                            .all(|cancel| cancel.load(std::sync::atomic::Ordering::Relaxed))
+                    );
+                }
+            }
+            assert_eq!(stored(&app, global_idx), None);
+            assert_eq!(sidecar_adjust(&app, global_idx), None);
+            for idx in [book_idx, favorite_idx] {
+                let expected = matches!(operation, Operation::Apply).then_some(global.clone());
+                assert_eq!(stored(&app, idx), expected);
+                assert_eq!(sidecar_adjust(&app, idx), expected);
+            }
+            if matches!(operation, Operation::Clear) {
+                assert_unique_key_changes(&app, 2);
+                app.apply_meta_undo();
+                for idx in 0..3 {
+                    assert_eq!(app.effective_params(idx), &global);
+                }
+                app.apply_meta_redo();
+                assert_eq!(app.effective_params(book_idx), &AdjustParams::default());
+                assert_eq!(app.effective_params(favorite_idx), &params(40.0));
+            } else {
+                assert_unique_key_changes(&app, 3);
+                app.apply_meta_undo();
+                for idx in 0..3 {
+                    assert_eq!(app.effective_params(idx), &params(5.0));
+                }
+                app.apply_meta_redo();
+                for idx in 0..3 {
+                    assert_eq!(app.effective_params(idx), &global);
+                }
+                assert_eq!(stored(&app, global_idx), None);
+            }
+        }
     }
 }

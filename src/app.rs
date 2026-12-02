@@ -13776,6 +13776,13 @@ pub(crate) enum AdjustmentStandardScope {
     Global,
 }
 
+/// 現在地の標準。本のページの無補正には書き込めない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdjustmentStandard {
+    Writable(AdjustmentStandardScope),
+    BookPageFixed,
+}
+
 /// 標準スコープのスライダードラッグ中に保持するスナップショット。
 ///
 /// ページ個別用の [`AdjustmentDragSession`] と分離し、既存のページ永続化経路を
@@ -13816,10 +13823,11 @@ pub(crate) enum EditStoreOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AlignAllOutcome {
-    Done,
+    Done { pages: usize },
     Unreadable,
     PersistFailed,
-    NotWritten,
+    NothingToDo,
+    Refused,
 }
 
 /// The transaction owns before/after values, including keys absent from the
@@ -98641,7 +98649,7 @@ impl App {
         }
     }
 
-    fn book_page_default_adjust_params() -> &'static crate::adjustment::AdjustParams {
+    pub(crate) fn book_page_default_adjust_params() -> &'static crate::adjustment::AdjustParams {
         static DEFAULT: std::sync::OnceLock<crate::adjustment::AdjustParams> =
             std::sync::OnceLock::new();
         DEFAULT.get_or_init(crate::adjustment::AdjustParams::default)
@@ -98681,10 +98689,15 @@ impl App {
 
     /// 補正パネルと標準向けショートカットが共有する、現在地の標準書き込み先。
     /// 最寄りのお気に入りが OFF ならそこで行を作らず、外側の ON 標準か共通標準へ透過する。
-    pub(crate) fn adjustment_standard_scope_for_idx(&self, idx: usize) -> AdjustmentStandardScope {
-        self.active_favorite_default_id_for_idx(idx)
-            .map(AdjustmentStandardScope::Favorite)
-            .unwrap_or(AdjustmentStandardScope::Global)
+    pub(crate) fn adjustment_standard_for_idx(&self, idx: usize) -> AdjustmentStandard {
+        if self.idx_is_compiled_book_page(idx) {
+            return AdjustmentStandard::BookPageFixed;
+        }
+        AdjustmentStandard::Writable(
+            self.active_favorite_default_id_for_idx(idx)
+                .map(AdjustmentStandardScope::Favorite)
+                .unwrap_or(AdjustmentStandardScope::Global),
+        )
     }
 
     /// 指定行を取り除いた後に有効になるお気に入り標準を解決する内部版。
@@ -98777,10 +98790,13 @@ impl App {
             })
     }
 
-    pub(crate) fn adjustment_standard_scope_for_target(
+    pub(crate) fn adjustment_standard_for_target(
         &self,
         target: &PageAdjustmentTarget,
-    ) -> AdjustmentStandardScope {
+    ) -> AdjustmentStandard {
+        if target.compiled_book {
+            return AdjustmentStandard::BookPageFixed;
+        }
         let favorite = target.location_path.as_deref().and_then(|path| {
             crate::final_composite::active_favorite_default_id_for_path(
                 path,
@@ -98789,26 +98805,18 @@ impl App {
                 |id| self.adjustment_favorite_params.contains_key(&id),
             )
         });
-        favorite
-            .map(AdjustmentStandardScope::Favorite)
-            .unwrap_or(AdjustmentStandardScope::Global)
+        AdjustmentStandard::Writable(
+            favorite
+                .map(AdjustmentStandardScope::Favorite)
+                .unwrap_or(AdjustmentStandardScope::Global),
+        )
     }
 
     pub(crate) fn adjustment_standard_params_for_target(
         &self,
         target: &PageAdjustmentTarget,
     ) -> crate::adjustment::AdjustParams {
-        if target.compiled_book {
-            return Self::book_page_default_adjust_params().clone();
-        }
-        match self.adjustment_standard_scope_for_target(target) {
-            AdjustmentStandardScope::Favorite(id) => self
-                .adjustment_favorite_params
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| self.settings.global_preset.clone()),
-            AdjustmentStandardScope::Global => self.settings.global_preset.clone(),
-        }
+        self.adjustment_standard_params(self.adjustment_standard_for_target(target))
     }
 
     pub(crate) fn effective_params_for_target(
@@ -98823,20 +98831,7 @@ impl App {
         &self,
         target: &PageAdjustmentTarget,
     ) -> String {
-        if target.compiled_book {
-            return "標準（本の無補正）".to_string();
-        }
-        match self.adjustment_standard_scope_for_target(target) {
-            AdjustmentStandardScope::Favorite(id) => {
-                let name = self
-                    .settings
-                    .favorite_by_id(id)
-                    .map(|favorite| crate::ui_helpers::truncate_name(&favorite.name, 7))
-                    .unwrap_or_default();
-                format!("標準（お気に入り「{name}」）")
-            }
-            AdjustmentStandardScope::Global => "標準（共通）".to_string(),
-        }
+        self.adjustment_standard_label(self.adjustment_standard_for_target(target))
     }
 
     /// page key を正本に個別パラメータを書き込む。idx は mounted 表示状態の反映にだけ使う。
@@ -98968,71 +98963,23 @@ impl App {
         (indices, keys)
     }
 
-    /// 画像系グリッドアイテムをサイドカーフォルダでグループ化した (folder, Vec<rel_key>) を返す。
-    /// 一括書き込み系 (apply/clear all) で folder 単位に sidecar を更新するために使う。
-    fn collect_image_sidecar_coords(
-        &self,
-    ) -> std::collections::HashMap<std::path::PathBuf, Vec<String>> {
-        let mut map: std::collections::HashMap<std::path::PathBuf, Vec<String>> =
-            std::collections::HashMap::new();
-        for idx in 0..self.items.len() {
-            if !self.smart_folder_rule_qualifies_index(idx) {
-                continue;
-            }
-            match self.items.get(idx) {
-                Some(GridItem::Image(_))
-                | Some(GridItem::ZipImage { .. })
-                | Some(GridItem::PdfPage { .. }) => {
-                    if let (Some(folder), Some(rel)) =
-                        (self.sidecar_folder(idx), self.sidecar_relative_key(idx))
-                    {
-                        map.entry(folder).or_default().push(rel);
-                    }
-                }
-                _ => {}
-            }
-        }
-        map
-    }
-
     /// 現在の一覧 (フォルダ/ZIP/PDF) の全画像ページに同じパラメータを適用する。
     /// `params` がこの一覧の「ページ個別を除いた有効標準」(お気に入り標準 or global_preset) と
-    /// 等価なら個別設定は削除され、全画像がその標準に戻る。
+    /// 等価なページは個別設定を削除し、違うページには個別設定を書く。
     /// 書換の前後で AI 設定 (upscale/denoise) が変わったページは ai_upscale_cache /
     /// failed / pending もクリアして、次フレームで再実行されるようにする。
     pub(crate) fn apply_params_to_all_pages(
         &mut self,
         params: crate::adjustment::AdjustParams,
     ) -> AlignAllResult {
-        // Per-page standards belong to stage 2; retain the released rule.
         let (indices, keys) = self.collect_image_page_keys();
-        let matches_default = indices
-            .first()
-            .map(|&idx| params == *self.effective_default_for_idx(idx))
-            .unwrap_or_else(|| params == self.settings.global_preset);
-        let document = (!matches_default).then_some(params.clone());
-        self.align_all_page_params(
-            indices,
-            keys,
-            document,
-            params,
-            "apply",
-            if matches_default {
-                "補正の一括解除"
-            } else {
-                "補正の一括適用"
-            },
-        )
+        self.align_all_page_params(indices, keys, Some(params), "apply", "補正の一括適用")
     }
 
-    /// 現在の一覧の全画像ページから個別設定を削除する (= 全画像を標準設定に戻す)。
+    /// 現在の一覧の全画像ページから個別設定を削除する。
     pub(crate) fn clear_all_page_params(&mut self) -> AlignAllResult {
         let (indices, keys) = self.collect_image_page_keys();
-        let default_params = indices
-            .first()
-            .map(|&idx| self.effective_default_for_idx(idx).clone())
-            .unwrap_or_else(|| self.settings.global_preset.clone());
-        self.align_all_page_params(indices, keys, None, default_params, "clear", "補正の全解除")
+        self.align_all_page_params(indices, keys, None, "clear", "補正の全解除")
     }
 
     /// Plan keys, commit once, then update runtime. Unreadable originals must
@@ -99041,17 +98988,20 @@ impl App {
         &mut self,
         indices: Vec<usize>,
         keys: Vec<String>,
-        document: Option<crate::adjustment::AdjustParams>,
-        new_effective: crate::adjustment::AdjustParams,
+        params: Option<crate::adjustment::AdjustParams>,
         operation: &'static str,
         what: &'static str,
     ) -> AlignAllResult {
         let mut result = AlignAllResult {
-            outcome: AlignAllOutcome::NotWritten,
+            outcome: AlignAllOutcome::NothingToDo,
             store_changes: crate::undo_ops::AdjustmentStoreChanges::default(),
             operation,
         };
-        if keys.is_empty() || !self.admit_book_append_followup_mutation() {
+        if keys.is_empty() {
+            return result;
+        }
+        if !self.admit_book_append_followup_mutation() {
+            result.outcome = AlignAllOutcome::Refused;
             return result;
         }
         // Resolve restore coordinates only for changed values after commit.
@@ -99063,15 +99013,28 @@ impl App {
                 first_indices.entry(key.clone())
             {
                 entry.insert(idx);
-                writes.push((key.clone(), document.clone()));
+                let document = params
+                    .as_ref()
+                    .filter(|params| *params != self.effective_default_for_idx(idx))
+                    .cloned();
+                writes.push((key.clone(), document));
             }
         }
         let ai_changed_indices: Vec<_> = indices
             .iter()
             .copied()
-            .filter(|idx| !self.effective_params(*idx).ai_settings_eq(&new_effective))
+            .filter(|idx| {
+                !self.effective_params(*idx).ai_settings_eq(
+                    params
+                        .as_ref()
+                        .unwrap_or_else(|| self.effective_default_for_idx(*idx)),
+                )
+            })
             .collect();
-        let sidecar_coords = self.collect_image_sidecar_coords();
+        let sidecar_coords: Vec<_> = indices
+            .iter()
+            .map(|&idx| (self.sidecar_folder(idx), self.sidecar_relative_key(idx)))
+            .collect();
         let db_started = crate::perf::is_enabled().then(std::time::Instant::now);
         let attempt = self
             .adjustment_db
@@ -99095,6 +99058,14 @@ impl App {
         }
         let persisted = match attempt {
             Some(Ok(changes)) => {
+                let pages = changes
+                    .iter()
+                    .filter(|change| {
+                        // SET counts rows written, DELETE counts rows actually removed.
+                        change.after.is_some() || change.before.is_some()
+                    })
+                    .count();
+                result.outcome = AlignAllOutcome::Done { pages };
                 result.store_changes.changes = changes
                     .into_iter()
                     .filter(|change| change.before != change.after)
@@ -99124,8 +99095,10 @@ impl App {
             None => EditStoreOutcome::Unavailable,
         };
         let committed = self.edit_store_write_succeeded(what, persisted);
-        for &idx in &indices {
-            match &document {
+        let documents: HashMap<_, _> = writes.into_iter().collect();
+        for ((&idx, key), (folder, rel)) in indices.iter().zip(&keys).zip(sidecar_coords) {
+            let document = &documents[key];
+            match document {
                 Some(params) => {
                     self.adjustment_page_params.insert(idx, params.clone());
                 }
@@ -99134,15 +99107,14 @@ impl App {
                 }
             }
             self.sync_prepared_page_edit_key_for_idx(idx);
-        }
-        Self::set_page_keys_presence(&mut self.adjusted_page_keys, &keys, document.is_some());
-        if committed {
-            for (folder, rels) in sidecar_coords {
-                if let Some(sc) = self.sidecar_mut(&folder) {
-                    match &document {
-                        Some(params) => sc.set_adjust_bulk(rels, params),
-                        None => sc.remove_adjust_bulk(rels),
-                    }
+            Self::set_page_key_presence(&mut self.adjusted_page_keys, key, document.is_some());
+            if committed
+                && let (Some(folder), Some(rel)) = (folder, rel)
+                && let Some(sc) = self.sidecar_mut(&folder)
+            {
+                match document {
+                    Some(params) => sc.set_adjust(&rel, params.clone()),
+                    None => sc.remove_adjust(&rel),
                 }
             }
         }
@@ -99153,20 +99125,29 @@ impl App {
             smart_folder::SmartFolderMetadataDependency::Edits,
         );
         if committed {
-            self.publish_accepted_adjustment_page_edits(&writes.into_iter().collect());
+            self.publish_accepted_adjustment_page_edits(&documents);
         }
-        result.outcome = if committed {
-            AlignAllOutcome::Done
-        } else {
-            AlignAllOutcome::PersistFailed
-        };
+        if !committed {
+            result.outcome = AlignAllOutcome::PersistFailed;
+        }
         result
     }
 
     pub(crate) fn show_align_all_completion(&mut self, outcome: AlignAllOutcome, message: &str) {
-        if outcome == AlignAllOutcome::Done {
-            self.show_feedback_toast(message.to_string());
-        }
+        let toast = match outcome {
+            AlignAllOutcome::Done { pages: 0 } if message == "全画像を標準に揃える" => {
+                "個別設定のある画像はありません".to_owned()
+            }
+            AlignAllOutcome::Done { pages } if message == "全画像を標準に揃える" => {
+                format!("全画像を標準に揃えました（{pages} 枚の個別設定を解除）")
+            }
+            AlignAllOutcome::Done { pages } => format!("{message}（{pages} 枚）"),
+            AlignAllOutcome::NothingToDo => "揃える画像がありません".to_owned(),
+            AlignAllOutcome::Refused
+            | AlignAllOutcome::PersistFailed
+            | AlignAllOutcome::Unreadable => return,
+        };
+        self.show_feedback_toast(toast);
     }
 
     /// 個別設定を持たない画像ページと、その変更前の実効標準を記録する。

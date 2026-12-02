@@ -613,12 +613,14 @@ fn spread_shortcut_13_toast_formatter_covers_scopes_creation_and_noop() {
                     page: pages[0],
                     scope: left,
                     changed: false,
+                    book_page: false,
                     created_override: false,
                 },
                 ShortcutAdjustPageOutcome {
                     page: pages[1],
                     scope: right,
                     changed: false,
+                    book_page: false,
                     created_override: created,
                 },
             ],
@@ -633,7 +635,7 @@ fn spread_shortcut_13_toast_formatter_covers_scopes_creation_and_noop() {
 }
 
 #[test]
-fn spread_shortcut_14_book_pages_edit_both_but_standard_keys_keep_panel_target() {
+fn spread_shortcut_14_book_pages_edit_both_but_standard_keys_refuse_anchor() {
     let ctx = egui::Context::default();
     let mut app = spread_app(&ctx);
     let root = app.tmp.path().join("books");
@@ -647,20 +649,24 @@ fn spread_shortcut_14_book_pages_edit_both_but_standard_keys_keep_panel_target()
     assert!(app.adjustment_page_params.contains_key(&0));
     assert!(app.adjustment_page_params.contains_key(&1));
     assert_eq!(app.settings.global_preset.upscale_model, None);
+    assert!(toast(&app).contains("（見開きの 2 ページ"));
+    assert!(toast(&app).contains("（本のページは個別に設定）"));
     slot(&mut app, params(31.0, None));
     app.adjust_spread_target = Some(AdjustSpreadTarget::Right);
-    send_action(&mut app, &ctx, KeyAction::FsAdjustSlotDefault1);
-    assert!(app.adjustment_page_params.contains_key(&0));
-    assert!(!app.adjustment_page_params.contains_key(&1));
-    assert_eq!(app.settings.global_preset.brightness, 31.0);
     let before = app.adjustment_page_params.clone();
-    send_action(
-        &mut app,
-        &ctx,
+    let standard = app.settings.global_preset.clone();
+    let undo_len = app.meta_undo.undo_len();
+    for action in [
+        KeyAction::FsAdjustSlotDefault1,
         KeyAction::FsAdjustCopyGlobalDefaultToFavorite,
-    );
-    assert_eq!(app.adjustment_page_params, before);
-    assert_eq!(toast(&app), "[共通の標準を選択中です]");
+    ] {
+        send_action(&mut app, &ctx, action);
+        assert_eq!(app.adjustment_page_params, before);
+        assert_eq!(app.settings.global_preset, standard);
+        assert_eq!(app.meta_undo.undo_len(), undo_len);
+        assert_eq!(toast(&app), "[本のページの標準は無補正で固定です]");
+    }
+    // A writable partner and a different panel selection cannot redirect the anchor.
     app.items[1] = GridItem::Image("c:/partner/page.png".into());
     app.viewer_navigation_caches.invalidate();
     let id = favorite(&mut app, "選択側", "c:/partner", params(19.0, None));
@@ -669,8 +675,9 @@ fn spread_shortcut_14_book_pages_edit_both_but_standard_keys_keep_panel_target()
         &ctx,
         KeyAction::FsAdjustCopyGlobalDefaultToFavorite,
     );
-    assert_eq!(app.adjustment_favorite_params[&id].brightness, 31.0);
-    assert!(toast(&app).contains("選択側"));
+    assert_eq!(app.adjustment_favorite_params[&id].brightness, 19.0);
+    assert_eq!(app.meta_undo.undo_len(), undo_len);
+    assert_eq!(toast(&app), "[本のページの標準は無補正で固定です]");
 }
 
 #[test]
@@ -1046,4 +1053,72 @@ fn spread_shortcut_13b_size_limit_warning_checks_partner_and_labels_its_side() {
     let text = toast(&app);
     assert!(text.contains("\n右: "), "{text}");
     assert!(!text.contains("\n左: "), "{text}");
+}
+
+// §1.958 §8 tests 5/6: actual KeyAction routes, including the mixed spread.
+#[test]
+fn adjust_records953_05_standard_slot_excludes_book_partner() {
+    let ctx = egui::Context::default();
+    let mut app = spread_app(&ctx);
+    let root = app.tmp.path().join("books");
+    let folder = crate::books::book_folder(&root, "PartnerBook");
+    std::fs::create_dir_all(&folder).unwrap();
+    app.settings.book_root = Some(root);
+    app.items[1] = GridItem::Image(folder.join("1.png"));
+    app.viewer_navigation_caches.invalidate();
+    app.set_page_params(0, params(14.0, None));
+    app.set_page_params(1, params(24.0, None));
+    let book_before = app.effective_params(1).clone();
+    slot(&mut app, params(31.0, None));
+    send_action(&mut app, &ctx, KeyAction::FsAdjustSlotDefault1);
+    assert_eq!(app.settings.global_preset.brightness, 31.0);
+    assert!(!app.adjustment_page_params.contains_key(&0));
+    assert_eq!(app.effective_params(1), &book_before);
+    assert!(!toast(&app).contains("本のページは個別に設定"));
+    app.apply_meta_undo();
+    assert_eq!(app.effective_params(0).brightness, 14.0);
+    assert_eq!(app.effective_params(1), &book_before);
+    let id = favorite(&mut app, "基準", "c:/page-turn", params(19.0, None));
+    app.settings.global_preset = params(7.0, None);
+    send_action(
+        &mut app,
+        &ctx,
+        KeyAction::FsAdjustCopyGlobalDefaultToFavorite,
+    );
+    assert_eq!(app.adjustment_favorite_params[&id].brightness, 7.0);
+    assert_eq!(app.effective_params(1), &book_before);
+}
+
+#[test]
+fn adjust_records953_06_slot_and_value_note_only_for_changed_book_pages() {
+    let ctx = egui::Context::default();
+    let mut app = spread_app(&ctx);
+    let root = app.tmp.path().join("books");
+    let folder = crate::books::book_folder(&root, "ValueBook");
+    std::fs::create_dir_all(&folder).unwrap();
+    app.settings.book_root = Some(root);
+    for idx in 0..2 {
+        app.items[idx] = GridItem::Image(folder.join(format!("{idx}.png")));
+    }
+    app.viewer_navigation_caches.invalidate();
+    slot(&mut app, params(31.0, None));
+    send_action(&mut app, &ctx, KeyAction::FsAdjustSlot1);
+    assert!(toast(&app).ends_with("（見開きの 2 ページ）（本のページは個別に設定）]"));
+    assert_eq!(app.effective_params(0).brightness, 31.0);
+    assert_eq!(app.effective_params(1).brightness, 31.0);
+    send_action(&mut app, &ctx, KeyAction::FsAdjustSlot1);
+    assert!(!toast(&app).contains("本のページは個別に設定"));
+    let outcome = app.apply_adjust_shortcut_edit(0, "same value".into(), |_| {});
+    assert!(
+        !outcome
+            .toast(ShortcutAdjustToast::Value, |_| "[same]".into())
+            .contains("本のページは個別に設定")
+    );
+    send_action(&mut app, &ctx, KeyAction::FsClearAdjust);
+    assert!(!toast(&app).contains("本のページは個別に設定"));
+    app.items[0] = GridItem::Image("c:/normal/0.png".into());
+    app.items[1] = GridItem::Image("c:/normal/1.png".into());
+    app.viewer_navigation_caches.invalidate();
+    send_action(&mut app, &ctx, KeyAction::FsAdjustSlot1);
+    assert!(!toast(&app).contains("本のページは個別に設定"));
 }
