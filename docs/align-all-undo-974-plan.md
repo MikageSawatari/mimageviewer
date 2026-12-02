@@ -1,6 +1,6 @@
 # §1.974 「全画像を揃える」で、DB にだけある個別設定も Undo に記録する — 設計
 
-状態: 設計 (2026-12-02、ClaudeCode Opus 5.5 / high)。v5.12.0 向け。独立レビュー 1 回目 (`c356ba569`) は REJECT (P1×1・P2×4・P3×1)。§8 のとおり直した。
+状態: 設計 (2026-12-02、ClaudeCode Opus 5.5 / high)。v5.12.0 向け。独立レビュー (GPT-6.1 Sol / xhigh): 1 回目 `c356ba569` REJECT (P1×1・P2×4・P3×1)、2 回目 `f68b1b1e4` REJECT (P2×2・P3×1)、**3 回目 `c32400a7e` で ACCEPT**。実装は §1.967 の master 取り込みの後。
 利用者の決定 (2026-12-02、統括経由): **案 B** = 今の操作はすべて残し、消す (書き換える) 前の行を Undo に記録する。段階 2
 ([adjust-records-953-plan.md](adjust-records-953-plan.md) §2・§3) とは別の設計にする。
 バックログ: [next-release-backlog.md](next-release-backlog.md) §1.974。
