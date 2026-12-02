@@ -447,7 +447,7 @@ impl App {
         self.cancel_unresolved_open("explicit_main_open");
         if let Some(request_id) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .map(crate::bookmark_browser::PendingBookmarkOpen::request_id)
         {
             self.cancel_bookmark_open_request(request_id, "explicit_main_open");
@@ -801,7 +801,7 @@ impl App {
                     if let Some(watch) = pending.diagnostic.as_ref().and_then(|trace| trace.watch) {
                         watch.suspend();
                     }
-                    held_resolve_for_activation_admission = Some(Box::new(pending));
+                    held_resolve_for_activation_admission = Some(pending);
                 }
             } else {
                 crate::logger::log(format!(
@@ -809,14 +809,14 @@ impl App {
                     pending.owner.perf_tag(),
                     pending.requested.display()
                 ));
-                self.finish_replaced_startup_open_pending(pending, "resolver_replaced");
+                self.finish_replaced_startup_open_pending(*pending, "resolver_replaced");
             }
         }
 
         let bookmark = matches!(owner, StartupOpenPathOwner::Bookmark(_))
             .then(|| {
                 self.bookmark_open_pending
-                    .as_ref()
+                    .as_deref()
                     .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)
                     .map(|pending| pending.bookmark.clone())
             })
@@ -1043,7 +1043,7 @@ impl App {
                 self.finish_replaced_startup_open_pending(*previous, "resolver_replaced");
             }
         } else {
-            self.startup_open_path_resolve_pending = Some(pending);
+            self.startup_open_path_resolve_pending = Some(Box::new(pending));
         }
     }
 
@@ -1144,7 +1144,7 @@ impl App {
                     pending.owner.perf_tag(),
                     pending.requested.display()
                 ));
-                self.fail_startup_resolver(pending, "resolve_disconnected");
+                self.fail_startup_resolver(*pending, "resolve_disconnected");
                 ctx.request_repaint();
             }
         }
@@ -1160,11 +1160,14 @@ impl App {
         };
         if !unresolved_open_owner_is_main(&pending.owner)
             || !self.main_folder_history_available()
-            || !self.bookmark_open_pending.as_ref().is_some_and(|current| {
-                current
-                    .media()
-                    .is_some_and(|media| media.request_id == owner.request_id)
-            })
+            || !self
+                .bookmark_open_pending
+                .as_deref()
+                .is_some_and(|current| {
+                    current
+                        .media()
+                        .is_some_and(|media| media.request_id == owner.request_id)
+                })
         {
             return;
         }
@@ -1236,7 +1239,7 @@ impl App {
                     "startup open: scan continuation spawn failed: {error}"
                 ));
                 let pending = self.startup_open_path_resolve_pending.take().unwrap();
-                self.fail_startup_resolver(pending, "scan_spawn_failed");
+                self.fail_startup_resolver(*pending, "scan_spawn_failed");
             }
         }
     }
@@ -1477,7 +1480,7 @@ impl App {
             held.requested.display()
         ));
         debug_assert!(self.startup_open_path_resolve_pending.is_none());
-        self.startup_open_path_resolve_pending = Some(*held);
+        self.startup_open_path_resolve_pending = Some(held);
     }
 
     fn defer_current_bookmark_open_timeout_by(&mut self, duration: std::time::Duration) {
@@ -1502,7 +1505,7 @@ impl App {
             let _ = self.with_viewer_context(context, |app| {
                 if app
                     .bookmark_open_pending
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(|p| p.request_id() == owner.request_id)
                 {
                     app.defer_current_bookmark_open_timeout_by(duration);
@@ -1521,7 +1524,7 @@ impl App {
             .filter(|held| unresolved_open_owner_is_main(&held.owner))
             .filter(|held| {
                 matches!(&held.owner, StartupOpenPathOwner::Bookmark(owner)
-                    if self.bookmark_open_pending.as_ref()
+                    if self.bookmark_open_pending.as_deref()
                         .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
                         .is_some_and(|pending| pending.request_id == owner.request_id))
             })
@@ -1538,7 +1541,7 @@ impl App {
         duration: std::time::Duration,
         now: std::time::Instant,
     ) {
-        let Some(pending) = self.bookmark_open_pending.as_mut() else {
+        let Some(pending) = self.bookmark_open_pending.as_deref_mut() else {
             return;
         };
         match pending {
@@ -1590,7 +1593,7 @@ impl App {
                 Some(StartupOpenPathOwner::Activation(request))
             }
             StartupOpenPathSource::Bookmark => {
-                let request_id = self.bookmark_open_pending.as_ref()?.request_id();
+                let request_id = self.bookmark_open_pending.as_deref()?.request_id();
                 let target = self.bookmark_view_target()?.clone();
                 Some(StartupOpenPathOwner::Bookmark(
                     crate::bookmark_browser::BookmarkOpenRequestOwner {
@@ -1648,7 +1651,7 @@ impl App {
         #[cfg(not(windows))]
         {
             self.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|pending| pending.request_id() == owner.request_id)
                 && self.bookmark_view_target() == Some(&owner.target)
         }
@@ -1663,7 +1666,7 @@ impl App {
         }
         let Some(pending) = self
             .bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book_mut)
         else {
             return false;
@@ -1721,7 +1724,7 @@ impl App {
         if self.startup_open_path.is_some() {
             return true;
         }
-        let mut pending = self.startup_open_path_resolve_pending.as_ref();
+        let mut pending = self.startup_open_path_resolve_pending.as_deref();
         while let Some(request) = pending {
             if unresolved_open_owner_is_main(&request.owner) {
                 return true;
@@ -1745,12 +1748,12 @@ impl App {
 
     fn retire_unresolved_main_open_pending(
         &mut self,
-        mut pending: StartupOpenPathResolvePending,
-    ) -> Option<StartupOpenPathResolvePending> {
+        mut pending: Box<StartupOpenPathResolvePending>,
+    ) -> Option<Box<StartupOpenPathResolvePending>> {
         let held = pending.held_resolve_for_activation_admission.take();
-        let held = held.and_then(|held| self.retire_unresolved_main_open_pending(*held));
+        let held = held.and_then(|held| self.retire_unresolved_main_open_pending(held));
         if !unresolved_open_owner_is_main(&pending.owner) {
-            pending.held_resolve_for_activation_admission = held.map(Box::new);
+            pending.held_resolve_for_activation_admission = held;
             return Some(pending);
         }
         // Detach the held chain before finishing this owner: replacement of main cannot
@@ -1761,7 +1764,7 @@ impl App {
             pending.owner.perf_tag(),
             pending.requested.display()
         ));
-        self.finish_replaced_startup_open_pending(pending, "normal_navigation");
+        self.finish_replaced_startup_open_pending(*pending, "normal_navigation");
         held
     }
 
@@ -1771,7 +1774,7 @@ impl App {
         }
         // The worker result is stale after Remote acquires, but the explicit command line
         // target must remain pending until Local owns the viewer again.
-        let mut held = self.startup_open_path_resolve_pending.as_ref();
+        let mut held = self.startup_open_path_resolve_pending.as_deref();
         while let Some(pending) = held {
             if matches!(pending.input_kind, StartupResolveInputKind::Explicit(_))
                 && let StartupOpenPathOwner::InitialStartup(request) = &pending.owner
@@ -1795,7 +1798,7 @@ impl App {
             pending.owner.perf_tag(),
             pending.requested.display()
         ));
-        self.finish_replaced_startup_open_pending(pending, reason);
+        self.finish_replaced_startup_open_pending(*pending, reason);
     }
 
     /// A main surface switch owns only its mounted bookmark request, never a reader lease.
@@ -1816,7 +1819,7 @@ impl App {
             // reselect keeps that reader and its return target, just like sidecar hydration.
             _ => self
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)
                 .filter(|pending| {
                     matches!(
@@ -1837,7 +1840,7 @@ impl App {
     pub(crate) fn cancel_conflicting_bookmark_open_for_navigation(&mut self, path: &Path) {
         let Some(request_id) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .map(crate::bookmark_browser::PendingBookmarkOpen::request_id)
         else {
             return;
@@ -1979,7 +1982,7 @@ impl App {
         let archive_matches = self.cancel_archive_convert_for_bookmark_request(request_id);
         let pending_matches = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .is_some_and(|pending| pending.request_id() == request_id);
         let owned = resolver_matches
             || held_resolver_matches
@@ -2167,7 +2170,7 @@ impl App {
         {
             if self
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
                 .is_some()
             {
@@ -2227,7 +2230,7 @@ impl App {
             && self.settings.effective_media_in_media_window()
             && self
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
                 .is_some()
             && matches!(
@@ -2272,7 +2275,7 @@ impl App {
             && !self.settings.detached_viewer_open_images_in_window
             && self
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)
                 .is_some()
             && !self.park_detached_media_before_fullfeature_bookmark_book_open(ctx)
@@ -2395,7 +2398,7 @@ impl App {
     ) -> DetachedBuild<ViewerContextDescriptor> {
         let Some(pending) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)
         else {
             return DetachedBuild::NotApplicable;
@@ -2465,7 +2468,7 @@ impl App {
     ) -> DetachedBuild<bool> {
         let Some(pending) = self
             .bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)
         else {
             return DetachedBuild::NotApplicable;
@@ -2497,7 +2500,14 @@ impl App {
         }
 
         let pending = match self.bookmark_open_pending.take() {
-            Some(crate::bookmark_browser::PendingBookmarkOpen::Book(pending)) => pending,
+            Some(pending)
+                if matches!(
+                    *pending,
+                    crate::bookmark_browser::PendingBookmarkOpen::Book(_)
+                ) =>
+            {
+                pending
+            }
             other => {
                 self.bookmark_open_pending = other;
                 return DetachedBuild::NotApplicable;
@@ -2506,8 +2516,7 @@ impl App {
         let base_placement = self.active_detached_viewer_current_placement();
         let had_active_detached = self.active_detached_context_exists();
         if !self.park_and_close_current_active_detached_viewer(ctx) {
-            self.bookmark_open_pending =
-                Some(crate::bookmark_browser::PendingBookmarkOpen::Book(pending));
+            self.bookmark_open_pending = Some(pending);
             return DetachedBuild::Built(false);
         }
         let placement_seed = had_active_detached
@@ -2566,35 +2575,33 @@ impl App {
         openable: PathBuf,
         select_requested_file: bool,
     ) -> bool {
-        let Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending)) =
-            self.bookmark_open_pending.take()
+        let Some(pending) = self.bookmark_open_pending.take() else {
+            return false;
+        };
+        let crate::bookmark_browser::PendingBookmarkOpen::Media(media_pending) = pending.as_ref()
         else {
             return false;
         };
         let Some(target) = self.bookmark_view_target().cloned() else {
-            self.bookmark_open_pending =
-                Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending));
+            self.bookmark_open_pending = Some(pending);
             return false;
         };
 
         // 同じ media window が既に生きている場合は、コンテキストを作り直さず seek だけ
         // 新しいブックマークへ差し替える。帰還相関は main に残さない。
-        if self.raise_active_detached_media_for_grid_open(ctx, &pending.path) {
+        if self.raise_active_detached_media_for_grid_open(ctx, &media_pending.path) {
             let Some(id) = self.active_viewer_context_id() else {
-                self.bookmark_open_pending =
-                    Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending));
+                self.bookmark_open_pending = Some(pending);
                 return false;
             };
             let mut request = Some((pending, target));
             if let Err(error) = self.with_viewer_context(id, |app| {
                 let (pending, target) = request.take().unwrap();
-                app.bookmark_open_pending =
-                    Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending));
+                app.bookmark_open_pending = Some(pending);
                 app.bookmark_view_state = Some(BookmarkViewState::Detached { target });
             }) {
                 if let Some((pending, _)) = request {
-                    self.bookmark_open_pending =
-                        Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending));
+                    self.bookmark_open_pending = Some(pending);
                 }
                 crate::logger::log(format!(
                     "[bookmark-open] retarget mount failed id={id:?} error={error:?}"
@@ -2612,8 +2619,7 @@ impl App {
         // 別の detached viewer があれば、通常の grid media open と同じ handoff seam で
         // park/close する。新しい boolean ownership state は作らず bundle 自体を所有境界にする。
         if !self.park_and_close_current_active_detached_viewer_for_media_handoff(ctx) {
-            self.bookmark_open_pending =
-                Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending));
+            self.bookmark_open_pending = Some(pending);
             return false;
         }
 
@@ -2633,8 +2639,7 @@ impl App {
             source,
             requested.to_path_buf(),
             |app, _window_id| {
-                app.bookmark_open_pending =
-                    Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending));
+                app.bookmark_open_pending = Some(pending);
                 app.bookmark_view_state = Some(BookmarkViewState::Detached { target });
 
                 let outcome = app.with_detached_viewer_main_history_suppressed(|app| {
@@ -2681,14 +2686,14 @@ impl App {
     }
 
     pub(crate) fn open_default_startup_target(&mut self) {
-        self.start_default_startup_input(self.settings.clone());
+        self.start_default_startup_input((*self.settings).clone());
     }
 
     pub(super) fn start_default_startup_input(&mut self, settings: crate::settings::Settings) {
         let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
         // This is a typed default input to the same resolver, never an explicit empty path.
         if let Some(pending) = self.startup_open_path_resolve_pending.take() {
-            self.finish_replaced_startup_open_pending(pending, "resolver_replaced");
+            self.finish_replaced_startup_open_pending(*pending, "resolver_replaced");
         }
         let requested = crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::new())
             .expect("an empty default placeholder cannot hold an EPUB lease");
@@ -2842,7 +2847,7 @@ impl App {
         self.page_identity_index = Default::default();
         let generation_id = self.snapshot_next_generation_id;
         self.snapshot_next_generation_id = generation_id.saturating_add(1);
-        self.snapshot = Some(crate::snapshot::SnapshotState {
+        self.snapshot = Some(Box::new(crate::snapshot::SnapshotState {
             page_edit_source: crate::snapshot::SnapshotPageEditSource::PhysicalPrefix,
             items: entries,
             membership,
@@ -2876,7 +2881,7 @@ impl App {
             list_view_page_identity_index: saved_page_identity_index.clone(),
             list_view_projection_recipe: saved_projection_recipe,
             pre_snapshot_search_origin: None,
-        });
+        }));
         self.top_level_grid_view.begin_with_origin(
             top_level_grid_view::TopLevelGridSurface::Snapshot,
             return_origin,
@@ -3672,7 +3677,7 @@ mod tests {
     ) -> (mpsc::Sender<StartupOpenPathResolveResult>, Arc<AtomicBool>) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             requested: crate::pdf_loader::LeasedEpubPath::try_new(requested.to_path_buf()).unwrap(),
             owner,
             navigation: None,
@@ -3686,7 +3691,7 @@ mod tests {
             ),
             held_resolve_for_activation_admission: None,
             diagnostic: None,
-        });
+        }));
         (tx, cancel)
     }
 
@@ -3974,7 +3979,7 @@ mod tests {
             &ctx,
         );
         assert_eq!(
-            app.bookmark_open_pending.as_ref().unwrap().request_id(),
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
             current.request_id
         );
         assert!(!app.sidecar_restore_active());
@@ -4286,16 +4291,18 @@ mod tests {
         let crate::bookmark_browser::BookmarkRowSource::Book(bookmark) = row.source else {
             unreachable!()
         };
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Book(
-            crate::bookmark_browser::PendingBookOpen {
-                request_id: crate::bookmark_browser::BookmarkOpenRequestId(419),
-                bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.to_path_buf())
-                    .unwrap(),
-                bookmark,
-                relative_page_provenance: None,
-                started_at: now,
-                stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
-            },
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Book(
+                crate::bookmark_browser::PendingBookOpen {
+                    request_id: crate::bookmark_browser::BookmarkOpenRequestId(419),
+                    bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.to_path_buf())
+                        .unwrap(),
+                    bookmark,
+                    relative_page_provenance: None,
+                    started_at: now,
+                    stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
+                },
+            ),
         ));
     }
 
@@ -4307,7 +4314,7 @@ mod tests {
         section1419_arm_book(&mut app, &path, base);
         let pending = app
             .bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .unwrap()
             .book_mut()
             .unwrap();
@@ -4319,20 +4326,27 @@ mod tests {
             std::time::Duration::from_secs(8),
             base + std::time::Duration::from_secs(10),
         );
-        let pending = app.bookmark_open_pending.as_ref().unwrap().book().unwrap();
+        let pending = app
+            .bookmark_open_pending
+            .as_deref()
+            .unwrap()
+            .book()
+            .unwrap();
         assert_eq!(pending.started_at, base + std::time::Duration::from_secs(8));
         assert!(
             matches!(pending.stage, crate::bookmark_browser::PendingBookOpenStage::AwaitingPage { started_at, .. }
             if started_at == base + std::time::Duration::from_secs(10))
         );
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-            crate::bookmark_browser::PendingMediaOpen {
-                request_id: crate::bookmark_browser::BookmarkOpenRequestId(420),
-                path,
-                pts_secs: 0.0,
-                started_at: base + std::time::Duration::from_secs(9),
-                last_wait: None,
-            },
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Media(
+                crate::bookmark_browser::PendingMediaOpen {
+                    request_id: crate::bookmark_browser::BookmarkOpenRequestId(420),
+                    path,
+                    pts_secs: 0.0,
+                    started_at: base + std::time::Duration::from_secs(9),
+                    last_wait: None,
+                },
+            ),
         ));
         app.defer_current_bookmark_open_timeout_at(
             std::time::Duration::from_secs(8),
@@ -4340,7 +4354,7 @@ mod tests {
         );
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .media()
                 .unwrap()
@@ -4359,7 +4373,7 @@ mod tests {
             section1419_arm_book(&mut app, &path, std::time::Instant::now());
             if stage == "qualifying" {
                 app.bookmark_open_pending
-                    .as_mut()
+                    .as_deref_mut()
                     .unwrap()
                     .book_mut()
                     .unwrap()
@@ -4376,7 +4390,7 @@ mod tests {
                 ));
             } else if stage == "page" {
                 app.bookmark_open_pending
-                    .as_mut()
+                    .as_deref_mut()
                     .unwrap()
                     .book_mut()
                     .unwrap()
@@ -4384,8 +4398,8 @@ mod tests {
                 app.clear_quick_folder_slots();
                 assert!(app.bookmark_open_pending.is_some());
             } else if stage == "media" {
-                app.bookmark_open_pending =
-                    Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
+                app.bookmark_open_pending = Some(Box::new(
+                    crate::bookmark_browser::PendingBookmarkOpen::Media(
                         crate::bookmark_browser::PendingMediaOpen {
                             request_id: crate::bookmark_browser::BookmarkOpenRequestId(419),
                             path,
@@ -4393,7 +4407,8 @@ mod tests {
                             started_at: std::time::Instant::now(),
                             last_wait: None,
                         },
-                    ));
+                    ),
+                ));
                 app.clear_quick_folder_slots();
                 assert!(app.bookmark_open_pending.is_some());
             }
@@ -4508,7 +4523,7 @@ mod tests {
                             assert!(
                                 active
                                     .bookmark_open_pending
-                                    .as_ref()
+                                    .as_deref()
                                     .unwrap()
                                     .book()
                                     .unwrap()
@@ -4520,7 +4535,7 @@ mod tests {
                     } else {
                         assert!(
                             app.bookmark_open_pending
-                                .as_ref()
+                                .as_deref()
                                 .unwrap()
                                 .book()
                                 .unwrap()
@@ -4575,7 +4590,7 @@ mod tests {
         );
         assert!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .book()
                 .unwrap()
@@ -4587,13 +4602,18 @@ mod tests {
             .unwrap()
             .started_at = std::time::Instant::now() - std::time::Duration::from_secs(20);
         app.bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .unwrap()
             .book_mut()
             .unwrap()
             .begin_page_wait();
         section1419_complete_resolver(&mut app, &ctx);
-        let pending = app.bookmark_open_pending.as_ref().unwrap().book().unwrap();
+        let pending = app
+            .bookmark_open_pending
+            .as_deref()
+            .unwrap()
+            .book()
+            .unwrap();
         assert!(pending.started_at <= std::time::Instant::now());
         assert!(
             matches!(pending.stage, crate::bookmark_browser::PendingBookOpenStage::AwaitingPage { started_at, .. }
@@ -5016,7 +5036,7 @@ mod tests {
                 app.startup_open_path_resolve_pending
                     .as_mut()
                     .unwrap()
-                    .held_resolve_for_activation_admission = Some(Box::new(previous));
+                    .held_resolve_for_activation_admission = Some(previous);
             }
             app.open_collection_grid_from_navigation(crate::collection_store::CollectionId::new());
             assert!(!cancel.load(Ordering::Relaxed));
@@ -6218,27 +6238,29 @@ mod tests {
                 scroll_offset_y: 0.0,
             },
         });
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Book(
-            crate::bookmark_browser::PendingBookOpen {
-                request_id,
-                bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.to_path_buf())
-                    .unwrap(),
-                bookmark: crate::book_bookmarks::BookBookmark {
-                    id: 1,
-                    container_key: crate::book_bookmarks::container_key(path),
-                    container_path: path.to_path_buf(),
-                    container_kind: crate::book_bookmarks::BookContainerKind::Zip,
-                    page_identity: crate::book_bookmarks::PageIdentity::ArchiveEntry(
-                        "1.jpg".into(),
-                    ),
-                    page_index_hint: 0,
-                    created_at_ms: 1,
-                    title: None,
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Book(
+                crate::bookmark_browser::PendingBookOpen {
+                    request_id,
+                    bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.to_path_buf())
+                        .unwrap(),
+                    bookmark: crate::book_bookmarks::BookBookmark {
+                        id: 1,
+                        container_key: crate::book_bookmarks::container_key(path),
+                        container_path: path.to_path_buf(),
+                        container_kind: crate::book_bookmarks::BookContainerKind::Zip,
+                        page_identity: crate::book_bookmarks::PageIdentity::ArchiveEntry(
+                            "1.jpg".into(),
+                        ),
+                        page_index_hint: 0,
+                        created_at_ms: 1,
+                        title: None,
+                    },
+                    relative_page_provenance: None,
+                    started_at: std::time::Instant::now(),
+                    stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
                 },
-                relative_page_provenance: None,
-                started_at: std::time::Instant::now(),
-                stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
-            },
+            ),
         ));
         crate::bookmark_browser::BookmarkOpenRequestOwner {
             request_id,
@@ -6292,7 +6314,7 @@ mod tests {
         assert_eq!(app.try_archive_cache_lookup(&source), Some(cached));
         arm_section1339_bookmark(&mut app, 404, &source);
         app.bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .unwrap()
             .book_mut()
             .unwrap()
@@ -6440,7 +6462,7 @@ mod tests {
         assert!(app.folder_nav_back_stack.is_empty());
         assert!(matches!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .book()
                 .unwrap()

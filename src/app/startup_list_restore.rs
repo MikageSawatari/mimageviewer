@@ -222,7 +222,7 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn open_previous_startup_list(&mut self) {
-        let mut settings = self.settings.clone();
+        let mut settings = (*self.settings).clone();
         settings.startup_folder_mode = crate::settings::StartupFolderMode::Previous;
         self.start_default_startup_input(settings);
     }
@@ -366,7 +366,7 @@ impl App {
         // A linked window can paint main's grid while its logical presentation is still a page.
         if self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some()
             || self.fs_nav_locked_gen.is_some()

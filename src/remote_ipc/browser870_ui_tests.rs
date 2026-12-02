@@ -74,7 +74,7 @@ fn browser870_remote_all_three_write_routes_reject_without_changing_database() {
     let (handle, owner, _) = active_session();
     app.set_remote_session_handle(handle.clone());
     app.settings.browser_view_output_dir = Some(root.clone());
-    let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+    let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
     for route in 0..3 {
         let address = mimageviewer_ipc::RemoteAddress::file(month.to_string_lossy().into_owned());
         let request = if route == 2 {
@@ -162,7 +162,7 @@ fn browser870_remote_dot_root_rejects_normalized_write_without_changing_database
             .join(root.strip_prefix(drive_root).unwrap()),
     ] {
         app.settings.browser_view_output_dir = Some(configured_root);
-        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
         let payload = engine
             .qualified_write_payload(RemoteWriteRequest::SetSpread {
                 address: mimageviewer_ipc::RemoteAddress::file(month.to_string_lossy().into_owned()),
@@ -211,7 +211,7 @@ fn browser870_remote_write_uses_current_root_and_preserves_outside_zip_pdf_write
     };
     // Qualification under the old root must not decide the later UI policy.
     app.settings.browser_view_output_dir = Some(outside.clone());
-    let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+    let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
     let payload = engine.qualified_write_payload(request(&month)).unwrap();
     app.settings.browser_view_output_dir = Some(root.clone());
     assert!(matches!(

@@ -546,7 +546,7 @@ fn page_badge_883_preference_toggle_cancels_old_requirements_but_keeps_values() 
     cache_pages(&mut app, 0, Some(12), false);
     let cancel = install_fake_media_duration_pending(&mut app);
     let revision = app.details_lazy_visible_revision;
-    let mut edited = app.settings.clone();
+    let mut edited = (*app.settings).clone();
     edited.thumb_show_page_count = false;
     app.install_preferences_settings(edited);
     assert!(cancel.load(Ordering::Relaxed));
@@ -558,7 +558,7 @@ fn page_badge_883_preference_toggle_cancels_old_requirements_but_keeps_values() 
         Some(PageCountValue::Known(12))
     );
     assert_eq!(app.thumbnail_page_count_text(0), None);
-    let mut edited = app.settings.clone();
+    let mut edited = (*app.settings).clone();
     edited.thumb_show_page_count = true;
     app.install_preferences_settings(edited);
     assert_eq!(app.thumbnail_page_count_text(0).as_deref(), Some("12P"));

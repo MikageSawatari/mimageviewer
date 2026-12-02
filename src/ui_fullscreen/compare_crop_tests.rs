@@ -93,7 +93,7 @@ fn assert_ready_compare_crop(editing: bool, oversized_legacy: bool, shader: bool
                 prepared
             };
             app.wgpu_render_state = gpu.clone();
-            app.compare_preparation =
+            *app.compare_preparation =
                 crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                     key: 81,
                     current_idx: 0,

@@ -259,7 +259,7 @@ impl App {
     }
     pub(crate) fn metadata_transfer_active_for_sidecar_restore(&self) -> bool {
         self.metadata_transfer
-            .as_ref()
+            .as_deref()
             .is_some_and(MetadataTransferState::has_active_worker_or_refresh)
     }
 
@@ -292,7 +292,10 @@ impl App {
             self.show_feedback_warning("実フォルダを表示しているときに使用できます".to_string());
             return;
         };
-        self.metadata_transfer = Some(MetadataTransferState::export(root, &self.settings));
+        self.metadata_transfer = Some(Box::new(MetadataTransferState::export(
+            root,
+            &self.settings,
+        )));
     }
 
     pub(crate) fn open_metadata_import_dialog(&mut self) {
@@ -307,7 +310,7 @@ impl App {
             self.show_feedback_warning("実フォルダを表示しているときに使用できます".to_string());
             return;
         };
-        self.metadata_transfer = Some(MetadataTransferState::import(root));
+        self.metadata_transfer = Some(Box::new(MetadataTransferState::import(root)));
     }
 
     /// 転送 worker と同じ DB を書き換え得る既存処理が完全に着地したか。
@@ -575,7 +578,7 @@ impl App {
         // Running/Refreshing中はDB writerを新たに生成しない。
         let resume_context_readers = should_resume_transfer_context_readers(
             self.sidecar_restore_active(),
-            self.metadata_transfer.as_ref(),
+            self.metadata_transfer.as_deref(),
         );
         if resume_context_readers {
             self.resume_metadata_transfer_context_readers();
@@ -1700,13 +1703,15 @@ mod tests {
     #[test]
     fn append_undo_writer_check_tracks_accepted_import_only() {
         let mut app = crate::app::tests::phase_c_support::setup_app();
-        app.metadata_transfer = Some(MetadataTransferState::export(
+        app.metadata_transfer = Some(Box::new(MetadataTransferState::export(
             app.tmp.path().to_path_buf(),
             &app.settings,
-        ));
+        )));
         app.metadata_transfer.as_mut().unwrap().stage = Stage::Running;
         assert!(!app.metadata_transfer_book_append_writers_busy());
-        app.metadata_transfer = Some(MetadataTransferState::import(app.tmp.path().to_path_buf()));
+        app.metadata_transfer = Some(Box::new(MetadataTransferState::import(
+            app.tmp.path().to_path_buf(),
+        )));
         for stage in [
             Stage::LoadingPreview,
             Stage::WaitingForWriters(WriterWaitTarget::Preview),
@@ -2055,7 +2060,7 @@ mod tests {
             let mut state = MetadataTransferState::import(books.clone());
             state.stage = Stage::RefreshPreparing;
             state.pending_import_result = Some(Ok(summary));
-            env.metadata_transfer = Some(state);
+            env.metadata_transfer = Some(Box::new(state));
             env.start_ready_metadata_import_refresh();
             let deadline = Instant::now() + Duration::from_secs(10);
             while env

@@ -987,7 +987,7 @@ fn drive_jump_search_pdf_classification_keeps_search_until_successful_enumeratio
             assert!(app.global_search.active || app.favsearch.active || app.tag_view.active);
             let pending = app
                 .pdf_enumerate_pending
-                .as_mut()
+                .as_deref_mut()
                 .expect("PDF reached its existing container open");
             assert_eq!(pending.0, target);
             let result = if success {

@@ -263,6 +263,7 @@ fn mangajanai_panel_dark() {
                     scale: MangaScale::Auto,
                 }),
                 &mut params.manga_mono_tolerance,
+                &mut params.manga_levels_strength,
                 &mut false,
                 &mut false,
                 mimageviewer::settings::AiFeatureMode::HighQuality,
@@ -273,6 +274,55 @@ fn mangajanai_panel_dark() {
             );
         },
     );
+}
+
+#[test]
+fn mangajanai_levels_slider_visibility_edit_and_reset() {
+    use mimageviewer::adjustment::AdjustParams;
+    use mimageviewer::settings::AiFeatureMode;
+    let mut harness = test_ui::builder()
+        .with_context_setup(mimageviewer::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(360.0, 500.0))
+        .build_ui_state(
+            |ui, state: &mut (AdjustParams, bool, bool)| {
+                let (params, changed, dragging) = state;
+                if let Some(request) = mimageviewer::ui_mangajanai::draw_controls(
+                    ui, params.manga_overlay(), &mut params.manga_mono_tolerance,
+                    &mut params.manga_levels_strength, changed, dragging,
+                    AiFeatureMode::HighQuality, None,
+                ) {
+                    params.manga_upscale = request.map(|overlay| overlay.as_str().to_owned());
+                }
+            },
+            (AdjustParams::default(), false, false),
+        );
+    harness.run();
+    let role = egui::accesskit::Role::Slider;
+    assert!(harness.query_by_role_and_label(role, "濃淡の自動補正").is_none());
+    for scope in ["すべてのページ (カラーも白黒になる)", "モノクロのページだけ"] {
+        harness.get_by_label(scope).click();
+        harness.run();
+        assert!(harness.query_by_role_and_label(role, "濃淡の自動補正").is_some());
+        harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "濃淡の自動補正").click();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Text("50".into()));
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().0.manga_levels_strength, 50);
+        assert!(harness.state().1);
+        assert_eq!(harness.state().0.manga_mono_tolerance, 12);
+        assert_eq!(harness.state().0.colorize.density_normalization_strength, 0);
+        harness.get_by_label("↩").click();
+        harness.run();
+        assert_eq!(harness.state().0.manga_levels_strength, 100);
+    }
+    harness.get_by_label("使わない").click();
+    harness.run();
+    assert!(harness.query_by_role_and_label(role, "濃淡の自動補正").is_none());
+    harness.state_mut().0.manga_upscale = Some("future:8x".into());
+    harness.run();
+    assert!(harness.query_by_role_and_label(role, "濃淡の自動補正").is_none());
 }
 
 #[test]
@@ -289,6 +339,7 @@ fn mangajanai_tolerance_slider_visibility_edit_and_reset() {
                     ui,
                     params.manga_overlay(),
                     &mut params.manga_mono_tolerance,
+                &mut params.manga_levels_strength,
                     changed,
                     dragging,
                     AiFeatureMode::HighQuality,

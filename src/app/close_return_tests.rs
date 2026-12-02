@@ -1657,8 +1657,8 @@ fn close_return_bookmark_request_currentness_reads_building_and_at_rest_owner() 
             DetachedSource::Video,
             path.clone(),
             |reader, window| {
-                reader.bookmark_open_pending =
-                    Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
+                reader.bookmark_open_pending = Some(Box::new(
+                    crate::bookmark_browser::PendingBookmarkOpen::Media(
                         crate::bookmark_browser::PendingMediaOpen {
                             request_id,
                             path: path.clone(),
@@ -1666,7 +1666,8 @@ fn close_return_bookmark_request_currentness_reads_building_and_at_rest_owner() 
                             started_at: Instant::now(),
                             last_wait: None,
                         },
-                    ));
+                    ),
+                ));
                 reader.bookmark_view_state = Some(BookmarkViewState::Detached {
                     target: target.clone(),
                 });

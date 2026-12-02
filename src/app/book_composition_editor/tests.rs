@@ -736,7 +736,7 @@ fn modal_editor_disables_real_backing_menus_and_pauses_slideshow_handlers() {
     f.app.slideshow_playing = true;
     start_editing(&mut f.app, &ctx);
     let generation = f.app.items_generation;
-    let settings = f.app.settings.clone();
+    let settings = (*f.app.settings).clone();
     f.app.advance_slideshow(&ctx, 0);
     assert_eq!(f.app.fullscreen_idx, Some(0));
     assert_eq!(f.app.items_generation, generation);

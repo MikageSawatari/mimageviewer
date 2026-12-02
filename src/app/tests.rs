@@ -425,7 +425,7 @@ mod section1452_book_cover_cache {
             CacheDecision::from_settings(&app.settings),
         );
         let before = catalog.load_one("root.png").unwrap().unwrap();
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.cache_book_cover_only = true;
         app.install_preferences_settings(edited);
         let reopened = std::sync::RwLock::new(catalog.load_all().unwrap());
@@ -684,7 +684,7 @@ mod section1452_book_cover_cache {
             crate::catalog::CatalogDb::open(&app.tmp.path().join("catalogs"), &path).unwrap(),
         );
         let old = spawn(&mut app, &catalog);
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.cache_book_cover_only = true;
         app.install_preferences_settings(edited);
         app.zip_nav_enter("chapter/");
@@ -1035,7 +1035,7 @@ pub(crate) fn expansion_origin_for_test(app: &App) -> Box<top_level_grid_view::T
                 root: app.subfolder_expansion_root.clone(),
                 roots: app.subfolder_expansion_roots.clone(),
                 saved_folder: app.subfolder_expansion_saved_folder.clone(),
-                snapshot: app.subfolder_expansion_snapshot.clone(),
+                snapshot: app.subfolder_expansion_snapshot.as_deref().cloned(),
                 removed_paths: app.subfolder_expansion_removed_paths.clone(),
             },
         ),
@@ -2014,7 +2014,7 @@ mod folder_mtime_rescan_tests {
                 ))
             })
             .unwrap();
-            app.external_rescan_pending = Some(ExternalRescanPending {
+            app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
                 proof: None,
                 cause: Default::default(),
                 owner_context_id: if case == "other owner" {
@@ -2038,7 +2038,7 @@ mod folder_mtime_rescan_tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 rx,
                 restart_requested: false,
-            });
+            }));
             let generation = app.items_generation;
             app.poll_external_rescan(&ctx);
             assert_eq!(app.items_generation, generation, "{case}");
@@ -3764,6 +3764,135 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
     );
     for (name, bytes) in [
         (
+            "folder_pane_open_pending",
+            storage(|app| &app.folder_pane_open_pending),
+        ),
+        (
+            "global_search_subfolder_restore",
+            storage(|app| &app.global_search_subfolder_restore),
+        ),
+        (
+            "external_rescan_pending",
+            storage(|app| &app.external_rescan_pending),
+        ),
+        (
+            "favsearch_subfolder_restore",
+            storage(|app| &app.favsearch_subfolder_restore),
+        ),
+        (
+            "rating_view_pending",
+            storage(|app| &app.rating_view_pending),
+        ),
+        (
+            "bookmark_open_pending",
+            storage(|app| &app.bookmark_open_pending),
+        ),
+        (
+            "zip_enumerate_pending",
+            storage(|app| &app.zip_enumerate_pending),
+        ),
+        (
+            "pdf_enumerate_pending",
+            storage(|app| &app.pdf_enumerate_pending),
+        ),
+        ("page_edit_snapshot", storage(|app| &app.page_edit_snapshot)),
+        (
+            "adjustment_drag_session",
+            storage(|app| &app.adjustment_drag_session),
+        ),
+        (
+            "adjustment_standard_drag_session",
+            storage(|app| &app.adjustment_standard_drag_session),
+        ),
+        ("fs_holdover_tex", storage(|app| &app.fs_holdover_tex)),
+        ("snapshot", storage(|app| &app.snapshot)),
+        ("remote_session_ui", storage(|app| &app.remote_session_ui)),
+        ("collection_ui", storage(|app| &app.collection_ui)),
+        (
+            "agent_integration_dialog",
+            storage(|app| &app.agent_integration_dialog),
+        ),
+        ("metadata_transfer", storage(|app| &app.metadata_transfer)),
+        (
+            "external_tool_operation",
+            storage(|app| &app.external_tool_operation),
+        ),
+        ("folder_pane", storage(|app| &app.folder_pane)),
+        ("ring_picker", storage(|app| &app.ring_picker)),
+        ("music_spectrum", storage(|app| &app.music_spectrum)),
+        ("mouse_ring_nav", storage(|app| &app.mouse_ring_nav)),
+        (
+            "compare_preparation",
+            storage(|app| &app.compare_preparation),
+        ),
+        (
+            "edit_bundle_bulk_pending",
+            storage(|app| &app.edit_bundle_bulk_pending),
+        ),
+        (
+            "edit_bundle_clipboard",
+            storage(|app| &app.edit_bundle_clipboard),
+        ),
+        (
+            "ask_ai_registration",
+            storage(|app| &app.ask_ai_registration),
+        ),
+        ("cut_clipboard", storage(|app| &app.cut_clipboard)),
+        (
+            "export_batch_dialog",
+            storage(|app| &app.export_batch_dialog),
+        ),
+        (
+            "browser_integration",
+            storage(|app| &app.browser_integration),
+        ),
+        ("vlm_setup", storage(|app| &app.vlm_setup)),
+        ("book_shelf", storage(|app| &app.book_shelf)),
+        ("settings", storage(|app| &app.settings)),
+        ("sidecar_restore", storage(|app| &app.sidecar_restore)),
+        (
+            "smart_folder_transition",
+            storage(|app| &app.smart_folder_transition),
+        ),
+        ("saved_group_open", storage(|app| &app.saved_group_open)),
+        (
+            "subfolder_expansion_confirm_pending",
+            storage(|app| &app.subfolder_expansion_confirm_pending),
+        ),
+        (
+            "startup_open_path_resolve_pending",
+            storage(|app| &app.startup_open_path_resolve_pending),
+        ),
+        ("drive_jump_pending", storage(|app| &app.drive_jump_pending)),
+        (
+            "subfolder_expansion_pending",
+            storage(|app| &app.subfolder_expansion_pending),
+        ),
+        (
+            "subfolder_expansion_install_pending",
+            storage(|app| &app.subfolder_expansion_install_pending),
+        ),
+        (
+            "smart_folder_confirm_pending",
+            storage(|app| &app.smart_folder_confirm_pending),
+        ),
+        (
+            "smart_folder_open_origin",
+            storage(|app| &app.smart_folder_open_origin),
+        ),
+        (
+            "tag_view_subfolder_restore",
+            storage(|app| &app.tag_view_subfolder_restore),
+        ),
+        (
+            "folder_nav_subfolder_restore",
+            storage(|app| &app.folder_nav_subfolder_restore),
+        ),
+        (
+            "subfolder_expansion_snapshot",
+            storage(|app| &app.subfolder_expansion_snapshot),
+        ),
+        (
             "main_auto_tag_listing",
             storage(|app| &app.main_auto_tag_listing),
         ),
@@ -3787,6 +3916,13 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
             "{name} must stay off the App stack"
         );
     }
+    #[cfg(windows)]
+    assert_eq!(
+        storage(|app| &app.native_video_source_swap_pending),
+        size_of::<usize>()
+    );
+    #[cfg(windows)]
+    assert_eq!(storage(|app| &app.effetune), size_of::<usize>());
     println!(
         "MangaJaNai storage setup={} addon={}; payload MangaSetup={} MangaJaNaiAddon={}",
         storage(|app| &app.mangajanai_setup),
@@ -3796,6 +3932,10 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
     );
     assert_eq!(storage(|app| &app.mangajanai_setup), size_of::<usize>());
     assert_eq!(storage(|app| &app.mangajanai_addon), size_of::<usize>());
+    println!(
+        "MangaJaNai levels AdjustParams={}",
+        size_of::<crate::adjustment::AdjustParams>()
+    );
     println!(
         "sizes App={} FolderNavHistoryTarget={} OpenRequestOwner={} DirectPdfAdoption={} EpubOpenRestore={} PdfPasswordRequestOwner={} PdfPasswordRequest={} PdfEnumeratePending={} GpuLanczosCache={}",
         size_of::<App>(),
@@ -4575,7 +4715,7 @@ fn epub_d10_off_pdf_open_policy_skips_spread_lookup() {
     );
     assert!(
         app.pdf_enumerate_pending
-            .as_ref()
+            .as_deref()
             .is_some_and(|pending| pending.0 == pdf)
     );
 
@@ -4709,7 +4849,7 @@ fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
     ctx.run_pass(Default::default(), |ctx| app.show_epub_convert_dialog(ctx))
         .drop_without_applying_deltas();
     assert!(app.epub_convert.is_none());
-    assert_eq!(app.pdf_enumerate_pending.as_ref().unwrap().0, other);
+    assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, other);
 }
 
 #[test]
@@ -5148,7 +5288,7 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
     let ctx = egui::Context::default();
     ctx.run_pass(Default::default(), |ctx| app.show_epub_convert_dialog(ctx))
         .drop_without_applying_deltas();
-    let pending = app.pdf_enumerate_pending.as_ref().unwrap();
+    let pending = app.pdf_enumerate_pending.as_deref().unwrap();
     assert_eq!(pending.0, other);
     assert_eq!(pending.4.as_ref().unwrap().logical, other);
     assert!(pending.4.as_ref().unwrap().adoption.is_some());
@@ -5509,7 +5649,7 @@ fn ignored_archive_file_does_not_retire_pending_direct_pdf_owner() {
     }
     assert!(
         app.pdf_enumerate_pending
-            .as_ref()
+            .as_deref()
             .is_some_and(|pending| pending.0 == source
                 && !pending.2.cancel.load(std::sync::atomic::Ordering::Relaxed))
     );
@@ -5975,7 +6115,7 @@ fn epub_enumeration_failure_preserves_history_and_transfers_owner_to_conversion(
         crate::pdf_loader::PdfReadError::NotConverted,
     );
     let handle = crate::pdf_loader::completed_enumerate_result_handle(&source, Err(error));
-    app.pdf_enumerate_pending = Some((
+    app.pdf_enumerate_pending = Some(Box::new((
         source.clone(),
         None,
         handle,
@@ -5991,7 +6131,7 @@ fn epub_enumeration_failure_preserves_history_and_transfers_owner_to_conversion(
             restore_intent: crate::app::StartupListIntent::ExplicitList,
         },
         crate::pdf_loader::LeasedEpubPath::try_new(source.clone()).unwrap(),
-    ));
+    )));
     app.poll_pdf_enumerate();
     let state = app.epub_convert.as_ref().unwrap();
     assert_eq!(state.src_path, source);
@@ -8299,7 +8439,7 @@ fn phase_b_rating_pending_result_publishes_after_shared_star_write() {
         .set_user_rating(&key, 3, Some(&meta))
         .unwrap();
     app.enter_rating_view(3);
-    let pending = app.rating_view_pending.take().unwrap();
+    let mut pending = app.rating_view_pending.take().unwrap();
     let result = loop {
         match pending.rx.try_recv() {
             Ok(result) => break result,
@@ -8311,7 +8451,8 @@ fn phase_b_rating_pending_result_publishes_after_shared_star_write() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     assert!(tx.send(result).is_ok());
-    app.rating_view_pending = Some(crate::rating_view::RatingViewPending { rx, ..pending });
+    pending.rx = rx;
+    app.rating_view_pending = Some(pending);
     app.write_user_rating_shared(&key, 0, Some(&meta)).unwrap();
     let before_install = app.items_generation;
     let ctx = egui::Context::default();
@@ -8363,7 +8504,7 @@ fn phase_b_rating_pending_result_rebases_after_tag_write() {
         .set_item_tags(&key, ["old"], crate::tags_db::source::EDIT)
         .unwrap();
     app.enter_rating_view(3);
-    let pending = app.rating_view_pending.take().unwrap();
+    let mut pending = app.rating_view_pending.take().unwrap();
     let result = loop {
         match pending.rx.try_recv() {
             Ok(result) => break result,
@@ -8389,7 +8530,8 @@ fn phase_b_rating_pending_result_rebases_after_tag_write() {
     app.set_tags_cache_entry(key.clone(), vec!["#new".to_string()]);
     let (tx, rx) = std::sync::mpsc::channel();
     tx.send(result).unwrap();
-    app.rating_view_pending = Some(crate::rating_view::RatingViewPending { rx, ..pending });
+    pending.rx = rx;
+    app.rating_view_pending = Some(pending);
     let ctx = egui::Context::default();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
@@ -8420,7 +8562,7 @@ fn phase_b_rating_pending_result_rebases_after_book_page_copy() {
         .set_user_rating(&key, 3, Some(&meta))
         .unwrap();
     app.enter_rating_view(3);
-    let pending = app.rating_view_pending.take().unwrap();
+    let mut pending = app.rating_view_pending.take().unwrap();
     let result = loop {
         match pending.rx.try_recv() {
             Ok(result) => break result,
@@ -8432,7 +8574,8 @@ fn phase_b_rating_pending_result_rebases_after_book_page_copy() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     tx.send(result).unwrap();
-    app.rating_view_pending = Some(crate::rating_view::RatingViewPending { rx, ..pending });
+    pending.rx = rx;
+    app.rating_view_pending = Some(pending);
     let local_generation = app.rating_session_write_generation;
     let mut errors = Vec::new();
     app.copy_book_page_semantic_key(&key, &copied_key, &mut errors);
@@ -8470,7 +8613,7 @@ fn phase_b_rating_rejects_edit_written_without_view_snapshot() {
         .set_user_rating(&key, 3, Some(&meta))
         .unwrap();
     app.enter_rating_view(3);
-    let pending = app.rating_view_pending.take().unwrap();
+    let mut pending = app.rating_view_pending.take().unwrap();
     let result = loop {
         match pending.rx.try_recv() {
             Ok(result) => break result,
@@ -8488,7 +8631,8 @@ fn phase_b_rating_rejects_edit_written_without_view_snapshot() {
         .unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     assert!(tx.send(result).is_ok());
-    app.rating_view_pending = Some(crate::rating_view::RatingViewPending { rx, ..pending });
+    pending.rx = rx;
+    app.rating_view_pending = Some(pending);
     let ctx = egui::Context::default();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
@@ -10308,7 +10452,7 @@ fn forked_search_snapshots_each_restore_their_own_canonical_subfolder_origin() {
     let expected_restore = crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion(
         snapshot_subfolder_restore(root.clone()),
     );
-    app.global_search_subfolder_restore = Some(snapshot_subfolder_restore(root.clone()));
+    app.global_search_subfolder_restore = Some(Box::new(snapshot_subfolder_restore(root.clone())));
     app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::GlobalSearch {
         query: "hit".into(),
     });
@@ -10397,7 +10541,7 @@ fn dismissing_snapshot_with_owned_return_preserves_unused_search_restore_fallbac
     let expected_restore = crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion(
         snapshot_subfolder_restore(root.clone()),
     );
-    app.global_search_subfolder_restore = Some(snapshot_subfolder_restore(root));
+    app.global_search_subfolder_restore = Some(Box::new(snapshot_subfolder_restore(root)));
     app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::GlobalSearch {
         query: "hit".into(),
     });
@@ -10406,13 +10550,14 @@ fn dismissing_snapshot_with_owned_return_preserves_unused_search_restore_fallbac
 
     // A separate unused legacy slot must survive dismissal of the canonical snapshot owner.
     let unused_restore = snapshot_subfolder_restore(app.tmp.path().join("unused-search-restore"));
-    app.global_search_subfolder_restore = Some(unused_restore.clone());
+    app.global_search_subfolder_restore = Some(Box::new(unused_restore.clone()));
 
     let returned = app.dismiss_snapshot_without_restore();
     assert_eq!(returned, Some(expected_restore));
     assert_eq!(
         app.global_search_subfolder_restore
-            .clone()
+            .as_deref()
+            .cloned()
             .map(crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion),
         Some(
             crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion(
@@ -16547,14 +16692,16 @@ mod startup_open_path_resolve_tests {
             target: crate::bookmark_browser::BookmarkViewReturnTarget::Media(path.clone()),
             grid: bookmark_grid_state(),
         });
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-            crate::bookmark_browser::PendingMediaOpen {
-                request_id,
-                path,
-                pts_secs: 12.0,
-                started_at,
-                last_wait: None,
-            },
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Media(
+                crate::bookmark_browser::PendingMediaOpen {
+                    request_id,
+                    path,
+                    pts_secs: 12.0,
+                    started_at,
+                    last_wait: None,
+                },
+            ),
         ));
     }
 
@@ -16568,24 +16715,27 @@ mod startup_open_path_resolve_tests {
             target: crate::bookmark_browser::BookmarkViewReturnTarget::Book(path.clone()),
             grid: bookmark_grid_state(),
         });
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Book(
-            crate::bookmark_browser::PendingBookOpen {
-                request_id,
-                bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
-                bookmark: crate::book_bookmarks::BookBookmark {
-                    id: 1,
-                    container_key: crate::adjustment_db::normalize_path(&path),
-                    container_path: path,
-                    container_kind: crate::book_bookmarks::BookContainerKind::Pdf,
-                    page_identity: crate::book_bookmarks::PageIdentity::PdfPage(0),
-                    page_index_hint: 0,
-                    created_at_ms: 1,
-                    title: None,
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Book(
+                crate::bookmark_browser::PendingBookOpen {
+                    request_id,
+                    bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.clone())
+                        .unwrap(),
+                    bookmark: crate::book_bookmarks::BookBookmark {
+                        id: 1,
+                        container_key: crate::adjustment_db::normalize_path(&path),
+                        container_path: path,
+                        container_kind: crate::book_bookmarks::BookContainerKind::Pdf,
+                        page_identity: crate::book_bookmarks::PageIdentity::PdfPage(0),
+                        page_index_hint: 0,
+                        created_at_ms: 1,
+                        title: None,
+                    },
+                    relative_page_provenance: None,
+                    started_at,
+                    stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
                 },
-                relative_page_provenance: None,
-                started_at,
-                stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
-            },
+            ),
         ));
     }
 
@@ -17118,7 +17268,7 @@ mod startup_open_path_resolve_tests {
                 "zip" => {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    app.zip_enumerate_pending = Some(ZipEnumeratePending {
+                    app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
                         zip_path: app.tmp.path().join("park-target.zip"),
                         input_seq: app.input_seq,
                         cancel: std::sync::Arc::clone(&cancel),
@@ -17127,7 +17277,7 @@ mod startup_open_path_resolve_tests {
                         presentation: crate::app::ZipEnumerationPresentation::Existing(
                             crate::app::StartupListIntent::ExplicitList,
                         ),
-                    });
+                    }));
                     app.pause_mounted_background_work_keep_current_frame();
                     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
                     drop(tx);
@@ -17202,7 +17352,9 @@ mod startup_open_path_resolve_tests {
         ));
         assert_eq!(app.current_folder.as_deref(), Some(pdf.as_path()));
         assert!(matches!(
-            app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
             Some(super::PdfOpenPhase::CommittedVerification {
                 placeholder_count: 2
             })
@@ -17262,7 +17414,9 @@ mod startup_open_path_resolve_tests {
         assert_eq!(app.current_folder.as_deref(), Some(pdf.as_path()));
         assert_eq!(app.address, pdf.to_string_lossy());
         assert!(matches!(
-            app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
             Some(super::PdfOpenPhase::CommittedVerification {
                 placeholder_count: 2
             })
@@ -17334,7 +17488,9 @@ mod startup_open_path_resolve_tests {
                 Some(&FolderNavHistoryTarget::Path(source))
             );
             assert!(matches!(
-                app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
                 Some(super::PdfOpenPhase::CommittedVerification {
                     placeholder_count: 2
                 })
@@ -17434,7 +17590,9 @@ mod startup_open_path_resolve_tests {
                 FolderOpenOutcome::Loaded
             );
             assert!(matches!(
-                app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
                 Some(super::PdfOpenPhase::CommittedVerification {
                     placeholder_count: 2
                 })
@@ -17450,7 +17608,7 @@ mod startup_open_path_resolve_tests {
             let placeholder_workers = Arc::clone(&app.cancel_token);
             assert!(!placeholder_workers.load(Ordering::Relaxed));
 
-            app.pdf_enumerate_pending.as_mut().unwrap().2 =
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                 crate::pdf_loader::completed_enumerate_result_handle(
                     &pdf,
                     Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -17525,7 +17683,9 @@ mod startup_open_path_resolve_tests {
             let address = app.address.clone();
             let history = app.folder_nav_history_snapshot();
             assert!(matches!(
-                app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
                 Some(super::PdfOpenPhase::CommittedVerification { .. })
             ));
 
@@ -17538,7 +17698,9 @@ mod startup_open_path_resolve_tests {
                 FolderOpenOutcome::Loaded
             );
             assert!(matches!(
-                app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
                 Some(super::PdfOpenPhase::ColdCandidate {
                     retained_source: Some(_),
                     restore_intent: crate::app::StartupListIntent::ExplicitList,
@@ -17547,13 +17709,13 @@ mod startup_open_path_resolve_tests {
             assert_eq!(app.items, rows);
             if cancel {
                 app.pdf_enumerate_pending
-                    .as_ref()
+                    .as_deref()
                     .unwrap()
                     .2
                     .cancel
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             } else {
-                app.pdf_enumerate_pending.as_mut().unwrap().2 =
+                app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                     crate::pdf_loader::completed_enumerate_result_handle(
                         &cold,
                         Err(std::io::Error::other("candidate failed")),
@@ -17566,7 +17728,7 @@ mod startup_open_path_resolve_tests {
                 app.folder_nav_history_snapshot().back_stack,
                 history.back_stack
             );
-            assert!(app.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
+            assert!(app.pdf_enumerate_pending.as_deref().is_some_and(|pending| {
                 pending.0 == warm
                     && matches!(pending.5, super::PdfOpenPhase::CommittedVerification { .. })
             }));
@@ -17603,7 +17765,7 @@ mod startup_open_path_resolve_tests {
             app.top_level_grid_view.surface(),
             super::top_level_grid_view::TopLevelGridSurface::DriveList
         ));
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -17750,7 +17912,7 @@ mod startup_open_path_resolve_tests {
                 }),
                 crate::app::StartupListIntent::ExplicitList,
             ));
-            app.pdf_enumerate_pending.as_mut().unwrap().2 =
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                 crate::pdf_loader::completed_enumerate_result_handle(
                     &pdf,
                     Err(std::io::Error::new(
@@ -17774,12 +17936,12 @@ mod startup_open_path_resolve_tests {
                 assert!(app.retry_pdf_password_dialog_request("pw".into(), false));
                 assert!(
                     app.pdf_enumerate_pending
-                        .as_ref()
+                        .as_deref()
                         .and_then(|pending| pending.4.as_ref())
                         .and_then(|restore| restore.adoption.as_ref())
                         .is_some()
                 );
-                app.pdf_enumerate_pending.as_mut().unwrap().2 =
+                app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                     crate::pdf_loader::completed_enumerate_result_handle(
                         &pdf,
                         Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -17856,7 +18018,7 @@ mod startup_open_path_resolve_tests {
         assert!(app.pdf_password_request.is_none());
         assert!(
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|pending| pending.0 == prompt)
         );
     }
@@ -17940,7 +18102,7 @@ mod startup_open_path_resolve_tests {
         );
         assert!(matches!(
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .map(|pending| pending.3.as_ref()),
             Some(super::OpenRequestOwner::Bookmark(_))
         ));
@@ -17969,7 +18131,7 @@ mod startup_open_path_resolve_tests {
                 super::MainListSourceProof::Bookmark(owner.clone()),
             )
         });
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(requested).unwrap(),
@@ -17983,7 +18145,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
         (tx, cancel)
     }
 
@@ -18109,7 +18271,7 @@ mod startup_open_path_resolve_tests {
         arm_book_bookmark(app, request_id, path.clone(), started_at);
         let pending = app
             .bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book_mut)
             .expect("archive bookmark should be armed");
         pending.bookmark.container_kind = crate::book_bookmarks::BookContainerKind::OtherArchive;
@@ -18301,7 +18463,7 @@ mod startup_open_path_resolve_tests {
     fn assert_bookmark_is_awaiting_page(app: &App) {
         assert!(matches!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::book)
                 .map(|pending| &pending.stage),
             Some(crate::bookmark_browser::PendingBookOpenStage::AwaitingPage { .. })
@@ -18425,7 +18587,7 @@ mod startup_open_path_resolve_tests {
         activate_single_archive_snapshot(&mut app, &source);
         let (_resolve_tx, resolve_rx) = mpsc::channel::<StartupOpenPathResolveResult>();
         let cancel = Arc::new(AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(
@@ -18442,7 +18604,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
         let outside = app.tmp.path().join("outside-startup-snapshot");
         std::fs::create_dir_all(&outside).unwrap();
 
@@ -18479,7 +18641,7 @@ mod startup_open_path_resolve_tests {
 
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
             Some(request_id)
         );
@@ -18520,7 +18682,7 @@ mod startup_open_path_resolve_tests {
         assert!(cancel_a.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_none());
         assert_ne!(
-            app.bookmark_open_pending.as_ref().unwrap().request_id(),
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
             request_a
         );
         assert!(
@@ -18661,7 +18823,7 @@ mod startup_open_path_resolve_tests {
         assert!(app.archive_convert.is_some());
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
             Some(request_id)
         );
@@ -18760,7 +18922,7 @@ mod startup_open_path_resolve_tests {
         assert!(!cancel.load(Ordering::Relaxed));
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
             Some(request_id)
         );
@@ -18787,7 +18949,7 @@ mod startup_open_path_resolve_tests {
         );
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
             Some(request_id)
         );
@@ -18862,7 +19024,7 @@ mod startup_open_path_resolve_tests {
         );
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
             Some(request_id)
         );
@@ -18873,7 +19035,7 @@ mod startup_open_path_resolve_tests {
         assert!(app.startup_open_path_resolve_pending.is_none());
         let pending = app
             .pdf_enumerate_pending
-            .as_mut()
+            .as_deref_mut()
             .expect("native PDF owner");
         assert!(crate::folder_tree::path_eq(&pending.0, &source));
         assert!(matches!(
@@ -18932,7 +19094,7 @@ mod startup_open_path_resolve_tests {
 
             assert_eq!(
                 app.bookmark_open_pending
-                    .as_ref()
+                    .as_deref()
                     .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
                 Some(request_id)
             );
@@ -18963,7 +19125,7 @@ mod startup_open_path_resolve_tests {
 
             assert_eq!(
                 app.bookmark_open_pending
-                    .as_ref()
+                    .as_deref()
                     .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
                 Some(request_id)
             );
@@ -19205,7 +19367,7 @@ mod startup_open_path_resolve_tests {
         );
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .map(crate::bookmark_browser::PendingBookmarkOpen::request_id),
             Some(request_id)
         );
@@ -19240,7 +19402,7 @@ mod startup_open_path_resolve_tests {
         app.poll_bookmark_book_open(&egui::Context::default());
 
         assert_eq!(
-            app.bookmark_open_pending.as_ref().unwrap().request_id(),
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
             request_id
         );
         assert!(app.archive_convert_owns_bookmark_request(request_id));
@@ -19362,7 +19524,7 @@ mod startup_open_path_resolve_tests {
         assert!(app.archive_convert.is_none());
         assert_eq!(app.current_folder, before);
         assert_eq!(
-            app.bookmark_open_pending.as_ref().unwrap().request_id(),
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
             request_b
         );
         assert!(
@@ -19379,7 +19541,7 @@ mod startup_open_path_resolve_tests {
     fn startup_open_path_resolve_shows_delayed_toast() {
         let mut app = setup_app();
         let (_tx, rx) = mpsc::channel();
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from(
@@ -19396,7 +19558,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
 
         let ctx = egui::Context::default();
         app.poll_startup_open_path_resolve(&ctx);
@@ -19418,7 +19580,7 @@ mod startup_open_path_resolve_tests {
         let mut app = setup_app();
         let (_tx, rx) = mpsc::channel();
         let old_cancel = Arc::new(AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from(
@@ -19435,7 +19597,7 @@ mod startup_open_path_resolve_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
 
         let ctx = egui::Context::default();
         let new_target = app.tmp.path().join("new-target");
@@ -19631,7 +19793,7 @@ mod startup_open_path_resolve_tests {
 
         assert!(cancel_a.load(Ordering::Relaxed));
         assert_eq!(
-            app.bookmark_open_pending.as_ref().unwrap().request_id(),
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
             request_b
         );
         assert!(
@@ -19672,7 +19834,7 @@ mod startup_open_path_resolve_tests {
         );
         assert_eq!(app.current_folder, before);
         assert_eq!(
-            app.bookmark_open_pending.as_ref().unwrap().request_id(),
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
             request_b
         );
     }
@@ -19736,7 +19898,7 @@ mod startup_open_path_resolve_tests {
         let book = app.tmp.path().join("book.pdf");
         arm_book_bookmark(&mut app, request_id, book, std::time::Instant::now());
         app.bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .and_then(crate::bookmark_browser::PendingBookmarkOpen::book_mut)
             .unwrap()
             .begin_page_wait();
@@ -22338,7 +22500,7 @@ mod folder_pane_open_nav_tests {
         let (tx, rx) = mpsc::channel();
         tx.send(app.folder_open_scan_reply_for_test(Ok(empty_scan())))
             .expect("send scan");
-        app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+        app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
             started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
@@ -22346,7 +22508,7 @@ mod folder_pane_open_nav_tests {
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx,
             purpose: FolderOpenScanPurpose::PaneNavigation,
-        });
+        }));
 
         let ctx = egui::Context::default();
         let ready = app
@@ -22376,7 +22538,7 @@ mod folder_pane_open_nav_tests {
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
 
-        app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+        app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
             started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
@@ -22384,7 +22546,7 @@ mod folder_pane_open_nav_tests {
             cancel: Arc::clone(&cancel),
             rx,
             purpose: FolderOpenScanPurpose::PaneNavigation,
-        });
+        }));
 
         app.cancel_pending_folder_nav();
 
@@ -22407,7 +22569,7 @@ mod folder_pane_open_nav_tests {
 
         let (pane_tx, pane_rx) = mpsc::channel();
         let pane_cancel = Arc::new(AtomicBool::new(false));
-        app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+        app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
             started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
@@ -22415,7 +22577,7 @@ mod folder_pane_open_nav_tests {
             cancel: Arc::clone(&pane_cancel),
             rx: pane_rx,
             purpose: FolderOpenScanPurpose::PaneNavigation,
-        });
+        }));
 
         app.cancel_inflight_order_dependent_folder_nav();
 
@@ -22478,12 +22640,14 @@ mod quick_folder_restart_tests {
         env.open_default_startup_target();
         env.finish_startup_open_path_resolve_for_test();
         assert!(matches!(
-            env.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+            env.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
             Some(PdfOpenPhase::ColdCandidate { .. })
         ));
         // Inject the worker's typed password result; use the production startup,
         // prompt cancellation, exit, and settings reload paths around that seam.
-        env.pdf_enumerate_pending.as_mut().unwrap().2 =
+        env.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Err(std::io::Error::new(
@@ -24352,10 +24516,12 @@ mod phase_c_folder_nav_history_tests {
             crate::app::StartupListIntent::ExplicitList,
         );
         assert!(matches!(
-            app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
             Some(super::PdfOpenPhase::ColdCandidate { .. })
         ));
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Err(std::io::Error::new(
@@ -24512,7 +24678,9 @@ mod phase_c_folder_nav_history_tests {
             assert!(app.start_grid_virtual_open(intent));
             if use_pdf {
                 assert!(matches!(
-                    app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+                    app.pdf_enumerate_pending
+                        .as_deref()
+                        .map(|pending| &pending.5),
                     Some(super::PdfOpenPhase::ColdCandidate { .. })
                 ));
             } else {
@@ -24538,7 +24706,7 @@ mod phase_c_folder_nav_history_tests {
             assert_eq!(app.folder_nav_back_stack, history.back_stack);
 
             if use_pdf {
-                app.pdf_enumerate_pending.as_mut().unwrap().2 =
+                app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                     crate::pdf_loader::completed_enumerate_result_handle(
                         &path,
                         Ok(vec![crate::pdf_loader::PdfPageEntry {
@@ -25008,7 +25176,7 @@ mod phase_c_folder_nav_history_tests {
                 app.fs_nav_holdover_for_draw().is_some(),
                 "old page survives hydration"
             );
-            let old_texture = app.fs_holdover_tex.as_ref().unwrap().primary_texture_id();
+            let old_texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
             let child_paints = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let observed = child_paints.clone();
             egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
@@ -26075,7 +26243,7 @@ mod phase_c_folder_nav_history_tests {
             let facet = app.facet_navigation.clone();
             let history = app.folder_nav_history_snapshot();
             app.enter_rating_view_from_menu(3);
-            let pending = app
+            let mut pending = app
                 .rating_view_pending
                 .take()
                 .expect("real typed rating request");
@@ -26091,7 +26259,8 @@ mod phase_c_folder_nav_history_tests {
             assert!(reply.as_ref().unwrap().is_ok());
             let cancel = std::sync::Arc::clone(&pending.cancel);
             let (tx, rx) = std::sync::mpsc::channel();
-            app.rating_view_pending = Some(crate::rating_view::RatingViewPending { rx, ..pending });
+            pending.rx = rx;
+            app.rating_view_pending = Some(pending);
             if reply_ready {
                 assert!(tx.send(reply.take().unwrap()).is_ok());
             }
@@ -26254,7 +26423,7 @@ mod phase_c_folder_nav_history_tests {
                         .set_user_rating(&key, 3, Some(&meta))
                         .unwrap();
                     app.enter_rating_view_from_menu(3);
-                    let pending = app.rating_view_pending.take().unwrap();
+                    let mut pending = app.rating_view_pending.take().unwrap();
                     assert!(pending.navigation.is_some());
                     let result = pending
                         .rx
@@ -26263,8 +26432,8 @@ mod phase_c_folder_nav_history_tests {
                     assert!(result.is_ok());
                     old_cancel = Some(std::sync::Arc::clone(&pending.cancel));
                     let (tx, rx) = std::sync::mpsc::channel();
-                    app.rating_view_pending =
-                        Some(crate::rating_view::RatingViewPending { rx, ..pending });
+                    pending.rx = rx;
+                    app.rating_view_pending = Some(pending);
                     assert!(tx.send(result).is_ok());
                 }
                 "physical" => {
@@ -27658,7 +27827,7 @@ mod phase_c_folder_nav_history_tests {
         );
         assert_eq!(app.items.len(), 2);
         app.finish_page_identity_preparation_for_test();
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -29833,7 +30002,7 @@ mod phase_c_folder_nav_history_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![root.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![root],
@@ -29851,7 +30020,7 @@ mod phase_c_folder_nav_history_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.load_folder_and_finish_for_test(real);
         assert!(app.subfolder_expansion_snapshot.is_none());
@@ -30044,7 +30213,7 @@ mod phase_c_folder_nav_history_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -30062,7 +30231,7 @@ mod phase_c_folder_nav_history_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         app.favsearch.active = true;
         app.favsearch.saved_folder = Some(crate::app::subfolder_expansion_synthetic_path());
 
@@ -32441,7 +32610,7 @@ mod phase_c_drill_nav_tests {
             keys.push((key, meta));
         }
         app.enter_rating_view(3);
-        let pending = app.rating_view_pending.take().unwrap();
+        let mut pending = app.rating_view_pending.take().unwrap();
         let result = pending
             .rx
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -32457,7 +32626,8 @@ mod phase_c_drill_nav_tests {
         let removed = initial_keys[1].clone();
         let (tx, rx) = std::sync::mpsc::channel();
         assert!(tx.send(result).is_ok());
-        app.rating_view_pending = Some(crate::rating_view::RatingViewPending { rx, ..pending });
+        pending.rx = rx;
+        app.rating_view_pending = Some(pending);
         app.write_user_ratings_shared(&[
             (removed.clone(), 0, None),
             (keys[3].0.clone(), 3, Some(keys[3].1.clone())),
@@ -33688,12 +33858,12 @@ mod phase_c_drill_nav_tests {
         let mut after = before.clone();
         after.brightness = 20.0;
         app.adjustment_page_params.insert(0, after);
-        app.adjustment_drag_session = Some(AdjustmentDragSession {
+        app.adjustment_drag_session = Some(Box::new(AdjustmentDragSession {
             fs_idx: 0,
             owner: app.capture_page_edit_owner(0).unwrap(),
             draft: app.adjustment_page_params.get(&0).cloned(),
             before: Some(before),
-        });
+        }));
         app.thumb_adjust_drag_color_dirty = true;
         app.clear_meta_undo();
         assert!(!app.thumb_adjust_tex.contains_key(&0));
@@ -33955,7 +34125,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![a.clone()],
@@ -33973,7 +34143,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.install_new_items(vec![GridItem::Image(image)], vec![Some((1, 10))]);
         assert!(
@@ -34010,7 +34180,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![a],
@@ -34028,7 +34198,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.reload_current_folder_preserving_override();
         app.finish_subfolder_expansion_prepare_for_test();
@@ -34064,7 +34234,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -34082,7 +34252,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
 
         app.close_global_search();
         app.finish_subfolder_expansion_prepare_for_test();
@@ -34116,7 +34286,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -34134,7 +34304,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         app.tag_view.active = true;
         app.tag_view.saved_folder = Some(subfolder_expansion_synthetic_path());
         app.tag_view.query = "#猫".to_string();
@@ -34229,7 +34399,7 @@ mod phase_c_drill_nav_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![a.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root,
             roots: vec![a],
@@ -34247,7 +34417,7 @@ mod phase_c_drill_nav_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         app.rating_view_stars = 3;
         app.rating_view_return_to = Some(crate::app::tests::expansion_origin_for_test(&app));
 
@@ -35251,7 +35421,7 @@ mod phase_c_drill_nav_tests {
                 .take()
                 .expect("the real gamepad path must start folder classification");
             real_pending.cancel.store(true, Ordering::Relaxed);
-            app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                 started_at: std::time::Instant::now(),
                 navigation: real_pending.navigation,
                 epub_restore: None,
@@ -35259,7 +35429,7 @@ mod phase_c_drill_nav_tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 rx: scan_rx,
                 purpose: real_pending.purpose,
-            });
+            }));
             let ready = app
                 .poll_folder_pane_open(&egui::Context::default())
                 .expect("the deterministic mixed-folder scan must complete");
@@ -35746,14 +35916,16 @@ fn bookmark_media_open_waits_until_open_time_resume_has_settled() {
                 load_seq: 0,
             },
         );
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-            crate::bookmark_browser::PendingMediaOpen {
-                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-                path: bookmark_db_path,
-                pts_secs: 42.0,
-                started_at: std::time::Instant::now(),
-                last_wait: None,
-            },
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Media(
+                crate::bookmark_browser::PendingMediaOpen {
+                    request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                    path: bookmark_db_path,
+                    pts_secs: 42.0,
+                    started_at: std::time::Instant::now(),
+                    last_wait: None,
+                },
+            ),
         ));
 
         app.poll_bookmark_media_open(&egui::Context::default());
@@ -35765,7 +35937,7 @@ fn bookmark_media_open_waits_until_open_time_resume_has_settled() {
         );
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
                 .and_then(|pending| pending.last_wait),
             Some(crate::bookmark_browser::PendingMediaOpenWait::PlayerInfo),
@@ -36149,14 +36321,16 @@ fn bookmark_open_pending_is_owned_by_viewer_context_bundle() {
     let mut app = phase_c_support::setup_app();
     let path = PathBuf::from(r"C:\Media\marker.mp4");
     let return_target = crate::bookmark_browser::BookmarkViewReturnTarget::Media(path.clone());
-    app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-        crate::bookmark_browser::PendingMediaOpen {
-            request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-            path: path.clone(),
-            pts_secs: 42.0,
-            started_at: std::time::Instant::now(),
-            last_wait: None,
-        },
+    app.bookmark_open_pending = Some(Box::new(
+        crate::bookmark_browser::PendingBookmarkOpen::Media(
+            crate::bookmark_browser::PendingMediaOpen {
+                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                path: path.clone(),
+                pts_secs: 42.0,
+                started_at: std::time::Instant::now(),
+                last_wait: None,
+            },
+        ),
     ));
     let return_grid = super::BookmarkViewReturnGridState {
         row_keys: vec![(0, 5), (0, 7)],
@@ -36175,7 +36349,7 @@ fn bookmark_open_pending_is_owned_by_viewer_context_bundle() {
         assert_eq!(
             other
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
                 .map(|pending| pending.path.as_path()),
             Some(path.as_path())
@@ -36210,7 +36384,7 @@ fn gamepad_accept_uses_bookmark_open_router() {
     );
 
     assert!(matches!(
-        app.bookmark_open_pending,
+        app.bookmark_open_pending.as_deref(),
         Some(crate::bookmark_browser::PendingBookmarkOpen::Media(_))
     ));
     assert!(matches!(
@@ -36255,13 +36429,13 @@ fn consecutive_bookmark_opens_replace_the_single_typed_request() {
 
     app.open_bookmark_browser_row(&egui::Context::default(), &media);
     assert!(matches!(
-        app.bookmark_open_pending,
+        app.bookmark_open_pending.as_deref(),
         Some(crate::bookmark_browser::PendingBookmarkOpen::Media(_))
     ));
     app.open_bookmark_browser_row(&egui::Context::default(), &book);
 
     assert!(matches!(
-        app.bookmark_open_pending,
+        app.bookmark_open_pending.as_deref(),
         Some(crate::bookmark_browser::PendingBookmarkOpen::Book(_))
     ));
     assert!(matches!(
@@ -36292,24 +36466,27 @@ fn arm_detached_bookmark_book_open(
             scroll_offset_y: 320.0,
         },
     });
-    app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Book(
-        crate::bookmark_browser::PendingBookOpen {
-            request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-            bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(container.clone()).unwrap(),
-            bookmark: crate::book_bookmarks::BookBookmark {
-                id: 9,
-                container_key: crate::adjustment_db::normalize_path(&container),
-                container_path: container,
-                container_kind: kind,
-                page_identity: page,
-                page_index_hint: 0,
-                created_at_ms: 1,
-                title: None,
+    app.bookmark_open_pending = Some(Box::new(
+        crate::bookmark_browser::PendingBookmarkOpen::Book(
+            crate::bookmark_browser::PendingBookOpen {
+                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(container.clone())
+                    .unwrap(),
+                bookmark: crate::book_bookmarks::BookBookmark {
+                    id: 9,
+                    container_key: crate::adjustment_db::normalize_path(&container),
+                    container_path: container,
+                    container_kind: kind,
+                    page_identity: page,
+                    page_index_hint: 0,
+                    created_at_ms: 1,
+                    title: None,
+                },
+                relative_page_provenance: None,
+                started_at: std::time::Instant::now(),
+                stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
             },
-            relative_page_provenance: None,
-            started_at: std::time::Instant::now(),
-            stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
-        },
+        ),
     ));
 }
 
@@ -36827,7 +37004,7 @@ fn detached_bookmark_pdf_routes_without_replacing_main_bookmark_grid() {
         assert!(
             active
                 .pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|(path, _, _, _, _, _, _)| crate::path_key::eq_keep_drive(path, &pdf))
         );
         assert!(matches!(
@@ -36837,7 +37014,7 @@ fn detached_bookmark_pdf_routes_without_replacing_main_bookmark_grid() {
             })
         ));
         assert!(matches!(
-            active.bookmark_open_pending,
+            active.bookmark_open_pending.as_deref(),
             Some(crate::bookmark_browser::PendingBookmarkOpen::Book(
                 crate::bookmark_browser::PendingBookOpen {
                     stage: crate::bookmark_browser::PendingBookOpenStage::AwaitingPage { .. },
@@ -36885,7 +37062,7 @@ fn detached_bookmark_zip_routes_enumeration_to_detached_context() {
                 .is_some_and(|pending| crate::path_key::eq_keep_drive(&pending.zip_path, &zip))
         );
         assert!(matches!(
-            active.bookmark_open_pending,
+            active.bookmark_open_pending.as_deref(),
             Some(crate::bookmark_browser::PendingBookmarkOpen::Book(_))
         ));
     })
@@ -37208,14 +37385,16 @@ fn begin_detached_bookmark_media_test(
             scroll_offset_y: 240.0,
         },
     });
-    app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-        crate::bookmark_browser::PendingMediaOpen {
-            request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-            path: target.clone(),
-            pts_secs: 42.0,
-            started_at: std::time::Instant::now(),
-            last_wait: None,
-        },
+    app.bookmark_open_pending = Some(Box::new(
+        crate::bookmark_browser::PendingBookmarkOpen::Media(
+            crate::bookmark_browser::PendingMediaOpen {
+                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                path: target.clone(),
+                pts_secs: 42.0,
+                started_at: std::time::Instant::now(),
+                last_wait: None,
+            },
+        ),
     ));
     app.tags_cache.insert(
         crate::tags_db::item_key_for_path(&target),
@@ -37309,14 +37488,14 @@ fn begin_detached_bookmark_media_test(
             Some(GridItem::Video(path) | GridItem::Audio(path)) if path == &target
         ));
         assert!(matches!(
-            &active.bookmark_open_pending,
+            active.bookmark_open_pending.as_deref(),
             Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending))
                 if pending.path == target && pending.pts_secs == 42.0
         ));
         active.finish_page_identity_preparation_for_test();
         assert_eq!(active.fullscreen_idx, Some(deferred_idx));
         assert!(matches!(
-            &active.bookmark_open_pending,
+            active.bookmark_open_pending.as_deref(),
             Some(crate::bookmark_browser::PendingBookmarkOpen::Media(pending))
                 if pending.path == target && pending.pts_secs == 42.0
         ));
@@ -37480,7 +37659,7 @@ fn section1419_main_admission_preserves_independent_detached_media_wait() {
         assert_eq!(app.active_detached_window_id(), window);
         app.with_active_viewer_context(|active| {
             assert_eq!(active.items_generation, generation);
-            assert!(matches!(&active.bookmark_open_pending,
+            assert!(matches!(active.bookmark_open_pending.as_deref(),
                 Some(crate::bookmark_browser::PendingBookmarkOpen::Media(p)) if p.path == target && p.pts_secs == 42.0));
         }).unwrap();
     }
@@ -37516,7 +37695,7 @@ fn section1419_main_admission_preserves_independent_detached_page_wait() {
         assert!(matches!(
             active
                 .bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .and_then(|p| p.book())
                 .map(|p| &p.stage),
             Some(crate::bookmark_browser::PendingBookOpenStage::AwaitingPage { .. })
@@ -37524,7 +37703,7 @@ fn section1419_main_admission_preserves_independent_detached_page_wait() {
         assert!(
             active
                 .pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .is_some_and(|p| p.0 == pdf)
         );
     })
@@ -37702,24 +37881,26 @@ fn fullfeature_bookmark_book_parks_active_bookmark_media_before_main_open() {
             scroll_offset_y: 360.0,
         },
     });
-    app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Book(
-        crate::bookmark_browser::PendingBookOpen {
-            request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-            bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
-            bookmark: crate::book_bookmarks::BookBookmark {
-                id: 73,
-                container_key: crate::adjustment_db::normalize_path(&book),
-                container_path: book.clone(),
-                container_kind: crate::book_bookmarks::BookContainerKind::Pdf,
-                page_identity: crate::book_bookmarks::PageIdentity::PdfPage(4),
-                page_index_hint: 4,
-                created_at_ms: 1,
-                title: None,
+    app.bookmark_open_pending = Some(Box::new(
+        crate::bookmark_browser::PendingBookmarkOpen::Book(
+            crate::bookmark_browser::PendingBookOpen {
+                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
+                bookmark: crate::book_bookmarks::BookBookmark {
+                    id: 73,
+                    container_key: crate::adjustment_db::normalize_path(&book),
+                    container_path: book.clone(),
+                    container_kind: crate::book_bookmarks::BookContainerKind::Pdf,
+                    page_identity: crate::book_bookmarks::PageIdentity::PdfPage(4),
+                    page_index_hint: 4,
+                    created_at_ms: 1,
+                    title: None,
+                },
+                relative_page_provenance: None,
+                started_at: std::time::Instant::now(),
+                stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
             },
-            relative_page_provenance: None,
-            started_at: std::time::Instant::now(),
-            stage: crate::bookmark_browser::PendingBookOpenStage::Resolving,
-        },
+        ),
     ));
 
     app.build_active_context_for_test(Some(window_id), super::DetachedSource::Video, |media| {
@@ -37740,7 +37921,7 @@ fn fullfeature_bookmark_book_parks_active_bookmark_media_before_main_open() {
         Some(super::bookmark_view_synthetic_path().as_path())
     );
     assert!(matches!(
-        app.bookmark_open_pending,
+        app.bookmark_open_pending.as_deref(),
         Some(crate::bookmark_browser::PendingBookmarkOpen::Book(_))
     ));
     assert!(matches!(
@@ -40168,11 +40349,11 @@ mod favorite_adjustment_defaults_tests {
         let after = params_with_brightness(30.0);
         app.settings.global_preset = before.clone();
         app.adjustment_page_params.insert(idx, after.clone());
-        app.adjustment_standard_drag_session = Some(AdjustmentStandardDragSession {
+        app.adjustment_standard_drag_session = Some(Box::new(AdjustmentStandardDragSession {
             draft: after.clone(),
             scope: AdjustmentStandardScope::Global,
             before,
-        });
+        }));
         // ドラッグ中のプレビュー書き込み (まだ settings.save / prune 前)。
         app.settings.global_preset = after;
 
@@ -52252,7 +52433,7 @@ mod favorite_adjustment_defaults_tests {
             egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
             egui::TextureOptions::LINEAR,
         );
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(idx, holdover));
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(idx, holdover)));
         // capture 時点の generation を lock。その後フォルダ移動で items_generation が進む。
         app.fs_nav_locked_gen = Some(app.items_generation);
         app.items_generation = app.items_generation.wrapping_add(1);
@@ -52318,7 +52499,7 @@ mod favorite_adjustment_defaults_tests {
         app.capture_fs_nav_holdover(idx);
 
         let FsHoldover::FolderNavigation(Some(unit), _) =
-            app.fs_holdover_tex.as_ref().expect("holdover captured")
+            app.fs_holdover_tex.as_deref().expect("holdover captured")
         else {
             panic!("folder navigation must own a captured display unit");
         };
@@ -52451,7 +52632,7 @@ mod favorite_adjustment_defaults_tests {
             app.capture_fs_nav_holdover(first);
             let FsHoldover::FolderNavigation(Some(unit), _) = app
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .expect("spread holdover captured")
             else {
                 panic!("folder navigation must retain a display unit");
@@ -53819,7 +54000,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
         app.capture_fs_nav_holdover(0);
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary
@@ -53833,7 +54014,7 @@ mod favorite_adjustment_defaults_tests {
             "resource-less folder navigation must survive its internal close"
         );
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary
@@ -54547,7 +54728,7 @@ mod favorite_adjustment_defaults_tests {
         app.fullscreen_idx = Some(0);
         let locked_gen = app.items_generation;
         app.fs_nav_locked_gen = Some(locked_gen);
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(0, old_tex));
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(0, old_tex)));
 
         assert!(
             app.fs_nav_holdover_for_draw().is_some(),
@@ -54600,7 +54781,7 @@ mod favorite_adjustment_defaults_tests {
             "新 target の表示物が用意できたら holdover を停止して stale 旧画像を残さない"
         );
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary
@@ -54624,7 +54805,7 @@ mod favorite_adjustment_defaults_tests {
                 .map(|page| page.texture.id())
         );
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary
@@ -54661,7 +54842,7 @@ mod favorite_adjustment_defaults_tests {
 
         let locked_gen = app.items_generation;
         app.fs_nav_locked_gen = Some(locked_gen);
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(0, old_tex));
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(0, old_tex)));
         app.fullscreen_idx = None;
         app.items_generation = locked_gen + 1;
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
@@ -55492,7 +55673,7 @@ mod favorite_adjustment_defaults_tests {
             egui::TextureOptions::LINEAR,
         );
         let holdover_id = holdover.id();
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(0, holdover));
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(0, holdover)));
 
         app.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false);
 
@@ -55501,7 +55682,7 @@ mod favorite_adjustment_defaults_tests {
         assert_eq!(app.fs_nav_locked_gen, Some(9));
         assert_eq!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .map(FsHoldover::primary_texture_id),
             Some(holdover_id),
             "locked repeat must retain the existing holdover instead of recapturing it"
@@ -55583,7 +55764,10 @@ mod favorite_adjustment_defaults_tests {
         // items_generation は変えない (= 0)、ロック発火時の gen は 0 を記録する想定
         let lock_gen = app.items_generation;
         app.fs_nav_locked_gen = Some(lock_gen);
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(0, dummy_tex.clone()));
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(
+            0,
+            dummy_tex.clone(),
+        )));
 
         // ① items_generation が進んでいない (= まだナビが完了していない) →
         //    現ページが Loaded でもロック解除されない (主要バグの回帰防止)。
@@ -55602,7 +55786,10 @@ mod favorite_adjustment_defaults_tests {
         // ③ フルスクリーン抜け (fs_idx None) でも、items_generation 進行が必要。
         //    そうしないとナビ最中の close_fullscreen 経路で誤解除される。
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(0, dummy_tex.clone()));
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(
+            0,
+            dummy_tex.clone(),
+        )));
         app.fullscreen_idx = None;
         app.poll_fs_nav_lock(&ctx);
         assert!(
@@ -55639,7 +55826,10 @@ mod favorite_adjustment_defaults_tests {
         // ナビ発火時に lock + holdover を確保した状態を再現。
         let lock_gen = app.items_generation;
         app.fs_nav_locked_gen = Some(lock_gen);
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(0, dummy_tex.clone()));
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(
+            0,
+            dummy_tex.clone(),
+        )));
         // close_fullscreen → load_pdf_as_folder → placeholder install と進んで、
         // fullscreen_idx は None、items_generation は進んだが、async enumerate は
         // まだ pending という状態。
@@ -55907,18 +56097,20 @@ mod favorite_adjustment_defaults_tests {
         });
         app.erase_mode = true;
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 0,
-                accept_rendition: false,
-                phase: FsNavigationTargetPhase::awaiting_navigation(0, vec![0]),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: false,
+                    phase: FsNavigationTargetPhase::awaiting_navigation(0, vec![0]),
+                }),
+            },
+        )));
         // erase_base_cache に dummy ピクセルを入れる必要は無い: マスクが空なので
         // apply_inpaint_only は composite_mask の段階で false を返し、
         // base_cache 参照は走らない。
@@ -55972,18 +56164,20 @@ mod favorite_adjustment_defaults_tests {
             navigation_anchor_idx: 0,
         });
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 0,
-                accept_rendition: false,
-                phase: FsNavigationTargetPhase::awaiting_navigation(0, vec![0]),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: false,
+                    phase: FsNavigationTargetPhase::awaiting_navigation(0, vec![0]),
+                }),
+            },
+        )));
 
         app.switch_conceal_target_in_spread(&source_ctx, 1);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -58174,7 +58368,7 @@ mod pipeline_cache_refactor_tests {
 
         assert_eq!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .map(FsHoldover::primary_texture_id),
             Some(expected_texture_id),
             "capture must happen before sync adjustment invalidates the old final composite"
@@ -58201,14 +58395,14 @@ mod pipeline_cache_refactor_tests {
             egui::TextureOptions::LINEAR,
         );
         let existing_id = existing.id();
-        app.fs_holdover_tex = Some(single_colorize_holdover(idx, idx, existing));
+        app.fs_holdover_tex = Some(Box::new(single_colorize_holdover(idx, idx, existing)));
 
         app.capture_final_effect_source_reload_holdover(idx);
         app.bump_input_generation_for_fs_cache_reload(idx);
 
         assert_eq!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .map(FsHoldover::primary_texture_id),
             Some(existing_id),
             "a reload without a completed current final must leave the existing holdover untouched"
@@ -58231,7 +58425,11 @@ mod pipeline_cache_refactor_tests {
             egui::TextureOptions::LINEAR,
         );
         let existing_id = existing.id();
-        app.fs_holdover_tex = Some(single_colorize_holdover(current_idx, current_idx, existing));
+        app.fs_holdover_tex = Some(Box::new(single_colorize_holdover(
+            current_idx,
+            current_idx,
+            existing,
+        )));
         populate_all_idx_caches(&mut app, &ctx, prefetched_idx, "prefetched_reload");
 
         app.capture_final_effect_source_reload_holdover(prefetched_idx);
@@ -58239,7 +58437,7 @@ mod pipeline_cache_refactor_tests {
 
         assert_eq!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .map(FsHoldover::primary_texture_id),
             Some(existing_id),
             "a non-current page reload must not mutate the current viewer holdover"
@@ -58269,8 +58467,10 @@ mod pipeline_cache_refactor_tests {
         let _ = populate_all_idx_caches(&mut app, &ctx, 3, "final_cover_reload_last");
         app.capture_final_effect_source_reload_holdover(0);
 
-        let FsHoldover::FinalEffectSourceReload(holdover) =
-            app.fs_holdover_tex.as_ref().expect("visible unit is held")
+        let FsHoldover::FinalEffectSourceReload(holdover) = app
+            .fs_holdover_tex
+            .as_deref()
+            .expect("visible unit is held")
         else {
             panic!("source reload must use its display-only owner");
         };
@@ -58628,7 +58828,7 @@ mod pipeline_cache_refactor_tests {
             egui::ColorImage::filled([1, 1], egui::Color32::from_rgb(40, 50, 60)),
             egui::TextureOptions::LINEAR,
         );
-        app.fs_holdover_tex = Some(single_colorize_holdover(idx, idx, old_holdover));
+        app.fs_holdover_tex = Some(Box::new(single_colorize_holdover(idx, idx, old_holdover)));
 
         let displayed = app
             .resolve_fs_processed_texture(&ctx, idx, false)
@@ -58881,14 +59081,14 @@ mod pipeline_cache_refactor_tests {
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
         );
-        app.fs_holdover_tex = Some(single_folder_navigation_holdover(
+        app.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(
             idx,
             ctx.load_texture(
                 format!("{label}_holdover"),
                 egui::ColorImage::filled([1, 1], egui::Color32::BLACK),
                 egui::TextureOptions::LINEAR,
             ),
-        ));
+        )));
     }
 
     fn install_colorize_summary_edit_result(
@@ -62822,18 +63022,23 @@ mod pipeline_cache_refactor_tests {
         let target_idx = push_image(&mut app, r"C:\pics\target-final-effect.png");
         let prefetch_idx = push_image(&mut app, r"C:\pics\prefetch-final-effect.png");
         app.fullscreen_idx = Some(target_idx);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: target_idx,
-                accept_rendition: true,
-                phase: FsNavigationTargetPhase::awaiting_navigation(target_idx, vec![target_idx]),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: target_idx,
+                    accept_rendition: true,
+                    phase: FsNavigationTargetPhase::awaiting_navigation(
+                        target_idx,
+                        vec![target_idx],
+                    ),
+                }),
+            },
+        )));
 
         let mut senders = Vec::new();
         let items_generation = app.items_generation;
@@ -62896,22 +63101,24 @@ mod pipeline_cache_refactor_tests {
         app.items_generation = 30;
         app.fullscreen_idx = Some(1);
         app.spread_mode = crate::settings::SpreadMode::LtrCover;
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 30,
-                anchor_idx: 1,
-                accept_rendition: false,
-                phase: FsNavigationTargetPhase::presenting_navigation(
-                    1,
-                    vec![1, 2],
-                    FsNavigationPresentation::Materialized,
-                ),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 30,
+                    anchor_idx: 1,
+                    accept_rendition: false,
+                    phase: FsNavigationTargetPhase::presenting_navigation(
+                        1,
+                        vec![1, 2],
+                        FsNavigationPresentation::Materialized,
+                    ),
+                }),
+            },
+        )));
 
         let sibling = app.build_window_context_for_test(9_204, |mounted| {
             for idx in 0..3 {
@@ -62925,22 +63132,24 @@ mod pipeline_cache_refactor_tests {
                 mounted.resolve_spread_pair(1),
                 crate::ui_fullscreen::SpreadPair::Double { left: 1, right: 2 }
             );
-            mounted.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-                previous: None,
-                chrome: FsNavigationChromeContinuation::None,
-                purpose: FsNavigationPurpose::Ordinary,
-                opened_at: std::time::Instant::now(),
-                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                    items_generation: 40,
-                    anchor_idx: 1,
-                    accept_rendition: false,
-                    phase: FsNavigationTargetPhase::ready_navigation(
-                        1,
-                        vec![1, 2],
-                        FsNavigationPresentation::Materialized,
-                    ),
-                }),
-            }));
+            mounted.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+                FsNavigationSequence {
+                    previous: None,
+                    chrome: FsNavigationChromeContinuation::None,
+                    purpose: FsNavigationPurpose::Ordinary,
+                    opened_at: std::time::Instant::now(),
+                    target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                        items_generation: 40,
+                        anchor_idx: 1,
+                        accept_rendition: false,
+                        phase: FsNavigationTargetPhase::ready_navigation(
+                            1,
+                            vec![1, 2],
+                            FsNavigationPresentation::Materialized,
+                        ),
+                    }),
+                },
+            )));
         });
 
         let sibling_pages = app
@@ -62949,7 +63158,7 @@ mod pipeline_cache_refactor_tests {
                 let _ = mounted.fs_page_turn_decision_for_frame(&ctx, 1);
                 mounted
                     .fs_holdover_tex
-                    .as_ref()
+                    .as_deref()
                     .and_then(FsHoldover::navigation_sequence)
                     .and_then(|sequence| match &sequence.target {
                         FsNavigationSequenceTarget::Display(target) => {
@@ -62964,7 +63173,7 @@ mod pipeline_cache_refactor_tests {
 
         let main_pages = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target) => Some(target.pages().to_vec()),
@@ -63001,7 +63210,7 @@ mod pipeline_cache_refactor_tests {
         let mut app = setup_app();
         app.items_generation = 50;
         app.fs_nav_locked_gen = Some(50);
-        app.fs_holdover_tex = Some(display_target(50, 1));
+        app.fs_holdover_tex = Some(Box::new(display_target(50, 1)));
 
         app.cancel_superseded_fs_navigation_display_target(1);
         assert!(
@@ -63015,7 +63224,7 @@ mod pipeline_cache_refactor_tests {
         assert!(app.fs_nav_locked_gen.is_none());
 
         app.fs_nav_locked_gen = Some(49);
-        app.fs_holdover_tex = Some(display_target(49, 1));
+        app.fs_holdover_tex = Some(Box::new(display_target(49, 1)));
         app.cancel_superseded_fs_navigation_display_target(1);
         assert!(
             app.fs_holdover_tex.is_none(),
@@ -63024,18 +63233,20 @@ mod pipeline_cache_refactor_tests {
         assert!(app.fs_nav_locked_gen.is_none());
 
         app.fs_nav_locked_gen = Some(50);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: 50,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: 50,
+                },
             },
-        }));
+        )));
         app.cancel_superseded_fs_navigation_display_target(2);
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::NavigationSequence(FsNavigationSequence {
                 target: FsNavigationSequenceTarget::FolderItems { .. },
                 ..
@@ -63060,22 +63271,24 @@ mod pipeline_cache_refactor_tests {
         let diagnostic_trace_id = diagnostic_trace.id;
         let diagnostic_location = SimilarBookLocation::from_destination(diagnostic_target).unwrap();
         app.fs_nav_locked_gen = Some(generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::SimilarBookVisit(SimilarBookNavigationIntent {
-                origin: diagnostic_location.clone(),
-                destination: diagnostic_location,
-                diagnostic_trace: Some(diagnostic_trace),
-            }),
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: generation,
-                anchor_idx: target,
-                accept_rendition: false,
-                phase: FsNavigationTargetPhase::awaiting_navigation(target, vec![target]),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::SimilarBookVisit(SimilarBookNavigationIntent {
+                    origin: diagnostic_location.clone(),
+                    destination: diagnostic_location,
+                    diagnostic_trace: Some(diagnostic_trace),
+                }),
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: generation,
+                    anchor_idx: target,
+                    accept_rendition: false,
+                    phase: FsNavigationTargetPhase::awaiting_navigation(target, vec![target]),
+                }),
+            },
+        )));
 
         app.set_items_generation(generation);
         assert!(
@@ -63104,15 +63317,17 @@ mod pipeline_cache_refactor_tests {
         let mut app = setup_app();
         let accepted_generation = app.items_generation;
         app.fs_nav_locked_gen = Some(accepted_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation,
+                },
             },
-        }));
+        )));
 
         let sibling_generation = 9_205;
         let sibling = app.build_window_context_for_test(9_205, |mounted| {
@@ -63120,33 +63335,35 @@ mod pipeline_cache_refactor_tests {
             mounted.items_generation = sibling_generation;
             mounted.fullscreen_idx = Some(sibling_idx);
             mounted.fs_nav_locked_gen = Some(sibling_generation);
-            mounted.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-                previous: None,
-                chrome: FsNavigationChromeContinuation::None,
-                purpose: FsNavigationPurpose::Ordinary,
-                opened_at: std::time::Instant::now(),
-                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                    items_generation: sibling_generation,
-                    anchor_idx: sibling_idx,
-                    accept_rendition: false,
-                    phase: FsNavigationTargetPhase::awaiting_navigation(
-                        sibling_idx,
-                        vec![sibling_idx],
-                    ),
-                }),
-            }));
+            mounted.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+                FsNavigationSequence {
+                    previous: None,
+                    chrome: FsNavigationChromeContinuation::None,
+                    purpose: FsNavigationPurpose::Ordinary,
+                    opened_at: std::time::Instant::now(),
+                    target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                        items_generation: sibling_generation,
+                        anchor_idx: sibling_idx,
+                        accept_rendition: false,
+                        phase: FsNavigationTargetPhase::awaiting_navigation(
+                            sibling_idx,
+                            vec![sibling_idx],
+                        ),
+                    }),
+                },
+            )));
         });
 
         app.bump_items_generation();
 
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::NavigationSequence(FsNavigationSequence {
                 target: FsNavigationSequenceTarget::FolderItems {
                     accepted_generation: actual,
                 },
                 ..
-            })) if actual == accepted_generation
+            })) if *actual == accepted_generation
         ));
         assert_eq!(app.fs_nav_locked_gen, Some(accepted_generation));
 
@@ -63157,7 +63374,7 @@ mod pipeline_cache_refactor_tests {
                     mounted.fs_nav_locked_gen,
                     mounted
                         .fs_holdover_tex
-                        .as_ref()
+                        .as_deref()
                         .and_then(FsHoldover::navigation_sequence)
                         .map(|sequence| sequence.target.clone()),
                 )
@@ -68784,7 +69001,7 @@ mod still_window_mode_key_tests {
         let now = std::time::Instant::now();
         let mut source = source_swap_pending_for_test(app, target_idx, owner);
         source.from_idx = from_idx;
-        app.native_video_source_swap_pending = Some(source);
+        app.native_video_source_swap_pending = Some(Box::new(source));
         app.native_video_open_pending = Some(native_video::NativeVideoOpenPending {
             last_declined: None,
             idx: target_idx,
@@ -71186,7 +71403,7 @@ mod still_window_mode_key_tests {
             });
             bundle.items_generation = 5;
             bundle.fs_nav_locked_gen = Some(4);
-            bundle.fs_holdover_tex = Some(single_folder_navigation_holdover(0, holdover));
+            bundle.fs_holdover_tex = Some(Box::new(single_folder_navigation_holdover(0, holdover)));
         });
 
         run_active_detached_frame_for_test(&mut app, &ctx);
@@ -71480,7 +71697,7 @@ mod still_window_mode_key_tests {
 
         let picker =
             app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::ImageFullscreen);
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         assert!(app.right_drag_guide_for_owner(owner, context).is_none());
         app.ring_picker = None;
 
@@ -71655,9 +71872,9 @@ mod still_window_mode_key_tests {
         assert!(app.native_video_mouse_gesture_overlay(owner).is_none());
         app.settings.ring_shortcuts.mouse_gesture_help_visible = true;
 
-        app.ring_picker = Some(
-            app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::VideoFullscreen),
-        );
+        app.ring_picker = Some(Box::new(app.build_ring_picker_state(
+            crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
+        )));
         assert!(app.right_drag_guide_for_owner(owner, context).is_none());
         assert!(app.native_video_mouse_gesture_overlay(owner).is_none());
         app.ring_picker = None;
@@ -75104,7 +75321,7 @@ mod still_window_mode_key_tests {
                 .take()
                 .expect("real physical scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
-            mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            mounted.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                 started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
@@ -75114,7 +75331,7 @@ mod still_window_mode_key_tests {
                 purpose: FolderOpenScanPurpose::DetachedImage {
                     image_path: a.clone(),
                 },
-            });
+            }));
         })
         .expect("active detached context must mount");
 
@@ -75301,7 +75518,7 @@ mod still_window_mode_key_tests {
                 .take()
                 .expect("real physical scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
-            mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            mounted.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                 started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
@@ -75311,7 +75528,7 @@ mod still_window_mode_key_tests {
                 purpose: FolderOpenScanPurpose::DetachedImage {
                     image_path: missing.clone(),
                 },
-            });
+            }));
         })
         .expect("active detached context must mount");
 
@@ -75577,8 +75794,8 @@ mod still_window_mode_key_tests {
                             pending_container.clone(),
                         ),
                     });
-                    context.bookmark_open_pending =
-                        Some(crate::bookmark_browser::PendingBookmarkOpen::Book(
+                    context.bookmark_open_pending = Some(Box::new(
+                        crate::bookmark_browser::PendingBookmarkOpen::Book(
                             crate::bookmark_browser::PendingBookOpen {
                                 request_id,
                                 bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(
@@ -75610,7 +75827,8 @@ mod still_window_mode_key_tests {
                                         entered_archive_prefix: false,
                                     },
                             },
-                        ));
+                        ),
+                    ));
                 },
             );
 
@@ -75712,8 +75930,8 @@ mod still_window_mode_key_tests {
                 context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
                 context.viewer_presentation = ViewerPresentation::DetachedWindow;
                 context.detached_viewer_independent_active = true;
-                context.bookmark_open_pending =
-                    Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
+                context.bookmark_open_pending = Some(Box::new(
+                    crate::bookmark_browser::PendingBookmarkOpen::Media(
                         crate::bookmark_browser::PendingMediaOpen {
                             request_id,
                             path: pending_media,
@@ -75721,7 +75939,8 @@ mod still_window_mode_key_tests {
                             started_at: std::time::Instant::now(),
                             last_wait: None,
                         },
-                    ));
+                    ),
+                ));
                 context.bookmark_view_state = Some(BookmarkViewState::Detached {
                     target: detached_target,
                 });
@@ -75729,7 +75948,7 @@ mod still_window_mode_key_tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let resolver_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+        app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
             navigation: None,
             diagnostic: None,
             requested: crate::pdf_loader::LeasedEpubPath::try_new(media.clone()).unwrap(),
@@ -75749,7 +75968,7 @@ mod still_window_mode_key_tests {
                 StartupOpenPathSource::InitialStartup,
             ),
             held_resolve_for_activation_admission: None,
-        });
+        }));
 
         assert!(app.cancel_bookmark_open_request(request_id, "test_resolve_cancel"));
         assert!(resolver_cancel.load(std::sync::atomic::Ordering::Relaxed));
@@ -75960,7 +76179,7 @@ mod still_window_mode_key_tests {
         super::super::startup_ops::force_startup_open_resolve_spawn_failure_for_test(true);
         let opened = app.start_detached_bookmark_loading_context(
             &ctx,
-            pending,
+            Box::new(pending),
             target,
             DetachedSource::Book,
             missing,
@@ -75991,7 +76210,7 @@ mod still_window_mode_key_tests {
             context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
             context.viewer_presentation = ViewerPresentation::DetachedWindow;
             context.detached_viewer_independent_active = true;
-            context.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            context.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                 started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
@@ -75999,7 +76218,7 @@ mod still_window_mode_key_tests {
                 cancel,
                 rx,
                 purpose: FolderOpenScanPurpose::DetachedFolder,
-            });
+            }));
             context.pdf_password_request = Some(PdfPasswordRequest::legacy(password_pdf));
         });
 
@@ -76259,7 +76478,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 backing_archive
             ));
             pending.cancel.store(true, Ordering::Relaxed);
-            mounted.zip_enumerate_pending = Some(ZipEnumeratePending {
+            mounted.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
                 zip_path: backing_archive.to_path_buf(),
                 input_seq: pending.input_seq,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -76268,7 +76487,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 presentation: crate::app::ZipEnumerationPresentation::Existing(
                     crate::app::StartupListIntent::ExplicitList,
                 ),
-            });
+            }));
             mounted.poll_zip_enumerate();
         })
         .expect("detached archive context must remain active");
@@ -77438,7 +77657,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .take()
             .expect("the main bundle must own the Folder candidate scan");
         real_pending.cancel.store(true, Ordering::Relaxed);
-        app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+        app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
             started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
@@ -77446,7 +77665,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             cancel: Arc::new(AtomicBool::new(false)),
             rx: scan_rx,
             purpose: real_pending.purpose,
-        });
+        }));
 
         run_active_detached_frame_for_test(&mut app, &ctx);
         let session = app.active_detached_session.unwrap();
@@ -77552,7 +77771,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let (scan_tx, scan_rx) = mpsc::channel();
         let real_pending = app.folder_pane_open_pending.take().unwrap();
         real_pending.cancel.store(true, Ordering::Relaxed);
-        app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+        app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
             started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
@@ -77560,7 +77779,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             cancel: Arc::new(AtomicBool::new(false)),
             rx: scan_rx,
             purpose: real_pending.purpose,
-        });
+        }));
 
         run_active_detached_frame_for_test(&mut app, &ctx);
         assert_eq!(
@@ -78095,7 +78314,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .take()
                 .expect("real detached image scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
-            mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            mounted.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                 started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
@@ -78103,7 +78322,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 cancel: Arc::new(AtomicBool::new(false)),
                 rx: scan_rx,
                 purpose: FolderOpenScanPurpose::DetachedImage { image_path: image },
-            });
+            }));
         })
         .unwrap();
 
@@ -78153,7 +78372,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .take()
                 .expect("real physical scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
-            mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            mounted.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                 started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
@@ -78163,7 +78382,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 purpose: FolderOpenScanPurpose::DetachedImage {
                     image_path: requested,
                 },
-            });
+            }));
         })
         .expect("active detached context must mount");
 
@@ -78621,7 +78840,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut paused = setup_app();
         paused.navigation_scope = ViewerNavigationScope::DetachedPhysical;
         paused.folder_nav_pending = Some(nav_pending(Arc::clone(&pause_nav_cancel)));
-        paused.folder_pane_open_pending = Some(scan_pending(Arc::clone(&pause_scan_cancel)));
+        paused.folder_pane_open_pending =
+            Some(Box::new(scan_pending(Arc::clone(&pause_scan_cancel))));
         paused.pending_folder_nav_steps = 3;
         paused.pending_folder_nav_mode = FolderNavMode::Fullscreen;
 
@@ -78639,7 +78859,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         paused.build_active_context_for_test(None, DetachedSource::Image, |context| {
             context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
             context.folder_nav_pending = Some(nav_pending(Arc::clone(&drop_nav_cancel)));
-            context.folder_pane_open_pending = Some(scan_pending(Arc::clone(&drop_scan_cancel)));
+            context.folder_pane_open_pending =
+                Some(Box::new(scan_pending(Arc::clone(&drop_scan_cancel))));
         });
         paused.remove_active_context_for_test();
         assert!(drop_nav_cancel.load(Ordering::Relaxed));
@@ -79262,7 +79483,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.current_folder = Some(PathBuf::from(r"C:\books\second.zip"));
-            bundle.zip_enumerate_pending = Some(ZipEnumeratePending {
+            bundle.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
                 zip_path: PathBuf::from(r"C:\books\second.zip"),
                 input_seq: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -79271,7 +79492,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 presentation: crate::app::ZipEnumerationPresentation::Existing(
                     crate::app::StartupListIntent::ExplicitList,
                 ),
-            });
+            }));
         });
         run_active_detached_frame_for_test(&mut app, &ctx);
 
@@ -79303,7 +79524,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.current_folder = Some(PathBuf::from(r"C:\books\images"));
-            bundle.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            bundle.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                 started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
@@ -79313,7 +79534,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 purpose: FolderOpenScanPurpose::DetachedImage {
                     image_path: PathBuf::from(r"C:\books\images\page.jpg"),
                 },
-            });
+            }));
         });
         run_active_detached_frame_for_test(&mut app, &ctx);
 
@@ -80543,7 +80764,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             std::fs::create_dir(&target).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            app.startup_open_path_resolve_pending = Some(StartupOpenPathResolvePending {
+            app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
                 navigation: None,
                 diagnostic: None,
                 requested: crate::pdf_loader::LeasedEpubPath::try_new(target.clone()).unwrap(),
@@ -80557,7 +80778,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     StartupOpenPathSource::InitialStartup,
                 ),
                 held_resolve_for_activation_admission: None,
-            });
+            }));
             let result = || StartupOpenPathResolveResult {
                 rar_volume_proof: None,
                 requested: target.clone(),
@@ -81665,7 +81886,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.requested.insert(video, false);
         app.requested.mark_finalized_for_test(video);
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
         let video_path = match &app.items[video] {
             GridItem::Video(path) => path.clone(),
             _ => unreachable!(),
@@ -87163,7 +87384,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 transform,
                 crate::ui_fullscreen::SpreadPageOccurrence::navigation(0, 0),
             );
-            mounted.fs_holdover_tex = Some(FsHoldover::FinalEffectSourceReload(
+            mounted.fs_holdover_tex = Some(Box::new(FsHoldover::FinalEffectSourceReload(
                 crate::app::FinalEffectSourceReloadHoldover {
                     target_idx: 0,
                     previous: FsDisplayUnitHoldover {
@@ -87200,7 +87421,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     },
                     started_at: std::time::Instant::now(),
                 },
-            ));
+            )));
         });
         let current_texture_id = app
             .with_active_viewer_context(|mounted| match mounted.fs_cache.get(&0) {
@@ -88027,12 +88248,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut after = before.clone();
         after.brightness = 18.0;
         app.adjustment_page_params.insert(idx, after.clone());
-        app.adjustment_drag_session = Some(AdjustmentDragSession {
+        app.adjustment_drag_session = Some(Box::new(AdjustmentDragSession {
             fs_idx: idx,
             owner: app.capture_page_edit_owner(idx).unwrap(),
             draft: Some(after.clone()),
             before: Some(before),
-        });
+        }));
 
         app.reset_detached_pause_foreground_modes(idx);
 
@@ -91569,8 +91790,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
         app.transition_detached_window_state(72, DetachedWindowState::ParkedLive, "test_setup");
 
-        app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(72)));
+        app.native_video_source_swap_pending = Some(Box::new(source_swap_pending_for_test(
+            &app,
+            video,
+            Some(72),
+        )));
         assert!(app.activate_existing_detached_viewer_for_grid_open(&ctx, video));
 
         assert!(app.detached_image_windows.is_empty());
@@ -92755,15 +92979,17 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.pending_folder_nav_steps = 3;
         app.pending_folder_nav_mode = FolderNavMode::Fullscreen;
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: app.items_generation,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: app.items_generation,
+                },
             },
-        }));
+        )));
 
         app.slideshow_anchor_idx = Some(before);
         app.set_spread_shift_anchor_for_test(Some(excluded));
@@ -92804,7 +93030,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         let video = push_video(&mut app, r"C:\clips\parked-pending.mp4");
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(7)));
+            Some(Box::new(source_swap_pending_for_test(&app, video, Some(7))));
 
         app.close_fullscreen();
 
@@ -92921,12 +93147,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // the established predicate counts it, the tag field does not.
         app.native_video_parked_live_input_window_id = Some(111);
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
         assert!(app.projected_viewer_session_open());
         assert!(!app.tag_view_edit_waits_for_submit());
         // The same swap owned by this context's parked window waits for a submit.
-        app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(111)));
+        app.native_video_source_swap_pending = Some(Box::new(source_swap_pending_for_test(
+            &app,
+            video,
+            Some(111),
+        )));
         assert!(app.tag_view_edit_waits_for_submit());
         app.native_video_source_swap_pending = None;
         app.native_video_parked_live_input_window_id = None;
@@ -92943,7 +93172,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.native_video_parked_live_input_window_id = Some(109);
         let pending = source_swap_pending_for_test(&app, video, Some(109));
         pending.native_output.mark_closed_for_test();
-        app.native_video_source_swap_pending = Some(pending);
+        app.native_video_source_swap_pending = Some(Box::new(pending));
 
         app.poll_native_video_source_swap_pending(&ctx);
 
@@ -92965,7 +93194,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.native_video_parked_live_input_window_id = Some(110);
         let mut pending = source_swap_pending_for_test(&app, video, Some(110));
         pending.deadline = std::time::Instant::now() - std::time::Duration::from_millis(1);
-        app.native_video_source_swap_pending = Some(pending);
+        app.native_video_source_swap_pending = Some(Box::new(pending));
 
         let before = crate::video::decoder::LIVE_VIDEO_DECODE_THREADS.swap(
             crate::video::decoder::MAX_LIVE_VIDEO_DECODE_THREADS,
@@ -92994,7 +93223,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             bundle.fullscreen_idx = Some(video);
         });
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
 
         app.close_fullscreen();
 
@@ -93007,7 +93236,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         let video = push_video(&mut app, r"C:\clips\mounted-pending.mp4");
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
 
         app.close_fullscreen();
 
@@ -93026,7 +93255,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             bundle.fullscreen_idx = Some(video);
         });
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(7)));
+            Some(Box::new(source_swap_pending_for_test(&app, video, Some(7))));
 
         let path = match &app.items[video] {
             GridItem::Video(path) => path.clone(),
@@ -94102,7 +94331,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_viewport_recreate_after_hide = false;
         app.capture_fs_nav_holdover(idx);
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(_, _))
         ));
 
@@ -94156,7 +94385,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_viewport_generation = 9;
         app.capture_fs_nav_holdover(idx);
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(_, _))
         ));
 
@@ -94848,7 +95077,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.viewer_presentation = ViewerPresentation::Fullscreen;
         app.settings.detached_viewer_enabled = false;
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, None));
+            Some(Box::new(source_swap_pending_for_test(&app, video, None)));
 
         app.toggle_detached_viewer_mode();
 
@@ -94872,7 +95101,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         let video = push_video(&mut app, r"C:\clips\next.mp4");
         app.native_video_source_swap_pending =
-            Some(source_swap_pending_for_test(&app, video, Some(7)));
+            Some(Box::new(source_swap_pending_for_test(&app, video, Some(7))));
         assert!(!app.current_context_owns_source_swap_pending());
 
         app.native_video_parked_live_input_window_id = Some(7);
@@ -95318,7 +95547,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             picker.item_rating,
             picker.dirty_rows.clone(),
         );
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         assert_eq!(
             app.page_overview_unavailable_reason(),
             Some("選択画面を閉じてからページ一覧を開いてください")
@@ -99486,7 +99715,9 @@ mod smart_folder_transition_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(matches!(
-            app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
             Some(super::PdfOpenPhase::CommittedVerification {
                 placeholder_count: 2
             })
@@ -99501,7 +99732,7 @@ mod smart_folder_transition_tests {
         let placeholder_generation = app.items_generation;
         let placeholder_workers = std::sync::Arc::clone(&app.cancel_token);
         assert!(!placeholder_workers.load(std::sync::atomic::Ordering::Relaxed));
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -100170,7 +100401,7 @@ mod smart_folder_transition_tests {
         let adopted = app.folder_nav_history_snapshot();
         let facet = app.facet_navigation.clone();
         app.finish_page_identity_preparation_for_test();
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Ok(section1339_fake_pdf_pages(&pdf, 3)),
@@ -100223,7 +100454,7 @@ mod smart_folder_transition_tests {
             ),
             FolderOpenOutcome::Loaded
         );
-        let retained = match &mut app.pdf_enumerate_pending.as_mut().unwrap().5 {
+        let retained = match &mut app.pdf_enumerate_pending.as_deref_mut().unwrap().5 {
             super::PdfOpenPhase::ColdCandidate {
                 retained_source: Some(source),
                 ..
@@ -100240,7 +100471,7 @@ mod smart_folder_transition_tests {
         assert_eq!(app.folder_nav_back_stack, history.back_stack);
         assert_eq!(app.facet_navigation, facet);
         assert_eq!(app.settings.facet_filter, live);
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &cold,
                 Ok(section1339_fake_pdf_pages(&cold, 4)),
@@ -100290,7 +100521,7 @@ mod smart_folder_transition_tests {
             ),
             FolderOpenOutcome::Loaded
         );
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Err(std::io::Error::new(
@@ -100313,7 +100544,7 @@ mod smart_folder_transition_tests {
         assert!(app.retry_pdf_password_dialog_request("pw".into(), false));
         assert_eq!(app.current_folder.as_deref(), Some(parent.as_path()));
         assert_eq!(app.folder_nav_back_stack, history.back_stack);
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Ok(section1339_fake_pdf_pages(&pdf, 2)),
@@ -100395,7 +100626,7 @@ mod smart_folder_transition_tests {
             app.open_smart_folder_staged(id, false);
             assert!(app.smart_folder_transition.is_some());
             let history = app.folder_nav_history_snapshot();
-            app.pdf_enumerate_pending.as_mut().unwrap().2 =
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                 crate::pdf_loader::completed_enumerate_result_handle(
                     &pdf,
                     Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -101527,7 +101758,7 @@ mod smart_folder_transition_tests {
         let index = select_real_path(&mut app, &target);
         let old_handle =
             crate::pdf_loader::completed_enumerate_handle_for_test(&old, Ok(Vec::new()));
-        app.pdf_enumerate_pending = Some((
+        app.pdf_enumerate_pending = Some(Box::new((
             old.clone(),
             None,
             old_handle,
@@ -101539,7 +101770,7 @@ mod smart_folder_transition_tests {
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
             },
             crate::pdf_loader::LeasedEpubPath::try_new(old).unwrap(),
-        ));
+        )));
 
         assert!(app.begin_smart_grid_container_navigation(
             index,
@@ -101568,7 +101799,7 @@ mod smart_folder_transition_tests {
         }
         assert_eq!(
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .map(|(path, _, _, _, _, _, _)| path),
             Some(&target)
         );
@@ -101656,7 +101887,7 @@ mod smart_folder_transition_tests {
         )))
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        app.zip_enumerate_pending = Some(ZipEnumeratePending {
+        app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
             zip_path: zip_path.clone(),
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -101665,7 +101896,7 @@ mod smart_folder_transition_tests {
             presentation: crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::ExplicitList,
             ),
-        });
+        }));
 
         assert!(app.begin_smart_grid_container_navigation(
             index,
@@ -101714,7 +101945,7 @@ mod smart_folder_transition_tests {
         )))
         .unwrap();
         let old_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        app.zip_enumerate_pending = Some(ZipEnumeratePending {
+        app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
             zip_path: old_path,
             input_seq: 1,
             cancel: std::sync::Arc::clone(&old_cancel),
@@ -101723,7 +101954,7 @@ mod smart_folder_transition_tests {
             presentation: crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::ExplicitList,
             ),
-        });
+        }));
 
         assert!(app.begin_smart_grid_container_navigation(
             index,
@@ -101766,7 +101997,7 @@ mod smart_folder_transition_tests {
                 "old PDF failed",
             )),
         );
-        app.pdf_enumerate_pending = Some((
+        app.pdf_enumerate_pending = Some(Box::new((
             old_pdf.clone(),
             None,
             old_handle,
@@ -101778,14 +102009,14 @@ mod smart_folder_transition_tests {
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
             },
             crate::pdf_loader::LeasedEpubPath::try_new(old_pdf).unwrap(),
-        ));
+        )));
         app.poll_pdf_enumerate();
         assert!(app.fs_navigation_sequence_owned_by_smart_folder());
 
         let old_zip = app.tmp.path().join("old-visible.zip");
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Err("old ZIP failed".to_owned())).unwrap();
-        app.zip_enumerate_pending = Some(ZipEnumeratePending {
+        app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
             zip_path: old_zip,
             input_seq: 1,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -101794,7 +102025,7 @@ mod smart_folder_transition_tests {
             presentation: crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::ExplicitList,
             ),
-        });
+        }));
         app.poll_zip_enumerate();
         assert!(app.fs_navigation_sequence_owned_by_smart_folder());
     }
@@ -105965,7 +106196,7 @@ mod smart_folder_transition_tests {
         app.subfolder_expansion_root = Some(root.clone());
         app.subfolder_expansion_roots = vec![root.clone()];
         app.subfolder_expansion_saved_folder = Some(root.clone());
-        app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+        app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
             file_type_visibility: Default::default(),
             root: root.clone(),
             roots: vec![root],
@@ -105983,7 +106214,7 @@ mod smart_folder_transition_tests {
             stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                 crate::settings::SortOrder::FileName,
             ),
-        });
+        }));
         let definition = definition("Smart", smart_source);
         let id = definition.id;
         app.settings.smart_folders = vec![definition];
@@ -106119,19 +106350,20 @@ fn subfolder_display_prepare_blocks_background_input() {
     let mut app = phase_c_support::setup_app();
     let root = PathBuf::from(r"C:\photos");
     let (_tx, rx) = std::sync::mpsc::channel();
-    app.subfolder_expansion_pending = Some(subfolder_expansion::SubfolderExpansionPending {
-        navigation: None,
-        root: root.clone(),
-        roots: vec![root.clone()],
-        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        rx,
-    });
+    app.subfolder_expansion_pending =
+        Some(Box::new(subfolder_expansion::SubfolderExpansionPending {
+            navigation: None,
+            root: root.clone(),
+            roots: vec![root.clone()],
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rx,
+        }));
     assert!(app.any_dialog_open());
     assert!(app.any_modal_dialog_open_for_fullscreen_keys());
 
     app.subfolder_expansion_pending = None;
-    app.subfolder_expansion_confirm_pending =
-        Some(subfolder_expansion::SubfolderExpansionConfirmPending {
+    app.subfolder_expansion_confirm_pending = Some(Box::new(
+        subfolder_expansion::SubfolderExpansionConfirmPending {
             navigation: None,
             snapshot: subfolder_expansion::SubfolderExpansionSnapshot {
                 file_type_visibility: Default::default(),
@@ -106147,14 +106379,15 @@ fn subfolder_display_prepare_blocks_background_input() {
                 ),
             },
             show_toast: false,
-        });
+        },
+    ));
     assert!(app.any_dialog_open());
     assert!(app.any_modal_dialog_open_for_fullscreen_keys());
 
     app.subfolder_expansion_confirm_pending = None;
     let (_tx, rx) = std::sync::mpsc::channel();
-    app.subfolder_expansion_install_pending =
-        Some(subfolder_expansion::SubfolderExpansionInstallPending {
+    app.subfolder_expansion_install_pending = Some(Box::new(
+        subfolder_expansion::SubfolderExpansionInstallPending {
             navigation: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx,
@@ -106163,7 +106396,8 @@ fn subfolder_display_prepare_blocks_background_input() {
                 completed: 0,
                 total: 1,
             },
-        });
+        },
+    ));
     assert!(app.any_dialog_open());
     assert!(app.any_modal_dialog_open_for_fullscreen_keys());
 }
@@ -109265,7 +109499,7 @@ mod rating_write_failure_tests {
 
         // A successful live preview carries the operation's durable receipt.
         // Final confirmation must not submit a second unchanged write.
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 4);
         let (records, container) = app.finalize_live_picker_ratings(&picker);
         assert_eq!(records.len(), 1);
@@ -109309,7 +109543,7 @@ mod rating_write_failure_tests {
         app.set_current_folder_rating(1).unwrap();
         let undo_before = app.meta_undo.undo_len();
 
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         let (items, container) = app.finalize_live_picker_ratings(&picker);
         assert!(items.is_empty());
         app.commit_live_picker_undo(items, container);
@@ -109344,8 +109578,9 @@ mod rating_write_failure_tests {
         let ctx = egui::Context::default();
         let mut app = setup_app();
         app.settings.gamepad_enabled = true;
-        app.ring_picker =
-            Some(app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid));
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid),
+        ));
         // 保持中の入力も作っておく (物理側は sample で終わること)。
         app.gamepad
             .push_for_test(crate::gamepad::PadEvent::AxisChanged(
@@ -109395,7 +109630,7 @@ mod rating_write_failure_tests {
             .dirty_rows
             .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
         picker.item_rating = 4;
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         // 通常のプレビュー保存により picker 所有の成功 receipt を作る。
         app.preview_picker_item_rating(&picker, 4);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 4);
@@ -109481,7 +109716,7 @@ mod rating_write_failure_tests {
         app.rating_cache.insert(1, 1);
         app.selected = Some(1);
 
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         app.preview_picker_item_rating(&picker, 4);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key_a), 4);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key_b), 2);
@@ -110518,7 +110753,9 @@ mod ring_picker_owner_tests {
     }
 
     fn open_and_preview_display_effect(app: &mut App, ctx: &egui::Context) {
-        app.ring_picker = Some(app.build_ring_picker_state(RingShortcutContext::ImageFullscreen));
+        app.ring_picker = Some(Box::new(
+            app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+        ));
         // 実際の行選択を通し、最初のプレビュー前の GameBoy を層ごと保持する。
         app.set_ring_picker_post_filter_selection_for_test(ctx, PostFilter::Pc98);
         assert_eq!(page_filter(app), Some(PostFilter::Pc98));
@@ -110589,7 +110826,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::UpscaleModel);
         picker.upscale_model_key = Some("picked-in-b".to_string());
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         let other = app.build_window_context_for_test(942, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/other/b.jpg"))];
@@ -110659,7 +110896,7 @@ mod ring_picker_owner_tests {
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
         picker.owner = crate::app::ViewerContextId::for_test(9_999);
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         let undo_before = app.meta_undo.undo_len();
 
         app.commit_ring_picker(&ctx);
@@ -110684,7 +110921,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         // 同じ index が別のファイルを指すようになる。
         app.items = vec![GridItem::Image(PathBuf::from("C:/opened/z.jpg"))];
@@ -110722,7 +110959,7 @@ mod ring_picker_owner_tests {
         picker.dirty_rows.push(RingPickerRowId::GridSortOrder);
         picker.grid_sort_choice =
             crate::app::FolderSortChoice::Standard(crate::settings::SortOrder::DateDesc);
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
         // 組み直しが所有窓へ届いたかを見るため、いったん空にする。
         app.items.clear();
 
@@ -110787,7 +111024,7 @@ mod ring_picker_owner_tests {
             picker.post_filter = PostFilter::Nearest;
             a.adjustment_page_params
                 .insert(0, page_params(PostFilter::Pc98));
-            a.ring_picker = Some(picker);
+            a.ring_picker = Some(Box::new(picker));
         })
         .expect("別 context を mount できる");
 
@@ -110830,7 +111067,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         let other = app.build_window_context_for_test(946, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/other/b.jpg"))];
@@ -110891,7 +111128,7 @@ mod ring_picker_owner_tests {
         let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
         picker.dirty_rows.push(RingPickerRowId::PostFilter);
         picker.post_filter = PostFilter::Nearest;
-        app.ring_picker = Some(picker);
+        app.ring_picker = Some(Box::new(picker));
 
         let other = app.build_window_context_for_test(947, |c| {
             c.items = vec![GridItem::Image(PathBuf::from("C:/other/b.jpg"))];
@@ -113344,7 +113581,7 @@ fn media_duration_preference_off_cancels_ai_pending_and_preserves_other_requirem
     app.keep_set = HashSet::from([0, 1]);
     app.details_tag_prewarm_indices = vec![0, 1];
     let cancel = install_fake_media_duration_pending(&mut app);
-    let mut edited = app.settings.clone();
+    let mut edited = (*app.settings).clone();
     edited.thumb_show_media_duration = false;
     edited.thumb_show_resume_meter = false;
     app.install_preferences_settings(edited);
@@ -116572,7 +116809,10 @@ mod section1732_folder_selection_tests {
             let ctx = egui::Context::default();
             app.launch_grid_external_tool_slot(&ctx, 1);
             for _ in 0..12 {
-                if !matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+                if !matches!(
+                    *app.external_tool_operation,
+                    ExternalOperation::Preparing(_)
+                ) {
                     break;
                 }
                 app.frame_counter += 1;
@@ -116581,7 +116821,7 @@ mod section1732_folder_selection_tests {
             }
             assert!(
                 matches!(
-                    app.external_tool_operation,
+                    *app.external_tool_operation,
                     ExternalOperation::Materializing(_)
                 ),
                 "{selection:?}: one file must pass Single / threshold / limit"
@@ -116593,7 +116833,10 @@ mod section1732_folder_selection_tests {
         app.settings.external_tools[0].selection = SelectionPolicy::Single;
         app.request_grid_external_tool_picker();
         for _ in 0..12 {
-            if !matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+            if !matches!(
+                *app.external_tool_operation,
+                ExternalOperation::Preparing(_)
+            ) {
                 break;
             }
             app.frame_counter += 1;
@@ -116602,7 +116845,7 @@ mod section1732_folder_selection_tests {
                 .drop_without_applying_deltas();
         }
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             ExternalOperation::Picker(_)
         ));
     }

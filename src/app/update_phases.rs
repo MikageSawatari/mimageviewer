@@ -1303,7 +1303,7 @@ impl App {
         //                     > address_nav > open_folder_nav > context_nav
         //                     > folder_pane_open > grid_nav
         // folder_nav は fav/toolbar/keyboard/gamepad より後、address 以下より先。
-        let mouse_ring_nav = self.mouse_ring_nav.take();
+        let mouse_ring_nav = self.mouse_ring_nav.take().map(|nav| *nav);
         // A prepared saved-group open is a candidate, not a poll-time side effect. A
         // different requested navigation wins without consuming its payload or history.
         if fav_nav.is_some()

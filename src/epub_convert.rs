@@ -2240,7 +2240,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.run_pass(Default::default(), |ctx| app.show_epub_convert_dialog(ctx))
             .drop_without_applying_deltas();
-        assert_eq!(app.pdf_enumerate_pending.as_ref().unwrap().0, destination);
+        assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, destination);
         assert_eq!(
             crate::rating_db::RatingDb::open_at(tmp.path().join("rating.db"))
                 .unwrap()

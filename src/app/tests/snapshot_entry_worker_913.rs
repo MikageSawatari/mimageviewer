@@ -10,7 +10,7 @@ impl App {
     pub(crate) fn record_snapshot_entry_finish_for_test(&self, finish: FsNavigationSequenceFinish) {
         if let Some(FsNavigationPurpose::SnapshotEntry { request_id }) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| &sequence.purpose)
         {
@@ -80,7 +80,7 @@ mod tests {
         assert!(app.items_generation > accepted_generation);
         assert_eq!(app.fs_nav_locked_gen, Some(accepted_generation));
         assert!(
-            matches!(app.fs_holdover_tex.as_ref().and_then(FsHoldover::navigation_sequence),
+            matches!(app.fs_holdover_tex.as_deref().and_then(FsHoldover::navigation_sequence),
             Some(FsNavigationSequence { purpose: FsNavigationPurpose::Ordinary,
                 target: FsNavigationSequenceTarget::FolderItems { accepted_generation: generation }, .. })
                 if *generation == accepted_generation)
@@ -89,7 +89,7 @@ mod tests {
         app.poll_fs_nav_lock(ctx);
         assert!(matches!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|s| &s.target),
             Some(FsNavigationSequenceTarget::Display(
@@ -113,7 +113,7 @@ mod tests {
         assert!(app.fs_nav_holdover_for_draw().is_none());
         assert!(matches!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|s| &s.target),
             Some(FsNavigationSequenceTarget::Display(
@@ -329,7 +329,7 @@ mod tests {
                 assert!(app.fs_nav_is_locked());
                 assert_eq!(
                     app.fs_holdover_tex
-                        .as_ref()
+                        .as_deref()
                         .and_then(FsHoldover::navigation_sequence)
                         .unwrap()
                         .previous
@@ -382,7 +382,7 @@ mod tests {
                 if fullscreen {
                     assert!(matches!(
                         app.fs_holdover_tex
-                            .as_ref()
+                            .as_deref()
                             .and_then(FsHoldover::navigation_sequence)
                             .map(|s| &s.purpose),
                         Some(FsNavigationPurpose::Ordinary)
@@ -866,7 +866,7 @@ mod tests {
                 stamp: None,
             }),
         );
-        app.pdf_enumerate_pending = Some((
+        app.pdf_enumerate_pending = Some(Box::new((
             pdf.clone(),
             None,
             handle,
@@ -876,7 +876,7 @@ mod tests {
                 placeholder_count: 1,
             },
             crate::pdf_loader::LeasedEpubPath::try_new(pdf.clone()).unwrap(),
-        ));
+        )));
         app.pdf_placeholder_count = Some(1);
         pdf
     }
@@ -985,7 +985,7 @@ mod tests {
         assert_eq!(app.current_folder.as_ref(), Some(&a));
         assert!(matches!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|s| &s.purpose),
             Some(FsNavigationPurpose::Ordinary)

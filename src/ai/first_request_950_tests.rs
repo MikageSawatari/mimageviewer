@@ -209,6 +209,7 @@ fn first_request_950_admitted_manga_runs_cold_worker_without_parent_session() {
                 denoise_kind: None,
                 upscale_kind: Some(kind),
                 background_mode: 0,
+                manga_levels_strength: 100,
                 snapshot: admitted.clone(),
                 info: AiResultInfo {
                     upscale_model: Some(kind),

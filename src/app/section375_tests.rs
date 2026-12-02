@@ -265,7 +265,7 @@ fn section1375_omitted_equal_non_main_context_never_replaces_main_owner() {
             HashSet::new(),
         )))
         .unwrap();
-        mounted.external_rescan_pending = Some(ExternalRescanPending {
+        mounted.external_rescan_pending = Some(Box::new(ExternalRescanPending {
             proof: None,
             cause: FolderRefreshCause::Operation,
             owner_context_id: mounted.edit_request_owner_context(),
@@ -276,7 +276,7 @@ fn section1375_omitted_equal_non_main_context_never_replaces_main_owner() {
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
             restart_requested: false,
-        });
+        }));
         mounted.poll_external_rescan(&ctx);
         assert_eq!(
             mounted.current_folder_signature,
@@ -1297,7 +1297,7 @@ fn section1375_large_equal_poll_and_repeated_delete_overlay_do_not_clone_history
                 file_size: 20,
                 sort_meta: crate::settings::ListingSortMetadata::new(10, Some(20)),
             }));
-        let settings = app.settings.clone();
+        let settings = (*app.settings).clone();
         let worker_folder = folder.clone();
         let listing = std::thread::spawn(move || {
             folder_scan::materialize_local_folder_listing(
@@ -1335,7 +1335,7 @@ fn section1375_large_equal_poll_and_repeated_delete_overlay_do_not_clone_history
         )))
         .unwrap();
         let baseline = app.folder_observation.clone();
-        app.external_rescan_pending = Some(ExternalRescanPending {
+        app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
             proof: Some(FolderRescanProof {
                 baseline,
                 projection_key: app.current_folder_projection_key(&folder),
@@ -1351,7 +1351,7 @@ fn section1375_large_equal_poll_and_repeated_delete_overlay_do_not_clone_history
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
             restart_requested: false,
-        });
+        }));
         let items_ptr = app.items.as_ptr();
         let generation = app.items_generation;
         let start = Instant::now();
@@ -2034,7 +2034,7 @@ fn section1375_queued_different_cancel_and_stale_retire_off_ui_at_large_sizes() 
                     sort_meta: crate::settings::ListingSortMetadata::new(10, Some(20)),
                 })
                 .collect();
-            let settings = app.settings.clone();
+            let settings = (*app.settings).clone();
             let worker_folder = folder.clone();
             let (result, weak) = std::thread::spawn(move || {
                 let signature = folder_scan::signature_from_scan(&scan);
@@ -2062,7 +2062,7 @@ fn section1375_queued_different_cancel_and_stale_retire_off_ui_at_large_sizes() 
             app.current_folder = Some(folder.clone());
             app.current_folder_last_mtime = Some(SystemTime::UNIX_EPOCH);
             let cancel = Arc::new(AtomicBool::new(false));
-            app.external_rescan_pending = Some(ExternalRescanPending {
+            app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
                 proof: None,
                 cause: Default::default(),
                 owner_context_id: app.edit_request_owner_context(),
@@ -2081,7 +2081,7 @@ fn section1375_queued_different_cancel_and_stale_retire_off_ui_at_large_sizes() 
                 cancel: cancel.clone(),
                 rx,
                 restart_requested: false,
-            });
+            }));
             let drops = folder_scan::row_record_drops_for_test();
             let start = Instant::now();
             match route {

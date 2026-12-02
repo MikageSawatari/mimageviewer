@@ -36,6 +36,7 @@ impl AdjustmentParameterEdit {
             upscale_model: _,
             manga_upscale: _,
             manga_mono_tolerance: _,
+            manga_levels_strength: _,
             denoise_model: _,
             post_filter: _,
             creative_lut: _,
@@ -45,7 +46,7 @@ impl AdjustmentParameterEdit {
         // Model/filter selections are explicit choices when they change.
         changed_fields!(before, after, latest;
             brightness, contrast, gamma, saturation, temperature, black_point,
-            white_point, midtone, auto_mode, upscale_model, manga_upscale, manga_mono_tolerance, denoise_model,
+            white_point, midtone, auto_mode, upscale_model, manga_upscale, manga_mono_tolerance, manga_levels_strength, denoise_model,
             post_filter, smart_sharpen
         );
         let crate::creative_lut::CreativeLutSelection { id: _, strength: _ } = &after.creative_lut;
@@ -122,6 +123,40 @@ mod tests {
         AdjustmentParameterEdit { before, after }.apply(&mut latest);
         assert_eq!(latest.brightness, 25.0);
         assert_eq!(latest.manga_upscale.as_deref(), Some("all:4x"));
+    }
+
+    #[test]
+    fn mangajanai_levels_parameter_edit_preserves_latest_fields_and_undo() {
+        let before = AdjustParams {
+            manga_upscale: Some("all:2x".into()),
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.manga_levels_strength = 50;
+        let mut latest = before.clone();
+        latest.manga_mono_tolerance = 36;
+        latest.colorize.density_normalization_strength = 75;
+        AdjustmentParameterEdit {
+            before: before.clone(),
+            after: after.clone(),
+        }
+        .apply(&mut latest);
+        assert_eq!(latest.manga_levels_strength, 50);
+        assert_eq!(latest.manga_mono_tolerance, 36);
+        assert_eq!(latest.colorize.density_normalization_strength, 75);
+        AdjustmentParameterEdit {
+            before: after,
+            after: before,
+        }
+        .apply(&mut latest);
+        assert_eq!(latest.manga_levels_strength, 100);
+        let before = latest.clone();
+        let mut after = before.clone();
+        after.brightness = 20.0;
+        latest.manga_levels_strength = 1;
+        AdjustmentParameterEdit { before, after }.apply(&mut latest);
+        assert_eq!(latest.manga_levels_strength, 1);
+        assert_eq!(latest.brightness, 20.0);
     }
 
     #[test]

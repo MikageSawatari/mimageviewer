@@ -3886,7 +3886,7 @@ mod caption_menu_tests {
         app.items = vec![GridItem::Image("C:/caption-menu/image.png".into())];
         app.selected = Some(0);
         app.main_hwnd = None; // The headless egui test never opens a native desktop menu.
-        app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
+        *app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
         if append {
             let cancel = Arc::new(AtomicBool::new(false));
             let (worker, _commands, _events) = CaptionWorker::test_channels(cancel.clone());

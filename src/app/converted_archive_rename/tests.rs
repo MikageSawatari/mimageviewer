@@ -820,7 +820,7 @@ fn section1886_handler_migration_finishes_during_enumeration_before_first_edit_r
     app.items.clear();
     app.page_edit_snapshot = None;
     let (tx, rx) = mpsc::channel();
-    app.zip_enumerate_pending = Some(crate::app::ZipEnumeratePending {
+    app.zip_enumerate_pending = Some(Box::new(crate::app::ZipEnumeratePending {
         zip_path: new_cache.clone(),
         input_seq: 1,
         cancel: Arc::new(AtomicBool::new(false)),
@@ -828,7 +828,7 @@ fn section1886_handler_migration_finishes_during_enumeration_before_first_edit_r
         presentation: crate::app::ZipEnumerationPresentation::Existing(
             crate::app::StartupListIntent::ExplicitList,
         ),
-    });
+    }));
     let report = migration::run_at(&data, &old, &new);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let sync_before = SYNC_REHYDRATIONS.with(|count| count.get());

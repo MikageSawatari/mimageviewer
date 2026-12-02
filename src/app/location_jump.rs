@@ -390,7 +390,7 @@ mod tests {
             .folder_pane_open_pending
             .take()
             .expect("physical jump scan");
-        complete_physical_jump_request(app, pending, destination);
+        complete_physical_jump_request(app, *pending, destination);
     }
 
     fn complete_physical_jump_request(
@@ -517,7 +517,7 @@ mod tests {
                     app.main_list_navigation_is_current(pending.navigation.as_ref().unwrap()),
                     !new_query
                 );
-                complete_physical_jump_request(&mut app, pending, &destination);
+                complete_physical_jump_request(&mut app, *pending, &destination);
                 if new_query {
                     assert_search_active(&app, kind);
                     assert_eq!(app.items.len(), 1);
@@ -1637,7 +1637,7 @@ mod tests {
             std::fs::create_dir(&target).unwrap();
             app.settings.folder_tree_pane_visible = true;
             let tree_root = app.tmp.path().to_path_buf();
-            app.folder_pane =
+            *app.folder_pane =
                 crate::folder_pane::FolderPaneState::test_tree(&tree_root, vec![target.clone()]);
             app.folder_pane.set_cursor(target.clone());
             assert!(

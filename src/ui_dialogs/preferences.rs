@@ -2917,7 +2917,7 @@ impl App {
             settings.page_turn_animation_duration_ms,
             settings.page_turn_animation_style,
         );
-        self.settings = settings;
+        *self.settings = settings;
         self.apply_auto_tag_display_settings();
         if !self.settings.preferences_restore_position {
             self.preferences_view_position = PreferencesViewPosition::default();
@@ -2970,7 +2970,7 @@ impl App {
             return false;
         };
         let mut edited = state.settings.clone();
-        let mut live = self.settings.clone();
+        let mut live = (*self.settings).clone();
         prepare_preferences_edited_settings_for_commit(
             &mut edited,
             state.initial_video_normal_wheel_action,
@@ -3164,7 +3164,7 @@ impl App {
             // Project the same merge without consuming live state or the
             // dialog's asset transaction. A rejected Apply keeps its draft.
             let mut edited = state.settings.clone();
-            let mut live = self.settings.clone();
+            let mut live = (*self.settings).clone();
             prepare_preferences_edited_settings_for_commit(
                 &mut edited,
                 state.initial_video_normal_wheel_action,
@@ -3280,7 +3280,7 @@ impl App {
             // 開いている間に他ダイアログ (お気に入り編集 / タグ編集 / 補正プリセット /
             // 開いたアプリ履歴等) や runtime (ツールバー選択 / ウィンドウ移動 / レーティング
             // フィルタ) が変えたフィールドは state.settings 側に反映されないため、そのまま
-            // self.settings = state.settings を実行するとそれらの変更が消える。
+            // *self.settings = state.settings を実行するとそれらの変更が消える。
             // 対策: 環境設定が管理しないフィールドを self.settings の最新値で state に
             // 移送してから全体差し替えする。新しく「環境設定 UI から触らない」フィールドを
             // Settings に追加した場合はここにも追記が必要。
@@ -5635,7 +5635,7 @@ mod tests {
         app.book_append_undo_receipt = Some(preferences_append_receipt(&app));
         let shelf_scope = app.shelf_scope();
         let revision = app.book_append_undo_revision;
-        let mut same = app.settings.clone();
+        let mut same = (*app.settings).clone();
         same.book_root = Some(app.settings.books_root_path());
         same.show_toolbar_bookshelf = !same.show_toolbar_bookshelf;
         app.install_preferences_settings(same);
@@ -5643,7 +5643,7 @@ mod tests {
         assert_eq!(app.book_append_undo_revision, revision);
         assert!(app.book_append_undo_receipt.is_some());
 
-        let mut changed = app.settings.clone();
+        let mut changed = (*app.settings).clone();
         let new_root = app.tmp.path().join("new-preferences-books");
         changed.book_root = Some(new_root.clone());
         app.install_preferences_settings(changed);
@@ -5669,7 +5669,7 @@ mod tests {
                     crate::books::BookOpIntent::SourceMutation
                 },
             });
-            let before = app.settings.clone();
+            let before = (*app.settings).clone();
             let revision = app.book_append_undo_revision;
             let mut changed = before.clone();
             changed.capture_format = crate::capture::CaptureFormat::Jpeg75;
@@ -6182,7 +6182,7 @@ mod tests {
             }
         };
         wait(&app, 1);
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.book_root = Some(favorite_root.clone());
         app.install_preferences_settings(edited);
         wait(&app, 0);
@@ -6198,7 +6198,7 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.settings.book_root = None;
         assert!(app.name_index_manager.is_none());
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         // None と明示的 default の保存値が違っても、実効除外 root は同じ。
         edited.book_root = Some(app.settings.books_root_path());
         app.install_preferences_settings(edited);
@@ -6260,7 +6260,7 @@ mod tests {
                 (top, facet)
             );
             prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-            app.settings = state.settings;
+            *app.settings = state.settings;
             app.settings.save();
             let loaded = crate::settings_db::SettingsDb::open(app.tmp.path())
                 .unwrap()
@@ -6336,7 +6336,7 @@ mod tests {
             let drag = app.settings.toolbar_section_drag_enabled;
             let history = app.settings.show_address_bar_history_nav;
             prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-            app.settings = state.settings;
+            *app.settings = state.settings;
             app.settings.save();
             let loaded = crate::settings_db::SettingsDb::open(app.tmp.path())
                 .unwrap()
@@ -6407,7 +6407,7 @@ mod tests {
                     .all(|kind| kind.pinned(&app.settings) == expected)
             );
             prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-            app.settings = state.settings;
+            *app.settings = state.settings;
             app.settings.save();
             let loaded = crate::settings_db::SettingsDb::open(app.tmp.path())
                 .unwrap()
@@ -6442,7 +6442,7 @@ mod tests {
     fn image_ext_priority_preferences_exposes_new_raw_entries_after_sqlite_load() {
         use crate::settings::Settings;
         let app = crate::app::setup_app_for_test();
-        let mut saved = app.settings.clone();
+        let mut saved = (*app.settings).clone();
         saved.image_ext_priority.truncate(27);
         saved.save();
         let loaded = Settings::load();
@@ -8593,7 +8593,7 @@ mod tests {
         assert!(app.settings.thumb_show_page_count);
 
         app.details_image_dims_state = LazyColumnState::Ready { failed: 0 };
-        let unchanged_settings = app.settings.clone();
+        let unchanged_settings = (*app.settings).clone();
         app.install_preferences_settings(unchanged_settings);
         assert_eq!(
             app.details_image_dims_state,
@@ -8636,7 +8636,7 @@ mod tests {
 
             // An unchanged OK must preserve the completed scan state.
             app.details_image_dims_state = LazyColumnState::Ready { failed: 0 };
-            let unchanged = app.settings.clone();
+            let unchanged = (*app.settings).clone();
             app.install_preferences_settings(unchanged);
             assert_eq!(
                 app.details_image_dims_state,
@@ -8916,7 +8916,7 @@ mod tests {
         assert!(!app.preferences_dialog_has_unsaved_changes());
         let mut state = app.pref_state.take().unwrap();
         prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-        app.settings = state.settings;
+        *app.settings = state.settings;
         assert_eq!(
             app.settings.video_audio_track_choices.get(&key),
             Some(&saved_audio_choice_for_preferences_test(2))
@@ -8955,7 +8955,7 @@ mod tests {
             if commit {
                 let mut state = state;
                 prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-                app.settings = state.settings;
+                *app.settings = state.settings;
             } else {
                 app.pref_state = Some(Box::new(state));
                 assert!(!app.preferences_dialog_has_unsaved_changes());
@@ -9028,7 +9028,7 @@ mod tests {
                 if commit {
                     let mut state = state;
                     prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-                    app.settings = state.settings;
+                    *app.settings = state.settings;
                 } else {
                     app.pref_state = Some(Box::new(state));
                     app.discard_preferences_dialog();
@@ -9073,7 +9073,7 @@ mod tests {
             saved_audio_choice_for_preferences_test(3),
         );
         prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-        app.settings = state.settings;
+        *app.settings = state.settings;
         assert!(app.settings.video_resume_positions.is_empty());
         assert!(app.settings.video_audio_track_choices.is_empty());
     }
@@ -9300,7 +9300,7 @@ mod tests {
             VideoNormalWheelActionId::NavigateItems,
             "環境設定の全体差し替え前処理は、Videoページで編集した値を保持する"
         );
-        app.settings = preferences_state.settings;
+        *app.settings = preferences_state.settings;
         assert_eq!(
             app.settings.ring_shortcuts.video_normal_wheel_action,
             VideoNormalWheelActionId::NavigateItems,
@@ -9376,7 +9376,7 @@ mod tests {
             .video_normal_wheel_action = VideoNormalWheelActionId::NavigateItems;
         app.settings.ring_shortcuts.mouse_ring_help_visible = true;
         prepare_preferences_state_settings_for_commit(&mut preferences_state, &mut app.settings);
-        app.settings = preferences_state.settings;
+        *app.settings = preferences_state.settings;
         assert_eq!(
             app.settings.ring_shortcuts.video_normal_wheel_action,
             VideoNormalWheelActionId::NavigateItems,
@@ -12300,7 +12300,7 @@ mod tests {
         seed(&mut app);
 
         // Applying an unchanged mode preserves the selected reference.
-        let unchanged = app.settings.clone();
+        let unchanged = (*app.settings).clone();
         app.install_preferences_settings(unchanged);
         assert!(matches!(
             app.fs_continuous_fit_reference,
@@ -12313,7 +12313,7 @@ mod tests {
             ));
         });
 
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.fullscreen_fit_mode = FullscreenFitMode::Page;
         app.install_preferences_settings(edited);
         assert!(matches!(
@@ -12322,7 +12322,7 @@ mod tests {
         ));
 
         // No layout or parked mount takes place between exit and re-entry.
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.fullscreen_fit_mode = FullscreenFitMode::SpecifiedScale;
         app.install_preferences_settings(edited);
         assert!(matches!(
@@ -12477,7 +12477,7 @@ mod tests {
         let mut state = preferences_state_for_test(&app.settings);
         state.settings.rating_sort_unrated_position = RatingSortUnratedPosition::BelowAll;
         prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
-        app.settings = state.settings;
+        *app.settings = state.settings;
         app.settings.save();
 
         let reloaded = Settings::load();
@@ -12493,7 +12493,7 @@ mod tests {
                 unrated_position: RatingSortUnratedPosition::BelowAll,
             }),
         );
-        app.settings = reloaded;
+        *app.settings = reloaded;
         app.load_folder_and_finish_for_test(folder);
         assert_eq!(
             app.items
@@ -12556,7 +12556,7 @@ mod tests {
         assert!(!harness.state().settings.effetune_pre_limiter_enabled);
         let reloaded = Settings::load();
         assert!(!reloaded.effetune_pre_limiter_enabled);
-        harness.state_mut().settings = reloaded;
+        *harness.state_mut().settings = reloaded;
         assert!(!chain.effetune.pre_limiter_enabled());
         assert!(!sibling_chain.effetune.pre_limiter_enabled());
         assert!(!remote.effetune_pre_limiter_enabled());
@@ -12573,7 +12573,7 @@ mod tests {
                 .remote_clockless_audio_processing(1.0)
                 .effetune_pre_limiter_enabled()
         );
-        let mut enabled = harness.state().settings.clone();
+        let mut enabled = (*harness.state().settings).clone();
         enabled.effetune_pre_limiter_enabled = true;
         harness.state_mut().install_preferences_settings(enabled);
         assert!(chain.effetune.pre_limiter_enabled());
@@ -12589,7 +12589,7 @@ mod tests {
     #[cfg(windows)]
     fn effetune_pre_limiter_loaded_preferences_initialize_shared_owner() {
         let app = crate::app::setup_app_for_test();
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.effetune_pre_limiter_enabled = false;
         let app = crate::app::App::from_settings_for_test(
             settings,
@@ -12679,7 +12679,7 @@ mod tests {
                 assert!(Settings::load().effetune_auto_open_on_video);
             }
         }
-        let mut disabled = harness.state().settings.clone();
+        let mut disabled = (*harness.state().settings).clone();
         disabled.effetune_auto_open_on_video = false;
         let before = harness.state().effetune.auto_reader().unwrap().snapshot();
         harness.state_mut().install_preferences_settings(disabled);
@@ -12804,7 +12804,7 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.settings.effetune_keep_visible_when_minimized = true;
         let app = crate::app::App::from_settings_for_test(
-            app.settings.clone(),
+            (*app.settings).clone(),
             crate::app::tests::AiRuntimeFixture::NotStarted,
         );
         assert!(app.effetune.keep_visible_when_minimized());

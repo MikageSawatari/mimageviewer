@@ -746,7 +746,7 @@ fn preferences_n_scroll_amount_and_smooth_checkbox_ok_save_then_key_use_the_new_
     assert!(persisted.fullscreen_smooth_page_scroll);
     assert_eq!(persisted.continuous_reading_key_scroll_percent, 16);
     assert_eq!(persisted.continuous_reading_wheel_scroll_percent, 20);
-    app.settings = persisted;
+    *app.settings = persisted;
     app.fs_pan = initial_pan;
     seed(&ctx, &mut app);
     frame(&ctx, tap(egui::Key::K), |_, ctx| {
@@ -805,7 +805,7 @@ fn preferences_wheel_zoom_ok_save_then_handler_zooms_instead_of_turning() {
         persisted.fullscreen_wheel_action,
         FullscreenWheelAction::Zoom
     );
-    app.settings = persisted;
+    *app.settings = persisted;
     seed(&ctx, &mut app);
     let previous_zoom = app.fs_zoom;
     frame(

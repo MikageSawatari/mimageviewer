@@ -1492,6 +1492,7 @@ worker・queue・context owner・永続 schema は追加しない。
 `App` のインライン領域は `app::tests::history_transition_storage_keeps_app_stack_footprint_bounded` で上限110,000バイトを保つ。大きな低頻度状態は、描画や入力の hot な状態と混ぜず、既存ownerのままヒープに置く。
 `export_dialog` と `book_reorder` はダイアログを開くときだけ `Option<Box<...>>` を作り、描画中の take／再挿入では同じBoxを保持する。書き出しは検証を通った開始時にだけ中身をworker要求へ移す。
 `settings_restore_state` はApp生成時に一度だけBoxを確保する。非表示中の完了poll・取消・終了処理は維持し、状態のリセットはBoxの中身へ代入する。毎フレームの再確保や初期化の先送りは行わない。
+§1.967 で、大きな状態 47 個を既存 owner のまま Box に移した (App は 109,960 → 約 60,500 バイト)。常に値がある `settings` や UI・連携の状態は App 生成時に一度だけ `Box` を確保し、全体の差し替え・`mem::take` は中身へ行う。`Option` の状態は要求の受付やダイアログを開くときだけ `Option<Box<...>>` を作り、取り出して戻すときは同じ Box を戻す。`ViewerContextBundle` と swap する状態は `Option` のものだけを対象とし (mount の fresh empty は None なので確保しない)、常に値がある bundle の状態と、毎フレーム値を作り直す状態 (`pending_fs_page_turn_ready` など 5 個) はインラインのまま残す。`history_transition_storage_keeps_app_stack_footprint_bounded` は 47 個がポインタ 1 個分であることも検査する。
 
 ## ブラウザ連携の登録（§1.818 段階7）
 

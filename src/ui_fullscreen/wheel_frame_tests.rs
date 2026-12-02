@@ -809,7 +809,7 @@ fn egui037_wheel_frame_recognized_tree_sibling_own_folder_admission_before_final
                     assert!(
                         matches!(
                             app.fs_holdover_tex
-                                .as_ref()
+                                .as_deref()
                                 .and_then(FsHoldover::navigation_sequence)
                                 .map(|sequence| &sequence.target),
                             Some(crate::app::FsNavigationSequenceTarget::FolderItems { .. })

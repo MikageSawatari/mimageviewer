@@ -462,7 +462,7 @@ fn still_seek_popup_tiny_identical_labels_select_only_the_clicked_column_setting
             assert!(rows[0].x < rows[1].x);
             assert_eq!(rows[0].y, rows[1].y);
 
-            let mut expected = app.settings.clone();
+            let mut expected = (*app.settings).clone();
             if column == 0 {
                 expected.still_seek_strip_height = height;
             } else {

@@ -119,9 +119,12 @@ impl App {
         if self.document_open_modal_admission_blocked()
             || self.batch_convert.is_some()
             || self.archive_convert.is_some()
-            || self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
-                matches!(pending.5, crate::app::PdfOpenPhase::ColdCandidate { .. })
-            })
+            || self
+                .pdf_enumerate_pending
+                .as_deref()
+                .is_some_and(|pending| {
+                    matches!(pending.5, crate::app::PdfOpenPhase::ColdCandidate { .. })
+                })
             || self
                 .top_level_grid_view
                 .open_path_classification()

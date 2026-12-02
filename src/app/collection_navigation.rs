@@ -2603,7 +2603,7 @@ impl App {
             return;
         }
         let display_order = self.settings.grid_display_order.clone();
-        let settings = self.settings.clone();
+        let settings = (*self.settings).clone();
         let pin_stamp = self.video_pin_db.as_ref().map(|db| db.mutation_stamp());
         let folder_pin_stamp = self
             .folder_thumb_pin_db
@@ -5830,10 +5830,10 @@ mod tests {
         );
         let sibling = app.push_window_context_for_test(&ctx, 133902, |owner| {
             owner.fs_nav_locked_gen = Some(owner.items_generation);
-            owner.fs_holdover_tex = Some(super::super::FsHoldover::FolderNavigation(
+            owner.fs_holdover_tex = Some(Box::new(super::super::FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary,
-            ));
+            )));
         });
         let sibling_before = app
             .with_viewer_context(sibling, |owner| {

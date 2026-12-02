@@ -36,7 +36,7 @@ impl App {
         {
             return;
         }
-        let ComparePreparationState::Ready(pair) = &self.compare_preparation else {
+        let ComparePreparationState::Ready(pair) = &*self.compare_preparation else {
             return;
         };
         if pair.current_idx != idx || !matches!(pair.original, CompareOriginalVariant::Absent) {
@@ -113,11 +113,11 @@ impl App {
         match thread {
             Ok(_) => {
                 let ComparePreparationState::Ready(pair) =
-                    std::mem::take(&mut self.compare_preparation)
+                    std::mem::take(&mut *self.compare_preparation)
                 else {
                     unreachable!();
                 };
-                self.compare_preparation = ComparePreparationState::PreparingOriginal {
+                *self.compare_preparation = ComparePreparationState::PreparingOriginal {
                     pair,
                     pending: crate::app::ComparePreparePending {
                         key,

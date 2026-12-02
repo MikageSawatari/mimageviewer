@@ -951,7 +951,7 @@ fn cover_cache_direct_reader_split_restores_stale_saved_basis_without_pixels_or_
         app.visible_indices = vec![0, 1];
         app.fullscreen_idx = Some(1);
         app.auto_aspect.samples.insert(0, 0.5);
-        app.snapshot = Some(crate::snapshot::SnapshotState {
+        app.snapshot = Some(Box::new(crate::snapshot::SnapshotState {
             page_edit_source: crate::snapshot::SnapshotPageEditSource::PhysicalPrefix,
             items: Vec::new(),
             membership: Default::default(),
@@ -985,7 +985,7 @@ fn cover_cache_direct_reader_split_restores_stale_saved_basis_without_pixels_or_
             list_view_image_metas: vec![None; 2],
             list_view_page_identity_index: app.page_identity_index.clone(),
             pre_snapshot_search_origin: None,
-        });
+        }));
         assert!(app.direct_media_reader_active());
         app.cover_rotation_cache
             .complete_for_test(InvalidationCompletion {

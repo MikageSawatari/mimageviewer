@@ -717,21 +717,23 @@ fn arm_presenting_navigation(app: &mut App, composition: &SpreadDisplayCompositi
     )
     .unwrap();
     app.fs_nav_locked_gen = Some(app.items_generation);
-    app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-        previous: None,
-        chrome: FsNavigationChromeContinuation::None,
-        purpose: FsNavigationPurpose::Ordinary,
-        opened_at: Instant::now(),
-        target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-            items_generation: app.items_generation,
-            anchor_idx: anchor,
-            accept_rendition: false,
-            phase: FsNavigationTargetPhase::Presenting {
-                demand,
-                presentation: FsNavigationPresentation::Materialized,
-            },
-        }),
-    }));
+    app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+        FsNavigationSequence {
+            previous: None,
+            chrome: FsNavigationChromeContinuation::None,
+            purpose: FsNavigationPurpose::Ordinary,
+            opened_at: Instant::now(),
+            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                items_generation: app.items_generation,
+                anchor_idx: anchor,
+                accept_rendition: false,
+                phase: FsNavigationTargetPhase::Presenting {
+                    demand,
+                    presentation: FsNavigationPresentation::Materialized,
+                },
+            }),
+        },
+    )));
 }
 
 #[test]

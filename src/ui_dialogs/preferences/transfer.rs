@@ -389,7 +389,7 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let source_dir = tempfile::tempdir().unwrap();
         let source_db = crate::settings_db::SettingsDb::create_new(source_dir.path()).unwrap();
-        let mut source = app.settings.clone();
+        let mut source = (*app.settings).clone();
         source.ui_theme = UiTheme::Dark;
         source.text_contrast = TextContrast::Strong;
         source.slideshow_interval_secs = 17.0;
@@ -406,8 +406,8 @@ mod tests {
         let source_before = serde_json::to_value(&source).unwrap();
         let path = source_dir.path().join("preferences.mivprefs.json");
         let ctx = egui::Context::default();
-        let original = app.settings.clone();
-        app.settings = source.clone();
+        let original = (*app.settings).clone();
+        *app.settings = source.clone();
         app.show_settings_restore = true;
         app.start_preferences_transfer(PreferencesTransferAction::Export);
         app.preferences_transfer_path_selected(Some(path.clone()), &ctx);
@@ -422,7 +422,7 @@ mod tests {
             Some(PreferencesTransferState::Exported { .. })
         ));
         app.settings_restore_state.preferences_transfer = None;
-        app.settings = original;
+        *app.settings = original;
         let json = std::fs::read_to_string(&path).unwrap();
         assert!(!json.contains("source-private"));
         assert!(!json.contains("source private name"));
@@ -449,9 +449,9 @@ mod tests {
         );
         assert!(app.settings.save_checked());
         let target_db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
-        app.settings = target_db.load_into_settings().unwrap();
+        *app.settings = target_db.load_into_settings().unwrap();
         crate::settings::apply_load_time_migrations(&mut app.settings);
-        let before = app.settings.clone();
+        let before = (*app.settings).clone();
         let ratings =
             crate::rating_db::RatingDb::open_at(app.tmp.path().join("ratings.db")).unwrap();
         ratings.set("target-only", 4).unwrap();

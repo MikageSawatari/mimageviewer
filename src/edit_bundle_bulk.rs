@@ -607,7 +607,7 @@ impl App {
             self.show_feedback_warning("編集データベースを利用できません".to_string());
             return;
         }
-        let Some(clipboard) = self.edit_bundle_clipboard.clone() else {
+        let Some(clipboard) = self.edit_bundle_clipboard.as_deref().cloned() else {
             self.show_feedback_warning("コピーされた編集内容がありません".to_string());
             return;
         };
@@ -633,7 +633,7 @@ impl App {
             source_label: clipboard.source_label,
         };
         if overwrite_count > 0 {
-            self.edit_bundle_bulk_pending = Some(BulkPageEditPending {
+            self.edit_bundle_bulk_pending = Some(Box::new(BulkPageEditPending {
                 phase: BulkPageEditPhase::PasteConfirm(BulkPasteConfirm {
                     owner_context_id,
                     targets,
@@ -641,7 +641,7 @@ impl App {
                     overwrite_count,
                     op,
                 }),
-            });
+            }));
         } else {
             self.start_bulk_page_edit(owner_context_id, targets, dropped_non_targets, op);
         }
@@ -678,7 +678,7 @@ impl App {
         let counts = count_reset_kinds(&presences);
         let mut kinds = ResetKinds::all();
         kinds.uncheck_empty(counts);
-        self.edit_bundle_bulk_pending = Some(BulkPageEditPending {
+        self.edit_bundle_bulk_pending = Some(Box::new(BulkPageEditPending {
             phase: BulkPageEditPhase::ResetConfirm(BulkResetConfirm {
                 owner_context_id,
                 targets,
@@ -686,7 +686,7 @@ impl App {
                 counts,
                 kinds,
             }),
-        });
+        }));
     }
 
     fn bulk_page_edit_targets(&self, cursor_idx: usize) -> (Vec<BulkPageEditTarget>, usize) {
@@ -745,12 +745,12 @@ impl App {
         match self.next_local_adjust_drain_stage() {
             Ok(None) => false,
             Ok(Some(stage)) => {
-                self.edit_bundle_bulk_pending = Some(BulkPageEditPending {
+                self.edit_bundle_bulk_pending = Some(Box::new(BulkPageEditPending {
                     phase: BulkPageEditPhase::WaitingForLocalAdjust(LocalAdjustFenceWait {
                         stage,
                         next: AfterLocalAdjustFence::Single { request },
                     }),
-                });
+                }));
                 true
             }
             Err(error) => {
@@ -791,7 +791,7 @@ impl App {
             match self.next_local_adjust_drain_stage() {
                 Ok(None) => {}
                 Ok(Some(stage)) => {
-                    self.edit_bundle_bulk_pending = Some(BulkPageEditPending {
+                    self.edit_bundle_bulk_pending = Some(Box::new(BulkPageEditPending {
                         phase: BulkPageEditPhase::WaitingForLocalAdjust(LocalAdjustFenceWait {
                             stage,
                             next: AfterLocalAdjustFence::Bulk {
@@ -801,7 +801,7 @@ impl App {
                                 op,
                             },
                         }),
-                    });
+                    }));
                     return;
                 }
                 Err(error) => {
@@ -855,7 +855,7 @@ impl App {
                 }
             },
         };
-        self.edit_bundle_bulk_pending = Some(BulkPageEditPending {
+        self.edit_bundle_bulk_pending = Some(Box::new(BulkPageEditPending {
             phase: BulkPageEditPhase::Running(BulkPageEditRun {
                 owner_context_id,
                 driver,
@@ -869,7 +869,7 @@ impl App {
                 dropped_non_targets,
                 first_failure: None,
             }),
-        });
+        }));
     }
 
     fn snapshot_bulk_kept_overrides(
@@ -920,7 +920,7 @@ impl App {
     pub(crate) fn finish_bulk_page_edit_for_exit(&mut self) {
         let Some(BulkPageEditPending {
             phase: BulkPageEditPhase::Running(mut run),
-        }) = self.edit_bundle_bulk_pending.take()
+        }) = self.edit_bundle_bulk_pending.take().map(|pending| *pending)
         else {
             // 確認中 / fence待ち / 単一貼り付け待ちはまだDB操作を開始していない。
             return;
@@ -1084,7 +1084,7 @@ impl App {
     fn record_bulk_item_result(&mut self, target: &BulkPageEditTarget, result: Result<(), String>) {
         let Some(BulkPageEditPending {
             phase: BulkPageEditPhase::Running(run),
-        }) = self.edit_bundle_bulk_pending.as_mut()
+        }) = self.edit_bundle_bulk_pending.as_deref_mut()
         else {
             return;
         };
@@ -1108,7 +1108,7 @@ impl App {
     fn finish_bulk_page_edit(&mut self, cancelled: bool) {
         let Some(BulkPageEditPending {
             phase: BulkPageEditPhase::Running(run),
-        }) = self.edit_bundle_bulk_pending.take()
+        }) = self.edit_bundle_bulk_pending.take().map(|pending| *pending)
         else {
             return;
         };
@@ -1122,7 +1122,7 @@ impl App {
 
     fn poll_bulk_page_edit(&mut self, ctx: &egui::Context) {
         let waiting_for_local_adjust = matches!(
-            self.edit_bundle_bulk_pending,
+            self.edit_bundle_bulk_pending.as_deref(),
             Some(BulkPageEditPending {
                 phase: BulkPageEditPhase::WaitingForLocalAdjust(_)
             })
@@ -1134,7 +1134,7 @@ impl App {
             self.poll_local_adjust_write_results();
         }
         let producers_pending = self.has_page_edit_producers();
-        let action = match self.edit_bundle_bulk_pending.as_mut() {
+        let action = match self.edit_bundle_bulk_pending.as_deref_mut() {
             Some(BulkPageEditPending {
                 phase: BulkPageEditPhase::WaitingForLocalAdjust(wait),
             }) => match &wait.stage {
@@ -1182,7 +1182,7 @@ impl App {
 
         match action {
             Some(BulkPollAction::Worker(BulkWorkerEvent::Item { target, result })) => {
-                let (effect, owner) = match self.edit_bundle_bulk_pending.as_ref() {
+                let (effect, owner) = match self.edit_bundle_bulk_pending.as_deref() {
                     Some(BulkPageEditPending {
                         phase: BulkPageEditPhase::Running(run),
                     }) => (run.effect, run.owner_context_id),
@@ -1198,7 +1198,7 @@ impl App {
                 self.record_bulk_item_result(&target, applied);
             }
             Some(BulkPollAction::RotationOnly(target)) => {
-                let owner = match self.edit_bundle_bulk_pending.as_ref() {
+                let owner = match self.edit_bundle_bulk_pending.as_deref() {
                     Some(BulkPageEditPending {
                         phase: BulkPageEditPhase::Running(run),
                     }) => run.owner_context_id,
@@ -1218,7 +1218,7 @@ impl App {
                     Ok(Some(stage)) => {
                         if let Some(BulkPageEditPending {
                             phase: BulkPageEditPhase::WaitingForLocalAdjust(wait),
-                        }) = self.edit_bundle_bulk_pending.as_mut()
+                        }) = self.edit_bundle_bulk_pending.as_deref_mut()
                         {
                             wait.stage = stage;
                         }
@@ -1226,7 +1226,7 @@ impl App {
                     Ok(None) => {
                         let Some(BulkPageEditPending {
                             phase: BulkPageEditPhase::WaitingForLocalAdjust(wait),
-                        }) = self.edit_bundle_bulk_pending.take()
+                        }) = self.edit_bundle_bulk_pending.take().map(|pending| *pending)
                         else {
                             return;
                         };
@@ -1268,7 +1268,7 @@ impl App {
             Some(BulkPollAction::DriverDisconnected) => {
                 if let Some(BulkPageEditPending {
                     phase: BulkPageEditPhase::Running(run),
-                }) = self.edit_bundle_bulk_pending.as_mut()
+                }) = self.edit_bundle_bulk_pending.as_deref_mut()
                 {
                     let remaining = run.total.saturating_sub(run.completed);
                     run.failed += remaining;
@@ -1283,7 +1283,7 @@ impl App {
         }
 
         if matches!(
-            self.edit_bundle_bulk_pending,
+            self.edit_bundle_bulk_pending.as_deref(),
             Some(BulkPageEditPending {
                 phase: BulkPageEditPhase::WaitingForLocalAdjust(_) | BulkPageEditPhase::Running(_)
             })
@@ -1300,7 +1300,7 @@ impl App {
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let mut action = BulkDialogAction::None;
 
-        match self.edit_bundle_bulk_pending.as_mut() {
+        match self.edit_bundle_bulk_pending.as_deref_mut() {
             Some(BulkPageEditPending {
                 phase: BulkPageEditPhase::PasteConfirm(confirm),
             }) => {
@@ -1504,7 +1504,7 @@ impl App {
             BulkDialogAction::StartPaste => {
                 let Some(BulkPageEditPending {
                     phase: BulkPageEditPhase::PasteConfirm(confirm),
-                }) = self.edit_bundle_bulk_pending.take()
+                }) = self.edit_bundle_bulk_pending.take().map(|pending| *pending)
                 else {
                     return;
                 };
@@ -1518,7 +1518,7 @@ impl App {
             BulkDialogAction::StartReset => {
                 let Some(BulkPageEditPending {
                     phase: BulkPageEditPhase::ResetConfirm(confirm),
-                }) = self.edit_bundle_bulk_pending.take()
+                }) = self.edit_bundle_bulk_pending.take().map(|pending| *pending)
                 else {
                     return;
                 };
@@ -1533,46 +1533,49 @@ impl App {
             }
             BulkDialogAction::RequestCancel => {
                 match self.edit_bundle_bulk_pending.take() {
-                    Some(BulkPageEditPending {
-                        phase: BulkPageEditPhase::WaitingForLocalAdjust(wait),
-                    }) => {
-                        // bulk DB処理はまだ始まっていない。local-adjust保存自体は継続する。
-                        match wait.next {
-                            AfterLocalAdjustFence::Bulk {
-                                targets,
-                                dropped_non_targets,
-                                ..
-                            } => {
-                                let mut summary = "成功 0 件".to_string();
-                                if dropped_non_targets > 0 {
-                                    summary
-                                        .push_str(&format!(" / 対象外 {dropped_non_targets} 件"));
+                    Some(mut pending) => match pending.phase {
+                        BulkPageEditPhase::WaitingForLocalAdjust(wait) => {
+                            // bulk DB処理はまだ始まっていない。local-adjust保存自体は継続する。
+                            match wait.next {
+                                AfterLocalAdjustFence::Bulk {
+                                    targets,
+                                    dropped_non_targets,
+                                    ..
+                                } => {
+                                    let mut summary = "成功 0 件".to_string();
+                                    if dropped_non_targets > 0 {
+                                        summary.push_str(&format!(
+                                            " / 対象外 {dropped_non_targets} 件"
+                                        ));
+                                    }
+                                    if !targets.is_empty() {
+                                        summary
+                                            .push_str(&format!(" / 未処理 {} 件", targets.len()));
+                                    }
+                                    summary.push_str(
+                                        "（キャンセルしました。適用済みの内容は保持されます）",
+                                    );
+                                    self.show_feedback_warning(summary);
                                 }
-                                if !targets.is_empty() {
-                                    summary.push_str(&format!(" / 未処理 {} 件", targets.len()));
-                                }
-                                summary.push_str(
-                                    "（キャンセルしました。適用済みの内容は保持されます）",
-                                );
-                                self.show_feedback_warning(summary);
+                                AfterLocalAdjustFence::Single { .. } => self.show_feedback_toast(
+                                    "編集内容の貼り付けをキャンセルしました".to_string(),
+                                ),
                             }
-                            AfterLocalAdjustFence::Single { .. } => self.show_feedback_toast(
-                                "編集内容の貼り付けをキャンセルしました".to_string(),
-                            ),
                         }
-                    }
-                    Some(BulkPageEditPending {
-                        phase: BulkPageEditPhase::Running(run),
-                    }) => {
-                        // receiver は捨てず、現在itemの outcome と Finished までpollする。
-                        run.cancel.store(true, Ordering::Relaxed);
-                        self.edit_bundle_bulk_pending = Some(BulkPageEditPending {
-                            phase: BulkPageEditPhase::Running(run),
-                        });
-                        ctx.request_repaint();
-                    }
-                    pending => {
-                        self.edit_bundle_bulk_pending = pending;
+                        BulkPageEditPhase::Running(run) => {
+                            // receiver は捨てず、現在itemの outcome と Finished までpollする。
+                            run.cancel.store(true, Ordering::Relaxed);
+                            pending.phase = BulkPageEditPhase::Running(run);
+                            self.edit_bundle_bulk_pending = Some(pending);
+                            ctx.request_repaint();
+                        }
+                        phase => {
+                            pending.phase = phase;
+                            self.edit_bundle_bulk_pending = Some(pending);
+                        }
+                    },
+                    None => {
+                        self.edit_bundle_bulk_pending = None;
                     }
                 }
             }
@@ -1847,7 +1850,7 @@ mod tests {
             }),
         })
         .expect("送れる");
-        app.edit_bundle_bulk_pending = Some(BulkPageEditPending {
+        app.edit_bundle_bulk_pending = Some(Box::new(BulkPageEditPending {
             phase: BulkPageEditPhase::Running(BulkPageEditRun {
                 owner_context_id: owner,
                 driver: BulkRunDriver::Worker { rx, thread: None },
@@ -1861,7 +1864,7 @@ mod tests {
                 dropped_non_targets: 0,
                 first_failure: None,
             }),
-        });
+        }));
 
         // 別ウィンドウ側の pass が先に完了を drain する。
         app.with_owner_viewer_context(other, |mounted| {

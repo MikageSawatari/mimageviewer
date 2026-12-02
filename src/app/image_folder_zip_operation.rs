@@ -830,7 +830,7 @@ impl App {
         let input = job::Inputs {
             data_dir: self.rename_migration_data_dir(),
             manifest,
-            settings: Box::new(self.settings.clone()),
+            settings: Box::new((*self.settings).clone()),
             session_ratings: self
                 .rating_session_writes
                 .iter()
@@ -905,7 +905,7 @@ impl App {
                         self.test_script_record_folder_load_owner(
                             &super::StartupListIntent::ExplicitList,
                         );
-                        Phase::ParentScan(pending)
+                        Phase::ParentScan(*pending)
                     }
                     None => op.failed("親のフォルダの読取を開始できませんでした。".into()),
                 };

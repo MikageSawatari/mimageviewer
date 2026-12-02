@@ -912,7 +912,7 @@ fn search_name_snapshot_preserves_captured_return_origin_and_cancels_old_navigat
         app.pending_folder_nav_steps = 3;
         let pane_cancel = Arc::new(AtomicBool::new(false));
         let (_pane_tx, pane_rx) = std::sync::mpsc::channel();
-        app.folder_pane_open_pending = Some(super::super::FolderPaneOpenPending {
+        app.folder_pane_open_pending = Some(Box::new(super::super::FolderPaneOpenPending {
             started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
@@ -920,7 +920,7 @@ fn search_name_snapshot_preserves_captured_return_origin_and_cancels_old_navigat
             cancel: pane_cancel.clone(),
             rx: pane_rx,
             purpose: super::super::FolderOpenScanPurpose::PaneNavigation,
-        });
+        }));
         let label = crate::snapshot::SnapshotSourceLabel::GlobalSearch {
             query: app.global_search.last_executed.clone(),
         };

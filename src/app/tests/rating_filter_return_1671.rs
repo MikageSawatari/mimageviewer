@@ -266,7 +266,7 @@ fn settle(app: &mut App, ctx: &egui::Context, pdf: Option<&Path>) {
         // visible install remain production code, as in the parent test module.
         if !injected
             && let Some(path) = pdf
-            && let Some(pending) = app.pdf_enumerate_pending.as_mut()
+            && let Some(pending) = app.pdf_enumerate_pending.as_deref_mut()
         {
             pending.2 = crate::pdf_loader::completed_enumerate_result_handle(
                 path,
@@ -761,13 +761,13 @@ fn unadopted_canceled_and_failed_pdf_leave_the_converted_book_unchanged() {
         );
         if cancel {
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .2
                 .cancel
                 .store(true, Ordering::Relaxed);
         } else {
-            app.pdf_enumerate_pending.as_mut().unwrap().2 =
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                 crate::pdf_loader::completed_enumerate_result_handle(
                     &pdf,
                     Err(std::io::Error::other("1671 enumeration failure")),
@@ -839,7 +839,7 @@ fn unadopted_pdf_password_terminal(pause: bool) {
             ),
             FolderOpenOutcome::Loaded
         );
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Err(std::io::Error::new(

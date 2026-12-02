@@ -352,7 +352,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let sibling = app.build_window_context_for_test(707, |app| {
             app.pending_auto_fs_open = true;
-            app.zip_enumerate_pending = Some(ZipEnumeratePending {
+            app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
                 zip_path: "pending.zip".into(),
                 presentation: crate::app::ZipEnumerationPresentation::Existing(
                     StartupListIntent::ExplicitList,
@@ -360,7 +360,7 @@ mod tests {
                 input_seq: 0,
                 cancel: cancel.clone(),
                 rx,
-            });
+            }));
         });
         tx.send(Err("queued terminal result".into())).unwrap();
         let root = app.viewer_context_main();

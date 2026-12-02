@@ -123,7 +123,7 @@ fn session1328_expansion(app: &mut App, root: &std::path::Path, count: usize) ->
     app.subfolder_expansion_root = Some(root.to_path_buf());
     app.subfolder_expansion_roots = vec![root.to_path_buf()];
     app.subfolder_expansion_saved_folder = Some(root.to_path_buf());
-    app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+    app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
         file_type_visibility: Default::default(),
         root: root.to_path_buf(),
         roots: vec![root.to_path_buf()],
@@ -135,7 +135,7 @@ fn session1328_expansion(app: &mut App, root: &std::path::Path, count: usize) ->
         stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
             crate::settings::SortOrder::FileName,
         ),
-    });
+    }));
     assert!(app.reinstall_subfolder_expansion_snapshot());
     session1328_settle(app);
     assert_eq!(app.items.len(), count);
@@ -710,7 +710,7 @@ fn section1328_session_subfolder_large_mixed_zip_pdf_folder_returns() {
             // Direct GridVirtual PDF opens use the enumeration owner, not staged history.
             // lib tests have no PDF worker entry point; inject pages at that existing boundary.
             app.pdf_enumerate_pending
-                .as_mut()
+                .as_deref_mut()
                 .expect("direct PDF enumeration")
                 .2 = crate::pdf_loader::completed_enumerate_result_handle(
                 &paths[index],

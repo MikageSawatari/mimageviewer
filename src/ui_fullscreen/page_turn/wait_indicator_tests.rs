@@ -29,7 +29,7 @@ fn indicator_visible(
     fs_page_wait_indicator_visible(
         true,
         app.fs_navigation_target_presented_by_page_turn(ctx, sources),
-        app.fs_holdover_tex.as_ref(),
+        app.fs_holdover_tex.as_deref(),
         app.fullscreen_idx.unwrap(),
         app.items_generation,
         now,
@@ -129,8 +129,10 @@ fn cached_original_navigation_retires(
         );
     });
     assert_eq!(app.fullscreen_idx, Some(target));
-    let FsHoldover::NavigationSequence(sequence) =
-        app.fs_holdover_tex.as_mut().expect("accepted navigation")
+    let FsHoldover::NavigationSequence(sequence) = app
+        .fs_holdover_tex
+        .as_deref_mut()
+        .expect("accepted navigation")
     else {
         panic!("navigation sequence");
     };
@@ -442,7 +444,8 @@ fn seed_offer_in_app(
     ));
     // Navigation uses the real monotonic clock; align its delay anchor with the
     // injected motion clock without sleeping or depending on test load.
-    let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_mut().unwrap() else {
+    let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_deref_mut().unwrap()
+    else {
         panic!("navigation sequence")
     };
     sequence.opened_at = origin;
@@ -649,8 +652,9 @@ fn page_wait_indicator_keeps_unpresented_targets_visible_and_tracks_cancelled_pr
         app.begin_page_turn_viewer_frame(ctx, false, None);
         let sources = draw(&mut app, ui, ctx);
         assert!(!indicator_visible(&app, ctx, &sources, waiting_at));
-        let holdover = app.fs_holdover_tex.clone().unwrap();
-        let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_mut().unwrap() else {
+        let holdover = app.fs_holdover_tex.as_deref().cloned().unwrap();
+        let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_deref_mut().unwrap()
+        else {
             unreachable!()
         };
         let FsNavigationSequenceTarget::Display(target) = &mut sequence.target else {
@@ -661,7 +665,7 @@ fn page_wait_indicator_keeps_unpresented_targets_visible_and_tracks_cancelled_pr
             indicator_visible(&app, ctx, &sources, waiting_at),
             "missing spread page"
         );
-        app.fs_holdover_tex = Some(holdover);
+        app.fs_holdover_tex = Some(Box::new(holdover));
         app.fullscreen_idx = Some(0);
         assert!(!app.fs_navigation_target_presented_by_page_turn(ctx, &sources));
         app.fullscreen_idx = Some(2);
@@ -788,7 +792,8 @@ fn page_wait_indicator_appears_for_holdover_after_returning_to_a_stale_flat_unit
     app.final_composite_cache.clear();
     assert!(app.begin_fs_page_navigation_sequence(&ctx, 1, 0, false));
     app.fullscreen_idx = Some(0);
-    let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_mut().unwrap() else {
+    let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_deref_mut().unwrap()
+    else {
         unreachable!()
     };
     sequence.opened_at = origin;
@@ -830,7 +835,8 @@ fn page_wait_indicator_ordinary_flat_keeps_one_nonlive_spread_page_wait_visible(
         draw(&mut app, ui, ctx);
     });
     assert!(app.begin_fs_page_navigation_sequence(&ctx, 2, 0, false));
-    let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_mut().unwrap() else {
+    let FsHoldover::NavigationSequence(sequence) = app.fs_holdover_tex.as_deref_mut().unwrap()
+    else {
         unreachable!()
     };
     sequence.opened_at = origin;

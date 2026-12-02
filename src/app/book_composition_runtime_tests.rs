@@ -1424,7 +1424,7 @@ fn g3_composition_poll_cannot_consume_source_owned_deferred_reopen() {
         env.items.clear();
         env.visible_indices.clear();
         let (source_sender, source_receiver) = mpsc::channel();
-        env.zip_enumerate_pending = Some(ZipEnumeratePending {
+        env.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
             zip_path: root,
             presentation: crate::app::ZipEnumerationPresentation::Existing(
                 StartupListIntent::PageContinuation,
@@ -1432,7 +1432,7 @@ fn g3_composition_poll_cannot_consume_source_owned_deferred_reopen() {
             input_seq: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             rx: source_receiver,
-        });
+        }));
         let deferred = DeferredFsReopen {
             viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: HistoryTrigger::UserChosen,

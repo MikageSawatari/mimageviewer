@@ -277,7 +277,7 @@ fn section1853_fullscreen_close_keeps_reader_until_parent_install() {
     assert!(app.fs_nav_is_locked());
     assert!(
         app.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|seq| matches!(seq.purpose,
                 FsNavigationPurpose::CloseReturn { request_id: owner } if owner == request_id))
@@ -577,7 +577,7 @@ fn section1853_completed_bookmark_reader_close_uses_ordinary_parent_wait() {
     // grid's BookmarkViewState::Opening instead returns to the synthetic Bookmarks
     // surface through its existing branch and is outside the C5 directory scan.
     let now = std::time::Instant::now();
-    app.bookmark_open_pending = Some(PendingBookmarkOpen::Book(PendingBookOpen {
+    app.bookmark_open_pending = Some(Box::new(PendingBookmarkOpen::Book(PendingBookOpen {
         request_id: BookmarkOpenRequestId(185_301),
         bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
         bookmark: crate::book_bookmarks::BookBookmark {
@@ -596,7 +596,7 @@ fn section1853_completed_bookmark_reader_close_uses_ordinary_parent_wait() {
             started_at: now,
             entered_archive_prefix: false,
         },
-    }));
+    })));
     app.poll_bookmark_book_open(&egui::Context::default());
     assert!(app.bookmark_open_pending.is_none());
     assert!(app.bookmark_view_state.is_none());

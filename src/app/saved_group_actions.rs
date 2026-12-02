@@ -605,7 +605,7 @@ impl App {
                 self.show_feedback_warning(message);
                 return Err(());
             }
-            self.saved_group_open = Some(transition);
+            self.saved_group_open = Some(Box::new(transition));
             ctx.request_repaint();
             return Ok(None);
         }
@@ -633,7 +633,7 @@ impl App {
                     Ok(id) => {
                         if source.search_navigation().is_some() {
                             let request_id = self.next_saved_group_open_id();
-                            self.saved_group_open = Some(SavedGroupOpenTransition {
+                            self.saved_group_open = Some(Box::new(SavedGroupOpenTransition {
                                 id: request_id,
                                 action,
                                 source,
@@ -642,7 +642,7 @@ impl App {
                                 requested_collection_target,
                                 lease,
                                 phase: SavedGroupOpenPhase::ReadyCollection { id },
-                            });
+                            }));
                             // Frame-tail arbitration offers the existing owned
                             // ready candidate. Returning it as a new external nav
                             // would cancel its own request before dispatch.
@@ -667,7 +667,7 @@ impl App {
                 Instant::now(),
                 "catalog",
             );
-            self.saved_group_open = Some(SavedGroupOpenTransition {
+            self.saved_group_open = Some(Box::new(SavedGroupOpenTransition {
                 id,
                 action,
                 source,
@@ -678,7 +678,7 @@ impl App {
                 phase: SavedGroupOpenPhase::WaitingCollectionCatalog {
                     requested: self.collection_action_catalog_read_pending(),
                 },
-            });
+            }));
             ctx.request_repaint();
         }
         Ok(None)
@@ -1351,7 +1351,7 @@ mod tests {
             } else {
                 None
             };
-            let mut settings = app.settings.clone();
+            let mut settings = (*app.settings).clone();
             settings.book_root = Some(root_b.clone());
             app.install_preferences_settings(settings);
             assert!(
@@ -1360,7 +1360,7 @@ mod tests {
             );
             assert!(app.saved_group_open.is_none());
             if return_to_a {
-                let mut settings = app.settings.clone();
+                let mut settings = (*app.settings).clone();
                 settings.book_root = Some(root_a.clone());
                 app.install_preferences_settings(settings);
             }
@@ -1441,7 +1441,7 @@ mod tests {
         });
         app.apply_saved_group_key_action(&egui::Context::default(), KeyAction::GridOpenActiveBook);
         let id = app.saved_group_open_request_id_for_test().unwrap();
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.book_root = Some(app.tmp.path().join("shelf-b"));
         app.install_preferences_settings(settings);
         assert!(app.book_op_pending.is_none());

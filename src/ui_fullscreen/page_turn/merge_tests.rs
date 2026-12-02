@@ -273,7 +273,7 @@ fn page_turn_merge_manual_defer_cancels_rating_restore_before_the_flat_barrier()
     let origin = app.capture_rating_origin().unwrap();
     seed_leaf(&ctx, &mut app);
     let (_tx, rx) = std::sync::mpsc::channel();
-    app.rating_view_pending = Some(crate::rating_view::RatingViewPending {
+    app.rating_view_pending = Some(Box::new(crate::rating_view::RatingViewPending {
         stars: 3,
         sequence: 1,
         source_generation: app.items_generation,
@@ -286,7 +286,7 @@ fn page_turn_merge_manual_defer_cancels_rating_restore_before_the_flat_barrier()
         navigation: None,
         cancel: Arc::new(AtomicBool::new(false)),
         rx,
-    });
+    }));
     frame(&ctx, |_, ctx| {
         app.handle_fs_navigation(
             ctx,
