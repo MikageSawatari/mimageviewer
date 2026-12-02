@@ -59,6 +59,7 @@ $VendorFrom = if ($VendorFrom) { Resolve-MivPath $VendorFrom } else { $mainTree 
 $RepoRoot = Resolve-MivPath $RepoRoot
 $OutDir = Resolve-MivPath $OutDir
 if ($RepoRoot -ieq $mainTree) { throw "RepoRoot must be the dedicated build worktree, not the main checkout ($mainTree)" }
+if (($OutDir + '\').StartsWith($RepoRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "OutDir must be outside the build worktree ($RepoRoot)" }
 $probe = Split-Path -Parent $RepoRoot
 while ($probe) {
     if (Test-Path -LiteralPath (Join-Path $probe '.git')) { throw "RepoRoot must not be inside another git work tree ($probe)" }
@@ -98,6 +99,21 @@ $commonThere = [IO.Path]::GetFullPath($commonThere.Trim()).TrimEnd('\')
 if ($commonHere -ine $commonThere) { throw "$RepoRoot is a worktree of another repository ($commonThere)" }
 $pending = @(& git -C $RepoRoot status --porcelain --untracked-files=no)
 if ($pending.Count -gt 0 -and -not $AllowDirty) { throw "the build worktree has uncommitted changes ($($pending.Count)); it must stay clean" }
+# Before checkout, mirroring or building: refuse any link inside the worktree that git, robocopy or
+# cargo would write through. The whole tree except target is scanned; target only to depth 3
+# (target\<profile>\deps\...), since it holds hundreds of thousands of files and cargo creates
+# no links itself.
+$linkScan = @()
+foreach ($top in @(Get-ChildItem -LiteralPath $RepoRoot -Force)) {
+    if ($top.Attributes -band [IO.FileAttributes]::ReparsePoint) { $linkScan += $top.FullName; continue }
+    if (-not $top.PSIsContainer -or $top.Name -eq '.git') { continue }
+    if ($top.Name -eq 'target') {
+        $linkScan += @(Get-ChildItem -LiteralPath $top.FullName -Recurse -Depth 3 -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    } else {
+        $linkScan += @(Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+}
+if ($linkScan.Count -gt 0) { throw ("junction / symbolic link in the build worktree; nothing was changed: {0}" -f (($linkScan | Select-Object -Unique -First 20) -join ', ')) }
 & git -C $RepoRoot checkout --quiet --detach $targetCommit
 if ($LASTEXITCODE -ne 0) { throw "git checkout $targetCommit failed" }
 
@@ -111,18 +127,6 @@ $vendorPaths = @(
 )
 
 # Mirror the gitignored vendor paths from the main checkout (the build needs them; never a junction).
-# Refuse any link on the way to, or inside, what is mirrored or built into.
-$linkScan = @()
-foreach ($top in @('vendor', 'target')) {
-    $full = Join-Path $RepoRoot $top
-    $linkScan += (Get-MivLinksOnPath $full)
-}
-$linkScan += (Get-MivLinksOnPath (Join-Path $RepoRoot 'target\vlm-fake-worker'))
-$vendorDir = Join-Path $RepoRoot 'vendor'
-if (Test-Path -LiteralPath $vendorDir) {
-    $linkScan += @(Get-ChildItem -LiteralPath $vendorDir -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-}
-if ($linkScan.Count -gt 0) { throw ("junction / symbolic link in the build worktree; nothing was mirrored: {0}" -f (($linkScan | Select-Object -Unique) -join ', ')) }
 foreach ($p in $vendorPaths) {
     if ($p -notlike 'vendor/*') { continue }
     $from = Join-Path $VendorFrom $p
