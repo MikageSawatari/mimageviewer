@@ -32,37 +32,37 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\tools\vdsw
 Test-Path C:\Windows\Media\Alarm08.wav
 ```
 - `status` でデスクトップの番号 (`before=` / `after=`) が出ること、`Alarm08.wav` が `True` であることを確かめます。どちらかが駄目なら、作業を始める前に依頼元へ報告します。
-- 配置は、Claude アプリを仮想デスクトップ 1、mIV を仮想デスクトップ 2 にします。デスクトップ 2 が無ければ、利用者に作ってもらいます (`right` は何も起こしません)。
+- 配置は PC ごとに、今まで使ってきたものを変えずに使います。**サブ PC は Claude アプリ = デスクトップ 1・mIV = 2、サブ PC2 は Claude アプリ = 2・mIV = 1** (サブ PC2 の報告、2026-12-02)。以下では「Claude のデスクトップ」「mIV のデスクトップ」と書きます。移る向き (`left` / `right`) と `after=` の番号は、自分の PC の配置に読み替えます (サブ PC は Claude へ `left`・mIV へ `right`、サブ PC2 はその逆)。デスクトップが 1 つしかなければ、利用者に作ってもらいます (`left` / `right` は何も起こしません)。
 
 ### いつ行うか
 - 画面操作の承認 (`request_access`) と、利用者に選んでもらう質問 (`AskUserQuestion`) を出す直前に、毎回行います。
 - コマンドの許可の確認は、ツールを呼んだ瞬間に出るので、前もって音を鳴らせません。そこで次のようにします。
-  - **許可が要りそうなコマンドは、mIV のデスクトップへ移る前に、デスクトップ 1 で済ませます。** たとえば、依頼文やキットの `Copy-Item`、初めて使うスクリプト、フォルダの作成、ファイルの削除や上書き、`\\tsclient` の読み取りなどです。
-  - mIV のデスクトップにいる間に、この会話で初めての種類のコマンドが要るときは、先にデスクトップ 1 へ戻り、下の 2〜3 を行ってから打ちます。
+  - **許可が要りそうなコマンドは、mIV のデスクトップへ移る前に、Claude のデスクトップで済ませます。** たとえば、依頼文やキットの `Copy-Item`、初めて使うスクリプト、フォルダの作成、ファイルの削除や上書き、`\\tsclient` の読み取りなどです。
+  - mIV のデスクトップにいる間に、この会話で初めての種類のコマンドが要るときは、先に Claude のデスクトップへ戻り、下の 2〜3 を行ってから打ちます。
   - 許可の確認が出たまま止まると、利用者からは見えません。迷ったら戻ってから打ちます。
 
 ### 手順
-1. Claude アプリの側 (デスクトップ 1) へ移ります。
+1. Claude のデスクトップへ移ります (下の `left` はサブ PC の場合。サブ PC2 は `right`)。
    ```powershell
    $claude = (Get-Process claude | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\tools\vdswitch.ps1 left
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\tools\vdswitch.ps1 activate -hwnd $claude
    ```
-   出力の `after=1` を確かめます。`after=1` にならなければ、もう一度 `left` を打ちます。
+   出力の `after=` が Claude のデスクトップの番号 (サブ PC は 1、サブ PC2 は 2) であることを確かめます。違えば、もう一度同じ向きを打ちます。
 2. `PushNotification` で「サブ PC (またはサブ PC2) の画面に承認の画面が出ています」と送ります (利用者は別の端末から見ていることが多い)。
 3. 音を鳴らします (約 5.7 秒、鳴り終わるまで戻りません。利用者が選んだ音で、短いビープは聞き逃されました)。
    ```powershell
    (New-Object System.Media.SoundPlayer 'C:\Windows\Media\Alarm08.wav').PlaySync()
    ```
 4. 承認を求めます (`request_access` / `AskUserQuestion`、または許可が出るコマンド)。
-5. 承認の後、mIV の側 (デスクトップ 2) へ戻ります。
+5. 承認の後、mIV のデスクトップへ戻ります (下の `right` はサブ PC の場合。サブ PC2 は `left`)。
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\tools\vdswitch.ps1 right
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\tools\deskcheck.ps1 -hwnd <mIV の hwnd>
    ```
-   `after=2`、`miv cloaked=0`、`claude cloaked=2` を確かめてから操作を再開します。`after=2` を確かめる前に mIV を起動しません (新しい窓は、表示しているデスクトップに開きます)。
+   `after=` が mIV のデスクトップの番号 (サブ PC は 2、サブ PC2 は 1)、`miv cloaked=0`、`claude cloaked=2` を確かめてから操作を再開します。mIV のデスクトップに移ったことを確かめる前に mIV を起動しません (新しい窓は、表示しているデスクトップに開きます)。
 
 ### うまく切り替わらないとき (サブ PC で起きたこと)
 - `right` を打っても `after=1` のまま: 前面の窓が dwm でした。`vdswitch.ps1 activate -hwnd $claude` で Claude アプリを前面にしてから `right` を打つと移れました。
-- デスクトップ 2 なのに `claude cloaked=0`: Claude アプリの窓が最前面に固定されていました。`subpc-claude-panel.ps1 -Mode Unpin` で外すと `cloaked=2` になりました。窓が複数あるときは `-Mode Info` で全部を見ます (`vdswitch.ps1` は最初の 1 つしか見ません)。
+- mIV のデスクトップなのに `claude cloaked=0`: Claude アプリの窓が最前面に固定されていました。`subpc-claude-panel.ps1 -Mode Unpin` で外すと `cloaked=2` になりました。窓が複数あるときは `-Mode Info` で全部を見ます (`vdswitch.ps1` は最初の 1 つしか見ません)。
 - 承認が `user_denied` で返っても、すぐに断られたとは読みません。見られないまま返ることがありました。チャットで利用者に聞いてから出し直し、別の方法で回り込みません。
