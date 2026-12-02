@@ -8359,6 +8359,7 @@ fn hash_adjust_color_ai_params(
             if let Some(tolerance) = params.effective_manga_mono_tolerance() {
                 tolerance.hash(h);
             }
+            params.effective_manga_levels_strength().hash(h);
             crate::ai::upscale_selection::availability(manga_snapshot).hash(h);
         }
     })
@@ -110454,6 +110455,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
         snapshot: job.selection.snapshot.clone(),
         info: models.info,
         background_mode: key.bg,
+        manga_levels_strength: job.selection.params.manga_levels_strength,
     };
     let execution = if models.denoise.is_none() && models.upscale.is_none() {
         Ok(crate::ai::final_pipeline::FinalAiExecutionOutput {
