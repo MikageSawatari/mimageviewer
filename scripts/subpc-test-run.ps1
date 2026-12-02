@@ -28,6 +28,32 @@ function Read-Manifest {
     if (-not (Test-Path -LiteralPath $p)) { Write-Run "STOP: no manifest at $p (run -Step fetch first)"; exit 3 }
     return (ConvertFrom-Json ([IO.File]::ReadAllText($p)))
 }
+function ConvertTo-QuotedArgument([string] $Value) {
+    # Windows CommandLineToArgvW / CRT quoting, including trailing backslashes
+    # (same rule as ConvertTo-MivNativeArgument in test-tools-common.ps1).
+    $q = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+    $q = [regex]::Replace($q, '(\\+)$', '$1$1')
+    return '"' + $q + '"'
+}
+function Get-LinkedPaths([string] $ws) {
+    # Junctions / symbolic links on the workspace path or its existing ancestors, and (when it
+    # exists) anywhere below it. Checked before anything is created or deleted.
+    $links = New-Object System.Collections.Generic.List[string]
+    $probe = $ws
+    while ($probe -and -not (Test-Path -LiteralPath $probe)) { $probe = Split-Path -Parent $probe }
+    if ($probe) {
+        $cursor = Get-Item -LiteralPath $probe -Force
+        while ($cursor) {
+            if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { $links.Add($cursor.FullName) }
+            $cursor = $cursor.Parent
+        }
+    }
+    if (Test-Path -LiteralPath $ws) {
+        Get-ChildItem -LiteralPath $ws -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue |
+            ForEach-Object { $links.Add($_.FullName) }
+    }
+    return ,$links
+}
 function Get-WorkspaceState([string] $ws) {
     if (-not (Test-Path -LiteralPath $ws)) { return 'free' }
     if (Test-Path -LiteralPath (Join-Path $ws $markerName)) { return 'ours' }
@@ -91,25 +117,19 @@ if ($Step -eq 'sync') {
     $m = Read-Manifest
     $ws = $m.workspace_root
     if ((Get-WorkspaceState $ws) -eq 'foreign') { Write-Run "STOP: $ws exists and was not made by this script"; exit 3 }
-    New-Item -ItemType Directory -Force -Path $ws | Out-Null
-    $marker = Join-Path $ws $markerName
-    if (-not (Test-Path -LiteralPath $marker)) {
-        [IO.File]::WriteAllText($marker, "copy made by scripts/subpc-test-run.ps1; safe to delete`r`n")
-    }
-    # Deleting and mirroring must stay inside the copy: refuse any junction / symlink on the
-    # workspace path, its ancestors or anywhere below it (robocopy /MIR follows them otherwise).
-    $links = New-Object System.Collections.Generic.List[string]
-    $cursor = Get-Item -LiteralPath $ws -Force
-    while ($cursor) {
-        if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { $links.Add($cursor.FullName) }
-        $cursor = $cursor.Parent
-    }
-    Get-ChildItem -LiteralPath $ws -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue |
-        ForEach-Object { $links.Add($_.FullName) }
+    # Creating, deleting and mirroring must stay inside the copy: refuse any junction / symlink on
+    # the workspace path, its existing ancestors or anywhere below it (robocopy /MIR follows them
+    # otherwise). Checked before the workspace or its marker is created.
+    $links = Get-LinkedPaths $ws
     if ($links.Count -gt 0) {
         Write-Run 'STOP: junctions or symbolic links in or above the workspace; nothing was changed:'
         $links | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }
         exit 3
+    }
+    New-Item -ItemType Directory -Force -Path $ws | Out-Null
+    $marker = Join-Path $ws $markerName
+    if (-not (Test-Path -LiteralPath $marker)) {
+        [IO.File]::WriteAllText($marker, "copy made by scripts/subpc-test-run.ps1; safe to delete`r`n")
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -155,7 +175,7 @@ if ($Step -eq 'start') {
     # Start-Process joins -ArgumentList with spaces, so quote every value (paths may contain spaces).
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Kit 'subpc-test-run.ps1'), '-Step', 'run', '-Kit', $Kit, '-ReturnRoot', $ReturnRoot)
     if ($Threads -gt 0) { $argList += @('-Threads', [string]$Threads) }
-    $argLineStart = ($argList | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $argLineStart = ($argList | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
     $p = Start-Process powershell -WindowStyle Hidden -ArgumentList $argLineStart -RedirectStandardOutput $consolePath -RedirectStandardError (Join-Path $runDir 'console-err.txt') -PassThru
     Write-Run ("started pid {0} for commit {1}; check with -Step status" -f $p.Id, $m.commit)
     exit 0
@@ -196,7 +216,7 @@ $argLine = (@('nextest', 'run', '--archive-file', (Join-Path $Kit 'miv-lib-tests
         '-E', $m.filter, '--ignore-default-filter', '--run-ignored', 'default',
         '--retries', '0', '--no-fail-fast', '--no-tests', 'fail',
         '--status-level', 'pass', '--final-status-level', 'fail', '--show-progress', 'counter', '--color', 'never') |
-    ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+    ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
 Write-Run ("start commit={0} threads={1}" -f $m.commit, $env:NEXTEST_TEST_THREADS)
 # Run outside the workspace (rust-toolchain.toml must not reach rustup). cmd redirects the raw
 # UTF-8 bytes to the log, so PowerShell never wraps native stderr lines (RemoteException) or
