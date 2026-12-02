@@ -3,6 +3,163 @@ use crate::ref_board::hotkey::Hotkey;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 #[test]
+fn ref_board_hotkeys_popup_wheel_does_not_scroll_parent_when_combo_closes() {
+    use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+
+    #[derive(Default)]
+    struct State {
+        settings: Settings,
+        parent: Option<ScrollLayout>,
+    }
+
+    fn frame(
+        harness: &mut egui_kittest::Harness<'_, State>,
+        pass: &mut u32,
+        events: Vec<egui::Event>,
+    ) {
+        // Put all events directly in one RawInput. Harness::event/Node::click
+        // would split the closing click and wheel into separate frames.
+        *harness.input_mut() = crate::wheel_input::tests::smoothing_input(*pass, events);
+        *pass += 1;
+        harness.step();
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn wheel() -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -3.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(600.0, 400.0))
+        .with_step_dt(1.0 / 165.0)
+        .build_ui_state(
+            |root, state: &mut State| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let output = egui::ScrollArea::vertical()
+                        .id_salt("ref_board_hotkeys_parent")
+                        .max_height(160.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            pages::draw_ref_board_hotkey_row(
+                                ui,
+                                "メニュー",
+                                &mut state.settings.ref_board_hotkeys.menu,
+                            );
+                            ui.add_space(800.0);
+                        });
+                    state.parent = Some(ScrollLayout::from_output(&output));
+                });
+            },
+            State::default(),
+        );
+    let mut pass = 0;
+    for _ in 0..3 {
+        frame(&mut harness, &mut pass, vec![]);
+    }
+    let parent = harness.state().parent.unwrap();
+    parent.assert_height(
+        HeightExpectation::Scrolls,
+        harness.ctx.content_rect(),
+        harness.ctx.pixels_per_point(),
+    );
+    assert_eq!(parent.offset.y, 0.0);
+    let combo_center = harness.get_by_label("メニュー キー").rect().center();
+    assert!(parent.inner.contains(combo_center));
+    frame(
+        &mut harness,
+        &mut pass,
+        vec![egui::Event::PointerMoved(combo_center)],
+    );
+    for pressed in [true, false] {
+        frame(&mut harness, &mut pass, vec![button(combo_center, pressed)]);
+    }
+    for _ in 0..2 {
+        frame(&mut harness, &mut pass, vec![]);
+    }
+    let option_rect = harness
+        .get_by_role(egui::accesskit::Role::ListBox)
+        .get_by_role_and_label(egui::accesskit::Role::Button, "A")
+        .rect();
+    frame(
+        &mut harness,
+        &mut pass,
+        vec![egui::Event::PointerMoved(option_rect.center())],
+    );
+    frame(&mut harness, &mut pass, vec![wheel()]);
+    frame(&mut harness, &mut pass, vec![]);
+    assert!(
+        harness
+            .get_by_role(egui::accesskit::Role::ListBox)
+            .get_by_role_and_label(egui::accesskit::Role::Button, "A")
+            .rect()
+            .top()
+            < option_rect.top(),
+        "the wheel must move the popup before closing"
+    );
+    assert_eq!(harness.state().parent.unwrap().offset.y, parent.offset.y);
+
+    // Click the stable combo body, not a scrolled item. Deliver a fresh wheel
+    // event on the release frame, where toggling the combo leaves inner == None.
+    frame(
+        &mut harness,
+        &mut pass,
+        vec![egui::Event::PointerMoved(combo_center)],
+    );
+    frame(&mut harness, &mut pass, vec![button(combo_center, true)]);
+    assert!(egui::Popup::is_any_open(&harness.ctx));
+    frame(
+        &mut harness,
+        &mut pass,
+        vec![wheel(), button(combo_center, false)],
+    );
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    assert!(harness.ctx.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+            && input
+                .raw
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. }))
+    }));
+    assert_eq!(harness.state().parent.unwrap().offset.y, parent.offset.y);
+    assert_eq!(
+        harness.ctx.input(|input| input.smooth_scroll_delta),
+        egui::Vec2::ZERO
+    );
+    for _ in 0..8 {
+        frame(&mut harness, &mut pass, vec![]);
+        assert_eq!(harness.state().parent.unwrap().offset.y, parent.offset.y);
+        assert_eq!(
+            harness.ctx.input(|input| input.smooth_scroll_delta),
+            egui::Vec2::ZERO
+        );
+    }
+    // Closing owns only that pass and its queued tail; fresh wheel still works.
+    frame(&mut harness, &mut pass, vec![wheel()]);
+    frame(&mut harness, &mut pass, vec![]);
+    assert!(harness.state().parent.unwrap().offset.y > parent.offset.y);
+}
+
+#[test]
 fn ref_board_hotkeys_popup_wheel_tail_does_not_scroll_parent_after_selection() {
     use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
 

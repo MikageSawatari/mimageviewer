@@ -137,6 +137,10 @@ pub(super) fn draw_ref_board_hotkey_row(
                 was_open
             });
             if was_open && !is_open {
+                // Closing by clicking the combo itself leaves `inner == None`, so
+                // this pass's wheel was not consumed above. The closing pass still
+                // belongs to the popup: consume it, then drop the smoothing tail.
+                crate::wheel_input::consume_popup_wheel_input(ui.ctx());
                 ui.ctx().input_mut(|input| input.discard_pending_scroll());
             }
         })
