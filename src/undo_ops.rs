@@ -26,14 +26,21 @@ use crate::undo_stack::{
 
 /// Ordinary edits have only memory differences; bulk edits can also return
 /// authoritative changes captured by the store's write transaction.
+#[derive(Default)]
+pub(crate) struct AdjustmentStoreChanges {
+    /// All committed keys, including those whose persisted value did not change.
+    pub(crate) keys: std::collections::HashSet<String>,
+    pub(crate) changes: Vec<AdjustmentChange>,
+}
+
 pub(crate) trait AdjustCaptureResult {
-    fn take_store_changes(&mut self) -> Vec<AdjustmentChange>;
+    fn take_store_changes(&mut self) -> AdjustmentStoreChanges;
     fn record_capture_perf(&self, _started: std::time::Instant) {}
 }
 
 impl AdjustCaptureResult for () {
-    fn take_store_changes(&mut self) -> Vec<AdjustmentChange> {
-        Vec::new()
+    fn take_store_changes(&mut self) -> AdjustmentStoreChanges {
+        AdjustmentStoreChanges::default()
     }
 }
 
@@ -794,11 +801,14 @@ impl App {
                 .unwrap_or_else(|| (before, app.stored_page_params_for_target(&target)));
             (
                 (),
-                vec![AdjustmentChange {
-                    scope: AdjustUndoScope::PageKey(target),
-                    before,
-                    after,
-                }],
+                AdjustmentStoreChanges {
+                    keys: std::collections::HashSet::from([target.page_key.clone()]),
+                    changes: vec![AdjustmentChange {
+                        scope: AdjustUndoScope::PageKey(target),
+                        before,
+                        after,
+                    }],
+                },
             )
         });
     }
@@ -809,29 +819,24 @@ impl App {
         write_op: F,
     ) -> R
     where
-        F: FnOnce(&mut App) -> (R, Vec<AdjustmentChange>),
+        F: FnOnce(&mut App) -> (R, AdjustmentStoreChanges),
     {
         self.capture_adjust_full_inner(summary, write_op)
     }
 
     fn capture_adjust_full_inner<F, R>(&mut self, summary: String, write_op: F) -> R
     where
-        F: FnOnce(&mut App) -> (R, Vec<AdjustmentChange>),
+        F: FnOnce(&mut App) -> (R, AdjustmentStoreChanges),
     {
         self.prepare_page_edit_history_boundary();
         let pages_before = self.adjustment_page_params.clone();
         let favs_before = self.adjustment_favorite_params.clone();
         let global_before = self.settings.global_preset.clone();
         let (result, store_changes) = write_op(self);
-        // Include unchanged keys too: a stale memory projection is not a
-        // second source of history for any key covered by this transaction.
-        let store_keys: std::collections::HashSet<_> = store_changes
-            .iter()
-            .filter_map(|change| match &change.scope {
-                AdjustUndoScope::PageKey(target) => Some(target.page_key.as_str()),
-                _ => None,
-            })
-            .collect();
+        // The complete committed key set is independent of the changed values:
+        // unchanged keys must suppress stale memory differences too, without
+        // constructing restore targets for those keys.
+        let store_keys = &store_changes.keys;
         let covered_indices: std::collections::HashSet<_> = if store_keys.is_empty() {
             std::collections::HashSet::new()
         } else {
@@ -908,7 +913,7 @@ impl App {
             });
         }
 
-        changes.extend(store_changes);
+        changes.extend(store_changes.changes);
 
         self.push_adjustment_undo_entry(changes, summary);
         result

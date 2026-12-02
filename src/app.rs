@@ -13826,12 +13826,12 @@ pub(crate) enum AlignAllOutcome {
 /// current runtime projection. This result is consumed by the Undo capture.
 pub(crate) struct AlignAllResult {
     pub(crate) outcome: AlignAllOutcome,
-    pub(crate) store_changes: Vec<crate::undo_stack::AdjustmentChange>,
+    pub(crate) store_changes: crate::undo_ops::AdjustmentStoreChanges,
     operation: &'static str,
 }
 
 impl crate::undo_ops::AdjustCaptureResult for AlignAllResult {
-    fn take_store_changes(&mut self) -> Vec<crate::undo_stack::AdjustmentChange> {
+    fn take_store_changes(&mut self) -> crate::undo_ops::AdjustmentStoreChanges {
         std::mem::take(&mut self.store_changes)
     }
 
@@ -99048,22 +99048,21 @@ impl App {
     ) -> AlignAllResult {
         let mut result = AlignAllResult {
             outcome: AlignAllOutcome::NotWritten,
-            store_changes: Vec::new(),
+            store_changes: crate::undo_ops::AdjustmentStoreChanges::default(),
             operation,
         };
         if keys.is_empty() || !self.admit_book_append_followup_mutation() {
             return result;
         }
-        // Keep the first occurrence's restore coordinates. Every duplicate
-        // index receives the accepted document in the runtime pass below.
-        let mut targets = HashMap::new();
+        // Resolve restore coordinates only for changed values after commit.
+        // Every duplicate index still receives the accepted document below.
+        let mut first_indices = HashMap::new();
         let mut writes = Vec::new();
         for (&idx, key) in indices.iter().zip(&keys) {
-            if let std::collections::hash_map::Entry::Vacant(entry) = targets.entry(key.clone()) {
-                let target = self
-                    .page_adjustment_target_for_idx(idx)
-                    .expect("collected image key has an adjustment target");
-                entry.insert(target);
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                first_indices.entry(key.clone())
+            {
+                entry.insert(idx);
                 writes.push((key.clone(), document.clone()));
             }
         }
@@ -99096,18 +99095,19 @@ impl App {
         }
         let persisted = match attempt {
             Some(Ok(changes)) => {
-                result.store_changes = changes
+                result.store_changes.changes = changes
                     .into_iter()
+                    .filter(|change| change.before != change.after)
                     .map(|change| crate::undo_stack::AdjustmentChange {
                         scope: crate::undo_stack::AdjustUndoScope::PageKey(
-                            targets
-                                .remove(&change.page_key)
-                                .expect("transaction returned a planned key"),
+                            self.page_adjustment_target_for_idx(first_indices[&change.page_key])
+                                .expect("committed image key has an adjustment target"),
                         ),
                         before: change.before,
                         after: change.after,
                     })
                     .collect();
+                result.store_changes.keys = first_indices.into_keys().collect();
                 EditStoreOutcome::Committed
             }
             Some(Err(error @ crate::adjustment_db::PageParamWriteError::Unreadable { .. })) => {

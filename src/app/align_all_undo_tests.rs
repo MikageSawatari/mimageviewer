@@ -166,6 +166,94 @@ fn align_all_undo_974_02_apply_uses_store_before_and_ignores_equal_rows() {
     assert_eq!(stored(&app, 1), Some(params(20.0)));
 }
 
+#[test]
+fn align_all_undo_974_unchanged_store_keys_suppress_stale_memory_without_targets() {
+    for operation in [Operation::Clear, Operation::Apply] {
+        let mut app = pages(2);
+        app.items[1] = app.items[0].clone();
+        if matches!(operation, Operation::Apply) {
+            seed_store(&app, 0, &params(20.0));
+        }
+        // Both a stale value and a missing duplicate projection must be
+        // suppressed by K even though the transaction has no changed values.
+        app.adjustment_page_params.insert(0, params(5.0));
+        app.capture_adjust_full("unchanged keys".into(), |app| {
+            let result = match operation {
+                Operation::Clear => app.clear_all_page_params(),
+                Operation::Apply => app.apply_params_to_all_pages(params(20.0)),
+            };
+            assert_eq!(result.outcome, AlignAllOutcome::Done);
+            assert_eq!(result.store_changes.keys.len(), 1);
+            assert!(
+                result.store_changes.changes.is_empty(),
+                "no restore targets for unchanged keys"
+            );
+            result
+        });
+        assert!(
+            !app.meta_undo.can_undo(),
+            "stale memory must not create history"
+        );
+        for idx in 0..2 {
+            assert_eq!(
+                app.effective_params(idx),
+                &match operation {
+                    Operation::Clear => AdjustParams::default(),
+                    Operation::Apply => params(20.0),
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn align_all_undo_974_only_changed_keys_get_first_index_restore_targets() {
+    for operation in [Operation::Clear, Operation::Apply] {
+        let mut app = pages(3);
+        app.items[1] = app.items[0].clone();
+        seed_store(&app, 0, &params(5.0));
+        if matches!(operation, Operation::Apply) {
+            seed_store(&app, 2, &params(20.0));
+        }
+        app.adjustment_page_params.insert(2, params(9.0));
+        let changed_key = app.page_path_key(0).unwrap();
+        app.capture_adjust_full("changed keys".into(), |app| {
+            let result = match operation {
+                Operation::Clear => app.clear_all_page_params(),
+                Operation::Apply => app.apply_params_to_all_pages(params(20.0)),
+            };
+            assert_eq!(result.outcome, AlignAllOutcome::Done);
+            assert_eq!(result.store_changes.keys.len(), 2);
+            assert_eq!(result.store_changes.changes.len(), 1);
+            let AdjustUndoScope::PageKey(target) = &result.store_changes.changes[0].scope else {
+                panic!("expected key-based restore target");
+            };
+            assert_eq!(target.page_key, changed_key);
+            assert!(matches!(target.idx_hint, PageIndexHint::At(0)));
+            result
+        });
+        assert_unique_key_changes(&app, 1);
+        app.apply_meta_undo();
+        assert_eq!(app.effective_params(0), &params(5.0));
+        assert_eq!(app.effective_params(1), &params(5.0));
+        assert_eq!(
+            app.effective_params(2),
+            &match operation {
+                Operation::Clear => AdjustParams::default(),
+                Operation::Apply => params(20.0),
+            }
+        );
+        app.apply_meta_redo();
+        assert_eq!(
+            stored(&app, 0),
+            match operation {
+                Operation::Clear => None,
+                Operation::Apply => Some(params(20.0)),
+            }
+        );
+    }
+}
+
 // 3: a complete physical-folder projection still has the same effective roundtrip.
 #[test]
 fn align_all_undo_974_03_complete_index_roundtrips_without_duplicate_records() {
