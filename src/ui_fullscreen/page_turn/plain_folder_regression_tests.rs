@@ -396,7 +396,7 @@ fn plain_folder_service_on_off_target_readiness_requests_burst_and_load() {
             PresentationDecision::Checking
         );
         frame(&ctx, Vec::new(), |_, ctx| {
-            app.prepare_viewer_target_for_frame(ctx, 6, &mut None);
+            app.prepare_viewer_target_for_frame(ctx, 6, None);
         });
         assert_ne!(
             app.fs_page_load_state(6),

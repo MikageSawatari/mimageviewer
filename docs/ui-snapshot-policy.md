@@ -41,6 +41,13 @@ PNG の生成・目視・通常比較は未実施で、ClaudeCode が行う。`i
 PNG は未生成・未目視・未比較。設計担当が共有 runner で生成し、折り返し・バーとの重なり・チェック欄を目視して
 更新指定なしで比較する。選択と既定 OFF、製本との排他、サイドカーの再保存は別の headless 回帰で検査する。
 
+§1.964 のマニュアル画像は `tests/manual_figures/mod.rs` に置き、`ui_snapshot::manual_figures` から読み込む。
+`generate_ai_tag_manual_figures` は ignored テストで、通常比較や `UPDATE_SNAPSHOTS` の対象にはしない。
+新しい一般語の fixture と本体の純粋な描画部品を使い、1.5 pixels_per_point・品質90で WebP 6枚を
+`htdocs/mimageviewer/manual/images/fig-ai-tag-*.webp` へ出力する。既存 fixture と PNG は変更しない。
+UI を変えたら作り直して目で確かめる。コマンド、画像内の全文字列、掲載先は
+[§1.964 確認表](ai-tag-manual-figures-964.md) を参照。
+
 §1.946 の実機確認後の配色修正では `auto_tag_metadata_panel_light` /
 `auto_tag_metadata_panel_dark`（480×360）を追加する。親テーマ明暗の両方で、情報パネルの
 暗色widget配色・実際の手タグ描画・AI区画の暗色スコープを使う。libのpaint検査では

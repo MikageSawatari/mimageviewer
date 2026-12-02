@@ -82,6 +82,14 @@ pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
 pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::preferences::draw_auto_tag_preferences_manual_fixture;
+#[doc(hidden)]
+pub use ui_main::draw_content_category_filter_manual_fixture;
+#[doc(hidden)]
+pub use ui_metadata_panel::draw_auto_tag_metadata_manual_fixture;
 pub(crate) mod cover_auto_crop;
 pub(crate) mod cover_auto_material;
 pub(crate) mod cover_auto_sample;

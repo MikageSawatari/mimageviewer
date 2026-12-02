@@ -1415,6 +1415,49 @@ write と read は同じ pipe 転送区間を両端から測るため加算し�
 
 ---
 
+### 7.6 全画面の描画の計測順（§1.968）
+
+`FsRenderPerfStage` の enum・`ALL`・`EVENT_FIELDS` は、静止画の実行順でそろえる。
+先頭は `FrameStart → NativeVideoBackdrop → StatePrecompute → ViewportPreparation →
+HarvestPageDims → ReconcileFullscreenPageSlice → FsPageTurnDecisionForFrame →
+PageTurnTargetLoadAndPrefetchWindow → PollPrefetch → ViewportRender`、以降は描画内訳の出力、
+表示状態、ナビゲーションの排他的内訳、境界ヒント、再描画要求、末尾の順。
+`*_ms` / `*_cycles` の欄名は変更しない。
+
+記録境界は「同じ記録器で各段は高々1回、`ALL` の順へ前進のみ、飛ばし可」。
+`mark_at` と `mark_navigation_at` は共通の `advance_stage` で debug 検査する。
+動画の早期 return は `FrameStart` から準備の5段へ進み、中間の viewport 準備3段はゼロのまま。
+各 mark は直前の mark からの差分だけを記録し、飛ばした段へ時間を配らない。
+finish は従来どおり次の活動区間へ return までの残りを1回だけ入れ、後続はゼロとする。
+全段の末尾まで記録済みなら残りは `unaccounted`。ナビゲーションの親子は従来の排他的残差を維持する。
+
+`0d1b1f99f` (2026-10-11、§1.341 段1) が準備の5段を viewport 内へ移したとき、
+定義順が旧順のまま残った。静止画では `FrameStart` の次の `NativeVideoBackdrop` が
+旧定義の `HarvestPageDims` と食い違う。Rebased の3経路に加え、egui の immediate viewport は
+`ctx.run_ui` の再レイアウトで同じ closure を複数回実行でき、こちらも準備を再記録する。
+最初の準備にだけ `Option<&mut FsRenderPerfRecorder>` を `take` で渡すことで、
+同じ描画の後続 pass と Rebased の再準備は記録器を受け取らず、時間は `ViewportRender` に入る。
+描画や入力の機能を制限する案は採らず、計測の借用の寿命だけで組み合わせを減らした。
+App のフィールド・viewport の所有や生成・入力処理は変更しない。
+
+source inspection による同型入口・終了経路の確認（実行確認ではない）:
+
+| 記録器 / 呼び出し箇所 | 結果・理由 |
+| --- | --- |
+| `render_fullscreen_viewport_with_root_input` の直接 mark 10箇所 | `FrameStart`、`NativeVideoBackdrop`、`StatePrecompute`、`ViewportPreparation`、`ViewportRender`、`FsViewportBreakdownEmit`、`ViewportShownStateUpdate`、`FsBoundaryHint`、`HandleFsRepaint`、`Tail`。静止画の順を定義へ反映。idx 無しは最初の mark 前、動画は準備後、path 変更/終了は closure 後に finish。snapshot 無しは記録器を破棄する既存経路で、逆順/再利用はない |
+| `prepare_viewer_target_for_frame` の mark 5箇所 | `HarvestPageDims`、`ReconcileFullscreenPageSlice`、`FsPageTurnDecisionForFrame`、`PageTurnTargetLoadAndPrefetchWindow`、`PollPrefetch`。動画の直接呼び出し1箇所、静止画は `prepare_paged_viewer_frame` から。Rebased の3箇所は `None`、最初の準備入口も借用を一度だけ消費し、複数 pass の再記録を修正 |
+| `FsRenderPerfRecorder::mark_at` / `mark_navigation_at` | 製品側の直接入口は各1箇所 (`mark` / `finish_fs_navigation_perf_with`)。前者は上の15箇所から。後者は順序つき41段の一括記録で、共通の前進検査へ変更。cycles は同じ段へ各1回の対応値を設定 |
+| `handle_fs_navigation_with_render_perf` の finish 4箇所 | fast swap・collection の受理・連続 slideshow の進行で finish 後に return、通常末尾も1回。modal・page-turn defer 等の早期 return は記録器の作成前なのでナビゲーション段を飛ばす。外側の `FsBoundaryHint` までの差分に含まれ、二重計上しない。入れ子の open/page-decision は別の加算型記録器を使い、親の一括記録を再入しない |
+| `UpdatePerfRecorder` | `update_frame` のローカル所有。23段の mark は22箇所と `service_initial_worker_results` 内1箇所で定義順。起動 overlay・全画面/動画/帰路の早期終了は finish 後 return、残りを次の区間へ1回だけ記録。子の全画面描画は別記録器、egui の外側の再 pass では新しい記録器を作る。変更不要 |
+| `PreGridPerfRecorder` | `render_main_bars` 内9段、戻った直後の5段。条件分岐は仕事だけを飛ばし mark は飛ばさない。14段を1回ずつ通って finish、入れ子/再入への引き渡しなし。変更不要 |
+| `PollPrefetchPerfRecorder` | 前提と違い、順序検査/next_stage は存在しない。top-level/fullscreen/rebase の呼び出しごとに別のローカル記録器。drain・upload・`build_static_fs_cache_entry` の往復は直前の mark との差分を `+=` する設計で、同じ区間を再加算しない。変更不要 |
+| その他 / テストの直接呼び出し | `rg 'ALL.get\(self.next_stage\)|next_stage' src` で段順検査を持つのは上の FsRender・Update・PreGrid。FsOpen・FsNavigation・FsPageTurnDecision・PassthroughRendition は span の加算型でこの厳密順検査を持たない。既存単体テストの `mark_at` は明示した時刻の前進列、navigation の1テストは41段を一度だけ一括記録。追加テストの重複/逆順だけが意図的な違反 |
+
+回帰テストは `src/ui_fullscreen/fs_render_perf_tests.rs` (`cargo nextest run -p mimageviewer --lib -E 'test(/fs_render_perf_1968_/)'`)。
+記録器の単体テスト (静止画の順・動画の飛ばし・navigation の一括・重複と逆順の debug panic) と、perf を有効にして合成の静止画を
+描く App のテスト 2 件 (ページ一覧からの Rebased の再準備、immediate viewport の 2 pass) を置く。perf は process 全体で有効になるので、
+nextest の 1 テスト 1 プロセスを前提に独立したモジュールにしている。
+
 ## 7a. 既知の同期 I/O 残課題 (v0.8.2 以降で worker 化)
 
 v0.8.1 で Codex レビューが指摘したが、通常運用での体感影響が小さいため当面据え置いている

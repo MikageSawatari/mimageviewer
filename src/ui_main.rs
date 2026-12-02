@@ -4301,6 +4301,28 @@ pub fn draw_content_category_filter_snapshot_fixture(ui: &mut egui::Ui) -> Vec<e
     .inner
 }
 
+/// Manual-only toolbar data, independent of the existing snapshot fixture.
+#[doc(hidden)]
+pub fn draw_content_category_filter_manual_fixture(ui: &mut egui::Ui) -> egui::Rect {
+    let mut ratings = [true; 6];
+    let keymap = Keymap::default();
+    let mut categories = [true, true, true, false, false];
+    apply_toolbar_style(ui);
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("★:");
+        for idx in 0..6 {
+            let _ = draw_rating_filter_button(ui, &keymap, &mut ratings, idx, true, false);
+        }
+        ui.label("内容の区分:").hover_tip("AI が推定した区分");
+        for idx in 0..5 {
+            let _ = draw_content_category_filter_button(ui, &mut categories, idx);
+        }
+    })
+    .response
+    .rect
+}
+
 // ── native ファイル D&D (ドラッグでコピー送出) ───────────────────────
 // 設計: docs/file-drag-drop-design.md §5.4
 

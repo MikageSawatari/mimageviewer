@@ -1475,6 +1475,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   P2-1 (プレビュー中の別の補正編集) は利用者の判断で割り切り (2026-12-02)。
   別の補正編集との排他 (P2-1) は入口の分散を確認したため実装せず、[棚卸しと入力側の代案](preset-and-adjustment.md) を設計担当へ返す。
 
+### 2026-12-02: 全画面の描画の計測順 (§1.968、未レビュー)
+
+- 設計担当の実装指示に沿い、共有 viewport の計測順と記録器の借用だけを変更。静止画の準備を viewport 内へ移した `0d1b1f99f` 以後の実行順へ定義をそろえ、段の省略を許す前進検査を維持する。
+- Rebased の3箇所と immediate viewport の後続 layout pass は記録器を受け取らず、再準備は `ViewportRender` に含める。App/context の追加状態、detached の述語、窓の生成/所有/寿命、入力・描画の機能は変更しない。
+- 実装担当の判断: 計測の所有境界で重複記録を作らなくする構造的修正であり、guard/delay/retry/検査の撤去による症状パッチではない。設計担当の明示指示を根拠に実施し、実装レビューは未了。棚卸し・回帰・未実施の検証は [計装の記録 §7.6](ui-responsiveness.md#76-全画面の描画の計測順1968)。
+
 ### 2026-12-01: MangaJaNai の TensorRT エンジン (§1.948 段 2)
 
 - 共有の final AI の受付・実行材料を、モデルの snapshot から `MangaAdmitted` (モデルと独立したエンジンの snapshot の組) に広げる。
