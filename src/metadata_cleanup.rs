@@ -74,6 +74,7 @@ pub struct CleanupCandidate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingFolderCount {
+    /// First observed spelling, kept separately from the normalized grouping key.
     pub group: PathBuf,
     pub rows: usize,
 }
@@ -572,7 +573,7 @@ struct ScanState {
     report: ScanReport,
     orphan: BTreeMap<String, usize>,
     missing: BTreeMap<String, usize>,
-    groups: BTreeMap<PathBuf, usize>,
+    groups: BTreeMap<PathBuf, MissingFolderCount>,
     classifier: PathClassifier,
     protected: BTreeMap<String, usize>,
     excluded: BTreeMap<(String, String), usize>,
@@ -595,11 +596,7 @@ impl ScanState {
         );
         self.report.orphan_by_store = counts_to_vec(self.orphan);
         self.report.missing_folder_by_store = counts_to_vec(self.missing);
-        self.report.missing_folders = self
-            .groups
-            .into_iter()
-            .map(|(group, rows)| MissingFolderCount { group, rows })
-            .collect();
+        self.report.missing_folders = self.groups.into_values().collect();
         self.report
             .missing_folders
             .sort_by(|a, b| b.rows.cmp(&a.rows).then_with(|| a.group.cmp(&b.group)));
@@ -839,10 +836,14 @@ fn scan_key(
         PathClassification::Orphan | PathClassification::MissingFolder { .. } => {
             if let PathClassification::MissingFolder { ref group } = classification {
                 *state.missing.entry(store.clone()).or_default() += rows;
-                *state
+                state
                     .groups
                     .entry(PathBuf::from(crate::adjustment_db::normalize_path(group)))
-                    .or_default() += rows;
+                    .or_insert_with(|| MissingFolderCount {
+                        group: group.clone(),
+                        rows: 0,
+                    })
+                    .rows += rows;
             } else {
                 *state.orphan.entry(store.clone()).or_default() += rows;
             }
@@ -1427,23 +1428,22 @@ impl PathClassifier {
         if !is_under_bookshelf(path, books_root) {
             return Some(self.classify(path));
         }
-        // Compare the normalized path components, preserving drive identity and
-        // the released case-insensitive bookshelf containment rule.
-        let normalized = PathBuf::from(crate::adjustment_db::normalize_path(path));
-        let root = PathBuf::from(crate::adjustment_db::normalize_path(books_root));
-        let Some(book) = normalized
-            .strip_prefix(&root)
-            .ok()
-            .and_then(|relative| relative.components().next())
-        else {
+        // Compare with the existing case-insensitive rule, while retaining the
+        // original book-folder spelling for the cleanup list.
+        let Some(book) = path.ancestors().find(|ancestor| {
+            ancestor
+                .parent()
+                .is_some_and(|parent| crate::folder_tree::path_eq(parent, books_root))
+        }) else {
             return None; // The shelf itself stays excluded.
         };
-        let book = root.join(book.as_os_str());
-        match self.directory(&book) {
+        match self.directory(book) {
             DirectoryStatus::Reachable => None,
             DirectoryStatus::Protected => Some(PathClassification::Protected),
             DirectoryStatus::Missing => Some(match self.classify(path) {
-                PathClassification::Orphan => PathClassification::MissingFolder { group: book },
+                PathClassification::Orphan => PathClassification::MissingFolder {
+                    group: book.to_path_buf(),
+                },
                 classification => classification,
             }),
         }
@@ -1665,7 +1665,7 @@ mod tests {
     #[test]
     fn scan_caches_directories_across_stores_and_groups_rows_but_keeps_offline_protected() {
         let temp = tempfile::tempdir().unwrap();
-        let group = temp.path().join("gone");
+        let group = temp.path().join("Gone");
         let offline = temp.path().join("offline");
         let mut probe = ProbeFixture::default();
         probe.directory(temp.path());
@@ -1682,11 +1682,18 @@ mod tests {
             ("adjustment.db", "page_params", 3),
         ] {
             let index = descriptor_index(file, table);
+            let page = group.join("child/page.jpg");
+            // The second store uses the same folder's normalized DB spelling.
+            let page = if file == "rating.db" {
+                page
+            } else {
+                ProbeFixture::key(&page)
+            };
             scan_key(
                 Path::new(""),
                 index,
                 &STORES[index],
-                group.join("child/page.jpg").to_string_lossy().into_owned(),
+                page.to_string_lossy().into_owned(),
                 rows,
                 None,
                 &progress(PHASE_SCANNING),
@@ -1726,13 +1733,10 @@ mod tests {
             report.missing_folders,
             vec![
                 MissingFolderCount {
-                    group: ProbeFixture::key(&larger_group),
+                    group: larger_group,
                     rows: 7
                 },
-                MissingFolderCount {
-                    group: ProbeFixture::key(&group),
-                    rows: 5
-                },
+                MissingFolderCount { group, rows: 5 },
             ]
         );
         assert_eq!(report.selected_total(), 0);
@@ -1742,8 +1746,8 @@ mod tests {
     #[test]
     fn bookshelf_missing_root_and_book_keys_are_opt_in_and_offline_books_are_protected() {
         let temp = tempfile::tempdir().unwrap();
-        let shelf = temp.path().join("books");
-        let book = shelf.join("book");
+        let shelf = temp.path().join("Books");
+        let book = shelf.join("Book");
         let page = book.join("page.jpg");
         let mut probe = ProbeFixture::default();
         probe.directory(temp.path());
@@ -1762,7 +1766,7 @@ mod tests {
             else {
                 panic!("missing book expected")
             };
-            assert!(crate::folder_tree::path_eq(&group, &book));
+            assert_eq!(group, book);
         }
         probe.directory(&book);
         assert_eq!(

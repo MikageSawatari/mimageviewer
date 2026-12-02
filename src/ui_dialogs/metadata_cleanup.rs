@@ -325,7 +325,7 @@ fn draw_missing_folders(ui: &mut egui::Ui, report: &mut crate::metadata_cleanup:
                             ui.add(
                                 egui::Label::new(format!(
                                     "{} ({} 行)",
-                                    row.group.display(),
+                                    crate::path_key::normalize_input_path(&row.group).display(),
                                     row.rows
                                 ))
                                 .wrap(),
@@ -524,6 +524,7 @@ mod watched_tests {
 
         #[test]
         fn metadata_cleanup_missing_folder_snapshots() {
+            let mut snapshots = egui_kittest::SnapshotResults::default();
             for (name, theme) in [
                 (
                     "metadata_cleanup_missing_folders_light",
@@ -547,8 +548,12 @@ mod watched_tests {
                 harness.run();
                 harness.get_by_label("フォルダの一覧").click();
                 harness.run();
+                #[cfg(windows)]
+                harness.get_by_label(r"F:\TEST\AAA (32 行)");
                 harness.snapshot(name);
+                snapshots.extend(harness.take_snapshot_results());
             }
+            snapshots.unwrap();
         }
     }
 
