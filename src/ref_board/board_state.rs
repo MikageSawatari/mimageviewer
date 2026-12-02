@@ -388,11 +388,12 @@ pub(crate) struct Transition {
 }
 
 impl BoardState {
-    /// Called with the initial store snapshot, ordered by (sort_order, id).
+    /// Use the resolved selection from Store::load_summary, not the raw saved
+    /// preference. Its workspace snapshot is ordered by (sort_order, id).
     /// Creation replies append in store FIFO order. Service startup is P2.
     pub fn new(
         workspaces: Vec<WorkspaceId>,
-        saved: SavedDisplayState,
+        resolved_display: SavedDisplayState,
         mode: OperationMode,
     ) -> Transition {
         let mut state = Self {
@@ -406,7 +407,7 @@ impl BoardState {
             run: RunState::Running,
         };
         let mut effects = Vec::new();
-        match saved {
+        match resolved_display {
             SavedDisplayState::Shown(ws) => state.show(ws, &mut effects),
             SavedDisplayState::Hidden(ws) => state.display = RuntimeDisplayState::Hidden(ws),
             SavedDisplayState::Empty => {}

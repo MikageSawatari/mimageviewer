@@ -514,8 +514,18 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   - `images(hash TEXT PRIMARY KEY, width, height, has_alpha, webp BLOB, source_label, created_ms)`
   - `items(id INTEGER PRIMARY KEY, workspace_id REFERENCES workspaces(id) ON DELETE CASCADE, image_hash REFERENCES images(hash),
     x, y, scale, monitor_device, monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, created_ms, updated_ms)`
-  - `state(key PRIMARY KEY, value)` … 表示状態 (`empty` / `hidden:<id>` / `shown:<id>`)、操作の状態 (動かせる / 見るだけ)
+  - `state(key PRIMARY KEY, value)` … 表示・選択の希望 (`empty` / `hidden:<id>` / `shown:<id>`)、操作の状態 (動かせる / 見るだけ)
   - `PRAGMA foreign_keys = ON`。
+- **保存した表示値は「選択の希望」であり、ボードの有無を保証する値ではない**。
+  未回収の作成応答を残して終了すると、ボードが存在していても `empty` が保存される場合がある。
+  `Store::load_summary` は、同じ読み込み transaction のボード一覧に対して次の規則で補正して返す (**DB は書き換えない**):
+  - `Shown(ws)` / `Hidden(ws)` の `ws` が存在するなら、表示 / 非表示を含めてそのまま返す。
+  - 選択が無い、存在しない ID を指す、欠落・未知の保存値を既定の `Empty` として読んだ場合は、
+    ボードがあれば `ORDER BY sort_order,id` の先頭の `Hidden`、無ければ `Empty` を返す。
+  - reducer の初期値には、この補正済み snapshot の表示値と一覧を一緒に渡す。
+    起動時の `Empty` はボードが無い場合だけとなる。補正結果の書き戻しや未回収の作成応答の待ち合わせは行わない。
+  - store の削除 transaction 内の自動選択も同じ `resolve_display_state` 関数を使い、
+    削除後の一覧に対して補正した値が保存値と異なる場合に更新する。読み込みと削除に別々の選択規則を持たない。
 - **transaction の単位**:
   - 画像を置く: 合計の上限の検査 (§5.5)、`images` への追加 (同じハッシュがあれば追加しない)、`items` への追加を 1 つの transaction で行う。
   - 付箋を外す: `items` の削除と、その画像がどの `items` からも参照されなくなった場合の `images` の削除を 1 つの transaction で行う。
@@ -635,7 +645,7 @@ reducer が所有する状態:
   `DisplayIntent::Show / Hide` に最新の表示意図を保持し、Hide の後に Place を受けた場合は表示する。
 - 終了: `Running / Stopped`。停止後の応答・入力を無視する。
 - 作成順のボード ID 一覧と単調増加 ticket。選択外ボードの削除は現在の `Loading` の ticket を差し替えない。
-- 表示の保存: 初期値は保存済み snapshot から復元する。以後は `reduce` がイベント処理前後の保存用の値を比較し、
+- 表示の保存: 初期値は `load_summary` の補正済み snapshot から復元する。以後は `reduce` がイベント処理前後の保存用の値を比較し、
   変わったら効果の末尾に必ず `SaveDisplay` を出す。作成・削除の暗黙の保存処理には依存しない。
 
 効果の一覧 (実行するのは後続段階の adapter):
@@ -770,7 +780,7 @@ B の作成応答で `Empty → Hidden(B)` へ移る経路に `SaveDisplay` が�
 不変条件は **イベント処理前後で `display().saved()` が変わったら、末尾に必ず `SaveDisplay` を 1 件出す**。
 先行する作成・削除の store 側の暗黙の状態更新より後に明示保存する。投影が変わらない `Loading → Ready`、
 同じボードの再読み込み、作成待ちの表示意図だけの変更、古い応答では保存を出さない。
-初期 snapshot の復元はすでに保存されている値なので再保存しない。Deleting の状態は追加していない。
+初期 snapshot は読み込み時に選択の希望を補正した値から復元し、補正結果を再保存しない (第 3 回の修正規則は下記)。Deleting の状態は追加していない。
 
 テスト用 `assert_display_save` helper は、初期 snapshot の保存値を起点に、効果列の最後の `SaveDisplay` を追い、
 イベントごとの実行時の投影値との一致を検査する。既存の board_state の全イベント配送を `reduce_checked` に通して
@@ -787,6 +797,43 @@ B の作成応答で `Empty → Hidden(B)` へ移る経路に `SaveDisplay` が�
 新規テストは 2 件 (P1b 全体 49 件、P1a を含む ref_board 全体 76 件)。実装担当はビルド・テスト・コミットを行わない。
 並行作業の `Cargo.toml` と `src/bin/ref_board_probe.rs`・その下位モジュールは変更せず、整形は変更した reducer とテストだけに
 `rustfmt --edition 2024 src/ref_board/board_state.rs src/ref_board/board_state_tests.rs` を直接実行する。
+設計担当の実行用 filter は従来と同じ:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の変更後のビルド・テスト・独立レビューの判定は未確認。
+
+#### P1b 第 3 回の確認レビュー: 通常終了時の選択の希望 (2026-12-03、未コミット・ビルドとテスト未実行)
+
+未回収の作成応答があるまま `[A], Hidden(A) → CreateWorkspace(B) → DeleteWorkspace(A) → Shutdown` を受けると、
+store が B を作り、A を削除して `Hidden(B)` にした後、reducer の `SaveDisplay(Empty)` が保存される P2 を設計担当が確認した。
+終了した reducer は作成応答を採用しないので、応答時の明示保存だけでは閉じられなかった。
+
+§14 のとおり保存値を「選択の希望」とし、存在との整合は読み込み snapshot で決める。
+`store.rs` に内部関数 `resolve_display_state` を追加し、`load_summary` と `delete_workspace` で共有した。
+存在する選択は表示 / 非表示を維持し、それ以外は作成順の先頭の `Hidden`、ボード無しなら `Empty` を返す。
+読み込みは同じ transaction の中で補正し、DB の保存値を書き換えない。削除の自動遷移はこの関数の結果を保存する。
+
+`BoardState::new` は渡された値から初期化する作りを維持し、引数とコメントに補正済みの表示値を渡す契約を明示した。
+store の返値を実際に渡すテストで、補正後の `Hidden(B)` は非表示、存在する `Shown(ws)` は読み込み中として起動することと、
+初期化による `SaveDisplay` が無いことを検査する。応答の待ち合わせ・Deleting 状態・Win32 / App の接続は追加していない。
+
+追加テスト (`store::tests::`):
+
+- `shutdown_before_creation_reply_resolves_fifo_saved_empty_to_remaining_board`:
+  reducer に報告の入力列を渡し、作成応答を捨てたまま、受け付けた効果を一時 DB の store へ FIFO で適用する。
+  生の保存値が `Empty` のままでも、再オープン後の `load_summary` とその snapshot から作る reducer は `Hidden(B)` になることを検査する。
+- `summary_resolves_empty_missing_and_unknown_selection_without_rewriting`:
+  ボード有り / 無しのそれぞれで、empty・存在しない shown / hidden・未知値・キー欠落を検査する。
+  ボード有りでは `sort_order` の優先と `id` の同順位の順を検査する。SQLite の `query_only=ON` で読み込み中の書き込みを禁止し、
+  保存値が補正前の値のままであることも検査する。
+- `summary_preserves_existing_shown_or_hidden_selection_without_rewriting`:
+  存在する先頭以外の選択の shown / hidden と操作モードを保持し、補正済み snapshot からの初期化と保存値の非更新を検査する。
+
+新規テストは 3 件 (ref_board 全体 79 件)。実装担当では実行していない。
+変更した `store.rs` と `board_state.rs` だけ `rustfmt --edition 2024` で整形する。ビルド・テスト・アプリ起動・コミットは行わない。
 設計担当の実行用 filter は従来と同じ:
 
 ```powershell

@@ -160,6 +160,8 @@ impl Store {
         Ok(value)
     }
 
+    /// Resolve the saved selection preference against this snapshot's boards.
+    /// Reading a corrected selection never rewrites the stored preference.
     pub fn load_summary(&self) -> StoreResult<Summary> {
         let tx = self.conn.unchecked_transaction()?;
         let workspaces = {
@@ -176,7 +178,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let display_state = read_display_state(&tx)?;
+        let display_state = resolve_display_state(&tx, read_display_state(&tx)?)?;
         let operation_mode = read_mode(&tx)?;
         tx.commit()?;
         Ok(Summary {
@@ -258,12 +260,14 @@ impl Store {
     pub fn delete_workspace(&mut self, ws: WorkspaceId) -> StoreResult<bool> {
         let (changed, deleted_images) = self.write(|tx| {
             let changed = tx.execute("DELETE FROM workspaces WHERE id=?1", [ws.0])? != 0;
-            if !changed { return Ok((false, 0)); }
+            if !changed {
+                return Ok((false, 0));
+            }
             let deleted_images = delete_unreferenced_images(tx)?;
-            if matches!(read_display_state(tx)?, DisplayState::Shown(id) | DisplayState::Hidden(id) if id == ws) {
-                let next = tx.query_row("SELECT id FROM workspaces ORDER BY sort_order,id LIMIT 1", [],
-                    |r| r.get::<_, i64>(0)).optional()?;
-                write_display_state(tx, next.map_or(DisplayState::Empty, |id| DisplayState::Hidden(WorkspaceId(id))))?;
+            let preferred = read_display_state(tx)?;
+            let resolved = resolve_display_state(tx, preferred)?;
+            if resolved != preferred {
+                write_display_state(tx, resolved)?;
             }
             Ok((changed, deleted_images))
         })?;
@@ -586,6 +590,31 @@ fn write_state(conn: &Connection, key: &str, value: &str) -> StoreResult<()> {
     conn.execute("INSERT INTO state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
     Ok(())
 }
+
+/// `state.display_state` is a preference, not proof that its board still exists
+/// or that all creation replies were consumed before shutdown. Share this rule
+/// between snapshot reads and the automatic transition inside a deletion.
+fn resolve_display_state(conn: &Connection, preferred: DisplayState) -> StoreResult<DisplayState> {
+    if let DisplayState::Shown(ws) | DisplayState::Hidden(ws) = preferred {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1)",
+            [ws.0],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Ok(preferred);
+        }
+    }
+    let first = conn
+        .query_row(
+            "SELECT id FROM workspaces ORDER BY sort_order,id LIMIT 1",
+            [],
+            |row| Ok(WorkspaceId(row.get(0)?)),
+        )
+        .optional()?;
+    Ok(first.map_or(DisplayState::Empty, DisplayState::Hidden))
+}
+
 fn read_display_state(conn: &Connection) -> StoreResult<DisplayState> {
     let Some(value) = read_state(conn, "display_state")? else {
         return Ok(DisplayState::Empty);
@@ -632,7 +661,12 @@ fn read_mode(conn: &Connection) -> StoreResult<OperationMode> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::image_codec::prepare_image;
+    use super::super::{
+        board_state::{
+            BoardState, Command, Effect, Event, RunState, RuntimeDisplayState, ShownPhase,
+        },
+        image_codec::prepare_image,
+    };
     use super::*;
     use image::{Rgba, RgbaImage};
 
@@ -977,6 +1011,181 @@ mod tests {
                 .as_deref(),
             Some("future")
         );
+    }
+
+    #[test]
+    fn summary_resolves_empty_missing_and_unknown_selection_without_rewriting() {
+        const REORDER: &str =
+            "UPDATE workspaces SET sort_order=CASE WHEN id=?1 THEN 20 ELSE 10 END";
+        for with_boards in [false, true] {
+            for raw in [
+                Some("empty"),
+                Some("shown:999"),
+                Some("hidden:999"),
+                Some("future"),
+                None,
+            ] {
+                let (_temp, mut store) = fixture();
+                let ordered = if with_boards {
+                    let first = store.create_workspace("first").unwrap().id;
+                    let second = store.create_workspace("second").unwrap().id;
+                    let third = store.create_workspace("third").unwrap().id;
+                    // Exercise both sort_order priority and the id tie-breaker.
+                    store.conn.execute(REORDER, [first.0]).unwrap();
+                    vec![second, third, first]
+                } else {
+                    vec![]
+                };
+                if let Some(value) = raw {
+                    write_state(&store.conn, "display_state", value).unwrap();
+                } else {
+                    store
+                        .conn
+                        .execute("DELETE FROM state WHERE key='display_state'", [])
+                        .unwrap();
+                }
+                let before = read_state(&store.conn, "display_state").unwrap();
+                // SQLite itself rejects any attempted rewrite during this read.
+                store.conn.execute_batch("PRAGMA query_only=ON;").unwrap();
+                let summary = store.load_summary().unwrap();
+                let expected = ordered
+                    .first()
+                    .copied()
+                    .map_or(DisplayState::Empty, DisplayState::Hidden);
+                assert_eq!(summary.display_state, expected);
+                assert_eq!(
+                    summary
+                        .workspaces
+                        .iter()
+                        .map(|ws| ws.id)
+                        .collect::<Vec<_>>(),
+                    ordered
+                );
+                assert_eq!(read_state(&store.conn, "display_state").unwrap(), before);
+                let startup = BoardState::new(
+                    summary.workspaces.iter().map(|ws| ws.id).collect(),
+                    summary.display_state,
+                    summary.operation_mode,
+                );
+                assert_eq!(startup.state.display().saved(), expected);
+                assert!(startup.effects.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn summary_preserves_existing_shown_or_hidden_selection_without_rewriting() {
+        for shown in [false, true] {
+            let (_temp, mut store) = fixture();
+            store.create_workspace("first").unwrap();
+            let selected = store.create_workspace("selected").unwrap().id;
+            let expected = if shown {
+                DisplayState::Shown(selected)
+            } else {
+                DisplayState::Hidden(selected)
+            };
+            store.set_display_state(expected).unwrap();
+            store.set_operation_mode(OperationMode::ViewOnly).unwrap();
+            let before = read_state(&store.conn, "display_state").unwrap();
+            store.conn.execute_batch("PRAGMA query_only=ON;").unwrap();
+            let summary = store.load_summary().unwrap();
+            assert_eq!(summary.display_state, expected);
+            assert_eq!(read_state(&store.conn, "display_state").unwrap(), before);
+            let startup = BoardState::new(
+                summary.workspaces.iter().map(|ws| ws.id).collect(),
+                summary.display_state,
+                summary.operation_mode,
+            );
+            assert_eq!(startup.state.display().saved(), expected);
+            assert_eq!(startup.state.mode(), OperationMode::ViewOnly);
+            assert!(
+                !startup
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::SaveDisplay(_)))
+            );
+            if shown {
+                assert!(
+                    matches!(startup.state.display(), RuntimeDisplayState::Shown { workspace, phase: ShownPhase::Loading(_) } if workspace == selected)
+                );
+            } else {
+                assert!(startup.effects.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_before_creation_reply_resolves_fifo_saved_empty_to_remaining_board() {
+        let (temp, mut store) = fixture();
+        let a = store.create_workspace("A").unwrap().id;
+        let initial = store.load_summary().unwrap();
+        let mut state = BoardState::new(
+            initial.workspaces.iter().map(|ws| ws.id).collect(),
+            initial.display_state,
+            initial.operation_mode,
+        )
+        .state;
+        let mut queued = Vec::new();
+        for command in [
+            Command::CreateWorkspace("B".into()),
+            Command::DeleteWorkspace(a),
+            Command::Shutdown,
+        ] {
+            let transition = state.reduce(Event::Command(command));
+            state = transition.state;
+            queued.extend(transition.effects);
+        }
+        assert_eq!(state.run_state(), RunState::Stopped);
+        assert_eq!(state.display(), RuntimeDisplayState::Empty);
+        let mut created = None;
+        // Drain accepted effects FIFO, deliberately never delivering a creation
+        // reply to the stopped reducer. No native window/worker is involved.
+        for effect in queued {
+            match effect {
+                Effect::CreateWorkspace { name, .. } => {
+                    created = Some(store.create_workspace(&name).unwrap().id)
+                }
+                Effect::DeleteWorkspace(ws) => {
+                    assert!(store.delete_workspace(ws).unwrap());
+                }
+                Effect::SaveDisplay(display) => store.set_display_state(display).unwrap(),
+                Effect::CloseAllItems | Effect::CancelPreparation | Effect::DrainStoreAndStop => {}
+                other => panic!("unexpected shutdown effect {other:?}"),
+            }
+        }
+        let b = created.unwrap();
+        // The persisted Empty is an allowed preference, not a factual board count.
+        assert_eq!(
+            read_display_state(&store.conn).unwrap(),
+            DisplayState::Empty
+        );
+        drop(store);
+        let reopened = Store::open_at(&temp.path().join(DB_NAME)).unwrap();
+        reopened
+            .conn
+            .execute_batch("PRAGMA query_only=ON;")
+            .unwrap();
+        let summary = reopened.load_summary().unwrap();
+        assert_eq!(
+            summary
+                .workspaces
+                .iter()
+                .map(|ws| ws.id)
+                .collect::<Vec<_>>(),
+            vec![b]
+        );
+        assert_eq!(summary.display_state, DisplayState::Hidden(b));
+        assert_eq!(
+            read_display_state(&reopened.conn).unwrap(),
+            DisplayState::Empty
+        );
+        let startup = BoardState::new(
+            summary.workspaces.iter().map(|ws| ws.id).collect(),
+            summary.display_state,
+            summary.operation_mode,
+        );
+        assert_eq!(startup.state.display(), RuntimeDisplayState::Hidden(b));
+        assert!(startup.effects.is_empty());
     }
 
     #[test]
