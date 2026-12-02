@@ -445,7 +445,10 @@ fn tag_harness(absent: bool) -> Harness<TagView> {
 }
 
 fn tag_harness_with_measurement(absent: bool, measure: bool) -> Harness<TagView> {
-    let mut env = fixture();
+    tag_harness_from_env(fixture(), absent, measure)
+}
+
+fn tag_harness_from_env(mut env: AppTestEnv, absent: bool, measure: bool) -> Harness<TagView> {
     let paths = seed_images(&mut env);
     // The origin's completed load must not prewarm the result rows' identities.
     // First adoption therefore enters new destinations, as in the reported
@@ -493,4 +496,45 @@ fn typing_ctrl_t_zero() {
 #[test]
 fn typing_ctrl_t_ime() {
     tag_harness(false).compose_ime(&["k", "か", "かな"], "かな");
+}
+
+#[test]
+fn typing_ctrl_t_initial_dictionary_arrival_preserves_field_and_input() {
+    use crate::auto_tags::{AutoTagDisplayStartup, AutoTagReadPolicy};
+    use crate::tag_dictionary::{DictionaryLoad, TagDictionary};
+
+    // Keep Loading through the real shortcut/opening frames, and deliver at
+    // controlled edit boundaries instead of racing the startup worker.
+    for prefix in ["", "a"] {
+        let mut env = fixture();
+        let (loaded, result) = std::sync::mpsc::channel();
+        let policy = AutoTagReadPolicy::from_settings(&env.settings);
+        let name_mode = env.settings.auto_tag_name_mode;
+        env.auto_tag_dictionary = Some(Box::new(AutoTagDisplayStartup::Loading {
+            policy,
+            name_mode,
+            result,
+        }));
+        let mut h = tag_harness_from_env(env, false, false);
+        h.type_text(prefix);
+        assert!(h.env.auto_tag_read_context().is_none());
+        let since = probe::jobs().len();
+        h.stage = format!("initial dictionary arrives with draft {prefix:?}");
+        loaded
+            .send(DictionaryLoad {
+                dictionary: Arc::new(TagDictionary::bundled(0)),
+                warning: None,
+            })
+            .unwrap();
+        // The first frame consuming Ready must keep the bar drawn, enabled,
+        // focused, and owning the unchanged draft/cursor/IME events.
+        h.tick(Vec::new());
+        assert!(h.env.auto_tag_read_context().is_some());
+        assert!(h.env.tag_view.active, "{}", h.diagnostic());
+        if !prefix.is_empty() {
+            h.wait_result(since);
+        }
+        // Continued input must still reach TextEdit and its real search worker.
+        h.type_text(if prefix.is_empty() { "alp" } else { "lp" });
+    }
 }

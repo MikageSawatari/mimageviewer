@@ -153,6 +153,18 @@ fn fixture() -> AppTestEnv {
     env.settings.show_toolbar_search_metadata = false;
     env.settings.show_toolbar_search_everything = false;
     env.last_main_focused = true;
+    // Ordinary typing cases measure input/result ownership, not the scheduling
+    // of the startup dictionary worker. Arrival during editing is driven
+    // explicitly by its own Loading -> Ready regression in search.rs.
+    let display = crate::auto_tags::AutoTagDisplaySettings::new(
+        crate::auto_tags::AutoTagReadPolicy::from_settings(&env.settings),
+        Arc::new(crate::tag_dictionary::TagDictionary::bundled(0)),
+        env.settings.auto_tag_name_mode,
+    );
+    env.auto_tag_dictionary = Some(Box::new(crate::auto_tags::AutoTagDisplayStartup::Ready {
+        display,
+        warning: None,
+    }));
     env
 }
 

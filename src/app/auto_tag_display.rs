@@ -1,6 +1,11 @@
-//! One display-settings revision boundary for preferences and dictionary reload.
+//! Initial availability and display-settings revisions have distinct UI intents.
 use super::App;
 use crate::auto_tags::{AutoTagDisplayStartup, AutoTagReadContext, AutoTagReadPolicy};
+
+enum ContextChange {
+    InitiallyAvailable,
+    Revised,
+}
 
 impl App {
     pub(crate) fn auto_tag_read_context(&self) -> Option<AutoTagReadContext> {
@@ -17,7 +22,7 @@ impl App {
             .is_some_and(|owner| owner.update_from_settings(&self.settings))
         {
             self.publish_auto_tag_read_context();
-            self.auto_tag_display_settings_changed();
+            self.auto_tag_display_settings_changed(ContextChange::Revised);
         }
     }
 
@@ -27,13 +32,26 @@ impl App {
         }
     }
 
-    fn auto_tag_display_settings_changed(&mut self) {
+    fn auto_tag_display_settings_changed(&mut self, change: ContextChange) {
         self.auto_tag_display.clear();
         self.invalidate_tag_apply_suggestions();
-        // Reuse the existing close/return route. Do not rerun a tag search or
-        // introduce a live rebuild which would discard its edit boundary.
         if self.tag_view.active {
-            self.close_tag_view();
+            match change {
+                ContextChange::InitiallyAvailable => {
+                    // run is the existing execution identity, including an
+                    // executed empty query. A merely unsubmitted state has none.
+                    if self.tag_view.run != 0 {
+                        let draft_kind = std::mem::replace(
+                            &mut self.tag_view.kind_filter,
+                            self.tag_view.last_executed_kind_filter,
+                        );
+                        self.refresh_executed_tag_view();
+                        self.tag_view.kind_filter = draft_kind;
+                    }
+                }
+                // Explicit display changes retain the established close/return route.
+                ContextChange::Revised => self.close_tag_view(),
+            }
         }
     }
 
@@ -80,8 +98,12 @@ impl App {
             .map(|context| context.settings_version);
         if current_version != previous_version {
             self.publish_auto_tag_read_context();
-            // Initial availability also retires work started with no dictionary.
-            self.auto_tag_display_settings_changed();
+            let change = if previous_version.is_none() && current_version.is_some() {
+                ContextChange::InitiallyAvailable
+            } else {
+                ContextChange::Revised
+            };
+            self.auto_tag_display_settings_changed(change);
         }
         self.apply_auto_tag_display_settings();
         let warning = self
@@ -139,7 +161,13 @@ mod tests {
         assert_eq!(readers.auto_tag_context().unwrap().policy.ai_visible, None);
         env.settings.auto_tag_threshold_general = 0.7;
         env.settings.auto_tag_name_mode = crate::settings::AutoTagNameMode::English;
+        env.tag_view.active = true;
+        env.tag_view.query = "draft before preferences OK".into();
         env.apply_auto_tag_display_settings();
+        assert!(
+            !env.tag_view.active,
+            "a settings revision still closes the tag view"
+        );
         let after = readers.auto_tag_context().unwrap();
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(after.settings_version, before.settings_version + 1);
@@ -198,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_tag_initial_dictionary_availability_retires_manual_only_search_and_caches() {
+    fn auto_tag_initial_dictionary_availability_restarts_manual_only_search_and_caches() {
         use crate::tag_dictionary::{DictionaryLoad, TagDictionary};
         use crate::tag_view::{
             PreparedTagViewResult, TagViewEntry, TagViewItemKind, TagViewKindFilter,
@@ -226,9 +254,11 @@ mod tests {
             assert!(readers.auto_tag_context().is_none());
 
             env.tag_view.active = true;
-            env.tag_view.query = "manual-only".into();
+            env.tag_view.run = 1;
+            env.tag_view.has_focus = true;
+            env.tag_view.query = "unsubmitted draft".into();
             env.tag_view.last_executed = "manual-only".into();
-            env.tag_view.kind_filter = TagViewKindFilter::All;
+            env.tag_view.kind_filter = TagViewKindFilter::PdfFile;
             env.tag_view.last_executed_kind_filter = TagViewKindFilter::All;
             let cancel = Arc::new(AtomicBool::new(false));
             let (finished, result) = mpsc::channel();
@@ -277,11 +307,23 @@ mod tests {
                 .unwrap();
             env.poll_auto_tag_display_state(&ctx);
             assert!(cancel.load(Ordering::Relaxed));
-            assert!(env.tag_view_pending.is_none());
-            assert!(!env.tag_view.active);
+            assert!(
+                env.tag_view_pending.is_some(),
+                "the same submitted query is restarted"
+            );
+            assert!(env.tag_view.active);
+            assert!(env.tag_view.has_focus);
+            assert_eq!(env.tag_view.run, 2);
+            assert_eq!(env.tag_view.query, "unsubmitted draft");
+            assert_eq!(env.tag_view.last_executed, "manual-only");
+            assert_eq!(env.tag_view.kind_filter, TagViewKindFilter::PdfFile);
+            assert_eq!(
+                env.tag_view.last_executed_kind_filter,
+                TagViewKindFilter::All
+            );
             assert!(finished.send(Ok(prepared)).is_err());
             env.poll_tag_view();
-            assert!(!env.items_are_tag_view);
+            assert!(env.tag_view.active);
             assert_eq!(env.tag_view.result_count, 0);
             assert!(!env.items.iter().any(|item| matches!(item,
                 crate::grid_item::GridItem::Image(path) if path == &stale_path)));
@@ -293,9 +335,79 @@ mod tests {
             assert_eq!(published.settings_version, 0);
             assert_eq!(published.policy.ai_visible, None);
             env.poll_auto_tag_display_state(&ctx);
+            assert_eq!(env.tag_view.run, 2, "availability publishes only once");
             assert!(Arc::ptr_eq(
                 &published,
                 &readers.auto_tag_context().unwrap()
+            ));
+        }
+    }
+
+    #[test]
+    fn auto_tag_initial_dictionary_availability_refreshes_completed_search_but_not_unsubmitted_state()
+     {
+        use crate::tag_dictionary::{DictionaryLoad, TagDictionary};
+        use crate::tag_view::TagViewKindFilter;
+        use std::sync::{Arc, mpsc};
+        for executed in [false, true] {
+            let mut env = crate::app::setup_app_for_test();
+            let (loaded, result) = mpsc::channel();
+            env.auto_tag_dictionary = Some(Box::new(AutoTagDisplayStartup::Loading {
+                policy: AutoTagReadPolicy::from_settings(&env.settings),
+                name_mode: env.settings.auto_tag_name_mode,
+                result,
+            }));
+            env.tag_view.active = true;
+            env.tag_view.run = if executed { 1 } else { 0 };
+            env.items_are_tag_view = executed;
+            env.tag_view.query = "unsent draft".into();
+            env.tag_view.last_executed = if executed {
+                "submitted".into()
+            } else {
+                String::new()
+            };
+            env.tag_view.kind_filter = TagViewKindFilter::PdfFile;
+            env.tag_view.last_executed_kind_filter = TagViewKindFilter::All;
+            env.show_tag_apply = true;
+            env.tag_apply_input = "completion draft".into();
+            env.facet_tag_search_query = "facet draft".into();
+            let selected = env.selected;
+            let scroll = env.grid_scroll.clone();
+            loaded
+                .send(DictionaryLoad {
+                    dictionary: Arc::new(
+                        TagDictionary::from_json(
+                            br#"{"format":1,"vocab":"fixture","entries":{}}"#,
+                            None,
+                            0,
+                        )
+                        .unwrap(),
+                    ),
+                    warning: None,
+                })
+                .unwrap();
+            env.poll_auto_tag_display_state(&egui::Context::default());
+            assert!(env.tag_view.active);
+            assert_eq!(env.tag_view.query, "unsent draft");
+            assert_eq!(env.tag_view.run, if executed { 2 } else { 0 });
+            assert_eq!(env.tag_view_pending.is_some(), executed);
+            assert_eq!(
+                env.tag_view.last_executed,
+                if executed { "submitted" } else { "" }
+            );
+            assert_eq!(env.tag_view.kind_filter, TagViewKindFilter::PdfFile);
+            assert_eq!(
+                env.tag_view.last_executed_kind_filter,
+                TagViewKindFilter::All
+            );
+            assert_eq!(env.selected, selected);
+            assert_eq!(env.grid_scroll, scroll);
+            assert!(env.show_tag_apply);
+            assert_eq!(env.tag_apply_input, "completion draft");
+            assert_eq!(env.facet_tag_search_query, "facet draft");
+            assert!(matches!(
+                env.auto_tag_dictionary.as_deref(),
+                Some(AutoTagDisplayStartup::Ready { .. })
             ));
         }
     }

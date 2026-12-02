@@ -462,6 +462,7 @@ $script:MivTypingProductPaths = @(
     'src/app.rs',
     'src/app/pinned_search.rs',
     'src/app/update_phases.rs',
+    'src/app/auto_tag_display.rs',
     'src/app/main_chrome.rs',
     'src/app/facet_name_filter.rs',
     'src/ui_main.rs',
