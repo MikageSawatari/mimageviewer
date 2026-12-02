@@ -100,18 +100,13 @@ if ($commonHere -ine $commonThere) { throw "$RepoRoot is a worktree of another r
 $pending = @(& git -C $RepoRoot status --porcelain --untracked-files=no)
 if ($pending.Count -gt 0 -and -not $AllowDirty) { throw "the build worktree has uncommitted changes ($($pending.Count)); it must stay clean" }
 # Before checkout, mirroring or building: refuse any link inside the worktree that git, robocopy or
-# cargo would write through. The whole tree except target is scanned; target only to depth 3
-# (target\<profile>\deps\...), since it holds hundreds of thousands of files and cargo creates
-# no links itself.
+# cargo would write through (build-script OUT_DIRs sit 5 levels down in target). The whole tree is
+# scanned, target included (about 2 s for 12,000 files, 2026-12-03).
 $linkScan = @()
 foreach ($top in @(Get-ChildItem -LiteralPath $RepoRoot -Force)) {
     if ($top.Attributes -band [IO.FileAttributes]::ReparsePoint) { $linkScan += $top.FullName; continue }
     if (-not $top.PSIsContainer -or $top.Name -eq '.git') { continue }
-    if ($top.Name -eq 'target') {
-        $linkScan += @(Get-ChildItem -LiteralPath $top.FullName -Recurse -Depth 3 -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    } else {
-        $linkScan += @(Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    }
+    $linkScan += @(Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 }
 if ($linkScan.Count -gt 0) { throw ("junction / symbolic link in the build worktree; nothing was changed: {0}" -f (($linkScan | Select-Object -Unique -First 20) -join ', ')) }
 & git -C $RepoRoot checkout --quiet --detach $targetCommit
