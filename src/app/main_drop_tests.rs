@@ -13,7 +13,7 @@ fn main_drop_tree_paste_menu_keyboard_owner_survives_early_close_and_resumes_nex
     let root = app.tmp.path().to_owned();
     app.current_folder = Some(root.clone());
     app.settings.folder_tree_pane_visible = true;
-    app.folder_pane = crate::folder_pane::FolderPaneState::test_tree(&root, vec![]);
+    *app.folder_pane = crate::folder_pane::FolderPaneState::test_tree(&root, vec![]);
     app.folder_pane.set_focus_grid();
     let popup = crate::ui_folder_pane::folder_pane_paste_menu_id();
     ctx.run_pass(Default::default(), |ctx| egui::Popup::open_id(ctx, popup))
@@ -919,7 +919,7 @@ fn main_drop_858_completed_transfers_observe_each_parent_and_notify_current_fold
         for folder in [&source, &other_source, &destination] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        app.folder_pane = crate::folder_pane::FolderPaneState::test_tree(
+        *app.folder_pane = crate::folder_pane::FolderPaneState::test_tree(
             &root,
             vec![source.clone(), other_source.clone(), destination.clone()],
         );

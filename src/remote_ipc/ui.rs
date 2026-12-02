@@ -6003,7 +6003,7 @@ mod tests {
             app.persist_remote_rating(&b_address, 5),
             RemoteWriteResponse::Success(_)
         ));
-        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
         let request = mimageviewer_ipc::FolderListRequest {
             address: mimageviewer_ipc::RemoteAddress::file(folder.to_string_lossy().into_owned()),
         };
@@ -7723,7 +7723,8 @@ mod tests {
         app.settings.vst3_enabled = false;
         let (migration, tx) = crate::effetune::startup::StartupMigration::pending_for_test();
         app.dsp_bridge = crate::video::dsp::DspBridge::new_waiting_for_migration(migration.gate());
-        app.effetune = crate::effetune::EffetuneController::new_with_startup_gate(migration.gate());
+        *app.effetune =
+            crate::effetune::EffetuneController::new_with_startup_gate(migration.gate());
         // Isolate host creation; later tests deliver the loader boundary through
         // its existing fake completion, without starting a plugin process.
         app.effetune.runtime = crate::effetune::EffetuneRuntime::Unavailable(
@@ -8125,7 +8126,7 @@ mod tests {
         handle: &SessionHandle,
         request: RemoteWriteRequest,
     ) -> RemoteWriteResponse {
-        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
         let payload = engine.qualified_write_payload(request).unwrap();
         let operation = handle
             .begin_operation(&handle.owner_for_test("phone"), "reading progress".into())
@@ -8460,7 +8461,7 @@ mod tests {
         }
         zip.finish().unwrap();
         let requested = RemoteAddress::file(archive.to_string_lossy().into_owned());
-        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
         let ContainerResponse::Success(container) = engine.container(ContainerRequest {
             address: requested.clone(),
             spread_mode: None,

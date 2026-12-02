@@ -1093,7 +1093,7 @@ fn batch_export_options_migrate_only_when_new_value_is_absent() {
     app.settings.export_batch_scale = crate::export_dialog::ExportScale::Quarter;
     let mut json = serde_json::to_value(&app.settings).unwrap();
     json.as_object_mut().unwrap().remove("export_batch_options");
-    app.settings = serde_json::from_value(json).unwrap();
+    *app.settings = serde_json::from_value(json).unwrap();
     let old = app.batch_export_initial_options();
     assert_eq!(old.format.jpeg_quality, 75);
     assert_eq!(old.resize.mode, BatchResizeMode::Percent(25));

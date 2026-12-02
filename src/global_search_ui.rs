@@ -3043,7 +3043,7 @@ impl App {
         self.global_search.focus_request = true;
         if let Some(origin) = transferred_origin {
             self.global_search.saved_folder = origin.restore.legacy_path().or(fallback_origin);
-            self.global_search_subfolder_restore = origin.restore.subfolder_restore();
+            self.global_search_subfolder_restore = origin.restore.subfolder_restore().map(Box::new);
         } else {
             self.global_search.saved_folder = fallback_origin;
             self.global_search_subfolder_restore = None;
@@ -3082,8 +3082,11 @@ impl App {
             canonical_return_to.map(std::borrow::Cow::Borrowed),
             || {
                 let path = self.global_search.saved_folder.clone();
-                let subfolder_restore =
-                    self.global_search_subfolder_restore.clone().or_else(|| {
+                let subfolder_restore = self
+                    .global_search_subfolder_restore
+                    .as_deref()
+                    .cloned()
+                    .or_else(|| {
                         self.subfolder_expansion_restore_for_synthetic_path(path.as_deref())
                     });
                 (path, subfolder_restore)
@@ -3146,6 +3149,7 @@ impl App {
         let subfolder_restore = self
             .global_search_subfolder_restore
             .take()
+            .map(|state| *state)
             .or_else(|| self.take_subfolder_expansion_restore_for_synthetic_path(path.as_deref()));
         let canonical = self.top_level_grid_view.take_return_origin();
         let route = canonical
@@ -7042,7 +7046,7 @@ pub(crate) mod tests {
                     .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
                 picker.item_rating = 0;
             }
-            app.ring_picker = Some(picker.clone());
+            app.ring_picker = Some(Box::new(picker.clone()));
             if preview {
                 app.preview_picker_item_rating(&picker, 0);
             }
@@ -7226,7 +7230,7 @@ pub(crate) mod tests {
                 .dirty_rows
                 .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
             picker.item_rating = 0;
-            app.ring_picker = Some(picker.clone());
+            app.ring_picker = Some(Box::new(picker.clone()));
             app.preview_picker_item_rating(&picker, 0);
             let write_generation = app.rating_session_write_generation;
 

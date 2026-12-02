@@ -1016,7 +1016,10 @@ fn operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a()
                     6 => action.mouse_nav = Some(crate::ui_main::AddressBarNav::HistoryBack),
                     7 => action.jump_to = Some(3),
                     8 => frame.navigation_accepted = true,
-                    9 => app.mouse_ring_nav = Some(crate::ui_main::AddressBarNav::HistoryBack),
+                    9 => {
+                        app.mouse_ring_nav =
+                            Some(Box::new(crate::ui_main::AddressBarNav::HistoryBack))
+                    }
                     11 => app.pending_return_to_parent.request_live(),
                     _ => {}
                 }

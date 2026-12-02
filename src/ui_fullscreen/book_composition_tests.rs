@@ -1684,7 +1684,7 @@ fn continuous_actual_paint_never_uses_checking_or_hidden_cached_resources() {
         }
         if cache == "holdover" {
             let previous = app.capture_fs_navigation_display_unit(&ctx, 2).unwrap();
-            app.fs_holdover_tex = Some(FsHoldover::PresentationSwitch(previous));
+            app.fs_holdover_tex = Some(Box::new(FsHoldover::PresentationSwitch(previous)));
         }
         let checking_requests = app.install_checking_presentation_for_test(&b);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));

@@ -855,7 +855,7 @@ mod gpu_tests {
             let (entered_tx, entered_rx) = mpsc::channel();
             let (proceed_tx, proceed_rx) = mpsc::channel();
             let (completed_tx, completed_rx) = mpsc::channel();
-            app.browser_integration = BrowserIntegration {
+            *app.browser_integration = BrowserIntegration {
                 state: BrowserIntegrationState::Preparing(PreparationTask::NotStarted),
                 default_output: None,
                 backend: Arc::new(StartupBackend {
@@ -924,7 +924,7 @@ mod gpu_tests {
         completed.selection.enabled = true;
         completed.registered = true;
         let target = completed.selection.clone();
-        app.browser_integration = service(ready.clone(), Arc::new(FakeBackend::default()));
+        *app.browser_integration = service(ready.clone(), Arc::new(FakeBackend::default()));
         let (tx, rx) = mpsc::channel();
         app.browser_integration.state = BrowserIntegrationState::Processing {
             prepared: ready,
@@ -1077,7 +1077,7 @@ mod gpu_tests {
                 registration: Mutex::new(initial.clone()),
                 picked: target.clone(),
             });
-            app.browser_integration = service(ready, registration.clone());
+            *app.browser_integration = service(ready, registration.clone());
             let ctx = egui::Context::default();
             let action = match operation {
                 "remove" => Action::Remove,
@@ -1190,7 +1190,7 @@ mod gpu_tests {
         app.settings.browser_integration_enabled = false;
         assert!(app.settings.save_checked());
         let fake = Arc::new(FakeBackend::default());
-        app.browser_integration = service(prepared(environment(app.tmp.path())), fake.clone());
+        *app.browser_integration = service(prepared(environment(app.tmp.path())), fake.clone());
         let target = Selection {
             enabled: true,
             output_dir: Some(app.tmp.path().join("images")),
@@ -1221,7 +1221,7 @@ mod gpu_tests {
         completed.selection.enabled = false;
         let target = completed.selection.clone();
         let fake = Arc::new(FakeBackend::default());
-        app.browser_integration = service(ready.clone(), fake);
+        *app.browser_integration = service(ready.clone(), fake);
         let (tx, rx) = mpsc::channel();
         app.browser_integration.state = BrowserIntegrationState::Processing {
             prepared: ready,
@@ -1256,7 +1256,7 @@ mod gpu_tests {
     fn browser818_registration_root_collects_completion_after_preferences_close() {
         let mut app = crate::app::tests::phase_c_support::setup_app();
         let backend = Arc::new(FakeBackend::default());
-        app.browser_integration = service(prepared(environment(app.tmp.path())), backend.clone());
+        *app.browser_integration = service(prepared(environment(app.tmp.path())), backend.clone());
         let ctx = egui::Context::default();
         app.open_preferences_page(
             crate::ui_dialogs::preferences::PreferencesPage::BrowserIntegration,
@@ -1294,7 +1294,7 @@ mod gpu_tests {
     fn browser818_preferences_import_uses_worker_without_reverting_other_preferences() {
         let mut app = crate::app::tests::phase_c_support::setup_app();
         let backend = Arc::new(FakeBackend::default());
-        app.browser_integration = service(prepared(environment(app.tmp.path())), backend.clone());
+        *app.browser_integration = service(prepared(environment(app.tmp.path())), backend.clone());
         let ctx = egui::Context::default();
         app.open_preferences_page(
             crate::ui_dialogs::preferences::PreferencesPage::BrowserIntegration,

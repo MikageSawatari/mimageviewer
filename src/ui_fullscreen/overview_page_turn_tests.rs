@@ -266,7 +266,7 @@ fn overview_real_viewer_o_during_unpresented_navigation_is_rejected_then_selects
     assert!(!app.page_turn_barrier_active(), "animation is OFF");
     assert!(matches!(
         app.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| &sequence.target),
         Some(FsNavigationSequenceTarget::Display(_))

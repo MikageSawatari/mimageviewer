@@ -815,7 +815,7 @@ mod tests {
         let loaded = crate::settings::Settings::load_with_meta();
         assert!(loaded.meta.db_loaded);
         assert_eq!(loaded.settings.clipboard_capture_min_short_side_px, 240);
-        harness.state_mut().settings = loaded.settings;
+        *harness.state_mut().settings = loaded.settings;
         let ctx = harness.ctx.clone();
         harness
             .state_mut()

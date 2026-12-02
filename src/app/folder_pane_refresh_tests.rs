@@ -55,7 +55,7 @@ fn folder_pane_user_search_click_and_enter_adopt_then_history_back_to_pre_search
                 );
                 assert!(!app.global_search.focus_request && !app.global_search.has_focus);
             }
-            app.folder_pane =
+            *app.folder_pane =
                 FolderPaneState::test_tree(&root, vec![origin.clone(), target.clone()]);
             app.folder_pane.test_seed_listing(&target, vec![], false);
             app.folder_pane.set_cursor(origin.clone());
@@ -334,7 +334,7 @@ fn navigation_tree_fixture() -> (AppTestEnvForTest, egui::Context, u64, PathBuf,
     // scroll the 800x360 setup and leave a fading scrollbar over B's clipped
     // label when navigation_tree_frame switches to 1600x600. Fix the tree's
     // scope instead of waiting for unrelated scroll/layout state to settle.
-    app.folder_pane = FolderPaneState::test_tree(&root, vec![a.clone(), b.clone(), c.clone()]);
+    *app.folder_pane = FolderPaneState::test_tree(&root, vec![a.clone(), b.clone(), c.clone()]);
     app.folder_pane.test_scan_subtree(root);
     app.folder_pane.set_cursor(a.clone());
     let mut frame = 0;
@@ -372,7 +372,7 @@ fn scrollable_tree_click_fixture(
     app.load_folder_and_finish_for_test(children[40].clone());
     settle(&mut app, &ctx);
     app.set_folder_tree_pane_visible(true);
-    app.folder_pane = FolderPaneState::test_tree(&root, children.clone());
+    *app.folder_pane = FolderPaneState::test_tree(&root, children.clone());
     app.folder_pane.test_scan_subtree(root);
     app.folder_pane
         .test_seed_listing(&clicked, vec![grandchild], expanded);
@@ -2027,7 +2027,7 @@ fn req40_scrolling_click_scenario(expanded: bool, clicks: u8) {
         std::fs::create_dir(path.join("child")).unwrap();
         children.push(path.clone());
     }
-    app.folder_pane = FolderPaneState::test_tree(&root, children);
+    *app.folder_pane = FolderPaneState::test_tree(&root, children);
     app.folder_pane.test_scan_subtree(root.clone());
     for path in &items {
         app.folder_pane
@@ -2142,7 +2142,7 @@ fn folder_pane_label_req40_completed_navigation_collapses_prior_ancestors() {
     for i in 0..8 {
         std::fs::create_dir(root.join(format!("zz-tail-{i:02}"))).unwrap();
     }
-    app.folder_pane = FolderPaneState::default();
+    *app.folder_pane = FolderPaneState::default();
     app.folder_pane.test_scan_subtree(root);
     app.load_folder_and_finish_for_test(prior.join("leaf-1"));
     settle(&mut app, &ctx);
@@ -2347,7 +2347,7 @@ fn label_double_click_scenario(scenario: &str) {
         // arbitration fixture intentionally selects a subtree as its root,
         // which suppresses that reveal. Keep host enumeration isolated via
         // the existing synthetic-ancestor/real-subtree backend instead.
-        app.folder_pane = FolderPaneState::default();
+        *app.folder_pane = FolderPaneState::default();
         app.folder_pane
             .test_scan_subtree(b.parent().unwrap().to_path_buf());
     }
@@ -3813,7 +3813,7 @@ fn folder_pane_reported_delete_is_reflected_after_main_list_acceptance_without_t
     std::fs::create_dir(&aaa).unwrap();
     app.load_folder_and_finish_for_test(folder.clone());
     settle(&mut app, &ctx);
-    app.folder_pane = FolderPaneState::test_tree(&folder, vec![aaa.clone()]);
+    *app.folder_pane = FolderPaneState::test_tree(&folder, vec![aaa.clone()]);
     app.folder_pane.test_seed_listing(&aaa, vec![], true);
     assert!(
         app.items
@@ -3844,7 +3844,7 @@ fn folder_pane_reported_delete_is_reflected_after_main_list_acceptance_without_t
 fn folder_pane_only_accepted_equal_and_different_main_observations_publish_hints() {
     for route in ["equal", "different", "defer", "failure", "stale"] {
         let (mut app, folder, ctx) = fixture(&["a.jpg"]);
-        app.folder_pane = FolderPaneState::test_tree(&folder, vec![]);
+        *app.folder_pane = FolderPaneState::test_tree(&folder, vec![]);
         let generation = app.items_generation;
         if matches!(route, "different" | "defer") {
             std::fs::write(folder.join("b.jpg"), b"new").unwrap();
@@ -3886,7 +3886,7 @@ fn folder_pane_only_accepted_equal_and_different_main_observations_publish_hints
 #[test]
 fn folder_pane_parked_main_acceptance_only_invalidates_main_pane_not_independent_context() {
     let (mut app, folder, ctx) = fixture(&["a.jpg"]);
-    app.folder_pane = FolderPaneState::test_tree(&folder, vec![]);
+    *app.folder_pane = FolderPaneState::test_tree(&folder, vec![]);
     let main = app.viewer_context_main();
     let independent = app.fork_materialized_still_context(&folder, 0);
     app.with_viewer_context(independent, |app| {
@@ -3928,7 +3928,7 @@ fn folder_pane_main_return_rechecks_other_branch_even_when_list_a_is_equal() {
         let b = root.join("B");
         std::fs::create_dir(&b).unwrap();
         app.settings.folder_tree_pane_visible = true;
-        app.folder_pane = FolderPaneState::test_tree(&root, vec![a.clone(), b.clone()]);
+        *app.folder_pane = FolderPaneState::test_tree(&root, vec![a.clone(), b.clone()]);
         app.folder_pane.test_seed_listing(&b, vec![], true);
         match interruption {
             "chrome_not_drawn" => app.finish_folder_pane_presentation(&ctx, false),
@@ -4090,7 +4090,7 @@ fn folder_pane_label_pointer_arrow_preserves_other_row_accesskit_activation() {
     let (mut app, ctx, mut frame, b, c, _) = ordered_label_fixture();
     let root = b.parent().unwrap().to_path_buf();
     let child = b.join("child");
-    app.folder_pane = FolderPaneState::test_tree(&root, vec![b.clone(), c.clone()]);
+    *app.folder_pane = FolderPaneState::test_tree(&root, vec![b.clone(), c.clone()]);
     app.folder_pane.test_scan_subtree(root.clone());
     app.folder_pane
         .test_seed_listing(&b, vec![child.clone()], false);

@@ -2391,7 +2391,7 @@ impl App {
                     }
                     let exact_revision = snapshot.revision();
                     let display_order = self.settings.grid_display_order.clone();
-                    let settings = self.settings.clone();
+                    let settings = (*self.settings).clone();
                     let pin_stamp = self.video_pin_db.as_ref().map(|db| db.mutation_stamp());
                     let folder_pin_stamp = self
                         .folder_thumb_pin_db
@@ -3080,7 +3080,7 @@ impl App {
 
         let exact_revision = snapshot.revision();
         let display_order = self.settings.grid_display_order.clone();
-        let settings = self.settings.clone();
+        let settings = (*self.settings).clone();
         let pin_stamp = self.video_pin_db.as_ref().map(|db| db.mutation_stamp());
         let folder_pin_stamp = self
             .folder_thumb_pin_db
@@ -3993,7 +3993,7 @@ impl App {
         self.invalidate_idx_state_and_queues();
         self.clear_page_edit_state();
         if let Some((snapshot, mut projection)) = page_edits {
-            self.page_edit_snapshot = Some(snapshot);
+            self.page_edit_snapshot = Some(Box::new(snapshot));
             self.adjustment_page_params = std::mem::take(&mut projection.adjustment);
             self.export_crop_page_settings = std::mem::take(&mut projection.export_crop);
             self.export_crop_pages = std::mem::take(&mut projection.export_crop_pages);
@@ -6314,7 +6314,7 @@ mod tests {
         let Some(pages) = pages else {
             return;
         };
-        if let Some(pending) = app.pdf_enumerate_pending.as_mut() {
+        if let Some(pending) = app.pdf_enumerate_pending.as_deref_mut() {
             pending.2 =
                 crate::pdf_loader::completed_enumerate_result_handle(&pending.0, Ok(pages.clone()));
             *seeded = true;
@@ -6667,7 +6667,7 @@ mod tests {
         let (mut app, _) = start_ready_app(&temp.path().join("collection.db"));
         let removed_path = "removed-video-path".repeat(32);
         let removed_path_ptr = removed_path.as_ptr();
-        app.global_search_subfolder_restore = Some(
+        app.global_search_subfolder_restore = Some(Box::new(
             super::super::subfolder_expansion::SubfolderExpansionRestoreState {
                 root: None,
                 roots: Vec::new(),
@@ -6675,7 +6675,7 @@ mod tests {
                 snapshot: None,
                 removed_paths: std::iter::once(removed_path).collect(),
             },
-        );
+        ));
         app.global_search.active = true;
         app.global_search.saved_folder = Some(super::super::subfolder_expansion_synthetic_path());
         app.top_level_grid_view.begin(
@@ -7640,7 +7640,7 @@ mod tests {
             .collection_session()
             .and_then(|session| session.prepared().cloned())
             .unwrap();
-        let old_snapshot = app.page_edit_snapshot.as_ref().unwrap().clone();
+        let old_snapshot = app.page_edit_snapshot.as_deref().unwrap().clone();
         let old_projection = old_snapshot.project(&app.items);
         let (sender, receiver) = std::sync::mpsc::channel();
         sender
@@ -10210,7 +10210,7 @@ mod tests {
                 matches!(
                     app.top_level_grid_view.history_navigation_transition(),
                     Some(super::super::HistoryNavigationTransition::Physical(_))
-                ) || app.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
+                ) || app.pdf_enumerate_pending.as_deref().is_some_and(|pending| {
                     matches!(
                         pending.3.as_ref(),
                         super::super::OpenRequestOwner::CollectionGridPhysical(_)
@@ -10402,7 +10402,9 @@ mod tests {
             super::super::FolderOpenOutcome::Loaded
         );
         assert!(matches!(
-            app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.5),
             Some(super::super::PdfOpenPhase::CommittedVerification {
                 placeholder_count: 2
             })
@@ -10416,7 +10418,7 @@ mod tests {
         let placeholder_generation = app.items_generation;
         let placeholder_workers = Arc::clone(&app.cancel_token);
         assert!(!placeholder_workers.load(Ordering::Relaxed));
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &epub,
                 Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -10817,7 +10819,7 @@ mod tests {
             app.settle_open_path_classification_for_test();
             let pending = app
                 .pdf_enumerate_pending
-                .as_mut()
+                .as_deref_mut()
                 .expect("direct Collection PDF retains the released native cold/warm owner");
             assert!(matches!(
                 pending.3.as_ref(),
@@ -10864,7 +10866,7 @@ mod tests {
             assert!(app.retry_pdf_password_dialog_request("secret".into(), false));
             let pending = app
                 .pdf_enumerate_pending
-                .as_mut()
+                .as_deref_mut()
                 .expect("Retry continues the original native Collection PDF owner");
             assert!(
                 pending

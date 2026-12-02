@@ -345,7 +345,9 @@ fn list_order_virtual_pending_pdf_reopen_captures_navigation_resume_and_not_open
             );
             assert!(
                 matches!(
-                    app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+                    app.pdf_enumerate_pending
+                        .as_deref()
+                        .map(|pending| &pending.5),
                     Some(PdfOpenPhase::CommittedVerification { .. })
                 ) == warm
             );
@@ -362,7 +364,7 @@ fn list_order_virtual_pending_pdf_reopen_captures_navigation_resume_and_not_open
             assert_eq!(deferred.resume_to_last_page.resumes(), resume);
             assert!(!deferred.from_explicit_open);
             assert!(!deferred.preserve_after_password_prompt);
-            app.pdf_enumerate_pending.as_mut().unwrap().2 =
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                 crate::pdf_loader::completed_enumerate_result_handle(&target, Ok(pages()));
             app.poll_pdf_enumerate();
             finish_reopen(&mut app, &ctx);

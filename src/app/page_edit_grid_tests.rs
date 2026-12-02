@@ -104,7 +104,7 @@ fn page_edit_920_inner_preserves_existing_grid_refusal_when_detached_editing_ove
         match block {
             GridItemInputBlock::DirectNavigationScan => {
                 let path = app.tmp.path().to_path_buf();
-                app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                app.folder_pane_open_pending = Some(Box::new(FolderPaneOpenPending {
                     started_at: std::time::Instant::now(),
                     path: path.clone(),
                     cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -126,7 +126,7 @@ fn page_edit_920_inner_preserves_existing_grid_refusal_when_detached_editing_ove
                     )),
                     epub_restore: None,
                     navigation: None,
-                });
+                }));
             }
             GridItemInputBlock::StackRefresh => {
                 let view = Arc::new(crate::filename_stack::StackView::build(

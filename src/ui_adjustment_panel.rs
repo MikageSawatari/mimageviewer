@@ -14825,21 +14825,23 @@ impl App {
                         return;
                     };
                     let before = self.adjustment_page_params.get(&fs_idx).cloned();
-                    self.adjustment_drag_session = Some(crate::app::AdjustmentDragSession {
-                        owner,
-                        fs_idx,
-                        draft: before.clone(),
-                        before,
-                    });
+                    self.adjustment_drag_session =
+                        Some(Box::new(crate::app::AdjustmentDragSession {
+                            owner,
+                            fs_idx,
+                            draft: before.clone(),
+                            before,
+                        }));
                     self.adjustment_standard_drag_session = None;
                 }
                 AdjustScopeSelection::Standard => {
                     let scope = self.adjustment_standard_scope_for_idx(fs_idx);
-                    self.adjustment_standard_drag_session = Some(AdjustmentStandardDragSession {
-                        scope,
-                        before: self.adjustment_standard_params_for_scope(scope),
-                        draft: self.adjustment_standard_params_for_scope(scope),
-                    });
+                    self.adjustment_standard_drag_session =
+                        Some(Box::new(AdjustmentStandardDragSession {
+                            scope,
+                            before: self.adjustment_standard_params_for_scope(scope),
+                            draft: self.adjustment_standard_params_for_scope(scope),
+                        }));
                     self.adjustment_drag_session = None;
                 }
             }
@@ -14917,7 +14919,7 @@ impl App {
                 }
                 self.commit_adjustment_page_edit_session(crate::app::AdjustmentDragSession {
                     draft: in_memory,
-                    ..session
+                    ..*session
                 });
             }
         }

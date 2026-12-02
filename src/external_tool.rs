@@ -2782,7 +2782,7 @@ impl crate::app::App {
     }
 
     fn retire_external_operation(&mut self) {
-        match std::mem::take(&mut self.external_tool_operation) {
+        match std::mem::take(&mut *self.external_tool_operation) {
             ExternalOperation::Materializing(mut pending)
             | ExternalOperation::Launching(ExternalLaunching::Materialized(mut pending)) => {
                 pending.cancel(false);
@@ -2805,7 +2805,7 @@ impl crate::app::App {
         self.retire_external_operation();
         self.external_tool_modal_viewport = viewport;
         let snapshots = self.external_request_snapshots();
-        self.external_tool_operation = ExternalOperation::Preparing(ExternalPreparing {
+        *self.external_tool_operation = ExternalOperation::Preparing(ExternalPreparing {
             owner: descriptor.owner,
             items_generation: descriptor.items_generation,
             purpose,
@@ -2908,7 +2908,7 @@ impl crate::app::App {
             .iter()
             .any(|target| external_page_identity(target).is_some());
         let snapshots = self.external_request_snapshots();
-        self.external_tool_operation = ExternalOperation::Preparing(ExternalPreparing {
+        *self.external_tool_operation = ExternalOperation::Preparing(ExternalPreparing {
             owner: self.edit_request_owner_context(),
             items_generation: self.items_generation,
             purpose,
@@ -3243,12 +3243,12 @@ impl crate::app::App {
 
     fn advance_external_preparation(&mut self) {
         let ExternalOperation::Preparing(mut preparing) =
-            std::mem::take(&mut self.external_tool_operation)
+            std::mem::take(&mut *self.external_tool_operation)
         else {
             return;
         };
         if preparing.last_frame == Some(self.frame_counter) {
-            self.external_tool_operation = ExternalOperation::Preparing(preparing);
+            *self.external_tool_operation = ExternalOperation::Preparing(preparing);
             return;
         }
         preparing.last_frame = Some(self.frame_counter);
@@ -3261,7 +3261,7 @@ impl crate::app::App {
         };
         match result {
             Some(Ok(false)) => {
-                self.external_tool_operation = ExternalOperation::Preparing(preparing)
+                *self.external_tool_operation = ExternalOperation::Preparing(preparing)
             }
             Some(Ok(true)) => match preparing.purpose {
                 ExternalPreparationPurpose::ForPicker(target_kind) => {
@@ -3269,7 +3269,7 @@ impl crate::app::App {
                         self.show_feedback_warning("外部ツールが登録されていません".to_string());
                         return;
                     }
-                    self.external_tool_operation =
+                    *self.external_tool_operation =
                         ExternalOperation::Picker(ExternalToolPickerRequest {
                             has_stack: preparing.has_stack,
                             locators: preparing.locators,
@@ -3297,7 +3297,7 @@ impl crate::app::App {
                             match launch_confirmation(operation) {
                                 Ok(operation) => self.start_external_queued_operation(operation),
                                 Err(confirmation) => {
-                                    self.external_tool_operation =
+                                    *self.external_tool_operation =
                                         ExternalOperation::Confirmation(confirmation)
                                 }
                             }
@@ -3316,7 +3316,7 @@ impl crate::app::App {
     }
 
     fn show_external_tool_preparing(&mut self, ctx: &egui::Context) {
-        let ExternalOperation::Preparing(preparing) = &self.external_tool_operation else {
+        let ExternalOperation::Preparing(preparing) = &*self.external_tool_operation else {
             return;
         };
         let count = preparing.requests.len();
@@ -3327,7 +3327,7 @@ impl crate::app::App {
                 cancel = draw_external_tool_preparing_body(ui, count);
             });
         if cancel || response.should_close() || self.dialog_escape_pressed(ctx) {
-            self.external_tool_operation = ExternalOperation::Idle;
+            *self.external_tool_operation = ExternalOperation::Idle;
         } else {
             self.advance_external_preparation();
             ctx.request_repaint();
@@ -3354,7 +3354,7 @@ impl crate::app::App {
         match launch_confirmation(ExternalQueuedOperation::Ready(operation)) {
             Ok(operation) => self.start_external_queued_operation(operation),
             Err(confirmation) => {
-                self.external_tool_operation = ExternalOperation::Confirmation(confirmation);
+                *self.external_tool_operation = ExternalOperation::Confirmation(confirmation);
             }
         }
     }
@@ -3365,7 +3365,7 @@ impl crate::app::App {
         let target_count = operation.target_count;
         match start_launch_worker(operation, self.main_hwnd) {
             Ok(pending) => {
-                self.external_tool_operation =
+                *self.external_tool_operation =
                     ExternalOperation::Launching(ExternalLaunching::Ready(pending))
             }
             Err(error) if target_count == 1 => {
@@ -3396,7 +3396,7 @@ impl crate::app::App {
                     self.local_ai_activity_lease(),
                 ) {
                     Ok(pending) => {
-                        self.external_tool_operation = ExternalOperation::Materializing(pending)
+                        *self.external_tool_operation = ExternalOperation::Materializing(pending)
                     }
                     Err(error) if target_count == 1 => {
                         self.show_feedback_warning(format!("{tool_name}: {error}"))
@@ -3411,8 +3411,8 @@ impl crate::app::App {
 
     pub(crate) fn poll_external_tool_launch(&mut self, ctx: &egui::Context) {
         let mut finished = Vec::new();
-        let operation = std::mem::take(&mut self.external_tool_operation);
-        self.external_tool_operation = match operation {
+        let operation = std::mem::take(&mut *self.external_tool_operation);
+        *self.external_tool_operation = match operation {
             ExternalOperation::Materializing(mut pending) => {
                 if !self
                     .external_tool_materializer
@@ -3496,7 +3496,7 @@ impl crate::app::App {
                 ),
             );
         }
-        if !matches!(self.external_tool_operation, ExternalOperation::Idle)
+        if !matches!(*self.external_tool_operation, ExternalOperation::Idle)
             || !self.external_tool_retired_launch.is_empty()
             || !self.external_tool_retired_materialize.is_empty()
         {
@@ -3505,8 +3505,8 @@ impl crate::app::App {
     }
 
     pub(crate) fn authorize_external_tool_launch_boundaries_after_ui(&mut self) {
-        let operation = std::mem::take(&mut self.external_tool_operation);
-        self.external_tool_operation = match operation {
+        let operation = std::mem::take(&mut *self.external_tool_operation);
+        *self.external_tool_operation = match operation {
             ExternalOperation::Materializing(mut pending) => {
                 let current = self
                     .external_tool_materializer
@@ -3530,7 +3530,7 @@ impl crate::app::App {
     }
 
     fn show_external_tool_launch_confirmation(&mut self, ctx: &egui::Context) {
-        let ExternalOperation::Confirmation(confirmation) = &self.external_tool_operation else {
+        let ExternalOperation::Confirmation(confirmation) = &*self.external_tool_operation else {
             return;
         };
         let tool_name = confirmation.operation.tool_name();
@@ -3587,19 +3587,19 @@ impl crate::app::App {
         }
         if launch {
             if let ExternalOperation::Confirmation(confirmation) =
-                std::mem::take(&mut self.external_tool_operation)
+                std::mem::take(&mut *self.external_tool_operation)
             {
                 self.start_external_queued_operation(confirmation.operation);
             }
         } else if cancel {
-            self.external_tool_operation = ExternalOperation::Idle;
+            *self.external_tool_operation = ExternalOperation::Idle;
         }
     }
 
     /// 準備進捗 modal がこの frame で描かれるか。**表示条件の唯一の持ち主**にして、
     /// 入力ブロック判定 (`modal_dialog_block_reason`) もここから導く。
     pub(crate) fn external_tool_materialize_progress_visible(&self) -> bool {
-        match &self.external_tool_operation {
+        match &*self.external_tool_operation {
             ExternalOperation::Materializing(pending)
             | ExternalOperation::Launching(ExternalLaunching::Materialized(pending)) => self
                 .external_tool_materializer
@@ -3609,7 +3609,7 @@ impl crate::app::App {
     }
 
     fn show_external_tool_materialize_progress(&mut self, ctx: &egui::Context) {
-        let pending = match &self.external_tool_operation {
+        let pending = match &*self.external_tool_operation {
             ExternalOperation::Materializing(pending)
             | ExternalOperation::Launching(ExternalLaunching::Materialized(pending))
                 if self
@@ -3647,7 +3647,7 @@ impl crate::app::App {
         }
         if let ExternalOperation::Materializing(pending)
         | ExternalOperation::Launching(ExternalLaunching::Materialized(pending)) =
-            &mut self.external_tool_operation
+            &mut *self.external_tool_operation
         {
             if cancel {
                 pending.cancel(true);
@@ -3702,7 +3702,7 @@ impl crate::app::App {
     }
 
     fn show_external_tool_picker(&mut self, ctx: &egui::Context) {
-        let ExternalOperation::Picker(request) = &self.external_tool_operation else {
+        let ExternalOperation::Picker(request) = &*self.external_tool_operation else {
             return;
         };
         let target_kind = request.target_kind;
@@ -3759,7 +3759,7 @@ impl crate::app::App {
                 .iter()
                 .find(|tool| tool.id == tool_id)
                 .cloned();
-            let request = std::mem::take(&mut self.external_tool_operation);
+            let request = std::mem::take(&mut *self.external_tool_operation);
             if let (Some(tool), ExternalOperation::Picker(request)) = (tool, request) {
                 let snapshots = self
                     .with_owner_viewer_context(request.owner, |app| {
@@ -3769,7 +3769,7 @@ impl crate::app::App {
                     .flatten();
                 if let Some(snapshots) = snapshots {
                     let has_stack = request.has_stack;
-                    self.external_tool_operation =
+                    *self.external_tool_operation =
                         ExternalOperation::Preparing(ExternalPreparing {
                             owner: request.owner,
                             items_generation: request.items_generation,
@@ -3803,7 +3803,7 @@ impl crate::app::App {
                 self.show_feedback_warning("外部ツールを選択できませんでした".to_string());
             }
         } else if cancel {
-            self.external_tool_operation = ExternalOperation::Idle;
+            *self.external_tool_operation = ExternalOperation::Idle;
         }
     }
 }
@@ -3913,14 +3913,17 @@ mod tests {
             [8, 12]
         );
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             ExternalOperation::Idle
         ));
     }
 
     fn finish_picker_preparation(app: &mut crate::app::App) {
         for _ in 0..1000 {
-            if !matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+            if !matches!(
+                *app.external_tool_operation,
+                ExternalOperation::Preparing(_)
+            ) {
                 return;
             }
             app.frame_counter += 1;
@@ -4500,7 +4503,7 @@ mod tests {
     }
 
     fn take_preparing(app: &mut crate::app::App) -> ExternalPreparing {
-        match std::mem::take(&mut app.external_tool_operation) {
+        match std::mem::take(&mut *app.external_tool_operation) {
             ExternalOperation::Preparing(preparing) => preparing,
             _ => panic!("expected Preparing"),
         }
@@ -4657,11 +4660,14 @@ mod tests {
             assert!(preparing.scanned_entries < 10);
         }
         app.launch_grid_external_tool_slot(&egui::Context::default(), 1);
-        while matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+        while matches!(
+            *app.external_tool_operation,
+            ExternalOperation::Preparing(_)
+        ) {
             app.frame_counter += 1;
             app.advance_external_preparation();
         }
-        let ExternalOperation::Confirmation(confirmation) = &app.external_tool_operation else {
+        let ExternalOperation::Confirmation(confirmation) = &*app.external_tool_operation else {
             panic!("expected count confirmation before worker")
         };
         assert_eq!(confirmation.operation.target_count(), 300);
@@ -4935,7 +4941,10 @@ mod tests {
             })
             .expect("unchanged owner remains mountable");
             let mut frames = 0;
-            while matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+            while matches!(
+                *app.external_tool_operation,
+                ExternalOperation::Preparing(_)
+            ) {
                 app.frame_counter += 1;
                 app.advance_external_preparation();
                 assert_eq!(app.edit_request_owner_context(), sibling);
@@ -4950,7 +4959,7 @@ mod tests {
         });
         assert_eq!(app.edit_request_owner_context(), owner);
         assert_eq!(app.items_generation, owner_generation);
-        let ExternalOperation::Picker(request) = &app.external_tool_operation else {
+        let ExternalOperation::Picker(request) = &*app.external_tool_operation else {
             panic!("owner request cancelled by sibling mutation")
         };
         assert_eq!(request.owner, owner);
@@ -4959,14 +4968,14 @@ mod tests {
             &LaunchTarget::RealFile(PathBuf::from("owner.mp4"))
         );
         app.request_grid_external_tool_picker();
-        let ExternalOperation::Preparing(preparing) = &mut app.external_tool_operation else {
+        let ExternalOperation::Preparing(preparing) = &mut *app.external_tool_operation else {
             unreachable!()
         };
         preparing.owner = crate::app::ViewerContextId::for_test(u64::MAX);
         app.frame_counter += 1;
         app.advance_external_preparation();
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             ExternalOperation::Idle
         ));
     }
@@ -5447,7 +5456,7 @@ mod tests {
     fn a_superseded_materialize_request_blocks_no_input_because_it_draws_no_dialog() {
         let mut app = crate::app::setup_app_for_test();
         let generation = app.external_tool_materializer.begin_generation();
-        app.external_tool_operation =
+        *app.external_tool_operation =
             ExternalOperation::Materializing(materialize_pending_for_test(generation));
 
         assert!(app.external_tool_materialize_progress_visible());
@@ -5463,7 +5472,7 @@ mod tests {
         assert_eq!(app.modal_dialog_block_reason(), None);
         assert!(
             matches!(
-                app.external_tool_operation,
+                *app.external_tool_operation,
                 ExternalOperation::Materializing(_)
             ),
             "drain されるまで pending は残る。残っていても入力は止めない、が要件"
@@ -5767,7 +5776,7 @@ mod tests {
         app.settings.external_tools = vec![tool.clone()];
         app.request_grid_external_tool_picker();
         finish_picker_preparation(&mut app);
-        let ExternalOperation::Picker(picker) = &app.external_tool_operation else {
+        let ExternalOperation::Picker(picker) = &*app.external_tool_operation else {
             panic!("expected picker")
         };
         let targets: Vec<_> = picker
@@ -6055,7 +6064,7 @@ mod tests {
                     ExternalPreparationPurpose::ForPicker(ExternalToolPickerTargetKind::GridItems),
                 );
                 finish_picker_preparation(&mut app);
-                let ExternalOperation::Picker(picker) = &app.external_tool_operation else {
+                let ExternalOperation::Picker(picker) = &*app.external_tool_operation else {
                     panic!("expected picker")
                 };
                 assert_eq!(picker.capability, capability);
@@ -6120,9 +6129,9 @@ mod tests {
                 );
                 // Resume the real handler's admission branch; never authorize a launch.
                 app.fs_feedback_toast = None;
-                app.external_tool_operation = ExternalOperation::Preparing(preparing);
+                *app.external_tool_operation = ExternalOperation::Preparing(preparing);
                 finish_picker_preparation(&mut app);
-                match &app.external_tool_operation {
+                match &*app.external_tool_operation {
                     ExternalOperation::Materializing(pending) if threshold == 2 && limit == 2 => {
                         assert_eq!(pending.progress.total, 2);
                         assert!(app.fs_feedback_toast.is_none());
@@ -6293,7 +6302,7 @@ mod tests {
         app.settings.external_tools = vec![file_list_test_tool(SelectionPolicy::Single)];
         app.request_grid_external_tool_picker();
         finish_picker_preparation(&mut app);
-        let ExternalOperation::Picker(picker) = &app.external_tool_operation else {
+        let ExternalOperation::Picker(picker) = &*app.external_tool_operation else {
             panic!("folder picker was refused")
         };
         assert_eq!(picker.locators.len(), 1);
@@ -6305,7 +6314,7 @@ mod tests {
             external_tool_capability(&app.settings.external_tools[0], picker.capability),
             Some((true, None))
         );
-        app.external_tool_operation = ExternalOperation::Idle;
+        *app.external_tool_operation = ExternalOperation::Idle;
 
         let artifacts = app.tmp.path().join("materialized");
         let manager = Materializer::new_at_for_test(artifacts.clone(), 1397);
@@ -6463,7 +6472,7 @@ mod tests {
         app.launch_grid_external_tool_slot(&egui::Context::default(), 5);
 
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             ExternalOperation::Idle
         ));
         assert!(app.fs_feedback_toast.as_ref().is_some_and(|(text, _, _)| {
@@ -6485,11 +6494,11 @@ mod tests {
         );
         finish_picker_preparation(&mut app);
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             ExternalOperation::Picker(_)
         ));
 
-        app.external_tool_operation = ExternalOperation::Idle;
+        *app.external_tool_operation = ExternalOperation::Idle;
         app.begin_external_legacy_preparation(
             egui::ViewportId::ROOT,
             vec![LaunchTarget::Virtual(
@@ -6499,7 +6508,7 @@ mod tests {
         );
         finish_picker_preparation(&mut app);
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             ExternalOperation::Idle
         ));
         assert!(
@@ -6518,7 +6527,7 @@ mod tests {
             "changed.jpg",
         ))];
         assert_eq!(
-            match &app.external_tool_operation {
+            match &*app.external_tool_operation {
                 ExternalOperation::Picker(request) => Some(
                     request
                         .locators

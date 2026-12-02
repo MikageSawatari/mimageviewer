@@ -92,7 +92,7 @@ impl App {
                 ));
             }
             // Reuse the same limit/duplicate policy before response preflight.
-            self.settings
+            (*self.settings)
                 .clone()
                 .try_add_favorite(name.clone(), path.clone())
                 .map_err(add_error)?;

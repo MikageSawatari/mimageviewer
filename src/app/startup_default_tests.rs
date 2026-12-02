@@ -222,7 +222,7 @@ fn startup_default_desktop_and_previous_desktop_fallback_keep_typed_list_continu
         specific(&mut app, &disposable);
         app.open_default_startup_target();
         let (tx, mut scanned) = hold_result(&mut app);
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.startup_folder_mode = if previous_fallback {
             StartupFolderMode::Previous
         } else {

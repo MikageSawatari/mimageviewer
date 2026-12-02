@@ -51,10 +51,10 @@ pub(super) fn mask_detect_install_source(
     app.fullscreen_idx = Some(0);
     app.selected = Some(0);
     app.viewer_presentation = ViewerPresentation::Fullscreen;
-    app.page_edit_snapshot = Some(page_edit_snapshot::PageEditSnapshot {
+    app.page_edit_snapshot = Some(Box::new(page_edit_snapshot::PageEditSnapshot {
         order: Arc::new(page_edit_snapshot::PageKeyOrder::from_items(&app.items).unwrap()),
         ..Default::default()
-    });
+    }));
     let pixels = Arc::new(egui::ColorImage::filled([8, 8], egui::Color32::GRAY));
     app.fs_cache.insert(
         0,

@@ -446,7 +446,9 @@ fn list_order_cold_and_warm_pdf_adoption_derive_position_without_replacing_snaps
         );
         assert!(
             matches!(
-                app.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
                 Some(PdfOpenPhase::CommittedVerification { .. })
             ) == warm
         );
@@ -455,7 +457,7 @@ fn list_order_cold_and_warm_pdf_adoption_derive_position_without_replacing_snaps
         } else {
             assert!(app.list_order_position().is_none());
         }
-        app.pdf_enumerate_pending.as_mut().unwrap().2 =
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_result_handle(
                 &pdf,
                 Ok(vec![
@@ -566,7 +568,7 @@ fn list_order_cancelled_pdf_then_existing_folder_open_still_resolves_frozen_orde
         OpenRequestOwner::Navigation,
         StartupListIntent::ExplicitList,
     );
-    app.pdf_enumerate_pending.as_mut().unwrap().2 =
+    app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
         crate::pdf_loader::completed_enumerate_result_handle(
             &pdf,
             Err(std::io::Error::new(

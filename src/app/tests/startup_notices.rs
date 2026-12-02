@@ -233,7 +233,7 @@ fn startup_notices_settings_and_list_exits_retire_enumeration_before_late_succes
                     crate::pdf_loader::pending_enumerate_handle_for_test(&path);
                 let cancel = Arc::clone(&handle.cancel);
                 pdf_complete = Some(complete);
-                app.pdf_enumerate_pending = Some((
+                app.pdf_enumerate_pending = Some(Box::new((
                     path.clone(),
                     None,
                     handle,
@@ -244,7 +244,7 @@ fn startup_notices_settings_and_list_exits_retire_enumeration_before_late_succes
                         restore_intent: StartupListIntent::PageContinuation,
                     },
                     crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
-                ));
+                )));
                 cancel
             } else {
                 let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
@@ -260,7 +260,7 @@ fn startup_notices_settings_and_list_exits_retire_enumeration_before_late_succes
                 let (deliver, rx) = mpsc::channel();
                 zip_complete = Some((deliver, prepared));
                 let cancel = Arc::new(AtomicBool::new(false));
-                app.zip_enumerate_pending = Some(ZipEnumeratePending {
+                app.zip_enumerate_pending = Some(Box::new(ZipEnumeratePending {
                     zip_path: path.clone(),
                     input_seq: 1,
                     cancel: Arc::clone(&cancel),
@@ -268,15 +268,15 @@ fn startup_notices_settings_and_list_exits_retire_enumeration_before_late_succes
                     presentation: crate::app::ZipEnumerationPresentation::Existing(
                         StartupListIntent::PageContinuation,
                     ),
-                });
+                }));
                 cancel
             };
             app.fs_nav_after_pdf_enumerate = Some(deferred_navigation_reopen());
             app.fs_nav_locked_gen = Some(app.items_generation);
-            app.fs_holdover_tex = Some(FsHoldover::FolderNavigation(
+            app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary,
-            ));
+            )));
             assert!(app.projected_viewer_session_open());
             assert!(!app.whats_new_visible());
             end_waiting_viewer(&mut app, &ctx, close);
@@ -521,10 +521,10 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             }));
             app.settings.auto_fullscreen_zip_pdf = true;
             app.fs_nav_locked_gen = Some(app.items_generation);
-            app.fs_holdover_tex = Some(FsHoldover::FolderNavigation(
+            app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary,
-            ));
+            )));
             assert!(app.attach_archive_convert_deferred_fullscreen(
                 false,
                 false,
@@ -621,10 +621,10 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
                 let retired = app.stash_mounted_as_active_for_test(1236);
                 // Retirement must not clear the currently mounted sibling's holdover.
                 app.fs_nav_locked_gen = Some(app.items_generation);
-                app.fs_holdover_tex = Some(FsHoldover::FolderNavigation(
+                app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
                     None,
                     crate::app::FsFolderNavigationOrigin::Ordinary,
-                ));
+                )));
                 app.retire_context(retired, "notice_test_source_retired", |_| ())
                     .unwrap();
                 assert!(app.fs_nav_is_locked());

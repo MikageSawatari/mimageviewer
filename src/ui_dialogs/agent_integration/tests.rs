@@ -804,7 +804,7 @@ fn app_harness_at_size(
     let mut app = crate::app::setup_app_for_test();
     app.open_agent_integration_dialog();
     let integration = injected(&app.settings);
-    app.agent_integration_dialog = Some(integration);
+    app.agent_integration_dialog = Some(Box::new(integration));
     crate::test_ui::builder()
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
@@ -1806,7 +1806,7 @@ fn agent_integration_footer_close_stays_visible_after_scroll_and_preserves_saved
             app.settings.agent_allow_settings = true;
             assert!(app.settings.save_checked());
             app.open_agent_integration_dialog();
-            app.agent_integration_dialog = Some(injected(&app.settings));
+            app.agent_integration_dialog = Some(Box::new(injected(&app.settings)));
             let read_saved = || {
                 crate::settings_db::with_db_result(|db| {
                     Ok((
@@ -2142,7 +2142,7 @@ fn agent_integration_window_small_200_percent_controls_and_end_reachable() {
             }
         }
         integration.instructions = Some(AppTarget::ChatGpt);
-        app.agent_integration_dialog = Some(integration);
+        app.agent_integration_dialog = Some(Box::new(integration));
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
             .with_context_setup(move |ctx| {
@@ -2541,9 +2541,9 @@ fn agent_changes_same_name_collections_show_and_copy_distinct_targets() {
 #[test]
 fn agent_integration_is_nonmodal_until_registration_and_preserves_preferences_permissions() {
     let mut app = crate::app::setup_app_for_test();
-    let mut edited = app.settings.clone();
+    let mut edited = (*app.settings).clone();
     app.open_agent_integration_dialog();
-    app.agent_integration_dialog = Some(injected(&app.settings));
+    app.agent_integration_dialog = Some(Box::new(injected(&app.settings)));
     assert!(!app.agent_registration_dialog_open());
     app.settings.agent_level = AgentLevel::Organize;
     app.settings.agent_show_thumbnails = true;
@@ -2656,7 +2656,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
         },
     ] {
         app.commit_agent_permissions(selection);
-        assert_eq!(PermissionSelection::from(&app.settings), selection);
+        assert_eq!(PermissionSelection::from(&*app.settings), selection);
         let current = read();
         assert_eq!(current.0.level, selection.level);
         assert_eq!(current.0.thumbnails, selection.thumbnails);
@@ -2672,14 +2672,14 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
 fn agent_integration_guide_permissions_commit_and_survive_existing_control_edits() {
     let mut app = crate::app::setup_app_for_test();
     assert!(app.settings.save_checked());
-    let mut selection = PermissionSelection::from(&app.settings);
+    let mut selection = PermissionSelection::from(&*app.settings);
     selection.level = AgentLevel::ReadOnly;
     for (view, settings) in [(true, false), (true, true), (false, true), (false, false)] {
         let before = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
         selection.current_view = view;
         selection.settings = settings;
         app.commit_agent_permissions(selection);
-        assert_eq!(PermissionSelection::from(&app.settings), selection);
+        assert_eq!(PermissionSelection::from(&*app.settings), selection);
         let saved = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
         assert_eq!(saved.0.current_view, view);
         assert_eq!(saved.0.settings, settings);
@@ -2687,7 +2687,7 @@ fn agent_integration_guide_permissions_commit_and_survive_existing_control_edits
         let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
         assert_eq!(loaded.agent_show_current_view, view);
         assert_eq!(loaded.agent_allow_settings, settings);
-        selection = PermissionSelection::from(&app.settings);
+        selection = PermissionSelection::from(&*app.settings);
         selection.thumbnails = !selection.thumbnails;
         app.commit_agent_permissions(selection);
         assert_eq!(app.settings.agent_show_current_view, view);

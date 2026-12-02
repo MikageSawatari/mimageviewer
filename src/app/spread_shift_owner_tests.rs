@@ -221,7 +221,7 @@ fn g1_snapshot_parks_book_shift_receipt_and_restores_identity_without_extracted_
     assert!(env.extracted_result_surface().is_some());
     assert_eq!(env.current_spread_shift_scope(), None);
     assert_eq!(env.spread_shift_anchor_idx(), None);
-    let fork = env.snapshot.as_ref().unwrap().clone();
+    let fork = env.snapshot.as_deref().unwrap().clone();
     assert!(matches!(
         fork.saved_viewing_state.shift.state,
         ViewerShift::Book(SpreadShiftState::Adjusted {

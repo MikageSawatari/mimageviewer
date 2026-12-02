@@ -34872,7 +34872,7 @@ mod grid_reclick_open_tests {
             );
             let app = &mut harness.state_mut().app;
             let (_, rx) = std::sync::mpsc::channel();
-            app.rating_view_pending = Some(crate::rating_view::RatingViewPending {
+            app.rating_view_pending = Some(Box::new(crate::rating_view::RatingViewPending {
                 stars: 3,
                 sequence: 1,
                 source_generation: app.items_generation,
@@ -34887,7 +34887,7 @@ mod grid_reclick_open_tests {
                 navigation: None,
                 cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 rx,
-            });
+            }));
             if secondary {
                 let center = cell_rect(1).center();
                 harness.hover_at(center);
@@ -41138,7 +41138,12 @@ mod section292_tests {
         assert!(app.borrow().items_are_subfolder_expansion_view);
         assert_eq!(app.borrow().items.len(), 2);
         assert_eq!(app.borrow().items[0].name(), "a.jpg");
-        let snapshot = app.borrow().subfolder_expansion_snapshot.clone().unwrap();
+        let snapshot = app
+            .borrow()
+            .subfolder_expansion_snapshot
+            .as_deref()
+            .cloned()
+            .unwrap();
         harness.run();
         harness
             .get_all_by_role(egui::accesskit::Role::ComboBox)

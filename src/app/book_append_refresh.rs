@@ -1155,7 +1155,7 @@ mod tests {
             FolderRefreshCause::External,
         )))
         .unwrap();
-        app.external_rescan_pending = Some(ExternalRescanPending {
+        app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
             proof: None,
             owner_context_id: app.edit_request_owner_context(),
             folder: receipt.files.folder.clone(),
@@ -1171,7 +1171,7 @@ mod tests {
             rx,
             restart_requested: false,
             cause: FolderRefreshCause::External,
-        });
+        }));
         let _append = hold(&mut app, &receipt);
         let generation = app.items_generation;
         app.poll_external_rescan(&egui::Context::default());
@@ -1273,7 +1273,7 @@ mod tests {
             };
             let (_tx, rx) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
-            app.external_rescan_pending = Some(ExternalRescanPending {
+            app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
                 proof: None,
                 owner_context_id: app.projected_viewer_context_id(),
                 folder: receipt.files.folder.clone(),
@@ -1284,7 +1284,7 @@ mod tests {
                 rx,
                 restart_requested: false,
                 cause: cause.clone(),
-            });
+            }));
             app.folder_refresh_pending = Some(FolderRefreshRequest {
                 folder: receipt.files.folder.clone(),
                 cause,
@@ -1558,7 +1558,7 @@ mod tests {
                     FolderRefreshCause::BookAppendExternal,
                 )))
                 .unwrap();
-            app.external_rescan_pending = Some(ExternalRescanPending {
+            app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
                 proof: None,
                 owner_context_id: app.projected_viewer_context_id(),
                 folder: receipt.files.folder.clone(),
@@ -1569,7 +1569,7 @@ mod tests {
                 rx: scan_rx,
                 restart_requested: false,
                 cause: FolderRefreshCause::BookAppendExternal,
-            });
+            }));
             let (_delete_tx, delete_rx) = mpsc::channel();
             app.delete_pending = Some(crate::delete_worker::DeletePending {
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -1615,7 +1615,7 @@ mod tests {
         let (mut app, receipt, _) = fixture();
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        app.external_rescan_pending = Some(ExternalRescanPending {
+        app.external_rescan_pending = Some(Box::new(ExternalRescanPending {
             proof: None,
             owner_context_id: app.projected_viewer_context_id(),
             folder: receipt.files.folder.clone(),
@@ -1626,7 +1626,7 @@ mod tests {
             rx,
             restart_requested: false,
             cause: FolderRefreshCause::External,
-        });
+        }));
         app.book_append_undo_receipt = Some(receipt.clone());
         app.start_external_rescan_with_cause(
             &egui::Context::default(),

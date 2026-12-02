@@ -263,7 +263,7 @@ mod tests {
         assert!(app.musicvideo_launches.is_empty());
         assert!(app.fs_feedback_toast.is_none());
         assert!(matches!(
-            app.external_tool_operation,
+            *app.external_tool_operation,
             crate::external_tool::ExternalOperation::Idle
         ));
     }

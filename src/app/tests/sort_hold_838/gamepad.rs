@@ -232,7 +232,7 @@ fn blocked_item_rating(list: bool, session_end: bool) {
     let mut h = Harness::images();
     h.open_picker();
     h.picker_row(3); // ItemRating
-    let before = h.env.ring_picker.as_ref().unwrap().clone();
+    let before = h.env.ring_picker.as_deref().unwrap().clone();
     assert_eq!(
         before.original.item_rating_records.len(),
         1,
@@ -253,7 +253,7 @@ fn blocked_item_rating(list: bool, session_end: bool) {
     } else {
         h.tap_pad(PadButton::DPadRight); // Goes through change_ring_picker_value.
     }
-    let after_input = h.env.ring_picker.as_ref().unwrap().clone();
+    let after_input = h.env.ring_picker.as_deref().unwrap().clone();
     let rating_after_input = h.env.rating_db.as_ref().unwrap().get(&key);
     if session_end {
         h.pad(&[PadEvent::Disconnected]);
@@ -355,7 +355,7 @@ fn direct_replacement_blocks_item_rating(list: bool, session_end: bool) {
     let sort = request_sort(&mut h.env, SortOrder::DurationAsc);
     h.open_picker(); // Opened under the refresh-only exception, before replacement.
     h.picker_row(3); // ItemRating
-    let before = h.env.ring_picker.as_ref().unwrap().clone();
+    let before = h.env.ring_picker.as_deref().unwrap().clone();
     assert_eq!(before.context, RingShortcutContext::Grid);
     assert_eq!(
         before.original.item_rating_records.len(),
@@ -415,7 +415,7 @@ fn direct_replacement_blocks_item_rating(list: bool, session_end: bool) {
     } else {
         h.tap_pad(PadButton::DPadRight);
     }
-    let after_input = h.env.ring_picker.as_ref().unwrap().clone();
+    let after_input = h.env.ring_picker.as_deref().unwrap().clone();
     let rating_after_input = h.env.rating_db.as_ref().unwrap().get(&key);
     if session_end {
         h.pad(&[PadEvent::Disconnected]);
