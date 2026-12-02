@@ -1876,7 +1876,7 @@ impl App {
         self.cancel_subfolder_expansion_pending();
         self.subfolder_expansion_progress = Some(SubfolderExpansionProgress::default());
         self.subfolder_expansion_diag = None;
-        let options = SubfolderExpansionOptions::from(&self.settings);
+        let options = SubfolderExpansionOptions::from(&*self.settings);
         self.address =
             subfolder_expansion_view_label("サブ展開中", &root, &roots, Some(&options.scan_filter));
 
@@ -2291,7 +2291,7 @@ impl App {
         );
         let destination_view =
             self.favorite_view_state_for_path(&subfolder_expansion_synthetic_path());
-        let mut listing_settings = self.settings.clone();
+        let mut listing_settings = (*self.settings).clone();
         listing_settings.sort_order = destination_view.sort_order;
         let request = if crate::books::is_direct_book_folder(&self.book_root_path(), &snapshot.root)
         {

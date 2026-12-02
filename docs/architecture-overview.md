@@ -1491,6 +1491,7 @@ worker・queue・context owner・永続 schema は追加しない。
 `App` のインライン領域は `app::tests::history_transition_storage_keeps_app_stack_footprint_bounded` で上限110,000バイトを保つ。大きな低頻度状態は、描画や入力の hot な状態と混ぜず、既存ownerのままヒープに置く。
 `export_dialog` と `book_reorder` はダイアログを開くときだけ `Option<Box<...>>` を作り、描画中の take／再挿入では同じBoxを保持する。書き出しは検証を通った開始時にだけ中身をworker要求へ移す。
 `settings_restore_state` はApp生成時に一度だけBoxを確保する。非表示中の完了poll・取消・終了処理は維持し、状態のリセットはBoxの中身へ代入する。毎フレームの再確保や初期化の先送りは行わない。
+§1.967 U1 の `settings` もApp生成時に一度だけ `Box<Settings>` を確保し、設定の全体差し替えは中身へ代入する。後続の対象でも既存ownerを保ち、bundleとswapする状態はfresh emptyのmountで確保を増やさない `Option` 型だけを対象とする。
 
 ## ブラウザ連携の登録（§1.818 段階7）
 

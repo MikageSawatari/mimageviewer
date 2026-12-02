@@ -2391,7 +2391,7 @@ impl App {
                     }
                     let exact_revision = snapshot.revision();
                     let display_order = self.settings.grid_display_order.clone();
-                    let settings = self.settings.clone();
+                    let settings = (*self.settings).clone();
                     let pin_stamp = self.video_pin_db.as_ref().map(|db| db.mutation_stamp());
                     let folder_pin_stamp = self
                         .folder_thumb_pin_db
@@ -3080,7 +3080,7 @@ impl App {
 
         let exact_revision = snapshot.revision();
         let display_order = self.settings.grid_display_order.clone();
-        let settings = self.settings.clone();
+        let settings = (*self.settings).clone();
         let pin_stamp = self.video_pin_db.as_ref().map(|db| db.mutation_stamp());
         let folder_pin_stamp = self
             .folder_thumb_pin_db

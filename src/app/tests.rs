@@ -425,7 +425,7 @@ mod section1452_book_cover_cache {
             CacheDecision::from_settings(&app.settings),
         );
         let before = catalog.load_one("root.png").unwrap().unwrap();
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.cache_book_cover_only = true;
         app.install_preferences_settings(edited);
         let reopened = std::sync::RwLock::new(catalog.load_all().unwrap());
@@ -684,7 +684,7 @@ mod section1452_book_cover_cache {
             crate::catalog::CatalogDb::open(&app.tmp.path().join("catalogs"), &path).unwrap(),
         );
         let old = spawn(&mut app, &catalog);
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.cache_book_cover_only = true;
         app.install_preferences_settings(edited);
         app.zip_nav_enter("chapter/");
@@ -3763,6 +3763,7 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
         size_of::<crate::tag_ops::TagWriteCompletion>(),
     );
     for (name, bytes) in [
+        ("settings", storage(|app| &app.settings)),
         (
             "main_auto_tag_listing",
             storage(|app| &app.main_auto_tag_listing),
@@ -113281,7 +113282,7 @@ fn media_duration_preference_off_cancels_ai_pending_and_preserves_other_requirem
     app.keep_set = HashSet::from([0, 1]);
     app.details_tag_prewarm_indices = vec![0, 1];
     let cancel = install_fake_media_duration_pending(&mut app);
-    let mut edited = app.settings.clone();
+    let mut edited = (*app.settings).clone();
     edited.thumb_show_media_duration = false;
     edited.thumb_show_resume_meter = false;
     app.install_preferences_settings(edited);

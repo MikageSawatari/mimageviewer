@@ -16958,7 +16958,7 @@ pub struct App {
     /// Shift+クリックの起点。index と items 世代を一体で保持し、別一覧の同じ index を
     /// 誤って起点にしない。表示中の一覧コンテキストと一緒に所有・交換する。
     pub(crate) grid_click_selection_anchor: Option<GridClickSelectionAnchor>,
-    pub(crate) settings: crate::settings::Settings,
+    pub(crate) settings: Box<crate::settings::Settings>,
     /// Process-global collection actor/catalog/editor owner. App::defaultはinertで、production
     /// `lib.rs`から明示runtimeを注入したときだけcollection.dbを開く。
     pub(crate) collection_ui: crate::ui_dialogs::collections::CollectionUiState,
@@ -21564,7 +21564,7 @@ impl App {
             selected: None,
             grid_click_pairing: GridClickPairingState::default(),
             grid_click_selection_anchor: None,
-            settings,
+            settings: Box::new(settings),
             cvd_sim: Default::default(),
             collection_ui: crate::ui_dialogs::collections::CollectionUiState::default(),
             creative_lut_library,
@@ -28931,7 +28931,7 @@ impl App {
         if let Some(previous) = self.external_rescan_pending.take() {
             previous.cancel_and_retire();
         }
-        let mut listing_settings = self.settings.clone();
+        let mut listing_settings = (*self.settings).clone();
         if !self.navigation_scope.is_detached_physical() {
             self.favorite_view_state_for_path(&folder)
                 .apply_to_settings(&mut listing_settings);
@@ -34162,7 +34162,7 @@ impl App {
         let scan_ms = scan_t0.elapsed().as_secs_f64() * 1000.0;
         // Prepare using the destination's existing favorite presentation without changing
         // the still-visible source. The real overlay transition belongs to admitted install.
-        let mut listing_settings = self.settings.clone();
+        let mut listing_settings = (*self.settings).clone();
         if !detached_physical {
             let _span = CloseNavSpan::new(CloseNavStage::FavoriteProjection);
             self.favorite_view_state_for_path(&path)
@@ -112107,7 +112107,7 @@ mod favorite_view_state_tests {
             &mut edited,
             &mut app.settings,
         );
-        app.settings = edited;
+        *app.settings = edited;
 
         assert_eq!(FavoriteViewState::from_settings(&app.settings), favorite);
         assert_eq!(

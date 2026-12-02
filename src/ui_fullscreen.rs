@@ -72482,11 +72482,11 @@ mod tests {
         assert_eq!(row(&mut app).label, "ページめくりアニメーション");
         assert_eq!(row(&mut app).status, "OFF  >");
         app.keymap = Keymap::from_ini_str("[FsImage]\nFsPageTurnAnimationToggle = Ctrl+Shift+A\n");
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.page_turn_animation_enabled = true;
         app.install_preferences_settings(settings);
         assert_eq!(row(&mut app).status, "めくる  >");
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.page_turn_animation_style = crate::settings::PageTurnAnimationStyle::Slide;
         app.install_preferences_settings(settings);
         assert_eq!(row(&mut app).status, "スライド  >");

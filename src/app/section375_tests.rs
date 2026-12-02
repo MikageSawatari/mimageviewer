@@ -1297,7 +1297,7 @@ fn section1375_large_equal_poll_and_repeated_delete_overlay_do_not_clone_history
                 file_size: 20,
                 sort_meta: crate::settings::ListingSortMetadata::new(10, Some(20)),
             }));
-        let settings = app.settings.clone();
+        let settings = (*app.settings).clone();
         let worker_folder = folder.clone();
         let listing = std::thread::spawn(move || {
             folder_scan::materialize_local_folder_listing(
@@ -2034,7 +2034,7 @@ fn section1375_queued_different_cancel_and_stale_retire_off_ui_at_large_sizes() 
                     sort_meta: crate::settings::ListingSortMetadata::new(10, Some(20)),
                 })
                 .collect();
-            let settings = app.settings.clone();
+            let settings = (*app.settings).clone();
             let worker_folder = folder.clone();
             let (result, weak) = std::thread::spawn(move || {
                 let signature = folder_scan::signature_from_scan(&scan);

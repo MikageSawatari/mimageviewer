@@ -298,11 +298,11 @@ fn actual_side(transform: &DisplayedImageTransform) -> SingletonSpreadPlacement 
 }
 
 fn adopt_off_then_optional_on(app: &mut App, final_enabled: bool) {
-    let mut settings = app.settings.clone();
+    let mut settings = (*app.settings).clone();
     settings.page_turn_animation_enabled = false;
     app.install_preferences_settings(settings);
     if final_enabled {
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.page_turn_animation_enabled = true;
         app.install_preferences_settings(settings);
     }
@@ -797,7 +797,7 @@ fn page_turn_endpoint_override_keeps_saved_global_and_book_values_and_other_read
                             },
                         ];
                         for enabled in [false, true, false] {
-                            let mut settings = app.settings.clone();
+                            let mut settings = (*app.settings).clone();
                             settings.page_turn_animation_enabled = enabled;
                             app.install_preferences_settings(settings);
                             app.reading_flow = ReadingFlow::Paged;
@@ -938,7 +938,7 @@ fn page_turn_cover_cancel_to_off_repaints_saved_center_before_completing() {
             }
             _ => panic!("adopted cover turn"),
         };
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.page_turn_animation_enabled = false;
         app.install_preferences_settings(settings);
         assert_eq!(tracker.status(), SubmissionStatus::Cancelled);

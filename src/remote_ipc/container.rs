@@ -19147,7 +19147,7 @@ pub(super) mod tests {
             },
         });
         app.poll_remote_session(&egui::Context::default());
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.auto_fullscreen_zip_pdf = true;
         settings.book_open_resume = crate::settings::ResumeMode::Resume;
         let mut engine = ContainerEngine::new(settings);
@@ -19478,7 +19478,7 @@ pub(super) mod tests {
         app.install_book_composition_runtime(service);
         let session = super::super::session::SessionHandle::new();
         app.set_remote_session_handle(session.clone());
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.auto_fullscreen_zip_pdf = true;
         settings.book_open_resume = crate::settings::ResumeMode::Resume;
         let mut engine = ContainerEngine::new(settings);
@@ -20170,7 +20170,7 @@ pub(super) mod tests {
             assert_eq!(acquired.status, mimageviewer_ipc::SessionStatus::Active);
             assert!(session.finish_acquire(session.snapshot().generation));
             let remote_owner = session.owner_for_test("bookmark-hint-test");
-            let mut engine = ContainerEngine::new(app.settings.clone());
+            let mut engine = ContainerEngine::new((*app.settings).clone());
             engine.session = Some(session.clone());
             let context = RemoteAddress::file(root.to_string_lossy().into_owned());
             let address_for = |page_number| {

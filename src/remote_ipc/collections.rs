@@ -2026,7 +2026,7 @@ mod tests {
         app.install_agent_changes(crate::agent_ipc::changes::ChangeController::new(), &ctx);
         let controller = OpenController::new(Some(session.clone()));
         app.install_agent_open(controller.clone(), &ctx);
-        let engine = CollectionEngine::new(app.settings.clone());
+        let engine = CollectionEngine::new((*app.settings).clone());
         let request = |stars| CollectionRequest {
             kind: CollectionKind::Rating { stars },
             spread_mode: None,

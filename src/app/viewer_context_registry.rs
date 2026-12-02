@@ -9079,7 +9079,7 @@ mod tests {
         assert_eq!(app.page_turn_presentation.operation_for_test(), None);
         assert_eq!(app.page_turn_destination(), main);
         assert_eq!(app.fullscreen_idx, Some(0));
-        let mut preferences = app.settings.clone();
+        let mut preferences = (*app.settings).clone();
         preferences.page_turn_animation_enabled = true;
         app.install_preferences_settings(preferences);
         app.with_viewer_context(sibling, |owner| {
@@ -9177,7 +9177,7 @@ mod tests {
                 .seed_operation_for_test(destination, 72);
         })
         .unwrap();
-        let mut edited = app.settings.clone();
+        let mut edited = (*app.settings).clone();
         edited.page_turn_animation_enabled = false;
         app.install_preferences_settings(edited);
         assert_eq!(app.page_turn_presentation.operation_for_test(), None);

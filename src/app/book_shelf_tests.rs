@@ -410,7 +410,7 @@ fn book_shelf_root_change_keeps_captured_mutation_receiver() {
             intent,
             shelf_scope: Some(scope.clone()),
         });
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.book_root = Some(app.tmp.path().join("new-shelf"));
         app.install_preferences_settings(settings);
         assert!(!app.shelf_scope_current(&scope));
@@ -454,7 +454,7 @@ fn book_shelf_writer_lease_blocks_remote_and_other_mutations_until_terminal() {
         receipt.operation(),
     );
     let root_before = app.book_root_path();
-    let mut settings = app.settings.clone();
+    let mut settings = (*app.settings).clone();
     settings.book_root = Some(app.tmp.path().join("rejected-shelf"));
     app.install_preferences_settings(settings);
     assert_eq!(app.book_root_path(), root_before);

@@ -830,7 +830,7 @@ impl App {
         let input = job::Inputs {
             data_dir: self.rename_migration_data_dir(),
             manifest,
-            settings: Box::new(self.settings.clone()),
+            settings: Box::new((*self.settings).clone()),
             session_ratings: self
                 .rating_session_writes
                 .iter()

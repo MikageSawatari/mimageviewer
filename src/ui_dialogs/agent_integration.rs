@@ -748,10 +748,10 @@ impl App {
         let enter = self.dialog_enter_pressed(ctx);
         let escape = self.dialog_escape_pressed(ctx);
         let ime_active = self.ime_input_active(ctx);
-        let mut selected = PermissionSelection::from(&self.settings);
+        let mut selected = PermissionSelection::from(&*self.settings);
         let sink = self.external_open_sink(ctx);
         let open = draw_window(ctx, &mut selected, &mut state, escape, false, Some(&sink));
-        if selected != PermissionSelection::from(&self.settings) {
+        if selected != PermissionSelection::from(&*self.settings) {
             self.commit_agent_permissions(selected);
         }
         draw_registration_dialog(ctx, &mut state, enter, escape, ime_active);
@@ -763,7 +763,7 @@ impl App {
     fn commit_agent_permissions(&mut self, permission: PermissionSelection) {
         // save_checked is the same DB transaction/permission epoch boundary as
         // Preferences OK. Adopt only after success, so failure restores the UI.
-        let mut candidate = self.settings.clone();
+        let mut candidate = (*self.settings).clone();
         candidate.agent_level = permission.level;
         candidate.agent_show_thumbnails = permission.thumbnails;
         candidate.agent_show_gps = permission.gps;
@@ -773,7 +773,7 @@ impl App {
         candidate.agent_show_current_view = permission.current_view;
         candidate.agent_allow_settings = permission.settings;
         if candidate.save_checked() {
-            self.settings = candidate;
+            *self.settings = candidate;
         } else {
             crate::logger::log("agent integration: permission settings save failed");
             self.show_feedback_warning(

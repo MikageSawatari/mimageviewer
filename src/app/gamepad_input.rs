@@ -14919,7 +14919,7 @@ mod next_input_tests {
                 for route in ROUTES.into_iter().map(Some).chain(std::iter::once(None)) {
                     let mut saved = serde_json::to_value(&app.settings).unwrap();
                     saved["fullscreen_fit_cycle_excluded"] = serde_json::json!(excluded);
-                    app.settings = serde_json::from_value(saved).unwrap();
+                    *app.settings = serde_json::from_value(saved).unwrap();
                     app.settings.fullscreen_fit_mode = start;
                     for &mode in &expected {
                         dispatch_fit_cycle(&mut app, &ctx, route);

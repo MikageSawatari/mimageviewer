@@ -1034,7 +1034,7 @@ mod tests {
     #[test]
     fn epub_do_not_ask_again_changes_only_epub_policy() {
         let app = crate::app::setup_app_for_test();
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
         apply_epub_suppress_confirm_choice(&mut settings, false);
         assert_eq!(

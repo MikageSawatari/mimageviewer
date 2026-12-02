@@ -1351,7 +1351,7 @@ mod tests {
             } else {
                 None
             };
-            let mut settings = app.settings.clone();
+            let mut settings = (*app.settings).clone();
             settings.book_root = Some(root_b.clone());
             app.install_preferences_settings(settings);
             assert!(
@@ -1360,7 +1360,7 @@ mod tests {
             );
             assert!(app.saved_group_open.is_none());
             if return_to_a {
-                let mut settings = app.settings.clone();
+                let mut settings = (*app.settings).clone();
                 settings.book_root = Some(root_a.clone());
                 app.install_preferences_settings(settings);
             }
@@ -1441,7 +1441,7 @@ mod tests {
         });
         app.apply_saved_group_key_action(&egui::Context::default(), KeyAction::GridOpenActiveBook);
         let id = app.saved_group_open_request_id_for_test().unwrap();
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.book_root = Some(app.tmp.path().join("shelf-b"));
         app.install_preferences_settings(settings);
         assert!(app.book_op_pending.is_none());

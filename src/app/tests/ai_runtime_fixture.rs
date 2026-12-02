@@ -182,7 +182,7 @@ fn start_replacement_tracks_new_app_owner_through_cleanup() {
         let mut env = phase_c_support::setup_app();
         let old_owner = Arc::clone(&env.ai_runtime_init);
         let dir = env.tmp.path().to_path_buf();
-        let settings = env.settings.clone();
+        let settings = (*env.settings).clone();
         if drop_before_reload {
             drop(env.app);
             env.app = env

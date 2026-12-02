@@ -2288,7 +2288,7 @@ impl App {
             request_id,
             refresh,
             tombstones,
-            SmartFolderScanOptions::from(&self.settings),
+            SmartFolderScanOptions::from(&*self.settings),
             io_sem,
             Arc::clone(&self.activity_gate),
         )?;
@@ -4253,7 +4253,7 @@ impl App {
             transition.request_id,
             refresh,
             tombstones,
-            SmartFolderScanOptions::from(&self.settings),
+            SmartFolderScanOptions::from(&*self.settings),
             io_sem,
             Arc::clone(&self.activity_gate),
         )

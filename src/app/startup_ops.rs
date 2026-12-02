@@ -2681,7 +2681,7 @@ impl App {
     }
 
     pub(crate) fn open_default_startup_target(&mut self) {
-        self.start_default_startup_input(self.settings.clone());
+        self.start_default_startup_input((*self.settings).clone());
     }
 
     pub(super) fn start_default_startup_input(&mut self, settings: crate::settings::Settings) {
