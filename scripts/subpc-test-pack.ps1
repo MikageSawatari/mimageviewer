@@ -10,9 +10,17 @@
 #   source.zip  every git-tracked file (always rebuilt)
 #   vendor.zip  the gitignored run-time files (vendor DLLs/models/samples, the fake VLM worker);
 #               rebuilt only when their fingerprint changes
+#
+# The build happens in a dedicated detached worktree (-RepoRoot, default C:\miv-nextest\mimageviewer),
+# never in the main checkout: that path is what the sub PC writes to, and it must be a path the sub
+# PC does not otherwise use (2026-12-03: C:\home\mimageviewer is the sub PC's own clone). The
+# worktree is created on first use, switched to -Ref (default master) on every run, and its
+# gitignored vendor paths are mirrored from -VendorFrom (default: the main checkout).
 [CmdletBinding()]
 param(
-    [string] $RepoRoot = '',
+    [string] $RepoRoot = 'C:\miv-nextest\mimageviewer',
+    [string] $Ref = 'master',
+    [string] $VendorFrom = '',
     [string] $OutDir = 'C:\home\mimageviewer-subpc\nextest-kit',
     # Tests that cannot run on a PC without the build toolchain. Keep this list short and
     # documented in docs/development-build-and-test.md.
@@ -21,9 +29,38 @@ param(
     [switch] $ForceVendor
 )
 $ErrorActionPreference = 'Stop'
-if (-not $RepoRoot) { $RepoRoot = Join-Path $PSScriptRoot '..' }
-$RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path.TrimEnd('\')
 function Write-Pack([string] $m) { Write-Host ("[subpc-pack {0}] {1}" -f (Get-Date -Format HH:mm:ss), $m) }
+
+# 0. The dedicated build worktree.
+$scriptRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
+$wtFirst = @(& git -C $scriptRepo worktree list --porcelain | Where-Object { $_ -like 'worktree *' }) | Select-Object -First 1
+if ($LASTEXITCODE -ne 0 -or -not $wtFirst) { throw 'git worktree list failed' }
+$mainTree = [IO.Path]::GetFullPath($wtFirst.Substring(9)).TrimEnd('\')
+if (-not $VendorFrom) { $VendorFrom = $mainTree }
+$RepoRoot = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+if ($RepoRoot -ieq $mainTree) { throw "RepoRoot must be the dedicated build worktree, not the main checkout ($mainTree)" }
+$probe = Split-Path -Parent $RepoRoot
+while ($probe) {
+    if (Test-Path -LiteralPath (Join-Path $probe '.git')) { throw "RepoRoot must not be inside another git work tree ($probe)" }
+    $probe = Split-Path -Parent $probe
+}
+$targetCommit = (& git -C $scriptRepo rev-parse --verify ($Ref + '^{commit}'))
+if ($LASTEXITCODE -ne 0) { throw "unknown ref: $Ref" }
+$targetCommit = $targetCommit.Trim()
+if (-not (Test-Path -LiteralPath $RepoRoot)) {
+    Write-Pack "creating the dedicated build worktree $RepoRoot"
+    & git -C $scriptRepo worktree add --detach $RepoRoot $targetCommit
+    if ($LASTEXITCODE -ne 0) { throw 'git worktree add failed' }
+}
+$commonHere = [IO.Path]::GetFullPath((Join-Path $scriptRepo (& git -C $scriptRepo rev-parse --git-common-dir).Trim()))
+$commonThere = (& git -C $RepoRoot rev-parse --git-common-dir)
+if ($LASTEXITCODE -ne 0) { throw "$RepoRoot exists but is not a git worktree; move it away or pass another -RepoRoot" }
+$commonThere = [IO.Path]::GetFullPath((Join-Path $RepoRoot $commonThere.Trim()))
+if ($commonHere.TrimEnd('\') -ine $commonThere.TrimEnd('\')) { throw "$RepoRoot is a worktree of another repository ($commonThere)" }
+$pending = @(& git -C $RepoRoot status --porcelain --untracked-files=no)
+if ($pending.Count -gt 0 -and -not $AllowDirty) { throw "the build worktree has uncommitted changes ($($pending.Count)); it must stay clean" }
+& git -C $RepoRoot checkout --quiet --detach $targetCommit
+if ($LASTEXITCODE -ne 0) { throw "git checkout $targetCommit failed" }
 
 $vendorPaths = @(
     'vendor/pdfium', 'vendor/ort', 'vendor/ffmpeg', 'vendor/models', 'vendor/susie-worker',
@@ -33,6 +70,18 @@ $vendorPaths = @(
     # no MSVC linker, so the cached exe travels with the kit.
     'target/vlm-fake-worker'
 )
+
+# Mirror the gitignored vendor paths from the main checkout (the build needs them; never a junction).
+if ((Get-Item -LiteralPath $RepoRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$RepoRoot is a link" }
+foreach ($p in $vendorPaths) {
+    if ($p -notlike 'vendor/*') { continue }
+    $from = Join-Path $VendorFrom $p
+    $to = Join-Path $RepoRoot $p
+    if (-not (Test-Path -LiteralPath $from)) { throw "missing $from (see docs/native-dependencies.md)" }
+    if ((Test-Path -LiteralPath $to) -and ((Get-Item -LiteralPath $to -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$to is a link" }
+    & robocopy $from $to /MIR /XJ /NP /NFL /NDL /NJH /NJS /R:2 /W:5 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy $from failed ($LASTEXITCODE)" }
+}
 
 Push-Location -LiteralPath $RepoRoot
 try {
@@ -48,12 +97,12 @@ try {
 
     # The viewer-context static audit that test-lib-full.ps1 runs before every full run. It
     # needs the build toolchain, so it runs here rather than on the sub PC.
-    . (Join-Path $PSScriptRoot 'test-tools-common.ps1')
+    . (Join-Path $RepoRoot 'scripts\test-tools-common.ps1')
     $auditExit = Invoke-MivViewerContextAudit $RepoRoot
     if ($auditExit -ne 0) { throw "viewer context audit failed ($auditExit); no kit was written" }
 
     # 2. Test archive (builds the lib tests when needed).
-    & (Join-Path $PSScriptRoot 'setup-test-dlls.ps1') -RepoRoot $RepoRoot -CargoProfile test
+    & (Join-Path $RepoRoot 'scripts\setup-test-dlls.ps1') -RepoRoot $RepoRoot -CargoProfile test
     $archive = Join-Path $OutDir 'miv-lib-tests.tar.zst'
     $sw = [Diagnostics.Stopwatch]::StartNew()
     & cargo nextest archive -p mimageviewer --lib --cargo-profile test --archive-file $archive
@@ -122,7 +171,7 @@ try {
     }
 
     # 6. Runner, nextest and manifest.
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'subpc-test-run.ps1') -Destination $OutDir -Force
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts\subpc-test-run.ps1') -Destination $OutDir -Force
     $nextest = (Get-Command cargo-nextest -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     Copy-Item -LiteralPath $nextest -Destination (Join-Path $OutDir 'cargo-nextest.exe') -Force
     $filter = 'all()'
