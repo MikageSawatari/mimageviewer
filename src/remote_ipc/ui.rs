@@ -3503,14 +3503,20 @@ impl crate::app::App {
         RemoteAdjustmentState {
             effective_values: super::remote_adjustment_values(&effective),
             standard_values: super::remote_adjustment_values(&standard),
-            selected_scope: if target.compiled_book || page.is_some() {
+            selected_scope: if self.adjustment_standard_for_target(target)
+                == crate::app::AdjustmentStandard::BookPageFixed
+                || page.is_some()
+            {
                 RemoteAdjustmentScope::Page
             } else {
                 RemoteAdjustmentScope::Standard
             },
             has_page_override: page.is_some(),
             standard_label: self.adjustment_standard_label_for_target(target),
-            standard_available: !target.compiled_book,
+            standard_available: matches!(
+                self.adjustment_standard_for_target(target),
+                crate::app::AdjustmentStandard::Writable(_)
+            ),
             colorize_preset_slots: std::array::from_fn(|index| {
                 self.settings.colorize_preset_slots.slots[index]
                     .as_ref()
@@ -3565,7 +3571,10 @@ impl crate::app::App {
                 "画像補正 DB を利用できません",
             );
         }
-        if scope == RemoteAdjustmentScope::Standard && target.compiled_book {
+        if scope == RemoteAdjustmentScope::Standard
+            && self.adjustment_standard_for_target(&target)
+                == crate::app::AdjustmentStandard::BookPageFixed
+        {
             return write_error(
                 RemoteWriteErrorCode::Unsupported,
                 "製本ページの標準は無補正固定です",
@@ -3588,12 +3597,15 @@ impl crate::app::App {
                     app.restore_page_params_for_target(&target, Some(params));
                 }
                 RemoteAdjustmentScope::Standard => {
-                    match app.adjustment_standard_scope_for_target(&target) {
-                        crate::app::AdjustmentStandardScope::Favorite(id) => {
-                            app.set_favorite_default(id, params)
-                        }
-                        crate::app::AdjustmentStandardScope::Global => {
-                            app.copy_params_to_global(params)
+                    match app.adjustment_standard_for_target(&target) {
+                        crate::app::AdjustmentStandard::Writable(
+                            crate::app::AdjustmentStandardScope::Favorite(id),
+                        ) => app.set_favorite_default(id, params),
+                        crate::app::AdjustmentStandard::Writable(
+                            crate::app::AdjustmentStandardScope::Global,
+                        ) => app.copy_params_to_global(params),
+                        crate::app::AdjustmentStandard::BookPageFixed => {
+                            unreachable!("fixed standard rejected before capture")
                         }
                     }
                     if app.stored_page_params_for_target(&target).is_some() {

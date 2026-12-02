@@ -39782,7 +39782,7 @@ impl App {
         // 標準は基準ページの場所だけを書き、対象ページの個別を解除する。
         for (slot_idx, &pressed) in slot_default_keys.iter().enumerate() {
             if pressed {
-                let pages = self.shortcut_adjust_standard_pages(fs_idx);
+                let pages = self.shortcut_adjust_pages(fs_idx);
                 let key_label = crate::adjustment::slot_key_label(slot_idx);
                 self.capture_adjust_full(
                     format!("スロット{key_label}を標準に適用"),
@@ -39791,7 +39791,7 @@ impl App {
             }
         }
         if copy_global_default_to_favorite_key {
-            let pages = self.shortcut_adjust_standard_pages(fs_idx);
+            let pages = self.shortcut_adjust_pages(fs_idx);
             self.copy_global_default_to_favorite_for(&pages);
         }
         if clear_page_key {

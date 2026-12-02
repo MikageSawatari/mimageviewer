@@ -298,7 +298,7 @@ impl App {
         Self::edit_store_write(
             self.adjustment_db
                 .as_mut()
-                .map(|db| db.apply_page_param_writes(&writes)),
+                .map(|db| db.apply_page_param_writes(&writes, false).map(|_| ())),
         )
     }
 

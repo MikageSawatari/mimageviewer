@@ -481,3 +481,61 @@ impl App {
         true
     }
 }
+
+#[cfg(test)]
+mod adjust_records953_tests {
+    use super::*;
+
+    #[test]
+    fn adjust_records953_11_order_saving_refuses_both_align_buttons_without_completion() {
+        let mut app = crate::app::setup_app_for_test();
+        let page = app.tmp.path().join("page.png");
+        app.items = vec![GridItem::Image(page)];
+        let params = crate::adjustment::AdjustParams {
+            brightness: 23.0,
+            ..Default::default()
+        };
+        app.set_page_params(0, params.clone());
+        app.meta_undo.clear();
+        app.book_shelf.phase = Phase::Saving {
+            scope: app.shelf_scope(),
+            sent: BookOrderPolicy::Name,
+            names: Vec::new(),
+            _lease: None,
+            close: None,
+        };
+        for clear in [true, false] {
+            let before = app.feedback_toasts_for_test.len();
+            let result = app.capture_adjust_full("align".into(), |app| {
+                if clear {
+                    app.clear_all_page_params()
+                } else {
+                    app.apply_params_to_all_pages(Default::default())
+                }
+            });
+            assert_eq!(result.outcome, AlignAllOutcome::Refused);
+            app.show_align_all_completion(
+                result.outcome,
+                if clear {
+                    "全画像を標準に揃える"
+                } else {
+                    "全画像をこのページに揃える"
+                },
+            );
+            assert_eq!(app.feedback_toasts_for_test.len(), before + 1);
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().unwrap().0,
+                "本の順序を保存中です"
+            );
+            assert_eq!(app.effective_params(0), &params);
+            assert!(!app.meta_undo.can_undo());
+            assert_eq!(
+                app.adjustment_db
+                    .as_ref()
+                    .unwrap()
+                    .get_page_params(&app.page_path_key(0).unwrap()),
+                Some(params.clone())
+            );
+        }
+    }
+}
