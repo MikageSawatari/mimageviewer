@@ -2767,6 +2767,19 @@ test("remote adjustment normalization keeps valid local slider defaults and boun
   );
 });
 
+test("whole adjustment roundtrip leaves PC manga controls to the server overlay", () => {
+  const publicValues = normalizeRemoteAdjustmentValues({
+    brightness: 17,
+    ai: { upscale_model: "auto", denoise_model: "denoise_realplksr" },
+  });
+  const sent = JSON.parse(JSON.stringify(normalizeRemoteAdjustmentValues(publicValues)));
+  assert.deepEqual(sent, publicValues);
+  for (const key of ["manga_upscale", "manga_mono_tolerance", "manga_levels_strength"]) {
+    assert.equal(Object.hasOwn(sent, key), false);
+    assert.equal(Object.hasOwn(sent.ai, key), false);
+  }
+});
+
 test("AI progress shows only server counters and never invents a percentage", () => {
   const text = remoteAiProgressText({
     page_count: 2,

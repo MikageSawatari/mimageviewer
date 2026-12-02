@@ -726,7 +726,7 @@ fn section1940_pinned_plain_pdf_page_keeps_existing_enumerate_route() {
         );
         let pending = app
             .pdf_enumerate_pending
-            .as_ref()
+            .as_deref()
             .expect("plain PDF keeps direct enumeration");
         assert_eq!(
             matches!(pending.5, PdfOpenPhase::CommittedVerification { .. }),
@@ -805,7 +805,7 @@ fn assert_handoff_keeps_unbound_sequence(app: &App, generation: u64) {
     assert_eq!(app.fs_nav_locked_gen, Some(generation));
     assert!(
         matches!(
-            app.fs_holdover_tex.as_ref(),
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(_, _))
                 | Some(FsHoldover::NavigationSequence(FsNavigationSequence {
                     target: FsNavigationSequenceTarget::FolderItems { .. },
@@ -942,7 +942,7 @@ fn section1940_opened_here_binds_new_page_and_refused_releases_lock() {
         assert_eq!(app.items_generation, generation);
         if sequence {
             assert_eq!(app.fs_nav_locked_gen, Some(generation));
-            assert!(matches!(app.fs_holdover_tex.as_ref(),
+            assert!(matches!(app.fs_holdover_tex.as_deref(),
                 Some(FsHoldover::NavigationSequence(FsNavigationSequence {
                     target: FsNavigationSequenceTarget::Display(target), ..
                 })) if target.anchor_idx == 1 && target.items_generation == generation));

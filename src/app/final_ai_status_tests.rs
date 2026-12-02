@@ -921,6 +921,75 @@ fn mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note() {
 }
 
 #[test]
+fn mangajanai_levels_display_prefetch_and_final_hashes_follow_both_scopes() {
+    let snapshot = crate::mangajanai_addon::Snapshot::installed_for_test(1);
+    let mode = crate::settings::AiFeatureMode::HighQuality;
+    for overlay in [None, Some("all:2x"), Some("mono:2x"), Some("future:8x")] {
+        let before = crate::adjustment::AdjustParams {
+            manga_upscale: overlay.map(str::to_owned),
+            ..Default::default()
+        };
+        let active = before.manga_overlay().is_some();
+        let mut hashes = HashSet::new();
+        for strength in [0, 1, 50, 100] {
+            let after = crate::adjustment::AdjustParams {
+                manga_levels_strength: strength,
+                ..before.clone()
+            };
+            hashes.insert(hash_adjust_color_ai_params(&after, mode, &snapshot));
+            assert_eq!(
+                hash_adjust_final_params(&before, mode, false, &snapshot)
+                    == hash_adjust_final_params(&after, mode, false, &snapshot),
+                !active || strength == 100
+            );
+        }
+        assert_eq!(hashes.len(), if active { 4 } else { 1 });
+    }
+}
+
+#[test]
+fn mangajanai_levels_retained_image_and_pdf_reject_stale_strength() {
+    for pdf in [false, true] {
+        for overlay in [None, Some("mono:2x"), Some("all:2x"), Some("future:8x")] {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx);
+            if pdf {
+                app.items[0] = GridItem::PdfPage {
+                    pdf_path: app.tmp.path().join("levels.pdf"),
+                    page_num: 0,
+                    content_type: Some(crate::pdf_loader::PdfPageContentType::Raster {
+                        w: 4,
+                        h: 6,
+                    }),
+                };
+            }
+            app.settings.retained_final_ai_cache_max_entries = 8;
+            app.settings.retained_final_ai_cache_max_mib = 8;
+            app.settings.global_preset.manga_upscale = overlay.map(str::to_owned);
+            let active = app.effective_params(0).manga_overlay().is_some();
+            let old_key = ai_key(&app);
+            let pixels = ai_entry().pixels;
+            assert!(app.insert_retained_final_ai(0, old_key, [4, 6], pixels.clone()));
+            let hit = app.lookup_retained_final_ai(0, old_key, [4, 6]).unwrap();
+            assert!(Arc::ptr_eq(&hit.pixels, &pixels));
+            app.settings.global_preset.manga_levels_strength = 0;
+            let new_key = ai_key(&app);
+            assert_eq!(old_key == new_key, !active);
+            assert_eq!(
+                app.lookup_retained_final_ai(0, new_key, [4, 6]).is_some(),
+                !active
+            );
+            app.settings.global_preset.manga_levels_strength = 100;
+            let restored_key = ai_key(&app);
+            assert!(
+                app.lookup_retained_final_ai(0, restored_key, [4, 6])
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[test]
 fn mangajanai_tolerance_display_and_prefetch_hash_changes_only_for_mono() {
     let snapshot = crate::mangajanai_addon::Snapshot::installed_for_test(1);
     let mode = crate::settings::AiFeatureMode::HighQuality;

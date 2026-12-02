@@ -13028,7 +13028,7 @@ impl App {
         }
         let held_page = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(|holdover| holdover.page_for_texture_id(texture.id()));
         let key = match held_page {
             Some(page) => page.trace_key.clone(),
@@ -13082,7 +13082,7 @@ impl App {
         }
         let held_page = texture.and_then(|texture| {
             self.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(|holdover| holdover.page_for_texture_id(texture.id()))
         });
         let from_holdover = held_page.is_some();
@@ -13122,7 +13122,7 @@ impl App {
     fn fs_page_turn_diagnostic_page_indices(&mut self, fs_idx: usize) -> Vec<usize> {
         let target_pages = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target)
@@ -13170,7 +13170,7 @@ impl App {
         }
         let Some(FsNavigationSequenceTarget::Display(target)) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             .map(|sequence| &mut sequence.target)
         else {
@@ -13215,7 +13215,7 @@ impl App {
     ) -> bool {
         let tracks_anchor = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -13250,7 +13250,7 @@ impl App {
         if let Some(mut unit) = (!close_return_draws_live)
             .then(|| {
                 self.fs_holdover_tex
-                    .as_ref()
+                    .as_deref()
                     .and_then(|holdover| holdover.last_painted_display_unit_for_snapshot(idx))
                     .cloned()
             })
@@ -13644,7 +13644,7 @@ impl App {
 
     pub(crate) fn clear_final_effect_source_reload_holdover(&mut self) {
         if matches!(
-            self.fs_holdover_tex,
+            self.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FinalEffectSourceReload(_))
         ) {
             self.fs_holdover_tex = None;
@@ -13666,7 +13666,7 @@ impl App {
             return None;
         }
 
-        let (target_idx, previous) = match self.fs_holdover_tex.as_ref() {
+        let (target_idx, previous) = match self.fs_holdover_tex.as_deref() {
             Some(FsHoldover::FinalEffectSourceReload(holdover)) => {
                 (holdover.target_idx, holdover.previous.clone())
             }
@@ -14241,13 +14241,13 @@ impl App {
 
     pub(crate) fn fs_navigation_sequence_blocks_new_target(&self) -> bool {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(FsNavigationSequence::blocks_new_target)
     }
 
     pub(crate) fn fs_list_order_navigation_blocks_new_target(&self) -> bool {
-        self.fs_holdover_tex.as_ref().is_some_and(|owner| {
+        self.fs_holdover_tex.as_deref().is_some_and(|owner| {
             owner.folder_navigation_origin() == crate::app::FsFolderNavigationOrigin::ListOrder
                 // Failed renditions retain their pixels; password waits suspend this lock.
                 // Both keep the existing sequence's phase policy rather than its worker alive.
@@ -14265,7 +14265,7 @@ impl App {
     fn note_fullscreen_nav_request_dropped(&mut self) {
         let Some(sequence) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
         else {
             return;
@@ -14309,7 +14309,7 @@ impl App {
             .then(|| {
                 self.fullscreen_idx.and_then(|idx| {
                     self.fs_holdover_tex
-                        .as_ref()
+                        .as_deref()
                         .and_then(|holdover| holdover.last_painted_display_unit_for_snapshot(idx))
                         .cloned()
                 })
@@ -14325,7 +14325,7 @@ impl App {
             self.capture_fs_navigation_chrome(idx)
         } else {
             self.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map_or(FsNavigationChromeContinuation::None, |sequence| {
                     sequence.chrome
@@ -14343,17 +14343,19 @@ impl App {
         &mut self,
         presentation: &FsCloseReturnPresentation,
     ) {
-        self.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: presentation.drawing.previous.clone(),
-            chrome: presentation.drawing.chrome,
-            purpose: FsNavigationPurpose::CloseReturn {
-                request_id: presentation.request_id,
+        self.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: presentation.drawing.previous.clone(),
+                chrome: presentation.drawing.chrome,
+                purpose: FsNavigationPurpose::CloseReturn {
+                    request_id: presentation.request_id,
+                },
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: self.items_generation,
+                },
             },
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: self.items_generation,
-            },
-        }));
+        )));
         self.fs_nav_locked_gen = Some(self.items_generation);
     }
 
@@ -14364,7 +14366,7 @@ impl App {
     ) {
         if self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(sequence.purpose,
@@ -14382,7 +14384,7 @@ impl App {
     ) {
         self.begin_close_return_navigation_sequence(presentation);
         self.fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             .unwrap()
             .purpose = FsNavigationPurpose::SnapshotEntry {
@@ -14392,7 +14394,7 @@ impl App {
 
     pub(crate) fn snapshot_entry_navigation_sequence_is_current(&self, request_id: u64) -> bool {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(sequence.purpose,
@@ -14402,7 +14404,7 @@ impl App {
 
     pub(crate) fn fs_snapshot_entry_navigation_wait_active(&self) -> bool {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(sequence.purpose, FsNavigationPurpose::SnapshotEntry { .. })
@@ -14425,7 +14427,7 @@ impl App {
         }
         let sequence = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             .unwrap();
         sequence.purpose = FsNavigationPurpose::Ordinary;
@@ -14437,7 +14439,7 @@ impl App {
 
     pub(crate) fn fs_close_return_navigation_wait_active(&self) -> bool {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(sequence.purpose, FsNavigationPurpose::CloseReturn { .. })
@@ -14469,28 +14471,30 @@ impl App {
         let chrome = self.capture_fs_navigation_chrome(fs_idx);
         let previous = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .filter(|sequence| !sequence.blocks_new_target())
             .and_then(|sequence| sequence.previous.clone())
             .or_else(|| self.capture_fs_navigation_display_unit(ctx, fs_idx));
         self.finish_superseded_fs_navigation_diagnostic();
-        self.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous,
-            chrome,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: self.items_generation,
+        self.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous,
+                chrome,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: self.items_generation,
+                },
             },
-        }));
+        )));
         self.fs_nav_locked_gen = Some(self.items_generation);
     }
 
     pub(crate) fn mark_smart_folder_navigation_sequence(&mut self) {
         if let Some(sequence) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             && matches!(
                 sequence.target,
@@ -14504,7 +14508,7 @@ impl App {
     pub(crate) fn bind_smart_folder_navigation_sequence(&mut self, request_id: u64) {
         if let Some(sequence) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             && matches!(
                 sequence.purpose,
@@ -14520,7 +14524,7 @@ impl App {
     pub(crate) fn adopt_smart_folder_navigation_sequence(&mut self, request_id: u64) {
         if let Some(sequence) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             && matches!(
                 sequence.purpose,
@@ -14536,7 +14540,7 @@ impl App {
     pub(crate) fn finish_smart_folder_navigation_sequence(&mut self, request_id: u64) {
         let owns_sequence = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -14556,7 +14560,7 @@ impl App {
     pub(crate) fn finish_unbound_smart_folder_navigation_sequence(&mut self) {
         let owns_unbound_sequence = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -14571,7 +14575,7 @@ impl App {
 
     pub(crate) fn fs_navigation_sequence_owned_by_smart_folder(&self) -> bool {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -14664,26 +14668,28 @@ impl App {
         let chrome = self.capture_fs_navigation_chrome(current_idx);
         let previous = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| sequence.previous.clone())
             .or_else(|| self.capture_fs_navigation_display_unit(ctx, current_idx));
         self.finish_superseded_fs_navigation_diagnostic();
-        self.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous,
-            chrome,
-            purpose,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: self.items_generation,
-                anchor_idx: target_idx,
-                accept_rendition,
-                phase: FsNavigationTargetPhase::Awaiting { demand },
-            }),
-        }));
+        self.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous,
+                chrome,
+                purpose,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: self.items_generation,
+                    anchor_idx: target_idx,
+                    accept_rendition,
+                    phase: FsNavigationTargetPhase::Awaiting { demand },
+                }),
+            },
+        )));
         if let Some(trace) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| sequence.purpose.diagnostic_trace())
         {
@@ -14706,7 +14712,7 @@ impl App {
         };
         let awaiting_folder = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -14726,21 +14732,21 @@ impl App {
         }) {
             let origin = self
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .folder_navigation_origin();
             let previous = self
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .and_then(|sequence| sequence.previous.clone());
             self.finish_similar_move_diagnostic("display_target_not_page_data");
-            self.fs_holdover_tex = Some(FsHoldover::FolderNavigation(previous, origin));
+            self.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(previous, origin)));
             return false;
         }
         if let Some(sequence) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
         {
             sequence.target = FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
@@ -14797,7 +14803,7 @@ impl App {
     ) {
         let Some(mut target) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target) => Some(target.clone()),
@@ -14820,7 +14826,7 @@ impl App {
             };
             if let Some(FsNavigationSequenceTarget::Display(current)) = self
                 .fs_holdover_tex
-                .as_mut()
+                .as_deref_mut()
                 .and_then(FsHoldover::navigation_sequence_mut)
                 .map(|sequence| &mut sequence.target)
             {
@@ -15005,7 +15011,7 @@ impl App {
             matches!(&next_phase, FsNavigationTargetPhase::RenditionFailed { .. });
         if let Some(FsNavigationSequenceTarget::Display(current)) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             .map(|sequence| &mut sequence.target)
             && *current == target
@@ -15021,7 +15027,7 @@ impl App {
     fn fs_navigation_sequence_rendition_state(&self, fs_idx: usize) -> (bool, bool) {
         let Some(target) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target)
@@ -15084,7 +15090,7 @@ impl App {
 
     pub(crate) fn fs_navigation_rendition_target_pages(&self, fs_idx: usize) -> Option<Vec<usize>> {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target)
@@ -15124,7 +15130,7 @@ impl App {
     pub(crate) fn fs_nav_is_locked(&self) -> bool {
         if self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| {
                 matches!(
@@ -15139,7 +15145,7 @@ impl App {
     }
 
     pub(crate) fn fs_nav_deferred_reopen_wait_active(&self) -> bool {
-        let sidecar_navigation_owner = match self.fs_holdover_tex.as_ref() {
+        let sidecar_navigation_owner = match self.fs_holdover_tex.as_deref() {
             Some(FsHoldover::NavigationSequence(sequence)) => matches!(
                 sequence.target,
                 FsNavigationSequenceTarget::FolderItems {
@@ -15176,7 +15182,7 @@ impl App {
         }
         if let Some(sequence) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
         {
             if !sequence.displays_previous_unit() {
@@ -15227,7 +15233,7 @@ impl App {
             }
         }
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::folder_navigation_display_unit)
             .cloned()
             .map(FsNavHoldoverDecision::Draw)
@@ -15242,7 +15248,7 @@ impl App {
             FsNavHoldoverDecision::TargetReady(presentation) => {
                 if let Some(sequence) = self
                     .fs_holdover_tex
-                    .as_mut()
+                    .as_deref_mut()
                     .and_then(FsHoldover::navigation_sequence_mut)
                     && let FsNavigationSequenceTarget::Display(target) = &mut sequence.target
                     && let FsNavigationTargetPhase::Ready { demand, .. } = &target.phase
@@ -15258,7 +15264,7 @@ impl App {
                     return None;
                 }
                 if let Some(FsHoldover::FolderNavigation(previous, _)) =
-                    self.fs_holdover_tex.as_mut()
+                    self.fs_holdover_tex.as_deref_mut()
                 {
                     // The legacy navigation owner outlives its drawable resource.  Keep the
                     // owner until poll/release reaches the terminal transition so an internal
@@ -15306,7 +15312,7 @@ impl App {
 
     #[cfg(windows)]
     fn presentation_switch_holdover(&self) -> Option<FsDisplayUnitHoldover> {
-        match self.fs_holdover_tex.as_ref() {
+        match self.fs_holdover_tex.as_deref() {
             Some(FsHoldover::PresentationSwitch(unit)) => Some(unit.clone()),
             _ => None,
         }
@@ -15319,7 +15325,7 @@ impl App {
 
     pub(crate) fn fs_navigation_continues_viewer_during_content_teardown(&self) -> bool {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .is_some_and(FsHoldover::continues_viewer_during_content_teardown)
     }
 
@@ -15330,7 +15336,7 @@ impl App {
         #[cfg(test)]
         self.record_snapshot_entry_finish_for_test(finish);
         let had_navigation_owner = matches!(
-            self.fs_holdover_tex.as_ref(),
+            self.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(_, _) | FsHoldover::NavigationSequence(_))
         );
         let diagnostic_reason = match finish {
@@ -15357,7 +15363,7 @@ impl App {
     }
 
     pub(crate) fn finish_similar_move_diagnostic(&mut self, reason: &'static str) {
-        if let Some(holdover) = self.fs_holdover_tex.as_mut() {
+        if let Some(holdover) = self.fs_holdover_tex.as_deref_mut() {
             holdover.finish_navigation_diagnostic(reason);
         }
     }
@@ -15369,7 +15375,7 @@ impl App {
     fn finish_stale_fs_navigation_diagnostic_for_target(&mut self, target_idx: usize) {
         let target_changed = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .is_some_and(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::FolderItems { .. } => false,
@@ -15393,7 +15399,7 @@ impl App {
         }
         let Some(sequence) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
         else {
             return false;
@@ -15415,7 +15421,7 @@ impl App {
     pub(crate) fn resume_fs_navigation_sequence_after_password(&mut self) -> bool {
         let Some(sequence) = self
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
         else {
             return false;
@@ -15448,7 +15454,7 @@ impl App {
         };
         let previous = self.capture_fs_display_unit(fs_idx);
         self.finish_superseded_fs_navigation_diagnostic();
-        self.fs_holdover_tex = Some(FsHoldover::FolderNavigation(previous, origin));
+        self.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(previous, origin)));
         self.fs_nav_locked_gen = Some(self.items_generation);
     }
 
@@ -15464,14 +15470,14 @@ impl App {
             self.capture_fs_navigation_chrome(idx)
         } else {
             self.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|sequence| sequence.chrome)
                 .unwrap_or(FsNavigationChromeContinuation::None)
         };
         let previous = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(|holdover| match holdover {
                 FsHoldover::FolderNavigation(previous, _) => previous.clone(),
                 FsHoldover::PresentationSwitch(unit) => Some(unit.clone()),
@@ -15485,7 +15491,7 @@ impl App {
         if previous.is_none()
             && self.fullscreen_idx.is_none()
             && !matches!(
-                self.fs_holdover_tex.as_ref(),
+                self.fs_holdover_tex.as_deref(),
                 Some(FsHoldover::FolderNavigation(_, _) | FsHoldover::NavigationSequence(_))
             )
         {
@@ -15495,19 +15501,21 @@ impl App {
             return false;
         }
         self.finish_fs_navigation_sequence(crate::app::FsNavigationSequenceFinish::Superseded);
-        self.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous,
-            chrome,
-            purpose,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: self.items_generation,
+        self.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous,
+                chrome,
+                purpose,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: self.items_generation,
+                },
             },
-        }));
+        )));
         self.fs_nav_locked_gen = Some(self.items_generation);
         if let Some(trace) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| sequence.purpose.diagnostic_trace())
         {
@@ -15539,7 +15547,7 @@ impl App {
         }
         if let Some(sequence) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
         {
             let accepted_generation = match sequence.target {
@@ -26986,7 +26994,7 @@ impl App {
 
     fn fs_navigation_chrome_for_draw(&self) -> FsNavigationChromeContinuation {
         self.fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| sequence.chrome)
             .unwrap_or(FsNavigationChromeContinuation::None)
@@ -29014,7 +29022,7 @@ impl App {
         if self.fullscreen_idx.is_none() || self.native_video_in_window_active {
             self.still_fullscreen_viewport_enter_suppress_until = None;
             if matches!(
-                self.fs_holdover_tex,
+                self.fs_holdover_tex.as_deref(),
                 Some(FsHoldover::PresentationSwitch(_))
             ) {
                 self.fs_holdover_tex = None;
@@ -29028,7 +29036,7 @@ impl App {
 
         self.still_fullscreen_viewport_enter_suppress_until = None;
         if matches!(
-            self.fs_holdover_tex,
+            self.fs_holdover_tex.as_deref(),
             Some(FsHoldover::PresentationSwitch(_))
         ) {
             self.fs_holdover_tex = None;
@@ -30395,7 +30403,7 @@ impl App {
                                 .then(|| self.final_effect_source_reload_holdover_for_draw(fs_idx, spread_pair, state.original_preview_active))
                                 .flatten();
                             self.fs_nav_holdover_for_draw()
-                                .map(|unit| FsFrameDisplayUnitSelection::Holdover(unit, "nav_holdover", if matches!(self.fs_holdover_tex, Some(FsHoldover::NavigationSequence(_))) { FsHoldoverTransform::NavigationPrevious } else { FsHoldoverTransform::Current }))
+                                .map(|unit| FsFrameDisplayUnitSelection::Holdover(unit, "nav_holdover", if matches!(self.fs_holdover_tex.as_deref(), Some(FsHoldover::NavigationSequence(_))) { FsHoldoverTransform::NavigationPrevious } else { FsHoldoverTransform::Current }))
                                 .or_else(|| reload.map(|unit| FsFrameDisplayUnitSelection::Holdover(unit, "final_effect_source_reload_holdover", FsHoldoverTransform::Current)))
                                 .unwrap_or(FsFrameDisplayUnitSelection::Current)
                         } else {
@@ -31026,7 +31034,7 @@ impl App {
                             && fs_page_wait_indicator_visible(
                             self.settings.fullscreen_processing_status_visible,
                             self.fs_navigation_target_presented_by_page_turn(ctx, &navigator_texture_sources),
-                            self.fs_holdover_tex.as_ref(),
+                            self.fs_holdover_tex.as_deref(),
                             paint_idx,
                             self.items_generation,
                             std::time::Instant::now(),
@@ -33302,7 +33310,7 @@ impl App {
             let held_trace = (page.provenance == FsDisplayUnitPageProvenance::Holdover)
                 .then(|| {
                     self.fs_holdover_tex
-                        .as_ref()
+                        .as_deref()
                         .and_then(|holdover| holdover.page_for_texture_id(page.texture_id))
                 })
                 .flatten()
@@ -33418,7 +33426,7 @@ impl App {
     fn observe_fs_navigation_sequence_presented(&mut self, trace_pages: &[FsDisplayUnitTracePage]) {
         let sequence = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target)
@@ -33797,7 +33805,7 @@ impl App {
             let held_page = (page.provenance == FsDisplayUnitPageProvenance::Holdover)
                 .then(|| {
                     self.fs_holdover_tex
-                        .as_ref()
+                        .as_deref()
                         .and_then(|holdover| holdover.page_for_texture_id(page.texture_id))
                 })
                 .flatten();
@@ -46006,7 +46014,7 @@ impl App {
                     let (nav, script_slot) =
                         self.execute_right_drag_command_for_fullscreen_render(ctx, command);
                     if let Some(nav) = nav {
-                        self.mouse_ring_nav = Some(nav);
+                        self.mouse_ring_nav = Some(Box::new(nav));
                     }
                     if let Some(slot) = script_slot {
                         return FsSecondaryInputOutcome::ScriptSlot(FsScriptRequest {
@@ -48136,7 +48144,7 @@ impl App {
                 "mouse_context_navigation",
                 operation,
             );
-            self.mouse_ring_nav = Some(nav);
+            self.mouse_ring_nav = Some(Box::new(nav));
             finish_fs_navigation_perf_span(
                 &mut fs_navigation_perf,
                 FsNavigationPerfSpan::CtrlSiblingMouse,
@@ -53440,7 +53448,7 @@ impl App {
             output,
         };
         if matches!(
-            self.compare_preparation,
+            *self.compare_preparation,
             crate::app::ComparePreparationState::PreparingOriginal { .. }
         ) {
             self.compare_preparation.invalidate();
@@ -53449,7 +53457,7 @@ impl App {
         // run_pixel_work自体は途中cancelできない。別ページの要求へ受信口を差し替えると、
         // 旧workerも巨大RGBAを作り切る間に次workerが並走するため、常に1本へ直列化する。
         if matches!(
-            &self.compare_preparation,
+            &*self.compare_preparation,
             crate::app::ComparePreparationState::Preparing(_)
                 | crate::app::ComparePreparationState::Draining(_)
         ) {
@@ -53467,13 +53475,13 @@ impl App {
                 }) => (job, scope, source_indices),
                 Ok(CompareCurrentJobPreparation::WaitingForSource) => {
                     let already_waiting = matches!(
-                        self.compare_preparation,
+                        *self.compare_preparation,
                         crate::app::ComparePreparationState::WaitingForSource(waiting)
                             if waiting == request
                     );
                     if !already_waiting {
                         self.compare_preparation.invalidate();
-                        self.compare_preparation =
+                        *self.compare_preparation =
                             crate::app::ComparePreparationState::WaitingForSource(request);
                         self.clear_compare_gpu_pair();
                         self.compare_view_mode.cancel_wipe_drag();
@@ -53544,7 +53552,7 @@ impl App {
 
         match thread {
             Ok(_) => {
-                self.compare_preparation = crate::app::ComparePreparationState::Preparing(
+                *self.compare_preparation = crate::app::ComparePreparationState::Preparing(
                     crate::app::ComparePreparePending {
                         key,
                         current_geometry,
@@ -55069,7 +55077,7 @@ impl App {
                 self.still_seek_geometry_for_idx(ui.max_rect(), page.idx(), false)
             });
         let transform = if matches!(
-            self.fs_holdover_tex,
+            self.fs_holdover_tex.as_deref(),
             Some(FsHoldover::NavigationSequence(_))
         ) {
             FsHoldoverTransform::NavigationPrevious
@@ -59355,14 +59363,14 @@ impl App {
             egui::Id::unique(("fs_colorize_wait_indicator_visible", ctx.viewport_id()));
         let Some((target_idx, started_at)) = self
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::final_effect_wait)
         else {
             ctx.data_mut(|data| data.insert_temp(indicator_id, false));
             return;
         };
         let now = std::time::Instant::now();
-        if !colorize_wait_indicator_visible(self.fs_holdover_tex.as_ref(), now) {
+        if !colorize_wait_indicator_visible(self.fs_holdover_tex.as_deref(), now) {
             ctx.data_mut(|data| data.insert_temp(indicator_id, false));
             ctx.request_repaint_after(
                 COLORIZE_WAIT_INDICATOR_DELAY
@@ -66721,15 +66729,15 @@ mod tests {
                         );
                         assert_eq!(app.cached_passthrough_rendition(0).unwrap().id(), tex.id());
                         for accept_rendition in [false, true] {
-                            app.fs_holdover_tex = Some(page_wait_navigation_sequence(
+                            app.fs_holdover_tex = Some(Box::new(page_wait_navigation_sequence(
                                 std::time::Instant::now(),
                                 app.items_generation,
                                 vec![0],
                                 navigation_awaiting(vec![0]),
-                            ));
+                            )));
                             let FsNavigationSequenceTarget::Display(target) = &mut app
                                 .fs_holdover_tex
-                                .as_mut()
+                                .as_deref_mut()
                                 .unwrap()
                                 .navigation_sequence_mut()
                                 .unwrap()
@@ -66843,17 +66851,17 @@ mod tests {
             navigation_ready(vec![0], FsNavigationPresentation::Rendition),
             navigation_presenting(vec![0], FsNavigationPresentation::Rendition),
         ] {
-            app.fs_holdover_tex = Some(page_wait_navigation_sequence(
+            app.fs_holdover_tex = Some(Box::new(page_wait_navigation_sequence(
                 std::time::Instant::now(),
                 app.items_generation,
                 vec![0],
                 phase,
-            ));
+            )));
             app.resolve_bound_fs_navigation_sequence_target_with_perf(&ctx, 0, false, &mut None);
             assert!(app.fs_navigation_sequence_blocks_new_target());
             assert!(matches!(
                 app.fs_holdover_tex
-                    .as_ref()
+                    .as_deref()
                     .unwrap()
                     .navigation_sequence()
                     .unwrap()
@@ -66885,12 +66893,12 @@ mod tests {
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
         );
-        app.fs_holdover_tex = Some(page_wait_navigation_sequence(
+        app.fs_holdover_tex = Some(Box::new(page_wait_navigation_sequence(
             std::time::Instant::now(),
             app.items_generation,
             vec![0],
             navigation_awaiting(vec![0]),
-        ));
+        )));
         app.resolve_bound_fs_navigation_sequence_target_with_perf(&ctx, 0, false, &mut None);
         assert!(app.fs_navigation_sequence_blocks_new_target());
         assert!(app.fs_nav_holdover_for_draw().is_none());
@@ -70806,24 +70814,26 @@ mod tests {
     fn set_awaiting_navigation_target(app: &mut crate::app::AppTestEnvForTest, pages: Vec<usize>) {
         let anchor_idx = *pages.first().expect("test target has an anchor");
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx,
-                accept_rendition: false,
-                phase: navigation_awaiting(pages),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx,
+                    accept_rendition: false,
+                    phase: navigation_awaiting(pages),
+                }),
+            },
+        )));
     }
 
     fn navigation_target_phase(app: &crate::app::AppTestEnvForTest) -> FsNavigationTargetPhase {
         let target = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target) => Some(target),
@@ -71162,7 +71172,7 @@ mod tests {
     fn captured_folder_navigation_unit(app: &App) -> FsDisplayUnitHoldover {
         let FsHoldover::FolderNavigation(Some(unit), _) = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .expect("folder navigation holdover captured")
         else {
             panic!("expected captured folder navigation display unit");
@@ -72517,11 +72527,11 @@ mod tests {
         assert_eq!(row(&mut app).label, "ページめくりアニメーション");
         assert_eq!(row(&mut app).status, "OFF  >");
         app.keymap = Keymap::from_ini_str("[FsImage]\nFsPageTurnAnimationToggle = Ctrl+Shift+A\n");
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.page_turn_animation_enabled = true;
         app.install_preferences_settings(settings);
         assert_eq!(row(&mut app).status, "めくる  >");
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.page_turn_animation_style = crate::settings::PageTurnAnimationStyle::Slide;
         app.install_preferences_settings(settings);
         assert_eq!(row(&mut app).status, "スライド  >");
@@ -73185,36 +73195,36 @@ mod tests {
             })
         };
 
-        app.fs_holdover_tex = Some(target(
+        app.fs_holdover_tex = Some(Box::new(target(
             app.items_generation.wrapping_add(1),
             true,
             navigation_awaiting(vec![0, 1]),
-        ));
+        )));
         assert_eq!(app.fs_navigation_rendition_target_pages(1), None);
 
-        app.fs_holdover_tex = Some(target(
+        app.fs_holdover_tex = Some(Box::new(target(
             app.items_generation,
             true,
             navigation_awaiting(vec![0, 1]),
-        ));
+        )));
         assert_eq!(app.fs_navigation_rendition_target_pages(2), None);
         assert_eq!(
             app.fs_navigation_rendition_target_pages(1),
             Some(vec![0, 1])
         );
 
-        app.fs_holdover_tex = Some(target(
+        app.fs_holdover_tex = Some(Box::new(target(
             app.items_generation,
             false,
             navigation_awaiting(vec![0, 1]),
-        ));
+        )));
         assert_eq!(app.fs_navigation_rendition_target_pages(1), None);
 
-        app.fs_holdover_tex = Some(target(
+        app.fs_holdover_tex = Some(Box::new(target(
             app.items_generation,
             true,
             navigation_ready(vec![0, 1], FsNavigationPresentation::Materialized),
-        ));
+        )));
         assert_eq!(app.fs_navigation_rendition_target_pages(1), None);
     }
 
@@ -73238,18 +73248,20 @@ mod tests {
         app.reading_flow = ReadingFlow::Paged;
         app.spread_mode = SpreadMode::Ltr;
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 0,
-                accept_rendition: true,
-                phase: navigation_awaiting(vec![0, 1]),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: true,
+                    phase: navigation_awaiting(vec![0, 1]),
+                }),
+            },
+        )));
 
         let decision = app.fs_page_turn_decision_for_frame(&ctx, 0);
         assert_eq!(decision.paint_source(), FsPageTurnPaintSource::Materialized);
@@ -73303,7 +73315,7 @@ mod tests {
         app.resolve_fs_navigation_sequence_target(&ctx, 0, false);
         assert!(matches!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|sequence| &sequence.target),
             Some(FsNavigationSequenceTarget::Display(
@@ -73363,18 +73375,20 @@ mod tests {
             })
             .collect();
         app.fullscreen_idx = Some(0);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 0,
-                accept_rendition: true,
-                phase: navigation_ready(vec![0, 1], FsNavigationPresentation::Rendition),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: true,
+                    phase: navigation_ready(vec![0, 1], FsNavigationPresentation::Rendition),
+                }),
+            },
+        )));
 
         let decision = app.fs_page_turn_decision_for_frame(&ctx, 0);
         assert_eq!(decision.paint_source(), FsPageTurnPaintSource::PassThrough);
@@ -73437,18 +73451,20 @@ mod tests {
             },
         );
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 1,
-                accept_rendition: true,
-                phase: navigation_awaiting(vec![0, 1]),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 1,
+                    accept_rendition: true,
+                    phase: navigation_awaiting(vec![0, 1]),
+                }),
+            },
+        )));
 
         let target_pixels =
             std::sync::Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::LIGHT_GREEN));
@@ -73499,7 +73515,7 @@ mod tests {
         app.resolve_fs_navigation_sequence_target(&ctx, 1, false);
         assert!(matches!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|sequence| &sequence.target),
             Some(FsNavigationSequenceTarget::Display(
@@ -73919,25 +73935,27 @@ mod tests {
         app.items_generation = 12;
         app.fullscreen_idx = Some(3);
         app.fs_nav_locked_gen = Some(12);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: Some(FsDisplayUnitHoldover {
-                singleton_placement: SingletonSpreadPlacement::Center,
-                layout_projection: FsDisplayUnitLayoutProjection::Canonical,
-                pages: vec![
-                    navigation_holdover_page(2, page_2),
-                    navigation_holdover_page(3, shared_page_3.clone()),
-                ],
-            }),
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 12,
-                anchor_idx: 3,
-                accept_rendition: true,
-                phase: navigation_presenting(vec![3, 4], FsNavigationPresentation::Rendition),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: Some(FsDisplayUnitHoldover {
+                    singleton_placement: SingletonSpreadPlacement::Center,
+                    layout_projection: FsDisplayUnitLayoutProjection::Canonical,
+                    pages: vec![
+                        navigation_holdover_page(2, page_2),
+                        navigation_holdover_page(3, shared_page_3.clone()),
+                    ],
+                }),
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 12,
+                    anchor_idx: 3,
+                    accept_rendition: true,
+                    phase: navigation_presenting(vec![3, 4], FsNavigationPresentation::Rendition),
+                }),
+            },
+        )));
 
         let sources = FsNavigatorTextureSources::spread(
             3,
@@ -73982,25 +74000,27 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.items_generation = 13;
         app.fs_nav_locked_gen = Some(13);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: Some(FsDisplayUnitHoldover {
-                singleton_placement: SingletonSpreadPlacement::Center,
-                layout_projection: FsDisplayUnitLayoutProjection::Canonical,
-                pages: vec![
-                    navigation_holdover_page(2, page_2),
-                    navigation_holdover_page(3, shared_page_3.clone()),
-                ],
-            }),
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 13,
-                anchor_idx: 3,
-                accept_rendition: true,
-                phase: navigation_presenting(vec![3, 4], FsNavigationPresentation::Rendition),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: Some(FsDisplayUnitHoldover {
+                    singleton_placement: SingletonSpreadPlacement::Center,
+                    layout_projection: FsDisplayUnitLayoutProjection::Canonical,
+                    pages: vec![
+                        navigation_holdover_page(2, page_2),
+                        navigation_holdover_page(3, shared_page_3.clone()),
+                    ],
+                }),
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 13,
+                    anchor_idx: 3,
+                    accept_rendition: true,
+                    phase: navigation_presenting(vec![3, 4], FsNavigationPresentation::Rendition),
+                }),
+            },
+        )));
 
         let sources = FsNavigatorTextureSources {
             pages: vec![
@@ -74103,7 +74123,7 @@ mod tests {
     fn navigation_sequence_pages(app: &crate::app::AppTestEnvForTest) -> (Vec<usize>, Vec<usize>) {
         let sequence = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .unwrap();
         let mut previous = sequence
@@ -74185,7 +74205,7 @@ mod tests {
 
                 let first_presentation_pages = app
                     .fs_holdover_tex
-                    .as_mut()
+                    .as_deref_mut()
                     .and_then(FsHoldover::navigation_sequence_mut)
                     .and_then(|sequence| match &mut sequence.target {
                         FsNavigationSequenceTarget::Display(target) => {
@@ -74443,21 +74463,23 @@ mod tests {
         ];
         app.fullscreen_idx = Some(2);
         app.fs_nav_locked_gen = Some(19);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 19,
-                anchor_idx: 2,
-                accept_rendition: true,
-                phase: FsNavigationTargetPhase::Presenting {
-                    demand,
-                    presentation: FsNavigationPresentation::Rendition,
-                },
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 19,
+                    anchor_idx: 2,
+                    accept_rendition: true,
+                    phase: FsNavigationTargetPhase::Presenting {
+                        demand,
+                        presentation: FsNavigationPresentation::Rendition,
+                    },
+                }),
+            },
+        )));
         let trace = screen
             .iter()
             .map(|occurrence| FsDisplayUnitTracePage {
@@ -74581,7 +74603,7 @@ mod tests {
 
         let target_pages = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target) => Some(target.pages().to_vec()),
@@ -74792,18 +74814,20 @@ mod tests {
             app.resolve_fs_display_tex(2, true).is_none(),
             "the colorized partner is not materially ready until its final effect exists"
         );
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 11,
-                anchor_idx: 1,
-                accept_rendition: false,
-                phase: navigation_ready(vec![1], FsNavigationPresentation::Materialized),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 11,
+                    anchor_idx: 1,
+                    accept_rendition: false,
+                    phase: navigation_ready(vec![1], FsNavigationPresentation::Materialized),
+                }),
+            },
+        )));
 
         // Rotating the known landscape partner makes it portrait and therefore pairable again.
         app.rotation_cache
@@ -74821,7 +74845,7 @@ mod tests {
         );
         let target = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target) => Some(target),
@@ -74875,18 +74899,20 @@ mod tests {
             app.resolve_spread_pair(1),
             SpreadPair::Double { left: 1, right: 2 }
         );
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 13,
-                anchor_idx: 1,
-                accept_rendition: true,
-                phase: navigation_ready(vec![1, 2], FsNavigationPresentation::Materialized),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 13,
+                    anchor_idx: 1,
+                    accept_rendition: true,
+                    phase: navigation_ready(vec![1, 2], FsNavigationPresentation::Materialized),
+                }),
+            },
+        )));
 
         let before = app.fs_page_turn_decision_for_frame(&ctx, 1);
         assert_eq!(before.paint_source(), FsPageTurnPaintSource::Materialized);
@@ -74926,27 +74952,29 @@ mod tests {
                 .collect();
             app.items_generation = 12;
             app.fullscreen_idx = Some(1);
-            app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-                previous: Some(FsDisplayUnitHoldover {
-                    singleton_placement: SingletonSpreadPlacement::Center,
-                    layout_projection: FsDisplayUnitLayoutProjection::Canonical,
-                    pages: vec![navigation_holdover_page(0, held_texture.clone())],
-                }),
-                chrome: FsNavigationChromeContinuation::None,
-                purpose: FsNavigationPurpose::Ordinary,
-                opened_at,
-                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                    items_generation: 12,
-                    anchor_idx: 1,
-                    accept_rendition: true,
-                    phase,
-                }),
-            }));
+            app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+                FsNavigationSequence {
+                    previous: Some(FsDisplayUnitHoldover {
+                        singleton_placement: SingletonSpreadPlacement::Center,
+                        layout_projection: FsDisplayUnitLayoutProjection::Canonical,
+                        pages: vec![navigation_holdover_page(0, held_texture.clone())],
+                    }),
+                    chrome: FsNavigationChromeContinuation::None,
+                    purpose: FsNavigationPurpose::Ordinary,
+                    opened_at,
+                    target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                        items_generation: 12,
+                        anchor_idx: 1,
+                        accept_rendition: true,
+                        phase,
+                    }),
+                },
+            )));
 
             assert!(app.rebind_fs_navigation_sequence_to_pages(1, vec![1]));
             let sequence = app
                 .fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .unwrap();
             assert_eq!(sequence.opened_at, opened_at);
@@ -74970,23 +74998,28 @@ mod tests {
             .collect();
         app.items_generation = 20;
         app.fullscreen_idx = Some(1);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 19,
-                anchor_idx: 1,
-                accept_rendition: true,
-                phase: navigation_presenting(vec![1, 2], FsNavigationPresentation::Materialized),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 19,
+                    anchor_idx: 1,
+                    accept_rendition: true,
+                    phase: navigation_presenting(
+                        vec![1, 2],
+                        FsNavigationPresentation::Materialized,
+                    ),
+                }),
+            },
+        )));
 
         assert!(!app.rebind_fs_navigation_sequence_to_pages(1, vec![1]));
         assert_eq!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .and_then(|sequence| match &sequence.target {
                     FsNavigationSequenceTarget::Display(target) => Some(target.phase.clone()),
@@ -75001,7 +75034,7 @@ mod tests {
 
         if let Some(sequence) = app
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             && let FsNavigationSequenceTarget::Display(target) = &mut sequence.target
         {
@@ -75010,7 +75043,7 @@ mod tests {
         assert!(!app.rebind_fs_navigation_sequence_to_pages(0, vec![0]));
         assert_eq!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .and_then(|sequence| match &sequence.target {
                     FsNavigationSequenceTarget::Display(target) => Some(target.phase.clone()),
@@ -75036,22 +75069,24 @@ mod tests {
         app.items_generation = 21;
         app.fullscreen_idx = Some(2);
         app.fs_nav_locked_gen = Some(21);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: Some(FsDisplayUnitHoldover {
-                singleton_placement: SingletonSpreadPlacement::Center,
-                layout_projection: FsDisplayUnitLayoutProjection::Canonical,
-                pages: vec![navigation_holdover_page(0, held_texture)],
-            }),
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 21,
-                anchor_idx: 1,
-                accept_rendition: false,
-                phase: navigation_ready(vec![1], FsNavigationPresentation::Materialized),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: Some(FsDisplayUnitHoldover {
+                    singleton_placement: SingletonSpreadPlacement::Center,
+                    layout_projection: FsDisplayUnitLayoutProjection::Canonical,
+                    pages: vec![navigation_holdover_page(0, held_texture)],
+                }),
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 21,
+                    anchor_idx: 1,
+                    accept_rendition: false,
+                    phase: navigation_ready(vec![1], FsNavigationPresentation::Materialized),
+                }),
+            },
+        )));
 
         let held = app
             .fs_nav_holdover_for_draw()
@@ -75067,7 +75102,7 @@ mod tests {
 
         if let Some(FsNavigationSequenceTarget::Display(target)) = app
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             .map(|sequence| &mut sequence.target)
         {
@@ -75147,7 +75182,7 @@ mod tests {
         assert!(app.bind_fs_navigation_sequence_to_current_target());
         let target = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target) => Some(target),
@@ -75181,18 +75216,20 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.items_generation = 9;
         app.fullscreen_idx = Some(3);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 9,
-                anchor_idx: 3,
-                accept_rendition: true,
-                phase: navigation_presenting(vec![3, 4], FsNavigationPresentation::Rendition),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 9,
+                    anchor_idx: 3,
+                    accept_rendition: true,
+                    phase: navigation_presenting(vec![3, 4], FsNavigationPresentation::Rendition),
+                }),
+            },
+        )));
         let first = FsDisplayUnitTracePage {
             occurrence: SpreadPageOccurrence {
                 idx: 3,
@@ -75244,21 +75281,23 @@ mod tests {
             ],
         )
         .unwrap();
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 9,
-                anchor_idx: 3,
-                accept_rendition: true,
-                phase: FsNavigationTargetPhase::Presenting {
-                    demand,
-                    presentation: FsNavigationPresentation::Materialized,
-                },
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 9,
+                    anchor_idx: 3,
+                    accept_rendition: true,
+                    phase: FsNavigationTargetPhase::Presenting {
+                        demand,
+                        presentation: FsNavigationPresentation::Materialized,
+                    },
+                }),
+            },
+        )));
         let navigation = navigation_trace_page(
             3,
             3,
@@ -75308,27 +75347,32 @@ mod tests {
             crate::snapshot::SnapshotTarget::Fs(PathBuf::from("c:/history/destination/099.png")),
         )
         .unwrap();
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::SimilarBookVisit(
-                crate::app::SimilarBookNavigationIntent {
-                    origin: origin.clone(),
-                    destination: absent_destination,
-                    diagnostic_trace: None,
-                },
-            ),
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 9,
-                anchor_idx: 2,
-                accept_rendition: true,
-                phase: FsNavigationTargetPhase::Presenting {
-                    demand: crate::app::FsNavigationDisplayDemand::navigation_only(2, vec![1, 2]),
-                    presentation: FsNavigationPresentation::Rendition,
-                },
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::SimilarBookVisit(
+                    crate::app::SimilarBookNavigationIntent {
+                        origin: origin.clone(),
+                        destination: absent_destination,
+                        diagnostic_trace: None,
+                    },
+                ),
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 9,
+                    anchor_idx: 2,
+                    accept_rendition: true,
+                    phase: FsNavigationTargetPhase::Presenting {
+                        demand: crate::app::FsNavigationDisplayDemand::navigation_only(
+                            2,
+                            vec![1, 2],
+                        ),
+                        presentation: FsNavigationPresentation::Rendition,
+                    },
+                }),
+            },
+        )));
         let trace = [1, 2].map(|idx| FsDisplayUnitTracePage {
             occurrence: SpreadPageOccurrence {
                 idx,
@@ -75349,7 +75393,7 @@ mod tests {
 
         let sequence = app
             .fs_holdover_tex
-            .as_mut()
+            .as_deref_mut()
             .and_then(FsHoldover::navigation_sequence_mut)
             .unwrap();
         sequence.purpose =
@@ -75453,7 +75497,7 @@ mod tests {
         assert!(app.begin_similar_book_page_navigation_sequence(&ctx, 0, 1, purpose));
         assert!(matches!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|sequence| (&sequence.purpose, &sequence.target)),
             Some((
@@ -75511,18 +75555,20 @@ mod tests {
         assert!(app.fs_upload_backlog.is_empty());
         assert!(app.final_composite_cache.is_empty());
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 0,
-                accept_rendition: true,
-                phase: navigation_ready(vec![0, 1], FsNavigationPresentation::Rendition),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: true,
+                    phase: navigation_ready(vec![0, 1], FsNavigationPresentation::Rendition),
+                }),
+            },
+        )));
         let decision = page_turn_decision_for_inputs(true, true);
         assert!(decision.defers_non_target_full_resolution_work());
         assert!(app.fs_nav_holdover_for_draw().is_none());
@@ -75607,15 +75653,17 @@ mod tests {
     fn folder_navigation_onto_a_video_does_not_wedge_the_next_navigation() {
         let ctx = egui::Context::default();
         let mut app = app_in_fullscreen_on_a_video(&ctx);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: 4,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: 4,
+                },
             },
-        }));
+        )));
         app.fs_nav_locked_gen = Some(4);
 
         app.poll_fs_nav_lock(&ctx);
@@ -75650,20 +75698,22 @@ mod tests {
         app.items_generation = 24;
         app.fullscreen_idx = None;
         app.fs_nav_locked_gen = Some(23);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: Some(FsDisplayUnitHoldover {
-                pages: vec![navigation_holdover_page(0, old_texture.clone())],
-                singleton_placement:
-                    crate::displayed_image_transform::SingletonSpreadPlacement::Center,
-                layout_projection: FsDisplayUnitLayoutProjection::Canonical,
-            }),
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: 23,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: Some(FsDisplayUnitHoldover {
+                    pages: vec![navigation_holdover_page(0, old_texture.clone())],
+                    singleton_placement:
+                        crate::displayed_image_transform::SingletonSpreadPlacement::Center,
+                    layout_projection: FsDisplayUnitLayoutProjection::Canonical,
+                }),
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: 23,
+                },
             },
-        }));
+        )));
         app.activate_sidecar_restore_modal_for_test(folder);
         assert!(app.defer_sidecar_restore_fullscreen(
             0,
@@ -75676,7 +75726,7 @@ mod tests {
         app.poll_fs_nav_lock(&ctx);
         assert_eq!(app.fs_nav_locked_gen, Some(23));
         assert_eq!(
-            app.fs_holdover_tex.as_ref().unwrap().primary_texture_id(),
+            app.fs_holdover_tex.as_deref().unwrap().primary_texture_id(),
             old_texture.id()
         );
         assert!(app.fs_nav_holdover_for_draw().is_some());
@@ -75690,7 +75740,7 @@ mod tests {
         assert!(!app.fs_nav_deferred_reopen_wait_active());
         assert!(matches!(
             app.fs_holdover_tex
-                .as_ref()
+                .as_deref()
                 .and_then(FsHoldover::navigation_sequence)
                 .map(|sequence| &sequence.target),
             Some(FsNavigationSequenceTarget::Display(_))
@@ -75730,15 +75780,17 @@ mod tests {
         app.items_generation = 8;
         app.fullscreen_idx = None;
         app.fs_nav_locked_gen = Some(7);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: 7,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: 7,
+                },
             },
-        }));
+        )));
         app.activate_sidecar_restore_modal_for_test(folder);
 
         assert!(!app.fs_nav_deferred_reopen_wait_active());
@@ -75758,10 +75810,10 @@ mod tests {
         app.items_generation = 31;
         app.fullscreen_idx = None;
         app.fs_nav_locked_gen = Some(30);
-        app.fs_holdover_tex = Some(FsHoldover::FolderNavigation(
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
             None,
             crate::app::FsFolderNavigationOrigin::Ordinary,
-        ));
+        )));
         app.activate_sidecar_restore_modal_for_test(folder);
         assert!(app.defer_sidecar_restore_fullscreen(
             0,
@@ -75774,7 +75826,7 @@ mod tests {
         app.poll_fs_nav_lock(&ctx);
         assert_eq!(app.fs_nav_locked_gen, Some(30));
         assert!(matches!(
-            app.fs_holdover_tex,
+            app.fs_holdover_tex.as_deref(),
             Some(FsHoldover::FolderNavigation(
                 None,
                 crate::app::FsFolderNavigationOrigin::Ordinary
@@ -75813,7 +75865,7 @@ mod tests {
 
         let target = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| sequence.target.clone());
         if let Some(FsNavigationSequenceTarget::Display(target)) = target {
@@ -75901,7 +75953,7 @@ mod tests {
         assert_eq!(app.fullscreen_idx, Some(3));
         let target = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| sequence.target.clone());
         assert!(matches!(
@@ -75929,7 +75981,7 @@ mod tests {
 
         let target = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .map(|sequence| sequence.target.clone());
         assert!(matches!(
@@ -75972,18 +76024,20 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.items_generation = 11;
         app.fullscreen_idx = Some(0);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: Some(previous),
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 11,
-                anchor_idx: 0,
-                accept_rendition: true,
-                phase: navigation_presenting(vec![0], FsNavigationPresentation::Rendition),
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: Some(previous),
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 11,
+                    anchor_idx: 0,
+                    accept_rendition: true,
+                    phase: navigation_presenting(vec![0], FsNavigationPresentation::Rendition),
+                }),
+            },
+        )));
 
         app.observe_fs_navigation_sequence_presented(&[FsDisplayUnitTracePage {
             occurrence: SpreadPageOccurrence {
@@ -79897,7 +79951,7 @@ mod tests {
             let ctx = egui::Context::default();
             let (rating_tx, rx) = std::sync::mpsc::channel();
             let restore = RatingAdoptionIntent::RestoreOrigin(app.capture_rating_origin().unwrap());
-            app.rating_view_pending = Some(crate::rating_view::RatingViewPending {
+            app.rating_view_pending = Some(Box::new(crate::rating_view::RatingViewPending {
                 stars: 3,
                 sequence: 1,
                 source_generation: app.items_generation,
@@ -79910,7 +79964,7 @@ mod tests {
                 navigation: None,
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 rx,
-            });
+            }));
             if !has_snapshot {
                 app.list_order = None;
             }
@@ -81386,7 +81440,7 @@ mod tests {
                 source_size: [1900, 1300],
             });
             app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
-            app.compare_preparation =
+            *app.compare_preparation =
                 crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                     original: crate::app::CompareOriginalVariant::Absent,
                     current_geometry: crate::app::CompareSourceGeometry {
@@ -84123,7 +84177,7 @@ mod tests {
         let ctx = egui::Context::default();
         let image_rect =
             egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(320.0, 240.0));
-        app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(
+        *app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(
             crate::app::ComparePrepareRequest {
                 current_idx: 7,
                 pinned_source_idx: 2,
@@ -84165,7 +84219,7 @@ mod tests {
         );
 
         app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                 original: crate::app::CompareOriginalVariant::Absent,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84353,7 +84407,7 @@ mod tests {
             pinned_source_idx: 2,
             output: crate::app::ComparePrepareOutput::WipeTextures,
         };
-        app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
+        *app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
         app.compare_view_mode = CompareViewMode::Wipe {
             fraction: 0.25,
             interaction: CompareWipeInteraction::Ready,
@@ -84367,7 +84421,7 @@ mod tests {
             }
         ));
 
-        app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
+        *app.compare_preparation = crate::app::ComparePreparationState::WaitingForSource(request);
         app.compare_view_mode = CompareViewMode::Wipe {
             fraction: 0.25,
             interaction: CompareWipeInteraction::Dragging,
@@ -84399,7 +84453,7 @@ mod tests {
             source_size: [8, 12],
         });
         app.compare_view_mode = crate::app::CompareViewMode::PinnedNormal;
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
                 original: crate::app::CompareOriginalVariant::Absent,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84425,7 +84479,7 @@ mod tests {
             crate::app::CompareViewMode::Off
         ));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::Ready(ref pair) if pair.key == 41
         ));
 
@@ -84435,14 +84489,14 @@ mod tests {
             crate::app::CompareViewMode::PinnedNormal
         ));
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::Ready(ref pair) if pair.key == 41
         ));
 
         app.toggle_compare_pinned_view(&ctx, 7);
         app.invalidate_compare_prepared_for_idx(7);
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::Unprepared
         ));
     }
@@ -84569,7 +84623,7 @@ mod tests {
             },
         }))
         .unwrap();
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Preparing(crate::app::ComparePreparePending {
                 key: 1,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84590,7 +84644,7 @@ mod tests {
         app.poll_compare_prepare_pending(&egui::Context::default());
 
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::WaitingForSource(waiting)
                 if waiting == request
         ));
@@ -84643,7 +84697,7 @@ mod tests {
                 crate::app::FsLoadPurpose::for_page(true),
             ),
         );
-        app.compare_preparation =
+        *app.compare_preparation =
             crate::app::ComparePreparationState::Preparing(crate::app::ComparePreparePending {
                 key: 1,
                 current_geometry: crate::app::CompareSourceGeometry {
@@ -84664,7 +84718,7 @@ mod tests {
         app.poll_compare_prepare_pending(&egui::Context::default());
 
         assert!(matches!(
-            app.compare_preparation,
+            *app.compare_preparation,
             crate::app::ComparePreparationState::WaitingForSource(waiting)
                 if waiting == request
         ));
@@ -91500,7 +91554,7 @@ mod tests {
         app.begin_fs_folder_navigation_sequence(&ctx, 3);
         let sequence = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .expect("the accepted folder target owns its presentation continuation");
         assert!(
@@ -94414,21 +94468,23 @@ mod tests {
                 destination,
                 diagnostic_trace: None,
             });
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: 29,
-                anchor_idx: 2,
-                accept_rendition: true,
-                phase: FsNavigationTargetPhase::Presenting {
-                    demand,
-                    presentation: FsNavigationPresentation::Rendition,
-                },
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: 29,
+                    anchor_idx: 2,
+                    accept_rendition: true,
+                    phase: FsNavigationTargetPhase::Presenting {
+                        demand,
+                        presentation: FsNavigationPresentation::Rendition,
+                    },
+                }),
+            },
+        )));
         let trace = [
             navigation_trace_page(
                 1,
@@ -94587,17 +94643,17 @@ mod tests {
             ],
         )
         .unwrap();
-        app.fs_holdover_tex = Some(page_wait_navigation_sequence(
+        app.fs_holdover_tex = Some(Box::new(page_wait_navigation_sequence(
             std::time::Instant::now(),
             19,
             vec![3],
             FsNavigationTargetPhase::Awaiting { demand },
-        ));
+        )));
 
         assert_eq!(app.fs_page_turn_diagnostic_page_indices(3), vec![3, 0]);
         let sequence = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .expect("navigation sequence stays installed");
         assert_eq!(
@@ -94620,7 +94676,7 @@ mod tests {
             egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
             egui::TextureOptions::LINEAR,
         );
-        app.fs_holdover_tex = Some(FsHoldover::FinalEffectSourceReload(
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::FinalEffectSourceReload(
             crate::app::FinalEffectSourceReloadHoldover {
                 target_idx: 3,
                 previous: FsDisplayUnitHoldover {
@@ -94630,7 +94686,7 @@ mod tests {
                 },
                 started_at: std::time::Instant::now(),
             },
-        ));
+        )));
 
         app.set_final_cover_spread_preference_for_fullscreen(
             &ctx,
@@ -94709,12 +94765,12 @@ mod tests {
             .map(|idx| GridItem::Image(PathBuf::from(format!("c:/book/{idx}.png"))))
             .collect();
         app.items_generation = 9;
-        app.fs_holdover_tex = Some(page_wait_navigation_sequence(
+        app.fs_holdover_tex = Some(Box::new(page_wait_navigation_sequence(
             std::time::Instant::now(),
             9,
             vec![3],
             navigation_awaiting(vec![3]),
-        ));
+        )));
         let demand = crate::app::FsNavigationDisplayDemand::from_presentation(
             3,
             vec![
@@ -94735,7 +94791,7 @@ mod tests {
         assert!(app.rebind_fs_navigation_sequence_to_demand(3, demand.clone()));
         let target = app
             .fs_holdover_tex
-            .as_ref()
+            .as_deref()
             .and_then(FsHoldover::navigation_sequence)
             .and_then(|sequence| match &sequence.target {
                 FsNavigationSequenceTarget::Display(target) => Some(target),
@@ -104981,21 +105037,23 @@ pub(crate) mod page_turn_submission_tests {
         let ctx = egui::Context::default();
         let mut app = ready_app(&ctx, SpreadMode::Single);
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 0,
-                accept_rendition: false,
-                phase: FsNavigationTargetPhase::Presenting {
-                    demand: crate::app::FsNavigationDisplayDemand::navigation_only(0, vec![0]),
-                    presentation: FsNavigationPresentation::Materialized,
-                },
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: false,
+                    phase: FsNavigationTargetPhase::Presenting {
+                        demand: crate::app::FsNavigationDisplayDemand::navigation_only(0, vec![0]),
+                        presentation: FsNavigationPresentation::Materialized,
+                    },
+                }),
+            },
+        )));
         frame(&ctx, |ui, ctx| {
             let (composition, mut sources) = draw_current(&mut app, ui, ctx);
             sources.pages[0].resource =
@@ -105256,24 +105314,26 @@ pub(crate) mod page_turn_submission_tests {
             }
             assert_eq!(app.input_generation.get(&0).copied(), input_epoch);
             app.fs_nav_locked_gen = Some(app.items_generation);
-            app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-                previous: None,
-                chrome: FsNavigationChromeContinuation::None,
-                purpose: FsNavigationPurpose::Ordinary,
-                opened_at: std::time::Instant::now(),
-                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                    items_generation: app.items_generation,
-                    anchor_idx: 0,
-                    accept_rendition: false,
-                    phase: FsNavigationTargetPhase::Presenting {
-                        demand: crate::app::FsNavigationDisplayDemand::navigation_only(
-                            0,
-                            vec![0, 1],
-                        ),
-                        presentation: FsNavigationPresentation::Materialized,
-                    },
-                }),
-            }));
+            app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+                FsNavigationSequence {
+                    previous: None,
+                    chrome: FsNavigationChromeContinuation::None,
+                    purpose: FsNavigationPurpose::Ordinary,
+                    opened_at: std::time::Instant::now(),
+                    target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                        items_generation: app.items_generation,
+                        anchor_idx: 0,
+                        accept_rendition: false,
+                        phase: FsNavigationTargetPhase::Presenting {
+                            demand: crate::app::FsNavigationDisplayDemand::navigation_only(
+                                0,
+                                vec![0, 1],
+                            ),
+                            presentation: FsNavigationPresentation::Materialized,
+                        },
+                    }),
+                },
+            )));
             frame(&ctx, |_, ctx| app.flush_submitted_page_turn_ready(ctx));
             assert_eq!(
                 app.fs_navigation_sequence_blocks_new_target(),
@@ -105425,21 +105485,23 @@ pub(crate) mod page_turn_submission_tests {
         assert!(app.pending_fs_page_turn_ready.is_some());
         app.input_generation.insert(0, 1);
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
-                items_generation: app.items_generation,
-                anchor_idx: 0,
-                accept_rendition: false,
-                phase: FsNavigationTargetPhase::Presenting {
-                    demand: crate::app::FsNavigationDisplayDemand::navigation_only(0, vec![0]),
-                    presentation: FsNavigationPresentation::Materialized,
-                },
-            }),
-        }));
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: false,
+                    phase: FsNavigationTargetPhase::Presenting {
+                        demand: crate::app::FsNavigationDisplayDemand::navigation_only(0, vec![0]),
+                        presentation: FsNavigationPresentation::Materialized,
+                    },
+                }),
+            },
+        )));
         frame(&ctx, |_, ctx| app.flush_submitted_page_turn_ready(ctx));
         assert!(
             app.fs_navigation_sequence_blocks_new_target(),

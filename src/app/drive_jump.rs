@@ -357,14 +357,14 @@ impl App {
             });
         match spawned {
             Ok(_) => {
-                self.drive_jump_pending = Some(DriveJumpPending {
+                self.drive_jump_pending = Some(Box::new(DriveJumpPending {
                     request,
                     navigation,
                     cancel,
                     phase: DriveJumpPhase::Resolving(rx),
                     started_at,
                     perf_seq,
-                });
+                }));
                 // Reuse the existing delayed direct-navigation indicator.
                 ctx.request_repaint_after(Duration::from_millis(500));
             }

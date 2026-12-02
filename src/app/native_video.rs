@@ -2236,7 +2236,7 @@ impl App {
                 continue;
             }
             if result.navigation.is_some() {
-                self.mouse_ring_nav = result.navigation;
+                self.mouse_ring_nav = result.navigation.map(Box::new);
             }
             // Never replay missed ticks as a burst. One frame performs at most one
             // action per button and schedules the next deadline from this observation.
@@ -3550,7 +3550,7 @@ impl App {
             self.video_audio_mode = Some(target_idx);
         }
         self.refresh_fullscreen_video_marker_cache(target_idx);
-        self.native_video_source_swap_pending = Some(NativeVideoSourceSwapPending {
+        self.native_video_source_swap_pending = Some(Box::new(NativeVideoSourceSwapPending {
             from_idx,
             target_idx,
             target_path,
@@ -3566,7 +3566,7 @@ impl App {
             cursor_state: self.fullscreen_cursor_state(),
             parked_live_window_id,
             audio_mode_after_swap: keep_audio_mode,
-        });
+        }));
         crate::logger::log(format!(
             "[native-video] defer source swap: reason={reason} from_idx={from_idx} -> target_idx={target_idx} parked_live_window_id={parked_live_window_id:?}"
         ));
@@ -4121,7 +4121,7 @@ impl App {
             parked_live_window_id,
             audio_mode_after_swap,
             ..
-        } = pending;
+        } = *pending;
 
         let source_epoch = self.next_native_video_source_epoch();
         let started_at = std::time::Instant::now();
@@ -5273,13 +5273,14 @@ impl App {
         if in_window {
             self.still_fullscreen_viewport_enter_suppress_until = None;
         } else {
-            if self.fs_holdover_tex.as_ref().is_none_or(|holdover| {
+            if self.fs_holdover_tex.as_deref().is_none_or(|holdover| {
                 !holdover.continues_viewer_during_content_teardown()
                     && holdover.navigation_sequence().is_none()
             }) && let Some(fs_idx) = self.fullscreen_idx
                 && let Some(unit) = self.capture_fs_display_unit(fs_idx)
             {
-                self.fs_holdover_tex = Some(crate::app::FsHoldover::PresentationSwitch(unit));
+                self.fs_holdover_tex =
+                    Some(Box::new(crate::app::FsHoldover::PresentationSwitch(unit)));
             }
             self.still_fullscreen_viewport_enter_suppress_until =
                 Some(now + std::time::Duration::from_millis(260));
@@ -13609,23 +13610,27 @@ impl App {
             // keystroke として届くケース (mouse driver や AutoHotkey が変換する経路)、または
             // 上で WM_APPCOMMAND を合成 KeyDown に変換した経路。マウス戻る/進む設定を通す。
             0xA6 => {
-                self.mouse_ring_nav = self.apply_mouse_back_forward_button_with_repeat(
-                    ctx,
-                    false,
-                    crate::app::ActionSurface::Viewer,
-                    "native-video-key",
-                    key.repeat,
-                );
+                self.mouse_ring_nav = self
+                    .apply_mouse_back_forward_button_with_repeat(
+                        ctx,
+                        false,
+                        crate::app::ActionSurface::Viewer,
+                        "native-video-key",
+                        key.repeat,
+                    )
+                    .map(Box::new);
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseBack)
             }
             0xA7 => {
-                self.mouse_ring_nav = self.apply_mouse_back_forward_button_with_repeat(
-                    ctx,
-                    true,
-                    crate::app::ActionSurface::Viewer,
-                    "native-video-key",
-                    key.repeat,
-                );
+                self.mouse_ring_nav = self
+                    .apply_mouse_back_forward_button_with_repeat(
+                        ctx,
+                        true,
+                        crate::app::ActionSurface::Viewer,
+                        "native-video-key",
+                        key.repeat,
+                    )
+                    .map(Box::new);
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseForward)
             }
             _ if resolved_action == Some(KeyAction::VideoPrevFile) => {
@@ -16674,7 +16679,7 @@ impl App {
                 crate::app::ActionSurface::Viewer,
                 "native-video-mouse",
             );
-            self.mouse_ring_nav = result.navigation;
+            self.mouse_ring_nav = result.navigation.map(Box::new);
             if let Some(action) = result.dispatched_action
                 && crate::app::gamepad_input::video_seek_ring_action(&action).is_some()
             {
@@ -16732,12 +16737,14 @@ impl App {
             let click_like = moved_sq <= threshold.saturating_mul(threshold)
                 && start.at.elapsed() <= std::time::Duration::from_millis(500);
             if click_like {
-                self.mouse_ring_nav = self.apply_mouse_button(
-                    ctx,
-                    crate::ring_shortcut::MouseButtonSlot::Middle,
-                    crate::app::ActionSurface::Viewer,
-                    "native-video-middle-mouse",
-                );
+                self.mouse_ring_nav = self
+                    .apply_mouse_button(
+                        ctx,
+                        crate::ring_shortcut::MouseButtonSlot::Middle,
+                        crate::app::ActionSurface::Viewer,
+                        "native-video-middle-mouse",
+                    )
+                    .map(Box::new);
                 ctx.request_repaint();
             }
             return;

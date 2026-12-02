@@ -1,3 +1,13 @@
+§1.976 は従来の `content_category_filter_toolbar_{light,dark,narrow_light,narrow_dark}` 4 PNG を削除し、
+開いたプルダウンの `content_category_filter_menu_light` / `content_category_filter_menu_dark` (340×280) へ置き換える。
+製品と同じメニュー・checkbox・popup 幅・wheel helper に固定の 5 件数を渡す。App・実ファイル・worker は使わない。
+設計担当が新しい PNG 2 枚を生成・目視済み。lib 339 件、UI スナップショット全 281 件、図の生成は
+すべて成功した (`c6792de67`、利用者からの実行結果の報告)。
+マニュアルは同じ fixture の開いたプルダウンを明暗左右に並べた `fig-ai-tag-content-category.webp` を生成・目視済み。
+狭幅専用 WebP は生成・参照・画像ファイルを撤去済み。操作・強制表示・無効・上部からの撤去は lib の headless 検査で扱う。
+バー非表示設定からの一時表示・解除後の非表示復帰、本内部での無効表示を実バーで検査する追補では、既存画像の fixture は変えていない。
+この追補のテストは実装担当では未実行で、上記の成功結果は追補前の証拠として保持する。
+
 §1.946 の小窓タグメニュー修正は integration の `ui_snapshot::auto_tag_view_menu_small_window` に
 `auto_tag_view_menu_small_light/dark` と `auto_tag_view_menu_small_scrolled_light/dark` の4枚を追加する。
 1093×614で製品と共通のpopup rendererにピン留め40件・ほか各20件を渡し、区画内を2〜4列で描き、実wheelで末尾まで動かす。
@@ -43,8 +53,8 @@ PNG は未生成・未目視・未比較。設計担当が共有 runner で生�
 
 §1.964 のマニュアル画像は `tests/manual_figures/mod.rs` に置き、`ui_snapshot::manual_figures` から読み込む。
 `generate_ai_tag_manual_figures` は ignored テストで、通常比較や `UPDATE_SNAPSHOTS` の対象にはしない。
-新しい一般語の fixture と本体の純粋な描画部品を使い、1.5 pixels_per_point・品質90で WebP 6枚を
-`htdocs/mimageviewer/manual/images/fig-ai-tag-*.webp` へ出力する。既存 fixture と PNG は変更しない。
+新しい一般語の fixture と本体の純粋な描画部品を使い、1.5 pixels_per_point・品質90で WebP 5枚を
+`htdocs/mimageviewer/manual/images/fig-ai-tag-*.webp` へ出力する (§1.976 で区分の狭幅専用を撤去)。区分の fixture と PNG 定義は新しいプルダウンへ置き換える。
 UI を変えたら作り直して目で確かめる。コマンド、画像内の全文字列、掲載先は
 [§1.964 確認表](ai-tag-manual-figures-964.md) を参照。
 

@@ -1571,6 +1571,17 @@ local/fallback のときだけ同じ受付時の ONNX を読む。詳しくは [
 許容量の編集はカラー化と共通の部品を使い、変更・dragging を既存の補正編集経路へ渡す。
 `MangaSetup` は取得画面のownerだけを保持し、選択を保留・再実行しない。リモートは表示専用で、値の編集では保存値を保持する。
 
+§1.977: `AdjustParams.manga_levels_strength: u8` は濃淡の自動補正（0〜100%、既定100）。
+許容量と異なりMono/Allの両方で有効。欠けた保存値は100、読み込みは上限100へ丸め、保存時は既定を省略する。
+重ね方なし・未知値の強さは休眠し、保存・比較・出力用paramsでは既定へ正規化する。既存の補正JSONを読み替えるためDBの作り直しは不要。
+`ai_settings_eq` と最終段だけの変更の判定、`AdjustmentParameterEdit`、共通ハッシュ、prepared editの採用照合、
+保持AI/PDF、実体化指紋、Remoteのnative/合成/完了照合とsupersessionまで同じ実効値を使う。
+App・本・Remoteの確定paramsから `FinalAiExecutionRequest` に渡し、`execute_selected_final_ai` の読込済み白黒漫画モデルへ渡す直前、
+背景合成・デノイズ後に1回だけ補正する。0はRGBを維持し、1以上は輝度を強さで混ぜてR=G=Bにする（範囲16未満でも灰色化）。
+カラー化と基準点の計算を共有し、標本は元画像の透明度16以上だけ。カラー化の計算・出力、モデルの判定位置と失敗/取消の規則は変えない。
+UIの変更・draggingは既存の保存/Undo経路に渡す。Remoteはpublic wireに追加せず、PC側の設定へ公開項目の差分を重ねて強さを保持する。
+詳細と実装・未実施の検証は [MangaJaNai設計 §13](mangajanai-925-plan.md#13-白黒漫画モデルの濃淡の自動補正-19772026-12-03-設計v5120-向け)。
+
 `src/ai/` 以下:
 
 | ファイル | 役割 |

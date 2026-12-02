@@ -228,7 +228,7 @@
     <h2>はじめに知っておきたいこと</h2>
     <ul class="pink-list">
       <li><strong>動作環境は Windows 11</strong> です。</li>
-      <li><strong>画像ビューアと漫画ビューアを兼ねるため、デフォルトは単ページ表示</strong>です。フルスクリーン中に <kbd>1</kbd>〜<kbd>5</kbd> キーで単ページ・見開き・表紙あり見開きを切り替えられます。最初から見開きで開きたい場合は、設定画面でデフォルトを変更できます。</li>
+      <li><strong>ページ構成の既定は単ページ表示</strong>です。フルスクリーン中に <kbd>1</kbd>〜<kbd>5</kbd> キーで単ページ・見開き・表紙あり見開きを切り替えられます。最初から見開きで開きたい場合は、設定画面でデフォルトを変更できます。</li>
       <li><strong>mImageViewer はサムネイル一覧が基本のビューです。</strong>中央の一覧でフォルダ・ZIP・PDF・画像・動画を見渡して開く設計です。よく見る場所は「お気に入り」に登録し、フォルダ階層を見たいときだけ左側ツリーを表示する使い方がおすすめです。</li>
       <li><strong>左側のフォルダツリーは初期状態では表示しません。</strong>フォルダツリーで移動したい場合は、ツールバーの <strong>ツリー</strong> ボタン（または <kbd>F</kbd>）で左側に表示できます。</li>
       <li><strong>フォルダにも表紙のようなサムネイルを出せます。</strong>フォルダ・ZIP・PDF の代表サムネイルは自動で選ばれますが、好きな画像やページを <kbd>P</kbd> キーやフォルダバーのピンで固定できます。フォルダを表紙つきの本棚のように整理する使い方を想定しています。</li>
@@ -333,10 +333,10 @@
 
   <section>
     <h2>おすすめの初期設定</h2>
-    <p>最初に一度だけ設定しておけば、以降の本すべてに適用されます。</p>
+    <p>一度設定すると共通の初期設定として使われます（本ごとに保存したページ構成などがあれば、そちらが優先されます）。</p>
     <ul class="steps">
       <li><strong>見開き（右→左）を既定にする</strong> ―― 「環境設定 → 表示 → 閲覧表示」の <strong>デフォルトのページ構成</strong> を <strong>見開き 右→左</strong> に設定します。</li>
-      <li><strong>開いたらすぐ読書を始める</strong> ―― 「環境設定 → 全体設定」の「ZIP/PDF/対応アーカイブ」で <strong>開いたとき、ページをフルスクリーン表示</strong> を選びます。</li>
+      <li><strong>開いたらすぐ読書を始める</strong> ―― 「環境設定 → 全体設定」の「本の表示モード」で <strong>開いたとき、ページを表示</strong> を選びます。</li>
       <li><strong>RAR / 7z / LZH の扱いを選ぶ</strong> ―― 「環境設定 → パフォーマンス → キャッシュ」の「RAR / 7z / LZH の処理」で、確認あり・確認なし変換・無視 から選べます。</li>
     </ul>
   </section>
@@ -349,7 +349,7 @@
       <li><strong>途中でページの組がずれたとき</strong>：<kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>Ctrl</kbd>+<kbd>→</kbd>（1 ページずらし）</li>
       <li><strong>読み方向の切り替え</strong>（右→左 ⇄ 左→右）：<kbd>7</kbd></li>
       <li><strong>表示の流れ</strong>（ページ単位／縦連結／横連結スクロール）：<kbd>6</kbd></li>
-      <li><strong>表示倍率</strong>（ページ全体／横幅／縦幅／100%原寸）：<kbd>0</kbd></li>
+      <li><strong>表示倍率</strong>（ページ全体／横幅／縦幅／100%原寸／指定サイズ）：<kbd>0</kbd></li>
       <li><strong>部分拡大ズーム</strong>：<kbd>Z</kbd>（押している間に拡大範囲を指定＋ホイールで倍率、離すと拡大、もう一度 <kbd>Z</kbd> で戻る。マウスを動かすと拡大位置を移動）</li>
       <li><strong>ページ送り</strong>：画像の左右クリック／<kbd>←</kbd> <kbd>→</kbd>／マウスホイール（右→左ではクリックの向きも反転します）</li>
       <li><strong>フルスクリーンの切替</strong>：<kbd>F11</kbd>、<strong>終了</strong>：<kbd>Esc</kbd></li>
@@ -399,6 +399,7 @@
       <a href="migrate-honeyview.html">Honeyview からの移行</a>
       <a href="migrate-massigra.html">MassiGra からの移行</a>
       <a href="migrate-photos.html">Windows フォトからの移行</a>
+      <a href="migrate-quickviewer.html">QuickViewer からの移行</a>
       <a href="guide-ai-images.html">AI 生成画像を整理・検索する</a>
       <a href="guide-remote.html">外出先のスマホから見る</a>
       <a href="guide-fast-browsing.html">大量の画像を軽く見られる画像ビューア</a>

@@ -233,6 +233,55 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
   以前は §1.680 (修正を重ねたブランチで関連 filter だけでは退行を見逃した) を受けて、取り込み前に
   ブランチごとに全件を流していた。その役割は②が担う。
 
+### ②をサブ PC で流す (§1.963、2026-12-02)
+
+②の全件は、ビルドだけをメイン PC で行い、テストの実行をサブ PC (またはサブ PC2) に回せる。
+メイン PC の全件ロック (約 17 分) が空く。サブ PC で 1 回試した結果は、実行 1,386 秒 (メイン PC の約 1.36 倍)、
+受け渡し約 1 分 (§1.963)。サブ PC には cargo-nextest もビルドの道具も入れない (キットの `cargo-nextest.exe` を使う)。
+
+1. **メイン PC (統括)**: master の作業場所 (`C:\home\mimageviewer`) で、run-heavy 経由でキットを作る。
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\mikag\AppData\Local\miv-locks\run-heavy.ps1 -Owner "<who>/subpc-pack" -WorkDir C:\home\mimageviewer -Command ".\scripts\subpc-test-pack.ps1"
+   ```
+   `C:\home\mimageviewer-subpc\nextest-kit\` に、テストの archive (`miv-lib-tests.tar.zst`、約 400 MB)・
+   git 管理のファイル一式 (`source.zip`、約 600 MB)・gitignore の実行時ファイル (`vendor.zip`、vendor の
+   DLL・モデル・RAW の見本・偽の VLM ワーカー。中身が変わったときだけ作り直す)・`cargo-nextest.exe`・
+   `subpc-test-run.ps1`・`manifest.json` (commit・ハッシュ・filter・置き場所) ができる。
+   未コミットの変更があると止まる (`-AllowDirty` で続ける)。`test-lib-full.ps1` と同じく、最初に viewer context の
+   静的監査 (`viewer_context_audit`) を流し、落ちたらキットを作らない (ビルドの道具が要るのでメイン PC で行う)。
+2. **サブ PC (サブ PC の Claude への依頼)**: キットの `subpc-test-run.ps1` を `C:\miv-subpc-test\` へ写し、順に流す。
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\subpc-test-run.ps1 -Step fetch
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\nextest-kit\subpc-test-run.ps1 -Step check
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\nextest-kit\subpc-test-run.ps1 -Step sync
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\nextest-kit\subpc-test-run.ps1 -Step start
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\miv-subpc-test\nextest-kit\subpc-test-run.ps1 -Step status
+   ```
+   - `fetch` は `\\tsclient` からキットを写し、manifest のハッシュと照合する。`check` は空き容量・VC ランタイム・
+     夜間試験 (Windows Sandbox) が動いていないこと・置き場所が他のものでないことを確かめ、駄目なら `STOP` で止まる。
+   - `sync` は、ビルドしたときと同じ絶対パス (manifest の `workspace_root`、ふつうは `C:\home\mimageviewer`) に
+     ファイルを置く。テストの実行ファイルに `env!("CARGO_MANIFEST_DIR")` が埋め込まれているため、別の場所では動かない。
+     source は `robocopy /MIR` で git 管理のファイルと同じにし (`target\` と vendor は残す)、vendor は変わったときだけ置き直す。
+     この場所に、このスクリプトが作ったのでないフォルダがあれば止まる。置き場所・その親・その中に junction や
+     シンボリックリンクがあっても、何も変えずに止まる (`/MIR` が外のフォルダを消さないように)。
+   - `start` はテストを別のプロセスとして裏で始めてすぐ戻る (Claude のツールの時間の上限に掛からない)。
+     `status` は進み具合 (`(12345/22742)` の数) と、それまでの失敗を出す。終わると要約を出す。
+   - 結果 (`summary.json`・`failed-tests.txt`・`junit.xml`・`nextest.log`) は
+     `\\tsclient\C\home\mimageviewer-subpc\nextest-kit-results\<日時>-<commit>-<PC 名>\` に写る。
+3. **読み方**: `summary.json` の `commit` が流したかった master の commit であること、`ok` が `true` であることを見る
+   (`ok` は nextest の終了コードが 0、今回の junit があり、1 件以上が実行され、失敗が 0 のときだけ真。前回の junit は実行前に消す)。
+   これは `test-lib-full` の成功の記録 (receipt) にはならない (環境が違う)。リリース前の③はメイン PC で流す。
+
+- 外しているテスト: `agent_ipc::tests::stdio_exe_uses_real_core_fixture_handlers` (`env!("CARGO")` で
+  `cargo build` を流すので、ビルドの道具の無い PC では動かない)。`subpc-test-pack.ps1` の `-ExcludeTests` が正本。
+- テストが前提にする外部のもの (2026-12-02 に洗い出し): Everything・ExifTool・WebView2 が無くても落ちるテストは無い。
+  python (PDFium の notices のテスト)・GPU のアダプタ・Meiryo のフォントは要る。サブ PC はどれもある。
+- 夜間試験や実機確認とぶつけない: `check` は Windows Sandbox が動いていれば止まる。実機確認の依頼と同じ時間に
+  流さない (テストが一瞬窓を出すことがある)。
+- 1 回目の試し (2026-12-02) で環境によって落ちた 3 件のうち 2 件 (スレッド数を描くスナップショット、PATH の ffmpeg を
+  使う歌詞のテスト) は §1.973 でテストの側を直した。残りの 1 件 (`multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint`、
+  park の直後に読み込みが残る) は原因が未確定で、失敗の表示に診断を足しただけ。サブ PC で落ちたら、その表示を §1.973 に記録する。
+
 ## 軽量化している範囲
 
 ### nextest と成功台帳

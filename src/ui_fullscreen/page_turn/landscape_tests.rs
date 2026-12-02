@@ -307,7 +307,7 @@ fn page_turn_duration_preferences_change_cancels_through_existing_flat_completio
         PresentationState::Turning { offer, .. } => offer.submission.clone(),
         _ => panic!("active leaf"),
     };
-    let mut edited = app.settings.clone();
+    let mut edited = (*app.settings).clone();
     edited.page_turn_animation_duration_ms += 100;
     app.install_preferences_settings(edited);
     assert_eq!(tracker.status(), SubmissionStatus::Cancelled);

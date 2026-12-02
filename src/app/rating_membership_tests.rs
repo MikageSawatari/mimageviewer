@@ -467,7 +467,7 @@ fn install_restore_request(
     app: &mut App,
 ) -> std::sync::mpsc::Sender<Result<crate::rating_view::RatingViewBuildResult, String>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    app.rating_view_pending = Some(crate::rating_view::RatingViewPending {
+    app.rating_view_pending = Some(Box::new(crate::rating_view::RatingViewPending {
         stars: 3,
         sequence: 1,
         source_generation: app.items_generation,
@@ -480,7 +480,7 @@ fn install_restore_request(
         navigation: None,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         rx,
-    });
+    }));
     tx
 }
 
@@ -885,12 +885,12 @@ fn rating_edit_boundary_commits_adjustment_drag_before_outgoing_slot_is_reused()
     let mut after = crate::adjustment::AdjustParams::default();
     after.brightness = 27.0;
     app.adjustment_page_params.insert(0, after.clone());
-    app.adjustment_drag_session = Some(AdjustmentDragSession {
+    app.adjustment_drag_session = Some(Box::new(AdjustmentDragSession {
         fs_idx: 0,
         owner: app.capture_page_edit_owner(0).unwrap(),
         draft: Some(after.clone()),
         before: None,
-    });
+    }));
     app.adjustment_dragging = true;
     app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
 
@@ -945,12 +945,12 @@ fn rating_poll_rejects_prepared_slots_when_finishing_old_page_edit_changes_read_
     let mut after = crate::adjustment::AdjustParams::default();
     after.brightness = 31.0;
     app.adjustment_page_params.insert(0, after.clone());
-    app.adjustment_drag_session = Some(AdjustmentDragSession {
+    app.adjustment_drag_session = Some(Box::new(AdjustmentDragSession {
         fs_idx: 0,
         owner: app.capture_page_edit_owner(0).unwrap(),
         draft: Some(after.clone()),
         before: None,
-    });
+    }));
     assert!(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(prepared_stamp));
     sender.send(Ok(result)).unwrap();
 
@@ -1095,7 +1095,7 @@ fn controlled_rating_request(
     }
     app.rating_view_request_sequence = app.rating_view_request_sequence.wrapping_add(1);
     let (sender, rx) = std::sync::mpsc::channel();
-    app.rating_view_pending = Some(crate::rating_view::RatingViewPending {
+    app.rating_view_pending = Some(Box::new(crate::rating_view::RatingViewPending {
         stars: app.rating_view_stars,
         sequence: app.rating_view_request_sequence,
         source_generation: app.items_generation,
@@ -1108,7 +1108,7 @@ fn controlled_rating_request(
         navigation: None,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         rx,
-    });
+    }));
     sender
 }
 
@@ -1751,7 +1751,7 @@ fn rating_ring_poll_adopts_new_candidates_while_preview_and_live_sort_remain_own
                 .dirty_rows
                 .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
         }
-        app.ring_picker = Some(picker.clone());
+        app.ring_picker = Some(Box::new(picker.clone()));
         if preview {
             app.preview_picker_item_rating(&picker, 0);
         }
@@ -1883,7 +1883,7 @@ fn rating_ring_recipe_and_ready_tokens_stay_with_owner_across_sibling_publicatio
     picker
         .dirty_rows
         .push(crate::ring_shortcut::RingPickerRowId::ItemRating);
-    app.ring_picker = Some(picker.clone());
+    app.ring_picker = Some(Box::new(picker.clone()));
     app.preview_picker_item_rating(&picker, 0);
     let main_recipe = app.rating_preview_recipe();
     let sender = controlled_rating_request(&mut app, RatingAdoptionIntent::Reconcile);
@@ -2387,7 +2387,7 @@ fn rating_deferred_warm_pdf_verification_keeps_chosen_endpoint_after_close_or_re
             None,
         );
         app.pdf_placeholder_count = Some(2);
-        app.pdf_enumerate_pending = Some((
+        app.pdf_enumerate_pending = Some(Box::new((
             pdf.clone(),
             None,
             crate::pdf_loader::completed_enumerate_result_handle(
@@ -2410,7 +2410,7 @@ fn rating_deferred_warm_pdf_verification_keeps_chosen_endpoint_after_close_or_re
                 placeholder_count: 2,
             },
             crate::pdf_loader::LeasedEpubPath::try_new(pdf.clone()).unwrap(),
-        ));
+        )));
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
             viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: HistoryTrigger::UserChosen,

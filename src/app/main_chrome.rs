@@ -351,7 +351,7 @@ mod tests {
         env.current_folder = None;
         env.settings.folder_tree_pane_visible = true;
         // This fixture owns click/resize routing, not completion of filesystem I/O.
-        env.folder_pane = crate::folder_pane::FolderPaneState::test_tree(&destination, vec![]);
+        *env.folder_pane = crate::folder_pane::FolderPaneState::test_tree(&destination, vec![]);
         let label = crate::folder_pane::folder_label(&destination);
         let app = Rc::new(RefCell::new(env));
         let render = Rc::clone(&app);
@@ -557,7 +557,7 @@ mod tests {
             }
         }
         app.settings.folder_tree_pane_visible = true;
-        app.folder_pane =
+        *app.folder_pane =
             crate::folder_pane::FolderPaneState::test_tree(&root, vec![origin, target.clone()]);
         app.folder_pane
             .test_seed_listing(&target, vec![child], false);

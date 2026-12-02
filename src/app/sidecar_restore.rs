@@ -1285,7 +1285,7 @@ impl App {
     #[cfg(test)]
     pub(crate) fn activate_sidecar_restore_modal_for_test(&mut self, folder: PathBuf) {
         let target_context = self.sidecar_restore_projected_context();
-        self.sidecar_restore = Some(SidecarRestoreState {
+        self.sidecar_restore = Some(Box::new(SidecarRestoreState {
             checking_relay: None,
             common: Common {
                 modal_observation: SidecarModalObservation::default(),
@@ -1313,7 +1313,7 @@ impl App {
                 effects: RestoreEffects::default(),
             },
             phase: Phase::Resuming,
-        });
+        }));
     }
 
     #[cfg(test)]
@@ -1324,7 +1324,7 @@ impl App {
         let target_context = self.sidecar_restore_projected_context();
         let (tx, rx) = mpsc::channel();
         let started_at = std::time::Instant::now();
-        self.sidecar_restore = Some(SidecarRestoreState {
+        self.sidecar_restore = Some(Box::new(SidecarRestoreState {
             checking_relay: None,
             common: Common {
                 modal_observation: SidecarModalObservation::default(),
@@ -1372,7 +1372,7 @@ impl App {
                 effects: RestoreEffects::default(),
             },
             phase: Phase::Resuming,
-        });
+        }));
         rx
     }
 
@@ -1840,9 +1840,13 @@ impl App {
             .as_deref()
             .is_some_and(|source| crate::folder_tree::path_eq(source, &continuation.source_path))
         {
-            if self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
-                crate::folder_tree::path_eq(&pending.0, &continuation.source_path)
-            }) {
+            if self
+                .pdf_enumerate_pending
+                .as_deref()
+                .is_some_and(|pending| {
+                    crate::folder_tree::path_eq(&pending.0, &continuation.source_path)
+                })
+            {
                 self.pdf_enumerate_pending = None;
             }
             if self.zip_enumerate_pending.as_ref().is_some_and(|pending| {
@@ -2014,7 +2018,7 @@ impl App {
         let request_id = self.next_sidecar_restore_request_id();
         let started_at = continuation.restore_started_at;
         let book_restore = self.begin_book_shift_restore(request_id);
-        self.sidecar_restore = Some(SidecarRestoreState {
+        self.sidecar_restore = Some(Box::new(SidecarRestoreState {
             #[cfg(test)]
             checking_relay: None,
             common: Common {
@@ -2048,7 +2052,7 @@ impl App {
                     PageIndexContinuation::ResumeDisplay
                 },
             }),
-        });
+        }));
         #[cfg(windows)]
         {
             let discarded = self.activation_open_path_rx.try_iter().count();
@@ -2205,7 +2209,7 @@ impl App {
         } else {
             None
         };
-        self.sidecar_restore = Some(SidecarRestoreState {
+        self.sidecar_restore = Some(Box::new(SidecarRestoreState {
             #[cfg(test)]
             checking_relay: None,
             common: Common {
@@ -2238,7 +2242,7 @@ impl App {
                 rx,
                 next: PageIndexContinuation::PrepareOnly(publication),
             }),
-        });
+        }));
         if let Some(ctx) = self.edit_preview_repaint_ctx.clone() {
             self.sanitize_input_for_started_sidecar_restore(&ctx);
             ctx.request_repaint();
@@ -2738,13 +2742,15 @@ impl App {
                         "読書位置の準備に失敗しました。一覧を再読み込みしてください".into(),
                     );
                     state.common.discard_target();
-                    if self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
-                        state
-                            .common
-                            .source_path
-                            .as_deref()
-                            .is_some_and(|source| crate::folder_tree::path_eq(&pending.0, source))
-                    }) {
+                    if self
+                        .pdf_enumerate_pending
+                        .as_deref()
+                        .is_some_and(|pending| {
+                            state.common.source_path.as_deref().is_some_and(|source| {
+                                crate::folder_tree::path_eq(&pending.0, source)
+                            })
+                        })
+                    {
                         self.pdf_enumerate_pending = None;
                     }
                     if self.zip_enumerate_pending.as_ref().is_some_and(|pending| {
@@ -3349,7 +3355,7 @@ impl App {
     fn poll_discarded_sidecar_restore(
         &mut self,
         ctx: &egui::Context,
-        mut state: SidecarRestoreState,
+        mut state: Box<SidecarRestoreState>,
     ) {
         let phase = std::mem::replace(&mut state.phase, Phase::Resuming);
         let terminal = match phase {
@@ -5077,7 +5083,7 @@ mod tests {
                     owner.capture_fs_nav_holdover(0);
                     assert!(owner.fs_nav_is_locked());
                     if warm_pdf {
-                        owner.pdf_enumerate_pending = Some((
+                        owner.pdf_enumerate_pending = Some(Box::new((
                             folder.clone(),
                             None,
                             crate::pdf_loader::completed_enumerate_result_handle(
@@ -5098,7 +5104,7 @@ mod tests {
                                 placeholder_count: 1,
                             },
                             crate::pdf_loader::LeasedEpubPath::try_new(folder.clone()).unwrap(),
-                        ));
+                        )));
                     }
                     (cancel, previous)
                 })
@@ -5680,7 +5686,7 @@ mod tests {
     fn restore_modal_and_semantic_gate_belong_only_to_the_target_context() {
         let mut app = crate::app::setup_app_for_test();
         let folder = app.tmp.path().join("book");
-        app.sidecar_restore = Some(discarded_restore_state(folder.clone()));
+        app.sidecar_restore = Some(Box::new(discarded_restore_state(folder.clone())));
         assert!(
             !app.sidecar_restore_blocks_projected_context(),
             "a sibling projection must not inherit the target modal"
@@ -5725,7 +5731,7 @@ mod tests {
         let _sibling = app.build_window_context_for_test(702, |_viewer| {});
         let mut state = discarded_restore_state(app.tmp.path().join("book"));
         state.common.target_context = target;
-        app.sidecar_restore = Some(state);
+        app.sidecar_restore = Some(Box::new(state));
 
         assert!(app.sidecar_restore_blocks_window(701));
         assert!(!app.sidecar_restore_blocks_window(702));
@@ -6253,14 +6259,16 @@ mod tests {
                 scroll_offset_y: 125.0,
             },
         });
-        app.bookmark_open_pending = Some(crate::bookmark_browser::PendingBookmarkOpen::Media(
-            crate::bookmark_browser::PendingMediaOpen {
-                request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
-                path: media.clone(),
-                pts_secs: 42.0,
-                started_at: std::time::Instant::now(),
-                last_wait: None,
-            },
+        app.bookmark_open_pending = Some(Box::new(
+            crate::bookmark_browser::PendingBookmarkOpen::Media(
+                crate::bookmark_browser::PendingMediaOpen {
+                    request_id: crate::bookmark_browser::BookmarkOpenRequestId(1),
+                    path: media.clone(),
+                    pts_secs: 42.0,
+                    started_at: std::time::Instant::now(),
+                    last_wait: None,
+                },
+            ),
         ));
         let main_rows = app.items.clone();
         let main_generation = app.items_generation;
@@ -6475,7 +6483,7 @@ mod tests {
     fn active_restore_consumes_invalid_and_sibling_fullscreen_requests() {
         let mut app = crate::app::setup_app_for_test();
         let folder = app.tmp.path().join("book");
-        app.sidecar_restore = Some(discarded_restore_state(folder.clone()));
+        app.sidecar_restore = Some(Box::new(discarded_restore_state(folder.clone())));
 
         assert!(app.defer_sidecar_restore_fullscreen(
             usize::MAX,
@@ -6540,7 +6548,7 @@ mod tests {
             handle: Some(handle),
             terminal: None,
         });
-        app.sidecar_restore = Some(state);
+        app.sidecar_restore = Some(Box::new(state));
 
         app.resolve_sidecar_restore_for_exit();
 
@@ -6816,7 +6824,7 @@ mod tests {
         app.thumbnails = vec![ThumbnailState::Pending];
         let queue: Arc<NotifyQueue> = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
         app.reload_queue = Some(Arc::clone(&queue));
-        app.sidecar_restore = Some(discarded_restore_state(folder));
+        app.sidecar_restore = Some(Box::new(discarded_restore_state(folder)));
 
         app.enqueue_priority_thumbnail(0);
 
@@ -6866,7 +6874,7 @@ mod tests {
         );
         app.sidecars.insert(folder.clone(), sidecar);
         app.page_edit_tool_had_canvas = true;
-        app.sidecar_restore = Some(discarded_restore_state(folder.clone()));
+        app.sidecar_restore = Some(Box::new(discarded_restore_state(folder.clone())));
 
         app.flush_periodic_sidecars();
         app.flush_sidecars_when_page_edit_ends();

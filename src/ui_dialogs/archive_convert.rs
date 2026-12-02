@@ -2328,7 +2328,7 @@ mod tests {
         let before = app.settings.startup_list_restore.clone();
         let cached = PathBuf::from("C:/cache/converted.zip");
         let (_tx, rx) = mpsc::channel();
-        app.zip_enumerate_pending = Some(crate::app::ZipEnumeratePending {
+        app.zip_enumerate_pending = Some(Box::new(crate::app::ZipEnumeratePending {
             zip_path: cached.clone(),
             presentation: crate::app::ZipEnumerationPresentation::Existing(
                 crate::app::StartupListIntent::InternalInstall,
@@ -2336,7 +2336,7 @@ mod tests {
             input_seq: 7,
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
-        });
+        }));
         let intent = crate::app::StartupListIntent::RestoreList {
             target: crate::settings::StartupListTarget::PhysicalList {
                 logical_path: PathBuf::from("C:/books/source.rar"),

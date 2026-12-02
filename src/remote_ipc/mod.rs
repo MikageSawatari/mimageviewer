@@ -853,6 +853,7 @@ mod adjustment_value_tests {
         let base = crate::adjustment::AdjustParams {
             manga_upscale: Some("future:8x".to_owned()),
             manga_mono_tolerance: 28,
+            manga_levels_strength: 45,
             upscale_model: Some("auto".to_owned()),
             denoise_model: Some("denoise_realplksr".to_owned()),
             post_filter: crate::adjustment::PostFilter::CrtFull,
@@ -886,6 +887,7 @@ mod adjustment_value_tests {
         let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
         assert_eq!(applied.manga_upscale.as_deref(), Some("future:8x"));
         assert_eq!(applied.manga_mono_tolerance, 28);
+        assert_eq!(applied.manga_levels_strength, 45);
 
         assert_eq!(
             applied.upscale_model,
@@ -919,6 +921,31 @@ mod adjustment_value_tests {
         for invalid in [0, 65, 255] {
             values.colorize.mono_tolerance = invalid;
             assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        }
+    }
+
+    #[test]
+    fn mangajanai_remote_levels_save_clamps_and_web_roundtrip_preserves_hidden_strength() {
+        for overlay in [None, Some("future:8x"), Some("all:2x"), Some("mono:2x")] {
+            for (input, expected) in [(0, 0), (1, 1), (50, 50), (100, 100), (255, 100)] {
+                let base: crate::adjustment::AdjustParams =
+                    serde_json::from_value(serde_json::json!({
+                        "manga_upscale": overlay,
+                        "manga_levels_strength": input,
+                    }))
+                    .unwrap();
+                let mut wire = serde_json::to_value(remote_adjustment_values(&base)).unwrap();
+                assert!(wire.get("manga_levels_strength").is_none());
+                assert!(wire["ai"].get("manga_levels_strength").is_none());
+                // The Web editor sends the complete public values object, without
+                // the PC-only manga fields, even when editing a single slider.
+                wire["brightness"] = serde_json::json!(17.0);
+                let values = serde_json::from_value(wire).unwrap();
+                let applied = apply_remote_adjustment_values(base, &values).unwrap();
+                assert_eq!(applied.manga_upscale.as_deref(), overlay);
+                assert_eq!(applied.manga_levels_strength, expected);
+                assert_eq!(applied.brightness, 17.0);
+            }
         }
     }
 

@@ -5821,6 +5821,7 @@ impl ContainerEngine {
                             denoise_kind: selected.denoise,
                             upscale_kind: selected.upscale,
                             background_mode,
+                            manga_levels_strength: prepared.params.manga_levels_strength,
                         },
                         cancel,
                         &progress_adapter,
@@ -18055,6 +18056,69 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn mangajanai_levels_remote_native_composite_completion_and_supersession_keys() {
+        for overlay in [None, Some("future:8x"), Some("all:2x"), Some("mono:2x")] {
+            let params = crate::adjustment::AdjustParams {
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            let active = matches!(overlay, Some("all:2x" | "mono:2x"));
+            for strength in [0, 1, 50, 99] {
+                let mut changed = params.clone();
+                changed.manga_levels_strength = strength;
+                let mut native = remote_ai_cache_key("manga-levels");
+                native.pre_ai_params = remote_ai_pre_params(&params);
+                let mut next_native = native.clone();
+                next_native.pre_ai_params = remote_ai_pre_params(&changed);
+                assert_eq!(native == next_native, !active);
+                let mut cache = RemoteAiNativeCache::default();
+                cache.insert(
+                    native,
+                    Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE)),
+                    true,
+                    Default::default(),
+                    2,
+                    1024,
+                );
+                assert_eq!(cache.get(&next_native).is_none(), active);
+                let key = RemoteCompositeCacheKey {
+                    page_key: "manga-levels".into(),
+                    mtime: 1,
+                    file_size: 1,
+                    raw_brightness: None,
+                    target_px: 1024,
+                    rotation: crate::rotation_db::Rotation::None,
+                    params: params.output_cache_params().into_owned(),
+                    lut_entry: None,
+                    edit_fingerprint: [0; 32],
+                };
+                let mut next_key = key.clone();
+                next_key.params = changed.output_cache_params().into_owned();
+                assert_eq!(key == next_key, !active);
+                let expected = RemoteAiResultIdentity {
+                    manga_snapshot: None,
+                    composite: key,
+                    ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                    ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                    ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                    ai_backend: None,
+                    retained_max_entries: 2,
+                    retained_max_mib: 8,
+                    background_mode: 0,
+                };
+                let mut current = expected.clone();
+                current.composite = next_key;
+                let completion = validate_remote_ai_result_identity(Some(&current), &expected);
+                if active {
+                    assert!(matches!(completion, Err(RemoteAiRunError::Superseded(_))));
+                } else {
+                    assert!(completion.is_ok());
+                }
+            }
+        }
+    }
+
     fn remote_ai_cache_key(page_key: &str) -> RemoteAiNativeCacheKey {
         RemoteAiNativeCacheKey {
             manga_snapshot: None,
@@ -19147,7 +19211,7 @@ pub(super) mod tests {
             },
         });
         app.poll_remote_session(&egui::Context::default());
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.auto_fullscreen_zip_pdf = true;
         settings.book_open_resume = crate::settings::ResumeMode::Resume;
         let mut engine = ContainerEngine::new(settings);
@@ -19478,7 +19542,7 @@ pub(super) mod tests {
         app.install_book_composition_runtime(service);
         let session = super::super::session::SessionHandle::new();
         app.set_remote_session_handle(session.clone());
-        let mut settings = app.settings.clone();
+        let mut settings = (*app.settings).clone();
         settings.auto_fullscreen_zip_pdf = true;
         settings.book_open_resume = crate::settings::ResumeMode::Resume;
         let mut engine = ContainerEngine::new(settings);
@@ -20170,7 +20234,7 @@ pub(super) mod tests {
             assert_eq!(acquired.status, mimageviewer_ipc::SessionStatus::Active);
             assert!(session.finish_acquire(session.snapshot().generation));
             let remote_owner = session.owner_for_test("bookmark-hint-test");
-            let mut engine = ContainerEngine::new(app.settings.clone());
+            let mut engine = ContainerEngine::new((*app.settings).clone());
             engine.session = Some(session.clone());
             let context = RemoteAddress::file(root.to_string_lossy().into_owned());
             let address_for = |page_number| {

@@ -40,10 +40,10 @@ fn install(app: &mut App, paths: &[PathBuf], layers: &[LocalAdjustmentLayers]) {
     for (idx, layers) in layers.iter().enumerate() {
         app.set_local_adjust_layers_for_idx_memory_only(idx, layers.clone());
     }
-    app.page_edit_snapshot = Some(page_edit_snapshot::PageEditSnapshot {
+    app.page_edit_snapshot = Some(Box::new(page_edit_snapshot::PageEditSnapshot {
         order: Arc::new(page_edit_snapshot::PageKeyOrder::from_items(&app.items).unwrap()),
         ..Default::default()
-    });
+    }));
 }
 
 fn pages(names: &[&str]) -> (AppTestEnv, Vec<PathBuf>) {
@@ -1053,14 +1053,14 @@ fn single_bundle_waits_for_parked_lut_producer_and_its_write_before_replacing_pa
     let parked = app.stash_mounted_and_start_fresh("producer_bundle_fence_test");
     install(&mut app, &paths, std::slice::from_ref(&s0));
     let s2 = document("bulk replacement");
-    app.edit_bundle_clipboard = Some(crate::edit_bundle::EditBundleClipboard {
+    app.edit_bundle_clipboard = Some(Box::new(crate::edit_bundle::EditBundleClipboard {
         source_label: "bulk replacement fixture".into(),
         bundle: crate::edit_bundle::PageEditBundle {
             source_size: [1, 1],
             local_adjust_layers: Some(s2.clone()),
             ..Default::default()
         },
-    });
+    }));
     let request = crate::edit_bundle::EditBundlePasteRequest {
         target_idx: 0,
         target_key: target.page_key.clone(),
@@ -1450,7 +1450,7 @@ fn real_bundle_adjustment_commit_publishes_to_inactive_same_key_context() {
     });
     let mut after = before.clone();
     after.brightness = 30.0;
-    app.edit_bundle_clipboard = Some(crate::edit_bundle::EditBundleClipboard {
+    app.edit_bundle_clipboard = Some(Box::new(crate::edit_bundle::EditBundleClipboard {
         source_label: "normal adjustment publication fixture".into(),
         bundle: crate::edit_bundle::PageEditBundle {
             source_size: [1, 1],
@@ -1458,7 +1458,7 @@ fn real_bundle_adjustment_commit_publishes_to_inactive_same_key_context() {
             local_adjust_layers: Some(layers),
             ..Default::default()
         },
-    });
+    }));
     app.with_viewer_context(sibling, |owner| {
         owner.start_apply_page_edit_bundle(crate::edit_bundle::EditBundlePasteRequest {
             target_idx: 0,

@@ -34,7 +34,7 @@ fn arm_bookmark(app: &mut App, path: &Path, id: u64) -> BookmarkOpenRequestOwner
             scroll_offset_y: 0.0,
         },
     });
-    app.bookmark_open_pending = Some(PendingBookmarkOpen::Book(PendingBookOpen {
+    app.bookmark_open_pending = Some(Box::new(PendingBookmarkOpen::Book(PendingBookOpen {
         request_id,
         bookmark_source: crate::pdf_loader::LeasedEpubPath::try_new(path.to_path_buf()).unwrap(),
         bookmark: crate::book_bookmarks::BookBookmark {
@@ -50,7 +50,7 @@ fn arm_bookmark(app: &mut App, path: &Path, id: u64) -> BookmarkOpenRequestOwner
         relative_page_provenance: None,
         started_at: Instant::now(),
         stage: PendingBookOpenStage::Resolving,
-    }));
+    })));
     BookmarkOpenRequestOwner {
         request_id,
         target,
@@ -193,7 +193,7 @@ fn section1853_resolve_and_scan_share_stage_predicate_and_visual_grace() {
     );
     let base = Instant::now();
     request.started_at = base;
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     assert!(app.main_startup_scan_elapsed().is_none());
     assert!(!app.location_navigation_pending());
     assert!(app.grid_item_input_allowed());
@@ -253,7 +253,7 @@ fn section1853_main_scan_does_not_block_independent_mounted_grid_or_detached_own
     );
     request.scan_phase = scan_phase_at(Instant::now());
     let cancel = Arc::clone(&request.cancel);
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     assert!(!app.grid_item_input_allowed());
     app.with_active_viewer_context(|reader| {
         assert!(reader.startup_open_path_resolve_pending.is_some());
@@ -287,7 +287,7 @@ fn section1853_bookmark_scan_timeout_exemption_requires_same_request_and_scan_st
         let owner = arm_bookmark(&mut app, &target, 853);
         let base = Instant::now();
         app.bookmark_open_pending
-            .as_mut()
+            .as_deref_mut()
             .unwrap()
             .book_mut()
             .unwrap()
@@ -300,7 +300,7 @@ fn section1853_bookmark_scan_timeout_exemption_requires_same_request_and_scan_st
         if mode != "resolving" {
             request.scan_phase = scan_phase_at(base);
         }
-        app.startup_open_path_resolve_pending = Some(request);
+        app.startup_open_path_resolve_pending = Some(Box::new(request));
         assert_eq!(
             app.main_startup_scan_owns_bookmark(owner.request_id),
             mode == "scan"
@@ -353,7 +353,7 @@ fn section1853_spawn_failure_and_disconnected_initial_are_terminal_without_defau
                 StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
                 &target,
             );
-            app.startup_open_path_resolve_pending = Some(request);
+            app.startup_open_path_resolve_pending = Some(Box::new(request));
             drop(tx);
             app.poll_startup_open_path_resolve(&egui::Context::default());
         }
@@ -399,7 +399,7 @@ fn section1853_activation_spawn_failure_and_disconnect_resume_exact_held_resolve
                 &target,
             );
             activation.held_resolve_for_activation_admission = Some(Box::new(held));
-            app.startup_open_path_resolve_pending = Some(activation);
+            app.startup_open_path_resolve_pending = Some(Box::new(activation));
             drop(tx);
             app.poll_startup_open_path_resolve(&egui::Context::default());
         }
@@ -437,7 +437,7 @@ fn start_policy_rescan(
     let phase = Arc::clone(&request.scan_phase);
     let cancel = Arc::clone(&request.cancel);
     tx.send(obsolete_scan_result(app, target)).unwrap();
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let observed_at = base + Duration::from_secs(46);
     app.poll_startup_open_path_resolve_at(&egui::Context::default(), observed_at);
     let continued = app.startup_open_path_resolve_pending.as_ref().unwrap();
@@ -483,7 +483,7 @@ fn section1853_policy_rescan_spawn_failure_is_terminal_without_synchronous_retry
     request.scan_phase.begin();
     let cancel = Arc::clone(&request.cancel);
     tx.send(obsolete_scan_result(&app, &target)).unwrap();
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let scans = folder_scan::caller_scan_count_for_test();
     let _failure = ForceSpawnFailure::new();
     app.poll_startup_open_path_resolve(&egui::Context::default());
@@ -508,7 +508,7 @@ fn section1853_detached_bookmark_resolver_worker_does_not_scan_or_block_main() {
     owner.detached_lease = Some(DetachedSessionLease { window_id: 185_304 });
     let bookmark = app
         .bookmark_open_pending
-        .as_ref()
+        .as_deref()
         .unwrap()
         .book()
         .unwrap()
@@ -554,7 +554,7 @@ fn section1853_bookmark_over_deadline_keeps_timeout_exemption_through_policy_res
     let owner = arm_bookmark(&mut app, &target, 853);
     let base = Instant::now();
     app.bookmark_open_pending
-        .as_mut()
+        .as_deref_mut()
         .unwrap()
         .book_mut()
         .unwrap()
@@ -567,7 +567,7 @@ fn section1853_bookmark_over_deadline_keeps_timeout_exemption_through_policy_res
     app.poll_bookmark_book_open_at(&egui::Context::default(), base + Duration::from_secs(46));
     assert_eq!(
         app.bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .map(PendingBookmarkOpen::request_id),
         Some(owner.request_id)
     );
@@ -591,7 +591,7 @@ fn arm_media_bookmark(
     if let Some(BookmarkViewState::Opening { target, .. }) = &mut app.bookmark_view_state {
         *target = owner.target.clone();
     }
-    app.bookmark_open_pending = Some(PendingBookmarkOpen::Media(
+    app.bookmark_open_pending = Some(Box::new(PendingBookmarkOpen::Media(
         crate::bookmark_browser::PendingMediaOpen {
             request_id: owner.request_id,
             path: path.to_path_buf(),
@@ -599,7 +599,7 @@ fn arm_media_bookmark(
             started_at,
             last_wait: None,
         },
-    ));
+    )));
     owner
 }
 
@@ -631,14 +631,19 @@ fn section1853_media_bookmark_scan_timeout_exemption_requires_same_request_and_s
             if mode != "resolving" {
                 request.scan_phase = scan_phase_at(base + Duration::from_secs(3));
             }
-            app.startup_open_path_resolve_pending = Some(request);
+            app.startup_open_path_resolve_pending = Some(Box::new(request));
             app.poll_bookmark_media_open_at(
                 &egui::Context::default(),
                 base + Duration::from_secs(64),
             );
             assert_eq!(app.bookmark_open_pending.is_some(), mode == "scan");
             if mode == "scan" {
-                let media = app.bookmark_open_pending.as_ref().unwrap().media().unwrap();
+                let media = app
+                    .bookmark_open_pending
+                    .as_deref()
+                    .unwrap()
+                    .media()
+                    .unwrap();
                 assert_eq!(media.request_id, owner.request_id);
                 assert_eq!(media.started_at, base, "no per-poll time credit");
                 assert_eq!(media.last_wait, None);
@@ -676,7 +681,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
     let mut result = obsolete_scan_result(&app, &folder);
     result.requested = target;
     tx.send(result).unwrap();
-    app.startup_open_path_resolve_pending = Some(request);
+    app.startup_open_path_resolve_pending = Some(Box::new(request));
     let ctx = egui::Context::default();
     app.poll_startup_open_path_resolve_at(&ctx, base + Duration::from_secs(40));
     for elapsed in [40, 70] {
@@ -690,7 +695,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
         app.poll_bookmark_media_open_at(&ctx, base + Duration::from_secs(elapsed));
         assert_eq!(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .media()
                 .unwrap()
@@ -709,7 +714,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
     assert_eq!(app.current_folder.as_deref(), Some(folder.as_path()));
     let credited = app
         .bookmark_open_pending
-        .as_ref()
+        .as_deref()
         .unwrap()
         .media()
         .unwrap()
@@ -718,7 +723,7 @@ fn section1853_media_bookmark_policy_rescans_credit_scan_once_before_player_wait
     app.poll_startup_open_path_resolve_at(&ctx, adopted_at + Duration::from_secs(1));
     assert_eq!(
         app.bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .unwrap()
             .media()
             .unwrap()
@@ -750,7 +755,7 @@ fn section1853_media_bookmark_scan_adoption_never_credits_another_request() {
     app.credit_startup_media_bookmark_scan_at(&request, base + Duration::from_secs(64));
     assert_eq!(
         app.bookmark_open_pending
-            .as_ref()
+            .as_deref()
             .unwrap()
             .media()
             .unwrap()
@@ -779,7 +784,7 @@ fn section1853_media_bookmark_activation_hold_and_scan_credit_do_not_overlap() {
         app.credit_startup_media_bookmark_scan_at(&held, base + Duration::from_secs(64));
         let active_elapsed = (base + Duration::from_secs(64)).duration_since(
             app.bookmark_open_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .media()
                 .unwrap()
@@ -796,7 +801,7 @@ fn section1853_book_bookmark_page_wait_starts_fresh_after_scan() {
     let owner = arm_bookmark(&mut app, &path, 1853);
     let base = Instant::now();
     app.bookmark_open_pending
-        .as_mut()
+        .as_deref_mut()
         .unwrap()
         .book_mut()
         .unwrap()
@@ -807,7 +812,12 @@ fn section1853_book_bookmark_page_wait_starts_fresh_after_scan() {
     let before = Instant::now();
     assert!(app.begin_bookmark_page_wait(&owner));
     let after = Instant::now();
-    let book = app.bookmark_open_pending.as_ref().unwrap().book().unwrap();
+    let book = app
+        .bookmark_open_pending
+        .as_deref()
+        .unwrap()
+        .book()
+        .unwrap();
     assert_eq!(
         book.started_at, base,
         "media credit must not change the book clock"

@@ -653,7 +653,7 @@ mod tests {
             app.checked = [0, 3].into_iter().collect();
         }
         app.main_hwnd = None;
-        app.vlm_setup =
+        *app.vlm_setup =
             super::super::vlm_addon::VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
         if append {
             let (job, _commands, _events) = job();

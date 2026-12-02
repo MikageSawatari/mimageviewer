@@ -336,7 +336,7 @@ cargo test -p mimageviewer --test integration <file>::
 
 **本体 lib の全件は `.\scripts\test-lib-full.ps1` 経由で実行し、filter なしの
 `cargo test -p mimageviewer --lib` を直接打たない** (2026-10-16)。cargo-nextest でテストを 1 件ずつ
-別プロセスに分けるので約 6〜7 分で終わり (cargo test では App テストが共有ロックで直列になり約 28 分)、
+別プロセスに分けるので約 17 分で終わり (2026-12 の実測、約 2.3 万件。導入時の 2026-10 は約 6〜7 分。cargo test では App テストが共有ロックで直列になり約 28 分)、
 同じソース・環境・DLL の状態で成功済みなら記録を返して再実行しない。レビュー担当も、同じ状態の
 成功記録があれば全件を再実行しない。`test-focused.ps1` が対応先の無い変更を見つけて exit 2 を返したとき、
 全件に回すのは Cargo.lock・build 設定・vendor・テストの共通基盤など共有の土台の変更だけ (`src/app.rs` への機能追加は

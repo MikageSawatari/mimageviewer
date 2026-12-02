@@ -69,6 +69,7 @@ pub fn draw_controls(
     ui: &mut egui::Ui,
     value: Option<MangaOverlay>,
     tolerance: &mut u8,
+    levels_strength: &mut u8,
     changed: &mut bool,
     dragging: &mut bool,
     mode: AiFeatureMode,
@@ -104,6 +105,27 @@ pub fn draw_controls(
             }
         }
         if let Some(value) = value {
+            ui.horizontal(|ui| {
+                ui.label("濃淡の自動補正").on_hover_text(
+                    "濃い所を黒、白い所を白に引き伸ばしてから処理します。黒い塗りが網点になる場合に効きます。1% 以上では白黒にして入力し、0% では補正しません。",
+                );
+                if *levels_strength != crate::adjustment::default_manga_levels_strength()
+                    && ui.small_button("↩").on_hover_text("デフォルトに戻す").clicked()
+                {
+                    *levels_strength = crate::adjustment::default_manga_levels_strength();
+                    *changed = true;
+                }
+            });
+            let mut strength = *levels_strength as f32;
+            let response = ui.add(
+                egui::Slider::new(&mut strength, 0.0..=100.0).step_by(1.0).suffix("%"),
+            );
+            crate::ui_helpers::set_accessibility_label(&response, "濃淡の自動補正");
+            if response.changed() {
+                *levels_strength = strength as u8;
+                *changed = true;
+            }
+            *dragging |= response.dragged();
             ui.horizontal_wrapped(|ui| {
                 ui.label("倍率:");
                 for (scale, label) in [

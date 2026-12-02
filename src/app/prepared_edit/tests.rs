@@ -400,6 +400,41 @@ fn stale_document_excludes_only_annotation_and_never_overwrites_current_doc() {
 }
 
 #[test]
+fn mangajanai_levels_prepared_edit_adoption_compares_effective_strength() {
+    for overlay in [None, Some("mono:2x"), Some("all:2x"), Some("future:8x")] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        local(&mut app, 1, true);
+        app.adjustment_page_params
+            .get_mut(&1)
+            .unwrap()
+            .manga_upscale = overlay.map(str::to_owned);
+        let active = app.effective_params(1).manga_overlay().is_some();
+        // Exercise the normal preparation path after an AI failure as well as no AI.
+        if let Some(key) = app.final_ai_key_for_pixels(
+            app.current_edit_result_key(1),
+            app.current_raw_source_pixels(1).unwrap().size,
+            app.effective_params(1),
+        ) {
+            app.final_ai_failed.insert(key);
+        }
+        let input = app.prepared_edit_input(1).unwrap();
+        assert!(app.prepared_edit_input_is_current(&input));
+        app.adjustment_page_params
+            .get_mut(&1)
+            .unwrap()
+            .manga_levels_strength = 50;
+        assert_eq!(app.prepared_edit_input_is_current(&input), !active);
+        if active {
+            assert_eq!(
+                app.validate_prepared_edit_input(&input),
+                Err(PreparedEditReject::Params)
+            );
+        }
+    }
+}
+
+#[test]
 fn stale_params_source_or_generation_discards_all_outputs_before_publication() {
     for change in 0..4 {
         for register_first in [false, true] {

@@ -2070,6 +2070,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mangajanai_levels_materializer_fingerprint_changes_for_both_overlay_scopes() {
+        let snapshot = crate::mangajanai_addon::Snapshot::installed_for_test(1);
+        let fingerprint = |params: &crate::adjustment::AdjustParams| {
+            edit_fingerprint(
+                params,
+                crate::rotation_db::Rotation::None,
+                None,
+                None,
+                None,
+                &crate::conceal::ConcealPreset::default(),
+                None,
+                None,
+                0,
+                None,
+                crate::bake_stage::BakeStage::Ai,
+                None,
+                Some(&snapshot),
+            )
+            .unwrap()
+        };
+        for overlay in [None, Some("future:8x"), Some("all:2x"), Some("mono:2x")] {
+            let before = crate::adjustment::AdjustParams {
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            for strength in [0, 1, 50, 99] {
+                let mut after = before.clone();
+                after.manga_levels_strength = strength;
+                assert_eq!(
+                    fingerprint(&before) == fingerprint(&after),
+                    !matches!(overlay, Some("all:2x" | "mono:2x")),
+                    "overlay={overlay:?}, strength={strength}"
+                );
+            }
+        }
+    }
+
     use super::*;
 
     #[cfg(windows)]

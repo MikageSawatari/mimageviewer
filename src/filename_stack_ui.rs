@@ -2825,14 +2825,16 @@ mod tests {
         let generation = app.items_generation;
         let count = app.items.len();
         app.load_pdf_as_folder(pdf.clone());
-        app.pdf_enumerate_pending.as_mut().expect("cold PDF open").2 =
-            crate::pdf_loader::completed_enumerate_result_handle(
-                &pdf,
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    crate::pdf_loader::PdfReadError::PasswordRequired,
-                )),
-            );
+        app.pdf_enumerate_pending
+            .as_deref_mut()
+            .expect("cold PDF open")
+            .2 = crate::pdf_loader::completed_enumerate_result_handle(
+            &pdf,
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                crate::pdf_loader::PdfReadError::PasswordRequired,
+            )),
+        );
         app.poll_pdf_enumerate();
         assert_eq!(app.current_folder.as_ref(), Some(&folder));
         assert_eq!(app.items_generation, generation);
@@ -2899,7 +2901,10 @@ mod tests {
             app.load_pdf_as_folder(pdf.clone());
             let (handle, complete) = crate::pdf_loader::pending_enumerate_handle_for_test(&pdf);
             let cancel = Arc::clone(&handle.cancel);
-            app.pdf_enumerate_pending.as_mut().expect("cold PDF open").2 = handle;
+            app.pdf_enumerate_pending
+                .as_deref_mut()
+                .expect("cold PDF open")
+                .2 = handle;
             app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
                 viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: HistoryTrigger::UserChosen,

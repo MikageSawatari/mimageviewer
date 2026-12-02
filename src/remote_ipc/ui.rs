@@ -5328,11 +5328,13 @@ mod tests {
         app.settings.global_preset = AdjustParams {
             manga_upscale: Some("mono:2x".into()),
             manga_mono_tolerance: 36,
+            manga_levels_strength: 75,
             ..Default::default()
         };
         let page = AdjustParams {
             manga_upscale: Some("all:4x".into()),
             manga_mono_tolerance: 28,
+            manga_levels_strength: 25,
             ..Default::default()
         };
         app.set_page_params(0, page.clone());
@@ -5355,6 +5357,7 @@ mod tests {
         assert_eq!(previewed.manga_upscale.as_deref(), Some("all:4x"));
         assert_eq!(previewed.brightness, 17.0);
         assert_eq!(previewed.manga_mono_tolerance, 28);
+        assert_eq!(previewed.manga_levels_strength, 25);
         assert!(matches!(
             app.persist_remote_adjustment(&address, RemoteAdjustmentScope::Page, &values),
             RemoteWriteResponse::Success(_)
@@ -5363,6 +5366,7 @@ mod tests {
         let db = crate::adjustment_db::AdjustmentDb::open().unwrap();
         let saved = db.get_page_params(&key).unwrap();
         assert_eq!(saved, previewed);
+        assert_eq!(saved.manga_levels_strength, 25);
         let target = remote_adjustment_target(&app.settings, &address).unwrap();
         let state = app.remote_adjustment_state_for_target(&target);
         assert!(
@@ -5385,6 +5389,7 @@ mod tests {
         );
         assert_eq!(previewed.manga_upscale.as_deref(), Some("mono:2x"));
         assert_eq!(previewed.manga_mono_tolerance, 36);
+        assert_eq!(previewed.manga_levels_strength, 75);
         assert!(matches!(
             app.persist_remote_adjustment(
                 &address,
@@ -5394,6 +5399,11 @@ mod tests {
             RemoteWriteResponse::Success(_)
         ));
         assert!(db.get_page_params(&key).is_none());
+        assert_eq!(
+            app.effective_params_for_target(&target)
+                .manga_levels_strength,
+            75
+        );
         assert_eq!(
             app.effective_params_for_target(&target)
                 .manga_upscale
@@ -5993,7 +6003,7 @@ mod tests {
             app.persist_remote_rating(&b_address, 5),
             RemoteWriteResponse::Success(_)
         ));
-        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
         let request = mimageviewer_ipc::FolderListRequest {
             address: mimageviewer_ipc::RemoteAddress::file(folder.to_string_lossy().into_owned()),
         };
@@ -7713,7 +7723,8 @@ mod tests {
         app.settings.vst3_enabled = false;
         let (migration, tx) = crate::effetune::startup::StartupMigration::pending_for_test();
         app.dsp_bridge = crate::video::dsp::DspBridge::new_waiting_for_migration(migration.gate());
-        app.effetune = crate::effetune::EffetuneController::new_with_startup_gate(migration.gate());
+        *app.effetune =
+            crate::effetune::EffetuneController::new_with_startup_gate(migration.gate());
         // Isolate host creation; later tests deliver the loader boundary through
         // its existing fake completion, without starting a plugin process.
         app.effetune.runtime = crate::effetune::EffetuneRuntime::Unavailable(
@@ -8115,7 +8126,7 @@ mod tests {
         handle: &SessionHandle,
         request: RemoteWriteRequest,
     ) -> RemoteWriteResponse {
-        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
         let payload = engine.qualified_write_payload(request).unwrap();
         let operation = handle
             .begin_operation(&handle.owner_for_test("phone"), "reading progress".into())
@@ -8450,7 +8461,7 @@ mod tests {
         }
         zip.finish().unwrap();
         let requested = RemoteAddress::file(archive.to_string_lossy().into_owned());
-        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
         let ContainerResponse::Success(container) = engine.container(ContainerRequest {
             address: requested.clone(),
             spread_mode: None,

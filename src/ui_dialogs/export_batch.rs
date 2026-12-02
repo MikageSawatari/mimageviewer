@@ -769,7 +769,7 @@ impl App {
         }
         let options = self.batch_export_initial_options();
         let total = pending.len();
-        self.export_batch_dialog = Some(ExportBatchDialogState {
+        self.export_batch_dialog = Some(Box::new(ExportBatchDialogState {
             items: Vec::with_capacity(total),
             pending,
             total,
@@ -779,7 +779,7 @@ impl App {
             error: None,
             logo_check: None,
             preset: PresetUi::default(),
-        });
+        }));
         ctx.request_repaint();
     }
 

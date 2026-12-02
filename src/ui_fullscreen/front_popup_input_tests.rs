@@ -819,7 +819,7 @@ fn prepare_wipe(app: &mut App) {
         external_item_key: None,
         source_size: [320, 160],
     });
-    app.compare_preparation =
+    *app.compare_preparation =
         crate::app::ComparePreparationState::Ready(crate::app::ComparePreparedPair {
             original: crate::app::CompareOriginalVariant::Absent,
             current_geometry: crate::app::CompareSourceGeometry {

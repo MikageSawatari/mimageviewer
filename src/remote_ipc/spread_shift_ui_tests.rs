@@ -339,7 +339,7 @@ mod spread_shift_d3 {
                 .unwrap();
         }
         zip.finish().unwrap();
-        let engine = super::super::super::container::ContainerEngine::new(app.settings.clone());
+        let engine = super::super::super::container::ContainerEngine::new((*app.settings).clone());
         let response = engine.container(mimageviewer_ipc::ContainerRequest {
             address: mimageviewer_ipc::RemoteAddress {
                 path: path.to_string_lossy().into_owned(),

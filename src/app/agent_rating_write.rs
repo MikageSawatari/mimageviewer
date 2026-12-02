@@ -358,12 +358,12 @@ mod tests {
         let owner = app.capture_page_edit_owner(0).unwrap();
         let mut draft = crate::adjustment::AdjustParams::default();
         draft.brightness = 0.25;
-        app.adjustment_drag_session = Some(AdjustmentDragSession {
+        app.adjustment_drag_session = Some(Box::new(AdjustmentDragSession {
             fs_idx: 0,
             owner: owner.clone(),
             before: None,
             draft: Some(draft.clone()),
-        });
+        }));
         app.adjustment_dragging = true;
         let undo = app.meta_undo.undo_len();
         let result = app.apply_agent_rating_targets(

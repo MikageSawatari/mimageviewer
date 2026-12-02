@@ -93,7 +93,7 @@ fn open(app: &mut App, ctx: &egui::Context, row: &GridItem, auto: bool) {
         app.poll_direct_navigation_scan_for_test(ctx);
         if matches!(row, GridItem::PdfFile(_)) {
             // Inject only enumeration completion, retaining production open/install ownership.
-            if let Some(pending) = app.pdf_enumerate_pending.as_mut() {
+            if let Some(pending) = app.pdf_enumerate_pending.as_deref_mut() {
                 pending.2 = crate::pdf_loader::completed_enumerate_result_handle(
                     &path,
                     Ok(crate::pdf_loader::PdfEnumerateResult {
@@ -631,13 +631,13 @@ fn canceled_and_failed_pdf_opens_keep_results_without_a_child_return() {
         assert!(!app.everything_has_physical_child());
         if cancel {
             app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .2
                 .cancel
                 .store(true, Ordering::Relaxed);
         } else {
-            app.pdf_enumerate_pending.as_mut().unwrap().2 =
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                 crate::pdf_loader::completed_enumerate_result_handle(
                     &path,
                     Err(std::io::Error::other("fake PDF open failure")),

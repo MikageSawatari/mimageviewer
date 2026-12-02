@@ -1822,7 +1822,7 @@ mod tests {
         let root = app.borrow().tmp.path().join("tree");
         let branch = root.join("empty");
         std::fs::create_dir_all(&branch).unwrap();
-        app.borrow_mut().folder_pane =
+        *app.borrow_mut().folder_pane =
             folder_pane::FolderPaneState::test_tree(&root, vec![branch.clone()]);
         app.borrow_mut()
             .folder_pane
@@ -1881,7 +1881,7 @@ mod tests {
         let app = Rc::new(RefCell::new(crate::app::setup_app_for_test()));
         let root = app.borrow().tmp.path().join("tree");
         std::fs::create_dir(&root).unwrap();
-        app.borrow_mut().folder_pane = folder_pane::FolderPaneState::test_tree(&root, vec![]);
+        *app.borrow_mut().folder_pane = folder_pane::FolderPaneState::test_tree(&root, vec![]);
         // This fixture draws only the header (no live-drive synchronization).
         app.borrow_mut()
             .folder_pane
@@ -1930,7 +1930,7 @@ mod tests {
         let children: Vec<_> = (0..6000)
             .map(|i| root.join(format!("row-{i:04}")))
             .collect();
-        app.borrow_mut().folder_pane =
+        *app.borrow_mut().folder_pane =
             folder_pane::FolderPaneState::test_tree(&root, children.clone());
         let captured = app.clone();
         let mut fonts = false;
@@ -2072,7 +2072,7 @@ mod tests {
             let paths = (0..count)
                 .map(|i| root.join(format!("row-{i:04}")))
                 .collect::<Vec<_>>();
-            app.folder_pane = folder_pane::FolderPaneState::test_tree(&root, paths.clone());
+            *app.folder_pane = folder_pane::FolderPaneState::test_tree(&root, paths.clone());
             let ctx = egui::Context::default();
             crate::egui_focus_policy::install_tab_shortcut_focus_policy(&ctx);
             crate::ui_fonts::configure_fonts(&ctx);

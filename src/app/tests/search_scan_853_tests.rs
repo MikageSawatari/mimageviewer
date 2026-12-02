@@ -274,7 +274,7 @@ fn section1853_tag_back_intent_is_owned_by_pdf_and_conversion_classification() {
         let navigation = if suffix == "pdf" {
             assert!(app.top_level_grid_view.open_path_classification().is_none());
             &app.pdf_enumerate_pending
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .4
                 .as_ref()
@@ -297,7 +297,7 @@ fn section1853_tag_back_intent_is_owned_by_pdf_and_conversion_classification() {
         );
         assert_eq!(app.tag_view.nav_stack, original);
         if suffix == "pdf" {
-            app.pdf_enumerate_pending.as_mut().unwrap().2 =
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
                 crate::pdf_loader::completed_enumerate_handle_for_test(
                     &target,
                     Ok(vec![crate::pdf_loader::PdfPageEntry {

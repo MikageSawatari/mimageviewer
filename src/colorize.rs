@@ -615,10 +615,22 @@ fn density_normalization_bounds(src: &ColorImage, luma: &[u8]) -> Option<(u8, u8
     if src.pixels.len() != luma.len() || luma.is_empty() {
         return None;
     }
+    density_bounds_from_luma(luma, |index| src.pixels[index].a() >= 16)
+}
+
+/// Shared density sampling policy. Callers own luminance conversion and sample
+/// eligibility so composited AI input can retain the original alpha mask.
+pub(crate) fn density_bounds_from_luma(
+    luma: &[u8],
+    eligible: impl Fn(usize) -> bool,
+) -> Option<(u8, u8)> {
+    if luma.is_empty() {
+        return None;
+    }
     let mut histogram = [0_u32; 256];
     let mut sample_count = 0_u32;
     let mut add_sample = |index: usize| {
-        if src.pixels[index].a() < 16 {
+        if !eligible(index) {
             return;
         }
         histogram[luma[index] as usize] += 1;
@@ -1319,6 +1331,168 @@ mod tests {
         normalize_density_luma(&source, &mut half, 50, &cancel).unwrap();
         assert!(half[..100].iter().all(|value| *value == 20));
         assert!(half[100..].iter().all(|value| *value == 238));
+    }
+
+    // Frozen pre-extraction policy: keep this independent of the shared helper
+    // so sampling, alpha eligibility and rank regressions change actual pixels.
+    fn legacy_density_bounds_977(src: &ColorImage, luma: &[u8]) -> Option<(u8, u8)> {
+        if src.pixels.len() != luma.len() || luma.is_empty() {
+            return None;
+        }
+        let mut histogram = [0_u32; 256];
+        let mut sample_count = 0_u32;
+        let mut add_sample = |index: usize| {
+            if src.pixels[index].a() < 16 {
+                return;
+            }
+            histogram[luma[index] as usize] += 1;
+            sample_count += 1;
+        };
+        if luma.len() <= 262_144 {
+            for index in 0..luma.len() {
+                add_sample(index);
+            }
+        } else {
+            let modulus = luma.len() as u64;
+            let mut state = 42_u64;
+            for _ in 0..262_144 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                add_sample((state % modulus) as usize);
+            }
+        }
+        if sample_count < 8 {
+            return None;
+        }
+        let clipped = (sample_count as f32 * 0.005).floor() as u32;
+        let low_rank = clipped.min(sample_count - 1);
+        let high_rank = sample_count - 1 - low_rank;
+        let mut cumulative = 0_u32;
+        let mut black_point = 0_u8;
+        for (index, count) in histogram.iter().enumerate() {
+            cumulative += count;
+            if cumulative > low_rank {
+                black_point = index as u8;
+                break;
+            }
+        }
+        cumulative = 0;
+        let mut white_point = 255_u8;
+        for (index, count) in histogram.iter().enumerate() {
+            cumulative += count;
+            if cumulative > high_rank {
+                white_point = index as u8;
+                break;
+            }
+        }
+        (white_point.saturating_sub(black_point) >= 16).then_some((black_point, white_point))
+    }
+
+    fn legacy_density_luma_977(source: &ColorImage, strength: u8) -> Vec<u8> {
+        let mut luma: Vec<u8> = source
+            .pixels
+            .iter()
+            .map(|pixel| {
+                (crate::adjustment::pixel_lum_f32(*pixel) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            })
+            .collect();
+        if strength > 0 {
+            if let Some((black, white)) = legacy_density_bounds_977(source, &luma) {
+                let black = f32::from(black);
+                let range = f32::from(white) - black;
+                let mix = f32::from(strength.min(100)) / 100.0;
+                for value in &mut luma {
+                    let original = f32::from(*value);
+                    let normalized = ((original - black) / range).clamp(0.0, 1.0) * 255.0;
+                    *value = (original * (1.0 - mix) + normalized * mix)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        luma
+    }
+
+    #[test]
+    fn density_bounds_shared_extraction_preserves_legacy_luma_and_colorize_pixels() {
+        let cancel = AtomicBool::new(false);
+        let mut sources = vec![
+            ColorImage::new([0, 0], Vec::new()),
+            image(7, 1, |x, _| Color32::from_gray((x * 30) as u8)),
+            image(8, 1, |x, _| Color32::from_gray((x * 30) as u8)),
+            image(16, 1, |x, _| Color32::from_gray(100 + (x % 2) as u8 * 15)),
+            image(16, 1, |x, _| Color32::from_gray(100 + (x % 2) as u8 * 16)),
+        ];
+        for count in [200, 10_000, 262_144, 262_145, 300_007] {
+            sources.push(image(count, 1, |x, _| {
+                let alpha = [0, 15, 16, 128, 255][x % 5];
+                let value = ((x * 37 + x / 17) % 256) as u8;
+                Color32::from_rgba_unmultiplied(value, value.saturating_add(13), value / 2, alpha)
+            }));
+        }
+        for source in sources {
+            let original = legacy_density_luma_977(&source, 0);
+            assert_eq!(
+                density_normalization_bounds(&source, &original),
+                legacy_density_bounds_977(&source, &original)
+            );
+            for strength in [0, 1, 50, 100, 255] {
+                let expected_luma = legacy_density_luma_977(&source, strength);
+                let mut actual_luma = original.clone();
+                normalize_density_luma(&source, &mut actual_luma, strength, &cancel).unwrap();
+                assert_eq!(
+                    actual_luma, expected_luma,
+                    "size={:?} strength={strength}",
+                    source.size
+                );
+                for palette in [
+                    ColorizePalette::Legacy4Color,
+                    ColorizePalette::LegacySkin,
+                    ColorizePalette::Custom,
+                ] {
+                    let params = ColorizeParams {
+                        mode: ColorizeMode::AllImages,
+                        palette,
+                        density_normalization_strength: strength,
+                        tone_method: ToneDensityMethod::Off,
+                        luminance_weight: 73,
+                        ..Default::default()
+                    };
+                    let lut = build_lut(&params);
+                    let pixels = source
+                        .pixels
+                        .iter()
+                        .zip(&expected_luma)
+                        .map(|(pixel, value)| {
+                            // Preserve the original multiply/round sequence, including
+                            // quantization of the final LUT index and premultiplied alpha.
+                            let mapped_y = f32::from(*value) / 255.0;
+                            let index = (mapped_y * 255.0).round().clamp(0.0, 255.0) as usize;
+                            let result = preserve_luminance(lut[index], index as f32 / 255.0, 0.73);
+                            Color32::from_rgba_unmultiplied(
+                                result[0],
+                                result[1],
+                                result[2],
+                                pixel.a(),
+                            )
+                        })
+                        .collect();
+                    assert_eq!(
+                        apply_applicable_with_cancel(&source, &params, &cancel).unwrap(),
+                        ColorImage::new(source.size, pixels),
+                        "size={:?} strength={strength} palette={palette:?}",
+                        source.size
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            density_normalization_bounds(&ColorImage::filled([1, 1], Color32::WHITE), &[]),
+            None
+        );
     }
 
     #[test]

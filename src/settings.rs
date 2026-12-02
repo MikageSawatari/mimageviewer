@@ -2291,6 +2291,8 @@ pub enum ToolbarFacetFilterItem {
     AiModel,
     AiTool,
     Rating,
+    /// 任意表示。保存済みの区分絞り込みがある間は UI で強制表示する。
+    ContentCategory,
     Tags,
     Date,
     Size,
@@ -2314,6 +2316,7 @@ impl ToolbarFacetFilterItem {
             Self::AiModel,
             Self::AiTool,
             Self::Rating,
+            Self::ContentCategory,
             Self::Tags,
             Self::Date,
             Self::Size,
@@ -2333,6 +2336,7 @@ impl ToolbarFacetFilterItem {
             Self::AiModel => "AIモデル",
             Self::AiTool => "生成ツール",
             Self::Rating => "★",
+            Self::ContentCategory => "内容の区分",
             Self::Tags => "タグ",
             Self::Date => "日付",
             Self::Size => "サイズ",
@@ -6454,6 +6458,7 @@ pub struct Settings {
     pub(crate) toolbar_sort_page_count_options_migrated: bool,
     /// スマートフィルタバーに表示するボタン。
     /// 空 Vec は「ボタンを全部隠す」。アクティブ条件のチップと全解除は引き続き表示する。
+    /// 内容の区分は絞り込み中だけ、この一覧に無くても表示する。
     #[serde(default = "default_toolbar_facet_filter_items")]
     pub toolbar_facet_filter_items: Vec<ToolbarFacetFilterItem>,
     /// 旧既定の絞り込みボタンだけに長さを一度追加する。
@@ -8475,7 +8480,13 @@ pub(crate) fn default_toolbar_facet_filter_items() -> Vec<ToolbarFacetFilterItem
     ToolbarFacetFilterItem::all()
         .iter()
         .copied()
-        .filter(|item| *item != ToolbarFacetFilterItem::FileTypeVisibility)
+        .filter(|item| {
+            !matches!(
+                item,
+                ToolbarFacetFilterItem::FileTypeVisibility
+                    | ToolbarFacetFilterItem::ContentCategory
+            )
+        })
         .collect()
 }
 pub fn default_rating_filter() -> [bool; 6] {
@@ -11600,7 +11611,7 @@ impl Settings {
 
     /// 環境設定ダイアログが**編集しない**フィールドを `src` から取り込む (move)。
     ///
-    /// 環境設定ダイアログの「OK」押下は内部的に `self.settings = state.settings;` で
+    /// 環境設定ダイアログの「OK」押下は内部的に `*self.settings = state.settings;` で
     /// 全体差し替えするが、state.settings は開いた時点のスナップショットなので、
     /// 開いている間に他ダイアログ (お気に入り編集 / タグ編集 / 補正プリセット等) や
     /// runtime (ツールバー選択 / ウィンドウ移動) で変化した値は消えてしまう。
@@ -15269,6 +15280,63 @@ mod tests {
         assert!(
             ToolbarFacetFilterItem::visible_order(&[]).is_empty(),
             "空 Vec は「全部隠す」として保持する"
+        );
+    }
+
+    #[test]
+    fn content_category_facet_settings_roundtrip_and_legacy_values() {
+        use ToolbarFacetFilterItem as FI;
+        assert!(FI::all().contains(&FI::ContentCategory));
+        assert!(
+            !Settings::default()
+                .toolbar_facet_filter_items
+                .contains(&FI::ContentCategory)
+        );
+        let legacy = r#"{"toolbar_facet_filter_items":["Rating","Tags"],"content_category_filter":[false,true,false,true,false]}"#;
+        let mut settings: Settings = serde_json::from_str(legacy).unwrap();
+        settings.sanitize();
+        assert!(
+            !settings
+                .toolbar_facet_filter_items
+                .contains(&FI::ContentCategory)
+        );
+        assert_eq!(
+            settings.content_category_filter,
+            [false, true, false, true, false]
+        );
+        settings
+            .toolbar_facet_filter_items
+            .insert(1, FI::ContentCategory);
+        let json = serde_json::to_string(&settings).unwrap();
+        let mut restored: Settings = serde_json::from_str(&json).unwrap();
+        restored.sanitize();
+        assert_eq!(
+            restored.toolbar_facet_filter_items,
+            settings.toolbar_facet_filter_items
+        );
+        assert_eq!(
+            restored.content_category_filter,
+            settings.content_category_filter
+        );
+
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        enum OldItem {
+            Rating,
+            Tags,
+            #[serde(other)]
+            Unknown,
+        }
+        let old: Vec<OldItem> =
+            serde_json::from_str(r#"["Rating","ContentCategory","Tags"]"#).unwrap();
+        assert_eq!(old, [OldItem::Rating, OldItem::Unknown, OldItem::Tags]);
+        assert_eq!(
+            FI::visible_order(
+                &serde_json::from_str::<Vec<FI>>(
+                    r#"["Rating","FutureFacet","ContentCategory","Tags"]"#
+                )
+                .unwrap()
+            ),
+            [FI::Rating, FI::ContentCategory, FI::Tags]
         );
     }
 

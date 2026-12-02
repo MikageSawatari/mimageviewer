@@ -40,7 +40,7 @@ fn close_return_captures_visible_previous_before_true_close_cleanup() {
     app.capture_fs_nav_holdover(0);
     let old_id = app
         .fs_holdover_tex
-        .as_ref()
+        .as_deref()
         .unwrap()
         .folder_navigation_display_unit()
         .unwrap()

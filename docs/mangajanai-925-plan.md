@@ -1518,3 +1518,212 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 - 操作の注記: ツールの一瞬のクリック (押してすぐ離す) ではスライダーの値が変わらなかった。押して 0.3 秒置いてから同じ位置で離すと、
   押した位置の値になった。スライダーはドラッグにだけ反応する egui の部品で、ほかのスライダー (SNS 分割の枚数) でも同じだった
   (サブ PC2 の観測)。人の通常のクリックで同じことが起きるかは未確認。今回の変更による退行ではない。
+
+## 13. 白黒漫画モデルの濃淡の自動補正 (§1.977、2026-12-03 設計、v5.12.0 向け)
+
+(§12 は §1.969 の設計。別のブランチ `claude/ai-followups-964-5787fc` にあり、取り込みの順によっては、この節が先に master に入る。)
+
+### 13.1 背景と決定
+
+- 報告 (5ch >>989、v5.11.0): 白黒漫画モデルの結果が、本家の変換ソフトと違う濃淡になる。
+- 本家の前処理 (ソースで確認、詳細と出典は統括の共有メモ `manga-levels-977-investigation.md`):
+  - グレースケールと判定したページは、輝度 1 チャンネルにしてから推論する (モデルの入力は 3 チャンネルなので、推論の中で 3 チャンネルに戻す。読めた範囲)。
+  - そのうえで、**黒と白の基準点の自動補正**を掛ける。1.5.1 の既定の設定では、白黒のページ用の 14 本の鎖は全部オン。
+  - 本家は GPL-3.0 なので、コードは写さない。
+- mIV の今の作り: RGB のまま推論し、自動補正は無い (§5.3)。
+- 計測 (観測者: 設計担当の計測の道具。Python の ONNX Runtime・CPU、人物の出ない合成のページ。製品は起動していない):
+  - 黒が 0 でないページ (スキャン風 黒 28・白 232、褪せた風 黒 55・白 215) を補正なしで処理すると、**黒塗りが網点になり、白い紙も点々になる**。
+    利用者も実際のページで「黒塗りに白文字のところで、黒背景が網点になる」のを見ている。
+  - mIV のカラー化の自動補正 (`colorize::density_normalization_bounds`、上下 0.5% を外した所を基準点にする) を強さ 100% で掛けると、
+    本家の補正との差は平均 3〜5 (0〜255) で、黒塗りは黒になった。強さ 50〜75% では網点が残った。
+- **利用者の決定 (2026-12-03、原文)**: 「では規定100％にしたいとおもいます。」「補正アリの場合のみ、グレースケールで入力する案でよさそうです。」
+  「では上限はからー化とおなじ１００％で進めてください。こちらも次の5.12.0に入れたいと思います」
+
+### 13.2 規則
+
+- 補正の値 (`AdjustParams`) に**「濃淡の自動補正」の強さ** (仮名 `manga_levels_strength: u8`、0〜100) を 1 つ足す。**既定 100**。
+  白黒漫画モデルの重ね方 (`manga_upscale`)・色味の許容量 (`manga_mono_tolerance`) と同じ所に置き、**許容量と同じ経路**を全部通す
+  (保存・`AdjustParamsWire`・比較 (`ai_settings_eq` など)・補正の変更の適用 (`AdjustmentParameterEdit`)・結果の鍵 (`hash_adjust_color_ai_params`)・
+  リモートの検査と保存・補正パネル・フルスクリーンの AI の選択)。重ね方が「使わない」のときは鍵・比較の値を既定へ正規化する (許容量と同じ)。
+- 保存は既定の 100 を省略する (許容量と同じ)。保存済みの補正には値が無いので、読み込むと 100 になる。**既存の利用者の見え方も変わる**
+  (利用者了承済み)。旧い版は知らない項目を無視し、旧い版で保存し直すと値は失われる (重ね方と同じ扱い、§5.1)。
+- **掛ける所** (設計レビュー 1 回目 P2-2・P2-3 で改訂): 全経路が通る共通の実行関数 `final_pipeline::execute_selected_final_ai` の中で、
+  **実際に使うモデルが白黒漫画モデルと確定した後、背景の合成 (`final_ai_input`) とノイズ除去の後、白黒漫画モデルへ渡す直前**に 1 回だけ掛ける。
+  表示・先読み・保持 AI・本・実体化・書き出し・リモートの PC 側の合成はどれもこの関数を通る (本・実体化・書き出しは `prepare_final_ai` を通らず、
+  `select_final_ai_models` からこの関数へ進む、books.rs)。TensorRT の worker はこの後のタイルを受け取るだけなので、worker の側や IPC には何も足さない。
+  - 強さは実行の要求 (`FinalAiExecutionRequest`) に持たせ、App・本・リモートの 3 か所の構築で、確定した params から渡す。
+  - ノイズ除去の後に掛けるので、ノイズ除去の有無にかかわらず、**白黒漫画モデルへ渡す RGB は R=G=B になる** (ノイズ除去の出力は R=G=B を保証しないため。
+    前段で灰色にしてもこれは保証されない)。
+  - 強さが 0 なら何もしない (今と同じ RGB のまま)。
+  - 強さが 1 以上なら: 輝度 (0.299/0.587/0.114) を求め、カラー化と同じ基準点の計算 (範囲が 16 未満なら引き伸ばさない) で黒と白の基準点を決め、
+    強さの割合で引き伸ばした輝度を **R・G・B に同じ値で入れる** (範囲が足りず引き伸ばさない場合も、灰色にはする)。
+  - 透明度 (設計レビュー 1 回目 P2-1、2 回目 P2・P3): この経路は今と同じく背景を焼き込む (`final_ai_input` が背景を合成した RGB にする。透明度を別に拡大する
+    `upscale.rs` の経路には入らない)。合成の後は元の透明な画素も背景の色になるので、**基準点の標本は元の画像 (`request.source`) の透明度が 16 以上の画素だけ**にする。
+    輝度はノイズ除去の後 (失敗したら合成した入力) の画像から求める (ノイズ除去は等倍なので座標が対応する)。例: 透明な余白 20%・不透明な黒 28 と白 232 の画像を
+    透明度で除かずに数えると、黒の背景では基準点が 0〜232 になって黒 28 が約 31 のまま残る (数式の上の例)。新しい保存の値・マスクの値は足さない。
+    基準点の計算は「輝度の配列と、数えるかどうか」を受け取る共有の関数にし、画素の表現の扱いは呼び出し側に置く (カラー化の呼び出しは今の表現のまま)。
+  - 挿入の位置は、実際に読み込んだ拡大のモデルが白黒漫画モデル (`is_mangajanai()`) と確定した後、拡大の呼び出しの直前に限る。これで失敗の経路は今のまま:
+    ノイズ除去だけの結果 (成功・失敗) は補正の前に返る / ノイズ除去が失敗して拡大を続けるときは、合成した入力に補正して拡大 / 白黒漫画モデルの読み込みの失敗は補正の前に失敗 /
+    拡大の失敗・取り消しは今と同じで、補正した画像を成功の結果として返さない / 通常のモデルへ回る場合は補正しない。
+    基準点はノイズ除去の有無・成否で変わり得る (実際にモデルへ渡す画像を正規化する。§13.1 の計測と同じ効果までは保証しない)。
+  - 重ね方「すべてのページ」でカラーのページに白黒漫画モデルを掛ける場合も、同じく掛ける (白黒漫画モデルの出力はもともとほぼ灰色、§4.3。
+    ただしこの観測は合成の画像だけで、一般の画像の品質の保証ではない)。
+  - 白黒漫画モデルを使わないページ (カラーのページで「モノクロだけ」、使えずに通常のモデルへ回るページ、通常のモデルだけ) には掛けない。
+  - モノクロの判定は今の `resolve_upscale` の入力のまま (補正の前)。補正の後の画像で判定し直さない。
+- 計算は 1 枚あたり、抜き取りのヒストグラムと 1 画素 1 回の計算 (数 ms の見込み、未計測)。worker の上で行い、UI スレッドでは行わない。perf の区間を足す。
+
+### 13.3 UI
+
+- 補正パネルの「白黒漫画モデル」の欄に、重ね方が「使わない」以外のときだけ「濃淡の自動補正」のスライダー (0〜100%、既定 100%) を表示する。
+  説明: 「一番濃い所を黒、一番白い所を白に引き伸ばしてから処理します。黒い塗りが網点になる場合に効きます。0% で補正しません」(文言は実装で整える)。
+  既定へ戻す操作は、許容量と同じ形。フルスクリーンの AI モデルの選択にも置くかは、許容量の扱いに合わせる。
+- キー操作は足さない。
+
+### 13.4 変更の範囲 (実装担当が `manga_mono_tolerance` を grep して全部の経路を確かめる。HEAD では 12 ファイル・61 行)
+
+- 値: `src/adjustment.rs` (値・既定・Wire・保存用の比較・実効値・出力用の正規化・AI の比較・最終段だけの変更の判定)、`src/adjustment_parameter_edit.rs`。
+  **許容量の「モノクロだけ」の条件を強さへ写さない** (強さは「すべて」「モノクロだけ」の両方で有効。重ね方なし・未知の値のときは休眠として既定へ正規化)。
+- 実行: `src/ai/final_pipeline.rs` (`FinalAiExecutionRequest` と `execute_selected_final_ai`)、要求を作る App・`src/books.rs`・リモート (`remote_ipc/container.rs`) の 3 か所。
+- 鍵・照合 (強さが通らないと古い結果を使う所): `app.rs` の共通のハッシュ (`hash_adjust_color_ai_params`。表示・先読み・未完了・完成 AI・保持 AI・PDF の保持へ伝わる)、
+  `app/prepared_edit.rs` の準備済みの結果の採用の照合、`materializer.rs` の実体化の指紋、`remote_ipc/container.rs` の合成の鍵・native AI の鍵・完了の照合と supersession。
+  保持 AI と実体化の再利用の索引はメモリの上だけ (起動時は空) なので、更新前の結果が残ることへの移行・全削除は要らない。
+- 基準点の計算の共有: `src/colorize.rs`。**カラー化の結果は 1 画素も変えない** (丸めの順、`a < 16` を数えない、8 標本未満、範囲 16、抜き取りの上限・乱数の列・順位の計算を保つ)。
+- UI: `src/ui_mangajanai.rs::draw_controls` (値を変数で渡しているので、フィールド名の grep だけでは漏れる)。フルスクリーンには許容量の専用のスライダーが無いので、強さも置かない。
+- **App の大きさ**: App の中の `AdjustParams` の値は、条件つき・enum の中を含めて最大 19 個 (設計レビューの数え)。x64 の `AdjustParams` は約 168 バイトで末尾の余白が 2 バイトと見積もられ、
+  u8 を足しても大きさは変わらない見込み (`repr(Rust)` なので保証ではない)。許容量の隣に置き、`size_of::<App>()` の検査 (上限 110,000) が通ることを確かめる。
+  通らなければ App のフィールドは動かさずに止めて報告する (§1.967 の作業と衝突するため)。
+- 文書: マニュアル (白黒漫画モデルの節のあるページ)、docs/preset-and-adjustment.md §7、docs/spec.md、docs/display-pipeline.md、この節の実装の記録、docs/next-release-backlog.md §1.977。
+- テスト: 強さ 0 で今と同じ画素 (RGB のまま)、強さ 100 で基準点が 0 と 255・R=G=B、強さ 1 と 50 の混ぜ方、範囲不足でも灰色になること、
+  ノイズ除去の後の拡大の入力が R=G=B、透明な余白のある画像で基準点を元の透明度で除くこと (白・黒の背景)、ノイズ除去だけの結果が変わらないこと、ノイズ除去の失敗の後に拡大を続けるときは合成した入力で基準点を求めること、
+  拡大の失敗・取り消しで補正した画像を返さないこと、補正の後の画像で判定し直さないこと、カラー化の結果が抽出の前後で画素まで一致すること、
+  「すべて」と「モノクロだけ」× モノクロ / カラー、通常のモデルのページに掛からないこと、鍵が強さで変わり・重ね方なしでは変わらないこと、
+  保存の省略と読み込みの既定 100、本の経路・保持 AI・実体化の指紋・リモートの native / 合成 / 完了の照合、ドラッグでの保存と Undo、補正パネルの表示条件と関係するスナップショット。
+
+### 13.5 状態を減らす検討
+
+- 強さの値は 1 つ。補正のオン / オフを別の値にしない (0% がオフ)。「本家と同じ規則」と「カラー化と同じ規則」を選ぶ設定は作らない (カラー化と同じ計算に固定)。
+- 新しい保留・再試行の状態は作らない。まれな失敗は既定の割り切り。
+
+### 13.6 独立レビューの記録
+
+- 設計 1 回目 (2026-12-03、`978657b58`、Codex gpt-6.1-sol / xhigh / read-only) — REVISE。P2-1 半透明の画素の輝度と書き戻し、P2-2 ノイズ除去の併用で R=G=B が保証されない、
+  P2-3 全経路共通の位置を関数まで決める。→ 掛ける所を `execute_selected_final_ai` の白黒漫画モデルへ渡す直前に移し、強さを実行の要求に持たせた。§13.4 に鍵・照合・UI・テストを追加。
+- 設計 2 回目 (`4fa88ef63`、同じセッションの続き) — REVISE。P2 背景の合成の後は元の透明な余白が基準点の標本に混ざる (元の画像の透明度 16 以上だけを数える)、
+  P3 この経路は透明度を別に拡大しない (記述を訂正)。失敗の経路を保つ挿入の位置と回帰のテストを追加。
+- 設計 3 回目 (`b03862e8e`) — ACCEPT。設計はこれで確定。
+- 実装 (`f2e46a3ff`、Codex gpt-6.1-sol / high) の独立レビュー (2026-12-03、別のセッション、gpt-6.1-sol / xhigh / read-only) — ACCEPT、指摘なし。
+  設計担当のテスト: lib の関連 473 件・UI スナップショットの関連 7 件・remote-web の app-runtime 184 件成功。App の大きさの検査は master から引き継いだ失敗 (110,048 バイト、§1.967 で解消)。
+
+### 13.7 実装の記録 (2026-12-03、`claude/manga-levels-977`)
+
+**実装・回帰テスト追加済み。利用者の指示で cargo の build / test / check、スナップショット再生成、確認用build、コミットは行っていない。**
+run-heavy の実行結果・App の実測サイズ・スナップショットの目視・実機確認は設計担当へ引き継ぐ。
+
+#### 実装と変更ファイル
+
+| ファイル | 変更 |
+| --- | --- |
+| `src/adjustment.rs` | 許容量の隣に `manga_levels_strength: u8`。既定100、読み込み時上限100、保存時既定省略。Mono/All共通の実効値、休眠時の比較・保存・鍵用正規化、AI比較、最終段のみの差の判定 |
+| `src/adjustment_parameter_edit.rs` | 変更項目の網羅と差分適用。先行した別項目の編集を保持 |
+| `src/app.rs` | 共通color/AIハッシュへ実効強さを追加。確定したselection.paramsから実行要求へ渡す。Appのフィールドの追加・移動なし |
+| `src/ai/final_pipeline.rs` | 実行要求に強さを保持。読込済みモデルがMangaJaNaiの場合だけ、背景合成・デノイズ後の拡大直前に1回補正。元のalphaで標本を選び、0はRGBを維持、1以上は灰色。perf `ai/manga_levels` にms・強さ・寸法・基準点を記録 |
+| `src/colorize.rs` | 輝度配列と標本資格を受ける `density_bounds_from_luma` を抽出。カラー化の変換・丸め・標本上限・乱数列・順位は維持 |
+| `src/books.rs`、`src/remote_ipc/container.rs` | 本・Remoteの確定paramsから実行要求へ強さを渡す。実体化・書き出しも本の共通runnerを使用 |
+| `src/ui_mangajanai.rs`、`src/ui_adjustment_panel.rs` | 有効な重ね方の両scopeで0〜100%と既定へ戻す操作を表示。変更・draggingを既存の保存/Undoへ渡す。全画面のモデル選択には追加しない |
+| `src/materializer.rs`、`src/remote_ipc/mod.rs`、`src/remote_ipc/ui.rs` | 既存の正規化・公開項目差分適用を再利用し、指紋とRemoteの検査・保存・preview・reloadの回帰を追加 |
+| `src/app/final_ai_status_tests.rs`、`src/app/prepared_edit/tests.rs` | 表示/先読み/最終合成のハッシュ、保持AI/PDF、prepared edit採用照合の回帰 |
+| `src/app/tests.rs` | 既存のAppサイズ検査にAdjustParamsサイズの出力を追加（上限は変更しない） |
+| `src/ai/trt_worker_lifecycle.rs` | `cfg(test)`内だけに要求ごとの入力観測・出力/shape注入を追加。実GPUを使わずデノイズ順序・失敗・取消を検査 |
+| `src/ai/first_request_950_tests.rs`、`src/ai/upscale_selection/tests.rs` | 既存の実行要求fixtureに強さを追加 |
+| `src/ui_dialogs/mangajanai_addon/tests.rs`、`tests/ui_snapshot.rs` | 描画呼出を更新。両scopeの表示・手入力・既定復帰・非表示条件の回帰 |
+| `crates/remote-web/web/app-runtime.test.mjs` | Webの設定全体往復でPC専用項目を送らない契約を追加（PC側が保存済みbaseに公開項目を重ねて強さを保持する） |
+| `htdocs/mimageviewer/manual/adjustment.html`、`htdocs/mimageviewer/index.html` | 操作・初期値・0%と灰色化・通常モデルの対象外・Remoteでの保持を公開用語で説明 |
+| `docs/preset-and-adjustment.md` §7、`docs/spec.md`、`docs/display-pipeline.md`、本節、`docs/next-release-backlog.md` §1.977 | 規則・経路・状態・未検証事項を更新 |
+
+§13の動作設計からの変更はない。Remoteのpublic wireやWebの製品コードに新しい項目を足す必要はなかった。
+既存の `apply_remote_adjustment_values` がPC側の保存済みbaseを保持して公開値だけを適用するためで、Web/Rust双方の回帰でこの契約を固定した。
+materializer指紋・prepared edit照合・Remoteの各鍵も既存の `output_cache_params` / `output_settings_eq` を通すため、
+重複した強さの比較を新設せず、その共通実装と経路ごとの回帰で接続した。
+保存済み補正のJSONは既存の出荷済みデータ。欠落値を100へ読み替える後方互換を用意し、DBスキーマ変更・既存データの削除はない。
+通信先・保存先・権限も追加しない。
+
+#### `manga_mono_tolerance` の全出現箇所の棚卸し
+
+着手時の `rg -n manga_mono_tolerance src tests` は12ファイル。下表で宣言・処理・テストを含む全出現箇所を分類した。
+
+| grepに出たファイル | 強さの扱い |
+| --- | --- |
+| `src/adjustment.rs` | 宣言・既定・Wire・serialize/deserialize・PartialEq・実効値・出力正規化・AI比較と既存の許容量テスト。強さにも全経路と専用回帰を追加。ただしMono条件は写さず、休眠/未知値は100へ正規化 |
+| `src/adjustment_parameter_edit.rs` | 網羅パターン・変更項目一覧・変更/復帰/先行編集保持テスト。強さを追加 |
+| `src/ai/upscale_selection.rs` | 許容量はモノクロ判定だけで消費。強さを分類へ渡さず、確定モデルの実行直前に使う |
+| `src/ai/upscale_selection/tests.rs` | 許容量とカラー化の独立性のテストは維持。実行要求fixtureへ強さを追加。補正前の分類を使うことは共通実行のscope/color行列で検査 |
+| `src/app.rs` | 共通ハッシュのMono限定許容量の直後に、両scopeの実効強さを追加 |
+| `src/app/final_ai_status_tests.rs` | 許容量のハッシュ回帰を維持し、強さの両scope/休眠ハッシュと保持AI/PDFの回帰を追加 |
+| `src/materializer.rs` | 許容量の指紋回帰と同じ経路で、強さの両scope/休眠回帰を追加。製品の指紋は共通正規化を再利用 |
+| `src/remote_ipc/container.rs` | 許容量のnative/合成/完了照合回帰と同じ経路に強さの回帰を追加。cache再利用拒否とSupersededを検査 |
+| `src/remote_ipc/mod.rs` | hidden項目保持fixture・検査/JSON往復。強さのclampと公開設定全体往復を追加 |
+| `src/remote_ipc/ui.rs` | page/standardの保存・preview・reload回帰に非既定の強さを追加 |
+| `src/ui_adjustment_panel.rs` | 値を描画へ渡す入口とdrag保存/Undoの回帰。強さも接続し、Allで実パネルのdragを検査 |
+| `tests/ui_snapshot.rs` | 描画入口・許容量の操作回帰を更新し、強さの表示/編集/復帰回帰を追加 |
+
+grep以外にも `draw_controls` の全呼出（追加モデルのUIテストを含む）、実行要求の全構築、
+`app/prepared_edit.rs::validate_prepared_edit_input`、materializer指紋、Remoteのnative/合成/完了照合とsupersessionを確認した。
+prepared edit本体の比較は `output_settings_eq`、Remoteと指紋は `output_cache_params` を共用している。
+
+#### 追加した回帰と実行フィルター（未実行）
+
+- `ai::final_pipeline::manga_levels_tests::`（11件）: 0のRGB/表現維持、1/50/100と上限、範囲16未満・8標本未満でも灰色、
+  alpha 15/16と透明余白を黒/白背景から除外、取消中の非公開、Mono/All×カラー/モノクロ、通常モデル対象外・補正前の分類、
+  色の付くデノイズ出力の後に1回だけ灰色化、デノイズだけの画素/透明度不変、デノイズ失敗時の合成入力、読込/拡大失敗と取消。
+- `colorize::tests::density_bounds_shared_extraction_preserves_legacy_luma_and_colorize_pixels`: 抽出前の計算をテスト内に凍結。
+  空・7/8標本、範囲15/16、上下の順位、alpha境界、標本上限262,144の前後と乱数列を含め、輝度配列と最終カラー化画素の完全一致を検査。
+- `adjustment::tests::mangajanai_levels_*`（2件）: 保存省略・既定100・上限・両scope/休眠の比較と鍵用正規化。
+- `adjustment_parameter_edit::tests::mangajanai_levels_parameter_edit_preserves_latest_fields_and_undo`: 差分適用と復帰・未編集値の保持。
+- `app::final_ai_status_tests::mangajanai_levels_*`（2件）: 表示/先読み/最終合成ハッシュと保持AI/PDFの強さ照合。
+- `app::prepared_edit::tests::mangajanai_levels_prepared_edit_adoption_compares_effective_strength`: 準備済み結果の採用照合。
+- `books::tests::mangajanai_levels_book_runner_uses_confirmed_strength_and_overlay_scope`: 本の共通runnerを0/50/100、両scope×カラー/モノクロで実行するfixture。
+- `materializer::tests::mangajanai_levels_materializer_fingerprint_changes_for_both_overlay_scopes`: 指紋の両scope/休眠。
+- `remote_ipc::container` の `mangajanai_levels_remote_native_composite_completion_and_supersession_keys`、
+  `remote_ipc::adjustment_value_tests::mangajanai_remote_levels_save_clamps_and_web_roundtrip_preserves_hidden_strength`: native/合成/完了・supersessionと全体設定往復。
+- `ui_adjustment_panel::mangajanai_panel_tests::mangajanai_panel_levels_drag_release_saves_and_undo_restores_final_ai_key`: 実パネルのdrag中未保存、release保存、Undoと鍵復帰。
+- integration `ui_snapshot::mangajanai_levels_slider_visibility_edit_and_reset`: 両scopeの表示・手入力・100への復帰、None/未知値で非表示。
+- 既存 `mangajanai_remote_value_save_preview_reload_and_standard_scope` と `remote_overlay_applies_colorize_and_preserves_hidden_adjustment_fields` に強さの検査を追加。
+- Web `whole adjustment roundtrip leaves PC manga controls to the server overlay`。
+
+設計担当がnextestへ渡す対象とfilter（実行していない）:
+
+```text
+lib (-p mimageviewer --lib):
+test(mangajanai_levels) | test(mangajanai_panel_levels) | test(mangajanai_remote_levels) | test(manga_levels_tests::) | test(density_bounds_shared_extraction) | test(density_normalization) | test(mangajanai_remote_value_save_preview_reload_and_standard_scope) | test(remote_overlay_applies_colorize_and_preserves_hidden_adjustment_fields) | test(first_request_950_tests::) | test(upscale_selection::tests::) | test(history_transition_storage_keeps_app_stack_footprint_bounded)
+
+integration (-p mimageviewer --test integration):
+test(ui_snapshot::mangajanai_)
+```
+
+`draw_controls`の既存UI呼出も変わるので、libの `test(ui_dialogs::mangajanai_addon::tests::)` と既存許容量drag回帰も推奨。
+作り直しが必要なPNGは **`mangajanai_panel_dark`**（`tests/snapshots/mangajanai_panel_dark.png`）。追加モデルの取得・設定画面のPNGは今回の描画変更の対象外。
+
+Appのフィールドは追加・移動していない。AdjustParamsのu8は許容量の隣へ置いた。
+x64で既存約168 bytesの余白に収まり、Appも増えない見込みだが、repr(Rust)のため未実測の推定。
+既存 `history_transition_storage_keeps_app_stack_footprint_bounded` のApp上限110,000検査と追加したAdjustParamsサイズ出力で設計担当が確認する。
+もし増加・上限超過が判明してもAppの移動で回避しない。
+
+実施済みの軽い検査: `cargo fmt`（引数なし）、`git diff --check`、`python scripts/check_ui_glyphs.py`（危険文字0）、
+`python scripts/check_site_cards.py`（58カード、上限超過0）は成功。
+(実装担当が自分の作業の中で行った確認であり、設計担当が出す独立レビューではない。独立レビューの記録は設計担当が足す。)
+これはソースレビューの結果で、コンパイル・テスト成功やAppサイズの実測の代わりにはしない。
+
+#### run-heavy 後のカラーfixture修正 (2026-12-03)
+
+- 設計担当からの実行結果の報告: lib関連474件のうち472成功・2失敗、`mangajanai_panel_dark` を再生成し関連7件成功、
+  remote-web `app-runtime.test.mjs` は184件成功。実装担当がこれらを実行した結果ではない。
+- 本の失敗はカラーfixtureの前提誤り。旧fixtureの2色 `(28,48,68)` / `(212,232,252)` は1本の色の軸に並び、
+  紙の色味を許す既存のモノクロ判定を通る。製品の判定は変更せず、両端のgray28/232を残し、中間に赤と青の画素を置いた。
+  これにより0%のRGB維持・100%の黒白の基準点の既存検査を保ち、異なる色相のページを対象外にする経路を検査する。
+- `final_pipeline::manga_levels_tests::source(true)` は既に赤・緑・青・黄の4色で、同じ2色fixtureではない。
+  本のテストとpipelineのscope/color行列の両方に、実際の `is_near_monochrome` と既定許容量でfixtureの分類が意図どおりかを確かめるassertを追加した。
+  同じ旧2色の組は `src` / `tests` の他の箇所には見つからなかった。
+- もう1件はAppサイズ検査: 設計担当の出力で `AdjustParams=168`、`App=110048`。統括がmaster側を確認中で、
+  今回の修正ではAppとサイズ検査を変更していない。
+- このfixture修正後の再テストは未実施。実装担当は引き続きcargoのbuild/test/check・スナップショット再生成・コミットを行わない。
+  再確認対象はlibの `test(books::tests::mangajanai_levels_book_runner_uses_confirmed_strength_and_overlay_scope) | test(ai::final_pipeline::manga_levels_tests::manga_levels_runtime_scope_and_color_matrix_uses_original_selection)`。

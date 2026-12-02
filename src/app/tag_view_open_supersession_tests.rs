@@ -545,7 +545,9 @@ fn tag_view_open_supersession_owned_classified_files_retire_after_classification
             if extension == "pdf" {
                 // Keep native enumeration unpolled: only admission ownership is under test.
                 assert_eq!(
-                    app.pdf_enumerate_pending.as_ref().map(|pending| &pending.0),
+                    app.pdf_enumerate_pending
+                        .as_deref()
+                        .map(|pending| &pending.0),
                     Some(&destination),
                 );
             } else {

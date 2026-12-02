@@ -382,7 +382,9 @@ fn direct_navigation_worker_dispatch_has_zero_caller_scans_and_adopts_once() {
             }
             "keyboard" => frame.keyboard_nav = Some(AddressBarNav::WorkerFavorite(target.clone())),
             "gamepad" => frame.gamepad_nav = Some(AddressBarNav::WorkerFavorite(target.clone())),
-            "ring" => app.mouse_ring_nav = Some(AddressBarNav::WorkerFavorite(target.clone())),
+            "ring" => {
+                app.mouse_ring_nav = Some(Box::new(AddressBarNav::WorkerFavorite(target.clone())))
+            }
             "address" => {
                 frame.address_nav = Some(AddressBarNav::AddressEnterPhysical(target.clone()))
             }
@@ -617,15 +619,17 @@ fn direct_navigation_worker_dfs_admission_cancels_only_replaceable_scan() {
             .cancel
             .clone();
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: app.items_generation,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: app.items_generation,
+                },
             },
-        }));
+        )));
         app.start_folder_nav(target, true, FolderNavMode::Fullscreen);
         assert_eq!(cancel.load(Ordering::Relaxed), replaceable);
         assert!(app.folder_nav_pending.is_some());
@@ -658,15 +662,17 @@ fn direct_navigation_worker_admission_retires_dfs_and_taken_result_sequence() {
         }
         app.pending_folder_nav_steps = 3;
         app.fs_nav_locked_gen = Some(app.items_generation);
-        app.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
-            previous: None,
-            chrome: FsNavigationChromeContinuation::None,
-            purpose: FsNavigationPurpose::Ordinary,
-            opened_at: std::time::Instant::now(),
-            target: FsNavigationSequenceTarget::FolderItems {
-                accepted_generation: app.items_generation,
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now(),
+                target: FsNavigationSequenceTarget::FolderItems {
+                    accepted_generation: app.items_generation,
+                },
             },
-        }));
+        )));
         open(&mut app, target);
         assert_eq!(cancel.load(Ordering::Relaxed), !result_taken);
         assert!(app.folder_nav_pending.is_none());
@@ -1224,7 +1230,7 @@ fn direct_navigation_worker_uncached_pdf_acceptance_retires_scan_before_pdf_comp
     // Keep PDF enumeration pending without requiring native PDFium. The actual
     // address-input admission above is production code, only its transport is held.
     let (handle, complete) = crate::pdf_loader::pending_enumerate_handle_for_test(&pdf);
-    app.pdf_enumerate_pending.as_mut().unwrap().2 = handle;
+    app.pdf_enumerate_pending.as_deref_mut().unwrap().2 = handle;
     assert!(
         late_tx.send(result).is_err(),
         "the retired scan has no consumer"

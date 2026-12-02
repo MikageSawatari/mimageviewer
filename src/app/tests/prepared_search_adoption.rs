@@ -901,7 +901,7 @@ fn tag_empty_results_escape_and_close_button_restore_saved_folder_and_expansion(
                 app.subfolder_expansion_root = Some(root.clone());
                 app.subfolder_expansion_roots = vec![folder.clone()];
                 app.subfolder_expansion_saved_folder = Some(root.clone());
-                app.subfolder_expansion_snapshot = Some(SubfolderExpansionSnapshot {
+                app.subfolder_expansion_snapshot = Some(Box::new(SubfolderExpansionSnapshot {
                     file_type_visibility: Default::default(),
                     root: root.clone(),
                     roots: vec![folder.clone()],
@@ -922,7 +922,7 @@ fn tag_empty_results_escape_and_close_button_restore_saved_folder_and_expansion(
                     stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
                         crate::settings::SortOrder::FileName,
                     ),
-                });
+                }));
             }
             app.tag_view.active = true;
             app.tag_view.saved_folder = Some(saved.clone());
@@ -936,7 +936,7 @@ fn tag_empty_results_escape_and_close_button_restore_saved_folder_and_expansion(
                 &app.settings,
             );
             app.apply_prepared_tag_view_result(initial);
-            let restore = app.tag_view_subfolder_restore.clone();
+            let restore = app.tag_view_subfolder_restore.as_deref().cloned();
             assert_eq!(restore.is_some(), expanded);
             let empty = empty_tag_result(&app.settings);
             app.tag_view.last_executed.clear();

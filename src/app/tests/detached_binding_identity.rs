@@ -82,7 +82,7 @@ fn detached_binding_identity_pdf_load_poll_open_uses_published_window() {
             .unwrap();
         // Replace only the external worker response. Keep load_pdf_as_folder's request,
         // deferred open, registry build/commit/mount and the real poll handler.
-        mounted.pdf_enumerate_pending.as_mut().unwrap().2.rx = rx;
+        mounted.pdf_enumerate_pending.as_deref_mut().unwrap().2.rx = rx;
         mounted.poll_pdf_enumerate();
         mounted.finish_page_identity_preparation_for_test();
         assert_eq!(mounted.fullscreen_idx, Some(0));

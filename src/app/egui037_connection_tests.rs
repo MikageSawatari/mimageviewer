@@ -881,7 +881,7 @@ fn rescan_fixture(
     let items_generation = env.items_generation;
     let owner_context_id = env.edit_request_owner_context();
     let scan_options = env.current_external_scan_options();
-    env.external_rescan_pending = Some(ExternalRescanPending {
+    env.external_rescan_pending = Some(Box::new(ExternalRescanPending {
         proof: Some(FolderRescanProof {
             baseline: None,
             projection_key,
@@ -897,7 +897,7 @@ fn rescan_fixture(
         cancel: Arc::new(AtomicBool::new(false)),
         rx,
         restart_requested: restart,
-    });
+    }));
     env.current_folder_last_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
     env.current_folder_signature = Some(folder_scan::FolderScanSignature::for_test(0));
     (folder, tx, signature)
