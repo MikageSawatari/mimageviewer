@@ -2147,22 +2147,54 @@ pub fn draw_duration_facet_bar_snapshot_fixture(ui: &mut egui::Ui) -> (egui::Rec
     .inner
 }
 
-/// An active saved predicate must always have a visible way to clear it,
-/// even when the user hid every optional facet item.
-fn content_category_facet_items(
-    saved: &[crate::settings::ToolbarFacetFilterItem],
-    filter: &[bool; 5],
-) -> Vec<crate::settings::ToolbarFacetFilterItem> {
+#[derive(Debug, PartialEq, Eq)]
+enum FacetFilterBarPresentation {
+    Hidden,
+    ContentCategoryOnly,
+    Configured(Vec<crate::settings::ToolbarFacetFilterItem>),
+}
+
+/// Own both bar visibility and item forcing. A saved category predicate needs a
+/// way to clear it only where it can apply, without changing the saved toolbar.
+fn facet_filter_bar_presentation(
+    settings: &crate::settings::Settings,
+    items_empty: bool,
+    drive_list: bool,
+    content_category_available: bool,
+    force_place: bool,
+) -> FacetFilterBarPresentation {
     use crate::settings::ToolbarFacetFilterItem as FI;
-    let mut items = FI::visible_order(saved);
-    if filter.iter().any(|enabled| !enabled) && !items.contains(&FI::ContentCategory) {
+    if items_empty || drive_list {
+        return FacetFilterBarPresentation::Hidden;
+    }
+    let force_content_category = content_category_available
+        && settings
+            .content_category_filter
+            .iter()
+            .any(|enabled| !enabled);
+    if !settings.show_toolbar_facet_filter {
+        return if force_content_category {
+            FacetFilterBarPresentation::ContentCategoryOnly
+        } else {
+            FacetFilterBarPresentation::Hidden
+        };
+    }
+    let mut items = FI::visible_order(&settings.toolbar_facet_filter_items);
+    if force_place && !items.is_empty() && !items.contains(&FI::Place) {
+        if let Some(ext_idx) = items.iter().position(|item| *item == FI::Ext) {
+            items.insert(ext_idx + 1, FI::Place);
+        } else {
+            items.push(FI::Place);
+        }
+    }
+    if force_content_category && !items.contains(&FI::ContentCategory) {
         let index = items
             .iter()
             .position(|item| *item == FI::Rating)
             .map_or(items.len(), |index| index + 1);
         items.insert(index, FI::ContentCategory);
     }
-    items
+    FacetFilterBarPresentation::Configured(items)
 }
 
 fn sticky_facet_menu_config() -> egui::containers::menu::MenuConfig {
@@ -3778,15 +3810,8 @@ enum GridEdgeButtonPlacement {
     ToolbarSort,
 }
 
-fn facet_filter_bar_visible(
-    settings: &crate::settings::Settings,
-    items_empty: bool,
-    drive_list: bool,
-) -> bool {
-    settings.show_toolbar_facet_filter && !items_empty && !drive_list
-}
-
-/// The drawing paths share this owner, including the facet bar's visibility gates.
+/// The category-only recovery bar has no sort controls, so it must not take
+/// ownership of edge buttons from the configured toolbar sort.
 fn grid_edge_button_placement(
     settings: &crate::settings::Settings,
     items_empty: bool,
@@ -3795,7 +3820,9 @@ fn grid_edge_button_placement(
     if !settings.show_grid_edge_buttons {
         GridEdgeButtonPlacement::None
     } else if settings.show_facet_sort
-        && facet_filter_bar_visible(settings, items_empty, drive_list)
+        && settings.show_toolbar_facet_filter
+        && !items_empty
+        && !drive_list
     {
         GridEdgeButtonPlacement::FacetSort
     } else if settings.show_toolbar_sort {
@@ -4259,9 +4286,7 @@ fn draw_content_category_facet_menu(
     if !available {
         let response = ui
             .add_enabled(false, egui::Button::new("内容の区分 (固定)"))
-            .on_disabled_hover_text(
-                "本の中やドライブ一覧など、この一覧では内容の区分の絞り込みは使えません。",
-            );
+            .on_disabled_hover_text("本の中など、この一覧では内容の区分の絞り込みは使えません。");
         return (false, response, None);
     }
     let active = usize::from(filter.iter().any(|enabled| !enabled));
@@ -16294,13 +16319,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let ctx = &root_ui.ctx().clone();
         self.facet_name_has_focus = false;
         self.color_filter.input_has_focus = false;
-        if !facet_filter_bar_visible(
+        let configured_facet_items = match facet_filter_bar_presentation(
             &self.settings,
             self.items.is_empty(),
             self.items_are_drive_list,
+            self.auto_tag_listing_available(),
+            self.items_are_rating_view || !self.settings.facet_filter.place_keys.is_empty(),
         ) {
-            return;
-        }
+            FacetFilterBarPresentation::Hidden => return,
+            FacetFilterBarPresentation::ContentCategoryOnly => None,
+            FacetFilterBarPresentation::Configured(items) => Some(items),
+        };
 
         let mut facet_changed = false;
         let mut place_changed = false;
@@ -16325,6 +16354,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 show_sticky_context_menu(&filter_label_response, |ui| {
                     self.draw_facet_filter_bar_settings_menu(ui);
                 });
+                let Some(facet_items) = configured_facet_items.as_ref() else {
+                    content_category_changed |= self.draw_facet_content_category_menu(ui);
+                    return;
+                };
                 if self.items_are_reading_history_view {
                     let named_combo = egui::ComboBox::from_id_salt("reading_history_grid_media_filter")
                         .selected_text(format!(
@@ -16411,33 +16444,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                     ui.separator();
                 }
-                let mut facet_items = crate::settings::ToolbarFacetFilterItem::visible_order(
-                    &self.settings.toolbar_facet_filter_items,
-                );
-                {
-                    use crate::settings::ToolbarFacetFilterItem as FI;
-                    let should_force_place =
-                        self.items_are_rating_view || !self.settings.facet_filter.place_keys.is_empty();
-                    if should_force_place && !facet_items.is_empty() && !facet_items.contains(&FI::Place)
-                    {
-                        if let Some(ext_idx) = facet_items.iter().position(|item| *item == FI::Ext) {
-                            facet_items.insert(ext_idx + 1, FI::Place);
-                        } else {
-                            facet_items.push(FI::Place);
-                        }
-                    }
-                    facet_items = content_category_facet_items(
-                        &facet_items,
-                        &self.settings.content_category_filter,
-                    );
-                    if !facet_items.contains(&FI::NameFilter) {
-                        facet_name_changed |= self.clear_facet_name_filter_state();
-                    }
+                if !facet_items.contains(&crate::settings::ToolbarFacetFilterItem::NameFilter) {
+                    facet_name_changed |= self.clear_facet_name_filter_state();
                 }
                 if facet_items.is_empty() {
                     ui.label(egui::RichText::new("(右クリックでボタンを選択)").weak());
                 }
-                for item in facet_items {
+                for &item in facet_items {
                     use crate::settings::ToolbarFacetFilterItem as FI;
                     match item {
                         FI::Kind => {
@@ -25364,9 +25377,20 @@ mod content_category_facet_tests {
     }
 
     #[test]
-    fn content_category_active_filter_forces_optional_item_even_when_all_hidden() {
+    fn content_category_bar_presentation_shares_visibility_and_forced_items() {
         use crate::settings::ToolbarFacetFilterItem as FI;
-        assert!(content_category_facet_items(&[], &[true; 5]).is_empty());
+        use FacetFilterBarPresentation::{Configured, ContentCategoryOnly, Hidden};
+        let mut settings = crate::settings::Settings::default();
+        settings.show_toolbar_facet_filter = true;
+        settings.toolbar_facet_filter_items.clear();
+        let presentation = |settings: &crate::settings::Settings, empty, drive, available| {
+            facet_filter_bar_presentation(settings, empty, drive, available, false)
+        };
+        assert_eq!(
+            presentation(&settings, false, false, true),
+            Configured(vec![])
+        );
+        settings.content_category_filter = [false; 5];
         for saved in [
             vec![],
             vec![FI::Kind, FI::Rating, FI::Tags],
@@ -25377,7 +25401,11 @@ mod content_category_facet_tests {
                 FI::Unknown,
             ],
         ] {
-            let items = content_category_facet_items(&saved, &[false; 5]);
+            settings.toolbar_facet_filter_items = saved.clone();
+            settings.show_toolbar_facet_filter = true;
+            let Configured(items) = presentation(&settings, false, false, true) else {
+                panic!("configured bar must remain available");
+            };
             assert_eq!(
                 items
                     .iter()
@@ -25388,6 +25416,103 @@ mod content_category_facet_tests {
             if saved.first() == Some(&FI::Kind) {
                 assert_eq!(items, [FI::Kind, FI::Rating, FI::ContentCategory, FI::Tags]);
             }
+            settings.show_toolbar_facet_filter = false;
+            assert_eq!(
+                presentation(&settings, false, false, true),
+                ContentCategoryOnly
+            );
+            assert_eq!(settings.toolbar_facet_filter_items, saved);
+        }
+        for visible in [false, true] {
+            settings.show_toolbar_facet_filter = visible;
+            assert_eq!(presentation(&settings, true, false, true), Hidden);
+            assert_eq!(presentation(&settings, false, true, false), Hidden);
+        }
+        settings.show_toolbar_facet_filter = false;
+        assert_eq!(presentation(&settings, false, false, false), Hidden);
+        settings.content_category_filter = [true; 5];
+        assert_eq!(presentation(&settings, false, false, true), Hidden);
+        settings.content_category_filter = [false; 5];
+        settings.show_toolbar_facet_filter = true;
+        settings.toolbar_facet_filter_items.clear();
+        assert_eq!(
+            presentation(&settings, false, false, false),
+            Configured(vec![])
+        );
+        settings.toolbar_facet_filter_items = vec![FI::ContentCategory];
+        assert_eq!(
+            presentation(&settings, false, false, false),
+            Configured(vec![FI::ContentCategory])
+        );
+        settings.toolbar_facet_filter_items = vec![FI::Kind, FI::Ext];
+        assert_eq!(
+            facet_filter_bar_presentation(&settings, false, false, false, true),
+            Configured(vec![FI::Kind, FI::Ext, FI::Place])
+        );
+        settings.toolbar_facet_filter_items.clear();
+        assert_eq!(
+            facet_filter_bar_presentation(&settings, false, false, false, true),
+            Configured(vec![])
+        );
+        settings.show_toolbar_facet_filter = false;
+        settings.show_grid_edge_buttons = true;
+        settings.show_facet_sort = true;
+        settings.show_toolbar_sort = true;
+        assert_eq!(
+            grid_edge_button_placement(&settings, false, false),
+            GridEdgeButtonPlacement::ToolbarSort
+        );
+    }
+
+    #[test]
+    fn content_category_hidden_bar_migration_shows_only_category_and_hides_after_clear() {
+        use crate::settings::ToolbarFacetFilterItem as FI;
+        for saved in [vec![], vec![FI::Kind, FI::Rating, FI::Tags, FI::NameFilter]] {
+            let mut env = crate::app::setup_app_for_test();
+            let image = env.tmp.path().join("image.png");
+            env.settings.show_toolbar_facet_filter = false;
+            env.settings.show_toolbar_rating = true;
+            env.settings.show_facet_sort = true;
+            env.settings.toolbar_facet_filter_items = saved.clone();
+            env.settings.content_category_filter = [false, true, false, false, false];
+            env.settings.facet_filter.name_query = "image".into();
+            env.facet_name_input = "image".into();
+            env.items = vec![GridItem::Image(image)];
+            env.image_metas = vec![None];
+            env.thumbnails = vec![ThumbnailState::Pending];
+            env.visible_indices.clear(); // Zero matches is still a nonempty source listing.
+            env.rating_cache.insert(0, 0);
+            let app = Rc::new(RefCell::new(env));
+            let render = Rc::clone(&app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 360.0))
+                .build_ui(move |ui| {
+                    render.borrow_mut().render_facet_filter_bar(ui);
+                });
+            harness.run();
+            for label in ["種類", "★", "タグ", "ファイル名", "ソート:", "全解除"] {
+                assert!(
+                    harness.query_by_label(label).is_none(),
+                    "unexpected recovery control: {label}"
+                );
+            }
+            assert!(!app.borrow().settings.show_toolbar_facet_filter);
+            assert_eq!(app.borrow().settings.facet_filter.name_query, "image");
+            harness.get_by_label("内容の区分 (1)").click();
+            harness.run();
+            harness.get_by_label("すべて表示").click();
+            harness.run();
+            let app = app.borrow();
+            assert_eq!(app.settings.content_category_filter, [true; 5]);
+            assert!(!app.settings.show_toolbar_facet_filter);
+            assert_eq!(app.settings.toolbar_facet_filter_items, saved);
+            assert_eq!(app.settings.facet_filter.name_query, "image");
+            assert_eq!(app.facet_name_input, "image");
+            assert_eq!(app.visible_indices, [0]);
+            assert!(harness.query_by_label("内容の区分").is_none());
+            assert!(harness.query_by_label("内容の区分 (1)").is_none());
+            assert!(harness.query_by_label("絞り込み:").is_none());
         }
     }
 
@@ -25424,8 +25549,9 @@ mod content_category_facet_tests {
     }
 
     #[test]
-    fn content_category_menu_disabled_for_book_interiors_and_drive_list() {
+    fn content_category_configured_bar_disables_book_interiors_and_hidden_bar_stays_hidden() {
         use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        use crate::settings::ToolbarFacetFilterItem as FI;
         for recipe in [
             ProjectionRecipe::Book(BookScope::Document("book.pdf".into())),
             ProjectionRecipe::Book(BookScope::Archive {
@@ -25435,23 +25561,39 @@ mod content_category_facet_tests {
         ] {
             let mut env = crate::app::setup_app_for_test();
             env.projection_recipe = recipe;
+            env.settings.show_toolbar_facet_filter = true;
+            env.settings.show_facet_sort = false;
+            env.settings.toolbar_facet_filter_items = vec![FI::ContentCategory];
             env.settings.content_category_filter = [false; 5];
+            let page = env.tmp.path().join("page.png");
+            env.items = vec![GridItem::Image(page)];
+            env.image_metas = vec![None];
+            env.thumbnails = vec![ThumbnailState::Pending];
+            env.visible_indices = vec![0];
+            env.rating_cache.insert(0, 0);
             let app = Rc::new(RefCell::new(env));
             let render = Rc::clone(&app);
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 360.0))
                 .build_ui(move |ui| {
-                    assert!(!render.borrow_mut().draw_facet_content_category_menu(ui));
+                    render.borrow_mut().render_facet_filter_bar(ui);
                 });
             harness.run();
             harness.get_by_label("内容の区分 (固定)").click();
             harness.run();
             assert!(harness.query_by_label("すべて表示").is_none());
             assert_eq!(app.borrow().settings.content_category_filter, [false; 5]);
+            app.borrow_mut().settings.show_toolbar_facet_filter = false;
+            harness.run();
+            assert!(harness.query_by_label("内容の区分 (固定)").is_none());
+            assert!(harness.query_by_label("絞り込み:").is_none());
+            app.borrow_mut().settings.show_toolbar_facet_filter = true;
             app.borrow_mut().projection_recipe = ProjectionRecipe::OrdinaryList;
             app.borrow_mut().items_are_drive_list = true;
             harness.run();
-            let _ = harness.get_by_label("内容の区分 (固定)");
+            assert!(harness.query_by_label("内容の区分 (固定)").is_none());
+            assert!(harness.query_by_label("絞り込み:").is_none());
         }
     }
 

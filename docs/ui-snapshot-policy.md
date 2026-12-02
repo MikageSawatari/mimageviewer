@@ -1,10 +1,12 @@
 §1.976 は従来の `content_category_filter_toolbar_{light,dark,narrow_light,narrow_dark}` 4 PNG を削除し、
 開いたプルダウンの `content_category_filter_menu_light` / `content_category_filter_menu_dark` (340×280) へ置き換える。
 製品と同じメニュー・checkbox・popup 幅・wheel helper に固定の 5 件数を渡す。App・実ファイル・worker は使わない。
-PNG は未生成・未目視・未比較。設計担当が `UPDATE_SNAPSHOTS=1` で integration の
-`ui_snapshot::content_category_filter_menu_` 2 件を生成し、明暗・5 区分の件数とチェック・欠けを目視後、更新指定なしで比較する。
-マニュアルは同じ fixture の開いたプルダウンを明暗左右に並べ、`fig-ai-tag-content-category.webp` を再生成する。
-狭幅専用 WebP の生成・参照は撤去した (画像ファイルの削除は設計担当)。操作・強制表示・無効・上部からの撤去は lib の headless 検査で扱う。
+設計担当が新しい PNG 2 枚を生成・目視済み。lib 339 件、UI スナップショット全 281 件、図の生成は
+すべて成功した (`c6792de67`、利用者からの実行結果の報告)。
+マニュアルは同じ fixture の開いたプルダウンを明暗左右に並べた `fig-ai-tag-content-category.webp` を生成・目視済み。
+狭幅専用 WebP は生成・参照・画像ファイルを撤去済み。操作・強制表示・無効・上部からの撤去は lib の headless 検査で扱う。
+バー非表示設定からの一時表示・解除後の非表示復帰、本内部での無効表示を実バーで検査する追補では、既存画像の fixture は変えていない。
+この追補のテストは実装担当では未実行で、上記の成功結果は追補前の証拠として保持する。
 
 §1.946 の小窓タグメニュー修正は integration の `ui_snapshot::auto_tag_view_menu_small_window` に
 `auto_tag_view_menu_small_light/dark` と `auto_tag_view_menu_small_scrolled_light/dark` の4枚を追加する。
