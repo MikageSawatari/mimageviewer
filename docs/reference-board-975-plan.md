@@ -635,6 +635,8 @@ reducer が所有する状態:
   `DisplayIntent::Show / Hide` に最新の表示意図を保持し、Hide の後に Place を受けた場合は表示する。
 - 終了: `Running / Stopped`。停止後の応答・入力を無視する。
 - 作成順のボード ID 一覧と単調増加 ticket。選択外ボードの削除は現在の `Loading` の ticket を差し替えない。
+- 表示の保存: 初期値は保存済み snapshot から復元する。以後は `reduce` がイベント処理前後の保存用の値を比較し、
+  変わったら効果の末尾に必ず `SaveDisplay` を出す。作成・削除の暗黙の保存処理には依存しない。
 
 効果の一覧 (実行するのは後続段階の adapter):
 
@@ -706,7 +708,7 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
 実装担当は指示に従って `cargo fmt` のみを実行する。ビルド・テスト・アプリ起動・コミットは行わない。
 初版 (`e63eb41fc`) の ref_board 計 64 件の成功は設計担当が報告。以下の修正後のビルド・テスト・再レビュー・検収は未確認。
 
-#### P1b 独立レビュー指摘への修正 (2026-12-03、未コミット・ビルドとテスト未実行)
+#### P1b 独立レビュー指摘への修正 (2026-12-03、64090e392 に反映。以下は実装時の記録)
 
 別担当の独立レビューで出た 4 件と推奨 1 件を、設計担当の確認と修正方針に従って対応した。
 Win32・App・Settings・DB の呼び出しや保存用の型は変更していない。
@@ -756,6 +758,42 @@ Win32・App・Settings・DB の呼び出しや保存用の型は変更してい�
 新規テストは 10 件 (P1b 全体 47 件、P1a を含む ref_board 全体 74 件)。追加・更新したテストは実装担当では実行していない。
 設計担当は上の `cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'` で実行する。
 実装担当の確認は `cargo fmt` と差分の点検まで。今回の修正に対する独立レビューの判定は別担当が行う。
+
+#### P1b 確認レビューの表示保存不整合への修正 (2026-12-03、未コミット・ビルドとテスト未実行)
+
+`64090e392` の確認レビューで、未回収の管理作成応答がある場合に実行時の選択と保存値が食い違う P2 を、
+設計担当が確認した。`[A], Hidden(A)` から `CreateWorkspace(B) → DeleteWorkspace(A) → Hide` を受けた後、
+B の作成応答で `Empty → Hidden(B)` へ移る経路に `SaveDisplay` が無かった。
+
+表示状態の書き換え経路 (表示・切り替え・隠す・読み込み応答・選択中の削除・管理作成応答・配置用作成応答) を洗い出した。
+保存効果の不足は選択中の削除と管理作成応答にあり、保存効果の生成を各 handler から `reduce` の出口へ集約した。
+不変条件は **イベント処理前後で `display().saved()` が変わったら、末尾に必ず `SaveDisplay` を 1 件出す**。
+先行する作成・削除の store 側の暗黙の状態更新より後に明示保存する。投影が変わらない `Loading → Ready`、
+同じボードの再読み込み、作成待ちの表示意図だけの変更、古い応答では保存を出さない。
+初期 snapshot の復元はすでに保存されている値なので再保存しない。Deleting の状態は追加していない。
+
+テスト用 `assert_display_save` helper は、初期 snapshot の保存値を起点に、効果列の最後の `SaveDisplay` を追い、
+イベントごとの実行時の投影値との一致を検査する。既存の board_state の全イベント配送を `reduce_checked` に通して
+帰納的な 1 ステップの一致を検査し、次の新規テストでは保存値をイベント列全体にわたって引き継ぐ。
+
+- `board_state::tests::late_management_creation_after_delete_and_hide_saves_selected_board`:
+  報告の入力列と遅い作成・削除応答でイベントごとの一致を検査する。保存効果は `Empty` → `Hidden(B)` の順となり、
+  最後の保存値と実行時の状態が両方 `Hidden(B)` になる。
+- `board_state::tests::display_save_effects_follow_projection_changes_in_major_event_sequences`:
+  既存テストの主要な入力列 (表示・読み込み・配置・隠す・切り替え・選択外 / 選択中の削除、
+  初回の Place① → Hide → Place② → 作成応答、隠したままの作成応答) を通し、各イベント後の最後の保存値を検査する。
+  投影が変わったイベントだけ保存が 1 件、かつ末尾に出ることも検査する。
+
+新規テストは 2 件 (P1b 全体 49 件、P1a を含む ref_board 全体 76 件)。実装担当はビルド・テスト・コミットを行わない。
+並行作業の `Cargo.toml` と `src/bin/ref_board_probe.rs`・その下位モジュールは変更せず、整形は変更した reducer とテストだけに
+`rustfmt --edition 2024 src/ref_board/board_state.rs src/ref_board/board_state_tests.rs` を直接実行する。
+設計担当の実行用 filter は従来と同じ:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の変更後のビルド・テスト・独立レビューの判定は未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

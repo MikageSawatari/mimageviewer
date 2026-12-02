@@ -5,6 +5,32 @@ const B: WorkspaceId = WorkspaceId(2);
 const C: WorkspaceId = WorkspaceId(3);
 const ITEM: ItemId = ItemId(10);
 
+/// Seed from the initial store snapshot, then retain the last emitted save
+/// across events. This checks the effect stream, without simulating a DB.
+fn assert_display_save(last_saved: &mut SavedDisplayState, transition: &Transition) {
+    for effect in &transition.effects {
+        if let Effect::SaveDisplay(display) = effect {
+            *last_saved = *display;
+        }
+    }
+    assert_eq!(*last_saved, transition.state.display().saved());
+}
+
+trait CheckedReduce {
+    fn reduce_checked(self, event: Event) -> Transition;
+}
+
+impl CheckedReduce for BoardState {
+    fn reduce_checked(self, event: Event) -> Transition {
+        // Every existing test event checks the inductive step. Longer traces
+        // below additionally carry the last SaveDisplay across the whole trace.
+        let mut last_saved = self.display().saved();
+        let transition = self.reduce(event);
+        assert_display_save(&mut last_saved, &transition);
+        transition
+    }
+}
+
 fn monitor() -> Monitor {
     Monitor {
         device: "monitor-A".into(),
@@ -45,13 +71,13 @@ fn request(id: u64, source: PlaceSource) -> PlaceRequest {
     }
 }
 fn cmd(state: BoardState, command: Command) -> Transition {
-    state.reduce(Event::Command(command))
+    state.reduce_checked(Event::Command(command))
 }
 
 // Simulate only DispatchDeferred, installing each event's state before its
 // effects. Native menus are closed explicitly by the tests.
 fn deliver(state: BoardState, event: Event) -> Transition {
-    let Transition { mut state, effects } = state.reduce(event);
+    let Transition { mut state, effects } = state.reduce_checked(event);
     let mut applied = Vec::new();
     for effect in effects {
         if let Effect::DispatchDeferred(events) = effect {
@@ -92,7 +118,7 @@ fn ticket(state: &BoardState) -> Ticket {
 fn loaded(state: BoardState) -> Transition {
     let workspace = state.display.selected().unwrap();
     let ticket = ticket(&state);
-    state.reduce(Event::Loaded {
+    state.reduce_checked(Event::Loaded {
         workspace,
         ticket,
         items: vec![ITEM],
@@ -142,11 +168,11 @@ fn display_switch_hide_and_restore_close_then_load_with_new_tickets() {
         shown.effects,
         vec![
             Effect::CloseAllItems,
-            Effect::SaveDisplay(SavedDisplayState::Shown(A)),
             Effect::LoadBoard {
                 workspace: A,
                 ticket: t1
-            }
+            },
+            Effect::SaveDisplay(SavedDisplayState::Shown(A)),
         ]
     );
     let adopted = loaded(shown.state);
@@ -199,19 +225,19 @@ fn stale_a_b_a_loads_and_adds_during_loading_are_discarded() {
     let a2 = cmd(b, Command::Switch(A)).state;
     let current_ticket = ticket(&a2);
     assert_ne!(current_ticket, old_ticket);
-    let old = a2.reduce(Event::Loaded {
+    let old = a2.reduce_checked(Event::Loaded {
         workspace: A,
         ticket: old_ticket,
         items: vec![ITEM],
     });
     assert!(old.effects.is_empty());
-    let other = old.state.reduce(Event::Loaded {
+    let other = old.state.reduce_checked(Event::Loaded {
         workspace: B,
         ticket: b_ticket,
         items: vec![ITEM],
     });
     assert!(other.effects.is_empty());
-    let add = other.state.reduce(Event::Added {
+    let add = other.state.reduce_checked(Event::Added {
         placement,
         result: AddResult::Added(ITEM),
     });
@@ -221,7 +247,7 @@ fn stale_a_b_a_loads_and_adds_during_loading_are_discarded() {
     assert!(
         current
             .state
-            .reduce(Event::Loaded {
+            .reduce_checked(Event::Loaded {
                 workspace: A,
                 ticket: current_ticket,
                 items: vec![ITEM]
@@ -242,7 +268,7 @@ fn add_reply_uses_accepted_destination_after_switch_or_hide_without_reshowing() 
         );
         let switched = cmd(state, command).state;
         let display = switched.display;
-        let reply = switched.reduce(Event::Added {
+        let reply = switched.reduce_checked(Event::Added {
             placement,
             result: AddResult::Added(ITEM),
         });
@@ -256,7 +282,7 @@ fn multiple_placements_keep_every_request_and_ready_reply_creates_each_window() 
     let (state, first) = accepted(ready(), 1);
     let (state, second) = accepted(state, 2);
     assert_ne!(first.request.id, second.request.id);
-    let one = state.reduce(Event::Added {
+    let one = state.reduce_checked(Event::Added {
         placement: first,
         result: AddResult::Added(ItemId(11)),
     });
@@ -267,7 +293,7 @@ fn multiple_placements_keep_every_request_and_ready_reply_creates_each_window() 
             item: ItemId(11)
         }]
     );
-    let two = one.state.reduce(Event::Added {
+    let two = one.state.reduce_checked(Event::Added {
         placement: second,
         result: AddResult::Added(ItemId(12)),
     });
@@ -291,7 +317,7 @@ fn hidden_placement_shows_at_acceptance_but_not_on_later_reply() {
         }
     ));
     let state = cmd(state, Command::Hide).state;
-    let reply = state.reduce(Event::Added {
+    let reply = state.reduce_checked(Event::Added {
         placement,
         result: AddResult::Added(ITEM),
     });
@@ -306,14 +332,14 @@ fn deleted_destination_replies_are_discarded_and_live_refusals_notify() {
             .state;
     let (state, placement) = accepted(state, 1);
     let state = cmd(state, Command::DeleteWorkspace(A)).state;
-    let deleted = state.reduce(Event::WorkspaceDeleted {
+    let deleted = state.reduce_checked(Event::WorkspaceDeleted {
         workspace: A,
         remaining: vec![],
     });
     assert_eq!(deleted.state.display, RuntimeDisplayState::Empty);
     let state = deleted
         .state
-        .reduce(Event::WorkspaceCreated {
+        .reduce_checked(Event::WorkspaceCreated {
             reason: CreationReason::Management,
             workspace: C,
         })
@@ -324,7 +350,7 @@ fn deleted_destination_replies_are_discarded_and_live_refusals_notify() {
         AddResult::WorkspaceMissing,
         AddResult::OverBudget,
     ] {
-        let reply = state.clone().reduce(Event::Added {
+        let reply = state.clone().reduce_checked(Event::Added {
             placement: placement.clone(),
             result,
         });
@@ -336,7 +362,7 @@ fn deleted_destination_replies_are_discarded_and_live_refusals_notify() {
         (AddResult::WorkspaceMissing, Notification::WorkspaceMissing),
         (AddResult::OverBudget, Notification::OverBudget),
     ] {
-        let reply = state.clone().reduce(Event::Added {
+        let reply = state.clone().reduce_checked(Event::Added {
             placement: placement.clone(),
             result,
         });
@@ -355,7 +381,7 @@ fn empty_placement_creates_board_one_once_then_shows_and_prepares_all() {
     let reason = *reason;
     let second = cmd(first.state, Command::Place(request(2, PlaceSource::Main)));
     assert!(second.effects.is_empty());
-    let created = second.state.reduce(Event::WorkspaceCreated {
+    let created = second.state.reduce_checked(Event::WorkspaceCreated {
         reason,
         workspace: A,
     });
@@ -388,7 +414,7 @@ fn hide_during_initial_creation_prevents_reshow_and_creation_failure_can_be_retr
         _ => unreachable!(),
     };
     let hidden = cmd(started.state.clone(), Command::Hide).state;
-    let created = hidden.reduce(Event::WorkspaceCreated {
+    let created = hidden.reduce_checked(Event::WorkspaceCreated {
         reason,
         workspace: A,
     });
@@ -405,7 +431,9 @@ fn hide_during_initial_creation_prevents_reshow_and_creation_failure_can_be_retr
             .iter()
             .any(|e| matches!(e, Effect::PreparePlacement(_)))
     );
-    let failed = started.state.reduce(Event::WorkspaceCreationFailed(reason));
+    let failed = started
+        .state
+        .reduce_checked(Event::WorkspaceCreationFailed(reason));
     assert_eq!(
         failed.effects,
         vec![Effect::Notify(Notification::CreationFailed)]
@@ -420,7 +448,7 @@ fn hide_during_initial_creation_prevents_reshow_and_creation_failure_can_be_retr
 
 #[test]
 fn management_creation_and_selected_or_unselected_deletion_follow_store_order() {
-    let created = empty().reduce(Event::WorkspaceCreated {
+    let created = empty().reduce_checked(Event::WorkspaceCreated {
         reason: CreationReason::Management,
         workspace: C,
     });
@@ -436,7 +464,7 @@ fn management_creation_and_selected_or_unselected_deletion_follow_store_order() 
         let other = cmd(state.clone(), Command::DeleteWorkspace(B));
         assert_eq!(other.state.display, state.display);
         assert_eq!(other.state.workspaces(), &[C, A]);
-        let other = other.state.reduce(Event::WorkspaceDeleted {
+        let other = other.state.reduce_checked(Event::WorkspaceDeleted {
             workspace: B,
             remaining: vec![C, A],
         });
@@ -445,7 +473,7 @@ fn management_creation_and_selected_or_unselected_deletion_follow_store_order() 
         let selected = cmd(other.state, Command::DeleteWorkspace(A));
         assert_eq!(selected.state.display, RuntimeDisplayState::Hidden(C));
         assert_eq!(selected.state.workspaces(), &[C]);
-        let selected = selected.state.reduce(Event::WorkspaceDeleted {
+        let selected = selected.state.reduce_checked(Event::WorkspaceDeleted {
             workspace: A,
             remaining: vec![C],
         });
@@ -454,7 +482,7 @@ fn management_creation_and_selected_or_unselected_deletion_follow_store_order() 
         let last = cmd(selected.state, Command::DeleteWorkspace(C));
         assert_eq!(last.state.display, RuntimeDisplayState::Empty);
         assert!(last.state.workspaces().is_empty());
-        let last = last.state.reduce(Event::WorkspaceDeleted {
+        let last = last.state.reduce_checked(Event::WorkspaceDeleted {
             workspace: C,
             remaining: vec![],
         });
@@ -588,14 +616,20 @@ fn normal_drag_commit_saves_once_and_own_capture_changed_is_noop() {
                 }
             ]
         );
-        assert!(release.state.reduce(Event::CaptureLost).effects.is_empty());
+        assert!(
+            release
+                .state
+                .reduce_checked(Event::CaptureLost)
+                .effects
+                .is_empty()
+        );
     }
 }
 
 #[test]
 fn unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag() {
     for begin in [Command::BeginMove(drag()), Command::BeginResize(drag())] {
-        let lost = cmd(ready(), begin).state.reduce(Event::CaptureLost);
+        let lost = cmd(ready(), begin).state.reduce_checked(Event::CaptureLost);
         assert_eq!(lost.state.gesture, Gesture::Idle);
         assert_eq!(
             lost.effects,
@@ -613,7 +647,7 @@ fn unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag() {
     };
     let moved = cmd(state, Command::CropTo(crop));
     assert!(!saves(&moved.effects));
-    let lost = moved.state.reduce(Event::CaptureLost);
+    let lost = moved.state.reduce_checked(Event::CaptureLost);
     assert!(
         matches!(&lost.state.gesture, Gesture::Cropping { edit, drag: None } if edit.crop == NormRect::default())
     );
@@ -624,7 +658,12 @@ fn unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag() {
             crop: NormRect::default()
         }]
     );
-    assert!(lost.state.reduce(Event::CaptureLost).effects.is_empty());
+    assert!(
+        lost.state
+            .reduce_checked(Event::CaptureLost)
+            .effects
+            .is_empty()
+    );
 }
 
 #[test]
@@ -643,7 +682,7 @@ fn crop_drag_release_preserves_edit_and_confirm_is_only_crop_save() {
     assert!(
         matches!(&release.state.gesture, Gesture::Cropping { edit, drag: None } if edit.crop == crop)
     );
-    let changed = release.state.reduce(Event::CaptureLost);
+    let changed = release.state.reduce_checked(Event::CaptureLost);
     assert!(changed.effects.is_empty());
     let confirmed = cmd(changed.state, Command::ConfirmCrop);
     assert_eq!(confirmed.state.gesture, Gesture::Idle);
@@ -653,7 +692,7 @@ fn crop_drag_release_preserves_edit_and_confirm_is_only_crop_save() {
     assert!(
         confirmed
             .state
-            .reduce(Event::CaptureLost)
+            .reduce_checked(Event::CaptureLost)
             .effects
             .is_empty()
     );
@@ -680,7 +719,7 @@ fn dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first() {
         monitor: new_monitor,
     };
     for begin in [Command::BeginMove(drag()), Command::BeginResize(drag())] {
-        let dpi = cmd(ready(), begin).state.reduce(event.clone());
+        let dpi = cmd(ready(), begin).state.reduce_checked(event.clone());
         assert!(matches!(
             dpi.state.gesture,
             Gesture::Moving(_) | Gesture::Resizing(_)
@@ -694,7 +733,7 @@ fn dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first() {
             matches!(committed.effects.last(), Some(Effect::SavePlacement { placement, .. }) if placement.monitor_device == "monitor-B" && placement.dpi == 144 && placement.scale == 0.75)
         );
     }
-    let dpi = cropping().reduce(event);
+    let dpi = cropping().reduce_checked(event);
     assert_eq!(dpi.state.gesture, Gesture::Idle);
     assert_eq!(
         dpi.effects[0],
@@ -720,7 +759,7 @@ fn menus_defer_commands_and_store_replies_until_matching_close() {
         assert!(deferred.effects.is_empty());
         assert_eq!(deferred.state.display.selected(), Some(A));
         let (_, placement) = accepted(ready(), 1);
-        let queued = deferred.state.reduce(Event::Added {
+        let queued = deferred.state.reduce_checked(Event::Added {
             placement,
             result: AddResult::Added(ITEM),
         });
@@ -730,7 +769,7 @@ fn menus_defer_commands_and_store_replies_until_matching_close() {
         } else {
             MenuOwner::Hotkey
         };
-        let wrong = queued.state.reduce(Event::MenuClosed(wrong_owner));
+        let wrong = queued.state.reduce_checked(Event::MenuClosed(wrong_owner));
         assert!(wrong.effects.is_empty());
         let closed = deliver(wrong.state, Event::MenuClosed(owner));
         assert_eq!(closed.state.modal, ModalState::None);
@@ -883,7 +922,7 @@ fn shutdown_cancels_preparation_drains_accepted_writes_and_ignores_late_events()
         stopped
             .state
             .clone()
-            .reduce(Event::Added {
+            .reduce_checked(Event::Added {
                 placement,
                 result: AddResult::Added(ITEM)
             })
@@ -903,7 +942,7 @@ fn deferred_replay_preserves_each_capture_transition_boundary() {
     ] {
         state = cmd(state, command).state;
     }
-    let closed = state.reduce(Event::MenuClosed(MenuOwner::Hotkey));
+    let closed = state.reduce_checked(Event::MenuClosed(MenuOwner::Hotkey));
     assert_eq!(closed.state.gesture, Gesture::Idle);
     let [Effect::DispatchDeferred(events)] = closed.effects.as_slice() else {
         panic!("missing replay");
@@ -911,13 +950,13 @@ fn deferred_replay_preserves_each_capture_transition_boundary() {
     let mut state = closed.state;
     let mut commits = 0;
     for event in events.clone() {
-        let next = state.reduce(event);
+        let next = state.reduce_checked(event);
         state = next.state;
         for effect in next.effects {
             match effect {
                 Effect::ReleaseCapture => {
                     assert_eq!(state.gesture, Gesture::Idle);
-                    let callback = state.reduce(Event::CaptureLost);
+                    let callback = state.reduce_checked(Event::CaptureLost);
                     assert!(callback.effects.is_empty());
                     state = callback.state;
                 }
@@ -936,7 +975,7 @@ fn unselected_delete_keeps_current_loading_ticket_and_hidden_load_never_reopens(
     let current = ticket(&loading);
     let state = cmd(loading, Command::DeleteWorkspace(B)).state;
     let state = state
-        .reduce(Event::WorkspaceDeleted {
+        .reduce_checked(Event::WorkspaceDeleted {
             workspace: B,
             remaining: vec![A],
         })
@@ -951,7 +990,7 @@ fn unselected_delete_keeps_current_loading_ticket_and_hidden_load_never_reopens(
         }]
     );
     let hidden = cmd(state, Command::Hide).state;
-    let stale = hidden.reduce(Event::Loaded {
+    let stale = hidden.reduce_checked(Event::Loaded {
         workspace: A,
         ticket: current,
         items: vec![ITEM],
@@ -998,7 +1037,11 @@ fn delete_request_retires_selected_board_before_reply() {
         assert_eq!(deleted.state.workspaces(), &[B]);
         assert_eq!(
             deleted.effects,
-            vec![Effect::CloseAllItems, Effect::DeleteWorkspace(A)]
+            vec![
+                Effect::CloseAllItems,
+                Effect::DeleteWorkspace(A),
+                Effect::SaveDisplay(SavedDisplayState::Hidden(B))
+            ]
         );
         assert!(
             cmd(deleted.state.clone(), Command::Switch(A))
@@ -1027,7 +1070,7 @@ fn delete_request_retires_selected_board_before_reply() {
             AddResult::WorkspaceMissing,
             AddResult::OverBudget,
         ] {
-            let reply = deleted.state.clone().reduce(Event::Added {
+            let reply = deleted.state.clone().reduce_checked(Event::Added {
                 placement: placement.clone(),
                 result,
             });
@@ -1056,7 +1099,7 @@ fn delete_last_board_rejects_old_display_and_placement_destination_before_reply(
             assert_eq!(rejected.state, deleted.state);
             assert!(rejected.effects.is_empty());
         }
-        let loaded = deleted.state.clone().reduce(Event::Loaded {
+        let loaded = deleted.state.clone().reduce_checked(Event::Loaded {
             workspace: A,
             ticket: old_ticket,
             items: vec![ITEM],
@@ -1084,20 +1127,20 @@ fn delete_confirmations_cannot_restore_removed_boards_or_reset_later_selection()
     let state = cmd(state, Command::DeleteWorkspace(A)).state;
     let state = cmd(state, Command::DeleteWorkspace(B)).state;
     let state = state
-        .reduce(Event::WorkspaceCreated {
+        .reduce_checked(Event::WorkspaceCreated {
             reason: CreationReason::Management,
             workspace: WorkspaceId(4),
         })
         .state;
     let state = cmd(state, Command::Switch(WorkspaceId(4))).state;
     let before = state.clone();
-    let confirmed = state.reduce(Event::WorkspaceDeleted {
+    let confirmed = state.reduce_checked(Event::WorkspaceDeleted {
         workspace: A,
         remaining: vec![B, C],
     });
     assert_eq!(confirmed.state, before);
     assert!(confirmed.effects.is_empty());
-    let confirmed = confirmed.state.reduce(Event::WorkspaceDeleted {
+    let confirmed = confirmed.state.reduce_checked(Event::WorkspaceDeleted {
         workspace: B,
         remaining: vec![C],
     });
@@ -1130,7 +1173,7 @@ fn initial_creation_place_hide_place_shows_and_preserves_both_requests() {
         } else {
             state
         };
-        let created = state.reduce(Event::WorkspaceCreated {
+        let created = state.reduce_checked(Event::WorkspaceCreated {
             reason,
             workspace: A,
         });
@@ -1194,7 +1237,7 @@ fn pending_creation_show_and_toggle_use_latest_display_intent() {
         for command in commands {
             state = cmd(state, command).state;
         }
-        let created = state.reduce(Event::WorkspaceCreated {
+        let created = state.reduce_checked(Event::WorkspaceCreated {
             reason,
             workspace: A,
         });
@@ -1210,5 +1253,142 @@ fn pending_creation_show_and_toggle_use_latest_display_intent() {
                 .count(),
             1
         );
+    }
+}
+
+#[test]
+fn late_management_creation_after_delete_and_hide_saves_selected_board() {
+    let mut state = BoardState::new(
+        vec![A],
+        SavedDisplayState::Hidden(A),
+        OperationMode::Movable,
+    )
+    .state;
+    let mut last_saved = SavedDisplayState::Hidden(A);
+    let mut emitted_saves = Vec::new();
+    for event in [
+        Event::Command(Command::CreateWorkspace("B".into())),
+        Event::Command(Command::DeleteWorkspace(A)),
+        Event::Command(Command::Hide),
+        Event::WorkspaceCreated {
+            reason: CreationReason::Management,
+            workspace: B,
+        },
+        Event::WorkspaceDeleted {
+            workspace: A,
+            remaining: vec![B],
+        },
+    ] {
+        let transition = state.reduce_checked(event);
+        assert_display_save(&mut last_saved, &transition);
+        emitted_saves.extend(transition.effects.iter().filter_map(|effect| match effect {
+            Effect::SaveDisplay(display) => Some(*display),
+            _ => None,
+        }));
+        state = transition.state;
+    }
+    assert_eq!(state.display(), RuntimeDisplayState::Hidden(B));
+    assert_eq!(last_saved, SavedDisplayState::Hidden(B));
+    assert_eq!(
+        emitted_saves,
+        vec![SavedDisplayState::Empty, SavedDisplayState::Hidden(B)]
+    );
+}
+
+#[test]
+fn display_save_effects_follow_projection_changes_in_major_event_sequences() {
+    let cases = [
+        (
+            vec![A, B],
+            SavedDisplayState::Hidden(A),
+            vec![
+                Event::Command(Command::Show),
+                Event::Loaded {
+                    workspace: A,
+                    ticket: Ticket(1),
+                    items: vec![ITEM],
+                },
+                Event::Command(Command::Place(request(1, PlaceSource::Main))),
+                Event::Command(Command::Hide),
+                Event::Command(Command::Switch(B)),
+                Event::Loaded {
+                    workspace: B,
+                    ticket: Ticket(3),
+                    items: vec![ITEM],
+                },
+                Event::Command(Command::DeleteWorkspace(A)),
+                Event::WorkspaceDeleted {
+                    workspace: A,
+                    remaining: vec![B],
+                },
+                Event::Command(Command::Hide),
+                Event::Command(Command::Place(request(2, PlaceSource::Main))),
+                Event::Command(Command::DeleteWorkspace(B)),
+                Event::WorkspaceDeleted {
+                    workspace: B,
+                    remaining: vec![],
+                },
+            ],
+        ),
+        (
+            vec![],
+            SavedDisplayState::Empty,
+            vec![
+                Event::Command(Command::Place(request(1, PlaceSource::Main))),
+                Event::Command(Command::Hide),
+                Event::Command(Command::Place(request(2, PlaceSource::Main))),
+                Event::WorkspaceCreated {
+                    reason: CreationReason::Placement(Ticket(1)),
+                    workspace: A,
+                },
+                Event::Loaded {
+                    workspace: A,
+                    ticket: Ticket(3),
+                    items: vec![ITEM],
+                },
+                Event::Command(Command::Hide),
+                Event::Command(Command::Show),
+                Event::Command(Command::Switch(A)),
+                Event::Loaded {
+                    workspace: A,
+                    ticket: Ticket(6),
+                    items: vec![ITEM],
+                },
+                Event::Command(Command::DeleteWorkspace(A)),
+                Event::Command(Command::Place(request(3, PlaceSource::Main))),
+                Event::Command(Command::Hide),
+                Event::WorkspaceCreated {
+                    reason: CreationReason::Placement(Ticket(8)),
+                    workspace: B,
+                },
+                Event::Command(Command::Show),
+            ],
+        ),
+    ];
+    for (workspaces, initial, events) in cases {
+        let mut state = BoardState::new(workspaces, initial, OperationMode::Movable).state;
+        let mut last_saved = initial;
+        for event in events {
+            let before = state.display().saved();
+            let transition = state.reduce_checked(event);
+            assert_display_save(&mut last_saved, &transition);
+            let saves = transition
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::SaveDisplay(_)))
+                .count();
+            if before != transition.state.display().saved() {
+                assert_eq!(saves, 1);
+                assert_eq!(
+                    transition.effects.last(),
+                    Some(&Effect::SaveDisplay(last_saved))
+                );
+            } else {
+                // Loading/Ready changes, stale replies and intent-only changes
+                // do not rewrite the persisted display projection.
+                assert_eq!(saves, 0);
+            }
+            state = transition.state;
+        }
     }
 }

@@ -407,7 +407,7 @@ impl BoardState {
         };
         let mut effects = Vec::new();
         match saved {
-            SavedDisplayState::Shown(ws) => state.show(ws, &mut effects, false),
+            SavedDisplayState::Shown(ws) => state.show(ws, &mut effects),
             SavedDisplayState::Hidden(ws) => state.display = RuntimeDisplayState::Hidden(ws),
             SavedDisplayState::Empty => {}
         }
@@ -434,8 +434,16 @@ impl BoardState {
     }
 
     pub fn reduce(mut self, event: Event) -> Transition {
+        let before = self.display.saved();
         let mut effects = Vec::new();
         self.handle(event, &mut effects);
+        // One persistence boundary for every event, including async replies.
+        // Emit after store mutations so their implicit selection changes cannot
+        // overwrite the runtime projection. Loading/Ready alone is not a change.
+        let after = self.display.saved();
+        if after != before {
+            effects.push(Effect::SaveDisplay(after));
+        }
         Transition {
             state: self,
             effects,
@@ -486,7 +494,7 @@ impl BoardState {
         }
     }
 
-    fn show(&mut self, workspace: WorkspaceId, effects: &mut Vec<Effect>, persist: bool) {
+    fn show(&mut self, workspace: WorkspaceId, effects: &mut Vec<Effect>) {
         if !self.workspaces.contains(&workspace) {
             return;
         }
@@ -497,9 +505,6 @@ impl BoardState {
             phase: ShownPhase::Loading(ticket),
         };
         effects.push(Effect::CloseAllItems);
-        if persist {
-            effects.push(Effect::SaveDisplay(self.display.saved()));
-        }
         effects.push(Effect::LoadBoard { workspace, ticket });
     }
 
@@ -514,7 +519,6 @@ impl BoardState {
             .selected()
             .map_or(RuntimeDisplayState::Empty, RuntimeDisplayState::Hidden);
         effects.push(Effect::CloseAllItems);
-        effects.push(Effect::SaveDisplay(self.display.saved()));
     }
 
     fn open_menu(&mut self, owner: MenuOwner, effects: &mut Vec<Effect>) {
@@ -670,7 +674,7 @@ impl BoardState {
                 }
                 if let Some(ws) = self.display.selected() {
                     if !matches!(self.display, RuntimeDisplayState::Shown { .. }) {
-                        self.show(ws, effects, true);
+                        self.show(ws, effects);
                     }
                 }
             }
@@ -688,12 +692,12 @@ impl BoardState {
                 {
                     self.hide(effects);
                 } else if let Some(ws) = self.display.selected() {
-                    self.show(ws, effects, true);
+                    self.show(ws, effects);
                 } else if let CreationState::Placing { intent, .. } = &mut self.creation {
                     *intent = DisplayIntent::Show;
                 }
             }
-            Command::Switch(ws) => self.show(ws, effects, true),
+            Command::Switch(ws) => self.show(ws, effects),
             Command::NextBoard | Command::PreviousBoard => {
                 if !self.workspaces.is_empty() {
                     let index = self
@@ -709,7 +713,6 @@ impl BoardState {
                     self.show(
                         self.workspaces[(index + offset) % self.workspaces.len()],
                         effects,
-                        true,
                     );
                 }
             }
@@ -933,7 +936,7 @@ impl BoardState {
         }
         if let Some(workspace) = self.display.selected() {
             if matches!(self.display, RuntimeDisplayState::Hidden(_)) {
-                self.show(workspace, effects, true);
+                self.show(workspace, effects);
             }
             effects.push(Effect::PreparePlacement(AcceptedPlacement {
                 request,
@@ -991,10 +994,9 @@ impl BoardState {
                 };
                 if self.display == RuntimeDisplayState::Empty {
                     if intent == DisplayIntent::Show {
-                        self.show(workspace, effects, true);
+                        self.show(workspace, effects);
                     } else {
                         self.display = RuntimeDisplayState::Hidden(workspace);
-                        effects.push(Effect::SaveDisplay(self.display.saved()));
                     }
                 }
                 for request in requests {
