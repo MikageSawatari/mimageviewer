@@ -113,6 +113,13 @@ bench = false
 required-features = ["dev-tools"]
 
 [[bin]]
+name = "ref_board_probe"
+path = "src/bin/ref_board_probe.rs"
+test = false
+bench = false
+required-features = ["dev-tools"]
+
+[[bin]]
 name = "bench_ai"
 path = "src/bin/bench_ai.rs"
 test = true # Explicit model-path parsing tests; enabled only with dev-tools.
@@ -381,6 +388,8 @@ windows = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
