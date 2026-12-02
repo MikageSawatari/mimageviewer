@@ -1611,6 +1611,8 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 - 設計 2 回目 (`4fa88ef63`、同じセッションの続き) — REVISE。P2 背景の合成の後は元の透明な余白が基準点の標本に混ざる (元の画像の透明度 16 以上だけを数える)、
   P3 この経路は透明度を別に拡大しない (記述を訂正)。失敗の経路を保つ挿入の位置と回帰のテストを追加。
 - 設計 3 回目 (`b03862e8e`) — ACCEPT。設計はこれで確定。
+- 実装 (`f2e46a3ff`、Codex gpt-6.1-sol / high) の独立レビュー (2026-12-03、別のセッション、gpt-6.1-sol / xhigh / read-only) — ACCEPT、指摘なし。
+  設計担当のテスト: lib の関連 473 件・UI スナップショットの関連 7 件・remote-web の app-runtime 184 件成功。App の大きさの検査は master から引き継いだ失敗 (110,048 バイト、§1.967 で解消)。
 
 ### 13.7 実装の記録 (2026-12-03、`claude/manga-levels-977`)
 
