@@ -370,6 +370,51 @@ fn delayed_projection(
     sender
 }
 
+fn match_pending_projection_revision(app: &mut App) {
+    let context_id = app.virtual_list_context_id();
+    let items_generation = app.items_generation;
+    let revision = app.page_edit_revision;
+    let order = Arc::clone(&app.page_edit_snapshot.as_ref().unwrap().order);
+    let Some(page_edit_snapshot::ReconcileStatus::Running(pending)) =
+        app.page_edit_reconcile_pending.as_mut()
+    else {
+        panic!("expected the queued projection request");
+    };
+    assert_eq!(pending.context_id, context_id);
+    assert_eq!(pending.items_generation, items_generation);
+    assert!(Arc::ptr_eq(pending.order.as_ref().unwrap(), &order));
+    assert_ne!(
+        pending.page_edit_revision, revision,
+        "the edit advanced the revision"
+    );
+    // Isolate the stamp gate: all other acceptance conditions must match even
+    // though the projection itself was read before the edit.
+    pending.page_edit_revision = revision;
+}
+
+fn assert_fresh_projection_is_adopted(app: &mut App, expected: &AdjustParams) {
+    let fresh = prepared(app);
+    assert!(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(fresh.stamp));
+    let fresh_order = Arc::clone(&fresh.snapshot.order);
+    assert!(!Arc::ptr_eq(
+        &app.page_edit_snapshot.as_ref().unwrap().order,
+        &fresh_order,
+    ));
+    let sender = delayed_projection(app);
+    sender
+        .send(Ok(Some(page_edit_snapshot::ReconcileReady::Full(fresh))))
+        .unwrap();
+    app.poll_page_edit_reconciliation(&egui::Context::default());
+    // Equal effective values alone would also pass if every result were
+    // rejected. Installing this read's distinct order proves actual adoption.
+    assert!(Arc::ptr_eq(
+        &app.page_edit_snapshot.as_ref().unwrap().order,
+        &fresh_order,
+    ));
+    assert!(app.page_edit_reconcile_pending.is_none());
+    assert_eq!(app.effective_params(0), expected);
+}
+
 // 8: the channels fix read -> write/undo -> delivery, without timing or polling loops.
 #[test]
 fn align_all_undo_974_08_stale_projection_after_operation_and_after_undo_is_rejected() {
@@ -382,6 +427,7 @@ fn align_all_undo_974_08_stale_projection_after_operation_and_after_undo_is_reje
         let before_write = prepared(&app);
         let sender = delayed_projection(&mut app);
         assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        match_pending_projection_revision(&mut app);
         assert!(!crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(before_write.stamp));
         assert!(
             page_edit_snapshot::PageEditSnapshot::stable_projection(
@@ -404,9 +450,11 @@ fn align_all_undo_974_08_stale_projection_after_operation_and_after_undo_is_reje
             Operation::Apply => params(20.0),
         };
         assert_eq!(app.effective_params(0), &after_value);
+        assert_fresh_projection_is_adopted(&mut app, &after_value);
         let before_undo = prepared(&app);
         let sender = delayed_projection(&mut app);
         app.apply_meta_undo();
+        match_pending_projection_revision(&mut app);
         assert!(!crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(before_undo.stamp));
         assert!(
             page_edit_snapshot::PageEditSnapshot::stable_projection(
@@ -426,6 +474,7 @@ fn align_all_undo_974_08_stale_projection_after_operation_and_after_undo_is_reje
         app.poll_page_edit_reconciliation(&egui::Context::default());
         assert_eq!(app.effective_params(0), &params(5.0));
         assert_eq!(stored(&app, 0), Some(params(5.0)));
+        assert_fresh_projection_is_adopted(&mut app, &params(5.0));
     }
 }
 
@@ -475,8 +524,24 @@ fn align_all_undo_974_10_reordered_other_context_undo_redo_publishes_same_keys()
         let sibling = app.build_window_context_for_test(974010, |owner| {
             owner.items = items;
             owner.thumbnails = vec![ThumbnailState::Pending; 2];
+            owner.adjustment_page_params.insert(0, params(9.0));
+            owner.adjustment_page_params.insert(1, params(5.0));
         });
         assert_eq!(run(&mut app, operation), AlignAllOutcome::Done);
+        // Inspect the published bundle before Undo and without mount-time
+        // reconciliation being able to supply the missing operation update.
+        app.with_viewer_context_state(sibling, |owner| {
+            for idx in 0..2 {
+                assert_eq!(
+                    owner.effective_params(idx),
+                    &match operation {
+                        Operation::Clear => AdjustParams::default(),
+                        Operation::Apply => params(20.0),
+                    }
+                );
+            }
+        })
+        .unwrap();
         app.with_owner_viewer_context(sibling, |owner| {
             owner.apply_meta_undo();
             assert_eq!(owner.effective_params(0), &params(9.0));

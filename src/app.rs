@@ -98748,7 +98748,7 @@ impl App {
         }
     }
 
-    fn page_adjustment_indices(&self, target: &PageAdjustmentTarget) -> Vec<usize> {
+    pub(crate) fn page_adjustment_indices(&self, target: &PageAdjustmentTarget) -> Vec<usize> {
         match target.idx_hint {
             PageIndexHint::Absent => Vec::new(),
             PageIndexHint::At(idx) => (self.page_path_key(idx).as_deref()
