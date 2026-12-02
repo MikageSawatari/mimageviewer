@@ -499,6 +499,7 @@ pub enum AddonKind {
     Asr,
     MangaJaNai,
     MangaJaNaiTrt,
+    Tagger,
 }
 
 impl AddonKind {
@@ -509,6 +510,7 @@ impl AddonKind {
             Self::Asr => "ASR",
             Self::MangaJaNai => "MangaJaNai",
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT",
+            Self::Tagger => "Tagger",
         }
     }
     pub(crate) fn cancelled(self) -> &'static str {
@@ -518,6 +520,7 @@ impl AddonKind {
             Self::Asr => "ASR installation cancelled",
             Self::MangaJaNai => "MangaJaNai installation cancelled",
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT installation cancelled",
+            Self::Tagger => "Tagger installation cancelled",
         }
     }
     fn scan_thread_name(self) -> &'static str {
@@ -527,6 +530,7 @@ impl AddonKind {
             Self::Asr => "asr-model-scan",
             Self::MangaJaNai => "mangajanai-model-scan",
             Self::MangaJaNaiTrt => "mangajanai-trt-scan",
+            Self::Tagger => "tagger-model-scan",
         }
     }
     fn install_thread_name(self) -> &'static str {
@@ -536,6 +540,7 @@ impl AddonKind {
             Self::Asr => "asr-model-install",
             Self::MangaJaNai => "mangajanai-model-install",
             Self::MangaJaNaiTrt => "mangajanai-trt-install",
+            Self::Tagger => "tagger-model-install",
         }
     }
     fn remove_thread_name(self) -> &'static str {
@@ -545,6 +550,7 @@ impl AddonKind {
             Self::Asr => "asr-model-remove",
             Self::MangaJaNai => "mangajanai-model-remove",
             Self::MangaJaNaiTrt => "mangajanai-trt-remove",
+            Self::Tagger => "tagger-model-remove",
         }
     }
     pub fn index_name(self) -> &'static str {
@@ -554,6 +560,7 @@ impl AddonKind {
             Self::Asr => "asr-model-index.json",
             Self::MangaJaNai => "mangajanai-model-index.json",
             Self::MangaJaNaiTrt => "mangajanai-trt-index.json",
+            Self::Tagger => "tagger-model-index.json",
         }
     }
     pub fn default_base_url(self) -> &'static str {
@@ -571,6 +578,9 @@ impl AddonKind {
             Self::MangaJaNaiTrt => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/mangajanai-trt-v1"
             }
+            Self::Tagger => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/tagger-model-v1"
+            }
         }
     }
     pub(crate) fn base_url(self) -> String {
@@ -580,6 +590,7 @@ impl AddonKind {
             Self::Asr => "MIV_ASR_MODEL_BASE_URL",
             Self::MangaJaNai => "MIV_MANGAJANAI_MODEL_BASE_URL",
             Self::MangaJaNaiTrt => "MIV_MANGAJANAI_TRT_MODEL_BASE_URL",
+            Self::Tagger => "MIV_TAGGER_MODEL_BASE_URL",
         };
         #[cfg(debug_assertions)]
         if let Ok(value) = std::env::var(variable) {
@@ -612,6 +623,7 @@ pub enum FileKind {
     Profile,
     License,
     Notice,
+    Vocabulary,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -646,6 +658,7 @@ impl ModelIndex {
             AddonKind::Asr => crate::asr_addon::validate_index(self),
             AddonKind::MangaJaNai => crate::mangajanai_addon::validate_index(self),
             AddonKind::MangaJaNaiTrt => crate::mangajanai_trt_addon::validate_index(self),
+            AddonKind::Tagger => crate::tagger_addon::validate_index(self),
         }
     }
 

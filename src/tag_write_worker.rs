@@ -109,6 +109,30 @@ pub enum TagJobKind {
     /// 戻すために使う。Toggle の逆操作だと外部ツールでの書き換え後にズレるが、
     /// この置換ジョブなら mIV が記録した状態へ確実に戻せる。
     SetTags(Vec<String>),
+    /// Suppress or restore one model term without changing hand tags or their Undo.
+    HideAuto {
+        tag: String,
+    },
+    RestoreAuto {
+        tag: String,
+    },
+    /// The English term and the display name captured when the user requested the copy.
+    CopyAutoToManual {
+        tags: Vec<(String, String)>,
+    },
+    /// One FIFO job owns the complete confirmed range.
+    RemoveAutoRange {
+        keys: Vec<String>,
+    },
+}
+
+impl TagJobKind {
+    fn auto_only(&self) -> bool {
+        matches!(
+            self,
+            Self::HideAuto { .. } | Self::RestoreAuto { .. } | Self::RemoveAutoRange { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -158,9 +182,18 @@ pub struct TagWriteResult {
     pub tx_id: u64,
 }
 
+/// Automatic-only completions cannot enter hand-cache, sidecar or Undo adoption.
+#[derive(Debug, Clone)]
+pub(crate) struct AutoTagWriteResult {
+    pub changed_keys: Vec<String>,
+    pub removal: bool,
+    pub result: Result<usize, String>,
+}
+
 pub struct TagWriteHandle {
     job_tx: Sender<TagWriteJob>,
     result_rx: Receiver<TagWriteResult>,
+    auto_result_rx: Receiver<AutoTagWriteResult>,
     pub total: Arc<AtomicUsize>,
     /// Origin partition for the existing user-only completion toast slot.
     user_total: AtomicUsize,
@@ -181,6 +214,7 @@ pub struct TagWriteHandle {
 pub(crate) struct TagWriteTestDriver {
     jobs: Receiver<TagWriteJob>,
     results: Sender<TagWriteResult>,
+    auto_results: Sender<AutoTagWriteResult>,
     done: Arc<AtomicUsize>,
     failures: Arc<AtomicUsize>,
 }
@@ -196,6 +230,10 @@ impl TagWriteTestDriver {
             self.failures.fetch_add(1, Ordering::Relaxed);
         }
         self.results.send(result).unwrap();
+    }
+
+    pub(crate) fn publish_auto_result(&self, result: AutoTagWriteResult) {
+        self.auto_results.send(result).unwrap();
     }
 
     pub(crate) fn finish_job(&self) {
@@ -219,11 +257,13 @@ impl TagWriteHandle {
     pub(crate) fn controlled_for_test() -> (Self, TagWriteTestDriver) {
         let (job_tx, jobs) = unbounded();
         let (results, result_rx) = unbounded();
+        let (auto_results, auto_result_rx) = unbounded();
         let done = Arc::new(AtomicUsize::new(0));
         let failures = Arc::new(AtomicUsize::new(0));
         let driver = TagWriteTestDriver {
             jobs,
             results,
+            auto_results,
             done: done.clone(),
             failures: failures.clone(),
         };
@@ -231,6 +271,7 @@ impl TagWriteHandle {
             Self {
                 job_tx,
                 result_rx,
+                auto_result_rx,
                 total: Arc::new(AtomicUsize::new(0)),
                 user_total: AtomicUsize::new(0),
                 done,
@@ -251,12 +292,14 @@ impl TagWriteHandle {
     pub(crate) fn completed_unadopted_for_test(result: TagWriteResult) -> Self {
         let (job_tx, _job_rx) = unbounded();
         let (result_tx, result_rx) = unbounded();
+        let (_auto_result_tx, auto_result_rx) = unbounded();
         let user_total = usize::from(result.agent.is_none());
         let failures = usize::from(result.result.is_err());
         result_tx.send(result).unwrap();
         Self {
             job_tx,
             result_rx,
+            auto_result_rx,
             total: Arc::new(AtomicUsize::new(1)),
             user_total: AtomicUsize::new(user_total),
             done: Arc::new(AtomicUsize::new(1)),
@@ -273,6 +316,7 @@ impl TagWriteHandle {
     pub fn spawn() -> Self {
         let (job_tx, job_rx) = unbounded::<TagWriteJob>();
         let (result_tx, result_rx) = unbounded::<TagWriteResult>();
+        let (auto_result_tx, auto_result_rx) = unbounded::<AutoTagWriteResult>();
         let total = Arc::new(AtomicUsize::new(0));
         let done = Arc::new(AtomicUsize::new(0));
         let failures = Arc::new(AtomicUsize::new(0));
@@ -287,12 +331,23 @@ impl TagWriteHandle {
         let w_shutdown = shutdown.clone();
         let w_release_db_requested = release_db_requested.clone();
         let w_db_released = db_released.clone();
+        #[cfg(test)]
+        let test_epochs = crate::page_edit_write_epoch::TestEpochScope::capture();
         let handle = std::thread::Builder::new()
             .name("tag-write-worker".into())
             .spawn(move || {
+                #[cfg(test)]
+                let _epochs = test_epochs.map(crate::page_edit_write_epoch::TestEpochScope::enter);
+                #[cfg(test)]
+                let _global_repaint = test_epochs.is_none().then(|| {
+                    crate::page_edit_write_epoch::TestProcessGlobalEpochRead::for_reason(
+                        "an unscoped tag writer uses the process-wide completion repaint context",
+                    )
+                });
                 run_worker(
                     &job_rx,
                     &result_tx,
+                    &auto_result_tx,
                     &w_done,
                     &w_failures,
                     &w_pending,
@@ -306,6 +361,7 @@ impl TagWriteHandle {
         Self {
             job_tx,
             result_rx,
+            auto_result_rx,
             total,
             user_total: AtomicUsize::new(0),
             done,
@@ -319,7 +375,7 @@ impl TagWriteHandle {
     }
 
     pub fn submit(&self, job: TagWriteJob) {
-        if !matches!(&job.kind, TagJobKind::Delta { agent: Some(_), .. }) {
+        if !job.kind.auto_only() && !matches!(&job.kind, TagJobKind::Delta { agent: Some(_), .. }) {
             self.user_total.fetch_add(1, Ordering::Relaxed);
         }
         self.total.fetch_add(1, Ordering::Relaxed);
@@ -328,6 +384,10 @@ impl TagWriteHandle {
 
     pub fn try_recv_result(&self) -> Option<TagWriteResult> {
         self.result_rx.try_recv().ok()
+    }
+
+    pub(crate) fn try_recv_auto_result(&self) -> Option<AutoTagWriteResult> {
+        self.auto_result_rx.try_recv().ok()
     }
 
     /// tags.db 更新が完了するまで busy を維持する。
@@ -361,7 +421,7 @@ impl TagWriteHandle {
     /// Result publication precedes `done`; all results must also be adopted
     /// before retiring the batch, even if publication raced the drain loop.
     pub fn is_complete_and_drained(&self) -> bool {
-        !self.is_busy() && self.result_rx.is_empty()
+        !self.is_busy() && self.result_rx.is_empty() && self.auto_result_rx.is_empty()
     }
 
     /// 明示メタ情報importに備えて、workerが保持する`tags.db`接続の解放を要求する。
@@ -396,6 +456,7 @@ impl Drop for TagWriteHandle {
 fn run_worker(
     job_rx: &Receiver<TagWriteJob>,
     result_tx: &Sender<TagWriteResult>,
+    auto_result_tx: &Sender<AutoTagWriteResult>,
     done: &Arc<AtomicUsize>,
     failures: &Arc<AtomicUsize>,
     pending_in_writer: &Arc<AtomicUsize>,
@@ -463,6 +524,18 @@ fn run_worker(
                 }
             }
         }
+        if job.kind.auto_only() {
+            let result = match db.as_mut() {
+                Some(db) => process_auto_job(&job, db),
+                None => AutoTagWriteResult {
+                    changed_keys: Vec::new(),
+                    removal: matches!(&job.kind, TagJobKind::RemoveAutoRange { .. }),
+                    result: Err("tags.db を開けませんでした".into()),
+                },
+            };
+            publish_auto_completion(auto_result_tx, done, result);
+            continue;
+        }
         let (res, tags_before, tags_after) = match db.as_mut() {
             Some(db) => process_job(&job, db),
             None => (
@@ -491,6 +564,20 @@ fn run_worker(
         done.fetch_add(1, Ordering::Release);
     }
     pending_in_writer.store(0, Ordering::Relaxed);
+}
+
+fn publish_auto_completion(
+    results: &Sender<AutoTagWriteResult>,
+    done: &AtomicUsize,
+    result: AutoTagWriteResult,
+) {
+    let _ = results.send(result);
+    done.fetch_add(1, Ordering::Release);
+    // A write-epoch wake may precede result publication. Completion must wake
+    // ROOT after both the channel and done counter are visible, even on no-op/error.
+    if let Some(ctx) = crate::auto_tags::AUTO_TAG_WRITES.repaint_context() {
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
 }
 
 /// ジョブを 1 件処理する。戻り値は:
@@ -551,6 +638,30 @@ fn process_job(
                 (action, after)
             })
         }
+        TagJobKind::CopyAutoToManual { tags } => {
+            db.auto_tag_copy_names(&item_key, tags).and_then(|names| {
+                // An empty copy is a hand-tag NoOp, but must not create tag_item_state
+                // or publish a hand-layer write when a preceding range removed the source.
+                if names.is_empty() {
+                    Ok((TagAction::NoOp, tags_before.clone()))
+                } else {
+                    db.apply_item_tag_delta(&item_key, &names, true)
+                        .map(|after| {
+                            let action = if after == tags_before {
+                                TagAction::NoOp
+                            } else {
+                                TagAction::Added
+                            };
+                            (action, after)
+                        })
+                }
+            })
+        }
+        TagJobKind::HideAuto { .. }
+        | TagJobKind::RestoreAuto { .. }
+        | TagJobKind::RemoveAutoRange { .. } => {
+            unreachable!("automatic-only jobs use their own result type")
+        }
         TagJobKind::ClearMiv => {
             crate::logger::log(format!("[TAG] worker: clear mIV tags | {path_disp}"));
             db.clear_item_tags(&item_key)
@@ -599,9 +710,265 @@ fn process_job(
     }
 }
 
+fn process_auto_job(job: &TagWriteJob, db: &mut crate::tags_db::TagsDb) -> AutoTagWriteResult {
+    let removal = matches!(&job.kind, TagJobKind::RemoveAutoRange { .. });
+    let result = match &job.kind {
+        TagJobKind::HideAuto { tag } | TagJobKind::RestoreAuto { tag } => {
+            let item_key = crate::tags_db::item_key_for_path(&job.path);
+            db.set_auto_tag_hidden(
+                &item_key,
+                tag,
+                matches!(&job.kind, TagJobKind::HideAuto { .. }),
+            )
+            .map(|changed| if changed { vec![item_key] } else { Vec::new() })
+        }
+        TagJobKind::RemoveAutoRange { keys } => db.remove_auto_tag_keys(keys),
+        _ => unreachable!("hand-tag jobs use the hand-tag result type"),
+    };
+    match result {
+        Ok(changed_keys) => AutoTagWriteResult {
+            result: Ok(changed_keys.len()),
+            changed_keys,
+            removal,
+        },
+        Err(error) => {
+            crate::logger::log(format!("[AUTO_TAG] interactive write failed: {error}"));
+            AutoTagWriteResult {
+                changed_keys: Vec::new(),
+                removal,
+                result: Err(error.to_string()),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seed_auto_tags(db: &crate::tags_db::TagsDb, key: &str) {
+        db.connection().execute(
+            "INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor,
+             rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+             VALUES (?1, 1, 'model', 'vocab', 0.2, 0.9, 0.1, 0.0, 0.0, 42)", [key],
+        ).unwrap();
+        for tag in ["long_hair", "blue_eyes"] {
+            db.connection()
+                .execute(
+                    "INSERT INTO auto_item_tags VALUES (?1, ?2, 'general', 0.8)",
+                    rusqlite::params![key, tag],
+                )
+                .unwrap();
+        }
+    }
+
+    fn auto_job(path: &std::path::Path, kind: TagJobKind) -> TagWriteJob {
+        TagWriteJob {
+            path: path.to_owned(),
+            kind,
+            tag_sidecar: None,
+            tx_id: 7,
+        }
+    }
+
+    #[test]
+    fn auto_tag_hide_restore_copy_preserve_layer_generations_and_requested_names() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        let path = temp.path().join("image.png");
+        let key = crate::tags_db::item_key_for_path(&path);
+        seed_auto_tags(&db, &key);
+        db.apply_item_tag_delta(&key, &["existing".into()], true)
+            .unwrap();
+        let manual = crate::tags_db::TAG_WRITES.sample();
+        let automatic = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let hidden = process_auto_job(
+            &auto_job(
+                &path,
+                TagJobKind::HideAuto {
+                    tag: "long_hair".into(),
+                },
+            ),
+            &mut db,
+        );
+        assert_eq!(hidden.changed_keys, [key.clone()]);
+        assert!(!hidden.removal);
+        assert_eq!(crate::tags_db::TAG_WRITES.sample(), manual);
+        assert_ne!(crate::auto_tags::AUTO_TAG_WRITES.sample(), automatic);
+        let requested = vec![
+            ("long_hair".into(), "長い髪".into()),
+            ("blue_eyes".into(), "要求時の青い目".into()),
+            ("missing".into(), "不在".into()),
+        ];
+        let copy = process_job(
+            &auto_job(
+                &path,
+                TagJobKind::CopyAutoToManual {
+                    tags: requested.clone(),
+                },
+            ),
+            &mut db,
+        );
+        assert_eq!(copy.0, Ok(TagAction::Added));
+        assert_eq!(copy.1, ["#existing"]);
+        assert!(copy.2.contains(&"#要求時の青い目".into()));
+        assert!(!copy.2.contains(&"#長い髪".into()));
+        assert!(!copy.2.contains(&"#不在".into()));
+        assert_ne!(crate::tags_db::TAG_WRITES.sample(), manual);
+        let manual = crate::tags_db::TAG_WRITES.sample();
+        let restored = process_auto_job(
+            &auto_job(
+                &path,
+                TagJobKind::RestoreAuto {
+                    tag: "long_hair".into(),
+                },
+            ),
+            &mut db,
+        );
+        assert_eq!(restored.result, Ok(1));
+        assert_eq!(crate::tags_db::TAG_WRITES.sample(), manual);
+        assert_eq!(
+            process_job(
+                &auto_job(&path, TagJobKind::CopyAutoToManual { tags: requested }),
+                &mut db
+            )
+            .0,
+            Ok(TagAction::Added)
+        );
+        let tags = db.display_tags_for_item(&key);
+        assert!(tags.contains(&"#長い髪".into()));
+        assert!(tags.contains(&"#existing".into()));
+    }
+
+    #[test]
+    fn auto_tag_fifo_copy_and_remove_execute_in_submission_order() {
+        for copy_first in [true, false] {
+            let _data_dir = crate::data_dir::TestDataDirGuard::new();
+            let path = crate::data_dir::get().join("fifo.png");
+            let key = crate::tags_db::item_key_for_path(&path);
+            let db = crate::tags_db::TagsDb::open().unwrap();
+            seed_auto_tags(&db, &key);
+            drop(db);
+            let handle = TagWriteHandle::spawn();
+            let copy = auto_job(
+                &path,
+                TagJobKind::CopyAutoToManual {
+                    tags: vec![("long_hair".into(), "長い髪".into())],
+                },
+            );
+            let remove = auto_job(
+                &path,
+                TagJobKind::RemoveAutoRange {
+                    keys: vec![key.clone()],
+                },
+            );
+            if copy_first {
+                handle.submit(copy);
+                handle.submit(remove);
+            } else {
+                handle.submit(remove);
+                handle.submit(copy);
+            }
+            let copied = wait_for_result(&handle, Duration::from_secs(5));
+            assert_eq!(
+                copied.result,
+                Ok(if copy_first {
+                    TagAction::Added
+                } else {
+                    TagAction::NoOp
+                })
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let removed = loop {
+                if let Some(result) = handle.try_recv_auto_result() {
+                    break result;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!(removed.removal);
+            assert_eq!(removed.result, Ok(1));
+            let db = crate::tags_db::TagsDb::open().unwrap();
+            assert_eq!(
+                db.display_tags_for_item(&key),
+                if copy_first {
+                    vec!["#長い髪".to_string()]
+                } else {
+                    vec![]
+                }
+            );
+            assert_eq!(db.count_auto_tag_items(&[key]).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn auto_tag_results_keep_writer_pending_without_joining_user_completion() {
+        let (handle, driver) = TagWriteHandle::controlled_for_test();
+        handle.submit(auto_job(
+            std::path::Path::new("one.png"),
+            TagJobKind::HideAuto {
+                tag: "long_hair".into(),
+            },
+        ));
+        let _ = driver.recv_job();
+        assert!(handle.has_unconsumed_batch());
+        assert!(!handle.has_unconsumed_user_batch());
+        driver.publish_auto_result(AutoTagWriteResult {
+            changed_keys: vec!["one.png".into()],
+            removal: false,
+            result: Ok(1),
+        });
+        driver.finish_job();
+        assert!(!handle.is_busy());
+        assert!(!handle.is_complete_and_drained());
+        handle.reset_counters_if_idle();
+        assert!(handle.has_unconsumed_batch());
+        assert!(handle.try_recv_result().is_none());
+        assert!(handle.try_recv_auto_result().is_some());
+        assert!(handle.is_complete_and_drained());
+        handle.reset_counters_if_idle();
+        assert!(!handle.has_unconsumed_batch());
+    }
+
+    #[test]
+    fn auto_tag_completion_wakes_root_after_result_and_done_for_changed_noop_and_failure() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for outcome in [Ok(1), Ok(0), Err("write failed".to_owned())] {
+            let ctx = egui::Context::default();
+            let (tx, rx) = unbounded();
+            let done = Arc::new(AtomicUsize::new(0));
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let observed_done = done.clone();
+            let observed_results = rx.clone();
+            let observed_wakes = wakes.clone();
+            ctx.set_request_repaint_callback(move |info| {
+                assert_eq!(info.viewport_id, egui::ViewportId::ROOT);
+                assert_eq!(observed_done.load(Ordering::Acquire), 1);
+                assert!(
+                    !observed_results.is_empty(),
+                    "the result must be published before the completion wake"
+                );
+                observed_wakes.fetch_add(1, Ordering::SeqCst);
+            });
+            crate::auto_tags::AUTO_TAG_WRITES.register_repaint_context(&ctx);
+            publish_auto_completion(
+                &tx,
+                &done,
+                AutoTagWriteResult {
+                    changed_keys: if outcome == Ok(1) {
+                        vec!["changed".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    removal: true,
+                    result: outcome.clone(),
+                },
+            );
+            assert!(wakes.load(Ordering::SeqCst) > 0);
+            assert_eq!(rx.try_recv().unwrap().result, outcome);
+        }
+    }
 
     #[test]
     fn agent_completion_requires_its_typed_owner_and_finishes_pending_once() {
@@ -833,6 +1200,7 @@ mod tests {
         let pending_in_writer = Arc::new(AtomicUsize::new(1));
         let (_job_tx, _job_rx) = unbounded::<TagWriteJob>();
         let (_result_tx, result_rx) = unbounded::<TagWriteResult>();
+        let (_auto_result_tx, auto_result_rx) = unbounded::<AutoTagWriteResult>();
         let shutdown = Arc::new(AtomicBool::new(false));
 
         // 実スレッドを使わずに、handle だけ組み立てて is_busy の論理を検証する。
@@ -840,6 +1208,7 @@ mod tests {
         let handle = TagWriteHandle {
             job_tx: _job_tx,
             result_rx,
+            auto_result_rx,
             total,
             user_total: AtomicUsize::new(1),
             done,

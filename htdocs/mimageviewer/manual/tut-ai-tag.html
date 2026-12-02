@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI で画像にタグを付けて探す — チュートリアル — mImageViewer</title>
+  <!-- meta:begin (generated) -->
+  <meta name="description" content="画像や本の表紙に PC 内の AI でタグと内容の区分を付ける手順。モデルの取得、進捗と中止、情報パネルでの確認、タグビューと絞り込みでの検索、表示の調整と消し方を説明します。">
+  <link rel="canonical" href="https://mikage.to/mimageviewer/manual/tut-ai-tag.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="mImageViewer">
+  <meta property="og:locale" content="ja_JP">
+  <meta property="og:url" content="https://mikage.to/mimageviewer/manual/tut-ai-tag.html">
+  <meta property="og:title" content="AI で画像にタグを付けて探す｜mImageViewer">
+  <meta property="og:description" content="画像や本の表紙に PC 内の AI でタグと内容の区分を付ける手順。モデルの取得、進捗と中止、情報パネルでの確認、タグビューと絞り込みでの検索、表示の調整と消し方を説明します。">
+  <meta property="og:image" content="https://mikage.to/mimageviewer/ogp.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="AI で画像にタグを付けて探す｜mImageViewer">
+  <meta name="twitter:description" content="画像や本の表紙に PC 内の AI でタグと内容の区分を付ける手順。モデルの取得、進捗と中止、情報パネルでの確認、タグビューと絞り込みでの検索、表示の調整と消し方を説明します。">
+  <meta name="twitter:image" content="https://mikage.to/mimageviewer/ogp.jpg">
+  <!-- meta:end -->
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <span class="logo">mImageViewer</span>
+  <nav class="breadcrumb">
+    <a href="../index.html">ホーム</a>
+    <span class="sep">›</span>
+    <a href="index.html">マニュアル</a>
+    <span class="sep">›</span>
+    <a href="tutorial.html">チュートリアル</a>
+    <span class="sep">›</span>
+    <span>AI で画像にタグを付けて探す</span>
+  </nav>
+</header>
+
+<div class="layout tut-wide">
+  <main class="content">
+    <a class="tut-back" href="tutorial.html">← チュートリアル一覧へ戻る</a>
+    <h1 class="page-title">AI で画像にタグを付けて探す</h1>
+    <p class="page-desc">
+      画像や本の表紙を PC 内の AI が見て、写っているもの・キャラクター・作品名のタグと、内容の区分を付けます。
+      AI が付けたタグは手で付けたタグとは別に保存され、タグビューや一覧の絞り込みで探せます。まずは少数の画像で、付けるところから探すところまで試してみましょう。
+    </p>
+
+    <div class="box info">
+      <div class="box-body">
+        <strong>タグ付けは PC 内で行い、画像や表紙を外へ送りません。</strong>
+        モデルの取得時には通信します。また、別の機能である AI アプリとの連携で「AI が付けたタグを AI に見せる」をオンにすると、
+        AI が付けたタグなどが AI アプリへ渡り、その提供元へ送られます。この許可は既定ではオフです。
+        詳しくは<a href="../privacy.html">プライバシーポリシー</a>をご覧ください。
+      </div>
+    </div>
+
+    <h2 id="prepare">1. モデルを確認する</h2>
+    <p>タグ付けには、追加のモデル <strong>haruka-tagger</strong>（作者: KaraKaraWitch、Apache License 2.0。土台のモデル timm/eva02_base_patch14_448 は MIT）を使います。
+      初めてタグを付けるときに、mImageViewer の GitHub Releases から約 0.84 GB を取得します。通常の起動や閲覧だけでは、自動で取得・作成しません。</p>
+    <p>処理は AI 補正と同じく GPU（DirectML）で行います。環境設定の<a href="settings.html#ai-backend">「AI バックエンド」</a>を CPU にしている場合や、GPU で動かせない場合は CPU で処理するため、時間がかかります。
+      モデルの状態は、環境設定の<a href="settings.html#ai-tagging">「AI タグ付け」</a>で確認できます。</p>
+
+    <h2 id="create">2. 画像や本を選んでタグを付ける</h2>
+    <ol class="step-list">
+      <li>一覧で、タグを付けたい画像や本を選びます。本は開かずに選べます。複数ならチェックし、チェックした項目の一つを右クリックします。</li>
+      <li>メニューバーの<strong>「ツール → AI でタグを付ける」</strong>、または右クリックメニューの<strong>「AI でタグを付ける」</strong>を選びます。チェックした項目に現在の選択が含まれる場合は、チェックした全項目が対象です。</li>
+      <li>モデルがまだない場合は<strong>「AI タグ付けの追加モデル」</strong>の案内が出ます。取得するもの・ライセンス・取得元・保存先を確認して<strong>「ダウンロード」</strong>を押します。今回は取得しない場合は「今はしない」で閉じられます。</li>
+      <li>取得が終わると、手順 2 の時点で選んでいた対象でタグ付けが始まります。モデルを取得済みの場合は、手順 2 からタグ付けへ進みます。</li>
+    </ol>
+    <p>先に環境設定の「AI タグ付け」でモデルだけを取得しても構いません。その場合は取得だけで、タグ付けは始まりません。</p>
+    <p>一覧の空白部分を右クリックした場合は、現在のフォルダ直下の画像と ZIP・PDF などの本を処理します。サブフォルダの中までは処理しません。
+      キーの割り当てはありません。メニューから選んでください。</p>
+
+    <h3>本は表紙だけを見る</h3>
+    <p>対象は PC 上の静止画ファイルと、本（フォルダ・ZIP・PDF・EPUB・対応する書庫）の表紙です。表紙は一覧のサムネイルと同じものを使い、固定した表紙があればそれを見ます。
+      本のタグと内容の区分は表紙から付けたもので、中のページの内容は表しません。</p>
+    <ul>
+      <li>ZIP などの書庫内の画像、PDF のページを個別に選んだ場合は対象外です。書庫内のフォルダ、動画・音声、動画のフレームを表紙に固定した本も対象外です。</li>
+      <li>変換が必要な書庫や EPUB に変換済みデータがなければ飛ばします。一度開いて変換してから、改めて選んでください。</li>
+      <li>パスワード付き PDF は保存済み、または現在開いている PDF のパスワードを使います。使えるパスワードがなければ、入力を求めず飛ばします。</li>
+      <li>mImageViewer で回転した画像は、回転した向きで見ます。</li>
+    </ul>
+
+    <h2 id="progress">3. 進み具合を見る・中止する</h2>
+    <p><strong>「AI でタグを付ける」</strong>の小窓に、処理した件数と現在の項目、新しく付けた数（「作成」）、同じ条件で付けてあって飛ばした数（「既にあり」）、
+      対象外・未変換・パスワードが必要・失敗などの数が表示されます。タグ付け中も画像や本を閲覧できます。
+      作成中に別の対象で「AI でタグを付ける」を選ぶと、今の処理の後ろへ追加し、小窓も開きます。</p>
+    <p>小窓は × または <kbd>Esc</kbd> で閉じてもタグ付けを続け、終わると結果を通知します。<strong>「中止」</strong>を押すと、処理中の 1 件が終わってから停止します。
+      それまでに付けたタグは残ります。AI 説明文の作成と同時にも動かせますが、遅くなることがあります。
+      タグ付けとモデルの準備の間は、メタ情報のインポートを始められません。リモート閲覧で操作中はタグ付けを始められません。</p>
+
+    <h2 id="view">4. 情報パネルで確かめる</h2>
+    <ol class="step-list">
+      <li>タグを付けた画像や本を開き、右側の<a href="fullscreen.html#ai-tags">情報パネル</a>の<strong>「情報」</strong>を選びます。</li>
+      <li>手で付けたタグの下に<strong>「AI のタグ」</strong>が出ます。「キャラクター」「作品名」「一般」に分かれ、AI のタグには「AI」の印が付きます。
+        マウスを重ねると確からしさを確認できます。本では「この本の表紙」と表示します。</li>
+      <li>最後の行の<strong>「内容の区分」</strong>は、AI が推定した区分です。マウスを重ねると、4 つの区分それぞれの確からしさが出ます。</li>
+    </ol>
+    <p>AI のタグを右クリックすると、次の操作を選べます。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>操作</th><th>動き</th></tr></thead>
+        <tbody>
+          <tr><td>手のタグとしてコピー</td><td>表示中の名前で、普通の手のタグとして付けます。その後は普通のタグとして付け外し・名前の変更ができ、<kbd>Ctrl</kbd>+<kbd>Z</kbd> で取り消せます。「AI のタグ」の行の<strong>「すべて手のタグとしてコピー」</strong>で、表示中の AI のタグをまとめてコピーできます</td></tr>
+          <tr><td>この AI のタグを外す</td><td>その画像や本から、その AI のタグだけを外します。タグ付けをやり直しても外れたままです。外したタグは<strong>「外した AI のタグ (件数)」</strong>を開いて「戻す」で戻せます。<kbd>Ctrl</kbd>+<kbd>Z</kbd> の対象ではありません</td></tr>
+          <tr><td>このタグで探す</td><td>そのタグのタグビューを開きます</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>タグを付けた後で画像・表紙・回転が変わると、「古い」と表示します。今の画像に合わせるには、一覧でその画像や本を選び、もう一度「AI でタグを付ける」を選んでください。
+      同じ画像や表紙に同じ条件で付けてある場合は飛ばすため、もう一度選ぶだけでタグが変わるわけではありません。</p>
+    <div class="box warn">
+      <div class="box-body">
+        <strong>AI のタグと内容の区分は、AI による推定で、正確とは限りません。</strong>
+        イラスト向けのモデルのため、写真では合わないタグが付くことがあります。モデルの学習より後に登場したキャラクターには、名前が付かないか、似た別のキャラクターの名前が付くことがあります。
+        内容の区分は、投稿先などで付けられた区分と一致するとは限りません。人に見せるかどうかなどは、画像を見てご自分で判断してください。
+      </div>
+    </div>
+
+    <h2 id="search">5. AI のタグで探す・絞り込む</h2>
+    <ul>
+      <li><kbd>Ctrl</kbd>+<kbd>T</kbd> のタグビューは、手で付けたタグと AI のタグをまとめて探します。AI のタグは日本語名でも英語でも見つかります。
+        「一覧▼」の<strong>「AI のタグ (多い順)」</strong>から選ぶこともできます。<code>#長い髪 #旅行</code> のように複数の語を入れると、手のタグと AI のタグをまたいだ AND 検索になります。</li>
+      <li>タグ付けが終わっても、開いているタグビューの結果は自動では変わりません。検索し直すと反映されます。</li>
+      <li><kbd>T</kbd> の「タグを付ける/外す」では、入力した語に当たる AI のタグが<strong>「AI のタグ」</strong>の候補に出ます。「付ける」で、その名前の手のタグとして付けます。</li>
+      <li>今の一覧を絞り込むときは、「絞り込み:」バーの「タグ」メニューに <code>AI #名前 (件数)</code> の形で AI のタグが並びます。
+        「タグなし」は手で付けたタグだけを見ます。サムネイルのタグバッジにも手で付けたタグだけが出ます。</li>
+      <li>ツールバーの「★:」の右にある<strong>「内容の区分:」</strong>の 5 つのボタンで、未判定・全年齢・やや注意・成人向け寄り・成人向けごとに表示を切り替えられます。
+        操作は★のボタンと同じです。詳しくは<a href="grid.html#content-category-filter">内容の区分で絞り込む</a>をご覧ください。</li>
+    </ul>
+    <p>スマートフォルダの「現在のアイテム表示条件を追加」では、AI のタグと内容の区分の条件は保存されません。本（ZIP・PDF・EPUB など）の中の一覧では、AI のタグと内容の区分の絞り込みは効きません。</p>
+
+    <h2 id="settings">6. 表示するタグと日本語名を調整する</h2>
+    <p>「設定」→「環境設定…」の<strong>「拡張と診断 → AI タグ付け」</strong>で、表示するタグを調整できます。</p>
+    <ul>
+      <li><strong>しきい値</strong>: 一般・キャラクター・作品名ごとに、どの確からしさ以上のタグを出すかを 0.20〜0.95 で選びます。既定は 0.35 です。下げると多く付き、上げると確かなものだけが残ります。</li>
+      <li><strong>上限</strong>: 1 つの画像や本に出す数です。既定は一般 20・キャラクター 3・作品名 2 です。0 にするとその区分のタグを出しません。</li>
+      <li><strong>名前の表示</strong>: 「日本語名」「英語」「両方 (日本語名と、ツールチップに英語)」から選びます。既定は「両方」です。日本語名がないタグは英語で表示します。</li>
+    </ul>
+    <p>タグ付けのときに確からしさの低めのタグまで保存しているので、しきい値や上限を変えても、タグを付け直す必要はありません。
+      「OK」で変えると、開いているタグビューを閉じ、一覧を読み直します。</p>
+    <h3 id="dictionary">日本語名を直す・付けないタグを決める</h3>
+    <p>日本語名は mImageViewer が用意した辞書から表示します。機械的に訳した名前も含むため、不自然な名前は自分の辞書で上書きできます。
+      「上書きの辞書のフォルダを開く」で開いたフォルダ（通常版は <code>%APPDATA%\mimageviewer\tagger\</code>、ポータブル版は <code>data\tagger\</code>）に、
+      <code>ja-overrides.json</code> を UTF-8 で作ります。書いた語だけが上書きされ、モデルを更新・削除しても残ります。</p>
+<pre><code>{
+  "format": 1,
+  "vocab": "haruka-tagger@a65f3de8a32d",
+  "entries": {
+    "long_hair": {"ja": "長い髪"},
+    "simple_background": {"ja": ""},
+    "some_tag": {"hide": true}
+  }
+}</code></pre>
+    <ul>
+      <li><code>"ja"</code> に日本語名を書きます。空の文字列にすると日本語名なし（英語で表示）になります。</li>
+      <li><code>"hide": true</code> にしたタグは付けないものとして扱い、すべての画像の表示・検索・絞り込みから外します。</li>
+      <li><code>"format"</code> と <code>"vocab"</code> は上の例のまま書いてください。英語のタグ名は、パネルのツールチップ（名前の表示が「両方」のとき）や「英語」の表示で確認できます。</li>
+    </ul>
+    <p>保存したら「辞書を読み直す」を押すと、すぐに反映されます。mImageViewer の起動時にも読み込みます。
+      ファイルの書き方が誤っている場合は通知を出し、上書きを使わずに既定の辞書で表示します。</p>
+
+    <h2 id="delete">7. AI のタグを消す</h2>
+    <p>一覧で画像や本を選んで右クリックし、<strong>「AI が付けたタグを消す」</strong>を選びます。対象の選び方はタグを付けるときと同じで、空白部分を右クリックすると現在のフォルダ直下が対象です。
+      AI のタグがある件数を確認する画面が出るので、<strong>「消す」</strong>を押すと、AI のタグ・内容の区分・外した AI のタグの記録をまとめて消します。
+      内容の区分は「未判定」に戻ります。元に戻せませんが、もう一度タグを付ければ付き直ります。</p>
+    <p>手で付けたタグ・手のタグとしてコピーしたタグは消えません。タグ付けの作成中・中止の処理中・モデルの準備中、メタ情報のインポート中、リモート閲覧で操作中は消せません。
+      AI のタグを 1 つずつ消すことはできないので、要らないタグは「この AI のタグを外す」を使ってください。</p>
+
+    <h2 id="transfer">8. 別の環境へ持っていく・AI アプリに見せる</h2>
+    <p>AI のタグ・確からしさ・内容の区分・外した AI のタグは、<a href="metadata-transfer.html">メタ情報の移行</a>に含まれます。
+      対象の実フォルダで「ファイル」→「メタ情報をエクスポート…」を使い、移行先で「メタ情報をインポート…」で取り込みます。
+      AI のタグを含む書き出しは、AI のタグに対応していない mImageViewer では取り込めません。</p>
+    <p>Claude Desktop や ChatGPT (Codex) から AI のタグで探したい場合は、<a href="tut-ai-integration.html">AI アプリとの連携</a>で登録し、
+      「設定」→「AI 連携…」の<strong>「AI が付けたタグを AI に見せる」</strong>をオンにします。既定ではオフです。
+      オンにすると、AI アプリが AI のタグで検索でき、ファイルの情報を調べたときに AI のタグと内容の区分も受け取ります。
+      AI アプリからタグを外す操作は手で付けたタグだけに効き、AI のタグは変わりません。詳しくは<a href="ai-integration.html#permissions">許可の範囲</a>をご覧ください。</p>
+
+    <a class="tut-back" href="tutorial.html">← チュートリアル一覧へ戻る</a>
+  </main>
+</div>
+
+<footer>
+  <p>mImageViewer &copy; 2025-2026 Mikage Sawatari</p>
+</footer>
+
+</body>
+</html>

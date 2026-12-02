@@ -61,6 +61,7 @@ fn every_permission_combination_has_identical_full_discovery_without_core_querie
         ] {
             for bits in 0..64 {
                 *backend.0.lock().unwrap() = PermissionSnapshot {
+                    auto_tags: false,
                     current_view: bits & 16 != 0,
                     settings: bits & 32 != 0,
 

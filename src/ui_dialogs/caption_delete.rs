@@ -133,6 +133,7 @@ impl App {
                     let message = if deleted > 0 {
                         self.notify_derived_text_changed();
                         self.caption_display.clear();
+                        self.auto_tag_display.clear();
                         format!("AI 説明文を {deleted} 件削除しました")
                     } else {
                         "削除する AI 説明文はありませんでした".into()

@@ -250,6 +250,13 @@ fn should_resume_transfer_context_readers(
 }
 
 impl App {
+    /// Model preparation/completion may overlap an export, but not an import,
+    /// including its options/preview and terminal dialog stages.
+    pub(crate) fn metadata_import_dialog_open(&self) -> bool {
+        self.metadata_transfer
+            .as_ref()
+            .is_some_and(|state| state.operation == Operation::Import)
+    }
     pub(crate) fn metadata_transfer_active_for_sidecar_restore(&self) -> bool {
         self.metadata_transfer
             .as_ref()
@@ -289,6 +296,13 @@ impl App {
     }
 
     pub(crate) fn open_metadata_import_dialog(&mut self) {
+        #[cfg(windows)]
+        if self.auto_tag_blocks_import() {
+            self.show_feedback_warning(
+                "自動タグの作成・削除を終えてからメタ情報を取り込んでください".into(),
+            );
+            return;
+        }
         let Some(root) = self.metadata_transfer_target() else {
             self.show_feedback_warning("実フォルダを表示しているときに使用できます".to_string());
             return;
@@ -350,6 +364,10 @@ impl App {
         &mut self,
         release_tag_db_for_import: bool,
     ) -> Result<bool, String> {
+        #[cfg(windows)]
+        if release_tag_db_for_import && self.auto_tag_blocks_import() {
+            return Ok(true);
+        }
         // A sent save survives its viewer closing. Its worker may still be
         // validating the source before submitting to the composition service,
         // or its completion may still await the sole UI receipt consumer.
@@ -1146,6 +1164,7 @@ fn draw_result(ui: &mut egui::Ui, result: &ResultState, recursive: bool) {
                 summary.ai_captions,
                 summary.thumbnail_pins,
             ));
+            ui.label(format!("AIタグ: {}", summary.auto_tags));
             ui.label(format!("文字起こし: {}", summary.transcripts));
             if summary.skipped_reparse_directories > 0 {
                 ui.colored_label(
@@ -1197,6 +1216,7 @@ fn draw_result(ui: &mut egui::Ui, result: &ResultState, recursive: bool) {
                 summary.committed.composition_replacements,
                 summary.committed.composition_removals,
             ));
+            ui.label(format!("AIタグ: 変更 {}", summary.committed.auto_tags));
             ui.label(format!("AI説明文: 変更 {}", summary.committed.ai_captions));
             ui.label(format!(
                 "文字起こし: 変更 {}",
@@ -1713,6 +1733,7 @@ mod tests {
     #[test]
     fn ai_caption_transfer_result_displays_exported_and_committed_counts() {
         let export = ResultState::Export(Ok(ExportSummary {
+            auto_tags: 5,
             ai_captions: 3,
             ..Default::default()
         }));
@@ -1721,9 +1742,11 @@ mod tests {
             .with_size(egui::vec2(1093.0, 614.0))
             .build_ui(move |ui| draw_result(ui, &export, false));
         harness.run();
+        harness.get_by_label("AIタグ: 5");
         harness.get_by_label("0 項目（走査範囲: このフォルダ直下のみ） / 評価 0 / タグ付き 0 / 時刻ブックマーク 0 / 本ブックマーク 0 / ページ設定 0 / 本・フォルダ設定 0 / 見開き調整 0 / 本の構成 0 / AI説明文 3 / サムネピン 0");
 
         let mut summary = ImportSummary::default();
+        summary.committed.auto_tags = 6;
         summary.committed.ai_captions = 4;
         let import = ResultState::Import(Ok(summary));
         let mut harness = crate::test_ui::builder()
@@ -1732,6 +1755,7 @@ mod tests {
             .build_ui(move |ui| draw_result(ui, &import, false));
         harness.run();
         harness.get_by_label("AI説明文: 変更 4");
+        harness.get_by_label("AIタグ: 変更 6");
     }
 
     #[test]

@@ -1109,6 +1109,7 @@ impl SettingsDb {
                 thumbnails: settings.agent_show_thumbnails,
                 gps: settings.agent_show_gps,
                 ai_captions: settings.agent_show_ai_captions,
+                auto_tags: settings.agent_show_auto_tags,
                 transcripts: settings.agent_show_transcripts,
                 current_view: settings.agent_show_current_view,
                 settings: settings.agent_allow_settings,
@@ -3436,6 +3437,7 @@ fn read_agent_permission(conn: &Connection) -> Result<PermissionSnapshot, Settin
         thumbnails: read_settings_kv_typed(conn, "agent_show_thumbnails", || false)?,
         gps: read_settings_kv_typed(conn, "agent_show_gps", || false)?,
         ai_captions: read_settings_kv_typed(conn, "agent_show_ai_captions", || false)?,
+        auto_tags: read_settings_kv_typed(conn, "agent_show_auto_tags", || false)?,
         transcripts: read_settings_kv_typed(conn, "agent_show_transcripts", || false)?,
         current_view: read_settings_kv_typed(conn, "agent_show_current_view", || false)?,
         settings: read_settings_kv_typed(conn, "agent_allow_settings", || false)?,
@@ -4929,6 +4931,7 @@ mod tests {
         assert_eq!(
             admitted.0,
             PermissionSnapshot {
+                auto_tags: false,
                 current_view: false,
                 settings: false,
 
@@ -4968,6 +4971,7 @@ mod tests {
             assert_eq!(
                 current.0,
                 PermissionSnapshot {
+                    auto_tags: false,
                     current_view: false,
                     settings: false,
 
@@ -5008,6 +5012,35 @@ mod tests {
         assert!(!missing.ai_captions);
         assert!(!missing.transcripts);
         assert!(!db.load_into_settings().unwrap().agent_show_transcripts);
+    }
+
+    #[test]
+    fn agent_auto_tag_permission_defaults_off_and_advances_epoch_independently() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!missing.agent_show_auto_tags);
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let mut previous = db.load_agent_permission().unwrap();
+        assert!(!previous.0.auto_tags);
+        for allowed in [true, false] {
+            settings.agent_show_auto_tags = allowed;
+            db.save_full(&settings).unwrap();
+            let current = db.load_agent_permission().unwrap();
+            assert_eq!(current.0.auto_tags, allowed);
+            assert_ne!(current.1, previous.1);
+            assert_eq!(
+                db.load_into_settings().unwrap().agent_show_auto_tags,
+                allowed
+            );
+            db.save_full(&settings).unwrap();
+            assert_eq!(db.load_agent_permission().unwrap(), current);
+            previous = current;
+        }
     }
 
     #[test]

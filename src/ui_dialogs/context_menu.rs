@@ -1702,6 +1702,12 @@ impl crate::app::App {
             combine_reopen_disabled_reason: self.image_combine_reopen_disabled_reason(
                 target.item_index, target.is_folder_context,
             ),
+            auto_tag_creation_disabled_reason: if target.surface == ContextMenuSurface::Grid {
+                self.auto_tag_creation_disabled_reason(target.is_folder_context).map(str::to_owned)
+            } else { None },
+            auto_tag_deletion_disabled_reason: if target.surface == ContextMenuSurface::Grid {
+                self.auto_tag_removal_disabled_reason(target.is_folder_context).map(str::to_owned)
+            } else { None },
             caption_creation_disabled_reason: if target.surface == ContextMenuSurface::Grid {
                 self.caption_creation_disabled_reason(target.is_folder_context)
                     .map(str::to_owned)
@@ -2021,6 +2027,8 @@ impl crate::app::App {
                     &command,
                     MenuCommand::NewFolder
                         | MenuCommand::CreateAiCaptions
+                        | MenuCommand::CreateAutoTags
+                        | MenuCommand::DeleteAutoTags
                         | MenuCommand::DeleteAiCaptions
                         | MenuCommand::CreateTranscripts
                         | MenuCommand::DeleteTranscripts
@@ -2110,6 +2118,18 @@ impl crate::app::App {
                         target.item_index,
                         target.is_folder_context,
                     );
+                }
+                None
+            }
+            MenuCommand::CreateAutoTags => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.request_auto_tags_from_ui(ctx, target.is_folder_context);
+                }
+                None
+            }
+            MenuCommand::DeleteAutoTags => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.request_remove_auto_tags(ctx, target.is_folder_context);
                 }
                 None
             }

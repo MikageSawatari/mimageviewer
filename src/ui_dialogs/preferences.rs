@@ -142,6 +142,8 @@ mod folder_background;
 mod name_colors;
 mod operation_script;
 
+#[cfg(test)]
+mod ai_tagging_tests;
 mod browser_integration;
 #[cfg(test)]
 mod hover_809;
@@ -345,6 +347,7 @@ mod immediate_agent_permission_tests {
         let mut app = crate::app::setup_app_for_test();
         app.settings.agent_level = crate::settings::AgentLevel::ReadOnly;
         app.settings.agent_show_current_view = true;
+        app.settings.agent_show_auto_tags = true;
         app.settings.agent_allow_settings = true;
         assert!(app.settings.save_checked());
         app.open_preferences_page(PreferencesPage::General);
@@ -357,12 +360,14 @@ mod immediate_agent_permission_tests {
                 .agent_allow_settings
         );
         app.settings.agent_show_current_view = false;
+        app.settings.agent_show_auto_tags = false;
         app.settings.agent_allow_settings = false;
         assert!(app.settings.save_checked());
         app.apply_preferences_dialog(&egui::Context::default());
         assert!(!app.settings.agent_show_current_view && !app.settings.agent_allow_settings);
         let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
         assert!(!loaded.agent_show_current_view && !loaded.agent_allow_settings);
+        assert!(!app.settings.agent_show_auto_tags && !loaded.agent_show_auto_tags);
     }
 }
 
@@ -487,6 +492,7 @@ pub(crate) enum PreferencesPage {
     /// AI 推論バックエンド (DirectML / TensorRT) の選択と TRT pack 管理
     AiBackend,
     AiCaption,
+    AiTagging,
     DepthAddon,
     MangaAddon,
     Cache,
@@ -697,6 +703,7 @@ impl PreferencesPage {
         Self::GpuMemory,
         Self::AiBackend,
         Self::AiCaption,
+        Self::AiTagging,
         Self::DepthAddon,
         Self::MangaAddon,
         Self::Cache,
@@ -741,6 +748,7 @@ impl PreferencesPage {
             Self::GpuMemory => "GPUメモリ",
             Self::AiBackend => "AI バックエンド",
             Self::AiCaption => "AI 説明文",
+            Self::AiTagging => "AI タグ付け",
             Self::DepthAddon => "3D 写真の追加モデル",
             Self::MangaAddon => "白黒漫画モデル",
             Self::Cache => "キャッシュ",
@@ -1025,6 +1033,7 @@ const TREE: &[TreeCategory] = &[
         page: None,
         children: &[
             PreferencesPage::AiCaption,
+            PreferencesPage::AiTagging,
             PreferencesPage::DepthAddon,
             PreferencesPage::MangaAddon,
             PreferencesPage::EditingAddon,
@@ -1482,6 +1491,12 @@ pub(crate) struct PreferencesState {
     /// 編集用追加パックの導入状態 (環境設定ダイアログを開いた時点のスナップショット)。
     pub editing_addon_status: crate::editing_addon::AddonStatus,
     pub vlm_view: super::vlm_addon::VlmPreferencesView,
+    pub tagger_view: super::tagger_addon::TaggerPreferencesView,
+    pub tagger_download_requested: bool,
+    pub tagger_remove_requested: bool,
+    pub tagger_folder_requested: bool,
+    pub auto_tag_dictionary_reload_requested: bool,
+    pub auto_tag_dictionary_folder_requested: bool,
     pub depth_view: super::depth_addon::DepthPreferencesView,
     pub manga_view: super::mangajanai_addon::PreferencesView,
     pub manga_download_requested: bool,
@@ -2020,6 +2035,12 @@ impl PreferencesState {
             uninstall_trt_pack_requested: false,
             editing_addon_status: crate::editing_addon::AddonStatus::Missing,
             vlm_view: Default::default(),
+            tagger_view: Default::default(),
+            tagger_download_requested: false,
+            tagger_remove_requested: false,
+            tagger_folder_requested: false,
+            auto_tag_dictionary_reload_requested: false,
+            auto_tag_dictionary_folder_requested: false,
             depth_view: Default::default(),
             manga_view: Default::default(),
             manga_download_requested: false,
@@ -2702,6 +2723,7 @@ pub(crate) fn prepare_preferences_settings_for_commit(
     edited.agent_show_thumbnails = live.agent_show_thumbnails;
     edited.agent_show_gps = live.agent_show_gps;
     edited.agent_show_ai_captions = live.agent_show_ai_captions;
+    edited.agent_show_auto_tags = live.agent_show_auto_tags;
     edited.agent_show_transcripts = live.agent_show_transcripts;
     edited.agent_show_current_view = live.agent_show_current_view;
     edited.agent_allow_settings = live.agent_allow_settings;
@@ -2872,6 +2894,7 @@ impl App {
             settings.page_turn_animation_style,
         );
         self.settings = settings;
+        self.apply_auto_tag_display_settings();
         if !self.settings.preferences_restore_position {
             self.preferences_view_position = PreferencesViewPosition::default();
         }
@@ -3565,6 +3588,7 @@ impl App {
             state.search_input_history_entry_count = self.settings.search_input_history.len();
         }
         self.refresh_vlm_preferences(ctx);
+        self.refresh_tagger_preferences(ctx);
         self.refresh_depth_preferences();
         self.refresh_manga_preferences();
         // A fresh draft gets a fresh ScrollArea id, with one explicit restore.
@@ -3630,6 +3654,7 @@ impl App {
 
         let registration_dialog_open = self.agent_registration_dialog_open();
         let vlm_dialog_open = self.vlm_setup.modal_open();
+        let tagger_dialog_open = self.tagger_setup.modal_open();
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -3648,6 +3673,7 @@ impl App {
         if transfer_dialog_open
             || registration_dialog_open
             || vlm_dialog_open
+            || tagger_dialog_open
             || folder_background_confirm_open
             || operation_script_confirm_open
         {
@@ -3664,12 +3690,14 @@ impl App {
             && !folder_background_confirm_open
             && !registration_dialog_open
             && !vlm_dialog_open
+            && !tagger_dialog_open
             && self.dialog_enter_pressed(ctx);
         let escape_pressed = !transfer_dialog_open
             && !operation_script_confirm_open
             && !folder_background_confirm_open
             && !registration_dialog_open
             && !vlm_dialog_open
+            && !tagger_dialog_open
             && self.dialog_escape_pressed(ctx);
 
         let dialog_started = crate::perf::is_enabled().then(std::time::Instant::now);
@@ -3681,6 +3709,7 @@ impl App {
                     && !operation_script_confirm_open
                     && !registration_dialog_open
                     && !vlm_dialog_open
+                    && !tagger_dialog_open
                     && !folder_background_confirm_open,
             )
             .open(&mut open)
@@ -4197,6 +4226,23 @@ impl App {
         }
 
         self.process_vlm_preferences_requests(ctx);
+        self.process_tagger_preferences_requests(ctx);
+        let (reload_dictionary, open_dictionary_folder) = self
+            .pref_state
+            .as_mut()
+            .map(|state| {
+                (
+                    std::mem::take(&mut state.auto_tag_dictionary_reload_requested),
+                    std::mem::take(&mut state.auto_tag_dictionary_folder_requested),
+                )
+            })
+            .unwrap_or_default();
+        if reload_dictionary {
+            self.request_auto_tag_dictionary_reload(ctx);
+        }
+        if open_dictionary_folder {
+            self.open_auto_tag_dictionary_folder(ctx);
+        }
         self.process_depth_preferences_requests(ctx);
         self.process_manga_preferences_requests(ctx);
 
@@ -4823,6 +4869,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::GpuMemory => page_gpu_memory(ui, state),
         PreferencesPage::AiBackend => page_ai_backend(ui, state),
         PreferencesPage::AiCaption => page_ai_caption(ui, state),
+        PreferencesPage::AiTagging => page_ai_tagging(ui, state),
         PreferencesPage::DepthAddon => page_depth_addon(ui, state),
         PreferencesPage::MangaAddon => page_manga_addon(ui, state),
         PreferencesPage::Cache => page_cache(ui, state),

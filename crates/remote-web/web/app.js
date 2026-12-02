@@ -152,7 +152,7 @@ if (typeof window !== "undefined") window.__mivRemoteAppStarted = true;
 
 // Keep this in sync with remote-ipc. A progress POST must attest that its
 // context_address is the requested raw book scope, even from an already-open tab.
-const REMOTE_PROTOCOL_VERSION = 75;
+const REMOTE_PROTOCOL_VERSION = 76;
 
 const app = document.querySelector("#app");
 const hudElement = document.querySelector("#telemetry-hud");
@@ -4016,7 +4016,16 @@ export function filterRemoteTags(tags, query) {
   if (!needle) return Array.isArray(tags) ? [...tags] : [];
   return (Array.isArray(tags) ? tags : []).filter((choice) =>
     normalizedTagFilterText(choice?.name).includes(needle)
+      || normalizedTagFilterText(choice?.query).includes(needle)
   );
+}
+
+export function remoteTagChoiceLabel(choice) {
+  return `#${choice.name}${choice.source === "ai" ? " [AI]" : ""}`;
+}
+
+export function remoteTagChoiceQuery(choice) {
+  return choice.query || choice.name;
 }
 
 export function tagBrowsePresentation(payload, query) {
@@ -4136,12 +4145,12 @@ function renderTagBrowseChoices(host, query, kind) {
       const button = element("button", "tag-choice");
       button.type = "button";
       button.append(
-        textElement("span", `#${choice.name}`, "tag-choice-name"),
+        textElement("span", remoteTagChoiceLabel(choice), "tag-choice-name"),
         textElement("span", String(choice.count), "tag-choice-count")
       );
       button.addEventListener("click", () => {
         state.tagBrowseFilter.kind = kind;
-        navigate(tagItemsHash(choice.name, kind), { returnHash: homeHash("tags") });
+        navigate(tagItemsHash(remoteTagChoiceQuery(choice), kind), { returnHash: homeHash("tags") });
       });
       list.append(button);
     }

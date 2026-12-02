@@ -16,6 +16,7 @@ fn indexed(path: PathBuf, kind: IndexKind) -> IndexEntry {
 
 fn tag_result(entries: Vec<TagViewEntry>) -> TagViewResult {
     TagViewResult {
+        auto_summaries: Vec::new(),
         query: "alpha".into(),
         kind_filter: TagViewKindFilter::All,
         summaries: Vec::new(),

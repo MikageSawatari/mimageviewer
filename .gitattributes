@@ -22,6 +22,9 @@ htdocs/mimageviewer/.htaccess text eol=lf
 # Keep the embedded default script and its SHA-256 stable across checkouts.
 assets/stack_rules.default.rhai text eol=lf
 
+# Git for Windows sh requires LF hook templates.
+scripts/git-hooks/* text eol=lf
+
 # sitemap.xml is generated with LF by scripts/gen-sitemap-xml.py. Without this,
 # core.autocrlf=true rewrites it to CRLF on checkout and --check then reports the
 # file as out of date on every run.
@@ -51,3 +54,6 @@ tests/fixtures/fts_tantivy_0262/index/** -text
 
 # Keep the mimalloc source snapshot byte-identical to upstream on Windows.
 vendor/libmimalloc-sys/c_src/** -text
+
+# Published byte-for-byte in the tagger-model-v1 release; the index pins its SHA-256.
+scripts/tagger-model/model-NOTICE.txt text eol=lf

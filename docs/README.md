@@ -127,6 +127,7 @@
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
 | [pdf-page-count-cache-plan.md](pdf-page-count-cache-plan.md) | PDF ページ数キャッシュ、worker 境界、失敗時の扱いを触るとき |
 | [preset-and-adjustment.md](preset-and-adjustment.md) | 補正・プリセット・AI キャッシュを触るとき。**無効化ルールの早見表** |
+| [spread-adjust-shortcut-959-plan.md](spread-adjust-shortcut-959-plan.md) | §1.959。見開きで補正のショートカット (U・N・T・スロット・Q など) を表示中の 2 ページに同じ変更で適用する規則。対象のページと書き先の層の決め方、トースト、Undo 1 件、パネル・リングピッカー・本のページの例外 |
 | [adjustment-scope-selector-plan.md](adjustment-scope-selector-plan.md) | **設計合意済み・未実装**。補正スコープを「このページの個別設定 > その場所の標準」の 2 段へ再設計する計画。お気に入りごとの `□ お気に入り用標準設定を使う` (既定 OFF、ON/OFF の実体は `favorite_params` 行の有無)、標準（共通）/ 標準（お気に入り「xxx」）の名称、`Ctrl+Alt+数字` の書き込み先統一と `Ctrl+Alt+-` 追加、表示トリムとの語彙・見た目統一。永続データ変更なし・移行不要 |
 | [ai-processing-size-threshold-plan.md](ai-processing-size-threshold-plan.md) | AI 処理の入力サイズ閾値、縮小規則、テスト要件を触るとき |
 | [web-remote-plan.md](web-remote-plan.md) | **v3.0.0 で出荷**。リモート閲覧の正本。本体 / remote service / Web UI の 3 プロセス構成、IPC protocol と版管理、Tailscale + PIN の認証境界、表示所有権の cutover、閲覧できる範囲と操作できない範囲。リモートを触るときは最初にここを読む |
@@ -266,6 +267,7 @@
 | [search-container-item-redesign.md](search-container-item-redesign.md) | 検索を「コンテナ検索 (Ctrl+S) / アイテム検索 (Ctrl+G)」モデルへ整理する再設計案。Ctrl+G 一覧/集約ビュー・動画索引除外・mtime 追加・Ctrl+F の構造アイテム絞り込み |
 | [global-search-progress-and-prompt-provenance-plan.md](global-search-progress-and-prompt-provenance-plan.md) | **§1.252 / §1.253 とも実装・自動検証・独立レビュー済み**。Ctrl+G の走査件数表示・デバウンス起床の再武装・検索中の描画間引き (§1.252) と、ComfyUI のワイルドカードテンプレートを索引しない typed provenance + INDEX_VERSION 10 の durable 再構築 (§1.253)。perf ログと索引実測 (58 GB / 79 万件) の出どころ付き |
 | [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) | `tags.db`、タグ facet、メタデータ転送を含む現行タグ機能の正本 |
+| [auto-tagging-946-plan.md](auto-tagging-946-plan.md) | §1.946 AI による自動タグ付けの設計案 (モデルの比較・日本語の語彙・`tags.db` の自動の印)。未実装 |
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
 | [video-architecture.md](video-architecture.md) | 動画サブシステムの恒久正本。D3D11VA + native presenter、channel/pacing、current module responsibility、ownership 負債を記載。行数 snapshot は監査記録へ分離 |
 | [video-secondary-monitor-flicker-investigation.md](video-secondary-monitor-flicker-investigation.md) | 5ch >>557〜567のサブモニター点滅調査。回答済み条件、表示面サイズと配置、非表示Win32 probeで確認したHUD前面化の自己通知、次版向け限定修正・診断の対策案と受け入れ条件 |

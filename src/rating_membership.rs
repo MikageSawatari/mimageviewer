@@ -82,6 +82,8 @@ impl RatingOrigin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RatingAdoptionIntent {
     Reconcile,
+    /// Reconcile a reader without creating a previously absent grid cursor.
+    MetadataPublication,
     RestoreOrigin(RatingOrigin),
     Manual,
 }

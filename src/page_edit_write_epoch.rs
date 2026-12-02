@@ -41,6 +41,7 @@ struct TestEpochs {
     page: EditWriteEpoch,
     rating: EditWriteEpoch,
     tag: EditWriteEpoch,
+    auto_tag: EditWriteEpoch,
 }
 
 /// One test's write publications, shared with its reader workers but not with other tests.
@@ -68,6 +69,7 @@ impl TestEpochScope {
             page: EditWriteEpoch::new(),
             rating: EditWriteEpoch::new(),
             tag: EditWriteEpoch::new(),
+            auto_tag: EditWriteEpoch::new(),
         }));
         Self::enter(TestEpochHandle(epochs))
     }
@@ -133,6 +135,7 @@ pub(crate) fn with_foreign_scoped_writers(body: impl FnOnce()) {
             &PAGE_EDIT_WRITES,
             &crate::rating_db::RATING_WRITES,
             &crate::tags_db::TAG_WRITES,
+            &crate::auto_tags::AUTO_TAG_WRITES,
         ]
         .map(EditWriteEpoch::begin);
         entered_tx.send(()).unwrap();
@@ -169,6 +172,9 @@ impl EditWriteEpoch {
             if std::ptr::eq(self, &crate::tags_db::TAG_WRITES) {
                 return &scope.0.tag;
             }
+            if std::ptr::eq(self, &crate::auto_tags::AUTO_TAG_WRITES) {
+                return &scope.0.auto_tag;
+            }
         }
         self
     }
@@ -178,7 +184,8 @@ impl EditWriteEpoch {
         #[cfg(test)]
         if (std::ptr::eq(self, &PAGE_EDIT_WRITES)
             || std::ptr::eq(self, &crate::rating_db::RATING_WRITES)
-            || std::ptr::eq(self, &crate::tags_db::TAG_WRITES))
+            || std::ptr::eq(self, &crate::tags_db::TAG_WRITES)
+            || std::ptr::eq(self, &crate::auto_tags::AUTO_TAG_WRITES))
             && TestEpochScope::capture().is_none()
             && !TestProcessGlobalEpochRead::is_active()
         {
@@ -395,6 +402,7 @@ mod tests {
             &PAGE_EDIT_WRITES,
             &crate::rating_db::RATING_WRITES,
             &crate::tags_db::TAG_WRITES,
+            &crate::auto_tags::AUTO_TAG_WRITES,
         ] {
             for read in reads {
                 let panic = std::panic::catch_unwind(|| read(epoch)).unwrap_err();
@@ -425,6 +433,7 @@ mod tests {
             &PAGE_EDIT_WRITES,
             &crate::rating_db::RATING_WRITES,
             &crate::tags_db::TAG_WRITES,
+            &crate::auto_tags::AUTO_TAG_WRITES,
         ];
         let before = epochs.map(EditWriteEpoch::sample);
         let worker_epochs = epochs;
@@ -453,6 +462,7 @@ mod tests {
             &PAGE_EDIT_WRITES,
             &crate::rating_db::RATING_WRITES,
             &crate::tags_db::TAG_WRITES,
+            &crate::auto_tags::AUTO_TAG_WRITES,
         ];
         let before = epochs.map(EditWriteEpoch::sample);
         let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);

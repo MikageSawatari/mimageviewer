@@ -2313,8 +2313,8 @@ mod tests {
         let hundred = measure_batch_database_opens(100);
 
         assert_eq!(
-            one, 39,
-            "30 store copy (including combine recipes) + 1 origin batch + 8 runtime reads, including captions, endpoint, page-alone and shift placement"
+            one, 41,
+            "33 store copy (including combine recipes, paired automatic tag results and automatic tag exclusions) + 1 origin batch + 7 runtime reads (adjustment, mask, conceal, local adjustment, crop, comic and rotation)"
         );
         assert_eq!(hundred, one, "DB open 回数を候補数に比例させない");
     }

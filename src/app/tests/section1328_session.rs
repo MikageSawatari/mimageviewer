@@ -528,6 +528,7 @@ fn section1328_session_search_pending_saves_latest_reading_and_subfolder_rows() 
                     mtime: 0,
                 }]),
                 _ => app.apply_tag_view_result(crate::tag_view::TagViewResult {
+                    auto_summaries: Vec::new(),
                     query: "#fixture".into(),
                     kind_filter: crate::tag_view::TagViewKindFilter::All,
                     summaries: vec![],

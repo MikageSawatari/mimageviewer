@@ -1,0 +1,655 @@
+//! A tagging job owns its SQLite connection, metadata and shared runtime lease.
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use super::caption_job_worker::CaptionTarget;
+use super::runtime::{AiRuntimeInitOwner, AiRuntimeInitWait};
+use super::tagger::{TaggerMetadata, TaggerOutput};
+use crate::ai_caption_db::FileSignature;
+use crate::app::book_cover::{BookCover, BookCoverEnv, BookCoverFailure, resolve_book_cover};
+use crate::rotation_db::{Rotation, RotationDb};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+pub(crate) const MODEL_ID: &str = "haruka-tagger@a65f3de8a32d";
+pub(crate) const SCORE_FLOOR: f64 = 0.2;
+
+pub(crate) struct AutoTagWorkerConfig {
+    pub model_path: PathBuf,
+    pub metadata_path: PathBuf,
+    pub tags_db_path: PathBuf,
+    pub rotation_db_path: PathBuf,
+    pub raw: crate::raw::RawDecodeContext,
+    pub book_cover_env: BookCoverEnv,
+    pub input_seq: u64,
+}
+
+pub(crate) enum AutoTagCommand {
+    Item(CaptionTarget),
+    Finish,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoTagOutcome {
+    Created,
+    AlreadyCreated,
+    Missing,
+    Unconverted,
+    PasswordRequired,
+    VideoCover,
+    Failed,
+    Discarded,
+    Cancelled,
+}
+
+pub(crate) enum AutoTagEvent {
+    Changed { item_key: String },
+    ItemDone(AutoTagOutcome),
+    Finished(Result<(), String>),
+}
+
+pub(crate) struct AutoTagWorker {
+    pub commands: Sender<AutoTagCommand>,
+    pub events: Receiver<AutoTagEvent>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for AutoTagWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+impl AutoTagWorker {
+    pub(crate) fn test_channels(
+        cancel: Arc<AtomicBool>,
+    ) -> (Self, Receiver<AutoTagCommand>, Sender<AutoTagEvent>) {
+        let (commands, requests) = mpsc::channel();
+        let (tx, events) = mpsc::channel();
+        (
+            Self {
+                commands,
+                events,
+                cancel,
+            },
+            requests,
+            tx,
+        )
+    }
+}
+
+pub(crate) fn spawn(
+    config: AutoTagWorkerConfig,
+    runtime: Arc<AiRuntimeInitOwner>,
+    activity: crate::LocalAiActivityLease,
+    cancel: Arc<AtomicBool>,
+    repaint: egui::Context,
+) -> std::io::Result<AutoTagWorker> {
+    let (commands, requests) = mpsc::channel();
+    let (events_tx, events) = mpsc::channel();
+    let worker_cancel = cancel.clone();
+    let wake = repaint.clone();
+    runtime.start(move || wake.request_repaint());
+    std::thread::Builder::new()
+        .name("auto-tag-job".into())
+        .spawn(move || {
+            // Held even when the App drops its receiver during an ORT call.
+            let _activity = activity;
+            let mut config = config;
+            if config.book_cover_env.books_root.is_none() {
+                config.book_cover_env.books_root = Some(crate::books::default_books_root());
+            }
+            let result = run(
+                &config,
+                &runtime,
+                &worker_cancel,
+                requests,
+                &events_tx,
+                &repaint,
+            );
+            if let Err(error) = &result {
+                crate::logger::log(format!("auto_tag_job: {error}"));
+            }
+            send(&events_tx, &repaint, AutoTagEvent::Finished(result));
+        })?;
+    Ok(AutoTagWorker {
+        commands,
+        events,
+        cancel,
+    })
+}
+
+fn send(tx: &Sender<AutoTagEvent>, repaint: &egui::Context, event: AutoTagEvent) -> bool {
+    let sent = tx.send(event).is_ok();
+    repaint.request_repaint();
+    sent
+}
+
+fn stage(config: &AutoTagWorkerConfig, kind: &str, started: Instant) {
+    crate::perf::event(
+        "auto_tag",
+        kind,
+        None,
+        config.input_seq,
+        &[(
+            "ms",
+            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+        )],
+    );
+}
+
+fn run(
+    config: &AutoTagWorkerConfig,
+    owner: &AiRuntimeInitOwner,
+    cancel: &Arc<AtomicBool>,
+    requests: Receiver<AutoTagCommand>,
+    events: &Sender<AutoTagEvent>,
+    repaint: &egui::Context,
+) -> Result<(), String> {
+    let runtime = match owner.wait_terminal_while(|| !cancel.load(Ordering::Acquire)) {
+        AiRuntimeInitWait::Ready(runtime) => runtime,
+        AiRuntimeInitWait::Failed(error) => return Err(error.to_string()),
+        AiRuntimeInitWait::Cancelled => return Ok(()),
+    };
+    let started = Instant::now();
+    let metadata = TaggerMetadata::load(&config.metadata_path).map_err(|e| e.to_string())?;
+    stage(config, "metadata_load", started);
+    let mut db =
+        crate::tags_db::TagsDb::open_at(&config.tags_db_path).map_err(|e| e.to_string())?;
+    db.begin_worker_writes();
+    let rotation = match std::fs::metadata(&config.rotation_db_path) {
+        Ok(_) => Some(
+            RotationDb::open_readonly_at(&config.rotation_db_path).map_err(|e| e.to_string())?,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let run_id = next_run_id(db.connection_mut()).map_err(|e| e.to_string())?;
+    while let Ok(command) = requests.recv() {
+        let AutoTagCommand::Item(target) = command else {
+            break;
+        };
+        let result = process_target(
+            config,
+            db.connection_mut(),
+            rotation.as_ref(),
+            cancel,
+            &target,
+            run_id,
+            &mut |image| {
+                super::tagger::infer(&runtime, &metadata, image, &config.model_path)
+                    .map_err(|e| e.to_string())
+            },
+        )?;
+        if result == AutoTagOutcome::Created
+            && !send(
+                events,
+                repaint,
+                AutoTagEvent::Changed {
+                    item_key: crate::tags_db::item_key_for_path(target.path()),
+                },
+            )
+        {
+            break;
+        }
+        if !send(events, repaint, AutoTagEvent::ItemDone(result)) {
+            break;
+        }
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn next_run_id(conn: &mut Connection) -> rusqlite::Result<i64> {
+    let _write = crate::auto_tags::AUTO_TAG_WRITES.begin();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT value FROM tag_meta WHERE key='auto_tag_run_id'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let next = previous
+        .as_deref()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO tag_meta(key,value) VALUES('auto_tag_run_id',?1)",
+        [next.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(next)
+}
+
+struct SourceStamp {
+    item_path: PathBuf,
+    signature_path: PathBuf,
+    signature: FileSignature,
+    cover_ref: String,
+    rotation: Rotation,
+}
+
+fn signature(path: &Path) -> Option<FileSignature> {
+    FileSignature::from_metadata(&std::fs::metadata(path).ok()?)
+}
+
+fn already_created(conn: &Connection, source: &SourceStamp) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT 1 FROM auto_tag_items WHERE item_key=?1 AND mtime=?2 AND size=?3
+         AND COALESCE(cover_ref,'')=?4 AND COALESCE(rotation,0)=?5 AND model_id=?6 AND vocab_version=?7",
+        params![crate::tags_db::item_key_for_path(&source.item_path), source.signature.mtime_ms,
+            source.signature.size as i64, source.cover_ref, source.rotation.degrees(), MODEL_ID, MODEL_ID],
+        |_| Ok(true)).optional().map(|row| row.unwrap_or(false))
+}
+
+fn process_target(
+    config: &AutoTagWorkerConfig,
+    conn: &mut Connection,
+    rotation_db: Option<&RotationDb>,
+    cancel: &Arc<AtomicBool>,
+    target: &CaptionTarget,
+    run_id: i64,
+    infer: &mut impl FnMut(&image::DynamicImage) -> Result<TaggerOutput, String>,
+) -> Result<AutoTagOutcome, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Ok(AutoTagOutcome::Cancelled);
+    }
+    let started = Instant::now();
+    let cover = match target {
+        CaptionTarget::Image(_) => None,
+        CaptionTarget::Book { path, kind } => {
+            match resolve_book_cover(path, *kind, &config.book_cover_env) {
+                BookCover::Readable(cover) => Some(cover),
+                BookCover::VideoFrame { .. } => return Ok(AutoTagOutcome::VideoCover),
+                BookCover::Unreadable(reason) => {
+                    return Ok(match reason {
+                        BookCoverFailure::Missing => AutoTagOutcome::Missing,
+                        BookCoverFailure::Unconverted => AutoTagOutcome::Unconverted,
+                        BookCoverFailure::PasswordRequired => AutoTagOutcome::PasswordRequired,
+                        BookCoverFailure::ReadFailed => AutoTagOutcome::Failed,
+                    });
+                }
+            }
+        }
+    };
+    stage(config, "source_resolve", started);
+    let location = cover
+        .as_ref()
+        .map(|c| c.location.clone())
+        .unwrap_or_else(|| crate::thumb_loader::ReadLocation::File(target.path().to_owned()));
+    let key = crate::edit_source::caption_rotation_key(
+        &location,
+        config.book_cover_env.books_root.as_deref(),
+    );
+    let angle = crate::edit_source::read_caption_rotation(rotation_db, key.as_deref())
+        .map_err(|e| e.to_string())?;
+    let source = if let Some(cover) = &cover {
+        SourceStamp {
+            item_path: target.path().to_owned(),
+            signature_path: cover.signature_path.clone(),
+            signature: cover.signature,
+            cover_ref: cover.cover_ref.clone(),
+            rotation: angle,
+        }
+    } else {
+        let Some(sig) = signature(target.path()) else {
+            return Ok(if target.path().exists() {
+                AutoTagOutcome::Failed
+            } else {
+                AutoTagOutcome::Missing
+            });
+        };
+        SourceStamp {
+            item_path: target.path().to_owned(),
+            signature_path: target.path().to_owned(),
+            signature: sig,
+            cover_ref: String::new(),
+            rotation: angle,
+        }
+    };
+    if already_created(conn, &source).map_err(|e| e.to_string())? {
+        return Ok(AutoTagOutcome::AlreadyCreated);
+    }
+    let started = Instant::now();
+    let decoded = match &cover {
+        Some(cover) => super::image_job_input::decode_cover(cover, angle, &config.raw, cancel),
+        None => super::image_job_input::decode_image(target.path(), angle, &config.raw, cancel),
+    };
+    stage(config, "image_load", started);
+    if cancel.load(Ordering::Acquire) {
+        return Ok(AutoTagOutcome::Cancelled);
+    }
+    let image = match decoded {
+        Ok(image) => image,
+        Err(error) => {
+            crate::logger::log(format!("auto_tag_job: image decode: {error}"));
+            return Ok(AutoTagOutcome::Failed);
+        }
+    };
+    let started = Instant::now();
+    let output = infer(&image)?;
+    stage(config, "infer", started);
+    let started = Instant::now();
+    let saved = save(conn, &source, run_id, &output, cancel).map_err(|e| e.to_string());
+    stage(config, "save", started);
+    saved
+}
+
+fn save(
+    conn: &mut Connection,
+    source: &SourceStamp,
+    run_id: i64,
+    output: &TaggerOutput,
+    cancel: &AtomicBool,
+) -> rusqlite::Result<AutoTagOutcome> {
+    if cancel.load(Ordering::Acquire) {
+        return Ok(AutoTagOutcome::Cancelled);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if signature(&source.signature_path) != Some(source.signature) {
+        crate::logger::log("auto_tag_job: discarded changed source");
+        return Ok(AutoTagOutcome::Discarded);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(AutoTagOutcome::Cancelled);
+    }
+    let key = crate::tags_db::item_key_for_path(&source.item_path);
+    let _write = crate::auto_tags::AUTO_TAG_WRITES.begin_for_key(&key);
+    tx.execute("DELETE FROM auto_item_tags WHERE item_key=?1", [&key])?;
+    for tag in &output.tags {
+        if f64::from(tag.score) >= SCORE_FLOOR {
+            tx.execute(
+                "INSERT INTO auto_item_tags(item_key,tag,category,score) VALUES(?1,?2,?3,?4)",
+                params![key, tag.tag, tag.category.as_str(), tag.score],
+            )?;
+        }
+    }
+    let created_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    tx.execute(
+        "INSERT OR REPLACE INTO auto_tag_items
+        (item_key,run_id,model_id,vocab_version,score_floor,mtime,size,cover_ref,rotation,
+         rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
+         VALUES(?1,?2,?3,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![
+            key,
+            run_id,
+            MODEL_ID,
+            SCORE_FLOOR,
+            source.signature.mtime_ms,
+            source.signature.size as i64,
+            source.cover_ref,
+            source.rotation.degrees(),
+            output.ratings[0],
+            output.ratings[1],
+            output.ratings[2],
+            output.ratings[3],
+            created_at
+        ],
+    )?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(AutoTagOutcome::Cancelled);
+    }
+    tx.commit()?;
+    Ok(AutoTagOutcome::Created)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tagger::{TaggerCategory, TaggerTag};
+    use super::*;
+
+    fn source(dir: &Path) -> SourceStamp {
+        let path = dir.join("image.png");
+        std::fs::write(&path, b"first source").unwrap();
+        SourceStamp {
+            item_path: path.clone(),
+            signature_path: path.clone(),
+            signature: signature(&path).unwrap(),
+            cover_ref: String::new(),
+            rotation: Rotation::default(),
+        }
+    }
+
+    fn output() -> TaggerOutput {
+        TaggerOutput {
+            ratings: [0.1, 0.2, 0.3, 0.4],
+            tags: vec![
+                TaggerTag {
+                    tag: "long_hair".into(),
+                    category: TaggerCategory::General,
+                    score: 0.8,
+                },
+                TaggerTag {
+                    tag: "hidden_hair".into(),
+                    category: TaggerCategory::General,
+                    score: 0.7,
+                },
+                TaggerTag {
+                    tag: "low".into(),
+                    category: TaggerCategory::Character,
+                    score: 0.1,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn auto_tag_saves_preserve_hand_tag_preparation_stamp_and_manual_writes_invalidate_it() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        let source = source(dir.path());
+        let key = crate::tags_db::item_key_for_path(&source.item_path);
+        // Existing hand-tag list preparation accepts this publication stamp.
+        let hand_preparation = crate::tags_db::TAG_WRITES.sample();
+        let run_id = next_run_id(db.connection_mut()).unwrap();
+        assert_eq!(crate::tags_db::TAG_WRITES.sample(), hand_preparation);
+        let automatic_before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        assert_eq!(
+            save(
+                db.connection_mut(),
+                &source,
+                run_id,
+                &output(),
+                &AtomicBool::new(false)
+            )
+            .unwrap(),
+            AutoTagOutcome::Created
+        );
+        let automatic_after = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        assert_eq!(automatic_after.active_writers, 0);
+        assert_eq!(
+            automatic_after.completed_writes,
+            automatic_before.completed_writes + 1
+        );
+        assert_eq!(
+            crate::auto_tags::AUTO_TAG_WRITES.changed_keys_since(
+                automatic_before.completed_writes,
+                automatic_after.completed_writes
+            ),
+            Some(vec![key.clone()])
+        );
+        assert_eq!(crate::tags_db::TAG_WRITES.sample(), hand_preparation);
+        assert!(crate::tags_db::TAG_WRITES.accepts(hand_preparation));
+        db.set_item_tags(&key, ["manual"], crate::tags_db::source::EDIT)
+            .unwrap();
+        assert!(!crate::tags_db::TAG_WRITES.accepts(hand_preparation));
+        assert_eq!(crate::auto_tags::AUTO_TAG_WRITES.sample(), automatic_after);
+    }
+
+    #[test]
+    fn auto_tag_save_replaces_only_automatic_output_and_preserves_hidden_and_manual_tags() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        let source = source(dir.path());
+        let key = crate::tags_db::item_key_for_path(&source.item_path);
+        db.connection()
+            .execute(
+                "INSERT INTO item_tags VALUES(?1,'manual','manual',1)",
+                [&key],
+            )
+            .unwrap();
+        db.connection()
+            .execute("INSERT INTO tag_item_state VALUES(?1,1,'edit')", [&key])
+            .unwrap();
+        db.connection()
+            .execute(
+                "INSERT INTO auto_tag_hidden VALUES(?1,'hidden_hair',5)",
+                [&key],
+            )
+            .unwrap();
+        db.connection()
+            .execute(
+                "INSERT INTO auto_item_tags VALUES(?1,'old','general',0.9)",
+                [&key],
+            )
+            .unwrap();
+        assert_eq!(
+            save(
+                db.connection_mut(),
+                &source,
+                42,
+                &output(),
+                &AtomicBool::new(false)
+            )
+            .unwrap(),
+            AutoTagOutcome::Created
+        );
+        let tags: Vec<String> = db
+            .connection()
+            .prepare("SELECT tag FROM auto_item_tags ORDER BY tag")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tags, ["hidden_hair", "long_hair"]);
+        let read = |table: &str| {
+            db.connection()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            (
+                read("item_tags"),
+                read("tag_item_state"),
+                read("auto_tag_hidden")
+            ),
+            (1, 1, 1)
+        );
+        let run: i64 = db
+            .connection()
+            .query_row("SELECT run_id FROM auto_tag_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(run, 42);
+    }
+
+    #[test]
+    fn auto_tag_skip_requires_signature_cover_rotation_model_and_vocabulary() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        let mut source = source(dir.path());
+        let cancel = AtomicBool::new(false);
+        save(db.connection_mut(), &source, 1, &output(), &cancel).unwrap();
+        assert!(already_created(db.connection(), &source).unwrap());
+        source.cover_ref = "other-cover".into();
+        assert!(!already_created(db.connection(), &source).unwrap());
+        source.cover_ref.clear();
+        source.rotation = Rotation::from_degrees(90);
+        assert!(!already_created(db.connection(), &source).unwrap());
+        source.rotation = Rotation::default();
+        source.signature.size += 1;
+        assert!(!already_created(db.connection(), &source).unwrap());
+        source.signature.size -= 1;
+        for column in ["model_id", "vocab_version"] {
+            db.connection()
+                .execute(&format!("UPDATE auto_tag_items SET {column}='other'"), [])
+                .unwrap();
+            assert!(!already_created(db.connection(), &source).unwrap());
+            db.connection()
+                .execute(
+                    &format!("UPDATE auto_tag_items SET {column}=?1"),
+                    [MODEL_ID],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn auto_tag_changed_or_missing_source_discards_without_overwriting_previous_rows() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        let source = source(dir.path());
+        let cancel = AtomicBool::new(false);
+        save(db.connection_mut(), &source, 1, &output(), &cancel).unwrap();
+        std::fs::write(&source.signature_path, b"different size and contents").unwrap();
+        assert_eq!(
+            save(db.connection_mut(), &source, 2, &output(), &cancel).unwrap(),
+            AutoTagOutcome::Discarded
+        );
+        std::fs::remove_file(&source.signature_path).unwrap();
+        assert_eq!(
+            save(db.connection_mut(), &source, 3, &output(), &cancel).unwrap(),
+            AutoTagOutcome::Discarded
+        );
+        let run: i64 = db
+            .connection()
+            .query_row("SELECT run_id FROM auto_tag_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(run, 1);
+    }
+
+    #[test]
+    fn auto_tag_cancel_never_saves_inflight_output() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        let source = source(dir.path());
+        assert_eq!(
+            save(
+                db.connection_mut(),
+                &source,
+                1,
+                &output(),
+                &AtomicBool::new(true)
+            )
+            .unwrap(),
+            AutoTagOutcome::Cancelled
+        );
+        assert_eq!(
+            db.connection()
+                .query_row("SELECT COUNT(*) FROM auto_tag_items", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn auto_tag_run_ids_are_persisted_and_monotonic_across_worker_connections() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tags.db");
+        let mut first = crate::tags_db::TagsDb::open_at(&path).unwrap();
+        assert_eq!(next_run_id(first.connection_mut()).unwrap(), 1);
+        let mut second = crate::tags_db::TagsDb::open_at(&path).unwrap();
+        assert_eq!(next_run_id(second.connection_mut()).unwrap(), 2);
+        assert_eq!(next_run_id(first.connection_mut()).unwrap(), 3);
+    }
+}

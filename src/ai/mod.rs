@@ -11,6 +11,8 @@
 #[cfg(windows)]
 pub mod asr_worker;
 #[cfg(windows)]
+pub(crate) mod auto_tag_job_worker;
+#[cfg(windows)]
 pub(crate) mod caption_job_worker;
 pub mod classify;
 pub mod denoise;
@@ -19,8 +21,11 @@ pub(crate) mod detector_catalog;
 pub(crate) mod diagnostic_observation;
 pub(crate) mod failure;
 pub mod final_pipeline;
+#[cfg(windows)]
+pub(crate) mod image_job_input;
 pub mod model_manager;
 pub mod runtime;
+pub mod tagger;
 pub mod tensorrt_builder;
 pub mod tensorrt_installer;
 pub mod tensorrt_pack;

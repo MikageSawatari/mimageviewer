@@ -26,6 +26,16 @@ PNG の生成・目視・通常比較は未実施で、ClaudeCode が行う。`i
 
 # UI スナップショットテスト運用方針
 
+§1.946 の実機確認後の配色修正では `auto_tag_metadata_panel_light` /
+`auto_tag_metadata_panel_dark`（480×360）を追加する。親テーマ明暗の両方で、情報パネルの
+暗色widget配色・実際の手タグ描画・AI区画の暗色スコープを使う。libのpaint検査では
+文字コントラスト標準／強めも含め、手タグとAIチップの文字色・背景色の一致、見出しと
+区分のコントラスト、親styleへ漏れないことを検査する。
+共有チップへの変更で既存 `auto_tag_panel_{light,dark,light_strong,dark_strong}` も更新対象。
+実装担当はPNG生成・テストを実行していない。設計担当が生成・目視・通常比較を行う。
+AIタグ・内容区分の全描画先と、popup／補完Windowの明暗paint検査の棚卸しは
+[配色監査](autotag-946-colour-audit.md) を参照する。
+
 §1.893 の最小幅回帰としてlibの `preferences_context_menu_layout_narrow_pdf_page_snapshot` を追加する。
 `preferences_context_menu_layout_narrow_pdf_page` は624ptの環境設定から左ツリーと間隔を除いた
 436×700の領域に、Windowと同じ余白・右パネルのスクロールバー・PDF内ページ場面を描く。

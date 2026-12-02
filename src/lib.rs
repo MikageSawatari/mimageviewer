@@ -72,7 +72,16 @@ pub mod ai;
 pub mod ai_caption_db;
 mod app;
 pub mod asr_addon;
+pub(crate) mod auto_tag_display_cache;
+#[cfg(windows)]
+pub(crate) mod auto_tag_job;
+mod auto_tag_listing;
+mod auto_tag_panel;
+mod auto_tag_suggestions;
+pub mod auto_tags;
 pub(crate) mod caption_display_cache;
+mod content_category_filter;
+pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
 pub(crate) mod cover_auto_crop;
 pub(crate) mod cover_auto_material;
 pub(crate) mod cover_auto_sample;
@@ -89,6 +98,8 @@ pub(crate) mod feedback;
 pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
 pub mod mangajanai_trt_addon;
+pub mod tag_dictionary;
+pub mod tagger_addon;
 pub mod transcript_db;
 pub(crate) mod transcript_display;
 pub(crate) mod transcript_display_cache;
@@ -538,6 +549,8 @@ pub use ui_dialogs::preferences::draw_folder_cell_background_settings_snapshot_f
 #[doc(hidden)]
 pub use ui_main::draw_color_presets_snapshot_fixture;
 #[doc(hidden)]
+pub use ui_main::draw_content_category_filter_snapshot_fixture;
+#[doc(hidden)]
 pub use ui_main::draw_cut_item_appearance_snapshot_fixture;
 pub use ui_main::draw_details_icons_snapshot_fixture;
 #[doc(hidden)]
@@ -547,9 +560,9 @@ pub use ui_main::draw_duration_facet_bar_snapshot_fixture;
 mod ui_metadata_panel;
 #[doc(hidden)]
 pub use ui_metadata_panel::{
-    draw_comfyui_provenance_snapshot_fixture, draw_exif_gps_snapshot_fixture,
-    draw_paused_metadata_panel_snapshot_fixture, draw_similar_panel_snapshot_fixture,
-    draw_similar_states_snapshot_fixture,
+    draw_auto_tag_metadata_panel_snapshot_fixture, draw_comfyui_provenance_snapshot_fixture,
+    draw_exif_gps_snapshot_fixture, draw_paused_metadata_panel_snapshot_fixture,
+    draw_similar_panel_snapshot_fixture, draw_similar_states_snapshot_fixture,
 };
 pub mod music_note_color;
 pub mod ui_music_panels;

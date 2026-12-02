@@ -468,6 +468,8 @@ pub struct PermissionSnapshot {
     #[serde(default)]
     pub ai_captions: bool,
     #[serde(default)]
+    pub auto_tags: bool,
+    #[serde(default)]
     pub transcripts: bool,
     #[serde(default)]
     pub current_view: bool,
@@ -539,6 +541,11 @@ pub struct StatusPayload {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Item {
+    /// Only tag-view results carry match provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_manual: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_auto: Option<bool>,
     pub path: String,
     pub subresource: Option<String>,
     pub name: String,
@@ -553,8 +560,17 @@ pub struct ItemPage {
     pub cursor: Option<String>,
     pub truncated: bool,
 }
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TagSource {
+    #[default]
+    Manual,
+    Ai,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Tag {
+    #[serde(default)]
+    pub source: TagSource,
     pub name: String,
     pub count: u64,
 }
@@ -997,6 +1013,7 @@ mod tests {
         assert_eq!(
             PermissionSnapshot::default(),
             PermissionSnapshot {
+                auto_tags: false,
                 current_view: false,
                 settings: false,
 
@@ -1074,8 +1091,10 @@ mod tests {
         let mut permission: PermissionSnapshot = serde_json::from_str(old).unwrap();
         assert!(!permission.ai_captions);
         assert!(!permission.transcripts);
+        assert!(!permission.auto_tags);
         permission.ai_captions = true;
         permission.transcripts = true;
+        permission.auto_tags = true;
         assert_eq!(
             serde_json::from_str::<PermissionSnapshot>(
                 &serde_json::to_string(&permission).unwrap()
@@ -1328,6 +1347,7 @@ mod tests {
         assert!(json["items"][0].get("path").is_none());
         assert_eq!(serde_json::from_value::<ItemPage>(json).unwrap(), page);
         let normal = Tag {
+            source: TagSource::Manual,
             name: "猫".into(),
             count: 1,
         };

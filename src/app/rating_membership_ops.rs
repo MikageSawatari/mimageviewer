@@ -431,6 +431,7 @@ impl App {
             None
         };
         let mut cursor = match &intent {
+            RatingAdoptionIntent::MetadataPublication if old.selected.is_none() => None,
             RatingAdoptionIntent::RestoreOrigin(origin)
                 if origin.owner == old.owner
                     && origin.listing_identity == old.listing
@@ -440,14 +441,17 @@ impl App {
                     RatingOriginTarget::Grid(key)
                         if grid.contains(key) && old.selected.as_ref() != Some(key) =>
                     {
-                        RatingNeighborDecision::Move(key.clone())
+                        Some(RatingNeighborDecision::Move(key.clone()))
                     }
-                    _ => {
-                        self.decide_rating_neighbor(&old.grid, old.selected.as_deref(), &grid, None)
-                    }
+                    _ => Some(self.decide_rating_neighbor(
+                        &old.grid,
+                        old.selected.as_deref(),
+                        &grid,
+                        None,
+                    )),
                 }
             }
-            _ => self.decide_rating_neighbor(&old.grid, old.selected.as_deref(), &grid, None),
+            _ => Some(self.decide_rating_neighbor(&old.grid, old.selected.as_deref(), &grid, None)),
         };
         match &page {
             Some(RatingNeighborDecision::Move(key)) => {
@@ -460,7 +464,11 @@ impl App {
                     self.commit_viewer_presentation(*presentation, "rating_presentation");
                 }
                 self.open_fullscreen_for_rating_membership(idx);
-                cursor = RatingNeighborDecision::Move(key.clone());
+                // A reader move does not grant a passive update permission to
+                // create the grid cursor which was absent at publication time.
+                if let Some(cursor) = &mut cursor {
+                    *cursor = RatingNeighborDecision::Move(key.clone());
+                }
             }
             Some(RatingNeighborDecision::Keep(key)) => {
                 let target = positions[key];
@@ -481,7 +489,7 @@ impl App {
             None => {}
         }
         match &cursor {
-            RatingNeighborDecision::Keep(key) => {
+            Some(RatingNeighborDecision::Keep(key)) => {
                 self.selected = positions.get(key).copied();
                 self.grid_click_selection_anchor = old
                     .shift_anchor
@@ -490,10 +498,11 @@ impl App {
                     .filter(|idx| self.visible_indices.contains(idx))
                     .map(|index| GridClickSelectionAnchor::new(index, self.items_generation));
             }
-            RatingNeighborDecision::Move(key) => {
+            Some(RatingNeighborDecision::Move(key)) => {
                 self.apply_rating_membership_cursor(positions.get(key).copied())
             }
-            RatingNeighborDecision::Empty => self.apply_rating_membership_cursor(None),
+            Some(RatingNeighborDecision::Empty) => self.apply_rating_membership_cursor(None),
+            None => {}
         }
         if let RatingAdoptionIntent::RestoreOrigin(origin) = intent {
             if origin
@@ -520,8 +529,12 @@ impl App {
                 );
             }
         }
+        let cursor = cursor
+            .as_ref()
+            .map(|cursor| format!("{cursor:?}"))
+            .unwrap_or_else(|| "Absent".into());
         crate::logger::log(format!(
-            "[RATING] projection context={} write_generation={} items_generation={}->{} page={page:?} cursor={cursor:?}",
+            "[RATING] projection context={} write_generation={} items_generation={}->{} page={page:?} cursor={cursor}",
             old.owner, self.rating_session_write_generation, old.generation, self.items_generation
         ));
     }

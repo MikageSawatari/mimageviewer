@@ -621,6 +621,7 @@ impl App {
         self.poll_book_bookmarks();
         self.poll_bookmark_presence(ctx);
         self.poll_bookmark_browser(ctx);
+        self.poll_main_auto_tag_listing(ctx);
         if self.book_bookmark_projections_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -846,6 +847,11 @@ impl App {
         self.show_caption_job_progress(ctx);
         #[cfg(windows)]
         self.show_caption_delete_dialog(ctx);
+        self.show_tagger_setup_dialog(ctx);
+        #[cfg(windows)]
+        self.show_auto_tag_job_progress(ctx);
+        #[cfg(windows)]
+        self.show_auto_tag_removal_dialog(ctx);
         #[cfg(windows)]
         self.show_transcript_job_progress(ctx);
         #[cfg(windows)]
@@ -2053,6 +2059,7 @@ impl App {
         crate::page_edit_write_epoch::PAGE_EDIT_WRITES.register_repaint_context(ctx);
         crate::rating_db::RATING_WRITES.register_repaint_context(ctx);
         crate::tags_db::TAG_WRITES.register_repaint_context(ctx);
+        crate::auto_tags::AUTO_TAG_WRITES.register_repaint_context(ctx);
         self.poll_page_edit_reconciliation(ctx);
     }
 

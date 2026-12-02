@@ -212,7 +212,22 @@ pub(crate) mod stage1;
 pub(crate) use stage1::*;
 
 macro_rules! preferences_policy {
-    (export { $( $field:ident : $ty:ty => ($label:literal, $check:expr, $get:ident, $set:ident); )* }
+    // Keep the existing export entries unchanged. Marked exports share their
+    // validator with import and Stage1, and also register a preferences anchor.
+    (export { $($exports:tt)* }
+     prefs_export { $( $field:ident : $ty:ty => @prefs($label:literal, $anchor:literal, $check:expr, $get:ident, $set:ident); )* }
+     $($policy:tt)*) => {
+        preferences_policy! {
+            @normalized export {
+                $($exports)*
+                $( $field: $ty => ($label, $check, $get, $set); )*
+            }
+            anchors { $( ($field, $anchor), )* }
+            $($policy)*
+        }
+    };
+    (@normalized export { $( $field:ident : $ty:ty => ($label:literal, $check:expr, $get:ident, $set:ident); )* }
+     anchors { $( ($marked_field:ident, $export_anchor:literal), )* }
      group { $($group_field:ident),+ }
      exclude { $( $excluded:ident => $( @prefs($plabel:literal, $anchor:literal, $pcheck:expr, $pget:ident, $pset:ident) )? $reason:literal; )* }) => {
         pub(crate) fn capture_stage1(settings: &Settings, favorite_overlay: bool, favorite_specified_scale: bool) -> Vec<Stage1Row> {
@@ -244,7 +259,10 @@ macro_rules! preferences_policy {
                 Some(Stage1Change {key:key.clone(),label:old.label.clone(),before:old.value.clone(),after:new.value.clone(),lines})
             }).collect()
         }
-        pub(crate) const STAGE1_MARKED_ANCHORS: &[(&str, &str)] = &[$( $( (stringify!($excluded), $anchor), )? )*];
+        pub(crate) const STAGE1_MARKED_ANCHORS: &[(&str, &str)] = &[
+            $( (stringify!($marked_field), $export_anchor), )*
+            $( $( (stringify!($excluded), $anchor), )? )*
+        ];
         #[allow(unreachable_patterns)]
         pub(crate) fn stage1_validate(settings: &Settings, changes: &Map<String, Value>) -> Result<Settings, String> {
             if !(1..=32).contains(&changes.len()) { return Err("設定は 1〜32 項目を指定してください".into()); }
@@ -544,6 +562,15 @@ preferences_policy! {
         music_open_resume: ResumeMode => ("音声を開くときの位置復元", |_, _| true, plain, plain);
         music_nav_resume: ResumeMode => ("移動時の音声の位置復元", |_, _| true, plain, plain);
     }
+    prefs_export {
+        auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
+        auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
+        auto_tag_threshold_copyright: f32 => @prefs("作品名のしきい値", "ai-tagging/threshold-copyright", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
+        auto_tag_cap_general: usize => @prefs("一般の上限", "ai-tagging/cap-general", |_, _| true, plain, plain);
+        auto_tag_cap_character: usize => @prefs("キャラクターの上限", "ai-tagging/cap-character", |_, _| true, plain, plain);
+        auto_tag_cap_copyright: usize => @prefs("作品名の上限", "ai-tagging/cap-copyright", |_, _| true, plain, plain);
+        auto_tag_name_mode: AutoTagNameMode => @prefs("名前の表示", "ai-tagging/name-mode", |_, _| true, plain, plain);
+    }
     group { fullscreen_seek_bar_locked, still_seek_strip_locked, still_seek_strip_visible }
     exclude {
         active_quick_folder_slot => "利用中の A/B ワークスペース。登録先・履歴と一組の利用状態";
@@ -722,6 +749,7 @@ preferences_policy! {
         use_native_shell_context_menu => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         ring_shortcuts => "既存の操作カスタマイズ共有が正本";
         rating_filter => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        content_category_filter => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         exif_hidden_tags => @prefs("メタデータパネルで非表示にする EXIF タグを選択します。", "exif/hidden-tags", |v, _| unique_strings(v), plain, plain) "保持数の prune、EXIF 任意文字列、動画下部固定の scope 外状態変更、デインターレースの性能 tuning";
         capture_output_dir => @prefs("キャプチャの保存先", "capture/folder", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
         book_root => @prefs("本棚フォルダ", "book/root", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
@@ -850,6 +878,7 @@ preferences_policy! {
         agent_show_thumbnails => "AI 連携の縮小画像送出の許可は移行先を維持";
         agent_show_gps => "AI 連携の撮影位置送出の許可は移行先を維持";
         agent_show_ai_captions => "AI 連携の AI 説明文の許可は移行先を維持";
+        agent_show_auto_tags => "AI 連携の AI が付けたタグの許可は移行先を維持";
         agent_show_transcripts => "AI 連携の文字起こしの許可は移行先を維持";
         agent_show_current_view => "AI 連携の現在地の許可は移行先を維持";
         agent_allow_settings => "AI 連携の設定の許可は移行先を維持";
@@ -1165,6 +1194,194 @@ mod tests {
     fn document(items: Value) -> String {
         json!({"format": FORMAT, "format_version": 1, "preferences": items}).to_string()
     }
+
+    fn auto_tag_values(settings: &Settings) -> Value {
+        json!({
+            "auto_tag_threshold_general": settings.auto_tag_threshold_general,
+            "auto_tag_threshold_character": settings.auto_tag_threshold_character,
+            "auto_tag_threshold_copyright": settings.auto_tag_threshold_copyright,
+            "auto_tag_cap_general": settings.auto_tag_cap_general,
+            "auto_tag_cap_character": settings.auto_tag_cap_character,
+            "auto_tag_cap_copyright": settings.auto_tag_cap_copyright,
+            "auto_tag_name_mode": settings.auto_tag_name_mode,
+        })
+    }
+
+    #[test]
+    fn auto_tag_preferences_transfer_roundtrips_all_seven_fields_and_name_modes() {
+        for mode in [
+            AutoTagNameMode::Japanese,
+            AutoTagNameMode::English,
+            AutoTagNameMode::Both,
+        ] {
+            let source = Settings {
+                auto_tag_threshold_general: 0.2,
+                auto_tag_threshold_character: 0.95,
+                auto_tag_threshold_copyright: 0.6,
+                auto_tag_cap_general: 40,
+                auto_tag_cap_character: 4,
+                auto_tag_cap_copyright: 0,
+                auto_tag_name_mode: mode,
+                ..Settings::default()
+            };
+            let expected = auto_tag_values(&source);
+            let exported = export_preferences(&source).unwrap();
+            assert!(exported.issues.is_empty(), "{:?}", exported.issues);
+            let raw: Value = serde_json::from_str(&exported.json).unwrap();
+            let entries = classifications();
+            let rows = capture_stage1(&source, false, false);
+            for key in expected.as_object().unwrap().keys() {
+                assert!(
+                    entries
+                        .iter()
+                        .any(|(field, why)| *field == key.as_str() && why.is_none()),
+                    "{key}"
+                );
+                assert_eq!(raw["preferences"][key], expected[key], "{key}");
+                assert!(wire_keys().contains(&key.as_str()), "{key}");
+                assert!(rows.iter().any(|row| &row.key == key), "{key}");
+                assert!(
+                    STAGE1_MARKED_ANCHORS
+                        .iter()
+                        .any(|(field, anchor)| *field == key.as_str()
+                            && anchor.starts_with("ai-tagging/")),
+                    "{key}"
+                );
+            }
+            let mut destination = Settings::default();
+            let report = parse_preferences(&document(expected.clone()))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 7);
+            assert_eq!(report.unknown_count, 0);
+            assert!(report.issues.is_empty());
+            assert_eq!(auto_tag_values(&destination), expected);
+            let candidate =
+                stage1_validate(&Settings::default(), expected.as_object().unwrap()).unwrap();
+            assert_eq!(auto_tag_values(&candidate), expected);
+            let mut roundtrip = Settings::default();
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut roundtrip);
+            assert_eq!(auto_tag_values(&roundtrip), expected);
+        }
+    }
+
+    #[test]
+    fn auto_tag_preferences_transfer_rejects_malformed_values_without_changing_destination() {
+        let invalid = json!({
+            "auto_tag_threshold_general": -1,
+            "auto_tag_threshold_character": 2,
+            "auto_tag_threshold_copyright": null,
+            "auto_tag_cap_general": -1,
+            "auto_tag_cap_character": "invalid",
+            "auto_tag_cap_copyright": false,
+            "auto_tag_name_mode": "Future",
+        });
+        let mut destination = Settings::default();
+        let before = auto_tag_values(&destination);
+        let report = parse_preferences(&document(invalid.clone()))
+            .unwrap()
+            .apply_to(&mut destination);
+        assert_eq!(report.accepted_count, 0);
+        assert_eq!(report.unknown_count, 0);
+        assert_eq!(report.issues.len(), 7);
+        assert_eq!(auto_tag_values(&destination), before);
+        for (key, value) in invalid.as_object().unwrap() {
+            let changes = Map::from_iter([(key.clone(), value.clone())]);
+            assert!(stage1_validate(&destination, &changes).is_err(), "{key}");
+        }
+        // A future enum or a malformed value must not clobber a recognized item.
+        for value in [
+            json!("Future"),
+            json!(null),
+            json!(42),
+            json!({}),
+            json!([]),
+        ] {
+            let changes = json!({"auto_tag_name_mode": value, "ui_theme": "Dark"});
+            let report = parse_preferences(&document(changes))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 1);
+            assert_eq!(report.issues.len(), 1);
+            assert_eq!(destination.ui_theme, UiTheme::Dark);
+            assert_eq!(auto_tag_values(&destination), before);
+        }
+    }
+
+    #[test]
+    fn auto_tag_preferences_transfer_validates_thresholds_before_f32_rounding() {
+        for key in [
+            "auto_tag_threshold_general",
+            "auto_tag_threshold_character",
+            "auto_tag_threshold_copyright",
+        ] {
+            for (value, valid) in [
+                (0.2, true),
+                (0.95, true),
+                (0.199999999, false),
+                (0.950000001, false),
+                (0.0, false),
+                (1.0, false),
+            ] {
+                let changes = Map::from_iter([(key.into(), json!(value))]);
+                assert_eq!(
+                    parse_items(&changes).issues.is_empty(),
+                    valid,
+                    "{key}: {value}"
+                );
+                assert_eq!(
+                    stage1_validate(&Settings::default(), &changes).is_ok(),
+                    valid,
+                    "{key}: {value}"
+                );
+            }
+        }
+        let source = Settings {
+            auto_tag_threshold_general: f32::NAN,
+            auto_tag_threshold_character: -1.0,
+            auto_tag_threshold_copyright: 2.0,
+            ..Settings::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        assert_eq!(exported.issues.len(), 3);
+        let raw: Value = serde_json::from_str(&exported.json).unwrap();
+        for key in [
+            "auto_tag_threshold_general",
+            "auto_tag_threshold_character",
+            "auto_tag_threshold_copyright",
+        ] {
+            assert!(raw["preferences"].get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn auto_tag_preferences_transfer_caps_accept_zero_and_usize_max_but_reject_fractions() {
+        for key in [
+            "auto_tag_cap_general",
+            "auto_tag_cap_character",
+            "auto_tag_cap_copyright",
+        ] {
+            for value in [json!(0), json!(usize::MAX)] {
+                let changes = Map::from_iter([(key.into(), value)]);
+                assert!(parse_items(&changes).issues.is_empty(), "{key}");
+                assert!(
+                    stage1_validate(&Settings::default(), &changes).is_ok(),
+                    "{key}"
+                );
+            }
+            for value in [json!(-1), json!(0.5), json!(null)] {
+                let changes = Map::from_iter([(key.into(), value)]);
+                assert_eq!(parse_items(&changes).issues.len(), 1, "{key}");
+                assert!(
+                    stage1_validate(&Settings::default(), &changes).is_err(),
+                    "{key}"
+                );
+            }
+        }
+    }
+
     fn different_enum<T: Clone + Serialize>(current: &T, choices: &[T]) -> T {
         choices
             .iter()
@@ -1176,6 +1393,13 @@ mod tests {
     }
     fn nondefault_source() -> Settings {
         let mut settings = Settings::default();
+        settings.auto_tag_threshold_general = 0.6;
+        settings.auto_tag_threshold_character = 0.7;
+        settings.auto_tag_threshold_copyright = 0.8;
+        settings.auto_tag_cap_general = 12;
+        settings.auto_tag_cap_character = 4;
+        settings.auto_tag_cap_copyright = 0;
+        settings.auto_tag_name_mode = AutoTagNameMode::English;
         settings.apply_default_spread_to_plain_folders = true;
         settings
             .file_type_visibility
@@ -2727,20 +2951,20 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 530);
+        assert_eq!(entries.len(), 539);
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            175
+            182 // AT1b exports the seven automatic-tag display preferences.
         );
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            355
+            357 // AT1d keeps content_category_filter at the destination.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -2784,6 +3008,7 @@ mod tests {
         );
         assert!(!wire.contains(&"export_batch_presets"));
         for key in [
+            "agent_show_auto_tags",
             "agent_show_current_view",
             "agent_allow_settings",
             "operation_script_enabled",
@@ -2800,7 +3025,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 173);
+        assert_eq!(wire.len(), 180);
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -2815,6 +3040,51 @@ mod tests {
                 .collect::<HashSet<_>>(),
             wire.into_iter().collect()
         );
+    }
+
+    #[test]
+    fn category_and_tag_filters_are_excluded_and_keep_destination() {
+        let entries = classifications();
+        let wire = wire_keys();
+        for field in ["rating_filter", "content_category_filter", "facet_filter"] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|(key, reason)| *key == field && reason.is_some())
+            );
+            assert!(!wire.contains(&field));
+        }
+
+        let mut destination = Settings {
+            rating_filter: [false, true, false, true, false, true],
+            content_category_filter: [true, false, true, false, true],
+            ..Settings::default()
+        };
+        destination.facet_filter.tags.insert("手のタグ".into());
+        destination
+            .facet_filter
+            .auto_tags
+            .insert("long_hair".into());
+        let before = destination.clone();
+        let exported: Value =
+            serde_json::from_str(&export_preferences(&destination).unwrap().json).unwrap();
+        for field in ["rating_filter", "content_category_filter", "facet_filter"] {
+            assert!(exported["preferences"].get(field).is_none());
+        }
+        parse_preferences(&document(json!({
+            "rating_filter": [true, false, true, false, true, false],
+            "content_category_filter": [false, true, false, true, false],
+            "facet_filter": {"tags": ["incoming"], "auto_tags": ["blue_eyes"]}
+        })))
+        .unwrap()
+        .apply_to(&mut destination);
+        assert_eq!(destination.rating_filter, before.rating_filter);
+        assert_eq!(
+            destination.content_category_filter,
+            before.content_category_filter
+        );
+        assert_eq!(destination.facet_filter, before.facet_filter);
+        assert_excluded_unchanged(&before, &destination);
     }
 
     #[test]
@@ -3846,6 +4116,7 @@ mod tests {
         source.agent_show_thumbnails = true;
         source.agent_show_gps = true;
         source.agent_show_ai_captions = true;
+        source.agent_show_auto_tags = true;
         source.agent_show_transcripts = true;
         source.agent_show_current_view = true;
         source.agent_allow_settings = true;
@@ -3859,6 +4130,7 @@ mod tests {
         assert!(!preferences.contains_key("agent_show_thumbnails"));
         assert!(!preferences.contains_key("agent_show_gps"));
         assert!(!preferences.contains_key("agent_show_ai_captions"));
+        assert!(!preferences.contains_key("agent_show_auto_tags"));
         assert!(!preferences.contains_key("agent_show_transcripts"));
         assert!(!preferences.contains_key("agent_show_current_view"));
         assert!(!preferences.contains_key("agent_allow_settings"));
@@ -3868,7 +4140,7 @@ mod tests {
         destination.remote_video_streaming_enabled = false;
         destination.update_check_enabled = false;
         let parsed = parse_preferences(
-            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"remote_service_enabled":true,"remote_video_streaming_enabled":true,"update_check_enabled":true,"agent_level":"read_and_open","agent_show_thumbnails":true,"agent_show_gps":true,"agent_show_ai_captions":true,"agent_show_transcripts":true,"agent_show_current_view":true,"agent_allow_settings":true}}"#,
+            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"remote_service_enabled":true,"remote_video_streaming_enabled":true,"update_check_enabled":true,"agent_level":"read_and_open","agent_show_thumbnails":true,"agent_show_gps":true,"agent_show_ai_captions":true,"agent_show_auto_tags":true,"agent_show_transcripts":true,"agent_show_current_view":true,"agent_allow_settings":true}}"#,
         )
         .unwrap();
         parsed.apply_to(&mut destination);
@@ -3882,17 +4154,19 @@ mod tests {
         assert!(!destination.agent_show_thumbnails);
         assert!(!destination.agent_show_gps);
         assert!(!destination.agent_show_ai_captions);
+        assert!(!destination.agent_show_auto_tags);
         assert!(!destination.agent_show_transcripts);
         assert!(!destination.agent_show_current_view && !destination.agent_allow_settings);
         destination.agent_level = crate::settings::AgentLevel::ReadAndOpen;
         destination.agent_show_thumbnails = true;
         destination.agent_show_gps = true;
         destination.agent_show_ai_captions = true;
+        destination.agent_show_auto_tags = true;
         destination.agent_show_transcripts = true;
         destination.agent_show_current_view = true;
         destination.agent_allow_settings = true;
         let parsed = parse_preferences(
-            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"agent_level":"disabled","agent_show_thumbnails":false,"agent_show_gps":false,"agent_show_ai_captions":false,"agent_show_transcripts":false,"agent_show_current_view":false,"agent_allow_settings":false}}"#,
+            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"agent_level":"disabled","agent_show_thumbnails":false,"agent_show_gps":false,"agent_show_ai_captions":false,"agent_show_auto_tags":false,"agent_show_transcripts":false,"agent_show_current_view":false,"agent_allow_settings":false}}"#,
         ).unwrap();
         parsed.apply_to(&mut destination);
         assert_eq!(
@@ -3902,6 +4176,7 @@ mod tests {
         assert!(destination.agent_show_thumbnails);
         assert!(destination.agent_show_gps);
         assert!(destination.agent_show_ai_captions);
+        assert!(destination.agent_show_auto_tags);
         assert!(destination.agent_show_transcripts);
         assert!(destination.agent_show_current_view && destination.agent_allow_settings);
     }

@@ -213,18 +213,17 @@ impl App {
         if !self.admit_manga_overlay(ctx, value) {
             return;
         }
-        let scope = self.resolve_adjust_scope(idx);
-        let mut params = self.effective_params(idx).clone();
         let next = value.map(|v| v.as_str().to_owned());
-        if params.manga_upscale == next {
-            return;
-        }
-        params.manga_upscale = next;
-        self.capture_adjust_full("白黒漫画モデルの選択".into(), |app| {
-            app.write_params_for_scope(idx, scope, params);
-            app.clear_all_adjustment_and_ai_caches(idx);
-        });
-        self.show_feedback_toast("白黒漫画モデルの選択を変更しました".into());
+        let outcome = self.apply_adjust_shortcut_edit(
+            idx,
+            "白黒漫画モデルの選択".into(),
+            |params| params.manga_upscale = next.clone(),
+        );
+        self.show_feedback_toast(
+            outcome.toast(crate::app::ShortcutAdjustToast::ValueScopeInSuffix, |_| {
+                "白黒漫画モデルの選択を変更しました".to_owned()
+            }),
+        );
     }
     pub(crate) fn apply_manga_key_action(
         &mut self,
@@ -278,33 +277,31 @@ impl App {
             );
             return;
         }
-        let scope = self.resolve_adjust_scope(idx);
-        let mut params = self.effective_params(idx).clone();
-        let old = params.clone();
-        if mode == AiFeatureMode::HighQuality {
-            params.upscale_model = None;
-            params.manga_upscale = None;
-        } else {
-            let items = crate::adjustment::upscale_menu_items_for_mode(mode);
-            if items
-                .iter()
-                .any(|(_, key)| *key == params.upscale_model.as_deref())
-            {
-                params.upscale_model = None;
-            }
-        }
-        if old != params {
-            self.capture_adjust_full("AI アップスケールのリセット".into(), |app| {
-                app.write_params_for_scope(idx, scope, params);
-                app.clear_all_adjustment_and_ai_caches(idx);
-            });
-        }
+        let items = crate::adjustment::upscale_menu_items_for_mode(mode);
+        let outcome = self.apply_adjust_shortcut_edit(
+            idx,
+            "AI アップスケールのリセット".into(),
+            |params| {
+                if mode == AiFeatureMode::HighQuality {
+                    params.upscale_model = None;
+                    params.manga_upscale = None;
+                } else if items
+                    .iter()
+                    .any(|(_, key)| *key == params.upscale_model.as_deref())
+                {
+                    params.upscale_model = None;
+                }
+            },
+        );
         if mode == AiFeatureMode::Light {
-            self.show_feedback_warning(
-                "白黒漫画モデルの保存済み選択は保持しました。このモードで変更できない通常のモデルも保持します。".into(),
-            );
+            self.show_feedback_warning(outcome.toast(crate::app::ShortcutAdjustToast::ValueScopeInSuffix,
+                |_| "白黒漫画モデルの保存済み選択は保持しました。このモードで変更できない通常のモデルも保持します。".to_owned()));
         } else {
-            self.show_feedback_toast("AI アップスケールと白黒漫画モデルをリセットしました".into());
+            self.show_feedback_toast(
+                outcome.toast(crate::app::ShortcutAdjustToast::ValueScopeInSuffix, |_| {
+                    "AI アップスケールと白黒漫画モデルをリセットしました".to_owned()
+                }),
+            );
         }
     }
     fn manga_preferences_view(&self) -> PreferencesView {

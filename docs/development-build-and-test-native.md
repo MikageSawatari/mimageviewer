@@ -106,8 +106,13 @@ message-only HWND、非表示HWND、表示前に空regionを設定した非ア�
 - **承認待ちは利用者に見える側で出す (2026-11-22)**: 承認の画面は Claude アプリのいる仮想デスクトップに出るため、
   mIV のデスクトップのままだと利用者が気づかない (サブ PC2 で実際に気づかれないまま待っていた)。`request_access` と
   `AskUserQuestion` の直前に毎回、Claude アプリのデスクトップへ切り替え、PushNotification を送り、音 (`Alarm08.wav`) を鳴らす。
-  承認の後は mIV のデスクトップへ戻り、隠れ具合 (`cloaked`) を確かめてから操作を再開する。手順の正本はサブ PC 担当が書いた
-  `C:\home\mimageviewer-subpc\tools\approval-desktop-procedure.md` (リポジトリの外)。サブ PC とサブ PC2 の両方で使う。
+  承認の後は mIV のデスクトップへ戻り、隠れ具合 (`cloaked`) を確かめてから操作を再開する。2026-12-02 から、手順の正本は
+  [subpc-test-brief.md](subpc-test-brief.md) の「承認と許可を待つとき」(両方の PC の決まり)。それまではサブ PC 担当が書いた
+  リポジトリの外のメモ (`C:\home\mimageviewer-subpc\tools\approval-desktop-procedure.md`) にしかなく、サブ PC2 で
+  デスクトップが mIV の側のまま許可待ちで止まった (2026-11-22、2026-12-02 は利用者が気づいた)。
+  コマンドの許可の確認は前もって音を鳴らせないので、許可が要りそうなコマンドは mIV のデスクトップへ移る前に済ませる。
+  **依頼文を書くときは、冒頭に「承認・許可を待つ前は subpc-test-brief.md の『承認と許可を待つとき』の手順を守る」と 1 行書く**
+  (サブ PC 側の会話は最初に決まりを読んだきりのことがあるため)。
 - **Claude アプリの窓が操作の邪魔をする (2026-11-03 調査)**: Windows 版 Claude デスクトップアプリは画面操作中、
   自分の窓を画面の端のパネルに縮めて最前面に固定し、画面写真を撮る瞬間だけ写らないようにする
   (GitHub anthropics/claude-code の issue 95580・106102・103735 の報告。公式の回避設定は無い)。

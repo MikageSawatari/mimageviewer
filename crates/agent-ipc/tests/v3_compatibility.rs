@@ -124,6 +124,7 @@ fn all_shipped_tool_response_families_decode_and_pass_old_structured_output_chec
         search_scope_truncated: false,
         app_version: "fixture".into(),
         permission: current::PermissionSnapshot {
+            auto_tags: false,
             level: current::AgentLevel::Organize,
             thumbnails: true,
             gps: true,
@@ -155,6 +156,8 @@ fn all_shipped_tool_response_families_decode_and_pass_old_structured_output_chec
         .into_iter()
         .map(|kind| {
             current::Item {
+                matched_manual: None,
+                matched_auto: None,
                 path: "C:/猫.png".into(),
                 subresource: None,
                 name: "猫".into(),

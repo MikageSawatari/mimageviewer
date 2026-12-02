@@ -2663,6 +2663,279 @@ fn draw_tag_view_menu_section(
     }
 }
 
+fn draw_auto_tag_view_menu_section(
+    ui: &mut egui::Ui,
+    choices: &[TagViewMenuChoice],
+    clicked_tag: &mut Option<String>,
+) {
+    ui.label(egui::RichText::new("AI のタグ (多い順)").strong());
+    if choices.is_empty() {
+        ui.weak("なし");
+    }
+    ui.push_id("auto-tag-menu", |ui| {
+        for choice in choices {
+            ui.push_id(&choice.tag_key, |ui| {
+                if ui
+                    .button(format!("AI #{} ({})", choice.name, choice.count))
+                    .on_hover_text(&choice.tag_key)
+                    .clicked()
+                {
+                    *clicked_tag = Some(choice.tag_key.clone());
+                    ui.close();
+                }
+            });
+        }
+    });
+}
+
+fn facet_auto_tag_choice(
+    tag: String,
+    count: usize,
+    query_key: &str,
+    context: Option<&crate::auto_tags::AutoTagReadContext>,
+) -> Option<(String, String, usize)> {
+    // Matching uses both dictionary names, independently of the display mode.
+    // Facet search retains its existing substring matching (not tag-view prefix matching).
+    let matches = query_key.is_empty()
+        || crate::tags_db::normalize_tag_key(&tag).contains(query_key)
+        || context.is_some_and(|context| {
+            context
+                .dictionary
+                .japanese_name(&tag)
+                .is_some_and(|name| crate::tags_db::normalize_tag_key(name).contains(query_key))
+        });
+    if !matches {
+        return None;
+    }
+    let display = context.map_or_else(
+        || tag.clone(),
+        |context| {
+            context
+                .dictionary
+                .display_name(&tag, context.name_mode)
+                .into_owned()
+        },
+    );
+    Some((tag, display, count))
+}
+
+#[cfg(test)]
+mod auto_tag_menu_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn painted_text_and_background(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+    ) -> (egui::Color32, egui::Color32) {
+        fn flatten<'a>(shape: &'a egui::Shape, flat: &mut Vec<&'a egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, flat);
+                    }
+                }
+                _ => flat.push(shape),
+            }
+        }
+        let mut flat = Vec::new();
+        for shape in shapes {
+            flatten(&shape.shape, &mut flat);
+        }
+        let (index, text) = flat
+            .iter()
+            .enumerate()
+            .find_map(|(index, shape)| match shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => Some((index, text)),
+                _ => None,
+            })
+            .expect("the production helper must actually paint the requested text");
+        let color = text
+            .override_text_color
+            .unwrap_or(text.galley.job.sections[0].format.color);
+        let color = if color == egui::Color32::PLACEHOLDER {
+            text.fallback_color
+        } else {
+            color
+        };
+        let center = text.pos + text.galley.rect.center().to_vec2();
+        let background = flat[..index]
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.rect.contains(center) && rect.fill.a() == 255 => {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .expect("an opaque popup or panel frame must be painted behind the text");
+        (color, background)
+    }
+
+    #[test]
+    fn auto_tag_view_menu_paints_matching_popup_colours_for_every_theme_and_contrast() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(900.0, 700.0))
+                    .build_ui(|ui| {
+                        ui.menu_button("一覧▼", |ui| {
+                            ui.set_min_width(260.0);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            draw_auto_tag_view_menu_section(ui, &choices(), &mut None);
+                        });
+                    });
+                harness.get_by_label("一覧▼").click();
+                harness.run();
+                harness.hover_at(egui::pos2(850.0, 650.0));
+                harness.run();
+                let visuals = crate::os_theme::app_visuals(theme, contrast);
+                for (label, expected) in [
+                    ("AI のタグ (多い順)", visuals.strong_text_color()),
+                    ("AI #長い髪 (12)", visuals.widgets.inactive.text_color()),
+                ] {
+                    let (text, background) =
+                        painted_text_and_background(&harness.output().shapes, label);
+                    assert_eq!(text, expected, "{theme:?}/{contrast:?}: {label}");
+                    assert_eq!(background, visuals.window_fill(), "{label}");
+                    assert!(crate::os_theme::contrast_ratio(text, background) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auto_tag_facet_choices_and_chip_paint_matching_surfaces_for_every_theme_and_contrast() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+        let chip = format!("タグ:{} AI #長い髪", FacetTagMode::Any.label());
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let chip_label = chip.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(900.0, 700.0))
+                    .build_ui(move |root| {
+                        egui::Panel::top("facet_filter_bar").show(root, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                egui::containers::menu::MenuButton::new("タグ (1)")
+                                    .config(sticky_facet_menu_config())
+                                    .ui(ui, |ui| {
+                                        prepare_facet_menu_popup(ui);
+                                        ui.set_width(TAG_FACET_MENU_WIDTH);
+                                        show_virtualized_facet_choice_rows(
+                                            ui,
+                                            TAG_FACET_MENU_WIDTH,
+                                            2,
+                                            |ui, index| {
+                                                let mut selected = index == 0;
+                                                let label = if selected {
+                                                    "AI #長い髪 (12)"
+                                                } else {
+                                                    "AI #青い目 (3)"
+                                                };
+                                                draw_facet_checkbox_choice(
+                                                    ui,
+                                                    &mut selected,
+                                                    label.into(),
+                                                    label,
+                                                );
+                                            },
+                                        );
+                                    });
+                                facet_chip(ui, chip_label.clone());
+                            });
+                        });
+                    });
+                harness.get_by_label("タグ (1)").click();
+                harness.run();
+                harness.hover_at(egui::pos2(850.0, 650.0));
+                harness.run();
+                let visuals = crate::os_theme::app_visuals(theme, contrast);
+                for label in ["AI #長い髪 (12)", "AI #青い目 (3)"] {
+                    let (text, background) =
+                        painted_text_and_background(&harness.output().shapes, label);
+                    assert_eq!(text, visuals.widgets.inactive.text_color());
+                    assert_eq!(background, visuals.window_fill());
+                    assert!(crate::os_theme::contrast_ratio(text, background) >= 4.5);
+                }
+                let (text, background) =
+                    painted_text_and_background(&harness.output().shapes, &chip);
+                assert_eq!(text, visuals.strong_text_color());
+                assert_eq!(background, visuals.panel_fill);
+                assert!(crate::os_theme::contrast_ratio(text, background) >= 4.5);
+            }
+        }
+    }
+
+    fn choices() -> Vec<TagViewMenuChoice> {
+        vec![TagViewMenuChoice {
+            name: "長い髪".into(),
+            tag_key: "long_hair".into(),
+            count: 12,
+        }]
+    }
+    #[test]
+    fn auto_tag_view_menu_marks_automatic_choices_and_searches_the_english_key() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, selected| draw_auto_tag_view_menu_section(ui, &choices(), selected),
+                None,
+            );
+        harness.get_by_label("AI のタグ (多い順)");
+        harness.get_by_label("AI #長い髪 (12)").click();
+        harness.run();
+        assert_eq!(harness.state().as_deref(), Some("long_hair"));
+    }
+    mod gpu_tests {
+        use super::*;
+        #[test]
+        fn auto_tag_view_menu_snapshots_light_and_dark() {
+            let mut results = egui_kittest::SnapshotResults::default();
+            for (name, theme) in [
+                (
+                    "auto_tag_view_menu_light",
+                    crate::os_theme::ResolvedTheme::Light,
+                ),
+                (
+                    "auto_tag_view_menu_dark",
+                    crate::os_theme::ResolvedTheme::Dark,
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(350.0, 180.0))
+                    .build_ui(move |ui| {
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        draw_auto_tag_view_menu_section(ui, &choices(), &mut None);
+                    });
+                harness.run();
+                harness.snapshot(name);
+                results.extend(harness.take_snapshot_results());
+            }
+            results.unwrap();
+        }
+    }
+}
+
 fn facet_chip(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(egui::RichText::new(text.into()).small().strong());
 }
@@ -3392,6 +3665,80 @@ fn draw_rating_filter_button(
         });
     }
     (changed, assign)
+}
+
+/// Draw directly in the toolbar's wrapping layout, like the rating buttons.
+fn draw_content_category_filter_button(
+    ui: &mut egui::Ui,
+    filter: &mut [bool; 5],
+    idx: usize,
+) -> egui::Response {
+    use crate::content_category_filter::{
+        CATEGORY_LABELS, CategoryFilterOp, apply_category_filter_op, category_filter_op_for_click,
+    };
+    let label = CATEGORY_LABELS[idx];
+    let mut response = ui
+        .add(egui::Button::selectable(filter[idx], label))
+        .hover_tip(format!(
+            "内容の区分 (AI が推定した区分): {label}\nクリック: 切り替え / Ctrl: この区分のみ / Shift: この区分以上\nCtrl+Shift: この区分と未判定 / 同じ状態を選ぶとすべて表示"
+        ));
+    if response.clicked() {
+        let modifiers = ui.input(|input| input.modifiers);
+        let op = category_filter_op_for_click(filter, idx, modifiers.ctrl, modifiers.shift);
+        apply_category_filter_op(filter, op, idx);
+        response.mark_changed();
+    }
+    let mut menu_changed = false;
+    response.context_menu(|ui| {
+        for (text, op) in [
+            (format!("{label}のみ表示"), CategoryFilterOp::Solo),
+            (format!("{label}以上を表示"), CategoryFilterOp::Threshold),
+        ] {
+            if ui.button(text).clicked() {
+                apply_category_filter_op(filter, op, idx);
+                menu_changed = true;
+                ui.close();
+            }
+        }
+        if idx >= 1 && ui.button(format!("{label}と未判定を表示")).clicked() {
+            apply_category_filter_op(filter, CategoryFilterOp::SoloWithUnclassified, idx);
+            menu_changed = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("すべて表示").clicked() {
+            apply_category_filter_op(filter, CategoryFilterOp::AllOn, idx);
+            menu_changed = true;
+            ui.close();
+        }
+    });
+    if menu_changed {
+        response.mark_changed();
+    }
+    response
+}
+
+/// Production category buttons alongside the existing rating toolbar controls.
+#[doc(hidden)]
+pub fn draw_content_category_filter_snapshot_fixture(ui: &mut egui::Ui) -> Vec<egui::Rect> {
+    let mut ratings = [true; 6];
+    let keymap = Keymap::default();
+    let mut categories = [true, true, true, false, false];
+    apply_toolbar_style(ui);
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("★:");
+        let mut rects = Vec::new();
+        for idx in 0..6 {
+            let _ = draw_rating_filter_button(ui, &keymap, &mut ratings, idx, true, false);
+        }
+        ui.label("内容の区分:").hover_tip("AI が推定した区分");
+        for idx in 0..5 {
+            rects.push(draw_content_category_filter_button(ui, &mut categories, idx).rect);
+        }
+        rects
+    })
+    .inner
 }
 
 // ── native ファイル D&D (ドラッグでコピー送出) ───────────────────────
@@ -10765,6 +11112,7 @@ impl App {
                                         && self.batch_convert.is_none()
                                         && self.epub_batch_convert.is_none(),
                                     caption_disabled_reason: self.caption_creation_disabled_reason(false),
+                                    auto_tag_disabled_reason: self.auto_tag_creation_disabled_reason(false),
                                     caption_progress_available: self.caption_job.is_some(),
                                     transcript_disabled_reason: self.transcript_creation_disabled_reason(false),
                                     transcript_progress_available: self.transcript_job.is_some(),
@@ -10781,6 +11129,7 @@ impl App {
                                     MenuCommandId::ToolsCombineImages => self.open_image_combine_dialog(ctx),
                                     MenuCommandId::ToolsCombineReopen => self.open_image_combine_reopen_context_dialog(ctx, self.selected, false),
                                     MenuCommandId::ToolsCreateAiCaptions => self.request_create_ai_captions(ctx, false),
+                                    MenuCommandId::ToolsCreateAutoTags => self.request_auto_tags_from_ui(ctx, false),
                                     MenuCommandId::ToolsShowCaptionProgress => self.show_caption_progress = true,
                                     MenuCommandId::ToolsCreateTranscripts => self.request_create_transcripts(ctx, false),
                                     MenuCommandId::ToolsShowTranscriptProgress => self.show_transcript_progress = true,
@@ -12773,6 +13122,7 @@ impl App {
         let mut toolbar_sort_changed = false;
         let mut toolbar_sort_reload_requested = false;
         let mut toolbar_rating_changed = false;
+        let mut toolbar_content_category_changed = false;
         let mut toolbar_rating_assign_selection: Option<u8> = None;
         let mut toolbar_rating_assign_container: Option<u8> = None;
         let mut toolbar_book_add = false;
@@ -13550,6 +13900,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             None => {}
                         }
                     }
+                    ui.label("内容の区分:").hover_tip("内容の区分 (AI が推定した区分)");
+                    for idx in 0..5 {
+                        toolbar_content_category_changed |= draw_content_category_filter_button(
+                            ui,
+                            &mut self.settings.content_category_filter,
+                            idx,
+                        ).changed();
+                    }
                     // ★フィルタ一時解除中: コンテナ自身の★で開いた結果として filter が
                     // 全 ON に書き換わっている状態を示すバッジ。クリックで即復元。
                     if self.rating_filter_suppressed_at.is_some() {
@@ -14045,6 +14403,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 self.rebuild_visible_indices();
             }
+        }
+        if toolbar_content_category_changed {
+            self.settings.save();
+            self.auto_tag_listing_filter_changed();
         }
         // ★付与 (右クリックメニュー、§1.1)。apply_rating_to_selection は対象解決・undo・
         // 再描画を自前で行う。コンテナ付与は変更時のみトースト。
@@ -16226,6 +16588,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
     fn draw_facet_tag_menu(&mut self, ui: &mut egui::Ui) -> bool {
         let active = self.settings.facet_filter.tags.len()
+            + self.settings.facet_filter.auto_tags.len()
             + usize::from(self.settings.facet_filter.include_untagged);
         let mut changed = false;
         let (menu_response, _) =
@@ -16247,7 +16610,18 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     for tag in &self.settings.facet_filter.tags {
                         counts.entry(tag.clone()).or_insert(0);
                     }
+                    let mut auto_counts = self.facet_auto_tag_counts();
+                    for tag in &self.settings.facet_filter.auto_tags {
+                        auto_counts.entry(tag.clone()).or_insert(0);
+                    }
+                    let auto_context = self.auto_tag_read_context();
                     let query_key = crate::tags_db::normalize_tag_key(&self.facet_tag_search_query);
+                    let auto_choices = auto_counts
+                        .into_iter()
+                        .filter_map(|(tag, count)| {
+                            facet_auto_tag_choice(tag, count, &query_key, auto_context.as_ref())
+                        })
+                        .collect::<Vec<_>>();
                     let mut choices: BTreeMap<String, (String, usize)> = BTreeMap::new();
                     for (tag_key, count) in &counts {
                         let display = display_names
@@ -16326,11 +16700,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         }
                     });
                     if self.settings.facet_filter.tags.is_empty()
+                        && self.settings.facet_filter.auto_tags.is_empty()
                         && !self.settings.facet_filter.include_untagged
                     {
                         ui.label("すべて");
                     } else if ui.small_button("タグフィルタを解除").clicked() {
                         self.active_facet_filter_mut().tags.clear();
+                        self.active_facet_filter_mut().auto_tags.clear();
                         self.active_facet_filter_mut().include_untagged = false;
                         changed = true;
                         ui.close();
@@ -16342,6 +16718,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             &mut include_untagged,
                             format!("タグなし ({untagged_count})"),
                         )
+                        .hover_tip("手で付けたタグが無い項目 (AI のタグは見ない)")
                         .changed()
                     {
                         self.active_facet_filter_mut().include_untagged = include_untagged;
@@ -16367,29 +16744,62 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         );
                     });
                     ui.separator();
-                    if choices.is_empty() {
+                    if choices.is_empty() && auto_choices.is_empty() {
                         ui.label("タグ候補なし");
                     } else {
-                        let choice_count = choices.len();
-                        show_scrollable_facet_choices(
+                        let choice_count = choices.len() + auto_choices.len();
+                        let choices = choices.into_iter().collect::<Vec<_>>();
+                        show_virtualized_facet_choice_rows(
                             ui,
                             TAG_FACET_MENU_WIDTH,
                             choice_count,
-                            |ui| {
-                                for (tag_key, (display, count)) in choices {
+                            |ui, idx| {
+                                if let Some((tag_key, (display, count))) = choices.get(idx) {
                                     let mut selected =
-                                        self.settings.facet_filter.tags.contains(&tag_key);
+                                        self.settings.facet_filter.tags.contains(tag_key);
                                     let text = format!("#{} ({count})", display);
-                                    if draw_facet_checkbox_choice(
-                                        ui,
-                                        &mut selected,
-                                        text,
-                                        &format!("#{display}"),
-                                    ) {
+                                    if ui
+                                        .push_id(("manual", tag_key), |ui| {
+                                            draw_facet_checkbox_choice(
+                                                ui,
+                                                &mut selected,
+                                                text,
+                                                &format!("#{display}"),
+                                            )
+                                        })
+                                        .inner
+                                    {
                                         if selected {
-                                            self.active_facet_filter_mut().tags.insert(tag_key);
+                                            self.active_facet_filter_mut()
+                                                .tags
+                                                .insert(tag_key.clone());
                                         } else {
-                                            self.active_facet_filter_mut().tags.remove(&tag_key);
+                                            self.active_facet_filter_mut().tags.remove(tag_key);
+                                        }
+                                        changed = true;
+                                    }
+                                } else if let Some((tag, display, count)) =
+                                    auto_choices.get(idx - choices.len())
+                                {
+                                    let mut selected =
+                                        self.settings.facet_filter.auto_tags.contains(tag);
+                                    if ui
+                                        .push_id(("ai", tag), |ui| {
+                                            draw_facet_checkbox_choice(
+                                                ui,
+                                                &mut selected,
+                                                format!("AI #{display} ({count})"),
+                                                &format!("AI のタグ: {display}\n{tag}"),
+                                            )
+                                        })
+                                        .inner
+                                    {
+                                        if selected {
+                                            self.active_facet_filter_mut()
+                                                .auto_tags
+                                                .insert(tag.clone());
+                                        } else {
+                                            self.active_facet_filter_mut().auto_tags.remove(tag);
                                         }
                                         changed = true;
                                     }
@@ -17118,7 +17528,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 .join(",");
             facet_chip(ui, format!("★:{values}"));
         }
-        if !filter.tags.is_empty() || filter.include_untagged {
+        if !filter.tags.is_empty() || !filter.auto_tags.is_empty() || filter.include_untagged {
             let display_names: std::collections::BTreeMap<&str, &str> = self
                 .settings
                 .tags
@@ -17139,6 +17549,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     )
                 })
                 .collect::<Vec<_>>();
+            let auto_context = self.auto_tag_read_context();
+            parts.extend(filter.auto_tags.iter().take(3).map(|tag| {
+                let display = auto_context.as_ref().map_or_else(
+                    || tag.clone(),
+                    |context| {
+                        context
+                            .dictionary
+                            .display_name(tag, context.name_mode)
+                            .into_owned()
+                    },
+                );
+                format!("AI #{display}")
+            }));
             if filter.include_untagged {
                 parts.push("タグなし".to_string());
             }
@@ -18944,6 +19367,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }
                 let (pinned, recent, popular) =
                     tag_view_menu_sections(&self.tag_view.summaries, &self.settings.tags);
+                let auto_choices = crate::tag_view::auto_tag_menu_choices(
+                    &self.tag_view.auto_summaries,
+                    self.auto_tag_read_context().as_ref(),
+                    self.settings.auto_tag_name_mode,
+                );
                 ui.menu_button("一覧▼", |ui| {
                     ui.set_min_width(260.0);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -18952,6 +19380,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     draw_tag_view_menu_section(ui, "最近使ったタグ", &recent, &mut clicked_tag);
                     ui.separator();
                     draw_tag_view_menu_section(ui, "数が多いタグ", &popular, &mut clicked_tag);
+                    ui.separator();
+                    draw_auto_tag_view_menu_section(ui, &auto_choices, &mut clicked_tag);
                 });
 
                 if ui
@@ -24285,8 +24715,123 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 }
 
 #[cfg(test)]
+mod content_category_toolbar_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn content_category_buttons_route_modifiers_and_report_changes() {
+        for (ctrl, shift, expected) in [
+            (false, false, [true, true, true, false, true]),
+            (true, false, [false, false, false, true, false]),
+            (false, true, [false, false, false, true, true]),
+            (true, true, [true, false, false, true, false]),
+        ] {
+            let state = Rc::new(RefCell::new(([true; 5], false)));
+            let render = Rc::clone(&state);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(600.0, 180.0))
+                .build_ui(move |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let mut state = render.borrow_mut();
+                            for idx in 0..5 {
+                                let changed =
+                                    draw_content_category_filter_button(ui, &mut state.0, idx)
+                                        .changed();
+                                state.1 |= changed;
+                            }
+                        });
+                    });
+                });
+            harness.run();
+            let pos = harness.get_by_label("成人向け寄り").rect().center();
+            let modifiers = egui::Modifiers {
+                ctrl,
+                shift,
+                ..Default::default()
+            };
+            for expected in [expected, [true; 5]] {
+                state.borrow_mut().1 = false;
+                harness.hover_at(pos);
+                for pressed in [true, false] {
+                    harness.event_modifiers(
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers,
+                        },
+                        modifiers,
+                    );
+                }
+                harness.run();
+                assert_eq!(state.borrow().0, expected, "Ctrl={ctrl} Shift={shift}");
+                assert!(state.borrow().1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod facet_filter_bar_tests {
     use super::*;
+
+    #[test]
+    fn auto_tag_facet_choices_match_both_languages_in_every_name_mode() {
+        use crate::auto_tags::{AutoTagReadContext, AutoTagReadPolicy};
+        use crate::settings::AutoTagNameMode;
+        let dictionary = std::sync::Arc::new(crate::tag_dictionary::TagDictionary::bundled(0));
+        for mode in [
+            AutoTagNameMode::Japanese,
+            AutoTagNameMode::English,
+            AutoTagNameMode::Both,
+        ] {
+            let mut context =
+                AutoTagReadContext::new(AutoTagReadPolicy::default(), dictionary.clone());
+            context.name_mode = mode;
+            let display = if mode == AutoTagNameMode::English {
+                "long_hair"
+            } else {
+                "長い髪"
+            };
+            for query in [
+                "",
+                "長い髪",
+                " #長い髪 ",
+                "髪",
+                "long_hair",
+                "HAIR",
+                " #ＬＯＮＧ ",
+            ] {
+                assert_eq!(
+                    facet_auto_tag_choice(
+                        "long_hair".into(),
+                        12,
+                        &crate::tags_db::normalize_tag_key(query),
+                        Some(&context),
+                    ),
+                    Some(("long_hair".into(), display.into(), 12)),
+                    "mode={mode:?}, query={query}",
+                );
+            }
+            assert!(
+                facet_auto_tag_choice("long_hair".into(), 12, "無関係", Some(&context)).is_none()
+            );
+            assert_eq!(
+                facet_auto_tag_choice("unknown_word".into(), 2, "word", Some(&context)),
+                Some(("unknown_word".into(), "unknown_word".into(), 2)),
+            );
+        }
+        assert_eq!(
+            facet_auto_tag_choice("long_hair".into(), 12, "hair", None),
+            Some(("long_hair".into(), "long_hair".into(), 12)),
+        );
+        assert!(facet_auto_tag_choice("long_hair".into(), 12, "長い髪", None).is_none());
+    }
 
     #[test]
     fn calculated_facet_choice_height_uses_each_gap_once() {

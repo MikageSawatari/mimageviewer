@@ -6,6 +6,8 @@ fn item_payload() -> Payload {
     Payload::Items(ItemPage {
         items: vec![
             Item {
+                matched_manual: None,
+                matched_auto: None,
                 path: "C:/fixture/prefix.png".into(),
                 subresource: None,
                 name: "prefix.png".into(),
@@ -224,6 +226,7 @@ fn set_snapshot(snapshot: PermissionSnapshot) {
         settings.agent_show_thumbnails = snapshot.thumbnails;
         settings.agent_show_gps = snapshot.gps;
         settings.agent_show_ai_captions = snapshot.ai_captions;
+        settings.agent_show_auto_tags = snapshot.auto_tags;
         settings.agent_show_transcripts = snapshot.transcripts;
         settings.agent_show_current_view = snapshot.current_view;
         settings.agent_allow_settings = snapshot.settings;
@@ -243,6 +246,7 @@ fn revoke_or_cycle(which: usize, original: PermissionSnapshot) {
         }),
         2 => {
             set_snapshot(PermissionSnapshot {
+                auto_tags: false,
                 current_view: false,
                 settings: false,
 
@@ -262,6 +266,10 @@ fn revoke_or_cycle(which: usize, original: PermissionSnapshot) {
             transcripts: false,
             ..original
         }),
+        5 => set_snapshot(PermissionSnapshot {
+            auto_tags: false,
+            ..original
+        }),
         _ => unreachable!(),
     }
 }
@@ -269,10 +277,11 @@ fn revoke_or_cycle(which: usize, original: PermissionSnapshot) {
 #[test]
 fn real_read_results_recheck_whole_snapshot_during_work_and_at_wire_boundary() {
     for change_before_worker_finishes in [true, false] {
-        for field in 0..5 {
+        for field in 0..6 {
             let mut f = Fixture::new();
             let base = Instant::now();
             let original = PermissionSnapshot {
+                auto_tags: true,
                 current_view: false,
                 settings: false,
 

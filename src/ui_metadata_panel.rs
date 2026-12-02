@@ -1766,6 +1766,12 @@ struct TagPanelRow {
     tags_by_target: Vec<Vec<String>>,
 }
 
+struct AutoTagPanelRow {
+    target: TagTarget,
+    value: crate::auto_tag_display_cache::AutoTagDisplayValue,
+    book: bool,
+}
+
 #[derive(Clone)]
 struct TagPanelChoice {
     name: String,
@@ -2510,6 +2516,8 @@ impl App {
 
         // タグボタンクリックを closure 内で検出し、後段で self の操作に流す。
         let mut clicked_tag: Option<(String, Vec<TagTarget>)> = None;
+        let mut auto_tag_actions: Vec<(TagTarget, crate::auto_tag_panel::AutoTagPanelAction)> =
+            Vec::new();
         let mut set_tag: Option<(String, bool, Vec<TagTarget>)> = None;
         let mut searched_tag: Option<String> = None;
         let mut clicked_palette_rgb: Option<[u8; 3]> = None;
@@ -2756,6 +2764,9 @@ impl App {
                     .and_then(|idx| self.metadata_info_caption_target(idx));
                 let refresh =
                     caption_panel_visit(ctx, caption_target.as_ref().map(|(key, _)| key.as_str()));
+                let auto_image_target = caption_target
+                    .as_ref()
+                    .and_then(|_| self.metadata_info_auto_tag_target(info_idx?));
                 let caption_display = caption_target.and_then(|(key, path)| {
                     if let Err(error) = self.caption_display.request_image(
                         ctx,
@@ -2781,6 +2792,7 @@ impl App {
                     "book",
                     book_target.as_ref().map(|(key, _, _)| key.as_str()),
                 );
+                let auto_book_target = book_target.clone();
                 let book_caption = book_target.and_then(|(key, path, kind)| {
                     // Capturing passwords/settings is only needed for a new demand,
                     // never for every continuous frame of the panel.
@@ -2801,6 +2813,15 @@ impl App {
                     }
                     self.caption_display.get(&key).cloned()
                 });
+                let auto_panels = self.collect_auto_tag_panel_values(
+                    ctx,
+                    auto_image_target,
+                    auto_book_target,
+                    refresh,
+                    book_refresh,
+                );
+                let auto_context = self.auto_tag_read_context();
+                let has_auto_tags = auto_panels.iter().any(|row| row.value.item.is_some());
                 let has_caption_row = caption_row.is_some()
                     || book_caption
                         .as_ref()
@@ -2826,6 +2847,7 @@ impl App {
                         || sidecar_info.is_some()
                         || current_palette.is_some()
                         || has_caption_row
+                        || has_auto_tags
                     {
                         ui.add_space(8.0);
                         ui.separator();
@@ -2854,6 +2876,39 @@ impl App {
                         || sidecar_info.is_some()
                         || current_palette.is_some()
                         || has_caption_row
+                        || has_auto_tags
+                    {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                    }
+                }
+
+                if let Some(context) = &auto_context {
+                    for row in &auto_panels {
+                        if row.value.item.is_none() {
+                            continue;
+                        }
+                        let actions = with_metadata_auto_tag_style(ui, |ui| {
+                            crate::auto_tag_panel::draw_auto_tag_section(
+                                ui,
+                                &row.value,
+                                &context.dictionary,
+                                self.settings.auto_tag_name_mode,
+                                row.book,
+                            )
+                        });
+                        for action in actions {
+                            auto_tag_actions.push((row.target.clone(), action));
+                        }
+                    }
+                    if has_auto_tags
+                        && (has_caption_row
+                            || current_palette.is_some()
+                            || tweet_info.is_some()
+                            || ai_metadata.is_some()
+                            || exif_info.is_some()
+                            || sidecar_info.is_some())
                     {
                         ui.add_space(8.0);
                         ui.separator();
@@ -2973,6 +3028,7 @@ impl App {
                     && rating_idx.is_none()
                     && container_rating.is_none()
                     && !has_caption_row
+                    && !has_auto_tags
                 {
                     draw_no_metadata(ui);
                 }
@@ -3043,6 +3099,22 @@ impl App {
                     targets,
                     crate::app::ActionSurface::Viewer,
                 );
+            }
+        }
+        for (target, action) in auto_tag_actions {
+            match action {
+                crate::auto_tag_panel::AutoTagPanelAction::Copy(tags) => {
+                    self.request_copy_auto_tags(target, tags, crate::app::ActionSurface::Viewer)
+                }
+                crate::auto_tag_panel::AutoTagPanelAction::Hide(tag) => {
+                    self.request_hide_auto_tag(target, tag)
+                }
+                crate::auto_tag_panel::AutoTagPanelAction::Restore(tag) => {
+                    self.request_restore_auto_tag(target, tag)
+                }
+                crate::auto_tag_panel::AutoTagPanelAction::Search(tag) => {
+                    searched_tag = Some(tag);
+                }
             }
         }
         if let Some(tag_name) = searched_tag {
@@ -3299,6 +3371,78 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    fn metadata_info_auto_tag_target(
+        &self,
+        idx: usize,
+    ) -> Option<(PathBuf, crate::tag_ops::TagTarget)> {
+        let (_, path) = self.metadata_info_caption_target(idx)?;
+        Some((path, self.tag_target_for_index(idx, true)?))
+    }
+
+    fn collect_auto_tag_panel_values(
+        &mut self,
+        ctx: &egui::Context,
+        image: Option<(PathBuf, crate::tag_ops::TagTarget)>,
+        book: Option<(String, PathBuf, crate::app::book_cover::BookKind)>,
+        image_refresh: bool,
+        book_refresh: bool,
+    ) -> Vec<AutoTagPanelRow> {
+        let Some(context) = self.auto_tag_read_context() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if let Some((path, target)) = image {
+            let key = crate::tags_db::item_key_for_path(&path);
+            if let Err(error) = self.auto_tag_display.request_image(
+                ctx,
+                &key,
+                &path,
+                image_refresh,
+                self.settings.book_root.clone(),
+                context.clone(),
+            ) {
+                self.show_feedback_warning(format!("AI のタグを読み込めませんでした: {error}"));
+            }
+            if let Some(value) = self.auto_tag_display.get(&key).cloned() {
+                rows.push(AutoTagPanelRow {
+                    target,
+                    value,
+                    book: false,
+                });
+            }
+        }
+        if let Some((_caption_key, path, kind)) = book {
+            let key = crate::tags_db::item_key_for_path(&path);
+            if self.auto_tag_display.needs_request(&key, book_refresh) {
+                let env = self.book_cover_env();
+                if let Err(error) = self.auto_tag_display.request_book(
+                    ctx,
+                    &key,
+                    &path,
+                    book_refresh,
+                    kind,
+                    env,
+                    context,
+                ) {
+                    self.show_feedback_warning(format!(
+                        "この本の AI のタグを読み込めませんでした: {error}"
+                    ));
+                }
+            }
+            if let Some(value) = self.auto_tag_display.get(&key).cloned() {
+                rows.push(AutoTagPanelRow {
+                    target: self.tag_target_for_path(
+                        path,
+                        kind != crate::app::book_cover::BookKind::Folder,
+                    ),
+                    value,
+                    book: true,
+                });
+            }
+        }
+        rows
     }
 
     /// 現在のフルスクリーン画像の EXIF 情報を取得する。
@@ -3579,10 +3723,206 @@ fn apply_metadata_panel_dark_widget_style(ui: &mut egui::Ui) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TagButtonState {
+pub(crate) enum TagButtonState {
     Off,
     Mixed,
     On,
+}
+
+/// Share the established manual-tag palette with inferred, already-present tags.
+pub(crate) fn metadata_tag_button(
+    label: egui::RichText,
+    state: TagButtonState,
+) -> egui::Button<'static> {
+    let (text, fill, stroke) = tag_button_visuals(state);
+    egui::Button::new(label.color(text).strong())
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.15, stroke))
+}
+
+fn with_metadata_auto_tag_style<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // The metadata surface is dark even when its parent uses the light theme.
+    // Keep semantic label colors local, as in the AI caption section.
+    ui.scope(|ui| {
+        crate::os_theme::apply_dark_ui(ui);
+        apply_metadata_panel_dark_widget_style(ui);
+        draw(ui)
+    })
+    .inner
+}
+
+/// Pure fixture using the real manual-tag renderer and the metadata section's style scope.
+#[doc(hidden)]
+pub fn draw_auto_tag_metadata_panel_snapshot_fixture(ui: &mut egui::Ui) {
+    ui.scope(|ui| {
+        apply_metadata_panel_dark_widget_style(ui);
+        let dark = crate::os_theme::dark_visuals(crate::os_theme::current_text_contrast(ui.ctx()));
+        egui::Frame::NONE
+            .fill(dark.panel_fill)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                let name = "手のタグ";
+                let choices = [TagPanelChoice {
+                    name: name.into(),
+                    tag_key: crate::tags_db::normalize_tag_key(name),
+                    count: 1,
+                    pinned: true,
+                    last_applied_at: 0,
+                }];
+                let rows = [TagPanelRow {
+                    label: None,
+                    note: None,
+                    targets: vec![TagTarget {
+                        path: PathBuf::from("fixture.png"),
+                        tag_sidecar: None,
+                    }],
+                    tags_by_target: vec![vec![format!("#{name}")]],
+                }];
+                let mut picker_open = false;
+                let mut picker_input = String::new();
+                let mut picker_row = None;
+                let mut focus = false;
+                let mut recent = false;
+                let mut clicked = None;
+                let mut searched = None;
+                draw_tag_panel(
+                    ui,
+                    &choices,
+                    &rows,
+                    &mut picker_open,
+                    &mut picker_input,
+                    &mut picker_row,
+                    &mut focus,
+                    &mut recent,
+                    &mut clicked,
+                    &mut searched,
+                );
+                ui.separator();
+                with_metadata_auto_tag_style(ui, |ui| {
+                    crate::auto_tag_panel::draw_auto_tag_snapshot_fixture(
+                        ui,
+                        crate::settings::AutoTagNameMode::Both,
+                        true,
+                    );
+                });
+            });
+    });
+}
+
+#[cfg(test)]
+mod auto_tag_panel_colour_tests {
+    use super::*;
+
+    fn flatten<'a>(shape: &'a egui::Shape, flat: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    flatten(shape, flat);
+                }
+            }
+            _ => flat.push(shape),
+        }
+    }
+
+    fn painted_text(shapes: &[&egui::Shape], prefix: &str) -> (egui::Color32, egui::Pos2) {
+        shapes
+            .iter()
+            .find_map(|shape| {
+                let egui::Shape::Text(text) = shape else {
+                    return None;
+                };
+                if !text.galley.job.text.starts_with(prefix) {
+                    return None;
+                }
+                let color = text
+                    .override_text_color
+                    .unwrap_or(text.galley.job.sections[0].format.color);
+                Some((
+                    if color == egui::Color32::PLACEHOLDER {
+                        text.fallback_color
+                    } else {
+                        color
+                    },
+                    text.pos + text.galley.rect.center().to_vec2(),
+                ))
+            })
+            .expect("fixture text must actually be painted")
+    }
+
+    fn painted_chip(shapes: &[&egui::Shape], prefix: &str) -> (egui::Color32, egui::Color32) {
+        let (text, center) = painted_text(shapes, prefix);
+        let fill = shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.contains(center) && rect.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .expect("tag button background must actually be painted");
+        (text, fill)
+    }
+
+    #[test]
+    fn auto_tag_metadata_panel_paints_manual_chip_colours_and_readable_labels() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(480.0, 360.0))
+                    .build_ui(|ui| {
+                        let style = ui.style().clone();
+                        let light = ui.ctx().style_of(egui::Theme::Light);
+                        let dark = ui.ctx().style_of(egui::Theme::Dark);
+                        draw_auto_tag_metadata_panel_snapshot_fixture(ui);
+                        assert_eq!(ui.style(), &style);
+                        assert_eq!(ui.ctx().style_of(egui::Theme::Light), light);
+                        assert_eq!(ui.ctx().style_of(egui::Theme::Dark), dark);
+                    });
+                harness.run();
+                let mut shapes = Vec::new();
+                for shape in &harness.output().shapes {
+                    flatten(&shape.shape, &mut shapes);
+                }
+                let manual = painted_chip(&shapes, "#手のタグ");
+                let automatic = painted_chip(&shapes, "AI 長い髪");
+                let (text, fill, _) = tag_button_visuals(TagButtonState::On);
+                assert_eq!(manual, (text, fill));
+                assert_eq!(automatic, manual, "{theme:?}/{contrast:?}");
+                assert!(crate::os_theme::contrast_ratio(text, fill) >= 4.5);
+                let dark = crate::os_theme::dark_visuals(contrast);
+                // ui.strong uses the section's active-widget foreground, rather
+                // than the regular label foreground. Both must remain readable.
+                assert!(
+                    crate::os_theme::contrast_ratio(
+                        painted_text(&shapes, "AI のタグ").0,
+                        dark.panel_fill
+                    ) >= 4.5
+                );
+                for (label, expected) in [
+                    ("作品名", dark.weak_text_color()),
+                    ("一般", dark.weak_text_color()),
+                    ("内容の区分:", dark.text_color()),
+                ] {
+                    let actual = painted_text(&shapes, label).0;
+                    assert_eq!(actual, expected, "{theme:?}/{contrast:?}: {label}");
+                    assert!(crate::os_theme::contrast_ratio(actual, dark.panel_fill) >= 4.5);
+                }
+            }
+        }
+    }
 }
 
 /// タグパネル描画 (docs/archive/search-metadata/tag-feature.md §4.4)。
@@ -3683,11 +4023,7 @@ fn draw_tag_panel(
                 for def in visible_tags {
                     let with_hash = format!("#{}", def.name);
                     let state = tag_button_state(row, &def.tag_key);
-                    let (text_color, fill_color, stroke_color) = tag_button_visuals(state);
-                    let label = egui::RichText::new(&with_hash).color(text_color).strong();
-                    let btn = egui::Button::new(label)
-                        .fill(fill_color)
-                        .stroke(egui::Stroke::new(1.15, stroke_color));
+                    let btn = metadata_tag_button(egui::RichText::new(&with_hash), state);
                     let is_taggable = !row.targets.is_empty();
                     let resp = ui.add_enabled(is_taggable, btn);
                     let resp = resp.on_hover_text(match state {
@@ -10803,6 +11139,26 @@ mod tag_panel_tests {
 #[cfg(test)]
 mod resident_texture_accounting_tests {
     use super::*;
+
+    #[test]
+    fn auto_tag_panel_copy_target_keeps_compiled_book_page_sidecar_suppressed() {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().join("books");
+        let page = root.join("book").join("page.png");
+        let ordinary = env.tmp.path().join("ordinary.png");
+        env.settings.book_root = Some(root);
+        env.items = vec![
+            crate::grid_item::GridItem::Image(page.clone()),
+            crate::grid_item::GridItem::Image(ordinary.clone()),
+        ];
+        let (read_path, target) = env.metadata_info_auto_tag_target(0).unwrap();
+        assert_eq!(read_path, page);
+        assert_eq!(target.path, page);
+        assert!(target.tag_sidecar.is_none());
+        let (read_path, target) = env.metadata_info_auto_tag_target(1).unwrap();
+        assert_eq!(read_path, ordinary);
+        assert!(target.tag_sidecar.is_some());
+    }
 
     #[test]
     fn resident_thumbnail_accounting_keeps_offscreen_ready_allocations() {

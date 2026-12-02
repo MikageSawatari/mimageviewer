@@ -3,6 +3,7 @@ use std::io::Write;
 
 fn permission(gps: bool) -> PermissionSnapshot {
     PermissionSnapshot {
+        auto_tags: false,
         current_view: false,
         settings: false,
 
@@ -331,6 +332,7 @@ fn ai_caption_permission_rows_and_image_staleness() {
     let path = directory.path().join("caption.png");
     std::fs::write(&path, png(&[])).unwrap();
     let allowed = PermissionSnapshot {
+        auto_tags: false,
         ai_captions: true,
         ..permission(false)
     };
@@ -433,6 +435,7 @@ fn ai_caption_rotation_book_stale_uses_current_folder_or_zip_cover() {
     use crate::rotation_db::{Rotation, RotationDb};
     let directory = crate::settings_db::DataDirOverrideGuard::new();
     let allowed = PermissionSnapshot {
+        auto_tags: false,
         ai_captions: true,
         ..permission(false)
     };
@@ -524,6 +527,7 @@ fn ai_caption_rotation_book_stale_uses_current_folder_or_zip_cover() {
 fn ai_caption_books_and_partial_items_use_outer_book_and_current_cover_staleness() {
     let directory = crate::settings_db::DataDirOverrideGuard::new();
     let allowed = PermissionSnapshot {
+        auto_tags: false,
         ai_captions: true,
         ..permission(false)
     };
@@ -606,6 +610,7 @@ fn ai_caption_off_does_not_open_store_and_read_failure_is_not_none() {
         CaptionField::NotPermitted
     );
     let allowed = PermissionSnapshot {
+        auto_tags: false,
         ai_captions: true,
         ..permission(false)
     };
@@ -636,6 +641,7 @@ fn ai_caption_text_budget_trims_after_generation_and_marks_each_text() {
     let mut output = read(
         &item(&path, None),
         PermissionSnapshot {
+            auto_tags: false,
             ai_captions: true,
             ..permission(false)
         },
@@ -1915,6 +1921,7 @@ fn pdf_page_rating_and_container_tags_match_ui_without_starting_pdf_worker() {
     fixture.handlers.readers.install_book_composition(service);
     let before = std::fs::read(crate::rating_db::RatingDb::db_path()).unwrap();
     let mut output = ItemInfo {
+        auto_tags: AutoTagsField::None,
         item: item(&path, Some("page_2")),
         name: "Page 3".into(),
         kind: ItemKind::Image,

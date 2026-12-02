@@ -322,6 +322,12 @@ impl Stage1Value for AiFeatureMode {
         ])
     }
 }
+
+enum_choices!(AutoTagNameMode;
+    Japanese => "日本語名",
+    English => "英語",
+    Both => "両方 (日本語名と、ツールチップに英語)"
+);
 impl Stage1Value for ArchiveFileHandling {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -1043,9 +1049,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 173);
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 57);
-        assert_eq!(rows.len(), 230);
+        assert_eq!(export.len(), 180);
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 64);
+        assert_eq!(rows.len(), 237);
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1356,6 +1362,7 @@ mod tests {
             "agent_show_thumbnails",
             "agent_show_gps",
             "agent_show_ai_captions",
+            "agent_show_auto_tags",
             "agent_show_transcripts",
             "agent_show_current_view",
             "agent_allow_settings",
@@ -1807,6 +1814,11 @@ mod tests {
                 .collect::<Vec<_>>();
             match row.key.as_str() {
                 "ai_backend" => alternatives.push(json!("directml")),
+                "auto_tag_threshold_general"
+                | "auto_tag_threshold_character"
+                | "auto_tag_threshold_copyright" => {
+                    alternatives.extend([json!(0.2), json!(0.95)]);
+                }
                 "vst3_plugins" => {
                     alternatives.push(json!([std::env::temp_dir().join("miv-stage1-owner.vst3")]))
                 }

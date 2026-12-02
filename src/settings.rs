@@ -46,6 +46,52 @@ pub use mimageviewer_agent_ipc::{AgentLevel, PermissionSnapshot};
 
 pub const MAX_FAVORITES: usize = 100;
 
+/// Display language of the independent AI tag layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AutoTagNameMode {
+    Japanese,
+    English,
+    /// Japanese label with the English model term available in the tooltip.
+    #[default]
+    Both,
+}
+
+pub const AUTO_TAG_THRESHOLD_MIN: f32 = 0.2;
+pub const AUTO_TAG_THRESHOLD_MAX: f32 = 0.95;
+pub const AUTO_TAG_THRESHOLD_DEFAULT: f32 = 0.35;
+
+pub fn normalize_auto_tag_threshold(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX)
+    } else {
+        AUTO_TAG_THRESHOLD_DEFAULT
+    }
+}
+
+fn default_auto_tag_threshold() -> f32 {
+    AUTO_TAG_THRESHOLD_DEFAULT
+}
+
+fn deserialize_auto_tag_threshold<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <f32 as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(normalize_auto_tag_threshold(value))
+}
+
+fn default_auto_tag_cap_general() -> usize {
+    20
+}
+
+fn default_auto_tag_cap_character() -> usize {
+    3
+}
+
+fn default_auto_tag_cap_copyright() -> usize {
+    2
+}
+
 /// PC 内だけに保存する、検索欄の種類ごとの最近の入力。
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SearchInputHistory {
@@ -1901,6 +1947,9 @@ pub struct FacetFilter {
     pub ai_tools: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub tags: std::collections::BTreeSet<String>,
+    /// AI のタグでの絞り込み。表示名ではなくモデルの英語の語を保存する。
+    #[serde(default)]
+    pub auto_tags: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub tag_mode: FacetTagMode,
     #[serde(default)]
@@ -2017,6 +2066,7 @@ impl FacetFilter {
             || !self.ai_models.is_empty()
             || !self.ai_tools.is_empty()
             || !self.tags.is_empty()
+            || !self.auto_tags.is_empty()
             || self.include_untagged
             || self.date_preset.is_some()
             || self.size_preset.is_some_and(FacetSizePreset::is_effective)
@@ -5745,6 +5795,11 @@ pub struct Settings {
     #[serde(default = "default_rating_filter")]
     pub rating_filter: [bool; 6],
 
+    /// 内容の区分 (未判定・全年齢・やや注意・成人向け寄り・成人向け)。
+    /// 全て true なら区分では絞り込まない。
+    #[serde(default = "default_content_category_filter")]
+    pub content_category_filter: [bool; 5],
+
     // ── EXIF 表示フィルタ ──────────────────────────────────────
     /// 非表示にする EXIF タグ名のリスト
     #[serde(default = "default_exif_hidden_tags")]
@@ -6250,6 +6305,35 @@ pub struct Settings {
     /// AI アプリへ AI 説明文を渡し、説明文での検索を許可する。既定 OFF。
     #[serde(default)]
     pub agent_show_ai_captions: bool,
+    /// Allow MCP readers to expose the separate automatic-tag layer.
+    #[serde(default)]
+    pub agent_show_auto_tags: bool,
+
+    /// AI tag display settings. Generation stores scores above the fixed floor;
+    /// thresholds and per-category caps apply only when reading the AI layer.
+    #[serde(
+        default = "default_auto_tag_threshold",
+        deserialize_with = "deserialize_auto_tag_threshold"
+    )]
+    pub auto_tag_threshold_general: f32,
+    #[serde(
+        default = "default_auto_tag_threshold",
+        deserialize_with = "deserialize_auto_tag_threshold"
+    )]
+    pub auto_tag_threshold_character: f32,
+    #[serde(
+        default = "default_auto_tag_threshold",
+        deserialize_with = "deserialize_auto_tag_threshold"
+    )]
+    pub auto_tag_threshold_copyright: f32,
+    #[serde(default = "default_auto_tag_cap_general")]
+    pub auto_tag_cap_general: usize,
+    #[serde(default = "default_auto_tag_cap_character")]
+    pub auto_tag_cap_character: usize,
+    #[serde(default = "default_auto_tag_cap_copyright")]
+    pub auto_tag_cap_copyright: usize,
+    #[serde(default)]
+    pub auto_tag_name_mode: AutoTagNameMode,
 
     /// AI アプリへ動画・音声の文字起こしを渡す。既定 OFF。
     #[serde(default)]
@@ -8398,6 +8482,10 @@ pub fn default_rating_filter() -> [bool; 6] {
     [true; 6]
 }
 
+pub fn default_content_category_filter() -> [bool; 5] {
+    [true; 5]
+}
+
 /// `Ctrl+E` ダイアログのバリエーションチェック初期値。
 /// `[現在の設定, プリセット 1, 2, 3, 4]` → 現在の設定だけ ON。
 /// 既定のテンプレート。単ページ `Ctrl+E` の既定ファイル名 (`<元の名前>_edited`) に揃える。
@@ -8760,6 +8848,14 @@ impl Default for Settings {
             agent_show_thumbnails: false,
             agent_show_gps: false,
             agent_show_ai_captions: false,
+            agent_show_auto_tags: false,
+            auto_tag_threshold_general: default_auto_tag_threshold(),
+            auto_tag_threshold_character: default_auto_tag_threshold(),
+            auto_tag_threshold_copyright: default_auto_tag_threshold(),
+            auto_tag_cap_general: default_auto_tag_cap_general(),
+            auto_tag_cap_character: default_auto_tag_cap_character(),
+            auto_tag_cap_copyright: default_auto_tag_cap_copyright(),
+            auto_tag_name_mode: AutoTagNameMode::default(),
             agent_show_transcripts: false,
             agent_show_current_view: false,
             agent_allow_settings: false,
@@ -8816,6 +8912,7 @@ impl Default for Settings {
             skip_recycle_bin_delete_confirmation: false,
             ring_shortcuts: crate::ring_shortcut::RingShortcutSettings::default(),
             rating_filter: default_rating_filter(),
+            content_category_filter: default_content_category_filter(),
             toolbar_cols_items: default_toolbar_cols_items(),
             toolbar_cols_20_options_migrated: true,
             toolbar_cols_details_visible: true,
@@ -11063,6 +11160,12 @@ impl Settings {
     /// 読み込んだ設定値を安全範囲に補正する (JSON 手編集で範囲外の値が入った場合の防衛)。
     /// お気に入りの UUID マイグレーションもここで行う。
     pub(super) fn sanitize(&mut self) {
+        self.auto_tag_threshold_general =
+            normalize_auto_tag_threshold(self.auto_tag_threshold_general);
+        self.auto_tag_threshold_character =
+            normalize_auto_tag_threshold(self.auto_tag_threshold_character);
+        self.auto_tag_threshold_copyright =
+            normalize_auto_tag_threshold(self.auto_tag_threshold_copyright);
         if !self.save_search_input_history {
             self.search_input_history.clear();
         }
@@ -11583,6 +11686,7 @@ impl Settings {
         self.subfolder_expansion_filter_date_preset = src.subfolder_expansion_filter_date_preset;
         self.subfolder_expansion_filter_size_preset = src.subfolder_expansion_filter_size_preset;
         self.rating_filter = src.rating_filter;
+        self.content_category_filter = src.content_category_filter;
         self.folder_tree_pane_visible = src.folder_tree_pane_visible;
         self.folder_tree_sort_order = src.folder_tree_sort_order;
         self.folder_tree_pane_width_ratio = src.folder_tree_pane_width_ratio;
@@ -11951,6 +12055,128 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn category_filter_settings_defaults_json_sqlite_and_runtime_copy() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(settings.content_category_filter, [true; 5]);
+            assert!(settings.facet_filter.auto_tags.is_empty());
+        }
+
+        let mut live = Settings::default();
+        live.content_category_filter = [true, false, true, false, true];
+        live.facet_filter.auto_tags.insert("long_hair".into());
+        live.facet_filter.auto_tags.insert("blue_eyes".into());
+        let json: Settings = serde_json::from_str(&serde_json::to_string(&live).unwrap()).unwrap();
+        assert_eq!(json.content_category_filter, live.content_category_filter);
+        assert_eq!(json.facet_filter.auto_tags, live.facet_filter.auto_tags);
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(dir.path()).unwrap();
+        db.save_full(&live).unwrap();
+        let stored = db.load_into_settings().unwrap();
+        assert_eq!(stored.content_category_filter, live.content_category_filter);
+        assert_eq!(stored.facet_filter.auto_tags, live.facet_filter.auto_tags);
+
+        let mut draft = Settings::default();
+        draft.overwrite_non_preferences_from(&mut live);
+        assert_eq!(
+            draft.content_category_filter,
+            [true, false, true, false, true]
+        );
+        assert_eq!(draft.facet_filter.auto_tags, stored.facet_filter.auto_tags);
+    }
+
+    #[test]
+    fn facet_auto_tags_activate_and_clear_without_using_manual_tag_state() {
+        let mut filter: FacetFilter = serde_json::from_str("{}").unwrap();
+        assert!(filter.auto_tags.is_empty());
+        assert!(!filter.is_active());
+        filter.auto_tags.insert("long_hair".into());
+        assert!(filter.is_active());
+        // AI tags come from the automatic listing table, not the manual-tag cache.
+        assert!(!filter.uses_tag_state());
+        filter.clear();
+        assert_eq!(filter, FacetFilter::default());
+        assert!(!filter.is_active());
+    }
+
+    fn assert_auto_tag_defaults(settings: &Settings) {
+        assert_eq!(settings.auto_tag_threshold_general, 0.35);
+        assert_eq!(settings.auto_tag_threshold_character, 0.35);
+        assert_eq!(settings.auto_tag_threshold_copyright, 0.35);
+        assert_eq!(settings.auto_tag_cap_general, 20);
+        assert_eq!(settings.auto_tag_cap_character, 3);
+        assert_eq!(settings.auto_tag_cap_copyright, 2);
+        assert_eq!(settings.auto_tag_name_mode, AutoTagNameMode::Both);
+    }
+
+    #[test]
+    fn auto_tag_settings_defaults_and_threshold_bounds() {
+        assert_auto_tag_defaults(&Settings::default());
+        assert_auto_tag_defaults(&serde_json::from_str::<Settings>("{}").unwrap());
+        let loaded: Settings = serde_json::from_str(
+            r#"{
+            "auto_tag_threshold_general": -1.0,
+            "auto_tag_threshold_character": 2.0,
+            "auto_tag_threshold_copyright": 0.6
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(loaded.auto_tag_threshold_general, 0.2);
+        assert_eq!(loaded.auto_tag_threshold_character, 0.95);
+        assert_eq!(loaded.auto_tag_threshold_copyright, 0.6);
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(normalize_auto_tag_threshold(value), 0.35);
+            let mut settings = Settings::default();
+            settings.auto_tag_threshold_general = value;
+            settings.auto_tag_threshold_character = value;
+            settings.auto_tag_threshold_copyright = value;
+            settings.sanitize();
+            assert_auto_tag_defaults(&settings);
+        }
+        assert!(serde_json::from_str::<Settings>(r#"{"auto_tag_name_mode":"Future"}"#).is_err());
+    }
+
+    #[test]
+    fn auto_tag_settings_json_and_sqlite_roundtrip_and_legacy_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(dir.path()).unwrap();
+        for mode in [
+            AutoTagNameMode::Japanese,
+            AutoTagNameMode::English,
+            AutoTagNameMode::Both,
+        ] {
+            let mut settings = Settings::default();
+            settings.auto_tag_threshold_general = 0.4;
+            settings.auto_tag_threshold_character = 0.7;
+            settings.auto_tag_threshold_copyright = 0.9;
+            settings.auto_tag_cap_general = 17;
+            settings.auto_tag_cap_character = 4;
+            settings.auto_tag_cap_copyright = 0;
+            settings.auto_tag_name_mode = mode;
+            let json: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            db.save_full(&settings).unwrap();
+            let stored = db.load_into_settings().unwrap();
+            for loaded in [json, stored] {
+                assert_eq!(loaded.auto_tag_threshold_general, 0.4);
+                assert_eq!(loaded.auto_tag_threshold_character, 0.7);
+                assert_eq!(loaded.auto_tag_threshold_copyright, 0.9);
+                assert_eq!(loaded.auto_tag_cap_general, 17);
+                assert_eq!(loaded.auto_tag_cap_character, 4);
+                assert_eq!(loaded.auto_tag_cap_copyright, 0);
+                assert_eq!(loaded.auto_tag_name_mode, mode);
+            }
+        }
+        drop(db);
+        let conn = rusqlite::Connection::open(dir.path().join("settings.db")).unwrap();
+        conn.execute("DELETE FROM settings_kv WHERE key LIKE 'auto_tag_%'", [])
+            .unwrap();
+        drop(conn);
+        let db = crate::settings_db::SettingsDb::open(dir.path()).unwrap();
+        assert_auto_tag_defaults(&db.load_into_settings().unwrap());
+    }
+
     #[test]
     fn browser818_registration_partial_worker_keeps_full_save_stamp_and_first_backup() {
         let guard = crate::settings_db::DataDirOverrideGuard::new();

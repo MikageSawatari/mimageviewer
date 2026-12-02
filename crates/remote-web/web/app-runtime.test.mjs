@@ -247,6 +247,8 @@ const {
   setRuntimeTestErrorObserver,
   showUnsupportedRemoteEntryNotice,
   tagBrowsePresentation,
+  remoteTagChoiceLabel,
+  remoteTagChoiceQuery,
   tagItemsEmptyMessage,
   tagItemsHash,
   tagItemsResultTitle,
@@ -1180,6 +1182,21 @@ test("tag item states and title keep the requested tag visible", () => {
     tagItemsResultTitle(long),
     `「#${"あ".repeat(29)}…」の項目`
   );
+});
+
+test("automatic tag choices show AI and search English while legacy choices search their label", () => {
+  const manual = { name: "青空", count: 3 };
+  const automatic = { name: "青空", count: 4, source: "ai", query: "blue_sky" };
+  assert.equal(remoteTagChoiceLabel(manual), "#青空");
+  assert.equal(remoteTagChoiceQuery(manual), "青空");
+  assert.equal(remoteTagChoiceLabel(automatic), "#青空 [AI]");
+  assert.equal(remoteTagChoiceQuery(automatic), "blue_sky");
+  assert.deepEqual(filterRemoteTags([manual, automatic], "blue"), [automatic]);
+  assert.deepEqual(filterRemoteTags([manual, automatic], "青空"), [manual, automatic]);
+  assert.deepEqual(parseRoute(tagItemsHash(remoteTagChoiceQuery(automatic), "image")), {
+    kind: "tag", tagKind: "image", tag: "blue_sky",
+  });
+  assert.equal(remoteTagChoiceQuery({ ...manual, source: "manual", query: null }), "青空");
 });
 
 test("legacy image telemetry resolves rejection and folder route without entryIndex", () => {
@@ -4974,7 +4991,7 @@ test("reading progress retains requested raw scope when the visible ZIP level co
     if (url.pathname === "/api/write") {
       const body = JSON.parse(init.body);
       if (body.kind === "record_reading_progress") {
-        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "75",
+        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "76",
           "a collapsed-root progress POST attests the raw-context contract");
         const paths = url.searchParams.getAll("path");
         const expandAddress = ({ path_query_index, ...address }) => {

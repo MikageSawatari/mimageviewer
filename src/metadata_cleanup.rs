@@ -852,8 +852,22 @@ where
         .candidates
         .iter()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
-        .any(|descriptor| descriptor.file == "tags.db")
+        .any(|descriptor| {
+            descriptor
+                .tag_write_epoch()
+                .is_some_and(|epoch| std::ptr::eq(epoch, &crate::tags_db::TAG_WRITES))
+        })
         .then(|| crate::tags_db::TAG_WRITES.begin());
+    let auto_tag_write = scan
+        .candidates
+        .iter()
+        .filter_map(|candidate| STORES.get(candidate.descriptor_index))
+        .any(|descriptor| {
+            descriptor
+                .tag_write_epoch()
+                .is_some_and(|epoch| std::ptr::eq(epoch, &crate::auto_tags::AUTO_TAG_WRITES))
+        })
+        .then(|| crate::auto_tags::AUTO_TAG_WRITES.begin());
     for index in 0..STORES.len() {
         if !STORES[index].orphan_cleanup {
             continue;
@@ -895,6 +909,7 @@ where
     report.protected_after_scan = counts_to_vec(protected);
     drop(rating_write);
     drop(tag_write);
+    drop(auto_tag_write);
     drop(page_edit_write);
     report
 }
@@ -955,7 +970,7 @@ fn delete_descriptor<F>(
     }
     let _rating_write =
         (descriptor.file == "rating.db").then(|| crate::rating_db::RATING_WRITES.begin());
-    let _tag_write = (descriptor.file == "tags.db").then(|| crate::tags_db::TAG_WRITES.begin());
+    let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
     let _page_edit_write = matches!(
         descriptor.file,
         "adjustment.db"
@@ -1211,6 +1226,63 @@ mod tests {
             .iter()
             .position(|descriptor| descriptor.file == file && descriptor.table == table)
             .unwrap()
+    }
+
+    #[test]
+    fn auto_tag_only_cleanup_preserves_hand_tag_epoch_and_manual_cleanup_invalidates_it() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        let missing = temp.path().join("missing.jpg");
+        let key = crate::tags_db::item_key_for_path(&missing);
+        db.connection()
+            .execute(
+                "INSERT INTO auto_tag_hidden VALUES (?1, 'hidden', 1)",
+                [&key],
+            )
+            .unwrap();
+        let scan = |table| ScanReport {
+            candidates: vec![CleanupCandidate {
+                descriptor_index: descriptor_index("tags.db", table),
+                key: key.clone(),
+                physical_path: missing.clone(),
+                rows: 1,
+                store: "tags.db".into(),
+            }],
+            ..ScanReport::default()
+        };
+        let hand_before = crate::tags_db::TAG_WRITES.sample();
+        let auto_before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let report = run_delete_with_hook(
+            temp.path(),
+            &temp.path().join("books"),
+            &scan("auto_tag_hidden"),
+            &AtomicBool::new(false),
+            &progress(PHASE_DELETING),
+            || {
+                assert!(crate::tags_db::TAG_WRITES.accepts(hand_before));
+                assert!(crate::auto_tags::AUTO_TAG_WRITES.sample().active_writers > 0);
+            },
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        assert_eq!(crate::tags_db::TAG_WRITES.sample(), hand_before);
+        assert!(!crate::auto_tags::AUTO_TAG_WRITES.accepts(auto_before));
+        db.set_item_tags(&key, ["manual"], crate::tags_db::source::EDIT)
+            .unwrap();
+        let hand_before = crate::tags_db::TAG_WRITES.sample();
+        let auto_before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let report = run_delete_at(
+            temp.path(),
+            &temp.path().join("books"),
+            &scan("item_tags"),
+            &AtomicBool::new(false),
+            &progress(PHASE_DELETING),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        assert!(!crate::tags_db::TAG_WRITES.accepts(hand_before));
+        assert_eq!(crate::auto_tags::AUTO_TAG_WRITES.sample(), auto_before);
     }
 
     fn create_table(data_dir: &Path, descriptor: &StoreDescriptor) -> rusqlite::Connection {

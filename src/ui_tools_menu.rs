@@ -10,6 +10,7 @@ pub(crate) struct ToolsMenuState<'a> {
     pub combine_disabled_reason: Option<&'a str>,
     pub combine_reopen_disabled_reason: Option<&'a str>,
     pub caption_disabled_reason: Option<&'a str>,
+    pub auto_tag_disabled_reason: Option<&'a str>,
     pub caption_progress_available: bool,
     pub transcript_disabled_reason: Option<&'a str>,
     pub transcript_progress_available: bool,
@@ -22,6 +23,7 @@ fn group(command: MenuCommandId) -> Option<u8> {
         ConvertToZip | ToolsCombineImages | ToolsCombineReopen => Some(0),
         ToolsCreateAiCaptions
         | ToolsShowCaptionProgress
+        | ToolsCreateAutoTags
         | ToolsCreateTranscripts
         | ToolsShowTranscriptProgress => Some(1),
         VideoRegisterUpscale | VideoDeleteUpscale | VideoShowUpscaleTasks => Some(2),
@@ -52,6 +54,7 @@ pub(crate) fn draw(
             MenuCommandId::ToolsCombineImages => state.combine_disabled_reason,
             MenuCommandId::ToolsCombineReopen => state.combine_reopen_disabled_reason,
             MenuCommandId::ToolsCreateAiCaptions => state.caption_disabled_reason,
+            MenuCommandId::ToolsCreateAutoTags => state.auto_tag_disabled_reason,
             MenuCommandId::ToolsShowCaptionProgress => {
                 (!state.caption_progress_available).then_some("作成中の AI 説明文はありません")
             }
@@ -99,6 +102,7 @@ mod tests {
                     convert_enabled: false,
                     combine_reopen_disabled_reason: reason,
                     combine_disabled_reason: reason,
+                    auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
                     caption_progress_available: false,
                     transcript_disabled_reason: None,
@@ -126,6 +130,7 @@ mod tests {
                     combine_disabled_reason: reopen.then_some("結合できる対象がありません"),
                     combine_reopen_disabled_reason: (!reopen)
                         .then_some("この画像には結合の構成がありません"),
+                    auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
                     caption_progress_available: false,
                     transcript_disabled_reason: None,
@@ -173,6 +178,7 @@ mod tests {
                 ToolsCombineReopen,
                 ToolsCreateAiCaptions,
                 ToolsShowCaptionProgress,
+                ToolsCreateAutoTags,
                 ToolsCreateTranscripts,
                 ToolsShowTranscriptProgress,
                 VideoRegisterUpscale,
@@ -186,6 +192,7 @@ mod tests {
                 Some(0),
                 Some(0),
                 Some(0),
+                Some(1),
                 Some(1),
                 Some(1),
                 Some(1),
@@ -247,6 +254,7 @@ mod tests {
                     combine_reopen_disabled_reason: None,
                     combine_disabled_reason: None,
                     convert_enabled: convert,
+                    auto_tag_disabled_reason: None,
                     caption_disabled_reason: (!caption)
                         .then_some(crate::context_menu_model::CAPTION_NO_TARGET_REASON),
                     caption_progress_available: progress,
@@ -264,7 +272,9 @@ mod tests {
                 let row = harness.get_by_label(&label);
                 let enabled = match command {
                     MenuCommandId::ConvertToZip => convert,
-                    MenuCommandId::ToolsCombineImages | MenuCommandId::ToolsCombineReopen => true,
+                    MenuCommandId::ToolsCombineImages
+                    | MenuCommandId::ToolsCombineReopen
+                    | MenuCommandId::ToolsCreateAutoTags => true,
                     MenuCommandId::ToolsCreateAiCaptions
                     | MenuCommandId::ToolsCreateTranscripts => caption,
                     MenuCommandId::ToolsShowCaptionProgress
@@ -299,6 +309,7 @@ mod tests {
                     combine_reopen_disabled_reason: None,
                     combine_disabled_reason: None,
                     convert_enabled: false,
+                    auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
                     caption_progress_available: true,
                     transcript_disabled_reason: None,
@@ -319,6 +330,35 @@ mod tests {
     }
 
     #[test]
+    fn tools_menu_auto_tag_admission_is_independent_of_caption_and_transcript() {
+        for enabled in [false, true] {
+            let mut harness = harness(
+                ToolsMenuState {
+                    combine_reopen_disabled_reason: None,
+                    combine_disabled_reason: None,
+                    convert_enabled: false,
+                    auto_tag_disabled_reason: (!enabled).then_some("AI のタグを処理中です"),
+                    caption_disabled_reason: enabled.then_some("説明文の対象なし"),
+                    caption_progress_available: !enabled,
+                    transcript_disabled_reason: enabled.then_some("文字起こしの対象なし"),
+                    transcript_progress_available: !enabled,
+                    video_selected: false,
+                },
+                true,
+            );
+            harness.run_steps(4);
+            let keymap = Keymap::from_settings(&KeymapSettings::default());
+            assert_eq!(
+                harness
+                    .get_by_label(&keymap.menu_command_label(MenuCommandId::ToolsCreateAutoTags))
+                    .accesskit_node()
+                    .is_disabled(),
+                !enabled
+            );
+        }
+    }
+
+    #[test]
     fn tools_menu_transcript_and_caption_availability_are_independent() {
         for transcript in [false, true] {
             let mut harness = harness(
@@ -326,6 +366,7 @@ mod tests {
                     combine_reopen_disabled_reason: None,
                     combine_disabled_reason: None,
                     convert_enabled: false,
+                    auto_tag_disabled_reason: None,
                     caption_disabled_reason: transcript.then_some("説明文の対象なし"),
                     caption_progress_available: !transcript,
                     transcript_disabled_reason: (!transcript).then_some("文字起こしの対象なし"),

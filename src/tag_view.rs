@@ -47,14 +47,6 @@ impl TagViewSort {
         // 従来のパス順も、カテゴリで再配置しない固定順。
         false
     }
-
-    fn query_order(self) -> crate::tags_db::TagViewQueryOrder {
-        match self {
-            Self::PathOrder => crate::tags_db::TagViewQueryOrder::Path,
-            Self::AppliedAtDesc => crate::tags_db::TagViewQueryOrder::AppliedAtDesc,
-            Self::AppliedAtAsc => crate::tags_db::TagViewQueryOrder::AppliedAtAsc,
-        }
-    }
 }
 
 /// PC and Remote inspect the same bounded candidate set when policy projection can remove
@@ -165,6 +157,29 @@ pub(crate) fn tag_view_menu_sections(
     (pinned, recent, popular)
 }
 
+/// Separate automatic section; query keys always remain English model terms.
+pub(crate) fn auto_tag_menu_choices(
+    summaries: &[crate::auto_tags::AutoTagCount],
+    context: Option<&crate::auto_tags::AutoTagReadContext>,
+    mode: crate::settings::AutoTagNameMode,
+) -> Vec<TagViewMenuChoice> {
+    summaries
+        .iter()
+        .map(|summary| TagViewMenuChoice {
+            name: context
+                .map(|context| {
+                    context
+                        .dictionary
+                        .display_name(&summary.tag, mode)
+                        .into_owned()
+                })
+                .unwrap_or_else(|| summary.tag.clone()),
+            tag_key: summary.tag.clone(),
+            count: summary.count,
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TagViewKindFilter {
     #[default]
@@ -235,6 +250,7 @@ pub(crate) struct TagViewState {
     // 件数表示の正本で、ナビは通常グリッドの items を直接使う (write-only の
     // Vec<PathBuf> clone を 10k 件分払っていた dead state を v1.4.0 レビューで削除)。
     pub summaries: Vec<TagSummary>,
+    pub auto_summaries: Vec<crate::auto_tags::AutoTagCount>,
     pub result_count: usize,
     pub truncated: bool,
     pub reject_message: Option<String>,
@@ -282,6 +298,7 @@ pub(crate) struct TagViewResult {
     pub query: String,
     pub kind_filter: TagViewKindFilter,
     pub summaries: Vec<TagSummary>,
+    pub auto_summaries: Vec<crate::auto_tags::AutoTagCount>,
     pub entries: Vec<TagViewEntry>,
     pub truncated: bool,
     pub(crate) video_thumb_overrides: std::collections::HashMap<String, PathBuf>,
@@ -293,6 +310,7 @@ pub(crate) struct PreparedTagViewResult {
     pub(crate) query: String,
     pub(crate) kind_filter: TagViewKindFilter,
     pub(crate) summaries: Vec<TagSummary>,
+    pub(crate) auto_summaries: Vec<crate::auto_tags::AutoTagCount>,
     pub(crate) truncated: bool,
     pub(crate) video_thumb_overrides: HashMap<String, PathBuf>,
     pub(crate) applied_times: HashMap<String, i64>,
@@ -345,6 +363,7 @@ impl PreparedTagViewResult {
             query: result.query,
             kind_filter: result.kind_filter,
             summaries: result.summaries,
+            auto_summaries: result.auto_summaries,
             truncated: result.truncated,
             video_thumb_overrides: result.video_thumb_overrides,
             applied_times,
@@ -386,6 +405,7 @@ pub(crate) fn spawn_tag_view_search(
     query: String,
     kind_filter: TagViewKindFilter,
     settings: crate::settings::Settings,
+    auto_context: Option<Arc<crate::auto_tags::AutoTagReadContext>>,
 ) -> TagViewPending {
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_worker = Arc::clone(&cancel);
@@ -400,6 +420,7 @@ pub(crate) fn spawn_tag_view_search(
                 settings.tag_view_sort,
                 &settings.file_type_visibility,
                 &cancel_worker,
+                auto_context.as_deref(),
             )
             .and_then(|mut result| {
                 let media_paths = result
@@ -454,6 +475,7 @@ fn run_tag_view_search(
         TagViewSort::PathOrder,
         &crate::file_type_visibility::FileTypeVisibility::default(),
         cancel,
+        None,
     )
 }
 
@@ -464,17 +486,26 @@ fn run_tag_view_search_with_visibility(
     sort: TagViewSort,
     visibility: &crate::file_type_visibility::FileTypeVisibility,
     cancel: &AtomicBool,
+    auto_context: Option<&crate::auto_tags::AutoTagReadContext>,
 ) -> Result<TagViewResult, String> {
     let db_path = data_dir.join("tags.db");
     let db = crate::tags_db::TagsDb::open_at(&db_path)
         .map_err(|e| format!("タグDBを開けません: {e}"))?;
     let summaries = db.tag_summaries();
+    let auto_summaries = auto_context
+        .map(|context| {
+            crate::auto_tags::popular_tag_counts(db.connection(), context, TAG_VIEW_POPULAR_LIMIT)
+        })
+        .transpose()
+        .map_err(|error| format!("AI タグを読めません: {error}"))?
+        .unwrap_or_default();
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(TagViewResult {
             query: query.to_string(),
             kind_filter,
             summaries,
+            auto_summaries,
             entries: Vec::new(),
             truncated: false,
             video_thumb_overrides: Default::default(),
@@ -483,7 +514,8 @@ fn run_tag_view_search_with_visibility(
 
     let scan_limit =
         key_scan_limit_for_projection(kind_filter == TagViewKindFilter::All, visibility);
-    let matches = select_tag_view_matches(&db, trimmed, sort, scan_limit + 1);
+    let matches =
+        select_tag_view_matches_with_context(&db, trimmed, sort, scan_limit + 1, auto_context);
     let scan_truncated = matches.len() > scan_limit;
     let mut truncated = false;
     let mut entries = Vec::with_capacity(matches.len().min(TAG_VIEW_RESULT_LIMIT));
@@ -494,6 +526,7 @@ fn run_tag_view_search_with_visibility(
                 query: query.to_string(),
                 kind_filter,
                 summaries,
+                auto_summaries,
                 entries,
                 truncated,
                 video_thumb_overrides: Default::default(),
@@ -539,47 +572,166 @@ fn run_tag_view_search_with_visibility(
         query: query.to_string(),
         kind_filter,
         summaries,
+        auto_summaries,
         entries,
         truncated,
         video_thumb_overrides: Default::default(),
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TagViewSelection {
+    pub item_key: String,
+    pub applied_at: i64,
+    pub matched_manual: bool,
+    pub matched_auto: bool,
+}
+
+#[cfg(test)]
 fn select_tag_view_matches(
     db: &crate::tags_db::TagsDb,
     query: &str,
     sort: TagViewSort,
     limit: usize,
-) -> Vec<crate::tags_db::TagViewMatch> {
-    let terms = parse_tag_view_query_terms(query);
-    let order = sort.query_order();
-    let exact = db.tag_view_matches_exact(query, order, limit);
-    if terms.len() > 1 && exact.is_empty() {
-        db.tag_view_matches_terms_and(&terms, order, limit)
-    } else if exact.is_empty() {
-        db.tag_view_matches_prefix(query, order, limit)
-    } else {
-        exact
-    }
+) -> Vec<TagViewSelection> {
+    select_tag_view_matches_with_context(db, query, sort, limit, None)
 }
 
-/// 本体タグビューとリモート閲覧で共有する item_key 選択規則の正本。
-///
-/// 完全一致を優先し、複数語かつ完全一致なしなら語の AND、最後に接頭辞へ進む。
+/// One shared matching decision, then per-term layer union and cross-term AND.
+/// Both layers are read within one DB snapshot and LIMIT is applied only last.
+pub(crate) fn select_tag_view_matches_with_context(
+    db: &crate::tags_db::TagsDb,
+    query: &str,
+    sort: TagViewSort,
+    limit: usize,
+    context: Option<&crate::auto_tags::AutoTagReadContext>,
+) -> Vec<TagViewSelection> {
+    use crate::auto_tags::TermMatchKind::{Exact, Prefix};
+    if limit == 0 || crate::tags_db::normalize_tag_key(query).is_empty() {
+        return Vec::new();
+    }
+    let result = crate::auto_tags::read_snapshot(db.connection(), |_| {
+        let terms = parse_tag_view_query_terms(query);
+        let mut requests = vec![(query.to_owned(), Exact)];
+        for term in &terms {
+            requests.push((term.clone(), Exact));
+            requests.push((term.clone(), Prefix));
+        }
+        // Single-term fallback also uses the whole normalized query, just as the
+        // previous manual-only selection did (including leading #).
+        requests.push((query.to_owned(), Prefix));
+        let automatic = if let Some(context) = context {
+            crate::auto_tags::match_terms_with_kinds(db.connection(), &requests, context)?
+        } else {
+            Vec::new()
+        };
+        let auto_at = |index: usize| {
+            automatic
+                .get(index)
+                .map(|row| row.items.as_slice())
+                .unwrap_or(&[])
+        };
+        let all = i64::MAX as usize;
+        let order = crate::tags_db::TagViewQueryOrder::AppliedAtDesc;
+        let manual_exact = db.tag_view_matches_exact(query, order, all);
+        let whole_exact = !manual_exact.is_empty() || !auto_at(0).is_empty();
+        let selections = if whole_exact {
+            vec![(manual_exact, 0)]
+        } else if terms.len() > 1 {
+            terms
+                .iter()
+                .enumerate()
+                .map(|(i, term)| {
+                    let exact_index = 1 + i * 2;
+                    let manual_exact = db.tag_view_matches_exact(term, order, all);
+                    if !manual_exact.is_empty() || !auto_at(exact_index).is_empty() {
+                        (manual_exact, exact_index)
+                    } else {
+                        (
+                            db.tag_view_matches_prefix(term, order, all),
+                            exact_index + 1,
+                        )
+                    }
+                })
+                .collect()
+        } else {
+            vec![(
+                db.tag_view_matches_prefix(query, order, all),
+                requests.len() - 1,
+            )]
+        };
+        let mut combined: Option<HashMap<String, TagViewSelection>> = None;
+        for (manual, auto_index) in selections {
+            let mut union = HashMap::new();
+            for row in manual {
+                union.insert(
+                    row.item_key.clone(),
+                    TagViewSelection {
+                        item_key: row.item_key,
+                        applied_at: row.applied_at,
+                        matched_manual: true,
+                        matched_auto: false,
+                    },
+                );
+            }
+            for row in auto_at(auto_index) {
+                let item = union
+                    .entry(row.item_key.clone())
+                    .or_insert(TagViewSelection {
+                        item_key: row.item_key.clone(),
+                        applied_at: row.created_at,
+                        matched_manual: false,
+                        matched_auto: false,
+                    });
+                item.applied_at = item.applied_at.max(row.created_at);
+                item.matched_auto = true;
+            }
+            if let Some(previous) = &mut combined {
+                previous.retain(|key, item| {
+                    let Some(next) = union.get(key) else {
+                        return false;
+                    };
+                    item.applied_at = item.applied_at.max(next.applied_at);
+                    item.matched_manual |= next.matched_manual;
+                    item.matched_auto |= next.matched_auto;
+                    true
+                });
+            } else {
+                combined = Some(union);
+            }
+        }
+        let mut rows = combined
+            .unwrap_or_default()
+            .into_values()
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| {
+            let time = match sort {
+                TagViewSort::PathOrder => std::cmp::Ordering::Equal,
+                TagViewSort::AppliedAtDesc => b.applied_at.cmp(&a.applied_at),
+                TagViewSort::AppliedAtAsc => a.applied_at.cmp(&b.applied_at),
+            };
+            time.then_with(|| a.item_key.cmp(&b.item_key))
+        });
+        rows.truncate(limit);
+        Ok(rows)
+    });
+    result.unwrap_or_else(|error| {
+        crate::logger::log(format!("tag view query failed: {error}"));
+        Vec::new()
+    })
+}
+
+/// PC, human Remote and permission-scoped MCP share this selector.
 pub(crate) fn select_tag_view_item_keys(
     db: &crate::tags_db::TagsDb,
     query: &str,
     limit: usize,
+    context: Option<&crate::auto_tags::AutoTagReadContext>,
 ) -> Vec<String> {
-    let terms = parse_tag_view_query_terms(query);
-    let exact_keys = db.item_keys_by_tag_exact(query, limit);
-    if terms.len() > 1 && exact_keys.is_empty() {
-        db.item_keys_by_tag_terms_and(&terms, limit)
-    } else if exact_keys.is_empty() {
-        db.item_keys_by_tag_prefix(query, limit)
-    } else {
-        exact_keys
-    }
+    select_tag_view_matches_with_context(db, query, TagViewSort::PathOrder, limit, context)
+        .into_iter()
+        .map(|row| row.item_key)
+        .collect()
 }
 
 fn parse_tag_view_query_terms(query: &str) -> Vec<String> {
@@ -713,6 +865,192 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
 
+    fn automatic_context() -> crate::auto_tags::AutoTagReadContext {
+        let dictionary = crate::tag_dictionary::TagDictionary::from_json(
+            r#"{"format":1,"vocab":"test@1","entries":{"blue_sky":{"cat":"general","ja":"青空"}}}"#
+                .as_bytes(),
+            None,
+            0,
+        )
+        .unwrap();
+        crate::auto_tags::AutoTagReadContext::new(Default::default(), Arc::new(dictionary))
+    }
+
+    fn insert_automatic(db: &crate::tags_db::TagsDb, key: &str, tags: &[&str], time: i64) {
+        db.connection()
+            .execute(
+                "INSERT INTO auto_tag_items (item_key,run_id,model_id,vocab_version,score_floor,
+             rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
+             VALUES (?1,1,'test','test@1',0.2,1,0,0,0,?2)",
+                rusqlite::params![key, time],
+            )
+            .unwrap();
+        for tag in tags {
+            db.connection().execute(
+                "INSERT INTO auto_item_tags (item_key,tag,category,score) VALUES (?1,?2,'general',0.9)",
+                rusqlite::params![key,tag],
+            ).unwrap();
+        }
+    }
+
+    #[test]
+    fn auto_tag_view_cross_layer_and_uses_matching_max_time_and_both_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        db.set_item_tags("a", ["旅行", "unrelated"], "test")
+            .unwrap();
+        db.set_item_tags("b", ["旅行"], "test").unwrap();
+        db.connection()
+            .execute(
+                "UPDATE item_tags SET applied_at=10 WHERE item_key='a' AND tag_key!='unrelated'",
+                [],
+            )
+            .unwrap();
+        db.connection()
+            .execute(
+                "UPDATE item_tags SET applied_at=999 WHERE tag_key='unrelated'",
+                [],
+            )
+            .unwrap();
+        db.connection()
+            .execute("UPDATE item_tags SET applied_at=20 WHERE item_key='b'", [])
+            .unwrap();
+        insert_automatic(&db, "a", &["blue_sky"], 30);
+        insert_automatic(&db, "b", &["blue_sky"], 5);
+        insert_automatic(&db, "auto-only", &["blue_sky"], 100);
+        let context = automatic_context();
+        for query in ["旅行 blue_sky", "旅行 青空"] {
+            let selected = select_tag_view_matches_with_context(
+                &db,
+                query,
+                TagViewSort::AppliedAtDesc,
+                1,
+                Some(&context),
+            );
+            assert_eq!(
+                selected,
+                [TagViewSelection {
+                    item_key: "a".into(),
+                    applied_at: 30,
+                    matched_manual: true,
+                    matched_auto: true,
+                }]
+            );
+        }
+        assert_eq!(
+            select_tag_view_item_keys(&db, "青空", 10, Some(&context)),
+            ["a", "auto-only", "b"]
+        );
+        assert!(
+            select_tag_view_item_keys(&db, "旅行 blue_sky", 10, Some(&context.for_mcp(false)))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn auto_tag_view_chooses_exact_once_across_both_layers_without_and_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        db.set_item_tags("manual-cat", ["cat"], "test").unwrap();
+        db.set_item_tags("manual-prefix", ["dogwood"], "test")
+            .unwrap();
+        insert_automatic(&db, "automatic-prefix", &["cat_ears", "dog"], 10);
+        insert_automatic(&db, "automatic-dog", &["dog"], 10);
+        let context = automatic_context();
+        assert_eq!(
+            select_tag_view_item_keys(&db, "cat", 10, Some(&context)),
+            ["manual-cat"]
+        );
+        assert_eq!(
+            select_tag_view_item_keys(&db, "dog", 10, Some(&context)),
+            ["automatic-dog", "automatic-prefix"]
+        );
+        assert!(select_tag_view_item_keys(&db, "cat dog", 10, Some(&context)).is_empty());
+        // Exact whole-query names take precedence over all term-wise matches.
+        // The normal write API rejects whitespace. Seed a legacy stored name
+        // directly so this actually exercises the whole-query exact branch.
+        db.connection().execute(
+            "INSERT INTO item_tags (item_key,tag,tag_key,applied_at) VALUES ('whole','cat dog',?1,20)",
+            [crate::tags_db::normalize_tag_key("cat dog")],
+        ).unwrap();
+        assert_eq!(
+            select_tag_view_item_keys(&db, "cat dog", 10, Some(&context)),
+            ["whole"]
+        );
+        insert_automatic(&db, "auto-whole", &["cat dog"], 11);
+        assert_eq!(
+            select_tag_view_item_keys(&db, "cat dog", 10, Some(&context)),
+            ["auto-whole", "whole"]
+        );
+    }
+
+    #[test]
+    fn auto_tag_view_deduplicates_and_limits_after_time_merge() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        for (key, time) in [("a", 10), ("b", 80)] {
+            db.set_item_tags(key, ["cat"], "test").unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE item_tags SET applied_at=?2 WHERE item_key=?1",
+                    rusqlite::params![key, time],
+                )
+                .unwrap();
+        }
+        insert_automatic(&db, "a", &["cat"], 100);
+        insert_automatic(&db, "c", &["cat"], 90);
+        let rows = select_tag_view_matches_with_context(
+            &db,
+            "cat",
+            TagViewSort::AppliedAtDesc,
+            2,
+            Some(&automatic_context()),
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.item_key.as_str(), row.applied_at))
+                .collect::<Vec<_>>(),
+            [("a", 100), ("c", 90)]
+        );
+        assert!(rows[0].matched_manual && rows[0].matched_auto);
+        assert!(!rows[1].matched_manual && rows[1].matched_auto);
+    }
+
+    #[test]
+    fn auto_tag_view_worker_prepares_popular_automatic_menu_without_manual_tags() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        insert_automatic(&db, "item", &["blue_sky"], 10);
+        drop(db);
+        let context = automatic_context();
+        let pending = spawn_tag_view_search(
+            temp.path().into(),
+            String::new(),
+            TagViewKindFilter::All,
+            Default::default(),
+            Some(Arc::new(context.clone())),
+        );
+        let result = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(result.summaries.is_empty());
+        let choices = auto_tag_menu_choices(
+            &result.auto_summaries,
+            Some(&context),
+            crate::settings::AutoTagNameMode::Japanese,
+        );
+        assert_eq!(
+            choices,
+            [TagViewMenuChoice {
+                name: "青空".into(),
+                tag_key: "blue_sky".into(),
+                count: 1
+            }]
+        );
+    }
+
     #[test]
     fn file_type_projection_keeps_structural_directories_and_tag_data() {
         use crate::file_type_visibility::{FileTypeCategory, FileTypeVisibility};
@@ -743,6 +1081,7 @@ mod tests {
             TagViewSort::PathOrder,
             &visibility,
             &AtomicBool::new(false),
+            None,
         )
         .unwrap();
         assert_eq!(result.entries.len(), 2);
@@ -915,7 +1254,7 @@ mod tests {
             db.set_item_tags(item, tags, "test").unwrap();
         }
         for query in ["#cat", "#cat #dog", "#cat #do", "#ca", "#missing"] {
-            let remote_keys = select_tag_view_item_keys(&db, query, 20);
+            let remote_keys = select_tag_view_item_keys(&db, query, 20, None);
             let path_keys = select_tag_view_matches(&db, query, TagViewSort::PathOrder, 20)
                 .into_iter()
                 .map(|row| row.item_key)
@@ -929,9 +1268,9 @@ mod tests {
                 time_keys.sort();
                 assert_eq!(time_keys, remote_keys, "{query}");
             }
-            assert_eq!(select_tag_view_item_keys(&db, query, 20), remote_keys);
+            assert_eq!(select_tag_view_item_keys(&db, query, 20, None), remote_keys);
         }
-        assert_eq!(select_tag_view_item_keys(&db, "#cat", 1), ["a"]);
+        assert_eq!(select_tag_view_item_keys(&db, "#cat", 1, None), ["a"]);
     }
 
     #[test]
@@ -991,6 +1330,7 @@ mod tests {
                 sort,
                 &visibility,
                 &AtomicBool::new(false),
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -1064,7 +1404,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            select_tag_view_item_keys(&db, "#cat", 20),
+            select_tag_view_item_keys(&db, "#cat", 20, None),
             vec![
                 "and".to_owned(),
                 "and-prefix".to_owned(),
@@ -1072,15 +1412,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            select_tag_view_item_keys(&db, "#cat #dog", 20),
+            select_tag_view_item_keys(&db, "#cat #dog", 20, None),
             vec!["and".to_owned()]
         );
         assert_eq!(
-            select_tag_view_item_keys(&db, "#cat #do", 20),
+            select_tag_view_item_keys(&db, "#cat #do", 20, None),
             vec!["and".to_owned(), "and-prefix".to_owned()]
         );
         assert_eq!(
-            select_tag_view_item_keys(&db, "#catn", 20),
+            select_tag_view_item_keys(&db, "#catn", 20, None),
             vec!["prefix".to_owned()]
         );
     }
@@ -1250,6 +1590,7 @@ mod tests {
             " \t".into(),
             TagViewKindFilter::All,
             settings.clone(),
+            None,
         );
         let result = pending
             .rx
@@ -1310,6 +1651,7 @@ mod tests {
                 "#music".into(),
                 TagViewKindFilter::All,
                 settings,
+                None,
             );
             let result = pending
                 .rx

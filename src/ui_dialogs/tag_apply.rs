@@ -35,6 +35,7 @@ impl App {
     pub(crate) fn invalidate_tag_apply_suggestions(&mut self) {
         self.tag_apply_suggestion_key = None;
         self.tag_apply_suggestions.clear();
+        self.auto_tag_suggestions.invalidate();
         self.tag_choice_catalog_cache = None;
         // 動画 native overlay 用の変換済みタグ Arc キャッシュも同時に落とす
         // (タグ件数 / last_applied_at / ピン状態が変わるため)。
@@ -101,6 +102,7 @@ impl App {
         let mut open = true;
         let mut close = false;
         let mut add_tag: Option<String> = None;
+        let mut add_auto_tag: Option<String> = None;
         let mut remove_tag: Option<String> = None;
         let enter_pressed = self.dialog_enter_pressed(ctx);
         let escape_pressed = self.dialog_escape_pressed(ctx);
@@ -207,6 +209,8 @@ impl App {
 
                 ui.add_space(10.0);
                 let suggestions = self.cached_tag_apply_suggestions(&normalized_input);
+                let auto_suggestions =
+                    self.cached_auto_tag_apply_suggestions(ctx, &normalized_input);
                 let pinned_choices: Vec<_> = suggestions
                     .iter()
                     .filter(|choice| choice.pinned)
@@ -262,8 +266,9 @@ impl App {
                                     &mut remove_tag,
                                 );
                             });
+                            draw_auto_tag_choices(ui, &auto_suggestions, &mut add_auto_tag);
                         });
-                } else if suggestions.is_empty() {
+                } else if suggestions.is_empty() && auto_suggestions.is_empty() {
                     ui.label(egui::RichText::new("（候補なし）").weak());
                 } else {
                     egui::ScrollArea::vertical()
@@ -283,6 +288,7 @@ impl App {
                                 &mut add_tag,
                                 &mut remove_tag,
                             );
+                            draw_auto_tag_choices(ui, &auto_suggestions, &mut add_auto_tag);
                         });
                 }
 
@@ -305,6 +311,11 @@ impl App {
             self.tag_apply_input.clear();
             self.invalidate_tag_apply_suggestions();
         }
+        if let Some(name) = add_auto_tag {
+            self.request_auto_tag_add_for_selection(&name, crate::app::ActionSurface::MainWindow);
+            self.tag_apply_input.clear();
+            self.invalidate_tag_apply_suggestions();
+        }
         if let Some(name) = remove_tag {
             self.request_tag_remove_for_selection(&name, crate::app::ActionSurface::MainWindow);
             self.invalidate_tag_apply_suggestions();
@@ -314,6 +325,33 @@ impl App {
             self.tag_apply_input.clear();
             self.invalidate_tag_apply_suggestions();
         }
+    }
+
+    fn cached_auto_tag_apply_suggestions(
+        &mut self,
+        ctx: &egui::Context,
+        input: &str,
+    ) -> Vec<crate::auto_tag_suggestions::AutoTagSuggestion> {
+        let Some(context) = self.auto_tag_read_context() else {
+            return Vec::new();
+        };
+        if input.chars().count() > 64 {
+            self.auto_tag_suggestions.invalidate();
+            return Vec::new();
+        }
+        if let Err(error) = self.auto_tag_suggestions.request(
+            ctx,
+            input,
+            std::sync::Arc::new(context),
+            self.settings.auto_tag_name_mode,
+        ) {
+            crate::logger::log(format!("auto_tag suggestions: {error}"));
+            self.show_feedback_warning(format!("AI のタグ候補を読めませんでした: {error}"));
+        }
+        if let Some(error) = self.auto_tag_suggestions.poll() {
+            self.show_feedback_warning(format!("AI のタグ候補を読めませんでした: {error}"));
+        }
+        self.auto_tag_suggestions.choices().to_vec()
     }
 
     fn cached_tag_apply_suggestions(&mut self, normalized_input: &str) -> Vec<TagChoice> {
@@ -398,6 +436,35 @@ impl App {
             })
             .unwrap_or_default()
     }
+}
+
+fn draw_auto_tag_choices(
+    ui: &mut egui::Ui,
+    choices: &[crate::auto_tag_suggestions::AutoTagSuggestion],
+    add_tag: &mut Option<String>,
+) {
+    if choices.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("AI のタグ").strong());
+    ui.push_id("auto-tag-completion", |ui| {
+        for choice in choices {
+            ui.push_id(&choice.english, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("AI #{}", choice.name))
+                            .color(ui.visuals().hyperlink_color),
+                    )
+                    .on_hover_text(&choice.english);
+                    ui.weak(format!("{}件", choice.count));
+                    if ui.button("付ける").clicked() {
+                        *add_tag = Some(choice.name.clone());
+                    }
+                });
+            });
+        }
+    });
 }
 
 fn draw_tag_choice_pane(
@@ -671,4 +738,258 @@ fn tag_display_name(app: &App, tag_key: &str, fallback: &str) -> String {
         .find(|tag| tag.tag_key == tag_key)
         .map(|tag| tag.name.clone())
         .unwrap_or_else(|| crate::tags_db::strip_display_hash(fallback).to_string())
+}
+
+#[cfg(test)]
+mod auto_tag_tests {
+    use super::*;
+    use crate::auto_tag_suggestions::AutoTagSuggestion;
+    use egui_kittest::kittest::Queryable;
+
+    fn choices() -> Vec<AutoTagSuggestion> {
+        vec![AutoTagSuggestion {
+            english: "long_hair".into(),
+            name: "長い髪".into(),
+            count: 12,
+        }]
+    }
+
+    #[test]
+    fn auto_tag_completion_paints_readable_semantic_colours_on_window_in_every_theme_and_contrast()
+    {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+
+        fn flatten<'a>(shape: &'a egui::Shape, flat: &mut Vec<&'a egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, flat);
+                    }
+                }
+                _ => flat.push(shape),
+            }
+        }
+
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                        crate::ui_fonts::configure_fonts(ctx);
+                    })
+                    .with_size(egui::vec2(800.0, 600.0))
+                    .build_ui(|ui| {
+                        egui::Window::new("タグを付ける/外す")
+                            .fade_in(false)
+                            .fade_out(false)
+                            .default_pos(egui::pos2(70.0, 60.0))
+                            .show(ui.ctx(), |ui| {
+                                draw_auto_tag_choices(ui, &choices(), &mut None);
+                            });
+                    });
+                harness.run();
+                let mut shapes = Vec::new();
+                for shape in &harness.output().shapes {
+                    flatten(&shape.shape, &mut shapes);
+                }
+                let visuals = crate::os_theme::app_visuals(theme, contrast);
+                for (label, expected) in [
+                    ("AI のタグ", visuals.strong_text_color()),
+                    ("AI #長い髪", visuals.hyperlink_color),
+                    ("12件", visuals.weak_text_color()),
+                    ("付ける", visuals.widgets.inactive.text_color()),
+                ] {
+                    let (index, text) = shapes
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, shape)| match shape {
+                            egui::Shape::Text(text) if text.galley.job.text == label => {
+                                Some((index, text))
+                            }
+                            _ => None,
+                        })
+                        .expect("the completion helper must actually paint the requested text");
+                    let color = text
+                        .override_text_color
+                        .unwrap_or(text.galley.job.sections[0].format.color);
+                    let color = if color == egui::Color32::PLACEHOLDER {
+                        text.fallback_color
+                    } else {
+                        color
+                    };
+                    let center = text.pos + text.galley.rect.center().to_vec2();
+                    let background = shapes[..index]
+                        .iter()
+                        .rev()
+                        .find_map(|shape| match shape {
+                            egui::Shape::Rect(rect)
+                                if rect.rect.contains(center) && rect.fill.a() == 255 =>
+                            {
+                                Some(rect.fill)
+                            }
+                            _ => None,
+                        })
+                        .expect("the Window or button background must actually be painted");
+                    assert_eq!(color, expected, "{theme:?}/{contrast:?}: {label}");
+                    let expected_background = if label == "付ける" {
+                        visuals.widgets.inactive.weak_bg_fill
+                    } else {
+                        visuals.window_fill()
+                    };
+                    assert_eq!(background, expected_background, "{label}");
+                    assert!(crate::os_theme::contrast_ratio(color, background) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auto_tag_completion_choice_uses_shown_name_and_ordinary_manual_tag_admission() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, selected| draw_auto_tag_choices(ui, &choices(), selected),
+                None,
+            );
+        harness.get_by_label("AI #長い髪");
+        harness.get_by_label("付ける").click();
+        harness.run();
+        assert_eq!(harness.state().as_deref(), Some("長い髪"));
+        let mut env = crate::app::setup_app_for_test();
+        let path = env.tmp.path().join("image.png");
+        env.items = vec![crate::grid_item::GridItem::Image(path)];
+        env.selected = Some(0);
+        let (handle, driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+        env.tag_write_handle = Some(handle);
+        env.request_auto_tag_add_for_selection(
+            harness.state().as_deref().unwrap(),
+            crate::app::ActionSurface::MainWindow,
+        );
+        let job = driver.recv_job();
+        assert!(
+            matches!(job.kind, crate::tag_write_worker::TagJobKind::Delta { tags, add: true, .. }
+            if tags.iter().any(|name| crate::tags_db::normalize_tag_key(name) == "長い髪"))
+        );
+        assert!(env.pending_tag_undos.contains_key(&job.tx_id));
+    }
+
+    #[test]
+    fn auto_tag_completion_invalid_override_name_warns_without_writing_or_undo() {
+        for name in ["1950 年代ファッション".to_owned(), "長".repeat(65)] {
+            let choice = AutoTagSuggestion {
+                english: "fashion".into(),
+                name: name.clone(),
+                count: 1,
+            };
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1200.0, 600.0))
+                .build_ui_state(
+                    move |ui, selected| {
+                        draw_auto_tag_choices(ui, std::slice::from_ref(&choice), selected)
+                    },
+                    None,
+                );
+            harness.get_by_label("付ける").click();
+            harness.run();
+            assert_eq!(harness.state().as_deref(), Some(name.as_str()));
+            let mut env = crate::app::setup_app_for_test();
+            let path = env.tmp.path().join("invalid-completion.png");
+            let key = crate::tags_db::item_key_for_path(&path);
+            env.items = vec![crate::grid_item::GridItem::Image(path)];
+            env.selected = Some(0);
+            env.adjustment_dragging = true;
+            let (handle, _driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+            env.tag_write_handle = Some(handle);
+            env.request_auto_tag_add_for_selection(
+                harness.state().as_deref().unwrap(),
+                crate::app::ActionSurface::MainWindow,
+            );
+            assert!(env.adjustment_dragging);
+            assert_eq!(
+                env.tag_write_handle
+                    .as_ref()
+                    .unwrap()
+                    .total
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
+            assert!(env.pending_tag_undos.is_empty());
+            assert_eq!(env.meta_undo.undo_len(), 0);
+            assert!(!env.tags_cache.contains_key(&key));
+            assert!(
+                crate::tags_db::TagsDb::open()
+                    .unwrap()
+                    .display_tags_for_item(&key)
+                    .is_empty()
+            );
+            assert_eq!(
+                env.feedback_toasts_for_test.last().unwrap().1,
+                crate::feedback::FeedbackKind::Warning
+            );
+            let message = &env.fs_feedback_toast.as_ref().unwrap().0;
+            assert!(message.contains("手のタグに付けられなかった語 1 件"));
+            assert!(message.contains(&name.chars().take(64).collect::<String>()));
+        }
+    }
+
+    #[test]
+    fn auto_tag_completion_invalidation_retires_same_version_pending_requests() {
+        let mut env = crate::app::setup_app_for_test();
+        for notification in 0..3 {
+            let old = env.auto_tag_suggestions.pending_for_test("long", 7);
+            match notification {
+                0 => env.invalidate_tag_apply_suggestions(),
+                1 => env.on_auto_tags_changed("changed-key"),
+                _ => {
+                    let descriptor = crate::rename_key_migration::STORES
+                        .iter()
+                        .find(|store| store.table == "auto_tag_hidden")
+                        .unwrap();
+                    let mut effects = crate::rename_key_migration::StoreMutationEffects::default();
+                    effects.record_rows_changed(descriptor, 1);
+                    env.apply_auto_tag_store_effects(&effects);
+                }
+            }
+            assert!(old.send(Ok(choices())).is_err());
+            assert!(env.auto_tag_suggestions.choices().is_empty());
+        }
+    }
+
+    mod gpu_tests {
+        use super::*;
+        #[test]
+        fn auto_tag_completion_snapshots_light_and_dark() {
+            let mut results = egui_kittest::SnapshotResults::default();
+            for (name, theme) in [
+                (
+                    "auto_tag_completion_light",
+                    crate::os_theme::ResolvedTheme::Light,
+                ),
+                (
+                    "auto_tag_completion_dark",
+                    crate::os_theme::ResolvedTheme::Dark,
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(460.0, 180.0))
+                    .build_ui(move |ui| {
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        ui.label("手のタグ");
+                        ui.label("#長い髪");
+                        draw_auto_tag_choices(ui, &choices(), &mut None);
+                    });
+                harness.run();
+                harness.snapshot(name);
+                results.extend(harness.take_snapshot_results());
+            }
+            results.unwrap();
+        }
+    }
 }

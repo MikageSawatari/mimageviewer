@@ -3007,6 +3007,7 @@ pub enum MenuCommandId {
     ToolsCombineReopen,
     ToolsCreateAiCaptions,
     ToolsShowCaptionProgress,
+    ToolsCreateAutoTags,
     ToolsCreateTranscripts,
     ToolsShowTranscriptProgress,
     VideoRegisterUpscale,
@@ -3073,6 +3074,7 @@ impl MenuCommandId {
         Self::ToolsCombineReopen,
         Self::ToolsCreateAiCaptions,
         Self::ToolsShowCaptionProgress,
+        Self::ToolsCreateAutoTags,
         Self::ToolsCreateTranscripts,
         Self::ToolsShowTranscriptProgress,
         Self::VideoRegisterUpscale,
@@ -3137,6 +3139,7 @@ impl MenuCommandId {
             MenuCommandId::ToolsCombineReopen => "ToolsCombineReopen",
             MenuCommandId::ToolsCreateAiCaptions => "ToolsCreateAiCaptions",
             MenuCommandId::ToolsShowCaptionProgress => "ToolsShowCaptionProgress",
+            MenuCommandId::ToolsCreateAutoTags => "ToolsCreateAutoTags",
             MenuCommandId::ToolsCreateTranscripts => "ToolsCreateTranscripts",
             MenuCommandId::ToolsShowTranscriptProgress => "ToolsShowTranscriptProgress",
             MenuCommandId::VideoRegisterUpscale => "VideoRegisterUpscale",
@@ -3427,6 +3430,12 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         id: MenuCommandId::ToolsShowCaptionProgress,
         parent: TopMenuId::Tools,
         label: "AI 説明文の作成状況",
+        action: None,
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::ToolsCreateAutoTags,
+        parent: TopMenuId::Tools,
+        label: "AI でタグを付ける",
         action: None,
     },
     MenuCommandSpec {
@@ -10360,6 +10369,7 @@ impl Keymap {
         out.push_str("# - 1 つの Action には Action.1 / Action.2 / Action.3 で最大 3 個まで割り当てできます。\n");
         out.push_str("# - = none を指定すると、その Action を明示的に無効化できます。\n");
         out.push_str("# - 既定キーが無い Action は # Action = none と表示されます。\n");
+        out.push_str("# - 「AI でタグを付ける」(ToolsCreateAutoTags) はメニューだけの操作で、キー割り当てはありません。\n");
         out.push_str("# - 同時に有効になり得る Action へ同じキーを割り当てると起動時に警告ログを出します。\n");
         out.push_str(
             "# - Esc / 修飾なし矢印キー、サムネイル一覧の Shift+矢印範囲選択は予約扱いです。\n",
@@ -13979,6 +13989,7 @@ mod tests {
                 MenuCommandId::ToolsCombineReopen,
                 MenuCommandId::ToolsCreateAiCaptions,
                 MenuCommandId::ToolsShowCaptionProgress,
+                MenuCommandId::ToolsCreateAutoTags,
                 MenuCommandId::ToolsCreateTranscripts,
                 MenuCommandId::ToolsShowTranscriptProgress,
                 MenuCommandId::VideoRegisterUpscale,
@@ -13989,6 +14000,7 @@ mod tests {
         for id in [
             MenuCommandId::ToolsCreateAiCaptions,
             MenuCommandId::ToolsShowCaptionProgress,
+            MenuCommandId::ToolsCreateAutoTags,
             MenuCommandId::ToolsCreateTranscripts,
             MenuCommandId::ToolsShowTranscriptProgress,
         ] {

@@ -32,6 +32,7 @@ impl Entrance {
                 app.tag_view.active = true;
                 app.tag_view.saved_folder = Some(book.to_path_buf());
                 app.apply_tag_view_result(crate::tag_view::TagViewResult {
+                    auto_summaries: Vec::new(),
                     query: "#g1".into(),
                     kind_filter: crate::tag_view::TagViewKindFilter::All,
                     summaries: Vec::new(),

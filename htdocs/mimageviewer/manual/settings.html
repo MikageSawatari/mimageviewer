@@ -110,7 +110,7 @@
           <tr><td>操作カスタマイズ…</td><td>キー、右ドラッグ、リング、マウス、ゲームパッドの割り当てを編集</td></tr>
           <tr><td>設定の復元…</td><td>設定全体の復元と、操作カスタマイズの共有・比較・過去の状態からの取り込み</td></tr>
           <tr><td>リモート接続…</td><td>自宅 PC のライブラリへ別の端末から接続するための設定。<a href="remote.html">リモート閲覧</a>を参照してください</td></tr>
-          <tr><td>AI 連携…</td><td>Claude Desktop・ChatGPT (Codex) への登録、許可の範囲、縮小画像・撮影位置・AI 説明文、AI による変更を確認する窓。追加の 3 つの許可は既定でオフです。AI 説明文を許可すると、説明文・画像内の文字・検索語での検索と内容の受け取りができます。許可の設定は変更時に反映します。<a href="ai-integration.html">AI アプリとの連携</a>を参照してください</td></tr>
+          <tr><td>AI 連携…</td><td>Claude Desktop・ChatGPT (Codex) への登録、許可の範囲、縮小画像・撮影位置・AI 説明文・AI が付けたタグ・文字起こしなどを AI に見せるかの選択、AI による変更を確認する窓。情報を見せる・設定を任せる追加の許可は、どれも既定でオフです。AI 説明文を許可すると、説明文・画像内の文字・検索語での検索と内容の受け取りができます。「AI が付けたタグを AI に見せる」を許可すると、<a href="tags.html#ai-tags">AI のタグ</a>での検索と、AI のタグ・内容の区分の受け取りができます。許可の設定は変更時に反映します。<a href="ai-integration.html#permissions">AI アプリとの連携</a>を参照してください</td></tr>
           <tr><td>環境設定…</td><td>全体設定、起動と連携、表示、パフォーマンス、ライブラリ、ファイル処理、動画・音声、拡張と診断など全設定を統合したダイアログ</td></tr>
         </tbody>
       </table>
@@ -622,7 +622,7 @@
           <tr><td>コレクション:</td><td>コンボボックスで追加先を選び、「追加」でチェック済み優先・なければ現在の選択を登録、「開く」で一覧を表示します。固定した名前のボタンは左クリックで開く / 右クリックで追加します。表示形式は展開 / 折りたたみ。管理は上部の「コレクション」メニューから、手動順 / 通常ソート / シャッフルや専用並べ替え・取り込みはコレクション直下で選びます。詳しくは<a href="collections.html">コレクション</a>を参照</td></tr>
           <tr><td>比率:</td><td>サムネイル縦横比の選択</td></tr>
           <tr><td>ソート:</td><td>ソート順の選択。上部ツールバーと絞り込みバー右側にそれぞれ表示できます</td></tr>
-          <tr><td>レーティング:</td><td>★の有無や 1〜5 の評価で一覧を絞り込むフィルタ</td></tr>
+          <tr><td>レーティング:</td><td>★の有無や 1〜5 の評価で一覧を絞り込むフィルタ。★ボタンの右に、AI が推定した<a href="grid.html#content-category-filter">内容の区分</a>（未判定・全年齢・やや注意・成人向け寄り・成人向け）で絞り込む 5 つのボタンも並びます。既定はすべて表示です</td></tr>
           <tr><td>スマートフィルタ:</td><td>ファイル名・種類・拡張子・AI モデル・生成ツール・★・タグ・日付・サイズ・長さ・編集状態などの絞り込みバー。長さは動画・音声を分単位の範囲で絞り、読み込み中は長さ条件だけを保留します。バー全体を非表示にしても適用中の条件は保持されます</td></tr>
           <tr><td>ドライブ:</td><td><code>C:</code> や <code>D:</code> などのボタンで、そのドライブで最後に開いていた場所へ戻ります。並ぶのは、A/B のどちらかで一度開いたことのあるドライブです。押したときは今の A/B の記録を使い、記録が無ければドライブのルートを開きます。今いるドライブのボタンは選択された見た目になります。ボタンを右クリックすると「ルートを開く」と「一覧から外す」を選べます。「一覧から外す」は A/B 両方の記録を消します（そのドライブを開けば再び並びます）。初期状態では非表示で、ツールバーの空き領域の右クリック、または「設定」→「ツールバー」で表示します</td></tr>
           <tr><td>お気に入り:</td><td>登録済みフォルダへのクイックアクセス（左クリックでそのフォルダへ移動）。表示形式は展開 / 折りたたみ / プルダウンから選べます</td></tr>
@@ -846,6 +846,24 @@
     <p>初めての取得と作成の手順は<a href="tut-ai-caption.html#prepare">AI 説明文のチュートリアル</a>をご覧ください。</p>
     <p>環境設定の「AI 説明文」ページでは、モデルの状態と大きさ、GPU が利用条件を満たすかを確認できます。<strong>ダウンロード</strong>は確認後に GitHub Releases からモデルを取得し、<strong>フォルダを開く</strong>で保存場所を開きます。設定からのダウンロードだけでは説明文の作成は始まりません。作成方法は<a href="grid.html#ai-captions">AI 説明文を作る</a>をご覧ください。</p>
     <p><strong>削除</strong>でモデルを削除しても、保存済みの説明文・文字の書き写し・検索語は消えません。保存済みの説明文は、一覧の右クリックの<a href="grid.html#ai-captions-delete">「AI 説明文を削除」</a>で消せます。必要になったらモデルを再取得できます。作成中はモデルの取得・削除はできません。取得の中止や削除の後片付け中は、完了するまで次の取得・削除を待ちます。</p>
+
+    <h2 id="ai-tagging">AI タグ付け（環境設定 → 拡張と診断 → AI タグ付け）</h2>
+    <p>初めての取得と使い方は<a href="tut-ai-tag.html">AI タグ付けのチュートリアル</a>、付け方と探し方の仕様は<a href="tags.html#ai-tags">タグ機能の「AI でタグを付ける」</a>をご覧ください。</p>
+    <p>上部の<strong>「AI タグ付けの追加モデル」</strong>で、モデル（haruka-tagger、約 0.84 GB）の状態・ライセンス・取得元・保存先を確認できます。
+    <strong>ダウンロード</strong>は確認後に mImageViewer の GitHub Releases からモデルを取得し、<strong>フォルダを開く</strong>で保存場所を開きます。設定からのダウンロードだけではタグ付けは始まりません。
+    <strong>削除</strong>でモデルを削除しても、付けたタグと辞書は残ります。必要になったら再取得できます。タグ付けの処理中はモデルを削除できません。</p>
+    <p>モデルは <strong>haruka-tagger</strong>（作者: KaraKaraWitch、Apache License 2.0）で、土台のモデルは timm/eva02_base_patch14_448（MIT）です。元のファイルを変更せずに再配布しています。
+    ライセンス全文と通知は、モデルと一緒に取得する <code>LICENSE</code> と <code>NOTICE</code> に記載されています。「フォルダを開く」で開いた保存先で確認できます。</p>
+    <div class="table-wrap"><table><thead><tr><th>項目</th><th>説明</th><th>既定値</th></tr></thead><tbody>
+      <tr><td>一般 / キャラクター / 作品名のしきい値</td><td>区分ごとに、この確からしさ以上のタグを表示します。0.20〜0.95 で選べます</td><td>0.35</td></tr>
+      <tr><td>一般 / キャラクター / 作品名の上限</td><td>1 つの画像や本に表示する数です。確からしさの高い順に上限まで表示し、0 にするとその区分のタグを表示しません</td><td>20 / 3 / 2</td></tr>
+      <tr><td>名前の表示</td><td>「日本語名」「英語」「両方 (日本語名と、ツールチップに英語)」から選びます。日本語名がないタグは英語で表示します。手のタグとしてコピーするときも、表示中の名前を使います</td><td>両方</td></tr>
+      <tr><td>辞書を読み直す</td><td>上書きの辞書 <code>ja-overrides.json</code> をすぐに読み直して反映します。「OK」「キャンセル」とは関係なく働きます</td><td>—</td></tr>
+      <tr><td>上書きの辞書のフォルダを開く</td><td>上書きの辞書を置くフォルダ（データフォルダ内の <code>tagger\</code>）を開きます。無ければ作ります。書き方は<a href="tut-ai-tag.html#dictionary">日本語名を直す・付けないタグを決める</a>をご覧ください</td><td>—</td></tr>
+    </tbody></table></div>
+    <p>しきい値・上限・名前の表示は、タグの表示・検索・絞り込みのすべてに使います。タグ付けのときに確からしさの低めのタグまで保存しているので、変えてもタグを付け直す必要はありません。
+    「OK」でこれらを変えたときと、辞書を読み直したときは、開いているタグビューを閉じ、一覧を読み直します。タグビューは必要なら開き直してください。
+    内容の区分のボタン（ツールバーの「★:」の右）は、この画面ではなくツールバーで操作し、既定はすべて表示です。</p>
 
     <h2 id="operation-script">操作のスクリプト（環境設定 → 拡張と診断 → 操作のスクリプト）</h2>
     <p>画面の状態を使った操作の組み合わせを、キーやリングから呼び出したり、本を開いたときなどに自動で実行したりできます。
@@ -1797,6 +1815,9 @@
           <tr><td>AI 説明文</td><td><code>%APPDATA%\mimageviewer\ai_caption.db</code></td><td>画像・本単位。説明文・画像内の文字・検索語を保存</td></tr>
           <tr><td>AI 説明文のモデル</td><td><code>%APPDATA%\mimageviewer\addons\vlm\</code></td><td>環境設定の「AI 説明文」から取得・削除</td></tr>
           <tr><td>3D 写真の追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\depth\</code></td><td>環境設定の「3D 写真の追加モデル」から取得・削除。ポータブル版は <code>data\addons\depth\</code></td></tr>
+          <tr><td>タグ DB と世代バックアップ</td><td><code>%APPDATA%\mimageviewer\tags.db</code>、<code>tags.db.bak1</code> 〜 <code>tags.db.bak10</code></td><td>手で付けたタグと、AI が付けたタグ（確からしさ・内容の区分・タグ付けの記録・外した AI のタグ）を別の表に保存</td></tr>
+          <tr><td>AI タグ付けの追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\tagger\</code></td><td>環境設定の「AI タグ付け」から取得・削除。ポータブル版は <code>data\addons\tagger\</code></td></tr>
+          <tr><td>AI タグの上書きの辞書</td><td><code>%APPDATA%\mimageviewer\tagger\ja-overrides.json</code></td><td>利用者が作るファイル。mImageViewer は読むだけで書き換えません。ポータブル版は <code>data\tagger\</code></td></tr>
           <tr><td>AI 説明文の実行用ファイル</td><td><code>%APPDATA%\mimageviewer\vlm\workers\</code></td><td>通常版で利用時に展開。ポータブル版では実行ファイルと同じ場所の同梱ファイルを使用</td></tr>
           <tr><td>PDF 表示エンジン DLL</td><td><code>%APPDATA%\mimageviewer\pdfium.dll</code></td><td>—</td></tr>
           <tr><td>AI 機能用 DLL（DirectML）</td><td><code>%APPDATA%\mimageviewer\onnxruntime.dll</code><br><code>%APPDATA%\mimageviewer\onnxruntime_providers_shared.dll</code>（本体に埋め込み済み。初回 AI 機能利用時に自動展開）</td><td>—</td></tr>

@@ -30,6 +30,9 @@ pub(crate) use service::{RemoteServiceControl, RemoteServiceManager, RemoteServi
 /// this LiveFavorites connection; borrowing it never opens a second persistent reader.
 pub(crate) struct SharedReaders {
     favorites: std::sync::Arc<live_favorites::LiveFavorites>,
+    auto_tag_context: std::sync::Arc<
+        std::sync::RwLock<Option<std::sync::Arc<crate::auto_tags::AutoTagReadContext>>>,
+    >,
     collections: std::sync::Arc<collections::CollectionEngine>,
     pub(crate) fts: std::sync::RwLock<Option<std::sync::Arc<crate::fts_index::FtsIndex>>>,
     book_composition: std::sync::RwLock<Option<crate::book_composition::BookCompositionService>>,
@@ -42,19 +45,35 @@ impl SharedReaders {
         settings: &crate::settings::Settings,
     ) -> Result<std::sync::Arc<Self>, String> {
         let favorites = live_favorites::LiveFavorites::live(settings.favorites.clone())?;
+        let auto_tag_context = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let mut collections = collections::CollectionEngine::new_with_live_favorites(
+            settings.clone(),
+            std::sync::Arc::clone(&favorites),
+        );
+        collections.auto_tag_context = std::sync::Arc::clone(&auto_tag_context);
         Ok(std::sync::Arc::new(Self {
-            collections: std::sync::Arc::new(
-                collections::CollectionEngine::new_with_live_favorites(
-                    settings.clone(),
-                    std::sync::Arc::clone(&favorites),
-                ),
-            ),
+            collections: std::sync::Arc::new(collections),
+            auto_tag_context,
             favorites,
             fts: std::sync::RwLock::new(None),
             book_composition: std::sync::RwLock::new(None),
             collection_store: std::sync::RwLock::new(None),
             folder_order: std::sync::RwLock::new(None),
         }))
+    }
+
+    /// Publish App's immutable dictionary/policy snapshot to both reader lanes.
+    pub(crate) fn install_auto_tag_context(
+        &self,
+        context: Option<std::sync::Arc<crate::auto_tags::AutoTagReadContext>>,
+    ) {
+        *self.auto_tag_context.write().unwrap() = context;
+    }
+
+    pub(crate) fn auto_tag_context(
+        &self,
+    ) -> Option<std::sync::Arc<crate::auto_tags::AutoTagReadContext>> {
+        self.auto_tag_context.read().unwrap().clone()
     }
 
     pub(crate) fn settings_reader_control(&self) -> RemoteSettingsReaderControl {
@@ -116,8 +135,9 @@ impl SharedReaders {
     pub(crate) fn agent_tags(
         &self,
         choice: mimageviewer_agent_ipc::TagChoice,
+        permissions: mimageviewer_agent_ipc::PermissionSnapshot,
     ) -> Result<Vec<mimageviewer_agent_ipc::Tag>, mimageviewer_agent_ipc::AgentError> {
-        self.collections.agent_tags(choice)
+        self.collections.agent_tags(choice, permissions)
     }
 
     pub(crate) fn agent_tag_items(
@@ -126,8 +146,67 @@ impl SharedReaders {
         kind: Option<mimageviewer_agent_ipc::ItemKind>,
         wanted: usize,
         cancel: &std::sync::atomic::AtomicBool,
+        permissions: mimageviewer_agent_ipc::PermissionSnapshot,
     ) -> Result<(Vec<mimageviewer_agent_ipc::Item>, bool), mimageviewer_agent_ipc::AgentError> {
-        self.collections.agent_tag_items(tag, kind, wanted, cancel)
+        self.collections
+            .agent_tag_items(tag, kind, wanted, cancel, permissions)
+    }
+}
+
+#[cfg(test)]
+mod auto_tag_context_tests {
+    use super::*;
+    use std::sync::{Arc, RwLock};
+
+    #[test]
+    fn shared_auto_tag_context_replacement_reaches_both_reader_lanes() {
+        let settings = crate::settings::Settings::default();
+        let favorites = live_favorites::LiveFavorites::snapshot(Vec::new());
+        let engine =
+            collections::CollectionEngine::new_with_favorites(settings, Arc::clone(&favorites));
+        let context = Arc::clone(&engine.auto_tag_context);
+        let readers = SharedReaders {
+            favorites,
+            collections: Arc::new(engine),
+            auto_tag_context: context,
+            fts: RwLock::new(None),
+            book_composition: RwLock::new(None),
+            collection_store: RwLock::new(None),
+            folder_order: RwLock::new(None),
+        };
+        assert!(readers.auto_tag_context().is_none());
+        for version in [1, 2] {
+            let snapshot = Arc::new(crate::auto_tags::AutoTagReadContext::new(
+                crate::auto_tags::AutoTagReadPolicy {
+                    settings_version: version,
+                    ..Default::default()
+                },
+                Arc::new(crate::tag_dictionary::TagDictionary::bundled(version)),
+            ));
+            readers.install_auto_tag_context(Some(Arc::clone(&snapshot)));
+            let agent = readers.auto_tag_context().unwrap();
+            let remote = readers
+                .collections
+                .auto_tag_context
+                .read()
+                .unwrap()
+                .clone()
+                .unwrap();
+            assert!(Arc::ptr_eq(&agent, &snapshot));
+            assert!(Arc::ptr_eq(&remote, &snapshot));
+            assert_eq!(agent.for_mcp(false).policy.ai_visible, Some(false));
+            assert_eq!(remote.policy.ai_visible, None);
+        }
+        readers.install_auto_tag_context(None);
+        assert!(readers.auto_tag_context().is_none());
+        assert!(
+            readers
+                .collections
+                .auto_tag_context
+                .read()
+                .unwrap()
+                .is_none()
+        );
     }
 }
 

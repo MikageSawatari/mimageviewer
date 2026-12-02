@@ -760,6 +760,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | ToolsCombineImages
         | ToolsCombineReopen
         | ToolsCreateAiCaptions
+        | ToolsCreateAutoTags
         | ToolsShowCaptionProgress
         | ToolsCreateTranscripts
         | ToolsShowTranscriptProgress
@@ -1347,6 +1348,7 @@ pub(super) fn admit_search_result_child(
                 pending.cancel();
             }
             app.apply_tag_view_result(crate::tag_view::TagViewResult {
+                auto_summaries: Vec::new(),
                 query: app.tag_view.query.clone(),
                 kind_filter: app.tag_view.kind_filter,
                 summaries: Vec::new(),

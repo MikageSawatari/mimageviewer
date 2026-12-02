@@ -328,6 +328,10 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    上げるときは、表にある変更記録 (`PATCHES.md` / `MIV-PATCH.md` / README の patch 節等) に
    従って変更を付け直す。月 1 回の自動実行もある。既存の PDFium 等の個別手順も引き続き行う。
    詳細は [リリース運用メモ](release-operations.md#依存物の更新確認) を参照。
+   この表には PDFium・FFmpeg・LibRaw の `setup-*.sh check` の結果も入るので、6.3 の表でその行の問い合わせが成功している
+   (`unavailable`・`skipped`・`unexpected check output` でない) 項目は、7・10・10.1 の「更新の確認 (`check`)」を流し直さない。
+   スクリプトは問い合わせの失敗でも exit 0 で終わるので、成功していない行はその項目の `check` を個別に流す。それぞれのライセンス・実体・同一性の確認は残す (§1.961)。
+   パッチ版で省けるものは下の「パッチ版で省けるもの」。
 
 6.4. **記録済みクラッシュの棚卸し (最初に回す)**:
 
@@ -352,8 +356,13 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 
 6.5. **GitHub Actions の CI が緑であることを確認** (`gh run list --limit 5`)。
    赤なら原因を直してからリリース作業に入る。現在の job は `cargo fmt --check` と viewer context 監査の 2 本。
-   **CI は main への push でしか流れず、master は公開まで push しないので、公開前に手元で同じ 2 本を流す**
-   (`cargo fmt --all --check` と `cargo test --locked -p viewer_context_audit` + `cargo run --locked -p viewer_context_audit`)。
+   **CI は main / master への push・PR・手動の実行で流れるが、master は公開まで push せず PR も通常は作らないので、公開前に手元で同じ 2 本を確かめる**:
+   - `cargo fmt --all --check` を、**配布ビルドの入力の作業場所で**流す (`.claude\worktrees\` の中でも通る。v5.10.1 は通らなかったため
+     整形の崩れがビルドの後に見つかり、タグとビルドの入力が 1 ファイルずれた。§1.961)。
+   - viewer context 監査 (`cargo test --locked -p viewer_context_audit` + `cargo run --locked -p viewer_context_audit`) は、
+     9.8 の `test-lib-full.ps1` と `test-full.ps1` が最初に同じ 2 つを同じ引数で流し、失敗ならテストへ進まずに止まる
+     (`scripts/test-tools-common.ps1` の `Invoke-MivViewerContextAudit`)。9.8 は毎リリース必須なので、ここで別に流さなくてよい。
+     9.8 より前に確かめたいときだけ手で流す。
    v5.6.0 は公開後の CI で、v5.9.0 は公開前の手元の実行で、監査の許可リストに未登録の API が見つかった。
    (ubuntu での非 Windows cfg の `cargo check` job は 2026-09-29 に廃止した。mIV は Windows 専用で、
    この job のための修正と、どこでも実行されない `cfg(not(windows))` 側のコードが増え続けていたため。
@@ -613,6 +622,32 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      .\scripts\test-lib-full.ps1 -Features test-script
      ```
      同じソース・環境で成功済みなら記録を返して再実行しない。失敗したら公開前に直す。
+   - エージェントが run-heavy で流すときは、`test-lib-full.ps1`・`test-full.ps1`・`build-dist.ps1` (中で全体テストを流す) のどれも
+     `-FullTest` を付ける。run-heavy は呼び出し側が付けたときだけ全件のロックを取る。
+     `-Command` の中で `exit` を使わない (run-heavy の終わりの表示が `exit=1` のままになる。プロセスの終了コードは正しい。§1.961 R5)。
+     終了コードは最後の native のコマンドの `$LASTEXITCODE` で返し、native のコマンドを複数並べるときは各段で `$LASTEXITCODE` を確かめる。
+     `$ErrorActionPreference='Stop'` と native の `2>&1` を組み合わせない。
+   - **新しい worktree で配布ビルドするとき**: `test-full.ps1` (build-dist の最初の段) は `target\release` に 6 本の exe を求める。
+     `build-release.ps1` の代わりに [開発ビルドとテスト](development-build-and-test.md#リリースゲート) の 6 つの `cargo build --release` を
+     run-heavy で 1 つずつ流してよい (launcher・mIV Sound の署名用 staging・VST3 の再ビルドを省ける。依存の crate の release ビルドは
+     build-dist でもそのまま使う)。前提: worktree の `vendor/` は [git-workflow.md](git-workflow.md) の決まりどおり実体でそろえてある
+     (launcher の build.rs は FFmpeg の DLL・CRT 4 本・承認済みの mIV Sound の原本も、core は VLM worker も、test-full の冒頭は
+     VST3 host の CRT も求める)。どれかが失敗したらそこで止め、build.rs が示す復旧手順に従うか `build-release.ps1` を使う。
+     6 本は全体テストのコンパイルにだけ使われ、配布物は build-dist の clean の後に作り直される。
+
+### パッチ版で省けるもの (§1.961、2026-12-02)
+
+パッチ版 = 前の版のタグから切ったブランチで、修正だけを入れ、依存を上げない版 (例: v5.10.1)。省いたら、省いたものと理由を
+[リリース前確認の記録](release-verification-records.md) に書く。
+
+- **省けるのは、上流に新しい版があるかの問い合わせだけ**: 6.3 (`check-dependency-updates.ps1`) と、7・10・10.1・10.2 の `check`、
+  11 の VST3 SDK の版の確認。条件は `git diff --quiet v<前版> <配布ビルドの入力> -- Cargo.lock rust-toolchain.toml .cargo` が成功すること
+  (依存を上げないので、上げるかの判断が要らない)。
+- **省けないもの**: 8 (ORT の配置)、9 (Susie ワーカーの再ビルド。build-dist は vendor の worker を作り直さないので、`crates/susie-worker` の
+  修正が配布物に入るのはこの手順だけ)、11 の VST3 host が最新のソースでビルド済みであること、7・10・10.1・10.2 のライセンス・実体・
+  同一性の確認、9.5 の bench (今の実施条件のまま。検索の修正は依存を変えずに性能を変え得る)、Phase 0 の承認、Phase 1 の版番号・
+  更新履歴・既知の問題・サイトマップ、6.4 (panic.log の棚卸し)、9.8 の 2 つのテスト、build-dist、署名の確認、Phase 4〜6。
+- 12.6 (VirusTotal) は今の決まり (中身が変わったときだけ) のまま。9.6・9.7 (ReleaseChecks) を省けるのは、利用者が決めたときだけ。
 
 ### Phase 3: ビルド・配布成果物
 
@@ -706,6 +741,12 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 ### Phase 4: GitHub Release 公開
 
 13. ローカルで `git tag v<VERSION>` → `git push origin v<VERSION>` (GitHub `main` も同期)
+    - タグと `main` を同じ commit に進めるときは、**1 回の push にまとめる** (`git push origin v<VERSION> master:main`)。
+      push の前の検査 (`.git/hooks/pre-push`) は push 1 回につき 1 回走るので、分けると同じ中身を 2 回検査する。
+    - push は、**push する commit を checkout した作業場所から**流す (配布ビルドの入力の作業場所など)。今の hook は `git push` を
+      実行した作業場所を検査するので、別の作業場所から push すると別の中身を検査する (v5.10.1)。
+      v5.11.0 の公開の後に入れる新しい hook ([git-workflow.md](git-workflow.md#formatting)) は、push する commit の木が作業場所の HEAD と
+      違えば検査せずに止める。
 14. GitHub Releases UI で新リリースを作成。**body の出所は Phase 0 で確定した版に従う**:
     - **通常 (CHANGELOG.md のセクションが 8KB 以内)**: CHANGELOG.md の該当 `### vX.Y.Z` セクション
       本文をそのままコピペ。
@@ -957,6 +998,24 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
   同 script が index を書き、空の出力フォルダに添付する 4 ファイルを揃える。
 - 取得元の正本は `src/addon.rs` の ASR の `default_base_url()` / `index_name()`。
 - モデル・変換条件・index を差し替えるときは **新しいタグ** (例: `asr-model-v2`) で別 Release を作り、公開済みのタグ・assets は上書き・削除しない。
+
+#### AI タグ付けの追加モデルの公開（初回・モデル更新時）
+
+`tagger-model-v1` も `vlm-model-v1`・`depth-model-v1` と同じく本体と独立した GitHub Release (prerelease、latest にしない)。
+**版ごとの作業ではない。一度公開したモデルは残し、本体のリリースごとには作り直さない。**
+
+- **公開済み (2026-12-02、利用者の了承を得て統括が実施)**: https://github.com/MikageSawatari/mimageviewer/releases/tag/tagger-model-v1
+  (target `079658a16`)。資産 5 点: `haruka-tagger.onnx` (822,251,226 bytes、SHA-256 `b28b2297e3b1…74d2f5`) /
+  `haruka-tagger_metadata.json` (12,733,242 bytes、SHA-256 `2cf9d93efb84…b3fe`) / `LICENSE` (Apache License 2.0、11,051 bytes) /
+  `NOTICE` (1,573 bytes、SHA-256 `f89235ae453f…49abc`) / `tagger-model-index.json` (987 bytes)。GitHub 側の digest が手元
+  (`G:\home\mimageviewer-autotag-assets\release\tagger-model-v1\`) と一致し、`releases/download/tagger-model-v1/` から
+  モデルと index を取得できること (200・大きさの一致) を統括が確認済み。
+- モデルは元のファイルを改変せずに配る (変換・再学習なし)。作り方の正本は `scripts/tagger-model/prepare_model_release.py` の冒頭
+  (元のリポジトリの固定 revision のファイル 2 つ + Apache 2.0 の全文 + `scripts/tagger-model/model-NOTICE.txt`)。
+  同 script が `src/tagger_addon.rs` に固定した大きさ・SHA-256 と照合し、index を書き、空の出力フォルダに添付する 5 ファイルを揃える。
+- 取得元の正本は `src/addon.rs` の Tagger の `default_base_url()` / `index_name()`。
+- モデル・index を差し替えるときは **新しいタグ** (例: `tagger-model-v2`) で別 Release を作り、公開済みのタグ・assets は上書き・削除しない。
+  本体の固定値 (`src/tagger_addon.rs`)・クレジット・公開文書の変更を開発側へ戻す。
 
 ### Phase 6: 公開後の後始末 (毎リリース、2026-10-07 利用者指示)
 
