@@ -34,6 +34,13 @@ PNG の生成・目視・通常比較は未実施で、ClaudeCode が行う。`i
 
 # UI スナップショットテスト運用方針
 
+§1.956 段階1は lib の `ui_dialogs::metadata_cleanup::watched_tests::gpu_tests::metadata_cleanup_missing_folder_snapshots`
+に `metadata_cleanup_missing_folders_light` / `metadata_cleanup_missing_folders_dark` (520×350) の2枚を定義する。
+製品と共通のフォルダ一覧 renderer に3フォルダ・40行と長い日本語パスを渡し、折りたたみを開いて描く。
+`gpu_tests` の既存規則で GPU group の対象となる。利用者の負荷制限により実装担当は cargo を実行せず、
+PNG は未生成・未目視・未比較。設計担当が共有 runner で生成し、折り返し・バーとの重なり・チェック欄を目視して
+更新指定なしで比較する。選択と既定 OFF、製本との排他、サイドカーの再保存は別の headless 回帰で検査する。
+
 §1.946 の実機確認後の配色修正では `auto_tag_metadata_panel_light` /
 `auto_tag_metadata_panel_dark`（480×360）を追加する。親テーマ明暗の両方で、情報パネルの
 暗色widget配色・実際の手タグ描画・AI区画の暗色スコープを使う。libのpaint検査では

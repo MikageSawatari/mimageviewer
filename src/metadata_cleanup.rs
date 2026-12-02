@@ -1,10 +1,10 @@
 //! 明示操作による孤児メタデータ整理。
 //!
 //! `rename_key_migration::STORES` の `orphan_cleanup` 宣言から対象ストアを列挙し、
-//! 「実体は存在しないが、その直上の親ディレクトリには到達できる」行だけを候補にする。
+//! 到達可能な場所の欠落行を分類し、フォルダごと無い行は利用者が選んだときだけ整理する。
 //! 外付けドライブ / NAS がオフライン、権限エラー、判定不能なキーは常に残す。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -69,11 +69,23 @@ pub struct CleanupCandidate {
     physical_path: PathBuf,
     rows: usize,
     store: String,
+    classification: PathClassification,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingFolderCount {
+    /// First observed spelling, kept separately from the normalized grouping key.
+    pub group: PathBuf,
+    pub rows: usize,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanReport {
     pub orphan_by_store: Vec<StoreCount>,
+    pub missing_folder_by_store: Vec<StoreCount>,
+    /// Sorted by descending row count, then path for stable presentation.
+    pub missing_folders: Vec<MissingFolderCount>,
+    pub include_missing_folders: bool,
     pub protected_by_store: Vec<StoreCount>,
     pub excluded: Vec<ExcludedStore>,
     pub errors: Vec<String>,
@@ -86,7 +98,39 @@ impl ScanReport {
     pub(crate) fn candidate_keys(&self) -> impl Iterator<Item = &str> {
         self.candidates
             .iter()
+            .filter(|candidate| self.includes(candidate))
             .map(|candidate| candidate.key.as_str())
+    }
+
+    fn includes(&self, candidate: &CleanupCandidate) -> bool {
+        candidate.classification == PathClassification::Orphan
+            || (self.include_missing_folders
+                && matches!(
+                    candidate.classification,
+                    PathClassification::MissingFolder { .. }
+                ))
+    }
+
+    fn selected_candidates(&self) -> impl Iterator<Item = &CleanupCandidate> {
+        self.candidates
+            .iter()
+            .filter(|candidate| self.includes(candidate))
+    }
+
+    pub fn missing_folder_total(&self) -> usize {
+        self.missing_folder_by_store
+            .iter()
+            .map(|row| row.rows)
+            .sum()
+    }
+
+    pub fn selected_total(&self) -> usize {
+        self.orphan_total()
+            + if self.include_missing_folders {
+                self.missing_folder_total()
+            } else {
+                0
+            }
     }
 
     pub fn orphan_total(&self) -> usize {
@@ -104,6 +148,8 @@ pub struct DeleteReport {
     pub protected_after_scan: Vec<StoreCount>,
     pub errors: Vec<String>,
     pub deleted_keys: Vec<String>,
+    /// Committed Orphan paths; disk sidecar purge is attempted before returning.
+    pub deleted_orphan_paths: Vec<PathBuf>,
     pub canceled: bool,
     pub(crate) store_mutations: StoreMutationEffects,
 }
@@ -427,10 +473,17 @@ fn scan_worker(
     let _ = tx.send(message);
 }
 
-pub fn spawn_delete(data_dir: PathBuf, books_root: PathBuf, scan: ScanReport) -> CleanupPending {
+pub fn spawn_delete(
+    data_dir: PathBuf,
+    books_root: PathBuf,
+    mut scan: ScanReport,
+) -> CleanupPending {
+    scan.candidates = scan.selected_candidates().cloned().collect();
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(CleanupProgress::new(PHASE_DELETING));
-    progress.total.store(scan.orphan_total(), Ordering::Relaxed);
+    progress
+        .total
+        .store(scan.selected_total(), Ordering::Relaxed);
     spawn_delete_impl(data_dir, books_root, scan, cancel, progress)
 }
 
@@ -519,6 +572,9 @@ fn run_scan_at(
 struct ScanState {
     report: ScanReport,
     orphan: BTreeMap<String, usize>,
+    missing: BTreeMap<String, usize>,
+    groups: BTreeMap<PathBuf, MissingFolderCount>,
+    classifier: PathClassifier,
     protected: BTreeMap<String, usize>,
     excluded: BTreeMap<(String, String), usize>,
 }
@@ -539,6 +595,11 @@ impl ScanState {
             password_rows,
         );
         self.report.orphan_by_store = counts_to_vec(self.orphan);
+        self.report.missing_folder_by_store = counts_to_vec(self.missing);
+        self.report.missing_folders = self.groups.into_values().collect();
+        self.report
+            .missing_folders
+            .sort_by(|a, b| b.rows.cmp(&a.rows).then_with(|| a.group.cmp(&b.group)));
         self.report.protected_by_store = counts_to_vec(self.protected);
         self.report.excluded = excluded_to_vec(self.excluded);
         Some(self.report)
@@ -763,23 +824,36 @@ fn scan_key(
         state.exclude(&store, "キーから絶対パスを安全に復元できないため", rows);
         return;
     };
-    if is_under_bookshelf(&path, books_root) {
+    let Some(classification) = state.classifier.classify_for_cleanup(&path, books_root) else {
         state.exclude(&store, "製本用の本棚配下は誤削除防止のため対象外", rows);
         return;
-    }
-    match classify_path(&path) {
+    };
+    match classification {
         PathClassification::Exists => {}
         PathClassification::Protected => {
             *state.protected.entry(store).or_default() += rows;
         }
-        PathClassification::Orphan => {
-            *state.orphan.entry(store.clone()).or_default() += rows;
+        PathClassification::Orphan | PathClassification::MissingFolder { .. } => {
+            if let PathClassification::MissingFolder { ref group } = classification {
+                *state.missing.entry(store.clone()).or_default() += rows;
+                state
+                    .groups
+                    .entry(PathBuf::from(crate::adjustment_db::normalize_path(group)))
+                    .or_insert_with(|| MissingFolderCount {
+                        group: group.clone(),
+                        rows: 0,
+                    })
+                    .rows += rows;
+            } else {
+                *state.orphan.entry(store.clone()).or_default() += rows;
+            }
             state.report.candidates.push(CleanupCandidate {
                 descriptor_index: index,
                 key,
                 physical_path: path,
                 rows,
                 store,
+                classification,
             });
         }
     }
@@ -801,12 +875,36 @@ fn run_delete_with_hook<F>(
     scan: &ScanReport,
     cancel: &AtomicBool,
     progress: &CleanupProgress,
+    after_candidate: F,
+) -> DeleteReport
+where
+    F: FnMut(),
+{
+    run_delete_with_probe(
+        data_dir,
+        books_root,
+        scan,
+        cancel,
+        progress,
+        after_candidate,
+        Box::new(FsProbe),
+    )
+}
+
+fn run_delete_with_probe<F>(
+    data_dir: &Path,
+    books_root: &Path,
+    scan: &ScanReport,
+    cancel: &AtomicBool,
+    progress: &CleanupProgress,
     mut after_candidate: F,
+    probe: Box<dyn PathProbe>,
 ) -> DeleteReport
 where
     F: FnMut(),
 {
     let mut report = DeleteReport::default();
+    let mut classifier = PathClassifier::uncached(probe);
     let _shift_maintenance = match crate::spread_shift::maintenance_at(data_dir) {
         Ok(lease) => lease,
         Err(error) => {
@@ -826,8 +924,7 @@ where
     // One cleanup request can delete from several stores. Keep a prepare from
     // accepting an intermediate mixture between descriptor transactions.
     let page_edit_write = scan
-        .candidates
-        .iter()
+        .selected_candidates()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
         .any(|descriptor| {
             matches!(
@@ -843,14 +940,12 @@ where
         })
         .then(|| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin());
     let rating_write = scan
-        .candidates
-        .iter()
+        .selected_candidates()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
         .any(|descriptor| descriptor.file == "rating.db")
         .then(|| crate::rating_db::RATING_WRITES.begin());
     let tag_write = scan
-        .candidates
-        .iter()
+        .selected_candidates()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
         .any(|descriptor| {
             descriptor
@@ -859,8 +954,7 @@ where
         })
         .then(|| crate::tags_db::TAG_WRITES.begin());
     let auto_tag_write = scan
-        .candidates
-        .iter()
+        .selected_candidates()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
         .any(|descriptor| {
             descriptor
@@ -873,8 +967,7 @@ where
             continue;
         }
         let candidates = scan
-            .candidates
-            .iter()
+            .selected_candidates()
             .filter(|candidate| candidate.descriptor_index == index)
             .collect::<Vec<_>>();
         if candidates.is_empty() {
@@ -897,6 +990,7 @@ where
             &mut report,
             &mut deleted,
             &mut protected,
+            &mut classifier,
         );
         if STORES[index].file == "spread_shift.db" && report.errors.len() > errors_before {
             _shift_maintenance.invalidate_unknown_failure();
@@ -907,6 +1001,17 @@ where
     }
     report.deleted_by_store = counts_to_vec(deleted);
     report.protected_after_scan = counts_to_vec(protected);
+    report.deleted_orphan_paths.sort();
+    report.deleted_orphan_paths.dedup();
+    let mut sidecar_report = crate::rename_key_migration::PurgeReport::default();
+    crate::rename_key_migration::purge_sidecar_backups(
+        &report.deleted_orphan_paths,
+        &mut sidecar_report,
+    );
+    for error in &sidecar_report.errors {
+        crate::logger::log(format!("[metadata-cleanup] {error}"));
+    }
+    report.errors.extend(sidecar_report.errors);
     drop(rating_write);
     drop(tag_write);
     drop(auto_tag_write);
@@ -926,6 +1031,7 @@ fn delete_descriptor<F>(
     report: &mut DeleteReport,
     deleted: &mut BTreeMap<String, usize>,
     protected: &mut BTreeMap<String, usize>,
+    classifier: &mut PathClassifier,
 ) where
     F: FnMut(),
 {
@@ -1010,7 +1116,7 @@ fn delete_descriptor<F>(
         "DELETE FROM {} WHERE {} = ?1",
         descriptor.table, descriptor.column
     );
-    let mut committed = Vec::<(String, usize, String)>::new();
+    let mut committed = Vec::<(&CleanupCandidate, usize)>::new();
     let mut protected_rows = 0usize;
     let mut failed = false;
     for candidate in candidates {
@@ -1018,15 +1124,15 @@ fn delete_descriptor<F>(
             report.canceled = true;
             break;
         }
-        if is_under_bookshelf(&candidate.physical_path, books_root)
-            || classify_path(&candidate.physical_path) != PathClassification::Orphan
+        if classifier
+            .classify_for_cleanup(&candidate.physical_path, books_root)
+            .as_ref()
+            != Some(&candidate.classification)
         {
             protected_rows += candidate.rows;
         } else {
             match transaction.execute(&sql, [&candidate.key]) {
-                Ok(rows) if rows > 0 => {
-                    committed.push((candidate.key.clone(), rows, candidate.store.clone()))
-                }
+                Ok(rows) if rows > 0 => committed.push((candidate, rows)),
                 Ok(_) => {}
                 Err(error) => {
                     report
@@ -1064,11 +1170,16 @@ fn delete_descriptor<F>(
     }
     report
         .store_mutations
-        .record_rows_changed(descriptor, committed.iter().map(|(_, rows, _)| *rows).sum());
+        .record_rows_changed(descriptor, committed.iter().map(|(_, rows)| *rows).sum());
     report.store_mutations.record_rotation_keys(rotation_keys);
-    for (key, rows, store) in committed {
-        *deleted.entry(store).or_default() += rows;
-        report.deleted_keys.push(key);
+    for (candidate, rows) in committed {
+        *deleted.entry(candidate.store.clone()).or_default() += rows;
+        report.deleted_keys.push(candidate.key.clone());
+        if candidate.classification == PathClassification::Orphan {
+            report
+                .deleted_orphan_paths
+                .push(candidate.physical_path.clone());
+        }
     }
     if protected_rows > 0 {
         *protected.entry(store_label(descriptor).into()).or_default() += protected_rows;
@@ -1164,21 +1275,180 @@ fn store_label(descriptor: &StoreDescriptor) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PathClassification {
     Exists,
     Orphan,
+    MissingFolder { group: PathBuf },
     Protected,
 }
 
 fn classify_path(path: &Path) -> PathClassification {
-    if !path.is_absolute() {
-        return PathClassification::Protected;
+    PathClassifier::uncached(Box::new(FsProbe)).classify(path)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PathMetadata {
+    directory: bool,
+    reparse: bool,
+}
+
+/// Keep filesystem errors visible, and allow offline mounts/UNC/drives to be
+/// tested without changing the machine's actual volumes or permissions.
+trait PathProbe {
+    fn symlink_metadata(&mut self, path: &Path) -> Result<PathMetadata, std::io::ErrorKind>;
+    fn metadata(&mut self, path: &Path) -> Result<PathMetadata, std::io::ErrorKind>;
+}
+
+struct FsProbe;
+
+impl PathMetadata {
+    fn from_metadata(metadata: std::fs::Metadata) -> Self {
+        #[cfg(windows)]
+        let reparse = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+        };
+        #[cfg(not(windows))]
+        let reparse = metadata.file_type().is_symlink();
+        Self {
+            directory: metadata.is_dir(),
+            reparse,
+        }
     }
-    match path.try_exists() {
-        Ok(true) => PathClassification::Exists,
-        Ok(false) if path.parent().is_some_and(Path::is_dir) => PathClassification::Orphan,
-        Ok(false) | Err(_) => PathClassification::Protected,
+}
+
+impl PathProbe for FsProbe {
+    fn symlink_metadata(&mut self, path: &Path) -> Result<PathMetadata, std::io::ErrorKind> {
+        std::fs::symlink_metadata(path)
+            .map(PathMetadata::from_metadata)
+            .map_err(|error| error.kind())
+    }
+
+    fn metadata(&mut self, path: &Path) -> Result<PathMetadata, std::io::ErrorKind> {
+        std::fs::metadata(path)
+            .map(PathMetadata::from_metadata)
+            .map_err(|error| error.kind())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DirectoryStatus {
+    Missing,
+    Reachable,
+    Protected,
+}
+
+struct PathClassifier {
+    probe: Box<dyn PathProbe>,
+    directories: Option<HashMap<PathBuf, DirectoryStatus>>,
+}
+
+impl Default for PathClassifier {
+    fn default() -> Self {
+        Self {
+            probe: Box::new(FsProbe),
+            directories: Some(HashMap::new()),
+        }
+    }
+}
+
+impl PathClassifier {
+    fn uncached(probe: Box<dyn PathProbe>) -> Self {
+        Self {
+            probe,
+            directories: None,
+        }
+    }
+
+    fn directory(&mut self, path: &Path) -> DirectoryStatus {
+        let key = PathBuf::from(crate::adjustment_db::normalize_path(path));
+        if let Some(status) = self.directories.as_ref().and_then(|cache| cache.get(&key)) {
+            return *status;
+        }
+        let status = match self.probe.symlink_metadata(path) {
+            Err(std::io::ErrorKind::NotFound) => DirectoryStatus::Missing,
+            Err(_) => DirectoryStatus::Protected,
+            Ok(metadata) => {
+                let reachable = if metadata.reparse {
+                    self.probe
+                        .metadata(path)
+                        .is_ok_and(|target| target.directory)
+                } else {
+                    metadata.directory
+                };
+                if reachable {
+                    DirectoryStatus::Reachable
+                } else {
+                    DirectoryStatus::Protected
+                }
+            }
+        };
+        if let Some(cache) = self.directories.as_mut() {
+            cache.insert(key, status);
+        }
+        status
+    }
+
+    fn classify(&mut self, path: &Path) -> PathClassification {
+        if !path.is_absolute() {
+            return PathClassification::Protected;
+        }
+        match self.probe.metadata(path) {
+            Ok(_) => return PathClassification::Exists,
+            Err(std::io::ErrorKind::NotFound) => {}
+            Err(_) => return PathClassification::Protected,
+        }
+        let mut child = path;
+        while let Some(parent) = child.parent() {
+            match self.directory(parent) {
+                DirectoryStatus::Missing => child = parent,
+                DirectoryStatus::Protected => return PathClassification::Protected,
+                DirectoryStatus::Reachable => {
+                    return if child == path {
+                        PathClassification::Orphan
+                    } else {
+                        PathClassification::MissingFolder {
+                            group: child.to_path_buf(),
+                        }
+                    };
+                }
+            }
+        }
+        PathClassification::Protected
+    }
+
+    /// None excludes a still-present managed book without misclassifying its
+    /// missing pages as existing physical paths.
+    fn classify_for_cleanup(
+        &mut self,
+        path: &Path,
+        books_root: &Path,
+    ) -> Option<PathClassification> {
+        if !is_under_bookshelf(path, books_root) {
+            return Some(self.classify(path));
+        }
+        // Use the containment rule's normalization, then compare components so
+        // trailing separators do not matter. Keep the original ancestor for display.
+        let root = PathBuf::from(crate::search_index_db::normalize_path(books_root));
+        let Some(book) = path.ancestors().find(|ancestor| {
+            ancestor.parent().is_some_and(|parent| {
+                let parent = PathBuf::from(crate::search_index_db::normalize_path(parent));
+                parent.components().eq(root.components())
+            })
+        }) else {
+            return None; // The shelf itself stays excluded.
+        };
+        match self.directory(book) {
+            DirectoryStatus::Reachable => None,
+            DirectoryStatus::Protected => Some(PathClassification::Protected),
+            DirectoryStatus::Missing => Some(match self.classify(path) {
+                PathClassification::Orphan => PathClassification::MissingFolder {
+                    group: book.to_path_buf(),
+                },
+                classification => classification,
+            }),
+        }
     }
 }
 
@@ -1217,6 +1487,348 @@ fn is_under_bookshelf(path: &Path, books_root: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[derive(Clone, Default)]
+    struct ProbeFixture {
+        links: HashMap<PathBuf, Result<PathMetadata, std::io::ErrorKind>>,
+        targets: HashMap<PathBuf, Result<PathMetadata, std::io::ErrorKind>>,
+        calls: std::rc::Rc<std::cell::RefCell<HashMap<(PathBuf, bool), usize>>>,
+    }
+
+    impl ProbeFixture {
+        fn key(path: &Path) -> PathBuf {
+            PathBuf::from(crate::adjustment_db::normalize_path(path))
+        }
+
+        fn directory(&mut self, path: &Path) {
+            self.links.insert(
+                Self::key(path),
+                Ok(PathMetadata {
+                    directory: true,
+                    reparse: false,
+                }),
+            );
+        }
+
+        fn calls(&self, path: &Path, follow: bool) -> usize {
+            self.calls
+                .borrow()
+                .get(&(Self::key(path), follow))
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn classifier(&self, cached: bool) -> PathClassifier {
+            PathClassifier {
+                probe: Box::new(self.clone()),
+                directories: cached.then(HashMap::new),
+            }
+        }
+    }
+
+    impl PathProbe for ProbeFixture {
+        fn symlink_metadata(&mut self, path: &Path) -> Result<PathMetadata, std::io::ErrorKind> {
+            let key = Self::key(path);
+            *self
+                .calls
+                .borrow_mut()
+                .entry((key.clone(), false))
+                .or_default() += 1;
+            self.links
+                .get(&key)
+                .copied()
+                .unwrap_or(Err(std::io::ErrorKind::NotFound))
+        }
+
+        fn metadata(&mut self, path: &Path) -> Result<PathMetadata, std::io::ErrorKind> {
+            let key = Self::key(path);
+            *self
+                .calls
+                .borrow_mut()
+                .entry((key.clone(), true))
+                .or_default() += 1;
+            self.targets
+                .get(&key)
+                .copied()
+                .unwrap_or(Err(std::io::ErrorKind::NotFound))
+        }
+    }
+
+    #[test]
+    fn injected_probe_protects_disconnected_mounts_and_errors_and_preserves_reparse_orphans() {
+        use std::io::ErrorKind;
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().join("mount");
+        let path = mount.join("missing").join("page.jpg");
+        for target in [
+            Err(ErrorKind::NotFound),
+            Err(ErrorKind::PermissionDenied),
+            Ok(PathMetadata {
+                directory: false,
+                reparse: false,
+            }),
+            Ok(PathMetadata {
+                directory: true,
+                reparse: false,
+            }),
+        ] {
+            let mut probe = ProbeFixture::default();
+            probe.directory(temp.path());
+            probe.links.insert(
+                ProbeFixture::key(&mount),
+                Ok(PathMetadata {
+                    directory: true,
+                    reparse: true,
+                }),
+            );
+            probe.targets.insert(ProbeFixture::key(&mount), target);
+            let mut classifier = probe.classifier(false);
+            if target.is_ok_and(|metadata| metadata.directory) {
+                assert_eq!(
+                    classifier.classify(&path),
+                    PathClassification::MissingFolder {
+                        group: mount.join("missing")
+                    }
+                );
+                assert_eq!(
+                    classifier.classify(&mount.join("page.jpg")),
+                    PathClassification::Orphan
+                );
+            } else {
+                assert_eq!(classifier.classify(&path), PathClassification::Protected);
+                assert_eq!(
+                    classifier.classify(&mount.join("page.jpg")),
+                    PathClassification::Protected
+                );
+            }
+        }
+        for error in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+            ErrorKind::NotADirectory,
+        ] {
+            let mut probe = ProbeFixture::default();
+            probe.directory(temp.path());
+            probe.links.insert(ProbeFixture::key(&mount), Err(error));
+            assert_eq!(
+                probe.classifier(false).classify(&path),
+                PathClassification::Protected
+            );
+            probe.targets.insert(ProbeFixture::key(&path), Err(error));
+            assert_eq!(
+                probe.classifier(false).classify(&path),
+                PathClassification::Protected
+            );
+        }
+        let mut probe = ProbeFixture::default();
+        probe.directory(temp.path());
+        probe.links.insert(
+            ProbeFixture::key(&mount),
+            Ok(PathMetadata {
+                directory: false,
+                reparse: false,
+            }),
+        );
+        assert_eq!(
+            probe.classifier(false).classify(&path),
+            PathClassification::Protected
+        );
+        assert_eq!(
+            ProbeFixture::default().classifier(false).classify(&path),
+            PathClassification::Protected
+        );
+        assert_eq!(
+            probe
+                .classifier(false)
+                .classify(Path::new("relative/file.jpg")),
+            PathClassification::Protected
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn injected_probe_protects_unc_and_disconnected_mapped_drive_without_real_io() {
+        for root in [PathBuf::from("Z:/"), PathBuf::from(r"\\server\share\")] {
+            let path = root.join("gone/page.jpg");
+            for error in [
+                std::io::ErrorKind::NotFound,
+                std::io::ErrorKind::PermissionDenied,
+                std::io::ErrorKind::Other,
+            ] {
+                let mut probe = ProbeFixture::default();
+                probe.links.insert(ProbeFixture::key(&root), Err(error));
+                assert_eq!(
+                    probe.classifier(false).classify(&path),
+                    PathClassification::Protected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scan_caches_directories_across_stores_and_groups_rows_but_keeps_offline_protected() {
+        let temp = tempfile::tempdir().unwrap();
+        let group = temp.path().join("Gone");
+        let offline = temp.path().join("offline");
+        let mut probe = ProbeFixture::default();
+        probe.directory(temp.path());
+        probe.links.insert(
+            ProbeFixture::key(&offline),
+            Err(std::io::ErrorKind::PermissionDenied),
+        );
+        let mut state = ScanState {
+            classifier: probe.classifier(true),
+            ..Default::default()
+        };
+        for (file, table, rows) in [
+            ("rating.db", "ratings", 2),
+            ("adjustment.db", "page_params", 3),
+        ] {
+            let index = descriptor_index(file, table);
+            let page = group.join("child/page.jpg");
+            // The second store uses the same folder's normalized DB spelling.
+            let page = if file == "rating.db" {
+                page
+            } else {
+                ProbeFixture::key(&page)
+            };
+            scan_key(
+                Path::new(""),
+                index,
+                &STORES[index],
+                page.to_string_lossy().into_owned(),
+                rows,
+                None,
+                &progress(PHASE_SCANNING),
+                &mut state,
+            );
+            scan_key(
+                Path::new(""),
+                index,
+                &STORES[index],
+                offline.join("page.jpg").to_string_lossy().into_owned(),
+                1,
+                None,
+                &progress(PHASE_SCANNING),
+                &mut state,
+            );
+        }
+        let larger_group = temp.path().join("z-larger");
+        let index = descriptor_index("rating.db", "ratings");
+        scan_key(
+            Path::new(""),
+            index,
+            &STORES[index],
+            larger_group.join("page.jpg").to_string_lossy().into_owned(),
+            7,
+            None,
+            &progress(PHASE_SCANNING),
+            &mut state,
+        );
+        assert_eq!(probe.calls(&group.join("child"), false), 1);
+        assert_eq!(probe.calls(&group, false), 1);
+        assert_eq!(probe.calls(temp.path(), false), 1);
+        assert_eq!(probe.calls(&offline, false), 1);
+        let report = state.finish(temp.path()).unwrap();
+        assert_eq!(report.missing_folder_total(), 12);
+        assert_eq!(report.protected_total(), 2);
+        assert_eq!(
+            report.missing_folders,
+            vec![
+                MissingFolderCount {
+                    group: larger_group,
+                    rows: 7
+                },
+                MissingFolderCount { group, rows: 5 },
+            ]
+        );
+        assert_eq!(report.selected_total(), 0);
+        assert_eq!(report.candidate_keys().count(), 0);
+    }
+
+    #[test]
+    fn bookshelf_cleanup_ignores_trailing_separators_case_and_separator_style() {
+        let temp = tempfile::tempdir().unwrap();
+        let shelf = temp.path().join("Books");
+        let missing_book = shelf.join("MissingBook");
+        let missing_page = missing_book.join("page.jpg");
+        let kept_book = shelf.join("KeptBook");
+        let kept_page = kept_book.join("page.jpg");
+        let mut probe = ProbeFixture::default();
+        probe.directory(&shelf);
+        probe.directory(&kept_book);
+        let normalized = crate::search_index_db::normalize_path(&shelf);
+        for (separator, suffix) in [("\\", "\\"), ("/", "/"), ("\\", ""), ("/", "")] {
+            for uppercase in [false, true] {
+                let spelling = if uppercase {
+                    normalized.to_uppercase()
+                } else {
+                    normalized.clone()
+                };
+                let root = PathBuf::from(format!("{}{suffix}", spelling.replace('/', separator)));
+                let mut classifier = probe.classifier(false);
+                for path in [&missing_book, &missing_page] {
+                    assert!(is_under_bookshelf(path, &root), "{}", root.display());
+                    assert_eq!(
+                        classifier.classify_for_cleanup(path, &root),
+                        Some(PathClassification::MissingFolder {
+                            group: missing_book.clone()
+                        }),
+                        "root={} path={}",
+                        root.display(),
+                        path.display(),
+                    );
+                }
+                assert!(is_under_bookshelf(&kept_page, &root));
+                assert_eq!(
+                    classifier.classify_for_cleanup(&kept_page, &root),
+                    None,
+                    "{}",
+                    root.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bookshelf_missing_root_and_book_keys_are_opt_in_and_offline_books_are_protected() {
+        let temp = tempfile::tempdir().unwrap();
+        let shelf = temp.path().join("Books");
+        let book = shelf.join("Book");
+        let page = book.join("page.jpg");
+        let mut probe = ProbeFixture::default();
+        probe.directory(temp.path());
+        for path in [&book, &page] {
+            assert_eq!(
+                probe.classifier(false).classify_for_cleanup(path, &shelf),
+                Some(PathClassification::MissingFolder {
+                    group: shelf.clone()
+                })
+            );
+        }
+        probe.directory(&shelf);
+        for path in [&book, &page] {
+            let Some(PathClassification::MissingFolder { group }) =
+                probe.classifier(false).classify_for_cleanup(path, &shelf)
+            else {
+                panic!("missing book expected")
+            };
+            assert_eq!(group, book);
+        }
+        probe.directory(&book);
+        assert_eq!(
+            probe.classifier(false).classify_for_cleanup(&page, &shelf),
+            None
+        );
+        probe.links.insert(
+            ProbeFixture::key(&book),
+            Err(std::io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(
+            probe.classifier(false).classify_for_cleanup(&page, &shelf),
+            Some(PathClassification::Protected)
+        );
+    }
+
     fn progress(phase: u8) -> CleanupProgress {
         CleanupProgress::new(phase)
     }
@@ -1248,6 +1860,7 @@ mod tests {
                 physical_path: missing.clone(),
                 rows: 1,
                 store: "tags.db".into(),
+                classification: PathClassification::Orphan,
             }],
             ..ScanReport::default()
         };
@@ -1371,6 +1984,7 @@ mod tests {
                 physical_path: missing.clone(),
                 rows: 1,
                 store: "folder_order.db".into(),
+                classification: PathClassification::Orphan,
             });
         }
         let cancel = AtomicBool::new(false);
@@ -1414,6 +2028,7 @@ mod tests {
                     physical_path: PathBuf::from("C:/missing.jpg"),
                     rows: 1,
                     store: "folder_order.db".into(),
+                    classification: PathClassification::Orphan,
                 })
                 .collect(),
             ..ScanReport::default()
@@ -1440,11 +2055,16 @@ mod tests {
 
         assert_eq!(classify_path(&existing), PathClassification::Exists);
         assert_eq!(classify_path(&missing), PathClassification::Orphan);
-        assert_eq!(classify_path(&offline), PathClassification::Protected);
+        assert_eq!(
+            classify_path(&offline),
+            PathClassification::MissingFolder {
+                group: temp.path().join("offline")
+            }
+        );
     }
 
     #[test]
-    fn scan_counts_orphans_and_protects_offline_and_existing_rows() {
+    fn scan_counts_orphans_and_missing_folders_and_preserves_existing_rows() {
         let temp = tempfile::tempdir().unwrap();
         let data_dir = temp.path().join("data");
         let files = temp.path().join("files");
@@ -1471,7 +2091,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.orphan_total(), 1);
-        assert_eq!(report.protected_total(), 1);
+        assert_eq!(report.protected_total(), 0);
+        assert_eq!(report.missing_folder_total(), 1);
+        assert_eq!(
+            report.missing_folders[0].group,
+            PathBuf::from(crate::adjustment_db::normalize_path(&files.join("offline")))
+        );
         assert_eq!(report.scanned_rows, 3);
     }
 
@@ -1509,18 +2134,31 @@ mod tests {
     }
 
     #[test]
-    fn bookshelf_and_drive_stripped_rows_are_excluded() {
+    fn existing_books_and_drive_stripped_rows_are_excluded_but_missing_books_are_candidates() {
         let temp = tempfile::tempdir().unwrap();
         let data_dir = temp.path().join("data");
         let books = temp.path().join("books");
         std::fs::create_dir(&data_dir).unwrap();
         std::fs::create_dir(&books).unwrap();
         let missing_page = books.join("book-a").join("gone.jpg");
+        let existing_book = books.join("book-b");
+        std::fs::create_dir(&existing_book).unwrap();
         let rating = descriptor_index("rating.db", "ratings");
         insert_key(
             &data_dir,
             rating,
             &crate::adjustment_db::normalize_path(&missing_page),
+        );
+        insert_key(
+            &data_dir,
+            rating,
+            &crate::adjustment_db::normalize_path(&existing_book.join("gone.jpg")),
+        );
+        // Book-folder keys must be opt-in as well, even with the shelf present.
+        insert_key(
+            &data_dir,
+            rating,
+            &crate::adjustment_db::normalize_path(&books.join("book-a")),
         );
         let spread = descriptor_index("spread.db", "spreads");
         insert_key(&data_dir, spread, "/some/book");
@@ -1533,6 +2171,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.orphan_total(), 0);
+        assert_eq!(report.missing_folder_total(), 2);
+        assert_eq!(report.missing_folders.len(), 1);
+        assert_eq!(report.missing_folders[0].rows, 2);
         assert!(
             report
                 .excluded
@@ -1667,6 +2308,262 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM ratings", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn missing_folder_cleanup_is_opt_in_and_skipped_candidates_do_not_begin_epochs() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("gone/page.jpg");
+        let index = descriptor_index("adjustment.db", "page_params");
+        insert_key(
+            temp.path(),
+            index,
+            &crate::adjustment_db::normalize_path(&path),
+        );
+        let cancel = AtomicBool::new(false);
+        let mut scan = run_scan_at(
+            temp.path(),
+            Path::new(""),
+            &cancel,
+            &progress(PHASE_SCANNING),
+        )
+        .unwrap();
+        assert_eq!(scan.missing_folder_total(), 1);
+        assert!(!scan.include_missing_folders);
+        let before = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
+        let report = run_delete_at(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 0);
+        assert!(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(before));
+        scan.include_missing_folders = true;
+        assert_eq!(scan.selected_total(), 1);
+        assert_eq!(scan.candidate_keys().count(), 1);
+        let report = run_delete_at(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        assert!(report.deleted_orphan_paths.is_empty());
+        let count: usize = create_table(temp.path(), &STORES[index])
+            .query_row("SELECT COUNT(*) FROM page_params", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn delete_rechecks_missing_folder_group_and_restored_or_unreachable_paths_without_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let index = descriptor_index("rating.db", "ratings");
+        let gone = temp.path().join("gone");
+        let paths = [gone.join("a.jpg"), gone.join("b.jpg")];
+        for path in &paths {
+            insert_key(
+                temp.path(),
+                index,
+                &crate::adjustment_db::normalize_path(path),
+            );
+        }
+        let cancel = AtomicBool::new(false);
+        let mut scan = run_scan_at(
+            temp.path(),
+            Path::new(""),
+            &cancel,
+            &progress(PHASE_SCANNING),
+        )
+        .unwrap();
+        scan.include_missing_folders = true;
+        // The same parent must be probed for each candidate when offline after scanning.
+        let mut probe = ProbeFixture::default();
+        probe.directory(temp.path());
+        probe.links.insert(
+            ProbeFixture::key(&gone),
+            Err(std::io::ErrorKind::PermissionDenied),
+        );
+        let report = run_delete_with_probe(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+            || {},
+            Box::new(probe.clone()),
+        );
+        assert_eq!(report.deleted_total(), 0);
+        assert_eq!(
+            report
+                .protected_after_scan
+                .iter()
+                .map(|row| row.rows)
+                .sum::<usize>(),
+            2
+        );
+        assert_eq!(probe.calls(&gone, false), 2);
+        // A different highest missing folder is also a changed classification.
+        let mut changed_group = ProbeFixture::default();
+        changed_group.directory(temp.path().parent().unwrap());
+        let report = run_delete_with_probe(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+            || {},
+            Box::new(changed_group),
+        );
+        assert_eq!(report.deleted_total(), 0);
+        assert_eq!(
+            report
+                .protected_after_scan
+                .iter()
+                .map(|row| row.rows)
+                .sum::<usize>(),
+            2
+        );
+
+        // Restoring just the folder changes MissingFolder to Orphan and protects both rows.
+        std::fs::create_dir(&gone).unwrap();
+        let report = run_delete_at(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+        );
+        assert_eq!(report.deleted_total(), 0);
+        assert_eq!(
+            report
+                .protected_after_scan
+                .iter()
+                .map(|row| row.rows)
+                .sum::<usize>(),
+            2
+        );
+        let orphan_scan = run_scan_at(
+            temp.path(),
+            Path::new(""),
+            &cancel,
+            &progress(PHASE_SCANNING),
+        )
+        .unwrap();
+        std::fs::write(&paths[0], b"restored").unwrap();
+        let report = run_delete_at(
+            temp.path(),
+            Path::new(""),
+            &orphan_scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+        );
+        assert_eq!(report.deleted_total(), 1);
+        assert_eq!(
+            report
+                .protected_after_scan
+                .iter()
+                .map(|row| row.rows)
+                .sum::<usize>(),
+            1
+        );
+    }
+
+    #[test]
+    fn deletion_does_not_reuse_parent_cache_after_first_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("files");
+        std::fs::create_dir(&folder).unwrap();
+        let index = descriptor_index("rating.db", "ratings");
+        for name in ["a.jpg", "b.jpg"] {
+            insert_key(
+                temp.path(),
+                index,
+                &crate::adjustment_db::normalize_path(&folder.join(name)),
+            );
+        }
+        let cancel = AtomicBool::new(false);
+        let scan = run_scan_at(
+            temp.path(),
+            Path::new(""),
+            &cancel,
+            &progress(PHASE_SCANNING),
+        )
+        .unwrap();
+        let mut changed = false;
+        let report = run_delete_with_hook(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+            || {
+                if !changed {
+                    std::fs::remove_dir(&folder).unwrap(); // Disposable, empty folder only.
+                    changed = true;
+                }
+            },
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        assert_eq!(
+            report
+                .protected_after_scan
+                .iter()
+                .map(|row| row.rows)
+                .sum::<usize>(),
+            1
+        );
+    }
+
+    #[test]
+    fn orphan_cleanup_purges_disk_sidecar_and_reports_only_committed_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let gone = temp.path().join("gone.jpg");
+        let kept = temp.path().join("kept.jpg");
+        std::fs::write(&kept, b"existing").unwrap();
+        let index = descriptor_index("rating.db", "ratings");
+        for path in [&gone, &kept] {
+            insert_key(
+                temp.path(),
+                index,
+                &crate::adjustment_db::normalize_path(path),
+            );
+        }
+        let mut sidecar = crate::sidecar::SidecarFile::new(temp.path().to_path_buf());
+        sidecar.set_adjust("gone.jpg", crate::adjustment::AdjustParams::default());
+        sidecar.set_adjust("kept.jpg", crate::adjustment::AdjustParams::default());
+        assert!(sidecar.flush_blocking());
+        let cancel = AtomicBool::new(false);
+        let scan = run_scan_at(
+            temp.path(),
+            Path::new(""),
+            &cancel,
+            &progress(PHASE_SCANNING),
+        )
+        .unwrap();
+        let report = run_delete_at(
+            temp.path(),
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        assert_eq!(
+            report.deleted_orphan_paths,
+            vec![PathBuf::from(crate::adjustment_db::normalize_path(&gone))]
+        );
+        let loaded = crate::sidecar::SidecarFile::load(temp.path());
+        assert!(!loaded.items().contains_key("gone.jpg"));
+        assert!(loaded.items().contains_key("kept.jpg"));
     }
 
     #[test]
