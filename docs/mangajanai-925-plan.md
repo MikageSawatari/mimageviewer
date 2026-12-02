@@ -1574,8 +1574,11 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
     AI が無効・該当の AI を求めないページの鍵には入れない。白黒漫画の実効上限は「長辺・短辺それぞれの大きいほう」を入れるので、
     通常の上限が白黒漫画の上限を包むときは、白黒漫画の上限を変えても鍵は変わらない。これらのハッシュは実行中だけのもので保存しない
     (app.rs のコメント) ので、移行は要らない。
-  - **白黒漫画の上限だけの変更では、全部を捨てる `apply_ai_size_limit_change` を呼ばない**。鍵が変わったページ (重ね方のあるページ) だけが、
-    各 context で作り直される。通常・ノイズ除去の上限の変更は今の全部を捨てる処理を保つ。
+  - **白黒漫画の上限の変更も、通常・ノイズ除去の上限と同じく、全部を捨てる `apply_ai_size_limit_change` を通す** (実装の独立レビュー 1 回目 P2 を受けて改めた。
+    表示に合成を採用する所 (`current_final_composite_material` など) は、暫定表示のためにページの同一性で採用する作りで、鍵の違いだけでは作り直されない。
+    照合を鍵全体へ広げると、連結読みのページの切り替えの橋渡し・ページ送りの準備・保持の素材の既存のテスト 5 件が落ちた。設定の変更はまれなので、
+    既存の全部を捨てる経路に乗せるほうが状態が少ない (CLAUDE.md「設定変更で閉じて作り直せないか」)。鍵に関係する上限だけを入れる規則は残す)。
+    既知の制限 (今の通常の上限にも前からある): 表示中でない別の viewer context の表示の合成は、ページの同一性で採用されるので、上限を変えた後も古い合成が残り得る。別件として扱う。
   - 実体化の方針の指紋 (`BookAiPolicy`、materializer.rs) とリモートの鍵・identity も、同じ「関係する上限だけ」の規則にする。
   - 専用の世代・保留の状態は足さない。
 - ノイズ除去の上限は変えない。
@@ -1586,7 +1589,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 
 - 設定 (`Settings`) の値、`settings_db` の保存、既存上限と同じ設定転送の分類 (`settings_transfer` の `@prefs` 登録と `AI_SIZE_OPTIONS` の検査、移送ファイル対象外)、
   環境設定の「AI 処理のサイズ上限」の 3 行目「白黒漫画モデル:」と説明 (「白黒漫画モデルを使うページは、アップスケールの上限とこの上限の広いほうで判定します」)、
-  環境設定の OK で変更を検出する比較 (`ui_dialogs/preferences.rs` の `ai_upscale_limit()` の比較) と、変更時の無効化 (`apply_ai_size_limit_change` は通常・ノイズ除去の上限の変更のときだけ呼ぶ。白黒漫画の上限だけの変更は鍵で失効させる、§12.2)。
+  環境設定の OK で変更を検出する比較 (`ui_dialogs/preferences.rs` の `ai_upscale_limit()` の比較) と、変更時の無効化 (`apply_ai_size_limit_change`。白黒漫画の上限の変更でも呼ぶ、§12.2)。
 - 解決: `resolve_upscale`・`select_final_ai_models`・`final_ai_stages_in_range`・`FinalAiSelection` (上限を 2 つ持つ)、
   結果情報 (`upscale_selection.rs` の `AiResultInfo` 付近、`final_pipeline.rs` の選択なしの返却条件。上限外の理由を失わず live / retained へ引き継ぐ)。
 - PDF の原寸の描き直しの判断 (`pdf_ai_native_render_long_edge`、ズーム時の描き直しと ±10% の収束の判定、app.rs の直接の判定を含む) は**今の上限のまま変えない**
@@ -1696,7 +1699,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 | 設定の欠落時既定・9候補の往復 | `test(manga_size_limit_defaults_missing_and_roundtrips_direct_value)` |
 | DB の通常保存・直接読取・キー欠落 | `test(manga_size_limit_db_roundtrip_and_missing_key_default)` |
 | 設定変更の9候補厳密検査と merge | `test(stage1_manga_size_limit_accepts_only_nine_candidates)` |
-| 本の Undo との比較・白黒漫画のみ変更で全破棄なし | `test(manga_size_limit_preferences_conflicts_with_append_undo_without_broad_invalidation)` |
+| 本の Undo との比較・白黒漫画の上限の変更でも全部を捨てる経路 | `test(manga_size_limit_preferences_conflicts_with_append_undo_and_takes_broad_invalidation)` |
 | 環境設定の明暗・3行・説明・9候補・編集 | `test(manga_size_limit_third_row_explanation_and_edit_preserve_other_limits)` |
 | 既存の拡張: prepared edit の live／retained にサイズ理由も保持 | `test(mangajanai_live_retained_and_both_prepared_after_ai_inputs_keep_result_info)` |
 
@@ -1725,7 +1728,7 @@ App の大きさは `test(history_transition_storage_keeps_app_stack_footprint_b
   `Settings.manga_upscale_size_limit` へ書く。テストは末尾候補の AccessKit node の存在だけを確かめ、スクロールせずに `.click()` していた。
   egui の ComboBox は高さに上限のある `ScrollArea` に全候補を配置し、AccessKit の bounds は clip 前の `Response.rect`。
   kittest の `.click()` はその中心へポインターを移し press／release を送るので、候補の存在はクリック可能性を保証しない。
-  テストを `scroll_to_me()` → `run()` → node の再取得 → 中心が実際の `interact_rect` 内であることの検査 → 通常の `.click()` に修正。
+  最終の形: スクロールの要らない候補「2048 x 2048 未満」を選び、中心が実際の `interact_rect` 内であることを確かめてから通常の `.click()` を送る (`NodeT` の use を追加。設計担当が修正)。
   設定値の更新に加え、次フレームでも ComboBox の選択表示が新しい値を保つことを検査する。製品の編集経路は変更しない。
 - pending の表示テスト: `ai_overlay_pending_label` と上部表示は共通の `final_ai_stages_in_range` を使う。
   導入済み・高画質・重ね方ありの1200 x 1600は、通常1024 x 1024の外でも白黒漫画の既定4096 x 2048の内側なので、

@@ -2503,10 +2503,16 @@ fn ui_font_settings_key(settings: &crate::settings::UiFontSettings) -> String {
     serde_json::to_string(settings).unwrap_or_else(|_| format!("{settings:?}"))
 }
 
-/// Manga-only limit changes invalidate the relevant pages through their AI keys.
-/// The existing broad reset remains limited to the ordinary two limits.
-fn preferences_ai_size_limits(settings: &Settings) -> [crate::ai::upscale::AiProcessSizeLimit; 2] {
-    [settings.ai_upscale_limit(), settings.ai_denoise_limit()]
+/// Any AI size-limit change, including the manga-only limit, takes the existing
+/// broad reset (`apply_ai_size_limit_change`). Displayed composites are adopted by
+/// page identity for interim display, so a key change alone would not rebuild them
+/// (1.969 review). Settings changes are rare; recomputing is the simpler contract.
+fn preferences_ai_size_limits(settings: &Settings) -> [crate::ai::upscale::AiProcessSizeLimit; 3] {
+    [
+        settings.ai_upscale_limit(),
+        settings.ai_denoise_limit(),
+        settings.manga_upscale_size_limit,
+    ]
 }
 
 /// Compare the settings that select a book target, change its editing/reading
@@ -5756,7 +5762,7 @@ mod tests {
     }
 
     #[test]
-    fn manga_size_limit_preferences_conflicts_with_append_undo_without_broad_invalidation() {
+    fn manga_size_limit_preferences_conflicts_with_append_undo_and_takes_broad_invalidation() {
         use crate::ai::upscale::AiProcessSizeLimit;
 
         let live = Settings::default();
@@ -5768,10 +5774,11 @@ mod tests {
         assert!(preferences_change_book_append_write_settings(
             &edited, &live
         ));
-        assert_eq!(
+        assert_ne!(
             preferences_ai_size_limits(&live),
             preferences_ai_size_limits(&edited)
         );
+        edited.manga_upscale_size_limit = live.manga_upscale_size_limit;
         edited.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(4096));
         assert_ne!(
             preferences_ai_size_limits(&live),
