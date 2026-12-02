@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::ModelKind;
+use super::upscale::AiProcessSizeLimit;
 use crate::adjustment::AdjustParams;
 use crate::mangajanai_addon::{InstallationState, Snapshot};
 use crate::settings::AiFeatureMode;
@@ -94,6 +95,101 @@ pub fn availability(snapshot: &Snapshot) -> Availability {
     }
 }
 
+/// The request-only limit projection shared by every pixel-free admission route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AiAdmissionLimits {
+    pub(crate) upscale: AiProcessSizeLimit,
+    pub(crate) denoise: AiProcessSizeLimit,
+}
+
+fn manga_upscale_possible(
+    overlay: Option<MangaOverlay>,
+    mode: AiFeatureMode,
+    snapshot: &Snapshot,
+) -> bool {
+    overlay.is_some()
+        && mode == AiFeatureMode::HighQuality
+        && matches!(
+            availability(snapshot),
+            Availability::Available | Availability::Checking
+        )
+}
+
+pub(crate) fn admission_size_limits(
+    upscale_limit: AiProcessSizeLimit,
+    manga_upscale_limit: AiProcessSizeLimit,
+    denoise_limit: AiProcessSizeLimit,
+    overlay: Option<MangaOverlay>,
+    mode: AiFeatureMode,
+    snapshot: &Snapshot,
+) -> AiAdmissionLimits {
+    let manga_possible = manga_upscale_possible(overlay, mode, snapshot);
+    AiAdmissionLimits {
+        upscale: if manga_possible {
+            effective_manga_size_limit(upscale_limit, manga_upscale_limit)
+        } else {
+            upscale_limit
+        },
+        denoise: denoise_limit,
+    }
+}
+
+fn effective_manga_size_limit(
+    usual: AiProcessSizeLimit,
+    manga: AiProcessSizeLimit,
+) -> AiProcessSizeLimit {
+    AiProcessSizeLimit {
+        long_edge_px: usual
+            .long_edge_px
+            .max(usual.short_edge_px)
+            .max(manga.long_edge_px.max(manga.short_edge_px)),
+        short_edge_px: usual
+            .long_edge_px
+            .min(usual.short_edge_px)
+            .max(manga.long_edge_px.min(manga.short_edge_px)),
+    }
+}
+
+/// Only request-relevant settings participate in shared caches and fingerprints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) struct AiSizeLimitKey {
+    pub(crate) upscale: Option<(u32, u32)>,
+    pub(crate) manga_upscale: Option<(u32, u32)>,
+    pub(crate) denoise: Option<(u32, u32)>,
+}
+
+pub(crate) fn relevant_size_limits(
+    mode: AiFeatureMode,
+    params: &AdjustParams,
+    upscale_limit: AiProcessSizeLimit,
+    manga_upscale_limit: AiProcessSizeLimit,
+    denoise_limit: AiProcessSizeLimit,
+    snapshot: &Snapshot,
+) -> AiSizeLimitKey {
+    let limits = admission_size_limits(
+        upscale_limit,
+        manga_upscale_limit,
+        denoise_limit,
+        params.manga_overlay(),
+        mode,
+        snapshot,
+    );
+    let canonical = |limit: AiProcessSizeLimit| {
+        (
+            limit.long_edge_px.max(limit.short_edge_px),
+            limit.long_edge_px.min(limit.short_edge_px),
+        )
+    };
+    let upscale = upscale_candidate(mode, params);
+    let manga_possible = manga_upscale_possible(params.manga_overlay(), mode, snapshot);
+    AiSizeLimitKey {
+        upscale: upscale.then(|| canonical(upscale_limit)),
+        manga_upscale: (upscale && manga_possible).then(|| canonical(limits.upscale)),
+        denoise: super::final_pipeline::effective_denoise_request(mode, params)
+            .map(|_| canonical(limits.denoise)),
+    }
+}
+
 /// The note is attached only to a page for which the overlay would have run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MangaUnavailable {
@@ -103,6 +199,7 @@ pub enum MangaUnavailable {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AiResultInfo {
+    pub upscale_size_limited: bool,
     pub upscale_model: Option<ModelKind>,
     pub manga_unavailable: Option<MangaUnavailable>,
 }
@@ -150,12 +247,13 @@ pub(crate) struct FinalAiSelection {
     pub(crate) params: AdjustParams,
     pub(crate) mode: AiFeatureMode,
     pub(crate) upscale_limit: super::upscale::AiProcessSizeLimit,
+    pub(crate) manga_upscale_limit: super::upscale::AiProcessSizeLimit,
     pub(crate) denoise_limit: super::upscale::AiProcessSizeLimit,
     pub(crate) snapshot: crate::mangajanai_addon::MangaAdmitted,
 }
 impl FinalAiSelection {
     pub(crate) fn preparing(&self) -> bool {
-        self.mode != AiFeatureMode::Disabled
+        self.mode == AiFeatureMode::HighQuality
             && self.params.manga_overlay().is_some()
             && availability(&self.snapshot.models) == Availability::Checking
     }
@@ -177,9 +275,7 @@ pub(crate) fn resolve_upscale(
     let params = &selection.params;
     let mode = selection.mode;
     let [w, h] = image.size;
-    if !upscale_candidate(mode, params)
-        || !super::upscale::should_process_rect(w as u32, h as u32, selection.upscale_limit)
-    {
+    if !upscale_candidate(mode, params) {
         return AiResultInfo::default();
     }
     let mut info = AiResultInfo::default();
@@ -211,8 +307,21 @@ pub(crate) fn resolve_upscale(
         };
         if applies {
             match &selection.snapshot.models.state {
-                InstallationState::Checking => unreachable!("admission must await verification"),
+                InstallationState::Checking if mode == AiFeatureMode::HighQuality => {
+                    unreachable!("admission must await verification")
+                }
                 InstallationState::Installed(_) if mode == AiFeatureMode::HighQuality => {
+                    if !super::upscale::should_process_rect(
+                        w as u32,
+                        h as u32,
+                        effective_manga_size_limit(
+                            selection.upscale_limit,
+                            selection.manga_upscale_limit,
+                        ),
+                    ) {
+                        info.upscale_size_limited = true;
+                        return info;
+                    }
                     let heights = [1200usize, 1300, 1400, 1500, 1600, 1920, 2048];
                     let band = heights
                         .iter()
@@ -243,6 +352,10 @@ pub(crate) fn resolve_upscale(
                 }
             }
         }
+    }
+    if !super::upscale::should_process_rect(w as u32, h as u32, selection.upscale_limit) {
+        info.upscale_size_limited = true;
+        return info;
     }
     info.upscale_model = super::final_pipeline::effective_base_upscale_request(mode, params)
         .and_then(|request| {

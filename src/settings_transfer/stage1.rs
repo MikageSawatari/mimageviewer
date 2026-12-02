@@ -175,6 +175,27 @@ pub(super) fn valid_ai_limit(
     v.as_ref()
         .is_none_or(|v| AI_SIZE_OPTIONS.contains(&(v.long_edge_px, v.short_edge_px)))
 }
+pub(super) fn valid_manga_ai_limit(v: &crate::ai::upscale::AiProcessSizeLimit, _: &Value) -> bool {
+    AI_SIZE_OPTIONS.contains(&(v.long_edge_px, v.short_edge_px))
+}
+impl Stage1Value for crate::ai::upscale::AiProcessSizeLimit {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            AI_SIZE_OPTIONS
+                .iter()
+                .map(|&(long_edge_px, short_edge_px)| {
+                    (
+                        Self {
+                            long_edge_px,
+                            short_edge_px,
+                        },
+                        format!("{long_edge_px} x {short_edge_px} 未満"),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
 pub(super) fn valid_menu_layout(value: &crate::keymap::MenuLayoutSettings, _: &Value) -> bool {
     use crate::keymap::*;
     unique_strings(&value.top_menu_order)
@@ -1050,8 +1071,8 @@ mod tests {
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(export.len(), 180);
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 64);
-        assert_eq!(rows.len(), 237);
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 65);
+        assert_eq!(rows.len(), 238);
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1090,6 +1111,51 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn stage1_manga_size_limit_accepts_only_nine_candidates() {
+        let settings = default_settings();
+        let rows = capture_stage1(&settings, false, false);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "manga_upscale_size_limit")
+            .unwrap();
+        let choices = row.choices.as_ref().unwrap();
+        assert_eq!(choices.len(), AI_SIZE_OPTIONS.len());
+        for (choice, &(long_edge_px, short_edge_px)) in choices.iter().zip(AI_SIZE_OPTIONS) {
+            let expected = crate::ai::upscale::AiProcessSizeLimit {
+                long_edge_px,
+                short_edge_px,
+            };
+            assert_eq!(choice.value, json!(expected));
+            let mut candidate =
+                stage1_validate(&settings, &change(&row.key, choice.value.clone())).unwrap();
+            assert_eq!(candidate.manga_upscale_size_limit, expected);
+            // Preferences' live-state merge must retain the edited direct value.
+            let mut live = settings.clone();
+            candidate.overwrite_non_preferences_from(&mut live);
+            assert_eq!(candidate.manga_upscale_size_limit, expected);
+        }
+        for invalid in [
+            Value::Null,
+            json!(4096),
+            json!({"long_edge_px": 2048, "short_edge_px": 4096}),
+            json!({"long_edge_px": 4096, "short_edge_px": 1024}),
+            json!({"long_edge_px": 0, "short_edge_px": 0}),
+            json!({"long_edge_px": 4096}),
+        ] {
+            assert!(
+                stage1_validate(&settings, &change(&row.key, invalid.clone())).is_err(),
+                "{invalid}"
+            );
+        }
+        let unchanged =
+            stage1_validate(&settings, &change("ai_upscale_prefetch_back", json!(1))).unwrap();
+        assert_eq!(
+            unchanged.manga_upscale_size_limit,
+            settings.manga_upscale_size_limit
+        );
+    }
+
     #[test]
     fn stage1_enum_candidates_are_filtered_by_the_existing_validator() {
         let rows = capture_stage1(&default_settings(), false, false);
@@ -1869,7 +1935,7 @@ mod tests {
                     }
                     alternatives.push(json!(layout));
                 }
-                "ai_upscale_size_limit" | "ai_denoise_size_limit" => {
+                "ai_upscale_size_limit" | "ai_denoise_size_limit" | "manga_upscale_size_limit" => {
                     alternatives.extend([
                         json!(crate::ai::upscale::AiProcessSizeLimit::square(512)),
                         json!(crate::ai::upscale::AiProcessSizeLimit::square(1024)),

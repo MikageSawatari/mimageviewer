@@ -1869,8 +1869,7 @@ struct RemoteAiNativeCacheKey {
     pre_ai_params: crate::adjustment::AdjustParams,
     pre_ai_edit_fingerprint: [u8; 32],
     ai_feature_mode: crate::settings::AiFeatureMode,
-    ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
-    ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
+    ai_size_limits: crate::ai::upscale_selection::AiSizeLimitKey,
     ai_backend: Option<String>,
     background_mode: u8,
     pipeline_schema: u32,
@@ -1882,12 +1881,30 @@ struct RemoteAiResultIdentity {
     manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     composite: RemoteCompositeCacheKey,
     ai_feature_mode: crate::settings::AiFeatureMode,
-    ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
-    ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
+    ai_size_limits: crate::ai::upscale_selection::AiSizeLimitKey,
     ai_backend: Option<String>,
     retained_max_entries: usize,
     retained_max_mib: u64,
     background_mode: u8,
+}
+
+fn remote_ai_size_limit_key(
+    settings: &crate::settings_db::AdjustmentRenderSettings,
+    params: &crate::adjustment::AdjustParams,
+    snapshot: Option<&crate::mangajanai_addon::Snapshot>,
+) -> crate::ai::upscale_selection::AiSizeLimitKey {
+    let missing = crate::mangajanai_addon::Snapshot {
+        generation: 0,
+        state: crate::mangajanai_addon::InstallationState::Missing,
+    };
+    crate::ai::upscale_selection::relevant_size_limits(
+        settings.ai_feature_mode,
+        params,
+        settings.ai_upscale_limit,
+        settings.manga_upscale_limit,
+        settings.ai_denoise_limit,
+        snapshot.unwrap_or(&missing),
+    )
 }
 
 impl RemoteAiResultIdentity {
@@ -1897,11 +1914,14 @@ impl RemoteAiResultIdentity {
         manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     ) -> Self {
         Self {
-            manga_snapshot,
+            manga_snapshot: manga_snapshot.clone(),
             composite: prepared.key.clone(),
             ai_feature_mode: prepared.settings.ai_feature_mode,
-            ai_upscale_limit: prepared.settings.ai_upscale_limit,
-            ai_denoise_limit: prepared.settings.ai_denoise_limit,
+            ai_size_limits: remote_ai_size_limit_key(
+                &prepared.settings,
+                &prepared.params,
+                manga_snapshot.as_deref(),
+            ),
             ai_backend: prepared.settings.ai_backend.clone(),
             retained_max_entries: prepared.settings.retained_final_ai_cache_max_entries,
             retained_max_mib: prepared.settings.retained_final_ai_cache_max_mib,
@@ -5752,19 +5772,31 @@ impl ContainerEngine {
             let ai_selection = crate::ai::upscale_selection::FinalAiSelection {
                 params: prepared.params.clone(), mode: prepared.settings.ai_feature_mode,
                 upscale_limit: prepared.settings.ai_upscale_limit,
+                manga_upscale_limit: prepared.settings.manga_upscale_limit,
                 denoise_limit: prepared.settings.ai_denoise_limit,
                 snapshot: selection_snapshot.clone(),
             };
             let (adjusted, selected) = crate::ai::final_pipeline::prepare_final_ai(
                 Arc::clone(&materialized.pixels), true, &ai_selection,
             );
-            if selected.denoise.is_none() && selected.upscale.is_none() && selected.info.manga_unavailable.is_none() {
+            let admitted = crate::ai::final_pipeline::final_ai_stages_in_range(
+                ai_selection.mode,
+                &ai_selection.params,
+                materialized.pixels.size,
+                ai_selection.upscale_limit,
+                ai_selection.manga_upscale_limit,
+                ai_selection.denoise_limit,
+                &ai_selection.snapshot.models,
+            );
+            let completed_size_noop = admitted.upscale && selected.info.upscale_size_limited;
+            if selected.denoise.is_none() && selected.upscale.is_none() && selected.info.manga_unavailable.is_none() && !completed_size_noop {
                 return Err(RemoteAiRunError::NotApplicable {
                     code: RemoteAiTerminalCode::SizeGate,
                     message: "AI が無効か、元画像が設定された処理サイズ上限の対象外です".to_owned(), page_index,
                 });
             }
-            // Animated/vector/size-gated pages become page-local NotApplicable outcomes above
+            // Ordinary size gates remain NotApplicable. An admitted overlay that resolves
+            // to a size-limited base-model page is a completed, cacheable no-op.
             // without initializing or loading the shared runtime. Remaining pages continue, and
             // only an applicable final-AI request claims the bridge.
             let resources = if selected.denoise.is_some() || selected.upscale.is_some() {
@@ -5784,8 +5816,7 @@ impl ContainerEngine {
                 pre_ai_params: remote_ai_pre_params(&prepared.params),
                 pre_ai_edit_fingerprint,
                 ai_feature_mode: prepared.settings.ai_feature_mode,
-                ai_upscale_limit: prepared.settings.ai_upscale_limit,
-                ai_denoise_limit: prepared.settings.ai_denoise_limit,
+                ai_size_limits: remote_ai_size_limit_key(&prepared.settings, &prepared.params, manga_snapshot.as_deref()),
                 ai_backend: prepared.settings.ai_backend.clone(),
                 background_mode,
                 pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
@@ -17941,6 +17972,173 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn mangajanai_size_limit_remote_color_noop_is_ready_cached_without_runtime() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+        let colors = [
+            egui::Color32::RED,
+            egui::Color32::BLUE,
+            egui::Color32::GREEN,
+            egui::Color32::WHITE,
+            egui::Color32::BLACK,
+            egui::Color32::BLUE,
+            egui::Color32::RED,
+            egui::Color32::WHITE,
+        ];
+        let color_image = egui::ColorImage::new([4, 2], colors.to_vec());
+        assert!(!crate::colorize::is_near_monochrome(
+            &color_image,
+            crate::adjustment::default_manga_mono_tolerance()
+        ));
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        initialize_remote_page_edit_databases();
+        let source = data_dir.path().join("size-limit-color.png");
+        let bytes: Vec<u8> = colors.iter().flat_map(|pixel| pixel.to_array()).collect();
+        image::RgbaImage::from_raw(4, 2, bytes)
+            .unwrap()
+            .save(&source)
+            .unwrap();
+        let mut settings = crate::settings::Settings {
+            favorites: vec![FavoriteEntry::new(
+                "size-limit".into(),
+                data_dir.path().to_owned(),
+            )],
+            ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
+            ai_upscale_size_limit: Some(AiProcessSizeLimit::square(2)),
+            manga_upscale_size_limit: AiProcessSizeLimit::square(8),
+            retained_final_ai_cache_max_entries: 8,
+            retained_final_ai_cache_max_mib: 8,
+            ..Default::default()
+        };
+        settings.global_preset.upscale_model = Some("auto".into());
+        settings.global_preset.manga_upscale = Some("mono:2x".into());
+        let session = super::super::session::SessionHandle::new();
+        session.install_ai_bridge(super::super::session::RemoteAiExecutionBridge::new(
+            crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("must not wait for runtime"),
+            Arc::new(crate::ai::model_manager::ModelManager::new()),
+            0,
+            crate::mangajanai_addon::SnapshotSource::fixed(
+                crate::mangajanai_addon::Snapshot::installed_for_test(1),
+            ),
+        ));
+        let mut engine = ContainerEngine::new(settings);
+        engine.session = Some(session);
+        let request = remote_ai_test_request(RemoteAddress::file(source.to_string_lossy()));
+        for _ in 0..2 {
+            let outcome = engine
+                .execute_remote_ai_inner(
+                    "size-noop",
+                    &request,
+                    &NoRemoteAiProgress,
+                    &Arc::new(AtomicBool::new(false)),
+                )
+                .unwrap();
+            assert!(
+                matches!(outcome.as_slice(), [super::super::ai_job::RemoteAiPageExecutionOutcome::Ready(_, info)]
+                if info.upscale_size_limited && info.upscale_model.is_none())
+            );
+            let cache = engine.remote_ai_native_cache.lock().unwrap();
+            assert_eq!(cache.entries.len(), 1);
+            assert!(!cache.entries[0].used_upscale);
+            assert!(cache.entries[0].info.upscale_size_limited);
+        }
+    }
+
+    #[test]
+    fn mangajanai_size_limit_remote_keys_and_completion_track_only_relevant_limits() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+        use crate::mangajanai_addon::Snapshot;
+        let snapshot = Arc::new(Snapshot::installed_for_test(1));
+        let mut settings = crate::settings::Settings::default();
+        settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(2048));
+        settings.manga_upscale_size_limit = AiProcessSizeLimit {
+            long_edge_px: 4096,
+            short_edge_px: 2048,
+        };
+        let prepared = |params: crate::adjustment::AdjustParams,
+                        settings: &crate::settings::Settings| {
+            let settings = crate::settings_db::AdjustmentRenderSettings::from_settings(settings);
+            RemotePreparedComposite {
+                key: RemoteCompositeCacheKey {
+                    page_key: "size-limit".into(),
+                    mtime: 1,
+                    file_size: 2,
+                    raw_brightness: None,
+                    target_px: 1024,
+                    rotation: crate::rotation_db::Rotation::None,
+                    params: params.clone(),
+                    lut_entry: None,
+                    edit_fingerprint: [0; 32],
+                },
+                params,
+                lut_entry: None,
+                edits: RemoteEditSnapshot {
+                    erase: None,
+                    erase_mono_tolerance: settings.erase_inpaint_mono_tolerance,
+                    local_adjust: None,
+                    conceal: None,
+                    conceal_preset: settings.conceal_preset.clone(),
+                    comic: Vec::new(),
+                    export_crop: None,
+                    fingerprint: [0; 32],
+                    pre_ai_fingerprint: [0; 32],
+                },
+                settings,
+            }
+        };
+        for overlay in [None, Some("future:8x"), Some("mono:auto"), Some("all:auto")] {
+            let params = crate::adjustment::AdjustParams {
+                upscale_model: Some("auto".into()),
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            let original = prepared(params.clone(), &settings);
+            let identity =
+                RemoteAiResultIdentity::from_prepared(&original, 0, Some(snapshot.clone()));
+            let mut native = remote_ai_cache_key("size-limit");
+            native.ai_size_limits =
+                remote_ai_size_limit_key(&original.settings, &params, Some(&snapshot));
+            let mut changed = settings.clone();
+            changed.manga_upscale_size_limit = AiProcessSizeLimit::square(8192);
+            let next = prepared(params.clone(), &changed);
+            let current = RemoteAiResultIdentity::from_prepared(&next, 0, Some(snapshot.clone()));
+            let mut next_native = native.clone();
+            next_native.ai_size_limits =
+                remote_ai_size_limit_key(&next.settings, &params, Some(&snapshot));
+            let relevant = params.manga_overlay().is_some();
+            assert_eq!(native == next_native, !relevant);
+            assert_eq!(
+                validate_remote_ai_result_identity(Some(&current), &identity).is_err(),
+                relevant
+            );
+            let mut cache = RemoteAiNativeCache::default();
+            cache.insert(
+                native.clone(),
+                Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE)),
+                false,
+                Default::default(),
+                2,
+                1024,
+            );
+            assert_eq!(cache.get(&next_native).is_none(), relevant);
+            changed = settings.clone();
+            changed.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(8192));
+            let next = prepared(params.clone(), &changed);
+            let current = RemoteAiResultIdentity::from_prepared(&next, 0, Some(snapshot.clone()));
+            assert!(validate_remote_ai_result_identity(Some(&current), &identity).is_ok());
+            let mut covering = settings.clone();
+            covering.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(8192));
+            let original = prepared(params.clone(), &covering);
+            let expected =
+                RemoteAiResultIdentity::from_prepared(&original, 0, Some(snapshot.clone()));
+            covering.manga_upscale_size_limit = AiProcessSizeLimit::square(8192);
+            let next = prepared(params, &covering);
+            let current = RemoteAiResultIdentity::from_prepared(&next, 0, Some(snapshot.clone()));
+            assert!(validate_remote_ai_result_identity(Some(&current), &expected).is_ok());
+        }
+    }
+
+    #[test]
     fn mangajanai_remote_native_key_result_info_and_completion_supersession() {
         use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
         use crate::mangajanai_addon::{InstallationState, Snapshot};
@@ -17957,6 +18155,7 @@ pub(super) mod tests {
         let info = AiResultInfo {
             upscale_model: Some(crate::ai::ModelKind::UpscaleRealCugan4x),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
+            ..Default::default()
         };
         let pixels = Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE));
         let mut cache = RemoteAiNativeCache::default();
@@ -17980,8 +18179,7 @@ pub(super) mod tests {
                 edit_fingerprint: [0; 32],
             },
             ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
-            ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
-            ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+            ai_size_limits: Default::default(),
             ai_backend: None,
             retained_max_entries: 2,
             retained_max_mib: 8,
@@ -18040,8 +18238,7 @@ pub(super) mod tests {
                 manga_snapshot: None,
                 composite: key,
                 ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
-                ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
-                ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                ai_size_limits: Default::default(),
                 ai_backend: None,
                 retained_max_entries: 2,
                 retained_max_mib: 8,
@@ -18100,8 +18297,7 @@ pub(super) mod tests {
                     manga_snapshot: None,
                     composite: key,
                     ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
-                    ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
-                    ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                    ai_size_limits: Default::default(),
                     ai_backend: None,
                     retained_max_entries: 2,
                     retained_max_mib: 8,
@@ -18130,8 +18326,7 @@ pub(super) mod tests {
             pre_ai_params: crate::adjustment::AdjustParams::default(),
             pre_ai_edit_fingerprint: [0; 32],
             ai_feature_mode: crate::settings::AiFeatureMode::Light,
-            ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
-            ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+            ai_size_limits: Default::default(),
             ai_backend: Some("directml".to_owned()),
             background_mode: 0,
             pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
@@ -18479,6 +18674,7 @@ pub(super) mod tests {
             &prepared.params,
             prepared.settings.ai_feature_mode,
             prepared.settings.ai_upscale_limit,
+            prepared.settings.manga_upscale_limit,
             prepared.settings.ai_denoise_limit,
             None,
             Arc::new(snapshot.clone()),
@@ -18495,8 +18691,7 @@ pub(super) mod tests {
             pre_ai_params: remote_ai_pre_params(&prepared.params),
             pre_ai_edit_fingerprint: prepared.edits.pre_ai_fingerprint,
             ai_feature_mode: prepared.settings.ai_feature_mode,
-            ai_upscale_limit: prepared.settings.ai_upscale_limit,
-            ai_denoise_limit: prepared.settings.ai_denoise_limit,
+            ai_size_limits: remote_ai_size_limit_key(&prepared.settings, &prepared.params, None),
             ai_backend: prepared.settings.ai_backend.clone(),
             background_mode: 0,
             pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
@@ -18832,8 +19027,7 @@ pub(super) mod tests {
             manga_snapshot: None,
             composite,
             ai_feature_mode: crate::settings::AiFeatureMode::Light,
-            ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
-            ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+            ai_size_limits: Default::default(),
             ai_backend: None,
             retained_max_entries: 1,
             retained_max_mib: 128,

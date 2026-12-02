@@ -25,6 +25,7 @@ fn selection(snapshot: Snapshot) -> FinalAiSelection {
         },
         mode: crate::settings::AiFeatureMode::HighQuality,
         upscale_limit: AiProcessSizeLimit::square(4096),
+        manga_upscale_limit: AiProcessSizeLimit::square(4096),
         denoise_limit: AiProcessSizeLimit::square(4096),
         snapshot: Arc::new(snapshot).into(),
     }

@@ -858,6 +858,7 @@ preferences_policy! {
         ai_denoise_skip_px => "同上";
         ai_upscale_size_limit => @prefs("AI アップスケールの入力サイズ上限", "prefetch/ai-size-limit", valid_ai_limit, plain, plain) "同上";
         ai_denoise_size_limit => @prefs("AI ノイズ除去の入力サイズ上限", "prefetch/ai-size-limit", valid_ai_limit, plain, plain) "同上";
+        manga_upscale_size_limit => @prefs("白黒漫画モデルの入力サイズ上限", "prefetch/ai-size-limit", valid_manga_ai_limit, plain, plain) "同上";
         ai_backend => @prefs("AI 推論バックエンド", "ai-backend/backend", valid_ai_backend, plain, plain) "同上";
         erase_inpaint_mono_tolerance => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         global_preset => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";

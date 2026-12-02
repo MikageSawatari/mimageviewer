@@ -11,7 +11,7 @@
 >   を追加。`None` (= 旧設定) は `Settings::ai_upscale_limit()` / `ai_denoise_limit()` が
 >   旧 `*_skip_px` を `N x N` として読み替える。旧フィールドは downgrade 互換のため残置。
 > - 環境設定 UI はラジオボタン → コンボボックス (`AI_SIZE_LIMIT_OPTIONS`)。
->   上限変更時は `App::apply_ai_size_limit_change` が final AI cache / failed / pending と
+>   通常／ノイズ除去の上限変更時は `App::apply_ai_size_limit_change` が final AI cache / failed / pending と
 >   旧 AI cache を無効化する。
 > - final pipeline のアップスケールは 4x 全面 `ColorImage` を作らず、upscaler が
 >   `MAX_TEXTURE_DIM` 以下の target へタイルを直接合成する。`clamp_color_image_for_gpu` は
@@ -58,6 +58,19 @@
 >   UI とマニュアルには高負荷になる旨を明記して利用者が選択時に判断できるようにする。
 
 ## 目的
+
+### 白黒漫画モデルの別上限 (§1.969)
+
+確定設計は [mangajanai-925-plan.md §12](mangajanai-925-plan.md#122-規則)。
+`Settings.manga_upscale_size_limit` は欠落時 4096 x 2048 未満の直接値で、既存と同じ9候補を使う。
+白黒漫画の実効上限は通常と白黒漫画の上限の各辺の最大値。画素なしの受付は高画質・重ね方あり・導入済み／確認中なら実効上限、
+それ以外は通常の上限を使う。確認中はサイズによる終端より先に準備中にする。worker の確定は実際に白黒漫画モデルを使う場合だけ実効上限、
+カラーや代替の通常モデルは通常の上限で判定する。拡大なしの結果も理由を伴う正常な Ready として保持する。
+PDF の原寸描き直し・ズーム・±10% の収束はいつも通常の上限を使い、表示ラスタと保存済み `edit_size` の契約を保つ。
+パノラマの停止解除は確定で拡大もデノイズも無いときだけ。デノイズの上限と濃淡の自動補正の処理順は変えない。
+共通ハッシュ・実体化指紋・Remote の内部鍵と identity には要求に関係する上限だけを入れる。
+通常／デノイズの変更は既存の全破棄も行い、白黒漫画の上限だけの変更は鍵で各 context の該当要求を失効させる。
+ビルド・テストと実機の確認状況は §12 の実装記録に記す。
 
 AI アップスケール / AI ノイズ除去の適用サイズを、現在の単一しきい値から
 「長辺 x 短辺」の上限指定へ拡張する。

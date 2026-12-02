@@ -237,6 +237,7 @@ mod tests {
                 params: Default::default(),
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),
+                manga_upscale_limit: app.settings.manga_upscale_size_limit,
                 denoise_limit: app.settings.ai_denoise_limit(),
                 snapshot: app.mangajanai_addon.snapshot_source().admitted(),
             },

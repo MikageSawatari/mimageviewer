@@ -469,6 +469,7 @@ pub struct BookAiMaterials {
 pub struct BookAiPolicy {
     pub feature_mode: crate::settings::AiFeatureMode,
     pub upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
+    pub manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     pub denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
     /// 透過画像を不透明化するときの下地 (0 = 黒 / 1 = 白)。表示側と同じ値を渡す。
     pub transparent_bg_mode: u8,
@@ -502,21 +503,21 @@ pub fn stage_will_run_ai(
     params: &crate::adjustment::AdjustParams,
     policy: BookAiPolicy,
     source_dims: [usize; 2],
+    snapshot: &crate::mangajanai_addon::Snapshot,
 ) -> bool {
     if !stage_requests_ai(stage, params, policy.feature_mode) {
         return false;
     }
-    let width = u32::try_from(source_dims[0]).unwrap_or(u32::MAX);
-    let height = u32::try_from(source_dims[1]).unwrap_or(u32::MAX);
-    let upscale = crate::ai::final_pipeline::effective_upscale_request(policy.feature_mode, params)
-        .is_some_and(|_| {
-            crate::ai::upscale::should_process_rect(width, height, policy.upscale_limit)
-        });
-    let denoise = crate::ai::final_pipeline::effective_denoise_request(policy.feature_mode, params)
-        .is_some_and(|_| {
-            crate::ai::upscale::should_process_rect(width, height, policy.denoise_limit)
-        });
-    upscale || denoise
+    let stages = crate::ai::final_pipeline::final_ai_stages_in_range(
+        policy.feature_mode,
+        params,
+        source_dims,
+        policy.upscale_limit,
+        policy.manga_upscale_limit,
+        policy.denoise_limit,
+        snapshot,
+    );
+    stages.upscale || stages.denoise
 }
 
 /// headless compositor の幾何処理前に得られる寸法を予測する。
@@ -575,6 +576,7 @@ pub fn book_ai_snapshot(
             &params,
             materials.policy.feature_mode,
             materials.policy.upscale_limit,
+            materials.policy.manga_upscale_limit,
             materials.policy.denoise_limit,
             None,
             snapshot.clone(),
@@ -3067,6 +3069,145 @@ fn sanitize_filename(input: &str, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn mangajanai_size_limit_book_prediction_uses_snapshot_admission() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+        use crate::mangajanai_addon::{InstallationState, Snapshot};
+        use crate::settings::AiFeatureMode;
+        let policy = BookAiPolicy {
+            feature_mode: AiFeatureMode::HighQuality,
+            upscale_limit: AiProcessSizeLimit::square(2048),
+            manga_upscale_limit: AiProcessSizeLimit {
+                long_edge_px: 4096,
+                short_edge_px: 2048,
+            },
+            denoise_limit: AiProcessSizeLimit::square(2048),
+            transparent_bg_mode: 0,
+        };
+        for overlay in [None, Some("future:8x"), Some("mono:auto"), Some("all:auto")] {
+            let params = crate::adjustment::AdjustParams {
+                upscale_model: Some("auto".into()),
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            for snapshot in [
+                Snapshot::installed_for_test(1),
+                Snapshot {
+                    generation: 2,
+                    state: InstallationState::Checking,
+                },
+                Snapshot {
+                    generation: 3,
+                    state: InstallationState::Missing,
+                },
+                Snapshot {
+                    generation: 4,
+                    state: InstallationState::RemovalPending,
+                },
+            ] {
+                let extended = params.manga_overlay().is_some()
+                    && matches!(
+                        snapshot.state,
+                        InstallationState::Installed(_) | InstallationState::Checking
+                    );
+                assert!(stage_will_run_ai(
+                    crate::bake_stage::BakeStage::Ai,
+                    &params,
+                    policy,
+                    [1000, 2047],
+                    &snapshot
+                ));
+                assert_eq!(
+                    stage_will_run_ai(
+                        crate::bake_stage::BakeStage::Ai,
+                        &params,
+                        policy,
+                        [1000, 2048],
+                        &snapshot
+                    ),
+                    extended
+                );
+                assert_eq!(
+                    stage_will_run_ai(
+                        crate::bake_stage::BakeStage::Ai,
+                        &params,
+                        policy,
+                        [1000, 4096],
+                        &snapshot
+                    ),
+                    params.manga_overlay().is_some()
+                        && matches!(snapshot.state, InstallationState::Checking)
+                );
+                assert!(!stage_will_run_ai(
+                    crate::bake_stage::BakeStage::Edits,
+                    &params,
+                    policy,
+                    [1000, 2048],
+                    &snapshot
+                ));
+                assert!(!stage_will_run_ai(
+                    crate::bake_stage::BakeStage::Ai,
+                    &params,
+                    BookAiPolicy {
+                        feature_mode: AiFeatureMode::Light,
+                        ..policy
+                    },
+                    [1000, 2048],
+                    &snapshot
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn mangajanai_size_limit_book_color_noop_keeps_reason_without_runtime() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+        let image = egui::ColorImage::new(
+            [4, 2],
+            vec![
+                egui::Color32::RED,
+                egui::Color32::BLUE,
+                egui::Color32::WHITE,
+                egui::Color32::BLACK,
+                egui::Color32::GREEN,
+                egui::Color32::BLUE,
+                egui::Color32::RED,
+                egui::Color32::WHITE,
+            ],
+        );
+        assert!(!crate::colorize::is_near_monochrome(
+            &image,
+            crate::adjustment::default_manga_mono_tolerance()
+        ));
+        let materials = BookAiMaterials {
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
+                Arc::new(crate::mangajanai_addon::Snapshot::installed_for_test(1)).into(),
+            ),
+            manager: Arc::new(crate::ai::model_manager::ModelManager::new()),
+            policy: BookAiPolicy {
+                feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                upscale_limit: AiProcessSizeLimit::square(2),
+                manga_upscale_limit: AiProcessSizeLimit::square(8),
+                denoise_limit: AiProcessSizeLimit::square(2),
+                transparent_bg_mode: 0,
+            },
+        };
+        let params = crate::adjustment::AdjustParams {
+            upscale_model: Some("auto".into()),
+            manga_upscale: Some("mono:2x".into()),
+            ..Default::default()
+        };
+        let runner = book_ai_snapshot(
+            materials,
+            crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("unused"),
+            params,
+        );
+        let result = (runner.run)(&image, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(result.image, image);
+        assert!(!result.used_upscale);
+        assert!(result.info.upscale_size_limited);
+    }
+
+    #[test]
     fn mangajanai_levels_book_runner_uses_confirmed_strength_and_overlay_scope() {
         use crate::mangajanai_addon::{AdmissionSnapshot, MangaAdmitted, Snapshot};
         use crate::mangajanai_trt_addon::TrtEngineSnapshot;
@@ -3111,6 +3252,9 @@ mod tests {
                         policy: BookAiPolicy {
                             feature_mode: crate::settings::AiFeatureMode::HighQuality,
                             upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                            manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(
+                                4096,
+                            ),
                             denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
                             transparent_bg_mode: 0,
                         },
@@ -3194,6 +3338,7 @@ mod tests {
             policy: BookAiPolicy {
                 feature_mode: mode,
                 upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
                 denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
                 transparent_bg_mode: 1,
             },
@@ -4328,6 +4473,7 @@ mod tests {
                 feature_mode: crate::settings::AiFeatureMode::HighQuality,
                 // 2048x2048 未満だけが対象。
                 upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(2048),
+                manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(2048),
                 denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(2048),
                 transparent_bg_mode: 0,
             },

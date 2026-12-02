@@ -1537,7 +1537,8 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 
 - 設定に「白黒漫画モデルの上限」を 1 つ足す。候補は今の「AI 処理のサイズ上限」と同じ 9 つ (`AI_SIZE_OPTIONS`)、**既定は 4096 x 2048 未満**。
   新しい設定 (未リリース) なので保存の移行は要らない。保存済みの値が無い利用者は既定で始まる。値は `AiProcessSizeLimit` の直接の値
-  (旧値の読み替え用の `Option` は要らない)、欠けたら既定。設定の書き出し・取り込みでは 9 つの候補を厳密に検査する。
+  (旧値の読み替え用の `Option` は要らない)、欠けたら既定。設定転送の分類は既存の通常／デノイズ上限と同じ性能調整項目
+  （移送ファイルの対象外）とし、環境設定／MCP の設定変更では 9 つの候補を厳密に検査する（実装時の差分と判断は §12.7）。
   旧い版がこの設定を読んだ場合は、保存元の版が新しければ既存の仕組みで互換なしとして保存を止める (`settings_db.rs` の版の検査)。
   同じ版の開発ビルドなどでそこを通った場合は、知らない項目は無視され、旧い版で保存すると失われる (既存の設定と同じ扱い。仕組みは足さない)。
 - **白黒漫画のページの上限 = 通常のアップスケールの上限と、白黒漫画モデルの上限の、長辺・短辺それぞれの大きいほう** (以下「白黒漫画の実効上限」)。
@@ -1583,7 +1584,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 
 ### 12.3 変更の範囲 (実装担当が着手前に grep で漏れを確かめる)
 
-- 設定 (`Settings`) の値、`settings_db` の保存、設定の書き出し・取り込み (`settings_transfer` の登録と `AI_SIZE_OPTIONS` の検査)、
+- 設定 (`Settings`) の値、`settings_db` の保存、既存上限と同じ設定転送の分類 (`settings_transfer` の `@prefs` 登録と `AI_SIZE_OPTIONS` の検査、移送ファイル対象外)、
   環境設定の「AI 処理のサイズ上限」の 3 行目「白黒漫画モデル:」と説明 (「白黒漫画モデルを使うページは、アップスケールの上限とこの上限の広いほうで判定します」)、
   環境設定の OK で変更を検出する比較 (`ui_dialogs/preferences.rs` の `ai_upscale_limit()` の比較) と、変更時の無効化 (`apply_ai_size_limit_change` は通常・ノイズ除去の上限の変更のときだけ呼ぶ。白黒漫画の上限だけの変更は鍵で失効させる、§12.2)。
 - 解決: `resolve_upscale`・`select_final_ai_models`・`final_ai_stages_in_range`・`FinalAiSelection` (上限を 2 つ持つ)、
@@ -1599,7 +1600,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 - 本・実体化・外部ツール: `book_ai_materials` / `BookAiMaterials` の方針、`stage_will_run_ai` (books.rs)、書き出しの寸法の予測 (ui_fullscreen.rs)、materializer.rs。
   snapshot を含む共通の受付の関数につなぐ。
 - 設定: `settings_db.rs` の `AdjustmentRenderSettings` と DB からの直接の読み出し (通常の設定の保存に足すだけではリモートに届かない)、
-  `settings_transfer` の登録と値の検査 (今の検査は `Option` 用なので、新しい型に合わせる) と変更の経路、環境設定の比較は
+  `settings_transfer` の登録と値の検査 (今の検査は `Option` 用なので、新しい型に合わせる。環境設定／MCP 変更は9候補を厳密検査) と変更の経路、環境設定の比較は
   本への追加の Undo と競合する設定の比較 (`ui_dialogs/preferences.rs` の `ai_upscale_limit()` の比較) と、無効化のための比較の両方。
 - リモート: `remote_ipc/container.rs` の native キャッシュの鍵・結果の identity・その構築と完了時の再照合。上限の判定は本体の container から
   共通の worker を呼ぶ所にあり、Web 側に独立した判定は無い。追加が内部の型だけなら IPC の型の変更は要らない。wire の形・意味を変える場合は、
@@ -1611,7 +1612,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   docs/ai-processing-size-threshold-plan.md、docs/display-pipeline.md、この節。
 - テスト: 境目 (高さ 2047 / 2048、各上限の境)、重ね方「すべて / モノクロだけ」× モノクロ / カラー、導入状態 (導入済み / 確認中 / 未導入 / 削除予約) と
   軽量モード、PDF の原寸の描き直し (±10% の内と外、どの重ね方でも今の上限で判断すること、「すべて」→「モノクロだけ」の切り替え)、確定で拡大なしの結果の保持と先読みの停止、ノイズ除去だけの結果でパノラマの停止を保つこと、白黒漫画の上限だけを変えたとき重ね方の無いページの結果を作り直さないこと、別の context の失効、
-  パノラマの停止条件、本・実体化、リモート、設定の保存と書き出し、上限を変えたときの作り直し。
+  パノラマの停止条件、本・実体化、リモート、設定の保存・転送の分類と厳密検査、上限を変えたときの作り直し。
 
 ### 12.4 時期
 
@@ -1634,6 +1635,107 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   P2-2 ノイズ除去だけの結果でパノラマの停止を解除してしまう (拡大とノイズ除去の両方が掛からないときだけ解除)、
   P2-3 上限を無条件に鍵へ入れると無関係な結果まで作り直す (その要求に関係する上限だけを入れ、白黒漫画の上限だけの変更では全破棄しない)。
 - 設計 3 回目 (`56b4fdd5f`) — ACCEPT-WITH-CHANGES。P3: §12.3 の無効化の記述を §12.2 にそろえる (対応済み)。設計はこれで確定。
+
+### 12.7 実装の記録 (2026-12-03、`claude/ai-followups-964-5787fc`)
+
+- 実装担当の確認: §1.967 の Box 化後の `Settings` に直接値 `manga_upscale_size_limit` を追加し、欠落時は 4096 x 2048。
+  App のフィールドは増やさない。設定 DB の通常保存・直接の render settings 読取、9 候補の厳密な検査、環境設定の3行目と説明、
+  本への追加 Undo と競合する比較を接続した。白黒漫画の上限だけの変更は `apply_ai_size_limit_change` を呼ばない。
+- 受付は `admission_size_limits` に集約し、要求に関係する上限の射影 `relevant_size_limits` を共通ハッシュ・実体化・Remote の内部鍵と identity に使う。
+  通常モデル・白黒漫画・デノイズの保存値と、解析済み重ね方・機能モード・導入 Snapshot だけを使い、UI の画素走査・同期 I/O は増やさない。
+  確認中はサイズによる終端に先行する。worker の確定で上限外になった結果は `AiResultInfo.upscale_size_limited` に理由を持ち、正常な Ready として保持する。
+- PDF の原寸描き直し・ズーム・±10% の収束は従来の上限を保ち、保存済み `edit_size` の適合契約も維持する。
+  パノラマは確定結果で拡大もデノイズも無い場合だけ AI による停止を解除する。
+  本・外部ツール向けの実体化・Remote にも同じ上限と理由を渡す。Remote の変更は内部型だけで、wire の変更は無い。
+  §1.977 の濃淡の補正の強さ・順序は変更しない。
+- §12.3 に名前の無かった入口: `SnapshotSource::admit` の worker 受付は、高画質以外では確認待ちをしないように統一した。
+  `app/test_script_support/stability.rs` の pending ハッシュ照合と `ai/first_request_950_tests.rs` の要求 fixture も新しい鍵・選択値へ追随。
+  `prepared_edit`・編集済みコピー・画像結合・取得画面・UI snapshot の明示的な `AiResultInfo` fixture を更新し、prepared edit の live／retained の回帰にサイズ理由も加えた。
+- 設計との差分の扱い: `settings_transfer` の既存の通常／デノイズ上限は性能調整項目として書き出し対象外の `@prefs` 登録であるため、
+  新しい上限も同じ登録・厳密検査・環境設定の変更経路にそろえた。持ち運びファイルへ性能調整項目を追加する仕様変更はしていない。
+  実装時の判断として §12.2／§12.3 の現行契約も訂正した。既存分類との照合は実装担当の作業の中の確認であり、設計担当が出す独立レビューではない。
+  既定・実効上限の決定には差分なし。まれな失敗は既定のログ・通知で扱い、回復の状態は増やさない。
+- 実装担当では cargo のビルド・テスト・check・確認用バイナリ生成・コミットを実行しない（今回の実装指示）。
+  Rust の型検査・全回帰・App のサイズ検査と実機は設計担当の run-heavy／確認へ引き継ぐ。実行前のテストを成功とは記録しない。
+
+#### 変更したファイル
+
+- 設定・環境設定: `src/settings.rs`、`src/settings_db.rs`、`src/settings_transfer.rs`、`src/settings_transfer/stage1.rs`、
+  `src/ui_dialogs/preferences.rs`、`src/ui_dialogs/preferences/pages.rs`、`src/ui_dialogs/preferences/search_index.rs`。
+- 受付・確定・鍵・表示: `src/ai/upscale_selection.rs`、`src/ai/final_pipeline.rs`、`src/app.rs`、
+  `src/app/diagnostic_checkpoint.rs`、`src/ui_adjustment_panel.rs`、`src/ui_fullscreen.rs`、`src/mangajanai_addon.rs`。
+- 本・実体化・Remote: `src/books.rs`、`src/materializer.rs`、`src/remote_ipc/container.rs`。
+- 回帰・fixture: `src/ai/upscale_selection/tests.rs`、`src/ai/first_request_950_tests.rs`、`src/app/final_ai_status_tests.rs`、
+  `src/app/tests.rs`、`src/app/prepared_edit/tests.rs`、`src/app/test_script_support/stability.rs`、`src/mangajanai_addon/tests.rs`、
+  `src/edited_clipboard_copy.rs`、`src/image_combine/worker/image_combine_tests.rs`、`src/ui_dialogs/mangajanai_addon/tests.rs`、`tests/ui_snapshot.rs`。
+- 文書: 本書、`docs/next-release-backlog.md`、`docs/preset-and-adjustment.md`、`docs/ai-processing-size-threshold-plan.md`、
+  `docs/display-pipeline.md`、`docs/ui-snapshot-policy.md`、`htdocs/mimageviewer/manual/settings.html`、`htdocs/mimageviewer/index.html`。
+
+#### 追加したテストと nextest filter（未実行）
+
+以下はすべて main lib のテスト。追加20件に加え、既存の prepared edit の保持テストを拡張した。
+設計担当が `cargo nextest run -p mimageviewer --lib -E '<filter>'` の `<filter>` に指定する。
+
+| 観点 | filter |
+| --- | --- |
+| 受付の全状態・モード・重ね方と境界 | `test(manga_size_limit_admission_matrix_and_strict_boundaries)` |
+| 実際のスコープ・モノクロ／カラー・2047／2048／4095／4096 | `test(manga_size_limit_worker_uses_actual_scope_and_retains_rejection_reason)` |
+| 無関係・包含される上限の鍵は不変 | `test(manga_size_limit_relevant_keys_ignore_unrelated_or_enclosed_changes)` |
+| 確認中は上限外でも準備中 | `test(manga_size_limit_checking_precedes_out_of_range_terminal)` |
+| worker の上限外は Ready、live／retained／PDF、先読み再投入なし | `test(manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch)` |
+| パノラマの確定待ちとノイズ除去のみの停止保持 | `test(manga_size_limit_panorama_waits_for_resolution_and_keeps_denoise_stop)` |
+| PDF の通常上限、±10%、ズーム、All→Mono | `test(manga_size_limit_pdf_native_redraw_zoom_and_convergence_keep_ordinary_limits)` |
+| 別 context の Ready／pending／failed／retained の失効（Windows） | `test(manga_size_limit_shared_keys_invalidate_sibling_ready_pending_failed_and_retained)` |
+| 本の予測の snapshot・重ね方・モード・境界 | `test(mangajanai_size_limit_book_prediction_uses_snapshot_admission)` |
+| 本で確定した拡大なしの理由・runtime 不要 | `test(mangajanai_size_limit_book_color_noop_keeps_reason_without_runtime)` |
+| 実体化の Ready 再利用で理由を保持 | `test(mangajanai_size_limit_materializer_reuses_ready_color_noop_with_reason)` |
+| 実体化の要求に関係する上限だけの指紋 | `test(mangajanai_size_limit_materializer_fingerprint_tracks_only_relevant_limits)` |
+| Remote の拡大なし Ready と native cache の再利用 | `test(mangajanai_size_limit_remote_color_noop_is_ready_cached_without_runtime)` |
+| Remote の native key と完了時 identity の失効 | `test(mangajanai_size_limit_remote_keys_and_completion_track_only_relevant_limits)` |
+| worker 受付の確認待ちは高画質の重ね方だけ | `test(mangajanai_size_limit_checking_wait_is_only_for_high_quality_overlay)` |
+| 設定の欠落時既定・9候補の往復 | `test(manga_size_limit_defaults_missing_and_roundtrips_direct_value)` |
+| DB の通常保存・直接読取・キー欠落 | `test(manga_size_limit_db_roundtrip_and_missing_key_default)` |
+| 設定変更の9候補厳密検査と merge | `test(stage1_manga_size_limit_accepts_only_nine_candidates)` |
+| 本の Undo との比較・白黒漫画のみ変更で全破棄なし | `test(manga_size_limit_preferences_conflicts_with_append_undo_without_broad_invalidation)` |
+| 環境設定の明暗・3行・説明・9候補・編集 | `test(manga_size_limit_third_row_explanation_and_edit_preserve_other_limits)` |
+| 既存の拡張: prepared edit の live／retained にサイズ理由も保持 | `test(mangajanai_live_retained_and_both_prepared_after_ai_inputs_keep_result_info)` |
+
+追加20件の一括 filter は `test(manga_size_limit) | test(mangajanai_size_limit)`。
+既存回帰を含める場合は `test(mangajanai) | test(manga_levels) | test(final_ai) | test(stage1_) | test(ai_size_limit)`、
+App の大きさは `test(history_transition_storage_keeps_app_stack_footprint_bounded)`。
+通常の Remote サイズゲートは `test(remote_executor_rejects_vector_pdf_and_size_gate_before_runtime_acquisition)`、
+実体化の通常設定の指紋は `test(the_fingerprint_separates_requests_that_use_different_ai_settings)` も引き継ぐ。
+色の回帰 fixture は3色以上の非共線の色分布とし、判定の前提を assert する。2色だけの RGB 分布は一本の軸になり、カラーの拒否を検査できない。
+
+#### 実装担当の確認と設計担当への引き継ぎ
+
+- 実装担当の確認: `cargo fmt`（引数なし）成功、`git diff --check` 成功、`python scripts/check_ui_glyphs.py` は0件、
+  `python scripts/check_site_cards.py` は58カード・上限超過0件。cargo のビルド・テスト・check とコミットは未実行。
+- 実装担当の作業の中の確認 (設計担当が出す独立レビューではない。独立レビューの記録は設計担当が足す): 書き出しの寸法の予測の snapshot の引数の漏れ、通常のモデルのサイズの注記の対象、カラー判定の fixture を直した。
+- grep の確認: `ai_would_apply_at_dims` の本番呼出元は PDF の原寸収束判定だけで、従来の上限を維持する。
+  App の直接のサイズ判定は PDF の原寸／ズーム／収束か、`#[allow(dead_code)]` の旧 `maybe_start_ai_upscale`／`ai_prefetch_current_ready` に限る。
+  旧経路は §12.3 の指定どおり変更しない。`external_tool.rs` は共通の材料をそのまま渡すため追加変更不要。
+  detached の述語・viewport 経路は変更せず、兄弟 context の失効は共通鍵で扱う。
+
+#### run-heavy の失敗2件の追補
+
+- 設計担当からの実行結果の報告: lib 関連816件中814件成功、2件失敗。`history_transition_storage_keeps_app_stack_footprint_bounded` は成功。
+  UI スナップショットの関連33件は成功。以下の修正前の証拠として保持し、修正後の成功とは扱わない。
+- 環境設定の編集テスト: 製品の `ai_size_limit_combo` はクリックされた候補を `Some(new_limit)` で返し、呼出元が
+  `Settings.manga_upscale_size_limit` へ書く。テストは末尾候補の AccessKit node の存在だけを確かめ、スクロールせずに `.click()` していた。
+  egui の ComboBox は高さに上限のある `ScrollArea` に全候補を配置し、AccessKit の bounds は clip 前の `Response.rect`。
+  kittest の `.click()` はその中心へポインターを移し press／release を送るので、候補の存在はクリック可能性を保証しない。
+  テストを `scroll_to_me()` → `run()` → node の再取得 → 中心が実際の `interact_rect` 内であることの検査 → 通常の `.click()` に修正。
+  設定値の更新に加え、次フレームでも ComboBox の選択表示が新しい値を保つことを検査する。製品の編集経路は変更しない。
+- pending の表示テスト: `ai_overlay_pending_label` と上部表示は共通の `final_ai_stages_in_range` を使う。
+  導入済み・高画質・重ね方ありの1200 x 1600は、通常1024 x 1024の外でも白黒漫画の既定4096 x 2048の内側なので、
+  デノイズと MangaJaNai の両方を受付候補として表示するのが §12.2 どおり。旧期待値（デノイズだけ）の前提が崩れていた。
+  入力寸法は維持し、デノイズだけのケースは漫画上限も1024へ明示する。通常上限1024・漫画上限は既定のケースも追加し、
+  このときの期待を両方の名称へ変えた。通常4096・デノイズ1024の MangaJaNai だけのケースも維持し、上限外ページの単段表示と
+  広い漫画上限による受付を同じ両表示面で検査する。製品の受付・確定の規則は変更しない。理由はテストにもコメントした。
+- 修正後のテストは実装担当では未実行。再実行 filter:
+  `test(manga_size_limit_third_row_explanation_and_edit_preserve_other_limits) | test(mangajanai_pending_status_labels_match_top_bar_when_only_one_stage_is_in_range)`。
+  cargo のビルド・テスト・check、確認用ビルド、コミットは指示により実行しない。独立レビューの結果は設計担当の記録に委ねる。
 
 ## 13. 白黒漫画モデルの濃淡の自動補正 (§1.977、2026-12-03 設計、v5.12.0 向け)
 
