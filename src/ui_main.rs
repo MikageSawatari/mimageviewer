@@ -2147,6 +2147,56 @@ pub fn draw_duration_facet_bar_snapshot_fixture(ui: &mut egui::Ui) -> (egui::Rec
     .inner
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum FacetFilterBarPresentation {
+    Hidden,
+    ContentCategoryOnly,
+    Configured(Vec<crate::settings::ToolbarFacetFilterItem>),
+}
+
+/// Own both bar visibility and item forcing. A saved category predicate needs a
+/// way to clear it only where it can apply, without changing the saved toolbar.
+fn facet_filter_bar_presentation(
+    settings: &crate::settings::Settings,
+    items_empty: bool,
+    drive_list: bool,
+    content_category_available: bool,
+    force_place: bool,
+) -> FacetFilterBarPresentation {
+    use crate::settings::ToolbarFacetFilterItem as FI;
+    if items_empty || drive_list {
+        return FacetFilterBarPresentation::Hidden;
+    }
+    let force_content_category = content_category_available
+        && settings
+            .content_category_filter
+            .iter()
+            .any(|enabled| !enabled);
+    if !settings.show_toolbar_facet_filter {
+        return if force_content_category {
+            FacetFilterBarPresentation::ContentCategoryOnly
+        } else {
+            FacetFilterBarPresentation::Hidden
+        };
+    }
+    let mut items = FI::visible_order(&settings.toolbar_facet_filter_items);
+    if force_place && !items.is_empty() && !items.contains(&FI::Place) {
+        if let Some(ext_idx) = items.iter().position(|item| *item == FI::Ext) {
+            items.insert(ext_idx + 1, FI::Place);
+        } else {
+            items.push(FI::Place);
+        }
+    }
+    if force_content_category && !items.contains(&FI::ContentCategory) {
+        let index = items
+            .iter()
+            .position(|item| *item == FI::Rating)
+            .map_or(items.len(), |index| index + 1);
+        items.insert(index, FI::ContentCategory);
+    }
+    FacetFilterBarPresentation::Configured(items)
+}
+
 fn sticky_facet_menu_config() -> egui::containers::menu::MenuConfig {
     egui::containers::menu::MenuConfig::new()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -3760,15 +3810,8 @@ enum GridEdgeButtonPlacement {
     ToolbarSort,
 }
 
-fn facet_filter_bar_visible(
-    settings: &crate::settings::Settings,
-    items_empty: bool,
-    drive_list: bool,
-) -> bool {
-    settings.show_toolbar_facet_filter && !items_empty && !drive_list
-}
-
-/// The drawing paths share this owner, including the facet bar's visibility gates.
+/// The category-only recovery bar has no sort controls, so it must not take
+/// ownership of edge buttons from the configured toolbar sort.
 fn grid_edge_button_placement(
     settings: &crate::settings::Settings,
     items_empty: bool,
@@ -3777,7 +3820,9 @@ fn grid_edge_button_placement(
     if !settings.show_grid_edge_buttons {
         GridEdgeButtonPlacement::None
     } else if settings.show_facet_sort
-        && facet_filter_bar_visible(settings, items_empty, drive_list)
+        && settings.show_toolbar_facet_filter
+        && !items_empty
+        && !drive_list
     {
         GridEdgeButtonPlacement::FacetSort
     } else if settings.show_toolbar_sort {
@@ -4227,100 +4272,73 @@ fn draw_rating_filter_button(
     (changed, assign)
 }
 
-/// Draw directly in the toolbar's wrapping layout, like the rating buttons.
-fn draw_content_category_filter_button(
+/// Same click handler for production, headless input tests, and figure fixtures.
+/// Counts are requested only while the popup is open.
+fn draw_content_category_facet_menu(
     ui: &mut egui::Ui,
     filter: &mut [bool; 5],
-    idx: usize,
-) -> egui::Response {
+    available: bool,
+    counts: impl FnOnce() -> [usize; 5],
+) -> (bool, egui::Response, Option<egui::Rect>) {
     use crate::content_category_filter::{
         CATEGORY_LABELS, CategoryFilterOp, apply_category_filter_op, category_filter_op_for_click,
     };
-    let label = CATEGORY_LABELS[idx];
-    let mut response = ui
-        .add(egui::Button::selectable(filter[idx], label))
-        .hover_tip(format!(
-            "内容の区分 (AI が推定した区分): {label}\nクリック: 切り替え / Ctrl: この区分のみ / Shift: この区分以上\nCtrl+Shift: この区分と未判定 / 同じ状態を選ぶとすべて表示"
-        ));
-    if response.clicked() {
-        let modifiers = ui.input(|input| input.modifiers);
-        let op = category_filter_op_for_click(filter, idx, modifiers.ctrl, modifiers.shift);
-        apply_category_filter_op(filter, op, idx);
-        response.mark_changed();
+    if !available {
+        let response = ui
+            .add_enabled(false, egui::Button::new("内容の区分 (固定)"))
+            .on_disabled_hover_text("本の中など、この一覧では内容の区分の絞り込みは使えません。");
+        return (false, response, None);
     }
-    let mut menu_changed = false;
-    response.context_menu(|ui| {
-        for (text, op) in [
-            (format!("{label}のみ表示"), CategoryFilterOp::Solo),
-            (format!("{label}以上を表示"), CategoryFilterOp::Threshold),
-        ] {
-            if ui.button(text).clicked() {
-                apply_category_filter_op(filter, op, idx);
-                menu_changed = true;
+    let active = usize::from(filter.iter().any(|enabled| !enabled));
+    let mut changed = false;
+    let (response, popup) = egui::containers::menu::MenuButton::new(facet_menu_label("内容の区分", active))
+        .config(sticky_facet_menu_config())
+        .ui(ui, |ui| {
+            prepare_facet_menu_popup(ui);
+            if ui.small_button("すべて表示").clicked() {
+                apply_category_filter_op(filter, CategoryFilterOp::AllOn, 0);
+                changed = true;
                 ui.close();
             }
+            ui.separator();
+            let counts = counts();
+            for (idx, label) in CATEGORY_LABELS.iter().enumerate() {
+                // Ignore the checkbox's own inversion; modifiers use the saved filter.
+                let mut selected = filter[idx];
+                let response = ui.checkbox(&mut selected, format!("{label} ({})", counts[idx]))
+                    .on_hover_text(format!(
+                        "内容の区分 (AI が推定した区分): {label}\nクリック: 切り替え / Ctrl: この区分のみ / Shift: この区分以上\nCtrl+Shift: この区分と未判定 / 同じ状態を選ぶとすべて表示"
+                    ));
+                if response.clicked() {
+                    let modifiers = ui.input(|input| input.modifiers);
+                    let op = category_filter_op_for_click(filter, idx, modifiers.ctrl, modifiers.shift);
+                    apply_category_filter_op(filter, op, idx);
+                    changed = true;
+                }
+            }
+        });
+    suppress_menu_button_wheel_passthrough(ui.ctx(), &response);
+    (changed, response, popup.map(|popup| popup.response.rect))
+}
+
+/// Open production dropdown, with synthetic counts and no App, I/O, or workers.
+/// Shared by snapshots and the manual's light/dark side-by-side figure.
+#[doc(hidden)]
+pub fn draw_content_category_facet_fixture(ui: &mut egui::Ui) -> egui::Rect {
+    let mut filter = [true, true, true, false, false];
+    let bar = ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("絞り込み:").small());
+        let (_, response, popup) =
+            draw_content_category_facet_menu(ui, &mut filter, true, || [3, 12, 5, 2, 1]);
+        let popup_id = egui::Popup::default_response_id(&response);
+        if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+            egui::Popup::open_id(ui.ctx(), popup_id);
+            ui.ctx().request_repaint();
         }
-        if idx >= 1 && ui.button(format!("{label}と未判定を表示")).clicked() {
-            apply_category_filter_op(filter, CategoryFilterOp::SoloWithUnclassified, idx);
-            menu_changed = true;
-            ui.close();
-        }
-        ui.separator();
-        if ui.button("すべて表示").clicked() {
-            apply_category_filter_op(filter, CategoryFilterOp::AllOn, idx);
-            menu_changed = true;
-            ui.close();
-        }
+        popup
     });
-    if menu_changed {
-        response.mark_changed();
-    }
-    response
-}
-
-/// Production category buttons alongside the existing rating toolbar controls.
-#[doc(hidden)]
-pub fn draw_content_category_filter_snapshot_fixture(ui: &mut egui::Ui) -> Vec<egui::Rect> {
-    let mut ratings = [true; 6];
-    let keymap = Keymap::default();
-    let mut categories = [true, true, true, false, false];
-    apply_toolbar_style(ui);
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-    ui.horizontal_wrapped(|ui| {
-        ui.label("★:");
-        let mut rects = Vec::new();
-        for idx in 0..6 {
-            let _ = draw_rating_filter_button(ui, &keymap, &mut ratings, idx, true, false);
-        }
-        ui.label("内容の区分:").hover_tip("AI が推定した区分");
-        for idx in 0..5 {
-            rects.push(draw_content_category_filter_button(ui, &mut categories, idx).rect);
-        }
-        rects
-    })
-    .inner
-}
-
-/// Manual-only toolbar data, independent of the existing snapshot fixture.
-#[doc(hidden)]
-pub fn draw_content_category_filter_manual_fixture(ui: &mut egui::Ui) -> egui::Rect {
-    let mut ratings = [true; 6];
-    let keymap = Keymap::default();
-    let mut categories = [true, true, true, false, false];
-    apply_toolbar_style(ui);
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-    ui.horizontal_wrapped(|ui| {
-        ui.label("★:");
-        for idx in 0..6 {
-            let _ = draw_rating_filter_button(ui, &keymap, &mut ratings, idx, true, false);
-        }
-        ui.label("内容の区分:").hover_tip("AI が推定した区分");
-        for idx in 0..5 {
-            let _ = draw_content_category_filter_button(ui, &mut categories, idx);
-        }
-    })
-    .response
-    .rect
+    bar.inner
+        .map_or(bar.response.rect, |popup| bar.response.rect.union(popup))
 }
 
 // ── native ファイル D&D (ドラッグでコピー送出) ───────────────────────
@@ -13704,7 +13722,6 @@ impl App {
         let mut toolbar_sort_changed = false;
         let mut toolbar_sort_reload_requested = false;
         let mut toolbar_rating_changed = false;
-        let mut toolbar_content_category_changed = false;
         let mut toolbar_rating_assign_selection: Option<u8> = None;
         let mut toolbar_rating_assign_container: Option<u8> = None;
         let mut toolbar_book_add = false;
@@ -14482,14 +14499,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             None => {}
                         }
                     }
-                    ui.label("内容の区分:").hover_tip("内容の区分 (AI が推定した区分)");
-                    for idx in 0..5 {
-                        toolbar_content_category_changed |= draw_content_category_filter_button(
-                            ui,
-                            &mut self.settings.content_category_filter,
-                            idx,
-                        ).changed();
-                    }
                     // ★フィルタ一時解除中: コンテナ自身の★で開いた結果として filter が
                     // 全 ON に書き換わっている状態を示すバッジ。クリックで即復元。
                     if self.rating_filter_suppressed_at.is_some() {
@@ -14985,10 +14994,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 self.rebuild_visible_indices();
             }
-        }
-        if toolbar_content_category_changed {
-            self.settings.save();
-            self.auto_tag_listing_filter_changed();
         }
         // ★付与 (右クリックメニュー、§1.1)。apply_rating_to_selection は対象解決・undo・
         // 再描画を自前で行う。コンテナ付与は変更時のみトースト。
@@ -16314,17 +16319,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let ctx = &root_ui.ctx().clone();
         self.facet_name_has_focus = false;
         self.color_filter.input_has_focus = false;
-        if !facet_filter_bar_visible(
+        let configured_facet_items = match facet_filter_bar_presentation(
             &self.settings,
             self.items.is_empty(),
             self.items_are_drive_list,
+            self.auto_tag_listing_available(),
+            self.items_are_rating_view || !self.settings.facet_filter.place_keys.is_empty(),
         ) {
-            return;
-        }
+            FacetFilterBarPresentation::Hidden => return,
+            FacetFilterBarPresentation::ContentCategoryOnly => None,
+            FacetFilterBarPresentation::Configured(items) => Some(items),
+        };
 
         let mut facet_changed = false;
         let mut place_changed = false;
         let mut non_place_facet_changed = false;
+        let mut content_category_changed = false;
         let mut rating_changed = false;
         let mut color_changed = false;
         let mut facet_name_changed = false;
@@ -16344,6 +16354,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 show_sticky_context_menu(&filter_label_response, |ui| {
                     self.draw_facet_filter_bar_settings_menu(ui);
                 });
+                let Some(facet_items) = configured_facet_items.as_ref() else {
+                    content_category_changed |= self.draw_facet_content_category_menu(ui);
+                    return;
+                };
                 if self.items_are_reading_history_view {
                     let named_combo = egui::ComboBox::from_id_salt("reading_history_grid_media_filter")
                         .selected_text(format!(
@@ -16430,29 +16444,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                     ui.separator();
                 }
-                let mut facet_items = crate::settings::ToolbarFacetFilterItem::visible_order(
-                    &self.settings.toolbar_facet_filter_items,
-                );
-                {
-                    use crate::settings::ToolbarFacetFilterItem as FI;
-                    let should_force_place =
-                        self.items_are_rating_view || !self.settings.facet_filter.place_keys.is_empty();
-                    if should_force_place && !facet_items.is_empty() && !facet_items.contains(&FI::Place)
-                    {
-                        if let Some(ext_idx) = facet_items.iter().position(|item| *item == FI::Ext) {
-                            facet_items.insert(ext_idx + 1, FI::Place);
-                        } else {
-                            facet_items.push(FI::Place);
-                        }
-                    }
-                    if !facet_items.contains(&FI::NameFilter) {
-                        facet_name_changed |= self.clear_facet_name_filter_state();
-                    }
+                if !facet_items.contains(&crate::settings::ToolbarFacetFilterItem::NameFilter) {
+                    facet_name_changed |= self.clear_facet_name_filter_state();
                 }
                 if facet_items.is_empty() {
                     ui.label(egui::RichText::new("(右クリックでボタンを選択)").weak());
                 }
-                for item in facet_items {
+                for &item in facet_items {
                     use crate::settings::ToolbarFacetFilterItem as FI;
                     match item {
                         FI::Kind => {
@@ -16481,6 +16479,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             facet_changed |= changed;
                         }
                         FI::Rating => rating_changed |= self.draw_facet_rating_menu(ui),
+                        FI::ContentCategory => content_category_changed |= self.draw_facet_content_category_menu(ui),
                         FI::Tags => {
                             let changed = self.draw_facet_tag_menu(ui);
                             non_place_facet_changed |= changed;
@@ -16708,6 +16707,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 self.rebuild_visible_indices();
             }
+        }
+        if content_category_changed {
+            self.settings.save();
+            self.auto_tag_listing_filter_changed();
         }
         if bookmark_filter_changed || reading_history_filter_changed {
             self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
@@ -17165,6 +17168,18 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                 });
         suppress_menu_button_wheel_passthrough(ui.ctx(), &menu_response);
+        changed
+    }
+
+    fn draw_facet_content_category_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut filter = self.settings.content_category_filter;
+        let available = self.auto_tag_listing_available();
+        let (changed, _, _) = draw_content_category_facet_menu(ui, &mut filter, available, || {
+            self.facet_content_category_counts()
+        });
+        if changed {
+            self.settings.content_category_filter = filter;
+        }
         changed
     }
 
@@ -25294,14 +25309,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 }
 
 #[cfg(test)]
-mod content_category_toolbar_tests {
+mod content_category_facet_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
     use std::cell::RefCell;
     use std::rc::Rc;
 
     #[test]
-    fn content_category_buttons_route_modifiers_and_report_changes() {
+    fn content_category_menu_routes_modifiers_and_all_on() {
         for (ctrl, shift, expected) in [
             (false, false, [true, true, true, false, true]),
             (true, false, [false, false, false, true, false]),
@@ -25312,22 +25327,20 @@ mod content_category_toolbar_tests {
             let render = Rc::clone(&state);
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(600.0, 180.0))
+                .with_size(egui::vec2(600.0, 300.0))
                 .build_ui(move |root| {
                     egui::CentralPanel::default().show(root, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let mut state = render.borrow_mut();
-                            for idx in 0..5 {
-                                let changed =
-                                    draw_content_category_filter_button(ui, &mut state.0, idx)
-                                        .changed();
-                                state.1 |= changed;
-                            }
-                        });
+                        let mut state = render.borrow_mut();
+                        let (changed, _, _) =
+                            draw_content_category_facet_menu(ui, &mut state.0, true, || {
+                                [3, 12, 5, 2, 1]
+                            });
+                        state.1 |= changed;
                     });
                 });
             harness.run();
-            let pos = harness.get_by_label("成人向け寄り").rect().center();
+            harness.get_by_label("内容の区分").click();
+            harness.run();
             let modifiers = egui::Modifiers {
                 ctrl,
                 shift,
@@ -25335,6 +25348,7 @@ mod content_category_toolbar_tests {
             };
             for expected in [expected, [true; 5]] {
                 state.borrow_mut().1 = false;
+                let pos = harness.get_by_label("成人向け寄り (2)").rect().center();
                 harness.hover_at(pos);
                 for pressed in [true, false] {
                     harness.event_modifiers(
@@ -25351,7 +25365,306 @@ mod content_category_toolbar_tests {
                 assert_eq!(state.borrow().0, expected, "Ctrl={ctrl} Shift={shift}");
                 assert!(state.borrow().1);
             }
+            state.borrow_mut().0 = [false; 5];
+            state.borrow_mut().1 = false;
+            harness.run();
+            harness.get_by_label("すべて表示").click();
+            harness.run();
+            assert_eq!(state.borrow().0, [true; 5]);
+            assert!(state.borrow().1);
+            assert!(harness.query_by_label("成人向け寄り (2)").is_none());
         }
+    }
+
+    #[test]
+    fn content_category_bar_presentation_shares_visibility_and_forced_items() {
+        use crate::settings::ToolbarFacetFilterItem as FI;
+        use FacetFilterBarPresentation::{Configured, ContentCategoryOnly, Hidden};
+        let mut settings = crate::settings::Settings::default();
+        settings.show_toolbar_facet_filter = true;
+        settings.toolbar_facet_filter_items.clear();
+        let presentation = |settings: &crate::settings::Settings, empty, drive, available| {
+            facet_filter_bar_presentation(settings, empty, drive, available, false)
+        };
+        assert_eq!(
+            presentation(&settings, false, false, true),
+            Configured(vec![])
+        );
+        settings.content_category_filter = [false; 5];
+        for saved in [
+            vec![],
+            vec![FI::Kind, FI::Rating, FI::Tags],
+            vec![
+                FI::ContentCategory,
+                FI::Rating,
+                FI::ContentCategory,
+                FI::Unknown,
+            ],
+        ] {
+            settings.toolbar_facet_filter_items = saved.clone();
+            settings.show_toolbar_facet_filter = true;
+            let Configured(items) = presentation(&settings, false, false, true) else {
+                panic!("configured bar must remain available");
+            };
+            assert_eq!(
+                items
+                    .iter()
+                    .filter(|item| **item == FI::ContentCategory)
+                    .count(),
+                1
+            );
+            if saved.first() == Some(&FI::Kind) {
+                assert_eq!(items, [FI::Kind, FI::Rating, FI::ContentCategory, FI::Tags]);
+            }
+            settings.show_toolbar_facet_filter = false;
+            assert_eq!(
+                presentation(&settings, false, false, true),
+                ContentCategoryOnly
+            );
+            assert_eq!(settings.toolbar_facet_filter_items, saved);
+        }
+        for visible in [false, true] {
+            settings.show_toolbar_facet_filter = visible;
+            assert_eq!(presentation(&settings, true, false, true), Hidden);
+            assert_eq!(presentation(&settings, false, true, false), Hidden);
+        }
+        settings.show_toolbar_facet_filter = false;
+        assert_eq!(presentation(&settings, false, false, false), Hidden);
+        settings.content_category_filter = [true; 5];
+        assert_eq!(presentation(&settings, false, false, true), Hidden);
+        settings.content_category_filter = [false; 5];
+        settings.show_toolbar_facet_filter = true;
+        settings.toolbar_facet_filter_items.clear();
+        assert_eq!(
+            presentation(&settings, false, false, false),
+            Configured(vec![])
+        );
+        settings.toolbar_facet_filter_items = vec![FI::ContentCategory];
+        assert_eq!(
+            presentation(&settings, false, false, false),
+            Configured(vec![FI::ContentCategory])
+        );
+        settings.toolbar_facet_filter_items = vec![FI::Kind, FI::Ext];
+        assert_eq!(
+            facet_filter_bar_presentation(&settings, false, false, false, true),
+            Configured(vec![FI::Kind, FI::Ext, FI::Place])
+        );
+        settings.toolbar_facet_filter_items.clear();
+        assert_eq!(
+            facet_filter_bar_presentation(&settings, false, false, false, true),
+            Configured(vec![])
+        );
+        settings.show_toolbar_facet_filter = false;
+        settings.show_grid_edge_buttons = true;
+        settings.show_facet_sort = true;
+        settings.show_toolbar_sort = true;
+        assert_eq!(
+            grid_edge_button_placement(&settings, false, false),
+            GridEdgeButtonPlacement::ToolbarSort
+        );
+    }
+
+    #[test]
+    fn content_category_hidden_bar_migration_shows_only_category_and_hides_after_clear() {
+        use crate::settings::ToolbarFacetFilterItem as FI;
+        for saved in [vec![], vec![FI::Kind, FI::Rating, FI::Tags, FI::NameFilter]] {
+            let mut env = crate::app::setup_app_for_test();
+            let image = env.tmp.path().join("image.png");
+            env.settings.show_toolbar_facet_filter = false;
+            env.settings.show_toolbar_rating = true;
+            env.settings.show_facet_sort = true;
+            env.settings.toolbar_facet_filter_items = saved.clone();
+            env.settings.content_category_filter = [false, true, false, false, false];
+            env.settings.facet_filter.name_query = "image".into();
+            env.facet_name_input = "image".into();
+            env.items = vec![GridItem::Image(image)];
+            env.image_metas = vec![None];
+            env.thumbnails = vec![ThumbnailState::Pending];
+            env.visible_indices.clear(); // Zero matches is still a nonempty source listing.
+            env.rating_cache.insert(0, 0);
+            let app = Rc::new(RefCell::new(env));
+            let render = Rc::clone(&app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 360.0))
+                .build_ui(move |ui| {
+                    render.borrow_mut().render_facet_filter_bar(ui);
+                });
+            harness.run();
+            for label in ["種類", "★", "タグ", "ファイル名", "ソート:", "全解除"] {
+                assert!(
+                    harness.query_by_label(label).is_none(),
+                    "unexpected recovery control: {label}"
+                );
+            }
+            assert!(!app.borrow().settings.show_toolbar_facet_filter);
+            assert_eq!(app.borrow().settings.facet_filter.name_query, "image");
+            harness.get_by_label("内容の区分 (1)").click();
+            harness.run();
+            harness.get_by_label("すべて表示").click();
+            harness.run();
+            let app = app.borrow();
+            assert_eq!(app.settings.content_category_filter, [true; 5]);
+            assert!(!app.settings.show_toolbar_facet_filter);
+            assert_eq!(app.settings.toolbar_facet_filter_items, saved);
+            assert_eq!(app.settings.facet_filter.name_query, "image");
+            assert_eq!(app.facet_name_input, "image");
+            assert_eq!(app.visible_indices, [0]);
+            assert!(harness.query_by_label("内容の区分").is_none());
+            assert!(harness.query_by_label("内容の区分 (1)").is_none());
+            assert!(harness.query_by_label("絞り込み:").is_none());
+        }
+    }
+
+    #[test]
+    fn content_category_forced_dropdown_in_real_bar_clears_saved_filter() {
+        let mut env = crate::app::setup_app_for_test();
+        env.settings.show_toolbar_facet_filter = true;
+        env.settings.toolbar_facet_filter_items.clear();
+        env.settings.content_category_filter = [false, true, false, false, false];
+        env.items = vec![GridItem::Image(env.tmp.path().join("image.png"))];
+        env.image_metas = vec![None];
+        env.thumbnails = vec![ThumbnailState::Pending];
+        env.visible_indices = vec![0];
+        env.rating_cache.insert(0, 0);
+        let app = Rc::new(RefCell::new(env));
+        let render = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 360.0))
+            .build_ui(move |ui| {
+                render.borrow_mut().render_facet_filter_bar(ui);
+            });
+        harness.run();
+        harness.get_by_label("内容の区分 (1)").click();
+        harness.run();
+        let _ = harness.get_by_label("未判定 (0)");
+        harness.get_by_label("すべて表示").click();
+        harness.run();
+        assert_eq!(app.borrow().settings.content_category_filter, [true; 5]);
+        assert_eq!(app.borrow().visible_indices, [0]);
+        assert!(app.borrow().settings.toolbar_facet_filter_items.is_empty());
+        assert!(harness.query_by_label("内容の区分 (1)").is_none());
+        assert!(harness.query_by_label("内容の区分").is_none());
+    }
+
+    #[test]
+    fn content_category_configured_bar_disables_book_interiors_and_hidden_bar_stays_hidden() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        use crate::settings::ToolbarFacetFilterItem as FI;
+        for recipe in [
+            ProjectionRecipe::Book(BookScope::Document("book.pdf".into())),
+            ProjectionRecipe::Book(BookScope::Archive {
+                logical_root: "book.zip".into(),
+                prefix: vec![],
+            }),
+        ] {
+            let mut env = crate::app::setup_app_for_test();
+            env.projection_recipe = recipe;
+            env.settings.show_toolbar_facet_filter = true;
+            env.settings.show_facet_sort = false;
+            env.settings.toolbar_facet_filter_items = vec![FI::ContentCategory];
+            env.settings.content_category_filter = [false; 5];
+            let page = env.tmp.path().join("page.png");
+            env.items = vec![GridItem::Image(page)];
+            env.image_metas = vec![None];
+            env.thumbnails = vec![ThumbnailState::Pending];
+            env.visible_indices = vec![0];
+            env.rating_cache.insert(0, 0);
+            let app = Rc::new(RefCell::new(env));
+            let render = Rc::clone(&app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 360.0))
+                .build_ui(move |ui| {
+                    render.borrow_mut().render_facet_filter_bar(ui);
+                });
+            harness.run();
+            harness.get_by_label("内容の区分 (固定)").click();
+            harness.run();
+            assert!(harness.query_by_label("すべて表示").is_none());
+            assert_eq!(app.borrow().settings.content_category_filter, [false; 5]);
+            app.borrow_mut().settings.show_toolbar_facet_filter = false;
+            harness.run();
+            assert!(harness.query_by_label("内容の区分 (固定)").is_none());
+            assert!(harness.query_by_label("絞り込み:").is_none());
+            app.borrow_mut().settings.show_toolbar_facet_filter = true;
+            app.borrow_mut().projection_recipe = ProjectionRecipe::OrdinaryList;
+            app.borrow_mut().items_are_drive_list = true;
+            harness.run();
+            assert!(harness.query_by_label("内容の区分 (固定)").is_none());
+            assert!(harness.query_by_label("絞り込み:").is_none());
+        }
+    }
+
+    #[test]
+    fn content_category_is_absent_from_production_top_toolbar() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.show_toolbar_rating = true;
+        app.settings.content_category_filter = [false; 5];
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1400.0, 400.0))
+            .build_ui(move |ui| {
+                app.render_toolbar(ui);
+            });
+        harness.run();
+        let _ = harness.get_by_label("★:");
+        for label in [
+            "内容の区分:",
+            "内容の区分",
+            "内容の区分 (1)",
+            "未判定",
+            "全年齢",
+            "やや注意",
+            "成人向け寄り",
+            "成人向け",
+        ] {
+            assert!(
+                harness.query_by_label(label).is_none(),
+                "unexpected toolbar control: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn content_category_popup_consumes_wheel_and_keeps_counts_lazy() {
+        use std::cell::Cell;
+        let counted = Rc::new(Cell::new(false));
+        let render_counted = Rc::clone(&counted);
+        let wheel_left = Rc::new(Cell::new(false));
+        let render_wheel = Rc::clone(&wheel_left);
+        let mut filter = [true; 5];
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                draw_content_category_facet_menu(ui, &mut filter, true, || {
+                    render_counted.set(true);
+                    [0; 5]
+                });
+                let wheel_options = ui.ctx().options(|options| options.input_options);
+                render_wheel.set(ui.input(|i| {
+                    crate::wheel_input::remaining_wheel_delta(i, wheel_options) != egui::Vec2::ZERO
+                        || i.smooth_scroll_delta != egui::Vec2::ZERO
+                        || i.events
+                            .iter()
+                            .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                }));
+            });
+        harness.run();
+        assert!(!counted.get());
+        harness.get_by_label("内容の区分").click();
+        harness.run();
+        assert!(counted.get());
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -20.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.run();
+        assert!(!wheel_left.get());
     }
 }
 

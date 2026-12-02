@@ -1,4 +1,4 @@
-//! Pure operations for the five content-category filter buttons.
+//! Pure operations for the five content-category filter choices.
 
 pub(crate) const CATEGORY_LABELS: [&str; 5] =
     ["未判定", "全年齢", "やや注意", "成人向け寄り", "成人向け"];

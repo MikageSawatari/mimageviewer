@@ -87,7 +87,7 @@ pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_auto_tag_preferences_manual_fixture;
 #[doc(hidden)]
-pub use ui_main::draw_content_category_filter_manual_fixture;
+pub use ui_main::draw_content_category_facet_fixture;
 #[doc(hidden)]
 pub use ui_metadata_panel::draw_auto_tag_metadata_manual_fixture;
 pub(crate) mod cover_auto_crop;
@@ -556,8 +556,6 @@ pub use ui_dialogs::preferences::draw_details_name_color_settings_snapshot_fixtu
 pub use ui_dialogs::preferences::draw_folder_cell_background_settings_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_main::draw_color_presets_snapshot_fixture;
-#[doc(hidden)]
-pub use ui_main::draw_content_category_filter_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_main::draw_cut_item_appearance_snapshot_fixture;
 pub use ui_main::draw_details_icons_snapshot_fixture;
