@@ -26,6 +26,8 @@ use windows::{
 
 const WAKE: u32 = WM_APP + 197;
 
+#[path = "item_host.rs"]
+mod item_host;
 #[path = "board_screens.rs"]
 mod screens;
 
@@ -243,10 +245,19 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
     let driver = Driver::new(
         service.clone(),
         receiver,
-        Box::new(NullItemWindowHost),
+        Box::new(item_host::NativeItemHost::new()),
         Box::new(screens::NativeScreens),
         Box::new(NativeRegistrar(control.0)),
-        Box::new(NativePlatform { menu: menu.0 }),
+        Box::new(NativePlatform {
+            menu: menu.0,
+            notice: RefCell::new(super::super::notice_native::NoticeWindow::new(Rc::new(
+                || {
+                    if let Some(driver) = driver() {
+                        driver.fail();
+                    }
+                },
+            ))?),
+        }),
     );
     DRIVER.with(|slot| *slot.borrow_mut() = Some(driver.clone()));
     // Publish only after a real message-only HWND exists. The first drive also
@@ -287,8 +298,21 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
 
 struct NativePlatform {
     menu: HWND,
+    notice: RefCell<super::super::notice_native::NoticeWindow>,
 }
 impl Platform for NativePlatform {
+    fn notices_enabled(&self) -> bool {
+        true
+    }
+    fn notice(
+        &self,
+        text: &str,
+        point: super::super::geometry::Point,
+        work: super::super::geometry::Rect,
+        dpi: u32,
+    ) -> Result<(), String> {
+        self.notice.borrow_mut().show(text, point, work, dpi)
+    }
     fn show_menu(&self, entries: &[MenuEntry], _: &Rc<Driver>) -> Result<u32, String> {
         NativeMenu(self.menu).show(entries)
     }

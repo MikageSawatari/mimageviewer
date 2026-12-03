@@ -1,0 +1,466 @@
+//! Windows executor for item_window operations. WndProc only reports facts to
+//! Driver; it never borrows this host or owns a second gesture/view/z policy.
+use super::*;
+use crate::ref_board::{
+    display_materials::MaterialStatus,
+    geometry::{ItemWindowGeometry, Rect, WindowGeometry},
+    item_render::{Device, ItemSurface, RenderScene, is_device_lost},
+    item_window::{WindowModel, WindowOp, WindowStyle},
+    store_worker::DecodedImage,
+    window_order::InsertAfter,
+};
+use std::{cell::Cell, collections::HashMap, rc::Weak};
+use windows::{
+    Win32::{
+        Foundation::{COLORREF, E_UNEXPECTED, RECT, SetLastError, WIN32_ERROR},
+        Graphics::Gdi::ValidateRect,
+        UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
+    },
+    core::{Error, Result as WinResult},
+};
+
+struct WindowData {
+    item: ItemId,
+    driver: Weak<Driver>,
+    capture: Cell<Option<CaptureToken>>,
+}
+struct ItemWindow {
+    hwnd: HWND,
+    data: Box<WindowData>,
+}
+impl Drop for ItemWindow {
+    fn drop(&mut self) {
+        // A failed DestroyWindow must never leave a live HWND with a dangling
+        // pointer to the Box that is about to be dropped.
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+        }
+        if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
+            log::error!("[RefBoard] DestroyWindow: {error:?}");
+        }
+    }
+}
+struct NativeItem {
+    surface: ItemSurface,
+    window: ItemWindow,
+    applied: WindowGeometry,
+}
+
+pub(super) struct NativeItemHost {
+    model: WindowModel,
+    windows: HashMap<ItemId, NativeItem>,
+    device: Option<Device>,
+    capture: Option<ItemId>,
+    failure: Option<HostFailure>,
+}
+impl NativeItemHost {
+    pub fn new() -> Self {
+        Self {
+            model: WindowModel::default(),
+            windows: HashMap::new(),
+            device: None,
+            capture: None,
+            failure: None,
+        }
+    }
+    fn record(&mut self, operation: &'static str, error: Error) {
+        if self.failure.is_none() {
+            self.failure = Some(HostFailure {
+                kind: if is_device_lost(&error) {
+                    RenderFailure::DeviceLost
+                } else {
+                    RenderFailure::Unavailable
+                },
+                operation,
+                code: error.code().0,
+            });
+        }
+    }
+    fn run(&mut self, ops: Vec<WindowOp>, driver: Option<&Rc<Driver>>) {
+        for op in ops {
+            if let Err(error) = self.apply(op, driver) {
+                self.record("item window/render operation", error);
+                break;
+            }
+        }
+    }
+    fn draw(&mut self, item: ItemId) -> WinResult<()> {
+        let Some(current) = self.model.item(item) else {
+            return Ok(());
+        };
+        let Some(native) = self.windows.get_mut(&item) else {
+            return Ok(());
+        };
+        let Some(device) = &mut self.device else {
+            return Ok(());
+        };
+        let scene = RenderScene {
+            image_hash: current.shown.image_hash,
+            view: &current.shown.view,
+            preview: current.preview,
+            status: self.model.status(current.shown.image_hash),
+            width: native.applied.rect.width as u32,
+            height: native.applied.rect.height as u32,
+        };
+        device.draw(&mut native.surface, scene)
+    }
+    fn apply(&mut self, op: WindowOp, driver: Option<&Rc<Driver>>) -> WinResult<()> {
+        match op {
+            WindowOp::Create {
+                item,
+                window,
+                style,
+            } => {
+                register_item_class()?;
+                if self.device.is_none() {
+                    self.device = Some(Device::new()?);
+                }
+                let driver = driver.ok_or(E_UNEXPECTED)?;
+                let applied = physical(window);
+                let module = unsafe { GetModuleHandleW(None) }?;
+                let data = Box::new(WindowData {
+                    item,
+                    driver: Rc::downgrade(driver),
+                    capture: Cell::new(None),
+                });
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(style.extended_bits()),
+                        w!("mImageViewer.RefBoard.Item"),
+                        w!(""),
+                        WS_POPUP,
+                        applied.rect.x as i32,
+                        applied.rect.y as i32,
+                        applied.rect.width as i32,
+                        applied.rect.height as i32,
+                        None,
+                        None,
+                        Some(module.into()),
+                        Some((&*data as *const WindowData).cast()),
+                    )
+                }?;
+                let window = ItemWindow { hwnd, data };
+                if style.mode == OperationMode::ViewOnly {
+                    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }?;
+                }
+                let surface = self.device.as_ref().unwrap().create_surface(
+                    hwnd,
+                    applied.rect.width as u32,
+                    applied.rect.height as u32,
+                )?;
+                self.windows.insert(
+                    item,
+                    NativeItem {
+                        surface,
+                        window,
+                        applied,
+                    },
+                );
+                self.draw(item)?;
+            }
+            WindowOp::Show(item) => {
+                if let Some(item) = self.windows.get(&item) {
+                    let _ = unsafe { ShowWindow(item.window.hwnd, SW_SHOWNOACTIVATE) };
+                }
+            }
+            WindowOp::Destroy(item) => {
+                if self.capture == Some(item) {
+                    self.capture = None;
+                }
+                self.windows.remove(&item);
+            }
+            WindowOp::Position { item, after } => {
+                if let Some(item) = self.windows.get(&item) {
+                    let after = match after {
+                        InsertAfter::Item(above) => self
+                            .windows
+                            .get(&above)
+                            .map(|item| item.window.hwnd)
+                            .ok_or(E_UNEXPECTED)?,
+                        InsertAfter::Top => HWND_TOP,
+                        InsertAfter::Topmost => HWND_TOPMOST,
+                    };
+                    unsafe {
+                        SetWindowPos(
+                            item.window.hwnd,
+                            Some(after),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    }?;
+                }
+            }
+            WindowOp::NormalBand(item) => {
+                if let Some(item) = self.windows.get(&item) {
+                    unsafe {
+                        SetWindowPos(
+                            item.window.hwnd,
+                            Some(HWND_NOTOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    }?;
+                }
+            }
+            WindowOp::SetWindow { item, window } => {
+                if let Some(item) = self.windows.get_mut(&item) {
+                    let applied = physical(window);
+                    unsafe {
+                        SetWindowPos(
+                            item.window.hwnd,
+                            None,
+                            applied.rect.x as i32,
+                            applied.rect.y as i32,
+                            applied.rect.width as i32,
+                            applied.rect.height as i32,
+                            SWP_NOACTIVATE | SWP_NOZORDER,
+                        )
+                    }?;
+                    item.applied = applied;
+                }
+            }
+            WindowOp::Style { item, style } => {
+                if let Some(item) = self.windows.get(&item) {
+                    apply_style(item.window.hwnd, style)?;
+                }
+            }
+            WindowOp::Redraw(item) => self.draw(item)?,
+            WindowOp::ReleaseMaterial(hash) => {
+                if let Some(device) = &mut self.device {
+                    device.release(hash);
+                }
+            }
+            WindowOp::ClearMaterials => {
+                if let Some(device) = &mut self.device {
+                    device.clear_materials();
+                }
+            }
+            WindowOp::AcquireCapture { item, token } => {
+                if let Some(native) = self.windows.get(&item) {
+                    native.window.data.capture.set(Some(token));
+                    self.capture = Some(item);
+                    unsafe {
+                        SetCapture(native.window.hwnd);
+                    }
+                }
+            }
+            WindowOp::ReleaseCapture => {
+                if let Some(item) = self.capture.take() {
+                    if let Some(item) = self.windows.get(&item) {
+                        // An unexpected WM_CAPTURECHANGED already ended ownership.
+                        // Do not release a sibling/foreign window's capture.
+                        if item.window.data.capture.get().is_some()
+                            && unsafe { GetCapture() } == item.window.hwnd
+                        {
+                            unsafe { ReleaseCapture() }?;
+                        }
+                        item.window.data.capture.set(None);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn effect_with(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
+        if matches!(effect, Effect::ResetRenderer) {
+            self.device = None;
+            return;
+        }
+        let ops = self.model.effect(effect);
+        self.run(ops, driver);
+    }
+}
+impl ItemWindowHost for NativeItemHost {
+    fn effect(&mut self, effect: &Effect) {
+        self.effect_with(effect, None);
+    }
+    fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
+        self.effect_with(effect, Some(driver));
+    }
+    fn take_failure(&mut self) -> Option<HostFailure> {
+        self.failure.take()
+    }
+    fn loaded(&mut self, _: WorkspaceId, _: Ticket, rows: &[ItemRow]) {
+        self.model.loaded(rows);
+    }
+    fn order(&mut self, items: &[ItemId]) {
+        self.model.order(items);
+    }
+    fn maximum_bitmap_size(&self) -> u32 {
+        self.device
+            .as_ref()
+            .map(Device::maximum_bitmap_size)
+            .unwrap_or(8192)
+    }
+    fn material(&mut self, hash: ImageHash, status: MaterialStatus, image: Option<DecodedImage>) {
+        if let Some(image) = image
+            && let Some(device) = &mut self.device
+        {
+            if let Err(error) = device.upload(hash, image) {
+                self.record("display bitmap upload", error);
+                return;
+            }
+        }
+        let ops = self.model.material(hash, status);
+        self.run(ops, None);
+    }
+    fn current_windows(&self) -> Vec<ItemWindowGeometry> {
+        self.model
+            .current_windows()
+            .into_iter()
+            .filter_map(|item| {
+                self.windows
+                    .get(&item.item)
+                    .map(|native| ItemWindowGeometry {
+                        item: item.item,
+                        window: native.applied,
+                    })
+            })
+            .collect()
+    }
+}
+
+fn physical(window: WindowGeometry) -> WindowGeometry {
+    WindowGeometry {
+        rect: Rect {
+            x: (window.rect.x.round() as i32) as f64,
+            y: (window.rect.y.round() as i32) as f64,
+            width: (window.rect.width.round().clamp(1.0, i32::MAX as f64) as i32) as f64,
+            height: (window.rect.height.round().clamp(1.0, i32::MAX as f64) as i32) as f64,
+        },
+        ..window
+    }
+}
+fn apply_style(hwnd: HWND, style: WindowStyle) -> WinResult<()> {
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        let previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style.extended_bits() as isize);
+        if previous == 0 && GetLastError().0 != 0 {
+            return Err(Error::from_win32());
+        }
+        if style.mode == OperationMode::ViewOnly {
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+        }
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )?;
+    }
+    Ok(())
+}
+fn register_item_class() -> WinResult<()> {
+    static CLASS: OnceLock<WinResult<()>> = OnceLock::new();
+    CLASS
+        .get_or_init(|| unsafe {
+            let module = GetModuleHandleW(None)?;
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(item_proc),
+                hInstance: module.into(),
+                lpszClassName: w!("mImageViewer.RefBoard.Item"),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                Err(Error::from_win32())
+            } else {
+                Ok(())
+            }
+        })
+        .clone()
+}
+unsafe extern "system" fn item_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        if message == WM_NCCREATE {
+            let create = &*(lparam.0 as *const CREATESTRUCTW);
+            SetLastError(WIN32_ERROR(0));
+            if SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) == 0
+                && GetLastError().0 != 0
+            {
+                return LRESULT(0);
+            }
+        }
+        let data = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData).as_ref();
+        match message {
+            WM_DPICHANGED => {
+                if let Some(data) = data
+                    && let Some(driver) = data.driver.upgrade()
+                    && lparam.0 != 0
+                {
+                    let rect = *(lparam.0 as *const RECT);
+                    let suggested = Rect {
+                        x: f64::from(rect.left),
+                        y: f64::from(rect.top),
+                        width: f64::from(rect.right) - f64::from(rect.left),
+                        height: f64::from(rect.bottom) - f64::from(rect.top),
+                    };
+                    match screens::NativeScreens.monitor_for(WindowGeometry {
+                        rect: suggested,
+                        scale: 1.0,
+                    }) {
+                        Ok(monitor) => driver.window_event(Event::DpiChanged {
+                            item: data.item,
+                            suggested,
+                            monitor,
+                        }),
+                        Err(error) => driver.report_placement_failure(&error),
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                if let Some(data) = data
+                    && let Some(token) = data.capture.take()
+                    && let Some(driver) = data.driver.upgrade()
+                {
+                    driver.window_event(Event::CaptureLost { token });
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                match LoadCursorW(None, IDC_ARROW) {
+                    Ok(cursor) => {
+                        SetCursor(Some(cursor));
+                    }
+                    Err(error) => log::error!("[RefBoard] LoadCursorW: {error:?}"),
+                }
+                LRESULT(1)
+            }
+            WM_PAINT => {
+                if !ValidateRect(Some(hwnd), None).as_bool() {
+                    log::error!("[RefBoard] ValidateRect: {:?}", GetLastError());
+                }
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_CLOSE => LRESULT(0), // Removal is a reducer intent in P2b-2.
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    })) {
+        Ok(result) => result,
+        Err(_) => {
+            if let Some(driver) = driver() {
+                driver.fail();
+            }
+            LRESULT(0)
+        }
+    }
+}

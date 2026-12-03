@@ -479,14 +479,13 @@ fn production_driver_applies_write_stop_inside_menu_before_deferred_commands() {
         summary.display_state.resolved(),
         DisplayState::Shown(fixture.workspace)
     );
-    assert!(
-        fixture
-            .driver
-            .service
-            .drain_notifications()
-            .iter()
-            .all(|notice| *notice == RefBoardNotification::ChangesStopped)
-    );
+    let notices = fixture.driver.service.drain_notifications();
+    assert!(notices.contains(&RefBoardNotification::ChangesStopped));
+    assert!(notices.contains(&RefBoardNotification::ViewOnly));
+    assert!(notices.iter().all(|notice| matches!(
+        notice,
+        RefBoardNotification::ChangesStopped | RefBoardNotification::ViewOnly
+    )));
     fixture.driver.cleanup();
     fixture.worker.shutdown_and_join();
 }

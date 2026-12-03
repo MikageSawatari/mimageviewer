@@ -41,6 +41,9 @@ impl StoreReply {
 /// P2b-1 implements HWND/pixels here; P2b-0 retains the empty/recording hosts.
 pub(crate) trait ItemWindowHost {
     fn effect(&mut self, effect: &Effect);
+    fn take_failure(&mut self) -> Option<HostFailure> {
+        None
+    }
     fn loaded(&mut self, _workspace: WorkspaceId, _ticket: Ticket, _items: &[ItemRow]) {}
     /// Current physical rectangles in stable order, not saved DB placements.
     fn current_windows(&self) -> Vec<ItemWindowGeometry> {
@@ -64,6 +67,12 @@ pub(crate) trait ItemWindowHost {
         _image: Option<super::store_worker::DecodedImage>,
     ) {
     }
+}
+
+pub(crate) struct HostFailure {
+    pub kind: RenderFailure,
+    pub operation: &'static str,
+    pub code: i32,
 }
 
 /// Stateless OS queries. Every survey obtains a fresh monitor list; fakes never
@@ -181,6 +190,7 @@ impl ItemWindowHost for RecordingItemWindowHost {
 }
 
 pub(super) enum Action {
+    Notice(RefBoardNotification),
     Effect(Effect),
     Hotkeys(Hotkeys),
     Store(Request, StoreReply),
@@ -361,6 +371,7 @@ impl Engine {
             && !matches!(
                 &input,
                 Input::Store(StoreReply::Initial, _)
+                    | Input::Notice(_)
                     | Input::Service(ServiceCommand::ApplyHotkeys(_))
             )
         {
@@ -368,6 +379,7 @@ impl Engine {
             return;
         }
         match input {
+            Input::Notice(notice) => self.actions.push_back(Action::Notice(notice)),
             #[cfg(test)]
             Input::Barrier(reply) => {
                 let _ = reply.send(());

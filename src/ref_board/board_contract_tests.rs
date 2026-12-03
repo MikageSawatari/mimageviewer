@@ -28,6 +28,7 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    failure: RefCell<Option<HostFailure>>,
     effects: RefCell<Vec<Effect>>,
     rows: RefCell<Vec<ItemRow>>,
     loads: RefCell<Vec<Vec<ItemId>>>,
@@ -48,6 +49,9 @@ struct Trace {
 
 struct Host(Rc<Trace>);
 impl ItemWindowHost for Host {
+    fn take_failure(&mut self) -> Option<HostFailure> {
+        self.0.failure.borrow_mut().take()
+    }
     fn material(
         &mut self,
         hash: ImageHash,
@@ -1903,4 +1907,110 @@ fn normal_crop_cancels_still_restore_original_window() {
         );
         assert_eq!(fixture.saved(), saved);
     }
+}
+
+#[test]
+fn rendering_loss_reloads_once_and_a_second_loss_disables_only_rendering() {
+    let fixture = Fixture::new();
+    let trace = fixture.trace.clone();
+    fixture.inject(Trigger::Window, move |_| {
+        *trace.failure.borrow_mut() = Some(HostFailure {
+            kind: RenderFailure::DeviceLost,
+            operation: "fake DComp draw",
+            code: 0x887A0005_u32 as i32,
+        });
+    });
+    fixture.key(ItemKey::Right, false);
+    fixture.settle();
+    assert!(!fixture.driver.stopped());
+    assert_eq!(fixture.trace.windows.borrow().len(), 1);
+    let effects = fixture.trace.effects.borrow();
+    let reset = effects
+        .iter()
+        .position(|effect| *effect == Effect::ResetRenderer)
+        .unwrap();
+    assert_eq!(effects[reset - 1], Effect::CloseAllItems);
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| **effect == Effect::ResetRenderer)
+            .count(),
+        1
+    );
+    drop(effects);
+    assert!(
+        fixture
+            .driver
+            .service
+            .drain_notifications()
+            .contains(&RefBoardNotification::Board(
+                Notification::RenderingRestarted
+            ))
+    );
+    let loads = fixture.trace.loads.borrow().len();
+    let trace = fixture.trace.clone();
+    fixture.inject(Trigger::Window, move |_| {
+        *trace.failure.borrow_mut() = Some(HostFailure {
+            kind: RenderFailure::DeviceLost,
+            operation: "fake second loss",
+            code: 0x887A0005_u32 as i32,
+        });
+    });
+    fixture.key(ItemKey::Right, false);
+    fixture.settle();
+    assert!(!fixture.driver.stopped());
+    assert!(fixture.trace.windows.borrow().is_empty());
+    assert!(
+        fixture
+            .driver
+            .service
+            .drain_notifications()
+            .contains(&RefBoardNotification::Board(
+                Notification::RenderingUnavailable
+            ))
+    );
+    assert_eq!(fixture.trace.loads.borrow().len(), loads);
+    fixture.command(Command::Hide);
+    fixture.command(Command::Show);
+    fixture.settle();
+    assert!(fixture.trace.windows.borrow().is_empty());
+    assert_eq!(fixture.trace.loads.borrow().len(), loads);
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .changes(),
+        ChangeState::Writable
+    );
+}
+
+#[test]
+fn non_device_loss_render_failure_does_not_attempt_a_rebuild() {
+    let fixture = Fixture::new();
+    let trace = fixture.trace.clone();
+    fixture.inject(Trigger::Window, move |_| {
+        *trace.failure.borrow_mut() = Some(HostFailure {
+            kind: RenderFailure::Unavailable,
+            operation: "fake create failure",
+            code: 0x80004005_u32 as i32,
+        });
+    });
+    fixture.key(ItemKey::Right, false);
+    fixture.settle();
+    assert!(fixture.trace.windows.borrow().is_empty());
+    assert!(!fixture.driver.stopped());
+    assert!(
+        !fixture
+            .driver
+            .service
+            .drain_notifications()
+            .contains(&RefBoardNotification::Board(
+                Notification::RenderingRestarted
+            ))
+    );
+    assert_eq!(fixture.trace.loads.borrow().len(), 1);
 }

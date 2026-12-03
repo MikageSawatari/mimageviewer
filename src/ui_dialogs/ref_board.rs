@@ -2,13 +2,9 @@
 use eframe::egui;
 
 use crate::ref_board::{
-    board_state::{
-        Monitor, Notification, PlacePosition, PlaceRequest, PlaceSource, RuntimeDisplayState,
-    },
+    board_state::{Monitor, PlacePosition, PlaceRequest, PlaceSource, RuntimeDisplayState},
     model::{OperationMode, WorkspaceId},
-    service::{
-        Availability, RefBoardNotification, RefBoardService, RefBoardSnapshot, ServiceCommand,
-    },
+    service::{Availability, RefBoardService, RefBoardSnapshot, ServiceCommand},
 };
 
 use crate::ref_board::DISPLAY_BUDGET_BYTES;
@@ -156,35 +152,6 @@ fn draw_board_menu(
     manage
 }
 
-fn notification_text(notice: &RefBoardNotification) -> Option<String> {
-    Some(match notice {
-        RefBoardNotification::Board(Notification::OverBudget) => {
-            "画像が多すぎるため、付箋を追加できません".into()
-        }
-        RefBoardNotification::Board(Notification::WorkspaceMissing) => {
-            "置き先のボードがありません".into()
-        }
-        RefBoardNotification::Board(Notification::InputRejected) => {
-            "付箋ボードはこの操作を受け付けられません".into()
-        }
-        RefBoardNotification::Board(Notification::CreationFailed) => {
-            "ボードを作成できませんでした".into()
-        }
-        RefBoardNotification::Board(Notification::ChangesStopped)
-        | RefBoardNotification::ChangesStopped => "付箋ボードの変更の受付を停止しました".into(),
-        RefBoardNotification::HotkeyFailed { key, .. } => {
-            format!("付箋ボードのホットキー {key} を登録できません")
-        }
-        RefBoardNotification::Unavailable => "このセッションでは付箋ボードを使えません".into(),
-        RefBoardNotification::PreparationFailed(error) => {
-            format!("付箋の画像を準備できませんでした: {error}")
-        }
-        RefBoardNotification::PlacementFailed => "付箋の配置を取得できませんでした".into(),
-        RefBoardNotification::MenuFailed => "付箋ボードのメニューを開けませんでした".into(),
-        RefBoardNotification::OffscreenItems { .. } => return None,
-    })
-}
-
 impl crate::app::App {
     pub(crate) fn request_ref_board_place(&mut self, idx: usize, fullscreen: bool) {
         self.request_ref_board_place_with_monitor(
@@ -227,9 +194,10 @@ impl crate::app::App {
     pub(crate) fn poll_ref_board_notifications(&mut self, ctx: &egui::Context, main_visible: bool) {
         let visible =
             main_visible && !ctx.input(|input| input.viewport().minimized.unwrap_or(false));
+        self.ref_board_service.set_main_visible(visible);
         for notice in self.ref_board_service.drain_notifications() {
             crate::logger::log(format!("[RefBoard] {notice:?}"));
-            if visible && let Some(text) = notification_text(&notice) {
+            if visible && let Some(text) = notice.app_message() {
                 self.show_feedback_warning_on(text, crate::app::ActionSurface::MainWindow);
             }
         }

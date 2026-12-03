@@ -31,6 +31,12 @@ P2b-0 の契約では、効果中の外部入力は FIFO へ保留し、その�
 隠す/切り替えで表示世代を進めても古い応答の回収まで次を発行しない。コピーの clipboard 世代は採用時に予約する。
 native-free の seam と未実行の検証 filter は [設計書 §14.5](reference-board-975-plan.md#145-p2b-0-契約の実装-2026-12-03ビルドテスト独立レビュー未実施) を参照。
 
+P2b-1 の Windows 経路は `item_host` とハッシュ共有 D2D/DComp renderer に接続する。
+window effect の翻訳は native-free の WindowModel/WindowOp、入力・描画再生成の判断は reducer が持つ。
+失ったデバイスの再生成は同じ CloseAll/LoadBoard 境界で一回に限る。通知は App の可視状態 AtomicBool と
+単一の文言 owner を使い、board の通知窓は同じ owner thread に置く。実装記録と未確認項目は
+[設計書 §14.6](reference-board-975-plan.md#146-p2b-1-付箋の窓と描画-2026-12-03ビルドテスト独立レビュー未実施) を参照。
+
 ## tags.db の世代バックアップ（§1.935）
 
 `tags_db` の path 共通 registry が初回 claim・snapshot 固定・短命 `tags.db-backup` worker の

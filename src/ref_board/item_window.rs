@@ -1,0 +1,505 @@
+//! Native-free translation of reducer effects into window operations. The model
+//! mirrors applied presentation values; all input and persistence decisions stay
+//! in BoardState. `order` is already confirmed, bottom to top.
+use super::{
+    board_state::{CaptureToken, Effect, ShownItem},
+    display_materials::MaterialStatus,
+    geometry::{ItemWindowGeometry, WindowGeometry},
+    model::*,
+    window_order::{self, InsertAfter},
+};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WindowStyle {
+    pub mode: OperationMode,
+    pub topmost: bool,
+}
+impl WindowStyle {
+    pub fn extended_bits(self) -> u32 {
+        0x80 | 0x0020_0000
+            | if self.topmost { 0x8 } else { 0 }
+            | if self.mode == OperationMode::ViewOnly {
+                0x0008_0000 | 0x20 | 0x0800_0000
+            } else {
+                0
+            }
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum WindowOp {
+    Create {
+        item: ItemId,
+        window: WindowGeometry,
+        style: WindowStyle,
+    },
+    Show(ItemId),
+    Destroy(ItemId),
+    Position {
+        item: ItemId,
+        after: InsertAfter,
+    },
+    NormalBand(ItemId),
+    SetWindow {
+        item: ItemId,
+        window: WindowGeometry,
+    },
+    Style {
+        item: ItemId,
+        style: WindowStyle,
+    },
+    Redraw(ItemId),
+    ReleaseMaterial(ImageHash),
+    ClearMaterials,
+    AcquireCapture {
+        item: ItemId,
+        token: CaptureToken,
+    },
+    ReleaseCapture,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct PresentedItem {
+    pub shown: ShownItem,
+    pub preview: Option<NormRect>,
+}
+#[derive(Default)]
+pub(crate) struct WindowModel {
+    pending: HashMap<ItemId, ItemRow>,
+    items: HashMap<ItemId, PresentedItem>,
+    order: Vec<ItemId>,
+    topmost: bool,
+    mode: OperationMode,
+    materials: HashMap<ImageHash, MaterialStatus>,
+}
+impl WindowModel {
+    pub fn loaded(&mut self, rows: &[ItemRow]) {
+        self.pending
+            .extend(rows.iter().map(|row| (row.id, row.clone())));
+    }
+    pub fn order(&mut self, order: &[ItemId]) {
+        self.order = order.to_vec();
+    }
+    pub fn item(&self, id: ItemId) -> Option<&PresentedItem> {
+        self.items.get(&id)
+    }
+    pub fn status(&self, hash: ImageHash) -> MaterialStatus {
+        self.materials
+            .get(&hash)
+            .copied()
+            .unwrap_or(MaterialStatus::Loading)
+    }
+    pub fn current_windows(&self) -> Vec<ItemWindowGeometry> {
+        self.order
+            .iter()
+            .filter_map(|id| {
+                self.items.get(id).map(|item| ItemWindowGeometry {
+                    item: *id,
+                    window: item.shown.window,
+                })
+            })
+            .collect()
+    }
+    fn front(&self, item: ItemId) -> Option<WindowOp> {
+        window_order::insert_after(&self.order, item, self.topmost)
+            .map(|after| WindowOp::Position { item, after })
+    }
+    fn reassert(&self) -> Vec<WindowOp> {
+        window_order::reapply_topmost(&self.order)
+            .filter(|id| self.items.contains_key(id))
+            .map(|item| WindowOp::Position {
+                item,
+                after: InsertAfter::Topmost,
+            })
+            .collect()
+    }
+    fn create(&mut self, ids: &[ItemId], mode: OperationMode, topmost: bool) -> Vec<WindowOp> {
+        self.mode = mode;
+        self.topmost = topmost;
+        let ids: Vec<_> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|id| ids.contains(id))
+            .collect();
+        let mut ops = Vec::new();
+        let mut created = Vec::new();
+        for item in ids {
+            if let Some(row) = self.pending.remove(&item)
+                && let Some(shown) = ShownItem::from_row(&row)
+            {
+                ops.push(WindowOp::Create {
+                    item,
+                    window: shown.window,
+                    style: WindowStyle { mode, topmost },
+                });
+                self.items.insert(
+                    item,
+                    PresentedItem {
+                        shown,
+                        preview: None,
+                    },
+                );
+                created.push(item);
+            }
+        }
+        // All HWNDs exist before any insert-after references the next higher HWND.
+        for item in created {
+            ops.push(WindowOp::Show(item));
+            if !topmost && let Some(op) = self.front(item) {
+                ops.push(op);
+            }
+        }
+        if topmost {
+            ops.extend(self.reassert());
+        }
+        ops
+    }
+    pub fn material(&mut self, hash: ImageHash, status: MaterialStatus) -> Vec<WindowOp> {
+        if status == MaterialStatus::Released {
+            return if self.materials.remove(&hash).is_some() {
+                vec![WindowOp::ReleaseMaterial(hash)]
+            } else {
+                vec![]
+            };
+        }
+        self.materials.insert(hash, status);
+        let mut ops = if matches!(status, MaterialStatus::OverBudget | MaterialStatus::Failed) {
+            vec![WindowOp::ReleaseMaterial(hash)]
+        } else {
+            vec![]
+        };
+        ops.extend(
+            self.order
+                .iter()
+                .filter(|id| {
+                    self.items
+                        .get(id)
+                        .is_some_and(|item| item.shown.image_hash == hash)
+                })
+                .map(|id| WindowOp::Redraw(*id)),
+        );
+        ops
+    }
+    pub fn effect(&mut self, effect: &Effect) -> Vec<WindowOp> {
+        match effect {
+            Effect::CreateWindows {
+                items,
+                mode,
+                topmost,
+                ..
+            } => self.create(items, *mode, *topmost),
+            Effect::CreateItemWindow {
+                item,
+                mode,
+                topmost,
+                ..
+            } => self.create(&[*item], *mode, *topmost),
+            Effect::CloseAllItems => {
+                let mut ops: Vec<_> = self
+                    .order
+                    .iter()
+                    .filter(|id| self.items.contains_key(id))
+                    .map(|id| WindowOp::Destroy(*id))
+                    .collect();
+                self.items.clear();
+                self.pending.clear();
+                self.materials.clear();
+                self.order.clear();
+                ops.push(WindowOp::ClearMaterials);
+                ops
+            }
+            Effect::CloseItem(id) => {
+                let Some(item) = self.items.remove(id) else {
+                    return vec![];
+                };
+                let mut ops = vec![WindowOp::Destroy(*id)];
+                let hash = item.shown.image_hash;
+                if !self
+                    .items
+                    .values()
+                    .any(|item| item.shown.image_hash == hash)
+                {
+                    self.materials.remove(&hash);
+                    ops.push(WindowOp::ReleaseMaterial(hash));
+                }
+                self.order.retain(|item| item != id);
+                ops
+            }
+            Effect::ApplyMode(mode) => {
+                self.mode = *mode;
+                self.order
+                    .iter()
+                    .filter(|id| self.items.contains_key(id))
+                    .map(|id| WindowOp::Style {
+                        item: *id,
+                        style: WindowStyle {
+                            mode: *mode,
+                            topmost: self.topmost,
+                        },
+                    })
+                    .collect()
+            }
+            Effect::ApplyTopmost(topmost) => {
+                self.topmost = *topmost;
+                let mut ops: Vec<_> = self
+                    .order
+                    .iter()
+                    .filter(|id| self.items.contains_key(id))
+                    .map(|id| WindowOp::Style {
+                        item: *id,
+                        style: WindowStyle {
+                            mode: self.mode,
+                            topmost: *topmost,
+                        },
+                    })
+                    .collect();
+                if *topmost {
+                    ops.extend(self.reassert());
+                } else {
+                    ops.extend(
+                        self.order
+                            .iter()
+                            .filter(|id| self.items.contains_key(id))
+                            .map(|id| WindowOp::NormalBand(*id)),
+                    );
+                }
+                ops
+            }
+            Effect::ReapplyTopmost => self.reassert(),
+            Effect::ApplyZOrder(item) => self.front(*item).into_iter().collect(),
+            Effect::SetWindow { item, window } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    current.shown.window = *window;
+                    vec![
+                        WindowOp::SetWindow {
+                            item: *item,
+                            window: *window,
+                        },
+                        WindowOp::Redraw(*item),
+                    ]
+                } else {
+                    vec![]
+                }
+            }
+            Effect::ApplyView { item, view } | Effect::EndCropPreview { item, view } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    current.shown.view = view.clone();
+                    current.preview = None;
+                    vec![WindowOp::Redraw(*item)]
+                } else {
+                    vec![]
+                }
+            }
+            Effect::BeginCropPreview { item, crop } | Effect::PreviewCrop { item, crop } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    current.preview = Some(*crop);
+                    vec![WindowOp::Redraw(*item)]
+                } else {
+                    vec![]
+                }
+            }
+            Effect::AcquireCapture { item, token } => vec![WindowOp::AcquireCapture {
+                item: *item,
+                token: *token,
+            }],
+            Effect::ReleaseCapture => vec![WindowOp::ReleaseCapture],
+            _ => vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn row(id: i64) -> ItemRow {
+        ItemRow {
+            id: ItemId(id),
+            workspace_id: WorkspaceId(1),
+            image_hash: ImageHash([1; 32]),
+            image_size: super::super::geometry::ImageSize {
+                width: 80,
+                height: 40,
+            },
+            placement: Placement::default(),
+            view: ItemView::default(),
+            z: id,
+        }
+    }
+    fn host() -> WindowModel {
+        let mut host = WindowModel::default();
+        host.loaded(&[row(1), row(2)]);
+        host.order(&[ItemId(1), ItemId(2)]);
+        host
+    }
+    #[test]
+    fn generation_styles_and_reassert_are_ordered_after_every_window_exists() {
+        let mut host = host();
+        let ops = host.effect(&Effect::CreateWindows {
+            workspace: WorkspaceId(1),
+            items: vec![ItemId(1), ItemId(2)],
+            mode: OperationMode::ViewOnly,
+            topmost: true,
+        });
+        assert!(matches!(
+            ops[0],
+            WindowOp::Create {
+                item: ItemId(1),
+                style: WindowStyle {
+                    mode: OperationMode::ViewOnly,
+                    topmost: true
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            ops[1],
+            WindowOp::Create {
+                item: ItemId(2),
+                ..
+            }
+        ));
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(
+                    op,
+                    WindowOp::Position {
+                        after: InsertAfter::Topmost,
+                        ..
+                    }
+                ))
+                .count(),
+            2
+        );
+        assert_eq!(
+            &ops[ops.len() - 2..],
+            &[
+                WindowOp::Position {
+                    item: ItemId(1),
+                    after: InsertAfter::Topmost
+                },
+                WindowOp::Position {
+                    item: ItemId(2),
+                    after: InsertAfter::Topmost
+                }
+            ]
+        );
+        let bits = WindowStyle {
+            mode: OperationMode::ViewOnly,
+            topmost: true,
+        }
+        .extended_bits();
+        assert_eq!(bits, 0x80 | 0x00200000 | 8 | 0x80000 | 0x20 | 0x08000000);
+        let ops = host.effect(&Effect::ApplyMode(OperationMode::Movable));
+        assert!(ops.iter().all(|op| matches!(
+            op,
+            WindowOp::Style {
+                style: WindowStyle {
+                    mode: OperationMode::Movable,
+                    topmost: true
+                },
+                ..
+            }
+        )));
+        assert_eq!(
+            WindowStyle {
+                mode: OperationMode::Movable,
+                topmost: true
+            }
+            .extended_bits(),
+            0x00200088
+        );
+    }
+    #[test]
+    fn close_releases_only_the_last_reference_and_clear_keeps_device_outside_model() {
+        let mut host = host();
+        let created = host.effect(&Effect::CreateWindows {
+            workspace: WorkspaceId(1),
+            items: vec![ItemId(1), ItemId(2)],
+            mode: OperationMode::Movable,
+            topmost: false,
+        });
+        assert!(created.contains(&WindowOp::Position {
+            item: ItemId(1),
+            after: InsertAfter::Item(ItemId(2))
+        }));
+        host.material(ImageHash([1; 32]), MaterialStatus::Ready);
+        assert_eq!(
+            host.effect(&Effect::CloseItem(ItemId(1))),
+            vec![WindowOp::Destroy(ItemId(1))]
+        );
+        assert_eq!(
+            host.effect(&Effect::CloseItem(ItemId(2))),
+            vec![
+                WindowOp::Destroy(ItemId(2)),
+                WindowOp::ReleaseMaterial(ImageHash([1; 32]))
+            ]
+        );
+        assert!(
+            host.material(ImageHash([1; 32]), MaterialStatus::Released)
+                .is_empty()
+        );
+        assert_eq!(
+            host.effect(&Effect::CloseAllItems),
+            vec![WindowOp::ClearMaterials]
+        );
+    }
+    #[test]
+    fn confirmed_order_and_preview_are_application_snapshots() {
+        let mut host = host();
+        host.effect(&Effect::CreateWindows {
+            workspace: WorkspaceId(1),
+            items: vec![ItemId(1), ItemId(2)],
+            mode: OperationMode::Movable,
+            topmost: false,
+        });
+        host.order(&[ItemId(2), ItemId(1)]);
+        assert_eq!(
+            host.effect(&Effect::ApplyZOrder(ItemId(2))),
+            vec![WindowOp::Position {
+                item: ItemId(2),
+                after: InsertAfter::Item(ItemId(1))
+            }]
+        );
+        assert_eq!(
+            host.current_windows()
+                .iter()
+                .map(|entry| entry.item)
+                .collect::<Vec<_>>(),
+            vec![ItemId(2), ItemId(1)]
+        );
+        host.effect(&Effect::ApplyTopmost(true));
+        let window = host.item(ItemId(1)).unwrap().shown.window;
+        let moved = host.effect(&Effect::SetWindow {
+            item: ItemId(1),
+            window,
+        });
+        assert!(
+            !moved
+                .iter()
+                .any(|op| matches!(op, WindowOp::Position { .. }))
+        );
+        assert_eq!(
+            host.effect(&Effect::ReapplyTopmost),
+            vec![
+                WindowOp::Position {
+                    item: ItemId(2),
+                    after: InsertAfter::Topmost
+                },
+                WindowOp::Position {
+                    item: ItemId(1),
+                    after: InsertAfter::Topmost
+                },
+            ]
+        );
+        host.effect(&Effect::BeginCropPreview {
+            item: ItemId(1),
+            crop: NormRect::default(),
+        });
+        assert!(host.item(ItemId(1)).unwrap().preview.is_some());
+        host.effect(&Effect::EndCropPreview {
+            item: ItemId(1),
+            view: ItemView::default(),
+        });
+        assert!(host.item(ItemId(1)).unwrap().preview.is_none());
+    }
+}

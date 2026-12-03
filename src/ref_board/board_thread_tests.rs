@@ -68,7 +68,12 @@ impl Harness {
         harness
     }
     fn reply(&mut self) {
-        let input = self.receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        let input = loop {
+            let input = self.receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+            if !matches!(input, Input::Notice(_)) {
+                break input;
+            }
+        };
         self.engine.accept(input, &self.service);
         self.effects();
     }
@@ -87,6 +92,7 @@ impl Harness {
                 break;
             };
             match action {
+                Action::Notice(_) => {}
                 Action::RefreshWindows { notify } => self.refresh_windows(notify),
                 Action::Effect(effect) if execute_store_effect(&self.service, &effect) => {}
                 Action::Effect(Effect::DispatchDeferred(events)) => {

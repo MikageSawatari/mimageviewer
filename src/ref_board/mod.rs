@@ -4,7 +4,7 @@
 //! Production callers use `store_worker`; `store` is the synchronous worker-side
 //! implementation. Opening, image coding and SQLite work must stay off the UI thread.
 
-// P2b item windows are not connected yet.
+// P2b-2/3 input contracts and non-Windows adapters are intentionally reusable.
 #![allow(dead_code)]
 
 pub(crate) mod board_state;
@@ -15,8 +15,15 @@ pub(crate) mod hotkey;
 pub(crate) mod hotkey_preferences;
 mod hotkey_runtime;
 pub(crate) mod image_codec;
+#[cfg(windows)]
+mod item_render;
+pub(crate) mod item_window;
 pub(crate) mod model;
+#[cfg(windows)]
+mod notice_native;
+pub(crate) mod notices;
 pub(crate) mod prepare_worker;
+pub(crate) mod render_plan;
 pub(crate) mod service;
 pub(crate) mod store;
 pub(crate) mod store_worker;

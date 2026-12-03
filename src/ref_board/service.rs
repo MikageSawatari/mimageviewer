@@ -9,7 +9,7 @@ use super::{
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -150,10 +150,13 @@ pub(crate) enum RefBoardNotification {
     OffscreenItems {
         count: usize,
     },
+    ViewOnly,
 }
 
 pub(super) enum Input {
     Service(ServiceCommand),
+    /// Already published to App; the board must only present this, never notify again.
+    Notice(RefBoardNotification),
     Event(Event),
     Store(super::board_thread::StoreReply, WorkerResult),
     Display {
@@ -186,6 +189,7 @@ pub(super) struct Shared {
     admission: Mutex<Admission>,
     sender: mpsc::Sender<Input>,
     pub hwnd: AtomicIsize,
+    main_visible: AtomicBool,
     snapshot: Mutex<Arc<RefBoardSnapshot>>,
     notices: mpsc::Sender<RefBoardNotification>,
     receiver: Mutex<mpsc::Receiver<RefBoardNotification>>,
@@ -229,6 +233,7 @@ impl RefBoardService {
             }),
             sender,
             hwnd: AtomicIsize::new(0),
+            main_visible: AtomicBool::new(false),
             snapshot: Mutex::new(Arc::new(RefBoardSnapshot::default())),
             notices,
             receiver: Mutex::new(receiver),
@@ -383,6 +388,18 @@ impl RefBoardService {
     pub fn drain_notifications(&self) -> Vec<RefBoardNotification> {
         self.0.receiver.lock().unwrap().try_iter().collect()
     }
+    /// App is the sole writer, once per notification poll. No board-to-App query.
+    pub fn set_main_visible(&self, visible: bool) {
+        self.0.main_visible.store(visible, Ordering::Relaxed);
+    }
+    /// Board-only reader; a one-frame-old value is acceptable for notifications.
+    pub(super) fn main_visible(&self) -> bool {
+        self.0.main_visible.load(Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    pub(crate) fn main_visible_for_test(&self) -> bool {
+        self.main_visible()
+    }
     pub fn retire(&self) {
         self.0.admission.lock().unwrap().lifecycle = Lifecycle::Retired;
         self.0.preparation.cancel(true);
@@ -424,7 +441,8 @@ impl RefBoardService {
         }
     }
     pub(super) fn notify(&self, notice: RefBoardNotification) {
-        let _ = self.0.notices.send(notice);
+        let _ = self.0.notices.send(notice.clone());
+        self.enqueue(Input::Notice(notice));
         self.repaint();
     }
     fn mark_unavailable(&self) {
@@ -512,6 +530,30 @@ mod tests {
     use super::super::store::{DB_NAME, Store};
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn notice_transport_publishes_once_per_surface_and_visibility_is_shared() {
+        let service = RefBoardService::inert();
+        assert!(!service.main_visible());
+        service.set_main_visible(true);
+        assert!(service.clone().main_visible());
+        let notice = RefBoardNotification::PlacementFailed;
+        service.notify(notice.clone());
+        assert_eq!(service.drain_notifications(), vec![notice.clone()]);
+        assert!(service.drain_notifications().is_empty());
+        let admission = service.0.admission.lock().unwrap();
+        let Lifecycle::Dormant(receiver) = &admission.lifecycle else {
+            panic!("notification started the inert board")
+        };
+        assert!(
+            matches!(receiver.try_recv().unwrap(), Input::Notice(received) if received == notice)
+        );
+        service.input_received();
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(service.0.queued_inputs.load(Ordering::Relaxed), 0);
+        service.set_main_visible(false);
+        assert!(!service.main_visible());
+    }
 
     fn none() -> Hotkeys {
         Hotkeys {

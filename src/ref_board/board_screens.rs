@@ -22,7 +22,7 @@ fn read_monitor(handle: HMONITOR) -> Result<Monitor, String> {
     }
     let (mut x, mut y) = (0, 0);
     unsafe { GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut x, &mut y) }
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("GetDpiForMonitor: {error:?}"))?;
     let length = info
         .szDevice
         .iter()
@@ -113,7 +113,7 @@ impl ScreenSource for NativeScreens {
 
     fn cursor_monitor(&mut self) -> Result<Monitor, String> {
         let mut point = POINT::default();
-        unsafe { GetCursorPos(&mut point) }.map_err(|error| error.to_string())?;
+        unsafe { GetCursorPos(&mut point) }.map_err(|error| format!("GetCursorPos: {error:?}"))?;
         read_monitor(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) })
     }
 }

@@ -14,6 +14,18 @@ pub(super) trait Platform {
     fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String>;
     fn end_menu(&self);
     fn stop(&self);
+    fn notices_enabled(&self) -> bool {
+        false
+    }
+    fn notice(
+        &self,
+        _text: &str,
+        _anchor: super::super::geometry::Point,
+        _work: super::super::geometry::Rect,
+        _dpi: u32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn decode_display(
         &self,
         key: super::super::display_materials::DisplayKey,
@@ -104,10 +116,71 @@ impl Driver {
         self.panicked.get() || self.engine.borrow().stop
     }
     pub fn fail(&self) {
-        self.panicked.set(true);
+        if self.panicked.replace(true) {
+            return;
+        }
         self.service.unavailable();
+        self.show_notice(&RefBoardNotification::Unavailable);
         self.platform.end_menu();
         self.platform.stop();
+    }
+
+    pub fn report_placement_failure(&self, error: &str) {
+        log::error!("[RefBoard] window monitor: {error}");
+        self.service.notify(RefBoardNotification::PlacementFailed);
+    }
+
+    fn show_notice(&self, notice: &RefBoardNotification) {
+        if !self.platform.notices_enabled() {
+            return;
+        }
+        let snapshot = self
+            .engine
+            .try_borrow()
+            .ok()
+            .map(|engine| engine.snapshot.clone())
+            .unwrap_or_else(|| (*self.service.snapshot()).clone());
+        let Some(plan) =
+            super::super::notices::plan(notice, &snapshot, self.service.main_visible())
+        else {
+            return;
+        };
+        let position = (|| {
+            let mut screens = self
+                .screens
+                .try_borrow_mut()
+                .map_err(|_| "monitor query in progress".to_string())?;
+            if plan.anchor == super::super::notices::NoticeAnchor::ShownItem
+                && let Some(window) = self
+                    .host
+                    .try_borrow()
+                    .ok()
+                    .and_then(|host| host.current_windows().first().copied())
+            {
+                let monitor = screens.monitor_for(window.window)?;
+                return Ok((
+                    super::super::geometry::Point {
+                        x: window.window.rect.x,
+                        y: window.window.rect.y + window.window.rect.height,
+                    },
+                    monitor,
+                ));
+            }
+            let point = screens.cursor_position()?;
+            let monitor = screens.cursor_monitor()?;
+            Ok::<_, String>((point, monitor))
+        })();
+        match position {
+            Ok((point, monitor)) => {
+                if let Err(error) =
+                    self.platform
+                        .notice(&plan.text, point, monitor.work_area(), monitor.dpi)
+                {
+                    log::error!("[RefBoard] notice: {error}");
+                }
+            }
+            Err(error) => log::error!("[RefBoard] notice position: {error}"),
+        }
     }
 
     pub fn drive(self: &Rc<Self>) {
@@ -240,6 +313,16 @@ impl Driver {
         }
         let guard = Executing(&self.executing);
         self.execute_inner(action);
+        if let Some(failure) = self.host.borrow_mut().take_failure() {
+            log::error!(
+                "[RefBoard] {}: HRESULT/Win32=0x{:08X}",
+                failure.operation,
+                failure.code as u32
+            );
+            self.effect_results
+                .borrow_mut()
+                .push_back(Event::RenderingFailed(failure.kind));
+        }
         drop(guard);
         let results = std::mem::take(&mut *self.effect_results.borrow_mut());
         // Each result's transition/effects finishes before the next result.
@@ -253,6 +336,7 @@ impl Driver {
 
     fn execute_inner(self: &Rc<Self>, action: Action) {
         match action {
+            Action::Notice(notice) => self.show_notice(&notice),
             Action::CopyImage {
                 image_hash,
                 view,
@@ -432,6 +516,9 @@ impl Driver {
                     self.host.borrow_mut().order(&order);
                 }
                 self.host.borrow_mut().execute(&effect, self);
+                if matches!(effect, Effect::ApplyMode(OperationMode::ViewOnly)) {
+                    self.service.notify(RefBoardNotification::ViewOnly);
+                }
                 if closed {
                     self.engine.borrow_mut().windows_closed();
                 }

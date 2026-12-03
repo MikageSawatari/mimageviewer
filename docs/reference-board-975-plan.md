@@ -1373,6 +1373,88 @@ cargo nextest run -p mimageviewer --lib -E 'test(/dpi_crop_cancel_applies_only_f
 
 実装担当の検証コマンドは `cargo fmt` のみ。ビルド・テスト・コミットは行わない。
 
+### 14.6 P2b-1 付箋の窓と描画 (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+設計担当から P2b-0 (`2a813e2b0`・`6685aa934`・`50991bfed`) の独立レビュー第 3 回 ACCEPT を受領した。
+その契約上に P2b-1 だけを実装した記録であり、以下の変更のビルド・テスト・独立レビュー・実機確認は未実施。
+P2b-2 のマウス/キー/項目別メニュー、P2b-3 の drop target/clipboard 読み取りは追加していない。
+
+| ファイル | 変更と crate 内 API |
+| --- | --- |
+| 新設 `src/ref_board/item_window.rs` | `WindowModel` が採用済み行・確定 order・適用する view/preview/素材状態を保持し、Effect → `WindowOp` の列に翻訳する記録層。入力受付・Gesture・z 採番の判断を持たない |
+| 新設 `src/ref_board/item_host.rs` | `board_thread::native::item_host::NativeItemHost`。owner なしの HWND と描画面を所有し、WindowOp を実行。`current_windows` は適用済みの物理整数矩形・倍率を確定 z 順で返す |
+| 新設 `src/ref_board/item_render.rs`・`render_plan.rs` | `Device / ItemSurface / RenderScene` と純粋な `render_plan`。D3D11→DXGI→D2D/DComp、ハッシュ共有ビットマップ、DWrite、crop/反転/回転/倍率/不透明度と preview の座標・枠外の暗幕 |
+| 新設 `src/ref_board/notices.rs`・`notice_native.rs` | 文言と `plan` による振り分け、単一の `NoticeWindow`。8 秒タイマー・最新通知への置換・非アクティブの GDI 描画 |
+| `src/ref_board/board_native.rs`・`board_screens.rs` | Windows 経路を空 host から NativeItemHost に接続、NativePlatform が通知窓を所有。Win32 失敗ログにエラーコードを含める |
+| `src/ref_board/board_state.rs`・`board_driver.rs`・`board_thread.rs` | host の失敗 receipt → reducer、描画再生成の close/load 境界、通知 Action の配送と位置取得。`ItemWindowHost::take_failure`、Platform の `notice` seam |
+| `src/ref_board/service.rs`・`src/ui_dialogs/ref_board.rs` | App が毎 poll で可視状態の AtomicBool を一回更新。`RefBoardNotification::app_message / message` を共用し、App と board の各受け口へ一回ずつ通知を送る |
+| `src/ref_board/mod.rs`・`Cargo.toml` | モジュール接続、Windows feature `Win32_Graphics_DirectWrite` のみ追加 (crate/version・配布 DLL の追加なし) |
+| `board_contract_tests.rs`・`board_driver_tests.rs`・`board_thread_tests.rs`・新設層内 tests | 効果列・素材の最終参照・生成時 style・確定 z 順・描画変換・通知・描画再生成と既存 headless 経路の追従 |
+
+窓と描画の契約:
+
+- 全 HWND を非表示で生成してから表示/位置付けするため、insert-after が参照する「直上」の窓は生成済みである。
+  通常のボードでは確定順の直上 HWND、最上位は HWND_TOP。常に手前では、生成時から WS_EX_TOPMOST を付け、
+  表示後に確定順の下から各 HWND へ HWND_TOPMOST を一回ずつ適用する。
+  `ApplyZOrder` は §14.5 の `window_order::insert_after`、`ReapplyTopmost` は同じ下から上の順を使う。
+- `WindowStyle` は TOOLWINDOW / NOREDIRECTIONBITMAP と生成時の mode/topmost を明示する。
+  ViewOnly は LAYERED / TRANSPARENT / NOACTIVATE と全体 alpha=255 を適用し、Movable への復帰で外す。
+  style 変更は FRAMECHANGED、全位置変更は NOACTIVATE。位置だけの変更は NOZORDER。
+- WndProc は HWND ごとの安定した Box と Weak<Driver> だけを持つ。`WM_DPICHANGED` と capture token の
+  `WM_CAPTURECHANGED` は `Driver::window_event` へ報告し、host/engine を再入借用しない。
+  `WM_SETCURSOR` は本段では矢印。DComp の保持面を使うので WM_PAINT は検証のみで描画 host を再入しない。
+  callback panic は既存 fail/終了経路へ渡す。DestroyWindow 前に userdata を切り離して寿命を保護する。
+- デバイスは最初の実付箋生成で一度だけ作り、最後の付箋を閉じても保持する。CloseAll は窓・素材を解放する。
+  surface の大きさだけは適用済みの物理 client 寸法に追従し、窓の寸法自体は既存 geometry の結果を使う。
+  ビットマップはハッシュに一個、worker で縮小した RGBA を消費して BGRA premultiplied に変換し、upload 後は CPU 画素を保持しない。
+- 補間は D2D の `HIGH_QUALITY_CUBIC`。物理 96 DPI / pixel unit で描画し、全体 opacity は DComp の effect group に一回適用する。
+  正規化 crop と source 軸の反転→時計回り回転を使うため、worker 縮小後も同じ範囲になる。
+  preview は全体画像・四辺の暗幕・1px 枠。Loading は薄い灰色、Failed/OverBudget は共有の placeholder 文言を
+  DirectWrite (Yu Gothic、グレースケール) で出す。
+- デコードの発行は既存 DisplayMaterials だけが行う。実デバイスの最大ビットマップ寸法と 8192 の小さい方を
+  worker 要求に使い、未回収一件・表示世代・同一画像一回の予算判定を保つ。
+  `CloseItem` の最後の参照で GPU 素材も解放し、後の Released 応答は二重に所有しない。
+- 描画失敗の判断は reducer の `RenderRecovery` に集約した。最初の device lost は既存の `begin_show` 境界で
+  CloseAll → ResetRenderer → LoadBoard と進み、保存状態を切り替えず一回だけ再生成する。
+  それも失敗した場合、または通常の作成/適用失敗はログと通知を出し、そのセッションの描画だけを停止する。
+  store と管理は停止しない。以後の表示切り替えで再生成を繰り返さない。
+
+通知の契約:
+
+- `service::notify` は App 通知と `Input::Notice` へ各一回送り、Engine は `Action::Notice` へ渡すだけで再通知しない。
+  メイン可視 AtomicBool は App だけが書き、board が読み取る。App に追加した処理はこの一回の書き込みだけである。
+- Offscreen はカーソルのモニター、ViewOnly は表示中の付箋の近く (無ければカーソルのモニター) へ常に通知する。
+  その他はメインが見えていないときだけ board 窓にも出す。App の従来のログと可視時 toast は維持する。
+  メニュー/直接キーの案内には board の成功した登録だけを使い、無効/登録失敗時はツール・トレイ・環境設定を案内する。
+- 通知 HWND は TOOLWINDOW / NOACTIVATE / TOPMOST / TRANSPARENT、SW_SHOWNOACTIVATE。
+  新通知が本文とタイマー期限を置き換える。古い queued WM_TIMER は新しい期限より前には消さない。
+
+設計担当の実行用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/)'
+```
+
+最初の絞り込みには `test(/ref_board::item_window::tests::/)`、`test(/ref_board::render_plan::tests::/)`、
+`test(/ref_board::item_render::tests::/)`、`test(/ref_board::notices::tests::/)`、
+`test(/rendering_loss_reloads_once/)`、`test(/non_device_loss_render_failure/)`、
+`test(/notice_transport_publishes_once/)` を使える。これらは native 窓・実デバイス・desktop 入力を使わない。
+UI 文言を追加したため、設計担当側で `python scripts/check_ui_glyphs.py` も実行する。
+
+P2b-2 への申し送りと実機だけで確認する項目:
+
+1. item WndProc の DPI/capture/cursor と Weak<Driver> を使い、マウス・キーは意図で `dispatch_event` へ渡す。
+   ItemWindowHost を callback から借用しない。ダブルクリック用 CS_DBLCLKS と固定キーの記録は P2b-2 で追加する。
+2. 項目別メニューも既存 Platform/MenuLoop と MessageFilter を使う。ReadClipboard/drop target は P2b-3 のまま。
+3. 実機では初回復元 ViewOnly の click-through、Movable 復帰、透明な穴の入力、生成/再表示で前面を奪わないこと、
+   通常/常に手前の z 順と引き寄せ後の付け直し、混在 DPI の同期通知/最終矩形、DComp の surface 更新、
+   画像の向き/alpha/crop/拡大時の補間、preview、DirectWrite の表示と読みやすさを確認する。
+4. GDI 通知の非アクティブ・クリック透過・DPI/作業領域内の位置・置換/消去・登録失敗時の案内、
+   メイン/トレイ状態での通知先、実デバイス上限/大きい窓と VRAM、デバイス喪失時の再生成は未確認。
+
+`cargo fmt` は成功。この単位ではビルド・テスト・UI 文字検査・実機起動・検証バイナリ作成・PNG 作成・コミット・htdocs の変更を行っていない。
+検証バイナリと実機確認は設計担当のビルド・テスト後の担当である。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

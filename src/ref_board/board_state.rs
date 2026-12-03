@@ -406,6 +406,7 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
+    RenderingFailed(RenderFailure),
     Command(Command),
     /// Applied immediately, including inside a native menu's modal loop.
     ChangesStopped,
@@ -451,6 +452,8 @@ pub(crate) enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Notification {
+    RenderingRestarted,
+    RenderingUnavailable,
     WorkspaceMissing,
     OverBudget,
     InputRejected,
@@ -460,6 +463,7 @@ pub(crate) enum Notification {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
+    ResetRenderer,
     CloseAllItems,
     LoadBoard {
         workspace: WorkspaceId,
@@ -585,6 +589,18 @@ pub(crate) enum ChangeState {
     Stopped,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenderFailure {
+    DeviceLost,
+    Unavailable,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderRecovery {
+    Fresh,
+    Retried,
+    Disabled,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BoardState {
     display: RuntimeDisplayState,
@@ -596,6 +612,7 @@ pub(crate) struct BoardState {
     creation: CreationState,
     run: RunState,
     changes: ChangeState,
+    rendering: RenderRecovery,
     shown: Vec<ShownItem>,
     topmost: std::collections::HashMap<WorkspaceId, bool>,
     capture_serial: u64,
@@ -627,6 +644,7 @@ impl BoardState {
             creation: CreationState::Idle,
             run: RunState::Running,
             changes: ChangeState::Writable,
+            rendering: RenderRecovery::Fresh,
             shown: Vec::new(),
             topmost: std::collections::HashMap::new(),
             capture_serial: 0,
@@ -750,7 +768,10 @@ impl BoardState {
     }
 
     fn can_edit(&self) -> bool {
-        self.ready() && self.mode == OperationMode::Movable && self.gesture == Gesture::Idle
+        self.rendering != RenderRecovery::Disabled
+            && self.ready()
+            && self.mode == OperationMode::Movable
+            && self.gesture == Gesture::Idle
     }
 
     fn cancel_gesture(&mut self, effects: &mut Vec<Effect>) {
@@ -783,8 +804,14 @@ impl BoardState {
     }
 
     fn show(&mut self, workspace: WorkspaceId, effects: &mut Vec<Effect>) {
+        if let Some(ticket) = self.begin_show(workspace, effects) {
+            effects.push(Effect::LoadBoard { workspace, ticket });
+        }
+    }
+
+    fn begin_show(&mut self, workspace: WorkspaceId, effects: &mut Vec<Effect>) -> Option<Ticket> {
         if !self.workspaces.contains(&workspace) {
-            return;
+            return None;
         }
         self.cancel_gesture(effects);
         let ticket = self.next_ticket();
@@ -794,7 +821,7 @@ impl BoardState {
         };
         self.shown.clear();
         effects.push(Effect::CloseAllItems);
-        effects.push(Effect::LoadBoard { workspace, ticket });
+        Some(ticket)
     }
 
     fn hide(&mut self, effects: &mut Vec<Effect>) {
@@ -822,6 +849,32 @@ impl BoardState {
 
     fn handle(&mut self, event: Event, effects: &mut Vec<Effect>) {
         if self.run == RunState::Stopped {
+            return;
+        }
+        if let Event::RenderingFailed(failure) = event {
+            if self.rendering == RenderRecovery::Disabled {
+                return;
+            }
+            if failure == RenderFailure::DeviceLost
+                && self.rendering == RenderRecovery::Fresh
+                && let RuntimeDisplayState::Shown { workspace, .. } = self.display
+            {
+                self.rendering = RenderRecovery::Retried;
+                if let Some(ticket) = self.begin_show(workspace, effects) {
+                    effects.push(Effect::ResetRenderer);
+                    effects.push(Effect::LoadBoard { workspace, ticket });
+                }
+                effects.push(Effect::Notify(Notification::RenderingRestarted));
+            } else {
+                self.rendering = RenderRecovery::Disabled;
+                self.cancel_gesture(effects);
+                self.shown.clear();
+                effects.extend([
+                    Effect::CloseAllItems,
+                    Effect::ResetRenderer,
+                    Effect::Notify(Notification::RenderingUnavailable),
+                ]);
+            }
             return;
         }
         if matches!(event, Event::ChangesStopped) {
@@ -914,6 +967,7 @@ impl BoardState {
             return;
         }
         match event {
+            Event::RenderingFailed(_) => unreachable!(),
             Event::ChangesStopped => unreachable!(),
             Event::Command(command) => self.command(command, effects),
             Event::Loaded {
@@ -931,6 +985,9 @@ impl BoardState {
                         workspace,
                         phase: ShownPhase::Ready,
                     };
+                    if self.rendering == RenderRecovery::Disabled {
+                        return;
+                    }
                     self.shown = items.iter().filter_map(ShownItem::from_row).collect();
                     self.shown.sort_by_key(|item| (item.z, item.id.0));
                     effects.push(Effect::CreateWindows {
@@ -944,11 +1001,12 @@ impl BoardState {
             Event::Added { placement, result } => match result {
                 _ if !self.workspaces.contains(&placement.workspace) => {}
                 AddResult::Added(item)
-                    if self.display
-                        == (RuntimeDisplayState::Shown {
-                            workspace: placement.workspace,
-                            phase: ShownPhase::Ready,
-                        }) =>
+                    if self.rendering != RenderRecovery::Disabled
+                        && self.display
+                            == (RuntimeDisplayState::Shown {
+                                workspace: placement.workspace,
+                                phase: ShownPhase::Ready,
+                            }) =>
                 {
                     effects.push(Effect::CreateItemWindow {
                         workspace: placement.workspace,
@@ -980,7 +1038,8 @@ impl BoardState {
             // Never reapply an older store snapshot over later commands.
             Event::WorkspaceDeleted { .. } => {}
             Event::Duplicated { origin, row } => {
-                if self.origin() == Some(origin)
+                if self.rendering != RenderRecovery::Disabled
+                    && self.origin() == Some(origin)
                     && let Some(row) = row
                     && let Some(item) = ShownItem::from_row(&row)
                 {
@@ -1466,11 +1525,13 @@ impl BoardState {
             Command::CommitPlacement {
                 item,
                 window,
-                monitor,
+                monitor: _,
             } => {
                 if self.can_edit() && self.item(item).is_some() && window.is_valid() {
                     effects.push(Effect::SetWindow { item, window });
                     self.set_window(item, window);
+                    // The intent's monitor can become stale during SetWindow.
+                    // CollectPlacement queries it after synchronous DPI results.
                     effects.push(Effect::CollectPlacement {
                         item,
                         kind: PlacementSave::Placement,

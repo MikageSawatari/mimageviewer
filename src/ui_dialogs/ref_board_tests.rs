@@ -1,6 +1,10 @@
 use super::*;
 use crate::grid_item::GridItem;
-use crate::ref_board::{board_state::ShownPhase, model::Workspace};
+use crate::ref_board::{
+    board_state::{Notification, ShownPhase},
+    model::Workspace,
+    service::RefBoardNotification,
+};
 use egui_kittest::kittest::{NodeT, Queryable};
 use std::{
     cell::RefCell,
@@ -337,7 +341,10 @@ fn ref_board_notifications_only_reach_visible_main_and_skip_offscreen() {
             .notify_for_test(RefBoardNotification::PreparationFailed("failure".into()));
         app.ref_board_service
             .notify_for_test(RefBoardNotification::OffscreenItems { count: 2 });
+        app.ref_board_service
+            .notify_for_test(RefBoardNotification::ViewOnly);
         app.poll_ref_board_notifications(&ctx, visible);
+        assert_eq!(app.ref_board_service.main_visible_for_test(), visible);
         assert_eq!(app.feedback_toasts_for_test.len(), usize::from(visible));
         if visible {
             assert_eq!(
@@ -346,6 +353,15 @@ fn ref_board_notifications_only_reach_visible_main_and_skip_offscreen() {
             );
         }
     }
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .minimized = Some(true);
+    let mut output = ctx.run_ui(input, |ui| app.poll_ref_board_notifications(ui.ctx(), true));
+    output.textures_delta.clear(); // This test has no renderer to apply texture deltas.
+    assert!(!app.ref_board_service.main_visible_for_test());
     for notice in [
         RefBoardNotification::Board(Notification::WorkspaceMissing),
         RefBoardNotification::Board(Notification::OverBudget),
@@ -361,7 +377,7 @@ fn ref_board_notifications_only_reach_visible_main_and_skip_offscreen() {
         RefBoardNotification::PlacementFailed,
         RefBoardNotification::MenuFailed,
     ] {
-        assert!(notification_text(&notice).is_some());
+        assert!(notice.app_message().is_some());
     }
 }
 
