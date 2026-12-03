@@ -12409,17 +12409,36 @@ mod tests {
             crate::cover_auto_crop::CoverAutoCropScope::from_settings(&harness.state().settings),
         );
         let ctx = harness.ctx.clone();
+        assert!(
+            harness.state().smart_folder_transition.is_some(),
+            "child settings reload must use staged Smart navigation"
+        );
         let deadline = Instant::now() + Duration::from_secs(30);
-        while harness.state().items_generation == child_generation {
+        while harness.state().items_generation == child_generation
+            || harness.state().smart_folder_busy()
+            || harness.state().sidecar_restore_active()
+        {
             assert!(
                 Instant::now() < deadline,
                 "thumbnail child settings reload did not adopt"
             );
+            // A physical Smart child reload retains its Smart owner rather than
+            // starting the ordinary folder's CurrentViewOrderRefresh scan.
             harness
                 .state_mut()
-                .poll_current_view_order_refresh_for_test(&ctx);
+                .settle_open_path_classification_for_test();
+            harness.state_mut().poll_smart_folder(&ctx);
+            harness
+                .state_mut()
+                .finish_page_identity_preparation_for_test();
+            harness.state_mut().poll_sidecar_restore(&ctx);
             std::thread::yield_now();
         }
+        assert_eq!(
+            harness.state().effective_folder().as_deref(),
+            Some(child.as_path())
+        );
+        assert!(!harness.state().items_are_smart_folder_view);
         assert!(
             !harness
                 .state()
