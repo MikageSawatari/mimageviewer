@@ -1025,7 +1025,13 @@ impl BoardState {
                             edit.monitor.dpi,
                             monitor.dpi,
                         );
-                        self.cancel_gesture(effects);
+                        let view = edit.session.original_view.clone();
+                        // The native window has already entered the new DPI.
+                        // Restoring its old position would cross monitors again
+                        // and rescale the final rectangle via another DPI event.
+                        self.gesture = Gesture::Idle;
+                        effects.push(Effect::EndCropPreview { item, view });
+                        effects.push(Effect::ReleaseCapture);
                         window
                     }
                     _ => geometry::dpi_changed(size, &view, suggested),

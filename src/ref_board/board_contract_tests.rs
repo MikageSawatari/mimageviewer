@@ -41,6 +41,9 @@ struct Trace {
     materials: RefCell<Vec<(ImageHash, MaterialStatus)>>,
     orders: RefCell<Vec<Vec<ItemId>>>,
     preview_crops: RefCell<std::collections::HashMap<ItemId, NormRect>>,
+    cross_monitor_dpi: Cell<bool>,
+    native_monitors: RefCell<std::collections::HashMap<ItemId, Monitor>>,
+    dpi_transitions: RefCell<Vec<(ItemId, Monitor, Monitor)>>,
 }
 
 struct Host(Rc<Trace>);
@@ -129,6 +132,37 @@ impl ItemWindowHost for Host {
     }
     fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
         self.effect(effect);
+        if self.0.cross_monitor_dpi.get()
+            && let Effect::SetWindow { item, window } = effect
+        {
+            let monitor = Screens.monitor_for(*window).unwrap();
+            let previous = self
+                .0
+                .native_monitors
+                .borrow_mut()
+                .insert(*item, monitor.clone());
+            if let Some(previous) = previous
+                && previous.device != monitor.device
+            {
+                // Model PMv2 linear scaling on EVERY crossing, including a
+                // crossing caused by handling an earlier DPI result.
+                let ratio = f64::from(monitor.dpi) / f64::from(previous.dpi);
+                let suggested = Rect {
+                    width: (window.rect.width * ratio).round(),
+                    height: (window.rect.height * ratio).round(),
+                    ..window.rect
+                };
+                self.0
+                    .dpi_transitions
+                    .borrow_mut()
+                    .push((*item, previous, monitor.clone()));
+                driver.window_event(Event::DpiChanged {
+                    item: *item,
+                    suggested,
+                    monitor,
+                });
+            }
+        }
         let callback = {
             let mut injections = self.0.injections.borrow_mut();
             if injections
@@ -1701,5 +1735,172 @@ fn crop_dpi_cancel_restores_original_aspect_and_scale_at_the_suggested_crop_posi
             saved,
             "DPI does not change stored view or placement"
         );
+    }
+}
+
+#[test]
+fn dpi_crop_cancel_applies_only_final_window_with_chained_monitor_notifications() {
+    let fixture = Fixture::new();
+    let view = ItemView {
+        crop: NormRect {
+            left: 0.25,
+            right: 0.75,
+            ..NormRect::default()
+        },
+        ..ItemView::default()
+    };
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: view.clone(),
+    });
+    let saved = fixture.saved();
+    fixture
+        .trace
+        .native_monitors
+        .borrow_mut()
+        .insert(fixture.item, primary());
+    fixture.trace.cross_monitor_dpi.set(true);
+    fixture.key(ItemKey::C, false);
+    fixture.down(Point { x: 120.0, y: 120.0 });
+    assert!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .capture_token()
+            .is_some()
+    );
+    let preview = fixture.shown().window;
+    assert!(fixture.trace.dpi_transitions.borrow().is_empty());
+    fixture.trace.effects.borrow_mut().clear();
+    // Stage the platform moving the full preview across monitors. Execute this
+    // initial window effect through the real driver too; the fake host emits
+    // the initial DPI result and every further cross-monitor result itself.
+    fixture
+        .driver
+        .engine
+        .borrow_mut()
+        .actions
+        .push_back(Action::Effect(Effect::SetWindow {
+            item: fixture.item,
+            window: geometry::WindowGeometry {
+                rect: Rect {
+                    x: 1300.0,
+                    y: 100.0,
+                    ..preview.rect
+                },
+                ..preview
+            },
+        }));
+    fixture.driver.drive();
+    let expected = geometry::window_geometry(
+        saved.image_size,
+        &view,
+        Point {
+            x: 1330.0,
+            y: 100.0,
+        },
+        1.5,
+    )
+    .unwrap();
+    let shown = fixture.shown();
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .capture_token(),
+        None
+    );
+    assert!(fixture.trace.preview_crops.borrow().is_empty());
+    assert_eq!(shown.view, view);
+    assert_eq!(shown.window, expected);
+    assert_eq!(shown.monitor, secondary());
+    assert_eq!(fixture.trace.windows.borrow()[0].window, expected);
+    assert_eq!(
+        *fixture.trace.dpi_transitions.borrow(),
+        [(fixture.item, primary(), secondary())],
+        "the cancel must not cause a new-to-old-to-new monitor round trip"
+    );
+    let effects = fixture.trace.effects.borrow();
+    let end = effects
+        .iter()
+        .position(|effect| matches!(effect, Effect::EndCropPreview { .. }))
+        .unwrap();
+    assert_eq!(
+        &effects[end + 1..],
+        &[
+            Effect::ReleaseCapture,
+            Effect::SetWindow {
+                item: fixture.item,
+                window: expected
+            }
+        ],
+        "apply exactly one final rectangle after ending preview"
+    );
+    drop(effects);
+    assert_eq!(fixture.saved(), saved);
+}
+
+#[test]
+fn normal_crop_cancels_still_restore_original_window() {
+    for escape in [true, false] {
+        let fixture = Fixture::new();
+        let view = ItemView {
+            crop: NormRect {
+                left: 0.25,
+                right: 0.75,
+                ..NormRect::default()
+            },
+            ..ItemView::default()
+        };
+        fixture.command(Command::SetView {
+            item: fixture.item,
+            view: view.clone(),
+        });
+        let original = fixture.shown().window;
+        let saved = fixture.saved();
+        fixture.key(ItemKey::C, false);
+        fixture.down(Point { x: 120.0, y: 120.0 });
+        fixture.command(Command::PointerMove {
+            point: Point { x: 125.0, y: 120.0 },
+        });
+        assert_ne!(
+            fixture.trace.preview_crops.borrow()[&fixture.item],
+            view.crop
+        );
+        assert_ne!(fixture.shown().window, original);
+        fixture.trace.effects.borrow_mut().clear();
+        if escape {
+            fixture.key(ItemKey::Escape, false);
+        } else {
+            fixture.command(Command::CancelGesture);
+        }
+        assert_eq!(fixture.gesture(), Gesture::Idle);
+        assert!(fixture.trace.preview_crops.borrow().is_empty());
+        assert_eq!(fixture.shown().window, original);
+        assert_eq!(fixture.trace.windows.borrow()[0].window, original);
+        assert_eq!(
+            *fixture.trace.effects.borrow(),
+            [
+                Effect::EndCropPreview {
+                    item: fixture.item,
+                    view
+                },
+                Effect::SetWindow {
+                    item: fixture.item,
+                    window: original
+                },
+                Effect::ReleaseCapture,
+            ]
+        );
+        assert_eq!(fixture.saved(), saved);
     }
 }

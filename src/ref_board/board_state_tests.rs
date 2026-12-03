@@ -1230,15 +1230,9 @@ fn dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first() {
     assert!(
         matches!(&dpi.effects[0], Effect::EndCropPreview { item: ITEM, view } if *view == ItemView::default())
     );
-    assert_eq!(
-        dpi.effects[1],
-        Effect::SetWindow {
-            item: ITEM,
-            window: window()
-        }
-    );
-    assert_eq!(dpi.effects[2], Effect::ReleaseCapture);
-    assert!(matches!(dpi.effects[3], Effect::SetWindow { window, .. } if window.rect == suggested));
+    assert_eq!(dpi.effects.len(), 3);
+    assert_eq!(dpi.effects[1], Effect::ReleaseCapture);
+    assert!(matches!(dpi.effects[2], Effect::SetWindow { window, .. } if window.rect == suggested));
     assert!(!saves(&dpi.effects));
 }
 

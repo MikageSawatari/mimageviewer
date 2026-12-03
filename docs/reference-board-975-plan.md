@@ -1352,6 +1352,27 @@ cargo nextest run -p mimageviewer --lib -E 'test(/prepared_add_creates_its_windo
 
 実装担当の検証コマンドは `cargo fmt` のみ。ビルド・テスト・コミットは行わない。
 
+#### 独立レビュー第 2 回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、第 1 回修正 `6685aa934` の関連 536 件成功と、独立レビュー第 2 回の
+**REJECT (P2 一件)**、修正方針への合意を受け取った。536 件の既存証跡を再利用し、今回の修正後の検証・再レビューは未実施。
+
+- `board_state.rs`: DPI による切り抜き取消は Idle への遷移・preview 終了・capture 解放だけを行い、
+  計算済みの最終矩形を一回適用する。旧位置への SetWindow を出さず、旧→新モニターの再往復による DPI 通知と再拡縮を防ぐ。
+  Esc / `CancelGesture` および他の通常取消の元矩形への復元は変更しない。
+- `board_contract_tests.rs`: fake host が各 cross-monitor SetWindow で PMv2 相当の線形拡縮した DPI 通知を返すようにし、
+  本番 driver の最初のモニター移動から全ての同期結果を処理するテストを追加。通知が最初の一回だけで、
+  preview 終了後は capture 解放と最終矩形一回のみ、倍率 1.5 のまま・保存値不変であることを検査する。
+  Esc と通常取消が元矩形を復元する本番 driver テストも追加し、`board_state_tests.rs` の DPI 取消の効果列を更新した。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/dpi_crop_cancel_applies_only_final_window_with_chained_monitor_notifications/) | test(/normal_crop_cancels_still_restore_original_window/) | test(/dpi_rebases_move_resize_and_commits_new_monitor/) | test(/synchronous_dpi_during_crop_start/) | test(/crop_dpi_cancel_restores_original_aspect/)'
+```
+
+実装担当の検証コマンドは `cargo fmt` のみ。ビルド・テスト・コミットは行わない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
