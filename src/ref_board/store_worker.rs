@@ -51,6 +51,11 @@ pub(crate) enum Request {
         item: ItemId,
         view: ItemView,
     },
+    UpdateCrop {
+        item: ItemId,
+        view: ItemView,
+        placement: Placement,
+    },
     SetZ {
         item: ItemId,
         z: i64,
@@ -114,7 +119,7 @@ pub(crate) type WorkerResult = Result<Response, WorkerError>;
 struct Envelope {
     request: Request,
     reply: mpsc::Sender<WorkerResult>,
-    wake: Box<dyn Fn() + Send>,
+    wake: Box<dyn FnOnce() + Send>,
 }
 
 /// The single sender stays inside admission's lock. No clone can bypass retire.
@@ -128,7 +133,7 @@ impl StoreClient {
         &self,
         request: Request,
         reply: mpsc::Sender<WorkerResult>,
-        wake: Box<dyn Fn() + Send>,
+        wake: Box<dyn FnOnce() + Send>,
     ) -> Result<(), WorkerError> {
         let admission = self.0.lock().unwrap();
         let tx = admission.as_ref().ok_or(WorkerError::Stopped)?;
@@ -308,16 +313,24 @@ fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
             source_label,
             item,
             budget_bytes,
-        } => {
-            let image = image_codec::prepare_image(image, source_label)?;
-            Response::Added(store.add_item(workspace, &image, &item, budget_bytes)?)
-        }
+        } => Response::Added(store.add_rgba_item(
+            workspace,
+            image,
+            source_label,
+            &item,
+            budget_bytes,
+        )?),
         Request::DuplicateItem(item) => Response::Duplicated(store.duplicate_item(item)?),
         Request::RemoveItem(item) => Response::Changed(store.remove_item(item)?),
         Request::UpdatePlacement { item, placement } => {
             Response::Changed(store.update_placement(item, &placement)?)
         }
         Request::UpdateView { item, view } => Response::Changed(store.update_view(item, &view)?),
+        Request::UpdateCrop {
+            item,
+            view,
+            placement,
+        } => Response::Changed(store.update_crop(item, &view, &placement)?),
         Request::SetZ { item, z } => Response::Changed(store.set_z(item, z)?),
         Request::SetDisplayState(state) => {
             store.set_display_state(state)?;

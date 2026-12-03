@@ -3,6 +3,30 @@ use crate::ref_board::hotkey::Hotkey;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 #[test]
+fn ref_board_hotkeys_startup_and_preferences_ok_publish_without_starting_test_board() {
+    let mut app = crate::app::setup_app_for_test();
+    assert_eq!(
+        app.ref_board_service.requested_hotkeys_for_test(),
+        app.settings.ref_board_hotkeys.resolved()
+    );
+    assert!(!app.ref_board_service.started_for_test());
+    let mut candidate = app.settings.preferences_snapshot();
+    candidate.ref_board_hotkeys.menu.set(Hotkey::None);
+    let expected = candidate.ref_board_hotkeys.resolved();
+    app.install_headless_preferences_state(candidate);
+    app.apply_preferences_dialog(&egui::Context::default());
+    assert_eq!(app.ref_board_service.requested_hotkeys_for_test(), expected);
+    assert!(!app.ref_board_service.started_for_test());
+    let mut candidate = app.settings.preferences_snapshot();
+    candidate.ref_board_hotkeys.menu.set("F13".parse().unwrap());
+    let expected = candidate.ref_board_hotkeys.resolved();
+    app.install_headless_preferences_state(candidate);
+    app.apply_preferences_dialog(&egui::Context::default());
+    assert_eq!(app.ref_board_service.requested_hotkeys_for_test(), expected);
+    assert!(!app.ref_board_service.started_for_test());
+}
+
+#[test]
 fn ref_board_hotkeys_popup_wheel_does_not_scroll_parent_when_combo_closes() {
     use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
 

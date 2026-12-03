@@ -1,15 +1,30 @@
 # 非同期・並列アーキテクチャ
 
-## 付箋ボードの保存 worker (§1.975 P1a、テスト済み・App 未接続)
+## 付箋ボードの実行時と worker (§1.975 P2c-1、今回のビルド・テスト・独立レビュー未実施)
 
 `ref_board/store_worker.rs` の 1 本の FIFO actor が `ref_board.db` を開き、SQLite と画像の
-縮小・hash・WebP 符号化 / 復号を行う。App / board / UI からの接続は後続段階であり、まだ起動しない。
+縮小・hash・WebP 符号化 / 復号を行う。追加は transaction 内で容量と既存画像を調べ、拒否を符号化より先に行う。
 要求ごとの reply channel へ型付きの応答を送った後、要求の wake callback を呼ぶ。
 clone した `StoreClient` は共通の受付口だけを使い、`retire` は全送り口の受付停止だけを行う。
 `StoreWorker` はプロセス外側が持つ join owner とし、UI 終了後の `shutdown_and_join` で
 受け付け済みの要求をすべて処理する。応答回収を join の条件にしない。
 書き込み失敗後は変更停止・読み取り継続、panic 後は利用不能の応答だけを返す。再試行・再起動はしない。
-公開 API と未実行のテスト一覧は [設計書 §14](reference-board-975-plan.md#14-永続データ) を参照。
+`lib.rs` の `RefBoardProcessOwner` が store を起動し、最初の summary 応答 callback が
+保存済み Shown または有効なホットキーを条件に board を起動する。それ以外は最初の service コマンドで遅延起動する。
+起動設定は owner に渡し、確定後の設定は `install_preferences_settings` から送る。
+全キーが「なし」の未起動 service は設定を保持するだけで、board を起こさない。
+board は Per-Monitor V2/STA の専用 USER32 owner。message-only 制御窓を作ってから HWND を公開し、
+起床・store 応答は channel とその窓への PostMessageW を使う。reducer の状態を確定してから効果を実行し、
+TrackPopupMenu/EndMenu を含む USER32 呼び出し中に reducer を借用しない。callback panic は付箋機能だけを停止する。
+App は snapshot を読むだけで、通知を毎フレームログに残す (表示は P2c-2)。
+
+遅延起動する準備 worker は一つの FIFO。`PlacementMaterial` を既存 `EditRenderer` に渡し、
+取消世代の ensure_current と decode 用 cancel を共有する。準備結果は宛先を保ったまま board から store へ送り、
+store の応答 callback が ACK を解放するまで次の結果を出さない。RGBA が無制限 channel に積み上がらない。
+App の on_exit/Drop は service の retire (受付停止・準備取消) だけ。run_native の後で owner が
+Shutdown を reducer に通して board を join、準備 worker を止めて join、store の受け付け済み書き込みを drain して join する。
+準備取消と画像追加の store 受付は短い共有境界で直列化し、retire 後の準備結果は追加しない。
+付箋窓の host は本段では空実装。公開 API と検証用 filter は [設計書 §14.3](reference-board-975-plan.md#143-p2c-1-の実装-2026-12-03ビルドテスト独立レビュー未実施) を参照。
 
 ## tags.db の世代バックアップ（§1.935）
 

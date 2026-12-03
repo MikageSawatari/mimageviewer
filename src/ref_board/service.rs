@@ -1,0 +1,667 @@
+//! Cloneable admission/snapshots. Only the process owner joins any worker.
+use super::{
+    board_state::{self, Command, Event, PlaceRequest, RuntimeDisplayState},
+    hotkey::{Hotkey, Hotkeys},
+    model::*,
+    prepare_worker::{PlacementMaterial, PreparationControl, PrepareWorker, PreparedPlacement},
+    store_worker::{Request, Response, StoreClient, StoreWorker, WorkerResult},
+};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicIsize, AtomicU64, Ordering},
+        mpsc,
+    },
+    thread::JoinHandle,
+};
+
+#[derive(Clone)]
+pub(crate) enum ServiceCommand {
+    Show,
+    Hide,
+    ToggleDisplay,
+    Switch(WorkspaceId),
+    NextBoard,
+    PreviousBoard,
+    SetMode(OperationMode),
+    ToggleMode,
+    CreateWorkspace(String),
+    RenameWorkspace {
+        workspace: WorkspaceId,
+        name: String,
+    },
+    DeleteWorkspace(WorkspaceId),
+    SetTopmost {
+        workspace: WorkspaceId,
+        topmost: bool,
+    },
+    ApplyHotkeys(Hotkeys),
+    Place {
+        request: PlaceRequest,
+        material: PlacementMaterial,
+        budget_bytes: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Availability {
+    Unloaded,
+    Available,
+    ChangesStopped,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HotkeyAction {
+    Menu,
+    ToggleDisplay,
+    ToggleMode,
+    NextBoard,
+    PreviousBoard,
+}
+
+impl HotkeyAction {
+    pub const ALL: [Self; 5] = [
+        Self::Menu,
+        Self::ToggleDisplay,
+        Self::ToggleMode,
+        Self::NextBoard,
+        Self::PreviousBoard,
+    ];
+    pub fn command(self) -> Command {
+        use board_state::DirectHotkey as D;
+        match self {
+            Self::Menu => Command::MenuKey,
+            Self::ToggleDisplay => Command::Direct(D::ToggleDisplay),
+            Self::ToggleMode => Command::Direct(D::ToggleMode),
+            Self::NextBoard => Command::Direct(D::NextBoard),
+            Self::PreviousBoard => Command::Direct(D::PreviousBoard),
+        }
+    }
+}
+
+pub(super) fn hotkey_entries(keys: Hotkeys) -> [(HotkeyAction, Hotkey); 5] {
+    let values = [
+        keys.menu,
+        keys.toggle_display,
+        keys.toggle_mode,
+        keys.next_board,
+        keys.previous_board,
+    ];
+    std::array::from_fn(|index| (HotkeyAction::ALL[index], values[index]))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HotkeyRegistration {
+    pub action: HotkeyAction,
+    pub key: Hotkey,
+    /// None means disabled; false means attempted registration failed.
+    pub registered: Option<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RefBoardSnapshot {
+    pub workspaces: Vec<Workspace>,
+    pub display: Option<RuntimeDisplayState>,
+    pub mode: OperationMode,
+    pub hotkeys: Vec<HotkeyRegistration>,
+    pub availability: Availability,
+}
+
+impl Default for RefBoardSnapshot {
+    fn default() -> Self {
+        Self {
+            workspaces: Vec::new(),
+            display: None,
+            mode: OperationMode::Movable,
+            hotkeys: Vec::new(),
+            availability: Availability::Unloaded,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RefBoardNotification {
+    Board(board_state::Notification),
+    HotkeyFailed { action: HotkeyAction, key: Hotkey },
+    Unavailable,
+    ChangesStopped,
+    PreparationFailed(String),
+}
+
+pub(super) enum Input {
+    Service(ServiceCommand),
+    Event(Event),
+    Store(super::board_thread::StoreReply, WorkerResult),
+    Prepared(PreparedPlacement),
+    #[cfg(test)]
+    Barrier(mpsc::Sender<()>),
+    #[cfg(test)]
+    Panic,
+}
+
+enum Lifecycle {
+    Dormant(mpsc::Receiver<Input>),
+    Started,
+    Unavailable,
+    Retired,
+}
+struct Admission {
+    lifecycle: Lifecycle,
+    hotkeys: Hotkeys,
+    board: Option<JoinHandle<()>>,
+}
+
+pub(super) struct Shared {
+    admission: Mutex<Admission>,
+    sender: mpsc::Sender<Input>,
+    pub hwnd: AtomicIsize,
+    snapshot: Mutex<Arc<RefBoardSnapshot>>,
+    notices: mpsc::Sender<RefBoardNotification>,
+    receiver: Mutex<mpsc::Receiver<RefBoardNotification>>,
+    repaint: Mutex<Option<egui::Context>>,
+    pub store: Option<StoreClient>,
+    pub preparation: PreparationControl,
+    prepare_worker: Mutex<Option<PrepareWorker>>,
+    raw: Option<crate::raw::RawDecodeContext>,
+    start_mode: StartMode,
+    request_sequence: AtomicU64,
+}
+
+#[derive(Clone, Copy)]
+enum StartMode {
+    Native,
+    #[cfg(test)]
+    Headless,
+    Inert,
+}
+
+#[derive(Clone)]
+pub(crate) struct RefBoardService(pub(super) Arc<Shared>);
+
+impl RefBoardService {
+    fn new(
+        store: Option<StoreClient>,
+        hotkeys: Hotkeys,
+        raw: Option<crate::raw::RawDecodeContext>,
+        start_mode: StartMode,
+    ) -> Self {
+        let (sender, commands) = mpsc::channel();
+        let (notices, receiver) = mpsc::channel();
+        Self(Arc::new(Shared {
+            admission: Mutex::new(Admission {
+                lifecycle: Lifecycle::Dormant(commands),
+                hotkeys,
+                board: None,
+            }),
+            sender,
+            hwnd: AtomicIsize::new(0),
+            snapshot: Mutex::new(Arc::new(RefBoardSnapshot::default())),
+            notices,
+            receiver: Mutex::new(receiver),
+            repaint: Mutex::new(None),
+            store,
+            preparation: PreparationControl::default(),
+            prepare_worker: Mutex::new(None),
+            raw,
+            start_mode,
+            request_sequence: AtomicU64::new(1),
+        }))
+    }
+
+    /// Constructors/tests have no process owner and must never create native windows.
+    pub fn inert() -> Self {
+        Self::new(None, Hotkeys::default(), None, StartMode::Inert)
+    }
+    pub fn inert_with_hotkeys(keys: Hotkeys) -> Self {
+        Self::new(None, keys, None, StartMode::Inert)
+    }
+
+    fn start_locked(&self, admission: &mut Admission) {
+        if matches!(self.0.start_mode, StartMode::Inert) {
+            return;
+        }
+        if !matches!(admission.lifecycle, Lifecycle::Dormant(_)) {
+            return;
+        }
+        let Lifecycle::Dormant(receiver) =
+            std::mem::replace(&mut admission.lifecycle, Lifecycle::Started)
+        else {
+            unreachable!()
+        };
+        // This is the first command even if a caller beats startup's summary reply.
+        let _ = self
+            .0
+            .sender
+            .send(Input::Service(ServiceCommand::ApplyHotkeys(
+                admission.hotkeys,
+            )));
+        let service = self.clone();
+        let spawn = std::thread::Builder::new()
+            .name("ref-board".into())
+            .spawn(move || {
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        match service.0.start_mode {
+                            #[cfg(test)]
+                            StartMode::Headless => {
+                                super::board_thread::run_headless(service.clone(), receiver)
+                            }
+                            _ => super::board_thread::run(service.clone(), receiver),
+                        }
+                    }));
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        log::error!("[RefBoard] board stopped: {error}");
+                        service.unavailable();
+                    }
+                    Err(_) => {
+                        log::error!("[RefBoard] board thread panicked");
+                        service.unavailable();
+                    }
+                }
+                service.0.hwnd.store(0, Ordering::Release);
+            });
+        match spawn {
+            Ok(thread) => admission.board = Some(thread),
+            Err(error) => {
+                log::error!("[RefBoard] cannot start board: {error}");
+                admission.lifecycle = Lifecycle::Unavailable;
+                self.mark_unavailable();
+            }
+        }
+    }
+
+    /// No worker wait or I/O. All clones share this single admission boundary.
+    pub fn send(&self, command: ServiceCommand) -> bool {
+        let mut admission = self.0.admission.lock().unwrap();
+        if matches!(
+            admission.lifecycle,
+            Lifecycle::Unavailable | Lifecycle::Retired
+        ) {
+            return false;
+        }
+        if let ServiceCommand::ApplyHotkeys(keys) = &command {
+            if admission.hotkeys == *keys {
+                return true;
+            }
+            admission.hotkeys = *keys;
+            if matches!(admission.lifecycle, Lifecycle::Dormant(_)) {
+                if keys.any_enabled() {
+                    self.start_locked(&mut admission);
+                }
+                return !matches!(admission.lifecycle, Lifecycle::Unavailable);
+            }
+        }
+        self.start_locked(&mut admission);
+        let accepted = self.0.sender.send(Input::Service(command)).is_ok();
+        self.wake();
+        accepted
+    }
+
+    fn startup_summary(&self, result: WorkerResult) {
+        match result {
+            Ok(Response::Summary(summary)) => {
+                let mut admission = self.0.admission.lock().unwrap();
+                if admission.hotkeys.any_enabled()
+                    || matches!(summary.display_state.resolved(), DisplayState::Shown(_))
+                {
+                    self.start_locked(&mut admission);
+                }
+            }
+            _ => self.unavailable(),
+        }
+    }
+
+    pub fn snapshot(&self) -> Arc<RefBoardSnapshot> {
+        self.0.snapshot.lock().unwrap().clone()
+    }
+    pub fn next_request_id(&self) -> board_state::RequestId {
+        board_state::RequestId(
+            self.0
+                .request_sequence
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_add(1)
+                })
+                .expect("board request ID exhausted"),
+        )
+    }
+    pub fn set_repaint_context(&self, context: egui::Context) {
+        *self.0.repaint.lock().unwrap() = Some(context);
+    }
+    pub fn drain_notifications(&self) -> Vec<RefBoardNotification> {
+        self.0.receiver.lock().unwrap().try_iter().collect()
+    }
+    pub fn retire(&self) {
+        self.0.admission.lock().unwrap().lifecycle = Lifecycle::Retired;
+        self.0.preparation.cancel(true);
+    }
+    pub(super) fn enqueue(&self, input: Input) {
+        let _ = self.0.sender.send(input);
+        self.wake();
+    }
+    pub(super) fn wake(&self) {
+        super::board_thread::wake(self.0.hwnd.load(Ordering::Acquire));
+    }
+    pub(super) fn publish(&self, snapshot: RefBoardSnapshot) {
+        let mut published = self.0.snapshot.lock().unwrap();
+        if published.availability == Availability::Unavailable
+            && snapshot.availability != Availability::Unavailable
+        {
+            return;
+        }
+        *published = Arc::new(snapshot);
+        drop(published);
+        self.repaint();
+    }
+    fn repaint(&self) {
+        let context = self.0.repaint.lock().unwrap().clone();
+        if let Some(ctx) = context {
+            ctx.request_repaint();
+        }
+    }
+    pub(super) fn notify(&self, notice: RefBoardNotification) {
+        let _ = self.0.notices.send(notice);
+        self.repaint();
+    }
+    fn mark_unavailable(&self) {
+        self.0.preparation.cancel(true);
+        let mut snapshot = (*self.snapshot()).clone();
+        if snapshot.availability == Availability::Unavailable {
+            return;
+        }
+        snapshot.availability = Availability::Unavailable;
+        self.publish(snapshot);
+        self.notify(RefBoardNotification::Unavailable);
+    }
+    pub(super) fn unavailable(&self) {
+        self.0
+            .admission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .lifecycle = Lifecycle::Unavailable;
+        self.mark_unavailable();
+    }
+
+    pub(super) fn prepare(
+        &self,
+        placement: board_state::AcceptedPlacement,
+        material: PlacementMaterial,
+        budget_bytes: u64,
+    ) {
+        let mut worker = self.0.prepare_worker.lock().unwrap();
+        if worker.is_none() {
+            let service = self.clone();
+            match PrepareWorker::start(
+                self.0.preparation.clone(),
+                self.0.raw.clone(),
+                move |result| service.enqueue(Input::Prepared(result)),
+            ) {
+                Ok(started) => *worker = Some(started),
+                Err(error) => {
+                    self.notify(RefBoardNotification::PreparationFailed(error.to_string()));
+                    return;
+                }
+            }
+        }
+        worker
+            .as_ref()
+            .unwrap()
+            .send(placement, material, budget_bytes);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn requested_hotkeys_for_test(&self) -> Hotkeys {
+        self.0.admission.lock().unwrap().hotkeys
+    }
+
+    #[cfg(test)]
+    pub(crate) fn started_for_test(&self) -> bool {
+        self.0.admission.lock().unwrap().board.is_some()
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_channel(store: StoreClient) -> (RefBoardService, mpsc::Receiver<Input>) {
+    let service = RefBoardService::new(Some(store), Hotkeys::default(), None, StartMode::Inert);
+    let receiver = {
+        let mut admission = service.0.admission.lock().unwrap();
+        let Lifecycle::Dormant(receiver) =
+            std::mem::replace(&mut admission.lifecycle, Lifecycle::Started)
+        else {
+            unreachable!()
+        };
+        receiver
+    };
+    (service, receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::store::{DB_NAME, Store};
+    use super::*;
+    use std::time::Duration;
+
+    fn none() -> Hotkeys {
+        Hotkeys {
+            menu: Hotkey::None,
+            ..Hotkeys::default()
+        }
+    }
+    fn barrier(service: &RefBoardService) {
+        let (tx, rx) = mpsc::channel();
+        service.enqueue(Input::Barrier(tx));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn lazy_send_preserves_commands_and_retire_rejects_every_clone() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let mut owner = RefBoardProcessOwner::with_store(
+            StoreWorker::start_at(path.clone()),
+            none(),
+            None,
+            StartMode::Headless,
+        );
+        let service = owner.client();
+        assert!(!service.started_for_test());
+        assert!(service.send(ServiceCommand::ApplyHotkeys(none())));
+        assert!(!service.started_for_test());
+        assert!(service.send(ServiceCommand::CreateWorkspace("accepted".into())));
+        assert!(service.started_for_test());
+        barrier(&service);
+        let clone = service.clone();
+        service.retire();
+        assert!(!clone.send(ServiceCommand::CreateWorkspace("rejected".into())));
+        owner.shutdown_and_join();
+        let summary = Store::open_at(&path).unwrap().load_summary().unwrap();
+        assert_eq!(summary.workspaces.len(), 1);
+        assert_eq!(summary.workspaces[0].name, "accepted");
+    }
+
+    #[test]
+    fn startup_shown_or_enabled_hotkey_starts_and_none_hidden_stays_dormant() {
+        for (shown, keys, expected) in [
+            (true, none(), true),
+            (false, Hotkeys::default(), true),
+            (false, none(), false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join(DB_NAME);
+            {
+                let mut store = Store::open_at(&path).unwrap();
+                let ws = store.create_workspace("board").unwrap();
+                store
+                    .set_display_state(if shown {
+                        DisplayState::Shown(ws.id)
+                    } else {
+                        DisplayState::Hidden(ws.id)
+                    })
+                    .unwrap();
+            }
+            let mut owner = RefBoardProcessOwner::with_store(
+                StoreWorker::start_at(path),
+                keys,
+                None,
+                StartMode::Headless,
+            );
+            // A second store request runs after startup's wake callback has made
+            // its decision. No sleep or desktop/window creation.
+            let (tx, rx) = mpsc::channel();
+            owner
+                .service
+                .0
+                .store
+                .as_ref()
+                .unwrap()
+                .send(Request::LoadSummary, tx, Box::new(|| {}))
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+            assert_eq!(owner.service.started_for_test(), expected);
+            if expected {
+                barrier(&owner.service);
+            }
+            owner.shutdown_and_join();
+        }
+    }
+
+    #[test]
+    fn board_panic_disables_session_without_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut owner = RefBoardProcessOwner::with_store(
+            StoreWorker::start_at(temp.path().join(DB_NAME)),
+            none(),
+            None,
+            StartMode::Headless,
+        );
+        let service = owner.client();
+        service.send(ServiceCommand::Show);
+        barrier(&service);
+        service.enqueue(Input::Panic);
+        let thread = service.0.admission.lock().unwrap().board.take().unwrap();
+        thread.join().unwrap();
+        assert_eq!(service.snapshot().availability, Availability::Unavailable);
+        assert!(
+            service
+                .drain_notifications()
+                .contains(&RefBoardNotification::Unavailable)
+        );
+        assert!(!service.send(ServiceCommand::Show));
+        owner.shutdown_and_join();
+    }
+
+    #[test]
+    fn shutdown_drains_accepted_display_and_mode_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let ws = {
+            let mut store = Store::open_at(&path).unwrap();
+            let ws = store.create_workspace("board").unwrap().id;
+            store.set_display_state(DisplayState::Hidden(ws)).unwrap();
+            ws
+        };
+        let mut owner = RefBoardProcessOwner::with_store(
+            StoreWorker::start_at(path.clone()),
+            none(),
+            None,
+            StartMode::Headless,
+        );
+        let service = owner.client();
+        service.send(ServiceCommand::Show);
+        service.send(ServiceCommand::SetMode(OperationMode::ViewOnly));
+        barrier(&service);
+        owner.shutdown_and_join();
+        let summary = Store::open_at(&path).unwrap().load_summary().unwrap();
+        assert_eq!(summary.display_state.resolved(), DisplayState::Shown(ws));
+        assert_eq!(summary.operation_mode, OperationMode::ViewOnly);
+    }
+}
+
+pub(crate) struct RefBoardProcessOwner {
+    service: RefBoardService,
+    store: Option<StoreWorker>,
+}
+
+impl RefBoardProcessOwner {
+    pub fn start(keys: Hotkeys, raw: Option<crate::raw::RawDecodeContext>) -> Self {
+        Self::with_store(StoreWorker::start(), keys, raw, StartMode::Native)
+    }
+
+    fn with_store(
+        store: std::io::Result<StoreWorker>,
+        keys: Hotkeys,
+        raw: Option<crate::raw::RawDecodeContext>,
+        mode: StartMode,
+    ) -> Self {
+        match store {
+            Ok(store) => {
+                let service = RefBoardService::new(Some(store.client()), keys, raw, mode);
+                let (reply, result) = mpsc::channel();
+                let wake = service.clone();
+                if service
+                    .0
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .send(
+                        Request::LoadSummary,
+                        reply,
+                        Box::new(move || {
+                            if let Ok(result) = result.try_recv() {
+                                wake.startup_summary(result);
+                            }
+                        }),
+                    )
+                    .is_err()
+                {
+                    service.unavailable();
+                }
+                Self {
+                    service,
+                    store: Some(store),
+                }
+            }
+            Err(error) => {
+                log::error!("[RefBoard] cannot start store: {error}");
+                let service = RefBoardService::inert();
+                service.unavailable();
+                Self {
+                    service,
+                    store: None,
+                }
+            }
+        }
+    }
+
+    pub fn client(&self) -> RefBoardService {
+        self.service.clone()
+    }
+
+    pub fn shutdown_and_join(&mut self) {
+        self.service.retire();
+        let board = self.service.0.admission.lock().unwrap().board.take();
+        if let Some(board) = board {
+            self.service
+                .enqueue(Input::Event(Event::Command(Command::Shutdown)));
+            if board.join().is_err() {
+                self.service.unavailable();
+            }
+        }
+        // Release any raster/ACK left behind by panic or shutdown before joining
+        // preparation. The board receiver has now been dropped.
+        if let Some(mut worker) = self.service.0.prepare_worker.lock().unwrap().take() {
+            worker.shutdown_and_join();
+        }
+        if let Some(mut store) = self.store.take() {
+            store.shutdown_and_join();
+        }
+    }
+}
+
+impl Drop for RefBoardProcessOwner {
+    fn drop(&mut self) {
+        self.shutdown_and_join();
+    }
+}

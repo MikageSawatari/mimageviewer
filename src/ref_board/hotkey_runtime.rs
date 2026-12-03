@@ -1,0 +1,325 @@
+//! Registration and menu models are testable without USER32.
+use super::{
+    board_state::{Command, RuntimeDisplayState},
+    hotkey::Hotkeys,
+    model::OperationMode,
+    service::*,
+};
+
+pub(crate) trait HotkeyRegistrar {
+    fn unregister(&mut self, id: i32);
+    fn register(&mut self, id: i32, modifiers: u32, key: u32) -> Result<(), u32>;
+}
+
+#[derive(Default)]
+pub(super) struct Registrations {
+    attempted: Vec<i32>,
+}
+impl Registrations {
+    pub fn clear(&mut self, registrar: &mut dyn HotkeyRegistrar) {
+        for id in self.attempted.drain(..) {
+            registrar.unregister(id);
+        }
+    }
+    pub fn apply(
+        &mut self,
+        keys: Hotkeys,
+        registrar: &mut dyn HotkeyRegistrar,
+    ) -> (Vec<HotkeyRegistration>, Vec<RefBoardNotification>) {
+        self.clear(registrar);
+        let mut notices = Vec::new();
+        let statuses = hotkey_entries(keys)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (action, key))| {
+                let registered = match key.registration() {
+                    Ok(None) => None,
+                    Ok(Some((modifiers, vk))) => {
+                        let id = index as i32 + 1;
+                        self.attempted.push(id);
+                        let result = registrar.register(id, modifiers, vk);
+                        if let Err(error) = result {
+                            log::error!(
+                                "[RefBoard] RegisterHotKey {action:?} {key}: GetLastError={error}"
+                            );
+                            notices.push(RefBoardNotification::HotkeyFailed { action, key });
+                        }
+                        Some(result.is_ok())
+                    }
+                    Err(error) => {
+                        log::error!("[RefBoard] invalid hotkey {action:?}: {error:?}");
+                        notices.push(RefBoardNotification::HotkeyFailed { action, key });
+                        Some(false)
+                    }
+                };
+                HotkeyRegistration {
+                    action,
+                    key,
+                    registered,
+                }
+            })
+            .collect();
+        (statuses, notices)
+    }
+}
+
+pub(super) fn apply_hotkeys(
+    keys: Hotkeys,
+    registrations: &mut Registrations,
+    registrar: &mut dyn HotkeyRegistrar,
+    snapshot: &mut RefBoardSnapshot,
+    service: &RefBoardService,
+) {
+    let (statuses, notices) = registrations.apply(keys, registrar);
+    snapshot.hotkeys = statuses;
+    for notice in notices {
+        service.notify(notice);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MenuEntry {
+    pub id: u32,
+    pub label: String,
+    pub checked: bool,
+    pub command: Option<Command>,
+}
+
+pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
+    let shown = matches!(snapshot.display, Some(RuntimeDisplayState::Shown { .. }));
+    let mut entries = vec![
+        MenuEntry {
+            id: 1,
+            label: if shown {
+                "付箋を隠す (&H)"
+            } else {
+                "付箋を出す (&H)"
+            }
+            .into(),
+            checked: false,
+            command: Some(Command::ToggleDisplay),
+        },
+        MenuEntry {
+            id: 2,
+            label: if snapshot.mode == OperationMode::Movable {
+                "見るだけにする (&M)"
+            } else {
+                "動かせるようにする (&M)"
+            }
+            .into(),
+            checked: false,
+            command: Some(Command::ToggleMode),
+        },
+    ];
+    if snapshot.workspaces.is_empty() {
+        entries.push(MenuEntry {
+            id: 3,
+            label: "ボードがありません".into(),
+            checked: false,
+            command: None,
+        });
+    } else {
+        for (index, ws) in snapshot.workspaces.iter().enumerate() {
+            let name = ws.name.replace('&', "&&");
+            entries.push(MenuEntry {
+                id: index as u32 + 3,
+                label: if index < 9 {
+                    format!("{name} (&{})", index + 1)
+                } else {
+                    name
+                },
+                checked: snapshot.display.and_then(|display| display.selected()) == Some(ws.id),
+                command: Some(Command::Switch(ws.id)),
+            });
+        }
+    }
+    entries
+}
+
+pub(super) fn menu_command(entries: &[MenuEntry], id: u32) -> Option<Command> {
+    entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.command.clone())
+}
+
+pub(super) trait MenuLoop {
+    /// May reenter the board owner. The caller must hold no state borrow.
+    fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String>;
+}
+
+pub(super) fn run_hotkey_menu(
+    menu: &mut dyn MenuLoop,
+    entries: &[MenuEntry],
+    mut dispatch: impl FnMut(super::board_state::Event),
+) {
+    use super::board_state::{Event, MenuOwner};
+    match menu.show(entries) {
+        Ok(id) => {
+            if let Some(command) = menu_command(entries, id) {
+                dispatch(Event::Command(command));
+            }
+        }
+        Err(error) => log::error!("[RefBoard] menu: {error}"),
+    }
+    dispatch(Event::MenuClosed(MenuOwner::Hotkey));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        hotkey::Hotkey,
+        model::{Workspace, WorkspaceId},
+    };
+    use super::*;
+
+    #[derive(Default)]
+    struct Registrar {
+        calls: Vec<(bool, i32)>,
+        fail: Option<i32>,
+    }
+    impl HotkeyRegistrar for Registrar {
+        fn unregister(&mut self, id: i32) {
+            self.calls.push((false, id));
+        }
+        fn register(&mut self, id: i32, mods: u32, _: u32) -> Result<(), u32> {
+            assert_ne!(mods & 0x4000, 0);
+            self.calls.push((true, id));
+            if self.fail == Some(id) {
+                Err(1409)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn replaces_all_old_registrations_before_new_and_reports_key_and_failure() {
+        let mut registrations = Registrations::default();
+        let mut registrar = Registrar::default();
+        let keys = Hotkeys {
+            toggle_mode: "F13".parse().unwrap(),
+            ..Hotkeys::default()
+        };
+        registrations.apply(keys, &mut registrar);
+        registrar.calls.clear();
+        registrar.fail = Some(3);
+        let (statuses, notices) = registrations.apply(keys, &mut registrar);
+        assert_eq!(
+            registrar.calls,
+            [(false, 1), (false, 3), (true, 1), (true, 3)]
+        );
+        let mut snapshot = RefBoardSnapshot::default();
+        snapshot.hotkeys = statuses;
+        assert_eq!(snapshot.hotkeys[2].key, keys.toggle_mode);
+        assert_eq!(snapshot.hotkeys[2].registered, Some(false));
+        assert_eq!(
+            notices,
+            [RefBoardNotification::HotkeyFailed {
+                action: HotkeyAction::ToggleMode,
+                key: keys.toggle_mode
+            }]
+        );
+        registrar.calls.clear();
+        let (statuses, notices) = registrations.apply(
+            Hotkeys {
+                menu: Hotkey::None,
+                ..Hotkeys::default()
+            },
+            &mut registrar,
+        );
+        assert_eq!(registrar.calls, [(false, 1), (false, 3)]);
+        assert!(notices.is_empty());
+        assert!(statuses.iter().all(|status| status.registered.is_none()));
+        registrar.calls.clear();
+        registrations.clear(&mut registrar);
+        assert!(registrar.calls.is_empty());
+    }
+
+    #[test]
+    fn failed_registration_is_published_in_snapshot_and_app_notification() {
+        let service = RefBoardService::inert();
+        let mut snapshot = RefBoardSnapshot::default();
+        let mut registrations = Registrations::default();
+        let mut registrar = Registrar {
+            fail: Some(1),
+            ..Default::default()
+        };
+        apply_hotkeys(
+            Hotkeys::default(),
+            &mut registrations,
+            &mut registrar,
+            &mut snapshot,
+            &service,
+        );
+        service.publish(snapshot);
+        assert_eq!(service.snapshot().hotkeys[0].registered, Some(false));
+        assert_eq!(
+            service.drain_notifications(),
+            [RefBoardNotification::HotkeyFailed {
+                action: HotkeyAction::Menu,
+                key: Hotkeys::default().menu
+            }]
+        );
+    }
+
+    #[test]
+    fn menu_models_cover_visibility_modes_zero_one_nine_and_ten_boards() {
+        for count in [0, 1, 9, 12] {
+            for shown in [false, true] {
+                for mode in [OperationMode::Movable, OperationMode::ViewOnly] {
+                    let snapshot = RefBoardSnapshot {
+                        display: Some(if shown {
+                            RuntimeDisplayState::Shown {
+                                workspace: WorkspaceId(1),
+                                phase: super::super::board_state::ShownPhase::Ready,
+                            }
+                        } else {
+                            RuntimeDisplayState::Hidden(WorkspaceId(1))
+                        }),
+                        mode,
+                        workspaces: (1..=count)
+                            .map(|id| Workspace {
+                                id: WorkspaceId(id),
+                                name: format!("board & {id}"),
+                                sort_order: id,
+                                topmost: false,
+                            })
+                            .collect(),
+                        ..RefBoardSnapshot::default()
+                    };
+                    let entries = menu_entries(&snapshot);
+                    assert_eq!(entries.len(), 2 + (count as usize).max(1));
+                    assert!(entries[0].label.ends_with("(&H)"));
+                    assert_eq!(entries[0].label.contains("隠す"), shown);
+                    assert!(entries[1].label.ends_with("(&M)"));
+                    assert_eq!(
+                        entries[1].label.contains("見るだけに"),
+                        mode == OperationMode::Movable
+                    );
+                    assert_eq!(menu_command(&entries, 1), Some(Command::ToggleDisplay));
+                    assert_eq!(menu_command(&entries, 2), Some(Command::ToggleMode));
+                    assert_eq!(menu_command(&entries, 0), None);
+                    if count == 0 {
+                        assert_eq!(menu_command(&entries, 3), None);
+                        assert_eq!(entries[2].label, "ボードがありません");
+                    } else {
+                        assert!(entries[2].checked);
+                        for (index, entry) in entries[2..].iter().enumerate() {
+                            assert!(entry.label.contains("&&"));
+                            if index < 9 {
+                                assert!(entry.label.ends_with(&format!("(&{})", index + 1)));
+                            } else {
+                                assert!(!entry.label.contains("(&"));
+                            }
+                            assert_eq!(
+                                menu_command(&entries, entry.id),
+                                Some(Command::Switch(WorkspaceId(index as i64 + 1)))
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

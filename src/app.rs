@@ -19759,6 +19759,7 @@ pub struct App {
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
+    pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
     #[cfg(windows)]
     pub(crate) caption_job: Option<crate::ui_dialogs::caption_job::CaptionJob>,
     #[cfg(windows)]
@@ -20615,6 +20616,7 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.ref_board_service.retire();
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();
@@ -20987,6 +20989,7 @@ impl App {
     ) -> Self {
         settings.raw_develop_parallelism = settings.raw_develop_parallelism.clamp(1, 10);
         let raw_brightness_for_materializer = settings.raw_brightness;
+        let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
         // ポータブル配布物の VST3 bridge host が欠けている場合は
         // VST3 を強制 OFF にする。設定 DB に true が残っていても (例: 通常版の設定を流用)
         // ここで落とすことで、bridge 起動・動画 VST 経路・設定 UI のすべてが OFF に揃う。
@@ -22624,6 +22627,9 @@ impl App {
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
+            ref_board_service: crate::ref_board::service::RefBoardService::inert_with_hotkeys(
+                ref_board_hotkeys_for_service,
+            ),
             #[cfg(windows)]
             caption_job: None,
             #[cfg(windows)]
@@ -107744,6 +107750,9 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        for notice in self.ref_board_service.drain_notifications() {
+            crate::logger::log(format!("[RefBoard] {notice:?}"));
+        }
         #[cfg(windows)]
         if ctx.current_pass_index() == 0 {
             self.record_detached_host_placements_before_commands(ctx);
@@ -107907,6 +107916,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ref_board_service.retire();
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();

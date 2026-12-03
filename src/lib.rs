@@ -2194,6 +2194,14 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let diagnostic_checkpoint = session.diagnostics.publisher();
     let mut depth_export_owner = depth_export::DepthExportProcessOwner::default();
     let depth_export_workers = depth_export_owner.client();
+    let mut ref_board_owner = ref_board::service::RefBoardProcessOwner::start(
+        saved.ref_board_hotkeys.resolved(),
+        Some(raw::RawDecodeContext::new(
+            Arc::clone(&raw_develop_executor),
+            saved.raw_brightness,
+        )),
+    );
+    let ref_board_service = ref_board_owner.client();
     #[cfg(test)]
     crate::test_gpu_group::assert_gpu_test_group();
     let run_result = eframe::run_native(
@@ -2273,6 +2281,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 )
             });
             app.depth_export_workers = Some(depth_export_workers);
+            ref_board_service.set_repaint_context(cc.egui_ctx.clone());
+            app.ref_board_service = ref_board_service;
             #[cfg(windows)]
             if native_input_listener_result.is_err() {
                 app.show_feedback_toast("ウィンドウの入力を開始できませんでした".to_owned());
@@ -2459,6 +2469,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             // Reap cancelled exports before any other potentially long shutdown drain.
             // The same outer cleanup covers normal close and run_native errors.
             depth_export_owner.shutdown_and_join();
+            ref_board_owner.shutdown_and_join();
             // Stop public admission before named-pipe workers, then close the only Remote collection
             // producer before joining the actor. The App normally completed its drain in on_exit; this
             // outer fallback also covers creator failure/panic and is deliberately idempotent.

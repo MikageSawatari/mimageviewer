@@ -16,22 +16,31 @@ pub(crate) fn image_hash(width: u32, height: u32, rgba: &[u8]) -> ImageHash {
 
 /// Takes ownership so an already-small image is returned without a raster copy.
 pub(crate) fn limit_long_edge(image: RgbaImage, max_edge: u32) -> RgbaImage {
-    assert!(max_edge > 0);
     let (width, height) = image.dimensions();
+    let (limited_width, limited_height) = limited_dimensions(width, height, max_edge);
+    if (width, height) == (limited_width, limited_height) {
+        return image;
+    }
+    crate::fast_resize::resize_rgba8_exact(
+        &image,
+        limited_width,
+        limited_height,
+        crate::fast_resize::Quality::Lanczos3,
+    )
+}
+
+/// Geometry can use saved dimensions without doing a resize on the board thread.
+pub(crate) fn limited_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    assert!(max_edge > 0);
     let long = width.max(height);
     if long <= max_edge {
-        return image;
+        return (width, height);
     }
     let scaled = |side: u32| {
         ((u64::from(side) * u64::from(max_edge) + u64::from(long) / 2) / u64::from(long)).max(1)
             as u32
     };
-    crate::fast_resize::resize_rgba8_exact(
-        &image,
-        scaled(width),
-        scaled(height),
-        crate::fast_resize::Quality::Lanczos3,
-    )
+    (scaled(width), scaled(height))
 }
 
 pub(crate) fn encode_lossless_webp(image: &RgbaImage) -> image::ImageResult<Vec<u8>> {

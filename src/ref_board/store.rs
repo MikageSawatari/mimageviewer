@@ -283,6 +283,53 @@ impl Store {
         item: &NewItem,
         budget_bytes: u64,
     ) -> StoreResult<AddItemResult> {
+        self.add_with_encoder(ws, &image.meta, item, budget_bytes, || {
+            Ok(image.webp.clone())
+        })
+    }
+
+    /// Hash and budget admission precede encoding, in the same actor transaction.
+    pub fn add_rgba_item(
+        &mut self,
+        ws: WorkspaceId,
+        image: image::RgbaImage,
+        source_label: String,
+        item: &NewItem,
+        budget_bytes: u64,
+    ) -> StoreResult<AddItemResult> {
+        self.add_rgba_with_encoder(ws, image, source_label, item, budget_bytes, |image| {
+            Ok(super::image_codec::encode_lossless_webp(image)?)
+        })
+    }
+
+    fn add_rgba_with_encoder(
+        &mut self,
+        ws: WorkspaceId,
+        image: image::RgbaImage,
+        source_label: String,
+        item: &NewItem,
+        budget_bytes: u64,
+        encode: impl FnOnce(&image::RgbaImage) -> StoreResult<Vec<u8>>,
+    ) -> StoreResult<AddItemResult> {
+        let image = super::image_codec::limit_long_edge(image, MAX_LONG_EDGE);
+        let meta = ImageMeta {
+            hash: super::image_codec::image_hash(image.width(), image.height(), image.as_raw()),
+            width: image.width(),
+            height: image.height(),
+            has_alpha: image.pixels().any(|pixel| pixel.0[3] != 255),
+            source_label,
+        };
+        self.add_with_encoder(ws, &meta, item, budget_bytes, || encode(&image))
+    }
+
+    fn add_with_encoder(
+        &mut self,
+        ws: WorkspaceId,
+        meta: &ImageMeta,
+        item: &NewItem,
+        budget_bytes: u64,
+        encode: impl FnOnce() -> StoreResult<Vec<u8>>,
+    ) -> StoreResult<AddItemResult> {
         self.write(|tx| {
             // A deleted destination is a normal refusal, before validation/insertion.
             let exists: bool = tx.query_row(
@@ -294,7 +341,6 @@ impl Store {
                 return Ok(AddItemResult::WorkspaceMissing);
             }
             validate_item(item)?;
-            let meta = &image.meta;
             if meta.width == 0 || meta.height == 0 || meta.width.max(meta.height) > MAX_LONG_EDGE {
                 return Err(StoreError::InvalidData(
                     "invalid saved image dimensions".into(),
@@ -314,14 +360,14 @@ impl Store {
                 |r| r.get(0),
             )?;
             // Stored dimensions own the budget when this hash already exists elsewhere.
-            let dimensions = tx
+            let stored_dimensions = tx
                 .query_row(
                     "SELECT width,height FROM images WHERE hash=?1",
                     [&hash],
                     |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)),
                 )
-                .optional()?
-                .unwrap_or((meta.width, meta.height));
+                .optional()?;
+            let dimensions = stored_dimensions.unwrap_or((meta.width, meta.height));
             let added = if already_used {
                 0
             } else {
@@ -333,19 +379,22 @@ impl Store {
             {
                 return Ok(AddItemResult::OverBudget);
             }
-            tx.execute(
-                "INSERT INTO images(hash,width,height,has_alpha,webp,source_label,created_ms)
+            if stored_dimensions.is_none() {
+                let webp = encode()?;
+                tx.execute(
+                    "INSERT INTO images(hash,width,height,has_alpha,webp,source_label,created_ms)
                 VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(hash) DO NOTHING",
-                params![
-                    hash,
-                    meta.width,
-                    meta.height,
-                    meta.has_alpha,
-                    image.webp,
-                    meta.source_label,
-                    now_ms()
-                ],
-            )?;
+                    params![
+                        hash,
+                        meta.width,
+                        meta.height,
+                        meta.has_alpha,
+                        webp,
+                        meta.source_label,
+                        now_ms()
+                    ],
+                )?;
+            }
             let id = insert_item(tx, ws, meta.hash, item)?;
             Ok(AddItemResult::Added(id))
         })
@@ -417,6 +466,24 @@ impl Store {
                 params![z, now_ms(), item.0],
             )? != 0)
         })
+    }
+
+    /// A crop commit changes the view and saved frame as one logical write.
+    pub fn update_crop(
+        &mut self,
+        item: ItemId,
+        view: &ItemView,
+        placement: &Placement,
+    ) -> StoreResult<bool> {
+        if !view.is_valid() || !placement.is_valid() {
+            return Err(StoreError::InvalidData("invalid crop geometry".into()));
+        }
+        self.write(|tx| Ok(tx.execute(
+            "UPDATE items SET x=?1,y=?2,scale=?3,monitor_device=?4,monitor_work_rect=?5,dpi=?6,
+            rotation=?7,flip_h=?8,flip_v=?9,crop_l=?10,crop_t=?11,crop_r=?12,crop_b=?13,opacity=?14,updated_ms=?15 WHERE id=?16",
+            params![placement.x,placement.y,placement.scale,placement.monitor_device,rect_text(placement.monitor_work_rect),placement.dpi,
+            view.rotation as i32,view.flip_h,view.flip_v,view.crop.left,view.crop.top,view.crop.right,view.crop.bottom,view.opacity,now_ms(),item.0]
+        )? != 0))
     }
 
     pub fn set_display_state(&mut self, state: DisplayState) -> StoreResult<()> {
@@ -1388,5 +1455,96 @@ mod tests {
         assert_eq!(expected.workspaces[0].name, "after");
         assert!(!expected.workspaces[0].topmost);
         assert_eq!(expected.operation_mode, OperationMode::ViewOnly);
+    }
+
+    #[test]
+    fn over_budget_and_duplicate_images_do_not_call_encoder() {
+        let (_temp, mut store) = fixture();
+        let ws = store.create_workspace("board").unwrap().id;
+        let rgba = image::RgbaImage::new(2, 1);
+        assert_eq!(
+            store
+                .add_rgba_with_encoder(
+                    ws,
+                    rgba.clone(),
+                    "test".into(),
+                    &NewItem::default(),
+                    7,
+                    |_| panic!("over budget must precede encoding")
+                )
+                .unwrap(),
+            AddItemResult::OverBudget
+        );
+        assert_eq!(count(&store, "images"), 0);
+        assert_eq!(count(&store, "items"), 0);
+        assert!(matches!(
+            store
+                .add_rgba_item(ws, rgba.clone(), "first".into(), &NewItem::default(), 8)
+                .unwrap(),
+            AddItemResult::Added(_)
+        ));
+        assert!(matches!(
+            store
+                .add_rgba_with_encoder(
+                    ws,
+                    rgba.clone(),
+                    "duplicate".into(),
+                    &NewItem::default(),
+                    8,
+                    |_| panic!("reuse persisted WebP")
+                )
+                .unwrap(),
+            AddItemResult::Added(_)
+        ));
+        let other = store.create_workspace("other").unwrap().id;
+        assert!(matches!(
+            store
+                .add_rgba_with_encoder(
+                    other,
+                    rgba,
+                    "shared".into(),
+                    &NewItem::default(),
+                    8,
+                    |_| panic!("global image reuse")
+                )
+                .unwrap(),
+            AddItemResult::Added(_)
+        ));
+        assert_eq!(count(&store, "images"), 1);
+    }
+
+    #[test]
+    fn crop_commit_saves_view_and_placement_atomically() {
+        let (_temp, mut store) = fixture();
+        let ws = store.create_workspace("board").unwrap().id;
+        let AddItemResult::Added(item) = store
+            .add_item(ws, &image(1), &NewItem::default(), u64::MAX)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let before = store.load_items(ws).unwrap();
+        let placement = Placement {
+            x: 33,
+            ..Default::default()
+        };
+        let view = ItemView {
+            crop: NormRect {
+                left: 0.25,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.conn.execute_batch("CREATE TRIGGER reject_crop BEFORE UPDATE OF crop_l ON items BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+        assert!(store.update_crop(item, &view, &placement).is_err());
+        assert_eq!(store.load_items(ws).unwrap(), before);
+        store
+            .conn
+            .execute_batch("DROP TRIGGER reject_crop;")
+            .unwrap();
+        assert!(store.update_crop(item, &view, &placement).unwrap());
+        let saved = store.load_items(ws).unwrap();
+        assert_eq!(saved[0].view, view);
+        assert_eq!(saved[0].placement, placement);
     }
 }

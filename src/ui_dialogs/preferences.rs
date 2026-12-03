@@ -2924,6 +2924,10 @@ impl App {
             settings.page_turn_animation_style,
         );
         *self.settings = settings;
+        self.ref_board_service
+            .send(crate::ref_board::service::ServiceCommand::ApplyHotkeys(
+                self.settings.ref_board_hotkeys.resolved(),
+            ));
         self.apply_auto_tag_display_settings();
         if !self.settings.preferences_restore_position {
             self.preferences_view_position = PreferencesViewPosition::default();

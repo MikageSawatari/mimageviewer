@@ -437,6 +437,40 @@ impl BoardState {
         &self.workspaces
     }
 
+    /// Payloads remain in the adapter only while the reducer defers acceptance.
+    pub fn pending_placements(&self) -> Vec<RequestId> {
+        let mut ids: Vec<RequestId> = match &self.creation {
+            CreationState::Placing { requests, .. } => {
+                requests.iter().map(|request| request.id).collect()
+            }
+            CreationState::Idle => Vec::new(),
+        };
+        if let ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } =
+            &self.modal
+        {
+            ids.extend(deferred.iter().filter_map(|event| match event {
+                Event::Command(Command::Place(request)) => Some(request.id),
+                _ => None,
+            }));
+        }
+        ids
+    }
+
+    pub fn deferred_loads(&self) -> Vec<(WorkspaceId, Ticket)> {
+        match &self.modal {
+            ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } => deferred
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Loaded {
+                        workspace, ticket, ..
+                    } => Some((*workspace, *ticket)),
+                    _ => None,
+                })
+                .collect(),
+            ModalState::None => Vec::new(),
+        }
+    }
+
     pub fn reduce(mut self, event: Event) -> Transition {
         let before = self.display.saved();
         let mut effects = Vec::new();
