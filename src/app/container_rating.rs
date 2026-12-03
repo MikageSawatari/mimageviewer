@@ -46,6 +46,13 @@ impl ContainerRatingState {
     }
 }
 
+/// Both real and fake workers publish the result before waking its ROOT collector.
+fn complete_read(tx: Sender<ReadResult>, result: ReadResult, ctx: &egui::Context) -> bool {
+    let sent = tx.send(result).is_ok();
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+    sent
+}
+
 fn start_read(
     path: PathBuf,
     key: String,
@@ -64,8 +71,7 @@ fn start_read(
             let result = crate::rating_db::RatingDb::open_readonly(path)
                 .and_then(|db| db.get_result(&key))
                 .map_err(|error| error.to_string());
-            let _ = tx.send(result);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            complete_read(tx, result, &ctx);
         })
         .map(|_| ())
         .map_err(|error| error.to_string())

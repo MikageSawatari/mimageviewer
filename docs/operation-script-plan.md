@@ -3417,3 +3417,9 @@ stop・retire・drop は受信口を破棄する。park 時の `ContextAsyncOwne
 既存の評価・metadata import・viewer context 関連の回帰も、共有状態の置き換えとして統括側で検証する。
 第2段の `cargo fmt` (引数なし) と `git diff --check` は exit 0。
 旧フィールドの撤去、製品コードの poll が指定2か所だけであること、registry の一時 mount に poll が無いことを静的に照合した。
+
+第2段の独立レビュー後の P3 補強では、結果の送信と ROOT への再描画要求だけを `complete_read()` へ切り出し、製品 worker と偽 worker で共用した。
+追加の `container_rating_945_completion_notifies_root_on_success_error_and_retired_receiver` は、poll を呼ばずに再描画 callback の宛先 ROOT と遅延0を検査する。
+成功・失敗の双方と、受信口が破棄されて送信できない場合を含める。回帰は計13本。
+`container_rating_945_reload_and_key_change_discard_obsolete_receivers` は、読み取り中に同じフォルダを通常ロードし、次の poll より前に旧受信口の破棄・旧返信の送信失敗を確かめる形に変更した。
+製品の動作変更はなく、完了通知の共有以外の製品コードは変更していない。追加・変更したテストのコンパイルと実行は、引き続き統括側で行う。

@@ -17,9 +17,7 @@ pub(crate) struct ReadRequest {
 
 impl ReadRequest {
     pub(crate) fn reply(self, result: ReadResult) -> bool {
-        let sent = self.tx.send(result).is_ok();
-        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
-        sent
+        complete_read(self.tx, result, &self.ctx)
     }
 }
 
@@ -87,6 +85,47 @@ fn fill(app: &mut App, reads: &FakeReads, ctx: &egui::Context, stars: u8) {
 }
 
 #[test]
+fn container_rating_945_completion_notifies_root_on_success_error_and_retired_receiver() {
+    for result in [Ok(4), Err("read failed".into())] {
+        for connected in [false, true] {
+            let ctx = egui::Context::default();
+            // Drain egui's startup repaints before observing only the completion wake.
+            for _ in 0..3 {
+                ctx.run_pass(Default::default(), |_| {})
+                    .drop_without_applying_deltas();
+            }
+            let (wake_tx, wake_rx) = mpsc::channel();
+            ctx.set_request_repaint_callback(move |info| {
+                wake_tx.send(info).unwrap();
+            });
+            let (tx, rx) = mpsc::channel();
+            let receiver = if connected {
+                Some(rx)
+            } else {
+                drop(rx);
+                None
+            };
+            let request = ReadRequest {
+                path: PathBuf::new(),
+                key: "completion-test".into(),
+                tx,
+                ctx,
+            };
+            assert_eq!(request.reply(result.clone()), connected);
+            let wake = wake_rx
+                .try_recv()
+                .expect("completion must wake ROOT without polling");
+            assert_eq!(wake.viewport_id, egui::ViewportId::ROOT);
+            assert_eq!(wake.delay, std::time::Duration::ZERO);
+            assert!(wake_rx.try_recv().is_err());
+            if let Some(receiver) = receiver {
+                assert_eq!(receiver.try_recv().unwrap(), result);
+            }
+        }
+    }
+}
+
+#[test]
 fn container_rating_945_normal_load_requests_actual_key_and_publishes_script_value_without_ui_reads()
  {
     let mut app = fixture();
@@ -129,18 +168,25 @@ fn container_rating_945_reload_and_key_change_discard_obsolete_receivers() {
     let ctx = egui::Context::default();
     app.poll_container_rating(&ctx);
     let old = reads.next();
-    app.container_rating_state = ContainerRatingState::Empty;
+    let old_key = old.key.clone();
+    let folder = app.current_folder.clone().unwrap();
+    app.load_folder(folder.clone());
+    assert!(matches!(
+        app.container_rating_state,
+        ContainerRatingState::Empty
+    ));
+    assert_eq!(current_key(&app), old_key);
+    assert!(!old.reply(Ok(5)));
     app.poll_container_rating(&ctx);
     let reload = reads.next();
-    assert_eq!(old.key, reload.key);
-    assert!(!old.reply(Ok(5)));
+    assert_eq!(old_key, reload.key);
     app.poll_container_rating(&ctx);
     assert_eq!(rating(&mut app), None);
     assert!(reload.reply(Ok(3)));
     app.poll_container_rating(&ctx);
     assert_eq!(rating(&mut app), Some(3));
 
-    app.container_rating_state = ContainerRatingState::Empty;
+    app.load_folder(folder);
     app.poll_container_rating(&ctx);
     let previous = reads.next();
     let old_key = previous.key.clone();
