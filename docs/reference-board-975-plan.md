@@ -292,6 +292,10 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   ドロップ時の表示元 {workspace, ticket} を保ち、少しずつずらした後で保存寸法・倍率による窓全体を受付時の作業領域内へ収める。
   フォルダ・ZIP・PDF・動画・非対応ファイルは置かず、混在していても除外の通知は drop 一回につき一回とする。
 - 付箋で Ctrl+V: ReadClipboard 効果内で一回だけ開き、PNG / DIBV5 / DIB を上限つきで読む (再試行・sleep なし)。
+  board ごとに貼り付けは一件だけ進行できる。reducer が ReadClipboard を受け付けた時点から配置の成功・拒否・失敗・取消までを
+  要求 ID で所有し、その間の Ctrl+V は debug ログだけで捨てる (通知・保留・次回への予約はしない)。native の自動リピートも捨てる。
+  読み取ったバイト列はその要求の資源所有者だけが保持し、準備 FIFO の clipboard 素材は Weak 参照にする。
+  取消時は ACK 待ちのキューから消費されるのを待たずに所有を解放する。ファイル drop のパス列・FIFO は変えない。
   既存の手動読み取りと形式優先順・分類を共有し、画像のない clipboard は通知する。
   バイト列の復号は準備 worker で `clipboard_capture/data.rs` の RGBA helper を使い、既存の取り込み wrapper も同じ helper を使う。
   読み取り中に届いた切り替え等の入力は、捕捉した origin を持つ Place より先に処理する。置く位置はマウスの位置とし、drop と同じ収め方を使う。
@@ -1638,7 +1642,7 @@ P2b-2 (`4d01d49ae`・`41b418511`、完了記録 `935253186`) の上に実装し�
 | --- | --- |
 | 新設 `src/ref_board/item_drop.rs`・`item_host.rs` | 各 HWND の `Registration` が RegisterDragDrop / RevokeDragDrop を所有。STA / 非 agile IDropTarget は Weak<Driver> と drag 中の形式の有無だけを持つ。HWND userdata の破棄より先に revoke |
 | 新設 `src/ref_board/drop_input.rs`・`mod.rs` | 純粋な accepts_copy、accepts_file (path / directory / image support の事実)、staggered_point。COPY の送り手マスク・CF_HDROP・reducer の origin 問い合わせが揃ったときだけ COPY |
-| `src/ref_board/prepare_worker.rs` | `PlacementMaterial::{Edited(EditedPlacementMaterial), File(PathBuf), Clipboard(Arc<RawClipboardData>)}`。file / clipboard constructor、source_label、同じ素材 dispatch の FileDecoder 差し替え seam。通常画像は image_decode::decode と向き補正、RAW は worker の RawDecodeContext、clipboard は共有 RGBA helper |
+| `src/ref_board/prepare_worker.rs` | `PlacementMaterial::{Edited(EditedPlacementMaterial), File(PathBuf), Clipboard(Weak<RawClipboardData>)}` (レビュー対応で clipboard の資源所有を PreparationControl に移した)。file / clipboard constructor、source_label、同じ素材 dispatch の FileDecoder 差し替え seam。通常画像は image_decode::decode と向き補正、RAW は worker の RawDecodeContext、clipboard は共有 RGBA helper |
 | `src/ref_board/service.rs`・`board_thread.rs` | lazy な worker 起動を共用し、同じ FIFO に inspect_drop を送る。型付き InspectDrop job が属性/対応形式の検査結果だけを DropPathsReady として board へ返す。実画像の Prepare job の取消・ACK は従来どおり |
 | `src/ref_board/board_driver.rs`・`board_native.rs` | place_drop_paths、monitor_at、Platform::read_clipboard seam。GetData/clipboard の pump 前に捕捉した origin を最後まで保ち、外部入力の FIFO で素材付き Place を送り、reducer の最終照合を通す。NativePlatform は一回読み取りだけを呼ぶ |
 | `src/ref_board/geometry.rs`・`board_thread.rs::prepared` | clamp_initial_placement が保存後の寸法・view・倍率で窓全体を求め、ずらし後の原点を work area に収める。永続化/ HWND の整数丸めに余白を取り、必要な場合だけ一様に縮小。サイズの正本は window_geometry |
@@ -1687,6 +1691,57 @@ accepted file 順・除外通知一回・右下の保存矩形、復号前の ga
 Cargo.toml の feature 追加はない。`cargo fmt` は成功。
 利用可能な Python で `python scripts/check_ui_glyphs.py` を実行し、`ok: no dangerous glyphs found in UI strings.` (exit 0) を確認した。
 ビルド・テスト・製品起動・検証バイナリ作成・PNG ファイル作成・コミット・htdocs の編集は行っていない。
+
+#### 独立レビュー第1回への対応 (貼り付けの保持量)
+
+ACK 待ち中の Ctrl+V で clipboard のバイト列が準備 FIFO に蓄積する指摘に対応した。
+設計担当の決定どおり、byte budget の予約・返却・読取後のサイズ調整ではなく、board ごとに一件だけ進行させる。
+連打を保留しないので、入力の予約状態や複数要求の容量計算を増やさずに読み取り回数自体を制限できる。
+
+- `board_state.rs` / `board_input.rs`: `PasteState::{Idle, InFlight(RequestId)}` が受付の正本。
+  `paste_request()`、`Event::PasteFinished(id)`、`Effect::ReleaseClipboard(id)` を追加した。
+  完了・取消は一致する ID のみ Idle にし、Release を一回だけ出す。古い ID や Drop/Main の完了は新しい貼り付けを解除しない。
+  busy 時の Key(V, Ctrl) / ReadClipboard はメニューへの保留より前に debug ログだけで捨てる。
+  最終 Place と CompletePreparation も現在の paste ID を照合する。コピー・drop の受付は維持する。
+- `board_driver.rs` / `board_thread.rs` / `service.rs`: 終了を以下の経路から reducer へ返す。
+  読み取り効果の実行前にも現在 ID を照合する。read が入力を pump した場合の FIFO 順序は維持する。
+  Added / PasteFinished の終了処理と準備失敗はメニューの終了待ちで延命させない。
+
+| 終了経路 | ID の終了・解放 |
+| --- | --- |
+| store の Added / OverBudget / WorkspaceMissing | Added の source と ID が一致したとき終了 (窓を採用するかどうかとは独立) |
+| clipboard の open/read 失敗・画像なし | 読み取り効果の結果で PasteFinished。既存の失敗通知は一回 |
+| 最終 Place の origin / mode / gesture による拒否 | reducer が一致 ID を終了。素材の拒否・重複 ID も adapter から終了を返す |
+| 復号失敗・準備中の panic・配置 geometry 不成立 | prepared の失敗から PasteFinished。ACK は従来どおり drop で返る |
+| worker 起動 / send 失敗・素材や prepared の欠落・store 不在 / エラー | adapter が要求 ID の PasteFinished を返す。ChangesStopped 等の既存経路は維持 |
+| switch / hide / 対象 board 削除 / 再読込・ChangesStopped・Shutdown・描画不可 | reducer が ticket 更新または停止と一緒に終了。driver cleanup でも残る ID を終了 |
+| 準備世代の無効化・service の retire / unavailable | PreparationControl の取消で資源を解放し、所有していた ID の PasteFinished を mutex の外から配送 |
+
+- `prepare_worker.rs`: `PreparationControl::{begin_clipboard, store_clipboard, release_clipboard}` は
+  reducer が受け付けた一件の資源だけを所有する (第二の受付判定ではない)。Reading / Bytes の型付き状態で
+  原本の Arc を一つだけ持ち、キューの `Clipboard` は Weak にした。取消で原本を即座に解放するので、
+  古い store ACK が止まっていても取消と次回貼り付けの繰り返しでバイト列を蓄積しない。
+  実行中の単一 decoder が既に upgrade した原本は復号から戻るまで残り得るが、取消済みの結果は配送しない。
+  世代・FIFO・ACK・既存の Edited/File 素材は従来どおり。
+- `item_input.rs` / `item_host.rs`: WM_KEYDOWN の Ctrl+V は lParam bit 30 が立っていれば純粋な入力変換で消費する。
+  reducer 単体の gate でも連打は抑制でき、他のキーのリピートは維持する。
+- テスト変更: `board_contract_tests.rs` は本番 Driver::drive/execute と実 PrepareWorker を使い、store の AddItem を
+  ACK 前で止めて 100 回の Ctrl+V とメニュー中の 20 回を送り、clipboard read 一回・素材一件・保持バイト数 / strong count を検査する。
+  世代取消後の再受付中に古い PasteFinished / 実 Added が届いても解除しないこと、読み取り・復号・最終受付・配置・store の失敗と
+  switch/hide/reload/delete/停止/終了/描画/cleanup の解放を検査する。
+  `board_state_tests.rs` は ID/source、Release 一回、メニュー前の終了、各取消と再受付、copy/drop の維持を検査する。
+  `prepare_worker.rs` 内 tests は ACK 待ちキューの解放、mutex 外の取消通知と stale ID、復号前後の取消を検査する。
+  `item_input.rs` 内 tests は bit 30 と他の入力の維持、`board_thread_tests.rs` は Release 効果の実行に追従した。
+
+設計担当の確認用 filter (この対応のビルド・テストは実装担当未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/paste_/) | test(/ref_board::prepare_worker::tests::/) | test(/ref_board::board_thread::tests::/)'
+```
+
+関連全体の filter は上記 §14.8 と同じ。Cargo.toml の変更はない。
+実 clipboard の長押し・連打、読取中の切り替え・hide、遅い復号 / store ACK 待ち中の取消は実機確認項目とする。
+この対応では `cargo fmt` と UI glyph 検査が成功。ビルド・テスト・製品起動・コミットは実行していない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

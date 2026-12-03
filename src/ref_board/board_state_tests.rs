@@ -968,6 +968,434 @@ fn saves(effects: &[Effect]) -> bool {
     })
 }
 
+fn read_paste(state: BoardState, id: u64) -> Transition {
+    let origin = state.origin().expect("selected board");
+    cmd(
+        state,
+        Command::ReadClipboard {
+            request: RequestId(id),
+            origin,
+            position: PlacePosition::CursorMonitor(monitor()),
+        },
+    )
+}
+
+fn paste_in_flight(id: u64) -> BoardState {
+    let started = read_paste(ready(), id);
+    assert!(matches!(
+        started.effects.as_slice(),
+        [Effect::ReadClipboard { request, .. }] if *request == RequestId(id)
+    ));
+    assert_eq!(started.state.paste_request(), Some(RequestId(id)));
+    started.state
+}
+
+fn clipboard_releases(effects: &[Effect], id: u64) -> usize {
+    effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::ReleaseClipboard(request) if *request == RequestId(id)))
+        .count()
+}
+
+fn paste_key() -> Command {
+    Command::Key {
+        item: ITEM,
+        key: ItemKey::V,
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    }
+}
+
+#[test]
+fn paste_busy_starts_at_read_and_preserves_copy_and_drop_admission() {
+    let state = ready();
+    let origin = state.origin().unwrap();
+    let collected = cmd(state, paste_key());
+    assert_eq!(collected.effects, [Effect::CollectClipboard(origin)]);
+    assert_eq!(collected.state.paste_request(), None);
+
+    let state = paste_in_flight(1);
+    assert_eq!(state.accepts_external_input(ExternalInputKind::Paste), None);
+    assert_eq!(
+        state.accepts_external_input(ExternalInputKind::Drop),
+        Some(origin)
+    );
+    let copied = cmd(state.clone(), Command::CopyItem(ITEM));
+    assert_eq!(
+        copied.effects,
+        cmd(ready(), Command::CopyItem(ITEM)).effects
+    );
+    assert!(!copied.effects.is_empty());
+    assert_eq!(copied.state.paste_request(), Some(RequestId(1)));
+    for source in [PlaceSource::Drop, PlaceSource::Main] {
+        let placed = cmd(state.clone(), Command::Place(request(2, source)));
+        assert!(matches!(
+            placed.effects.as_slice(),
+            [Effect::PreparePlacement(_)]
+        ));
+        assert_eq!(placed.state.paste_request(), Some(RequestId(1)));
+    }
+}
+
+#[test]
+fn paste_rejected_read_does_not_claim_busy_slot() {
+    for origin in [
+        Origin {
+            workspace: B,
+            ticket: Ticket(1),
+        },
+        Origin {
+            workspace: A,
+            ticket: Ticket(0),
+        },
+    ] {
+        let rejected = cmd(
+            ready(),
+            Command::ReadClipboard {
+                request: RequestId(1),
+                origin,
+                position: PlacePosition::CursorMonitor(monitor()),
+            },
+        );
+        assert_eq!(
+            rejected.effects,
+            [Effect::Notify(Notification::InputRejected)]
+        );
+        assert_eq!(rejected.state.paste_request(), None);
+        assert_eq!(
+            read_paste(rejected.state, 2).state.paste_request(),
+            Some(RequestId(2))
+        );
+    }
+}
+
+#[test]
+fn paste_repeats_are_silent_and_never_queued_by_open_or_closing_menu() {
+    let busy = paste_in_flight(1);
+    let open = cmd(busy.clone(), Command::MenuKey).state;
+    let closing = cmd(open.clone(), Command::MenuKey).state;
+    for state in [busy, open, closing] {
+        for command in [
+            paste_key(),
+            Command::ReadClipboard {
+                request: RequestId(1),
+                origin: state.origin().unwrap(),
+                position: PlacePosition::CursorMonitor(monitor()),
+            },
+            Command::ReadClipboard {
+                request: RequestId(2),
+                origin: state.origin().unwrap(),
+                position: PlacePosition::CursorMonitor(monitor()),
+            },
+        ] {
+            let repeated = cmd(state.clone(), command);
+            assert!(repeated.effects.is_empty());
+            assert_eq!(repeated.state, state);
+            let closed = deliver(repeated.state, Event::MenuClosed(MenuOwner::Hotkey));
+            assert!(closed.effects.is_empty());
+            assert_eq!(closed.state.paste_request(), Some(RequestId(1)));
+        }
+    }
+}
+
+#[test]
+fn paste_terminal_receipts_match_request_and_source_and_release_once() {
+    let placement = AcceptedPlacement {
+        request: request(1, PlaceSource::Paste),
+        workspace: A,
+    };
+    let mut terminals = vec![Event::PasteFinished(RequestId(1))];
+    for result in [
+        AddResult::Added(row(ItemId(11))),
+        AddResult::WorkspaceMissing,
+        AddResult::OverBudget,
+    ] {
+        terminals.push(Event::Added {
+            placement: placement.clone(),
+            result,
+        });
+    }
+    for event in terminals {
+        let finished = paste_in_flight(1).reduce_checked(event.clone());
+        assert_eq!(finished.state.paste_request(), None);
+        assert_eq!(clipboard_releases(&finished.effects, 1), 1);
+        let repeated = finished.state.reduce_checked(event);
+        assert_eq!(clipboard_releases(&repeated.effects, 1), 0);
+        let next = read_paste(repeated.state, 2);
+        assert_eq!(next.state.paste_request(), Some(RequestId(2)));
+        assert!(matches!(
+            next.effects.as_slice(),
+            [Effect::ReadClipboard { .. }]
+        ));
+        let stale = next
+            .state
+            .reduce_checked(Event::PasteFinished(RequestId(1)));
+        assert_eq!(stale.state.paste_request(), Some(RequestId(2)));
+        assert!(stale.effects.is_empty());
+    }
+    let mut unrelated = vec![Event::PasteFinished(RequestId(2))];
+    for (id, source) in [
+        (2, PlaceSource::Paste),
+        (1, PlaceSource::Drop),
+        (1, PlaceSource::Main),
+    ] {
+        for result in [
+            AddResult::Added(row(ItemId(11))),
+            AddResult::WorkspaceMissing,
+            AddResult::OverBudget,
+        ] {
+            unrelated.push(Event::Added {
+                placement: AcceptedPlacement {
+                    request: request(id, source),
+                    workspace: A,
+                },
+                result,
+            });
+        }
+    }
+    for event in unrelated {
+        let reply = paste_in_flight(1).reduce_checked(event);
+        assert_eq!(reply.state.paste_request(), Some(RequestId(1)));
+        assert_eq!(clipboard_releases(&reply.effects, 1), 0);
+    }
+}
+
+#[test]
+fn paste_finished_receipt_bypasses_menu_and_unrelated_board_deletion_keeps_busy() {
+    let deleted = cmd(paste_in_flight(1), Command::DeleteWorkspace(B));
+    assert_eq!(deleted.state.paste_request(), Some(RequestId(1)));
+    assert_eq!(clipboard_releases(&deleted.effects, 1), 0);
+    let open = cmd(deleted.state, Command::MenuKey).state;
+    let stale = open.reduce_checked(Event::PasteFinished(RequestId(2)));
+    assert!(stale.effects.is_empty());
+    assert_eq!(stale.state.paste_request(), Some(RequestId(1)));
+    let finished = stale
+        .state
+        .reduce_checked(Event::PasteFinished(RequestId(1)));
+    assert_eq!(finished.effects, [Effect::ReleaseClipboard(RequestId(1))]);
+    assert_eq!(finished.state.paste_request(), None);
+    assert!(
+        matches!(finished.state.modal(), ModalState::Open { deferred, .. } if deferred.is_empty())
+    );
+    let closed = deliver(finished.state, Event::MenuClosed(MenuOwner::Hotkey));
+    assert!(closed.effects.is_empty());
+    assert_eq!(
+        read_paste(closed.state, 2).state.paste_request(),
+        Some(RequestId(2))
+    );
+}
+
+#[test]
+fn paste_add_finishes_before_menu_defers_window_and_notice_effects() {
+    for result in [
+        AddResult::Added(row(ItemId(11))),
+        AddResult::WorkspaceMissing,
+        AddResult::OverBudget,
+    ] {
+        let open = cmd(paste_in_flight(1), Command::MenuKey).state;
+        let repeated = cmd(open, paste_key());
+        assert!(repeated.effects.is_empty());
+        let added = repeated.state.reduce_checked(Event::Added {
+            placement: AcceptedPlacement {
+                request: request(1, PlaceSource::Paste),
+                workspace: A,
+            },
+            result,
+        });
+        assert_eq!(added.effects, [Effect::ReleaseClipboard(RequestId(1))]);
+        assert_eq!(added.state.paste_request(), None);
+        assert!(
+            matches!(added.state.modal(), ModalState::Open { deferred, .. } if deferred.len() == 1)
+        );
+        let closed = deliver(added.state, Event::MenuClosed(MenuOwner::Hotkey));
+        assert_eq!(clipboard_releases(&closed.effects, 1), 0);
+        assert!(!closed.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::ReadClipboard { .. } | Effect::CollectClipboard(_)
+        )));
+        let next = read_paste(closed.state, 2);
+        assert_eq!(next.state.paste_request(), Some(RequestId(2)));
+    }
+}
+
+#[test]
+fn paste_final_place_requires_busy_identity_and_rechecks_edit_and_origin() {
+    let accepted = cmd(
+        paste_in_flight(1),
+        Command::Place(request(1, PlaceSource::Paste)),
+    );
+    assert!(matches!(
+        accepted.effects.as_slice(),
+        [Effect::PreparePlacement(_)]
+    ));
+    assert_eq!(accepted.state.paste_request(), Some(RequestId(1)));
+
+    for state in [ready(), paste_in_flight(2)] {
+        let busy = state.paste_request();
+        let rejected = cmd(state, Command::Place(request(1, PlaceSource::Paste)));
+        assert_eq!(
+            rejected.effects,
+            [Effect::Notify(Notification::InputRejected)]
+        );
+        assert_eq!(rejected.state.paste_request(), busy);
+    }
+    let busy = paste_in_flight(1);
+    let mut no_origin = request(1, PlaceSource::Paste);
+    no_origin.origin = None;
+    let mut wrong_board = request(1, PlaceSource::Paste);
+    wrong_board.origin.as_mut().unwrap().workspace = B;
+    let mut wrong_ticket = request(1, PlaceSource::Paste);
+    wrong_ticket.origin.as_mut().unwrap().ticket = Ticket(0);
+    for (state, placement) in [
+        (busy.clone(), no_origin),
+        (busy.clone(), wrong_board),
+        (busy.clone(), wrong_ticket),
+        (
+            cmd(busy.clone(), Command::SetMode(OperationMode::ViewOnly)).state,
+            request(1, PlaceSource::Paste),
+        ),
+        (
+            cmd(busy.clone(), Command::BeginMove(drag())).state,
+            request(1, PlaceSource::Paste),
+        ),
+        (
+            cmd(busy, Command::BeginCrop(crop_edit())).state,
+            request(1, PlaceSource::Paste),
+        ),
+    ] {
+        let rejected = cmd(state, Command::Place(placement));
+        assert_eq!(
+            rejected.effects,
+            [
+                Effect::ReleaseClipboard(RequestId(1)),
+                Effect::Notify(Notification::InputRejected)
+            ]
+        );
+        assert_eq!(rejected.state.paste_request(), None);
+        let repeated = rejected
+            .state
+            .reduce_checked(Event::PasteFinished(RequestId(1)));
+        assert!(repeated.effects.is_empty());
+        let reset = cmd(repeated.state, Command::CancelGesture).state;
+        let reset = cmd(reset, Command::SetMode(OperationMode::Movable)).state;
+        assert_eq!(
+            read_paste(reset, 2).state.paste_request(),
+            Some(RequestId(2))
+        );
+    }
+}
+
+#[test]
+fn paste_stale_preparation_is_ignored_before_modal_deferral() {
+    let placement = AcceptedPlacement {
+        request: request(1, PlaceSource::Paste),
+        workspace: A,
+    };
+    let prepared = cmd(
+        paste_in_flight(1),
+        Command::CompletePreparation(placement.clone()),
+    );
+    assert_eq!(
+        prepared.effects,
+        [Effect::StorePreparedPlacement(RequestId(1))]
+    );
+    assert_eq!(prepared.state.paste_request(), Some(RequestId(1)));
+    for state in [ready(), paste_in_flight(2)] {
+        for state in [state.clone(), cmd(state, Command::MenuKey).state] {
+            let stale = cmd(
+                state.clone(),
+                Command::CompletePreparation(placement.clone()),
+            );
+            assert!(stale.effects.is_empty());
+            assert_eq!(stale.state, state);
+            let closed = deliver(stale.state, Event::MenuClosed(MenuOwner::Hotkey));
+            assert!(closed.effects.is_empty());
+        }
+    }
+}
+
+#[test]
+fn paste_cancel_paths_release_once_and_preserve_remaining_admission_gates() {
+    for event in [
+        Event::Command(Command::Switch(B)),
+        Event::Command(Command::Switch(A)),
+        Event::Command(Command::Hide),
+        Event::Command(Command::DeleteWorkspace(A)),
+        Event::Command(Command::Shutdown),
+        Event::ChangesStopped,
+        Event::RenderingFailed(RenderFailure::Unavailable),
+        Event::RenderingFailed(RenderFailure::DeviceLost),
+    ] {
+        let canceled = paste_in_flight(1).reduce_checked(event.clone());
+        assert_eq!(canceled.state.paste_request(), None, "{event:?}");
+        assert_eq!(clipboard_releases(&canceled.effects, 1), 1, "{event:?}");
+        let stale = canceled
+            .state
+            .reduce_checked(Event::PasteFinished(RequestId(1)));
+        assert!(stale.effects.is_empty(), "{event:?}");
+        let stale = cmd(
+            stale.state,
+            Command::CompletePreparation(AcceptedPlacement {
+                request: request(1, PlaceSource::Paste),
+                workspace: A,
+            }),
+        );
+        assert!(stale.effects.is_empty(), "{event:?}");
+        let state = if matches!(stale.state.display(), RuntimeDisplayState::Hidden(_)) {
+            cmd(stale.state, Command::Show).state
+        } else {
+            stale.state
+        };
+        let state = if matches!(
+            state.display(),
+            RuntimeDisplayState::Shown {
+                phase: ShownPhase::Loading(_),
+                ..
+            }
+        ) {
+            loaded(state).state
+        } else {
+            state
+        };
+        let allowed = !matches!(
+            event,
+            Event::Command(Command::Shutdown)
+                | Event::ChangesStopped
+                | Event::RenderingFailed(RenderFailure::Unavailable)
+        );
+        assert_eq!(
+            state
+                .accepts_external_input(ExternalInputKind::Paste)
+                .is_some(),
+            allowed,
+            "{event:?}"
+        );
+        let next = read_paste(state, 2);
+        assert_eq!(
+            next.state.paste_request(),
+            allowed.then_some(RequestId(2)),
+            "{event:?}"
+        );
+        assert_eq!(
+            next.effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::ReadClipboard { .. }))
+                .count(),
+            usize::from(allowed),
+            "{event:?}"
+        );
+        if matches!(event, Event::ChangesStopped) {
+            assert_eq!(next.state.changes(), ChangeState::Stopped);
+        }
+        if matches!(event, Event::Command(Command::Shutdown)) {
+            assert_eq!(next.state.run, RunState::Stopped);
+            assert!(next.effects.is_empty());
+        }
+    }
+}
+
 #[test]
 fn display_switch_hide_and_restore_close_then_load_with_new_tickets() {
     let shown = cmd(hidden(), Command::Show);

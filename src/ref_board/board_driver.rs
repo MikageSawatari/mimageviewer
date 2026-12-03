@@ -498,12 +498,20 @@ impl Driver {
                 let material = { self.engine.borrow_mut().take_material(&placement) };
                 if let Some((material, budget)) = material {
                     self.service.prepare(placement, material, budget);
+                } else if placement.request.source == PlaceSource::Paste {
+                    self.effect_results
+                        .borrow_mut()
+                        .push_back(Event::PasteFinished(placement.request.id));
                 }
             }
             Action::Effect(Effect::StorePreparedPlacement(request)) => {
                 let result = { self.engine.borrow_mut().take_prepared(request) };
                 if let Some(result) = result {
                     prepared(&self.service, result);
+                } else {
+                    self.effect_results
+                        .borrow_mut()
+                        .push_back(Event::PasteFinished(request));
                 }
             }
             Action::Effect(Effect::CancelPreparation) => {
@@ -522,6 +530,9 @@ impl Driver {
             }
             Action::Effect(Effect::OpenMenu(_)) => unreachable!(),
             Action::Effect(Effect::CloseMenu(_)) => self.platform.end_menu(),
+            Action::Effect(Effect::ReleaseClipboard(request)) => {
+                self.service.0.preparation.release_clipboard(request)
+            }
             Action::Effect(Effect::CollectItemMonitors(origin)) => {
                 self.refresh_item_monitors(origin)
             }
@@ -556,6 +567,29 @@ impl Driver {
                 origin,
                 position,
             }) => {
+                if self
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .and_then(BoardState::paste_request)
+                    != Some(request)
+                {
+                    log::debug!("[RefBoard] stale clipboard read skipped: {request:?}");
+                    return;
+                }
+                let service = self.service.clone();
+                if !self
+                    .service
+                    .0
+                    .preparation
+                    .begin_clipboard(request, move |id| service.paste_finished(id))
+                {
+                    self.effect_results
+                        .borrow_mut()
+                        .push_back(Event::PasteFinished(request));
+                    return;
+                }
                 let request = PlaceRequest {
                     id: request,
                     source: PlaceSource::Paste,
@@ -563,16 +597,27 @@ impl Driver {
                     origin: Some(origin),
                 };
                 match self.platform.read_clipboard(&request, self) {
-                    Ok(bytes) => self.place_material(
-                        request,
-                        super::super::prepare_worker::PlacementMaterial::clipboard(
-                            std::sync::Arc::new(bytes),
-                        ),
-                    ),
+                    Ok(bytes) => {
+                        if let Some(material) = self
+                            .service
+                            .0
+                            .preparation
+                            .store_clipboard(request.id, bytes)
+                        {
+                            self.place_material(request, material);
+                        } else {
+                            self.effect_results
+                                .borrow_mut()
+                                .push_back(Event::PasteFinished(request.id));
+                        }
+                    }
                     Err(error) => {
                         log::error!("[RefBoard] read clipboard: {error}");
                         self.service
                             .notify(RefBoardNotification::PreparationFailed(error));
+                        self.effect_results
+                            .borrow_mut()
+                            .push_back(Event::PasteFinished(request.id));
                     }
                 }
             }
@@ -802,6 +847,13 @@ impl Driver {
     }
 
     pub fn cleanup(&self) {
+        self.service.0.preparation.cancel(true);
+        {
+            let mut engine = self.engine.borrow_mut();
+            if let Some(request) = engine.state.as_ref().and_then(BoardState::paste_request) {
+                engine.accept(Input::Event(Event::PasteFinished(request)), &self.service);
+            }
+        }
         self.registrations
             .borrow_mut()
             .clear(&mut **self.registrar.borrow_mut());

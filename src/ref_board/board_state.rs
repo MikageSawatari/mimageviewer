@@ -415,6 +415,8 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
+    /// Terminal receipt for a paste; unrelated/stale request ids are ignored.
+    PasteFinished(RequestId),
     RenderingFailed(RenderFailure),
     /// Runtime facts collected after native creation/display changes. Saved
     /// placement and the restored physical geometry are deliberately untouched.
@@ -478,6 +480,7 @@ pub(crate) enum Notification {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
+    ReleaseClipboard(RequestId),
     ResetRenderer,
     CloseAllItems,
     LoadBoard {
@@ -618,6 +621,13 @@ enum RenderRecovery {
     Disabled,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PasteState {
+    #[default]
+    Idle,
+    InFlight(RequestId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BoardState {
     display: RuntimeDisplayState,
@@ -634,6 +644,7 @@ pub(crate) struct BoardState {
     topmost: std::collections::HashMap<WorkspaceId, bool>,
     capture_serial: u64,
     pointer: Point,
+    paste: PasteState,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -666,6 +677,7 @@ impl BoardState {
             topmost: std::collections::HashMap::new(),
             capture_serial: 0,
             pointer: Point { x: 0.0, y: 0.0 },
+            paste: PasteState::Idle,
         };
         let mut effects = Vec::new();
         match display_restore.resolved() {
@@ -764,7 +776,28 @@ impl BoardState {
         }
     }
 
-    fn next_ticket(&mut self) -> Ticket {
+    pub fn paste_request(&self) -> Option<RequestId> {
+        match self.paste {
+            PasteState::Idle => None,
+            PasteState::InFlight(request) => Some(request),
+        }
+    }
+
+    fn finish_paste(&mut self, request: RequestId, effects: &mut Vec<Effect>) {
+        if self.paste == PasteState::InFlight(request) {
+            self.paste = PasteState::Idle;
+            effects.push(Effect::ReleaseClipboard(request));
+        }
+    }
+
+    fn cancel_paste(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(request) = self.paste_request() {
+            self.finish_paste(request, effects);
+        }
+    }
+
+    fn next_ticket(&mut self, effects: &mut Vec<Effect>) -> Ticket {
+        self.cancel_paste(effects);
         // Exhaustion is impossible in a process lifetime; never recycle tickets.
         self.ticket.0 = self
             .ticket
@@ -840,7 +873,7 @@ impl BoardState {
             return None;
         }
         self.cancel_gesture(effects);
-        let ticket = self.next_ticket();
+        let ticket = self.next_ticket(effects);
         self.display = RuntimeDisplayState::Shown {
             workspace,
             phase: ShownPhase::Loading(ticket),
@@ -852,7 +885,7 @@ impl BoardState {
 
     fn hide(&mut self, effects: &mut Vec<Effect>) {
         self.cancel_gesture(effects);
-        self.next_ticket();
+        self.next_ticket(effects);
         if let CreationState::Placing { intent, .. } = &mut self.creation {
             *intent = DisplayIntent::Hide;
         }
@@ -874,7 +907,37 @@ impl BoardState {
     }
 
     fn handle(&mut self, event: Event, effects: &mut Vec<Effect>) {
+        if let Event::PasteFinished(request) = event {
+            self.finish_paste(request, effects);
+            return;
+        }
         if self.run == RunState::Stopped {
+            return;
+        }
+        if self.paste_request().is_some()
+            && matches!(
+                &event,
+                Event::Command(
+                    Command::Key {
+                        key: ItemKey::V,
+                        modifiers: Modifiers { ctrl: true, .. },
+                        ..
+                    } | Command::ReadClipboard { .. }
+                )
+            )
+        {
+            log::debug!("[RefBoard] paste ignored: another paste is in flight");
+            return;
+        }
+        if let Event::Added { placement, .. } = &event
+            && placement.request.source == PlaceSource::Paste
+        {
+            self.finish_paste(placement.request.id, effects);
+        }
+        if let Event::Command(Command::CompletePreparation(placement)) = &event
+            && placement.request.source == PlaceSource::Paste
+            && self.paste_request() != Some(placement.request.id)
+        {
             return;
         }
         if let Event::MonitorsResolved { origin, monitors } = event {
@@ -903,6 +966,7 @@ impl BoardState {
                 effects.push(Effect::Notify(Notification::RenderingRestarted));
             } else {
                 self.rendering = RenderRecovery::Disabled;
+                self.cancel_paste(effects);
                 self.cancel_gesture(effects);
                 self.shown.clear();
                 effects.extend([
@@ -914,6 +978,7 @@ impl BoardState {
             return;
         }
         if matches!(event, Event::ChangesStopped) {
+            self.cancel_paste(effects);
             if self.changes == ChangeState::Writable {
                 self.changes = ChangeState::Stopped;
                 self.cancel_gesture(effects);
@@ -1003,6 +1068,7 @@ impl BoardState {
             return;
         }
         match event {
+            Event::PasteFinished(_) => unreachable!(),
             Event::MonitorsResolved { .. } => unreachable!(),
             Event::RenderingFailed(_) => unreachable!(),
             Event::ChangesStopped => unreachable!(),
@@ -1379,6 +1445,7 @@ impl BoardState {
                 position,
             } => {
                 if self.accepts_external_input(ExternalInputKind::Paste) == Some(origin) {
+                    self.paste = PasteState::InFlight(request);
                     effects.push(Effect::ReadClipboard {
                         request,
                         origin,
@@ -1438,7 +1505,7 @@ impl BoardState {
                 // immediately, before the store confirmation reaches us.
                 self.workspaces.retain(|workspace| *workspace != ws);
                 if self.display.selected() == Some(ws) {
-                    self.next_ticket();
+                    self.next_ticket(effects);
                     self.display = self
                         .workspaces
                         .first()
@@ -1635,7 +1702,7 @@ impl BoardState {
             }
             Command::Shutdown => {
                 self.cancel_gesture(effects);
-                self.next_ticket();
+                self.next_ticket(effects);
                 self.creation = CreationState::Idle;
                 self.run = RunState::Stopped;
                 self.shown.clear();
@@ -1666,8 +1733,15 @@ impl BoardState {
 
     fn place(&mut self, mut request: PlaceRequest, effects: &mut Vec<Effect>) {
         if request.source != PlaceSource::Main
-            && (request.origin != self.origin() || request.origin.is_none() || !self.can_edit())
+            && (request.origin != self.origin()
+                || request.origin.is_none()
+                || !self.can_edit()
+                || (request.source == PlaceSource::Paste
+                    && self.paste_request() != Some(request.id)))
         {
+            if request.source == PlaceSource::Paste {
+                self.finish_paste(request.id, effects);
+            }
             effects.push(Effect::Notify(Notification::InputRejected));
             return;
         }
@@ -1694,7 +1768,7 @@ impl BoardState {
                     requests.push(request);
                 }
                 CreationState::Idle => {
-                    let ticket = self.next_ticket();
+                    let ticket = self.next_ticket(effects);
                     self.creation = CreationState::Placing {
                         ticket,
                         intent: DisplayIntent::Show,

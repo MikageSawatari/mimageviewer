@@ -90,11 +90,12 @@ impl BoardState {
             None
         }
     }
-    pub fn accepts_external_input(&self, _kind: ExternalInputKind) -> Option<Origin> {
+    pub fn accepts_external_input(&self, kind: ExternalInputKind) -> Option<Origin> {
         if self.run == RunState::Running
             && self.changes == ChangeState::Writable
             && self.can_edit()
             && self.modal == ModalState::None
+            && (kind != ExternalInputKind::Paste || self.paste_request().is_none())
         {
             self.origin()
         } else {

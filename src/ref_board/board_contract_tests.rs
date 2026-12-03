@@ -46,6 +46,7 @@ struct Trace {
     clipboard_reads: Cell<usize>,
     clipboard_contexts: RefCell<Vec<PlaceRequest>>,
     store_raise_requests: Arc<AtomicUsize>,
+    store_add_gate: Arc<std::sync::Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>>,
     failure: RefCell<Option<HostFailure>>,
     effects: RefCell<Vec<Effect>>,
     rows: RefCell<Vec<ItemRow>>,
@@ -339,9 +340,17 @@ impl Fixture {
         };
         let trace = Rc::new(Trace::default());
         let raises = trace.store_raise_requests.clone();
+        let add_gate = trace.store_add_gate.clone();
         let worker = StoreWorker::start_at_observing_requests(path, move |request| {
             if matches!(request, Request::RaiseItem(_)) {
                 raises.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+            if matches!(request, Request::AddItem { .. }) {
+                let gate = { add_gate.lock().unwrap().take() };
+                if let Some((entered, resume)) = gate {
+                    let _ = entered.send(());
+                    let _ = resume.recv();
+                }
             }
         })
         .unwrap();
@@ -723,15 +732,298 @@ struct ExternalPreparation {
     driver: Rc<Driver>,
     delivered: mpsc::Receiver<AcceptedPlacement>,
 }
+
+struct StoreAddGate {
+    entered: mpsc::Receiver<()>,
+    resume: Option<mpsc::Sender<()>>,
+}
+impl StoreAddGate {
+    fn arm(fixture: &Fixture) -> Self {
+        let (entered, wait) = mpsc::channel();
+        let (resume, blocked) = mpsc::channel();
+        assert!(
+            fixture
+                .trace
+                .store_add_gate
+                .lock()
+                .unwrap()
+                .replace((entered, blocked))
+                .is_none()
+        );
+        Self {
+            entered: wait,
+            resume: Some(resume),
+        }
+    }
+    fn wait(&self) {
+        self.entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}
+impl Drop for StoreAddGate {
+    fn drop(&mut self) {
+        if let Some(resume) = self.resume.take() {
+            let _ = resume.send(());
+        }
+    }
+}
+
+fn paste_key(fixture: &Fixture) {
+    fixture.command(Command::Key {
+        item: fixture.item,
+        key: ItemKey::V,
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: false,
+        },
+    });
+}
+fn paste_request(fixture: &Fixture) -> Option<RequestId> {
+    fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .paste_request()
+}
+fn clipboard_held_bytes(bytes: &crate::clipboard_capture::data::RawClipboardData) -> usize {
+    [
+        &bytes.png,
+        &bytes.dib_v5,
+        &bytes.dib,
+        &bytes.html,
+        &bytes.uri_w,
+        &bytes.chromium_source,
+    ]
+    .into_iter()
+    .filter_map(Option::as_ref)
+    .map(Vec::len)
+    .sum()
+}
+
+#[test]
+fn paste_single_flight_bounds_real_worker_material_and_bytes_while_store_ack_is_withheld() {
+    let fixture = Fixture::new();
+    let preparation = ExternalPreparation::install(&fixture);
+    let gate = StoreAddGate::arm(&fixture);
+    *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| {
+        let mut raw = clipboard_dib();
+        let dib = raw.dib.as_mut().unwrap();
+        dib[4..8].copy_from_slice(&512_i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&512_i32.to_le_bytes());
+        dib.resize(40 + 512 * 512 * 4, 255);
+        Ok(raw)
+    }));
+    fixture.driver.service.drain_notifications();
+    paste_key(&fixture);
+    let accepted = preparation
+        .delivered
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    fixture.driver.drive();
+    gate.wait();
+    let (id, bytes) = fixture
+        .driver
+        .service
+        .0
+        .preparation
+        .clipboard_bytes_for_test()
+        .unwrap();
+    assert_eq!(id, accepted.request.id);
+    assert_eq!(
+        bytes.weak_count(),
+        2,
+        "one ACK-blocked worker material and this test's observer"
+    );
+    assert_eq!(
+        bytes.strong_count(),
+        1,
+        "only the single resource owns clipboard bytes; ACK-blocked jobs are weak"
+    );
+    assert_eq!(
+        clipboard_held_bytes(&bytes.upgrade().unwrap()),
+        40 + 512 * 512 * 4
+    );
+    for _ in 0..100 {
+        paste_key(&fixture);
+    }
+    let trace = fixture.trace.clone();
+    let item = fixture.item;
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |_, driver| {
+        for _ in 0..20 {
+            driver.dispatch_event(Event::Command(Command::Key {
+                item,
+                key: ItemKey::V,
+                modifiers: Modifiers {
+                    ctrl: true,
+                    shift: false,
+                },
+            }));
+        }
+        assert!(
+            matches!(driver.engine.borrow().state.as_ref().unwrap().modal(), ModalState::Open { deferred, .. } if deferred.is_empty())
+        );
+        assert_eq!(trace.clipboard_reads.get(), 1);
+        0
+    }));
+    fixture.command(Command::MenuKey);
+    assert_eq!(fixture.trace.clipboard_reads.get(), 1);
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .paste_request(),
+        Some(id)
+    );
+    assert_eq!(bytes.strong_count(), 1);
+    assert_eq!(
+        bytes.weak_count(),
+        2,
+        "repeats must not enqueue more materials"
+    );
+    assert!(preparation.delivered.try_recv().is_err());
+    assert!(
+        fixture.driver.service.drain_notifications().is_empty(),
+        "ignored repeats must not produce notices"
+    );
+    drop(gate);
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .paste_request(),
+        None
+    );
+    assert!(bytes.upgrade().is_none());
+    *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+    paste_key(&fixture);
+    preparation.wait(&fixture);
+    assert_eq!(fixture.trace.clipboard_reads.get(), 2);
+}
+
+#[test]
+fn paste_cancellation_releases_old_bytes_under_ack_and_stale_completions_do_not_clear_new_id() {
+    let fixture = Fixture::new();
+    let preparation = ExternalPreparation::install(&fixture);
+    let first_gate = StoreAddGate::arm(&fixture);
+    *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+    paste_key(&fixture);
+    let first = preparation
+        .delivered
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    fixture.driver.drive();
+    first_gate.wait();
+    let (_, first_bytes) = fixture
+        .driver
+        .service
+        .0
+        .preparation
+        .clipboard_bytes_for_test()
+        .unwrap();
+    fixture.driver.service.0.preparation.cancel(false);
+    fixture.driver.drive();
+    assert!(first_bytes.upgrade().is_none());
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .paste_request(),
+        None
+    );
+    *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+    paste_key(&fixture);
+    let (second, second_bytes) = fixture
+        .driver
+        .service
+        .0
+        .preparation
+        .clipboard_bytes_for_test()
+        .unwrap();
+    assert_ne!(second, first.request.id);
+    fixture
+        .driver
+        .dispatch_event(Event::PasteFinished(first.request.id));
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .paste_request(),
+        Some(second)
+    );
+    assert_eq!(second_bytes.strong_count(), 1);
+    let second_gate = StoreAddGate::arm(&fixture);
+    drop(first_gate);
+    let prepared = preparation
+        .delivered
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(prepared.request.id, second);
+    fixture.driver.drive();
+    second_gate.wait();
+    // The first request's REAL Added reply has now been processed. It must not
+    // clear either the second logical request or its resource owner.
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .paste_request(),
+        Some(second)
+    );
+    assert_eq!(second_bytes.strong_count(), 1);
+    drop(second_gate);
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .paste_request(),
+        None
+    );
+    assert!(second_bytes.upgrade().is_none());
+}
 impl ExternalPreparation {
     fn install(fixture: &Fixture) -> Self {
+        Self::with_first_budget(fixture, None)
+    }
+    fn with_first_budget(fixture: &Fixture, first_budget: Option<u64>) -> Self {
         let service = fixture.driver.service.clone();
         let (send, delivered) = mpsc::channel();
         let callback = service.clone();
+        let first_budget = std::sync::Mutex::new(first_budget);
         let worker = crate::ref_board::prepare_worker::PrepareWorker::start(
             service.0.preparation.clone(),
             None,
-            move |result| {
+            move |mut result| {
+                if let Some(budget) = first_budget.lock().unwrap().take() {
+                    result.budget_bytes = budget;
+                }
                 let token = result.token.clone();
                 let _ = token.with_current(|| {
                     let placement = result.placement.clone();
@@ -874,6 +1166,13 @@ fn paste_pumped_switch_precedes_final_place_and_rejects_the_old_real_clipboard_m
         0
     );
     assert_eq!(fixture.trace.clipboard_reads.get(), 1);
+    assert_eq!(paste_request(&fixture), None);
+    fixture.command(Command::Switch(fixture.workspace));
+    fixture.settle();
+    *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+    paste_key(&fixture);
+    preparation.wait(&fixture);
+    assert_eq!(fixture.trace.clipboard_reads.get(), 2);
 }
 
 #[test]
@@ -897,6 +1196,7 @@ fn paste_is_gated_before_read_and_one_shot_errors_notify_once() {
     }
     for error in ["OpenClipboard: busy", "クリップボードに画像がありません"] {
         let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
         fixture.driver.service.drain_notifications();
         *fixture.trace.clipboard.borrow_mut() = Some(Box::new(move |_| Err(error.into())));
         fixture.command(Command::Key {
@@ -918,6 +1218,280 @@ fn paste_is_gated_before_read_and_one_shot_errors_notify_once() {
                 .count(),
             1
         );
+        assert_eq!(paste_request(&fixture), None);
+        assert!(
+            fixture
+                .driver
+                .service
+                .0
+                .preparation
+                .clipboard_bytes_for_test()
+                .is_none()
+        );
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        paste_key(&fixture);
+        preparation.wait(&fixture);
+        assert_eq!(fixture.trace.clipboard_reads.get(), 2);
+        assert_eq!(paste_request(&fixture), None);
+    }
+}
+
+#[test]
+fn paste_real_decode_failure_releases_request_and_bytes_and_accepts_next_read() {
+    for raw in [
+        crate::clipboard_capture::data::RawClipboardData::default(),
+        crate::clipboard_capture::data::RawClipboardData {
+            dib: Some(vec![1, 2, 3]),
+            ..Default::default()
+        },
+    ] {
+        let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
+        fixture.driver.service.drain_notifications();
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(move |_| Ok(raw)));
+        paste_key(&fixture);
+        let (_, bytes) = fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .unwrap();
+        preparation.wait(&fixture);
+        assert_eq!(paste_request(&fixture), None);
+        assert!(bytes.upgrade().is_none());
+        assert_eq!(fixture.trace.windows.borrow().len(), 1);
+        assert_eq!(
+            fixture
+                .driver
+                .service
+                .drain_notifications()
+                .iter()
+                .filter(|notice| matches!(notice, RefBoardNotification::PreparationFailed(_)))
+                .count(),
+            1
+        );
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        paste_key(&fixture);
+        preparation.wait(&fixture);
+        assert_eq!(fixture.trace.clipboard_reads.get(), 2);
+        assert_eq!(paste_request(&fixture), None);
+    }
+}
+
+#[test]
+fn paste_final_place_rejection_after_pumped_crop_or_mode_releases_slot_for_next_read() {
+    for crop in [false, true] {
+        let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
+        let item = fixture.item;
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(move |driver| {
+            driver.dispatch_event(Event::Command(if crop {
+                Command::StartCrop(item)
+            } else {
+                Command::SetMode(OperationMode::ViewOnly)
+            }));
+            Ok(clipboard_dib())
+        }));
+        paste_key(&fixture);
+        assert_eq!(paste_request(&fixture), None);
+        assert!(
+            fixture
+                .driver
+                .service
+                .0
+                .preparation
+                .clipboard_bytes_for_test()
+                .is_none()
+        );
+        assert!(preparation.delivered.try_recv().is_err());
+        fixture.command(Command::CancelGesture);
+        fixture.command(Command::SetMode(OperationMode::Movable));
+        fixture.settle();
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        paste_key(&fixture);
+        preparation.wait(&fixture);
+        assert_eq!(fixture.trace.clipboard_reads.get(), 2);
+        assert_eq!(paste_request(&fixture), None);
+    }
+}
+
+#[test]
+fn paste_real_store_budget_rejection_and_invalid_placement_finish_and_allow_next_read() {
+    for budget_rejection in [false, true] {
+        let fixture = Fixture::new();
+        let preparation =
+            ExternalPreparation::with_first_budget(&fixture, budget_rejection.then_some(0));
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        let origin = fixture
+            .driver
+            .accepts_external_input(ExternalInputKind::Paste)
+            .unwrap();
+        let monitor = if budget_rejection {
+            secondary()
+        } else {
+            Monitor {
+                work_rect: [0, 0, 0, 0],
+                ..secondary()
+            }
+        };
+        fixture.command(Command::ReadClipboard {
+            request: fixture.driver.service.next_request_id(),
+            origin,
+            position: PlacePosition::CursorMonitor(monitor),
+        });
+        let (_, bytes) = fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .unwrap();
+        preparation.wait(&fixture);
+        assert_eq!(paste_request(&fixture), None);
+        assert!(bytes.upgrade().is_none());
+        assert_eq!(fixture.trace.windows.borrow().len(), 1);
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        paste_key(&fixture);
+        preparation.wait(&fixture);
+        assert_eq!(fixture.trace.clipboard_reads.get(), 2);
+        assert_eq!(paste_request(&fixture), None);
+        assert_eq!(fixture.trace.windows.borrow().len(), 2);
+    }
+}
+
+#[test]
+fn paste_store_failure_finishes_the_matching_request_before_or_without_change_stop() {
+    for error in [
+        WorkerError::Store(StoreError::Image("injected".into())),
+        WorkerError::ChangesStopped,
+    ] {
+        let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
+        let gate = StoreAddGate::arm(&fixture);
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        paste_key(&fixture);
+        let placement = preparation
+            .delivered
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        fixture.driver.drive();
+        gate.wait();
+        let (_, bytes) = fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .unwrap();
+        let stopped = matches!(&error, WorkerError::ChangesStopped);
+        fixture
+            .driver
+            .accept(Input::Store(StoreReply::Added(placement), Err(error)));
+        fixture.driver.drive();
+        assert_eq!(paste_request(&fixture), None);
+        assert!(bytes.upgrade().is_none());
+        drop(gate);
+        fixture.settle();
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        paste_key(&fixture);
+        if stopped {
+            assert_eq!(fixture.trace.clipboard_reads.get(), 1);
+        } else {
+            preparation.wait(&fixture);
+            assert_eq!(fixture.trace.clipboard_reads.get(), 2);
+        }
+        assert_eq!(paste_request(&fixture), None);
+    }
+}
+
+#[test]
+fn paste_lifecycle_cancellation_releases_bytes_before_store_ack_and_keeps_other_gates() {
+    // The store has already adopted AddItem. Cancelling the board does not undo
+    // that write, but must end the paste and free its original clipboard bytes.
+    for exit in 0..10 {
+        let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
+        let gate = StoreAddGate::arm(&fixture);
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+        paste_key(&fixture);
+        preparation
+            .delivered
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        fixture.driver.drive();
+        gate.wait();
+        let (id, bytes) = fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .unwrap();
+        match exit {
+            0 => fixture.command(Command::Hide),
+            1 => fixture.command(Command::Switch(fixture.other)),
+            2 => fixture.command(Command::Switch(fixture.workspace)),
+            3 => fixture.driver.dispatch_event(Event::ChangesStopped),
+            4 => fixture.command(Command::Shutdown),
+            5 => fixture
+                .driver
+                .dispatch_event(Event::RenderingFailed(RenderFailure::Unavailable)),
+            6 => fixture
+                .driver
+                .dispatch_event(Event::RenderingFailed(RenderFailure::DeviceLost)),
+            7 => {
+                fixture.driver.service.0.preparation.cancel(false);
+                fixture.driver.drive();
+            }
+            8 => fixture.driver.cleanup(),
+            _ => fixture.command(Command::DeleteWorkspace(fixture.workspace)),
+        }
+        assert_eq!(paste_request(&fixture), None, "exit {exit}");
+        assert!(bytes.upgrade().is_none(), "exit {exit}");
+        assert!(
+            fixture
+                .driver
+                .service
+                .0
+                .preparation
+                .clipboard_bytes_for_test()
+                .is_none()
+        );
+        drop(gate);
+        fixture.settle();
+        let reads = fixture.trace.clipboard_reads.get();
+        // Stop/close/unavailable are permanent gates, not a busy paste. Cleanup
+        // retires its resource owner; a subsequent attempted read also finishes.
+        if matches!(exit, 3 | 4 | 5 | 8) {
+            paste_key(&fixture);
+            assert_eq!(paste_request(&fixture), None);
+            assert_eq!(fixture.trace.clipboard_reads.get(), reads);
+        } else {
+            if exit == 9 {
+                // The remaining board has no items; ReadClipboard is the
+                // reducer intent independently of an item's native key route.
+                fixture.command(Command::Show);
+            } else {
+                fixture.command(Command::Switch(fixture.workspace));
+            }
+            fixture.settle();
+            let origin = fixture
+                .driver
+                .accepts_external_input(ExternalInputKind::Paste)
+                .unwrap();
+            *fixture.trace.clipboard.borrow_mut() = Some(Box::new(|_| Ok(clipboard_dib())));
+            fixture.command(Command::ReadClipboard {
+                request: fixture.driver.service.next_request_id(),
+                origin,
+                position: PlacePosition::CursorMonitor(secondary()),
+            });
+            // A stale terminal receipt never releases this newer resource.
+            fixture.driver.dispatch_event(Event::PasteFinished(id));
+            preparation.wait(&fixture);
+            assert_eq!(fixture.trace.clipboard_reads.get(), reads + 1);
+            assert_eq!(paste_request(&fixture), None);
+        }
     }
 }
 

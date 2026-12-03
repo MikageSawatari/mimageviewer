@@ -52,6 +52,25 @@ pub(crate) fn mouse_modifiers(wparam: usize) -> Modifiers {
 }
 
 impl InputState {
+    /// Native Ctrl+V is a discrete paste request. Consume Windows key repeats
+    /// without producing another command or notice; other input keeps its
+    /// existing repeat behavior.
+    pub(crate) fn commands_with_lparam(
+        &mut self,
+        item: ItemId,
+        message: Message,
+        lparam: isize,
+    ) -> Option<Vec<Command>> {
+        if message.id == KEY_DOWN
+            && message.wparam == 0x56
+            && message.modifiers.ctrl
+            && lparam & (1_isize << 30) != 0
+        {
+            return Some(Vec::new());
+        }
+        self.commands(item, message)
+    }
+
     /// None leaves unrelated native messages to DefWindowProc. Some(empty)
     /// consumes a high-resolution wheel packet until a whole notch is present.
     pub(crate) fn commands(&mut self, item: ItemId, message: Message) -> Option<Vec<Command>> {
@@ -235,6 +254,68 @@ mod tests {
         for vk in [0x56, 0xe5, 0x41] {
             assert_eq!(state.commands(item, message(KEY_DOWN, vk)), None);
         }
+    }
+
+    #[test]
+    fn paste_native_repeat_is_consumed_without_a_command() {
+        let item = ItemId(1);
+        let mut state = InputState::default();
+        for shift in [false, true] {
+            let mut input = message(KEY_DOWN, 0x56);
+            input.modifiers = Modifiers { ctrl: true, shift };
+            // The low word is the repeat count; bit 30 identifies a key that
+            // was already down before this message.
+            assert_eq!(
+                state.commands_with_lparam(item, input, 1),
+                Some(vec![Command::Key {
+                    item,
+                    key: ItemKey::V,
+                    modifiers: input.modifiers,
+                }])
+            );
+            for lparam in [(1_isize << 30) | 1, (1_isize << 30) | 4] {
+                assert_eq!(
+                    state.commands_with_lparam(item, input, lparam),
+                    Some(vec![])
+                );
+            }
+            // A fresh physical press remains available after the repeat.
+            assert_eq!(
+                state.commands_with_lparam(item, input, 1),
+                state.commands(item, input)
+            );
+        }
+    }
+
+    #[test]
+    fn paste_native_repeat_filter_preserves_other_keys_and_messages() {
+        let item = ItemId(1);
+        let mut state = InputState::default();
+        for ctrl in [false, true] {
+            for vk in [
+                0x25, 0x26, 0x27, 0x28, 0x31, 0x32, 0x33, 0x34, 0x43, 0x2e, 0x0d, 0x1b, 0xe5, 0x41,
+            ] {
+                let mut input = message(KEY_DOWN, vk);
+                input.modifiers.ctrl = ctrl;
+                assert_eq!(
+                    state.commands_with_lparam(item, input, (1_isize << 30) | 1),
+                    state.commands(item, input)
+                );
+            }
+        }
+        // V without Ctrl remains an OS/IME input, including its repeats.
+        for lparam in [1, (1_isize << 30) | 1] {
+            assert_eq!(
+                state.commands_with_lparam(item, message(KEY_DOWN, 0x56), lparam),
+                None
+            );
+        }
+        let mut input = message(RIGHT_UP, 0x56);
+        input.modifiers.ctrl = true;
+        assert_eq!(
+            state.commands_with_lparam(item, input, 1_isize << 30),
+            state.commands(item, input)
+        );
     }
 
     fn wheel(delta: i16, ctrl: bool) -> Message {

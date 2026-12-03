@@ -2,21 +2,22 @@
 //! bounds raster handoff to one.
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
 use std::thread::{self, JoinHandle};
 
-use super::board_state::AcceptedPlacement;
+use super::board_state::{AcceptedPlacement, RequestId};
+use crate::clipboard_capture::data::RawClipboardData;
 use crate::materializer::{EditRenderer, MaterializePageEdits, MaterializeSource};
 
-/// Owned inputs only: file and clipboard decoding belong to this worker.
+/// Clipboard jobs borrow the control's resource; queued jobs never retain bytes.
 #[derive(Clone)]
 pub(crate) enum PlacementMaterial {
     Edited(EditedPlacementMaterial),
     File(PathBuf),
-    Clipboard(Arc<crate::clipboard_capture::data::RawClipboardData>),
+    Clipboard(Weak<RawClipboardData>),
 }
 
 /// Captured by App without database reads. MergedSpread carries both pages and
@@ -35,8 +36,15 @@ impl PlacementMaterial {
         Self::File(path)
     }
 
-    pub fn clipboard(bytes: Arc<crate::clipboard_capture::data::RawClipboardData>) -> Self {
-        Self::Clipboard(bytes)
+    pub fn clipboard(bytes: &Arc<RawClipboardData>) -> Self {
+        Self::Clipboard(Arc::downgrade(bytes))
+    }
+
+    fn resource_alive(&self) -> bool {
+        match self {
+            Self::Clipboard(bytes) => bytes.strong_count() != 0,
+            Self::Edited(_) | Self::File(_) => true,
+        }
     }
 
     pub fn source_label(&self) -> String {
@@ -74,6 +82,18 @@ struct Epoch {
     generation: u64,
     cancel: Arc<AtomicBool>,
     retired: bool,
+    clipboard: Option<PasteResource>,
+}
+
+struct PasteResource {
+    id: RequestId,
+    payload: PastePayload,
+    on_invalidated: Box<dyn FnOnce(RequestId) + Send>,
+}
+
+enum PastePayload {
+    Reading,
+    Bytes(Arc<RawClipboardData>),
 }
 
 #[derive(Clone)]
@@ -85,6 +105,7 @@ impl Default for PreparationControl {
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             retired: false,
+            clipboard: None,
         })))
     }
 }
@@ -97,6 +118,70 @@ pub(super) struct PreparationToken {
 }
 
 impl PreparationControl {
+    /// The reducer has already admitted this request. This owns its resources,
+    /// not a second admission decision. Invalidation only queues its terminal event.
+    pub fn begin_clipboard(
+        &self,
+        id: RequestId,
+        on_invalidated: impl FnOnce(RequestId) + Send + 'static,
+    ) -> bool {
+        let mut epoch = self.0.lock().unwrap();
+        if epoch.retired {
+            return false;
+        }
+        assert!(epoch.clipboard.is_none(), "clipboard request already owned");
+        epoch.clipboard = Some(PasteResource {
+            id,
+            payload: PastePayload::Reading,
+            on_invalidated: Box::new(on_invalidated),
+        });
+        true
+    }
+
+    pub fn store_clipboard(
+        &self,
+        id: RequestId,
+        bytes: RawClipboardData,
+    ) -> Option<PlacementMaterial> {
+        let mut epoch = self.0.lock().unwrap();
+        let resource = epoch.clipboard.as_mut()?;
+        if resource.id != id || !matches!(&resource.payload, PastePayload::Reading) {
+            return None;
+        }
+        let bytes = Arc::new(bytes);
+        let material = PlacementMaterial::clipboard(&bytes);
+        resource.payload = PastePayload::Bytes(bytes);
+        Some(material)
+    }
+
+    /// A terminal reducer event has already finished this request. Stale
+    /// completions must not release a newer request's bytes or notify again.
+    pub fn release_clipboard(&self, id: RequestId) {
+        let resource = {
+            let mut epoch = self.0.lock().unwrap();
+            if epoch
+                .clipboard
+                .as_ref()
+                .is_some_and(|resource| resource.id == id)
+            {
+                epoch.clipboard.take()
+            } else {
+                None
+            }
+        };
+        drop(resource);
+    }
+
+    #[cfg(test)]
+    pub(super) fn clipboard_bytes_for_test(&self) -> Option<(RequestId, Weak<RawClipboardData>)> {
+        let epoch = self.0.lock().unwrap();
+        let resource = epoch.clipboard.as_ref()?;
+        match &resource.payload {
+            PastePayload::Reading => None,
+            PastePayload::Bytes(bytes) => Some((resource.id, Arc::downgrade(bytes))),
+        }
+    }
+
     fn token(&self) -> PreparationToken {
         let epoch = self.0.lock().unwrap();
         PreparationToken {
@@ -107,14 +192,29 @@ impl PreparationControl {
     }
 
     pub fn cancel(&self, retire: bool) {
-        let mut epoch = self.0.lock().unwrap();
-        epoch.cancel.store(true, Ordering::Release);
-        epoch.generation = epoch
-            .generation
-            .checked_add(1)
-            .expect("preparation generation exhausted");
-        epoch.cancel = Arc::new(AtomicBool::new(retire || epoch.retired));
-        epoch.retired |= retire;
+        let resource = {
+            let mut epoch = self.0.lock().unwrap();
+            epoch.cancel.store(true, Ordering::Release);
+            epoch.generation = epoch
+                .generation
+                .checked_add(1)
+                .expect("preparation generation exhausted");
+            epoch.cancel = Arc::new(AtomicBool::new(retire || epoch.retired));
+            epoch.retired |= retire;
+            epoch.clipboard.take()
+        };
+        if let Some(PasteResource {
+            id,
+            payload,
+            on_invalidated,
+        }) = resource
+        {
+            // Release even while the FIFO is blocked on an older store ACK.
+            // The callback may enqueue/re-enter control, so neither it nor byte
+            // destruction belongs under the epoch lock.
+            drop(payload);
+            on_invalidated(id);
+        }
     }
 }
 
@@ -261,7 +361,10 @@ fn material_renderer(raw: Option<crate::raw::RawDecodeContext>, mut file: FileDe
                 file(path, raw.as_ref(), token)
             }
             PlacementMaterial::Clipboard(bytes) => {
-                crate::clipboard_capture::data::decode_image_rgba(bytes)
+                let bytes = bytes
+                    .upgrade()
+                    .ok_or_else(|| "付箋の取り込みを取り消しました".to_owned())?;
+                crate::clipboard_capture::data::decode_image_rgba(&bytes)
             }
             PlacementMaterial::Edited(material) => {
                 let pixels = renderer.render(
@@ -338,14 +441,14 @@ impl PrepareWorker {
                             continue;
                         }
                     };
-                    if job.token.ensure_current().is_err() {
+                    if job.token.ensure_current().is_err() || !job.material.resource_alive() {
                         continue;
                     }
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         render(&job.material, &job.token)
                     }))
                     .unwrap_or_else(|_| Err("付箋の画像の準備に失敗しました".into()));
-                    if job.token.ensure_current().is_err() {
+                    if job.token.ensure_current().is_err() || !job.material.resource_alive() {
                         continue;
                     }
                     let (acknowledge, ack) = mpsc::channel();
@@ -374,15 +477,18 @@ impl PrepareWorker {
         placement: AcceptedPlacement,
         material: PlacementMaterial,
         budget_bytes: u64,
-    ) {
+    ) -> bool {
         if let Some(sender) = &self.sender {
-            let _ = sender.send(Job::Prepare(PrepareJob {
-                placement,
-                material,
-                budget_bytes,
-                token: self.control.token(),
-            }));
+            return sender
+                .send(Job::Prepare(PrepareJob {
+                    placement,
+                    material,
+                    budget_bytes,
+                    token: self.control.token(),
+                }))
+                .is_ok();
         }
+        false
     }
 
     /// Resolve filesystem and image support facts on the preparation FIFO.
@@ -454,7 +560,7 @@ mod tests {
         }
     }
 
-    fn clipboard_material() -> PlacementMaterial {
+    fn clipboard_bytes() -> Arc<RawClipboardData> {
         let mut dib = vec![0; 44];
         dib[0..4].copy_from_slice(&40u32.to_le_bytes());
         dib[4..8].copy_from_slice(&1i32.to_le_bytes());
@@ -462,10 +568,179 @@ mod tests {
         dib[12..14].copy_from_slice(&1u16.to_le_bytes());
         dib[14..16].copy_from_slice(&32u16.to_le_bytes());
         dib[40..44].copy_from_slice(&[30, 20, 10, 128]);
-        PlacementMaterial::clipboard(Arc::new(crate::clipboard_capture::data::RawClipboardData {
+        Arc::new(RawClipboardData {
             dib: Some(dib),
             ..Default::default()
-        }))
+        })
+    }
+
+    #[test]
+    fn clipboard_resource_release_is_request_scoped_and_does_not_notify() {
+        let control = PreparationControl::default();
+        let (invalidated, events) = mpsc::channel();
+        assert!(control.begin_clipboard(RequestId(1), move |id| {
+            invalidated.send(id).unwrap();
+        }));
+        let material = control
+            .store_clipboard(RequestId(1), RawClipboardData::default())
+            .unwrap();
+        let PlacementMaterial::Clipboard(bytes) = &material else {
+            panic!("clipboard material expected");
+        };
+        assert_eq!(bytes.strong_count(), 1);
+        let cloned_job_material = material.clone();
+        assert_eq!(bytes.strong_count(), 1);
+        control.release_clipboard(RequestId(2));
+        assert!(material.resource_alive());
+        assert!(
+            control
+                .store_clipboard(RequestId(1), RawClipboardData::default())
+                .is_none()
+        );
+        control.release_clipboard(RequestId(1));
+        assert!(bytes.upgrade().is_none());
+        assert!(!cloned_job_material.resource_alive());
+        control.cancel(false);
+        assert!(events.try_recv().is_err());
+
+        assert!(control.begin_clipboard(RequestId(2), |_| {}));
+        assert!(
+            control
+                .store_clipboard(RequestId(1), RawClipboardData::default())
+                .is_none()
+        );
+        let next = control
+            .store_clipboard(RequestId(2), RawClipboardData::default())
+            .unwrap();
+        control.release_clipboard(RequestId(1));
+        assert!(next.resource_alive());
+        control.release_clipboard(RequestId(2));
+        assert!(!next.resource_alive());
+    }
+
+    #[test]
+    fn clipboard_invalidation_notifies_once_outside_lock_and_retire_blocks_begin() {
+        let control = PreparationControl::default();
+        let callback_control = control.clone();
+        let (invalidated, events) = mpsc::channel();
+        let second_invalidated = invalidated.clone();
+        assert!(control.begin_clipboard(RequestId(1), move |id| {
+            // A callback may acquire the control again: it never runs while
+            // cancellation holds the epoch lock, even during clipboard read.
+            assert!(callback_control.begin_clipboard(RequestId(2), move |id| {
+                second_invalidated.send(id).unwrap();
+            }));
+            invalidated.send(id).unwrap();
+        }));
+        control.cancel(false);
+        assert_eq!(events.try_recv().unwrap(), RequestId(1));
+        control.release_clipboard(RequestId(1));
+        control.cancel(true);
+        assert_eq!(events.try_recv().unwrap(), RequestId(2));
+        control.cancel(true);
+        assert!(events.try_recv().is_err());
+        assert!(!control.begin_clipboard(RequestId(3), |_| {
+            panic!("retired control cannot adopt a resource");
+        }));
+        assert!(
+            control
+                .store_clipboard(RequestId(2), RawClipboardData::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn queued_clipboard_bytes_are_released_before_blocked_store_ack() {
+        let control = PreparationControl::default();
+        let (prepared, results) = mpsc::channel();
+        let (invalidated, events) = mpsc::channel();
+        let mut worker = PrepareWorker::start_with(
+            control.clone(),
+            Box::new(|material, _| {
+                assert!(!matches!(material, PlacementMaterial::Clipboard(_)));
+                Ok(image::RgbaImage::new(1, 1))
+            }),
+            move |value| prepared.send(value).unwrap(),
+        )
+        .unwrap();
+        worker.send(placement(1), material(), 4);
+        let outstanding = results.recv_timeout(Duration::from_secs(10)).unwrap();
+        for id in 2..6 {
+            let invalidated = invalidated.clone();
+            assert!(control.begin_clipboard(RequestId(id), move |id| {
+                invalidated.send(id).unwrap();
+            }));
+            let material = control
+                .store_clipboard(RequestId(id), RawClipboardData::default())
+                .unwrap();
+            let PlacementMaterial::Clipboard(bytes) = &material else {
+                panic!("clipboard material expected");
+            };
+            let bytes = bytes.clone();
+            assert_eq!(bytes.strong_count(), 1);
+            worker.send(placement(id), material, 4);
+            assert_eq!(bytes.strong_count(), 1);
+            control.cancel(false);
+            assert_eq!(events.try_recv().unwrap(), RequestId(id));
+            assert!(bytes.upgrade().is_none());
+        }
+        assert!(results.try_recv().is_err());
+        worker.send(placement(6), material(), 4);
+        drop(outstanding);
+        let current = results.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(current.placement.request.id, RequestId(6));
+        drop(current);
+        worker.shutdown_and_join();
+        assert!(events.try_recv().is_err());
+        assert!(results.try_recv().is_err());
+    }
+
+    #[test]
+    fn released_clipboard_jobs_are_silent_before_and_after_render() {
+        let control = PreparationControl::default();
+        let render_control = control.clone();
+        let (prepared, results) = mpsc::channel();
+        let mut worker = PrepareWorker::start_with(
+            control.clone(),
+            Box::new(move |material, _| {
+                if let PlacementMaterial::Clipboard(bytes) = material {
+                    let active_decode = bytes.upgrade().unwrap();
+                    // A running decoder may retain its one old Arc, but its
+                    // result becomes silent once resource ownership ends.
+                    render_control.release_clipboard(RequestId(3));
+                    assert!(bytes.upgrade().is_some());
+                    drop(active_decode);
+                    assert!(bytes.upgrade().is_none());
+                }
+                Ok(image::RgbaImage::new(1, 1))
+            }),
+            move |value| prepared.send(value).unwrap(),
+        )
+        .unwrap();
+        worker.send(placement(1), material(), 4);
+        let outstanding = results.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(control.begin_clipboard(RequestId(2), |_| {
+            panic!("explicit release is already terminal");
+        }));
+        let queued = control
+            .store_clipboard(RequestId(2), RawClipboardData::default())
+            .unwrap();
+        worker.send(placement(2), queued, 4);
+        control.release_clipboard(RequestId(2));
+        assert!(control.begin_clipboard(RequestId(3), |_| {
+            panic!("explicit release is already terminal");
+        }));
+        let active = control
+            .store_clipboard(RequestId(3), RawClipboardData::default())
+            .unwrap();
+        worker.send(placement(3), active, 4);
+        worker.send(placement(4), material(), 4);
+        drop(outstanding);
+        let current = results.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(current.placement.request.id, RequestId(4));
+        drop(current);
+        worker.shutdown_and_join();
+        assert!(results.try_recv().is_err());
     }
 
     #[test]
@@ -494,8 +769,13 @@ mod tests {
                 tx.send(result).unwrap()
             })
             .unwrap();
+        let clipboard_bytes = clipboard_bytes();
         worker.send(placement(1), PlacementMaterial::file("first.PNG".into()), 4);
-        worker.send(placement(2), clipboard_material(), 4);
+        worker.send(
+            placement(2),
+            PlacementMaterial::clipboard(&clipboard_bytes),
+            4,
+        );
         worker.send(placement(3), PlacementMaterial::file("bad.png".into()), 4);
         worker.send(placement(4), PlacementMaterial::file("last.png".into()), 4);
 
@@ -570,14 +850,24 @@ mod tests {
             4,
         );
         starts.recv_timeout(Duration::from_secs(10)).unwrap();
-        worker.send(placement(2), clipboard_material(), 4);
+        let old_clipboard = clipboard_bytes();
+        let current_clipboard = clipboard_bytes();
+        worker.send(
+            placement(2),
+            PlacementMaterial::clipboard(&old_clipboard),
+            4,
+        );
         worker.send(
             placement(3),
             PlacementMaterial::file("queued.png".into()),
             4,
         );
         control.cancel(false);
-        worker.send(placement(4), clipboard_material(), 4);
+        worker.send(
+            placement(4),
+            PlacementMaterial::clipboard(&current_clipboard),
+            4,
+        );
         worker.send(
             placement(5),
             PlacementMaterial::file("current.png".into()),

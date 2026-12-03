@@ -461,7 +461,7 @@ unsafe extern "system" fn item_proc(
                 item_input::mouse_modifiers(wparam.0)
             };
             let mut input = data.input.get();
-            let commands = input.commands(
+            let commands = input.commands_with_lparam(
                 item,
                 Message {
                     id: message,
@@ -469,6 +469,7 @@ unsafe extern "system" fn item_proc(
                     point,
                     modifiers,
                 },
+                lparam.0,
             );
             data.input.set(input);
             if let Some(commands) = commands {

@@ -480,7 +480,25 @@ impl RefBoardService {
         material: PlacementMaterial,
         budget_bytes: u64,
     ) {
-        self.with_prepare_worker(|worker| worker.send(placement, material, budget_bytes));
+        let paste = (placement.request.source == board_state::PlaceSource::Paste)
+            .then_some(placement.request.id);
+        match self.with_prepare_worker(|worker| worker.send(placement, material, budget_bytes)) {
+            Some(true) => {}
+            failed => {
+                if let Some(request) = paste {
+                    if failed == Some(false) {
+                        self.notify(RefBoardNotification::PreparationFailed(
+                            "付箋の画像の準備に失敗しました".into(),
+                        ));
+                    }
+                    self.paste_finished(request);
+                }
+            }
+        }
+    }
+
+    pub(super) fn paste_finished(&self, request: board_state::RequestId) {
+        self.enqueue(Input::Event(Event::PasteFinished(request)));
     }
 
     pub(super) fn inspect_drop(
@@ -491,7 +509,7 @@ impl RefBoardService {
         origin: board_state::Origin,
     ) {
         let service = self.clone();
-        self.with_prepare_worker(|worker| {
+        let _ = self.with_prepare_worker(|worker| {
             worker.inspect_drop(paths, move |paths, skipped| {
                 service.enqueue(Input::DropPathsReady(DropPathsReady {
                     paths,
@@ -504,7 +522,7 @@ impl RefBoardService {
         });
     }
 
-    fn with_prepare_worker(&self, use_worker: impl FnOnce(&PrepareWorker)) {
+    fn with_prepare_worker<T>(&self, use_worker: impl FnOnce(&PrepareWorker) -> T) -> Option<T> {
         let mut worker = self.0.prepare_worker.lock().unwrap();
         if worker.is_none() {
             let service = self.clone();
@@ -516,11 +534,11 @@ impl RefBoardService {
                 Ok(started) => *worker = Some(started),
                 Err(error) => {
                     self.notify(RefBoardNotification::PreparationFailed(error.to_string()));
-                    return;
+                    return None;
                 }
             }
         }
-        use_worker(worker.as_ref().unwrap());
+        Some(use_worker(worker.as_ref().unwrap()))
     }
 
     #[cfg(test)]

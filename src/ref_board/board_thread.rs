@@ -391,9 +391,16 @@ impl Engine {
             Input::Panic => panic!("injected board panic"),
             Input::Service(command) => self.command(command),
             Input::Event(event) => self.event(event),
-            Input::Prepared(prepared) => {
-                let placement = prepared.placement.clone();
-                self.prepared.insert(placement.request.id.0, prepared);
+            Input::Prepared(result) => {
+                if result.placement.request.source == PlaceSource::Paste
+                    && (result.result.is_err() || result.token.ensure_current().is_err())
+                {
+                    // Terminal failures cannot wait behind a native menu.
+                    prepared(service, result);
+                    return;
+                }
+                let placement = result.placement.clone();
+                self.prepared.insert(placement.request.id.0, result);
                 self.event(Event::Command(Command::CompletePreparation(placement)));
             }
             Input::DropPathsReady(batch) => self.actions.push_back(Action::DropPathsReady(batch)),
@@ -450,10 +457,16 @@ impl Engine {
                 budget_bytes,
             } => {
                 if !material.is_image() {
+                    if request.source == PlaceSource::Paste {
+                        self.event(Event::PasteFinished(request.id));
+                    }
                     self.event(Event::Command(Command::RejectInput));
                     return;
                 }
                 if self.materials.contains_key(&request.id.0) {
+                    if request.source == PlaceSource::Paste {
+                        self.event(Event::PasteFinished(request.id));
+                    }
                     self.event(Event::Command(Command::RejectInput));
                     return;
                 }
@@ -469,6 +482,11 @@ impl Engine {
         let response = match result {
             Ok(response) => response,
             Err(error) => {
+                if let StoreReply::Added(placement) = &kind
+                    && placement.request.source == PlaceSource::Paste
+                {
+                    self.event(Event::PasteFinished(placement.request.id));
+                }
                 log::error!("[RefBoard] {kind:?}: {error}");
                 if matches!(kind, StoreReply::Copied)
                     && !matches!(error, WorkerError::Unavailable | WorkerError::Stopped)
@@ -636,6 +654,11 @@ pub(super) fn submit(
     ack: Option<mpsc::Sender<()>>,
 ) {
     let Some(store) = service.0.store.as_ref() else {
+        if let StoreReply::Added(placement) = &kind
+            && placement.request.source == PlaceSource::Paste
+        {
+            service.paste_finished(placement.request.id);
+        }
         return;
     };
     let (reply, result) = mpsc::channel();
@@ -745,7 +768,8 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
         budget_bytes,
         acknowledge,
     } = prepared;
-    let _ = token.with_current(|| match result {
+    let paste = (placement.request.source == PlaceSource::Paste).then_some(placement.request.id);
+    let admitted = token.with_current(|| match result {
         Ok(image) => {
             let (width, height) = super::image_codec::limited_dimensions(
                 image.width(),
@@ -763,6 +787,9 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                 &view,
                 monitor.work_area(),
             ) else {
+                if let Some(id) = paste {
+                    service.paste_finished(id);
+                }
                 service.notify(RefBoardNotification::PreparationFailed(
                     "付箋の配置を決められませんでした".into(),
                 ));
@@ -776,6 +803,9 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                     geometry.scale,
                     monitor.work_area(),
                 ) else {
+                    if let Some(id) = paste {
+                        service.paste_finished(id);
+                    }
                     service.notify(RefBoardNotification::PreparationFailed(
                         "付箋の配置を決められませんでした".into(),
                     ));
@@ -807,8 +837,18 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                 Some(acknowledge),
             );
         }
-        Err(error) => service.notify(RefBoardNotification::PreparationFailed(error)),
+        Err(error) => {
+            service.notify(RefBoardNotification::PreparationFailed(error));
+            if let Some(id) = paste {
+                service.paste_finished(id);
+            }
+        }
     });
+    if admitted.is_none()
+        && let Some(id) = paste
+    {
+        service.paste_finished(id);
+    }
 }
 
 #[path = "board_driver.rs"]

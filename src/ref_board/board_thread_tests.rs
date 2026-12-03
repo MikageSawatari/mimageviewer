@@ -116,6 +116,9 @@ impl Harness {
                     }
                 }
                 Action::Effect(Effect::DrainStoreAndStop) => self.engine.stop = true,
+                Action::Effect(Effect::ReleaseClipboard(request)) => {
+                    self.service.0.preparation.release_clipboard(request)
+                }
                 Action::Effect(Effect::CollectArrangement(context)) => {
                     let command =
                         collect_arrangement(context, &self.host, &mut self.screens).unwrap();
