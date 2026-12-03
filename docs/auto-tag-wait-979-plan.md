@@ -159,6 +159,75 @@ worker の側だけで測れば、App のフレームの都合 (表示中・最�
 遷移は今と同じ。窓の中身は「送ったが戻っていない件」という 1 つの意味だけを持つ。まれな失敗 (送信の失敗など) は今と同じく
 終了とログ・通知で割り切る。
 
+### 段階 2 の実装 (2026-12-03)
+
+実装差分を作成した。独立実装レビュー・整形確認・コンパイル・自動テスト・実機計測は未実施。
+この実装担当は指示により cargo を一切実行せず、製品の起動・コミットも行っていない。
+冒頭の状態行と §3.2 の計測後の判断は維持し、今回は設計担当の指示に従って仮の W = 32 を実装した。
+
+- 共有定数は `ui_dialogs::caption_job::SEND_AHEAD_WINDOW` の 1 か所。既に `CaptionTargets` を同モジュールから
+  共有しているため、新規の共通モジュールは作らない。テストもこの定数を参照する。
+- `AutoTagJob` / `CaptionJob` の `current` を `in_flight: VecDeque<CaptionTarget>` に置換し、
+  `advance` は窓の空きまで FIFO で送る。`current_path` は窓の先頭を返す。Caption の進捗表示もこの関数を使う。
+  `append` の照合先は既存どおり未送信 `queue` だけで、窓内の再追加を妨げない。
+- AutoTag の状態所有者は外側の `AutoTagActivity` なので、新規の状態型や旗は追加しない。
+  `AutoTagJob::item_done` は窓の先頭の取り外しと集計だけを行い、`App::poll_auto_tag_job` の
+  `Running` 分岐だけが続けて `advance` を呼ぶ。`advance` が全空を検出すると `finish` を呼び、
+  呼び出し元が `Stopping` に移す。`App::stop_auto_tag_job` も `Running` のときだけ `finish` を呼び、
+  `Stopping` では旗と未送信キューだけを更新する。これは §3.5 を既存の所有境界で具体化したもの。
+- Caption は既存の `JobState` を維持し、`advance` は `Stopping` なら何も送らない。
+  `CaptionJob::stop` は `Running` から `Stopping` への遷移時だけ `Finish` を送る。
+  `item_done` のキャッシュ失効は取り外す窓の先頭へ行い、`Stopping` でも集計・失効・保存済み結果の通知を採用する。
+- 両ジョブとも `Finished` は既存の終端経路で job を破棄し、結果の来なかった残り窓を数えない。
+  worker の処理・通知・終了用処理、文字起こし、段階 1 の計測、detached 経路は変更しない。UI の同期 I/O も追加しない。
+
+既存 worker との境界:
+
+- Caption には `Changed` 通知は無く、非 `ItemDone` は `Started(KillHandle)` と `Finished` だけ。
+  `Started` の handle は既存 API では外部プロセスを起動せずに作れないため、偽 worker のための製品 API は追加しない。
+  `Changed` が窓を進めないテストは AutoTag に置き、Caption の非 `ItemDone` は `Finished` で残り窓を数えず破棄するテストで扱う。
+- 既存の `CaptionWorker::Drop` は `stop_for_exit` から終了用の `Finish` を送る。この動作は worker 変更禁止の範囲なので維持する。
+  §3.1 の「1 回」は App が `Running` から `Stopping` へ移る際の送信に適用し、`Finished` 採用後の Drop の終了用送信と区別する。
+  Caption の残り窓のテストは、この既存の Drop 送信も明示的に受け取る。
+
+追加テスト (全て偽 worker の `test_channels` を使い、実推論・製品起動なし):
+
+- `auto_tag_send_ahead_starts_at_window_and_refills_fifo_only_on_item_done`
+- `auto_tag_send_ahead_finishes_once_only_after_queue_and_window_are_empty`
+- `auto_tag_send_ahead_stop_finishes_once_adopts_results_and_discards_unreturned_window`
+- `auto_tag_send_ahead_append_deduplicates_only_unsent_queue`
+- `auto_tag_send_ahead_empty_start_finishes_once`
+- `caption_job_send_ahead_starts_at_window_and_refills_fifo_on_item_done`
+- `caption_job_send_ahead_finishes_once_only_after_queue_and_window_are_empty`
+- `caption_job_send_ahead_stop_finishes_once_adopts_results_and_discards_unreturned_window`
+- `caption_job_send_ahead_append_deduplicates_only_unsent_queue`
+- `caption_job_send_ahead_empty_start_finishes_once`
+
+既存テストの修正:
+
+- `auto_tag_model_completion_starts_during_export_and_accepts_appended_targets`: 最初の 2 件は共に窓へ送られることを検査。
+- `auto_tag_activity_preparation_download_completion_append_and_finish`: 最初から窓内の `two` は再追加でき、
+  同じ append 内の `two` / `TWO` は未送信キューで重複除去される、合計 4 件の契約へ更新。
+- `caption_job_item_done_invalidates_only_window_front_for_every_outcome_running_or_stopping`:
+  旧 `caption_job_item_done_invalidates_only_current_key_for_every_outcome` を拡張。
+  全 outcome × Running/Stopping で、先頭だけの失効・兄弟キー保持・通知世代・進捗・次の表示対象を検査。
+- `caption_job_additions_before_and_after_result_keep_fifo_without_duplicates`: 追加前の対象を 1 件にし、
+  未送信の `b` / `B` の重複除去と前後の追加 FIFO という元の目的を維持。
+- `caption_job_cancel_closes_admission_before_inflight_result`:
+  2 件の送信窓を維持し、`stop` で `Finish`、以後の結果では追加送信なしへ更新。
+- `caption_job_book_dedup_uses_path_across_target_kinds_and_cancel_retains_lifecycle`:
+  同様に `stop` での `Finish` とその後の追加送信なしを検査。
+- `caption_job_progress_close_and_escape_leave_job_running`: 単一 `current` の有無から送信窓 1 件の保持へ更新。
+
+設計担当へ渡す nextest filter (未実行。既存のテスト用 runner と同じ条件で使う):
+
+```text
+(test(/^auto_tag_job::/) | test(/^ui_dialogs::caption_job::/) | test(/^ai::auto_tag_job_worker::/) | test(/^ai::caption_job_worker::/) | test(/^app::folder_targets::/)) & not test(gpu_tests) & not test(caption_job_progress_snapshot)
+```
+
+進捗 snapshot を含める場合は最後の `& not test(caption_job_progress_snapshot)` を外す。
+実装レビューと必要な自動 gate・検証用ビルド・サブ PC の計測は、設計担当の実行・検収へ引き継ぐ。
+
 ## 4. テスト
 
 段階 1 (計測):
