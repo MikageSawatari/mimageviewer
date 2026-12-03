@@ -167,7 +167,7 @@ mod tests {
     ) -> crate::thumb_loader::ThumbMsg {
         let mut result = legacy_result(req)
             .with_cover(crate::cover_identity::CoverIdentity::Unrotatable)
-            .with_composite_rotation(Some(grid_snapshot(key, angle, None)));
+            .with_composite_rotation(Some(grid_snapshot(key, angle, req.books_root.clone())));
         if source {
             if let crate::thumb_loader::ThumbMsgPayload::Pixels(pixels) = &mut result.payload {
                 pixels.origin = crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
@@ -202,6 +202,12 @@ mod tests {
                 false,
             );
             let result = grid_result(&req, "c:/images/page.png", 0, true);
+            assert!(
+                app.composite_rotation_is_current(
+                    result.pixels().unwrap().composite_rotation.as_ref()
+                ),
+                "the original result must match before rotation (cpu_queue={cpu_queue})"
+            );
             if cpu_queue {
                 app.queue_thumbnail_for_test(result);
             } else {
@@ -223,13 +229,19 @@ mod tests {
                 Some(CoverSourceScope::folder(std::path::Path::new("c:/images"))),
                 false,
             );
-            app.tx
-                .send(grid_result(&fresh, "c:/images/page.png", 90, true))
-                .unwrap();
+            let fresh_result = grid_result(&fresh, "c:/images/page.png", 90, true);
+            assert!(
+                app.composite_rotation_is_current(
+                    fresh_result.pixels().unwrap().composite_rotation.as_ref()
+                ),
+                "the replacement must match the current rotation and books root (cpu_queue={cpu_queue})"
+            );
+            app.tx.send(fresh_result).unwrap();
             app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
             assert!(
                 matches!(&app.thumbnails[0], ThumbnailState::Loaded { composite_rotation: Some(snapshot), .. }
-                if snapshot.slots[0].angle == 90)
+                if snapshot.slots[0].angle == 90),
+                "the matching replacement must be adopted (cpu_queue={cpu_queue})"
             );
             assert_eq!(app.requested.id(0), Some(fresh.request_id));
             app.tx.send(finalize_grid(&fresh)).unwrap();
@@ -456,6 +468,9 @@ mod tests {
             idx: 0,
             path: PathBuf::from("c:/adoption.zip"),
             items_gen: app.items_generation,
+            // §1.873: the fixture isolates books under a temporary root. Fake
+            // worker pixels must carry the request's same setting snapshot.
+            books_root: app.settings.book_root.clone(),
             source_policy: if scope.is_none() {
                 crate::thumb_loader::LoadSourcePolicy::CacheOnly
             } else {

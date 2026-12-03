@@ -2986,13 +2986,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 541);
+        assert_eq!(entries.len(), 542); // §1.873 adds folder_thumb_layout.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            182 // AT1b exports the seven automatic-tag display preferences.
+            183 // AT1b exports seven auto-tag preferences; §1.873 adds folder_thumb_layout.
         );
         assert_eq!(
             entries
@@ -3033,6 +3033,12 @@ mod tests {
         assert!(
             entries
                 .iter()
+                .any(|(field, reason)| *field == "folder_thumb_layout" && reason.is_none())
+        );
+        assert!(wire.contains(&"folder_thumb_layout"));
+        assert!(
+            entries
+                .iter()
                 .any(|(field, reason)| *field == "export_batch_options" && reason.is_some())
         );
         assert!(!wire.contains(&"export_batch_options"));
@@ -3060,7 +3066,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 180);
+        assert_eq!(wire.len(), 181); // §1.873 adds the folder thumbnail layout export.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

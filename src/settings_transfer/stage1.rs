@@ -1135,9 +1135,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 180);
+        assert_eq!(export.len(), 181); // §1.873 adds folder_thumb_layout to exports.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 239);
+        assert_eq!(rows.len(), 240); // §1.873 adds the exported layout row, without a marked anchor.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
