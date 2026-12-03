@@ -134,7 +134,7 @@ TS の 33 bit PTS 折り返しは FFmpeg の unwrap 後にこの変換を行う�
 Remote の clockless transcode などの worker は、自分の Input から原点を決める。
 入力の frame PTS・チャプター・音声トラック範囲は FFmpeg 境界でメディア時刻へ変換し、
 seek は FFmpeg へ渡す直前に raw locator へ戻す。duration や時刻差、FFmpeg の索引・
-upscale manifest の source seek PTS など内部の raw locator は補正しない。
+upscale manifest の source PTS (記録用) など内部の raw locator は補正しない。
 `VideoInfo.timeline_origin_secs` は旧続き位置の復元・ログ・診断用で、通常の時刻変換に使わない。
 
 続きから再生の保留値は `VideoPlayer` が `LegacyRaw` / `Media` の型で一度だけ所有し、
@@ -183,8 +183,9 @@ H.264 recovery point / intra refresh、途中の時刻不連続、32秒を超え
 再生・hover・tile・strip の枠・screenshot・Remote の時計なし transcode がこの読み口を使う。
 thumbnail / tile は EOF で decoder を drain し、screenshot は packet/frame の240上限を置かず、
 目標到達・EOF drain・読み取りエラーを区別する。TS/PS の strip 軸は探索点の索引を読まず
-`TimeGrid` にし、索引 warmup も省く。upscale の分割は packet 順と表示順の番号付けの別問題
-(バックログ §1.798) があるため今回変更しない。
+`TimeGrid` にし、索引 warmup も省く。offline upscale はこの読み口を使わない: 2026-12 (§1.984) から
+seek せず、元動画を先頭から 1 つのデコーダで通して復号し、出力だけを約 5 秒ごとのセグメントに分ける
+(設計: [video-upscale-plan-drift-994.md](video-upscale-plan-drift-994.md) §9。§1.798 の番号付けの問題も解消)。
 TS/PS の seek 直後は音声 PES の途中から再同期し、先頭の音声 packet が不完全になることがある。
 Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` を最大3 packet記録して読み進める。
 最初の音声 frame が復号できた時点（採用前のprerollを含む）で許可を閉じ、以降のエラー、
