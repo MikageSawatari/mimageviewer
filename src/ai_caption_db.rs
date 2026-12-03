@@ -686,6 +686,30 @@ impl CaptionDb {
         }))
     }
 
+    /// Worker-only expansion to stored keys; separator-bounded binary ranges
+    /// also work for deleted files and literal SQL wildcard characters.
+    pub(crate) fn expand_folder_keys(
+        &self,
+        direct: &[String],
+        folders: &[String],
+    ) -> rusqlite::Result<Vec<String>> {
+        let mut keys: std::collections::BTreeSet<String> = direct.iter().cloned().collect();
+        let mut query = self
+            .conn
+            .prepare("SELECT item_key FROM captions WHERE item_key >= ?1 AND item_key < ?2")?;
+        for folder in folders {
+            let base = folder.trim_end_matches('/');
+            let lower = format!("{base}/");
+            let upper = format!("{base}0");
+            for key in query.query_map(rusqlite::params![lower, upper], |row| {
+                row.get::<_, String>(0)
+            })? {
+                keys.insert(key?);
+            }
+        }
+        Ok(keys.into_iter().collect())
+    }
+
     /// Worker-only lookup. Keys are already normalized; never normalize them twice.
     pub(crate) fn count_existing(
         &self,
@@ -760,6 +784,55 @@ pub(crate) fn system_time_ms(value: SystemTime) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_folder_delete_expands_children_with_boundaries_wildcards_and_deduplication() {
+        let (_temp, db, req) = fixture();
+        db.save(&req).unwrap();
+        let original = CaptionDb::normalize_path(&req.item_path);
+        for key in [
+            "c:/a/one.png",
+            "c:/a/nested/two.png",
+            "c:/ab/keep.png",
+            "c:/a%_/three.png",
+            "c:/axz/keep.png",
+        ] {
+            db.conn.execute("INSERT INTO captions SELECT ?1, mtime_ms, size, rotation, model_id, prompt_version, lang, caption, visible_text, cover_ref, keywords, status, created_at, rev, indexed FROM captions WHERE item_key = ?2", params![key, original]).unwrap();
+        }
+        let expanded = db
+            .expand_folder_keys(
+                &["c:/a".into(), "c:/a/one.png".into(), "c:/a%_".into()],
+                &["c:/a".into(), "c:/a/nested".into(), "c:/a%_".into()],
+            )
+            .unwrap();
+        let candidates = db.count_existing(&expanded).unwrap();
+        assert_eq!(
+            (candidates.ok, candidates.failed, candidates.keys.len()),
+            (3, 0, 3)
+        );
+        assert!(
+            !candidates
+                .keys
+                .iter()
+                .any(|key| key == "c:/a" || key == "c:/ab/keep.png" || key == "c:/axz/keep.png")
+        );
+        assert_eq!(db.delete_keys(&candidates.keys).unwrap(), 3);
+        assert_eq!(
+            db.count_existing(&["c:/ab/keep.png".into(), "c:/axz/keep.png".into()])
+                .unwrap()
+                .ok,
+            2
+        );
+        let removed = db
+            .conn
+            .prepare("SELECT item_key FROM caption_removed")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(candidates.keys.iter().all(|key| removed.contains(key)));
+    }
 
     #[test]
     fn caption_delete_counts_statuses_and_bulk_delete_leaves_each_removal_pending() {

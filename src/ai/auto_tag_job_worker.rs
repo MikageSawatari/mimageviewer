@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::caption_job_worker::CaptionTarget;
+use super::job_item_timing::JobItemTiming;
 use super::runtime::{AiRuntimeInitOwner, AiRuntimeInitWait};
 use super::tagger::{TaggerMetadata, TaggerOutput};
 use crate::ai_caption_db::FileSignature;
@@ -149,6 +150,7 @@ fn run(
     events: &Sender<AutoTagEvent>,
     repaint: &egui::Context,
 ) -> Result<(), String> {
+    let timing = JobItemTiming::new("auto_tag", "auto_tag_job", Instant::now());
     let runtime = match owner.wait_terminal_while(|| !cancel.load(Ordering::Acquire)) {
         AiRuntimeInitWait::Ready(runtime) => runtime,
         AiRuntimeInitWait::Failed(error) => return Err(error.to_string()),
@@ -173,6 +175,7 @@ fn run(
         cancel,
         events,
         repaint,
+        timing,
         |target| {
             process_target(
                 config,
@@ -202,6 +205,7 @@ pub(super) fn receive_commands(
     cancel: &AtomicBool,
     events: &Sender<AutoTagEvent>,
     repaint: &egui::Context,
+    mut timing: JobItemTiming,
     mut process: impl FnMut(&CaptionTarget) -> Result<AutoTagOutcome, String>,
     release: impl FnOnce(),
 ) -> Result<(), String> {
@@ -210,6 +214,7 @@ pub(super) fn receive_commands(
             let AutoTagCommand::Item(target) = command else {
                 break;
             };
+            let received_at = timing.received(Instant::now());
             let result = process(&target)?;
             if result == AutoTagOutcome::Created
                 && !send(
@@ -222,7 +227,9 @@ pub(super) fn receive_commands(
             {
                 break;
             }
-            if !send(events, repaint, AutoTagEvent::ItemDone(result)) {
+            let sent = send(events, repaint, AutoTagEvent::ItemDone(result));
+            timing.done(&format!("{result:?}"), received_at, Instant::now());
+            if !sent {
                 break;
             }
             if cancel.load(Ordering::Acquire) {
@@ -231,6 +238,7 @@ pub(super) fn receive_commands(
         }
         Ok(())
     })();
+    timing.finish();
     release();
     result
 }

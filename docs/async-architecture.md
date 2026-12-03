@@ -365,6 +365,23 @@ source 切替・OFF・presentation変更・Dropは receiver/cancel と自分の 
 停止・3D終了では枠のDropで取り消し、兄弟contextは変更しない。進行中の既存producerだけを
 待つread-only分類と共通登録予算、所有描画後だけのタイマー評価は [§1.771](depth-slideshow-plan.md) に従う。
 
+## AI タグ付け・AI 説明文のフォルダ対象（§1.978、実装済み）
+
+今回のビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施。[正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) に引き継ぐ。
+
+`app/folder_targets.rs` の `FolderTargetRequest` を App の `Option<Box<...>>` が 1 つだけ所有し、
+`FolderTargetPurpose::AutoTag / Caption` と `FolderTargetState::Counting / Confirm` で入口・文言・渡し先を表す。
+本棚の場所の解決、共通 walker と `classify_snapshot_directory` による走査・本の判定、直接対象との結合・重複除去は worker に置く。
+UI は進捗と凍結済みの対象を poll し、数える間と確認中は共通 modal でほかの要求・移動・設定変更を遮断する。
+キャンセル・終了・owner の Drop では取消を立てて受信口を捨て、UI は join しない。既存の作成ジョブは独立して続ける。
+確認後は既存の受付を再確認して渡し、説明文のモデル準備完了時にも Remote 操作権を確かめる。
+
+削除の集計 worker は、フォルダ自身と区切り付き前方一致に当たる DB の実キーを重複除去して返す。
+その集合を既存の件数集計・確認・削除・変更通知へ渡し、子の削除件数と表示失効を一致させる。
+自動タグの実削除は既存のタグ writer FIFO、説明文は既存の削除 worker・索引通知を使う。
+進捗窓は既存ジョブの表示だけで、閉じても作業を止めず、再表示と10件以降の実測 ETA は永続化しない。
+詳細と未実施の受入条件は [正本 §3〜§5](auto-tag-folder-978-plan.md#3-設計)。
+
 ## AI 説明文の削除（§1.730）
 
 App の `caption_delete` が Counting / Confirm / Deleting を単独所有し、全 phase を同じ可視 modal にする。
@@ -1203,8 +1220,8 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | ワーカー | 実装 | 個数 | 用途 |
 | --- | --- | --- | --- |
 | AI 説明文モデルの管理 (V1-3b) | App の `VlmSetup` → `VlmAddon`、短命 scan/install/remove thread と bounded channel | 同時に1処理 (GPU 検査は別に起動中1回) | 設定／明示要求から lazy scan と GPU 検査。HTTP は新規の小さな VLM 専用 transport。Range 再開、取得量の上限、部分 SHA-256、連結後 SHA-256 を検査し、staging → packs → INSTALL_OK → active.json の順に公開。取消／削除は完了採用まで受付を閉じる。取得窓の寿命と owner を分け、閉じても completion barrier を保持。UI は cached view と非blocking poll のみ、静止時の repaint は追加しない。成功時に凍結した対象を作成ジョブへ一回渡す |
-| AI 説明文の作成ジョブ (V1-3c / V1-4b) | `App::caption_job` → job worker → VLM client、命令／結果channel | App全体で1本、対象は1件ずつ | App が待ち行列と `Running` / `Stopping` の唯一の owner。worker は `Item(CaptionTarget)` / `Finish` を受け、署名確認・本の表紙解決・既存行の判定・decode・回転・縮小・推論・保存を行い、1件ごとの結果と完了を返して `request_repaint` する。進捗窓はmainのみのmodeless。中止・最後の結果で先に受付を閉じ、処理中の1件が無くなってから `Finish`。中止後の結果は保存しない。fatal・切断・時間切れ・DB失敗は停止と通知、再試行なし。詳細は下の §3.2.3 |
-| 自動タグの作成ジョブ (§1.946 AT1a/AT1b) | `App::auto_tag` → `ai::auto_tag_job_worker`、命令／結果channel | App全体で1本、対象は1件ずつ | `PreparingModel` を含む型付き活動の間はメタ情報importと排他。説明文ジョブとは独立。workerは共有 `AiRuntimeInitOwner` と実終了までの `LocalAiActivityLease` を保持し、メタデータを一度読み、1件ごとに外部sessionを借りる。canonical入力とPDF描画は `ai::image_job_input` で共有し、Taggerの合成までalphaを保持。専用tags.db接続の `BEGIN IMMEDIATE` 後に署名を照合し、自動出力だけを入れ替え、hiddenは保持する。中止はflagとFinishで実行中/命令待ちの両方を止め、terminalを回収するまでStoppingを保つ。改名writer待ちには参加せず、UIはjoinしない。作成入口・取得確認・進捗窓はAT1bで接続。Changed通知はパネルと候補を失効し、一覧への接続はAT1d |
+| AI 説明文の作成ジョブ (V1-3c / V1-4b) | `App::caption_job` → job worker → VLM client、命令／結果channel | App全体で1本、対象は1件ずつ | App が待ち行列と `Running` / `Stopping` の唯一の owner。worker は `Item(CaptionTarget)` / `Finish` を受け、署名確認・本の表紙解決・既存行の判定・decode・回転・縮小・推論・保存を行い、1件ごとの結果と完了を返して `request_repaint` する。進捗窓はmainのみのmodeless。App は結果を受け取っていない件を最大32件の窓に持って先に送る (§1.979)。`Finish` は `Running` → `Stopping` で1回 (最後の結果でキューも窓も空、または中止)。中止後に届いた結果も採用し、`Finished` で届かなかった窓の残りは数えない。中止後の結果は保存しない。fatal・切断・時間切れ・DB失敗は停止と通知、再試行なし。詳細は下の §3.2.3 |
+| 自動タグの作成ジョブ (§1.946 AT1a/AT1b) | `App::auto_tag` → `ai::auto_tag_job_worker`、命令／結果channel | App全体で1本、対象は1件ずつ | `PreparingModel` を含む型付き活動の間はメタ情報importと排他。説明文ジョブとは独立。workerは共有 `AiRuntimeInitOwner` と実終了までの `LocalAiActivityLease` を保持し、メタデータを一度読み、1件ごとに外部sessionを借りる。canonical入力とPDF描画は `ai::image_job_input` で共有し、Taggerの合成までalphaを保持。専用tags.db接続の `BEGIN IMMEDIATE` 後に署名を照合し、自動出力だけを入れ替え、hiddenは保持する。App は結果を受け取っていない件を最大32件の窓に持って先に送る (§1.979、1件ごとにUIのフレームを待たない)。中止はflagとFinishで実行中/命令待ちの両方を止め、terminalを回収するまでStoppingを保つ。中止後に届いた結果も採用する。改名writer待ちには参加せず、UIはjoinしない。作成入口・取得確認・進捗窓はAT1bで接続。Changed通知はパネルと候補を失効し、一覧への接続はAT1d |
 | 自動タグの辞書 (§1.946 AT1a/AT1b) | `App::auto_tag_dictionary` → `AutoTagDisplayStartup`、短命workerと結果channel | 起動時と明示的な読み直し | JSON読取・検証・逆引き作成はworker上。読み直し中も既存の不変contextを保持し、結果採用時に共通の表示設定版を1回進める。同時に1件の読み直しは、完了時のしきい値・上限・名前の表示を保ったまま辞書を採用する。警告はroot pollから1回通知。設定変更と辞書更新は共通経路でパネル・候補を失効しタグビューを閉じる。自動の再検索はしない |
 | 自動タグの表示 (§1.946 AT1b) | `App::auto_tag_display` → `AutoTagDisplayCache`、要求／結果channel | App共通lazy worker1本、最大512件 | DB・画像署名・表紙・回転はworkerで読む。元の本のキーと比較用の表紙を区別し、epoch・項目の要求世代・表示設定版を照合し、Changed通知のキーだけを失効する。別項目の保存では読み取りを捨てない。読み取り中の回転も対象キーで失効する。clearは説明文と同じ入口、STORESとChangedも接続。終了時はchannelを閉じ、UIはjoinしない |
 | 自動タグの編集 (§1.946 AT1b) | 既存 `tag_write_worker` のFIFO | 手のタグと同じwriter1本 | HideAuto・RestoreAuto・RemoveAutoRangeはAUTO_TAG_WRITESだけを進め、自動専用channelで変更キーと消去終端を返す。CopyAutoToManualは要求時に手のタグ受付・Undo登録を済ませ、実行時に自動の行とhiddenを再確認しDeltaへ渡す。自動専用結果を手のcache・サイドカー・Undo・件数集計へ流さない。改名は両方の結果を回収するまで待つ |
@@ -1947,9 +1964,12 @@ V1-4b は本の表紙へ対象を広げる（実装・検証中、検収・実�
 
 待ち行列と終了判断は `App::caption_job` の同じ owner で直列に行う。`Running` 中の追加は待ち行列の
 末尾へ足し、既に待っているパスの重複を除く。worker は次の命令を待ち、キューが空かどうかを判断しない。
-最後の結果で待ち行列が空なら、同じフレームで `Stopping` にして受付を閉じ、`Finish` を送る。
-中止操作では現在の推論が終わる前に `Stopping` へ移り、cancel の `AtomicBool` を立て、未開始分を捨てる。
-現在の1件の結果は保存せず、処理中の1件が無くなってから `Finish` を送る。
+App は worker へ送ったが結果を受け取っていない件を最大 32 件の窓 (`in_flight`) に持ち、結果を 1 件受け取るたびに補う
+(§1.979、[設計](auto-tag-wait-979-plan.md))。重複除去は未送信の待ち行列とだけ照らす。
+最後の結果で待ち行列も窓も空なら、同じフレームで `Stopping` にして受付を閉じ、`Finish` を送る。
+中止操作では現在の推論が終わる前に `Stopping` へ移り、cancel の `AtomicBool` を立て、未送信分を捨て、`Finish` を送る
+(窓に残った命令の後ろに並び、worker はそれらを `Cancelled` で返してから抜ける)。`Finish` は `Running` → `Stopping` のとき 1 回だけ。
+処理中の結果は保存しない。中止の後に届いた結果も採用し、`Finished` の時点で届かなかった窓の残りだけを数えない。
 `Stopping` 中は対象を追加せず、完了後に選び直してもらう。次ジョブ用の pending queue は持たない。
 worker の完了通知を poll で採用するまで App の owner とモデル削除の排他を維持する。
 

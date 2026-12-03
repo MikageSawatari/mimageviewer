@@ -1,3 +1,9 @@
+§1.978 はフォルダ確認の `auto_tag_folder_confirmation_{light,dark}` /
+`caption_folder_confirmation_{light,dark}` と、進捗窓の `auto_tag_progress_background_{light,dark}` /
+`caption_progress_background_{light,dark}` の計8面を追加する。既存 `caption_job_progress` も更新対象。
+PNG の生成・目視・通常比較の状況は正本 §10 に記録する。
+設計担当runnerへ、対象テストの完全名・選択filter・未実施項目を [正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) で引き継ぐ。
+
 §1.951 段2は共通のモデル目安の行を追加するため、既存の
 `mangajanai_download_small_light` / `mangajanai_preferences_dark` /
 `depth_addon_confirm_dark` / `depth_addon_preferences_dark` /

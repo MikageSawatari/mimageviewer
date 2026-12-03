@@ -8,6 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
+fn test_timing() -> crate::ai::job_item_timing::JobItemTiming {
+    crate::ai::job_item_timing::JobItemTiming::new(
+        "auto_tag",
+        "auto_tag_job_test",
+        std::time::Instant::now(),
+    )
+}
+
 struct Probe(Arc<AtomicUsize>);
 impl Probe {
     fn new(live: &Arc<AtomicUsize>) -> Self {
@@ -106,6 +114,7 @@ fn spawn_job(
             &cancel,
             &events_tx,
             &egui::Context::default(),
+            test_timing(),
             process,
             || fixture.release(),
         );
@@ -244,6 +253,7 @@ fn auto_tag_job_failure_and_event_disconnect_still_release_tagger() {
             &AtomicBool::new(false),
             &tx,
             &egui::Context::default(),
+            test_timing(),
             move |_| {
                 infer.infer();
                 Ok(AutoTagOutcome::Created)
