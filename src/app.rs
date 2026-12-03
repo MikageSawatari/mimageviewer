@@ -19309,10 +19309,10 @@ pub struct App {
     /// 参照されない。`open_fullscreen` / spread_mode 切替で明示選択を解除する。
     /// None follows the current spread's reading start; Some is an explicit screen-side choice.
     pub(crate) adjust_spread_target: Option<AdjustSpreadTarget>,
-    /// 補正パネルの標準 / このページ選択。対象 idx が変わったときだけ初期化する。
+    /// 補正パネルの標準 / このページ選択。対象ページの鍵が変わったときだけ初期化する。
     pub(crate) adjust_scope_selection: AdjustScopeSelection,
-    /// `adjust_scope_selection` を初期化済みの編集対象 idx。
-    pub(crate) adjust_scope_selection_idx: Option<usize>,
+    /// `adjust_scope_selection` を初期化済みのページの鍵 (補正の保存と同じ)。
+    pub(crate) adjust_scope_selection_page: Option<String>,
     /// ページ個別の補正パラメータ: item_idx → AdjustParams
     /// ここに登録されていないページは「お気に入り標準 → グローバル (settings.global_preset)」
     /// の順でフォールバックする。解決は [`App::effective_params`] に集約。
@@ -22505,7 +22505,7 @@ impl App {
             sns_split_spread_ctx: None,
             adjust_spread_target: None,
             adjust_scope_selection: AdjustScopeSelection::Standard,
-            adjust_scope_selection_idx: None,
+            adjust_scope_selection_page: None,
             adjustment_page_params: std::collections::HashMap::new(),
             adjusted_page_keys,
             local_adjust_page_keys,

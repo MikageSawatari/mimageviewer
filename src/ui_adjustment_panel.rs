@@ -16915,7 +16915,7 @@ impl App {
             app.persist_adjustment_standard_params(scope, params)
         });
         self.adjust_scope_selection = AdjustScopeSelection::Standard;
-        self.adjust_scope_selection_idx = Some(fs_idx);
+        self.adjust_scope_selection_page = self.page_path_key(fs_idx);
         let remaining = self.page_override_toast_suffix(Some(fs_idx));
         self.show_feedback_toast(format!("{label}に反映{remaining}"));
     }
@@ -17044,12 +17044,13 @@ impl App {
             None => (fs_root_idx, None),
         };
 
-        // 選択はページごとの一時 UI 状態。ページ移動・見開き L/R 切替で対象 idx が
-        // 変わったときだけ、個別行の有無から初期値を導出する。
-        if self.adjust_scope_selection_idx != Some(fs_idx) {
+        // 選択はページごとの一時 UI 状態。補正の保存と同じ鍵で比較し、一覧の
+        // 差し替え・番号のずれでも同じページなら保つ。鍵のない項目は記憶しない。
+        let page_key = self.page_path_key(fs_idx);
+        if page_key.is_none() || self.adjust_scope_selection_page != page_key {
             self.adjust_scope_selection =
                 initial_adjust_scope_selection(self.adjustment_page_params.contains_key(&fs_idx));
-            self.adjust_scope_selection_idx = Some(fs_idx);
+            self.adjust_scope_selection_page = page_key;
         }
 
         crate::cvd_sim::exclude_indicator_left_panel(ui.ctx(), panel_rect);
@@ -18639,3 +18640,7 @@ mod cvd_sim_ui_tests {
 #[cfg(test)]
 #[path = "ui_adjustment_panel/adjust_records_953_tests.rs"]
 mod adjust_records_953_tests;
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/adjust_scope_982_tests.rs"]
+mod adjust_scope_982_tests;

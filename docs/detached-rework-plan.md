@@ -8677,3 +8677,43 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
 - 回帰3件は `test(ai_size_limit_context_tests)`（Windows）。3上限の別窓の再合成、変更なしの再利用、
   AtRest／Retiring の取消と無関係な原本 worker・表示状態の維持を検査する。
   今回の cargo のビルド・テスト・check は指示により未実行。実装担当の作業の中の確認として記録し、独立レビューの判定は記載しない。
+
+### §1.982: 補正パネルの選択をページの鍵で覚える
+
+- 案 B (利用者決定 2026-12-03)。不変条件は「同じページの選択は一覧番号の変化で失わず、別のページへは引き継がない」。
+  フォルダ移動・コレクション・スマートフォルダの一覧差し替え、`remove_items_batch` による番号のずれをコードで確認した。
+  原因は `draw_adjustment_panel` が記憶した一覧番号だけを対象判定に使うことで、一覧差し替えの入口ごとに reset を増やす案は採らない。
+  保存と同じページ鍵で同一性を決めれば、入口や非同期の組合せごとの対応が不要になる。モーダル化・パネルの開き直しも不要。
+- 触れた範囲:
+  - `src/app.rs`: `App::adjust_scope_selection_idx: Option<usize>` を `adjust_scope_selection_page: Option<String>` に置換し、
+    `new_from_settings_with_load_meta_book_query_repaint_and_similar_capability` の初期値は `None` を維持。
+  - `src/ui_adjustment_panel.rs`: `draw_adjustment_panel` の既存の初期化 1 か所で、L/R 解決後の対象の
+    `page_path_key(fs_idx)` を比較する。同 helper は `edit_source::page_key_for_grid_item` へ委譲する補正保存と同じ経路で、
+    I/O・DB 読み取りを追加しない。同じページなら記憶した選択を保ち、違うページまたは鍵が `None` なら
+    `initial_adjust_scope_selection` で個別設定の有無から導出する。`apply_current_params_to_standard` も同じ鍵を記憶する。
+  - `src/app/viewer_context_registry.rs`: `ViewerContextBundle` の private フィールド、`empty`、
+    `swap_viewer_context_bundle` の分解と `swap_field!` の名前・型だけを揃える。選択と記憶を同じ context の束で所有し続ける。
+  - `src/app/snapshot_ops.rs::clear_viewer_index_space_derived_state`: 記憶の消去を新フィールドでも残す。
+    ★固定や membership の一覧載せ替え時の従来の初期化を維持するため。同一ページでもこの明示消去を通れば初期値へ戻る。
+  - `src/app/tests.rs`・`src/ui_adjustment_panel/adjust_records_953_tests.rs`: fixture と assertion をページ鍵へ移す。
+    snapshot のテストは動画の番号の代わりに、実在する一覧内画像の鍵を記憶して消去を検査する (記憶が非空の確認も追加)。
+  - `src/ui_adjustment_panel/adjust_scope_982_tests.rs`: 実パネル描画を通る headless 回帰 7 件を追加し、
+    `ui_adjustment_panel.rs` に既存と同じ `#[cfg(test)]` / `#[path]` の mod 宣言を追加。
+    別フォルダ同番号・削除前の同一ページ・削除後の別ページ・個別設定・見開き左右・Windows の context 往復・ZIP/PDF の同番号別ページを検査する。
+  - `docs/preset-and-adjustment.md` の選択の仕様、`docs/next-release-backlog.md` §1.982 の状態・実装内容を更新。
+- 鍵が `None` の項目の調査: `page_key_for_grid_item` が鍵を返すのは Image / ZipImage / PdfPage。
+  通常のグリッドの開く入口 `execute_grid_open_selected_with_flow` はコンテナを一覧への移動へ分岐し、静止画のページ・動画・音声だけを
+  fullscreen の直接対象にする。fullscreen の `build_nav_indices` と見開きの `is_spread_pairable_item` もコンテナを対象にしない。
+  パネルの製品コードからの呼び出しは `ui_fullscreen.rs` の 1 か所で、`fullscreen_adjustment_panel_draw_reachable` の
+  `!is_video` と `!fs_music_view_active(fs_idx)` により動画・音声 (動画の音声モードを含む) は到達しない。
+  よって鍵のない項目が、通常の操作で意味のある「このページ」の補正対象にはならない。`None` は記憶せず毎回導出し、番号の代替は作らない。
+- A4: `tools/viewer_context_audit/src/lib.rs::extract_public_api_fingerprints` は構造体の private フィールドを除外する。
+  今回の registry 差分はそのフィールドと初期値・swap 内の識別子だけで、公開 API の署名は変わらない。許可リストの fingerprint 更新は不要。
+- 実装担当は §2 と所有経路を読んだうえで、症状パッチではなく構造的修正と判断した。
+  誤った同一性 (一覧番号) を記憶の所有境界で正しい同一性 (保存と同じページ鍵) に置き換えるため。
+  detached の述語、viewport の生成・退役、context の mount / swap の動きは変えない。
+  bool / Option のフラグ・時間窓・retry・guard の追加もない (既存 Option の型置換のみ)。独立レビューの判定は未記載。
+- 検証の引き継ぎ: この PC では依頼に従いビルド・テスト・check・nextest・viewer_context_audit は実行しない。
+  設計担当が共有 runner で実行する。追加回帰の nextest filter は `test(adjust_scope_982)`。
+  既存の更新したテストも含める場合は
+  `test(adjust_scope_982) | test(adjust_records953_) | test(apply_current_params_to_standard_) | test(snapshot_swap_releases_folder_navigation_remaps_anchors_and_clears_derived_targets)`。

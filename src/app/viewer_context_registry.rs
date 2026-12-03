@@ -2650,7 +2650,7 @@ pub(in crate::app) struct ViewerContextBundle {
     adjustment_mode: crate::ui_helpers::MetadataPanelOpenState,
     adjust_spread_target: Option<AdjustSpreadTarget>,
     adjust_scope_selection: AdjustScopeSelection,
-    adjust_scope_selection_idx: Option<usize>,
+    adjust_scope_selection_page: Option<String>,
     local_adjust_mode: bool,
     local_adjust_show_mask: bool,
     local_adjust_selected_shape: Option<usize>,
@@ -4006,7 +4006,7 @@ impl ViewerContextBundle {
             adjustment_mode: crate::ui_helpers::MetadataPanelOpenState::Closed,
             adjust_spread_target: None,
             adjust_scope_selection: AdjustScopeSelection::Standard,
-            adjust_scope_selection_idx: None,
+            adjust_scope_selection_page: None,
             local_adjust_mode: false,
             local_adjust_show_mask: true,
             local_adjust_selected_shape: None,
@@ -4445,7 +4445,7 @@ impl App {
             adjustment_mode,
             adjust_spread_target,
             adjust_scope_selection,
-            adjust_scope_selection_idx,
+            adjust_scope_selection_page,
             local_adjust_mode,
             local_adjust_show_mask,
             local_adjust_selected_shape,
@@ -4787,7 +4787,7 @@ impl App {
         swap_field!(adjustment_mode);
         swap_field!(adjust_spread_target);
         swap_field!(adjust_scope_selection);
-        swap_field!(adjust_scope_selection_idx);
+        swap_field!(adjust_scope_selection_page);
         swap_field!(local_adjust_mode);
         swap_field!(local_adjust_show_mask);
         swap_field!(local_adjust_selected_shape);
