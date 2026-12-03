@@ -7,7 +7,13 @@ use crate::ref_board::{
     store::{AddItemResult, DB_NAME, Store},
     store_worker::{StoreClient, StoreWorker},
 };
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    },
+    time::Duration,
+};
 
 type EffectCallback = Box<dyn FnOnce(&Rc<Driver>)>;
 type MenuCallback = Box<dyn FnOnce(&[MenuEntry], &Rc<Driver>) -> u32>;
@@ -33,6 +39,7 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    store_raise_requests: Arc<AtomicUsize>,
     failure: RefCell<Option<HostFailure>>,
     effects: RefCell<Vec<Effect>>,
     rows: RefCell<Vec<ItemRow>>,
@@ -311,9 +318,15 @@ impl Fixture {
             };
             (workspace, other, row.id, store.load_summary().unwrap())
         };
-        let worker = StoreWorker::start_at(path).unwrap();
-        let (service, receiver) = crate::ref_board::service::test_channel(worker.client());
         let trace = Rc::new(Trace::default());
+        let raises = trace.store_raise_requests.clone();
+        let worker = StoreWorker::start_at_observing_requests(path, move |request| {
+            if matches!(request, Request::RaiseItem(_)) {
+                raises.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+        })
+        .unwrap();
+        let (service, receiver) = crate::ref_board::service::test_channel(worker.client());
         let driver = Driver::new(
             service.clone(),
             receiver,
@@ -436,6 +449,241 @@ impl Drop for Fixture {
         self.driver.cleanup();
         self.worker.shutdown_and_join();
     }
+}
+
+fn translated_left_press(fixture: &Fixture, message: u32, point: Point) {
+    let mut input = crate::ref_board::item_input::InputState::default();
+    let commands = input
+        .commands(
+            fixture.item,
+            crate::ref_board::item_input::Message {
+                id: message,
+                wparam: 0,
+                point,
+                modifiers: Modifiers::default(),
+            },
+        )
+        .unwrap();
+    assert_eq!(commands.len(), 1, "one native press is one reducer intent");
+    assert!(matches!(
+        commands[0],
+        Command::PointerDown {
+            button: PointerButton::Left,
+            ..
+        }
+    ));
+    for command in commands {
+        fixture.command(command);
+    }
+}
+
+#[test]
+fn translated_left_press_sends_exactly_one_raise_request_before_hit_test_returns() {
+    use crate::ref_board::item_input::{LEFT_DOUBLE_CLICK, LEFT_DOWN};
+    for message in [LEFT_DOWN, LEFT_DOUBLE_CLICK] {
+        for point in [
+            Point { x: 140.0, y: 120.0 },
+            Point { x: 100.0, y: 120.0 },
+            Point { x: 99.0, y: 120.0 },
+        ] {
+            let fixture = Fixture::new();
+            let before = fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst);
+            translated_left_press(&fixture, message, point);
+            fixture.settle();
+            assert_eq!(
+                fixture
+                    .trace
+                    .store_raise_requests
+                    .load(AtomicOrdering::SeqCst)
+                    - before,
+                1
+            );
+            assert_eq!(
+                fixture
+                    .trace
+                    .effects
+                    .borrow()
+                    .iter()
+                    .filter(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn translated_cropping_left_presses_keep_existing_raise_gate_for_frame_handles_and_confirm() {
+    use crate::ref_board::item_input::{LEFT_DOUBLE_CLICK, LEFT_DOWN};
+    for message in [LEFT_DOWN, LEFT_DOUBLE_CLICK] {
+        for target in [0, 1, 2, 3] {
+            let fixture = Fixture::new();
+            fixture.command(Command::SetView {
+                item: fixture.item,
+                view: ItemView {
+                    crop: NormRect {
+                        left: 0.25,
+                        top: 0.25,
+                        right: 0.75,
+                        bottom: 0.75,
+                    },
+                    ..ItemView::default()
+                },
+            });
+            fixture.key(ItemKey::C, false);
+            let Gesture::Cropping { edit, .. } = fixture.gesture() else {
+                panic!("crop did not start")
+            };
+            let frame = geometry::crop_frame(&edit.session, edit.crop).unwrap();
+            let point = match target {
+                0 => Point {
+                    x: frame.x + frame.width / 2.0,
+                    y: frame.y + frame.height / 2.0,
+                },
+                1 => Point {
+                    x: frame.x,
+                    y: frame.y,
+                },
+                2 => Point {
+                    x: edit.session.editor.rect.x + 1.0,
+                    y: edit.session.editor.rect.y + 1.0,
+                },
+                _ => Point {
+                    x: edit.session.editor.rect.x - 1.0,
+                    y: edit.session.editor.rect.y - 1.0,
+                },
+            };
+            fixture.settle();
+            fixture.trace.effects.borrow_mut().clear();
+            let before = fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst);
+            translated_left_press(&fixture, message, point);
+            fixture.settle();
+            // The old native Raise was refused by can_edit while Cropping.
+            // Preserve that zero, including the double-click that ends editing.
+            assert_eq!(
+                fixture
+                    .trace
+                    .store_raise_requests
+                    .load(AtomicOrdering::SeqCst)
+                    - before,
+                0
+            );
+            assert!(
+                !fixture
+                    .trace
+                    .effects
+                    .borrow()
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+            );
+            if message == LEFT_DOUBLE_CLICK && target < 2 {
+                assert_eq!(fixture.gesture(), Gesture::Idle);
+            } else {
+                assert!(matches!(fixture.gesture(), Gesture::Cropping { .. }));
+            }
+        }
+    }
+}
+
+#[test]
+fn translated_left_press_does_not_raise_again_during_drag_or_after_changes_stop() {
+    use crate::ref_board::item_input::LEFT_DOWN;
+    for resize in [false, true] {
+        let fixture = Fixture::new();
+        fixture.down(Point {
+            x: if resize { 180.0 } else { 140.0 },
+            y: 120.0,
+        });
+        fixture.settle();
+        assert_eq!(matches!(fixture.gesture(), Gesture::Resizing(_)), resize);
+        let before = fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst);
+        translated_left_press(&fixture, LEFT_DOWN, Point { x: 140.0, y: 120.0 });
+        fixture.settle();
+        assert_eq!(
+            fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst),
+            before
+        );
+        fixture.driver.dispatch_event(Event::ChangesStopped);
+        translated_left_press(&fixture, LEFT_DOWN, Point { x: 140.0, y: 120.0 });
+        fixture.settle();
+        assert_eq!(
+            fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst),
+            before
+        );
+    }
+}
+
+#[test]
+fn translated_menu_left_press_is_raised_once_only_after_replay() {
+    use crate::ref_board::item_input::LEFT_DOWN;
+    let fixture = Fixture::new();
+    let item = fixture.item;
+    let trace = fixture.trace.clone();
+    let before = trace.store_raise_requests.load(AtomicOrdering::SeqCst);
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |_, driver| {
+        let mut input = crate::ref_board::item_input::InputState::default();
+        for command in input
+            .commands(
+                item,
+                crate::ref_board::item_input::Message {
+                    id: LEFT_DOWN,
+                    wparam: 0,
+                    point: Point { x: 140.0, y: 120.0 },
+                    modifiers: Modifiers::default(),
+                },
+            )
+            .unwrap()
+        {
+            driver.dispatch_event(Event::Command(command));
+        }
+        assert_eq!(
+            trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+            before
+        );
+        assert!(matches!(
+            driver.engine.borrow().state.as_ref().unwrap().modal(),
+            ModalState::Open { .. }
+        ));
+        0
+    }));
+    fixture.command(Command::ItemMenu {
+        item,
+        point: Point { x: 140.0, y: 120.0 },
+    });
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst)
+            - before,
+        1
+    );
+    assert_eq!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .filter(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+            .count(),
+        1
+    );
 }
 
 struct MutableScreens {

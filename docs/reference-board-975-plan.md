@@ -1537,7 +1537,7 @@ view を載せると遅延した回転などを上書きするため停止・報
 
 | ファイル | 変更・crate 内 API |
 | --- | --- |
-| 新設 `src/ref_board/item_input.rs`・`mod.rs` | `InputState::commands(Message)` の純粋なメッセージ→意図変換。signed 座標、固定 VK、Ctrl 有無別のホイール端数を HWND ごとに保持。左押下は Raise → PointerDown |
+| 新設 `src/ref_board/item_input.rs`・`mod.rs` | `InputState::commands(Message)` の純粋なメッセージ→意図変換。signed 座標、固定 VK、Ctrl 有無別のホイール端数を HWND ごとに保持。左押下は PointerDown だけを送り、前面化は reducer が決める (下記レビュー対応) |
 | `src/ref_board/item_host.rs` | CS_DBLCLKS、client→screen 座標、マウス/キー/右クリックの配送、cursor_for → 標準カーソル。callback 用値は dispatch 前にコピーし、閉窓後の WindowData に触れない。capture token 経路を維持 |
 | `src/ref_board/board_state.rs`・新設 `board_item_menu.rs` | 上記の追加意図、純粋な `BoardState::item_menu_entries`。不透明度とボード一覧は submenu、編集中/見るだけ/変更停止の表示条件と各選択の対応 |
 | `src/ref_board/hotkey_runtime.rs` | `MenuAction` が Command / Disabled / Submenu / Separator を分ける。menu_command は選択可能な leaf を再帰的に検索。ホットキーメニューの既存 id は維持 |
@@ -1581,6 +1581,42 @@ P2b-3 への申し送り:
 Cargo feature の追加はない。`cargo fmt` は成功。利用可能な Python で `python scripts/check_ui_glyphs.py` を実行し、
 `ok: no dangerous glyphs found in UI strings.` (exit 0) を確認した。
 ビルド・テスト・製品起動・検証バイナリ作成・PNG 作成・コミット・htdocs の編集は行っていない。
+
+#### 独立レビューへの対応: 左押下の Raise 重複 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から `4d01d49ae` の独立レビュー **ACCEPT WITH CHANGES (P3 一件)** と、native / reducer の
+二重 Raise の指摘を受領した。今回差分のビルド・テスト・再レビューは未実施。
+削除前の経路を確認した結果は次のとおり (件数は今回修正後の RaiseItem、以前は通常の hit 内だけ二重だった)。
+
+| 左押下の状態・経路 | RaiseItem | 受付点 |
+| --- | --- | --- |
+| Ready / Movable / Writable / Idle の通常押下・辺/角・通常ダブルクリック | 1 | Gesture の開始前 |
+| 同じ状態で hit Outside / 非有限座標による早期 return | 1 | 旧 native Raise は point を検査しなかったため、hit 検査の前に採用する |
+| Moving / Resizing 中の再押下 | 0 | 既存 can_edit により拒否 |
+| Cropping の枠内・辺/角・新しい範囲・editor 外・別項目・既に枠を drag 中 | 0 | 旧 native Raise も can_edit により拒否されていた |
+| Cropping のダブルクリック確定・早期 return | 0 | 編集の確定後に新たな Raise を出さない |
+| ChangesStopped / ViewOnly / Hidden / Loading / Stopped / 描画停止 / 存在しない項目 | 0 | 共通の受付と既存 Raise の条件を維持 |
+| menu-open / closing | 即時 0、再生時に上記条件で判定 | 遅延させた PointerDown の採用時に一回だけ判断 |
+
+「前面化する押下を変えない」に従い、Cropping 中の従来 0 件を 1 件へ増やしていない。
+`item_input.rs` は左押下/左ダブルクリックを PointerDown 一件だけに変更し、変換テストの二重配送の期待を修正した。
+`board_input.rs` はその左押下の入口 (全早期 return より前) に既存 Command::Raise の採用を集約し、
+通常 hit 後の二度目の呼び出しを削除した。中クリックの前面化を増やさず、Raise 自体の条件も変更しない。
+
+`board_state_tests.rs` は上記の通常・Outside・double click・gesture・停止・menu 再生の分岐を検査する。
+`board_contract_tests.rs` は入力変換 → 本番 Driver::drive/execute → 実 store worker を通し、
+通常/辺/Outside と両メッセージで Request::RaiseItem が一件、ApplyZOrder も一件であることを確認するテストを追加した。
+Cropping の枠・つまみ・新規範囲・editor 外・確定、移動/拡大縮小中、ChangesStopped、menu 再生も検査する。
+`store_worker.rs` にテスト限定の `start_at_observing_requests` を追加し、worker が実際に受け取る Request を数える。
+通常経路の observer は no-op であり、store の採番や受付・host の動作は変更していない。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/pointer_messages_preserve_points_and_leave_raising/) | test(/left_press_raise_/) | test(/translated_.*left_press/)'
+```
+
+`cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

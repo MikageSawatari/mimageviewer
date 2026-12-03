@@ -62,16 +62,13 @@ impl InputState {
             modifiers,
         } = message;
         Some(match id {
-            LEFT_DOWN | LEFT_DOUBLE_CLICK => vec![
-                Command::Raise(item),
-                Command::PointerDown {
-                    item,
-                    point,
-                    button: PointerButton::Left,
-                    modifiers,
-                    double_click: id == LEFT_DOUBLE_CLICK,
-                },
-            ],
+            LEFT_DOWN | LEFT_DOUBLE_CLICK => vec![Command::PointerDown {
+                item,
+                point,
+                button: PointerButton::Left,
+                modifiers,
+                double_click: id == LEFT_DOUBLE_CLICK,
+            }],
             MIDDLE_DOWN => vec![Command::PointerDown {
                 item,
                 point,
@@ -148,23 +145,20 @@ mod tests {
     }
 
     #[test]
-    fn pointer_messages_preserve_points_and_raise_before_left_down() {
+    fn pointer_messages_preserve_points_and_leave_raising_to_reducer() {
         let item = ItemId(7);
         let mut state = InputState::default();
         for id in [LEFT_DOWN, LEFT_DOUBLE_CLICK] {
             let input = message(id, 0);
             assert_eq!(
                 state.commands(item, input),
-                Some(vec![
-                    Command::Raise(item),
-                    Command::PointerDown {
-                        item,
-                        point: input.point,
-                        button: PointerButton::Left,
-                        modifiers: input.modifiers,
-                        double_click: id == LEFT_DOUBLE_CLICK,
-                    },
-                ])
+                Some(vec![Command::PointerDown {
+                    item,
+                    point: input.point,
+                    button: PointerButton::Left,
+                    modifiers: input.modifiers,
+                    double_click: id == LEFT_DOUBLE_CLICK,
+                }])
             );
         }
         let input = message(MIDDLE_DOWN, 0);

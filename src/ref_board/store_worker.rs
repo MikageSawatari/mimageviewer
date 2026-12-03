@@ -192,10 +192,30 @@ impl StoreWorker {
         open: impl FnOnce() -> StoreResult<Store> + Send + 'static,
         clipboard_write: impl FnMut(RgbaImage, u64) -> StoreResult<()> + Send + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_with_request_observer(open, clipboard_write, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_at_observing_requests(
+        path: PathBuf,
+        observer: impl FnMut(&Request) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_with_request_observer(
+            move || Store::open_at(&path),
+            spawn_clipboard_write,
+            observer,
+        )
+    }
+
+    fn start_with_request_observer(
+        open: impl FnOnce() -> StoreResult<Store> + Send + 'static,
+        clipboard_write: impl FnMut(RgbaImage, u64) -> StoreResult<()> + Send + 'static,
+        observer: impl FnMut(&Request) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("ref-board-store".into())
-            .spawn(move || run(rx, open, clipboard_write))?;
+            .spawn(move || run(rx, open, clipboard_write, observer))?;
         Ok(Self {
             client: StoreClient(Arc::new(Mutex::new(Some(tx)))),
             thread: Some(thread),
@@ -269,6 +289,7 @@ fn run(
     rx: mpsc::Receiver<Envelope>,
     open: impl FnOnce() -> StoreResult<Store>,
     mut clipboard_write: impl FnMut(RgbaImage, u64) -> StoreResult<()>,
+    mut observer: impl FnMut(&Request),
 ) {
     let mut session = match catch_unwind(AssertUnwindSafe(|| {
         let store = open()?;
@@ -296,6 +317,7 @@ fn run(
     } in rx
     {
         let result = match catch_unwind(AssertUnwindSafe(|| {
+            observer(&request);
             session.process_with_clipboard_write(request, &mut clipboard_write)
         })) {
             Ok(result) => result,

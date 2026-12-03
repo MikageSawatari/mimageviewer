@@ -6,6 +6,187 @@ const C: WorkspaceId = WorkspaceId(3);
 const ITEM: ItemId = ItemId(10);
 
 #[test]
+fn left_press_raise_admission_precedes_outside_returns_but_keeps_existing_state_gates() {
+    let inside = Point { x: 500.0, y: 300.0 };
+    let outside = Point { x: 299.0, y: 250.0 };
+    let moving = cmd(ready(), Command::BeginMove(drag())).state;
+    let resizing = cmd(ready(), Command::BeginResize(drag())).state;
+    let view_only = cmd(ready(), Command::SetMode(OperationMode::ViewOnly)).state;
+    let stopped = ready().reduce_checked(Event::ChangesStopped).state;
+    let loading = cmd(hidden(), Command::Show).state;
+    let shutdown = cmd(ready(), Command::Shutdown).state;
+    for (state, item, point, expected) in [
+        (ready(), ITEM, inside, 1),
+        (ready(), ITEM, Point { x: 300.0, y: 250.0 }, 1),
+        (ready(), ITEM, outside, 1),
+        (
+            ready(),
+            ITEM,
+            Point {
+                x: f64::NAN,
+                y: 250.0,
+            },
+            1,
+        ),
+        (ready(), ItemId(999), inside, 0),
+        (moving, ITEM, inside, 0),
+        (resizing, ITEM, inside, 0),
+        (view_only, ITEM, inside, 0),
+        (stopped, ITEM, inside, 0),
+        (hidden(), ITEM, inside, 0),
+        (loading, ITEM, inside, 0),
+        (shutdown, ITEM, inside, 0),
+    ] {
+        for double_click in [false, true] {
+            let transition = cmd(
+                state.clone(),
+                Command::PointerDown {
+                    item,
+                    point,
+                    button: PointerButton::Left,
+                    modifiers: Modifiers::default(),
+                    double_click,
+                },
+            );
+            assert_eq!(
+                transition
+                    .effects
+                    .iter()
+                    .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
+                    .count(),
+                expected
+            );
+        }
+    }
+    let middle = cmd(
+        ready(),
+        Command::PointerDown {
+            item: ITEM,
+            point: inside,
+            button: PointerButton::Middle,
+            modifiers: Modifiers::default(),
+            double_click: false,
+        },
+    );
+    assert!(
+        !middle
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RaiseItem { .. }))
+    );
+}
+
+#[test]
+fn menu_defers_left_press_raise_and_rechecks_admission_when_replayed() {
+    for view_only in [false, true] {
+        let open = cmd(ready(), Command::MenuKey).state;
+        let state = if view_only {
+            cmd(open, Command::SetMode(OperationMode::ViewOnly)).state
+        } else {
+            open
+        };
+        let down = cmd(
+            state,
+            Command::PointerDown {
+                item: ITEM,
+                point: Point { x: 500.0, y: 300.0 },
+                button: PointerButton::Left,
+                modifiers: Modifiers::default(),
+                double_click: false,
+            },
+        );
+        assert!(down.effects.is_empty());
+        assert!(matches!(down.state.modal(), ModalState::Open { .. }));
+        let replayed = deliver(down.state, Event::MenuClosed(MenuOwner::Hotkey));
+        assert_eq!(
+            replayed
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
+                .count(),
+            usize::from(!view_only)
+        );
+    }
+}
+
+#[test]
+fn cropping_left_press_raise_gate_is_preserved_before_every_early_return() {
+    let mut edit = crop_edit();
+    edit.crop = NormRect {
+        left: 0.25,
+        top: 0.25,
+        right: 0.75,
+        bottom: 0.75,
+    };
+    let frame = geometry::crop_frame(&edit.session, edit.crop).unwrap();
+    let editor = edit.session.editor.rect;
+    let inside = Point {
+        x: frame.x + frame.width / 2.0,
+        y: frame.y + frame.height / 2.0,
+    };
+    let crop = cmd(ready(), Command::BeginCrop(edit)).state;
+    let mut other = crop.clone();
+    other
+        .shown
+        .push(ShownItem::from_row(&row(ItemId(11))).unwrap());
+    let down = |item, point, double_click| Command::PointerDown {
+        item,
+        point,
+        button: PointerButton::Left,
+        modifiers: Modifiers::default(),
+        double_click,
+    };
+    let dragging = cmd(crop.clone(), down(ITEM, inside, false)).state;
+    for (state, item, point) in [
+        (crop.clone(), ITEM, inside),
+        (
+            crop.clone(),
+            ITEM,
+            Point {
+                x: frame.x,
+                y: frame.y,
+            },
+        ),
+        (
+            crop.clone(),
+            ITEM,
+            Point {
+                x: editor.x + 1.0,
+                y: editor.y + 1.0,
+            },
+        ),
+        (
+            crop.clone(),
+            ITEM,
+            Point {
+                x: editor.x - 1.0,
+                y: editor.y - 1.0,
+            },
+        ),
+        (dragging, ITEM, inside),
+        (other, ItemId(11), inside),
+    ] {
+        for double_click in [false, true] {
+            let pressed = cmd(state.clone(), down(item, point, double_click));
+            assert!(
+                !pressed
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::RaiseItem { .. }))
+            );
+        }
+    }
+    let confirmed = cmd(crop, down(ITEM, inside, true));
+    assert_eq!(confirmed.state.gesture(), &Gesture::Idle);
+    assert!(
+        !confirmed
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RaiseItem { .. }))
+    );
+}
+
+#[test]
 fn reset_crop_and_set_opacity_merge_latest_view_and_do_not_save_placement() {
     let view = ItemView {
         crop: NormRect {

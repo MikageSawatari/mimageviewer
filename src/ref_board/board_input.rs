@@ -170,6 +170,12 @@ impl BoardState {
         double_click: bool,
         effects: &mut Vec<Effect>,
     ) {
+        // Previously the native adapter sent Raise before PointerDown. Keep
+        // that admission point before every hit/gesture early return, but make
+        // the reducer its sole owner. Command::Raise retains its own gates.
+        if button == PointerButton::Left {
+            self.command(Command::Raise(item), effects);
+        }
         if let Gesture::Cropping { edit, drag } = &self.gesture {
             if edit.item != item || drag.is_some() {
                 return;
@@ -245,7 +251,6 @@ impl BoardState {
             );
             return;
         }
-        self.command(Command::Raise(item), effects);
         let drag = Drag {
             item,
             original: shown.window,
