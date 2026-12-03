@@ -94,6 +94,7 @@ impl<S> ModelSessions<S> {
     /// Test fixtures for ungrouped sessions need no lease metadata.
     #[cfg(test)]
     pub(super) fn insert(&mut self, kind: ModelKind, session: S) -> Option<S> {
+        assert_ne!(kind, ModelKind::SubjectMatte, "SubjectMatte is transient");
         assert!(
             session_group(kind).is_none(),
             "grouped models require acquire_with"
@@ -132,6 +133,7 @@ impl<S> ModelSessions<S> {
         kind: ModelKind,
         create: impl FnOnce() -> Result<S, E>,
     ) -> Result<(), E> {
+        assert_ne!(kind, ModelKind::SubjectMatte, "SubjectMatte is transient");
         let group = session_group(kind);
         if self.sessions.contains_key(&kind) {
             if let Some(group) = group {
@@ -443,7 +445,6 @@ mod tests {
         for kind in [
             ModelKind::InpaintMiGan,
             ModelKind::DenoiseRealplksr,
-            ModelKind::SubjectMatte,
             ModelKind::DepthDa3MonoLarge,
         ] {
             acquire(&mut sessions, kind, &lifetime);
@@ -455,7 +456,6 @@ mod tests {
         for kind in [
             ModelKind::InpaintMiGan,
             ModelKind::DenoiseRealplksr,
-            ModelKind::SubjectMatte,
             ModelKind::DepthDa3MonoLarge,
         ] {
             assert!(sessions.contains_key(&kind));
@@ -465,7 +465,7 @@ mod tests {
             sessions.group_lru[SessionGroup::MangaJaNai as usize].len(),
             2
         );
-        assert_eq!(lifetime.borrow().live, 9);
+        assert_eq!(lifetime.borrow().live, 8);
     }
 
     #[test]

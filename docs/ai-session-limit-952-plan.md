@@ -243,3 +243,14 @@
 - `LocalAdjustSegmentationPending::drop` は cancel flag を立てるだけで worker の実終了を待たない。画面を閉じる等で pending を None にした後も、既に開始した推論は続き得る。`run_local_adjust_subject_segmentation` は読み込みと推論を別の sessions ロック区間で行い、実行開始後は cancel flag を見ない。
 - この状態で要求 A の終了時に SubjectMatte を外すと、要求 B の `load_model` 成功後・`with_session` 前に外れて B が `ModelNotFound` になる順序が可能。別要求が推論中なら sessions ロックで待つが、読み込みと推論の間や取り消し後の worker 寿命は保護されない。
 - 指示に従い、§3.4 の製品変更・マニュアルの動作説明・偽セッション回帰テストは未実装。runtime 側で SubjectMatte の読み込みから推論・解放までを一つの worker 実行境界として直列化する等、実終了までの所有を保証する設計を先に確定する必要がある。追加レビューは受けていない。
+
+### 10.3 §3.4 第2版の実装 (未テスト)
+
+2026-12-03、基準 `7b4a5e785`。設計担当による `2a6c8880c` の改訂と `7b4a5e785` の設計レビュー反映に従い実装を再開した。今回の実装は未コミット。コンパイル・テスト・実機確認・実装レビューは未実施。
+
+- `AiRuntime::run_transient_session` は SubjectMatte だけを受け、専用の mutex 取得後に cancel を確認してから作成する。推論の callback が戻った後にセッションを drop し、それから専用 mutex を解放する。作成・推論エラーも同じ寿命の境界を通る。共有の `sessions` は使わない。
+- `load_model` / `load_model_cpu` / `acquire_model` / 明示 TRT engine dir・既存モデルの取得・内部取得・CPU test fixture の各共有入口で SubjectMatte を拒否する。内部の `ModelSessions` にも挿入防止の不変条件を置き、従来の「組外は保持する」テストから SubjectMatte を外した。
+- `ui_adjustment_panel.rs` の被写体マスク worker は cancel を渡してこの入口で推論し、owned な出力を取り出してセッションを破棄してから後処理する。`probe_birefnet` も同じ入口へ移し、従来の cold / warm 2回の比較は一回限りのセッション内で維持する。
+- `refresh_subject_matte_path` の unload を削除した。パスと表示用キャッシュだけを更新し、実行中の要求に触れない。マニュアル `local-adjustment.html` の被写体の説明に毎回の読み込み時間と終了時の解放を1文で追記した。
+- `ai::runtime::transient_session_tests` は ORT・実 GPU を使わない偽セッションで、成功・失敗・取消の破棄、次要求の再作成、2要求の直列化、A実行中のB取消とC作成 (B作成0・同時生存1・A破棄がC作成より先)、共有入口の拒否、共有 mutex との独立性、被写体が共有キャッシュに入らないことを検査する。実際の共有 mutex を保持したまま一回の作成・推論・破棄が完了することで、他モデルの行を読み書きしないことを検査する。headless App fixture で共有・専用の両 mutex を別workerが保持中でもパス更新が待たずに終わることも検査する。実行は共有 runner へ引き継ぐ。
+- **§1.951 取り込み時の注意**: 別ブランチの `bench_ai --footprint` の `subject_matte` は先に `acquire_model` で共有キャッシュへ入れるため、この拒否により動かなくなる。統括が取り込む際に、`run_transient_session` による「作る → 推論 → 捨てる」の一回の計測へ移す必要がある。今回はそのブランチの計測コードを変更していない。

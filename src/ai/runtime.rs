@@ -8,6 +8,7 @@
 //! セッションは ModelKind ごとに遅延作成・キャッシュする。
 //! バックエンドはプロセス内で 1 つに固定されるため、
 //! セッションキャッシュは ModelKind 単位 (EP 単位ではない) で持つ。
+//! SubjectMatte だけは共有キャッシュを使わず、専用ロックで一回分の作成・推論・破棄を囲む。
 //!
 //! `onnxruntime.dll` と `onnxruntime_providers_shared.dll` は exe に
 //! `include_bytes!` で埋め込まれており、共通 runtime owner の worker が
@@ -22,6 +23,7 @@ use std::collections::{HashMap, VecDeque};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Instant, SystemTime};
 
@@ -36,6 +38,10 @@ use crate::previous_run_diagnostics::checkpoint::{ActivityLease, CheckpointPubli
 
 #[path = "directml.rs"]
 mod directml;
+
+#[cfg(test)]
+#[path = "transient_session_tests.rs"]
+mod transient_session_tests;
 
 #[path = "model_sessions.rs"]
 mod model_sessions;
@@ -754,6 +760,8 @@ pub struct AiRuntime {
     /// Session::run() は &mut self なので Mutex が必要。
     sessions: Arc<Mutex<ModelSessions<ModelSession>>>,
     external_sessions: Mutex<ExternalModelCache<Session>>,
+    /// Covers one matte session creation, inference and destruction. Never used by the UI.
+    subject_matte_lock: Mutex<()>,
     /// 現プロセスで実際にロードされたバックエンド情報。
     backend: ActiveBackend,
     /// GUI process で共有する TensorRT child-process lifecycle。pool、retry、notice、
@@ -762,6 +770,60 @@ pub struct AiRuntime {
 }
 
 impl AiRuntime {
+    /// SubjectMatte never enters the shared cache. Worker-only: the private
+    /// matte lock covers creation, inference and destruction, independently of
+    /// ordinary sessions. The callback must return owned data, not session borrows.
+    pub fn run_transient_session<R>(
+        &self,
+        kind: ModelKind,
+        model_path: &Path,
+        cancel: &AtomicBool,
+        infer: impl FnOnce(&mut Session) -> Result<R, AiError>,
+    ) -> Result<R, AiError> {
+        self.run_transient_session_with(
+            kind,
+            cancel,
+            || self.create_model_session(kind, model_path, false),
+            |model| infer(&mut model.session),
+        )
+    }
+
+    fn run_transient_session_with<S, R>(
+        &self,
+        kind: ModelKind,
+        cancel: &AtomicBool,
+        create: impl FnOnce() -> Result<S, AiError>,
+        infer: impl FnOnce(&mut S) -> Result<R, AiError>,
+    ) -> Result<R, AiError> {
+        if kind != ModelKind::SubjectMatte {
+            return Err(AiError::ImageProcessing(
+                "Only SubjectMatte supports transient sessions".into(),
+            ));
+        }
+        let _guard = self
+            .subject_matte_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Cancellation may have arrived while waiting behind another context.
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        let mut session = create()?;
+        let result = infer(&mut session);
+        drop(session); // Must finish destruction before releasing the matte lock.
+        result
+    }
+
+    fn require_shared_model(kind: ModelKind) -> Result<(), AiError> {
+        if kind == ModelKind::SubjectMatte {
+            Err(AiError::ImageProcessing(
+                "SubjectMatte requires run_transient_session".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Changes policy only. Destruction remains on acquire/release worker paths.
     pub fn set_upscale_resident_limit(&self, limit: u32) {
         self.trt_worker_lifecycle.set_upscale_resident_limit(limit);
@@ -788,6 +850,7 @@ impl AiRuntime {
                 trt_worker_lifecycle.upscale_resident_limit_source(),
             ))),
             external_sessions: Mutex::new(ExternalModelCache::new()),
+            subject_matte_lock: Mutex::new(()),
             backend: ActiveBackend {
                 requested: AiBackend::DirectMl,
                 effective: AiBackend::DirectMl,
@@ -825,6 +888,7 @@ impl AiRuntime {
 
     #[cfg(test)]
     pub(crate) fn insert_cpu_session_for_test(&self, kind: ModelKind, session: Session) {
+        Self::require_shared_model(kind).expect("test fixtures must use the correct session owner");
         let mut sessions = self.sessions.lock().unwrap();
         sessions
             .acquire_with(kind, || Ok::<_, AiError>(ModelSession::new(session)))
@@ -891,6 +955,7 @@ impl AiRuntime {
                 trt_worker_lifecycle.upscale_resident_limit_source(),
             ))),
             external_sessions: Mutex::new(ExternalModelCache::new()),
+            subject_matte_lock: Mutex::new(()),
             backend: active.backend.clone(),
             trt_worker_lifecycle,
         })
@@ -957,6 +1022,7 @@ impl AiRuntime {
         model_path: &Path,
         engine_dir: &Path,
     ) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         if self.backend.effective != AiBackend::TensorRt {
             return Err(AiError::Ort(
                 "Explicit TRT engine directory requires an effective TensorRT backend".into(),
@@ -988,6 +1054,7 @@ impl AiRuntime {
         model_path: &Path,
         force_cpu: bool,
     ) -> Result<(), AiError> {
+        Self::require_shared_model(kind)?;
         if model_requires_lease(kind) {
             return Err(AiError::ImageProcessing(
                 "Grouped models require acquire_model and a request-owned lease".into(),
@@ -1015,6 +1082,7 @@ impl AiRuntime {
         kind: ModelKind,
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "acquire_model",
@@ -1030,6 +1098,7 @@ impl AiRuntime {
         kind: ModelKind,
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         sessions.acquire_with(kind, create)?;
         Ok(ModelLease {
             sessions: if model_requires_lease(kind) {
@@ -1043,6 +1112,7 @@ impl AiRuntime {
 
     /// Worker commands are serialized; pin the loaded session for one infer command.
     pub(crate) fn acquire_loaded_model(&self, kind: ModelKind) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         let mut sessions = self.sessions.lock().unwrap();
         if !sessions.contains_key(&kind) {
             return Err(AiError::ModelNotFound(kind));

@@ -5697,26 +5697,29 @@ fn run_local_adjust_subject_segmentation(
     runtime: Arc<crate::ai::runtime::AiRuntime>,
     model_path: std::path::PathBuf,
     source: Arc<egui::ColorImage>,
+    cancel: &AtomicBool,
 ) -> Result<local_adjust_core::RasterMask, String> {
     // BiRefNet は 1024² の重いモデルなので DirectML (GPU) でロードする。
     // (CPU では 1024² 推論が数十秒かかり実用にならない。DirectML EP 登録失敗時のみ
     //  register_directml_ep が CPU にフォールバックする。)
-    runtime
-        .load_model(crate::ai::ModelKind::SubjectMatte, &model_path)
-        .map_err(|err| format!("BiRefNet load: {err}"))?;
     let input = build_local_adjust_subject_input(&source)?;
     let input_tensor =
         ort::value::Tensor::from_array(input).map_err(|err| format!("Tensor creation: {err}"))?;
     let (shape, raw) = runtime
-        .with_session(crate::ai::ModelKind::SubjectMatte, |session| {
-            let outputs = session
-                .run(ort::inputs![input_tensor])
-                .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet run: {err}")))?;
-            let (shape, raw) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet extract: {err}")))?;
-            Ok((shape.iter().copied().collect::<Vec<i64>>(), raw.to_vec()))
-        })
+        .run_transient_session(
+            crate::ai::ModelKind::SubjectMatte,
+            &model_path,
+            cancel,
+            |session| {
+                let outputs = session
+                    .run(ort::inputs![input_tensor])
+                    .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet run: {err}")))?;
+                let (shape, raw) = outputs[0]
+                    .try_extract_tensor::<f32>()
+                    .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet extract: {err}")))?;
+                Ok((shape.iter().copied().collect::<Vec<i64>>(), raw.to_vec()))
+            },
+        )
         .map_err(|err| err.to_string())?;
     let (small_w, small_h) = local_adjust_subject_output_size(&shape, raw.len());
     let small_mask = sigmoid_local_adjust_subject_output(&raw, small_w, small_h);
@@ -15534,8 +15537,13 @@ impl App {
                     .wait_terminal_while(|| !cancel_worker.load(Ordering::Acquire))
                 {
                     crate::ai::runtime::AiRuntimeInitWait::Ready(runtime) => {
-                        run_local_adjust_subject_segmentation(runtime, model_path, source)
-                            .map(LocalAdjustGeneratedMask::Subject)
+                        run_local_adjust_subject_segmentation(
+                            runtime,
+                            model_path,
+                            source,
+                            &cancel_worker,
+                        )
+                        .map(LocalAdjustGeneratedMask::Subject)
                     }
                     crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
                         Err(format!("AI ランタイム初期化失敗: {error}"))

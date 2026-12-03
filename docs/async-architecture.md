@@ -1759,7 +1759,14 @@ App は起動時と環境設定の受理時に `AiRuntimeInitOwner::set_upscale_
 同じ `Arc<AtomicU32>` を初期化 owner の lifecycle、本体の `ModelSessions`、稼働中・今後開始する TRT pool が共有する。
 初期化前・初期化中の変更も同じ値へ届き、UI は sessions ロックを取らず、そこで解放しない。次の取得・返却の解放境界で参照する。
 各組の未使用を LRU 順に上限−1 個まで drop してから作成し、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
-ノイズ除去・消しゴム・被写体マスク・深度は組に属さず、自動では外さない。
+ノイズ除去・消しゴム・深度は組に属さず、自動では外さない。
+被写体マスク (`SubjectMatte`) は `run_transient_session` で一回だけ使い、共有の `sessions` に入れない。
+専用の `subject_matte_lock` を worker が取り、取得後・作成前の取消確認 → 作成 → 推論 → 破棄まで同じ区間に保つ。
+viewer context ごとに重なる要求もこの境界で直列化し、取消待機者は作成せず終了する。始めた推論は完了後に破棄する。
+通常の sessions ロックは取らず、拡大・白黒漫画・他のモデルの寿命には触れない。
+`load_model` / `load_model_cpu` / `acquire_model` / 明示 TRT・既存モデル取得の各共有入口は SubjectMatte をエラーで拒否する。
+`refresh_subject_matte_path` はパス・表示用キャッシュの更新だけを行い、モデルの unload や推論用ロック取得はしない。
+取得済みのパスは要求の実終了まで使い、次の要求から更新したパスを使う。被写体と他モデルが同時に動く場合の総 GPU メモリ上限は保証しない。
 `load_model` / `load_model_cpu` は両組をエラーで拒否する。TensorRT ビルダーも `acquire_model` で warmup の終了まで保持する。
 TensorRT worker も同じ表と上限を使い、本体とは別に数える。親の source cache hit にかかわらず Infer ごとに
 実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
