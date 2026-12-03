@@ -96,7 +96,16 @@ launcher/MCP は image path がその build の出力 exe と一致するもの�
 ---
 
 エージェントから配布ビルドする場合は `scripts/build-dist.ps1 -PreserveRuntime` を使う。
-稼働アプリとの競合は停止せず拒否し、APPDATAのVST3キャッシュを保持する。
+このビルドが置き換えるプロセスとの競合は停止せず拒否し、APPDATAのVST3キャッシュを保持する。
+開始時の確認と子のrelease/portableビルドは共通の関数で対象を選ぶ。launcher・MCP・browser hostは
+各ビルドの出力exeとの完全一致、それ以外の5名はリポジトリの下を対象にする。release/distではさらに
+ワークスペースと同じ版の `%APPDATA%\mimageviewer\runtime\<版>` のcore・remote・EPUB workerと、
+対象（リポジトリの下・同じ版のランタイム）を親に持つ、または親がもういないAPPDATAのVST3 host・Susie workerを対象にする。
+別の版のインストール版とその補助は使い続けられる。同じ版のインストール版は見分けられないため対象となり、
+先に閉じる必要がある。5名の実行パス、または補助の親子判定に必要な作成時刻が読めなければ、
+何も止めずにPID・名前を挙げて失敗する。portable単体はAPPDATAのランタイム・補助を対象にしない。
+releaseビルドの最後に、止めなかったAPPDATAのプロセスのPID・名前・パスを表示する。
+作った `target\release\mimageviewer.exe` を試す前にそれらを閉じる。残っていると単一起動の仕組みで稼働中の版が前に出る。
 必須テスト・clean・埋め込み前の署名順は維持する。子の `test-full.ps1` 内でのみ
 クラッシュダイアログを抑止し、失敗の終了コードは保持する。
 通常データを使うアプリの起動や実機操作は、このビルド指定に含まれない。

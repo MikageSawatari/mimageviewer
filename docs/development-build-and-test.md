@@ -85,8 +85,17 @@ witnessは`cargo test --manifest-path vendor/eframe/Cargo.toml --no-default-feat
 ### 作業中のPCと通常データを保持する配布ビルド
 
 エージェントによる配布ビルドには `.\scripts\build-dist.ps1 -PreserveRuntime` を使う。
-稼働中のmImageViewerがあれば停止せず失敗し、通常APPDATAのVST3展開キャッシュも削除しない。
-子のrelease/portableビルドへ同じ指定を渡す。引数なしの従来CLI動作は変更しない。
+このビルドの対象プロセスがあれば停止せず失敗し、通常APPDATAのVST3展開キャッシュも削除しない。
+子のrelease/portableビルドへ同じ指定を渡す。開始時の確認と子の停止・拒否は共通の関数を使う。
+core・remote・EPUB worker・VST3 host・Susie workerはリポジトリの下を対象にする。
+release/distでは、ワークスペースと同じ版のAPPDATAランタイムのcore・remote・EPUB workerも対象となる。
+APPDATAのVST3 host・Susie workerは、親が対象（リポジトリの下・同じ版のランタイム）か、
+親がもういない場合だけ対象にする。別の版のインストール版とその補助は使い続けられる。
+同じ版のインストール版は見分けられないため、先に閉じる必要がある。
+portable単体の停止・`-PreserveRuntime`はともにAPPDATAのランタイム・補助を対象にしない。
+5名の実行パス、または補助の親子判定に必要な作成時刻が読めなければ、どの呼び出しも何も止めずに失敗する。
+releaseビルドの最後に、止めなかったAPPDATAのプロセスのPID・名前・パスを表示する。
+作った `target\release\mimageviewer.exe` を試す前に閉じないと、単一起動の仕組みで稼働中の版が前に出る。
 この指定は必須テストや署名を省略するものではなく、アプリの起動・操作を許可するものでもない。
 
 release 出力は `<repo>\target\release` に固定する。`build-release.ps1` / `.sh` は追加 Cargo 引数を
