@@ -3106,11 +3106,11 @@ impl App {
                 crate::auto_tag_panel::AutoTagPanelAction::Copy(tags) => {
                     self.request_copy_auto_tags(target, tags, crate::app::ActionSurface::Viewer)
                 }
-                crate::auto_tag_panel::AutoTagPanelAction::Hide(tag) => {
-                    self.request_hide_auto_tag(target, tag)
+                crate::auto_tag_panel::AutoTagPanelAction::Hide(tags) => {
+                    self.request_hide_auto_tag(target, tags)
                 }
-                crate::auto_tag_panel::AutoTagPanelAction::Restore(tag) => {
-                    self.request_restore_auto_tag(target, tag)
+                crate::auto_tag_panel::AutoTagPanelAction::Restore(tags) => {
+                    self.request_restore_auto_tag(target, tags)
                 }
                 crate::auto_tag_panel::AutoTagPanelAction::Search(tag) => {
                     searched_tag = Some(tag);

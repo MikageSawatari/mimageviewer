@@ -373,7 +373,11 @@ impl App {
         self.tag_write_completion
             .rejected_auto_names
             .extend(rejected_names);
-        if tags.len() == 1 {
+        let name_key = crate::tags_db::normalize_tag_key(&tags[0].1);
+        if tags
+            .iter()
+            .all(|(_, name)| crate::tags_db::normalize_tag_key(name) == name_key)
+        {
             self.tag_write_completion
                 .record_specific(&crate::tags_db::format_display_tag(&tags[0].1), true);
         } else {
@@ -388,24 +392,30 @@ impl App {
         });
     }
 
-    pub(crate) fn request_hide_auto_tag(&mut self, target: TagTarget, tag: String) {
-        self.request_auto_tag_visibility(target, tag, true);
+    pub(crate) fn request_hide_auto_tag(&mut self, target: TagTarget, tags: Vec<String>) {
+        self.request_auto_tag_visibility(target, tags, true);
     }
 
-    pub(crate) fn request_restore_auto_tag(&mut self, target: TagTarget, tag: String) {
-        self.request_auto_tag_visibility(target, tag, false);
+    pub(crate) fn request_restore_auto_tag(&mut self, target: TagTarget, tags: Vec<String>) {
+        self.request_auto_tag_visibility(target, tags, false);
     }
 
-    fn request_auto_tag_visibility(&mut self, target: TagTarget, tag: String, hidden: bool) {
-        if tag.is_empty() || !self.precheck_tag_write_available("auto-visibility") {
+    fn request_auto_tag_visibility(
+        &mut self,
+        target: TagTarget,
+        mut tags: Vec<String>,
+        hidden: bool,
+    ) {
+        tags.retain(|tag| !tag.is_empty());
+        if tags.is_empty() || !self.precheck_tag_write_available("auto-visibility") {
             return;
         }
         // No hand-tag completion label, optimistic cache edit, or pending Undo.
         self.submit_tag_jobs(&[target], "auto-visibility", 0, |_, _| {
             if hidden {
-                TagJobKind::HideAuto { tag: tag.clone() }
+                TagJobKind::HideAuto { tags: tags.clone() }
             } else {
-                TagJobKind::RestoreAuto { tag: tag.clone() }
+                TagJobKind::RestoreAuto { tags: tags.clone() }
             }
         });
     }
@@ -2104,14 +2114,16 @@ mod tests {
                 path: path.clone(),
                 tag_sidecar: crate::tag_write_worker::sidecar_target_for_real_file(&path),
             },
-            "long_hair".into(),
+            vec!["long_hair".into(), "blue_eyes".into(), String::new()],
         );
         assert!(
             app.rename_migration_writers_busy(),
             "automatic jobs participate in the shared writer fence"
         );
         let job = driver.recv_job();
-        assert!(matches!(job.kind, TagJobKind::HideAuto { .. }));
+        assert!(
+            matches!(job.kind, TagJobKind::HideAuto { tags } if tags == vec!["long_hair", "blue_eyes"])
+        );
         assert_eq!(job.tx_id, 0);
         driver.publish_auto_result(AutoTagWriteResult {
             changed_keys: vec![key.clone()],
@@ -2140,6 +2152,93 @@ mod tests {
             0
         );
         assert!(!app.tag_writer_has_unpublished_jobs());
+    }
+
+    #[test]
+    fn auto_tag_copy_completion_uses_one_normalized_name_or_generic_for_distinct_names() {
+        for (names, specific) in [
+            (["三日月", "三日月"], true),
+            (["ABC", "abc"], true),
+            (["ABC", "別名"], false),
+        ] {
+            let mut env = crate::app::setup_app_for_test();
+            let path = env.tmp.path().join("copy.png");
+            let app: &mut crate::app::App = &mut env;
+            let (handle, driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+            app.tag_write_handle = Some(handle);
+            let tags = vec![
+                ("first".into(), names[0].into()),
+                ("second".into(), names[1].into()),
+            ];
+            app.request_copy_auto_tags(
+                super::TagTarget {
+                    path,
+                    tag_sidecar: None,
+                },
+                tags.clone(),
+                crate::app::ActionSurface::MainWindow,
+            );
+            let job = driver.recv_job();
+            assert!(
+                matches!(job.kind, TagJobKind::CopyAutoToManual { tags: requested } if requested == tags)
+            );
+            if specific {
+                let label = crate::tags_db::format_display_tag(names[0]);
+                assert_eq!(
+                    app.tag_write_completion.label,
+                    specific_label(&label, TagCompletionKind::Add)
+                );
+                assert_eq!(
+                    format_completion_toast(&app.tag_write_completion.label, 1, 0, 0, 0, 0),
+                    format!("1 件に {label} を付与")
+                );
+            } else {
+                assert_eq!(app.tag_write_completion.label, TagCompletionLabel::Generic);
+            }
+        }
+    }
+
+    #[test]
+    fn auto_tag_multi_visibility_drops_empty_terms_and_empty_requests_do_not_enqueue() {
+        let mut env = crate::app::setup_app_for_test();
+        let target = super::TagTarget {
+            path: env.tmp.path().join("image.png"),
+            tag_sidecar: None,
+        };
+        let (handle, driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+        env.tag_write_handle = Some(handle);
+        for tags in [vec![], vec![String::new()]] {
+            env.request_hide_auto_tag(target.clone(), tags.clone());
+            env.request_restore_auto_tag(target.clone(), tags);
+        }
+        assert_eq!(
+            env.tag_write_handle
+                .as_ref()
+                .unwrap()
+                .total
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        env.request_restore_auto_tag(
+            target.clone(),
+            vec![
+                String::new(),
+                "first".into(),
+                "second".into(),
+                String::new(),
+            ],
+        );
+        let job = driver.recv_job();
+        assert_eq!(job.path, target.path);
+        assert_eq!(job.tx_id, 0);
+        assert!(
+            matches!(job.kind, TagJobKind::RestoreAuto { tags } if tags == ["first", "second"])
+        );
+        assert!(env.pending_tag_undos.is_empty());
+        assert_eq!(
+            env.tag_write_completion.label,
+            TagCompletionLabel::Uninitialized
+        );
     }
 
     #[test]
