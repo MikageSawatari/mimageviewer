@@ -44,6 +44,25 @@ fn group_auto_tags<'a>(
     groups
 }
 
+fn copy_all_tags(groups: &[AutoTagGroup<'_>]) -> Vec<(String, String)> {
+    // Groups retain the reader's score order, independently of category row order.
+    // Freeze one spelling per hand-tag key before execution can exclude any terms.
+    let mut names = std::collections::HashMap::new();
+    let mut tags = Vec::new();
+    for group in groups {
+        let name = names
+            .entry(crate::tags_db::normalize_tag_key(&group.name))
+            .or_insert(group.name.as_str());
+        tags.extend(
+            group
+                .members
+                .iter()
+                .map(|(tag, _)| ((*tag).to_owned(), (*name).to_owned())),
+        );
+    }
+    tags
+}
+
 impl AutoTagGroup<'_> {
     fn terms(&self) -> Vec<String> {
         self.members
@@ -123,7 +142,7 @@ pub(crate) fn draw_auto_tag_section(
         if book { ui.weak("この本の表紙"); }
         if value.is_stale() { ui.weak("古い").on_hover_text("画像・表紙・回転が作成時と異なります。作り直すと更新できます。"); }
         if !item.tags.is_empty() && ui.small_button("すべて手のタグとしてコピー").clicked() {
-            actions.push(AutoTagPanelAction::Copy(groups.iter().flat_map(AutoTagGroup::copy_tags).collect()));
+            actions.push(AutoTagPanelAction::Copy(copy_all_tags(&groups)));
         }
     });
     for (category, label) in [(AutoTagCategory::Character, "キャラクター"),
@@ -405,6 +424,34 @@ mod tests {
         assert_eq!(hidden.len(), 1);
         assert_eq!(hidden[0].terms(), ["character", "copyright"]);
         assert!(group_auto_tags([], &dictionary, AutoTagNameMode::Both).is_empty());
+    }
+
+    #[test]
+    fn auto_tag_copy_all_unifies_cross_category_names_without_changing_chip_copies() {
+        let groups = group_auto_tags(
+            [
+                (Some(AutoTagCategory::General), "second", 0.95),
+                (Some(AutoTagCategory::Character), "character", 0.9),
+                (Some(AutoTagCategory::General), "middle", 0.85),
+                (Some(AutoTagCategory::General), "first", 0.8),
+            ],
+            &grouping_dictionary(),
+            AutoTagNameMode::Both,
+        );
+        assert_eq!(
+            copy_all_tags(&groups),
+            vec![
+                ("second".into(), "abc".into()),
+                ("first".into(), "abc".into()),
+                ("character".into(), "abc".into()),
+                ("middle".into(), "別名".into()),
+            ]
+        );
+        assert_eq!(
+            groups[1].copy_tags(),
+            vec![("character".into(), "ABC".into())]
+        );
+        assert!(copy_all_tags(&[]).is_empty());
     }
 
     #[test]
