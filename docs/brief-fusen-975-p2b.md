@@ -6,6 +6,7 @@
 第 2 版 (2026-12-03): 第 1 版 (`1043388ea`) への実装前の設計レビュー (Codex `gpt-6.1-sol` / xhigh、REJECT、11 件) を受けて、
 入力の所有・再入・生成と破棄・描画状態の共通の契約を **P2b-0** として先に確定する形に改めた。各単位は P2b-0 の契約を使うだけにする。
 第 3 版 (2026-12-03): 第 2 回の設計レビュー (REJECT、6 件) を受けて、効果が同期的に生んだ window のイベントの扱い、capture の token を取得ごとに、外部からの取り込みの表示元の照合、z の採番を store に一本化、常に手前の適用の対象、ドロップの許す効果の条件を直した。
+第 4 版 (2026-12-03): 第 3 回 (REJECT、3 件) を受けて、配置の保存を窓の変更の後の継続で作る形、前面化を常に store へ送る形、`hWndInsertAfter` の向きを直した。
 
 | 単位 | 中身 | 本物の窓 |
 | --- | --- | --- |
@@ -86,6 +87,12 @@ native は値を計算せず、次のような意図を渡す (名前は実装�
   効果の実行中に host が受けた window のイベントは FIFO の末尾ではなく効果の結果の一覧に集め、その効果の実行が終わって借用を放した後、**次の外部入力より先に** reducer に渡す
   (既存の `CollectArrangement` → `prepend_deferred` と同じ形)。これで「`PointerMove` の `SetWindow` で DPI が変わり、待っていた `PointerUp` が古いモニター・倍率で保存する」順序が起きない。
   本番の driver で、Move・Up が待っている間に Move の `SetWindow` が `DpiChanged` を生む順序のテストを置く。
+- **配置を保存する窓の変更は、窓を変えた後で保存の値を作る**: 今の `CommitPlacement` と引き寄せ / 集めるは `SetWindow` と古い矩形の `SavePlacement` を同時に出すので、
+  `SetWindow` が同期的に DPI の変化を生むと、保存の値が古いまま実行される。これを改め、reducer は `SetWindow` と継続の効果 (例: `CollectPlacement(item)`) だけを出す。
+  driver は効果の結果のイベント → 継続の順に reducer へ渡し、継続では driver が今の窓の矩形のモニターを `ScreenSource` で求めて `Command::SaveCurrentPlacement { item, monitor }` にし、
+  reducer が `ShownItem` の最終の窓とそのモニターから `SavePlacement` を作る (既存の `CollectArrangement` と同じ形)。
+  ドラッグの確定 (`PointerUp`)・矢印・ホイール・中クリック・切り抜きの確定・引き寄せ / 集めるのすべてをこの形に揃える。
+  DPI の違うモニターへの矢印の移動・集めるで、最終の窓と保存した配置が一致することを本番の driver でテストする。
 - **ネイティブのメニュー (ホットキーのメニューと付箋の右クリックメニュー) は、通常の効果とは別の区間**にする。`OpenMenu(owner)` は driver の共通経路 (Platform) で扱い、
   engine・host の借用をすべて放し、保留を解いた状態で modal loop に入る (その間の入力は通常どおり driver に届き、reducer の `ModalState` がコマンドを `MenuClosed` まで遅延させる。
   メニューのキー・直接のホットキー・終了は既存どおり `EndMenu` してから処理)。今 `OpenMenu(Item)` / `CloseMenu(Item)` が汎用の `host.effect()` に落ちている経路をやめ、両方のメニューを同じ経路にする。
@@ -117,9 +124,13 @@ native は値を計算せず、次のような意図を渡す (名前は実装�
 
 - **z の採番は store だけが行う** (store worker の受付順が唯一の順序): 追加・複製・前面化のいずれも、store が transaction の中で「そのボードの最大の z + 1」を割り当てて応答で返す
   (今の `prepared()` は要求 ID を z にしており、再起動後の z 順と整合しない)。
-- 前面化 `Raise(item)`: reducer は `RaiseItem(item)` を store へ出し (`ShownItem` で既に一番上なら出さない)、応答 `Raised { item, z }` を受けて `ShownItem` の z を更新し、`ApplyZOrder(item)` を出す。
-- host は窓を作るとき・`ApplyZOrder` のとき、その窓を**確定した z 順の位置**に置く (z が直下の窓の上へ `SetWindowPos(hWndInsertAfter, ..., SWP_NOACTIVATE)`)。
-  store の応答は受付順に届くので、表示の順と保存の順が一致する。「追加が処理待ちの間に前面化を 2 回」の順序のテストを置く。
+- 前面化 `Raise(item)`: reducer は**常に** `RaiseItem(item)` を store へ出す (reducer の側で「既に一番上」と判断して省かない。応答待ちの前面化と競合するため)。
+  store がその時点の確定順で既に一番上なら z を変えずにそのまま返す。reducer は応答 `Raised { item, z }` で `ShownItem` の z を更新し、`ApplyZOrder(item)` を出す。
+- host は窓を作るとき・`ApplyZOrder` のとき、その窓を**確定した z 順の位置**に置く。`SetWindowPos` の `hWndInsertAfter` は「置く窓の**直上**に来る窓」なので、
+  z が 1 つ上の窓を指定し、一番上なら `HWND_TOPMOST` (常に手前のボード) / `HWND_TOP` (それ以外) を使う (`SWP_NOACTIVATE`)。
+  常に手前の付け直し (§15.1) は、z の低い窓から順に `HWND_TOPMOST` をかけて、付け直した後も z 順が保たれるようにする。
+- store の応答は受付順に届くので、表示の順と保存の順が一致する。「追加が処理待ちの間に前面化を 2 回」「A の前面化の応答が届く前に B を前面化」(最後にクリックした B が一番上に残る) のテストと、
+  記録用の native の層で常に手前の付け直しの後も z 順が保たれることのテストを置く。
 - 複製 `Duplicate(item)`: store が複製の行を作り、元の位置から 24 logical px (配置の DPI で換算) ずらし、上の規則で z を割り当てる。応答の行で窓を作る (宛先が表示済みのときだけ)。
 
 ### 7. コピーの予約
