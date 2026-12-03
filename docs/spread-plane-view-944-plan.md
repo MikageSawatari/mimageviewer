@@ -244,6 +244,10 @@ pub(crate) enum PlaneUnitIdentity {
     **今の素材で解決した左右の需要用の配置枠**を描画の戻り値に並べて返し、需要の入口へ渡す (今の単ページ 1 件の上書きを見開きの 2 件へ広げる。R1 P2-7)。
   - 初期配置の確定: 見開きの 2D と同じ確定の経路に、実際に描いた素材の material kind (両ページ) を渡す。
 - 2D の `paint_image_underlay`・白紙の `rect_filled` は、魚眼で描いた frame では描かない (shader が描く)。
+- **出力 (Ctrl+S・画像のコピー・Ctrl+E)**: 単ページの魚眼と同じ。`last_drawn` の snapshot (スロットの素材の `Arc`・組の bind group・uniform) をそのまま
+  `PlaneFrameRequest` に渡し、既存の worker で描いて読み戻す。出力の範囲は canvas。末尾に添えた表紙も見えているとおりに入る (利用者決定 §12 の 4)。
+  出力の寸法の resolver・Ctrl+E の追加縮小を通さない規則・名前の `_fisheye` は今のまま。通常の見開きの出力 (CPU 合成) は変えない。
+  (改訂 2 で書き直したときにこの段落が抜けていたので、R5 の後に改訂 1 の §7 と同じ内容を戻した。設計の変更ではない)
 
 ## 7. 余白なし・覆う計算 (R1 P1-4)
 
