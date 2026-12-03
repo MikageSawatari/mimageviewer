@@ -88,6 +88,7 @@
 - OK で値が変わったら、自動の表紙範囲を切り替えたときと同じく、一覧を読み直す (`apply_file_type_visibility_change`)。
 - 一覧の素材の再利用を判断するキーで、`folder_thumb_sort` / `folder_thumb_depth` を含むものには、すべて `folder_thumb_layout` も加える。
   - 例: `CollectionGridPrepareReuseKey` (`src/app/top_level_grid_view.rs:807`)。
+  - Smart の保持 root の `SmartFolderPresentation` にも layout を含め、子で設定を変えた後の帰路は不一致なら既存の root 再準備へ進む。`current`／移動先の `for_location`／worker の準備結果は同じ設定 snapshot を持つ。既存の自動表紙範囲にも同型の取りこぼしがあったため、`CoverAutoCropScope` 全体（ON/OFF・綴じ方向・folders・お気に入り別指定）もこの比較に含める。
   - 実装の担当は `folder_thumb_sort` と `folder_thumb_depth` を grep して、再利用キー・inflight のキー・準備結果のキーを洗い出し、一覧にして報告する。
   - これで、設定の切り替えの前後で、保持した素材や準備結果を使い回さないようにする。
 - MCP の設定一覧 (`get_settings` / `set_settings`) は、`folder_thumb_sort` と同じ扱いにする。sort を出しているなら、この設定も出す。
@@ -145,6 +146,7 @@
 
 - 1 枚目 (勝者) は、選定の関数が今のまま決める。
 - 勝者が `Direct` のときは、**同じ並べ替え済みの一覧の先頭から最大 4 件** (`leading`) を結果に持たせる。
+  - Grid4 では、その一覧を列挙する `read_dir` の前にディレクトリの mtime を観測し、ディレクトリ path と一つの値として選定結果→合成入力→proof に運ぶ。合成開始後に観測し直さない。既存の `proof.directories` は catalog revision の記録なので、ファイルシステムの mtime とは別の証拠である。
   - 並べ替えと種類の絞り込み (`FileTypeVisibility`) は、勝者と同じものを使う。`read_dir` は追加しない。
   - 再帰で子フォルダの直下の画像が勝者になった場合も、その子フォルダの一覧から取る (利用者の決定 3)。親の直下や兄弟のフォルダから補わない。
   - 一覧は同じディレクトリの直下にあるファイルなので、重複は起きない。同じ実体へのハードリンクや、同じ内容の別名は区別しない。
@@ -262,6 +264,7 @@ UI 側の照合 (メモリの lookup で、3 か所とも同じ関数を呼ぶ):
   - 古ければ、既存の `evict_thumbnail_for_reload` で通常の要求に戻し、worker で作り直す。
   - スマートフォルダの子から戻ったときや、snapshot から戻ったときも、この境界を通る。
 - **回転を変えたとき**: 回転の変更で同じ再照合を呼んでいる既存の経路 (`src/app.rs:81947` 付近) でも、合成のタイルを照合し、古ければ同じく読み直しに回す。
+  - `evict_legacy_cover_thumbnails` の AtRest／Retiring の巡回も、マウント中と同じ `cover_thumbnail_needs_rotation_reload` を使う。古い合成だけをその owner の既存の queue 除去・要求／画素／texture の退去へ戻し、兄弟の要求、context の世代・cancel token・mount の動きは変えない。凍結領域の変更理由は [detached 記録 §11](detached-rework-plan.md#11-リワーク外からの変更記録) に記載する。
 - stamp やディレクトリの変化は、UI では照合しない。今の 1 枚表示の保持から戻したテクスチャと同じ扱いで、一覧を次に読み込むときに worker が照合する。
 
 何が変わると作り直されるか:
@@ -335,6 +338,7 @@ UI 側の照合 (メモリの lookup で、3 か所とも同じ関数を呼ぶ):
 
 - 新しい走査はしない (選定がすでに作った一覧を使う)。ZIP・PDF を開かない。4 枚を集めるために子フォルダを辿らない。
 - 1 フォルダの初回の生成は、最大 4 回のデコードになる (今は 1 回)。
+  - Grid4 は選定で訪問する各ディレクトリの列挙前に `metadata` を 1 回取得する。合成開始時に行っていたディレクトリの `metadata` は撤去する。Single の選定には追加しない。
   - JPEG は DCT で縮小し、枠の大きさまでしか展開しない。RAW は埋め込みプレビューだけを使う。
   - 合成は heavy-I/O worker の中で行う。UI スレッドに、同期の I/O やデコードを足さない。
 - キャッシュヒットのときの照合は、今の `metadata` 1 回に、`metadata` 最大 4 回と、回転 DB の読み取り 1 回が加わる。

@@ -8,13 +8,16 @@ use crate::rotation_db::{Rotation, RotationDb};
 
 #[cfg(test)]
 thread_local! {
+    static BEFORE_COMPOSE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {
+        std::cell::RefCell::new(None)
+    };
     static CANCEL_BEFORE_SLOT: std::cell::RefCell<Option<(usize, Arc<AtomicBool>)>> = const {
         std::cell::RefCell::new(None)
     };
 }
 
 pub(super) struct FolderCompositeInput {
-    pub directory: std::path::PathBuf,
+    pub source_directory: CompositeSourceDirectory,
     pub leading: Vec<std::path::PathBuf>,
 }
 
@@ -275,14 +278,16 @@ pub(super) fn compose(
         crate::logger::log(format!("folder grid rotation read failed: {error}"));
         false
     })?;
-    let metadata = std::fs::metadata(&input.directory).map_err(|error| {
-        crate::logger::log(format!("folder grid directory stamp failed: {error}"));
-        false
-    })?;
-    let source_directory = CompositeSourceDirectory {
-        path: input.directory,
-        mtime: crate::ui_helpers::mtime_secs(&metadata),
-    };
+    #[cfg(test)]
+    BEFORE_COMPOSE.with(|hook| {
+        let before_compose = hook.borrow_mut().take();
+        if let Some(before_compose) = before_compose {
+            before_compose();
+        }
+    });
+    // The directory stamp belongs to the listing that supplied leading. Never
+    // replace it with a later observation after selection or during decoding.
+    let source_directory = input.source_directory;
     let mut stamps = Vec::new();
     let mut rotations = Vec::new();
     let mut slots = Vec::new();

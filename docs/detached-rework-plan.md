@@ -1458,6 +1458,23 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-04: 合成フォルダサムネイルの回転失効を非マウント owner にも適用（§1.873 P2-1）
+
+- `app/cover_rotation.rs` のマウント中の保持素材の照合と、
+  `app/viewer_context_registry.rs::evict_legacy_cover_thumbnails` の既存の AtRest / Retiring 巡回で、
+  同じ `cover_thumbnail_needs_rotation_reload` を使う。合成の snapshot は共通の純粋関数
+  `catalog::composite_rotations_current` へ本棚の設定値とメモリ上の回転値を渡して照合する。
+- 古い合成だけを、その owner の既存の queue 除去・要求／CPU 画素／texture の退去へ戻す。
+  context の世代・cancel token・mount / swap・detached 述語・viewport の寿命は変更しない。
+  I/O、時間窓、retry、追加の待機やフラグは足さない。
+- 設計担当から提示された「既存の context 別の無効化ループに同じ照合を足す構造的修正」
+  という方針に、§2 と所有境界を確認した実装担当も同意する。非マウント側だけが素材の
+  有効性の照合から漏れていた所有境界を揃える変更であり、症状パッチではない。
+- 別 context で回転し、AtRest の main と Retiring の該当タイルだけが退去する回帰を追加。
+  同じ owner の無関係なタイル、sibling と回転元の要求・queue・世代・cancel token は維持する。
+  テスト名は `folder_grid_rotation_in_another_context_evicts_only_stale_at_rest_and_retiring_tiles`。
+  実装担当は依頼に従い Rust のビルド・テスト・監査コマンドを実行せず、共有 runner へ引き継ぐ。
+
 ### 2026-12-02: viewer context の大きな Option 状態を Box に移す（§1.967 U4）
 
 対象は `folder_pane_open_pending`、`global_search_subfolder_restore`、`external_rescan_pending`、

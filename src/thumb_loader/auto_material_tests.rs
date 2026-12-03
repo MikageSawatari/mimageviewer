@@ -115,6 +115,7 @@ fn auto_material_candidate(
         policy: &policy,
         cover_auto_crop_scope: &scope,
         direct_image_auto_crop: None,
+        folder_grid: false,
         pin_db: None,
         cancel: None,
         catalogs: HashMap::new(),

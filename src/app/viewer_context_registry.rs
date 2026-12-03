@@ -1834,8 +1834,8 @@ impl App {
             .extend(keys.iter().cloned());
     }
 
-    /// Only refreshable old book materials lose their request/pixels in their own context.
-    /// New identity-bearing pixels follow the shared angle owner without reloading.
+    /// Legacy covers and stale baked composites lose request/pixels only in their owner.
+    /// Single-page identity-bearing pixels follow the shared angle without reloading.
     pub(crate) fn evict_legacy_cover_thumbnails(&mut self) {
         let mut changed = self.reconcile_restored_cover_thumbnails();
         #[cfg(windows)]
@@ -1852,9 +1852,10 @@ impl App {
                     .zip(&state.thumbnails)
                     .enumerate()
                     .filter_map(|(idx, (item, thumbnail))| {
-                        super::cover_rotation::legacy_book_cover_needs_reload(
+                        super::cover_rotation::cover_thumbnail_needs_rotation_reload(
                             item,
                             thumbnail,
+                            &self.settings.book_root,
                             &self.rotation_page_keys,
                         )
                         .then_some(idx)
@@ -7201,6 +7202,10 @@ impl App {
         id
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "folder_grid_context_tests.rs"]
+mod folder_grid_context_tests;
 
 #[cfg(test)]
 mod tests {

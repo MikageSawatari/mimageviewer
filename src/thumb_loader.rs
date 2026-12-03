@@ -1312,6 +1312,7 @@ pub(crate) fn resolve_read_after_cache_miss(
             &req.file_type_visibility,
             &req.cover_auto_crop_scope,
             req.auto_cover_crop,
+            req.folder_grid,
         );
         let resolve_ms = t_resolve.elapsed().as_secs_f64() * 1000.0;
         if resolve_ms > 10.0 {
@@ -1334,14 +1335,16 @@ pub(crate) fn resolve_read_after_cache_miss(
                         pages,
                         leading,
                     } => {
-                        if req.folder_grid {
+                        let same_directory =
+                            crate::path_key::normalize_keep_drive(directory.path())
+                                == crate::path_key::normalize_keep_drive(&req.path);
+                        if let FolderImageDirectory::Grid(source_directory) = directory {
                             folder_composite = Some(folder_grid::FolderCompositeInput {
-                                directory: directory.clone(),
+                                source_directory,
                                 leading,
                             });
                         }
-                        if crate::path_key::normalize_keep_drive(&directory)
-                            == crate::path_key::normalize_keep_drive(&req.path)
+                        if same_directory
                             && req.folder_thumb_provenance
                                 != Some(crate::catalog::FolderThumbProvenance::Seeded)
                         {
@@ -5566,9 +5569,23 @@ enum FolderThumbResolution {
 
 /// A directory listing belongs to the directory that actually selected this
 /// image, never to a parent that reached it recursively or through a pin.
+enum FolderImageDirectory {
+    Single(std::path::PathBuf),
+    Grid(crate::catalog::CompositeSourceDirectory),
+}
+
+impl FolderImageDirectory {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Single(path) => path,
+            Self::Grid(observed) => &observed.path,
+        }
+    }
+}
+
 enum FolderImageOrigin {
     Direct {
-        directory: std::path::PathBuf,
+        directory: FolderImageDirectory,
         pages: Arc<[std::path::PathBuf]>,
         leading: Vec<std::path::PathBuf>,
     },
@@ -5631,6 +5648,7 @@ struct FolderResolveContext<'a> {
     cover_auto_crop_scope: &'a crate::cover_auto_crop::CoverAutoCropScope,
     // Direct image sampling belongs to the requesting tile, even after a folder pin.
     direct_image_auto_crop: Option<crate::cover_auto_crop::AutoCropIdentity>,
+    folder_grid: bool,
     pin_db: Option<&'a crate::folder_thumb_pins::FolderThumbPinDb>,
     cancel: Option<&'a Arc<AtomicBool>>,
     catalogs: std::collections::HashMap<std::path::PathBuf, Option<crate::catalog::CatalogDb>>,
@@ -6158,6 +6176,7 @@ fn select_folder_thumb_image_with_policy(
         policy,
         &crate::cover_auto_crop::CoverAutoCropScope::default(),
         None,
+        false,
     )
 }
 
@@ -6185,6 +6204,7 @@ fn select_folder_thumb_image_with_policy_and_auto(
         policy,
         &crate::cover_auto_crop::CoverAutoCropScope::for_identity(auto_cover_crop),
         auto_cover_crop,
+        false,
     )
 }
 
@@ -6198,6 +6218,7 @@ fn select_folder_thumb_image_with_policy_and_scope(
     policy: &crate::file_type_visibility::FileTypeVisibility,
     cover_auto_crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
     direct_image_auto_crop: Option<crate::cover_auto_crop::AutoCropIdentity>,
+    folder_grid: bool,
 ) -> (
     Option<FolderThumbResolution>,
     Option<crate::catalog::FolderSelectionProof>,
@@ -6207,6 +6228,7 @@ fn select_folder_thumb_image_with_policy_and_scope(
         policy,
         cover_auto_crop_scope,
         direct_image_auto_crop,
+        folder_grid,
         pin_db,
         cancel,
         catalogs: std::collections::HashMap::new(),
@@ -6293,7 +6315,7 @@ pub(crate) fn direct_folder_representative_key(
             path,
             None,
             FolderImageOrigin::Direct { directory, .. },
-        )) if crate::path_key::eq_keep_drive(&directory, folder) => {
+        )) if crate::path_key::eq_keep_drive(directory.path(), folder) => {
             Some(crate::adjustment_db::normalize_path(&path))
         }
         _ => None,
@@ -6360,6 +6382,24 @@ fn resolve_folder_thumb_image_inner(
         }
     }
 
+    // Bind the selected entries to the directory state from before enumeration.
+    // Single keeps its released path without this Grid4-only metadata lookup.
+    let directory = if context.folder_grid {
+        let metadata = std::fs::metadata(folder)
+            .map_err(|error| {
+                crate::logger::log(format!(
+                    "folder grid selection directory stamp failed {}: {error}",
+                    folder.display()
+                ));
+            })
+            .ok()?;
+        FolderImageDirectory::Grid(crate::catalog::CompositeSourceDirectory {
+            path: folder.to_owned(),
+            mtime: crate::ui_helpers::mtime_secs(&metadata),
+        })
+    } else {
+        FolderImageDirectory::Single(folder.to_owned())
+    };
     let entries = std::fs::read_dir(folder).ok()?;
     let mut images: Vec<(std::path::PathBuf, i64)> = Vec::new();
     let mut children: Vec<FolderCandidate> = Vec::new();
@@ -6464,7 +6504,7 @@ fn resolve_folder_thumb_image_inner(
             keyed_images.remove(0).0,
             None,
             FolderImageOrigin::Direct {
-                directory: folder.to_owned(),
+                directory,
                 pages: pages.into(),
                 leading,
             },
@@ -12294,6 +12334,7 @@ mod tests {
                 &settings.file_type_visibility,
                 &scope,
                 scope.identity_for(&parent),
+                false,
             );
             let Some(FolderThumbResolution::CachedPinned(cached)) = selected else {
                 panic!("parent must read the nested favorite's completed child row");
@@ -12365,6 +12406,7 @@ mod tests {
                 &crate::file_type_visibility::FileTypeVisibility::default(),
                 scope,
                 scope.identity_for(&parent),
+                false,
             )
         };
         let (selected, proof) = select(&original_scope);
@@ -13012,6 +13054,7 @@ mod tests {
         let mut context = FolderResolveContext {
             cover_auto_crop_scope: &crate::cover_auto_crop::CoverAutoCropScope::default(),
             direct_image_auto_crop: None,
+            folder_grid: false,
             cache_dir: &cache_dir,
             policy: &policy,
             pin_db: None,

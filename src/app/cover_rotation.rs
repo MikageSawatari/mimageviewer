@@ -9,11 +9,11 @@ impl App {
         &self,
         snapshot: Option<&crate::catalog::CompositeRotationSnapshot>,
     ) -> bool {
-        snapshot.is_none_or(|snapshot| {
-            crate::catalog::composite_rotations_current(snapshot, &self.settings.book_root, |key| {
-                Some(self.rotation_for_page_key(key).degrees())
-            })
-        })
+        composite_rotation_snapshot_is_current(
+            snapshot,
+            &self.settings.book_root,
+            &self.rotation_page_keys,
+        )
     }
 
     /// A retained list skips worker adoption. Recheck old materials once when that list
@@ -27,9 +27,12 @@ impl App {
             .enumerate()
             .filter_map(|(idx, (item, thumbnail))| {
                 (self.converted_thumbnail_is_stale(thumbnail)
-                    || matches!(thumbnail, ThumbnailState::Loaded { composite_rotation, .. }
-                        if !self.composite_rotation_is_current(composite_rotation.as_ref()))
-                    || legacy_book_cover_needs_reload(item, thumbnail, &self.rotation_page_keys)
+                    || cover_thumbnail_needs_rotation_reload(
+                        item,
+                        thumbnail,
+                        &self.settings.book_root,
+                        &self.rotation_page_keys,
+                    )
                     || matches!(thumbnail, ThumbnailState::Loaded {
                         auto_material: crate::cover_auto_material::AutoMaterial::Automatic(_),
                         cover_cache_stamp, ..
@@ -120,6 +123,31 @@ impl App {
             .map(|key| self.rotation_for_page_key(key))
             .unwrap_or_default()
     }
+}
+
+fn composite_rotation_snapshot_is_current(
+    snapshot: Option<&crate::catalog::CompositeRotationSnapshot>,
+    book_root_setting: &Option<std::path::PathBuf>,
+    rotations: &std::collections::BTreeMap<String, Rotation>,
+) -> bool {
+    snapshot.is_none_or(|snapshot| {
+        crate::catalog::composite_rotations_current(snapshot, book_root_setting, |key| {
+            Some(rotations.get(key).copied().unwrap_or_default().degrees())
+        })
+    })
+}
+
+/// The same material validity boundary applies to mounted and parked owners.
+/// No caller resolves a default books directory or reads the rotation DB here.
+pub(super) fn cover_thumbnail_needs_rotation_reload(
+    item: &GridItem,
+    thumbnail: &ThumbnailState,
+    book_root_setting: &Option<std::path::PathBuf>,
+    rotations: &std::collections::BTreeMap<String, Rotation>,
+) -> bool {
+    legacy_book_cover_needs_reload(item, thumbnail, rotations)
+        || matches!(thumbnail, ThumbnailState::Loaded { composite_rotation, .. }
+            if !composite_rotation_snapshot_is_current(composite_rotation.as_ref(), book_root_setting, rotations))
 }
 
 pub(super) fn legacy_book_cover_needs_reload(

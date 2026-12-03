@@ -165,6 +165,10 @@ open は現在表示中の一覧・scope・worker と検索/Collection の owner
 フォルダ / PDF / ZIP / 変換アーカイブの可視結果を採用するときだけ、一覧を clone せず session へ move し、
 root へ戻ると同じ items・サムネイル・選択・スクロール位置を move で戻す。worker が実際に
 構築した sort/display/grouping stamp と現在の表示設定が同じなら scan/prepare は開始しない。
+素材の条件も `SmartFolderPresentation` に含め、フォルダの表示枚数（`folder_thumb_layout`）と
+`CoverAutoCropScope`（全体の自動表紙範囲・綴じ方向・画像フォルダ・お気に入り別指定）を
+マウント側・移動先の比較・worker 結果で揃える。子で設定を変えた後は、旧条件の root を戻さず
+同じ既存の再準備へ進む（§1.873 P2-2。自動表紙の既存の同型不具合も修正）。
 設定を明示変更した場合だけ保存 snapshot から再準備し、元 root 行の path を選択 anchor とする。
 
 root 復帰時の選択は、退避時の選択を無条件に戻すのではなく、session の採用済み

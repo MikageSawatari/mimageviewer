@@ -139,7 +139,10 @@ fn proof_for(request: &LoadRequest, first: &Path) -> crate::catalog::FolderSelec
 
 fn composite_input(directory: &Path, leading: &[PathBuf]) -> FolderCompositeInput {
     FolderCompositeInput {
-        directory: directory.to_path_buf(),
+        source_directory: CompositeSourceDirectory {
+            path: directory.to_path_buf(),
+            mtime: crate::ui_helpers::mtime_secs(&std::fs::metadata(directory).unwrap()),
+        },
         leading: leading.to_vec(),
     }
 }
@@ -193,6 +196,140 @@ fn run_worker(
     }
     assert_eq!(done.load(Ordering::Relaxed), 1);
     messages
+}
+
+fn set_directory_mtime(directory: &Path, seconds: u64) {
+    let mut options = std::fs::File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+        options
+            .access_mode(FILE_WRITE_ATTRIBUTES.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options
+        .open(directory)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+        )
+        .unwrap();
+}
+
+#[test]
+fn folder_grid_selection_directory_stamp_survives_change_before_composition() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    let folder = data.path().join("selection-before-compose");
+    let child = folder.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    let previous = child.join("2.png");
+    write_image(&previous, 80, 80, [240, 10, 10, 255]);
+    let observed_mtime = 1_600_000_000;
+    let changed_mtime = observed_mtime + 100;
+    set_directory_mtime(&child, observed_mtime);
+    let mut request = request_for(&folder);
+    let parent_mtime = request.mtime;
+    let key = cache_key_for_request(&request).unwrap().into_owned();
+    let catalog = Arc::new(
+        crate::catalog::CatalogDb::open(
+            &crate::catalog::default_cache_dir(),
+            folder.parent().unwrap(),
+        )
+        .unwrap(),
+    );
+    let pins =
+        crate::folder_thumb_pins::FolderThumbPinDb::open_at(&data.path().join("pins.db")).unwrap();
+    let map = std::sync::RwLock::new(std::collections::HashMap::new());
+    let added = child.join("1.png");
+    let hook_child = child.clone();
+    let hook_added = added.clone();
+    BEFORE_COMPOSE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            write_image(&hook_added, 80, 80, [10, 10, 240, 255]);
+            // Directory mtimes are persisted in seconds; avoid timing-dependent sleeps.
+            set_directory_mtime(&hook_child, changed_mtime);
+        }))
+    });
+    let first = run_worker(
+        &mut request,
+        &map,
+        Some(&catalog),
+        64,
+        true,
+        None,
+        Some(&pins),
+    );
+    assert!(BEFORE_COMPOSE.with(|hook| hook.borrow().is_none()));
+    assert!(matches!(
+        &first[0].payload,
+        ThumbMsgPayload::SourcePixels(_)
+    ));
+    assert!(first[1].is_finalized());
+    let old_pixels = first[0].pixels().unwrap();
+    let old_center = old_pixels.image.pixels
+        [(old_pixels.image.size[1] / 4) * old_pixels.image.size[0] + old_pixels.image.size[0] / 4];
+    assert!(old_center.r() > old_center.b());
+    let old_row = catalog.load_one(&key).unwrap().unwrap();
+    let old_proof = old_row.selection_proof.as_ref().unwrap();
+    let old_composite = old_proof.grid.as_ref().unwrap().composite.as_ref().unwrap();
+    assert_eq!(old_composite.source_directory.path, child);
+    assert_eq!(old_composite.source_directory.mtime, observed_mtime as i64);
+    assert_eq!(old_composite.slots[0].path, previous);
+    assert_eq!(old_proof.winner.path, previous);
+    assert_eq!(
+        crate::ui_helpers::mtime_secs(&std::fs::metadata(&folder).unwrap()),
+        parent_mtime
+    );
+    assert_eq!(
+        crate::ui_helpers::mtime_secs(&std::fs::metadata(&child).unwrap()),
+        changed_mtime as i64
+    );
+    assert!(!cached_grid_current(&request, old_proof).0);
+    assert!(!folder_cached_row_usable(&request, &old_row, Some(&pins)));
+
+    // The same parent request must reject both its memory row and its DB row,
+    // then select the newly inserted first page instead of reporting a cache hit.
+    let second = run_worker(
+        &mut request,
+        &map,
+        Some(&catalog),
+        64,
+        true,
+        None,
+        Some(&pins),
+    );
+    assert!(matches!(
+        &second[0].payload,
+        ThumbMsgPayload::SourcePixels(_)
+    ));
+    assert!(second[1].is_finalized());
+    let new_pixels = second[0].pixels().unwrap();
+    let new_center = new_pixels.image.pixels
+        [(new_pixels.image.size[1] / 4) * new_pixels.image.size[0] + new_pixels.image.size[0] / 4];
+    assert!(new_center.b() > new_center.r());
+    let new_row = catalog.load_one(&key).unwrap().unwrap();
+    let new_proof = new_row.selection_proof.as_ref().unwrap();
+    let new_composite = new_proof.grid.as_ref().unwrap().composite.as_ref().unwrap();
+    assert_eq!(new_composite.source_directory.mtime, changed_mtime as i64);
+    assert_eq!(new_composite.slots[0].path, added);
+    assert!(folder_cached_row_usable(&request, &new_row, Some(&pins)));
+    let third = run_worker(
+        &mut request,
+        &map,
+        Some(&catalog),
+        64,
+        true,
+        None,
+        Some(&pins),
+    );
+    assert_eq!(third.len(), 1);
+    assert!(matches!(&third[0].payload, ThumbMsgPayload::Pixels(_)));
 }
 
 #[test]
@@ -269,7 +406,7 @@ fn folder_grid_leading_zero_through_five_uses_sorted_visible_prefix() {
                     panic!("expected direct image");
                 };
                 assert_eq!(winner, expected[0]);
-                assert_eq!(directory, folder);
+                assert_eq!(directory.path(), folder.as_path());
                 assert_eq!(leading, expected.into_iter().take(4).collect::<Vec<_>>());
             }
         }
@@ -308,7 +445,7 @@ fn folder_grid_recursive_leading_stays_in_winning_directory() {
         panic!("expected recursive direct image");
     };
     assert_eq!(path, first);
-    assert_eq!(directory, winner);
+    assert_eq!(directory.path(), winner.as_path());
     assert_eq!(leading, vec![first, second]);
 }
 
