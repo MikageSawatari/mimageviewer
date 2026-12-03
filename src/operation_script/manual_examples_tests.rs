@@ -61,6 +61,7 @@ fn state(context: ScriptContext) -> StateSnapshot {
     s.events = vec![ScriptEvent::Open, ScriptEvent::Page];
     s.item.ext = Some("png".into());
     s.item.rating = Some(0);
+    s.container.rating = Some(0);
     s.item.width = Some(200);
     s.item.height = Some(100);
     s.book.path = Some("C:/manga/LTR-book".into());
@@ -109,7 +110,7 @@ fn check(script: &CompiledOperationScript, s: &StateSnapshot, slot: u8, expected
 #[test]
 fn script_363_all_published_manual_examples_evaluate_with_real_engine_and_contract() {
     let scripts = examples();
-    assert_eq!(scripts.len(), 17);
+    assert_eq!(scripts.len(), 18);
     let cases: &[(&str, ScriptContext, &[&str])] = &[
         ("next-book", ScriptContext::FsImage, &["FsPageNext"]),
         (
@@ -155,6 +156,11 @@ fn script_363_all_published_manual_examples_evaluate_with_real_engine_and_contra
             &["RatingBookPreferred3", "FsBackToList"],
         ),
         ("unrated", ScriptContext::FsImage, &["RatingItem3"]),
+        (
+            "container-unrated",
+            ScriptContext::FsImage,
+            &["RatingContainer3"],
+        ),
         (
             "depth-slideshow",
             ScriptContext::FsImage,
@@ -278,6 +284,14 @@ fn script_363_published_examples_cover_branches_unknowns_and_secondary_slots() {
                 image.item.rating = Some(3);
                 check(&script, &image, 1, &["FsPageNext"]);
                 image.item.rating = None;
+                check(&script, &image, 1, &[]);
+            }
+            "container-unrated" => {
+                for rating in [Some(1), Some(3), Some(4), Some(5)] {
+                    image.container.rating = rating;
+                    check(&script, &image, 1, &["RatingContainerStepUp"]);
+                }
+                image.container.rating = None;
                 check(&script, &image, 1, &[]);
             }
             "depth-slideshow" => {

@@ -9769,7 +9769,8 @@ fn metadata_context_result(
         items_generation,
         rating_cache: Some(std::collections::HashMap::from([(0, rating)])),
         tags_cache: None,
-        current_rating: Some(rating),
+        // Item-only refresh fixtures have no container read; container tests add its captured key.
+        current_rating: None,
         page_state: None,
         folder_pin_map: None,
         folder_pin_materializations: None,
@@ -11618,7 +11619,7 @@ fn metadata_import_terminal_refresh_reaches_main_and_detached_context_for_same_b
             page_key.clone(),
             vec!["imported".to_string()],
         )])),
-        current_rating: Some(5),
+        current_rating: Some((crate::adjustment_db::normalize_path(&book), 5)),
         page_state: None,
         folder_pin_map: None,
         folder_pin_materializations: None,
@@ -11674,6 +11675,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
         .into_iter()
         .collect::<String>(),
     );
+    let parked_key = crate::adjustment_db::normalize_path(&pdf);
     let parked_id = app.push_window_context_for_test(&ctx, window_id, |parked| {
         parked.current_folder = Some(pdf.clone());
         parked.items = vec![GridItem::PdfPage {
@@ -11685,15 +11687,20 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
         parked.thumbnails = vec![ThumbnailState::Pending];
         parked.items_generation = 17;
         parked.rating_cache = std::collections::HashMap::from([(0, 0)]);
-        parked.current_folder_rating_cache = Some(0);
+        parked.set_container_rating_for_test(Some(0));
     });
 
+    let parked_result = || {
+        let mut result = metadata_context_result(parked_id, 17, 4);
+        result.current_rating = Some((parked_key.clone(), 4));
+        result
+    };
     let stale_main_generation = app.items_generation;
     app.items_generation = app.items_generation.wrapping_add(1);
     let result = crate::app::metadata_import_refresh::RefreshResult {
         contexts: vec![
             metadata_context_result(main_id, stale_main_generation, 4),
-            metadata_context_result(parked_id, 17, 4),
+            parked_result(),
         ],
         page_snapshot: None,
         errors: Vec::new(),
@@ -11710,7 +11717,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
     assert_eq!(
         app.with_window_viewer_context(window_id, |mounted| {
             (
-                mounted.current_folder_rating_cache,
+                mounted.container_rating_stars_for_test(),
                 mounted.rating_cache.get(&0).copied(),
             )
         }),
@@ -11720,7 +11727,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
     let retry = crate::app::metadata_import_refresh::RefreshResult {
         contexts: vec![
             metadata_context_result(main_id, app.items_generation, 4),
-            metadata_context_result(parked_id, 17, 4),
+            parked_result(),
         ],
         page_snapshot: None,
         errors: Vec::new(),
@@ -11735,7 +11742,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
     assert!(!retry_stale);
     assert_eq!(
         app.with_window_viewer_context(window_id, |mounted| {
-            mounted.current_folder_rating_cache
+            mounted.container_rating_stars_for_test()
         }),
         Ok(Some(4))
     );
@@ -12366,7 +12373,7 @@ fn metadata_panel_container_and_page_stars_record_isolated_undo_entries() {
         .unwrap()
         .set(&container_key, 4)
         .unwrap();
-    app.current_folder_rating_cache = Some(4);
+    app.set_container_rating_for_test(Some(4));
     app.rating_db.as_ref().unwrap().set(&page_key, 2).unwrap();
     app.rating_cache.insert(0, 2);
 
@@ -12451,7 +12458,7 @@ fn metadata_panel_zip_root_and_subdirectory_read_composed_container_keys() {
     );
 
     app.zip_nav.as_mut().unwrap().enter("book-a/");
-    app.current_folder_rating_cache = None;
+    app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     let book_key = crate::adjustment_db::normalize_path(&zip.join("book-a"));
     app.rating_db.as_ref().unwrap().set(&book_key, 5).unwrap();
 
@@ -12480,7 +12487,7 @@ fn metadata_panel_omits_container_row_for_global_search_and_synthetic_views() {
 
     app.global_search.active = false;
     app.current_folder = Some(reading_history_synthetic_path());
-    app.current_folder_rating_cache = None;
+    app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     assert_eq!(app.current_metadata_panel_container_rating(), None);
 }
 
@@ -12497,7 +12504,7 @@ fn metadata_import_terminal_refresh_rejects_stale_items_generation() {
             items_generation: stale_generation,
             rating_cache: Some(std::collections::HashMap::from([(0, 5)])),
             tags_cache: None,
-            current_rating: Some(5),
+            current_rating: None,
             page_state: None,
             folder_pin_map: None,
             folder_pin_materializations: None,
@@ -33428,7 +33435,7 @@ mod phase_c_drill_nav_tests {
             0,
             "Shift+F6 は可視アイテムがなくても current_folder の★を解除する"
         );
-        assert_eq!(app.current_folder_rating_cache, Some(0));
+        assert_eq!(app.container_rating_stars_for_test(), Some(0));
     }
 
     /// 空表示で Shift+F* によるコンテナ★変更を行った直後も Ctrl+Z で戻せること。
@@ -51492,7 +51499,7 @@ mod favorite_adjustment_defaults_tests {
         app.apply_meta_undo();
 
         assert_eq!(app.rating_db.as_ref().unwrap().get(&book_key), 0);
-        assert_eq!(app.current_folder_rating_cache, Some(0));
+        assert_eq!(app.container_rating_stars_for_test(), Some(0));
 
         app.apply_meta_redo();
 
@@ -67664,18 +67671,18 @@ mod native_video_rating_key_tests {
         app.handle_native_video_key_event(&ctx, idx, native_key(0x74, true)); // Shift+F5
         let key = crate::adjustment_db::normalize_path(&folder);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 5);
-        assert_eq!(app.current_folder_rating_cache, Some(5));
+        assert_eq!(app.container_rating_stars_for_test(), Some(5));
 
         app.handle_native_video_key_event(&ctx, idx, native_key(0x75, true)); // Shift+F6
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 0);
-        assert_eq!(app.current_folder_rating_cache, Some(0));
+        assert_eq!(app.container_rating_stars_for_test(), Some(0));
     }
 
     /// 契約固定 (2026-07-10 監査の反証): bundle 化された detached メディア窓での
     /// コンテナ★ (Shift+F1-F6) は、main が別フォルダへ移動していても**窓自身の
     /// フォルダ** (bundle の current_folder) に付く。実機経路 = poll_video が
     /// `with_active_viewer_context` 内で native キーを処理するため、
-    /// current_folder / zip_nav / current_folder_rating_cache は bundle 側が見える。
+    /// current_folder / zip_nav / container_rating_state は bundle 側が見える。
     #[test]
     #[cfg(windows)]
     fn container_rating_in_bundled_media_window_targets_window_folder() {
@@ -67694,7 +67701,7 @@ mod native_video_rating_key_tests {
         assert!(app.promote_active_detached_video_for_main_context_change());
         app.current_folder = Some(main_folder.clone());
         app.items.clear();
-        app.current_folder_rating_cache = None;
+        app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
 
         // 実機と同じ mounted 経路で Shift+F5 を処理する。
         app.with_active_viewer_context(|app| {
@@ -67715,8 +67722,11 @@ mod native_video_rating_key_tests {
             0,
             "main's current folder must not receive the rating"
         );
-        assert_eq!(
-            app.current_folder_rating_cache, None,
+        assert!(
+            matches!(
+                app.container_rating_state,
+                crate::app::container_rating::ContainerRatingState::Empty
+            ),
             "main-context rating cache must stay untouched (the bundle owns its own cache)"
         );
     }
@@ -67857,7 +67867,7 @@ mod native_video_rating_key_tests {
 
             app.build_active_context_for_test(None, DetachedSource::Image, |detached| {
                 detached.current_folder = Some(target.clone());
-                detached.current_folder_rating_cache = Some(1);
+                detached.set_container_rating_for_test(Some(1));
                 detached.viewer_presentation = ViewerPresentation::DetachedWindow;
                 detached.detached_viewer_independent_active = true;
             });
@@ -109487,7 +109497,7 @@ mod rating_write_failure_tests {
         let folder = app.tmp.path().join("book");
         std::fs::create_dir(&folder).unwrap();
         app.current_folder = Some(folder.clone());
-        app.current_folder_rating_cache = Some(1);
+        app.set_container_rating_for_test(Some(1));
         let key = crate::adjustment_db::normalize_path(&folder);
         let generation = app.rating_session_write_generation;
 
@@ -109501,7 +109511,7 @@ mod rating_write_failure_tests {
 
         let error = app.set_current_folder_rating(5).unwrap_err();
         assert!(error.contains("保存に失敗"));
-        assert_eq!(app.current_folder_rating_cache, Some(1));
+        assert_eq!(app.container_rating_stars_for_test(), Some(1));
         assert_eq!(app.rating_session_write_generation, generation);
         assert!(!app.rating_session_writes.contains_key(&key));
         assert_eq!(app.meta_undo.undo_len(), 0);
@@ -109647,7 +109657,7 @@ mod rating_write_failure_tests {
 
         // リングを開いたまま、投影が別のフォルダを指すようになる。
         app.current_folder = Some(moved_to.clone());
-        app.current_folder_rating_cache = None;
+        app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         app.set_current_folder_rating(1).unwrap();
         let undo_before = app.meta_undo.undo_len();
 

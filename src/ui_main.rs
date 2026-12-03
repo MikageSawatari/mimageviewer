@@ -39792,7 +39792,7 @@ mod section207_tests {
                 env.items.resize(674, item);
                 env.visible_indices = (0..674).collect();
                 env.selected = Some(0);
-                env.current_folder_rating_cache = Some(0);
+                env.set_container_rating_for_test(Some(0));
                 env.normal_folder_omitted_entries = Some(crate::app::NormalFolderOmittedEntries {
                     folder,
                     omitted: crate::app::folder_scan::OmittedFolderEntries {
@@ -39976,7 +39976,7 @@ mod section207_tests {
                             env.load_folder_and_finish_for_test(folder);
                             env.selected = Some(0);
                             // Representative state for the existing cached status badge.
-                            env.current_folder_rating_cache = Some(5);
+                            env.set_container_rating_for_test(Some(5));
                             assert!(env.compute_folder_pin_button_state().is_some());
                         }
                         env.settings.toolbar_section_order = vec![TS::FolderTree, TS::Cols];

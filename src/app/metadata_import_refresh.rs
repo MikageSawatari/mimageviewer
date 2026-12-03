@@ -67,7 +67,7 @@ pub(crate) struct ContextResult {
     pub(crate) items_generation: u64,
     pub(crate) rating_cache: Option<HashMap<usize, u8>>,
     pub(crate) tags_cache: Option<HashMap<String, Vec<String>>>,
-    pub(crate) current_rating: Option<u8>,
+    pub(crate) current_rating: Option<(String, u8)>,
     pub(crate) page_state: Option<PageStateResult>,
     pub(crate) folder_pin_map: Option<HashMap<String, crate::folder_thumb_pins::FolderPin>>,
     pub(crate) folder_pin_materializations: Option<super::pin_materialization::Prepared>,
@@ -481,7 +481,7 @@ fn build_context_result(
     let current_rating = request
         .current_rating_key
         .as_deref()
-        .and_then(|key| rating_db.map(|db| db.get(key)));
+        .and_then(|key| rating_db.map(|db| (key.to_owned(), db.get(key))));
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -914,7 +914,7 @@ mod tests {
             "rating対象外でもtag対象なら空sentinelを返す"
         );
         assert!(!context.rating_cache.as_ref().unwrap().contains_key(&5));
-        assert_eq!(context.current_rating, Some(4));
+        assert_eq!(context.current_rating, Some((key, 4)));
         assert_eq!(
             std::fs::read(&legacy_xmp_path).unwrap(),
             jpeg,

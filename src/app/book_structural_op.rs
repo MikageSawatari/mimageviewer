@@ -590,7 +590,8 @@ impl App {
                     app.invalidate_fullscreen_display_unit_owners();
                 }
                 app.rating_cache.clear();
-                app.current_folder_rating_cache = None;
+                app.container_rating_state =
+                    crate::app::container_rating::ContainerRatingState::Empty;
                 app.clear_tags_cache();
                 app.clear_page_edit_state();
                 app.clear_rotation_cache_for_reload();
@@ -1324,7 +1325,10 @@ mod tests {
     fn seed_reader_caches(app: &mut App, page: &Path) {
         let key = crate::adjustment_db::normalize_path(page);
         app.rating_cache.insert(0, 5);
-        app.current_folder_rating_cache = Some(4);
+        app.container_rating_state = crate::app::container_rating::ContainerRatingState::Ready {
+            key: crate::adjustment_db::normalize_path(page.parent().unwrap()),
+            stars: 4,
+        };
         app.tags_cache.insert(key, vec!["original".into()]);
         let mut params = crate::adjustment::AdjustParams::default();
         params.brightness = 42.0;
@@ -1339,7 +1343,7 @@ mod tests {
         assert!(matches!(&app.items[0], GridItem::Image(path) if path == page));
         assert_eq!(app.items_generation, generation);
         assert_eq!(app.rating_cache.get(&0), Some(&5));
-        assert_eq!(app.current_folder_rating_cache, Some(4));
+        assert_eq!(app.container_rating_stars_for_test(), Some(4));
         let key = crate::adjustment_db::normalize_path(page);
         assert_eq!(app.tags_cache.get(&key), Some(&vec!["original".into()]));
         assert_eq!(app.adjustment_page_params[&0].brightness, 42.0);

@@ -626,6 +626,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.poll_metadata_load();
+        self.poll_container_rating(ctx);
         #[cfg(test)]
         super::egui037_connection_tests::observe("search_after", self, ctx);
     }
