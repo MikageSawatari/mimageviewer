@@ -1743,6 +1743,13 @@ cargo nextest run -p mimageviewer --lib -E 'test(/paste_/) | test(/ref_board::pr
 実 clipboard の長押し・連打、読取中の切り替え・hide、遅い復号 / store ACK 待ち中の取消は実機確認項目とする。
 この対応では `cargo fmt` と UI glyph 検査が成功。ビルド・テスト・製品起動・コミットは実行していない。
 
+設計担当の追記 (2026-12-04): P2b-3 本体は `7db95644f` (関連 823 件成功)、独立レビュー第 1 回は **ACCEPT WITH CHANGES (P2 一件: 貼り付けのバイト列の無制限な蓄積)**。
+設計担当は、バイト量の予約ではなく「処理中の貼り付けは 1 件まで」を選んだ (所有者を 1 つにし、状態の組み合わせを減らすため)。
+この対応は `bf2bffa39` でコミット、関連 filter (ref_board・ui_dialogs::ref_board・context_menu・clipboard・keymap) で 845 件成功。
+独立レビュー第 2 回は **ACCEPT** (追加の指摘なし。終了経路ごとの一回の解除、古い完了の無視、`begin_clipboard` の assert に合法な順序で到達しないこと、
+`on_invalidated` がロック外で channel への投入だけをすること、Weak 化の妥当性、Edited / File の経路の維持を確認)。
+残る一時的な重複は「実行中の decoder が取得済みの旧ペイロード + 新しい 1 件」まで。実機での確認は未実施。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
