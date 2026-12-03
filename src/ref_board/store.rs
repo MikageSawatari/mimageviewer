@@ -45,9 +45,9 @@ impl From<image::ImageError> for StoreError {
 }
 pub(crate) type StoreResult<T> = Result<T, StoreError>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AddItemResult {
-    Added(ItemId),
+    Added(ItemRow),
     WorkspaceMissing,
     OverBudget,
 }
@@ -91,6 +91,10 @@ PRAGMA user_version=1;
 
 const ITEM_COLUMNS: &str = "id, workspace_id, image_hash, x, y, scale, monitor_device,
     monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z";
+
+const JOINED_ITEM_COLUMNS: &str = "i.id,i.workspace_id,i.image_hash,i.x,i.y,i.scale,i.monitor_device,
+    i.monitor_work_rect,i.dpi,i.rotation,i.flip_h,i.flip_v,i.crop_l,i.crop_t,i.crop_r,i.crop_b,i.opacity,i.z,
+    im.width,im.height";
 
 impl Store {
     /// Worker thread only: production cold open must never run in an App/UI pass.
@@ -200,7 +204,8 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let items = {
             let mut stmt = tx.prepare(&format!(
-                "SELECT {ITEM_COLUMNS} FROM items WHERE workspace_id=?1 ORDER BY z,id"
+                "SELECT {JOINED_ITEM_COLUMNS} FROM items i JOIN images im ON im.hash=i.image_hash
+                 WHERE i.workspace_id=?1 ORDER BY i.z,i.id"
             ))?;
             stmt.query_map([ws.0], read_item)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
@@ -396,34 +401,55 @@ impl Store {
                 )?;
             }
             let id = insert_item(tx, ws, meta.hash, item)?;
-            Ok(AddItemResult::Added(id))
+            Ok(AddItemResult::Added(load_item(tx, id)?.ok_or_else(
+                || StoreError::InvalidData("inserted item is missing".into()),
+            )?))
         })
     }
 
-    pub fn duplicate_item(&mut self, item: ItemId) -> StoreResult<Option<ItemId>> {
+    pub fn duplicate_item(&mut self, item: ItemId) -> StoreResult<Option<ItemRow>> {
         self.write(|tx| {
-            let original = tx
-                .query_row(
-                    &format!("SELECT {ITEM_COLUMNS} FROM items WHERE id=?1"),
-                    [item.0],
-                    read_item,
-                )
-                .optional()?;
-            let Some(original) = original else {
+            let Some(mut original) = load_item(tx, item)? else {
                 return Ok(None);
             };
+            let offset = (24.0 * f64::from(original.placement.dpi) / 96.0).round() as i32;
+            original.placement.x = original.placement.x.saturating_add(offset);
+            original.placement.y = original.placement.y.saturating_add(offset);
             // Same board/hash: no additional unique-image memory is consumed.
-            insert_item(
+            let id = insert_item(
                 tx,
                 original.workspace_id,
                 original.image_hash,
                 &NewItem {
                     placement: original.placement,
                     view: original.view,
-                    z: original.z,
                 },
-            )
-            .map(Some)
+            )?;
+            load_item(tx, id)
+        })
+    }
+
+    /// Resolve front order inside the same transaction as its update. An already
+    /// topmost item keeps its z; callers must still submit every raise in FIFO order.
+    pub fn raise_item(&mut self, item: ItemId) -> StoreResult<Option<i64>> {
+        self.write(|tx| {
+            let Some(row) = load_item(tx, item)? else {
+                return Ok(None);
+            };
+            let top: i64 = tx.query_row(
+                "SELECT id FROM items WHERE workspace_id=?1 ORDER BY z DESC,id DESC LIMIT 1",
+                [row.workspace_id.0],
+                |r| r.get(0),
+            )?;
+            if top == item.0 {
+                return Ok(Some(row.z));
+            }
+            let z = next_z(tx, row.workspace_id)?;
+            tx.execute(
+                "UPDATE items SET z=?1,updated_ms=?2 WHERE id=?3",
+                params![z, now_ms(), item.0],
+            )?;
+            Ok(Some(z))
         })
     }
 
@@ -459,7 +485,10 @@ impl Store {
             params![view.rotation as i32,view.flip_h,view.flip_v,view.crop.left,view.crop.top,view.crop.right,view.crop.bottom,view.opacity,now_ms(),item.0])? != 0))
     }
 
-    pub fn set_z(&mut self, item: ItemId, z: i64) -> StoreResult<bool> {
+    /// Legacy explicit-z entry point, retained for old callers/tests. Interactive
+    /// front-order changes use raise_item so only the store allocates their z.
+    #[cfg(test)]
+    fn set_z(&mut self, item: ItemId, z: i64) -> StoreResult<bool> {
         self.write(|tx| {
             Ok(tx.execute(
                 "UPDATE items SET z=?1,updated_ms=?2 WHERE id=?3",
@@ -591,8 +620,16 @@ fn read_item(r: &Row<'_>) -> rusqlite::Result<ItemRow> {
             opacity: r.get(16)?,
         },
         z: r.get(17)?,
+        image_size: super::geometry::ImageSize {
+            width: r.get(18)?,
+            height: r.get(19)?,
+        },
     };
-    if !item.placement.is_valid() || !item.view.is_valid() {
+    if !item.placement.is_valid()
+        || !item.view.is_valid()
+        || item.image_size.width == 0
+        || item.image_size.height == 0
+    {
         return Err(invalid_column(
             0,
             Type::Integer,
@@ -617,6 +654,7 @@ fn insert_item(
 ) -> StoreResult<ItemId> {
     let p = &item.placement;
     let v = &item.view;
+    let z = next_z(tx, ws)?;
     tx.execute(
         "INSERT INTO items(workspace_id,image_hash,x,y,scale,monitor_device,monitor_work_rect,dpi,
         rotation,flip_h,flip_v,crop_l,crop_t,crop_r,crop_b,opacity,z,created_ms,updated_ms)
@@ -638,11 +676,29 @@ fn insert_item(
             v.crop.right,
             v.crop.bottom,
             v.opacity,
-            item.z,
+            z,
             now_ms()
         ],
     )?;
     Ok(ItemId(tx.last_insert_rowid()))
+}
+
+fn load_item(conn: &Connection, item: ItemId) -> StoreResult<Option<ItemRow>> {
+    Ok(conn.query_row(
+        &format!("SELECT {JOINED_ITEM_COLUMNS} FROM items i JOIN images im ON im.hash=i.image_hash WHERE i.id=?1"),
+        [item.0], read_item,
+    ).optional()?)
+}
+
+fn next_z(conn: &Connection, ws: WorkspaceId) -> StoreResult<i64> {
+    let maximum: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(z),0) FROM items WHERE workspace_id=?1",
+        [ws.0],
+        |r| r.get(0),
+    )?;
+    maximum
+        .checked_add(1)
+        .ok_or_else(|| StoreError::InvalidData("item z order exhausted".into()))
 }
 
 fn delete_unreferenced_images(tx: &Transaction<'_>) -> StoreResult<usize> {
@@ -765,7 +821,7 @@ mod tests {
             .add_item(ws, image, &NewItem::default(), u64::MAX)
             .unwrap()
         {
-            AddItemResult::Added(id) => id,
+            AddItemResult::Added(row) => row.id,
             other => panic!("unexpected add result {other:?}"),
         }
     }
@@ -958,7 +1014,7 @@ mod tests {
         let duplicate = store.duplicate_item(second_item).unwrap().unwrap();
         store.remove_item(second_item).unwrap();
         assert!(store.load_image(image.meta.hash).unwrap().is_some());
-        store.remove_item(duplicate).unwrap();
+        store.remove_item(duplicate.id).unwrap();
         assert!(store.load_image(image.meta.hash).unwrap().is_none());
         assert_eq!(count(&store, "items"), 0);
     }
@@ -1060,13 +1116,17 @@ mod tests {
                 .load_items(ws)
                 .unwrap()
                 .into_iter()
-                .find(|row| row.id == duplicate)
+                .find(|row| row.id == duplicate.id)
                 .unwrap(),
             ItemRow {
-                id: duplicate,
-                placement,
+                id: duplicate.id,
+                placement: Placement {
+                    x: placement.x + 36,
+                    y: placement.y + 36,
+                    ..placement
+                },
                 view,
-                z: 42,
+                z: 43,
                 ..original
             }
         );
@@ -1536,15 +1596,116 @@ mod tests {
             ..Default::default()
         };
         store.conn.execute_batch("CREATE TRIGGER reject_crop BEFORE UPDATE OF crop_l ON items BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
-        assert!(store.update_crop(item, &view, &placement).is_err());
+        assert!(store.update_crop(item.id, &view, &placement).is_err());
         assert_eq!(store.load_items(ws).unwrap(), before);
         store
             .conn
             .execute_batch("DROP TRIGGER reject_crop;")
             .unwrap();
-        assert!(store.update_crop(item, &view, &placement).unwrap());
+        assert!(store.update_crop(item.id, &view, &placement).unwrap());
         let saved = store.load_items(ws).unwrap();
         assert_eq!(saved[0].view, view);
         assert_eq!(saved[0].placement, placement);
+    }
+
+    #[test]
+    fn add_duplicate_and_raise_allocate_board_order_and_return_joined_rows() {
+        let (temp, mut store) = fixture();
+        let ws = store.create_workspace("board").unwrap().id;
+        let sibling = store.create_workspace("sibling").unwrap().id;
+        let image = image(7);
+        let new = NewItem {
+            placement: Placement {
+                x: -120,
+                y: 45,
+                dpi: 144,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let AddItemResult::Added(first) = store.add_item(ws, &image, &new, u64::MAX).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            first.image_size,
+            super::super::geometry::ImageSize {
+                width: 2,
+                height: 2
+            }
+        );
+        assert_eq!(first.z, 1);
+        assert_eq!(store.load_items(ws).unwrap(), vec![first.clone()]);
+        let second = add(&mut store, ws, &image);
+        assert_eq!(store.raise_item(first.id).unwrap(), Some(3));
+        assert_eq!(store.raise_item(first.id).unwrap(), Some(3));
+        let duplicate = store.duplicate_item(first.id).unwrap().unwrap();
+        assert_eq!(duplicate.z, 4);
+        assert_eq!(duplicate.placement.x, -84);
+        assert_eq!(duplicate.placement.y, 81);
+        assert_eq!(duplicate.placement.dpi, 144);
+        assert_eq!(duplicate.image_size, first.image_size);
+        assert_eq!(duplicate.view, first.view);
+        assert_eq!(duplicate.image_hash, first.image_hash);
+        assert_eq!(store.raise_item(second).unwrap(), Some(5));
+        assert_eq!(store.raise_item(ItemId(i64::MAX)).unwrap(), None);
+        assert_eq!(store.duplicate_item(ItemId(i64::MAX)).unwrap(), None);
+        let sibling_item = add(&mut store, sibling, &image);
+        assert_eq!(store.load_items(sibling).unwrap()[0].z, 1);
+        assert_eq!(store.raise_item(sibling_item).unwrap(), Some(1));
+        drop(store);
+        let mut reopened = Store::open_at(&temp.path().join(DB_NAME)).unwrap();
+        assert_eq!(
+            reopened
+                .load_items(ws)
+                .unwrap()
+                .iter()
+                .map(|row| (row.id, row.z))
+                .collect::<Vec<_>>(),
+            vec![(first.id, 3), (duplicate.id, 4), (second, 5)]
+        );
+        let next = add(&mut reopened, ws, &image);
+        assert_eq!(reopened.load_items(ws).unwrap().last().unwrap().id, next);
+        assert_eq!(reopened.load_items(ws).unwrap().last().unwrap().z, 6);
+    }
+
+    #[test]
+    fn duplicate_offset_uses_saved_dpi_and_preserves_all_other_geometry() {
+        for (dpi, offset) in [(96, 24), (120, 30), (144, 36), (192, 48)] {
+            let (_temp, mut store) = fixture();
+            let ws = store.create_workspace("board").unwrap().id;
+            let id = add(&mut store, ws, &image(9));
+            let placement = Placement {
+                x: -100,
+                y: 200,
+                scale: 1.75,
+                dpi,
+                ..Default::default()
+            };
+            store.update_placement(id, &placement).unwrap();
+            let duplicate = store.duplicate_item(id).unwrap().unwrap();
+            assert_eq!(
+                duplicate.placement,
+                Placement {
+                    x: -100 + offset,
+                    y: 200 + offset,
+                    ..placement
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn failed_duplicate_and_raise_leave_committed_order_unchanged() {
+        let (_temp, mut store) = fixture();
+        let ws = store.create_workspace("board").unwrap().id;
+        let first = add(&mut store, ws, &image(1));
+        add(&mut store, ws, &image(2));
+        let before = store.load_items(ws).unwrap();
+        store.conn.execute_batch("CREATE TRIGGER reject_z BEFORE UPDATE OF z ON items BEGIN SELECT RAISE(ABORT,'injected'); END;
+            CREATE TRIGGER reject_insert BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+        assert!(store.raise_item(first).is_err());
+        assert!(store.duplicate_item(first).is_err());
+        assert_eq!(store.load_items(ws).unwrap(), before);
     }
 }

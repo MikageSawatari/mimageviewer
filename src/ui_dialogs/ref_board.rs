@@ -11,7 +11,7 @@ use crate::ref_board::{
     },
 };
 
-const DISPLAY_BUDGET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+use crate::ref_board::DISPLAY_BUDGET_BYTES;
 
 #[derive(Default)]
 pub(crate) enum ManagerState {
@@ -206,6 +206,7 @@ impl crate::app::App {
                 let position = PlacePosition::CursorMonitor(monitor()?);
                 Ok(ServiceCommand::Place {
                     request: PlaceRequest {
+                        origin: None,
                         id: self.ref_board_service.next_request_id(),
                         source: PlaceSource::Main,
                         position,

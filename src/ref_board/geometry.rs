@@ -66,6 +66,151 @@ pub(crate) struct ItemWindowGeometry {
     pub window: WindowGeometry,
 }
 
+/// Physical hit regions. Border thickness is six logical pixels, inclusive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Hit {
+    Outside,
+    #[default]
+    Inside,
+    Edge {
+        left: bool,
+        right: bool,
+        top: bool,
+        bottom: bool,
+    },
+}
+
+pub(crate) fn hit_test(rect: Rect, point: Point, dpi: u32) -> Hit {
+    if !rect.is_valid()
+        || !point.x.is_finite()
+        || !point.y.is_finite()
+        || point.x < rect.x
+        || point.y < rect.y
+        || point.x > rect.x + rect.width
+        || point.y > rect.y + rect.height
+    {
+        return Hit::Outside;
+    }
+    let border = 6.0 * f64::from(dpi.max(1)) / 96.0;
+    let left = point.x - rect.x <= border.min(rect.width / 2.0);
+    let right = !left && rect.x + rect.width - point.x <= border.min(rect.width / 2.0);
+    let top = point.y - rect.y <= border.min(rect.height / 2.0);
+    let bottom = !top && rect.y + rect.height - point.y <= border.min(rect.height / 2.0);
+    if left || right || top || bottom {
+        Hit::Edge {
+            left,
+            right,
+            top,
+            bottom,
+        }
+    } else {
+        Hit::Inside
+    }
+}
+
+/// Keep the opposite edge/corner fixed and preserve the source aspect ratio.
+pub(crate) fn resize_from(
+    window: WindowGeometry,
+    anchor: Point,
+    point: Point,
+    hit: Hit,
+) -> Option<WindowGeometry> {
+    if !window.is_valid()
+        || ![anchor.x, anchor.y, point.x, point.y]
+            .iter()
+            .all(|value| value.is_finite())
+    {
+        return None;
+    }
+    let Hit::Edge {
+        left,
+        right,
+        top,
+        bottom,
+    } = hit
+    else {
+        return None;
+    };
+    let dx = point.x - anchor.x;
+    let dy = point.y - anchor.y;
+    let rx = if left {
+        1.0 - dx / window.rect.width
+    } else {
+        1.0 + dx / window.rect.width
+    };
+    let ry = if top {
+        1.0 - dy / window.rect.height
+    } else {
+        1.0 + dy / window.rect.height
+    };
+    let ratio = if (left || right) && (top || bottom) {
+        if (rx - 1.0).abs() >= (ry - 1.0).abs() {
+            rx
+        } else {
+            ry
+        }
+    } else if left || right {
+        rx
+    } else {
+        ry
+    };
+    let ratio = ratio.max(1.0 / window.rect.width.min(window.rect.height));
+    let rect = Rect {
+        x: if left {
+            window.rect.x + window.rect.width * (1.0 - ratio)
+        } else {
+            window.rect.x
+        },
+        y: if top {
+            window.rect.y + window.rect.height * (1.0 - ratio)
+        } else {
+            window.rect.y
+        },
+        width: window.rect.width * ratio,
+        height: window.rect.height * ratio,
+    };
+    let result = WindowGeometry {
+        rect,
+        scale: window.scale * ratio,
+    };
+    result.is_valid().then_some(result)
+}
+
+/// Invert the full-image preview transform; crop bounds stay in source axes.
+pub(crate) fn source_point(editor: WindowGeometry, view: &ItemView, point: Point) -> Point {
+    let x = ((point.x - editor.rect.x) / editor.rect.width).clamp(0.0, 1.0);
+    let y = ((point.y - editor.rect.y) / editor.rect.height).clamp(0.0, 1.0);
+    let (mut x, mut y) = match view.rotation {
+        Rotation90::Deg0 => (x, y),
+        Rotation90::Deg90 => (y, 1.0 - x),
+        Rotation90::Deg180 => (1.0 - x, 1.0 - y),
+        Rotation90::Deg270 => (1.0 - y, x),
+    };
+    if view.flip_h {
+        x = 1.0 - x;
+    }
+    if view.flip_v {
+        y = 1.0 - y;
+    }
+    Point { x, y }
+}
+
+pub(crate) fn crop_frame(session: &CropSession, crop: NormRect) -> Option<Rect> {
+    let bounds = transformed_bounds(
+        session.size,
+        &ItemView {
+            crop,
+            ..session.original_view.clone()
+        },
+    )?;
+    Some(Rect {
+        x: session.editor.rect.x + bounds.x * session.editor.scale,
+        y: session.editor.rect.y + bounds.y * session.editor.scale,
+        width: bounds.width * session.editor.scale,
+        height: bounds.height * session.editor.scale,
+    })
+}
+
 /// The single offscreen predicate for status, menu counts and recall targets.
 /// Enough width AND height must overlap the SAME monitor's work area.
 pub(crate) fn is_offscreen(window: Rect, monitors: &[(Rect, u32)]) -> bool {
@@ -394,6 +539,104 @@ pub(crate) fn dpi_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_edges_use_inclusive_logical_pixels_and_resize_keeps_the_opposite_corner() {
+        let before = window();
+        assert_eq!(
+            hit_test(before.rect, Point { x: 109.0, y: 250.0 }, 144),
+            Hit::Edge {
+                left: true,
+                right: false,
+                top: false,
+                bottom: false
+            }
+        );
+        assert_eq!(
+            hit_test(
+                before.rect,
+                Point {
+                    x: 109.01,
+                    y: 250.0
+                },
+                144
+            ),
+            Hit::Inside
+        );
+        assert_eq!(
+            hit_test(before.rect, Point { x: 99.99, y: 250.0 }, 144),
+            Hit::Outside
+        );
+        let after = resize_from(
+            before,
+            Point { x: 100.0, y: 200.0 },
+            Point { x: 0.0, y: 150.0 },
+            Hit::Edge {
+                left: true,
+                right: false,
+                top: true,
+                bottom: false,
+            },
+        )
+        .unwrap();
+        near(
+            after.rect.x + after.rect.width,
+            before.rect.x + before.rect.width,
+        );
+        near(
+            after.rect.y + after.rect.height,
+            before.rect.y + before.rect.height,
+        );
+        near(after.rect.width / after.rect.height, 2.0);
+        assert!(
+            resize_from(
+                before,
+                Point { x: 0.0, y: 0.0 },
+                Point {
+                    x: f64::NAN,
+                    y: 1.0
+                },
+                Hit::Inside
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn crop_pointer_coordinates_invert_rotation_and_source_axis_flips() {
+        let editor = window();
+        for (rotation, expected) in [
+            (Rotation90::Deg0, Point { x: 0.25, y: 0.75 }),
+            (Rotation90::Deg90, Point { x: 0.75, y: 0.75 }),
+            (Rotation90::Deg180, Point { x: 0.75, y: 0.25 }),
+            (Rotation90::Deg270, Point { x: 0.25, y: 0.25 }),
+        ] {
+            let point = Point {
+                x: editor.rect.x + editor.rect.width * 0.25,
+                y: editor.rect.y + editor.rect.height * 0.75,
+            };
+            let view = ItemView {
+                rotation,
+                ..Default::default()
+            };
+            assert_eq!(source_point(editor, &view, point), expected);
+            assert_eq!(
+                source_point(
+                    editor,
+                    &ItemView {
+                        flip_h: true,
+                        flip_v: true,
+                        ..view
+                    },
+                    point
+                ),
+                Point {
+                    x: 1.0 - expected.x,
+                    y: 1.0 - expected.y
+                }
+            );
+        }
+    }
 
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-8, "{a} != {b}");

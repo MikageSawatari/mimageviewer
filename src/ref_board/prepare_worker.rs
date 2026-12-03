@@ -274,6 +274,7 @@ mod tests {
         AcceptedPlacement {
             workspace: WorkspaceId(1),
             request: PlaceRequest {
+                origin: None,
                 id: RequestId(id),
                 source: PlaceSource::Main,
                 position: PlacePosition::CursorMonitor(Monitor {

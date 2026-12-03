@@ -7,16 +7,75 @@ use std::collections::VecDeque;
 #[path = "board_state_tests.rs"]
 mod tests;
 
+#[path = "board_input.rs"]
+mod input;
+pub(crate) use input::{CursorKind, ExternalInputKind, ItemKey, Modifiers, PointerButton};
+
 use super::{
     geometry::{self, CropSession, ImageSize, ItemWindowGeometry, Point, Rect, WindowGeometry},
     model::{
-        DisplayRestore, DisplayState as SavedDisplayState, ItemId, ItemView, NormRect,
-        OperationMode, Placement, WorkspaceId,
+        DisplayRestore, DisplayState as SavedDisplayState, ImageHash, ItemId, ItemRow, ItemView,
+        NormRect, OperationMode, Placement, WorkspaceId,
     },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ticket(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub workspace: WorkspaceId,
+    pub ticket: Ticket,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CaptureToken(pub u64);
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShownItem {
+    pub id: ItemId,
+    pub image_hash: ImageHash,
+    pub image_size: ImageSize,
+    pub window: WindowGeometry,
+    pub placement: Placement,
+    pub view: ItemView,
+    pub z: i64,
+    pub monitor: Monitor,
+}
+
+impl ShownItem {
+    pub fn from_row(row: &ItemRow) -> Option<Self> {
+        let p = &row.placement;
+        Some(Self {
+            id: row.id,
+            image_hash: row.image_hash,
+            image_size: row.image_size,
+            window: geometry::window_geometry(
+                row.image_size,
+                &row.view,
+                Point {
+                    x: f64::from(p.x),
+                    y: f64::from(p.y),
+                },
+                p.scale,
+            )?,
+            placement: p.clone(),
+            view: row.view.clone(),
+            z: row.z,
+            monitor: Monitor {
+                device: p.monitor_device.clone(),
+                work_rect: p.monitor_work_rect,
+                dpi: p.dpi,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacementSave {
+    Placement,
+    Crop,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShownPhase {
@@ -86,13 +145,21 @@ impl Monitor {
 pub(crate) struct Drag {
     pub item: ItemId,
     pub original: WindowGeometry,
+    pub baseline: WindowGeometry,
     pub current: WindowGeometry,
     pub monitor: Monitor,
+    pub original_monitor: Monitor,
+    pub token: CaptureToken,
+    pub anchor: Point,
+    pub hit: geometry::Hit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CropDrag {
     pub before: NormRect,
+    pub token: CaptureToken,
+    pub anchor: Point,
+    pub hit: geometry::Hit,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,10 +182,10 @@ pub(crate) enum Gesture {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MenuOwner {
     Hotkey,
-    Item(ItemId),
+    Item { item: ItemId, point: Point },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -158,6 +225,7 @@ pub(crate) struct PlaceRequest {
     pub id: RequestId,
     pub source: PlaceSource,
     pub position: PlacePosition,
+    pub origin: Option<Origin>,
 }
 
 /// Carry unchanged through preparation, store submission and the add reply.
@@ -190,11 +258,22 @@ pub(crate) enum CreationReason {
     Placement(Ticket),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AddResult {
-    Added(ItemId),
+    Added(ItemRow),
     WorkspaceMissing,
     OverBudget,
+}
+
+pub(crate) fn item_row_id(event: &Event) -> Option<ItemId> {
+    match event {
+        Event::Added {
+            result: AddResult::Added(row),
+            ..
+        }
+        | Event::Duplicated { row: Some(row), .. } => Some(row.id),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +299,42 @@ pub(crate) struct ArrangementContext {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Command {
+    PointerDown {
+        item: ItemId,
+        point: Point,
+        button: PointerButton,
+        modifiers: Modifiers,
+        double_click: bool,
+    },
+    PointerMove {
+        point: Point,
+    },
+    PointerUp,
+    Wheel {
+        item: ItemId,
+        notches: i32,
+        point: Point,
+        ctrl: bool,
+    },
+    Key {
+        item: ItemId,
+        key: ItemKey,
+        modifiers: Modifiers,
+    },
+    Raise(ItemId),
+    Duplicate(ItemId),
+    CopyItem(ItemId),
+    ReadClipboard {
+        request: RequestId,
+        origin: Origin,
+        position: PlacePosition,
+    },
+    StartCrop(ItemId),
+    SaveCurrentPlacement {
+        item: ItemId,
+        monitor: Monitor,
+        kind: PlacementSave,
+    },
     Show,
     Hide,
     ToggleDisplay,
@@ -252,7 +367,10 @@ pub(crate) enum Command {
     },
     DeleteWorkspace(WorkspaceId),
     MenuKey,
-    ItemMenu(ItemId),
+    ItemMenu {
+        item: ItemId,
+        point: Point,
+    },
     Direct(DirectHotkey),
     BeginMove(Drag),
     BeginResize(Drag),
@@ -294,7 +412,7 @@ pub(crate) enum Event {
     Loaded {
         workspace: WorkspaceId,
         ticket: Ticket,
-        items: Vec<ItemId>,
+        items: Vec<ItemRow>,
     },
     Added {
         placement: AcceptedPlacement,
@@ -312,11 +430,20 @@ pub(crate) enum Event {
         remaining: Vec<WorkspaceId>,
     },
     MenuClosed(MenuOwner),
-    CaptureLost,
+    Duplicated {
+        origin: Origin,
+        row: Option<ItemRow>,
+    },
+    Raised {
+        origin: Origin,
+        item: ItemId,
+        z: Option<i64>,
+    },
+    CaptureLost {
+        token: CaptureToken,
+    },
     DpiChanged {
         item: ItemId,
-        size: ImageSize,
-        view: ItemView,
         suggested: Rect,
         monitor: Monitor,
     },
@@ -341,10 +468,14 @@ pub(crate) enum Effect {
     CreateWindows {
         workspace: WorkspaceId,
         items: Vec<ItemId>,
+        mode: OperationMode,
+        topmost: bool,
     },
     CreateItemWindow {
         workspace: WorkspaceId,
         item: ItemId,
+        mode: OperationMode,
+        topmost: bool,
     },
     SaveDisplay(SavedDisplayState),
     ApplyMode(OperationMode),
@@ -357,14 +488,40 @@ pub(crate) enum Effect {
         workspace: WorkspaceId,
         name: String,
     },
-    SetTopmost {
+    SaveTopmost {
         workspace: WorkspaceId,
         topmost: bool,
     },
+    ApplyTopmost(bool),
+    ReapplyTopmost,
+    CloseItem(ItemId),
+    RaiseItem {
+        origin: Origin,
+        item: ItemId,
+    },
+    DuplicateItem {
+        origin: Origin,
+        item: ItemId,
+    },
+    ApplyZOrder(ItemId),
+    CopyImage {
+        image_hash: ImageHash,
+        view: ItemView,
+    },
+    ReadClipboard {
+        request: RequestId,
+        origin: Origin,
+        position: PlacePosition,
+    },
+    CollectClipboard(Origin),
     DeleteWorkspace(WorkspaceId),
     PreparePlacement(AcceptedPlacement),
     StorePreparedPlacement(RequestId),
     CollectArrangement(ArrangementContext),
+    CollectPlacement {
+        item: ItemId,
+        kind: PlacementSave,
+    },
     Notify(Notification),
     SetWindow {
         item: ItemId,
@@ -374,11 +531,18 @@ pub(crate) enum Effect {
         item: ItemId,
         crop: NormRect,
     },
-    RebaseDrag {
+    BeginCropPreview {
         item: ItemId,
-        window: WindowGeometry,
+        crop: NormRect,
     },
-    AcquireCapture(ItemId),
+    EndCropPreview {
+        item: ItemId,
+        view: ItemView,
+    },
+    AcquireCapture {
+        item: ItemId,
+        token: CaptureToken,
+    },
     ReleaseCapture,
     OpenMenu(MenuOwner),
     CloseMenu(MenuOwner),
@@ -432,6 +596,10 @@ pub(crate) struct BoardState {
     creation: CreationState,
     run: RunState,
     changes: ChangeState,
+    shown: Vec<ShownItem>,
+    topmost: std::collections::HashMap<WorkspaceId, bool>,
+    capture_serial: u64,
+    pointer: Point,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -459,6 +627,10 @@ impl BoardState {
             creation: CreationState::Idle,
             run: RunState::Running,
             changes: ChangeState::Writable,
+            shown: Vec::new(),
+            topmost: std::collections::HashMap::new(),
+            capture_serial: 0,
+            pointer: Point { x: 0.0, y: 0.0 },
         };
         let mut effects = Vec::new();
         match display_restore.resolved() {
@@ -531,6 +703,15 @@ impl BoardState {
         }
     }
 
+    pub fn deferred_item_rows(&self) -> Vec<ItemId> {
+        match &self.modal {
+            ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } => {
+                deferred.iter().filter_map(item_row_id).collect()
+            }
+            ModalState::None => Vec::new(),
+        }
+    }
+
     pub fn reduce(mut self, event: Event) -> Transition {
         let before = self.display.saved();
         let mut effects = Vec::new();
@@ -576,6 +757,10 @@ impl BoardState {
         match std::mem::take(&mut self.gesture) {
             Gesture::Idle => {}
             Gesture::Moving(drag) | Gesture::Resizing(drag) => {
+                self.set_window(drag.item, drag.original);
+                if let Some(shown) = self.item_mut(drag.item) {
+                    shown.monitor = drag.original_monitor;
+                }
                 effects.push(Effect::SetWindow {
                     item: drag.item,
                     window: drag.original,
@@ -583,6 +768,11 @@ impl BoardState {
                 effects.push(Effect::ReleaseCapture);
             }
             Gesture::Cropping { edit, .. } => {
+                self.set_window(edit.item, edit.session.original);
+                effects.push(Effect::EndCropPreview {
+                    item: edit.item,
+                    view: edit.session.original_view.clone(),
+                });
                 effects.push(Effect::SetWindow {
                     item: edit.item,
                     window: geometry::cancel_crop(&edit.session),
@@ -602,6 +792,7 @@ impl BoardState {
             workspace,
             phase: ShownPhase::Loading(ticket),
         };
+        self.shown.clear();
         effects.push(Effect::CloseAllItems);
         effects.push(Effect::LoadBoard { workspace, ticket });
     }
@@ -616,6 +807,7 @@ impl BoardState {
             .display
             .selected()
             .map_or(RuntimeDisplayState::Empty, RuntimeDisplayState::Hidden);
+        self.shown.clear();
         effects.push(Effect::CloseAllItems);
     }
 
@@ -651,7 +843,13 @@ impl BoardState {
             && let Event::Command(command) = &event
             && !matches!(
                 command,
-                Command::Show
+                Command::CopyItem(_)
+                    | Command::Key {
+                        key: ItemKey::C,
+                        modifiers: Modifiers { ctrl: true, .. },
+                        ..
+                    }
+                    | Command::Show
                     | Command::Hide
                     | Command::ToggleDisplay
                     | Command::Switch(_)
@@ -660,7 +858,7 @@ impl BoardState {
                     | Command::SetMode(_)
                     | Command::ToggleMode
                     | Command::MenuKey
-                    | Command::ItemMenu(_)
+                    | Command::ItemMenu { .. }
                     | Command::Direct(_)
                     | Command::CancelGesture
                     | Command::Shutdown
@@ -733,22 +931,36 @@ impl BoardState {
                         workspace,
                         phase: ShownPhase::Ready,
                     };
-                    effects.push(Effect::CreateWindows { workspace, items });
+                    self.shown = items.iter().filter_map(ShownItem::from_row).collect();
+                    self.shown.sort_by_key(|item| (item.z, item.id.0));
+                    effects.push(Effect::CreateWindows {
+                        workspace,
+                        items: self.shown.iter().map(|item| item.id).collect(),
+                        mode: self.mode,
+                        topmost: self.is_topmost(workspace),
+                    });
                 }
             }
             Event::Added { placement, result } => match result {
                 _ if !self.workspaces.contains(&placement.workspace) => {}
                 AddResult::Added(item)
-                    if self.display
-                        == (RuntimeDisplayState::Shown {
-                            workspace: placement.workspace,
-                            phase: ShownPhase::Ready,
-                        }) =>
+                    if placement.request.origin == self.origin()
+                        && placement.request.origin.is_some()
+                        && self.display
+                            == (RuntimeDisplayState::Shown {
+                                workspace: placement.workspace,
+                                phase: ShownPhase::Ready,
+                            }) =>
                 {
                     effects.push(Effect::CreateItemWindow {
                         workspace: placement.workspace,
-                        item,
-                    })
+                        item: item.id,
+                        mode: self.mode,
+                        topmost: self.is_topmost(placement.workspace),
+                    });
+                    if let Some(shown) = ShownItem::from_row(&item) {
+                        self.shown.push(shown);
+                    }
                 }
                 AddResult::WorkspaceMissing => {
                     effects.push(Effect::Notify(Notification::WorkspaceMissing))
@@ -769,14 +981,42 @@ impl BoardState {
             // Deletion already changed the runtime state at request acceptance.
             // Never reapply an older store snapshot over later commands.
             Event::WorkspaceDeleted { .. } => {}
-            Event::CaptureLost => self.capture_lost(effects),
+            Event::Duplicated { origin, row } => {
+                if self.origin() == Some(origin)
+                    && let Some(row) = row
+                    && let Some(item) = ShownItem::from_row(&row)
+                {
+                    effects.push(Effect::CreateItemWindow {
+                        workspace: origin.workspace,
+                        item: item.id,
+                        mode: self.mode,
+                        topmost: self.is_topmost(origin.workspace),
+                    });
+                    self.shown.push(item);
+                }
+            }
+            Event::Raised { origin, item, z } => {
+                if self.origin() == Some(origin)
+                    && let Some(z) = z
+                    && let Some(shown) = self.item_mut(item)
+                {
+                    shown.z = z;
+                    effects.push(Effect::ApplyZOrder(item));
+                }
+            }
+            Event::CaptureLost { token } => {
+                if self.capture_token() == Some(token) {
+                    self.capture_lost(effects);
+                }
+            }
             Event::DpiChanged {
                 item,
-                size,
-                view,
                 suggested,
                 monitor,
             } => {
+                let Some(shown) = self.item(item) else { return };
+                let size = shown.image_size;
+                let view = shown.view.clone();
                 let normal_view = match &self.gesture {
                     Gesture::Cropping { edit, .. } if edit.item == item => {
                         edit.session.original_view.clone()
@@ -787,12 +1027,17 @@ impl BoardState {
                     self.cancel_gesture(effects);
                 }
                 if let Some(window) = geometry::dpi_changed(size, &normal_view, suggested) {
+                    self.set_window(item, window);
+                    if let Some(shown) = self.item_mut(item) {
+                        shown.monitor = monitor.clone();
+                    }
                     effects.push(Effect::SetWindow { item, window });
                     match &mut self.gesture {
                         Gesture::Moving(drag) | Gesture::Resizing(drag) if drag.item == item => {
                             drag.current = window;
+                            drag.baseline = window;
+                            drag.anchor = self.pointer;
                             drag.monitor = monitor;
-                            effects.push(Effect::RebaseDrag { item, window });
                         }
                         _ => {}
                     }
@@ -910,8 +1155,9 @@ impl BoardState {
                 let windows: Vec<_> = windows
                     .into_iter()
                     .filter(|entry| {
-                        context.scope == ArrangementScope::All
-                            || geometry::is_offscreen(entry.window.rect, &areas)
+                        self.item(entry.item).is_some()
+                            && (context.scope == ArrangementScope::All
+                                || geometry::is_offscreen(entry.window.rect, &areas))
                     })
                     .collect();
                 let Some(arranged) =
@@ -920,14 +1166,104 @@ impl BoardState {
                     effects.push(Effect::Notify(Notification::InputRejected));
                     return;
                 };
+                let moved = !arranged.is_empty();
                 for entry in arranged {
                     effects.push(Effect::SetWindow {
                         item: entry.item,
                         window: entry.window,
                     });
-                    effects.push(Effect::SavePlacement {
+                    self.set_window(entry.item, entry.window);
+                    effects.push(Effect::CollectPlacement {
                         item: entry.item,
-                        placement: target.placement(entry.window),
+                        kind: PlacementSave::Placement,
+                    });
+                }
+                if moved && self.is_topmost(context.workspace) {
+                    effects.push(Effect::ReapplyTopmost);
+                }
+            }
+            Command::PointerDown {
+                item,
+                point,
+                button,
+                modifiers,
+                double_click,
+            } => self.pointer_down(item, point, button, modifiers, double_click, effects),
+            Command::PointerMove { point } => self.pointer_move(point, effects),
+            Command::PointerUp => self.release_pointer(effects),
+            Command::Wheel {
+                item,
+                notches,
+                point,
+                ctrl,
+            } => self.wheel(item, notches, point, ctrl, effects),
+            Command::Key {
+                item,
+                key,
+                modifiers,
+            } => self.key(item, key, modifiers, effects),
+            Command::Raise(item) => {
+                if self.can_edit()
+                    && self.item(item).is_some()
+                    && let Some(origin) = self.origin()
+                {
+                    effects.push(Effect::RaiseItem { origin, item });
+                }
+            }
+            Command::Duplicate(item) => {
+                if self.can_edit()
+                    && self.item(item).is_some()
+                    && let Some(origin) = self.origin()
+                {
+                    effects.push(Effect::DuplicateItem { origin, item });
+                }
+            }
+            Command::CopyItem(item) => {
+                if self.ready()
+                    && self.mode == OperationMode::Movable
+                    && !matches!(self.gesture, Gesture::Cropping { .. })
+                    && let Some(shown) = self.item(item)
+                {
+                    effects.push(Effect::CopyImage {
+                        image_hash: shown.image_hash,
+                        view: shown.view.clone(),
+                    });
+                }
+            }
+            Command::StartCrop(item) => self.start_crop(item, effects),
+            Command::ReadClipboard {
+                request,
+                origin,
+                position,
+            } => {
+                if self.accepts_external_input(ExternalInputKind::Paste) == Some(origin) {
+                    effects.push(Effect::ReadClipboard {
+                        request,
+                        origin,
+                        position,
+                    });
+                } else {
+                    effects.push(Effect::Notify(Notification::InputRejected));
+                }
+            }
+            Command::SaveCurrentPlacement {
+                item,
+                monitor,
+                kind,
+            } => {
+                if let Some(shown) = self.item_mut(item) {
+                    shown.placement = monitor.placement(shown.window);
+                    shown.monitor = monitor;
+                    effects.push(match kind {
+                        PlacementSave::Placement => Effect::SavePlacement {
+                            item,
+                            placement: shown.placement.clone(),
+                        },
+                        PlacementSave::Crop => Effect::SaveCrop {
+                            item,
+                            view: shown.view.clone(),
+                            placement: shown.placement.clone(),
+                        },
                     });
                 }
             }
@@ -944,32 +1280,42 @@ impl BoardState {
                 effects.push(Effect::RenameWorkspace { workspace, name })
             }
             Command::SetTopmost { workspace, topmost } => {
-                effects.push(Effect::SetTopmost { workspace, topmost })
+                self.topmost.insert(workspace, topmost);
+                effects.push(Effect::SaveTopmost { workspace, topmost });
+                if self.ready() && self.display.selected() == Some(workspace) {
+                    effects.push(Effect::ApplyTopmost(topmost));
+                }
             }
             Command::DeleteWorkspace(ws) => {
                 if !self.workspaces.contains(&ws) {
                     return;
                 }
                 self.cancel_gesture(effects);
-                self.next_ticket();
                 // Keep the snapshot's (sort_order, id) order, matching the store.
                 // A retired ID must stop being a display/placement destination
                 // immediately, before the store confirmation reaches us.
                 self.workspaces.retain(|workspace| *workspace != ws);
                 if self.display.selected() == Some(ws) {
+                    self.next_ticket();
                     self.display = self
                         .workspaces
                         .first()
                         .copied()
                         .map_or(RuntimeDisplayState::Empty, RuntimeDisplayState::Hidden);
+                    self.shown.clear();
                     effects.push(Effect::CloseAllItems);
                 }
                 effects.push(Effect::DeleteWorkspace(ws));
             }
             Command::MenuKey => self.open_menu(MenuOwner::Hotkey, effects),
-            Command::ItemMenu(item) => {
-                if self.ready() && self.mode == OperationMode::Movable {
-                    self.open_menu(MenuOwner::Item(item), effects);
+            Command::ItemMenu { item, point } => {
+                if self.ready()
+                    && self.mode == OperationMode::Movable
+                    && self.item(item).is_some()
+                    && point.x.is_finite()
+                    && point.y.is_finite()
+                {
+                    self.open_menu(MenuOwner::Item { item, point }, effects);
                 }
             }
             Command::Direct(action) => self.command(
@@ -987,15 +1333,15 @@ impl BoardState {
                 if window.is_valid() {
                     if let Gesture::Moving(drag) | Gesture::Resizing(drag) = &mut self.gesture {
                         drag.current = window;
-                        effects.push(Effect::SetWindow {
-                            item: drag.item,
-                            window,
-                        });
+                        let item = drag.item;
+                        effects.push(Effect::SetWindow { item, window });
+                        self.set_window(item, window);
                     }
                 }
             }
             Command::BeginCrop(edit) => {
                 if self.can_edit()
+                    && self.item(edit.item).is_some()
                     && edit.crop.is_valid()
                     && edit.session.editor.is_valid()
                     && edit.session.original.is_valid()
@@ -1004,7 +1350,8 @@ impl BoardState {
                         item: edit.item,
                         window: edit.session.editor,
                     });
-                    effects.push(Effect::PreviewCrop {
+                    self.set_window(edit.item, edit.session.editor);
+                    effects.push(Effect::BeginCropPreview {
                         item: edit.item,
                         crop: edit.crop,
                     });
@@ -1012,10 +1359,19 @@ impl BoardState {
                 }
             }
             Command::BeginCropDrag => {
+                let token = self.next_capture();
                 if let Gesture::Cropping { edit, drag } = &mut self.gesture {
                     if drag.is_none() {
-                        *drag = Some(CropDrag { before: edit.crop });
-                        effects.push(Effect::AcquireCapture(edit.item));
+                        *drag = Some(CropDrag {
+                            before: edit.crop,
+                            token,
+                            anchor: self.pointer,
+                            hit: geometry::Hit::Inside,
+                        });
+                        effects.push(Effect::AcquireCapture {
+                            item: edit.item,
+                            token,
+                        });
                     }
                 }
             }
@@ -1043,21 +1399,20 @@ impl BoardState {
                             crop: edit.crop,
                             ..edit.session.original_view.clone()
                         };
-                        let placement = edit.monitor.placement(window);
                         let captured = drag.is_some();
                         self.gesture = Gesture::Idle;
                         if captured {
                             effects.push(Effect::ReleaseCapture);
                         }
                         effects.push(Effect::SetWindow { item, window });
-                        effects.push(Effect::ApplyView {
+                        self.set_window(item, window);
+                        if let Some(shown) = self.item_mut(item) {
+                            shown.view = view.clone();
+                        }
+                        effects.push(Effect::EndCropPreview { item, view });
+                        effects.push(Effect::CollectPlacement {
                             item,
-                            view: view.clone(),
-                        });
-                        effects.push(Effect::SaveCrop {
-                            item,
-                            view,
-                            placement,
+                            kind: PlacementSave::Crop,
                         });
                     }
                 }
@@ -1065,16 +1420,35 @@ impl BoardState {
             Command::CancelGesture => self.cancel_gesture(effects),
             Command::SetView { item, view } => {
                 if self.can_edit() && view.is_valid() {
-                    effects.push(Effect::ApplyView {
-                        item,
-                        view: view.clone(),
-                    });
-                    effects.push(Effect::SaveView { item, view });
+                    if let Some(shown) = self.item_mut(item) {
+                        shown.view = view.clone();
+                        if let Some(window) = geometry::window_geometry(
+                            shown.image_size,
+                            &view,
+                            Point {
+                                x: shown.window.rect.x,
+                                y: shown.window.rect.y,
+                            },
+                            shown.window.scale,
+                        ) {
+                            if shown.window != window {
+                                shown.window = window;
+                                effects.push(Effect::SetWindow { item, window });
+                            }
+                        }
+                        effects.push(Effect::ApplyView {
+                            item,
+                            view: view.clone(),
+                        });
+                        effects.push(Effect::SaveView { item, view });
+                    }
                 }
             }
             Command::RemoveItem(item) => {
-                if self.can_edit() {
+                if self.can_edit() && self.item(item).is_some() {
+                    self.shown.retain(|shown| shown.id != item);
                     effects.push(Effect::RemoveItem(item));
+                    effects.push(Effect::CloseItem(item));
                 }
             }
             Command::CommitPlacement {
@@ -1082,11 +1456,12 @@ impl BoardState {
                 window,
                 monitor,
             } => {
-                if self.can_edit() && window.is_valid() {
+                if self.can_edit() && self.item(item).is_some() && window.is_valid() {
                     effects.push(Effect::SetWindow { item, window });
-                    effects.push(Effect::SavePlacement {
+                    self.set_window(item, window);
+                    effects.push(Effect::CollectPlacement {
                         item,
-                        placement: monitor.placement(window),
+                        kind: PlacementSave::Placement,
                     });
                 }
             }
@@ -1117,6 +1492,7 @@ impl BoardState {
                 self.next_ticket();
                 self.creation = CreationState::Idle;
                 self.run = RunState::Stopped;
+                self.shown.clear();
                 effects.extend([
                     Effect::CloseAllItems,
                     Effect::CancelPreparation,
@@ -1127,17 +1503,24 @@ impl BoardState {
     }
 
     fn begin_drag(&mut self, drag: Drag, kind: fn(Drag) -> Gesture, effects: &mut Vec<Effect>) {
-        if self.can_edit() && drag.original.is_valid() && drag.current.is_valid() {
-            effects.push(Effect::AcquireCapture(drag.item));
+        if self.can_edit()
+            && self.item(drag.item).is_some()
+            && drag.original.is_valid()
+            && drag.current.is_valid()
+        {
+            let mut drag = drag;
+            drag.token = self.next_capture();
+            effects.push(Effect::AcquireCapture {
+                item: drag.item,
+                token: drag.token,
+            });
             self.gesture = kind(drag);
         }
     }
 
-    fn place(&mut self, request: PlaceRequest, effects: &mut Vec<Effect>) {
+    fn place(&mut self, mut request: PlaceRequest, effects: &mut Vec<Effect>) {
         if request.source != PlaceSource::Main
-            && (matches!(self.gesture, Gesture::Cropping { .. })
-                || self.mode == OperationMode::ViewOnly
-                || !self.ready())
+            && (request.origin != self.origin() || request.origin.is_none() || !self.can_edit())
         {
             effects.push(Effect::Notify(Notification::InputRejected));
             return;
@@ -1145,6 +1528,12 @@ impl BoardState {
         if let Some(workspace) = self.display.selected() {
             if matches!(self.display, RuntimeDisplayState::Hidden(_)) {
                 self.show(workspace, effects);
+            }
+            if request.source == PlaceSource::Main {
+                request.origin = Some(Origin {
+                    workspace,
+                    ticket: self.ticket,
+                });
             }
             effects.push(Effect::PreparePlacement(AcceptedPlacement {
                 request,
@@ -1207,7 +1596,11 @@ impl BoardState {
                         self.display = RuntimeDisplayState::Hidden(workspace);
                     }
                 }
-                for request in requests {
+                for mut request in requests {
+                    request.origin = Some(Origin {
+                        workspace,
+                        ticket: self.ticket,
+                    });
                     effects.push(Effect::PreparePlacement(AcceptedPlacement {
                         request,
                         workspace,
@@ -1223,9 +1616,10 @@ impl BoardState {
             Gesture::Moving(drag) | Gesture::Resizing(drag) => {
                 // Idle is installed before ReleaseCapture and the save effect.
                 effects.push(Effect::ReleaseCapture);
-                effects.push(Effect::SavePlacement {
+                self.set_window(drag.item, drag.current);
+                effects.push(Effect::CollectPlacement {
                     item: drag.item,
-                    placement: drag.monitor.placement(drag.current),
+                    kind: PlacementSave::Placement,
                 });
             }
             Gesture::Cropping { edit, drag } => {
@@ -1239,10 +1633,16 @@ impl BoardState {
 
     fn capture_lost(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
-            Gesture::Moving(drag) | Gesture::Resizing(drag) => effects.push(Effect::SetWindow {
-                item: drag.item,
-                window: drag.original,
-            }),
+            Gesture::Moving(drag) | Gesture::Resizing(drag) => {
+                self.set_window(drag.item, drag.original);
+                if let Some(shown) = self.item_mut(drag.item) {
+                    shown.monitor = drag.original_monitor;
+                }
+                effects.push(Effect::SetWindow {
+                    item: drag.item,
+                    window: drag.original,
+                });
+            }
             Gesture::Cropping { mut edit, drag } => {
                 if let Some(drag) = drag {
                     edit.crop = drag.before;

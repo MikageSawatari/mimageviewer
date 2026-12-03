@@ -116,6 +116,26 @@ impl Harness {
                     self.engine
                         .prepend_deferred(VecDeque::from([Event::Command(command)]));
                 }
+                Action::Effect(Effect::CollectPlacement { item, kind }) => {
+                    let window = self
+                        .engine
+                        .state
+                        .as_ref()
+                        .unwrap()
+                        .shown_items()
+                        .iter()
+                        .find(|shown| shown.id == item)
+                        .unwrap()
+                        .window;
+                    let monitor = self.screens.monitor_for(window).unwrap();
+                    self.engine.prepend_deferred(VecDeque::from([Event::Command(
+                        Command::SaveCurrentPlacement {
+                            item,
+                            monitor,
+                            kind,
+                        },
+                    )]));
+                }
                 Action::Effect(effect) => {
                     let notification = matches!(effect, Effect::CreateWindows { .. });
                     let closed = matches!(effect, Effect::CloseAllItems);
@@ -129,7 +149,10 @@ impl Harness {
                     self.host.loaded(workspace, ticket, &items)
                 }
                 Action::Store(request, kind) => submit(&self.service, request, kind, None),
-                Action::Hotkeys(_) => unreachable!(),
+                Action::Hotkeys(_) | Action::Display(..) | Action::CopyImage { .. } => {
+                    unreachable!()
+                }
+                Action::Result(event) => self.engine.accept(Input::Event(event), &self.service),
             }
         }
     }
@@ -192,7 +215,7 @@ fn ready_harness() -> (tempfile::TempDir, Harness, WorkspaceId, ItemId) {
         else {
             panic!()
         };
-        (workspace, item)
+        (workspace, item.id)
     };
     let mut h = Harness::new(path);
     h.reply();
@@ -265,8 +288,13 @@ fn recall_queries_after_drag_cancel_and_gather_persists_cursor_monitor_in_view_o
     h.command(Command::BeginMove(Drag {
         item,
         original,
+        baseline: original,
         current: h.host.windows[0].window,
         monitor: h.screens.monitors[0].clone(),
+        original_monitor: h.screens.monitors[0].clone(),
+        token: CaptureToken(0),
+        anchor: super::super::geometry::Point { x: 350.0, y: 250.0 },
+        hit: super::super::geometry::Hit::Inside,
     }));
     h.host.effects.clear();
     h.command(Command::RecallOffscreen);
@@ -288,6 +316,7 @@ fn recall_queries_after_drag_cancel_and_gather_persists_cursor_monitor_in_view_o
         work_rect: [-1600, 100, -400, 1000],
         dpi: 144,
     };
+    h.screens.monitors.push(h.screens.cursor.clone());
     h.command(Command::GatherAll);
     assert_eq!(h.host.windows[0].window.scale, 0.5);
     assert_eq!(
@@ -317,6 +346,8 @@ fn created_windows_publish_offscreen_notice_and_hidden_surveys_are_silent() {
         .push_back(Action::Effect(Effect::CreateWindows {
             workspace,
             items: vec![item],
+            mode: OperationMode::Movable,
+            topmost: false,
         }));
     h.effects();
     assert_eq!(h.engine.snapshot.offscreen_item_count, 1);
@@ -514,7 +545,7 @@ fn shutdown_after_add_and_drag_commit_keeps_both_writes() {
         else {
             panic!()
         };
-        (ws, item)
+        (ws, item.id)
     };
     let mut h = Harness::new(path.clone());
     h.reply(); // initial LoadItems

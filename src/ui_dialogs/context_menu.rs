@@ -3020,12 +3020,12 @@ static CLIPBOARD_WRITE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 次世代の seq を発行する。発行値が最新 (= CLIPBOARD_SEQ の現在値) かをチェックするには
 /// `CLIPBOARD_SEQ.load()` と比較する。
-fn bump_clipboard_seq() -> u64 {
+pub(crate) fn bump_clipboard_seq() -> u64 {
     CLIPBOARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// `my_seq` がまだ最新なら true。古ければ false — 書き込みをスキップすべき合図。
-fn clipboard_seq_is_latest(my_seq: u64) -> bool {
+pub(crate) fn clipboard_seq_is_latest(my_seq: u64) -> bool {
     CLIPBOARD_SEQ.load(std::sync::atomic::Ordering::Relaxed) == my_seq
 }
 
@@ -3248,7 +3248,7 @@ pub fn copy_rgba_image_to_clipboard_async_seq(width: u32, height: u32, rgba: Vec
 /// 重い `to_rgba8` + ピクセル並べ替えは lock 外のローカルバッファで完結させ、
 /// mutex を握るのは OS クリップボード API 呼び出し区間に絞って他の writer を
 /// 不要に待たせない。
-fn set_image_to_clipboard(img: &image::DynamicImage, my_seq: u64) {
+pub(crate) fn set_image_to_clipboard(img: &image::DynamicImage, my_seq: u64) {
     let rgba = img.to_rgba8();
     let width = rgba.width();
     let height = rgba.height();

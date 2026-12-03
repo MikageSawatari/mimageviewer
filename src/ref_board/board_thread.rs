@@ -27,6 +27,9 @@ pub(super) enum StoreReply {
     Created(CreationReason),
     Deleted(WorkspaceId),
     Added(AcceptedPlacement),
+    Duplicated(Origin),
+    Raised(Origin),
+    Copied,
 }
 
 impl StoreReply {
@@ -35,13 +38,31 @@ impl StoreReply {
     }
 }
 
-/// P2b implements HWND/pixels here. No item windows exist in P2c-1.
+/// P2b-1 implements HWND/pixels here; P2b-0 retains the empty/recording hosts.
 pub(crate) trait ItemWindowHost {
     fn effect(&mut self, effect: &Effect);
     fn loaded(&mut self, _workspace: WorkspaceId, _ticket: Ticket, _items: &[ItemRow]) {}
     /// Current physical rectangles in stable order, not saved DB placements.
     fn current_windows(&self) -> Vec<ItemWindowGeometry> {
         Vec::new()
+    }
+    /// Native hosts may use the driver only to report callbacks, never borrow
+    /// its engine. Synchronous window callbacks become this effect's results.
+    fn execute(&mut self, effect: &Effect, _driver: &std::rc::Rc<driver::Driver>) {
+        self.effect(effect);
+    }
+    fn maximum_bitmap_size(&self) -> u32 {
+        8192
+    }
+    /// Reducer-confirmed bottom-to-top order. This is an application snapshot,
+    /// never a host estimate of whether a raise should be saved.
+    fn order(&mut self, _items: &[ItemId]) {}
+    fn material(
+        &mut self,
+        _hash: ImageHash,
+        _status: super::display_materials::MaterialStatus,
+        _image: Option<super::store_worker::DecodedImage>,
+    ) {
     }
 }
 
@@ -50,6 +71,28 @@ pub(crate) trait ItemWindowHost {
 pub(crate) trait ScreenSource {
     fn monitors(&mut self) -> Result<Vec<Monitor>, String>;
     fn cursor_monitor(&mut self) -> Result<Monitor, String>;
+    fn monitor_for(&mut self, window: super::geometry::WindowGeometry) -> Result<Monitor, String> {
+        let monitors = self.monitors()?;
+        // Greatest overlap is the MonitorFromRect contract used by the seam.
+        monitors
+            .into_iter()
+            .max_by(|a, b| {
+                let overlap = |monitor: &Monitor| {
+                    let work = monitor.work_area();
+                    ((window.rect.x + window.rect.width).min(work.x + work.width)
+                        - window.rect.x.max(work.x))
+                    .max(0.0)
+                        * ((window.rect.y + window.rect.height).min(work.y + work.height)
+                            - window.rect.y.max(work.y))
+                        .max(0.0)
+                };
+                overlap(a).total_cmp(&overlap(b))
+            })
+            .ok_or_else(|| "no monitor for board item".into())
+    }
+    fn cursor_position(&mut self) -> Result<super::geometry::Point, String> {
+        Err("cursor position is unavailable".into())
+    }
 }
 
 #[cfg(any(test, not(windows)))]
@@ -142,7 +185,16 @@ pub(super) enum Action {
     Hotkeys(Hotkeys),
     Store(Request, StoreReply),
     Loaded(WorkspaceId, Ticket, Vec<ItemRow>),
-    RefreshWindows { notify: bool },
+    Result(Event),
+    Display(super::display_materials::DisplayKey, WorkerResult),
+    CopyImage {
+        image_hash: ImageHash,
+        view: ItemView,
+        seq: u64,
+    },
+    RefreshWindows {
+        notify: bool,
+    },
 }
 
 pub(super) struct Engine {
@@ -153,6 +205,7 @@ pub(super) struct Engine {
     materials: HashMap<u64, (PlacementMaterial, u64)>,
     workspaces: HashMap<WorkspaceId, Workspace>,
     loaded_rows: HashMap<(WorkspaceId, u64), Vec<ItemRow>>,
+    item_rows: HashMap<ItemId, ItemRow>,
     prepared: HashMap<u64, PreparedPlacement>,
     offscreen_notices: OffscreenNotices,
     pub stop: bool,
@@ -168,6 +221,7 @@ impl Engine {
             materials: HashMap::new(),
             workspaces: HashMap::new(),
             loaded_rows: HashMap::new(),
+            item_rows: HashMap::new(),
             prepared: HashMap::new(),
             offscreen_notices: OffscreenNotices::default(),
             stop: false,
@@ -177,7 +231,16 @@ impl Engine {
     fn transition(&mut self, transition: Transition) {
         self.state = Some(transition.state);
         self.actions
-            .extend(transition.effects.into_iter().map(Action::Effect));
+            .extend(transition.effects.into_iter().map(|effect| match effect {
+                // Reserve in the acceptance adapter, before publishing/returning to
+                // the driver and before any later main-body copy can overtake it.
+                Effect::CopyImage { image_hash, view } => Action::CopyImage {
+                    image_hash,
+                    view,
+                    seq: crate::ui_dialogs::context_menu::bump_clipboard_seq(),
+                },
+                effect => Action::Effect(effect),
+            }));
         self.sync_snapshot();
     }
 
@@ -190,6 +253,21 @@ impl Engine {
                 _ => None,
             };
             let transition = state.reduce(event);
+            for effect in &transition.effects {
+                if let Effect::CreateItemWindow {
+                    workspace, item, ..
+                } = effect
+                    && let Some(row) = self.item_rows.remove(item)
+                {
+                    let ticket = transition
+                        .state
+                        .origin()
+                        .map(|origin| origin.ticket)
+                        .unwrap();
+                    self.actions
+                        .push_back(Action::Loaded(*workspace, ticket, vec![row]));
+                }
+            }
             let accepted = transition
                 .effects
                 .iter()
@@ -304,6 +382,7 @@ impl Engine {
                 self.event(Event::Command(Command::CompletePreparation(placement)));
             }
             Input::Store(kind, result) => self.reply(kind, result, service),
+            Input::Display { key, result } => self.actions.push_back(Action::Display(key, result)),
             Input::RefreshWindows { notify } => {
                 self.actions.push_back(Action::RefreshWindows { notify })
             }
@@ -375,6 +454,12 @@ impl Engine {
             Ok(response) => response,
             Err(error) => {
                 log::error!("[RefBoard] {kind:?}: {error}");
+                if matches!(kind, StoreReply::Copied)
+                    && !matches!(error, WorkerError::Unavailable | WorkerError::Stopped)
+                {
+                    service.notify(RefBoardNotification::PreparationFailed(error.to_string()));
+                    return;
+                }
                 if matches!(error, WorkerError::Unavailable | WorkerError::Stopped)
                     || !kind.mutation()
                 {
@@ -409,6 +494,11 @@ impl Engine {
                     summary.display_state,
                     summary.operation_mode,
                 ));
+                let properties: Vec<_> = self.workspaces.values().cloned().collect();
+                self.state
+                    .as_mut()
+                    .unwrap()
+                    .set_workspace_properties(&properties);
             }
             (StoreReply::Properties, Response::Summary(summary)) => {
                 // Read-only metadata refresh must never choose display/mode or
@@ -422,13 +512,13 @@ impl Engine {
                 self.sync_snapshot();
             }
             (StoreReply::Loaded { workspace, ticket }, Response::Items(items)) => {
-                let ids = items.iter().map(|item| item.id).collect();
-                self.loaded_rows.insert((workspace, ticket.0), items);
+                self.loaded_rows
+                    .insert((workspace, ticket.0), items.clone());
                 // Only the reducer decides whether the ticket is current.
                 self.event(Event::Loaded {
                     workspace,
                     ticket,
-                    items: ids,
+                    items,
                 });
             }
             (StoreReply::Created(reason), Response::Workspace(workspace)) => {
@@ -447,14 +537,28 @@ impl Engine {
                     remaining,
                 });
             }
-            (StoreReply::Added(placement), Response::Added(result)) => self.event(Event::Added {
-                placement,
-                result: match result {
-                    AddItemResult::Added(item) => AddResult::Added(item),
-                    AddItemResult::WorkspaceMissing => AddResult::WorkspaceMissing,
-                    AddItemResult::OverBudget => AddResult::OverBudget,
-                },
-            }),
+            (StoreReply::Added(placement), Response::Added(result)) => {
+                if let AddItemResult::Added(row) = &result {
+                    self.item_rows.insert(row.id, row.clone());
+                }
+                self.event(Event::Added {
+                    placement,
+                    result: match result {
+                        AddItemResult::Added(item) => AddResult::Added(item),
+                        AddItemResult::WorkspaceMissing => AddResult::WorkspaceMissing,
+                        AddItemResult::OverBudget => AddResult::OverBudget,
+                    },
+                });
+            }
+            (StoreReply::Duplicated(origin), Response::Duplicated(row)) => {
+                if let Some(row) = &row {
+                    self.item_rows.insert(row.id, row.clone());
+                }
+                self.event(Event::Duplicated { origin, row });
+            }
+            (StoreReply::Raised(origin), Response::Raised { item, z }) => {
+                self.event(Event::Raised { origin, item, z })
+            }
             _ => {}
         }
     }
@@ -499,6 +603,12 @@ impl Engine {
                     .iter()
                     .any(|(ws, t)| ws == workspace && t.0 == *ticket)
             });
+            let mut rows = state.deferred_item_rows();
+            rows.extend(self.pending.iter().filter_map(|input| match input {
+                Input::Event(event) => item_row_id(event),
+                _ => None,
+            }));
+            self.item_rows.retain(|id, _| rows.contains(id));
         }
     }
 }
@@ -558,7 +668,7 @@ pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -
             );
             (Request::LoadSummary, StoreReply::Properties)
         }
-        Effect::SetTopmost { workspace, topmost } => {
+        Effect::SaveTopmost { workspace, topmost } => {
             submit(
                 service,
                 Request::SetTopmost {
@@ -597,6 +707,13 @@ pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -
             StoreReply::Saved,
         ),
         Effect::RemoveItem(item) => (Request::RemoveItem(*item), StoreReply::Saved),
+        Effect::RaiseItem { origin, item } => {
+            (Request::RaiseItem(*item), StoreReply::Raised(*origin))
+        }
+        Effect::DuplicateItem { origin, item } => (
+            Request::DuplicateItem(*item),
+            StoreReply::Duplicated(*origin),
+        ),
         _ => return false,
     };
     submit(service, request, kind, None);
@@ -649,7 +766,6 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                     dpi: monitor.dpi,
                 },
                 view,
-                z: placement.request.id.0.min(i64::MAX as u64) as i64,
             };
             submit(
                 service,
@@ -669,7 +785,7 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
 }
 
 #[path = "board_driver.rs"]
-pub(super) mod driver;
+pub(crate) mod driver;
 
 #[cfg(windows)]
 #[path = "board_native.rs"]

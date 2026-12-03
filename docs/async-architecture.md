@@ -26,6 +26,11 @@ Shutdown を reducer に通して board を join、準備 worker を止めて jo
 準備取消と画像追加の store 受付は短い共有境界で直列化し、retire 後の準備結果は追加しない。
 付箋窓の host は本段では空実装。公開 API と検証用 filter は [設計書 §14.3](reference-board-975-plan.md#143-p2c-1-の実装-2026-12-03ビルドテスト独立レビュー未実施) を参照。
 
+P2b-0 の契約では、効果中の外部入力は FIFO へ保留し、その効果が同期的に生んだ window event は
+次の外部入力と保存継続より前に一件ずつ適用する。表示用デコードは専用の応答経路と未回収一件の slot を持ち、
+隠す/切り替えで表示世代を進めても古い応答の回収まで次を発行しない。コピーの clipboard 世代は採用時に予約する。
+native-free の seam と未実行の検証 filter は [設計書 §14.5](reference-board-975-plan.md#145-p2b-0-契約の実装-2026-12-03ビルドテスト独立レビュー未実施) を参照。
+
 ## tags.db の世代バックアップ（§1.935）
 
 `tags_db` の path 共通 registry が初回 claim・snapshot 固定・短命 `tags.db-backup` worker の

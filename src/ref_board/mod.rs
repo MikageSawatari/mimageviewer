@@ -9,6 +9,7 @@
 
 pub(crate) mod board_state;
 pub(crate) mod board_thread;
+pub(crate) mod display_materials;
 pub(crate) mod geometry;
 pub(crate) mod hotkey;
 pub(crate) mod hotkey_preferences;
@@ -19,3 +20,7 @@ pub(crate) mod prepare_worker;
 pub(crate) mod service;
 pub(crate) mod store;
 pub(crate) mod store_worker;
+pub(crate) mod window_order;
+
+/// Shared admission and display budget; each source image is counted once.
+pub(crate) const DISPLAY_BUDGET_BYTES: u64 = 2 * 1024 * 1024 * 1024;

@@ -181,6 +181,7 @@ pub(crate) struct ItemRow {
     pub id: ItemId,
     pub workspace_id: WorkspaceId,
     pub image_hash: ImageHash,
+    pub image_size: super::geometry::ImageSize,
     pub placement: Placement,
     pub view: ItemView,
     pub z: i64,
@@ -190,7 +191,6 @@ pub(crate) struct ItemRow {
 pub(crate) struct NewItem {
     pub placement: Placement,
     pub view: ItemView,
-    pub z: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

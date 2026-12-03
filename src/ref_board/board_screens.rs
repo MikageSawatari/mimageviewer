@@ -5,7 +5,7 @@ use windows::{
         Foundation::RECT,
         Graphics::Gdi::{
             EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
-            MONITORINFOEXW, MonitorFromPoint,
+            MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
         },
         UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
     },
@@ -67,6 +67,26 @@ unsafe extern "system" fn enumerate(handle: HMONITOR, _: HDC, _: *mut RECT, data
 }
 
 impl ScreenSource for NativeScreens {
+    fn monitor_for(
+        &mut self,
+        window: super::super::super::geometry::WindowGeometry,
+    ) -> Result<Monitor, String> {
+        let rect = RECT {
+            left: window.rect.x.round() as i32,
+            top: window.rect.y.round() as i32,
+            right: (window.rect.x + window.rect.width).round() as i32,
+            bottom: (window.rect.y + window.rect.height).round() as i32,
+        };
+        read_monitor(unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) })
+    }
+    fn cursor_position(&mut self) -> Result<super::super::super::geometry::Point, String> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }.map_err(|error| format!("GetCursorPos: {error:?}"))?;
+        Ok(super::super::super::geometry::Point {
+            x: f64::from(point.x),
+            y: f64::from(point.y),
+        })
+    }
     fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
         let mut output = Enumeration::default();
         let result = unsafe {

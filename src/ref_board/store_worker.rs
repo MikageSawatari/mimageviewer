@@ -23,6 +23,17 @@ pub(crate) enum Request {
     LoadImage(ImageHash),
     /// Display preparation also decodes on this worker, never on the board/UI thread.
     DecodeImage(ImageHash),
+    /// Send on the display-only reply channel: failures affect only this image.
+    DecodeDisplay {
+        hash: ImageHash,
+        max_long_edge: u32,
+    },
+    /// Immutable snapshot with a clipboard generation reserved at acceptance.
+    CopyItem {
+        image_hash: ImageHash,
+        view: ItemView,
+        seq: u64,
+    },
     CreateWorkspace(String),
     RenameWorkspace {
         workspace: WorkspaceId,
@@ -42,6 +53,7 @@ pub(crate) enum Request {
         budget_bytes: u64,
     },
     DuplicateItem(ItemId),
+    RaiseItem(ItemId),
     RemoveItem(ItemId),
     UpdatePlacement {
         item: ItemId,
@@ -56,10 +68,6 @@ pub(crate) enum Request {
         view: ItemView,
         placement: Placement,
     },
-    SetZ {
-        item: ItemId,
-        z: i64,
-    },
     SetDisplayState(DisplayState),
     SetOperationMode(OperationMode),
     #[cfg(test)]
@@ -70,7 +78,12 @@ impl Request {
     fn is_mutation(&self) -> bool {
         !matches!(
             self,
-            Self::LoadSummary | Self::LoadItems(_) | Self::LoadImage(_) | Self::DecodeImage(_)
+            Self::LoadSummary
+                | Self::LoadItems(_)
+                | Self::LoadImage(_)
+                | Self::DecodeImage(_)
+                | Self::DecodeDisplay { .. }
+                | Self::CopyItem { .. }
         )
     }
 }
@@ -87,9 +100,11 @@ pub(crate) enum Response {
     Items(Vec<ItemRow>),
     Image(Option<StoredImage>),
     DecodedImage(Option<DecodedImage>),
+    DisplayImage(Option<DecodedImage>),
     Workspace(Workspace),
     Added(AddItemResult),
-    Duplicated(Option<ItemId>),
+    Duplicated(Option<ItemRow>),
+    Raised { item: ItemId, z: Option<i64> },
     Changed(bool),
     Saved,
 }
@@ -282,23 +297,36 @@ fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
         Request::LoadSummary => Response::Summary(store.load_summary()?),
         Request::LoadItems(ws) => Response::Items(store.load_items(ws)?),
         Request::LoadImage(hash) => Response::Image(store.load_image(hash)?),
-        Request::DecodeImage(hash) => Response::DecodedImage(
-            store
-                .load_image(hash)?
-                .map(|image| {
-                    let rgba = image_codec::decode_webp(&image.webp)?;
-                    if rgba.dimensions() != (image.meta.width, image.meta.height) {
-                        return Err(StoreError::InvalidData(
-                            "saved image dimensions do not match WebP".into(),
-                        ));
-                    }
-                    Ok(DecodedImage {
-                        meta: image.meta,
-                        rgba,
-                    })
-                })
-                .transpose()?,
-        ),
+        Request::DecodeImage(hash) => Response::DecodedImage(decode_image(store, hash)?),
+        Request::DecodeDisplay {
+            hash,
+            max_long_edge,
+        } => {
+            if max_long_edge == 0 {
+                return Err(StoreError::InvalidData(
+                    "display size limit must be positive".into(),
+                ));
+            }
+            let image = decode_image(store, hash)?.map(|mut image| {
+                image.rgba = image_codec::limit_long_edge(
+                    image.rgba,
+                    max_long_edge.min(image_codec::MAX_LONG_EDGE),
+                );
+                image
+            });
+            Response::DisplayImage(image)
+        }
+        Request::CopyItem {
+            image_hash,
+            view,
+            seq,
+        } => {
+            if let Some(image) = decode_image(store, image_hash)? {
+                let rgba = copy_pixels(image.rgba, &view)?;
+                spawn_clipboard_write(rgba, seq)?;
+            }
+            Response::Saved
+        }
         Request::CreateWorkspace(name) => Response::Workspace(store.create_workspace(&name)?),
         Request::RenameWorkspace { workspace, name } => {
             Response::Changed(store.rename_workspace(workspace, &name)?)
@@ -321,6 +349,10 @@ fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
             budget_bytes,
         )?),
         Request::DuplicateItem(item) => Response::Duplicated(store.duplicate_item(item)?),
+        Request::RaiseItem(item) => Response::Raised {
+            item,
+            z: store.raise_item(item)?,
+        },
         Request::RemoveItem(item) => Response::Changed(store.remove_item(item)?),
         Request::UpdatePlacement { item, placement } => {
             Response::Changed(store.update_placement(item, &placement)?)
@@ -331,7 +363,6 @@ fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
             view,
             placement,
         } => Response::Changed(store.update_crop(item, &view, &placement)?),
-        Request::SetZ { item, z } => Response::Changed(store.set_z(item, z)?),
         Request::SetDisplayState(state) => {
             store.set_display_state(state)?;
             Response::Saved
@@ -343,6 +374,68 @@ fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
         #[cfg(test)]
         Request::Panic => panic!("injected store worker panic"),
     })
+}
+
+fn decode_image(store: &Store, hash: ImageHash) -> StoreResult<Option<DecodedImage>> {
+    store
+        .load_image(hash)?
+        .map(|image| {
+            let rgba = image_codec::decode_webp(&image.webp)?;
+            if rgba.dimensions() != (image.meta.width, image.meta.height) {
+                return Err(StoreError::InvalidData(
+                    "saved image dimensions do not match WebP".into(),
+                ));
+            }
+            Ok(DecodedImage {
+                meta: image.meta,
+                rgba,
+            })
+        })
+        .transpose()
+}
+
+/// Crop in source axes, flip in those same axes, then rotate clockwise, matching
+/// geometry::transformed_bounds. Opacity belongs to the window, not copied pixels.
+fn copy_pixels(image: RgbaImage, view: &ItemView) -> StoreResult<RgbaImage> {
+    if !view.is_valid() || image.width() == 0 || image.height() == 0 {
+        return Err(StoreError::InvalidData("invalid copy geometry".into()));
+    }
+    let x = (view.crop.left * f64::from(image.width())).floor() as u32;
+    let y = (view.crop.top * f64::from(image.height())).floor() as u32;
+    let right = (view.crop.right * f64::from(image.width())).ceil() as u32;
+    let bottom = (view.crop.bottom * f64::from(image.height())).ceil() as u32;
+    let mut rgba = image::imageops::crop_imm(&image, x, y, right - x, bottom - y).to_image();
+    if view.flip_h {
+        image::imageops::flip_horizontal_in_place(&mut rgba);
+    }
+    if view.flip_v {
+        image::imageops::flip_vertical_in_place(&mut rgba);
+    }
+    Ok(match view.rotation {
+        Rotation90::Deg0 => rgba,
+        Rotation90::Deg90 => image::imageops::rotate90(&rgba),
+        Rotation90::Deg180 => image::imageops::rotate180(&rgba),
+        Rotation90::Deg270 => image::imageops::rotate270(&rgba),
+    })
+}
+
+fn spawn_clipboard_write(rgba: RgbaImage, seq: u64) -> StoreResult<()> {
+    thread::Builder::new()
+        .name("ref-board-copy".into())
+        .spawn(move || {
+            if catch_unwind(AssertUnwindSafe(|| {
+                crate::ui_dialogs::context_menu::set_image_to_clipboard(
+                    &image::DynamicImage::ImageRgba8(rgba),
+                    seq,
+                );
+            }))
+            .is_err()
+            {
+                crate::logger::log("[RefBoard] clipboard worker panicked");
+            }
+        })
+        .map_err(|error| StoreError::Image(format!("cannot start clipboard worker: {error}")))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -686,5 +779,225 @@ mod tests {
             other => panic!("unexpected response {other:?}"),
         }
         worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn queued_add_then_multiple_raises_use_actor_order_even_before_replies_are_collected() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let mut worker = StoreWorker::start_at(path.clone()).unwrap();
+        let client = worker.client();
+        let ws = created(receive(submit(
+            &client,
+            Request::CreateWorkspace("board".into()),
+        )));
+        let add = || Request::AddItem {
+            workspace: ws,
+            image: RgbaImage::new(1, 1),
+            source_label: "test".into(),
+            item: NewItem::default(),
+            budget_bytes: 4,
+        };
+        let Response::Added(AddItemResult::Added(first)) = receive(submit(&client, add())).unwrap()
+        else {
+            panic!()
+        };
+        let Response::Added(AddItemResult::Added(second)) =
+            receive(submit(&client, add())).unwrap()
+        else {
+            panic!()
+        };
+        // This add remains uncollected while A then B are raised. Last accepted
+        // raise wins; no reducer estimate or pending reply can suppress either.
+        let pending_add = submit(&client, add());
+        let raise_a = submit(&client, Request::RaiseItem(first.id));
+        let raise_b = submit(&client, Request::RaiseItem(second.id));
+        let raise_b_again = submit(&client, Request::RaiseItem(second.id));
+        worker.shutdown_and_join();
+        let Response::Added(AddItemResult::Added(third)) = receive(pending_add).unwrap() else {
+            panic!()
+        };
+        assert_eq!((first.z, second.z, third.z), (1, 2, 3));
+        assert!(
+            matches!(receive(raise_a), Ok(Response::Raised { item, z: Some(4) }) if item == first.id)
+        );
+        assert!(
+            matches!(receive(raise_b), Ok(Response::Raised { item, z: Some(5) }) if item == second.id)
+        );
+        assert!(
+            matches!(receive(raise_b_again), Ok(Response::Raised { item, z: Some(5) }) if item == second.id)
+        );
+        let rows = Store::open_at(&path).unwrap().load_items(ws).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![third.id, first.id, second.id]
+        );
+    }
+
+    #[test]
+    fn display_decode_downscales_only_pixels_and_failures_do_not_stop_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let mut store = Store::open_at(&path).unwrap();
+        let ws = store.create_workspace("board").unwrap().id;
+        let rgba = RgbaImage::from_pixel(8, 4, image::Rgba([12, 34, 56, 200]));
+        let AddItemResult::Added(row) = store
+            .add_rgba_item(ws, rgba, "label".into(), &NewItem::default(), 128)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let mut session = Session::Writable(store);
+        let response = session
+            .process(Request::DecodeDisplay {
+                hash: row.image_hash,
+                max_long_edge: 3,
+            })
+            .unwrap();
+        let Response::DisplayImage(Some(decoded)) = response else {
+            panic!()
+        };
+        assert_eq!(decoded.rgba.dimensions(), (3, 2));
+        assert_eq!((decoded.meta.width, decoded.meta.height), (8, 4));
+        assert_eq!(decoded.meta.hash, row.image_hash);
+        assert!(matches!(
+            session.process(Request::DecodeDisplay {
+                hash: row.image_hash,
+                max_long_edge: 0
+            }),
+            Err(WorkerError::Store(StoreError::InvalidData(_)))
+        ));
+        // Corrupt just one raster through a second connection; the next decode
+        // fails on its dedicated response path and the session remains writable.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE images SET webp=x'0001' WHERE hash=?1",
+            [row.image_hash.to_string()],
+        )
+        .unwrap();
+        assert!(matches!(
+            session.process(Request::DecodeDisplay {
+                hash: row.image_hash,
+                max_long_edge: 8192
+            }),
+            Err(WorkerError::Store(StoreError::Image(_)))
+        ));
+        assert!(matches!(
+            session.process(Request::CreateWorkspace("still writable".into())),
+            Ok(Response::Workspace(_))
+        ));
+    }
+
+    #[test]
+    fn display_and_copy_are_read_only_when_changes_have_stopped() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store::open_at(&temp.path().join(DB_NAME)).unwrap();
+        let ws = store.create_workspace("board").unwrap().id;
+        let AddItemResult::Added(row) = store
+            .add_rgba_item(
+                ws,
+                RgbaImage::new(2, 1),
+                "test".into(),
+                &NewItem::default(),
+                8,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        let mut session = Session::ChangesStopped(store);
+        assert!(matches!(
+            session.process(Request::DecodeDisplay {
+                hash: row.image_hash,
+                max_long_edge: 1
+            }),
+            Ok(Response::DisplayImage(Some(_)))
+        ));
+        let request = Request::CopyItem {
+            image_hash: ImageHash([0xff; 32]),
+            view: ItemView::default(),
+            seq: 12,
+        };
+        assert!(!request.is_mutation());
+        // Missing data has no clipboard side effect, but still exercises the
+        // actual read-only session admission and fixed request snapshot.
+        assert!(matches!(session.process(request), Ok(Response::Saved)));
+        assert!(matches!(
+            session.process(Request::RaiseItem(row.id)),
+            Err(WorkerError::ChangesStopped)
+        ));
+        assert!(matches!(
+            session.process(Request::DecodeDisplay {
+                hash: ImageHash([0xff; 32]),
+                max_long_edge: 1
+            }),
+            Ok(Response::DisplayImage(None))
+        ));
+    }
+
+    #[test]
+    fn copy_pixels_apply_source_crop_flips_then_clockwise_rotation_without_opacity() {
+        // Source rows: 1 2 3 4 / 5 6 7 8 / 9 10 11 12.
+        let source =
+            RgbaImage::from_fn(4, 3, |x, y| image::Rgba([(y * 4 + x + 1) as u8, 0, 0, 171]));
+        let values = |image: RgbaImage| image.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>();
+        let base = ItemView {
+            crop: NormRect {
+                left: 0.25,
+                top: 0.0,
+                right: 0.75,
+                bottom: 1.0,
+            },
+            opacity: 0.25,
+            ..Default::default()
+        };
+        let cropped = copy_pixels(source.clone(), &base).unwrap();
+        assert_eq!(cropped.dimensions(), (2, 3));
+        assert!(cropped.pixels().all(|pixel| pixel[3] == 171));
+        assert_eq!(values(cropped), vec![2, 3, 6, 7, 10, 11]);
+        for (rotation, expected) in [
+            (Rotation90::Deg0, vec![3, 2, 7, 6, 11, 10]),
+            (Rotation90::Deg90, vec![11, 7, 3, 10, 6, 2]),
+            (Rotation90::Deg180, vec![10, 11, 6, 7, 2, 3]),
+            (Rotation90::Deg270, vec![2, 6, 10, 3, 7, 11]),
+        ] {
+            assert_eq!(
+                values(
+                    copy_pixels(
+                        source.clone(),
+                        &ItemView {
+                            flip_h: true,
+                            rotation,
+                            ..base.clone()
+                        }
+                    )
+                    .unwrap()
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            values(
+                copy_pixels(
+                    source.clone(),
+                    &ItemView {
+                        flip_v: true,
+                        ..base.clone()
+                    }
+                )
+                .unwrap()
+            ),
+            vec![10, 11, 6, 7, 2, 3]
+        );
+        let tiny = ItemView {
+            crop: NormRect {
+                left: 0.26,
+                top: 0.34,
+                right: 0.27,
+                bottom: 0.35,
+            },
+            ..base
+        };
+        assert_eq!(values(copy_pixels(source, &tiny).unwrap()), vec![6]);
     }
 }

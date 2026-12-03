@@ -9,7 +9,7 @@ use super::{
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicIsize, AtomicU64, Ordering},
+        atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -156,6 +156,10 @@ pub(super) enum Input {
     Service(ServiceCommand),
     Event(Event),
     Store(super::board_thread::StoreReply, WorkerResult),
+    Display {
+        key: super::display_materials::DisplayKey,
+        result: WorkerResult,
+    },
     Prepared(PreparedPlacement),
     RefreshWindows {
         notify: bool,
@@ -192,6 +196,7 @@ pub(super) struct Shared {
     raw: Option<crate::raw::RawDecodeContext>,
     start_mode: StartMode,
     request_sequence: AtomicU64,
+    pub queued_inputs: AtomicUsize,
     #[cfg(test)]
     sent_commands: Mutex<Vec<ServiceCommand>>,
 }
@@ -234,6 +239,7 @@ impl RefBoardService {
             raw,
             start_mode,
             request_sequence: AtomicU64::new(1),
+            queued_inputs: AtomicUsize::new(0),
             #[cfg(test)]
             sent_commands: Mutex::new(Vec::new()),
         }))
@@ -260,12 +266,9 @@ impl RefBoardService {
             unreachable!()
         };
         // This is the first command even if a caller beats startup's summary reply.
-        let _ = self
-            .0
-            .sender
-            .send(Input::Service(ServiceCommand::ApplyHotkeys(
-                admission.hotkeys,
-            )));
+        self.enqueue(Input::Service(ServiceCommand::ApplyHotkeys(
+            admission.hotkeys,
+        )));
         let service = self.clone();
         let spawn = std::thread::Builder::new()
             .name("ref-board".into())
@@ -330,7 +333,7 @@ impl RefBoardService {
         if matches!(command, ServiceCommand::EnsureStarted) {
             return !matches!(admission.lifecycle, Lifecycle::Unavailable);
         }
-        let accepted = self.0.sender.send(Input::Service(command)).is_ok();
+        let accepted = self.send_input(Input::Service(command));
         self.wake();
         accepted
     }
@@ -385,8 +388,20 @@ impl RefBoardService {
         self.0.preparation.cancel(true);
     }
     pub(super) fn enqueue(&self, input: Input) {
-        let _ = self.0.sender.send(input);
+        self.send_input(input);
         self.wake();
+    }
+    fn send_input(&self, input: Input) -> bool {
+        self.0.queued_inputs.fetch_add(1, Ordering::AcqRel);
+        if self.0.sender.send(input).is_ok() {
+            true
+        } else {
+            self.0.queued_inputs.fetch_sub(1, Ordering::AcqRel);
+            false
+        }
+    }
+    pub(super) fn input_received(&self) {
+        self.0.queued_inputs.fetch_sub(1, Ordering::AcqRel);
     }
     pub(super) fn wake(&self) {
         super::board_thread::wake(self.0.hwnd.load(Ordering::Acquire));

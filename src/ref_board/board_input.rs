@@ -1,0 +1,472 @@
+//! Native-free interpretation of item input. Native adapters pass screen points,
+//! never a computed view, crop, scale, or drag rectangle.
+use super::*;
+use crate::ref_board::model::Rotation90;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PointerButton {
+    Left,
+    Middle,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    One,
+    Two,
+    Three,
+    Four,
+    C,
+    V,
+    Delete,
+    Enter,
+    Escape,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExternalInputKind {
+    Drop,
+    Paste,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CursorKind {
+    #[default]
+    Arrow,
+    Move,
+    Horizontal,
+    Vertical,
+    DiagonalDown,
+    DiagonalUp,
+    Cross,
+}
+
+fn cursor(hit: geometry::Hit) -> CursorKind {
+    match hit {
+        geometry::Hit::Outside => CursorKind::Cross,
+        geometry::Hit::Inside => CursorKind::Move,
+        geometry::Hit::Edge {
+            left,
+            right,
+            top,
+            bottom,
+        } => {
+            if (left || right) && (top || bottom) {
+                if left == top {
+                    CursorKind::DiagonalDown
+                } else {
+                    CursorKind::DiagonalUp
+                }
+            } else if left || right {
+                CursorKind::Horizontal
+            } else {
+                CursorKind::Vertical
+            }
+        }
+    }
+}
+
+impl BoardState {
+    pub fn shown_items(&self) -> &[ShownItem] {
+        &self.shown
+    }
+    pub fn z_order(&self) -> Vec<ItemId> {
+        let mut items: Vec<_> = self.shown.iter().collect();
+        items.sort_by_key(|item| (item.z, item.id.0));
+        items.into_iter().map(|item| item.id).collect()
+    }
+    pub fn origin(&self) -> Option<Origin> {
+        if self.ready() {
+            Some(Origin {
+                workspace: self.display.selected()?,
+                ticket: self.ticket,
+            })
+        } else {
+            None
+        }
+    }
+    pub fn accepts_external_input(&self, _kind: ExternalInputKind) -> Option<Origin> {
+        if self.run == RunState::Running
+            && self.changes == ChangeState::Writable
+            && self.can_edit()
+            && self.modal == ModalState::None
+        {
+            self.origin()
+        } else {
+            None
+        }
+    }
+    pub fn cursor_for(&self, item: ItemId, point: Point) -> CursorKind {
+        if !self.ready()
+            || self.changes != ChangeState::Writable
+            || self.mode != OperationMode::Movable
+            || self.modal != ModalState::None
+        {
+            return CursorKind::Arrow;
+        }
+        let Some(shown) = self.item(item) else {
+            return CursorKind::Arrow;
+        };
+        if let Gesture::Cropping { edit, .. } = &self.gesture {
+            if edit.item != item {
+                return CursorKind::Arrow;
+            }
+            return geometry::crop_frame(&edit.session, edit.crop)
+                .map(|rect| cursor(geometry::hit_test(rect, point, shown.monitor.dpi)))
+                .unwrap_or_default();
+        }
+        cursor(geometry::hit_test(
+            shown.window.rect,
+            point,
+            shown.monitor.dpi,
+        ))
+    }
+    pub(super) fn item(&self, id: ItemId) -> Option<&ShownItem> {
+        self.shown.iter().find(|item| item.id == id)
+    }
+    pub(super) fn item_mut(&mut self, id: ItemId) -> Option<&mut ShownItem> {
+        self.shown.iter_mut().find(|item| item.id == id)
+    }
+    pub(super) fn set_window(&mut self, id: ItemId, window: WindowGeometry) {
+        if let Some(item) = self.item_mut(id) {
+            item.window = window;
+        }
+    }
+    pub(super) fn is_topmost(&self, workspace: WorkspaceId) -> bool {
+        self.topmost.get(&workspace).copied().unwrap_or(true)
+    }
+    pub fn set_workspace_properties(&mut self, workspaces: &[super::super::model::Workspace]) {
+        for workspace in workspaces {
+            self.topmost.insert(workspace.id, workspace.topmost);
+        }
+    }
+    pub(super) fn next_capture(&mut self) -> CaptureToken {
+        self.capture_serial = self
+            .capture_serial
+            .checked_add(1)
+            .expect("capture token exhausted");
+        CaptureToken(self.capture_serial)
+    }
+    pub fn capture_token(&self) -> Option<CaptureToken> {
+        match &self.gesture {
+            Gesture::Moving(drag) | Gesture::Resizing(drag) => Some(drag.token),
+            Gesture::Cropping {
+                drag: Some(drag), ..
+            } => Some(drag.token),
+            _ => None,
+        }
+    }
+    pub(super) fn pointer_down(
+        &mut self,
+        item: ItemId,
+        point: Point,
+        button: PointerButton,
+        _modifiers: Modifiers,
+        double_click: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        if let Gesture::Cropping { edit, drag } = &self.gesture {
+            if edit.item != item || drag.is_some() {
+                return;
+            }
+            let frame = geometry::crop_frame(&edit.session, edit.crop);
+            if double_click
+                && frame.is_some_and(|frame| {
+                    geometry::hit_test(frame, point, edit.monitor.dpi) != geometry::Hit::Outside
+                })
+            {
+                self.command(Command::ConfirmCrop, effects);
+                return;
+            }
+            if button != PointerButton::Left {
+                return;
+            }
+            if geometry::hit_test(edit.session.editor.rect, point, edit.monitor.dpi)
+                == geometry::Hit::Outside
+            {
+                return;
+            }
+            let source =
+                geometry::source_point(edit.session.editor, &edit.session.original_view, point);
+            let sx = f64::from(edit.session.size.width) * edit.session.editor.scale;
+            let sy = f64::from(edit.session.size.height) * edit.session.editor.scale;
+            let hit = geometry::hit_test(
+                Rect {
+                    x: edit.crop.left * sx,
+                    y: edit.crop.top * sy,
+                    width: (edit.crop.right - edit.crop.left) * sx,
+                    height: (edit.crop.bottom - edit.crop.top) * sy,
+                },
+                Point {
+                    x: source.x * sx,
+                    y: source.y * sy,
+                },
+                edit.monitor.dpi,
+            );
+            let token = self.next_capture();
+            self.pointer = point;
+            if let Gesture::Cropping { edit, drag } = &mut self.gesture {
+                *drag = Some(CropDrag {
+                    before: edit.crop,
+                    token,
+                    anchor: source,
+                    hit,
+                });
+            }
+            effects.push(Effect::AcquireCapture { item, token });
+            return;
+        }
+        if !self.can_edit() {
+            return;
+        }
+        let Some(shown) = self.item(item).cloned() else {
+            return;
+        };
+        let hit = geometry::hit_test(shown.window.rect, point, shown.monitor.dpi);
+        if hit == geometry::Hit::Outside {
+            return;
+        }
+        self.pointer = point;
+        if button == PointerButton::Middle {
+            self.command(
+                Command::ResetActualSize {
+                    item,
+                    window: shown.window,
+                    cursor: point,
+                    monitor: shown.monitor,
+                    view: shown.view,
+                },
+                effects,
+            );
+            return;
+        }
+        self.command(Command::Raise(item), effects);
+        let drag = Drag {
+            item,
+            original: shown.window,
+            baseline: shown.window,
+            current: shown.window,
+            monitor: shown.monitor.clone(),
+            original_monitor: shown.monitor,
+            token: CaptureToken(0),
+            anchor: point,
+            hit,
+        };
+        self.begin_drag(
+            drag,
+            if hit == geometry::Hit::Inside {
+                Gesture::Moving
+            } else {
+                Gesture::Resizing
+            },
+            effects,
+        );
+    }
+    pub(super) fn pointer_move(&mut self, point: Point, effects: &mut Vec<Effect>) {
+        if self.gesture == Gesture::Idle || !point.x.is_finite() || !point.y.is_finite() {
+            return;
+        }
+        self.pointer = point;
+        match self.gesture.clone() {
+            Gesture::Moving(drag) => {
+                let window = WindowGeometry {
+                    rect: Rect {
+                        x: drag.baseline.rect.x + point.x - drag.anchor.x,
+                        y: drag.baseline.rect.y + point.y - drag.anchor.y,
+                        ..drag.baseline.rect
+                    },
+                    ..drag.baseline
+                };
+                self.command(Command::DragTo(window), effects);
+            }
+            Gesture::Resizing(drag) => {
+                if let Some(window) =
+                    geometry::resize_from(drag.baseline, drag.anchor, point, drag.hit)
+                {
+                    self.command(Command::DragTo(window), effects);
+                }
+            }
+            Gesture::Cropping {
+                edit,
+                drag: Some(drag),
+            } => {
+                let source =
+                    geometry::source_point(edit.session.editor, &edit.session.original_view, point);
+                let dx = source.x - drag.anchor.x;
+                let dy = source.y - drag.anchor.y;
+                let mut crop = drag.before;
+                match drag.hit {
+                    geometry::Hit::Inside => {
+                        let dx = dx.clamp(-crop.left, 1.0 - crop.right);
+                        let dy = dy.clamp(-crop.top, 1.0 - crop.bottom);
+                        crop.left += dx;
+                        crop.right += dx;
+                        crop.top += dy;
+                        crop.bottom += dy;
+                    }
+                    geometry::Hit::Outside => {
+                        crop = NormRect {
+                            left: source.x.min(drag.anchor.x),
+                            top: source.y.min(drag.anchor.y),
+                            right: source.x.max(drag.anchor.x),
+                            bottom: source.y.max(drag.anchor.y),
+                        };
+                    }
+                    geometry::Hit::Edge {
+                        left,
+                        right,
+                        top,
+                        bottom,
+                    } => {
+                        let minimum_x = 1.0 / f64::from(edit.session.size.width);
+                        let minimum_y = 1.0 / f64::from(edit.session.size.height);
+                        if left {
+                            crop.left =
+                                (crop.left + dx).clamp(0.0, (crop.right - minimum_x).max(0.0));
+                        }
+                        if right {
+                            crop.right =
+                                (crop.right + dx).clamp((crop.left + minimum_x).min(1.0), 1.0);
+                        }
+                        if top {
+                            crop.top =
+                                (crop.top + dy).clamp(0.0, (crop.bottom - minimum_y).max(0.0));
+                        }
+                        if bottom {
+                            crop.bottom =
+                                (crop.bottom + dy).clamp((crop.top + minimum_y).min(1.0), 1.0);
+                        }
+                    }
+                }
+                self.command(Command::CropTo(crop), effects);
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn wheel(
+        &mut self,
+        item: ItemId,
+        notches: i32,
+        point: Point,
+        ctrl: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        if !self.can_edit() {
+            return;
+        }
+        let Some(shown) = self.item(item).cloned() else {
+            return;
+        };
+        if ctrl {
+            let view = ItemView {
+                opacity: geometry::wheel_opacity(shown.view.opacity, notches),
+                ..shown.view
+            };
+            self.command(Command::SetView { item, view }, effects);
+        } else if let Some(window) = geometry::wheel_zoom(shown.window, point, f64::from(notches)) {
+            self.command(
+                Command::CommitPlacement {
+                    item,
+                    window,
+                    monitor: shown.monitor,
+                },
+                effects,
+            );
+        }
+    }
+    pub(super) fn start_crop(&mut self, item: ItemId, effects: &mut Vec<Effect>) {
+        let Some(shown) = self.item(item) else { return };
+        if let Some(session) = geometry::enter_crop(
+            shown.image_size,
+            &shown.view,
+            shown.window,
+            shown.monitor.work_area(),
+        ) {
+            self.command(
+                Command::BeginCrop(CropEdit {
+                    item,
+                    session,
+                    crop: shown.view.crop,
+                    monitor: shown.monitor.clone(),
+                }),
+                effects,
+            );
+        }
+    }
+    pub(super) fn key(
+        &mut self,
+        item: ItemId,
+        key: ItemKey,
+        modifiers: Modifiers,
+        effects: &mut Vec<Effect>,
+    ) {
+        if key == ItemKey::C && modifiers.ctrl {
+            self.command(Command::CopyItem(item), effects);
+            return;
+        }
+        if let Gesture::Cropping { edit, .. } = &self.gesture {
+            if edit.item == item {
+                match key {
+                    ItemKey::Enter => self.command(Command::ConfirmCrop, effects),
+                    ItemKey::Escape => self.cancel_gesture(effects),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if !self.can_edit() {
+            return;
+        }
+        let Some(shown) = self.item(item).cloned() else {
+            return;
+        };
+        let mut view = shown.view;
+        match key {
+            ItemKey::V if modifiers.ctrl => {
+                if let Some(origin) = self.accepts_external_input(ExternalInputKind::Paste) {
+                    effects.push(Effect::CollectClipboard(origin));
+                }
+            }
+            ItemKey::C => self.start_crop(item, effects),
+            ItemKey::Delete => self.command(Command::RemoveItem(item), effects),
+            ItemKey::One | ItemKey::Two => {
+                let degrees =
+                    (view.rotation as i32 + if key == ItemKey::One { 270 } else { 90 }) % 360;
+                view.rotation = Rotation90::try_from(degrees).unwrap();
+                self.command(Command::SetView { item, view }, effects);
+            }
+            ItemKey::Three | ItemKey::Four => {
+                if key == ItemKey::Three {
+                    view.flip_h = !view.flip_h;
+                } else {
+                    view.flip_v = !view.flip_v;
+                }
+                self.command(Command::SetView { item, view }, effects);
+            }
+            ItemKey::Left | ItemKey::Right | ItemKey::Up | ItemKey::Down => {
+                let step = if modifiers.shift { 10.0 } else { 1.0 };
+                let mut window = shown.window;
+                match key {
+                    ItemKey::Left => window.rect.x -= step,
+                    ItemKey::Right => window.rect.x += step,
+                    ItemKey::Up => window.rect.y -= step,
+                    _ => window.rect.y += step,
+                }
+                self.command(
+                    Command::CommitPlacement {
+                        item,
+                        window,
+                        monitor: shown.monitor,
+                    },
+                    effects,
+                );
+            }
+            _ => {}
+        }
+    }
+}

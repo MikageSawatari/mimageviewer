@@ -1221,6 +1221,104 @@ P2c-2 で付箋の表示・実機の操作を確認したという意味では�
 
 `cargo fmt` と UI 文字検査は成功。ビルド・テスト・コミット・PNG 作成・htdocs 変更は行っていない。
 
+### 14.5 P2b-0 契約の実装 (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+第 5 版の `brief-fusen-975-p2b.md` の P2b-0 だけを対象とした実装記録。
+本段の実装に対するレビュー結果は受け取っていない。実物の付箋窓・描画デバイス・drop target・
+クリップボードの読み取りは追加していない。Windows の製品経路は `NullItemWindowHost` のまま。
+既存の記録 host と、差し替えた host / ScreenSource / MenuLoop を使う headless の経路を保つ。
+
+| ファイル | 変更 |
+| --- | --- |
+| `src/ref_board/board_state.rs`・新設 `board_input.rs` | reducer の `ShownItem`、意図入力、読み取り専用問い合わせ、capture token、配置保存の継続、表示元の照合、保存と native 適用の分離 |
+| `src/ref_board/geometry.rs`・新設 `window_order.rs` | DPI 換算の辺・角の当たり判定、縦横比を保つリサイズ、切り抜き preview の座標、確定した z 順から insert-after と topmost の付け直し順への対応 |
+| `src/ref_board/board_thread.rs`・`board_driver.rs`・`board_screens.rs`・`service.rs` | 採用時だけの行の受け渡し、外部入力 FIFO と同期 window event の結果、共通のメニュー区間、最終矩形のモニター取得、コピーの予約、表示素材の専用応答経路、受付待ち入力の件数 |
+| `src/ref_board/model.rs`・`store.rs`・`store_worker.rs` | JOIN した画像寸法、追加・複製の完全な行、transaction 内の z 採番と前面化、複製の DPI 換算のずらし、表示専用デコードと worker 内の縮小、固定した画像・view・seq からのコピー |
+| 新設 `src/ref_board/display_materials.rs`・`mod.rs` | 未回収 1 件の表示要求、世代とハッシュの照合、画像単位の失敗、z 順で同じ画像を一度だけ数える純粋な容量判定、共有 `DISPLAY_BUDGET_BYTES` |
+| `src/ui_dialogs/context_menu.rs`・`src/ui_dialogs/ref_board.rs` | 共通 clipboard 世代の予約・照合と書き込み helper を crate 内へ公開、追加時の予算を board 側の同一定数から読む |
+| 新設 `src/ref_board/board_contract_tests.rs`・既存 `board_state_tests.rs` / `board_thread_tests.rs` / `board_driver_tests.rs`・store / worker / geometry 内 tests | 本番 drive / execute を通す契約テストと既存テストの契約変更への追従 |
+| `src/ref_board/prepare_worker.rs`・`placement_pixels_tests.rs` | 既存の本体取り込み要求へ `origin: None` を明記。素材・取消・ACK の経路は維持 |
+
+crate 内の契約:
+
+- `ShownItem::from_row` と `BoardState::shown_items / z_order / origin` が、現在の窓と保存配置を分けて持つ。
+  `ItemRow::image_size` は `items JOIN images` の値で、スキーマは変更していない。
+  現在のモニターも ShownItem に保持し、DPI 変更後の意図入力に古い保存配置の DPI を使わない。
+  別ボードの削除だけでは、表示を続けるボードの ticket を更新しない。
+- `Command::PointerDown / PointerMove / PointerUp / Wheel / Key / Raise / Duplicate / CopyItem / ItemMenu` が native の入口。
+  `ItemKey` は矢印・1〜4・C/V・Delete・Enter/Escape のキーを表し、Ctrl+C と C の違いも reducer が解釈する。
+  メニューの位置は `MenuOwner::Item { item, point }` に含める。旧 `BeginMove / DragTo / CropTo` などは
+  reducer 内の計算の呼び先と既存の状態テスト用に残すが、native が値を計算して渡す入口としては使わない。
+- `CaptureToken` は取得ごとに発行する。`Drag` は取消元 `original` と DPI 変更後の計算基準 `baseline` を分ける。
+  切り抜きは各 `CropDrag` が token を所有する。native にドラッグの基準を所有させる `RebaseDrag` 効果は廃止した。
+- `Driver::dispatch_event` は通常の FIFO、`Driver::window_event` は効果中に同期的に発生した窓の通知用。
+  `ItemWindowHost::execute(effect, driver)` は engine を借用せずに callback を報告できる seam。
+  効果の実行が終わってから結果を一件ずつ reducer と効果実行へ戻し、その後で元の継続・次の外部入力へ進む。
+  メニューだけはこの保留区間の外で `Platform::show_menu` / `MenuLoop` を呼ぶ。
+  Hotkey / Item のどちらも同じ経路で EndMenu・選択・遅延イベント・MenuClosed を扱う。
+- `CollectPlacement { item, kind }` → `ScreenSource::monitor_for` → `SaveCurrentPlacement` が保存の唯一の継続。
+  `PlacementSave::Crop` は最終の窓と確定 view から `SaveCrop` → `UpdateCrop` の一回の書き込みを作る。
+  矢印・ホイール・中クリック・ドラッグ・切り抜き・引き寄せ/集めるをこの順序へ統一した。
+- `SaveTopmost` は store、`ApplyTopmost` は表示中のボードの host だけへ送る。
+  `RemoveItem` と `CloseItem`、`BeginCropPreview / PreviewCrop / EndCropPreview` も分けた。
+  引き寄せ/集めるの窓を変えた後は、常に手前のボードにだけ `ReapplyTopmost` を一回送る。
+- z の入力欄を `NewItem` から除去し、`Request::SetZ` も廃止した。
+  追加・複製・`RaiseItem` の採番は store transaction だけで行う。
+  前面化は毎回 store へ送り、`Raised` の確定値で reducer が更新してから `ApplyZOrder` を出す。
+  host の直前に `ItemWindowHost::order` で reducer の確定した下から上の順を渡す。
+  `window_order::insert_after` の Item は対象の直上の窓である。
+- コピーは reducer の採用直後の adapter で `bump_clipboard_seq` を呼び、`Action::CopyImage` に
+  `{ image_hash, view, seq }` を固定する。実行を待つ間に本体のコピーが来ても古い予約のままである。
+  store worker が範囲・元画像軸の反転・回転を適用し、短い worker から既存の書き込み helper を呼ぶ。
+  `Platform::copy_image` はテストで差し替え、native clipboard に触れずに検査する。
+- Ctrl+V は `CollectClipboard(origin)` の直後、次の外部入力より前に driver が共通の要求 ID と
+  `ScreenSource::cursor_position / cursor_monitor` を取得し、reducer の継続で
+  `ReadClipboard { request, origin, position }` を確定する。本段の host は記録するだけで読み取りはしない。
+  Drop / Paste の `PlaceRequest::origin` は最終受付でも照合する。本体からの入力は None で送り、採用時に宛先と ticket を固定する。
+- `BoardState::cursor_for / accepts_external_input` は状態を変更しない。
+  driver は効果中・借用不可・未処理入力/継続ありの問い合わせには矢印/拒否を返す。
+- `DisplayMaterials` の未回収 slot は `CloseAllItems` でも回収まで残すので、切り替えを繰り返しても RGBA が積み上がらない。
+  `Platform::decode_display` は本番では store へ専用の要求/応答 channel を作り、テストでは応答を保留できる。
+  `Input::Display` / `Response::DisplayImage` は通常の `Engine::reply` の読み取り失敗経路へ流さない。
+  壊れた画像はそのハッシュの Failed、worker 全体の利用不能は従来の停止経路とする。
+  DecodedImage の meta は保存時の寸法のまま、rgba だけが表示上限へ縮む。
+
+設計担当が実行する filter (実装担当は実行していない):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/)'
+```
+
+今回の driver 契約テストだけを先に確認する場合:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::board_thread::driver::contracts::/)'
+```
+
+テストは同期 callback と外部 FIFO の順序、取得ごとの token、同じ切り抜き編集内の繰り返しドラッグ、
+Move/Up と矢印・集約・切り抜き確定時の DPI と保存の一致、連続入力、生成モード・topmost、
+両メニューの再入と選択順、追加・複製行の遅延/再投入/不採用、取り込み元の不一致、
+z の確定順と再読み込み、コピーの予約時点と本体側コピーの優先、表示の未回収上限/世代/失敗/容量を対象とする。
+実窓・GPU・デスクトップ入力・clipboard の読み書きはテストで使わない。
+
+P2b-1 への申し送り:
+
+1. 空 host を native 実装へ置き換える際も、判断は reducer と上記の意図/問い合わせに残す。
+   `CreateWindows / CreateItemWindow` の mode / topmost を生成時から適用し、`CloseItem` で最後の画像参照を解放する。
+2. host が取得した capture token を保持し、自己解放で同期的に届くものを含む `WM_CAPTURECHANGED` を
+   `window_event(CaptureLost { token })` で渡す。効果中の `WM_DPICHANGED` も同じ結果経路を使う。
+   その他の外部入力は `dispatch_event`、GetData のような pump 区間には engine/host の借用を持ち込まない。
+3. host は `order` の確定順と `window_order` を使い、生成・ApplyZOrder では直上を insert-after にし、
+   常に手前の生成時と `ReapplyTopmost` では下から順に一回ずつ付け直す。
+4. `maximum_bitmap_size` に実デバイスの上限、`material` に Loading / Ready / Failed / OverBudget / Released の
+   適用を接続する。素材を自己判断で再要求したり、独自のデコード待ち列を作ったりしない。
+5. `BeginCropPreview / PreviewCrop / EndCropPreview` を描画へ接続する。
+   実物の入力と項目別メニューの一覧は P2b-2、ReadClipboard の読み取りと drop target は P2b-3 の担当。
+   §6.2 の準備 worker への記述変更も P2b-3 で行う。
+
+`Cargo.toml` の feature 追加はない。`cargo fmt` と `git diff --check` は成功。
+ビルド・テスト・製品起動・PNG 作成・コミット・htdocs の変更は行っていない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

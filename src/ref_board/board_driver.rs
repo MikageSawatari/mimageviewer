@@ -1,8 +1,7 @@
 //! The production drive/execute path, with only OS effects substituted in tests.
 //! In particular, no engine or menu borrow spans the native modal loop.
 use super::super::hotkey_runtime::{
-    HotkeyRegistrar, MenuEntry, MenuLoop, Registrations, apply_hotkeys, menu_entries,
-    run_hotkey_menu,
+    HotkeyRegistrar, MenuEntry, MenuLoop, Registrations, apply_hotkeys, menu_command, menu_entries,
 };
 use super::*;
 use std::{
@@ -15,9 +14,29 @@ pub(super) trait Platform {
     fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String>;
     fn end_menu(&self);
     fn stop(&self);
+    fn decode_display(
+        &self,
+        key: super::super::display_materials::DisplayKey,
+        max_long_edge: u32,
+        driver: &Driver,
+    ) {
+        driver.submit_display(key, max_long_edge);
+    }
+    fn copy_image(&self, image_hash: ImageHash, view: ItemView, seq: u64, driver: &Rc<Driver>) {
+        submit(
+            &driver.service,
+            Request::CopyItem {
+                image_hash,
+                view,
+                seq,
+            },
+            StoreReply::Copied,
+            None,
+        );
+    }
 }
 
-pub(super) struct Driver {
+pub(crate) struct Driver {
     pub engine: RefCell<Engine>,
     receiver: RefCell<mpsc::Receiver<Input>>,
     host: RefCell<Box<dyn ItemWindowHost>>,
@@ -27,6 +46,9 @@ pub(super) struct Driver {
     registrar: RefCell<Box<dyn HotkeyRegistrar>>,
     platform: Box<dyn Platform>,
     panicked: Cell<bool>,
+    executing: Cell<bool>,
+    effect_results: RefCell<VecDeque<Event>>,
+    materials: RefCell<super::super::display_materials::DisplayMaterials>,
 }
 
 impl Driver {
@@ -48,6 +70,9 @@ impl Driver {
             registrar: RefCell::new(registrar),
             platform,
             panicked: Cell::new(false),
+            executing: Cell::new(false),
+            effect_results: RefCell::new(VecDeque::new()),
+            materials: RefCell::new(super::super::display_materials::DisplayMaterials::default()),
         })
     }
 
@@ -86,6 +111,9 @@ impl Driver {
     }
 
     pub fn drive(self: &Rc<Self>) {
+        if self.executing.get() {
+            return;
+        }
         loop {
             if self.panicked.get() {
                 return;
@@ -99,7 +127,13 @@ impl Driver {
                     engine.discard_unused_materials();
                     engine.take_pending()
                 };
-                let input = pending.or_else(|| self.receiver.borrow_mut().try_recv().ok());
+                let input = pending.or_else(|| {
+                    let input = self.receiver.borrow_mut().try_recv().ok();
+                    if input.is_some() {
+                        self.service.input_received();
+                    }
+                    input
+                });
                 let Some(input) = input else {
                     break;
                 };
@@ -124,14 +158,134 @@ impl Driver {
     /// Only the headless board thread calls this, after drive has drained all
     /// ready work. Never used on a GUI thread or inside a modal loop.
     pub fn receive(&self) -> Result<Input, mpsc::RecvError> {
-        self.receiver.borrow_mut().recv()
+        let input = self.receiver.borrow_mut().recv()?;
+        self.service.input_received();
+        Ok(input)
     }
     pub fn accept(&self, input: Input) {
+        if self.executing.get() {
+            self.service.enqueue(input);
+            return;
+        }
         self.engine.borrow_mut().accept(input, &self.service);
     }
 
+    pub fn dispatch_event(self: &Rc<Self>, event: Event) {
+        self.service.enqueue(Input::Event(event));
+        self.drive();
+    }
+    /// Call only for window events synchronously caused by a host operation.
+    /// Channel/hook/user input uses dispatch_event and stays in the FIFO.
+    pub fn window_event(self: &Rc<Self>, event: Event) {
+        if self.executing.get() {
+            self.effect_results.borrow_mut().push_back(event);
+        } else {
+            self.dispatch_event(event);
+        }
+    }
+    pub fn cursor_for(&self, item: ItemId, point: super::super::geometry::Point) -> CursorKind {
+        if self.panicked.get() || self.executing.get() {
+            return CursorKind::Arrow;
+        }
+        self.engine
+            .try_borrow()
+            .ok()
+            .and_then(|engine| {
+                engine
+                    .state
+                    .as_ref()
+                    .map(|state| state.cursor_for(item, point))
+            })
+            .unwrap_or_default()
+    }
+    pub fn accepts_external_input(&self, kind: ExternalInputKind) -> Option<Origin> {
+        if self.panicked.get()
+            || self.executing.get()
+            || self
+                .service
+                .0
+                .queued_inputs
+                .load(std::sync::atomic::Ordering::Acquire)
+                != 0
+        {
+            return None;
+        }
+        let engine = self.engine.try_borrow().ok()?;
+        if !engine.pending.is_empty() || !engine.actions.is_empty() {
+            return None;
+        }
+        engine.state.as_ref()?.accepts_external_input(kind)
+    }
+
+    fn apply_result(&self, event: Event) {
+        // The previous transition's continuation/effects stay behind every
+        // effect-result transition, including effects produced by that result.
+        let mut engine = self.engine.borrow_mut();
+        let tail = std::mem::take(&mut engine.actions);
+        engine.accept(Input::Event(event), &self.service);
+        engine.actions.extend(tail);
+    }
+
     fn execute(self: &Rc<Self>, action: Action) {
+        if let Action::Effect(Effect::OpenMenu(owner)) = action {
+            self.open_menu(owner);
+            return;
+        }
+        self.executing.set(true);
+        struct Executing<'a>(&'a Cell<bool>);
+        impl Drop for Executing<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let guard = Executing(&self.executing);
+        self.execute_inner(action);
+        drop(guard);
+        let results = std::mem::take(&mut *self.effect_results.borrow_mut());
+        // Each result's transition/effects finishes before the next result.
+        let mut engine = self.engine.borrow_mut();
+        let tail = std::mem::take(&mut engine.actions);
+        engine
+            .actions
+            .extend(results.into_iter().map(Action::Result));
+        engine.actions.extend(tail);
+    }
+
+    fn execute_inner(self: &Rc<Self>, action: Action) {
         match action {
+            Action::CopyImage {
+                image_hash,
+                view,
+                seq,
+            } => self.platform.copy_image(image_hash, view, seq, self),
+            Action::Result(event) => self.apply_result(event),
+            Action::Display(key, result) => {
+                use super::super::display_materials::MaterialStatus;
+                if matches!(result, Err(WorkerError::Unavailable | WorkerError::Stopped)) {
+                    self.fail();
+                    return;
+                }
+                let image = match result {
+                    Ok(Response::DisplayImage(image)) => image,
+                    other => {
+                        log::error!("[RefBoard] display image {}: {other:?}", key.hash);
+                        None
+                    }
+                };
+                let valid = image.is_some();
+                if self.materials.borrow_mut().complete(key, valid) {
+                    self.host.borrow_mut().material(
+                        key.hash,
+                        if valid {
+                            MaterialStatus::Ready
+                        } else {
+                            MaterialStatus::Failed
+                        },
+                        image,
+                    );
+                }
+                self.sync_materials();
+            }
             Action::RefreshWindows { notify } => self.refresh_windows(notify),
             Action::Store(request, kind) => submit(&self.service, request, kind, None),
             Action::Loaded(workspace, ticket, items) => {
@@ -175,8 +329,61 @@ impl Driver {
             Action::Effect(Effect::DispatchDeferred(events)) => {
                 self.engine.borrow_mut().prepend_deferred(events)
             }
-            Action::Effect(Effect::OpenMenu(MenuOwner::Hotkey)) => self.open_menu(),
-            Action::Effect(Effect::CloseMenu(MenuOwner::Hotkey)) => self.platform.end_menu(),
+            Action::Effect(Effect::OpenMenu(_)) => unreachable!(),
+            Action::Effect(Effect::CloseMenu(_)) => self.platform.end_menu(),
+            Action::Effect(Effect::CollectPlacement { item, kind }) => {
+                let window = {
+                    self.engine.borrow().state.as_ref().and_then(|state| {
+                        state
+                            .shown_items()
+                            .iter()
+                            .find(|shown| shown.id == item)
+                            .map(|shown| shown.window)
+                    })
+                };
+                if let Some(window) = window {
+                    match self.screens.borrow_mut().monitor_for(window) {
+                        Ok(monitor) => self.effect_results.borrow_mut().push_back(Event::Command(
+                            Command::SaveCurrentPlacement {
+                                item,
+                                monitor,
+                                kind,
+                            },
+                        )),
+                        Err(error) => {
+                            log::error!("[RefBoard] collect placement: {error}");
+                            self.service.notify(RefBoardNotification::PlacementFailed);
+                        }
+                    }
+                }
+            }
+            Action::Effect(Effect::CopyImage { .. }) => {
+                unreachable!("copy reservation belongs to transition admission")
+            }
+            Action::Effect(Effect::CollectClipboard(origin)) => {
+                let request = self.service.next_request_id();
+                let position = {
+                    let mut screens = self.screens.borrow_mut();
+                    screens.cursor_position().and_then(|point| {
+                        screens
+                            .cursor_monitor()
+                            .map(|monitor| PlacePosition::Drop { point, monitor })
+                    })
+                };
+                match position {
+                    Ok(position) => self.effect_results.borrow_mut().push_back(Event::Command(
+                        Command::ReadClipboard {
+                            request,
+                            origin,
+                            position,
+                        },
+                    )),
+                    Err(error) => {
+                        log::error!("[RefBoard] clipboard position: {error}");
+                        self.service.notify(RefBoardNotification::PlacementFailed);
+                    }
+                }
+            }
             Action::Effect(Effect::CollectArrangement(context)) => {
                 let command = collect_arrangement(
                     context,
@@ -185,9 +392,9 @@ impl Driver {
                 );
                 match command {
                     Ok(command) => self
-                        .engine
+                        .effect_results
                         .borrow_mut()
-                        .prepend_deferred(VecDeque::from([Event::Command(command)])),
+                        .push_back(Event::Command(command)),
                     Err(error) => {
                         log::error!("[RefBoard] collect windows: {error}");
                         self.service.notify(RefBoardNotification::PlacementFailed);
@@ -197,12 +404,92 @@ impl Driver {
             Action::Effect(effect) => {
                 let notification = matches!(effect, Effect::CreateWindows { .. });
                 let closed = matches!(effect, Effect::CloseAllItems);
-                self.host.borrow_mut().effect(&effect);
+                let material_change = matches!(
+                    effect,
+                    Effect::CreateWindows { .. }
+                        | Effect::CreateItemWindow { .. }
+                        | Effect::CloseItem(_)
+                        | Effect::ApplyZOrder(_)
+                );
+                if closed {
+                    self.materials.borrow_mut().close_all();
+                }
+                if matches!(
+                    effect,
+                    Effect::CreateWindows { .. }
+                        | Effect::CreateItemWindow { .. }
+                        | Effect::ApplyZOrder(_)
+                        | Effect::ApplyTopmost(_)
+                        | Effect::ReapplyTopmost
+                ) {
+                    let order = self
+                        .engine
+                        .borrow()
+                        .state
+                        .as_ref()
+                        .map(BoardState::z_order)
+                        .unwrap_or_default();
+                    self.host.borrow_mut().order(&order);
+                }
+                self.host.borrow_mut().execute(&effect, self);
                 if closed {
                     self.engine.borrow_mut().windows_closed();
                 }
+                if material_change {
+                    self.sync_materials();
+                }
                 self.refresh_windows(notification);
             }
+        }
+    }
+
+    fn sync_materials(&self) {
+        let items = self
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .map(|state| state.shown_items().to_vec())
+            .unwrap_or_default();
+        let limit = self.host.borrow().maximum_bitmap_size();
+        let changes = self.materials.borrow_mut().reconcile(&items, limit);
+        for (hash, status) in changes {
+            self.host.borrow_mut().material(hash, status, None);
+        }
+        let request = self.materials.borrow_mut().take_request();
+        if let Some((key, max_long_edge)) = request {
+            self.platform.decode_display(key, max_long_edge, self);
+        }
+    }
+
+    fn submit_display(&self, key: super::super::display_materials::DisplayKey, max_long_edge: u32) {
+        let Some(store) = &self.service.0.store else {
+            self.materials.borrow_mut().complete(key, false);
+            self.host.borrow_mut().material(
+                key.hash,
+                super::super::display_materials::MaterialStatus::Failed,
+                None,
+            );
+            return;
+        };
+        let (reply, result) = mpsc::channel();
+        let service = self.service.clone();
+        if let Err(error) = store.send(
+            Request::DecodeDisplay {
+                hash: key.hash,
+                max_long_edge,
+            },
+            reply,
+            Box::new(move || {
+                if let Ok(result) = result.try_recv() {
+                    service.enqueue(Input::Display { key, result });
+                }
+            }),
+        ) {
+            self.service.enqueue(Input::Display {
+                key,
+                result: Err(error),
+            });
         }
     }
 
@@ -218,15 +505,26 @@ impl Driver {
         }
     }
 
-    fn open_menu(self: &Rc<Self>) {
+    fn open_menu(self: &Rc<Self>, owner: MenuOwner) {
         self.refresh_windows(false);
         let snapshot = { self.engine.borrow().snapshot.clone() };
         let entries = menu_entries(&snapshot);
-        run_hotkey_menu(&mut DriverMenu(self), &entries, |event| {
-            if !self.panicked.get() {
-                self.accept(Input::Event(event));
+        let result = DriverMenu(self).show(&entries);
+        // Pumped input and channel replies precede the menu's selection, even
+        // if the last wake was still queued when the native loop returned.
+        self.drive();
+        if self.panicked.get() {
+            return;
+        }
+        match result {
+            Ok(id) => {
+                if let Some(command) = menu_command(&entries, id) {
+                    self.accept(Input::Event(Event::Command(command)));
+                }
             }
-        });
+            Err(error) => log::error!("[RefBoard] menu: {error}"),
+        }
+        self.accept(Input::Event(Event::MenuClosed(owner)));
     }
 
     pub fn cleanup(&self) {
@@ -273,3 +571,7 @@ impl HotkeyRegistrar for HeadlessRegistrar {
 #[cfg(test)]
 #[path = "board_driver_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "board_contract_tests.rs"]
+mod contracts;

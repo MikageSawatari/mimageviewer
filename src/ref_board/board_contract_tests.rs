@@ -1,0 +1,1386 @@
+//! P2b-0 contracts exercised through the production driver with no native UI.
+use super::*;
+use crate::ref_board::{
+    display_materials::{DisplayKey, MaterialStatus},
+    geometry::{self, Point, Rect},
+    model::Rotation90,
+    store::{AddItemResult, DB_NAME, Store},
+    store_worker::{StoreClient, StoreWorker},
+};
+use std::time::Duration;
+
+type EffectCallback = Box<dyn FnOnce(&Rc<Driver>)>;
+type MenuCallback = Box<dyn FnOnce(&[MenuEntry], &Rc<Driver>) -> u32>;
+
+#[derive(Clone, Copy)]
+enum Trigger {
+    Window,
+    Release,
+}
+impl Trigger {
+    fn matches(self, effect: &Effect) -> bool {
+        matches!(
+            (self, effect),
+            (Self::Window, Effect::SetWindow { .. }) | (Self::Release, Effect::ReleaseCapture)
+        )
+    }
+}
+
+#[derive(Default)]
+struct Trace {
+    effects: RefCell<Vec<Effect>>,
+    rows: RefCell<Vec<ItemRow>>,
+    loads: RefCell<Vec<Vec<ItemId>>>,
+    windows: RefCell<Vec<ItemWindowGeometry>>,
+    injections: RefCell<VecDeque<(Trigger, EffectCallback)>>,
+    menu: RefCell<Option<MenuCallback>>,
+    menu_owners: RefCell<Vec<MenuOwner>>,
+    copies: RefCell<Vec<(ImageHash, ItemView, u64)>>,
+    deferred_decodes: Cell<bool>,
+    decode_requests: RefCell<Vec<(DisplayKey, u32)>>,
+    materials: RefCell<Vec<(ImageHash, MaterialStatus)>>,
+    orders: RefCell<Vec<Vec<ItemId>>>,
+}
+
+struct Host(Rc<Trace>);
+impl ItemWindowHost for Host {
+    fn material(
+        &mut self,
+        hash: ImageHash,
+        status: MaterialStatus,
+        _: Option<crate::ref_board::store_worker::DecodedImage>,
+    ) {
+        self.0.materials.borrow_mut().push((hash, status));
+    }
+    fn order(&mut self, items: &[ItemId]) {
+        self.0.orders.borrow_mut().push(items.to_vec());
+    }
+    fn loaded(&mut self, _: WorkspaceId, _: Ticket, rows: &[ItemRow]) {
+        self.0
+            .loads
+            .borrow_mut()
+            .push(rows.iter().map(|row| row.id).collect());
+        let mut known = self.0.rows.borrow_mut();
+        for row in rows {
+            known.retain(|old| old.id != row.id);
+            known.push(row.clone());
+        }
+    }
+    fn effect(&mut self, effect: &Effect) {
+        self.0.effects.borrow_mut().push(effect.clone());
+        match effect {
+            Effect::CloseAllItems => {
+                self.0.rows.borrow_mut().clear();
+                self.0.windows.borrow_mut().clear();
+            }
+            Effect::CreateWindows { items, .. } => {
+                *self.0.windows.borrow_mut() = self
+                    .0
+                    .rows
+                    .borrow()
+                    .iter()
+                    .filter(|row| items.contains(&row.id))
+                    .map(|row| ItemWindowGeometry {
+                        item: row.id,
+                        window: ShownItem::from_row(row).unwrap().window,
+                    })
+                    .collect();
+            }
+            Effect::CreateItemWindow { item, .. } => {
+                let row = self
+                    .0
+                    .rows
+                    .borrow()
+                    .iter()
+                    .find(|row| row.id == *item)
+                    .unwrap()
+                    .clone();
+                self.0.windows.borrow_mut().push(ItemWindowGeometry {
+                    item: *item,
+                    window: ShownItem::from_row(&row).unwrap().window,
+                });
+            }
+            Effect::SetWindow { item, window } => {
+                self.0
+                    .windows
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|entry| entry.item == *item)
+                    .unwrap()
+                    .window = *window;
+            }
+            Effect::CloseItem(item) => self
+                .0
+                .windows
+                .borrow_mut()
+                .retain(|entry| entry.item != *item),
+            _ => {}
+        }
+    }
+    fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
+        self.effect(effect);
+        let callback = {
+            let mut injections = self.0.injections.borrow_mut();
+            if injections
+                .front()
+                .is_some_and(|(trigger, _)| trigger.matches(effect))
+            {
+                Some(injections.pop_front().unwrap().1)
+            } else {
+                None
+            }
+        };
+        if let Some(callback) = callback {
+            callback(driver);
+        }
+    }
+    fn current_windows(&self) -> Vec<ItemWindowGeometry> {
+        self.0.windows.borrow().clone()
+    }
+}
+
+fn primary() -> Monitor {
+    Monitor {
+        device: "primary".into(),
+        work_rect: [0, 0, 1200, 900],
+        dpi: 96,
+    }
+}
+fn secondary() -> Monitor {
+    Monitor {
+        device: "secondary".into(),
+        work_rect: [1200, 0, 2400, 900],
+        dpi: 144,
+    }
+}
+struct Screens;
+impl ScreenSource for Screens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(vec![primary(), secondary()])
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Ok(secondary())
+    }
+    fn cursor_position(&mut self) -> Result<Point, String> {
+        Ok(Point {
+            x: 1400.0,
+            y: 200.0,
+        })
+    }
+}
+
+struct MenuPlatform(Rc<Trace>);
+impl Platform for MenuPlatform {
+    fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String> {
+        assert!(driver.engine.try_borrow_mut().is_ok());
+        assert!(driver.host.try_borrow_mut().is_ok());
+        let owner = match driver.engine.borrow().state.as_ref().unwrap().modal() {
+            ModalState::Open { owner, .. } => *owner,
+            other => panic!("menu entered outside its modal state: {other:?}"),
+        };
+        self.0.menu_owners.borrow_mut().push(owner);
+        let callback = self.0.menu.borrow_mut().take();
+        Ok(callback
+            .map(|callback| callback(entries, driver))
+            .unwrap_or(0))
+    }
+    fn end_menu(&self) {}
+    fn stop(&self) {}
+    fn copy_image(&self, hash: ImageHash, view: ItemView, seq: u64, _: &Rc<Driver>) {
+        self.0.copies.borrow_mut().push((hash, view, seq));
+    }
+    fn decode_display(&self, key: DisplayKey, limit: u32, driver: &Driver) {
+        self.0.decode_requests.borrow_mut().push((key, limit));
+        if !self.0.deferred_decodes.get() {
+            driver.submit_display(key, limit);
+        }
+    }
+}
+
+fn store_barrier(client: &StoreClient) {
+    let (tx, rx) = mpsc::channel();
+    client
+        .send(Request::LoadSummary, tx, Box::new(|| {}))
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+}
+
+struct Fixture {
+    driver: Rc<Driver>,
+    worker: StoreWorker,
+    temp: tempfile::TempDir,
+    workspace: WorkspaceId,
+    other: WorkspaceId,
+    item: ItemId,
+    trace: Rc<Trace>,
+}
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let (workspace, other, item, summary) = {
+            let mut store = Store::open_at(&path).unwrap();
+            let workspace = store.create_workspace("shown").unwrap().id;
+            let other = store.create_workspace("other").unwrap().id;
+            store
+                .set_display_state(DisplayState::Shown(workspace))
+                .unwrap();
+            let AddItemResult::Added(row) = store
+                .add_rgba_item(
+                    workspace,
+                    image::RgbaImage::from_pixel(80, 40, image::Rgba([10, 20, 30, 255])),
+                    "fixture".into(),
+                    &NewItem {
+                        placement: Placement {
+                            x: 100,
+                            y: 100,
+                            scale: 1.0,
+                            monitor_device: primary().device,
+                            monitor_work_rect: primary().work_rect,
+                            dpi: 96,
+                        },
+                        ..NewItem::default()
+                    },
+                    1_000_000,
+                )
+                .unwrap()
+            else {
+                panic!("fixture item refused")
+            };
+            (workspace, other, row.id, store.load_summary().unwrap())
+        };
+        let worker = StoreWorker::start_at(path).unwrap();
+        let (service, receiver) = crate::ref_board::service::test_channel(worker.client());
+        let trace = Rc::new(Trace::default());
+        let driver = Driver::new(
+            service.clone(),
+            receiver,
+            Box::new(Host(trace.clone())),
+            Box::new(Screens),
+            Box::new(HeadlessRegistrar),
+            Box::new(MenuPlatform(trace.clone())),
+        );
+        service.enqueue(Input::Store(
+            StoreReply::Initial,
+            Ok(Response::Summary(summary)),
+        ));
+        driver.drive();
+        store_barrier(&worker.client());
+        driver.drive();
+        // The adopted row schedules its display decode after the first barrier.
+        // Drain that real worker reply too, so admission queries start idle.
+        store_barrier(&worker.client());
+        driver.drive();
+        assert!(
+            driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .origin()
+                .is_some()
+        );
+        assert_eq!(trace.windows.borrow().len(), 1);
+        trace.effects.borrow_mut().clear();
+        Self {
+            driver,
+            worker,
+            temp,
+            workspace,
+            other,
+            item,
+            trace,
+        }
+    }
+    fn command(&self, command: Command) {
+        self.driver.dispatch_event(Event::Command(command));
+    }
+    fn down(&self, point: Point) {
+        self.command(Command::PointerDown {
+            item: self.item,
+            point,
+            button: PointerButton::Left,
+            modifiers: Modifiers::default(),
+            double_click: false,
+        });
+    }
+    fn key(&self, key: ItemKey, shift: bool) {
+        self.command(Command::Key {
+            item: self.item,
+            key,
+            modifiers: Modifiers { shift, ctrl: false },
+        });
+    }
+    fn shown(&self) -> ShownItem {
+        self.driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .iter()
+            .find(|shown| shown.id == self.item)
+            .unwrap()
+            .clone()
+    }
+    fn gesture(&self) -> Gesture {
+        self.driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .gesture()
+            .clone()
+    }
+    fn token(&self) -> CaptureToken {
+        self.driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .capture_token()
+            .unwrap()
+    }
+    fn inject(&self, trigger: Trigger, callback: impl FnOnce(&Rc<Driver>) + 'static) {
+        self.trace
+            .injections
+            .borrow_mut()
+            .push_back((trigger, Box::new(callback)));
+    }
+    fn settle(&self) {
+        store_barrier(&self.worker.client());
+        self.driver.drive();
+        store_barrier(&self.worker.client());
+        self.driver.drive();
+        assert!(!self.driver.has_panicked());
+    }
+    fn saved(&self) -> ItemRow {
+        self.settle();
+        Store::open_at(&self.temp.path().join(DB_NAME))
+            .unwrap()
+            .load_items(self.workspace)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == self.item)
+            .unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.driver.cleanup();
+        self.worker.shutdown_and_join();
+    }
+}
+
+fn assert_close(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+}
+fn assert_saved_window(fixture: &Fixture) -> ItemRow {
+    let shown = fixture.shown();
+    let row = fixture.saved();
+    assert_eq!(row.placement.x, shown.window.rect.x.round() as i32);
+    assert_eq!(row.placement.y, shown.window.rect.y.round() as i32);
+    assert_close(row.placement.scale, shown.window.scale);
+    assert_eq!(row.placement.monitor_device, shown.monitor.device);
+    assert_eq!(row.placement.dpi, shown.monitor.dpi);
+    assert_eq!(
+        geometry::window_geometry(
+            row.image_size,
+            &row.view,
+            Point {
+                x: f64::from(row.placement.x),
+                y: f64::from(row.placement.y)
+            },
+            row.placement.scale
+        )
+        .unwrap(),
+        shown.window
+    );
+    row
+}
+
+#[test]
+fn delayed_capture_loss_cannot_cancel_a_resize_queued_after_release() {
+    let fixture = Fixture::new();
+    fixture.down(Point { x: 140.0, y: 120.0 });
+    let old = fixture.token();
+    let item = fixture.item;
+    fixture.inject(Trigger::Release, move |driver| {
+        driver.dispatch_event(Event::Command(Command::PointerDown {
+            item,
+            point: Point { x: 180.0, y: 120.0 },
+            button: PointerButton::Left,
+            modifiers: Modifiers::default(),
+            double_click: false,
+        }));
+        // This is the previous acquisition's delayed external message, after
+        // the new PointerDown in the FIFO, rather than a synchronous result.
+        driver.dispatch_event(Event::CaptureLost { token: old });
+    });
+    fixture.command(Command::PointerUp);
+    assert!(matches!(fixture.gesture(), Gesture::Resizing(_)));
+    let current = fixture.token();
+    assert_ne!(old, current);
+    assert_eq!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .filter(|effect| matches!(effect, Effect::ReleaseCapture))
+            .count(),
+        1
+    );
+    fixture
+        .driver
+        .dispatch_event(Event::CaptureLost { token: current });
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+}
+
+#[test]
+fn each_crop_frame_drag_has_its_own_capture_and_loss_restores_only_that_drag() {
+    let fixture = Fixture::new();
+    fixture.key(ItemKey::C, false);
+    fixture.down(Point { x: 180.0, y: 120.0 });
+    let old = fixture.token();
+    fixture.command(Command::PointerMove {
+        point: Point { x: 160.0, y: 120.0 },
+    });
+    let item = fixture.item;
+    fixture.inject(Trigger::Release, move |driver| {
+        driver.dispatch_event(Event::Command(Command::PointerDown {
+            item,
+            point: Point { x: 160.0, y: 120.0 },
+            button: PointerButton::Left,
+            modifiers: Modifiers::default(),
+            double_click: false,
+        }));
+        driver.dispatch_event(Event::CaptureLost { token: old });
+    });
+    fixture.command(Command::PointerUp);
+    let current = fixture.token();
+    assert_ne!(old, current);
+    assert!(matches!(
+        fixture.gesture(),
+        Gesture::Cropping { drag: Some(_), .. }
+    ));
+    fixture.command(Command::PointerMove {
+        point: Point { x: 140.0, y: 120.0 },
+    });
+    fixture
+        .driver
+        .dispatch_event(Event::CaptureLost { token: current });
+    assert!(
+        matches!(fixture.gesture(), Gesture::Cropping { edit, drag: None } if (edit.crop.right - 0.75).abs() < 1e-9)
+    );
+    assert_eq!(fixture.saved().view.crop, NormRect::default());
+}
+
+#[test]
+fn synchronous_dpi_result_precedes_a_pointer_up_queued_during_set_window() {
+    let fixture = Fixture::new();
+    fixture.down(Point { x: 140.0, y: 120.0 });
+    let item = fixture.item;
+    let suggested = Rect {
+        x: 1300.0,
+        y: 100.0,
+        width: 120.0,
+        height: 60.0,
+    };
+    fixture.inject(Trigger::Window, move |driver| {
+        assert!(driver.engine.try_borrow_mut().is_ok());
+        assert_eq!(driver.accepts_external_input(ExternalInputKind::Drop), None);
+        assert_eq!(
+            driver.cursor_for(item, Point { x: 150.0, y: 120.0 }),
+            CursorKind::Arrow
+        );
+        driver.dispatch_event(Event::Command(Command::PointerUp));
+        driver.window_event(Event::DpiChanged {
+            item,
+            suggested,
+            monitor: secondary(),
+        });
+    });
+    fixture.command(Command::PointerMove {
+        point: Point { x: 150.0, y: 120.0 },
+    });
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+    assert_eq!(fixture.shown().window.rect, suggested);
+    let row = assert_saved_window(&fixture);
+    assert_eq!(row.placement.monitor_device, "secondary");
+    assert_close(row.placement.scale, 1.5);
+    let effects = fixture.trace.effects.borrow();
+    let dpi = effects
+        .iter()
+        .position(
+            |effect| matches!(effect, Effect::SetWindow { window, .. } if window.rect == suggested),
+        )
+        .unwrap();
+    let release = effects
+        .iter()
+        .position(|effect| matches!(effect, Effect::ReleaseCapture))
+        .unwrap();
+    assert!(dpi < release);
+}
+
+#[test]
+fn arrow_and_gather_save_the_final_dpi_window_in_the_destination_monitor() {
+    for gather in [false, true] {
+        let fixture = Fixture::new();
+        let item = fixture.item;
+        let suggested = Rect {
+            x: 1300.0,
+            y: 100.0,
+            width: 120.0,
+            height: 60.0,
+        };
+        fixture.inject(Trigger::Window, move |driver| {
+            driver.window_event(Event::DpiChanged {
+                item,
+                suggested,
+                monitor: secondary(),
+            });
+        });
+        if gather {
+            fixture.command(Command::GatherAll);
+        } else {
+            fixture.key(ItemKey::Right, false);
+        }
+        assert_eq!(fixture.shown().window.rect, suggested);
+        let row = assert_saved_window(&fixture);
+        assert_eq!(row.placement.monitor_device, "secondary");
+        assert_eq!(row.placement.dpi, 144);
+    }
+}
+
+#[test]
+fn crop_commit_persists_crop_and_post_effect_dpi_placement_together() {
+    let fixture = Fixture::new();
+    fixture.key(ItemKey::C, false);
+    assert!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .any(|effect| matches!(effect, Effect::BeginCropPreview { .. }))
+    );
+    fixture.down(Point { x: 180.0, y: 120.0 });
+    fixture.command(Command::PointerMove {
+        point: Point { x: 160.0, y: 120.0 },
+    });
+    fixture.command(Command::PointerUp);
+    let item = fixture.item;
+    let suggested = Rect {
+        x: 1300.0,
+        y: 100.0,
+        width: 90.0,
+        height: 60.0,
+    };
+    fixture.inject(Trigger::Window, move |driver| {
+        driver.window_event(Event::DpiChanged {
+            item,
+            suggested,
+            monitor: secondary(),
+        });
+    });
+    fixture.key(ItemKey::Enter, false);
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+    assert_eq!(fixture.shown().window.rect, suggested);
+    let row = assert_saved_window(&fixture);
+    assert_close(row.view.crop.right, 0.75);
+    assert_close(row.placement.scale, 1.5);
+    assert_eq!(row.placement.monitor_device, "secondary");
+    assert!(fixture.trace.effects.borrow().iter().any(
+        |effect| matches!(effect, Effect::EndCropPreview { view, .. } if view.crop == row.view.crop)
+    ));
+}
+
+#[test]
+fn item_intents_use_latest_geometry_and_view_for_every_operation() {
+    let fixture = Fixture::new();
+    fixture.down(Point { x: 140.0, y: 120.0 });
+    fixture.command(Command::PointerMove {
+        point: Point { x: 150.0, y: 125.0 },
+    });
+    fixture.command(Command::PointerUp);
+    assert_eq!(
+        fixture.shown().window.rect,
+        Rect {
+            x: 110.0,
+            y: 105.0,
+            width: 80.0,
+            height: 40.0
+        }
+    );
+    fixture.down(Point { x: 190.0, y: 145.0 });
+    fixture.command(Command::PointerMove {
+        point: Point { x: 230.0, y: 165.0 },
+    });
+    fixture.command(Command::PointerUp);
+    assert_eq!(
+        fixture.shown().window.rect,
+        Rect {
+            x: 110.0,
+            y: 105.0,
+            width: 120.0,
+            height: 60.0
+        }
+    );
+    let pivot = Point { x: 170.0, y: 135.0 };
+    fixture.command(Command::Wheel {
+        item: fixture.item,
+        notches: 1,
+        point: pivot,
+        ctrl: false,
+    });
+    let zoomed = fixture.shown().window;
+    assert_close((pivot.x - zoomed.rect.x) / zoomed.rect.width, 0.5);
+    assert_close((pivot.y - zoomed.rect.y) / zoomed.rect.height, 0.5);
+    assert_close(zoomed.scale, 1.65);
+    fixture.key(ItemKey::Two, false);
+    assert_close(fixture.shown().window.rect.width, zoomed.rect.height);
+    fixture.key(ItemKey::Two, false);
+    assert_eq!(fixture.shown().view.rotation, Rotation90::Deg180);
+    assert_close(fixture.shown().window.rect.width, zoomed.rect.width);
+    for _ in 0..2 {
+        fixture.command(Command::Wheel {
+            item: fixture.item,
+            notches: -1,
+            point: pivot,
+            ctrl: true,
+        });
+    }
+    assert_eq!(fixture.shown().view.opacity, 0.9);
+    fixture.key(ItemKey::Three, false);
+    fixture.key(ItemKey::Three, false);
+    fixture.key(ItemKey::Four, false);
+    assert!(!fixture.shown().view.flip_h);
+    assert!(fixture.shown().view.flip_v);
+    fixture.key(ItemKey::Right, true);
+    fixture.key(ItemKey::Up, false);
+    assert_close(fixture.shown().window.rect.x, zoomed.rect.x + 10.0);
+    assert_close(fixture.shown().window.rect.y, zoomed.rect.y - 1.0);
+    let row = fixture.saved();
+    assert_eq!(row.view, fixture.shown().view);
+    assert_close(row.placement.scale, fixture.shown().window.scale);
+    assert_eq!(
+        row.placement.x,
+        fixture.shown().window.rect.x.round() as i32
+    );
+}
+
+#[test]
+fn both_menu_owners_allow_reentry_and_replay_deferred_input_before_selection() {
+    for item_menu in [false, true] {
+        let fixture = Fixture::new();
+        let workspace = fixture.workspace;
+        *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+            assert_eq!(driver.accepts_external_input(ExternalInputKind::Drop), None);
+            driver.dispatch_event(Event::Command(Command::Hide));
+            assert!(
+                matches!(driver.engine.borrow().state.as_ref().unwrap().display(), RuntimeDisplayState::Shown { workspace: current, .. } if current == workspace)
+            );
+            assert!(
+                matches!(driver.engine.borrow().state.as_ref().unwrap().modal(), ModalState::Open { deferred, .. } if deferred.len() == 1)
+            );
+            entries
+                .iter()
+                .find(|entry| entry.command == Some(Command::ToggleDisplay))
+                .unwrap()
+                .id
+        }));
+        fixture.command(if item_menu {
+            Command::ItemMenu {
+                item: fixture.item,
+                point: Point { x: 0.0, y: 0.0 },
+            }
+        } else {
+            Command::MenuKey
+        });
+        fixture.settle();
+        let state = fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(state.modal(), &ModalState::None);
+        assert!(
+            matches!(state.display(), RuntimeDisplayState::Shown { workspace: current, phase: ShownPhase::Ready } if current == workspace)
+        );
+        assert_eq!(
+            *fixture.trace.menu_owners.borrow(),
+            [if item_menu {
+                MenuOwner::Item {
+                    item: fixture.item,
+                    point: Point { x: 0.0, y: 0.0 },
+                }
+            } else {
+                MenuOwner::Hotkey
+            }]
+        );
+    }
+}
+
+#[test]
+fn switch_before_drop_and_switch_during_data_read_both_reject_the_old_origin() {
+    for queued in [false, true] {
+        let fixture = Fixture::new();
+        let origin = fixture
+            .driver
+            .accepts_external_input(ExternalInputKind::Drop)
+            .unwrap();
+        let request = PlaceRequest {
+            id: fixture.driver.service.next_request_id(),
+            source: PlaceSource::Drop,
+            position: PlacePosition::Drop {
+                point: Point { x: 140.0, y: 120.0 },
+                monitor: primary(),
+            },
+            origin: Some(origin),
+        };
+        fixture.driver.service.drain_notifications();
+        if queued {
+            fixture
+                .driver
+                .service
+                .enqueue(Input::Event(Event::Command(Command::Switch(fixture.other))));
+            fixture
+                .driver
+                .service
+                .enqueue(Input::Event(Event::Command(Command::Place(request))));
+            fixture.driver.drive();
+        } else {
+            // The origin was captured at Drop entry; message pumping in GetData
+            // can process this switch before GetData returns its material.
+            fixture.command(Command::Switch(fixture.other));
+            fixture.command(Command::Place(request));
+        }
+        fixture.settle();
+        assert_eq!(
+            fixture.driver.service.drain_notifications(),
+            [RefBoardNotification::Board(Notification::InputRejected)]
+        );
+        assert!(
+            fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .shown_items()
+                .is_empty()
+        );
+        let store = Store::open_at(&fixture.temp.path().join(DB_NAME)).unwrap();
+        assert_eq!(store.load_items(fixture.workspace).unwrap().len(), 1);
+        assert!(store.load_items(fixture.other).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn deferred_add_and_duplicate_rows_are_delivered_only_on_adoption_and_then_released() {
+    for duplicate in [false, true] {
+        for hide_before_reply in [false, true] {
+            let fixture = Fixture::new();
+            let origin = fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .origin()
+                .unwrap();
+            let workspace = fixture.workspace;
+            let item = fixture.item;
+            let store = fixture.worker.client();
+            let trace = fixture.trace.clone();
+            *fixture.trace.menu.borrow_mut() = Some(Box::new(move |_, driver| {
+                if hide_before_reply {
+                    driver.dispatch_event(Event::Command(Command::Hide));
+                }
+                let (request, reply) = if duplicate {
+                    (Request::DuplicateItem(item), StoreReply::Duplicated(origin))
+                } else {
+                    let placement = AcceptedPlacement {
+                        workspace,
+                        request: PlaceRequest {
+                            id: driver.service.next_request_id(),
+                            source: PlaceSource::Main,
+                            position: PlacePosition::CursorMonitor(primary()),
+                            origin: Some(origin),
+                        },
+                    };
+                    (
+                        Request::AddItem {
+                            workspace,
+                            image: image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255])),
+                            source_label: "menu reply".into(),
+                            item: NewItem::default(),
+                            budget_bytes: 1_000_000,
+                        },
+                        StoreReply::Added(placement),
+                    )
+                };
+                submit(&driver.service, request, reply, None);
+                store_barrier(&store);
+                driver.drive();
+                assert_eq!(driver.engine.borrow().item_rows.len(), 1);
+                assert_eq!(
+                    trace.loads.borrow().len(),
+                    1,
+                    "deferred row cannot reach host early"
+                );
+                assert_eq!(trace.windows.borrow().len(), 1);
+                0
+            }));
+            fixture.command(Command::MenuKey);
+            fixture.settle();
+            assert!(fixture.driver.engine.borrow().item_rows.is_empty());
+            let creates = fixture
+                .trace
+                .effects
+                .borrow()
+                .iter()
+                .filter(|effect| matches!(effect, Effect::CreateItemWindow { .. }))
+                .count();
+            assert_eq!(creates, usize::from(!hide_before_reply));
+            assert_eq!(
+                fixture.trace.loads.borrow().len(),
+                if hide_before_reply { 1 } else { 2 }
+            );
+            assert_eq!(
+                fixture.trace.windows.borrow().len(),
+                if hide_before_reply { 0 } else { 2 }
+            );
+        }
+    }
+}
+
+#[test]
+fn clipboard_copy_reserves_the_common_generation_and_keeps_the_accepted_snapshot() {
+    let fixture = Fixture::new();
+    fixture.key(ItemKey::Two, false);
+    let before = fixture.shown();
+    fixture
+        .driver
+        .accept(Input::Event(Event::Command(Command::CopyItem(
+            fixture.item,
+        ))));
+    let reserved = fixture
+        .driver
+        .engine
+        .borrow()
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            Action::CopyImage { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .unwrap();
+    // The main-body copy arrives after acceptance but before execution of the
+    // board's copy effect. Reserving only inside execute would get this wrong.
+    let newer = crate::ui_dialogs::context_menu::bump_clipboard_seq();
+    fixture.driver.drive();
+    let (hash, view, seq) = fixture.trace.copies.borrow()[0].clone();
+    assert_eq!(seq, reserved);
+    assert_eq!((hash, view.clone()), (before.image_hash, before.view));
+    fixture.command(Command::Switch(fixture.other));
+    assert_eq!(fixture.trace.copies.borrow()[0], (hash, view, seq));
+    // A later normal-body copy uses exactly the same sequence reservation.
+    // No clipboard is opened by this test; only the real stale-write predicate.
+    assert!(newer > seq);
+    assert!(!crate::ui_dialogs::context_menu::clipboard_seq_is_latest(
+        seq
+    ));
+
+    fixture.command(Command::Switch(fixture.workspace));
+    fixture.settle();
+    fixture.driver.dispatch_event(Event::ChangesStopped);
+    fixture.command(Command::Key {
+        item: fixture.item,
+        key: ItemKey::C,
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: false,
+        },
+    });
+    assert_eq!(
+        fixture.trace.copies.borrow().len(),
+        2,
+        "read-only copy survives change stop"
+    );
+    fixture.command(Command::SetMode(OperationMode::ViewOnly));
+    fixture.command(Command::CopyItem(fixture.item));
+    assert_eq!(fixture.trace.copies.borrow().len(), 2);
+}
+
+#[test]
+fn paste_context_is_fixed_before_a_later_switch_and_does_not_read_the_clipboard() {
+    let fixture = Fixture::new();
+    let origin = fixture
+        .driver
+        .accepts_external_input(ExternalInputKind::Paste)
+        .unwrap();
+    fixture
+        .driver
+        .service
+        .enqueue(Input::Event(Event::Command(Command::Key {
+            item: fixture.item,
+            key: ItemKey::V,
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: false,
+            },
+        })));
+    fixture
+        .driver
+        .service
+        .enqueue(Input::Event(Event::Command(Command::Switch(fixture.other))));
+    fixture.driver.drive();
+    let effects = fixture.trace.effects.borrow();
+    let (request, actual_origin, position) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::ReadClipboard {
+                request,
+                origin,
+                position,
+            } => Some((*request, *origin, position.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(request, RequestId(0));
+    assert_eq!(actual_origin, origin);
+    assert_eq!(
+        position,
+        PlacePosition::Drop {
+            point: Point {
+                x: 1400.0,
+                y: 200.0
+            },
+            monitor: secondary()
+        }
+    );
+    assert!(fixture.trace.copies.borrow().is_empty());
+}
+
+#[test]
+fn creation_topmost_remove_and_view_geometry_are_applied_at_the_host_boundary() {
+    let fixture = Fixture::new();
+    fixture.trace.effects.borrow_mut().clear();
+    fixture.command(Command::SetTopmost {
+        workspace: fixture.other,
+        topmost: false,
+    });
+    assert!(
+        !fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .any(|effect| matches!(effect, Effect::ApplyTopmost(_)))
+    );
+    fixture.command(Command::SetTopmost {
+        workspace: fixture.workspace,
+        topmost: false,
+    });
+    assert!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .any(|effect| *effect == Effect::ApplyTopmost(false))
+    );
+    fixture.command(Command::SetMode(OperationMode::ViewOnly));
+    fixture.command(Command::Hide);
+    fixture.command(Command::Show);
+    fixture.settle();
+    assert!(fixture.trace.effects.borrow().iter().any(|effect| matches!(
+        effect,
+        Effect::CreateWindows {
+            mode: OperationMode::ViewOnly,
+            topmost: false,
+            ..
+        }
+    )));
+    fixture.command(Command::SetMode(OperationMode::Movable));
+    let placement = fixture.saved().placement;
+    fixture.key(ItemKey::Two, false);
+    assert_eq!(
+        (
+            fixture.shown().window.rect.width,
+            fixture.shown().window.rect.height
+        ),
+        (40.0, 80.0)
+    );
+    assert_eq!(
+        fixture.saved().placement,
+        placement,
+        "rotation must not persist temporary geometry"
+    );
+    let mut cropped = fixture.shown().view;
+    cropped.crop.right = 0.5;
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: cropped.clone(),
+    });
+    assert_eq!(fixture.shown().window.rect.height, 40.0);
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: ItemView {
+            crop: NormRect::default(),
+            ..cropped
+        },
+    });
+    assert_eq!(fixture.shown().window.rect.height, 80.0);
+    fixture.command(Command::RemoveItem(fixture.item));
+    fixture.settle();
+    assert!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .any(|effect| *effect == Effect::CloseItem(fixture.item))
+    );
+    assert!(
+        fixture
+            .trace
+            .materials
+            .borrow()
+            .iter()
+            .any(|(_, status)| *status == MaterialStatus::Released)
+    );
+    assert!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .is_empty()
+    );
+}
+
+#[test]
+fn production_display_flow_bounds_uncollected_rgba_and_discards_removed_and_old_generations() {
+    let fixture = Fixture::new();
+    fixture.trace.deferred_decodes.set(true);
+    fixture.trace.decode_requests.borrow_mut().clear();
+    fixture.command(Command::Hide);
+    fixture.command(Command::Show);
+    fixture.settle();
+    let first = fixture.trace.decode_requests.borrow()[0].0;
+    // A second hash is adopted while the first worker response is unreclaimed.
+    let mut row = fixture.saved();
+    row.id = ItemId(100);
+    row.image_hash = ImageHash([100; 32]);
+    row.z += 1;
+    let origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    fixture.driver.accept(Input::Store(
+        StoreReply::Duplicated(origin),
+        Ok(Response::Duplicated(Some(row.clone()))),
+    ));
+    fixture.driver.drive();
+    assert_eq!(fixture.trace.decode_requests.borrow().len(), 1);
+    fixture.command(Command::RemoveItem(fixture.item));
+    fixture.driver.accept(Input::Display {
+        key: first,
+        result: Err(WorkerError::Store(StoreError::Image("injected".into()))),
+    });
+    fixture.driver.drive();
+    assert_eq!(fixture.trace.decode_requests.borrow().len(), 2);
+    assert!(!fixture.driver.stopped());
+    assert!(
+        !fixture
+            .trace
+            .materials
+            .borrow()
+            .iter()
+            .any(|(hash, status)| *hash == first.hash && *status == MaterialStatus::Failed)
+    );
+    let old = fixture.trace.decode_requests.borrow()[1].0;
+    fixture.command(Command::Hide);
+    fixture.command(Command::Show);
+    fixture.settle();
+    assert_eq!(
+        fixture.trace.decode_requests.borrow().len(),
+        2,
+        "old generation still owns the one response slot"
+    );
+    fixture.driver.accept(Input::Display {
+        key: old,
+        result: Ok(Response::DisplayImage(None)),
+    });
+    fixture.driver.drive();
+    assert!(
+        !fixture
+            .trace
+            .materials
+            .borrow()
+            .iter()
+            .any(|(hash, status)| *hash == row.image_hash && *status == MaterialStatus::Failed)
+    );
+    assert!(!fixture.driver.stopped());
+}
+
+#[test]
+fn display_blob_failure_is_image_scoped_and_writes_continue_through_the_driver() {
+    let fixture = Fixture::new();
+    let hash = fixture.shown().image_hash;
+    fixture.command(Command::Hide);
+    let conn = rusqlite::Connection::open(fixture.temp.path().join(DB_NAME)).unwrap();
+    conn.execute(
+        "UPDATE images SET webp=x'0001' WHERE hash=?1",
+        [hash.to_string()],
+    )
+    .unwrap();
+    fixture.command(Command::Show);
+    fixture.settle();
+    assert!(
+        fixture
+            .trace
+            .materials
+            .borrow()
+            .contains(&(hash, MaterialStatus::Failed))
+    );
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .changes(),
+        ChangeState::Writable
+    );
+    fixture.command(Command::RenameWorkspace {
+        workspace: fixture.workspace,
+        name: "still writable".into(),
+    });
+    fixture.settle();
+    assert_eq!(
+        Store::open_at(&fixture.temp.path().join(DB_NAME))
+            .unwrap()
+            .load_summary()
+            .unwrap()
+            .workspaces[0]
+            .name,
+        "still writable"
+    );
+}
+
+#[test]
+fn cursor_boundaries_are_dpi_scaled_and_queries_do_not_mutate_the_reducer() {
+    let fixture = Fixture::new();
+    let item = fixture.item;
+    fixture.driver.dispatch_event(Event::DpiChanged {
+        item,
+        suggested: Rect {
+            x: 1300.0,
+            y: 100.0,
+            width: 120.0,
+            height: 60.0,
+        },
+        monitor: secondary(),
+    });
+    let before = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        fixture.driver.cursor_for(
+            item,
+            Point {
+                x: 1309.0,
+                y: 120.0
+            }
+        ),
+        CursorKind::Horizontal
+    );
+    assert_eq!(
+        fixture.driver.cursor_for(
+            item,
+            Point {
+                x: 1309.01,
+                y: 120.0
+            }
+        ),
+        CursorKind::Move
+    );
+    assert_eq!(
+        fixture.driver.cursor_for(
+            item,
+            Point {
+                x: 1300.0,
+                y: 100.0
+            }
+        ),
+        CursorKind::DiagonalDown
+    );
+    assert_eq!(
+        fixture.driver.engine.borrow().state.as_ref().unwrap(),
+        &before
+    );
+    fixture
+        .driver
+        .service
+        .enqueue(Input::Event(Event::Command(Command::Switch(fixture.other))));
+    assert_eq!(
+        fixture
+            .driver
+            .accepts_external_input(ExternalInputKind::Drop),
+        None
+    );
+    fixture.driver.drive();
+}
+
+#[test]
+fn queued_add_and_raises_keep_store_and_host_in_the_same_confirmed_z_order() {
+    let fixture = Fixture::new();
+    fixture.command(Command::Duplicate(fixture.item));
+    fixture.settle();
+    let second = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .shown_items()
+        .iter()
+        .find(|item| item.id != fixture.item)
+        .unwrap()
+        .id;
+    let origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    submit(
+        &fixture.driver.service,
+        Request::AddItem {
+            workspace: fixture.workspace,
+            image: image::RgbaImage::new(1, 1),
+            source_label: "pending".into(),
+            item: NewItem::default(),
+            budget_bytes: 1_000_000,
+        },
+        StoreReply::Added(AcceptedPlacement {
+            workspace: fixture.workspace,
+            request: PlaceRequest {
+                id: fixture.driver.service.next_request_id(),
+                source: PlaceSource::Main,
+                position: PlacePosition::CursorMonitor(primary()),
+                origin: Some(origin),
+            },
+        }),
+        None,
+    );
+    fixture.command(Command::Raise(fixture.item));
+    fixture.command(Command::Raise(second));
+    fixture.command(Command::Raise(second));
+    fixture.settle();
+    let state = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .clone();
+    let saved = Store::open_at(&fixture.temp.path().join(DB_NAME))
+        .unwrap()
+        .load_items(fixture.workspace)
+        .unwrap();
+    let saved_order: Vec<_> = saved.iter().map(|item| item.id).collect();
+    assert_eq!(state.z_order(), saved_order);
+    assert_eq!(saved_order[1..], [fixture.item, second]);
+    assert_eq!(
+        state
+            .shown_items()
+            .iter()
+            .find(|item| item.id == second)
+            .unwrap()
+            .z,
+        5
+    );
+    assert_eq!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .filter(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+            .count(),
+        3,
+        "even the already-top raise reaches store and is confirmed"
+    );
+    fixture.command(Command::SetTopmost {
+        workspace: fixture.workspace,
+        topmost: true,
+    });
+    let order = fixture.trace.orders.borrow().last().unwrap().clone();
+    let mut native = vec![second, fixture.item, saved_order[0]];
+    for item in crate::ref_board::window_order::reapply_topmost(&order) {
+        native.retain(|id| *id != item);
+        native.push(item);
+    }
+    assert_eq!(native, saved_order);
+}
+
+#[test]
+fn late_item_intents_cannot_mutate_an_item_in_a_board_that_is_no_longer_shown() {
+    let fixture = Fixture::new();
+    fixture.command(Command::Switch(fixture.other));
+    fixture.settle();
+    fixture.trace.effects.borrow_mut().clear();
+    for command in [
+        Command::RemoveItem(fixture.item),
+        Command::Raise(fixture.item),
+        Command::Duplicate(fixture.item),
+        Command::CopyItem(fixture.item),
+    ] {
+        fixture.command(command);
+    }
+    fixture.settle();
+    assert!(fixture.trace.effects.borrow().is_empty());
+    assert!(fixture.trace.copies.borrow().is_empty());
+    assert_eq!(
+        Store::open_at(&fixture.temp.path().join(DB_NAME))
+            .unwrap()
+            .load_items(fixture.workspace)
+            .unwrap()
+            .len(),
+        1
+    );
+}

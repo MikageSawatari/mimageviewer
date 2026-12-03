@@ -19,7 +19,13 @@ fn change_stop_rejects_all_persistent_commands_without_altering_runtime_state() 
     ));
     let accepted = AcceptedPlacement {
         workspace: A,
-        request: request(1, PlaceSource::Main),
+        request: PlaceRequest {
+            origin: Some(Origin {
+                workspace: A,
+                ticket: Ticket(1),
+            }),
+            ..request(1, PlaceSource::Main)
+        },
     };
     let context = ArrangementContext {
         workspace: A,
@@ -101,7 +107,10 @@ fn change_stop_allows_display_mode_and_menu_operations_without_saves() {
         Command::Direct(DirectHotkey::NextBoard),
         Command::Direct(DirectHotkey::PreviousBoard),
         Command::MenuKey,
-        Command::ItemMenu(ITEM),
+        Command::ItemMenu {
+            item: ITEM,
+            point: Point { x: 0.0, y: 0.0 },
+        },
     ] {
         let transition = cmd(stopped.clone(), command);
         assert!(!transition.effects.iter().any(|effect| matches!(
@@ -227,8 +236,16 @@ fn recall_and_gather_cancel_each_gesture_before_collecting_current_rectangles() 
             };
             let transition = cmd(state, command);
             assert_eq!(transition.state.gesture(), &Gesture::Idle);
+            let cancellation = if matches!(start, Command::BeginCrop(_)) {
+                assert!(
+                    matches!(transition.effects.first(), Some(Effect::EndCropPreview { item: ITEM, view }) if *view == ItemView::default())
+                );
+                &transition.effects[1..]
+            } else {
+                &transition.effects[..]
+            };
             assert!(
-                matches!(transition.effects.as_slice(), [Effect::SetWindow { item: ITEM, window: restored }, Effect::ReleaseCapture, Effect::CollectArrangement(_)] if *restored == window())
+                matches!(cancellation, [Effect::SetWindow { item: ITEM, window: restored }, Effect::ReleaseCapture, Effect::CollectArrangement(_)] if *restored == window())
             );
             assert!(!transition.effects.iter().any(|effect| matches!(
                 effect,
@@ -245,25 +262,61 @@ fn recall_saves_only_offscreen_and_gather_saves_all_even_in_view_only() {
             (Command::RecallOffscreen, ArrangementScope::Offscreen, 2),
             (Command::GatherAll, ArrangementScope::All, 3),
         ] {
-            let state = cmd(ready(), Command::SetMode(mode)).state;
+            let mut rows = vec![row(ITEM), row(ItemId(11)), row(ItemId(12))];
+            rows[1].placement.x = 1190;
+            rows[2].placement.x = 3000;
+            rows[2].placement.scale = 3.0;
+            let loading = cmd(hidden(), Command::Show).state;
+            let state = loading
+                .clone()
+                .reduce_checked(Event::Loaded {
+                    workspace: A,
+                    ticket: ticket(&loading),
+                    items: rows,
+                })
+                .state;
+            let state = cmd(state, Command::SetMode(mode)).state;
             let requested = cmd(state, command);
             let context = collected_context(&requested);
             assert_eq!(context.scope, scope);
             let transition = cmd(requested.state, arrange_command(context));
             assert_eq!(transition.state.mode(), mode);
-            assert_eq!(transition.effects.len(), expected * 2);
-            for pair in transition.effects.chunks_exact(2) {
+            assert_eq!(transition.effects.len(), expected * 2 + 1);
+            assert_eq!(transition.effects.last(), Some(&Effect::ReapplyTopmost));
+            for pair in transition.effects[..expected * 2].chunks_exact(2) {
                 let [
                     Effect::SetWindow { item, window },
-                    Effect::SavePlacement {
+                    Effect::CollectPlacement {
                         item: saved_item,
-                        placement,
+                        kind: PlacementSave::Placement,
                     },
                 ] = pair
                 else {
                     panic!("{pair:?}")
                 };
                 assert_eq!(item, saved_item);
+                let saved = cmd(
+                    transition.state.clone(),
+                    Command::SaveCurrentPlacement {
+                        item: *item,
+                        monitor: Monitor {
+                            device: "cursor-monitor".into(),
+                            work_rect: [-1600, -900, -400, 0],
+                            dpi: 144,
+                        },
+                        kind: PlacementSave::Placement,
+                    },
+                );
+                let [
+                    Effect::SavePlacement {
+                        item: persisted_item,
+                        placement,
+                    },
+                ] = saved.effects.as_slice()
+                else {
+                    panic!("{:?}", saved.effects)
+                };
+                assert_eq!(persisted_item, item);
                 assert_eq!(placement.monitor_device, "cursor-monitor");
                 assert_eq!(placement.dpi, 144);
                 assert_eq!(
@@ -390,8 +443,13 @@ fn drag() -> Drag {
     Drag {
         item: ITEM,
         original: window(),
+        baseline: window(),
         current: window(),
         monitor: monitor(),
+        token: CaptureToken(0),
+        original_monitor: monitor(),
+        anchor: Point { x: 350.0, y: 250.0 },
+        hit: geometry::Hit::Inside,
     }
 }
 fn size() -> ImageSize {
@@ -400,11 +458,30 @@ fn size() -> ImageSize {
         height: 400,
     }
 }
+fn row(id: ItemId) -> ItemRow {
+    row_in(A, id)
+}
+fn row_in(workspace_id: WorkspaceId, id: ItemId) -> ItemRow {
+    ItemRow {
+        id,
+        workspace_id,
+        image_hash: ImageHash([id.0 as u8; 32]),
+        image_size: size(),
+        placement: monitor().placement(window()),
+        view: ItemView::default(),
+        z: id.0,
+    }
+}
+
 fn request(id: u64, source: PlaceSource) -> PlaceRequest {
     PlaceRequest {
         id: RequestId(id),
         source,
         position: PlacePosition::CursorMonitor(monitor()),
+        origin: (source != PlaceSource::Main).then_some(Origin {
+            workspace: A,
+            ticket: Ticket(1),
+        }),
     }
 }
 fn cmd(state: BoardState, command: Command) -> Transition {
@@ -458,7 +535,7 @@ fn loaded(state: BoardState) -> Transition {
     state.reduce_checked(Event::Loaded {
         workspace,
         ticket,
-        items: vec![ITEM],
+        items: vec![row_in(workspace, ITEM)],
     })
 }
 fn ready() -> BoardState {
@@ -486,6 +563,13 @@ fn accepted(state: BoardState, id: u64) -> (BoardState, AcceptedPlacement) {
             _ => None,
         })
         .unwrap();
+    assert_eq!(
+        placement.request.origin,
+        Some(Origin {
+            workspace: placement.workspace,
+            ticket: transition.state.ticket
+        })
+    );
     (transition.state, placement)
 }
 fn saves(effects: &[Effect]) -> bool {
@@ -524,7 +608,9 @@ fn display_switch_hide_and_restore_close_then_load_with_new_tickets() {
         adopted.effects,
         vec![Effect::CreateWindows {
             workspace: A,
-            items: vec![ITEM]
+            items: vec![ITEM],
+            mode: OperationMode::Movable,
+            topmost: true
         }]
     );
     let switched = cmd(adopted.state, Command::Switch(B));
@@ -565,18 +651,18 @@ fn stale_a_b_a_loads_and_adds_during_loading_are_discarded() {
     let old = a2.reduce_checked(Event::Loaded {
         workspace: A,
         ticket: old_ticket,
-        items: vec![ITEM],
+        items: vec![row(ITEM)],
     });
     assert!(old.effects.is_empty());
     let other = old.state.reduce_checked(Event::Loaded {
         workspace: B,
         ticket: b_ticket,
-        items: vec![ITEM],
+        items: vec![row_in(B, ITEM)],
     });
     assert!(other.effects.is_empty());
     let add = other.state.reduce_checked(Event::Added {
         placement,
-        result: AddResult::Added(ITEM),
+        result: AddResult::Added(row(ITEM)),
     });
     assert!(add.effects.is_empty());
     let current = loaded(add.state);
@@ -587,7 +673,7 @@ fn stale_a_b_a_loads_and_adds_during_loading_are_discarded() {
             .reduce_checked(Event::Loaded {
                 workspace: A,
                 ticket: current_ticket,
-                items: vec![ITEM]
+                items: vec![row(ITEM)]
             })
             .effects
             .is_empty()
@@ -607,7 +693,7 @@ fn add_reply_uses_accepted_destination_after_switch_or_hide_without_reshowing() 
         let display = switched.display;
         let reply = switched.reduce_checked(Event::Added {
             placement,
-            result: AddResult::Added(ITEM),
+            result: AddResult::Added(row(ITEM)),
         });
         assert_eq!(reply.state.display, display);
         assert!(reply.effects.is_empty());
@@ -621,24 +707,28 @@ fn multiple_placements_keep_every_request_and_ready_reply_creates_each_window() 
     assert_ne!(first.request.id, second.request.id);
     let one = state.reduce_checked(Event::Added {
         placement: first,
-        result: AddResult::Added(ItemId(11)),
+        result: AddResult::Added(row(ItemId(11))),
     });
     assert_eq!(
         one.effects,
         vec![Effect::CreateItemWindow {
             workspace: A,
-            item: ItemId(11)
+            item: ItemId(11),
+            mode: OperationMode::Movable,
+            topmost: true
         }]
     );
     let two = one.state.reduce_checked(Event::Added {
         placement: second,
-        result: AddResult::Added(ItemId(12)),
+        result: AddResult::Added(row(ItemId(12))),
     });
     assert_eq!(
         two.effects,
         vec![Effect::CreateItemWindow {
             workspace: A,
-            item: ItemId(12)
+            item: ItemId(12),
+            mode: OperationMode::Movable,
+            topmost: true
         }]
     );
 }
@@ -656,7 +746,7 @@ fn hidden_placement_shows_at_acceptance_but_not_on_later_reply() {
     let state = cmd(state, Command::Hide).state;
     let reply = state.reduce_checked(Event::Added {
         placement,
-        result: AddResult::Added(ITEM),
+        result: AddResult::Added(row(ITEM)),
     });
     assert_eq!(reply.state.display, RuntimeDisplayState::Hidden(A));
     assert!(reply.effects.is_empty());
@@ -683,7 +773,7 @@ fn deleted_destination_replies_are_discarded_and_live_refusals_notify() {
         .state;
     let state = loaded(cmd(state, Command::Switch(C)).state).state;
     for result in [
-        AddResult::Added(ITEM),
+        AddResult::Added(row(ITEM)),
         AddResult::WorkspaceMissing,
         AddResult::OverBudget,
     ] {
@@ -842,18 +932,29 @@ fn hide_switch_view_only_delete_shutdown_and_menu_cancel_each_gesture_before_eff
             Command::DeleteWorkspace(A),
             Command::Shutdown,
             Command::MenuKey,
-            Command::ItemMenu(ITEM),
+            Command::ItemMenu {
+                item: ITEM,
+                point: Point { x: 0.0, y: 0.0 },
+            },
         ] {
             let cancelled = cmd(cmd(ready(), begin.clone()).state, command);
             assert_eq!(cancelled.state.gesture, Gesture::Idle);
+            let cancellation = if matches!(begin, Command::BeginCrop(_)) {
+                assert!(
+                    matches!(cancelled.effects.first(), Some(Effect::EndCropPreview { item: ITEM, view }) if *view == ItemView::default())
+                );
+                &cancelled.effects[1..]
+            } else {
+                &cancelled.effects[..]
+            };
             assert_eq!(
-                cancelled.effects[0],
+                cancellation[0],
                 Effect::SetWindow {
                     item: ITEM,
                     window: window()
                 }
             );
-            assert_eq!(cancelled.effects[1], Effect::ReleaseCapture);
+            assert_eq!(cancellation[1], Effect::ReleaseCapture);
             assert!(!saves(&cancelled.effects));
         }
     }
@@ -947,16 +1048,33 @@ fn normal_drag_commit_saves_once_and_own_capture_changed_is_noop() {
             release.effects,
             vec![
                 Effect::ReleaseCapture,
-                Effect::SavePlacement {
+                Effect::CollectPlacement {
                     item: ITEM,
-                    placement: monitor().placement(new_window)
+                    kind: PlacementSave::Placement
                 }
             ]
+        );
+        let saved = cmd(
+            release.state.clone(),
+            Command::SaveCurrentPlacement {
+                item: ITEM,
+                monitor: monitor(),
+                kind: PlacementSave::Placement,
+            },
+        );
+        assert_eq!(
+            saved.effects,
+            [Effect::SavePlacement {
+                item: ITEM,
+                placement: monitor().placement(new_window)
+            }]
         );
         assert!(
             release
                 .state
-                .reduce_checked(Event::CaptureLost)
+                .reduce_checked(Event::CaptureLost {
+                    token: CaptureToken(1)
+                })
                 .effects
                 .is_empty()
         );
@@ -966,7 +1084,11 @@ fn normal_drag_commit_saves_once_and_own_capture_changed_is_noop() {
 #[test]
 fn unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag() {
     for begin in [Command::BeginMove(drag()), Command::BeginResize(drag())] {
-        let lost = cmd(ready(), begin).state.reduce_checked(Event::CaptureLost);
+        let lost = cmd(ready(), begin)
+            .state
+            .reduce_checked(Event::CaptureLost {
+                token: CaptureToken(1),
+            });
         assert_eq!(lost.state.gesture, Gesture::Idle);
         assert_eq!(
             lost.effects,
@@ -984,7 +1106,9 @@ fn unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag() {
     };
     let moved = cmd(state, Command::CropTo(crop));
     assert!(!saves(&moved.effects));
-    let lost = moved.state.reduce_checked(Event::CaptureLost);
+    let lost = moved.state.reduce_checked(Event::CaptureLost {
+        token: CaptureToken(1),
+    });
     assert!(
         matches!(&lost.state.gesture, Gesture::Cropping { edit, drag: None } if edit.crop == NormRect::default())
     );
@@ -997,7 +1121,9 @@ fn unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag() {
     );
     assert!(
         lost.state
-            .reduce_checked(Event::CaptureLost)
+            .reduce_checked(Event::CaptureLost {
+                token: CaptureToken(1)
+            })
             .effects
             .is_empty()
     );
@@ -1019,17 +1145,33 @@ fn crop_drag_release_preserves_edit_and_confirm_is_only_crop_save() {
     assert!(
         matches!(&release.state.gesture, Gesture::Cropping { edit, drag: None } if edit.crop == crop)
     );
-    let changed = release.state.reduce_checked(Event::CaptureLost);
+    let changed = release.state.reduce_checked(Event::CaptureLost {
+        token: CaptureToken(1),
+    });
     assert!(changed.effects.is_empty());
     let confirmed = cmd(changed.state, Command::ConfirmCrop);
     assert_eq!(confirmed.state.gesture, Gesture::Idle);
     assert!(
-        matches!(confirmed.effects.last(), Some(Effect::SaveCrop { item: ITEM, view, placement }) if view.crop == crop && placement.scale == window().scale)
+        matches!(confirmed.effects.as_slice(), [Effect::SetWindow { item: ITEM, .. }, Effect::EndCropPreview { item: ITEM, view }, Effect::CollectPlacement { item: ITEM, kind: PlacementSave::Crop }] if view.crop == crop)
+    );
+    assert!(!saves(&confirmed.effects));
+    let saved = cmd(
+        confirmed.state.clone(),
+        Command::SaveCurrentPlacement {
+            item: ITEM,
+            monitor: monitor(),
+            kind: PlacementSave::Crop,
+        },
+    );
+    assert!(
+        matches!(saved.effects.as_slice(), [Effect::SaveCrop { item: ITEM, view, placement }] if view.crop == crop && placement.scale == window().scale)
     );
     assert!(
         confirmed
             .state
-            .reduce_checked(Event::CaptureLost)
+            .reduce_checked(Event::CaptureLost {
+                token: CaptureToken(1)
+            })
             .effects
             .is_empty()
     );
@@ -1050,10 +1192,8 @@ fn dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first() {
     };
     let event = Event::DpiChanged {
         item: ITEM,
-        size: size(),
-        view: ItemView::default(),
         suggested,
-        monitor: new_monitor,
+        monitor: new_monitor.clone(),
     };
     for begin in [Command::BeginMove(drag()), Command::BeginResize(drag())] {
         let dpi = cmd(ready(), begin).state.reduce_checked(event.clone());
@@ -1062,31 +1202,55 @@ fn dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first() {
             Gesture::Moving(_) | Gesture::Resizing(_)
         ));
         assert!(!saves(&dpi.effects));
-        assert!(dpi.effects.iter().any(
-            |e| matches!(e, Effect::RebaseDrag { item: ITEM, window } if window.rect == suggested)
-        ));
+        assert!(
+            matches!(&dpi.state.gesture, Gesture::Moving(drag) | Gesture::Resizing(drag) if drag.baseline.rect == suggested)
+        );
         let committed = cmd(dpi.state, Command::ReleasePointer);
+        assert!(matches!(
+            committed.effects.last(),
+            Some(Effect::CollectPlacement {
+                item: ITEM,
+                kind: PlacementSave::Placement
+            })
+        ));
+        let committed = cmd(
+            committed.state,
+            Command::SaveCurrentPlacement {
+                item: ITEM,
+                monitor: new_monitor.clone(),
+                kind: PlacementSave::Placement,
+            },
+        );
         assert!(
             matches!(committed.effects.last(), Some(Effect::SavePlacement { placement, .. }) if placement.monitor_device == "monitor-B" && placement.dpi == 144 && placement.scale == 0.75)
         );
     }
     let dpi = cropping().reduce_checked(event);
     assert_eq!(dpi.state.gesture, Gesture::Idle);
+    assert!(
+        matches!(&dpi.effects[0], Effect::EndCropPreview { item: ITEM, view } if *view == ItemView::default())
+    );
     assert_eq!(
-        dpi.effects[0],
+        dpi.effects[1],
         Effect::SetWindow {
             item: ITEM,
             window: window()
         }
     );
-    assert_eq!(dpi.effects[1], Effect::ReleaseCapture);
-    assert!(matches!(dpi.effects[2], Effect::SetWindow { window, .. } if window.rect == suggested));
+    assert_eq!(dpi.effects[2], Effect::ReleaseCapture);
+    assert!(matches!(dpi.effects[3], Effect::SetWindow { window, .. } if window.rect == suggested));
     assert!(!saves(&dpi.effects));
 }
 
 #[test]
 fn menus_defer_commands_and_store_replies_until_matching_close() {
-    for menu in [Command::MenuKey, Command::ItemMenu(ITEM)] {
+    for menu in [
+        Command::MenuKey,
+        Command::ItemMenu {
+            item: ITEM,
+            point: Point { x: 0.0, y: 0.0 },
+        },
+    ] {
         let opened = cmd(ready(), menu);
         let owner = match &opened.state.modal {
             ModalState::Open { owner, .. } => *owner,
@@ -1098,11 +1262,14 @@ fn menus_defer_commands_and_store_replies_until_matching_close() {
         let (_, placement) = accepted(ready(), 1);
         let queued = deferred.state.reduce_checked(Event::Added {
             placement,
-            result: AddResult::Added(ITEM),
+            result: AddResult::Added(row(ITEM)),
         });
         assert!(queued.effects.is_empty());
         let wrong_owner = if owner == MenuOwner::Hotkey {
-            MenuOwner::Item(ITEM)
+            MenuOwner::Item {
+                item: ITEM,
+                point: Point { x: 0.0, y: 0.0 },
+            }
         } else {
             MenuOwner::Hotkey
         };
@@ -1128,7 +1295,13 @@ fn menus_defer_commands_and_store_replies_until_matching_close() {
 
 #[test]
 fn menu_key_direct_hotkeys_and_shutdown_close_menu_before_processing() {
-    for owner in [MenuOwner::Hotkey, MenuOwner::Item(ITEM)] {
+    for owner in [
+        MenuOwner::Hotkey,
+        MenuOwner::Item {
+            item: ITEM,
+            point: Point { x: 0.0, y: 0.0 },
+        },
+    ] {
         for command in [
             Command::MenuKey,
             Command::Direct(DirectHotkey::ToggleDisplay),
@@ -1141,7 +1314,7 @@ fn menu_key_direct_hotkeys_and_shutdown_close_menu_before_processing() {
                 ready(),
                 match owner {
                     MenuOwner::Hotkey => Command::MenuKey,
-                    MenuOwner::Item(item) => Command::ItemMenu(item),
+                    MenuOwner::Item { item, point } => Command::ItemMenu { item, point },
                 },
             )
             .state;
@@ -1172,7 +1345,14 @@ fn menu_key_direct_hotkeys_and_shutdown_close_menu_before_processing() {
 #[test]
 fn closing_menu_emits_end_once_and_replays_fifo_across_another_menu() {
     let state = cmd(ready(), Command::MenuKey).state;
-    let state = cmd(state, Command::ItemMenu(ITEM)).state;
+    let state = cmd(
+        state,
+        Command::ItemMenu {
+            item: ITEM,
+            point: Point { x: 0.0, y: 0.0 },
+        },
+    )
+    .state;
     let state = cmd(state, Command::Hide).state;
     let once = cmd(state, Command::MenuKey);
     assert_eq!(once.effects, vec![Effect::CloseMenu(MenuOwner::Hotkey)]);
@@ -1181,9 +1361,18 @@ fn closing_menu_emits_end_once_and_replays_fifo_across_another_menu() {
     let closed = deliver(twice.state, Event::MenuClosed(MenuOwner::Hotkey));
     assert_eq!(
         closed.effects,
-        vec![Effect::OpenMenu(MenuOwner::Item(ITEM))]
+        vec![Effect::OpenMenu(MenuOwner::Item {
+            item: ITEM,
+            point: Point { x: 0.0, y: 0.0 }
+        })]
     );
-    let last = deliver(closed.state, Event::MenuClosed(MenuOwner::Item(ITEM)));
+    let last = deliver(
+        closed.state,
+        Event::MenuClosed(MenuOwner::Item {
+            item: ITEM,
+            point: Point { x: 0.0, y: 0.0 },
+        }),
+    );
     assert_eq!(last.state.display, RuntimeDisplayState::Hidden(A));
 }
 
@@ -1204,6 +1393,17 @@ fn view_changes_never_save_placement_and_middle_click_commits_both() {
     assert_eq!(
         updated.effects,
         vec![
+            Effect::SetWindow {
+                item: ITEM,
+                window: WindowGeometry {
+                    rect: Rect {
+                        width: 200.0,
+                        height: 400.0,
+                        ..window().rect
+                    },
+                    ..window()
+                }
+            },
             Effect::ApplyView {
                 item: ITEM,
                 view: view.clone()
@@ -1224,10 +1424,29 @@ fn view_changes_never_save_placement_and_middle_click_commits_both() {
             view,
         },
     );
+    assert!(reset.effects.iter().any(|e| matches!(
+        e,
+        Effect::CollectPlacement {
+            item: ITEM,
+            kind: PlacementSave::Placement
+        }
+    )));
     assert!(
-        reset.effects.iter().any(
-            |e| matches!(e, Effect::SavePlacement { placement, .. } if placement.scale == 1.0)
-        )
+        !reset
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::SavePlacement { .. }))
+    );
+    let saved = cmd(
+        reset.state.clone(),
+        Command::SaveCurrentPlacement {
+            item: ITEM,
+            monitor: monitor(),
+            kind: PlacementSave::Placement,
+        },
+    );
+    assert!(
+        matches!(saved.effects.as_slice(), [Effect::SavePlacement { placement, .. }] if placement.scale == 1.0)
     );
     assert!(
         reset
@@ -1243,6 +1462,21 @@ fn shutdown_cancels_preparation_drains_accepted_writes_and_ignores_late_events()
     let committed = cmd(
         cmd(state, Command::BeginMove(drag())).state,
         Command::ReleasePointer,
+    );
+    assert!(matches!(
+        committed.effects.last(),
+        Some(Effect::CollectPlacement {
+            item: ITEM,
+            kind: PlacementSave::Placement
+        })
+    ));
+    let committed = cmd(
+        committed.state,
+        Command::SaveCurrentPlacement {
+            item: ITEM,
+            monitor: monitor(),
+            kind: PlacementSave::Placement,
+        },
     );
     assert!(saves(&committed.effects));
     let stopped = cmd(committed.state, Command::Shutdown);
@@ -1261,7 +1495,7 @@ fn shutdown_cancels_preparation_drains_accepted_writes_and_ignores_late_events()
             .clone()
             .reduce_checked(Event::Added {
                 placement,
-                result: AddResult::Added(ITEM)
+                result: AddResult::Added(row(ITEM))
             })
             .effects
             .is_empty()
@@ -1293,11 +1527,16 @@ fn deferred_replay_preserves_each_capture_transition_boundary() {
             match effect {
                 Effect::ReleaseCapture => {
                     assert_eq!(state.gesture, Gesture::Idle);
-                    let callback = state.reduce_checked(Event::CaptureLost);
+                    let callback = state.reduce_checked(Event::CaptureLost {
+                        token: CaptureToken(1),
+                    });
                     assert!(callback.effects.is_empty());
                     state = callback.state;
                 }
-                Effect::SavePlacement { .. } => commits += 1,
+                Effect::CollectPlacement {
+                    kind: PlacementSave::Placement,
+                    ..
+                } => commits += 1,
                 _ => {}
             }
         }
@@ -1323,14 +1562,16 @@ fn unselected_delete_keeps_current_loading_ticket_and_hidden_load_never_reopens(
         ready.effects,
         vec![Effect::CreateWindows {
             workspace: A,
-            items: vec![ITEM]
+            items: vec![ITEM],
+            mode: OperationMode::Movable,
+            topmost: true
         }]
     );
     let hidden = cmd(state, Command::Hide).state;
     let stale = hidden.reduce_checked(Event::Loaded {
         workspace: A,
         ticket: current,
-        items: vec![ITEM],
+        items: vec![row(ITEM)],
     });
     assert_eq!(stale.state.display, RuntimeDisplayState::Hidden(A));
     assert!(stale.effects.is_empty());
@@ -1348,6 +1589,10 @@ fn drop_captures_position_and_monitor_and_main_place_does_not_interrupt_crop() {
             id: RequestId(7),
             source: PlaceSource::Drop,
             position: position.clone(),
+            origin: Some(Origin {
+                workspace: A,
+                ticket: Ticket(1),
+            }),
         }),
     );
     assert!(
@@ -1366,7 +1611,13 @@ fn drop_captures_position_and_monitor_and_main_place_does_not_interrupt_crop() {
 fn delete_request_retires_selected_board_before_reply() {
     for state in [hidden(), ready()] {
         let placement = AcceptedPlacement {
-            request: request(1, PlaceSource::Main),
+            request: PlaceRequest {
+                origin: Some(Origin {
+                    workspace: A,
+                    ticket: Ticket(1),
+                }),
+                ..request(1, PlaceSource::Main)
+            },
             workspace: A,
         };
         let deleted = cmd(state, Command::DeleteWorkspace(A));
@@ -1403,7 +1654,7 @@ fn delete_request_retires_selected_board_before_reply() {
         let (_, accepted) = accepted(deleted.state.clone(), 2);
         assert_eq!(accepted.workspace, B);
         for result in [
-            AddResult::Added(ITEM),
+            AddResult::Added(row(ITEM)),
             AddResult::WorkspaceMissing,
             AddResult::OverBudget,
         ] {
@@ -1439,7 +1690,7 @@ fn delete_last_board_rejects_old_display_and_placement_destination_before_reply(
         let loaded = deleted.state.clone().reduce_checked(Event::Loaded {
             workspace: A,
             ticket: old_ticket,
-            items: vec![ITEM],
+            items: vec![row(ITEM)],
         });
         assert!(loaded.effects.is_empty());
         let placed = cmd(deleted.state, Command::Place(request(2, PlaceSource::Main)));
@@ -1643,7 +1894,7 @@ fn display_save_effects_follow_projection_changes_in_major_event_sequences() {
                 Event::Loaded {
                     workspace: A,
                     ticket: Ticket(1),
-                    items: vec![ITEM],
+                    items: vec![row(ITEM)],
                 },
                 Event::Command(Command::Place(request(1, PlaceSource::Main))),
                 Event::Command(Command::Hide),
@@ -1651,7 +1902,7 @@ fn display_save_effects_follow_projection_changes_in_major_event_sequences() {
                 Event::Loaded {
                     workspace: B,
                     ticket: Ticket(3),
-                    items: vec![ITEM],
+                    items: vec![row_in(B, ITEM)],
                 },
                 Event::Command(Command::DeleteWorkspace(A)),
                 Event::WorkspaceDeleted {
@@ -1681,7 +1932,7 @@ fn display_save_effects_follow_projection_changes_in_major_event_sequences() {
                 Event::Loaded {
                     workspace: A,
                     ticket: Ticket(3),
-                    items: vec![ITEM],
+                    items: vec![row(ITEM)],
                 },
                 Event::Command(Command::Hide),
                 Event::Command(Command::Show),
@@ -1689,7 +1940,7 @@ fn display_save_effects_follow_projection_changes_in_major_event_sequences() {
                 Event::Loaded {
                     workspace: A,
                     ticket: Ticket(6),
-                    items: vec![ITEM],
+                    items: vec![row(ITEM)],
                 },
                 Event::Command(Command::DeleteWorkspace(A)),
                 Event::Command(Command::Place(request(3, PlaceSource::Main))),

@@ -590,6 +590,7 @@ fn stopped_driver_rejects_image_admission_and_render_completion_without_stalling
     fixture.driver.drive();
     fixture.driver.service.drain_notifications();
     let request = PlaceRequest {
+        origin: None,
         id: fixture.driver.service.next_request_id(),
         source: PlaceSource::Main,
         position: PlacePosition::CursorMonitor(Monitor {
