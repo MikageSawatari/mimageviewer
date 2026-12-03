@@ -464,8 +464,8 @@ mod native {
                 let text = unsafe { SHStrDupW(&HSTRING::from(value)) }
                     .map_err(|e| format!("SHStrDupW {property:?}: {e}"))?;
                 unsafe {
-                    variant.Anonymous.Anonymous.vt = VT_LPWSTR;
-                    variant.Anonymous.Anonymous.Anonymous.pwszVal = text;
+                    (*variant.Anonymous.Anonymous).vt = VT_LPWSTR;
+                    (*variant.Anonymous.Anonymous).Anonymous.pwszVal = text;
                 }
             }
             // SAFETY: key and typed variant remain alive throughout SetValue.

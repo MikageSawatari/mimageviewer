@@ -80,7 +80,7 @@ fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
 }
 
 fn app_icon_sample_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::new("preferences_app_icon_samples");
+    let id = egui::Id::unique("preferences_app_icon_samples");
     if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
         return texture;
     }
