@@ -23,7 +23,7 @@ fn panel_app(book: bool) -> crate::app::AppTestEnvForTest {
     app.settings.adjustment_settings_tab = crate::settings::AdjustmentSettingsTab::ColorTone;
     app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
     app.adjust_scope_selection = AdjustScopeSelection::Standard;
-    app.adjust_scope_selection_idx = Some(0);
+    app.adjust_scope_selection_page = app.page_path_key(0);
     app
 }
 

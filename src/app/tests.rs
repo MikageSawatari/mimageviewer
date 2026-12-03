@@ -39634,7 +39634,8 @@ mod favorite_adjustment_defaults_tests {
             .insert(favorite_id, params_with_brightness(20.0));
         app.set_page_params(idx, params_with_brightness(35.0));
         app.adjust_scope_selection = AdjustScopeSelection::Page;
-        app.adjust_scope_selection_idx = Some(idx);
+        let page_key = app.page_path_key(idx).unwrap();
+        app.adjust_scope_selection_page = Some(page_key.clone());
 
         app.apply_current_params_to_standard(idx);
 
@@ -39648,7 +39649,7 @@ mod favorite_adjustment_defaults_tests {
             AdjustScope::FavoriteDefault(id) if id == favorite_id
         ));
         assert_eq!(app.adjust_scope_selection, AdjustScopeSelection::Standard);
-        assert_eq!(app.adjust_scope_selection_idx, Some(idx));
+        assert_eq!(app.adjust_scope_selection_page, Some(page_key));
         assert_eq!(toast_text(&app), "標準（お気に入り「お気に入り」）に反映");
 
         app.apply_meta_undo();
@@ -39672,7 +39673,8 @@ mod favorite_adjustment_defaults_tests {
         app.set_page_params(idx, params_with_brightness(42.0));
         app.set_page_params(other, params_with_brightness(50.0));
         app.adjust_scope_selection = AdjustScopeSelection::Page;
-        app.adjust_scope_selection_idx = Some(idx);
+        let page_key = app.page_path_key(idx).unwrap();
+        app.adjust_scope_selection_page = Some(page_key.clone());
 
         app.apply_current_params_to_standard(idx);
 
@@ -39682,7 +39684,7 @@ mod favorite_adjustment_defaults_tests {
         assert!(!app.adjustment_favorite_params.contains_key(&favorite_id));
         assert!(matches!(app.resolve_adjust_scope(idx), AdjustScope::Global));
         assert_eq!(app.adjust_scope_selection, AdjustScopeSelection::Standard);
-        assert_eq!(app.adjust_scope_selection_idx, Some(idx));
+        assert_eq!(app.adjust_scope_selection_page, Some(page_key));
         assert_eq!(
             toast_text(&app),
             "標準（共通）に反映 (他1枚は個別設定のまま)"
@@ -93098,7 +93100,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let _ = app.collect_image_indices();
         app.fs_vertical_cache_keep_set.insert(video);
         app.fs_context_menu_idx = Some(video);
-        app.adjust_scope_selection_idx = Some(video);
+        app.adjust_scope_selection_page = app.page_path_key(before);
+        assert!(app.adjust_scope_selection_page.is_some());
         app.mouse_ring_grid_target_idx = Some(video);
         app.mouse_gesture_grid_target_idx = Some(video);
         app.mouse_ring_suppress_context_menu_once = true;
@@ -93118,7 +93121,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(!app.viewer_navigation_caches.has_entries_for_test());
         assert!(app.fs_vertical_cache_keep_set.is_empty());
         assert!(app.fs_context_menu_idx.is_none());
-        assert!(app.adjust_scope_selection_idx.is_none());
+        assert!(app.adjust_scope_selection_page.is_none());
         assert!(app.mouse_ring_grid_target_idx.is_none());
         assert!(app.mouse_gesture_grid_target_idx.is_none());
         assert!(!app.mouse_ring_suppress_context_menu_once);

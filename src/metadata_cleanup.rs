@@ -1252,15 +1252,26 @@ fn excluded_to_vec(counts: BTreeMap<(String, String), usize>) -> Vec<ExcludedSto
 }
 
 fn store_label(descriptor: &StoreDescriptor) -> &'static str {
-    match descriptor.file {
+    store_label_for_file(descriptor.file).unwrap_or(descriptor.file)
+}
+
+fn store_label_for_file(file: &str) -> Option<&'static str> {
+    Some(match file {
+        "folder_order.db" => "手動の並び順",
         "book_composition.db" => "本の構成",
+        "settings.db" => "最後まで見た記録",
         "rating.db" => "レーティング",
+        "ai_caption.db" => "AI 説明文",
+        "transcript.db" => "文字起こし",
+        "content_identity.db" => "編集内容の復元用の記録",
         "adjustment.db" => "補正",
         "mask.db" => "消しゴム",
         "conceal.db" => "隠蔽加工",
         "local_adjust.db" => "部分補正",
         "comic.db" => "テキスト注釈",
+        "combine.db" => "画像の結合の設定",
         "export_crop.db" => "書き出し範囲",
+        "edit_preview_cache.db" => "編集後の表示キャッシュ",
         "tags.db" => "タグ",
         "rotation.db" => "回転",
         "view_trim.db" => "表示トリム",
@@ -1271,8 +1282,8 @@ fn store_label(descriptor: &StoreDescriptor) -> &'static str {
         "spread.db" => "ページ表示モード",
         "spread_shift.db" => "見開きの調整",
         "reading_history.db" => "閲覧履歴",
-        _ => descriptor.file,
-    }
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1486,6 +1497,49 @@ fn is_under_bookshelf(path: &Path, books_root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_label_981_covers_every_registered_store() {
+        for descriptor in STORES {
+            let label = store_label_for_file(descriptor.file).unwrap_or_else(|| {
+                panic!(
+                    "missing cleanup label for {}.{}",
+                    descriptor.file, descriptor.table
+                )
+            });
+            assert_eq!(store_label(descriptor), label);
+            assert_ne!(label, descriptor.file);
+        }
+    }
+
+    #[test]
+    fn store_label_981_labels_are_nonempty_and_contain_no_db_extension() {
+        for descriptor in STORES {
+            let label = store_label(descriptor);
+            assert!(!label.trim().is_empty(), "{}", descriptor.file);
+            assert!(!label.contains(".db"), "{}: {label}", descriptor.file);
+        }
+    }
+
+    #[test]
+    fn store_label_981_pdf_password_exclusion_uses_display_label() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("pdf_passwords.json"),
+            br#"{"hash":"secret"}"#,
+        )
+        .unwrap();
+
+        // PDF passwords are the only breakdown label not supplied by store_label.
+        let report = ScanState::default().finish(temp.path()).unwrap();
+        assert_eq!(report.excluded.len(), 1);
+        let entry = &report.excluded[0];
+        assert_eq!(entry.store, "PDF パスワード");
+        assert_eq!(entry.rows, 1);
+        assert!(!entry.store.trim().is_empty());
+        assert!(!entry.store.contains(".db"));
+        assert!(!entry.store.contains("pdf_passwords.json"));
+    }
 
     #[derive(Clone, Default)]
     struct ProbeFixture {
@@ -1859,7 +1913,7 @@ mod tests {
                 key: key.clone(),
                 physical_path: missing.clone(),
                 rows: 1,
-                store: "tags.db".into(),
+                store: "タグ".into(),
                 classification: PathClassification::Orphan,
             }],
             ..ScanReport::default()
@@ -1983,7 +2037,7 @@ mod tests {
                 key: key.clone(),
                 physical_path: missing.clone(),
                 rows: 1,
-                store: "folder_order.db".into(),
+                store: "手動の並び順".into(),
                 classification: PathClassification::Orphan,
             });
         }
@@ -2027,7 +2081,7 @@ mod tests {
                     key: "c:/missing.jpg".into(),
                     physical_path: PathBuf::from("C:/missing.jpg"),
                     rows: 1,
-                    store: "folder_order.db".into(),
+                    store: "手動の並び順".into(),
                     classification: PathClassification::Orphan,
                 })
                 .collect(),
