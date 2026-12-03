@@ -1618,6 +1618,10 @@ cargo nextest run -p mimageviewer --lib -E 'test(/pointer_messages_preserve_poin
 
 `cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
 
+設計担当の追記 (2026-12-04): この修正は `41b418511` でコミット。関連 filter (ref_board・ui_dialogs::ref_board・
+context_menu・clipboard・keymap) で 804 件成功。独立レビュー第 2 回は **ACCEPT** (追加の指摘なし。Cropping 中 0 件・
+拒否条件・中クリック・メニュー中の再判定が維持されていることを確認)。実機での確認は未実施。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
