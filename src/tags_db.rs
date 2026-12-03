@@ -173,6 +173,30 @@ impl TagsDb {
         self.rotate_backups_once();
     }
 
+    /// Worker-only expansion to real keys. Binary ranges treat '%' and '_' as
+    /// ordinary path characters and include a separator, so a never matches ab.
+    pub(crate) fn expand_auto_tag_folder_keys(
+        &self,
+        direct: &[String],
+        folders: &[String],
+    ) -> rusqlite::Result<Vec<String>> {
+        let mut keys: std::collections::BTreeSet<String> = direct.iter().cloned().collect();
+        for table in ["auto_tag_items", "auto_item_tags", "auto_tag_hidden"] {
+            let mut query = self.conn.prepare(&format!(
+                "SELECT DISTINCT item_key FROM {table} WHERE item_key >= ?1 AND item_key < ?2"
+            ))?;
+            for folder in folders {
+                let base = folder.trim_end_matches('/');
+                let lower = format!("{base}/");
+                let upper = format!("{base}0");
+                for key in query.query_map(params![lower, upper], |row| row.get::<_, String>(0))? {
+                    keys.insert(key?);
+                }
+            }
+        }
+        Ok(keys.into_iter().collect())
+    }
+
     /// Worker-only: count inference records, including records with no accepted terms.
     pub(crate) fn count_auto_tag_items(&self, keys: &[String]) -> rusqlite::Result<usize> {
         let mut statement = self
@@ -1722,6 +1746,75 @@ mod tests {
             conn,
             path: PathBuf::new(),
         }
+    }
+
+    #[test]
+    fn auto_tag_folder_delete_expands_real_keys_with_boundaries_wildcards_and_child_notices() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut db = memory_db();
+        assert_auto_tag_schema(db.connection());
+        for key in [
+            "c:/a/one.png",
+            "c:/a/nested/two.png",
+            "c:/ab/keep.png",
+            "c:/a%_/three.png",
+            "c:/axz/four.png",
+        ] {
+            db.conn.execute("INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor, rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at) SELECT ?1, run_id, model_id, vocab_version, score_floor, rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at FROM auto_tag_items WHERE item_key = 'item'", [key]).unwrap();
+        }
+        db.conn
+            .execute(
+                "INSERT INTO auto_tag_hidden VALUES ('c:/a/suppression-only.png', 'sky', 1)",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO auto_item_tags VALUES ('c:/a/terms-only.png', 'sky', 'general', 0.8)",
+                [],
+            )
+            .unwrap();
+        let expanded = db
+            .expand_auto_tag_folder_keys(
+                &["c:/a".into(), "c:/a/one.png".into(), "c:/a%_".into()],
+                &["c:/a".into(), "c:/a/nested".into(), "c:/a%_".into()],
+            )
+            .unwrap();
+        assert_eq!(db.count_auto_tag_items(&expanded).unwrap(), 3);
+        assert_eq!(
+            expanded
+                .iter()
+                .filter(|key| key.as_str() == "c:/a/one.png")
+                .count(),
+            1
+        );
+        assert!(
+            !expanded
+                .iter()
+                .any(|key| key == "c:/ab/keep.png" || key == "c:/axz/four.png")
+        );
+        let before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let changed = db.remove_auto_tag_keys(&expanded).unwrap();
+        assert_eq!(changed.len(), 5);
+        for key in [
+            "c:/a/one.png",
+            "c:/a/nested/two.png",
+            "c:/a/suppression-only.png",
+            "c:/a/terms-only.png",
+            "c:/a%_/three.png",
+        ] {
+            assert!(changed.iter().any(|value| value == key));
+        }
+        let after = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let notified = crate::auto_tags::AUTO_TAG_WRITES
+            .changed_keys_since(before.completed_writes, after.completed_writes)
+            .unwrap();
+        assert!(changed.iter().all(|key| notified.contains(key)));
+        assert_eq!(
+            db.count_auto_tag_items(&["c:/ab/keep.png".into(), "c:/axz/four.png".into()])
+                .unwrap(),
+            2
+        );
     }
 
     #[test]

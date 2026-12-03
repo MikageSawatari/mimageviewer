@@ -40,6 +40,23 @@ impl App {
             return;
         }
         let targets = self.auto_tag_targets(background);
+        let targets = match self.request_folder_targets(
+            ctx,
+            background,
+            targets,
+            crate::app::folder_targets::FolderTargetPurpose::AutoTag,
+        ) {
+            Ok(()) => return,
+            Err(targets) => targets,
+        };
+        self.request_auto_tags_for_targets(ctx, targets);
+    }
+
+    pub(crate) fn request_auto_tags_for_targets(
+        &mut self,
+        ctx: &egui::Context,
+        targets: crate::auto_tag_job::AutoTagTargets,
+    ) {
         match self.request_auto_tags(targets) {
             Ok(true) => self.request_tagger_model_for_auto_tags(ctx),
             Ok(false) => self.show_auto_tag_progress = true,
@@ -90,18 +107,20 @@ impl App {
                 return;
             }
         };
-        if draw_progress(
+        if draw_progress_with_elapsed(
             ctx,
             &job.progress,
             job.current_path(),
             stopping,
             &mut self.show_auto_tag_progress,
+            job.started_at.elapsed(),
         ) {
             self.stop_auto_tag_job();
         }
     }
 }
 
+#[cfg(test)]
 fn draw_progress(
     ctx: &egui::Context,
     progress: &AutoTagProgress,
@@ -109,16 +128,36 @@ fn draw_progress(
     stopping: bool,
     open: &mut bool,
 ) -> bool {
+    draw_progress_with_elapsed(
+        ctx,
+        progress,
+        current,
+        stopping,
+        open,
+        std::time::Duration::ZERO,
+    )
+}
+
+fn draw_progress_with_elapsed(
+    ctx: &egui::Context,
+    progress: &AutoTagProgress,
+    current: Option<&Path>,
+    stopping: bool,
+    open: &mut bool,
+    elapsed: std::time::Duration,
+) -> bool {
     let mut stop = false;
+    let mut close = false;
     egui::Window::new("AI でタグを付ける")
         .id(egui::Id::unique("auto_tag_job_progress"))
         .open(open)
-        .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
-        .default_width(360.0)
+        .default_pos(ctx.content_rect().min + egui::vec2(16.0, 16.0))
+        .default_width(420.0)
         .max_width((ctx.content_rect().width() - 32.0).max(180.0))
         .resizable(false)
         .collapsible(false)
         .show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 130.0).max(40.0)).show(ui, |ui| {
             ui.label(format!("{} / {} 件", progress.done, progress.total));
             ui.add(
                 egui::Label::new(
@@ -145,7 +184,13 @@ fn draw_progress(
                 "読めなかった・失敗 {} / 変更により破棄 {}",
                 progress.failed, progress.discarded
             ));
+            if let Some(remaining) = crate::app::folder_targets::remaining_time(elapsed, progress.done, progress.total) {
+                ui.label(remaining);
+            }
+            ui.label("閉じても作業は続きます。ツールメニューの『AI のタグ付けの作成状況』で開き直せます。");
+            });
             ui.horizontal(|ui| {
+                close = ui.button("閉じる").clicked();
                 stop = ui
                     .add_enabled(!stopping, egui::Button::new("中止"))
                     .clicked();
@@ -154,6 +199,9 @@ fn draw_progress(
                 }
             });
         });
+    if close {
+        *open = false;
+    }
     stop
 }
 
@@ -164,8 +212,49 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     #[test]
+    fn auto_tag_progress_tools_menu_reopens_running_job_without_interrupting_it() {
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("one.png");
+        app.request_auto_tags(vec![path].into()).unwrap();
+        let mut channels = None;
+        app.auto_tag_model_ready_with_for_test(|cancel| {
+            let (worker, commands, events) = AutoTagWorker::test_channels(cancel);
+            channels = Some((commands, events));
+            Ok(worker)
+        })
+        .unwrap();
+        let _channels = channels.unwrap();
+        app.show_auto_tag_progress = false;
+        let label = app
+            .keymap
+            .menu_command_label(crate::keymap::MenuCommandId::ToolsShowAutoTagProgress);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1600.0, 700.0))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    app.note_main_chrome_pointer_block_transition(ui.ctx());
+                    app.render_menubar(ui);
+                },
+                app,
+            );
+        harness.run_steps(4);
+        harness
+            .get_by_label(crate::keymap::TopMenuId::Tools.label())
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label(&label).click();
+        harness.run_steps(2);
+        assert!(harness.state().show_auto_tag_progress);
+        let Some(AutoTagActivity::Running(job)) = harness.state().auto_tag.as_deref() else {
+            panic!()
+        };
+        assert_eq!((job.progress.done, job.progress.total), (0, 1));
+    }
+
+    #[test]
     fn auto_tag_progress_close_and_escape_preserve_running_job() {
-        for close in ["Close window", "Escape"] {
+        for close in ["Close window", "閉じる", "Escape"] {
             let mut app = crate::app::setup_app_for_test();
             app.request_auto_tags(vec!["a.png".into()].into()).unwrap();
             let mut channels = None;
@@ -226,6 +315,8 @@ mod tests {
             harness.run_steps(4);
             let stop = harness.get_by_role_and_label(egui::accesskit::Role::Button, "中止");
             assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(stop.rect()));
+            let close = harness.get_by_role_and_label(egui::accesskit::Role::Button, "閉じる");
+            assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(close.rect()));
             stop.click();
             harness.run_steps(2);
             assert!(*harness.state());
@@ -283,6 +374,50 @@ mod tests {
                 harness.state().auto_tag.as_deref(),
                 Some(AutoTagActivity::Running(_))
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+
+    #[test]
+    fn auto_tag_progress_snapshots_with_background_notice_and_eta() {
+        for dark in [false, true] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 420.0))
+                .build_ui(move |ui| {
+                    crate::os_theme::apply_resolved(
+                        ui.ctx(),
+                        if dark {
+                            crate::os_theme::ResolvedTheme::Dark
+                        } else {
+                            crate::os_theme::ResolvedTheme::Light
+                        },
+                    );
+                    draw_progress_with_elapsed(
+                        ui.ctx(),
+                        &AutoTagProgress {
+                            total: 220000,
+                            done: 20,
+                            created: 18,
+                            already_created: 2,
+                            ..Default::default()
+                        },
+                        Some(Path::new("表紙の画像.png")),
+                        false,
+                        &mut true,
+                        std::time::Duration::from_secs(30),
+                    );
+                });
+            harness.run_steps(4);
+            harness.snapshot(if dark {
+                "auto_tag_progress_background_dark"
+            } else {
+                "auto_tag_progress_background_light"
+            });
         }
     }
 }

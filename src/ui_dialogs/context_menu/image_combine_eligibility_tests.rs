@@ -254,6 +254,7 @@ fn image_combine_tools_production_menu_reuses_snapshot_and_recounts_after_close(
                     caption_disabled_reason: None,
                     auto_tag_disabled_reason: None,
                     caption_progress_available: false,
+                    auto_tag_progress_available: false,
                     transcript_disabled_reason: None,
                     transcript_progress_available: false,
                     video_selected: false,

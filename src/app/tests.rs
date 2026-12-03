@@ -3722,6 +3722,11 @@ fn cold_dialog_owners_keep_app_stack_footprint_bounded() {
     }
     // These cold payloads may grow without increasing the inline App footprint.
     for (name, bytes) in [
+        #[cfg(windows)]
+        (
+            "folder_target_request",
+            field_size(|app| &app.folder_target_request),
+        ),
         ("export_dialog", field_size(|app| &app.export_dialog)),
         (
             "settings_restore_state",

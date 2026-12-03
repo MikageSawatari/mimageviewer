@@ -1,3 +1,9 @@
+§1.978 はフォルダ確認の `auto_tag_folder_confirmation_{light,dark}` /
+`caption_folder_confirmation_{light,dark}` と、進捗窓の `auto_tag_progress_background_{light,dark}` /
+`caption_progress_background_{light,dark}` の計8面を追加する。既存 `caption_job_progress` も更新対象。
+コードと静的独立実装レビューは完了しているが、PNG生成・目視・通常比較は未実施。
+設計担当runnerへ、対象テストの完全名・選択filter・未実施項目を [正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) で引き継ぐ。
+
 §1.969 は環境設定の本体 renderer を使う headless 回帰
 `ui_dialogs::preferences::pages::ai_size_limit_preferences_tests::manga_size_limit_third_row_explanation_and_edit_preserve_other_limits`
 で明暗の3行の順序・注記の到達性・9候補の表示と編集を検査する。新しい PNG は追加せず、既存の AI size combo の候補と型の対応も共有する。

@@ -350,6 +350,23 @@ source 切替・OFF・presentation変更・Dropは receiver/cancel と自分の 
 停止・3D終了では枠のDropで取り消し、兄弟contextは変更しない。進行中の既存producerだけを
 待つread-only分類と共通登録予算、所有描画後だけのタイマー評価は [§1.771](depth-slideshow-plan.md) に従う。
 
+## AI タグ付け・AI 説明文のフォルダ対象（§1.978、実装済み・静的実装レビュー ACCEPT）
+
+今回のビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施。[正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) に引き継ぐ。
+
+`app/folder_targets.rs` の `FolderTargetRequest` を App の `Option<Box<...>>` が 1 つだけ所有し、
+`FolderTargetPurpose::AutoTag / Caption` と `FolderTargetState::Counting / Confirm` で入口・文言・渡し先を表す。
+本棚の場所の解決、共通 walker と `classify_snapshot_directory` による走査・本の判定、直接対象との結合・重複除去は worker に置く。
+UI は進捗と凍結済みの対象を poll し、数える間と確認中は共通 modal でほかの要求・移動・設定変更を遮断する。
+キャンセル・終了・owner の Drop では取消を立てて受信口を捨て、UI は join しない。既存の作成ジョブは独立して続ける。
+確認後は既存の受付を再確認して渡し、説明文のモデル準備完了時にも Remote 操作権を確かめる。
+
+削除の集計 worker は、フォルダ自身と区切り付き前方一致に当たる DB の実キーを重複除去して返す。
+その集合を既存の件数集計・確認・削除・変更通知へ渡し、子の削除件数と表示失効を一致させる。
+自動タグの実削除は既存のタグ writer FIFO、説明文は既存の削除 worker・索引通知を使う。
+進捗窓は既存ジョブの表示だけで、閉じても作業を止めず、再表示と10件以降の実測 ETA は永続化しない。
+詳細と未実施の受入条件は [正本 §3〜§5](auto-tag-folder-978-plan.md#3-設計)。
+
 ## AI 説明文の削除（§1.730）
 
 App の `caption_delete` が Counting / Confirm / Deleting を単独所有し、全 phase を同じ可視 modal にする。

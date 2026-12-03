@@ -851,6 +851,8 @@ impl App {
         #[cfg(windows)]
         self.show_auto_tag_job_progress(ctx);
         #[cfg(windows)]
+        self.show_folder_target_dialog(ctx);
+        #[cfg(windows)]
         self.show_auto_tag_removal_dialog(ctx);
         #[cfg(windows)]
         self.show_transcript_job_progress(ctx);

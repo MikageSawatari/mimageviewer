@@ -58,6 +58,7 @@ struct CaptionProgress {
 }
 
 pub(crate) struct CaptionJob {
+    started_at: std::time::Instant,
     state: JobState,
     queue: VecDeque<CaptionTarget>,
     current: Option<CaptionTarget>,
@@ -74,7 +75,7 @@ impl CaptionJob {
     }
 
     #[cfg(test)]
-    pub(super) fn queued_paths_for_test(&self) -> Vec<PathBuf> {
+    pub(crate) fn queued_paths_for_test(&self) -> Vec<PathBuf> {
         self.queue
             .iter()
             .map(|target| target.path().to_owned())
@@ -84,6 +85,7 @@ impl CaptionJob {
     pub(super) fn new(worker: CaptionWorker, cancel: Arc<AtomicBool>) -> Self {
         Self {
             state: JobState::Running,
+            started_at: std::time::Instant::now(),
             queue: VecDeque::new(),
             current: None,
             progress: Arc::default(),
@@ -136,7 +138,7 @@ impl CaptionJob {
             .map_err(|_| "説明文の作成処理が終了しました".into())
     }
 
-    pub(super) fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         // Close admission immediately, before the current inference returns.
         self.state = JobState::Stopping;
         self.cancel.store(true, Ordering::Release);
@@ -311,13 +313,22 @@ impl App {
         &self,
         background: bool,
     ) -> Option<&'static str> {
+        if let Some(reason) = self.caption_creation_admission_reason() {
+            return Some(reason);
+        }
+        if self.caption_targets(background).paths.is_empty() {
+            return Some(crate::context_menu_model::CAPTION_NO_TARGET_REASON);
+        }
+        None
+    }
+
+    fn caption_creation_admission_reason(&self) -> Option<&'static str> {
         if self.remote_session_blocks_local_control() {
             return Some("リモート閲覧中は AI 説明文を作れません");
         }
         if self.caption_delete.is_some() {
             return Some("AI 説明文の削除を処理しています。終わってから選んでください");
         }
-        // A native/egui menu still owns its command while this is queried.
         if self.main_chrome_pointer_blocked() {
             return Some("ほかの操作を終えてから AI 説明文を作ってください");
         }
@@ -328,9 +339,6 @@ impl App {
         {
             return Some(STOPPING_MESSAGE);
         }
-        if self.caption_targets(background).paths.is_empty() {
-            return Some(crate::context_menu_model::CAPTION_NO_TARGET_REASON);
-        }
         None
     }
 
@@ -340,6 +348,30 @@ impl App {
             return;
         }
         let targets = self.caption_targets(background);
+        let targets = match self.request_folder_targets(
+            ctx,
+            background,
+            targets,
+            crate::app::folder_targets::FolderTargetPurpose::Caption,
+        ) {
+            Ok(()) => return,
+            Err(targets) => targets,
+        };
+        self.request_create_ai_captions_for_targets(ctx, targets);
+    }
+
+    pub(crate) fn request_create_ai_captions_for_targets(
+        &mut self,
+        ctx: &egui::Context,
+        targets: CaptionTargets,
+    ) {
+        if let Some(reason) = self.caption_creation_admission_reason() {
+            self.show_feedback_result(reason.into(), FeedbackKind::Info);
+            return;
+        }
+        if targets.paths.is_empty() {
+            return;
+        }
         if self.caption_job.is_some() {
             self.append_caption_job_targets(targets);
             return;
@@ -375,6 +407,13 @@ impl App {
         targets: CaptionTargets,
         config: CaptionWorkerConfig,
     ) {
+        if self.remote_session_blocks_local_control() {
+            self.show_feedback_result(
+                "リモート閲覧中は AI 説明文を作れません".into(),
+                FeedbackKind::Info,
+            );
+            return;
+        }
         if self.caption_delete.is_some() {
             // Model preparation excludes deletion, so reserved targets cannot normally reach this fence.
             crate::logger::log(format!(
@@ -518,18 +557,20 @@ impl App {
             self.show_caption_progress = false;
             return;
         };
-        if draw_caption_progress(
+        if draw_caption_progress_with_elapsed(
             ctx,
             &job.progress,
             job.current.as_ref().map(CaptionTarget::path),
             job.state,
             &mut self.show_caption_progress,
+            job.started_at.elapsed(),
         ) {
             job.stop();
         }
     }
 }
 
+#[cfg(test)]
 fn draw_caption_progress(
     ctx: &egui::Context,
     progress: &CaptionProgress,
@@ -537,16 +578,36 @@ fn draw_caption_progress(
     state: JobState,
     open: &mut bool,
 ) -> bool {
+    draw_caption_progress_with_elapsed(
+        ctx,
+        progress,
+        current,
+        state,
+        open,
+        std::time::Duration::ZERO,
+    )
+}
+
+fn draw_caption_progress_with_elapsed(
+    ctx: &egui::Context,
+    progress: &CaptionProgress,
+    current: Option<&Path>,
+    state: JobState,
+    open: &mut bool,
+    elapsed: std::time::Duration,
+) -> bool {
     let mut stop = false;
+    let mut close = false;
     egui::Window::new("AI 説明文を作成")
         .id(egui::Id::unique("caption_job_progress"))
         .open(open)
-        .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
-        .default_width(360.0)
+        .default_pos(ctx.content_rect().min + egui::vec2(16.0, 16.0))
+        .default_width(420.0)
         .max_width((ctx.content_rect().width() - 32.0).max(180.0))
         .resizable(false)
         .collapsible(false)
         .show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 130.0).max(40.0)).show(ui, |ui| {
             ui.label(format!("{} / {} 件", progress.done, progress.total));
             // One elided line keeps the fixed action visible even for long filenames.
             ui.add(
@@ -574,7 +635,13 @@ fn draw_caption_progress(
                 "読めなかった・失敗 {} / 変更により破棄 {}",
                 progress.failed, progress.discarded
             ));
+            if let Some(remaining) = crate::app::folder_targets::remaining_time(elapsed, progress.done, progress.total) {
+                ui.label(remaining);
+            }
+            ui.label("閉じても作業は続きます。ツールメニューの『AI 説明文の作成状況』で開き直せます。");
+            });
             ui.horizontal(|ui| {
+                close = ui.button("閉じる").clicked();
                 stop = ui
                     .add_enabled(state == JobState::Running, egui::Button::new("中止"))
                     .clicked();
@@ -583,6 +650,9 @@ fn draw_caption_progress(
                 }
             });
         });
+    if close {
+        *open = false;
+    }
     stop
 }
 
@@ -590,6 +660,55 @@ fn draw_caption_progress(
 mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn caption_model_preparation_completion_rechecks_remote_before_start_or_append() {
+        for running in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            if running {
+                app.caption_job = Some(job().0);
+            }
+            let target = app.tmp.path().join("one.png");
+            let config = CaptionWorkerConfig {
+                worker_executable: None,
+                load: crate::ai::vlm_worker::LoadRequest {
+                    model_path: PathBuf::new(),
+                    mmproj_path: PathBuf::new(),
+                    device_luid: String::new(),
+                    cpu_threads: 4,
+                },
+                model_id: "fixture".into(),
+                caption_db_path: app.tmp.path().join("caption.db"),
+                rotation_db_path: app.tmp.path().join("rotation.db"),
+                raw: crate::raw::RawDecodeContext::new(
+                    app.raw_develop_executor.clone(),
+                    app.settings.raw_brightness,
+                ),
+                book_cover_env: Default::default(),
+            };
+            let handle = crate::remote_ipc::session::SessionHandle::new();
+            app.set_remote_session_handle(handle.clone());
+            handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                client_id: "caption-model-test".into(),
+                peer: mimageviewer_ipc::SessionPeerInfo {
+                    connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                    device_name: None,
+                },
+            });
+            app.start_caption_job(&egui::Context::default(), vec![target].into(), config);
+            assert_eq!(app.caption_job.is_some(), running);
+            if let Some(job) = &app.caption_job {
+                assert!(job.queue.is_empty());
+            }
+            assert!(
+                app.fs_feedback_toast
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .contains("リモート閲覧中")
+            );
+        }
+    }
 
     fn job() -> (
         CaptionJob,
@@ -1282,7 +1401,7 @@ mod tests {
 
     #[test]
     fn caption_job_progress_close_and_escape_leave_job_running() {
-        for close in ["Close window", "Escape"] {
+        for close in ["Close window", "閉じる", "Escape"] {
             let mut app = crate::app::setup_app_for_test();
             let (mut job, _commands, _events) = job();
             job.append(vec!["a.png".into()].into());
@@ -1408,6 +1527,12 @@ mod tests {
             assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(cancel.rect()));
             let close = harness.get_by_label("Close window");
             assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(close.rect()));
+            let close_button =
+                harness.get_by_role_and_label(egui::accesskit::Role::Button, "閉じる");
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, size)
+                    .contains_rect(close_button.rect())
+            );
             cancel.click();
             harness.run_steps(2);
             assert!(*harness.state());
@@ -1441,5 +1566,49 @@ mod tests {
             });
         harness.run_steps(4);
         harness.snapshot("caption_job_progress");
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+
+    #[test]
+    fn caption_progress_snapshots_with_background_notice_and_eta() {
+        for dark in [false, true] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 420.0))
+                .build_ui(move |ui| {
+                    crate::os_theme::apply_resolved(
+                        ui.ctx(),
+                        if dark {
+                            crate::os_theme::ResolvedTheme::Dark
+                        } else {
+                            crate::os_theme::ResolvedTheme::Light
+                        },
+                    );
+                    draw_caption_progress_with_elapsed(
+                        ui.ctx(),
+                        &CaptionProgress {
+                            total: 220000,
+                            done: 20,
+                            created: 18,
+                            already_created: 2,
+                            ..Default::default()
+                        },
+                        Some(Path::new("表紙の画像.png")),
+                        JobState::Running,
+                        &mut true,
+                        std::time::Duration::from_secs(30),
+                    );
+                });
+            harness.run_steps(4);
+            harness.snapshot(if dark {
+                "caption_progress_background_dark"
+            } else {
+                "caption_progress_background_light"
+            });
+        }
     }
 }

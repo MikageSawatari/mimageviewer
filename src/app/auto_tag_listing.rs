@@ -78,7 +78,12 @@ impl App {
             && self.zip_nav.is_none()
             && !matches!(
                 self.projection_recipe,
-                ProjectionRecipe::Book(BookScope::Archive { .. } | BookScope::Document(_))
+                ProjectionRecipe::Book(
+                    BookScope::Archive { .. }
+                        | BookScope::Document(_)
+                        | BookScope::ImageFolder(_)
+                        | BookScope::CompiledFolder(_)
+                )
             )
     }
 

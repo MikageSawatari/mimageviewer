@@ -1,6 +1,6 @@
 # §1.978 AI タグ付けの裏での作業とフォルダの再帰 — 設計
 
-- 状態: **設計確定 (2026-12-03、独立レビュー 3 回目で ACCEPT)。利用者の判断はすべて出た (U1 = 案 1、U2 = 中まで消す、U3 = U1 に従う、U4 = AI 説明文も揃える、U5 = E2、§6.1 = 一覧の判定を v5.12.0 に先に入れる)。一覧の判定は §1.978a (ブランチ `claude/autotag-folder-filter-978a`) で v5.12.0 向けに別に進める。この文書の残りは v5.13.0 向けで、実装前。**
+- 状態: **実装済み (2026-12-03)。設計の独立レビューは 3 回目で ACCEPT。実装の独立レビュー・ビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施 (§10)**。利用者の判断はすべて出た (U1 = 案 1、U2 = 中まで消す、U3 = U1 に従う、U4 = AI 説明文も揃える、U5 = E2、§6.1 = 一覧の判定を v5.12.0 に先に入れる)。一覧の判定は §1.978a (ブランチ `claude/autotag-folder-filter-978a`) で v5.12.0 向けに別に進める。この文書の残りは v5.13.0 向け。
 - 対象の版: v5.13.0 以降 (v5.12.0 の締め切り 12/4 昼の後に master へ取り込む。取り込みは統括)。
 - 関連: [auto-tagging-946-plan.md](auto-tagging-946-plan.md) (§4.2 作成ジョブ、§4.10 内容の区分)、
   [subfolder-expansion-view-plan.md](subfolder-expansion-view-plan.md) (再帰の走査規則)、
@@ -124,12 +124,12 @@ mIV が「本」と認識するフォルダ (コードの参照):
 ### 3.2 フォルダの扱い (要望 2・3、利用者の考え方)
 
 利用者の考え方 (2026-12-03): **本と認識できるフォルダは表紙だけ (中へは再帰しない)、本と認識できないフォルダは再帰する**。
-本の判定は設定で切り替わるので、細部は §6 の U1 で決める。以下は U1 の推奨 (案 1) で書く。
+本の判定は設定で切り替わるので、§6 の U1 で決定した案 1 に従う。
 
 #### 対象の決め方
 
-- **AI のタグ付けの作成だけ**を変える。`collect_caption_targets` / `caption_targets` / `auto_tag_targets` は変えない
-  (AI 説明文へ広げるかは U4、§3.6)。消す側は §3.3 (U2 の回答「中まで消す」)。
+- **AI のタグ付けと AI 説明文の作成**に同じフォルダの展開段を足す (U4、§3.6)。
+  `collect_caption_targets` / `caption_targets` / `auto_tag_targets` は変えない。消す側は §3.3 (U2 の回答「中まで消す」)。
 - 作成の入口 (`request_auto_tags_from_ui`) で、`auto_tag_targets(background)` の結果に `Book { kind: Folder }` が
   1 つ以上あり、**選択からの要求 (background = false かつ選択あり)** のときだけ、フォルダを調べる流れに入る。
   - 選択が無い・背景の右クリック (今のフォルダの直下) は今のまま。フォルダは含めず、確認も出さない。
@@ -274,7 +274,7 @@ mIV が「本」と認識するフォルダ (コードの参照):
 ### 3.6 AI 説明文も揃える (U4 の回答「揃える」、2026-12-03)
 
 利用者 (2026-12-03): 「ユーザからすると AI 説明文も AI タグも同じような機能なので、動作を揃えたい」。AI 説明文にも §3.2 のフォルダの扱い
-(本は表紙だけ、本でないフォルダは再帰) と §3.3 の消し方を入れ、AI のタグ付けと同じ挙動にする案。入れるかは U4 で決める。
+(本は表紙だけ、本でないフォルダは再帰) と §3.3 の消し方を入れ、AI のタグ付けと同じ挙動にする (U4 回答済み)。
 
 #### AI 説明文の今の作り (コードの参照)
 
@@ -348,7 +348,7 @@ mIV が「本」と認識するフォルダ (コードの参照):
 | E3 | E2 に加え、前回のジョブの 1 件の時間を設定に保存し、確認画面に数値を出す | 中。保存する値が増え、モデル・GPU・設定の変更で古くなる。設定の転送の対象かも決める必要がある |
 
 **E2 に決定** (U5)。確認画面で正確な数値を出すには、その機種で測った値が要る。保存せずに済む進捗窓の実測のほうが正確で、状態も増えない。
-AI のタグ付けと AI 説明文の両方の進捗窓に入れる (AI 説明文に広げない場合も、AI のタグ付けの窓には入れる)。
+AI のタグ付けと AI 説明文の両方の進捗窓に入れる。
 
 ## 4. 実装の段
 
@@ -466,4 +466,128 @@ v5.11.0 (12-02 公開) で本でないフォルダに付けた記録だけで、
 - 2 回目 (25e037189): CHANGES。P2 1 件 (前方一致を SQL の条件に足すだけでは件数と変更の通知が入力のキーのままになる →
   集計のスレッドで実キーの集合に展開してから今の経路へ渡す) を反映。前回の 3 件は解消と確認。
 - 3 回目 (396c90744): **ACCEPT**。P1/P2/P3 なし。
+
+## 9. 文書の更新記録 (2026-12-03)
+
+- §4.6 に従い、AI のタグ付け・AI 説明文の作成と削除、進捗窓の再表示・「閉じる」・10 件以降の実測の残り時間、
+  本として開いたフォルダの中の絞り込み、Ctrl+G の既存の説明文の扱いをマニュアルへ反映。
+- 指定の `tags.html` / `grid.html` / `search.html` に加え、直接矛盾する `books.html` / `tut-books.html` と
+  `tut-ai-caption.html` / `tut-ai-tag.html` の案内も整合させた。公開文書には今回の版番号・worker 等の実装用語は加えていない。
+- `local-vlm-caption-plan.md` §6.7・§6.8・U16/U17、`auto-tagging-946-plan.md` §4.2・§10.13、キー仕様・参照用 default、
+  仕様書のメニュー一覧とフォルダ対象、索引・バックログ、アーキテクチャと非同期境界を更新。設計の既存のレビュー記録は保持し、実装担当の自己点検は §10 に分けて記録する。
+- `privacy.html` のネットワーク通信・端末内に保存されるデータと、製品ページの「安心して使えます」を照合。
+  作成対象と既存記録の削除範囲を変えるだけで、通信・認証・保存先・保存形式・永続化する設定値を追加しないため、両ページの変更は不要。
+- 文書担当はビルド・テスト・fmt・製品起動を実施していない。実装担当・独立レビュー担当・親から得た報告と runner への未実施項目は §10。
+
+## 10. 実装と runner への引継ぎ (2026-12-03)
+
+### 10.1 実装範囲と設計との差異
+
+実装担当 (`gpt-6.1-sol / high`) の完了報告と未コミット差分を基に記録する。仕様差異なし。
+直接選んだ対象との結合・重複除去まで worker で完了させる形は §3.2「UI スレッドと計測」の許容設計に含まれる。
+Counting owner は大きな対象列を重複保持しない。設定未指定時の本棚の既定場所の解決も worker に置く。
+削除の prefix はフォルダのキー + 区切りのバイナリ範囲比較で実キーへ展開し、名前に `%` / `_` があっても別の範囲を巻き込まない。
+`content_category_bucket`、detached の述語・viewport 経路、§7 / §1.979 は変更していない。
+
+| 変更ファイル | 主な関数・役割 |
+| --- | --- |
+| `src/app/folder_targets.rs`、`src/app/folder_targets/tests.rs` (新規) | `FolderTargetRequest` / `FolderTargetPurpose` / `FolderTargetState`、`count_targets`、`request_folder_targets` / `poll_folder_targets` / `confirm_folder_targets` / `show_folder_target_dialog`、Drop 取消、`remaining_time` |
+| `src/app/subfolder_expansion.rs` | `classify_snapshot_directory` / `classify_snapshot_directory_into` への共通分類の切り出し |
+| `src/ui_dialogs/auto_tag_job.rs`、`src/ui_dialogs/caption_job.rs` | 両作成の入口、`request_auto_tags_for_targets` / `request_create_ai_captions_for_targets`、`caption_creation_admission_reason`、モデル準備後の Remote 再確認、両進捗 renderer |
+| `src/tags_db.rs`、`src/ai_caption_db.rs` | `expand_auto_tag_folder_keys` / `expand_folder_keys` でフォルダ自身と子の DB 実キーを展開 |
+| `src/ui_dialogs/auto_tag_delete.rs`、`src/ui_dialogs/caption_delete.rs` | `count_folders_at`、集計 worker で展開・重複除去したキーを既存の確認・削除・通知へ渡す |
+| `src/keymap.rs`、`src/ui_tools_menu.rs`、`src/ui_main.rs` | `ToolsShowAutoTagProgress`、有効条件・並び・配送、default 説明の生成 |
+| `src/app.rs`、`src/app/update_phases.rs` | owner の初期化、poll・描画・終了取消、共通 modal 登録 |
+| `src/app/auto_tag_listing.rs`、同 `tests.rs` | `auto_tag_listing_available` が ImageFolder / CompiledFolder の内部を除外 |
+| `src/auto_tag_job.rs` | `AutoTagJob::started_at` による ETA の開始時刻の保持と、既存ジョブの対象列を照合するテスト用の読取補助 |
+| `src/app/tests.rs`、`src/app/search_nav_entry_inventory_tests.rs`、`src/ui_dialogs/context_menu/image_combine_eligibility_tests.rs` | Box のサイズ上限、メニュー inventory、既存 ToolsMenuState fixture の整合 |
+
+### 10.2 追加・変更したテスト (未実行)
+
+新規 `app::folder_targets::tests::` の全 16 件 (以下はこの prefix を省略):
+
+```text
+folder_count_recursive_targets_deduplicate_direct_and_nested_selection
+folder_count_book_decision_respects_settings_and_never_descends_into_compiled_book
+folder_count_uses_visibility_epub_and_shared_duplicate_rules_without_scan_filter
+folder_count_hidden_files_follow_snapshot_setting
+folder_targets_count_to_confirm_keeps_exact_targets_and_modal_blocks_other_actions
+folder_targets_confirm_cancel_preserves_existing_jobs_and_count_cancel_is_cooperative
+folder_targets_cancel_and_exit_drop_receiver_without_join_and_discard_late_results
+folder_targets_remote_during_count_or_confirmation_rejects_both_purposes
+folder_targets_only_selected_folders_enter_counting_background_and_direct_items_stay_unchanged
+folder_targets_confirmation_small_windows_all_buttons_visible_and_enter_never_starts
+folder_targets_zero_confirmation_has_close_only_and_eta_starts_after_ten
+folder_targets_count_label_omits_zero_parts
+folder_targets_confirm_hands_exact_targets_to_running_jobs_and_rejects_stopping
+folder_targets_disconnected_count_worker_reports_failure_and_releases_modal
+folder_targets_escape_cancels_only_its_owner_and_does_not_close_later_progress_window
+gpu_tests::folder_targets_confirmation_snapshots_light_and_dark
+```
+
+そのほかの新規テストの完全名:
+
+```text
+tags_db::tests::auto_tag_folder_delete_expands_real_keys_with_boundaries_wildcards_and_child_notices
+ai_caption_db::tests::caption_folder_delete_expands_children_with_boundaries_wildcards_and_deduplication
+ui_dialogs::auto_tag_delete::tests::auto_tag_removal_folder_count_returns_actual_child_keys_for_fifo
+ui_dialogs::caption_delete::tests::caption_delete_selected_folder_expands_on_count_worker_and_notifies_generation_once
+ui_dialogs::auto_tag_job::tests::auto_tag_progress_tools_menu_reopens_running_job_without_interrupting_it
+ui_dialogs::caption_job::tests::caption_model_preparation_completion_rechecks_remote_before_start_or_append
+ui_tools_menu::tests::tools_menu_auto_tag_progress_availability_is_independent_of_caption_and_transcript
+ui_dialogs::auto_tag_job::gpu_tests::auto_tag_progress_snapshots_with_background_notice_and_eta
+ui_dialogs::caption_job::gpu_tests::caption_progress_snapshots_with_background_notice_and_eta
+```
+
+既存の変更・関連回帰には `app::tests::cold_dialog_owners_keep_app_stack_footprint_bounded`、
+`app::auto_tag_listing::tests::content_category_and_ai_tags_skip_all_book_interiors_but_keep_physical_listing`
+(旧名 `content_category_and_ai_tags_skip_book_interiors_but_not_real_image_folders` を改定)、
+`keymap::tests::tools_menu_catalog_has_requested_default_order_and_menu_only_ai_commands`、
+`ui_dialogs::context_menu::image_combine_eligibility_tests::image_combine_tools_production_menu_reuses_snapshot_and_recounts_after_close`、
+検索メニューの inventory、サブ展開の既存テストを含める。
+
+### 10.3 設計担当 runner に渡す選択と PNG
+
+今回の担当は実行していない。DLL 準備・GPU group・台帳は [build/test 方針](development-build-and-test.md) に従い、
+まず次の headless nextest filter を `mimageviewer --lib` の対象に使う。共有ジョブの lifecycle、新規・変更テストと隣接する入口を含む選択であり、full gate の代用ではない。
+
+```text
+(test(/^app::folder_targets::/) | test(/^auto_tag_job::/) | test(/^ui_dialogs::auto_tag_job::/) | test(/^ui_dialogs::caption_job::/) | test(/^ui_dialogs::auto_tag_delete::/) | test(/^ui_dialogs::caption_delete::/) | test(/^tags_db::tests::auto_tag_folder_delete_/) | test(/^ai_caption_db::tests::caption_folder_delete_/) | test(/^app::subfolder_expansion::/) | test(/^app::auto_tag_listing::/) | test(/^ui_tools_menu::/) | test(/^keymap::/) | test(/^app::search_nav_entry_inventory_tests::/) | test(/^app::tests::cold_dialog_owners_keep_app_stack_footprint_bounded$/) | test(/^ui_dialogs::context_menu::image_combine_eligibility_tests::image_combine_tools_production_menu_reuses_snapshot_and_recounts_after_close$/)) & not test(gpu_tests) & not test(caption_job_progress_snapshot)
+```
+
+PNG 生成・比較用の GPU 対象は別の filter にする (`auto_tag_job` / `caption_job` の新規 `gpu_tests` は `tests` の下ではなく各モジュール直下):
+
+```text
+test(/^app::folder_targets::tests::gpu_tests::/) | test(/^ui_dialogs::auto_tag_job::gpu_tests::/) | test(/^ui_dialogs::caption_job::gpu_tests::/) | test(/^ui_dialogs::caption_job::tests::caption_job_progress_snapshot$/)
+```
+
+App の owner・非同期完了/取消を変えているため、関連テストの後に `scripts/test-lib-full.ps1` の本体 lib 全件も runner へ引き継ぐ。
+リリース前の workspace / vendor / doctest は既存の `scripts/test-full.ps1` gate に従う。今回の source・条件に合う台帳が無い限り、過去の成功を今回の結果にしない。
+
+新規 PNG は次の **8 面**。追加した 3 件の `gpu_tests` (上記完全名) で生成する。
+
+```text
+auto_tag_folder_confirmation_light
+auto_tag_folder_confirmation_dark
+caption_folder_confirmation_light
+caption_folder_confirmation_dark
+auto_tag_progress_background_light
+auto_tag_progress_background_dark
+caption_progress_background_light
+caption_progress_background_dark
+```
+
+既存 `ui_dialogs::caption_job::tests::caption_job_progress_snapshot` の `caption_job_progress` も更新対象。
+設計担当 runner で対象を `UPDATE_SNAPSHOTS=1` にして生成し、明暗・1093×614・小さい窓で本文とボタンの欠け/重なりを目視し、
+更新指定なしで比較する。現時点では PNG は未生成・未目視・比較未実行であり、画像 fixture が受け入れ済みとは扱わない。
+
+### 10.4 実装担当の自己点検と未実施項目
+
+- 実装担当の中での点検 (2026-12-03、実装担当が自分の会話の中で別 context に読ませたもの): 初期化・SQL 列数・公開案内、
+  Esc 消費・Box サイズ検査・フォーカス中の Enter 拒否・小画面クリック試験を確認したと報告。**AGENTS.md の独立レビュー
+  (実装とは別の会話で設計担当が依頼するもの) には当たらない**。実装の独立レビューは設計担当が別途依頼する (§11)。
+- 親がコード変更完了後に `git diff --check` と glyph lint の成功を報告。これはコンパイル・Rust テスト・fmt・PNG の検証を意味しない。
+- **未実施**: cargo check/build/test/nextest、`cargo fmt --check`、上記 PNG の生成・目視・通常比較、全件/最終 gate、
+  検証用バイナリの作成、実機確認、コミット。runner の結果を得るまで実装済み・未検証として引き継ぐ。
+- 製品は起動していない。実機確認は別途、具体的な確認範囲と利用者の明示承認を得た検証枠で行う。
 

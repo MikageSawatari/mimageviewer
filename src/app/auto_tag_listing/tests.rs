@@ -313,7 +313,7 @@ fn automatic_facet_any_all_untagged_pending_and_own_counts_share_one_tag_branch(
 }
 
 #[test]
-fn content_category_and_ai_tags_skip_book_interiors_but_not_real_image_folders() {
+fn content_category_and_ai_tags_skip_all_book_interiors_but_keep_physical_listing() {
     use book_materialization::{BookScope, ProjectionRecipe};
     let mut env = crate::app::setup_app_for_test();
     let root = env.tmp.path().to_path_buf();
@@ -328,6 +328,8 @@ fn content_category_and_ai_tags_skip_book_interiors_but_not_real_image_folders()
             logical_root: root.join("book.zip"),
             prefix: vec![],
         }),
+        ProjectionRecipe::Book(BookScope::ImageFolder(root.clone())),
+        ProjectionRecipe::Book(BookScope::CompiledFolder(root.clone())),
     ] {
         app.projection_recipe = recipe;
         let before = app.main_auto_tag_listing.reader.requested_stamp();
@@ -339,7 +341,7 @@ fn content_category_and_ai_tags_skip_book_interiors_but_not_real_image_folders()
         assert!(!app.auto_tag_listing_available());
         assert_eq!(app.facet_content_category_counts(), [0; 5]);
     }
-    app.projection_recipe = ProjectionRecipe::Book(BookScope::ImageFolder(root));
+    app.projection_recipe = ProjectionRecipe::OrdinaryList;
     assert!(app.auto_tag_listing_available());
     assert!(!app.passes_content_category_filter(0));
     assert!(!app.passes_facet_filter(0, None));

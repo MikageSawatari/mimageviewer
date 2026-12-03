@@ -795,6 +795,8 @@ mod startup_ops;
 pub(crate) use external_open::{
     ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenIntent, ViewerOpenRequest,
 };
+#[cfg(windows)]
+pub(crate) mod folder_targets;
 pub(crate) mod operation_script_grid;
 #[cfg(test)]
 mod operation_script_grid_admission_tests;
@@ -19831,6 +19833,8 @@ pub struct App {
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     #[cfg(windows)]
+    pub(crate) folder_target_request: Option<Box<folder_targets::FolderTargetRequest>>,
+    #[cfg(windows)]
     pub(crate) caption_job: Option<crate::ui_dialogs::caption_job::CaptionJob>,
     #[cfg(windows)]
     pub(crate) auto_tag: Option<Box<crate::auto_tag_job::AutoTagActivity>>,
@@ -20691,6 +20695,8 @@ impl Drop for App {
         self.stop_caption_job_for_exit();
         #[cfg(windows)]
         self.stop_auto_tag_job_for_exit();
+        #[cfg(windows)]
+        self.cancel_folder_targets();
         self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();
@@ -22695,6 +22701,8 @@ impl App {
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
+            #[cfg(windows)]
+            folder_target_request: None,
             #[cfg(windows)]
             caption_job: None,
             #[cfg(windows)]
@@ -24945,6 +24953,10 @@ impl App {
         #[cfg(windows)]
         if self.transcript_delete_dialog_visible() || self.asr_setup.modal_open() {
             return Some("transcript_modal");
+        }
+        #[cfg(windows)]
+        if self.folder_target_request.is_some() {
+            return Some("folder_targets");
         }
         #[cfg(windows)]
         if self.caption_delete_dialog_visible() {
@@ -107970,6 +107982,8 @@ impl eframe::App for App {
         self.poll_tagger_setup(ctx);
         #[cfg(windows)]
         self.poll_auto_tag_job();
+        #[cfg(windows)]
+        self.poll_folder_targets();
         self.poll_auto_tag_display_state(ctx);
         #[cfg(windows)]
         self.poll_auto_tag_removal();
@@ -108052,6 +108066,8 @@ impl eframe::App for App {
         self.stop_caption_job_for_exit();
         #[cfg(windows)]
         self.stop_auto_tag_job_for_exit();
+        #[cfg(windows)]
+        self.cancel_folder_targets();
         self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();

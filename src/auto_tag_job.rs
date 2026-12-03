@@ -428,6 +428,7 @@ impl AutoTagActivity {
 }
 
 pub(crate) struct AutoTagJob {
+    pub(crate) started_at: std::time::Instant,
     queue: VecDeque<CaptionTarget>,
     current: Option<CaptionTarget>,
     pub progress: AutoTagProgress,
@@ -451,6 +452,11 @@ fn append_targets(destination: &mut AutoTagTargets, source: AutoTagTargets) {
 }
 
 impl AutoTagJob {
+    #[cfg(test)]
+    pub(crate) fn queued_targets_for_test(&self) -> Vec<CaptionTarget> {
+        self.queue.iter().cloned().collect()
+    }
+
     pub(crate) fn current_path(&self) -> Option<&std::path::Path> {
         self.current.as_ref().map(CaptionTarget::path)
     }
@@ -462,6 +468,7 @@ impl AutoTagJob {
             queue: VecDeque::new(),
             current: None,
             progress: AutoTagProgress::default(),
+            started_at: std::time::Instant::now(),
         };
         job.append(targets);
         job
