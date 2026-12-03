@@ -7618,7 +7618,7 @@ pub(crate) fn load_one_cached(
     // 引き上げてはならない。背景索引が全件を保証し、prefill は既存 decode の再利用だけ行う。
     let offer_started = crate::perf::stall::Span::start();
     let prefill_db = if composite_info.is_some() {
-        None
+        crate::perf::stall::Timing::default()
     } else {
         crate::similar_index::offer_thumbnail_raster(
             path,
