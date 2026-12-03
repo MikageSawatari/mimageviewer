@@ -1,3 +1,13 @@
+§1.873 は環境設定の本体 renderer を使う `tests/ui_snapshot.rs` の
+`folder_thumb_layout_settings_light_single`（520×135）と
+`folder_thumb_layout_settings_dark_grid4_narrow`（340×175）の 2 定義を追加する。
+既存の `ui_dialogs::preferences::tests::preferences_folder_edit_restore_snapshot` の
+`preferences_folder_edit_restore.png` も、フォルダの頁へ設定を追加するため更新対象。
+PNG の生成・目視・通常比較は未実施で、実装担当は画像を変更していない。
+共有 runner で生成後、明暗・狭幅の選択肢、説明の折り返し、本文の到達性を目視する。
+編集・Cancel・OK・保存・一覧再読込・新しい要求キーは、製品の環境設定と factory を通る
+`folder_thumb_layout_preferences_edit_cancel_ok_reload_and_request` で別に検査する。
+
 §1.951 段2は共通のモデル目安の行を追加するため、既存の
 `mangajanai_download_small_light` / `mangajanai_preferences_dark` /
 `depth_addon_confirm_dark` / `depth_addon_preferences_dark` /

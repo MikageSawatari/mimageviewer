@@ -10158,6 +10158,21 @@ pub(super) fn draw_file_organize_destinations_settings(ui: &mut egui::Ui, settin
     }
 }
 
+pub(super) fn draw_folder_thumb_layout_settings(ui: &mut egui::Ui, settings: &mut Settings) {
+    use crate::settings::FolderThumbLayout;
+    ui.label(egui::RichText::new("フォルダサムネイル").strong());
+    ui.add_space(4.0);
+    egui::ComboBox::from_label("フォルダのサムネイル")
+        .selected_text(settings.folder_thumb_layout.label())
+        .show_ui(ui, |ui| {
+            for &layout in FolderThumbLayout::all() {
+                ui.selectable_value(&mut settings.folder_thumb_layout, layout, layout.label());
+            }
+        });
+    ui.label("自動で選ぶ画像を最大 4 枚まで並べます。固定したフォルダは 1 枚で表示します。");
+    ui.label("4 枚表示では自動の表紙範囲を使いません。表紙範囲を指定すると 1 枚に戻ります。");
+}
+
 pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "folder/organize-destinations", |ui, state| {
         draw_file_organize_destinations_settings(ui, &mut state.settings);
@@ -10193,6 +10208,10 @@ pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 }
             });
 
+        ui.add_space(12.0);
+    });
+    anchored(ui, state, "folder/thumbnail-layout", |ui, state| {
+        draw_folder_thumb_layout_settings(ui, &mut state.settings);
         ui.add_space(12.0);
     });
     anchored(ui, state, "folder/thumbnail-depth", |ui, state| {

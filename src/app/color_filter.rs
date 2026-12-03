@@ -860,7 +860,7 @@ impl App {
         }
         let (mtime, file_size) = self.image_metas.get(idx).copied().flatten()?;
         let empty_pins = std::collections::HashMap::new();
-        let mut req = make_load_request_with_crop_scope(
+        let mut req = make_load_request_with_layout(
             item,
             idx,
             mtime,
@@ -882,6 +882,8 @@ impl App {
             self.use_full_path_cache_keys(),
             self.listing_file_type_visibility(),
             crop_scope,
+            self.settings.folder_thumb_layout,
+            self.items_are_drive_list,
         )?;
         req.relative_page_provenance = self.relative_page_provenance_for_idx(idx);
         self.attach_viewer_thumbnail_context(&mut req);

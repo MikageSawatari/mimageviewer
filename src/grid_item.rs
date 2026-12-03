@@ -635,6 +635,7 @@ pub enum ThumbnailState {
     /// `source_coverage` は素材の生成時に収録した範囲と crop 前の座標寸法を保持する。
     /// `layout_dims` は PDF page box の 1/1000 point 寸法で、raster の丸めと独立する。
     Loaded {
+        composite_rotation: Option<crate::catalog::CompositeRotationSnapshot>,
         converted_source_binding: Option<crate::thumb_loader::ConvertedSourceBinding>,
         cover: crate::cover_source_scope::LoadedCoverIdentity,
         auto_material: crate::cover_auto_material::AutoMaterial,
@@ -673,6 +674,7 @@ impl ThumbnailState {
         let display_basis =
             Self::raster_thumbnail_display_basis(tex.size(), source_coverage, source_dims);
         Self::Loaded {
+            composite_rotation: None,
             converted_source_binding: None,
             cover: crate::cover_source_scope::LoadedCoverIdentity::Unrotatable,
             auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,

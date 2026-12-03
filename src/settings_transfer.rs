@@ -454,6 +454,7 @@ preferences_policy! {
         show_hidden_files: bool => ("隠しファイルを表示", |_, _| true, plain, plain);
         file_type_visibility: crate::file_type_visibility::FileTypeVisibility => ("表示するファイル種類", |_, _| true, plain, plain);
         folder_thumb_sort: SortOrder => ("フォルダ代表画像の選定順", |v, _raw| matches!(v, SortOrder::FileName | SortOrder::Numeric | SortOrder::DateAsc | SortOrder::DateDesc), plain, plain);
+        folder_thumb_layout: FolderThumbLayout => ("フォルダのサムネイル", |_, _| true, plain, plain);
         folder_thumb_depth: u32 => ("フォルダ代表画像の探索深さ", |v, _raw| (0..=10).contains(v), plain, plain);
         thumb_cover_auto_crop: bool => ("つながった表紙の自動切り出し", |_, _| true, plain, plain);
         thumb_cover_auto_crop_binding: ReadingDirection => ("表紙の自動切り出しの綴じ方向", |_, _| true, plain, plain);
@@ -1657,6 +1658,8 @@ mod tests {
         } else {
             10
         };
+        settings.folder_thumb_layout =
+            different_enum(&settings.folder_thumb_layout, FolderThumbLayout::all());
         settings.folder_skip_limit = if settings.folder_skip_limit == 30 {
             1
         } else {
@@ -2525,6 +2528,36 @@ mod tests {
                 .apply_to(&mut destination);
                 assert_eq!(report.issues.len(), 1);
                 assert_eq!(destination.auto_view_trim_default_enabled, enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn folder_thumb_layout_transfer_roundtrip_missing_invalid() {
+        for &layout in FolderThumbLayout::all() {
+            let source = Settings {
+                folder_thumb_layout: layout,
+                ..Settings::default()
+            };
+            let mut destination = Settings {
+                folder_thumb_layout: different_enum(&layout, FolderThumbLayout::all()),
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.folder_thumb_layout, layout);
+            parse_preferences(&document(json!({})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.folder_thumb_layout, layout);
+            for invalid in [json!("grid4"), json!(true), json!(4), Value::Null] {
+                let report = parse_preferences(&document(json!({"folder_thumb_layout": invalid})))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(destination.folder_thumb_layout, layout);
             }
         }
     }

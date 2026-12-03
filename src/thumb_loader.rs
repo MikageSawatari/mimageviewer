@@ -19,6 +19,7 @@ mod auto_crop_scale_tests;
 mod catalog_provider;
 #[cfg(test)]
 mod cover_rotation_tests;
+mod folder_grid;
 #[cfg(test)]
 mod key_normalization_tests;
 #[cfg(test)]
@@ -63,6 +64,26 @@ pub(crate) fn request_worker_priority_key(
 }
 
 impl LoadRequest {
+    /// Final assembly only: layout, key namespace, and crop instruction are one
+    /// decision. Callers use the shared predicate before reaching this boundary.
+    pub(crate) fn set_folder_thumb_layout(
+        &mut self,
+        layout: crate::settings::FolderThumbLayout,
+        use_full_path_keys: bool,
+    ) {
+        self.folder_grid = layout == crate::settings::FolderThumbLayout::Grid4;
+        if self.folder_grid {
+            self.cache_key_override = folder_thumb_grid_cache_key_for_path(
+                &self.path,
+                use_full_path_keys,
+                self.folder_thumb_sort
+                    .unwrap_or(crate::settings::SortOrder::Numeric),
+                self.folder_thumb_depth,
+            )
+            .map(|key| representative_cache_key_for_policy(&key, &self.file_type_visibility));
+            self.auto_cover_crop = None;
+        }
+    }
     /// Bind the derived key and worker instruction together, without source I/O.
     pub(crate) fn set_auto_cover_crop(
         &mut self,
@@ -72,7 +93,8 @@ impl LoadRequest {
             .cache_key_override
             .as_deref()
             .is_some_and(is_representative_cache_key);
-        self.auto_cover_crop = identity.filter(|_| eligible && self.cover_crop.is_none());
+        self.auto_cover_crop =
+            identity.filter(|_| eligible && self.cover_crop.is_none() && !self.folder_grid);
         if let Some(key) = self.cache_key_override.as_mut() {
             *key = representative_cache_key_for_policy_with_auto_in_archive(
                 key,
@@ -724,6 +746,16 @@ pub fn folder_thumb_auto_cache_key_for_path(
     )
 }
 
+pub fn folder_thumb_grid_cache_key_for_path(
+    path: &Path,
+    use_full_path: bool,
+    sort: crate::settings::SortOrder,
+    depth: u32,
+) -> Option<String> {
+    folder_thumb_auto_cache_key_for_path(path, use_full_path, sort, depth)
+        .map(|key| key.replacen("folderthumb:auto-v3:", "folderthumb:grid4-v1:", 1))
+}
+
 pub fn folder_thumb_cache_key_for_path(
     path: &Path,
     use_full_path: bool,
@@ -856,6 +888,7 @@ pub enum ThumbMsgPayload {
 }
 
 pub struct ThumbPixels {
+    pub composite_rotation: Option<crate::catalog::CompositeRotationSnapshot>,
     pub auto_material: crate::cover_auto_material::AutoMaterial,
     pub cover: CoverIdentity,
     /// Worker-observed physical archive; never persisted in catalog/cache rows.
@@ -870,6 +903,18 @@ pub struct ThumbPixels {
 }
 
 impl ThumbMsg {
+    pub fn with_composite_rotation(
+        mut self,
+        snapshot: Option<crate::catalog::CompositeRotationSnapshot>,
+    ) -> Self {
+        match &mut self.payload {
+            ThumbMsgPayload::Pixels(p)
+            | ThumbMsgPayload::SourcePixels(p)
+            | ThumbMsgPayload::ProvisionalPixels(p) => p.composite_rotation = snapshot,
+            _ => {}
+        }
+        self
+    }
     pub(crate) fn with_converted_source_binding(
         mut self,
         binding: Option<ConvertedSourceBinding>,
@@ -932,6 +977,7 @@ impl ThumbMsg {
             ThumbMsgPayload::Finalized
         } else if let Some(image) = image {
             ThumbMsgPayload::Pixels(ThumbPixels {
+                composite_rotation: None,
                 auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 cover: CoverIdentity::Unrotatable,
                 converted_source_binding: None,
@@ -1168,6 +1214,7 @@ pub(crate) enum AutoCoverSkip {
 }
 
 pub(crate) struct ResolvedRead {
+    folder_composite: Option<folder_grid::FolderCompositeInput>,
     pub(crate) location: ReadLocation,
     pub(crate) cover_crop: Option<crate::folder_thumb_pins::CoverCrop>,
     pub(crate) auto_cover_crop: Result<ResolvedAutoCover, AutoCoverSkip>,
@@ -1182,6 +1229,7 @@ pub(crate) struct ResolvedRead {
 impl ResolvedRead {
     fn unreadable(req: &LoadRequest, cancelled: bool) -> Self {
         Self {
+            folder_composite: None,
             location: ReadLocation::Unreadable { cancelled },
             cover_crop: None,
             auto_cover_crop: Err(AutoCoverSkip::Unsupported),
@@ -1244,6 +1292,7 @@ pub(crate) fn resolve_read_after_cache_miss(
     // フォルダサムネイル: フォルダ内の画像を探して代表画像のパスに差し替える。
     // pin-aware: 再帰中に見つけたサブフォルダに pin があれば cascade 解決して
     // leaf 画像、またはその子用に既に生成済みの pin WebP を採用する。
+    let mut folder_composite = None;
     let (
         resolved_folder_image,
         folder_cover_crop,
@@ -1252,7 +1301,7 @@ pub(crate) fn resolve_read_after_cache_miss(
         folder_auto_pages,
     ) = if is_folder_thumb {
         let t_resolve = std::time::Instant::now();
-        let (resolution, proof) = select_folder_thumb_image_with_policy_and_scope(
+        let (resolution, mut proof) = select_folder_thumb_image_with_policy_and_scope(
             &req.path,
             req.folder_thumb_sort
                 .unwrap_or(crate::settings::SortOrder::Numeric),
@@ -1272,16 +1321,34 @@ pub(crate) fn resolve_read_after_cache_miss(
                 req.path.display(),
             ));
         }
+        if req.folder_grid {
+            if let Some(proof) = &mut proof {
+                proof.grid = Some(folder_grid::grid_proof(req));
+            }
+        }
         match resolution {
             Some(FolderThumbResolution::Image(path, crop, origin)) => {
                 let pages = match origin {
-                    FolderImageOrigin::Direct { directory, pages }
+                    FolderImageOrigin::Direct {
+                        directory,
+                        pages,
+                        leading,
+                    } => {
+                        if req.folder_grid {
+                            folder_composite = Some(folder_grid::FolderCompositeInput {
+                                directory: directory.clone(),
+                                leading,
+                            });
+                        }
                         if crate::path_key::normalize_keep_drive(&directory)
                             == crate::path_key::normalize_keep_drive(&req.path)
                             && req.folder_thumb_provenance
-                                != Some(crate::catalog::FolderThumbProvenance::Seeded) =>
-                    {
-                        Some(pages)
+                                != Some(crate::catalog::FolderThumbProvenance::Seeded)
+                        {
+                            Some(pages)
+                        } else {
+                            None
+                        }
                     }
                     _ => None,
                 };
@@ -1428,6 +1495,7 @@ pub(crate) fn resolve_read_after_cache_miss(
         folder_auto_pages,
     );
     ResolvedRead {
+        folder_composite,
         location,
         cover_crop,
         auto_cover_crop,
@@ -1655,6 +1723,8 @@ pub struct LoadRequest {
     pub folder_thumb_sort: Option<crate::settings::SortOrder>,
     /// フォルダサムネイル用: サブフォルダを探索する最大階層数
     pub folder_thumb_depth: u32,
+    /// Automatic physical-folder composition, assigned together with its key.
+    pub folder_grid: bool,
     /// Content origin is explicit: only AutoSelected folder rows carry and validate a proof.
     pub folder_thumb_provenance: Option<crate::catalog::FolderThumbProvenance>,
     /// pin 解決時の dispatch 上書き。`Some` のときは `cache_key_override` の prefix
@@ -2037,6 +2107,9 @@ pub struct AudioThumbnailRequest {
 
 #[derive(Clone, Default)]
 pub enum LoadRequestSource {
+    /// Prepared by the same heavy-I/O request, then finalized by the ordinary
+    /// single-raster display/cache lifecycle. Never queued as a second request.
+    FolderComposite(folder_grid::CompositeRaster),
     AudioArtPrune {
         parent: std::path::PathBuf,
         inventory: Arc<std::collections::HashSet<String>>,
@@ -3172,6 +3245,7 @@ fn send_cached_cover(
             input_seq,
             items_gen,
         )
+        .with_composite_rotation(folder_grid::snapshot(entry.selection_proof.as_ref()))
         .with_auto_material(entry.auto_material)
         .with_cover(entry.cover)
         .with_request_id(request_id),
@@ -3275,6 +3349,7 @@ fn send_pinned_only_cached(
                         req.items_gen,
                     )
                     .with_request_id(req.request_id)
+                    .with_composite_rotation(folder_grid::snapshot(entry.selection_proof.as_ref()))
                     .with_auto_material(entry.auto_material)
                     .with_converted_source_binding(req.converted_binding_for_row(&entry))
                     .with_cover(entry.cover.clone())
@@ -3557,6 +3632,7 @@ fn send_pinned_child_folder_cached(
             req.input_seq,
             req.items_gen,
         )
+        .with_composite_rotation(folder_grid::snapshot(entry.selection_proof.as_ref()))
         .with_auto_material(entry.auto_material)
         .with_converted_source_binding(req.converted_binding_for_row(&entry))
         .with_cover(entry.cover)
@@ -3764,6 +3840,7 @@ fn process_load_request_with_provider(
             &should_cancel,
         ) {
             Ok(Some(pixels)) => ThumbMsgPayload::Pixels(ThumbPixels {
+                composite_rotation: None,
                 auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 cover: CoverIdentity::Unrotatable,
                 converted_source_binding: None,
@@ -3811,7 +3888,8 @@ fn process_load_request_with_provider(
                 folder_selection_proof,
                 ..
             } => folder_selection_proof.clone(),
-            LoadRequestSource::Original
+            LoadRequestSource::FolderComposite(_)
+            | LoadRequestSource::Original
             | LoadRequestSource::AudioThumbnail(_)
             | LoadRequestSource::AudioArtPrune { .. } => unreachable!(),
         };
@@ -4261,6 +4339,7 @@ fn process_load_request_with_provider(
                         req.input_seq,
                         req.items_gen,
                     )
+                    .with_composite_rotation(folder_grid::snapshot(entry.selection_proof.as_ref()))
                     .with_auto_material(entry.auto_material)
                     .with_converted_source_binding(req.converted_binding_for_row(&entry))
                     .with_cover(entry.cover.clone())
@@ -4351,7 +4430,7 @@ fn process_load_request_with_provider(
     }
 
     let resolved = resolve_read_after_cache_miss(req, pin_db, cancel);
-    let cover = cover_identity_for_location(&resolved.location, req.books_root.as_deref());
+    let mut cover = cover_identity_for_location(&resolved.location, req.books_root.as_deref());
     let converted_source_binding = match &resolved.location {
         ReadLocation::ArchiveEntry { archive, .. } => req
             .converted_source
@@ -4402,7 +4481,8 @@ fn process_load_request_with_provider(
     let cover_crop = resolved.cover_crop;
     let auto_cover_crop = resolved.auto_cover_crop.ok();
     let needs_heavy_io = resolved.needs_heavy_io;
-    let folder_selection_proof = resolved.folder_selection_proof;
+    let mut folder_selection_proof = resolved.folder_selection_proof;
+    let folder_composite = resolved.folder_composite;
     let cached_pinned_folder_thumb = resolved.cached_child;
     let preloaded_zip_bytes = resolved.preloaded_zip_bytes;
 
@@ -4457,6 +4537,48 @@ fn process_load_request_with_provider(
             return;
         }
     }
+
+    let composite_raster = if let Some(input) = folder_composite {
+        let result = folder_selection_proof
+            .as_mut()
+            .ok_or(false)
+            .and_then(|proof| {
+                folder_grid::compose(req, input, proof, display_px.max(thumb_px), cancel)
+            });
+        match result {
+            Ok(raster) => {
+                cover = CoverIdentity::Unrotatable;
+                Some(raster)
+            }
+            Err(cancelled) => {
+                if !cancelled {
+                    if let Ok(mut stats) = stats.lock() {
+                        stats.record_failed();
+                    }
+                }
+                let _ = tx.send(
+                    ThumbMsg::from_legacy_parts(
+                        req.idx,
+                        None,
+                        ThumbLoadOrigin::SourceIntrinsic,
+                        false,
+                        None,
+                        None,
+                        None,
+                        cancelled,
+                        false,
+                        req.input_seq,
+                        req.items_gen,
+                    )
+                    .with_request_id(req.request_id),
+                );
+                gen_done.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        }
+    } else {
+        None
+    };
 
     // 再帰先の非画像 pin は、直上一覧で生成済みだった WebP を完成ソースとして使う。
     // DB miss / stale / decode failure は resolver 側で従来の画像 auto-pick へ戻っており、
@@ -4675,7 +4797,9 @@ fn process_load_request_with_provider(
     };
 
     let deferred_req = matches!(req.raw_source, LoadRequestSource::Original).then(|| req.clone());
-    let raw_source = req.raw_source.clone();
+    let raw_source = composite_raster
+        .map(LoadRequestSource::FolderComposite)
+        .unwrap_or_else(|| req.raw_source.clone());
     load_one_cached(
         req.virtual_folder_parent.as_deref(),
         load_path,
@@ -5446,6 +5570,7 @@ enum FolderImageOrigin {
     Direct {
         directory: std::path::PathBuf,
         pages: Arc<[std::path::PathBuf]>,
+        leading: Vec<std::path::PathBuf>,
     },
     Pinned,
 }
@@ -5800,7 +5925,15 @@ fn folder_cached_row_usable_in_cache_dir_with_pins(
         Some(FolderThumbProvenance::AutoSelected) => {
             let started = std::time::Instant::now();
             let proof = entry.selection_proof.as_ref();
+            let (grid_valid, slots_ms, rotation_ms) = if req.folder_grid {
+                proof.map_or((false, 0.0, 0.0), |proof| {
+                    folder_grid::cached_grid_current(req, proof)
+                })
+            } else {
+                (true, 0.0, 0.0)
+            };
             let valid = entry.folder_provenance == Some(FolderThumbProvenance::AutoSelected)
+                && grid_valid
                 && proof.is_some_and(|proof| {
                     let pins_valid = match &proof.pin_store {
                         crate::catalog::PinStoreProof::NotConsulted => true,
@@ -5850,6 +5983,16 @@ fn folder_cached_row_usable_in_cache_dir_with_pins(
                     req.cache_key_override.as_deref(),
                     req.input_seq,
                     &[
+                        (
+                            "composite",
+                            serde_json::json!(
+                                proof
+                                    .and_then(|p| p.grid.as_ref())
+                                    .is_some_and(|g| g.composite.is_some())
+                            ),
+                        ),
+                        ("slots_ms", serde_json::json!(slots_ms)),
+                        ("rotation_ms", serde_json::json!(rotation_ms)),
                         (
                             "length",
                             serde_json::Value::from(proof.map_or(0, |p| {
@@ -6118,6 +6261,7 @@ fn select_folder_thumb_image_with_policy_and_scope(
             )
         };
         Some(crate::catalog::FolderSelectionProof {
+            grid: None,
             directories: context.dependencies,
             pin_store: context.pin_store.map_or(
                 crate::catalog::PinStoreProof::NotConsulted,
@@ -6311,12 +6455,18 @@ fn resolve_folder_thumb_image_inner(
                     .unwrap_or(""),
             )
         });
+        let leading = keyed_images
+            .iter()
+            .take(4)
+            .map(|(path, _, _)| path.clone())
+            .collect();
         return Some(FolderThumbResolution::Image(
             keyed_images.remove(0).0,
             None,
             FolderImageOrigin::Direct {
                 directory: folder.to_owned(),
                 pages: pages.into(),
+                leading,
             },
         ));
     }
@@ -6827,7 +6977,22 @@ pub(crate) fn load_one_cached(
         Deferred,
     }
     let mut raw_handoff_control = RawHandoffControl::Continue;
-    let img_result = if let LoadRequestSource::RawHalfDeveloped {
+    let composite_info = match &raw_source {
+        LoadRequestSource::FolderComposite(raster) => Some((
+            raster.source_dims,
+            raster.slots,
+            raster.failed,
+            raster.raw_preview,
+            raster.decode_ms,
+            raster.compose_ms,
+        )),
+        _ => None,
+    };
+    let img_result = if let LoadRequestSource::FolderComposite(raster) = raw_source {
+        decoded_orientation = crate::image_decode::Orientation::Applied;
+        raw_decode_ms = Some(raster.decode_ms + raster.compose_ms);
+        Ok(raster.image)
+    } else if let LoadRequestSource::RawHalfDeveloped {
         image,
         developed_dims,
         decode_ms,
@@ -7437,7 +7602,9 @@ pub(crate) fn load_one_cached(
     // 使わず、`dct_stats.src_w/src_h` から EXIF 適用後寸法を算出する。
     // 非 DCT 経路 (image::open / WIC / Susie / ZIP image::load_from_memory)
     // は img の現寸法 = 元寸法 (EXIF 適用済み) なので従来通り。
-    let source_dims: Option<(u32, u32)> = if let Some(dims) = raw_developed_dims {
+    let source_dims: Option<(u32, u32)> = if let Some(info) = composite_info {
+        Some(info.0)
+    } else if let Some(dims) = raw_developed_dims {
         Some(dims)
     } else if let Some(stats) = dct_stats {
         Some(stats.source_dims_after_exif(orientation))
@@ -7450,15 +7617,19 @@ pub(crate) fn load_one_cached(
     // 索引側が実寸を見て正準サイズ未満の raster を拒否するため、ここで decode target を
     // 引き上げてはならない。背景索引が全件を保証し、prefill は既存 decode の再利用だけ行う。
     let offer_started = crate::perf::stall::Span::start();
-    let prefill_db = crate::similar_index::offer_thumbnail_raster(
-        path,
-        zip_entry,
-        pdf_page,
-        mtime,
-        file_size,
-        &img,
-        source_dims.unwrap_or_else(|| (img.width(), img.height())),
-    );
+    let prefill_db = if composite_info.is_some() {
+        None
+    } else {
+        crate::similar_index::offer_thumbnail_raster(
+            path,
+            zip_entry,
+            pdf_page,
+            mtime,
+            file_size,
+            &img,
+            source_dims.unwrap_or_else(|| (img.width(), img.height())),
+        )
+    };
     let offer_raster = offer_started.map(|at| at.finish()).unwrap_or_default();
     let mut img = img;
     let mut source_dims = source_dims;
@@ -7710,10 +7881,12 @@ pub(crate) fn load_one_cached(
             );
         }
     }
-    if matches!(
-        auto_evaluation,
-        Err(crate::cover_auto_sample::SampleAbort::Cancelled)
-    ) {
+    if (composite_info.is_some() && cancel.is_some_and(|token| token.load(Ordering::Relaxed)))
+        || matches!(
+            auto_evaluation,
+            Err(crate::cover_auto_sample::SampleAbort::Cancelled)
+        )
+    {
         let _ = tx.send(
             ThumbMsg::from_legacy_parts(
                 idx,
@@ -7805,6 +7978,7 @@ pub(crate) fn load_one_cached(
         .with_converted_source_binding(converted_source_binding)
         .with_cover(cover.clone())
         .with_auto_material(auto_material)
+        .with_composite_rotation(folder_grid::snapshot(folder_selection_proof))
         .source_pixels(),
     );
     let send_display_ms = send_display_started.elapsed().as_secs_f64() * 1000.0;
@@ -7845,10 +8019,11 @@ pub(crate) fn load_one_cached(
         auto_material,
     );
     // Even force-cache must not persist an interrupted automatic decision.
-    let save_catalog = auto_evaluation
-        .is_ok()
-        .then(|| save_target.open_if(force_cache, policy_should_save))
-        .flatten();
+    let save_catalog = (auto_evaluation.is_ok()
+        && !(composite_info.is_some()
+            && cancel.is_some_and(|token| token.load(Ordering::Relaxed))))
+    .then(|| save_target.open_if(force_cache, policy_should_save))
+    .flatten();
     let should_save = save_catalog.is_some();
     #[cfg(all(windows, any(test, feature = "test-script")))]
     if let (ThumbnailRequestId::Registered(request_id), Some(key)) = (request_id, diagnostic_key) {
@@ -7905,7 +8080,12 @@ pub(crate) fn load_one_cached(
             cache_save_ms = cache_save_started.elapsed().as_secs_f64() * 1000.0;
         } else {
             let t_enc = std::time::Instant::now();
-            let encoded = crate::catalog::encode_thumb_webp_with_aspect_dims(
+            let encode = if composite_info.is_some() {
+                crate::catalog::encode_thumb_webp_rgba_with_aspect_dims
+            } else {
+                crate::catalog::encode_thumb_webp_with_aspect_dims
+            };
+            let encoded = encode(
                 &img,
                 material_raster_target(
                     layout_dims
@@ -8012,6 +8192,24 @@ pub(crate) fn load_one_cached(
         );
     }
 
+    if let Some((_, slots, failed, raw_preview, decode_ms, compose_ms)) = composite_info {
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                "thumb",
+                "folder_grid_compose",
+                Some(name),
+                input_seq,
+                &[
+                    ("slots", serde_json::json!(slots)),
+                    ("failed", serde_json::json!(failed)),
+                    ("decode_ms", serde_json::json!(decode_ms)),
+                    ("compose_ms", serde_json::json!(compose_ms)),
+                    ("encode_ms", serde_json::json!(cache_encode_ms)),
+                    ("raw_preview", serde_json::json!(raw_preview)),
+                ],
+            );
+        }
+    }
     if let (Some(parent), Some(catalog)) = (virtual_folder_parent, catalog) {
         parent.writeback(catalog, (mtime, file_size), input_seq);
     }

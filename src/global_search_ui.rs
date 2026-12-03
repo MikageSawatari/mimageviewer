@@ -62,6 +62,7 @@ impl SearchMetadataResources {
                     catalog_work: crate::catalog::CatalogWork::default(),
                     sort: app.settings.folder_thumb_sort,
                     depth: app.settings.folder_thumb_depth,
+                    layout: app.settings.folder_thumb_layout,
                 },
             }
         } else {
@@ -70,6 +71,7 @@ impl SearchMetadataResources {
                     catalog_work: crate::catalog::CatalogWork::default(),
                     sort: app.settings.folder_thumb_sort,
                     depth: app.settings.folder_thumb_depth,
+                    layout: app.settings.folder_thumb_layout,
                 },
                 replaced: identity,
             }
@@ -105,6 +107,7 @@ impl Default for SearchThumbnailOwner {
                 catalog_work: crate::catalog::CatalogWork::default(),
                 sort: Default::default(),
                 depth: 0,
+                layout: Default::default(),
             },
             replaced: None,
         }
@@ -143,6 +146,7 @@ impl SearchThumbnailOwner {
                 same_owner
                     && request.sort == now_request.sort
                     && request.depth == now_request.depth
+                    && request.layout == now_request.layout
                     && request.catalog_work.identity() == now_request.catalog_work.identity()
             }
             _ => false,
@@ -172,6 +176,7 @@ impl SearchThumbnailOwner {
             Self::Prepare { request, .. } => Some(prepared?.folder_resources(
                 request.sort,
                 request.depth,
+                request.layout,
                 request.catalog_work.clone(),
             )),
         }
@@ -183,6 +188,7 @@ pub(crate) struct SearchThumbnailInitRequest {
     catalog_work: crate::catalog::CatalogWork,
     sort: crate::settings::SortOrder,
     depth: u32,
+    layout: crate::settings::FolderThumbLayout,
 }
 
 struct PreparedSearchThumbnails {
@@ -235,6 +241,7 @@ impl PreparedSearchThumbnails {
         &self,
         sort: crate::settings::SortOrder,
         depth: u32,
+        layout: crate::settings::FolderThumbLayout,
         catalog_work: crate::catalog::CatalogWork,
     ) -> everything::metadata::FolderThumbnailResources {
         everything::metadata::FolderThumbnailResources {
@@ -243,6 +250,7 @@ impl PreparedSearchThumbnails {
             catalog_work,
             sort,
             depth,
+            layout,
         }
     }
 }

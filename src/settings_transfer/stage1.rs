@@ -550,6 +550,17 @@ impl Stage1Value for SlideshowEndAction {
         ])
     }
 }
+impl Stage1Value for FolderThumbLayout {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .map(|&value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
+
 impl Stage1Value for SortOrder {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -1225,6 +1236,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(choices("folder_thumb_sort").len(), 4);
+        assert_eq!(choices("folder_thumb_layout").len(), 2);
         assert!(!choices("fullscreen_fit_mode").contains(&json!("MarginFit")));
         assert!(!choices("archive_file_handling").contains(&json!("Legacy")));
         assert_eq!(

@@ -5,6 +5,17 @@ use crate::cover_source_scope::LoadedCoverIdentity;
 use crate::rotation_db::Rotation;
 
 impl App {
+    pub(super) fn composite_rotation_is_current(
+        &self,
+        snapshot: Option<&crate::catalog::CompositeRotationSnapshot>,
+    ) -> bool {
+        snapshot.is_none_or(|snapshot| {
+            crate::catalog::composite_rotations_current(snapshot, &self.settings.book_root, |key| {
+                Some(self.rotation_for_page_key(key).degrees())
+            })
+        })
+    }
+
     /// A retained list skips worker adoption. Recheck old materials once when that list
     /// becomes live, using the same predicate and reload path as a rotation change.
     /// Synchronous reuse of the current live list must not call this restore boundary.
@@ -16,6 +27,8 @@ impl App {
             .enumerate()
             .filter_map(|(idx, (item, thumbnail))| {
                 (self.converted_thumbnail_is_stale(thumbnail)
+                    || matches!(thumbnail, ThumbnailState::Loaded { composite_rotation, .. }
+                        if !self.composite_rotation_is_current(composite_rotation.as_ref()))
                     || legacy_book_cover_needs_reload(item, thumbnail, &self.rotation_page_keys)
                     || matches!(thumbnail, ThumbnailState::Loaded {
                         auto_material: crate::cover_auto_material::AutoMaterial::Automatic(_),
@@ -131,6 +144,272 @@ mod tests {
     use super::*;
     use crate::cover_source_scope::CoverSourceScope;
     use std::path::PathBuf;
+
+    fn grid_snapshot(
+        key: &str,
+        angle: i32,
+        book_root_setting: Option<PathBuf>,
+    ) -> crate::catalog::CompositeRotationSnapshot {
+        crate::catalog::CompositeRotationSnapshot {
+            book_root_setting,
+            slots: vec![crate::catalog::CompositeSlotRotation {
+                key: Some(key.into()),
+                angle,
+            }],
+        }
+    }
+
+    fn grid_result(
+        req: &crate::thumb_loader::LoadRequest,
+        key: &str,
+        angle: i32,
+        source: bool,
+    ) -> crate::thumb_loader::ThumbMsg {
+        let mut result = legacy_result(req)
+            .with_cover(crate::cover_identity::CoverIdentity::Unrotatable)
+            .with_composite_rotation(Some(grid_snapshot(key, angle, None)));
+        if source {
+            if let crate::thumb_loader::ThumbMsgPayload::Pixels(pixels) = &mut result.payload {
+                pixels.origin = crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+                    evaluated_display_px: 64,
+                };
+            }
+            result.source_pixels()
+        } else {
+            result
+        }
+    }
+
+    fn finalize_grid(req: &crate::thumb_loader::LoadRequest) -> crate::thumb_loader::ThumbMsg {
+        crate::thumb_loader::ThumbMsg {
+            idx: req.idx,
+            request_id: req.request_id,
+            items_gen: req.items_gen,
+            input_seq: req.input_seq,
+            payload: crate::thumb_loader::ThumbMsgPayload::Finalized,
+        }
+    }
+
+    #[test]
+    fn folder_grid_adoption_rejects_stale_source_and_cpu_queue_without_releasing_save() {
+        for cpu_queue in [false, true] {
+            let mut app = super::super::setup_app_for_test();
+            let ctx = egui::Context::default();
+            prepare_adoption(&mut app);
+            let req = begin_adoption_request(
+                &mut app,
+                Some(CoverSourceScope::folder(std::path::Path::new("c:/images"))),
+                false,
+            );
+            let result = grid_result(&req, "c:/images/page.png", 0, true);
+            if cpu_queue {
+                app.queue_thumbnail_for_test(result);
+            } else {
+                app.tx.send(result).unwrap();
+            }
+            app.update_rotation_page_owner([("c:/images/page.png".into(), Rotation::Cw90)]);
+            app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
+            assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+            assert_eq!(
+                app.requested.id(0),
+                Some(req.request_id),
+                "discard does not finish saving"
+            );
+            app.tx.send(finalize_grid(&req)).unwrap();
+            app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
+            assert_eq!(app.requested.id(0), None);
+            let fresh = begin_adoption_request(
+                &mut app,
+                Some(CoverSourceScope::folder(std::path::Path::new("c:/images"))),
+                false,
+            );
+            app.tx
+                .send(grid_result(&fresh, "c:/images/page.png", 90, true))
+                .unwrap();
+            app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
+            assert!(
+                matches!(&app.thumbnails[0], ThumbnailState::Loaded { composite_rotation: Some(snapshot), .. }
+                if snapshot.slots[0].angle == 90)
+            );
+            assert_eq!(app.requested.id(0), Some(fresh.request_id));
+            app.tx.send(finalize_grid(&fresh)).unwrap();
+            app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
+            assert_eq!(app.requested.id(0), None);
+        }
+    }
+
+    #[test]
+    fn folder_grid_adoption_rejects_stale_cache_and_books_root_settings() {
+        for change_root in [false, true] {
+            let mut app = super::super::setup_app_for_test();
+            let ctx = egui::Context::default();
+            prepare_adoption(&mut app);
+            let req = begin_adoption_request(&mut app, None, false);
+            app.queue_thumbnail_for_test(grid_result(&req, "c:/page.png", 0, false));
+            if change_root {
+                app.settings.book_root = Some("c:/new-books".into());
+            } else {
+                app.update_rotation_page_owner([("c:/page.png".into(), Rotation::Cw270)]);
+            }
+            app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
+            assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+            assert_eq!(
+                app.requested.id(0),
+                None,
+                "cache pixels are the worker terminal"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_grid_late_old_generation_does_not_release_replacement_request() {
+        let mut app = super::super::setup_app_for_test();
+        let ctx = egui::Context::default();
+        prepare_adoption(&mut app);
+        let old = begin_adoption_request(&mut app, None, false);
+        app.requested.clear();
+        app.items_generation += 1;
+        let current = begin_adoption_request(&mut app, None, false);
+        app.tx
+            .send(grid_result(&old, "c:/page.png", 0, false))
+            .unwrap();
+        app.tx.send(finalize_grid(&old)).unwrap();
+        app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
+        assert_eq!(app.requested.id(0), Some(current.request_id));
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Pending));
+    }
+
+    #[test]
+    fn folder_grid_restore_and_rotation_change_reload_only_changed_composites() {
+        let mut app = super::super::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.settings.book_root = None;
+        app.items = vec![
+            GridItem::Folder("c:/one".into()),
+            GridItem::Folder("c:/two".into()),
+        ];
+        app.thumbnails = ["c:/one/page.png", "c:/two/page.png"]
+            .map(|key| {
+                let mut state = loaded(&ctx, LoadedCoverIdentity::Unrotatable);
+                if let ThumbnailState::Loaded {
+                    composite_rotation, ..
+                } = &mut state
+                {
+                    *composite_rotation = Some(grid_snapshot(key, 0, None));
+                }
+                state
+            })
+            .into();
+        let retained = app.thumbnails.clone();
+        assert!(!app.reconcile_restored_cover_thumbnails());
+        app.update_rotation_page_owner([("c:/one/page.png".into(), Rotation::Cw90)]);
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+        assert!(matches!(app.thumbnails[1], ThumbnailState::Loaded { .. }));
+        // Smart/snapshot restoration returns the retained Loaded values to this
+        // same reconciliation boundary after installing the destination state.
+        app.thumbnails = retained;
+        assert!(app.reconcile_restored_cover_thumbnails());
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+        assert!(matches!(app.thumbnails[1], ThumbnailState::Loaded { .. }));
+        app.settings.book_root = Some("c:/different-books".into());
+        assert!(app.reconcile_restored_cover_thumbnails());
+        assert!(matches!(app.thumbnails[1], ThumbnailState::Evicted));
+    }
+
+    #[test]
+    fn folder_grid_source_and_cache_logical_dims_upgrade_then_converge_at_evaluated_target() {
+        use std::sync::{Arc, Condvar, Mutex, atomic::Ordering};
+        for cached in [false, true] {
+            let mut app = super::super::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let folder = app.tmp.path().join("grid-folder");
+            std::fs::create_dir(&folder).unwrap();
+            app.items = vec![GridItem::Folder(folder)];
+            app.image_metas = vec![Some((17, 0))];
+            app.keep_set.insert(0);
+            app.keep_range = (0, 1);
+            app.last_vis_range = (0, 1);
+            app.visible_indices = vec![0];
+            app.settings.book_root = None;
+            app.settings.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+            app.settings.thumb_idle_upgrade = true;
+            app.last_scroll_change_time =
+                std::time::Instant::now() - std::time::Duration::from_secs(2);
+            app.last_input_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+            app.display_px_shared.store(1024, Ordering::Relaxed);
+            app.reload_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+            app.heavy_io_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+            let tex = ctx.load_texture(
+                "small-grid",
+                egui::ColorImage::filled([32, 64], egui::Color32::WHITE),
+                Default::default(),
+            );
+            let mut state = ThumbnailState::loaded_raster(
+                tex,
+                if cached {
+                    crate::thumb_loader::ThumbLoadOrigin::UpgradeableCache
+                } else {
+                    crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+                        evaluated_display_px: 64,
+                    }
+                },
+                false,
+                64,
+                crate::source_coverage::SourceCoverage::FullSource,
+                Some((1000, 2000)),
+                None,
+            );
+            let snapshot = crate::catalog::CompositeRotationSnapshot {
+                book_root_setting: None,
+                slots: vec![crate::catalog::CompositeSlotRotation {
+                    key: None,
+                    angle: 0,
+                }],
+            };
+            if let ThumbnailState::Loaded {
+                composite_rotation, ..
+            } = &mut state
+            {
+                *composite_rotation = Some(snapshot.clone());
+            }
+            app.thumbnails = vec![state];
+            app.enqueue_idle_upgrades();
+            let req = app
+                .heavy_io_queue
+                .as_ref()
+                .unwrap()
+                .0
+                .lock()
+                .unwrap()
+                .pop()
+                .expect("logical source exceeds small raster");
+            assert!(req.folder_grid);
+            assert!(req.source_policy.bypasses_cache());
+            let mut msg = grid_result(&req, "unused", 0, true);
+            if let crate::thumb_loader::ThumbMsgPayload::SourcePixels(pixels) = &mut msg.payload {
+                pixels.composite_rotation = Some(snapshot);
+                pixels.source_dims = Some((1000, 2000));
+                pixels.origin = crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+                    evaluated_display_px: 1024,
+                };
+            }
+            app.tx.send(msg).unwrap();
+            app.tx.send(finalize_grid(&req)).unwrap();
+            app.poll_thumbnails(&ctx, super::super::ThumbnailConsumptionPolicy::Grid);
+            assert!(app.requested.is_empty());
+            app.enqueue_idle_upgrades();
+            assert!(
+                app.heavy_io_queue
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .lock()
+                    .unwrap()
+                    .is_empty(),
+                "same evaluated target converges even when raster remains small"
+            );
+        }
+    }
 
     fn loaded(ctx: &egui::Context, cover: LoadedCoverIdentity) -> ThumbnailState {
         let tex = ctx.load_texture(

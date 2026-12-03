@@ -91,6 +91,15 @@ pub fn draw_preferences_restore_position_snapshot_fixture(ui: &mut egui::Ui, ena
 }
 
 #[doc(hidden)]
+pub fn draw_folder_thumb_layout_settings_snapshot_fixture(ui: &mut egui::Ui, grid4: bool) {
+    let mut settings = Settings::default();
+    if grid4 {
+        settings.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+    }
+    pages::draw_folder_thumb_layout_settings(ui, &mut settings);
+}
+
+#[doc(hidden)]
 pub fn draw_grid_background_double_click_settings_snapshot_fixture(ui: &mut egui::Ui) {
     let mut settings = Settings::default();
     settings.grid_background_double_click_parent = true;
@@ -3229,6 +3238,8 @@ impl App {
             let old_show_hidden_files = self.settings.show_hidden_files;
             let file_type_visibility_changed =
                 self.settings.file_type_visibility != state.settings.file_type_visibility;
+            let folder_thumb_layout_changed =
+                self.settings.folder_thumb_layout != state.settings.folder_thumb_layout;
 
             let old_susie = (
                 self.settings.susie_enabled,
@@ -3577,7 +3588,10 @@ impl App {
             let rating_sort_position_changed = old_rating_sort_unrated_position
                 != self.settings.rating_sort_unrated_position
                 && self.settings.sort_order.is_rating();
-            if file_type_visibility_changed || cover_auto_crop_changed {
+            if file_type_visibility_changed
+                || cover_auto_crop_changed
+                || folder_thumb_layout_changed
+            {
                 self.apply_file_type_visibility_change(ctx);
             } else if duplicate_settings_changed || file_visibility_changed {
                 self.reload_current_folder_preserving_override();
@@ -5555,6 +5569,127 @@ mod tests {
         assert!(!harness.state().show_preferences);
         assert!(harness.state().pref_state.is_none());
         assert_eq!(harness.state().settings.cache_threshold_ms, 25);
+    }
+
+    #[test]
+    fn folder_thumb_layout_preferences_edit_cancel_ok_reload_and_request() {
+        use crate::settings::FolderThumbLayout;
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("folder-layout-preferences");
+        std::fs::create_dir_all(folder.join("child")).unwrap();
+        app.load_folder_and_finish_for_test(folder.clone());
+        let idx = app
+            .items
+            .iter()
+            .position(|item| item.name() == "child")
+            .unwrap();
+        let single_key = app
+            .folder_grid_request_for_test(idx)
+            .unwrap()
+            .cache_key_override
+            .unwrap();
+        assert!(single_key.starts_with("folderthumb:auto-v3:"));
+        app.open_preferences_request(PreferencesOpenRequest::anchored(
+            PreferencesPage::Folder,
+            "folder/thumbnail-layout",
+        ));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |ui, app| app.show_preferences_dialog(&ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(3);
+        let original_generation = harness.state().items_generation;
+        for cancel in [true, false] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "フォルダのサムネイル")
+                .click();
+            harness.run_steps(2);
+            harness.get_by_label("最大 4 枚を並べる").click();
+            harness.run_steps(2);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .folder_thumb_layout,
+                FolderThumbLayout::Grid4
+            );
+            assert_eq!(
+                harness.state().settings.folder_thumb_layout,
+                FolderThumbLayout::Single
+            );
+            harness
+                .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+                .click();
+            harness.run_steps(3);
+            if cancel {
+                harness.get_by_label("破棄して閉じる").click();
+                harness.run_steps(2);
+                assert_eq!(
+                    harness.state().settings.folder_thumb_layout,
+                    FolderThumbLayout::Single
+                );
+                assert_eq!(harness.state().items_generation, original_generation);
+                harness
+                    .state_mut()
+                    .open_preferences_request(PreferencesOpenRequest::anchored(
+                        PreferencesPage::Folder,
+                        "folder/thumbnail-layout",
+                    ));
+                harness.run_steps(3);
+            }
+        }
+        assert!(!harness.state().show_preferences);
+        assert_eq!(
+            harness.state().settings.folder_thumb_layout,
+            FolderThumbLayout::Grid4
+        );
+        assert_eq!(
+            Settings::load().folder_thumb_layout,
+            FolderThumbLayout::Grid4
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ctx = harness.ctx.clone();
+        while harness.state().items_generation == original_generation {
+            harness
+                .state_mut()
+                .poll_current_view_order_refresh_for_test(&ctx);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "layout reload did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(harness.state().items_generation > original_generation);
+        assert_eq!(
+            harness.state().current_folder.as_deref(),
+            Some(folder.as_path())
+        );
+        let idx = harness
+            .state()
+            .items
+            .iter()
+            .position(|item| item.name() == "child")
+            .unwrap();
+        let request = harness.state().folder_grid_request_for_test(idx).unwrap();
+        assert!(
+            request
+                .cache_key_override
+                .as_deref()
+                .unwrap()
+                .starts_with("folderthumb:grid4-v1:")
+        );
+        assert_ne!(
+            request.cache_key_override.as_deref(),
+            Some(single_key.as_str())
+        );
+        assert!(request.auto_cover_crop.is_none());
     }
 
     #[test]

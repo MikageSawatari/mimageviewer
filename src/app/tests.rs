@@ -21520,6 +21520,7 @@ mod phase_c_key_tests {
             )
             .unwrap();
         let proof = crate::catalog::FolderSelectionProof {
+            grid: None,
             directories: Vec::new(),
             pin_store: crate::catalog::PinStoreProof::NotConsulted,
             winner: crate::catalog::FolderSelectionWinner {

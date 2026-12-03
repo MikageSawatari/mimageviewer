@@ -19,10 +19,19 @@ pub(crate) struct FolderThumbnailResources {
     pub(crate) catalog_work: crate::catalog::CatalogWork,
     pub(crate) sort: crate::settings::SortOrder,
     pub(crate) depth: u32,
+    pub(crate) layout: crate::settings::FolderThumbLayout,
 }
 
 impl FolderThumbnailResources {
-    pub(crate) fn identity(&self) -> (usize, Option<usize>, crate::settings::SortOrder, u32) {
+    pub(crate) fn identity(
+        &self,
+    ) -> (
+        usize,
+        Option<usize>,
+        crate::settings::SortOrder,
+        u32,
+        crate::settings::FolderThumbLayout,
+    ) {
         (
             Arc::as_ptr(&self.cache) as usize,
             self.catalog
@@ -30,6 +39,7 @@ impl FolderThumbnailResources {
                 .map(|catalog| Arc::as_ptr(catalog) as usize),
             self.sort,
             self.depth,
+            self.layout,
         )
     }
 
