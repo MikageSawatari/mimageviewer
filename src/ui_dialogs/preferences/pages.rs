@@ -7886,6 +7886,43 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
         };
         ui.label(text);
     });
+    ui.add_space(12.0);
+    anchored(
+        ui,
+        state,
+        "gpu-memory/ai-upscale-resident-limit",
+        |ui, state| {
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("AI の拡大モデルを読み込んだままにする数:");
+                let limit = &mut state.settings.ai_upscale_resident_limit;
+                egui::ComboBox::from_id_salt("ai_upscale_resident_limit")
+                    .selected_text(upscale_resident_limit_label(*limit))
+                    .show_ui(ui, |ui| {
+                        for value in 1..=5 {
+                            ui.selectable_value(limit, value, upscale_resident_limit_label(value));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.label(
+            "写真・CG / イラスト・アニメ / 高速汎用 / 漫画 (トーン保持) / 写真 (質感保持) の \
+             5 つの拡大モデルを、使い終わった後も GPU メモリに残しておく数です。\n\
+             少ないほど GPU メモリが空き、多いほどモデルを切り替えたときの読み込み直し \
+             (1 回に 1 秒ほど) が減ります。3 なら、表示時の AI 処理の「自動」が使い分けるモデルが全部残ります。\n\
+             5 にするとすべて残します。白黒漫画モデルは別に 2 つまで残します。\n\
+             上限の変更は、次のモデル読み込みや処理の終了時に反映します。",
+        );
+        },
+    );
+}
+
+fn upscale_resident_limit_label(limit: u32) -> String {
+    if limit == 5 {
+        "5 (すべて残す)".to_owned()
+    } else {
+        limit.to_string()
+    }
 }
 
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。

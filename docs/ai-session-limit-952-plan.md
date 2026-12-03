@@ -50,7 +50,7 @@
   - TensorRT のエンジンの作成 (`tensorrt_builder.rs`) は `load_model` → `with_session` の warmup なので、`acquire_model` で lease を取り、warmup が終わるまで持つ形に移す (レビュー 1 回目 P2-3)。
   - そのうえで、`load_model` (lease なし) は白黒漫画モデルと同じく従来の拡大の組も拒否する。
 - TensorRT の worker も同じ表と同じ上限を使う (本体と worker で別に数える。§1.948 と同じ)。worker では、親の要求の元のキャッシュに当たったまま子でセッションが外れていた場合に、次の推論の受付で取り直すこと (今の白黒漫画モデルの再取得と同じ) を従来の拡大でも確かめる。
-- 状態を減らす検討: 組の上限は固定の数で、設定にしない。空きメモリや一定時間の未使用で外す仕組みは作らない (実行時の状態や時間で挙動を変えない)。
+- 状態を減らす検討: 当初は組の上限を固定し設定にしなかった。§3.3 の追加指示で通常の拡大の組だけ設定可能に変更。空きメモリや一定時間の未使用で外す仕組みは作らない (実行時の状態や時間で挙動を変えない)。
 
 ### 3.1 AI タグ付けのモデルを、ジョブの終わりに外す (U2 で決める)
 
@@ -201,3 +201,14 @@
 - `auto_tag_job_worker.rs`: 製品の受信ループを `receive_commands` にまとめ、成功・中止・失敗・切断の結果を得てから 1 回だけ解放し、呼出元がその後に `Finished` を送る。`AiRuntime::release_external_session` は canonical path が一致する外部 cache 行だけを除き、検出器と他行の FIFO 順序を保つ。項目間の待ちには介入しない。
 - 自動テスト: 組ごとの LRU/pin/生存数/作成失敗、組の独立、「自動」軽量・高画質と動画の組合せ、親 cache hit 後の worker 再取得、通常モデルの load 拒否、製品 prepare/tile/blend/finish と動画フレーム中の別スレッドの読込、warmup の lease、タグ付けの完了・中止・失敗・切断・項目追加・次ジョブ再読込を追加。実 GPU は使わず、cache の偽セッションと隔離 CPU ONNX グラフで所有境界を確かめる。
 - マニュアルの `モデル読み込み` / `GPU メモリ` を検索し、処理時間の説明がある `manual/settings.html` に通常拡大の読み込み直しとタグ付けの次回読み込みを追記。深度と被写体マスクの経路は変更していない。
+
+### 10.1 §3.3 の追加実装 (未テスト)
+
+初回の実装は ClaudeCode が `6e5361c28` でコミット済み。`d237283a2` の §3.3 に従う追加実装は未コミット。レビュー・コンパイル・テスト・実機確認は未実施。
+
+- `Settings.ai_upscale_resident_limit` は整数 1〜5、既定 3。serde の既定値と読み込み時の clamp、`sanitize` でも clamp する。GPU メモリのページの ComboBox と `gpu-memory/ai-upscale-resident-limit` anchor を追加した。5 は「すべて残す」。白黒漫画とタグ付けの設定は増やさない。
+- 初期化 owner の lifecycle が1つの `Arc<AtomicU32>` を所有し、本体 `ModelSessions` と稼働中・今後開始する TRT pool へ同じ atomic を渡す。App は起動時と環境設定の受理時に store するだけで、sessions のロック・解放・worker IPC はしない。初期化中の変更も同じ値へ届く。
+- `ModelSessions` は通常拡大の作成前・lease 返却時に値を読み、従来の LRU/pin の境界で外す。TRT は `LoadModel.upscale_resident_limit` を受け、モデルの準備前に子の atomic を更新する。親 cache の source hit でも上限が変わった後は次の要求で LoadModel を送り、反映後は通常のキャッシュヒットへ戻る。
+- 設定転送は既存の AI backend / 入力サイズ上限と同じ環境依存の除外分類 (`@prefs` で Stage1 からは編集可能)。静的に数え直した件数は分類 541 = 書き出し分類 182 + 除外 359、転送 wire 180、Stage1 anchor 66・項目 239。分類・件数・値の検証と下書き所有のテストを更新した。
+- 追加テストは既定・範囲・往復、初期化前/中の変更、即時解放しないことと次の作成/返却、5種の再読み込みなし、通常の request lease の返却、TRT 命令の伝達と親 cache hit、UI の編集→キャンセル/OK→runtime を扱う。UI の OK テストは sessions ロックを保持しても確定できることを検査する。
+- GPU メモリのページ自体に既存 PNG はない。検索「GPU」の結果が増えるので `tests/snapshots/preferences_search_results.png` が更新対象。PNG は生成・更新していない。共有 runner で生成・目視・通常比較する。

@@ -81,6 +81,11 @@ pub enum AiRuntimeInitWait {
 }
 
 impl AiRuntimeInitOwner {
+    /// Lock-free publication, including before/during runtime initialization.
+    pub(crate) fn set_upscale_resident_limit(&self, limit: u32) {
+        self.trt_worker_lifecycle.set_upscale_resident_limit(limit);
+    }
+
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(AiRuntimeInitState::Dormant),
@@ -296,7 +301,12 @@ impl AiRuntimeInitOwner {
 
     #[cfg(test)]
     pub(crate) fn ready_for_test(runtime: Arc<AiRuntime>) -> Arc<Self> {
-        let owner = Self::new();
+        let owner = Arc::new(Self {
+            state: Mutex::new(AiRuntimeInitState::Dormant),
+            changed: Condvar::new(),
+            trt_worker_lifecycle: runtime.trt_worker_lifecycle.clone(),
+            diagnostic_checkpoint: OnceLock::new(),
+        });
         *owner.state.lock().unwrap() = AiRuntimeInitState::Ready(runtime);
         owner
     }
@@ -752,11 +762,31 @@ pub struct AiRuntime {
 }
 
 impl AiRuntime {
+    /// Changes policy only. Destruction remains on acquire/release worker paths.
+    pub fn set_upscale_resident_limit(&self, limit: u32) {
+        self.trt_worker_lifecycle.set_upscale_resident_limit(limit);
+    }
+
+    pub fn upscale_resident_limit(&self) -> u32 {
+        self.trt_worker_lifecycle.upscale_resident_limit()
+    }
+
     /// Empty test fixture: no ORT environment, DLL, device, or model is loaded.
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
+        Self::empty_with_lifecycle_for_test(
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn empty_with_lifecycle_for_test(
+        trt_worker_lifecycle: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
+    ) -> Self {
         Self {
-            sessions: Arc::new(Mutex::new(ModelSessions::new())),
+            sessions: Arc::new(Mutex::new(ModelSessions::with_upscale_resident_limit(
+                trt_worker_lifecycle.upscale_resident_limit_source(),
+            ))),
             external_sessions: Mutex::new(ExternalModelCache::new()),
             backend: ActiveBackend {
                 requested: AiBackend::DirectMl,
@@ -764,18 +794,18 @@ impl AiRuntime {
                 dll_path: PathBuf::from("fake-onnxruntime.dll"),
                 fallback_reason: None,
             },
-            trt_worker_lifecycle: super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new(),
+            trt_worker_lifecycle,
         }
     }
 
     /// Attached lifecycle fixture with no ORT environment, GPU, worker process, or model.
     #[cfg(test)]
     pub(crate) fn attached_trt_for_test() -> Self {
-        let mut runtime = Self::empty_for_test();
+        let mut runtime = Self::empty_with_lifecycle_for_test(
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::attached_for_route_test(),
+        );
         runtime.backend.requested = AiBackend::TensorRt;
         runtime.backend.effective = AiBackend::TensorRt;
-        runtime.trt_worker_lifecycle =
-            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::attached_for_route_test();
         runtime
     }
 
@@ -787,20 +817,10 @@ impl AiRuntime {
     ) {
         let (owner, sources) =
             super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::observed_upscale_for_test();
-        let mut runtime = Self::empty_for_test();
+        let mut runtime = Self::empty_with_lifecycle_for_test(owner);
         runtime.backend.requested = AiBackend::TensorRt;
         runtime.backend.effective = AiBackend::TensorRt;
-        runtime.trt_worker_lifecycle = owner;
         (runtime, sources)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn empty_with_lifecycle_for_test(
-        owner: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
-    ) -> Self {
-        let mut runtime = Self::empty_for_test();
-        runtime.trt_worker_lifecycle = owner;
-        runtime
     }
 
     #[cfg(test)]
@@ -867,7 +887,9 @@ impl AiRuntime {
     ) -> Result<Self, AiError> {
         let active = ensure_ort_initialized(backend)?;
         Ok(AiRuntime {
-            sessions: Arc::new(Mutex::new(ModelSessions::new())),
+            sessions: Arc::new(Mutex::new(ModelSessions::with_upscale_resident_limit(
+                trt_worker_lifecycle.upscale_resident_limit_source(),
+            ))),
             external_sessions: Mutex::new(ExternalModelCache::new()),
             backend: active.backend.clone(),
             trt_worker_lifecycle,
@@ -1319,6 +1341,39 @@ unsafe impl Sync for AiRuntime {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_limit_updates_before_and_during_runtime_initialization() {
+        let owner = AiRuntimeInitOwner::new();
+        owner.set_upscale_resident_limit(1);
+        let lifecycle = owner.trt_worker_lifecycle();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        assert!(owner.start_for_test(move || {
+            let runtime = AiRuntime::empty_with_lifecycle_for_test(lifecycle);
+            assert_eq!(runtime.upscale_resident_limit(), 1);
+            started_tx.send(()).unwrap();
+            resume_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            Ok(runtime)
+        }));
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        owner.set_upscale_resident_limit(5);
+        resume_tx.send(()).unwrap();
+        let AiRuntimeInitWait::Ready(runtime) = owner.wait_terminal_while(|| true) else {
+            panic!("expected ready");
+        };
+        assert_eq!(runtime.upscale_resident_limit(), 5);
+        runtime.hold_sessions_for_test(|| {
+            owner.set_upscale_resident_limit(0);
+            assert_eq!(runtime.upscale_resident_limit(), 1);
+            runtime.set_upscale_resident_limit(6);
+            assert_eq!(runtime.upscale_resident_limit(), 5);
+        });
+    }
 
     #[test]
     fn grouped_unleased_load_is_rejected_before_session_creation() {

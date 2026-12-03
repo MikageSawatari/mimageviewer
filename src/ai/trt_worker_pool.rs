@@ -29,7 +29,7 @@ use super::trt_model_source::{LoadedTrtSources, TrtModelSource};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// SHM 名の seq 部分。プロセス内で start_with_exe が呼ばれるたびに 1 加算する。
 ///
@@ -454,6 +454,30 @@ impl Drop for WorkerHandle {
 const PERSIST_IN_SHM_SIZE: usize = 4 * 1024 * 1024;
 const PERSIST_OUT_SHM_SIZE: usize = 64 * 1024 * 1024;
 
+/// The parent's source optimization also remembers the last policy sent to the
+/// worker. A limit change must send LoadModel even for an unchanged source.
+#[derive(Default)]
+struct LoadedWorkerModels {
+    sources: LoadedTrtSources,
+    resident_limit: Option<u32>,
+}
+
+impl LoadedWorkerModels {
+    fn load_if_needed<E>(
+        &mut self,
+        source: &TrtModelSource,
+        resident_limit: u32,
+        load: impl FnOnce() -> Result<u64, E>,
+    ) -> Result<Option<u64>, E> {
+        let policy_matches = self.resident_limit == Some(resident_limit);
+        let result = self
+            .sources
+            .load_if_needed(source, || policy_matches, load)?;
+        self.resident_limit = Some(resident_limit);
+        Ok(result)
+    }
+}
+
 /// アプリ全体で 1 つだけ持つワーカープール。`Arc<TrtWorkerPool>` で共有。
 ///
 /// 現状は 1 ワーカー固定。複数並列化が必要になったら `Vec<WorkerHandle>` に
@@ -470,7 +494,8 @@ pub struct TrtWorkerPool {
     /// The worker also keeps sessions cached, but sending an idempotent
     /// LoadModel command before every tile still costs a JSON IPC round trip.
     /// Cache it here so steady-state inference only sends Infer commands.
-    loaded_models: Mutex<LoadedTrtSources>,
+    loaded_models: Mutex<LoadedWorkerModels>,
+    upscale_resident_limit: Arc<AtomicU32>,
     /// 永続入力共有メモリ。pool 起動時に 1 回 create、Drop で破棄。
     in_shm: Mutex<Option<super::trt_worker_shm::SharedMem>>,
     /// 永続出力共有メモリ。同上。
@@ -487,11 +512,17 @@ pub struct TrtWorkerPool {
 #[cfg(not(windows))]
 pub struct TrtWorkerPool {
     worker: Mutex<Option<WorkerHandle>>,
-    loaded_models: Mutex<LoadedTrtSources>,
+    loaded_models: Mutex<LoadedWorkerModels>,
+    upscale_resident_limit: Arc<AtomicU32>,
     is_dead: AtomicBool,
 }
 
 impl TrtWorkerPool {
+    pub(crate) fn with_upscale_resident_limit_source(mut self, limit: Arc<AtomicU32>) -> Self {
+        self.upscale_resident_limit = limit;
+        self
+    }
+
     /// プールを起動 (現在の exe をワーカーとして spawn)。
     /// メインアプリ (mimageviewer.exe) から呼ぶ用途。
     pub fn start() -> Result<Self, WorkerStartError> {
@@ -548,7 +579,10 @@ impl TrtWorkerPool {
         ));
         Ok(Self {
             worker: Mutex::new(Some(worker)),
-            loaded_models: Mutex::new(LoadedTrtSources::default()),
+            loaded_models: Mutex::new(LoadedWorkerModels::default()),
+            upscale_resident_limit: Arc::new(AtomicU32::new(
+                crate::settings::AI_UPSCALE_RESIDENT_LIMIT_DEFAULT,
+            )),
             in_shm: Mutex::new(Some(in_shm)),
             out_shm: Mutex::new(Some(out_shm)),
             in_shm_name,
@@ -639,35 +673,36 @@ impl TrtWorkerPool {
         source: &TrtModelSource,
     ) -> Result<u64, String> {
         let kind = source.kind();
+        let upscale_resident_limit = self
+            .upscale_resident_limit
+            .load(Ordering::Relaxed)
+            .clamp(1, 5);
         let mut loaded = self
             .loaded_models
             .lock()
             .map_err(|_| "loaded_models mutex poisoned".to_owned())?;
         loaded
-            .load_if_needed(
-                source,
-                || true,
-                || {
-                    let (onnx_path, engine_dir) = source.worker_paths();
-                    let resp = match worker.send_cmd(&WorkerCmd::LoadModel {
-                        kind: kind.as_str().to_owned(),
-                        onnx_path,
-                        engine_dir,
-                    }) {
-                        Ok(response) => response,
-                        Err(error) => {
-                            self.classify_io_error(&error);
-                            return Err(error);
-                        }
-                    };
-                    if !resp.ok {
-                        return Err(resp
-                            .error
-                            .unwrap_or_else(|| "worker model load failed".to_owned()));
+            .load_if_needed(source, upscale_resident_limit, || {
+                let (onnx_path, engine_dir) = source.worker_paths();
+                let resp = match worker.send_cmd(&WorkerCmd::LoadModel {
+                    upscale_resident_limit,
+                    kind: kind.as_str().to_owned(),
+                    onnx_path,
+                    engine_dir,
+                }) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        self.classify_io_error(&error);
+                        return Err(error);
                     }
-                    Ok(resp.elapsed_ms.unwrap_or(0))
-                },
-            )
+                };
+                if !resp.ok {
+                    return Err(resp
+                        .error
+                        .unwrap_or_else(|| "worker model load failed".to_owned()));
+                }
+                Ok(resp.elapsed_ms.unwrap_or(0))
+            })
             .map(|elapsed_ms| elapsed_ms.unwrap_or(0))
     }
 
@@ -903,6 +938,60 @@ mod tests {
             onnx_path: onnx.into(),
             engine_dir: engines.into(),
         }
+    }
+
+    #[test]
+    fn resident_limit_changes_resend_load_model_even_on_parent_source_cache_hit() {
+        let a = TrtModelSource::Builtin(super::super::ModelKind::UpscaleRealEsrganX4Plus);
+        let b = TrtModelSource::Builtin(super::super::ModelKind::UpscaleRealCugan4x);
+        let limit = Arc::new(AtomicU32::new(3));
+        let mut loaded = LoadedWorkerModels::default();
+        let mut commands = Vec::new();
+        for (source, value, expect_send) in [
+            (&a, 3, true),
+            (&a, 3, false),
+            (&b, 3, true),
+            (&a, 1, true),
+            (&b, 1, false),
+            (&b, 5, true),
+        ] {
+            limit.store(value, Ordering::Relaxed);
+            let snapshot = limit.load(Ordering::Relaxed);
+            let result = loaded
+                .load_if_needed(source, snapshot, || {
+                    let (onnx_path, engine_dir) = source.worker_paths();
+                    commands.push(WorkerCmd::LoadModel {
+                        kind: source.kind().as_str().into(),
+                        onnx_path,
+                        engine_dir,
+                        upscale_resident_limit: snapshot,
+                    });
+                    Ok::<_, ()>(7)
+                })
+                .unwrap();
+            assert_eq!(result.is_some(), expect_send);
+        }
+        assert_eq!(commands.len(), 4);
+        let limits: Vec<_> = commands
+            .into_iter()
+            .map(|command| {
+                let wire = serde_json::to_string(&command).unwrap();
+                let WorkerCmd::LoadModel {
+                    upscale_resident_limit,
+                    ..
+                } = serde_json::from_str(&wire).unwrap()
+                else {
+                    panic!("LoadModel");
+                };
+                upscale_resident_limit
+            })
+            .collect();
+        assert_eq!(limits, [3, 3, 1, 5]);
+        assert!(loaded.load_if_needed(&a, 2, || Err("send failed")).is_err());
+        assert_eq!(
+            loaded.load_if_needed(&a, 2, || Ok::<_, ()>(11)),
+            Ok(Some(11))
+        );
     }
 
     #[test]

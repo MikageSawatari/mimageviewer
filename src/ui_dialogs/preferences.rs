@@ -2931,6 +2931,8 @@ impl App {
             settings.page_turn_animation_duration_ms,
             settings.page_turn_animation_style,
         );
+        self.ai_runtime_init
+            .set_upscale_resident_limit(settings.ai_upscale_resident_limit);
         *self.settings = settings;
         self.apply_auto_tag_display_settings();
         if !self.settings.preferences_restore_position {
@@ -5541,6 +5543,67 @@ mod tests {
         assert!(!harness.state().show_preferences);
         assert!(harness.state().pref_state.is_none());
         assert_eq!(harness.state().settings.cache_threshold_ms, 25);
+    }
+
+    #[test]
+    fn ai_upscale_resident_limit_preferences_edit_cancel_and_ok_update_runtime() {
+        use egui_kittest::kittest::Queryable;
+        let label = "AI の拡大モデルを読み込んだままにする数:";
+        let mut app = crate::app::setup_app_for_test();
+        let runtime = std::sync::Arc::new(crate::ai::runtime::AiRuntime::empty_for_test());
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone());
+        app.open_preferences_page(PreferencesPage::GpuMemory);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |ui, app| app.show_preferences_dialog(&ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("5 (すべて残す)").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .ai_upscale_resident_limit,
+            5
+        );
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 3);
+        assert_eq!(runtime.upscale_resident_limit(), 3);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(2);
+        assert!(harness.state().show_preferences_discard_confirm);
+        harness.state_mut().discard_preferences_dialog();
+        assert_eq!(runtime.upscale_resident_limit(), 3);
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 3);
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::GpuMemory);
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("5 (すべて残す)").click();
+        harness.run_steps(2);
+        // OK must publish without taking the GPU-session mutex.
+        runtime.hold_sessions_for_test(|| {
+            harness.get_by_label("  OK  ").click();
+            harness.run_steps(3);
+        });
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 5);
+        assert_eq!(runtime.upscale_resident_limit(), 5);
+        assert!(!harness.state().show_preferences);
     }
 
     #[test]

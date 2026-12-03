@@ -3,9 +3,12 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::ModelKind;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 
 const MANGAJANAI_SESSION_LIMIT: usize = 2;
-const UPSCALE_SESSION_LIMIT: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SessionGroup {
@@ -14,9 +17,9 @@ pub(super) enum SessionGroup {
 }
 
 impl SessionGroup {
-    fn limit(self) -> usize {
+    fn limit(self, upscale_limit: &AtomicU32) -> usize {
         match self {
-            Self::Upscale => UPSCALE_SESSION_LIMIT,
+            Self::Upscale => upscale_limit.load(Ordering::Relaxed).clamp(1, 5) as usize,
             Self::MangaJaNai => MANGAJANAI_SESSION_LIMIT,
         }
     }
@@ -60,11 +63,20 @@ struct SessionUse {
 pub(super) struct ModelSessions<S> {
     sessions: HashMap<ModelKind, S>,
     group_lru: [VecDeque<SessionUse>; 2],
+    upscale_resident_limit: Arc<AtomicU32>,
 }
 
 impl<S> ModelSessions<S> {
+    #[cfg(test)]
     pub(super) fn new() -> Self {
+        Self::with_upscale_resident_limit(Arc::new(AtomicU32::new(
+            crate::settings::AI_UPSCALE_RESIDENT_LIMIT_DEFAULT,
+        )))
+    }
+
+    pub(super) fn with_upscale_resident_limit(upscale_resident_limit: Arc<AtomicU32>) -> Self {
         Self {
+            upscale_resident_limit,
             sessions: HashMap::new(),
             group_lru: std::array::from_fn(|_| VecDeque::new()),
         }
@@ -137,7 +149,7 @@ impl<S> ModelSessions<S> {
         if let Some(group) = group {
             // Destroy unpinned sessions before allocating. Only all-pinned
             // entries may temporarily require more than the group's limit.
-            self.trim_to(group, group.limit() - 1);
+            self.trim_to(group, group.limit(&self.upscale_resident_limit) - 1);
         }
         let session = create()?;
         self.sessions.insert(kind, session);
@@ -170,7 +182,7 @@ impl<S> ModelSessions<S> {
                 if entry.pins != 0 {
                     entry.pins -= 1;
                 }
-                self.trim_to(group, group.limit());
+                self.trim_to(group, group.limit(&self.upscale_resident_limit));
             }
         }
     }
@@ -770,6 +782,61 @@ mod tests {
         drop(worker);
         assert_eq!(worker_lifetime.borrow().live, 0);
         assert_eq!(main_lifetime.borrow().live, 3);
+    }
+
+    #[test]
+    fn configured_limit_decrease_waits_for_next_creation_or_lease_release() {
+        for trim_on_release in [false, true] {
+            let limit = Arc::new(AtomicU32::new(5));
+            let mut sessions = ModelSessions::with_upscale_resident_limit(limit.clone());
+            let lifetime = Rc::default();
+            for &kind in &ORDINARY[..4] {
+                cache(&mut sessions, kind, &lifetime);
+            }
+            // Keep MangaJaNai independent of the configurable ordinary group.
+            cache(&mut sessions, A, &lifetime);
+            cache(&mut sessions, B, &lifetime);
+            acquire(&mut sessions, ORDINARY[3], &lifetime);
+            limit.store(1, Ordering::Relaxed);
+            assert_eq!(
+                lifetime.borrow().live,
+                6,
+                "an atomic store must not destroy sessions"
+            );
+            if trim_on_release {
+                sessions.release(ORDINARY[3]);
+                assert!(sessions.contains_key(&ORDINARY[3]));
+            } else {
+                cache(&mut sessions, ORDINARY[4], &lifetime);
+                assert!(
+                    sessions.contains_key(&ORDINARY[3]),
+                    "the active request remains pinned"
+                );
+                sessions.release(ORDINARY[3]);
+            }
+            assert_eq!(lifetime.borrow().live, 3);
+            assert!(sessions.contains_key(&A));
+            assert!(sessions.contains_key(&B));
+        }
+    }
+
+    #[test]
+    fn configured_five_keeps_all_ordinary_models_without_reloads() {
+        let limit = Arc::new(AtomicU32::new(1));
+        let mut sessions = ModelSessions::with_upscale_resident_limit(limit.clone());
+        let lifetime = Rc::default();
+        cache(&mut sessions, ORDINARY[0], &lifetime);
+        limit.store(5, Ordering::Relaxed);
+        for _ in 0..3 {
+            for &kind in &ORDINARY {
+                cache(&mut sessions, kind, &lifetime);
+            }
+        }
+        assert_eq!(lifetime.borrow().events.len(), 5);
+        assert_eq!(lifetime.borrow().live, 5);
+        assert_eq!(lifetime.borrow().peak, 5);
+        drop(sessions);
+        assert_eq!(lifetime.borrow().live, 0);
     }
 
     struct WorkerLease {

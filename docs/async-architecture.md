@@ -1753,12 +1753,18 @@ CPU 専用セッションはこの選択を呼ばない。
 §1.950 R4 / §1.952: `acquire_model` が通常拡大・白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
 ローカル変数へ移し、全タイル・合成・仕上げまで保持する。T51 の取得結果も要求側に保持する。
 同じセッション用 mutex の中で LRU と lease 数を管理し、新しいセッションを作る前に未使用のものを外す。
-`ModelKind → SessionGroup` の共通表で通常拡大 5 種は 3 個、白黒漫画は 2 個に分けて数える。
+`ModelKind → SessionGroup` の共通表で通常拡大 5 種は既定 3 個、白黒漫画は 2 個に分けて数える。
+通常拡大の上限は環境設定 `ai_upscale_resident_limit` (1〜5、既定 3、読み込み時に範囲内へ収める)。
+App は起動時と環境設定の受理時に `AiRuntimeInitOwner::set_upscale_resident_limit` で atomic だけを書き換える。
+同じ `Arc<AtomicU32>` を初期化 owner の lifecycle、本体の `ModelSessions`、稼働中・今後開始する TRT pool が共有する。
+初期化前・初期化中の変更も同じ値へ届き、UI は sessions ロックを取らず、そこで解放しない。次の取得・返却の解放境界で参照する。
 各組の未使用を LRU 順に上限−1 個まで drop してから作成し、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
 ノイズ除去・消しゴム・被写体マスク・深度は組に属さず、自動では外さない。
 `load_model` / `load_model_cpu` は両組をエラーで拒否する。TensorRT ビルダーも `acquire_model` で warmup の終了まで保持する。
 TensorRT worker も同じ表と上限を使い、本体とは別に数える。親の source cache hit にかかわらず Infer ごとに
 実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
+TRT の `LoadModel` は上限も送り、worker はモデルの準備前に自身の atomic へ適用する。親の source cache は最後に送った上限も保持し、
+上限が変わった後は source が同じでも次の要求で `LoadModel` を送る。通常のタイルごとの冗長な LoadModel は増やさない。
 外した際のログは `[AI] session evicted <kind> group=<group> (kept: ...)` に統一する。
 CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
 lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。

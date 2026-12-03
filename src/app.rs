@@ -23034,6 +23034,8 @@ impl App {
             .and_then(crate::ai::AiBackend::from_str)
             .unwrap_or_default();
         app.ai_runtime_init
+            .set_upscale_resident_limit(app.settings.ai_upscale_resident_limit);
+        app.ai_runtime_init
             .trt_worker_lifecycle()
             .configure_at_app_start(initial_ai_backend);
 

@@ -636,6 +636,38 @@ fn tensorrt_builder_lease_covers_warmup_and_returns_after_callback_on_error() {
     );
 }
 
+#[test]
+fn runtime_resident_limit_change_is_deferred_and_shared_with_request_release() {
+    if isolated("runtime_resident_limit_change_is_deferred_and_shared_with_request_release") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    runtime.set_upscale_resident_limit(5);
+    for &kind in ModelKind::upscale_models() {
+        drop(acquire(&runtime, &environment, kind));
+    }
+    assert!(
+        ModelKind::upscale_models()
+            .iter()
+            .all(|&kind| runtime.is_loaded(kind))
+    );
+    runtime.set_upscale_resident_limit(1);
+    assert!(
+        ModelKind::upscale_models()
+            .iter()
+            .all(|&kind| runtime.is_loaded(kind)),
+        "setter must not evict"
+    );
+    let newest = *ModelKind::upscale_models().last().unwrap();
+    let lease = acquire(&runtime, &environment, newest);
+    assert_eq!(runtime.model_lease_count_for_test(newest), 1);
+    drop(lease);
+    for &kind in ModelKind::upscale_models() {
+        assert_eq!(runtime.is_loaded(kind), kind == newest);
+    }
+}
+
 fn isolated(name: &str) -> bool {
     const CHILD_ENV: &str = "MIV_AI_MODEL_LEASE_CPU_TEST_CHILD";
     let test_name = format!("ai::upscale::model_lease_tests::{name}");
