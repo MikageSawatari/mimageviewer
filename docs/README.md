@@ -270,6 +270,7 @@
 | [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) | `tags.db`、タグ facet、メタデータ転送を含む現行タグ機能の正本 |
 | [auto-tagging-946-plan.md](auto-tagging-946-plan.md) | §1.946 AI による自動タグ付けの正本 (モデルの比較・日本語の語彙・`tags.db` の自動の印、AT1a〜AT1d の実装・レビュー記録)。フォルダ対象・進捗の後続仕様は §1.978 |
 | [auto-tag-folder-978-plan.md](auto-tag-folder-978-plan.md) | §1.978 実装済み。設計・実装とも独立レビュー ACCEPT、本体 lib 全件成功、実機確認は未実施。AI タグ付け・AI 説明文の共有集計・確認、本は表紙だけ・普通のフォルダは再帰、子の実キーへの削除範囲展開、進捗窓の再表示・閉じる・実測の残り時間。§10 が runner 引継ぎ。§1.978a と §1.979 は別作業 |
+| [auto-tag-wait-979-plan.md](auto-tag-wait-979-plan.md) | §1.979 実装済み。AI タグ付け・AI 説明文で、App がキューの持ち主のまま最大 32 件を先に worker へ送る窓 (1 件ごとに UI のフレームを待たない)。worker の 1 件ごとの処理と待ちの計測 (通常ログの timing の行)。設計・実装とも独立レビュー ACCEPT、直す前のサブ PC の計測は §2.4、直した後は依頼中 |
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
 | [video-architecture.md](video-architecture.md) | 動画サブシステムの恒久正本。D3D11VA + native presenter、channel/pacing、current module responsibility、ownership 負債を記載。行数 snapshot は監査記録へ分離 |
 | [video-secondary-monitor-flicker-investigation.md](video-secondary-monitor-flicker-investigation.md) | 5ch >>557〜567のサブモニター点滅調査。回答済み条件、表示面サイズと配置、非表示Win32 probeで確認したHUD前面化の自己通知、次版向け限定修正・診断の対策案と受け入れ条件 |
