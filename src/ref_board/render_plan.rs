@@ -1,7 +1,7 @@
 //! Native-free drawing coordinates. Window geometry remains owned by `geometry`.
 use super::{
     display_materials::MaterialStatus,
-    geometry::{Point, Rect},
+    geometry::{ImageSize, Point, Rect, transformed_bounds},
     model::{ItemView, NormRect, Rotation90},
 };
 
@@ -136,6 +136,107 @@ pub(crate) struct RenderPlan {
     pub shade: Vec<Rect>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CropOverlayInk {
+    Shade,
+    Outline,
+    Foreground,
+}
+
+/// Both the native renderer and recording tests consume this operation order.
+/// Coordinates remain in physical client pixels, before SurfacePlan scaling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CropOverlayOp {
+    Fill {
+        rect: Rect,
+        ink: CropOverlayInk,
+    },
+    Stroke {
+        rect: Rect,
+        ink: CropOverlayInk,
+        width: f64,
+    },
+}
+
+impl RenderPlan {
+    pub fn crop_overlay(&self, dpi: u32) -> Vec<CropOverlayOp> {
+        let Some(frame) = self.frame else {
+            return Vec::new();
+        };
+        let unit = f64::from(dpi.max(1)) / 96.0;
+        let mut ops = Vec::with_capacity(self.shade.len() + 18);
+        ops.extend(self.shade.iter().map(|rect| CropOverlayOp::Fill {
+            rect: *rect,
+            ink: CropOverlayInk::Shade,
+        }));
+        // Inset the stroke, not the crop bounds. Full-image and subpixel crop
+        // frames keep a visible outline without escaping the client clip.
+        let outline_width = (3.0 * unit).min(frame.width.min(frame.height) / 2.0);
+        let stroke_rect = inset(frame, outline_width / 2.0);
+        ops.push(CropOverlayOp::Stroke {
+            rect: stroke_rect,
+            ink: CropOverlayInk::Outline,
+            width: outline_width,
+        });
+        ops.push(CropOverlayOp::Stroke {
+            rect: stroke_rect,
+            ink: CropOverlayInk::Foreground,
+            width: unit.min(outline_width),
+        });
+        for handle in crop_handles(frame, dpi) {
+            ops.push(CropOverlayOp::Fill {
+                rect: handle,
+                ink: CropOverlayInk::Outline,
+            });
+            ops.push(CropOverlayOp::Fill {
+                rect: inset(handle, unit.min(handle.width / 3.0)),
+                ink: CropOverlayInk::Foreground,
+            });
+        }
+        ops
+    }
+}
+
+fn inset(rect: Rect, amount: f64) -> Rect {
+    Rect {
+        x: rect.x + amount,
+        y: rect.y + amount,
+        width: rect.width - 2.0 * amount,
+        height: rect.height - 2.0 * amount,
+    }
+}
+
+/// Clockwise from the top-left corner, alternating corners and edge midpoints.
+/// Handles stay INSIDE the crop's six-logical-pixel hit region. Centering them
+/// across the crop boundary would draw controls in the new-crop input region.
+fn crop_handles(frame: Rect, dpi: u32) -> [Rect; 8] {
+    let side = (6.0 * f64::from(dpi.max(1)) / 96.0)
+        .min(frame.width / 2.0)
+        .min(frame.height / 2.0);
+    let left = frame.x;
+    let middle_x = frame.x + (frame.width - side) / 2.0;
+    let right = frame.x + frame.width - side;
+    let top = frame.y;
+    let middle_y = frame.y + (frame.height - side) / 2.0;
+    let bottom = frame.y + frame.height - side;
+    [
+        (left, top),
+        (middle_x, top),
+        (right, top),
+        (right, middle_y),
+        (right, bottom),
+        (middle_x, bottom),
+        (left, bottom),
+        (left, middle_y),
+    ]
+    .map(|(x, y)| Rect {
+        x,
+        y,
+        width: side,
+        height: side,
+    })
+}
+
 pub(crate) fn placeholder_text(status: MaterialStatus) -> Option<&'static str> {
     match status {
         MaterialStatus::Failed => Some("画像を読めません"),
@@ -184,29 +285,26 @@ pub(crate) fn render_plan(
         dx: a.x,
         dy: a.y,
     };
-    let frame = preview.map(|crop| {
-        let corners = [
-            orient(crop.left, crop.top),
-            orient(crop.right, crop.top),
-            orient(crop.left, crop.bottom),
-            orient(crop.right, crop.bottom),
-        ];
-        let left = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-        let top = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-        let right = corners
-            .iter()
-            .map(|p| p.x)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let bottom = corners
-            .iter()
-            .map(|p| p.y)
-            .fold(f64::NEG_INFINITY, f64::max);
-        Rect {
-            x: left,
-            y: top,
-            width: right - left,
-            height: bottom - top,
-        }
+    let frame = preview.and_then(|crop| {
+        // Use the same source-axis crop geometry as the reducer. Measuring
+        // width before reflection also preserves extremely narrow crops whose
+        // two reflected corner coordinates round to the same float.
+        let unit = transformed_bounds(
+            ImageSize {
+                width: 1,
+                height: 1,
+            },
+            &ItemView {
+                crop,
+                ..view.clone()
+            },
+        )?;
+        Some(Rect {
+            x: unit.x * f64::from(width),
+            y: unit.y * f64::from(height),
+            width: unit.width * f64::from(width),
+            height: unit.height * f64::from(height),
+        })
     });
     let mut shade = Vec::new();
     if let Some(frame) = frame {
@@ -262,8 +360,292 @@ pub(crate) fn render_plan(
 mod tests {
     use super::*;
     use crate::ref_board::geometry::{
-        ImageSize, WindowGeometry, source_point, transformed_bounds, window_geometry,
+        Hit, ImageSize, WindowGeometry, hit_test, source_point, transformed_bounds, window_geometry,
     };
+
+    #[test]
+    fn crop_overlay_recording_orders_dim_frame_and_eight_outlined_handles() {
+        let plan = render_plan(
+            &ItemView::default(),
+            Some(NormRect {
+                left: 0.125,
+                top: 0.25,
+                right: 0.75,
+                bottom: 0.875,
+            }),
+            800,
+            600,
+        )
+        .unwrap();
+        let ops = plan.crop_overlay(96);
+        assert_eq!(ops.len(), 4 + 2 + 8 * 2);
+        assert_eq!(
+            &ops[..4],
+            &plan
+                .shade
+                .iter()
+                .map(|rect| CropOverlayOp::Fill {
+                    rect: *rect,
+                    ink: CropOverlayInk::Shade,
+                })
+                .collect::<Vec<_>>(),
+        );
+        let stroke = Rect {
+            x: 101.5,
+            y: 151.5,
+            width: 497.0,
+            height: 372.0,
+        };
+        assert_eq!(
+            ops[4],
+            CropOverlayOp::Stroke {
+                rect: stroke,
+                ink: CropOverlayInk::Outline,
+                width: 3.0,
+            }
+        );
+        assert_eq!(
+            ops[5],
+            CropOverlayOp::Stroke {
+                rect: stroke,
+                ink: CropOverlayInk::Foreground,
+                width: 1.0,
+            }
+        );
+        // Explicit screen positions, independent of the implementation helper.
+        for (pair, (x, y)) in ops[6..].chunks_exact(2).zip([
+            (100.0, 150.0),
+            (347.0, 150.0),
+            (594.0, 150.0),
+            (594.0, 334.5),
+            (594.0, 519.0),
+            (347.0, 519.0),
+            (100.0, 519.0),
+            (100.0, 334.5),
+        ]) {
+            assert_eq!(
+                pair[0],
+                CropOverlayOp::Fill {
+                    rect: Rect {
+                        x,
+                        y,
+                        width: 6.0,
+                        height: 6.0
+                    },
+                    ink: CropOverlayInk::Outline,
+                }
+            );
+            assert_eq!(
+                pair[1],
+                CropOverlayOp::Fill {
+                    rect: Rect {
+                        x: x + 1.0,
+                        y: y + 1.0,
+                        width: 4.0,
+                        height: 4.0
+                    },
+                    ink: CropOverlayInk::Foreground,
+                }
+            );
+        }
+        assert!(
+            render_plan(&ItemView::default(), None, 800, 600)
+                .unwrap()
+                .crop_overlay(96)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn crop_overlay_handles_follow_rotated_flipped_frame_and_dpi_hit_regions() {
+        let crop = NormRect {
+            left: 0.125,
+            top: 0.25,
+            right: 0.75,
+            bottom: 0.875,
+        };
+        let expected_edges = [
+            (true, false, true, false),
+            (false, false, true, false),
+            (false, true, true, false),
+            (false, true, false, false),
+            (false, true, false, true),
+            (false, false, false, true),
+            (true, false, false, true),
+            (true, false, false, false),
+        ];
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                let view = ItemView {
+                    rotation,
+                    flip_h,
+                    flip_v,
+                    ..ItemView::default()
+                };
+                let plan = render_plan(&view, Some(crop), 800, 600).unwrap();
+                let frame = plan.frame.unwrap();
+                for dpi in [96, 144, 192, 288] {
+                    let side = 6.0 * f64::from(dpi) / 96.0;
+                    for (handle, (left, right, top, bottom)) in
+                        crop_handles(frame, dpi).into_iter().zip(expected_edges)
+                    {
+                        assert_eq!((handle.width, handle.height), (side, side));
+                        if left {
+                            assert_eq!(handle.x, frame.x);
+                        }
+                        if right {
+                            assert_eq!(handle.x + side, frame.x + frame.width);
+                        }
+                        if top {
+                            assert_eq!(handle.y, frame.y);
+                        }
+                        if bottom {
+                            assert_eq!(handle.y + side, frame.y + frame.height);
+                        }
+                        for point in [
+                            Point {
+                                x: handle.x,
+                                y: handle.y,
+                            },
+                            Point {
+                                x: handle.x + side,
+                                y: handle.y,
+                            },
+                            Point {
+                                x: handle.x,
+                                y: handle.y + side,
+                            },
+                            Point {
+                                x: handle.x + side,
+                                y: handle.y + side,
+                            },
+                            Point {
+                                x: handle.x + side / 2.0,
+                                y: handle.y + side / 2.0,
+                            },
+                        ] {
+                            assert_eq!(
+                                hit_test(frame, point, dpi),
+                                Hit::Edge {
+                                    left,
+                                    right,
+                                    top,
+                                    bottom
+                                }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crop_overlay_bounds_and_surface_roundtrip_cover_full_thin_and_subpixel_frames() {
+        for (width, height) in [(1, 1), (1, 257), (257, 1), (257, 129), (713, 997)] {
+            for crop in [
+                NormRect::default(),
+                NormRect {
+                    left: 0.0,
+                    top: 0.0,
+                    right: 0.001,
+                    bottom: 0.001,
+                },
+                NormRect {
+                    left: 0.999,
+                    top: 0.999,
+                    right: 1.0,
+                    bottom: 1.0,
+                },
+            ] {
+                for dpi in [96, 192] {
+                    let plan =
+                        render_plan(&ItemView::default(), Some(crop), width, height).unwrap();
+                    let frame = plan.frame.unwrap();
+                    let surface = SurfacePlan::new(width, height, 64).unwrap();
+                    let draw = surface.drawing_transform(Transform {
+                        m11: 1.0,
+                        m12: 0.0,
+                        m21: 0.0,
+                        m22: 1.0,
+                        dx: 0.0,
+                        dy: 0.0,
+                    });
+                    for op in plan.crop_overlay(dpi) {
+                        let (rect, ink, stroke_width) = match op {
+                            CropOverlayOp::Fill { rect, ink } => (rect, ink, 0.0),
+                            CropOverlayOp::Stroke { rect, ink, width } => (rect, ink, width),
+                        };
+                        assert!(rect.is_valid());
+                        let half_stroke = stroke_width / 2.0;
+                        let bounds = if ink == CropOverlayInk::Shade {
+                            Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                width: f64::from(width),
+                                height: f64::from(height),
+                            }
+                        } else {
+                            frame
+                        };
+                        assert!(rect.x - half_stroke >= bounds.x - 1e-10);
+                        assert!(rect.y - half_stroke >= bounds.y - 1e-10);
+                        assert!(
+                            rect.x + rect.width + half_stroke <= bounds.x + bounds.width + 1e-10
+                        );
+                        assert!(
+                            rect.y + rect.height + half_stroke <= bounds.y + bounds.height + 1e-10
+                        );
+                        for original in [
+                            Point {
+                                x: rect.x,
+                                y: rect.y,
+                            },
+                            Point {
+                                x: rect.x + rect.width,
+                                y: rect.y + rect.height,
+                            },
+                        ] {
+                            let displayed = surface.visual_transform().map(draw.map(original));
+                            assert!((displayed.x - original.x).abs() < 1e-10);
+                            assert!((displayed.y - original.y).abs() < 1e-10);
+                        }
+                    }
+                }
+            }
+        }
+        // Reflection must not erase a valid, extremely narrow crop before
+        // planning the overlay. Geometry measures its size before reflecting.
+        let view = ItemView {
+            flip_h: true,
+            flip_v: true,
+            ..ItemView::default()
+        };
+        let plan = render_plan(
+            &view,
+            Some(NormRect {
+                left: 0.0,
+                top: 0.0,
+                right: 1e-20,
+                bottom: 1e-20,
+            }),
+            100,
+            100,
+        )
+        .unwrap();
+        assert!(plan.frame.unwrap().is_valid());
+        for op in plan.crop_overlay(96) {
+            let rect = match op {
+                CropOverlayOp::Fill { rect, .. } | CropOverlayOp::Stroke { rect, .. } => rect,
+            };
+            assert!(rect.is_valid());
+        }
+    }
 
     #[test]
     fn surface_setup_clears_integer_allocation_before_fractional_client_clip_at_atlas_offset() {

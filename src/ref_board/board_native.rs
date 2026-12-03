@@ -1,4 +1,6 @@
-use super::super::hotkey_runtime::{HotkeyRegistrar, MenuEntry, MenuLoop, menu_hotkey_input};
+use super::super::hotkey_runtime::{
+    HotkeyRegistrar, MenuAction, MenuEntry, MenuLoop, menu_hotkey_input,
+};
 use super::driver::{Driver, Platform};
 use super::*;
 use std::{
@@ -313,8 +315,16 @@ impl Platform for NativePlatform {
     ) -> Result<(), String> {
         self.notice.borrow_mut().show(text, point, work, dpi)
     }
-    fn show_menu(&self, entries: &[MenuEntry], _: &Rc<Driver>) -> Result<u32, String> {
-        NativeMenu(self.menu).show(entries)
+    fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String> {
+        let anchor = match driver.menu_owner() {
+            Some(MenuOwner::Item { point, .. }) => Some(point),
+            _ => None,
+        };
+        NativeMenu {
+            owner: self.menu,
+            anchor,
+        }
+        .show(entries)
     }
     fn end_menu(&self) {
         let _ = unsafe { EndMenu() };
@@ -326,34 +336,73 @@ impl Platform for NativePlatform {
     }
 }
 
-struct NativeMenu(HWND);
-impl MenuLoop for NativeMenu {
-    fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String> {
-        let owner = self.0;
-        let menu = Menu(unsafe { CreatePopupMenu() }.map_err(|e| e.to_string())?);
-        for entry in entries {
-            let text: Vec<u16> = entry.label.encode_utf16().chain(Some(0)).collect();
-            let flags = MF_STRING
-                | if entry.checked {
-                    MF_CHECKED
+struct NativeMenu {
+    owner: HWND,
+    anchor: Option<super::super::geometry::Point>,
+}
+
+fn create_menu(entries: &[MenuEntry]) -> Result<Menu, String> {
+    let menu =
+        Menu(unsafe { CreatePopupMenu() }.map_err(|error| format!("CreatePopupMenu: {error:?}"))?);
+    for entry in entries {
+        if matches!(&entry.action, MenuAction::Separator) {
+            unsafe { AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null()) }
+                .map_err(|error| format!("AppendMenuW separator: {error:?}"))?;
+            continue;
+        }
+        let text: Vec<u16> = entry.label.encode_utf16().chain(Some(0)).collect();
+        let flags = MF_STRING
+            | if entry.checked {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+        if let MenuAction::Submenu(children) = &entry.action {
+            let child = create_menu(children)?;
+            let flags = flags
+                | MF_POPUP
+                | if children.is_empty() {
+                    MF_GRAYED
                 } else {
-                    MF_UNCHECKED
-                }
-                | if entry.command.is_none() {
+                    MF_ENABLED
+                };
+            unsafe { AppendMenuW(menu.0, flags, child.0.0 as usize, PCWSTR(text.as_ptr())) }
+                .map_err(|error| format!("AppendMenuW submenu: {error:?}"))?;
+            // USER32 transfers submenu lifetime to the parent only on success.
+            std::mem::forget(child);
+        } else {
+            let flags = flags
+                | if entry.command().is_none() {
                     MF_GRAYED
                 } else {
                     MF_ENABLED
                 };
             unsafe { AppendMenuW(menu.0, flags, entry.id as usize, PCWSTR(text.as_ptr())) }
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| format!("AppendMenuW item: {error:?}"))?;
         }
+    }
+    Ok(menu)
+}
+
+impl MenuLoop for NativeMenu {
+    fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String> {
+        let owner = self.owner;
+        let menu = create_menu(entries)?;
         // Failure to install aborts this menu; never silently use a different
         // input path. RAII also removes the hook when unwinding a panic.
         let filter = super::MenuMessageFilter::install()?;
         let previous = unsafe { GetForegroundWindow() };
         let mut point = POINT::default();
+        if let Some(anchor) = self.anchor {
+            point = POINT {
+                x: anchor.x as i32,
+                y: anchor.y as i32,
+            };
+        } else {
+            unsafe { GetCursorPos(&mut point) }
+                .map_err(|error| format!("GetCursorPos menu: {error:?}"))?;
+        }
         unsafe {
-            let _ = GetCursorPos(&mut point);
             let _ = ShowWindow(owner, SW_SHOWNOACTIVATE);
             let _ = SetForegroundWindow(owner);
         }

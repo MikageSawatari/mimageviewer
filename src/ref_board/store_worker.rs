@@ -183,10 +183,19 @@ impl StoreWorker {
     fn start_with(
         open: impl FnOnce() -> StoreResult<Store> + Send + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_with_clipboard_write(open, spawn_clipboard_write)
+    }
+
+    /// Keep the native clipboard boundary replaceable without bypassing the actor,
+    /// its request snapshots, or the persisted-image decode and pixel transforms.
+    fn start_with_clipboard_write(
+        open: impl FnOnce() -> StoreResult<Store> + Send + 'static,
+        clipboard_write: impl FnMut(RgbaImage, u64) -> StoreResult<()> + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("ref-board-store".into())
-            .spawn(move || run(rx, open))?;
+            .spawn(move || run(rx, open, clipboard_write))?;
         Ok(Self {
             client: StoreClient(Arc::new(Mutex::new(Some(tx)))),
             thread: Some(thread),
@@ -221,12 +230,23 @@ enum Session {
 }
 
 impl Session {
+    #[cfg(test)]
     fn process(&mut self, request: Request) -> WorkerResult {
+        self.process_with_clipboard_write(request, &mut spawn_clipboard_write)
+    }
+
+    fn process_with_clipboard_write(
+        &mut self,
+        request: Request,
+        clipboard_write: &mut impl FnMut(RgbaImage, u64) -> StoreResult<()>,
+    ) -> WorkerResult {
         let mutation = request.is_mutation();
         let result = match self {
             Self::Unavailable(error) => return Err(error.clone()),
             Self::ChangesStopped(_) if mutation => return Err(WorkerError::ChangesStopped),
-            Self::Writable(store) | Self::ChangesStopped(store) => execute(store, request),
+            Self::Writable(store) | Self::ChangesStopped(store) => {
+                execute(store, request, clipboard_write)
+            }
         };
         if let Err(error) = &result {
             crate::logger::log(&format!("[RefBoard] store request failed: {error}"));
@@ -245,7 +265,11 @@ impl Session {
     }
 }
 
-fn run(rx: mpsc::Receiver<Envelope>, open: impl FnOnce() -> StoreResult<Store>) {
+fn run(
+    rx: mpsc::Receiver<Envelope>,
+    open: impl FnOnce() -> StoreResult<Store>,
+    mut clipboard_write: impl FnMut(RgbaImage, u64) -> StoreResult<()>,
+) {
     let mut session = match catch_unwind(AssertUnwindSafe(|| {
         let store = open()?;
         // Startup's one initial state read is also confined to this worker.
@@ -271,7 +295,9 @@ fn run(rx: mpsc::Receiver<Envelope>, open: impl FnOnce() -> StoreResult<Store>) 
         wake,
     } in rx
     {
-        let result = match catch_unwind(AssertUnwindSafe(|| session.process(request))) {
+        let result = match catch_unwind(AssertUnwindSafe(|| {
+            session.process_with_clipboard_write(request, &mut clipboard_write)
+        })) {
             Ok(result) => result,
             Err(_) => {
                 crate::logger::log(
@@ -292,7 +318,11 @@ fn run(rx: mpsc::Receiver<Envelope>, open: impl FnOnce() -> StoreResult<Store>) 
     }
 }
 
-fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
+fn execute(
+    store: &mut Store,
+    request: Request,
+    clipboard_write: &mut impl FnMut(RgbaImage, u64) -> StoreResult<()>,
+) -> StoreResult<Response> {
     Ok(match request {
         Request::LoadSummary => Response::Summary(store.load_summary()?),
         Request::LoadItems(ws) => Response::Items(store.load_items(ws)?),
@@ -323,7 +353,7 @@ fn execute(store: &mut Store, request: Request) -> StoreResult<Response> {
         } => {
             if let Some(image) = decode_image(store, image_hash)? {
                 let rgba = copy_pixels(image.rgba, &view)?;
-                spawn_clipboard_write(rgba, seq)?;
+                clipboard_write(rgba, seq)?;
             }
             Response::Saved
         }
@@ -919,9 +949,36 @@ mod tests {
             seq: 12,
         };
         assert!(!request.is_mutation());
-        // Missing data has no clipboard side effect, but still exercises the
-        // actual read-only session admission and fixed request snapshot.
-        assert!(matches!(session.process(request), Ok(Response::Saved)));
+        assert!(matches!(
+            session.process_with_clipboard_write(request, &mut |_, _| {
+                panic!("missing data must not invoke the clipboard writer")
+            }),
+            Ok(Response::Saved)
+        ));
+        let mut copied = None;
+        assert!(matches!(
+            session.process_with_clipboard_write(
+                Request::CopyItem {
+                    image_hash: row.image_hash,
+                    view: ItemView {
+                        rotation: Rotation90::Deg90,
+                        opacity: 0.1,
+                        ..Default::default()
+                    },
+                    seq: 13,
+                },
+                &mut |rgba, seq| {
+                    copied = Some((rgba, seq));
+                    Ok(())
+                }
+            ),
+            Ok(Response::Saved)
+        ));
+        let (rgba, seq) = copied.unwrap();
+        // The payload view wins over the stored item's default view, even
+        // after mutations have stopped. No new clipboard generation is issued.
+        assert_eq!(rgba.dimensions(), (1, 2));
+        assert_eq!(seq, 13);
         assert!(matches!(
             session.process(Request::RaiseItem(row.id)),
             Err(WorkerError::ChangesStopped)
@@ -936,68 +993,332 @@ mod tests {
     }
 
     #[test]
-    fn copy_pixels_apply_source_crop_flips_then_clockwise_rotation_without_opacity() {
-        // Source rows: 1 2 3 4 / 5 6 7 8 / 9 10 11 12.
-        let source =
-            RgbaImage::from_fn(4, 3, |x, y| image::Rgba([(y * 4 + x + 1) as u8, 0, 0, 171]));
-        let values = |image: RgbaImage| image.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>();
-        let base = ItemView {
-            crop: NormRect {
-                left: 0.25,
-                top: 0.0,
-                right: 0.75,
-                bottom: 1.0,
+    fn copy_requests_apply_fractional_source_crop_all_flips_and_rotations_without_opacity() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        // Source labels 1..=20, row-major. Every RGBA component is observable,
+        // including RGB under zero alpha and alpha values 0, 1, 128 and 255.
+        let source = RgbaImage::from_fn(5, 4, |x, y| {
+            let label = (y * 5 + x + 1) as u8;
+            image::Rgba([
+                label,
+                label * 3,
+                255 - label,
+                [0, 1, 128, 255][usize::from(label % 4)],
+            ])
+        });
+        let hash = image_codec::image_hash(5, 4, source.as_raw());
+        let (written, writes) = mpsc::channel();
+        let caller = thread::current().id();
+        let mut worker = StoreWorker::start_with_clipboard_write(
+            move || Store::open_at(&path),
+            move |rgba, seq| {
+                assert_ne!(thread::current().id(), caller);
+                written.send((rgba, seq)).unwrap();
+                Ok(())
             },
-            opacity: 0.25,
-            ..Default::default()
-        };
-        let cropped = copy_pixels(source.clone(), &base).unwrap();
-        assert_eq!(cropped.dimensions(), (2, 3));
-        assert!(cropped.pixels().all(|pixel| pixel[3] == 171));
-        assert_eq!(values(cropped), vec![2, 3, 6, 7, 10, 11]);
-        for (rotation, expected) in [
-            (Rotation90::Deg0, vec![3, 2, 7, 6, 11, 10]),
-            (Rotation90::Deg90, vec![11, 7, 3, 10, 6, 2]),
-            (Rotation90::Deg180, vec![10, 11, 6, 7, 2, 3]),
-            (Rotation90::Deg270, vec![2, 6, 10, 3, 7, 11]),
-        ] {
-            assert_eq!(
-                values(
-                    copy_pixels(
-                        source.clone(),
-                        &ItemView {
-                            flip_h: true,
-                            rotation,
-                            ..base.clone()
-                        }
-                    )
-                    .unwrap()
-                ),
-                expected
-            );
-        }
-        assert_eq!(
-            values(
-                copy_pixels(
-                    source.clone(),
-                    &ItemView {
-                        flip_v: true,
-                        ..base.clone()
-                    }
-                )
-                .unwrap()
+        )
+        .unwrap();
+        let client = worker.client();
+        let ws = created(receive(submit(
+            &client,
+            Request::CreateWorkspace("copy".into()),
+        )));
+        assert!(matches!(
+            receive(submit(
+                &client,
+                Request::AddItem {
+                    workspace: ws,
+                    image: source.clone(),
+                    source_label: "copy".into(),
+                    item: NewItem::default(),
+                    budget_bytes: 80,
+                }
+            )),
+            Ok(Response::Added(AddItemResult::Added(_)))
+        ));
+        // The fractional source rectangle covers exactly 7 8 9 / 12 13 14.
+        // Expected labels are explicit so the oracle uses no production
+        // crop/flip/rotation helpers or coordinate-transform formula.
+        let cases = [
+            (
+                false,
+                false,
+                Rotation90::Deg0,
+                (3, 2),
+                [7, 8, 9, 12, 13, 14],
             ),
-            vec![10, 11, 6, 7, 2, 3]
-        );
-        let tiny = ItemView {
-            crop: NormRect {
-                left: 0.26,
-                top: 0.34,
-                right: 0.27,
-                bottom: 0.35,
-            },
-            ..base
+            (
+                false,
+                false,
+                Rotation90::Deg90,
+                (2, 3),
+                [12, 7, 13, 8, 14, 9],
+            ),
+            (
+                false,
+                false,
+                Rotation90::Deg180,
+                (3, 2),
+                [14, 13, 12, 9, 8, 7],
+            ),
+            (
+                false,
+                false,
+                Rotation90::Deg270,
+                (2, 3),
+                [9, 14, 8, 13, 7, 12],
+            ),
+            (true, false, Rotation90::Deg0, (3, 2), [9, 8, 7, 14, 13, 12]),
+            (
+                true,
+                false,
+                Rotation90::Deg90,
+                (2, 3),
+                [14, 9, 13, 8, 12, 7],
+            ),
+            (
+                true,
+                false,
+                Rotation90::Deg180,
+                (3, 2),
+                [12, 13, 14, 7, 8, 9],
+            ),
+            (
+                true,
+                false,
+                Rotation90::Deg270,
+                (2, 3),
+                [7, 12, 8, 13, 9, 14],
+            ),
+            (false, true, Rotation90::Deg0, (3, 2), [12, 13, 14, 7, 8, 9]),
+            (
+                false,
+                true,
+                Rotation90::Deg90,
+                (2, 3),
+                [7, 12, 8, 13, 9, 14],
+            ),
+            (
+                false,
+                true,
+                Rotation90::Deg180,
+                (3, 2),
+                [9, 8, 7, 14, 13, 12],
+            ),
+            (
+                false,
+                true,
+                Rotation90::Deg270,
+                (2, 3),
+                [14, 9, 13, 8, 12, 7],
+            ),
+            (true, true, Rotation90::Deg0, (3, 2), [14, 13, 12, 9, 8, 7]),
+            (true, true, Rotation90::Deg90, (2, 3), [9, 14, 8, 13, 7, 12]),
+            (
+                true,
+                true,
+                Rotation90::Deg180,
+                (3, 2),
+                [7, 8, 9, 12, 13, 14],
+            ),
+            (
+                true,
+                true,
+                Rotation90::Deg270,
+                (2, 3),
+                [12, 7, 13, 8, 14, 9],
+            ),
+        ];
+        let mut seq = 730;
+        for (flip_h, flip_v, rotation, dimensions, labels) in cases {
+            let expected = labels.map(|label| {
+                let index = label - 1;
+                *source.get_pixel(index % 5, index / 5)
+            });
+            for opacity in [0.1, 0.25, 0.75, 1.0] {
+                seq += 1;
+                let view = ItemView {
+                    crop: NormRect {
+                        left: 0.21,
+                        top: 0.26,
+                        right: 0.79,
+                        bottom: 0.74,
+                    },
+                    flip_h,
+                    flip_v,
+                    rotation,
+                    opacity,
+                };
+                assert!(matches!(
+                    receive(submit(
+                        &client,
+                        Request::CopyItem {
+                            image_hash: hash,
+                            view: view.clone(),
+                            seq
+                        }
+                    )),
+                    Ok(Response::Saved)
+                ));
+                let (rgba, received_seq) = writes.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(received_seq, seq);
+                assert_eq!(rgba.dimensions(), dimensions, "{view:?}");
+                assert_eq!(
+                    rgba.pixels().copied().collect::<Vec<_>>(),
+                    expected,
+                    "{view:?}"
+                );
+            }
+        }
+        worker.shutdown_and_join();
+        assert!(writes.try_recv().is_err());
+    }
+
+    #[test]
+    fn copy_pixels_include_fractional_edges_and_preserve_subpixel_crops() {
+        let source = RgbaImage::from_fn(4, 3, |x, y| {
+            image::Rgba([(y * 4 + x + 1) as u8, 12, 34, 128])
+        });
+        for (crop, dimensions, labels) in [
+            (
+                NormRect::default(),
+                (4, 3),
+                vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            ),
+            (
+                NormRect {
+                    left: 0.25,
+                    top: 0.0,
+                    right: 0.75,
+                    bottom: 1.0,
+                },
+                (2, 3),
+                vec![2, 3, 6, 7, 10, 11],
+            ),
+            (
+                NormRect {
+                    left: 0.26,
+                    top: 0.34,
+                    right: 0.27,
+                    bottom: 0.35,
+                },
+                (1, 1),
+                vec![6],
+            ),
+            // An arbitrarily narrow crop crossing a pixel boundary needs both pixels.
+            (
+                NormRect {
+                    left: 0.499,
+                    top: 0.34,
+                    right: 0.501,
+                    bottom: 0.35,
+                },
+                (2, 1),
+                vec![6, 7],
+            ),
+            (
+                NormRect {
+                    left: 0.99,
+                    top: 0.99,
+                    right: 1.0,
+                    bottom: 1.0,
+                },
+                (1, 1),
+                vec![12],
+            ),
+        ] {
+            let rgba = copy_pixels(
+                source.clone(),
+                &ItemView {
+                    crop,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(rgba.dimensions(), dimensions, "{crop:?}");
+            assert_eq!(
+                rgba.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>(),
+                labels,
+                "{crop:?}"
+            );
+            assert!(rgba.pixels().all(|pixel| pixel[3] == 128));
+        }
+    }
+
+    #[test]
+    fn copy_request_invalid_geometry_and_corrupt_image_never_reach_clipboard_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let mut store = Store::open_at(&path).unwrap();
+        let ws = store.create_workspace("copy".into()).unwrap().id;
+        let AddItemResult::Added(row) = store
+            .add_rgba_item(
+                ws,
+                RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 128])),
+                "copy".into(),
+                &NewItem::default(),
+                8,
+            )
+            .unwrap()
+        else {
+            panic!()
         };
-        assert_eq!(values(copy_pixels(source, &tiny).unwrap()), vec![6]);
+        let mut session = Session::Writable(store);
+        let mut unexpected_write = |_, _| panic!("invalid copy must not reach native clipboard");
+        for crop in [
+            NormRect {
+                left: f64::NAN,
+                ..Default::default()
+            },
+            NormRect {
+                left: -0.01,
+                ..Default::default()
+            },
+            NormRect {
+                right: 1.01,
+                ..Default::default()
+            },
+            NormRect {
+                right: 0.0,
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                session.process_with_clipboard_write(
+                    Request::CopyItem {
+                        image_hash: row.image_hash,
+                        view: ItemView {
+                            crop,
+                            ..Default::default()
+                        },
+                        seq: 42,
+                    },
+                    &mut unexpected_write,
+                ),
+                Err(WorkerError::Store(StoreError::InvalidData(_)))
+            ));
+        }
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE images SET webp=x'0001' WHERE hash=?1",
+            [row.image_hash.to_string()],
+        )
+        .unwrap();
+        assert!(matches!(
+            session.process_with_clipboard_write(
+                Request::CopyItem {
+                    image_hash: row.image_hash,
+                    view: ItemView::default(),
+                    seq: 43,
+                },
+                &mut unexpected_write,
+            ),
+            Err(WorkerError::Store(StoreError::Image(_)))
+        ));
+        assert!(matches!(
+            session.process(Request::CreateWorkspace("still writable".into())),
+            Ok(Response::Workspace(_))
+        ));
     }
 }

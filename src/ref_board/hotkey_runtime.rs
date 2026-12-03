@@ -105,7 +105,54 @@ pub(super) struct MenuEntry {
     pub id: u32,
     pub label: String,
     pub checked: bool,
-    pub command: Option<Command>,
+    pub action: MenuAction,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum MenuAction {
+    Command(Command),
+    Disabled,
+    Submenu(Vec<MenuEntry>),
+    Separator,
+}
+
+impl MenuEntry {
+    pub fn leaf(
+        id: u32,
+        label: impl Into<String>,
+        checked: bool,
+        command: Option<Command>,
+    ) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            checked,
+            action: command.map_or(MenuAction::Disabled, MenuAction::Command),
+        }
+    }
+    pub fn submenu(label: impl Into<String>, entries: Vec<MenuEntry>) -> Self {
+        Self {
+            id: 0,
+            label: label.into(),
+            checked: false,
+            action: MenuAction::Submenu(entries),
+        }
+    }
+    pub fn separator() -> Self {
+        Self {
+            id: 0,
+            label: String::new(),
+            checked: false,
+            action: MenuAction::Separator,
+        }
+    }
+    pub fn command(&self) -> Option<&Command> {
+        if let MenuAction::Command(command) = &self.action {
+            Some(command)
+        } else {
+            None
+        }
+    }
 }
 
 pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
@@ -127,14 +174,14 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
                     snapshot.offscreen_item_count
                 ),
                 checked: false,
-                command: Some(Command::RecallOffscreen),
+                action: MenuAction::Command(Command::RecallOffscreen),
             });
         }
         entries.push(MenuEntry {
             id: 4,
             label: "すべての付箋をこの画面に集める (&A)".into(),
             checked: false,
-            command: Some(Command::GatherAll),
+            action: MenuAction::Command(Command::GatherAll),
         });
     }
     entries.extend([
@@ -147,7 +194,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
             }
             .into(),
             checked: false,
-            command: Some(Command::ToggleDisplay),
+            action: MenuAction::Command(Command::ToggleDisplay),
         },
         MenuEntry {
             id: 2,
@@ -158,7 +205,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
             }
             .into(),
             checked: false,
-            command: Some(Command::ToggleMode),
+            action: MenuAction::Command(Command::ToggleMode),
         },
     ]);
     if snapshot.workspaces.is_empty() {
@@ -166,7 +213,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
             id: 5,
             label: "ボードがありません".into(),
             checked: false,
-            command: None,
+            action: MenuAction::Disabled,
         });
     } else {
         for (index, ws) in snapshot.workspaces.iter().enumerate() {
@@ -179,7 +226,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
                     name
                 },
                 checked: snapshot.display.and_then(|display| display.selected()) == Some(ws.id),
-                command: Some(Command::Switch(ws.id)),
+                action: MenuAction::Command(Command::Switch(ws.id)),
             });
         }
     }
@@ -187,10 +234,11 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
 }
 
 pub(super) fn menu_command(entries: &[MenuEntry], id: u32) -> Option<Command> {
-    entries
-        .iter()
-        .find(|entry| entry.id == id)
-        .and_then(|entry| entry.command.clone())
+    entries.iter().find_map(|entry| match &entry.action {
+        MenuAction::Command(command) if entry.id == id => Some(command.clone()),
+        MenuAction::Submenu(children) => menu_command(children, id),
+        _ => None,
+    })
 }
 
 pub(super) trait MenuLoop {

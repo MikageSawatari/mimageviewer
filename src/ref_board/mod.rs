@@ -15,6 +15,7 @@ pub(crate) mod hotkey;
 pub(crate) mod hotkey_preferences;
 mod hotkey_runtime;
 pub(crate) mod image_codec;
+pub(crate) mod item_input;
 #[cfg(windows)]
 mod item_render;
 pub(crate) mod item_window;

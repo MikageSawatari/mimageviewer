@@ -25,7 +25,8 @@ use super::{
     geometry::{Point, Rect},
     model::{ImageHash, ItemView, NormRect},
     render_plan::{
-        RenderPlan, SurfacePlan, SurfaceSetupOp, Transform, placeholder_text, render_plan,
+        CropOverlayInk, CropOverlayOp, RenderPlan, SurfacePlan, SurfaceSetupOp, Transform,
+        placeholder_text, render_plan,
     },
     store_worker::DecodedImage,
 };
@@ -37,6 +38,7 @@ pub(crate) struct RenderScene<'a> {
     pub status: MaterialStatus,
     pub width: u32,
     pub height: u32,
+    pub dpi: u32,
 }
 
 /// Each item owns only its presentation target, not a duplicate image bitmap.
@@ -57,6 +59,7 @@ pub(crate) struct Device {
     composition: IDCompositionDevice,
     text: IDWriteTextFormat,
     foreground: ID2D1SolidColorBrush,
+    outline: ID2D1SolidColorBrush,
     shade: ID2D1SolidColorBrush,
     bitmaps: HashMap<ImageHash, ID2D1Bitmap1>,
 }
@@ -127,6 +130,15 @@ impl Device {
                 },
                 None,
             )?;
+            let outline = context.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                None,
+            )?;
             Ok(Self {
                 _d3d: d3d,
                 _d2d: d2d,
@@ -134,6 +146,7 @@ impl Device {
                 composition,
                 text,
                 foreground,
+                outline,
                 shade,
                 bitmaps: HashMap::new(),
             })
@@ -253,6 +266,7 @@ impl Device {
                     scene.status,
                     scene.width,
                     scene.height,
+                    scene.dpi,
                     surface_plan,
                     offset,
                 );
@@ -282,6 +296,7 @@ impl Device {
         status: MaterialStatus,
         width: u32,
         height: u32,
+        dpi: u32,
         surface_plan: SurfacePlan,
         offset: POINT,
     ) {
@@ -380,20 +395,24 @@ impl Device {
                     );
                 }
             }
-            for rect in &plan.shade {
-                self.context.FillRectangle(&native_rect(*rect), &self.shade);
-            }
-            if let Some(frame) = plan.frame {
-                // Inset by half a pixel so full-image frames remain visible at
-                // the client edges rather than being clipped away entirely.
-                let mut frame = native_rect(frame);
-                frame.left += 0.5;
-                frame.top += 0.5;
-                frame.right -= 0.5;
-                frame.bottom -= 0.5;
-                if frame.right >= frame.left && frame.bottom >= frame.top {
-                    self.context
-                        .DrawRectangle(&frame, &self.foreground, 1.0, None);
+            for op in plan.crop_overlay(dpi) {
+                let brush = |ink| match ink {
+                    CropOverlayInk::Shade => &self.shade,
+                    CropOverlayInk::Outline => &self.outline,
+                    CropOverlayInk::Foreground => &self.foreground,
+                };
+                match op {
+                    CropOverlayOp::Fill { rect, ink } => {
+                        self.context.FillRectangle(&native_rect(rect), brush(ink));
+                    }
+                    CropOverlayOp::Stroke { rect, ink, width } => {
+                        self.context.DrawRectangle(
+                            &native_rect(rect),
+                            brush(ink),
+                            width as f32,
+                            None,
+                        );
+                    }
                 }
             }
             self.context.PopAxisAlignedClip();

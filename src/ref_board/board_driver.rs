@@ -105,6 +105,16 @@ impl Driver {
             .hwnd
             .load(std::sync::atomic::Ordering::Acquire)
     }
+    pub fn menu_owner(&self) -> Option<MenuOwner> {
+        self.engine
+            .borrow()
+            .state
+            .as_ref()
+            .and_then(|state| match state.modal() {
+                ModalState::Open { owner, .. } | ModalState::Closing { owner, .. } => Some(*owner),
+                ModalState::None => None,
+            })
+    }
     pub fn display_changed(self: &Rc<Self>) {
         self.service.enqueue(Input::RefreshWindows { notify: true });
         self.drive();
@@ -649,7 +659,20 @@ impl Driver {
     fn open_menu(self: &Rc<Self>, owner: MenuOwner) {
         self.refresh_windows(false);
         let snapshot = { self.engine.borrow().snapshot.clone() };
-        let entries = menu_entries(&snapshot);
+        let entries = match owner {
+            MenuOwner::Hotkey => menu_entries(&snapshot),
+            MenuOwner::Item { item, .. } => self
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .map(|state| state.item_menu_entries(item, &snapshot.workspaces))
+                .unwrap_or_default(),
+        };
+        if entries.is_empty() {
+            self.accept(Input::Event(Event::MenuClosed(owner)));
+            return;
+        }
         let result = DriverMenu(self).show(&entries);
         // Pumped input and channel replies precede the menu's selection, even
         // if the last wake was still queued when the native loop returned.

@@ -1516,6 +1516,72 @@ cargo nextest run -p mimageviewer --lib -E 'test(/surface_setup_clears_integer_a
 Cargo feature 追加はない。実機での端の描画・クリック透過は引き続き未確認。
 `cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
 
+### 14.7 P2b-2 動かせる状態の入力・切り抜き・項目メニュー (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+設計担当から P2b-1 最終 `88e7a6b51` の独立レビュー第3回 ACCEPT と関連 564 件成功を受領した。
+以下はその上の P2b-2 差分であり、修正後のビルド・テスト・独立レビュー・実機確認は未実施。
+P2b-3 の Ctrl+V / drop target / clipboard 読み取りは接続していない。
+
+#### 契約の追加 (設計担当の追加決定)
+
+当初、項目メニューの「切り抜きを戻す」と不透明度指定に対応する意図が無く、SetView にメニュー生成時の
+view を載せると遅延した回転などを上書きするため停止・報告した。設計担当の追加指示を受け、次を reducer に追加した。
+
+- `Command::ResetCrop(item)`・`SetOpacity { item, opacity }`: 採用時の最新 ShownItem.view から対象の値だけを変え、
+  既存 SetView と同じ can_edit / ChangesStopped の境界で ApplyView / SaveView を出す。
+  ResetCrop の寸法変更は window_geometry に従う SetWindow を出し、左上・倍率を保つ。配置列は保存しない。
+- 全項目を採用時の意図にする指示に合わせ、`ToggleItemTopmost(item)` も追加した。
+  最新の表示項目が属する現在のボードとその topmost から切り替える。メニューに反転済み bool を保持しない。
+  回転/反転は Key の意図、複製/コピー/外すは既存の意図、見るだけ/隠すは明示 SetMode(ViewOnly) / Hide、
+  ボードの選択は Switch(id)。チェック状態・無効表示だけをメニュー生成時に求め、view/倍率/反転後の値を予約しない。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| 新設 `src/ref_board/item_input.rs`・`mod.rs` | `InputState::commands(Message)` の純粋なメッセージ→意図変換。signed 座標、固定 VK、Ctrl 有無別のホイール端数を HWND ごとに保持。左押下は Raise → PointerDown |
+| `src/ref_board/item_host.rs` | CS_DBLCLKS、client→screen 座標、マウス/キー/右クリックの配送、cursor_for → 標準カーソル。callback 用値は dispatch 前にコピーし、閉窓後の WindowData に触れない。capture token 経路を維持 |
+| `src/ref_board/board_state.rs`・新設 `board_item_menu.rs` | 上記の追加意図、純粋な `BoardState::item_menu_entries`。不透明度とボード一覧は submenu、編集中/見るだけ/変更停止の表示条件と各選択の対応 |
+| `src/ref_board/hotkey_runtime.rs` | `MenuAction` が Command / Disabled / Submenu / Separator を分ける。menu_command は選択可能な leaf を再帰的に検索。ホットキーメニューの既存 id は維持 |
+| `src/ref_board/board_driver.rs`・`board_native.rs` | MenuOwner に応じて一覧と位置を選び、同じ DriverMenu → NativeMenu → TrackPopupMenu + MenuMessageFilter を使う。Driver::menu_owner は値の写しだけを返し、engine/host の借用を modal loop へ持ち込まない。submenu の寿命は成功時だけ親 HMENU へ移譲 |
+| `src/ref_board/render_plan.rs`・`item_render.rs` | `RenderPlan::crop_overlay(dpi)` → CropOverlayOp を実描画と記録テストで共用。暗幕・二色の枠・辺/角8つのつまみ。6 logical px の hit 領域の内側へ描き、小範囲では縮小。RenderScene.dpi は GetDpiForWindow から渡す |
+| `src/ref_board/store_worker.rs` | 既存 CopyItem の decode→source crop→source 軸の反転→時計回り回転→予約 seq の writer を継続使用。private な clipboard sink 注入で同じ actor を検査。opacity は画素へ適用しない |
+| `board_state_tests.rs`・`board_contract_tests.rs`・各層内 tests | 新意図の採用時 merge/gate/配置不変、項目メニューの再入と deferred rotation 後の ResetCrop/SetOpacity、最新 topmost/copy、入力変換、描画操作列、実 worker の画素と seq |
+| `docs/keymap-spec.md` | 「固定入力 / KeyAction 対象外の整理」に付箋内の固定入力と専用 HWND / Gesture 所有の理由を追記 |
+
+コピーの OS 書き込みは既存の共有 helper を再利用し、予約 seq を新しく取り直さない。
+worker の画素テストは crop/全回転×全反転/4 opacity の64要求を RGBA 全成分で比較し、writer の受領 seq も確認する。
+最終 OS 形式は従来の24-bit CF_DIB のままなので、ここでの alpha の検査は writer に渡す RGBA に対するもの。
+枠の位置は geometry::transformed_bounds の正規化結果を共有し、反射時の極小 crop の寸法を失わないようにした。
+描画面の上限制御・整数の確保全域の先行 Clear・visual の逆拡大は §14.6 のままである。
+
+設計担当の実行用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_input::tests::/) | test(/ref_board::board_state::item_menu::tests::/) | test(/reset_crop_and_set_opacity/) | test(/item_menu_/) | test(/crop_overlay_/) | test(/ref_board::store_worker::tests::copy_/) | test(/display_and_copy_are_read_only_when_changes_have_stopped/)'
+```
+
+関連全体は引き続き `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/)`。
+本番 driver の項目メニューテストは実窓・native clipboard を使わず、MenuLoop / ScreenSource / recording host を差し替える。
+既存の両 menu owner 再入テストは、項目側の「隠す」を明示 Hide とするため、先行 Hide 後にも隠れたままであることへ更新した。
+
+P2b-3 への申し送り:
+
+1. item_input は VK_V を配送しない。Ctrl+V を接続する際は既存 Key(V) → CollectClipboard(origin) の継続へ渡し、
+   native 側で受付や宛先を判断しない。clipboard の読み取り・OLE drop は本段に追加していない。
+2. WindowData の Weak<Driver> / capture token と、effect result の先行処理を維持する。追加のメニュー loop を作らない。
+3. コピーは固定した hash/view/seq を worker へ送る既存経路を使い、貼り付けの追加で新しいコピー世代を発行しない。
+
+実機だけで確認する項目 (未実施):
+
+- 左押下の前面化と確定 z、透明部分の入力、辺/角の標準カーソル、ドラッグ・capture 喪失と混在 DPI の同期通知/最終配置。
+- ホイール/高解像度ホイール・Ctrl 不透明度、中クリック、固定キー、見るだけへの往復、Ctrl+V がまだ動作しないこと。
+- 切り抜きの暗幕・枠・つまみの視認性と hit の対応、Enter/ダブルクリック/Esc、作業領域への一時縮小、DPI 取消、surface 上限超過時の描画。
+- 項目メニューの表示位置・submenu・disabled/checked、ホットキーで EndMenu、Esc/外側クリック/Alt+Tab 後の前面復帰と背後へのクリック。
+- コピーの実 clipboard 書き込みと他アプリでの貼り付け、メイン側の新しいコピーとの競合 (新しい予約が勝つこと)。
+
+Cargo feature の追加はない。`cargo fmt` は成功。利用可能な Python で `python scripts/check_ui_glyphs.py` を実行し、
+`ok: no dangerous glyphs found in UI strings.` (exit 0) を確認した。
+ビルド・テスト・製品起動・検証バイナリ作成・PNG 作成・コミット・htdocs の編集は行っていない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

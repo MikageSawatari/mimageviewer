@@ -3,7 +3,8 @@
 use super::*;
 use crate::ref_board::{
     display_materials::MaterialStatus,
-    geometry::{ItemWindowGeometry, Rect, WindowGeometry},
+    geometry::{ItemWindowGeometry, Point, Rect, WindowGeometry},
+    item_input::{self, InputState, Message},
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
     item_window::{WindowModel, WindowOp, WindowStyle},
     store_worker::DecodedImage,
@@ -13,8 +14,13 @@ use std::{cell::Cell, collections::HashMap, rc::Weak};
 use windows::{
     Win32::{
         Foundation::{COLORREF, E_UNEXPECTED, RECT, SetLastError, WIN32_ERROR},
-        Graphics::Gdi::ValidateRect,
-        UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
+        Graphics::Gdi::{ClientToScreen, ValidateRect},
+        UI::{
+            HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::{
+                GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_SHIFT,
+            },
+        },
     },
     core::{Error, Result as WinResult},
 };
@@ -23,6 +29,7 @@ struct WindowData {
     item: ItemId,
     driver: Weak<Driver>,
     capture: Cell<Option<CaptureToken>>,
+    input: Cell<InputState>,
 }
 struct ItemWindow {
     hwnd: HWND,
@@ -101,6 +108,10 @@ impl NativeItemHost {
             status: self.model.status(current.shown.image_hash),
             width: native.applied.rect.width as u32,
             height: native.applied.rect.height as u32,
+            dpi: match unsafe { GetDpiForWindow(native.window.hwnd) } {
+                0 => 96,
+                dpi => dpi,
+            },
         };
         device.draw(&mut native.surface, scene)
     }
@@ -122,6 +133,7 @@ impl NativeItemHost {
                     item,
                     driver: Rc::downgrade(driver),
                     capture: Cell::new(None),
+                    input: Cell::new(InputState::default()),
                 });
                 let hwnd = unsafe {
                     CreateWindowExW(
@@ -365,6 +377,7 @@ fn register_item_class() -> WinResult<()> {
         .get_or_init(|| unsafe {
             let module = GetModuleHandleW(None)?;
             let class = WNDCLASSW {
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(item_proc),
                 hInstance: module.into(),
                 lpszClassName: w!("mImageViewer.RefBoard.Item"),
@@ -395,6 +408,67 @@ unsafe extern "system" fn item_proc(
             }
         }
         let data = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData).as_ref();
+        if let Some(data) = data
+            && matches!(
+                message,
+                WM_LBUTTONDOWN
+                    | WM_LBUTTONDBLCLK
+                    | WM_MBUTTONDOWN
+                    | WM_MOUSEMOVE
+                    | WM_LBUTTONUP
+                    | WM_RBUTTONUP
+                    | WM_MOUSEWHEEL
+                    | WM_KEYDOWN
+            )
+        {
+            // Copy every callback-owned value before dispatch: the reducer may
+            // close this HWND while executing a command. No WindowData/host
+            // borrow is used after the first dispatch.
+            let item = data.item;
+            let driver = data.driver.upgrade();
+            let point = if message == WM_KEYDOWN {
+                Ok(Point { x: 0.0, y: 0.0 })
+            } else {
+                message_point(hwnd, message, lparam)
+            };
+            let point = match point {
+                Ok(point) => point,
+                Err(error) => {
+                    log::error!("[RefBoard] ClientToScreen: {error:?}");
+                    if let Some(driver) = driver {
+                        driver.report_placement_failure(&format!("ClientToScreen: {error:?}"));
+                    }
+                    return LRESULT(0);
+                }
+            };
+            let modifiers = if message == WM_KEYDOWN {
+                Modifiers {
+                    ctrl: GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                    shift: GetKeyState(i32::from(VK_SHIFT.0)) < 0,
+                }
+            } else {
+                item_input::mouse_modifiers(wparam.0)
+            };
+            let mut input = data.input.get();
+            let commands = input.commands(
+                item,
+                Message {
+                    id: message,
+                    wparam: wparam.0,
+                    point,
+                    modifiers,
+                },
+            );
+            data.input.set(input);
+            if let Some(commands) = commands {
+                if let Some(driver) = driver {
+                    for command in commands {
+                        driver.dispatch_event(Event::Command(command));
+                    }
+                }
+                return LRESULT(0);
+            }
+        }
         match message {
             WM_DPICHANGED => {
                 if let Some(data) = data
@@ -432,7 +506,36 @@ unsafe extern "system" fn item_proc(
                 LRESULT(0)
             }
             WM_SETCURSOR => {
-                match LoadCursorW(None, IDC_ARROW) {
+                let mut point = POINT::default();
+                let kind = if let Some(data) = data
+                    && let Some(driver) = data.driver.upgrade()
+                {
+                    match GetCursorPos(&mut point) {
+                        Ok(()) => driver.cursor_for(
+                            data.item,
+                            Point {
+                                x: f64::from(point.x),
+                                y: f64::from(point.y),
+                            },
+                        ),
+                        Err(error) => {
+                            log::error!("[RefBoard] GetCursorPos: {error:?}");
+                            CursorKind::Arrow
+                        }
+                    }
+                } else {
+                    CursorKind::Arrow
+                };
+                let resource = match kind {
+                    CursorKind::Arrow => IDC_ARROW,
+                    CursorKind::Move => IDC_SIZEALL,
+                    CursorKind::Horizontal => IDC_SIZEWE,
+                    CursorKind::Vertical => IDC_SIZENS,
+                    CursorKind::DiagonalDown => IDC_SIZENWSE,
+                    CursorKind::DiagonalUp => IDC_SIZENESW,
+                    CursorKind::Cross => IDC_CROSS,
+                };
+                match LoadCursorW(None, resource) {
                     Ok(cursor) => {
                         SetCursor(Some(cursor));
                     }
@@ -463,4 +566,20 @@ unsafe extern "system" fn item_proc(
             LRESULT(0)
         }
     }
+}
+
+/// Mouse messages except WM_MOUSEWHEEL carry signed client coordinates. Wheel
+/// messages already carry screen coordinates (including negative monitors).
+fn message_point(hwnd: HWND, message: u32, lparam: LPARAM) -> WinResult<Point> {
+    let (x, y) = item_input::signed_coordinates(lparam.0);
+    let mut point = POINT { x, y };
+    if item_input::client_coordinates(message)
+        && !unsafe { ClientToScreen(hwnd, &mut point) }.as_bool()
+    {
+        return Err(Error::from_win32());
+    }
+    Ok(Point {
+        x: f64::from(point.x),
+        y: f64::from(point.y),
+    })
 }

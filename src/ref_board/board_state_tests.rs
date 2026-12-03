@@ -6,6 +6,211 @@ const C: WorkspaceId = WorkspaceId(3);
 const ITEM: ItemId = ItemId(10);
 
 #[test]
+fn reset_crop_and_set_opacity_merge_latest_view_and_do_not_save_placement() {
+    let view = ItemView {
+        crop: NormRect {
+            left: 0.25,
+            top: 0.25,
+            right: 0.75,
+            bottom: 1.0,
+        },
+        rotation: super::super::model::Rotation90::Deg90,
+        flip_h: true,
+        flip_v: true,
+        opacity: 0.8,
+    };
+    let state = cmd(
+        ready(),
+        Command::SetView {
+            item: ITEM,
+            view: view.clone(),
+        },
+    )
+    .state;
+    let before = state.shown_items()[0].clone();
+    let reset = cmd(state, Command::ResetCrop(ITEM));
+    let expected = ItemView {
+        crop: NormRect::default(),
+        ..view
+    };
+    let shown = &reset.state.shown_items()[0];
+    assert_eq!(shown.view, expected);
+    assert_eq!(shown.placement, before.placement);
+    assert_eq!(
+        (shown.window.rect.x, shown.window.rect.y, shown.window.scale),
+        (
+            before.window.rect.x,
+            before.window.rect.y,
+            before.window.scale
+        )
+    );
+    assert_eq!(
+        reset.effects,
+        [
+            Effect::SetWindow {
+                item: ITEM,
+                window: shown.window
+            },
+            Effect::ApplyView {
+                item: ITEM,
+                view: expected.clone()
+            },
+            Effect::SaveView {
+                item: ITEM,
+                view: expected.clone()
+            },
+        ]
+    );
+    let opacity = cmd(
+        reset.state,
+        Command::SetOpacity {
+            item: ITEM,
+            opacity: 0.25,
+        },
+    );
+    let expected = ItemView {
+        opacity: 0.25,
+        ..expected
+    };
+    assert_eq!(opacity.state.shown_items()[0].view, expected);
+    assert_eq!(opacity.state.shown_items()[0].placement, before.placement);
+    assert_eq!(
+        opacity.effects,
+        [
+            Effect::ApplyView {
+                item: ITEM,
+                view: expected.clone()
+            },
+            Effect::SaveView {
+                item: ITEM,
+                view: expected
+            }
+        ]
+    );
+    for value in [f32::NAN, f32::INFINITY, 0.0, 0.09, 1.1] {
+        let invalid = cmd(
+            opacity.state.clone(),
+            Command::SetOpacity {
+                item: ITEM,
+                opacity: value,
+            },
+        );
+        assert_eq!(invalid.state, opacity.state);
+        assert!(invalid.effects.is_empty());
+    }
+}
+
+#[test]
+fn item_menu_view_intents_share_view_only_crop_gesture_and_change_stop_gates() {
+    for state in [
+        cmd(ready(), Command::SetMode(OperationMode::ViewOnly)).state,
+        cropping(),
+        cmd(ready(), Command::BeginMove(drag())).state,
+        cmd(ready(), Command::BeginResize(drag())).state,
+        ready().reduce_checked(Event::ChangesStopped).state,
+    ] {
+        for command in [
+            Command::ResetCrop(ITEM),
+            Command::SetOpacity {
+                item: ITEM,
+                opacity: 0.5,
+            },
+            Command::ToggleItemTopmost(ITEM),
+        ] {
+            let transition = cmd(state.clone(), command);
+            assert_eq!(transition.state, state);
+            assert!(
+                transition.effects.is_empty()
+                    || transition.effects == [Effect::Notify(Notification::ChangesStopped)]
+            );
+        }
+    }
+    for command in [
+        Command::ResetCrop(ItemId(999)),
+        Command::SetOpacity {
+            item: ItemId(999),
+            opacity: 0.5,
+        },
+        Command::ToggleItemTopmost(ItemId(999)),
+    ] {
+        assert!(cmd(ready(), command).effects.is_empty());
+    }
+}
+
+#[test]
+fn item_menu_view_intents_merge_after_deferred_rotation_at_adoption() {
+    for reset in [false, true] {
+        let view = ItemView {
+            crop: NormRect {
+                left: 0.25,
+                ..NormRect::default()
+            },
+            flip_v: true,
+            ..ItemView::default()
+        };
+        let state = cmd(
+            ready(),
+            Command::SetView {
+                item: ITEM,
+                view: view.clone(),
+            },
+        )
+        .state;
+        let state = cmd(
+            state,
+            Command::ItemMenu {
+                item: ITEM,
+                point: Point { x: 350.0, y: 250.0 },
+            },
+        )
+        .state;
+        let state = cmd(
+            state,
+            Command::Key {
+                item: ITEM,
+                key: ItemKey::Two,
+                modifiers: Modifiers::default(),
+            },
+        )
+        .state;
+        let command = if reset {
+            Command::ResetCrop(ITEM)
+        } else {
+            Command::SetOpacity {
+                item: ITEM,
+                opacity: 0.5,
+            }
+        };
+        let deferred = cmd(state, command);
+        assert!(deferred.effects.is_empty());
+        let closed = deliver(
+            deferred.state,
+            Event::MenuClosed(MenuOwner::Item {
+                item: ITEM,
+                point: Point { x: 350.0, y: 250.0 },
+            }),
+        );
+        assert_eq!(
+            closed.state.shown_items()[0].view,
+            ItemView {
+                rotation: super::super::model::Rotation90::Deg90,
+                crop: if reset {
+                    NormRect::default()
+                } else {
+                    view.crop
+                },
+                opacity: if reset { view.opacity } else { 0.5 },
+                ..view
+            }
+        );
+        assert!(!closed.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::SavePlacement { .. } | Effect::SaveCrop { .. }
+        )));
+    }
+}
+
+#[test]
 fn change_stop_rejects_all_persistent_commands_without_altering_runtime_state() {
     let transition = ready().reduce_checked(Event::ChangesStopped);
     let stopped = transition.state;

@@ -41,6 +41,7 @@ struct Trace {
     injections: RefCell<VecDeque<(Trigger, EffectCallback)>>,
     menu: RefCell<Option<MenuCallback>>,
     menu_owners: RefCell<Vec<MenuOwner>>,
+    menu_ends: Cell<usize>,
     copies: RefCell<Vec<(ImageHash, ItemView, u64)>>,
     deferred_decodes: Cell<bool>,
     decode_requests: RefCell<Vec<(DisplayKey, u32)>>,
@@ -237,7 +238,9 @@ impl Platform for MenuPlatform {
             .map(|callback| callback(entries, driver))
             .unwrap_or(0))
     }
-    fn end_menu(&self) {}
+    fn end_menu(&self) {
+        self.0.menu_ends.set(self.0.menu_ends.get() + 1);
+    }
     fn stop(&self) {}
     fn copy_image(&self, hash: ImageHash, view: ItemView, seq: u64, _: &Rc<Driver>) {
         self.0.copies.borrow_mut().push((hash, view, seq));
@@ -1091,7 +1094,14 @@ fn both_menu_owners_allow_reentry_and_replay_deferred_input_before_selection() {
             );
             entries
                 .iter()
-                .find(|entry| entry.command == Some(Command::ToggleDisplay))
+                .find(|entry| {
+                    entry.command()
+                        == Some(&if item_menu {
+                            Command::Hide
+                        } else {
+                            Command::ToggleDisplay
+                        })
+                })
                 .unwrap()
                 .id
         }));
@@ -1113,9 +1123,13 @@ fn both_menu_owners_allow_reentry_and_replay_deferred_input_before_selection() {
             .unwrap()
             .clone();
         assert_eq!(state.modal(), &ModalState::None);
-        assert!(
-            matches!(state.display(), RuntimeDisplayState::Shown { workspace: current, phase: ShownPhase::Ready } if current == workspace)
-        );
+        if item_menu {
+            assert_eq!(state.display(), RuntimeDisplayState::Hidden(workspace));
+        } else {
+            assert!(
+                matches!(state.display(), RuntimeDisplayState::Shown { workspace: current, phase: ShownPhase::Ready } if current == workspace)
+            );
+        }
         assert_eq!(
             *fixture.trace.menu_owners.borrow(),
             [if item_menu {
@@ -1128,6 +1142,227 @@ fn both_menu_owners_allow_reentry_and_replay_deferred_input_before_selection() {
             }]
         );
     }
+}
+
+#[test]
+fn item_menu_reset_crop_and_opacity_preserve_rotation_deferred_before_selection() {
+    for reset in [false, true] {
+        let fixture = Fixture::new();
+        let view = ItemView {
+            crop: NormRect {
+                left: 0.25,
+                right: 0.75,
+                ..NormRect::default()
+            },
+            flip_h: true,
+            opacity: 0.8,
+            ..ItemView::default()
+        };
+        fixture.command(Command::SetView {
+            item: fixture.item,
+            view: view.clone(),
+        });
+        let saved = fixture.saved();
+        let original = fixture.shown();
+        let item = fixture.item;
+        *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+            let expected = if reset {
+                Command::ResetCrop(item)
+            } else {
+                Command::SetOpacity { item, opacity: 0.5 }
+            };
+            let id = if reset { 2 } else { 103 };
+            assert_eq!(menu_command(entries, id), Some(expected));
+            driver.dispatch_event(Event::Command(Command::Key {
+                item,
+                key: ItemKey::Two,
+                modifiers: Modifiers::default(),
+            }));
+            assert_eq!(
+                driver.engine.borrow().state.as_ref().unwrap().shown_items()[0]
+                    .view
+                    .rotation,
+                Rotation90::Deg0
+            );
+            id
+        }));
+        fixture.command(Command::ItemMenu {
+            item,
+            point: Point {
+                x: -500.0,
+                y: 250.0,
+            },
+        });
+        fixture.settle();
+        let expected = ItemView {
+            rotation: Rotation90::Deg90,
+            crop: if reset {
+                NormRect::default()
+            } else {
+                view.crop
+            },
+            opacity: if reset { view.opacity } else { 0.5 },
+            ..view
+        };
+        assert_eq!(fixture.shown().view, expected);
+        assert_eq!(fixture.saved().view, expected);
+        assert_eq!(fixture.saved().placement, saved.placement);
+        assert_eq!(fixture.shown().placement, saved.placement);
+        assert_eq!(
+            fixture.shown().window,
+            geometry::window_geometry(
+                original.image_size,
+                &expected,
+                Point {
+                    x: original.window.rect.x,
+                    y: original.window.rect.y
+                },
+                original.window.scale
+            )
+            .unwrap()
+        );
+        assert_eq!(fixture.trace.menu_owners.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn item_menu_topmost_toggle_uses_state_after_deferred_changes() {
+    let fixture = Fixture::new();
+    let workspace = fixture.workspace;
+    let item = fixture.item;
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+        assert_eq!(
+            menu_command(entries, 10),
+            Some(Command::ToggleItemTopmost(item))
+        );
+        driver.dispatch_event(Event::Command(Command::SetTopmost {
+            workspace,
+            topmost: false,
+        }));
+        10
+    }));
+    fixture.command(Command::ItemMenu {
+        item,
+        point: Point { x: 100.0, y: 100.0 },
+    });
+    fixture.settle();
+    assert!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .snapshot
+            .workspaces
+            .iter()
+            .find(|ws| ws.id == workspace)
+            .unwrap()
+            .topmost
+    );
+    assert!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .any(|effect| matches!(effect, Effect::ApplyTopmost(false)))
+    );
+    assert!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .any(|effect| matches!(effect, Effect::ApplyTopmost(true)))
+    );
+}
+
+#[test]
+fn item_menu_filtered_hotkey_ends_the_common_loop_before_replaying_selection() {
+    use crate::ref_board::hotkey_runtime::{
+        HOTKEY_MESSAGE, MENU_MESSAGE_CONTEXT, menu_hotkey_input,
+    };
+    let fixture = Fixture::new();
+    let view = ItemView {
+        crop: NormRect {
+            left: 0.25,
+            ..NormRect::default()
+        },
+        ..ItemView::default()
+    };
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: view.clone(),
+    });
+    let item = fixture.item;
+    let trace = fixture.trace.clone();
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+        assert_eq!(menu_command(entries, 2), Some(Command::ResetCrop(item)));
+        let action = menu_hotkey_input(MENU_MESSAGE_CONTEXT, 42, 42, HOTKEY_MESSAGE, 3).unwrap();
+        driver.dispatch_hotkey(action);
+        assert_eq!(trace.menu_ends.get(), 1);
+        assert!(matches!(
+            driver.engine.borrow().state.as_ref().unwrap().modal(),
+            ModalState::Closing {
+                owner: MenuOwner::Item { .. },
+                ..
+            }
+        ));
+        assert_eq!(
+            driver.engine.borrow().state.as_ref().unwrap().mode(),
+            OperationMode::Movable
+        );
+        2
+    }));
+    fixture.command(Command::ItemMenu {
+        item,
+        point: Point { x: 100.0, y: 100.0 },
+    });
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .mode(),
+        OperationMode::ViewOnly
+    );
+    assert_eq!(
+        fixture.shown().view,
+        view,
+        "selection is re-gated after deferred mode change"
+    );
+    assert_eq!(fixture.trace.menu_ends.get(), 1);
+    assert_eq!(fixture.trace.menu_owners.borrow().len(), 1);
+}
+
+#[test]
+fn item_menu_copy_reserves_latest_deferred_view_at_adoption() {
+    let fixture = Fixture::new();
+    let item = fixture.item;
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+        assert_eq!(menu_command(entries, 8), Some(Command::CopyItem(item)));
+        driver.dispatch_event(Event::Command(Command::Key {
+            item,
+            key: ItemKey::Two,
+            modifiers: Modifiers::default(),
+        }));
+        assert!(driver.engine.try_borrow_mut().is_ok());
+        8
+    }));
+    fixture.command(Command::ItemMenu {
+        item,
+        point: Point { x: 100.0, y: 100.0 },
+    });
+    fixture.settle();
+    let copies = fixture.trace.copies.borrow();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].0, fixture.shown().image_hash);
+    assert_eq!(copies[0].1, fixture.shown().view);
+    assert_eq!(copies[0].1.rotation, Rotation90::Deg90);
+    assert!(copies[0].2 > 0);
 }
 
 #[test]

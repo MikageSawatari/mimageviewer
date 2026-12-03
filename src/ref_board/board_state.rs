@@ -9,6 +9,8 @@ mod tests;
 
 #[path = "board_input.rs"]
 mod input;
+#[path = "board_item_menu.rs"]
+mod item_menu;
 pub(crate) use input::{CursorKind, ExternalInputKind, ItemKey, Modifiers, PointerButton};
 
 use super::{
@@ -330,6 +332,13 @@ pub(crate) enum Command {
         position: PlacePosition,
     },
     StartCrop(ItemId),
+    ResetCrop(ItemId),
+    SetOpacity {
+        item: ItemId,
+        opacity: f32,
+    },
+    /// Resolve the item's current board and toggle its latest topmost value.
+    ToggleItemTopmost(ItemId),
     SaveCurrentPlacement {
         item: ItemId,
         monitor: Monitor,
@@ -776,7 +785,8 @@ impl BoardState {
     }
 
     fn can_edit(&self) -> bool {
-        self.rendering != RenderRecovery::Disabled
+        self.changes == ChangeState::Writable
+            && self.rendering != RenderRecovery::Disabled
             && self.ready()
             && self.mode == OperationMode::Movable
             && self.gesture == Gesture::Idle
@@ -1327,6 +1337,42 @@ impl BoardState {
                 }
             }
             Command::StartCrop(item) => self.start_crop(item, effects),
+            Command::ResetCrop(item) => {
+                if self.can_edit()
+                    && let Some(shown) = self.item(item)
+                {
+                    let view = ItemView {
+                        crop: NormRect::default(),
+                        ..shown.view.clone()
+                    };
+                    self.command(Command::SetView { item, view }, effects);
+                }
+            }
+            Command::SetOpacity { item, opacity } => {
+                if self.can_edit()
+                    && let Some(shown) = self.item(item)
+                {
+                    let view = ItemView {
+                        opacity,
+                        ..shown.view.clone()
+                    };
+                    self.command(Command::SetView { item, view }, effects);
+                }
+            }
+            Command::ToggleItemTopmost(item) => {
+                if self.can_edit()
+                    && self.item(item).is_some()
+                    && let Some(workspace) = self.display.selected()
+                {
+                    self.command(
+                        Command::SetTopmost {
+                            workspace,
+                            topmost: !self.is_topmost(workspace),
+                        },
+                        effects,
+                    );
+                }
+            }
             Command::ReadClipboard {
                 request,
                 origin,
