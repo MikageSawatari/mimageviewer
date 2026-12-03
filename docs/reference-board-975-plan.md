@@ -1037,6 +1037,40 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
 今回の追加テストは Win32 の窓・本物の RegisterHotKey・desktop 入力を使わない。実装担当は cargo fmt のみを実行し、
 ビルド・テスト・アプリ起動・コミット・htdocs の変更は行わない。
 
+#### P2c-1 第 2 回レビューの P2/P3 への対応 (2026-12-03、今回のビルド・テスト未実行)
+
+設計担当から、基点 `15e247769` の ref_board 133 件成功、第 2 回の独立レビューは **REJECT**、
+前回の 2 件は解消し、新たに配置取得の失敗通知 (P2) とスパイクと製品の menu filter の差 (P3) が指摘されたとの報告を受けた。
+以下はその後の差分であり、133 件の成功に含まれない。今回の差分の再レビュー結果はまだ受け取っていない。
+
+- `board_driver.rs` / `service.rs`: 引き寄せ・集約のモニター一覧/カーソルのモニターの取得が失敗したら、
+  エラーをログに残し `RefBoardNotification::PlacementFailed` を App へ送る。移動・保存・再試行・復旧処理はしない。
+  メニューの初期化 (hook 導入を含む) が失敗した場合も `MenuFailed` を通知して閉じる。
+- `board_native.rs`: 製品の `TrackPopupMenu` に board スレッド専用の `WH_MSGFILTER` を接続。
+  `MenuMessageFilter` は RAII でメニューの期間だけ保持し、終了/取消/panic の unwind で解除する。
+  hook を付けられなかった場合は、filter なしでメニューを出すことはせず失敗を返す。
+  callback 本体は `catch_unwind` で囲み、panic は既存の driver の利用不能・終了経路へ渡す。
+- `hotkey_runtime.rs` / `board_driver.rs`: `menu_hotkey_input` は hook code、宛先窓、メッセージ、ID から
+  driver へ渡す `HotkeyAction` を返す純粋な判定。`MSGF_MENU` 内の board の制御窓への既知の `WM_HOTKEY` だけを消費し、
+  その他は `CallNextHookEx` へ渡す。捕捉したキーは通常の WndProc と同じ `dispatch_hotkey` へ送り、消費済みを返して二重配送を防ぐ。
+  reducer の `CloseMenu` → `EndMenu` → `MenuClosed` → 遅延コマンドの処理の順序は変更しない。
+- `board_thread::MenuMessageFilter::install` を P2b の付箋の右クリックメニューにも公開した (Windows の board スレッドからだけ使う)。
+  item host は同じ guard を `TrackPopupMenu` と対にし、既存契約どおり `CloseMenu(Item)` で `EndMenu` する。
+  試作のコードは参照/共有せず、製品内で実装する。
+- テスト: 差し替えた `ScreenSource` の一覧取得/カーソル取得それぞれの Err に対し、引き寄せ/集約が通知を 1 回送り、
+  状態・窓・保存を変えず、取得を再試行しないことを本番 driver で検査する。
+  純粋な filter 判定は menu code/制御窓/WM_HOTKEY/既知 ID の境界と、他の窓・メッセージ・ID の素通しを検査する。
+  既存のメニュー中の再入テストもこの判定 → `dispatch_hotkey` を通す。メニュー初期化の失敗通知も検査する。
+  OS の hook の導入・実際の窓/入力の試験は追加していない。
+
+設計担当の実行用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::board_thread::driver::tests::/) | test(/ref_board::hotkey_runtime::tests::/)'
+```
+
+全体の回帰には既存の `test(/ref_board::/)` を使う。実装担当は cargo fmt のみを実行し、ビルド・テスト・アプリ起動・コミット・htdocs 編集は行わない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

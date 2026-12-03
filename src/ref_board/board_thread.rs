@@ -674,6 +674,9 @@ pub(super) mod driver;
 #[path = "board_native.rs"]
 mod native;
 
+#[cfg(windows)]
+pub(crate) use native::MenuMessageFilter;
+
 #[cfg(test)]
 #[path = "board_thread_tests.rs"]
 mod tests;

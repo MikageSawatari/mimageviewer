@@ -6,6 +6,29 @@ use super::{
     service::*,
 };
 
+// Stable USER32 values, kept here so routing is testable without an OS hook.
+pub(super) const MENU_MESSAGE_CONTEXT: i32 = 2; // MSGF_MENU
+pub(super) const HOTKEY_MESSAGE: u32 = 0x0312; // WM_HOTKEY
+
+/// A consumed menu hotkey must not subsequently reach WndProc a second time.
+/// Unrelated contexts, windows, messages and IDs continue down the hook chain.
+pub(super) fn menu_hotkey_input(
+    code: i32,
+    window: isize,
+    control: isize,
+    message: u32,
+    id: usize,
+) -> Option<HotkeyAction> {
+    if code != MENU_MESSAGE_CONTEXT
+        || control == 0
+        || window != control
+        || message != HOTKEY_MESSAGE
+    {
+        return None;
+    }
+    HotkeyAction::from_id(id)
+}
+
 pub(crate) trait HotkeyRegistrar {
     fn unregister(&mut self, id: i32);
     fn register(&mut self, id: i32, modifiers: u32, key: u32) -> Result<(), u32>;
@@ -199,6 +222,59 @@ mod tests {
         model::{Workspace, WorkspaceId},
     };
     use super::*;
+
+    #[test]
+    fn menu_filter_routes_only_board_hotkeys_in_menu_context() {
+        let control = 42;
+        for (index, action) in HotkeyAction::ALL.into_iter().enumerate() {
+            assert_eq!(
+                menu_hotkey_input(
+                    MENU_MESSAGE_CONTEXT,
+                    control,
+                    control,
+                    HOTKEY_MESSAGE,
+                    index + 1
+                ),
+                Some(action)
+            );
+        }
+        for code in [-1, 0, 1, 3] {
+            assert_eq!(
+                menu_hotkey_input(code, control, control, HOTKEY_MESSAGE, 1),
+                None
+            );
+        }
+        for window in [0, 41, 43] {
+            assert_eq!(
+                menu_hotkey_input(MENU_MESSAGE_CONTEXT, window, control, HOTKEY_MESSAGE, 1),
+                None
+            );
+        }
+        for message in [0, 0x0100, 0x0104, 0x0201] {
+            assert_eq!(
+                menu_hotkey_input(MENU_MESSAGE_CONTEXT, control, control, message, 1),
+                None
+            );
+        }
+        for id in [0, 6, usize::MAX] {
+            assert_eq!(
+                menu_hotkey_input(MENU_MESSAGE_CONTEXT, control, control, HOTKEY_MESSAGE, id),
+                None
+            );
+        }
+        assert_eq!(
+            menu_hotkey_input(MENU_MESSAGE_CONTEXT, 0, 0, HOTKEY_MESSAGE, 1),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn menu_filter_constants_match_user32_without_installing_hook() {
+        use windows::Win32::UI::WindowsAndMessaging::{MSGF_MENU, WM_HOTKEY};
+        assert_eq!(MENU_MESSAGE_CONTEXT, MSGF_MENU as i32);
+        assert_eq!(HOTKEY_MESSAGE, WM_HOTKEY);
+    }
 
     #[test]
     fn recovery_menu_entries_use_counts_g_a_and_stable_command_ids_in_both_modes() {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::ref_board::{
     hotkey::Hotkeys,
+    hotkey_runtime::{HOTKEY_MESSAGE, MENU_MESSAGE_CONTEXT, menu_hotkey_input},
     store::{DB_NAME, Store},
     store_worker::{StoreClient, StoreWorker},
 };
@@ -12,6 +13,119 @@ fn wait_store(client: &StoreClient) {
         .send(Request::LoadSummary, tx, Box::new(|| {}))
         .unwrap();
     rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum ScreenFailure {
+    Monitors,
+    Cursor,
+}
+struct FailingScreens {
+    failure: ScreenFailure,
+    calls: Rc<RefCell<Vec<&'static str>>>,
+}
+impl ScreenSource for FailingScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        self.calls.borrow_mut().push("monitors");
+        if matches!(self.failure, ScreenFailure::Monitors) {
+            Err("injected monitor enumeration failure".into())
+        } else {
+            Ok(vec![Monitor {
+                device: "test".into(),
+                work_rect: [0, 0, 1200, 900],
+                dpi: 96,
+            }])
+        }
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        self.calls.borrow_mut().push("cursor");
+        Err("injected cursor monitor failure".into())
+    }
+}
+
+#[test]
+fn arrangement_query_failures_notify_once_without_moving_saving_or_retrying() {
+    for failure in [ScreenFailure::Monitors, ScreenFailure::Cursor] {
+        for command in [ServiceCommand::RecallOffscreen, ServiceCommand::GatherAll] {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let mut fixture = Fixture::with_screens(
+                None,
+                false,
+                Box::new(FailingScreens {
+                    failure,
+                    calls: calls.clone(),
+                }),
+            );
+            fixture.driver.service.drain_notifications();
+            fixture.trace.effects.borrow_mut().clear();
+            calls.borrow_mut().clear();
+            let before = fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .clone();
+            fixture.driver.service.send(command);
+            fixture.driver.drive();
+            assert_eq!(
+                fixture.driver.service.drain_notifications(),
+                [RefBoardNotification::PlacementFailed]
+            );
+            assert_eq!(
+                fixture.driver.engine.borrow().state.as_ref().unwrap(),
+                &before
+            );
+            assert!(fixture.trace.effects.borrow().is_empty());
+            assert_eq!(
+                fixture.driver.service.snapshot().availability,
+                Availability::Available
+            );
+            assert!(!fixture.driver.stopped());
+            assert_eq!(
+                *calls.borrow(),
+                if matches!(failure, ScreenFailure::Monitors) {
+                    vec!["monitors"]
+                } else {
+                    vec!["monitors", "cursor"]
+                }
+            );
+            fixture.driver.cleanup();
+            fixture.worker.shutdown_and_join();
+            let store = Store::open_at(&fixture.temp.path().join(DB_NAME)).unwrap();
+            assert!(store.load_items(fixture.workspace).unwrap().is_empty());
+            assert_eq!(
+                store.load_summary().unwrap().display_state.resolved(),
+                DisplayState::Shown(fixture.workspace)
+            );
+        }
+    }
+}
+
+#[test]
+fn menu_setup_failure_notifies_and_closes_modal_without_retry() {
+    let mut fixture = Fixture::new(Some(Interrupt::MenuFailure), false);
+    fixture.driver.hotkey(1);
+    assert_eq!(
+        fixture.driver.service.drain_notifications(),
+        [RefBoardNotification::MenuFailed]
+    );
+    assert!(matches!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .modal(),
+        ModalState::None
+    ));
+    assert_eq!(fixture.trace.opens.get(), 1);
+    assert!(!fixture.driver.stopped());
+    fixture.driver.cleanup();
+    fixture.worker.shutdown_and_join();
 }
 
 #[derive(Default)]
@@ -45,6 +159,7 @@ enum Interrupt {
     DirectKey,
     Shutdown,
     WriteFailure,
+    MenuFailure,
 }
 struct TestPlatform {
     trace: Rc<Trace>,
@@ -58,6 +173,9 @@ impl Platform for TestPlatform {
         let Some(interrupt) = self.interrupt.take() else {
             return Ok(0);
         };
+        if matches!(interrupt, Interrupt::MenuFailure) {
+            return Err("injected menu/hook setup failure".into());
+        }
         // This is called by the production execute(OpenMenu) path. Taking a
         // mutable borrow here fails if drive kept any reducer borrow across it.
         assert!(driver.engine.try_borrow_mut().is_ok());
@@ -154,14 +272,15 @@ impl Platform for TestPlatform {
         })));
         driver.drive();
         match interrupt {
-            Interrupt::MenuKey => driver.hotkey(1),
-            Interrupt::DirectKey | Interrupt::WriteFailure => driver.hotkey(3),
+            Interrupt::MenuKey => filtered_hotkey(driver, 1),
+            Interrupt::DirectKey | Interrupt::WriteFailure => filtered_hotkey(driver, 3),
             Interrupt::Shutdown => {
                 driver
                     .service
                     .enqueue(Input::Event(Event::Command(Command::Shutdown)));
                 driver.drive();
             }
+            Interrupt::MenuFailure => unreachable!(),
         }
         assert!(matches!(
             driver.engine.borrow().state.as_ref().unwrap().modal(),
@@ -183,6 +302,13 @@ impl Platform for TestPlatform {
     }
 }
 
+fn filtered_hotkey(driver: &Rc<Driver>, id: usize) {
+    // The production hook uses this pure classifier then the same driver entry.
+    // Keep the fake HWND local; no messages are posted to a real test window.
+    let action = menu_hotkey_input(MENU_MESSAGE_CONTEXT, 42, 42, HOTKEY_MESSAGE, id).unwrap();
+    driver.dispatch_hotkey(action);
+}
+
 struct Fixture {
     driver: Rc<Driver>,
     worker: StoreWorker,
@@ -192,6 +318,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new(interrupt: Option<Interrupt>, fail_writes: bool) -> Self {
+        Self::with_screens(interrupt, fail_writes, Box::new(EmptyScreenSource))
+    }
+    fn with_screens(
+        interrupt: Option<Interrupt>,
+        fail_writes: bool,
+        screens: Box<dyn ScreenSource>,
+    ) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(DB_NAME);
         let (workspace, summary) = {
@@ -215,7 +348,7 @@ impl Fixture {
             service.clone(),
             receiver,
             Box::new(Host(trace.clone())),
-            Box::new(EmptyScreenSource),
+            screens,
             Box::new(Registrar(trace.clone())),
             Box::new(TestPlatform {
                 trace: trace.clone(),

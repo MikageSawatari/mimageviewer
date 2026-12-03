@@ -52,15 +52,21 @@ impl Driver {
     }
 
     pub fn hotkey(self: &Rc<Self>, id: usize) {
-        if let Some(action) = id
-            .checked_sub(1)
-            .and_then(|index| HotkeyAction::ALL.get(index))
-            .copied()
-        {
-            self.service
-                .enqueue(Input::Event(Event::Command(action.command())));
-            self.drive();
+        if let Some(action) = HotkeyAction::from_id(id) {
+            self.dispatch_hotkey(action);
         }
+    }
+    pub fn dispatch_hotkey(self: &Rc<Self>, action: HotkeyAction) {
+        self.service
+            .enqueue(Input::Event(Event::Command(action.command())));
+        self.drive();
+    }
+    /// Opaque identity only. The driver performs no native window operations.
+    pub fn control_window(&self) -> isize {
+        self.service
+            .0
+            .hwnd
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn display_changed(self: &Rc<Self>) {
         self.service.enqueue(Input::RefreshWindows { notify: true });
@@ -182,7 +188,10 @@ impl Driver {
                         .engine
                         .borrow_mut()
                         .prepend_deferred(VecDeque::from([Event::Command(command)])),
-                    Err(error) => log::error!("[RefBoard] collect windows: {error}"),
+                    Err(error) => {
+                        log::error!("[RefBoard] collect windows: {error}");
+                        self.service.notify(RefBoardNotification::PlacementFailed);
+                    }
                 }
             }
             Action::Effect(effect) => {
@@ -233,7 +242,11 @@ impl Driver {
 struct DriverMenu<'a>(&'a Rc<Driver>);
 impl MenuLoop for DriverMenu<'_> {
     fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String> {
-        self.0.platform.show_menu(entries, self.0)
+        let result = self.0.platform.show_menu(entries, self.0);
+        if result.is_err() {
+            self.0.service.notify(RefBoardNotification::MenuFailed);
+        }
+        result
     }
 }
 

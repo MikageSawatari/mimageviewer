@@ -70,6 +70,11 @@ impl HotkeyAction {
         Self::NextBoard,
         Self::PreviousBoard,
     ];
+    pub fn from_id(id: usize) -> Option<Self> {
+        id.checked_sub(1)
+            .and_then(|index| Self::ALL.get(index))
+            .copied()
+    }
     pub fn command(self) -> Command {
         use board_state::DirectHotkey as D;
         match self {
@@ -136,6 +141,8 @@ pub(crate) enum RefBoardNotification {
     Unavailable,
     ChangesStopped,
     PreparationFailed(String),
+    PlacementFailed,
+    MenuFailed,
     /// P2b presents this on the cursor's monitor without activation, including
     /// the current menu-key name from the service snapshot.
     OffscreenItems {

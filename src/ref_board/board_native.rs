@@ -1,4 +1,4 @@
-use super::super::hotkey_runtime::{HotkeyRegistrar, MenuEntry, MenuLoop};
+use super::super::hotkey_runtime::{HotkeyRegistrar, MenuEntry, MenuLoop, menu_hotkey_input};
 use super::driver::{Driver, Platform};
 use super::*;
 use std::{
@@ -13,6 +13,7 @@ use windows::{
         System::{
             LibraryLoader::GetModuleHandleW,
             Ole::{OleInitialize, OleUninitialize},
+            Threading::GetCurrentThreadId,
         },
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
@@ -43,6 +44,59 @@ thread_local! { static DRIVER: RefCell<Option<Rc<Driver>>> = const { RefCell::ne
 
 fn driver() -> Option<Rc<Driver>> {
     DRIVER.with(|slot| slot.borrow().clone())
+}
+
+/// Install around every board-owned TrackPopupMenu, including P2b item menus.
+/// The reducer owns the single modal menu, so hooks never need to nest.
+pub(crate) struct MenuMessageFilter(HHOOK);
+
+impl MenuMessageFilter {
+    pub(crate) fn install() -> Result<Self, String> {
+        unsafe { SetWindowsHookExW(WH_MSGFILTER, Some(menu_filter), None, GetCurrentThreadId()) }
+            .map(Self)
+            .map_err(|error| format!("SetWindowsHookExW(WH_MSGFILTER): {error:?}"))
+    }
+}
+
+impl Drop for MenuMessageFilter {
+    fn drop(&mut self) {
+        if let Err(error) = unsafe { UnhookWindowsHookEx(self.0) } {
+            log::error!("[RefBoard] UnhookWindowsHookEx: {error:?}");
+        }
+    }
+}
+
+unsafe extern "system" fn menu_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match catch_unwind(AssertUnwindSafe(|| {
+        // For a negative/other hook code lParam is not ours to dereference.
+        if code == MSGF_MENU as i32
+            && lparam.0 != 0
+            && let Some(driver) = driver()
+        {
+            let message = unsafe { &*(lparam.0 as *const MSG) };
+            if let Some(action) = menu_hotkey_input(
+                code,
+                message.hwnd.0 as isize,
+                driver.control_window(),
+                message.message,
+                message.wParam.0,
+            ) {
+                // Same entry as WndProc. Reducer emits CloseMenu/EndMenu first;
+                // the actual command waits for MenuClosed from TrackPopupMenu.
+                driver.dispatch_hotkey(action);
+                return LRESULT(1);
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    })) {
+        Ok(result) => result,
+        Err(_) => {
+            if let Some(driver) = driver() {
+                driver.fail();
+            }
+            LRESULT(1)
+        }
+    }
 }
 
 pub(super) fn wake(hwnd: isize) {
@@ -264,6 +318,9 @@ impl MenuLoop for NativeMenu {
             unsafe { AppendMenuW(menu.0, flags, entry.id as usize, PCWSTR(text.as_ptr())) }
                 .map_err(|e| e.to_string())?;
         }
+        // Failure to install aborts this menu; never silently use a different
+        // input path. RAII also removes the hook when unwinding a panic.
+        let filter = super::MenuMessageFilter::install()?;
         let previous = unsafe { GetForegroundWindow() };
         let mut point = POINT::default();
         unsafe {
@@ -284,6 +341,7 @@ impl MenuLoop for NativeMenu {
             )
         }
         .0 as u32;
+        drop(filter);
         unsafe {
             if GetForegroundWindow() == owner && IsWindow(Some(previous)).as_bool() {
                 let _ = SetForegroundWindow(previous);
