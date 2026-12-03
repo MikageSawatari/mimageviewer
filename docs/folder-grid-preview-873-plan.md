@@ -1,6 +1,6 @@
 # §1.873 フォルダのプレビューを最大 4 枚の画像で表示する (設計)
 
-- 状態: **設計の改訂 2 (2026-12-03)。独立レビュー (Sol/xhigh) は 2 回とも REVISE。指摘への対応は §13 に記録した。3 回目のレビューはこれから**。
+- 状態: **設計の改訂 3 (2026-12-03)。独立レビュー (Sol/xhigh) は 3 回とも REVISE (3 回目は P1 なし、P2 2 件)。指摘への対応は §13 に記録した。4 回目のレビューはこれから**。
   収録版は v5.13.0 を目標とし、間に合わなければ次の版に回す。
 - 発端: 5ch >>882 の要望。「フォルダはプレビュー四分割にしてほしい。一枚絵との判別のためと、情報量増加のため」。
 - 利用者がすでに決めたこと (2026-12-01、バックログ §1.873):
@@ -107,7 +107,7 @@
   - `container`: 一覧のフォルダ (移動先)。
   - `container_pin`: 一覧のフォルダ自身の固定。ドライブのルートなら、ドライブの固定。
   - `items_are_drive_list`: ドライブ一覧かどうか。
-  - `effective_books_root`: 解決済みの実効の本棚。
+  - 本棚の場所は入力にしない。本棚の本かどうかは worker が決める (§5.1。レビュー 3 P2-2)。UI で実効の本棚を解決すると `SHGetKnownFolderPath` に届くため。
 - 次の条件を**すべて**満たすときだけ `Grid4` を返す。それ以外は `Single`。
   1. 設定が `Grid4` である。
   2. 項目が `GridItem::Folder` である。
@@ -118,7 +118,6 @@
   4. ドライブ一覧の固定先のセルではない (レビュー 1 P1-2)。
      - 判定は、`should_force_cache_for_drive_list_pin` から取り出した純粋関数 `is_drive_list_pin_target(container, items_are_drive_list, container_pin, item)` で行う。`force_cache` を立てる処理も同じ関数を使い、書き方を 1 つにする。
      - retention では、固定を引く対象に移動先のフォルダ自身も加えて、`container_pin` を得る (今の `pin_map_for_existing` は項目の固定しか引いていない)。
-  5. 本棚の本を除く場合 (§11 Q3 の推奨): `books::is_direct_book_folder(effective_books_root, folder)` が偽である。
 - 判定とキーの組み立ては、**要求を最後に組み立てる境界**で行う。具体的には、`make_load_request_with_auto_crop` が `set_auto_cover_crop` を呼ぶ位置まで含めた最終段 (`src/app.rs:109005` 付近)。
   - 内側の Folder 分岐で外すだけでは、外側の factory が自動の表紙範囲を付け直してしまうため (レビュー 1 P2-3)。
   - ドライブの固定先かどうかは、キーを作る前に入力として渡す。今は要求を作った後に `force_cache` を立てているが、その順序のままでは layout を決められないため。
@@ -153,6 +152,11 @@
   - 描画のときの回転と範囲は、今の 1 枚と同じように効く。書庫の表紙の回転キー (`cached.cover`) や、範囲を持つ素材を枠に入れる問題は起きない (レビュー P2-6)。
   - このときの `source_dims` などのメタデータも、今の 1 枚と同じ。
 - 直下の画像が 1 枚しかないフォルダの扱いは、§11 Q2 で決める。推奨は、左上だけを埋めた 2×2。
+- 本棚の本 (§11 Q3 の推奨どおり除く場合):
+  - 判定は worker が行う。要求したフォルダが本棚直下の本 (`books::is_direct_book_folder(実効の本棚, フォルダ)`) なら、合成せず、`Pinned` / `CachedPinned` と同じく今の 1 枚と同じものを grid4 のキーに保存する。
+  - 実効の本棚は、worker の既存の wrapper が今も解決している値を使う (要求の `books_root`、無ければ既定の場所)。UI では解決しない (レビュー 3 P2-2)。
+  - 本棚の場所が変わったときは、proof に保存した実効の本棚との照合で作り直す (§5.5)。
+  - Q3 で「ほかのフォルダと同じく 4 枚」を選んだ場合は、この分岐を作らない。
 
 ### 5.2 合成の作り方
 
@@ -209,9 +213,13 @@
 
 proof に足す項目:
 
-- `FolderSelectionProof` に `composite: Option<CompositeSelectionProof>` を足す。serde の既定は `None` で、None なら JSON に出さない。
-  - 既存の行の JSON は変わらない。古い proof もそのまま読める。
+- `FolderSelectionProof` に `grid: Option<GridSelectionProof>` を足す。serde の既定は `None` で、None なら JSON に出さない。
+  - grid4 のキーの行には、合成したかどうかに関わらず必ず入れる。1 枚表示の行には入れない。
+  - 既存の行の JSON は変わらない。古い proof もそのまま読める。grid4 のキーの行で `grid` が無いものは、壊れた proof として選び直す。
   - `winner` には、今どおり 1 枚目を入れる。
+- `GridSelectionProof` の中身:
+  - `effective_books_root: PathBuf`: 生成のときに worker が使った実効の本棚 (要求の `books_root`、無ければ既定の場所を解決した値)。本棚の本の判定 (§5.1) と、各枠の回転キーの導出に使った値 (レビュー 3 P2-1)。
+  - `composite: Option<CompositeSelectionProof>`: 合成したときだけ入る。
 - `CompositeSelectionProof` の中身:
   - `source_directory: { path, mtime }`: 4 枚を取った直下の一覧のディレクトリ。
   - `slots: Vec<{ path, mtime, file_size }>`: 1 枚目を含む全部の枠。
@@ -225,7 +233,8 @@ proof に足す項目:
 - snapshot は proof に保存する。worker の結果 (source から作ったものも cache から読んだものも) から、`ThumbPixels` を経て `ThumbnailState::Loaded` まで運ぶ (レビュー 2 P2-6)。
 - 照合は純粋関数 `composite_rotations_current(snapshot, current_book_root_setting, lookup)` 1 つで行う。次の両方が成り立つときだけ「最新」とする。
   1. `current_book_root_setting == snapshot.book_root_setting`。本棚の設定が変わると回転キーが変わり得るので、変わっていたら作り直す。
-     - UI でも worker でも、既定の本棚を解決する処理 (`SHGetKnownFolderPath`) は呼ばない。比べるのは設定の値だけ。
+     - この関数の中では、既定の本棚を解決する処理 (`SHGetKnownFolderPath`) を呼ばない。比べるのは設定の値だけ。
+     - 設定の値が `None` のまま既定の場所 (Windows のピクチャの場所) だけが変わる場合は、この関数では拾わない。worker のキャッシュヒットの照合で、`effective_books_root` を比べて拾う (下記)。この変更は Windows 側の設定の変更で、mIV の再起動を伴うので、保持中のテクスチャで拾う必要はない。
   2. 各枠の `key` が `Some` なら、`lookup(key)` の角度が保存した `angle` と同じ。
   - worker は、回転 DB の読み取り専用の lookup と、要求の `books_root` で呼ぶ。
   - UI は、`rotation_page_keys` の lookup と `settings.book_root` で呼ぶ。I/O はしない。
@@ -233,7 +242,9 @@ proof に足す項目:
 
 キャッシュヒットのときの照合 (worker、`folder_cached_row_usable`):
 
-- 合成の行だけ、次を足す。どれか 1 つでも違えば選び直す。
+- grid4 のキーの行 (合成したものも、1 枚と同じものを出したものも) は、次を足す。
+  - `grid.effective_books_root` を、今の実効の本棚と比べる。今の値は、worker の既存の wrapper と同じ方法で worker の中で解決する (UI では解決しない)。違えば選び直す。本棚の本かどうかや、回転キーの導出が変わり得るため。
+- 合成の行だけ、さらに次を足す。どれか 1 つでも違えば選び直す。
   - 各枠の stamp: `metadata` を最大 4 回 (1 枚目は今の winner の照合と同じもの)。
   - `source_directory` の mtime: 1 回。直下でファイルが増えた・消えた・名前が変わったときに変わる。
     - 再帰で子フォルダから取った場合も、子フォルダの中の増減で作り直せる。
@@ -373,7 +384,8 @@ UI 側の照合 (メモリの lookup で、3 か所とも同じ関数を呼ぶ):
   - 自分の画像の固定、フォルダ固定、cascade、固定先が種類の絞り込みで外れたとき、固定先が消えたとき、のそれぞれで Single になり、今のキーと `#pin:` の基底が変わらないこと。
   - ドライブ一覧の固定先のセルが Single になること。要求の側と、ドライブのルートへ移動するときの retention の側 (移動元とは別のフォルダからの移動) の両方で確かめる。
   - `folder_thumb_layout_for` の単体テスト: 入力の組み合わせごとの結果 (純粋関数なので表で検査する)。
-  - 本棚の本の扱いが Q3 の決定どおりになること。
+  - 本棚の本の扱いが Q3 の決定どおりになること (除く場合は、worker が 1 枚と同じものを出すこと)。
+  - 本棚の設定値は `None` のまま、実効の本棚 (既定の場所) だけが変わったときに、worker の照合で選び直すこと (レビュー 3 P2-1)。
   - 自動の表紙範囲が ON で、種類の制限もあるときに、Grid4 の要求キーと残すキーが一致し、`|autocrop:` が付かないこと。
   - 1 枚表示のキーが今と同じ文字列であること (既存のテストを維持する)。
 - 合成:
@@ -486,3 +498,12 @@ UI 側の照合 (メモリの lookup で、3 か所とも同じ関数を呼ぶ):
   - 対応: §5.5。回転の snapshot (本棚の設定値と、各枠のキー・角度) を Loaded まで運ぶ。本棚の照合は設定の値どうしを比べるので、既定の本棚を解決する処理を UI で呼ばない。
 - **P2-7** Remote の生成条件と、inflight の同一性が揃っていない。
   - 対応: §6.1。生成条件の snapshot を 1 つ作り、その全項目を inflight の共有キーに入れる。
+
+### 13.3 設計レビュー 3 (2026-12-03、同じ担当、対象 1556c3e03 / 9ba1a69b6) — REVISE (P1 なし)
+
+前回までの指摘は、本棚に関わる 3 件 (2 回目の P1-1・P2-6、1 回目の P2-10) を除いて解消と判定された。新しい指摘はどちらも本棚の場所に関するもので、コードで確かめて正しいと判断した。対応は次のとおり。
+
+- **P2-1** 本棚の設定値 (`book_root`) だけを比べると、既定の本棚 (Windows のピクチャの場所) が変わったことを検出できない。
+  - 対応: §5.5。grid4 のキーの行の proof に、生成のときの実効の本棚 (`GridSelectionProof::effective_books_root`) を保存する。worker のキャッシュヒットの照合で、今の実効の本棚と比べる。UI 側の照合は、設定値を比べるままにする。
+- **P2-2** layout の判定の入力にした「解決済みの本棚」を、UI で得る方法が無い。
+  - 対応: §4.1 と §5.1。本棚の本かどうかの判定を UI から外し、worker で行う。本棚の本なら、worker が合成せずに 1 枚と同じものを grid4 のキーに保存する。UI では本棚を解決しない。
