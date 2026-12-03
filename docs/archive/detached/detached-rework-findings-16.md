@@ -7,7 +7,7 @@
 ## 実測 (確定)
 
 ```
-36.257s === load_folder: c:\home\youtube\movie\youtube ===   ← メイングリッドのフォルダ移動
+36.257s === load_folder: <動画フォルダ> ===   ← メイングリッドのフォルダ移動
 36.257s pdf-pool: pruned 19 stale jobs (current_epoch=8)
 36.257s fs pdf render FAIL: context epoch advanced  Page 4..17 (×13)
         ← detached PDF 窓 (id=2, fs_idx=4, pending=13) の先読みページレンダが全滅

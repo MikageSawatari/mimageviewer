@@ -323,9 +323,9 @@
 - **署名**: 単体exe / setup.exe / portable の mimageviewer.exe を `signtool verify /pa` で確認 (Taku Sano 名義、RFC3161)。
 - **portable smoke**: `D:\miv-portable-smoke-v450` に展開して起動。応答・`data\` 生成・APPDATA 非接触・終了を確認 (ClaudeCode が実施)。
 - **panic.log**: 52 件 15 種すべて disposition あり (`check-panic-log.ps1` exit 0)。CI は 10/07 から viewer context 監査で赤、修正 `a03777b0f` は公開時の push で反映。
-- **idle health (配布ビルドの core、利用者が実施)**: `static-foreground` / `static-background` / `video-pin-background` (`c:\home\youtube\movie`) とも **PASS**。
+- **idle health (配布ビルドの core、利用者が実施)**: `static-foreground` / `static-background` / `video-pin-background` (`<動画フォルダの親>`) とも **PASS**。
   測定区間の perf event 0 件 (完全 sleep)、CPU 1 コア比 0.0062 / 0.0104 / 0.0094。video-pin は準備中に `idle_upgrade_ineligible` 2 件で条件成立。
-  `tray-residency` は **FAIL** (`G:\home\comfyui`、CPU 0.44、フォルダのタイルを再投入し続ける)。v4.4.0 から入った退行ではなく既存の欠陥 (Codex 調査) で、
+  `tray-residency` は **FAIL** (`<生成画像のフォルダ>`、CPU 0.44、フォルダのタイルを再投入し続ける)。v4.4.0 から入った退行ではなく既存の欠陥 (Codex 調査) で、
   v4.4.0 は別フォルダ (キャッシュ済み) で測っていたため出なかったと見ている。利用者判断で出荷し、次の版で優先して直す (backlog §1.360)。
 - **perf smoke (利用者が操作)**: 2,642 フレーム。直前が `request_repaint` の描画フレーム 1,271 件中 **98.0% が 16ms 未満** (v4.4.0 は 98.4%)。
   `ui.pre_grid_breakdown` total p50 0.04ms / p95 0.12ms / max 7.4ms。100ms 超の間隔 21 件のうち 19 件は `none` / `request_repaint_after_idle_upgrade` (正常)。

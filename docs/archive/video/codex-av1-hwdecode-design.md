@@ -4,7 +4,7 @@
 
 ## 背景
 
-ユーザー環境で `C:\home\youtube\download\001 - お返事まだカナ💦❓おじさん構文😁❗️ ⧸ 雨衣 [8E8aWeY-pAc].mp4`
+ユーザー環境で `<動画フォルダ>\<絵文字を含む名前の AV1 動画>.mp4`
 を再生したところ、P キー perf overlay / `mimageviewer.log` で以下を確認した。
 
 ```text
@@ -265,7 +265,7 @@ cargo test --lib video::
 
 手動:
 
-1. `C:\home\youtube\download\001 - お返事まだカナ💦❓おじさん構文😁❗️ ⧸ 雨衣 [8E8aWeY-pAc].mp4`
+1. `<動画フォルダ>\<絵文字を含む名前の AV1 動画>.mp4`
    を開く。
 2. P overlay で以下を確認する。
    - 成功期待: `codec av1 / av1  HW/GPU  D3D11VA:yes`

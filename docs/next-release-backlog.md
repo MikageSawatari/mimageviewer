@@ -3195,8 +3195,8 @@ snapshotの今回不足分は同一exeの45/45で補完できたが、本項目�
   (= 1 フレームのちらつきではなく、再解決まで残る状態)。
 - ログで確認できた事実 (`mimageviewer.log`、セッション経過 6284〜6296s):
   - 独立した 2 つの viewer session が同時に開いていた。
-    session 31 = 静止画 (`g:\home\comfyui\...`、items_gen=24 / 300 件、表示中 idx=96 =
-    `mistblossom_gpt_4_6...png` **896x1152**)、session 4 = 動画 (`c:\home\youtube\...`、
+    session 31 = 静止画 (`<生成画像のフォルダ>\...`、items_gen=24 / 300 件、表示中 idx=96 =
+    `<生成画像>.png` **896x1152**)、session 4 = 動画 (`<動画フォルダ>\...`、
     items_gen=6 / 171 件)。
   - **動画側の切り替えが App-global の `open_fullscreen` を通っている。**
     `[6285.031s] === open_fullscreen: idx=2 ===` は利用者が静止画側で操作した記録ではなく、

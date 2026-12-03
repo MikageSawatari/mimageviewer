@@ -360,7 +360,7 @@ adoption、選択復元へ載せる。新しい pending owner は作らない。
 
 `folder_tree::path_eq` は既存の `path_key::eq_keep_drive` を再公開し、ドライブを保持した
 小文字化・`\` → `/` の規則で比較する。DFS が親の `read_dir` 結果から現在位置を探す際も、
-入力の `g:/home/comfyui/genshin_random\child` と列挙結果の区切り差で探索を終わらせない。
+入力の `<生成画像のフォルダ>/<サブフォルダ>\child` と列挙結果の区切り差で探索を終わらせない。
 ZIP/PDF 本体も同じ比較を使う。ZIP 内 entry/prefix の identity にはこの実パス helper を使わない。
 
 入力表記は `path_key::normalize_input_path` で、Windows では `/` → `\` とドライブ文字の
