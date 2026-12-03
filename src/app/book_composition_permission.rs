@@ -373,11 +373,13 @@ impl ViewerPresentationPermission {
             .values()
             .any(|state| matches!(state, OccurrencePermission::Checking { .. }))
     }
+    /// Unbound fork copies may retain receipts until their first binding.
+    fn binding_is_valid_for(&self, context: u64, generation: u64) -> bool {
+        self.binding
+            .is_none_or(|binding| binding == (context, generation))
+    }
     fn bind(&mut self, context: u64, generation: u64) {
-        if self
-            .binding
-            .is_some_and(|binding| binding != (context, generation))
-        {
+        if !self.binding_is_valid_for(context, generation) {
             self.source_lifetime = std::sync::Arc::new(());
             self.occurrences.clear();
             self.open = OpenPermission::Idle;
@@ -717,14 +719,10 @@ impl App {
     ) -> PresentationDecision {
         let permission = self
             .book_composition_permission
-            .binding
-            .is_none_or(|binding| {
-                binding
-                    == (
-                        self.spread_shift_context_id().serial(),
-                        self.items_generation,
-                    )
-            })
+            .binding_is_valid_for(
+                self.spread_shift_context_id().serial(),
+                self.items_generation,
+            )
             .then_some(&self.book_composition_permission);
         self.compute_book_presentation_decision_from(
             demand,

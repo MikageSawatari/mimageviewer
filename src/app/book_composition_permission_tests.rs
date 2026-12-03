@@ -1222,6 +1222,35 @@ fn pair_projection_waits_atomically_and_retains_original_slot_mask() {
     assert_eq!(owner.decision(&[left, right]), PresentationDecision::Hidden);
 }
 #[test]
+fn presentation_binding_validity_preserves_current_and_fork_receipts_and_retires_stale() {
+    for (binding, valid) in [
+        (Some((2, 3)), true),
+        (Some((8, 3)), false),
+        (Some((2, 4)), false),
+        (None, true), // An unbound fork's copied receipt survives its first binding.
+    ] {
+        let mut owner = ViewerPresentationPermission {
+            binding,
+            ..Default::default()
+        };
+        let page = occurrence(0);
+        owner.occurrences.insert(
+            page,
+            OccurrencePermission::Complete(CandidatePermission::Allowed(None)),
+        );
+        let lifetime = owner.source_lifetime.clone();
+        assert_eq!(owner.binding_is_valid_for(2, 3), valid, "{binding:?}");
+        owner.bind(2, 3);
+        assert_eq!(owner.binding, Some((2, 3)));
+        assert_eq!(owner.occurrences.contains_key(&page), valid, "{binding:?}");
+        assert_eq!(
+            std::sync::Arc::ptr_eq(&owner.source_lifetime, &lifetime),
+            valid,
+            "{binding:?}"
+        );
+    }
+}
+#[test]
 fn read_only_fork_copies_only_allowed_episodes_without_pending_or_hidden() {
     let mut owner = ViewerPresentationPermission::default();
     owner.bind(2, 3);

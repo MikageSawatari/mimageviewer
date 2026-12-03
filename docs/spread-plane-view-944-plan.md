@@ -685,9 +685,9 @@ Search-hit lines: 723; grouped rows: 114 (including direct group-0 binds).
 | File / functions (定義行) | 扱い・理由 |
 | --- | --- |
 | `src/ui_fullscreen.rs` — `current_permitted_paged_composition`:50948, `project_permitted_paged_composition`:50956 | 現在のbase構成に現在ownerの許可を投影する共通の照会。anchor・入口・coverと描画で共有。retain/pollなし |
-| `src/app/book_composition_permission.rs` — `current_book_presentation_target_allowed`:714, `compute_book_presentation_decision_from`:775, `decision_from_occurrences`:425 | bind後を読み取りだけで先読みする。旧bindingを読まず、未bindingのforkの写しは維持。receipt/demandを変更しない |
+| `src/app/book_composition_permission.rs` — `binding_is_valid_for`:377, `current_book_presentation_target_allowed`:716, `compute_book_presentation_decision_from`:773, `decision_from_occurrences`:427 | bind後を読み取りだけで先読みする。旧bindingを読まず、未bindingのforkの写しは維持。receipt/demandを変更しない |
 | `src/ui_fullscreen.rs` — `resolve_book_fullscreen_presentation`:50970, `pending_book_mode_surface`:51003 | 描画ownerがmode transitionと需要の保持を行った後、同じprojectorを使う。continuousの既存経路は維持 |
-| `src/app/book_composition_permission.rs` — `retain_book_presentation_demand`:651, `bind_book_presentation_demand`:645 | 既存の需要取得・poll・世代/context不一致の退役境界。anchorからは呼ばない |
+| `src/app/book_composition_permission.rs` — `retain_book_presentation_demand`:653, `bind_book_presentation_demand`:647 | 既存の需要取得・poll・世代/context不一致の退役境界。anchorからは呼ばない |
 | `src/app/plane_view.rs` — `plane_view_anchor`:262, `plane_view_anchor_for_composition`:266, `plane_view_entry_allowed`:319, `plane_single_page_is_current`:294 | Singleは実際のitem、Spreadは許可後の左右のidx/item/role、無表示はUnavailable。entryは許可後のページだけを判定 |
 | `src/ui_fullscreen.rs` — `plane_cover_input_for_canvas`:45316, `plane_cover_record`:45485, `publish_plane_spread_cover`:45509 | 同じ許可後のanchorを照合して記録。Singleの実ページとnavigationのidx所有者を区別し、現在passの配置を組み立てる |
 | `src/ui_fullscreen.rs` — `paged_draw_materialization_demand`:50925 | 描画の前の需要も同じprojectorを使い、許可後のSingle/Spreadと一致させる |
@@ -777,6 +777,7 @@ itemsの世代/contextが変わって描画ownerのbind前の場合は、旧bind
 bind後と同様にreceiptなしとして判定する。未bindingのforkのAllowed/AbsentArchiveの写しは保持する。
 permission不要の画像はretain前でも許可でき、PDF/ZIPの未取得receiptはCheckingになる。
 このreaderは既存の判定本体を共有し、古いreceiptやdemandを実際に退役する所有境界は変えない。
+bindingの有効性を `ViewerPresentationPermission::binding_is_valid_for` に集約し、`bind` の破棄条件と読み取りの参照条件で共有した (挙動・状態は維持)。直接の小試験で一致・context/世代不一致・未bindingのforkとreceipt/lifetimeの保持・退役を検査する。filter: `test(=app::book_composition_permission::tests::presentation_binding_validity_preserves_current_and_fork_receipts_and_retires_stale)` (cargoのビルド・テストは未実施)。
 
 試験は左右Hiddenの実描画・Singleのcover/snapshot、Hiddenの動画相当の相方を入口判定から外した傾け入力、
 Single↔Spreadの許可変更によるanchor変更と終了、Checking/Hiddenの入口拒否と終了を検査する。
@@ -966,3 +967,14 @@ detached の憲法上は、既存の持ち主の中の構造上の追加であ�
 ほかに確かめられた点: `Texels` の 2D の配置は旧式と等価 (ただし下位の helper は共有しており、旧実装全体を凍結した比較ではない)。素材・出力・RAII の計上、
 凍結入力・Joined / Only・δ=8 の予算、極細トリムで描画の `Q` が空になるとき Auto の `k_fill=0`、試験の修正 (期待値を弱めていない)、
 UI スレッドの readback・展開・縮小・GPU の完了待ち・App の新しい状態が無いこと。
+
+### IR2 (2026-12-04、IR1 と同じセッションの継続、read-only、対象 `bfd95baba`)
+
+判定 **ACCEPT WITH NITS** (P1・P2 なし)。IR1 の P2-1・P3-1 は解消。detached の構造的な追加への同意は維持。
+設計担当が特に頼んだ点の確認: 連続読みは入口が非 Paged を拒否し、継続の検査で終了するので、新しい resolver の投影の差が魚眼の描画へ流れる経路は無い。
+`paged_draw_materialization_demand` の製品側の呼び出し元 (`prefetch_final_ai`) は、binding が一致するときと未 binding の fork で旧判定と同じ。
+Checking / Hidden では anchor の unit が `Unavailable` になり、既存の `set_fs_exclusive_view(None)` で終わる。
+
+| 指摘 | 対応 |
+| --- | --- |
+| P3-1 `bind` が既存 receipt を破棄する条件と、読み取りが参照できる条件が、同じ規則を 2 か所に書いている | `ViewerPresentationPermission::binding_is_valid_for` に集め、両方から使う。挙動は不変、直接の試験を 1 件追加 |
