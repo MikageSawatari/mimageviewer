@@ -856,12 +856,22 @@ impl App {
             .or_else(|| self.rating_cache.get(&idx).copied())
     }
 
+    /// 入れ物の操作と同じ対象。保存待ちを優先し、未取得でもDBへ問い合わせない。
+    pub(crate) fn operation_script_cached_container_rating(&self) -> Option<u8> {
+        let (key, _) = self.current_container_rating_key_and_source()?;
+        self.rating_session_value_for_key(&key)
+            .or(self.current_folder_rating_cache)
+    }
+
     pub(crate) fn collect_operation_script_snapshot(
         &mut self,
         surface: ScriptInputSurface,
     ) -> StateSnapshot {
         let context = self.script_context(surface);
         let mut snapshot = StateSnapshot::new(context);
+        snapshot.container.rating = self
+            .operation_script_cached_container_rating()
+            .map(i64::from);
         let viewer = surface == ScriptInputSurface::Viewer;
         let linked_detached =
             viewer && self.script_viewer_placement() == ScriptViewerPlacement::LinkedDetachedAtRest;

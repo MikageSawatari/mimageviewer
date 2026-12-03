@@ -888,6 +888,7 @@ fn on_event(s) {
 | `item.rating` | int / () | キャッシュにあるときだけ |
 | `item.pinned_tags` | array / () | 付いているピン留めタグの番号 (1〜20)。キャッシュにあるときだけ |
 | `book.path` / `book.kind` | string | 開いている場所 (フォルダ・ZIP・PDF・EPUB 等)。**全画面の viewer の面では、`"open"` と同じ「表示中の項目の入れ物」** (r11。キー起動でもイベント起動でも同じ値)。一覧の面では今までどおり一覧の場所 |
+| `container.rating` | int / () | 今のフォルダ・ZIP・PDF などの入れ物全体の評価 (0〜5)。`RatingContainer*` と同じ対象。保存待ちの値 → 現在の入れ物のキャッシュの順で読み、DB は読まない。対象なし・未取得は `()`、未評価は 0 (§1.945) |
 | `page.index` / `page.count` | int | 全画面の現在位置と総数 (一覧では選択位置と件数) |
 | `page.is_first` / `page.is_last` | bool | 先頭・最後か (見開きでは表示単位で判断。既存の判定を使う) |
 | `view.spread` / `view.direction` / `view.background` | string | 単ページ / 見開きなど、左から右 / 右から左、全画面の背景 |
@@ -3375,3 +3376,24 @@ cargo nextest run -p mimageviewer-mcp --lib -E 'test(/help/)'
 既存のキー一覧snapshotはGridのコピー操作に限定しているため、その表示名と場所は変更しない。ほかの画像snapshotの合否は未確認。
 利用者の指示によりcargo build/test/check/clippy・アプリ起動・検証用バイナリ作成・commit・branch操作は実行していない。
 今回の製品コード変更は候補・場所・競合・検索の表示境界だけで、キー受付・パッド・MCP・F12の経路と保存内容は変更しない。
+
+## 20. 入れ物全体の評価を読む (§1.945、2026-12-03)
+
+`s.container.rating` (int / `()`) を追加した。`api = 1`、`s.item.rating` と `s.book.path` / `kind` の意味は維持する。
+`current_container_rating_key_and_source()` で `RatingContainer*` と同じ対象を決め、
+`rating_session_value_for_key` → `current_folder_rating_cache` の順で読む。対象なし・未取得は `()`、未評価は 0。
+メタデータの作成、`current_folder_rating()` / `container_rating_before()` の呼び出し、同期 DB 読み取りは追加しない。
+一覧・画像・動画とも入力を受けた時点で mount 中の App の状態だけを使い、別の viewer context は探索しない。
+「本を優先」の読み取りは追加せず、通常フォルダの閲覧では `RatingBookPreferred*` が項目を対象にする違いを公開マニュアルへ記した。
+
+既存の snapshot 3 テストと公開 HTML 全例の検査を拡張し、`snapshot_945_container_` で始まる回帰を7本追加した。
+ページと入れ物の独立、未評価→★3→★4のスクリプト実行と保存待ち優先、検索・合成一覧・対象なし、
+DB に値があるキャッシュ欠落でも読み取りゼロ、通常フォルダと「本を優先」の違い、
+入れ子 ZIP・変換書庫の書き込みキーとの一致、連動 F12 と mount 切替での context 分離を対象にする。
+公開例 `container-unrated` も HTML 本文から読み、未評価・評価済み・未取得と他の画面の分岐を検査する。
+
+利用者の指示により、cargo のビルド・テスト、アプリ起動、検証用バイナリ作成、コミットは実行していない。
+コンパイル・テストの合否と実機の動作は未確認。統括の共有ジョブ実行器での対象指定は
+`test(/snapshot_945_container_/) | test(/operation_script::snapshot::tests::/) | test(/operation_script::manual_examples_tests::/)`。
+`cargo fmt` (引数なし) と `git diff --check` は exit 0。
+HTML の18例とテスト側の例一覧・順序、見出しの連番を静的に照合し、`check_site_cards.py` は58件・上限超過0件だった。
