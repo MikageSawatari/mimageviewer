@@ -8717,3 +8717,10 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   設計担当が共有 runner で実行する。追加回帰の nextest filter は `test(adjust_scope_982)`。
   既存の更新したテストも含める場合は
   `test(adjust_scope_982) | test(adjust_records953_) | test(apply_current_params_to_standard_) | test(snapshot_swap_releases_folder_navigation_remaps_anchors_and_clears_derived_targets)`。
+- 検証 (2026-12-03、設計担当が共有 runner で実行): 上の filter に `test(/viewer_context_registry::/) | test(/ui_adjustment_panel::/)` を加えた 323 件が成功。
+  `cargo test --locked -p viewer_context_audit` と `cargo run --locked -p viewer_context_audit` も成功 (A4 の許可リストの変更なし)。
+  初回は context 往復のテストが egui の旧 API (`Context::run`) を呼んでいてコンパイルできず、設計担当が `run_ui` に直した (テストのみ)。
+- 合意: 実装担当 (GPT-6.1 Sol / high) と設計担当 ClaudeCode、独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話) の三者が、
+  症状パッチではなく構造的な修正であることに合意した。実装レビュー (`843b2ec83`、ACCEPT) の言葉:
+  「Detached claim: AGREE — registry 差分は private フィールドの型・名前と既存初期化・分解・swap の対応置換だけです。
+  mount／swap・viewport／detached述語を変えず、誤ったページ同一性を所有境界で直す構造的修正です。」

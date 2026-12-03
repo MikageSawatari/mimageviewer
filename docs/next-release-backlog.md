@@ -51,18 +51,19 @@
 
 ### 1.982 補正パネルの「標準 / このページ」の選択が、一覧の何番目かで覚えられ、別のフォルダの同じ番号のページに引き継がれる — v5.12.0 の公開前のサブ PC の確認から (2026-12-03)
 
-- 状態: **実装済み、テスト・レビュー待ち**。対象の版は v5.13.0 以降 (リリース済みの挙動、統括の判断 2026-12-03)。
+- 状態: **実装済み・独立レビュー ACCEPT (843b2ec83 + テストの修正)、master への取り込み待ち**。v5.13.0 に入れる (リリース済みの挙動、統括の判断 2026-12-03)。
 - 観測 (サブ PC の Claude、v5.12.0 候補 0167e15ec): フォルダ gone の 1 番目で「このページ」を選んだ後、まだ補正していない別のフォルダの 1 番目 (k01) を開くと、選択が「このページ」で始まった。
 - 原因 (adjust-records-953 のセッションのコード読み): 選択は `src/ui_adjustment_panel.rs` の `adjust_scope_selection_idx` で、ページの鍵ではなく一覧の番号で覚えている。フォルダを移っても消えない。v5.11.0 と同じコード。表示される値は正しく、編集すればそのページの個別設定になるので、データは壊れない。
 - 直し方 (案 B、利用者決定 2026-12-03): `adjust_scope_selection_page: Option<String>` に補正保存と同じページの鍵を覚え、
   パネル描画時に対象の鍵が変わったときだけ個別設定の有無から初期選択を導出する。同じページの番号変更では選択を保ち、
   同じ番号の別ページへは引き継がない。viewer context の束も同じ型へ置換し、既存の swap と snapshot の記憶消去は維持。
-  `adjust_scope_982` の回帰 7 件を追加 (うち context 往復 1 件は Windows 限定)。Rust のビルド・テストと
-  viewer_context_audit は未実行で、設計担当が共有 runner で行う。
+  `adjust_scope_982` の回帰 7 件を追加 (うち context 往復 1 件は Windows 限定)。
+  関連テスト 323 件 (`adjust_scope_982`・`adjust_records953_`・`apply_current_params_to_standard_`・`viewer_context_registry::`・`ui_adjustment_panel::` ほか) と viewer_context_audit が成功 (2026-12-03、共有 runner)。
+  独立レビュー (GPT-6.1 Sol / xhigh) は ACCEPT、detached のルールの構造修正の合意は `docs/detached-rework-plan.md` の §1.982 の節。
 
 ### 1.981 「メタデータを整理…」の内訳に、内部のファイル名 (content_identity.db など) がそのまま出る — v5.12.0 の公開前のサブ PC の確認から (2026-12-03)
 
-- 状態: **実装済み、Rust テスト・レビュー・実機確認待ち**。対象の版は v5.13.0 以降 (リリース済みの表示、統括の判断 2026-12-03)。
+- 状態: **実装済み・独立レビュー ACCEPT (c39f54967)、master への取り込み待ち**。v5.13.0 に入れる (リリース済みの表示、統括の判断 2026-12-03)。`metadata_cleanup::` のテスト 35 件が成功 (2026-12-03、共有 runner)。
 - 観測 (サブ PC の Claude、v5.12.0 候補 0167e15ec): 整理の内訳が「content_identity.db: 1 / 補正: 6」と出た。
 - 原因 (adjust-records-953 のセッションのコード読み): `src/metadata_cleanup.rs` の `store_label` に、この台帳の言葉が無く、ファイル名をそのまま出す。v5.11.0 にも無い。ai_caption.db・combine.db・transcript.db・folder_order.db なども無い可能性がある。
 - 直し方: 台帳ごとの言葉を表に足し (案: content_identity.db は「編集内容の復元用の記録」)、表示のテストを足す。言葉が無い台帳が残らないことをテストで確かめる。

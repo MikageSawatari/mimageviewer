@@ -169,7 +169,7 @@ fn adjust_scope_982_spread_side_change_initializes_target_page() {
 #[test]
 fn adjust_scope_982_context_exchange_keeps_each_selection_and_page_key() {
     fn render(app: &mut App, ctx: &egui::Context) {
-        let _ = ctx.run(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -177,10 +177,9 @@ fn adjust_scope_982_context_exchange_keeps_each_selection_and_page_key() {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| draw_panel(ui, app));
-            },
-        );
+            |ui| draw_panel(ui, app),
+        )
+        .drop_without_applying_deltas();
     }
 
     let mut app = panel_app();
