@@ -582,12 +582,17 @@ stamp / decode で共有する EPUB read target の寿命を従来どおり保�
 DB / フォント読み込みの継続確認位置は変えず、従来の `check_current` を呼び出し側から渡す。
 付箋ボードの App / UI / worker からの呼び出しと、既存 clipboard 経路の載せ替えは P0 に含めない。
 
-P2c-2 では App の付箋入口を `materialize_request_snapshots(stage)` と既存の素材記述子の構築へ接続した。
-付箋は `bake_stage_clipboard`、外部ツールは従来の `bake_stage_external_tool` を渡す。
+P2c-2 では App の付箋入口をメモリだけの `materialize_settings_snapshots(stage)` と既存の素材記述子の構築へ接続した。
+外部ツールの `materialize_request_snapshots` は未準備の見開きから同期回転 DB 参照へ進むため、付箋からは呼ばない。
+付箋は `bake_stage_clipboard`、外部ツールは従来の `bake_stage_external_tool` を使い、既存捕捉の結果を保つ。
+付箋の全画面受付は描画済みレイアウトか検証済みの見開きキャッシュだけで組を決め、
+未準備なら「表示の準備ができてから付箋にしてください」と断る。単ページへ暗黙に切り替えず、
+ナビ/見開きキャッシュの構築・回転の DB 読み出しは行わない。Grid 受付も全画面の組を解決しない。
 UI は source・有効補正・AI/LUT 等を捕捉するだけで、保存済み編集・crop・フォントは準備 worker が読む。
 一覧・画像閲覧の受付位置と既存コピーは変更せず、新しい DB 読み込みやデコードを UI へ追加しない。
 メニュー/管理画面を開く際の `EnsureStarted` は起動の要求だけで完了を待たず、一覧は board の snapshot と repaint で更新する。
-本番の準備 worker を通る画素比較と UI の送信テストを追加したが、今回のビルド・テストは未実行。
+設計担当の初版の関連840件・スナップショット成功は利用者から報告済み。
+独立レビュー P2 対応ではキャッシュ未準備の拒否・準備済み/描画済みの組・DB 読取回数の回帰を追加したが、修正後のビルド・テストは未実行。
 
 ### 2.1.2 AI runtime 初期化 owner
 

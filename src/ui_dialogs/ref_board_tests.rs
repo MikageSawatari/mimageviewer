@@ -109,6 +109,168 @@ fn pending_erase(app: &mut crate::app::App, idx: usize, kind: crate::ui_erase::E
     );
 }
 
+fn unprepared_spread_app() -> crate::app::AppTestEnvForTest {
+    let mut app = crate::app::setup_app_for_test();
+    let folder = app.tmp.path().to_path_buf();
+    app.install_new_items(
+        (0..3)
+            .map(|idx| GridItem::Image(folder.join(format!("{idx}.png"))))
+            .collect(),
+        vec![Some((6, 8)); 3],
+    );
+    app.current_folder = Some(folder.clone());
+    app.visible_indices = vec![0, 1, 2];
+    app.details_order = vec![0, 1, 2];
+    app.fullscreen_idx = Some(0);
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    app.rotation_db =
+        Some(crate::rotation_db::RotationDb::open_at(&folder.join("rotation.db")).unwrap());
+    app.rotation_cache.clear();
+    app.fullscreen_page_layout.clear();
+    app.viewer_navigation_caches.invalidate();
+    app.spread_display_units_cache = Default::default();
+    app
+}
+
+#[test]
+fn ref_board_fullscreen_capture_refuses_unprepared_spread_without_database_reads() {
+    let mut app = unprepared_spread_app();
+    let reads = crate::rotation_db::read_operations_for_test();
+    assert_eq!(
+        app.prepare_ref_board_material(0, true).err().as_deref(),
+        Some("表示の準備ができてから付箋にしてください")
+    );
+    app.request_ref_board_place_with_monitor(0, true, || {
+        panic!("unprepared request reached placement")
+    });
+    assert!(app.ref_board_service.take_commands_for_test().is_empty());
+    // A Grid request must also avoid the fullscreen snapshot's lazy resolver.
+    assert!(app.prepare_ref_board_material(1, false).is_ok());
+    assert_eq!(reads, crate::rotation_db::read_operations_for_test());
+
+    // Prove the fixture is cold enough to exercise the reported DB path. The
+    // existing capture/external-tool resolver keeps its original fallback.
+    assert!(matches!(
+        app.resolve_visible_spread_output_pair(0),
+        crate::ui_fullscreen::SpreadPair::Double { left: 0, right: 1 }
+    ));
+    assert!(crate::rotation_db::read_operations_for_test() > reads);
+}
+
+fn assert_spread_material(
+    material: crate::ref_board::prepare_worker::PlacementMaterial,
+    left: &std::path::Path,
+    right: &std::path::Path,
+) {
+    use crate::materializer::{MaterializePageEdits, MaterializeSource};
+    let MaterializeSource::MergedSpread {
+        left: actual_left,
+        right: actual_right,
+        ..
+    } = material.source
+    else {
+        panic!("expected a merged spread")
+    };
+    assert!(
+        matches!(*actual_left, MaterializeSource::File { path, image_page: true } if path == left)
+    );
+    assert!(
+        matches!(*actual_right, MaterializeSource::File { path, image_page: true } if path == right)
+    );
+    assert!(matches!(
+        material.page_edits,
+        Some(MaterializePageEdits::Spread { .. })
+    ));
+}
+
+#[test]
+fn ref_board_fullscreen_capture_uses_prepared_spread_without_database_reads() {
+    use crate::settings::{ReadingFlow, SpreadMode};
+    for flow in [ReadingFlow::Paged, ReadingFlow::Vertical] {
+        for mode in [SpreadMode::Ltr, SpreadMode::Rtl] {
+            let mut app = unprepared_spread_app();
+            app.reading_flow = flow;
+            app.spread_mode = mode;
+            // Display preparation may read metadata. Admission below may not.
+            app.spread_display_composition_for_anchor(0);
+            let reads = crate::rotation_db::read_operations_for_test();
+            app.request_ref_board_place_with_monitor(0, true, monitor);
+            assert_eq!(reads, crate::rotation_db::read_operations_for_test());
+            let mut commands = app.ref_board_service.take_commands_for_test();
+            assert_eq!(commands.len(), 1, "{flow:?}/{mode:?}");
+            let ServiceCommand::Place { material, .. } = commands.remove(0) else {
+                panic!("expected placement")
+            };
+            let folder = app.tmp.path();
+            let order = if mode.is_rtl() { [1, 0] } else { [0, 1] };
+            assert_spread_material(
+                material,
+                &folder.join(format!("{}.png", order[0])),
+                &folder.join(format!("{}.png", order[1])),
+            );
+        }
+    }
+}
+
+fn painted_page(idx: usize) -> crate::displayed_image_transform::DisplayedImageTransform {
+    use crate::displayed_image_transform::*;
+    DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        page_idx: idx,
+        viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 800.0)),
+        source_size: egui::vec2(6.0, 8.0),
+        texture_size: egui::vec2(6.0, 8.0),
+        rotation: crate::rotation_db::Rotation::None,
+        free_rotation_rad: 0.0,
+        content_bbox: None,
+        fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::legacy(
+            crate::settings::FullscreenFitMode::Page,
+        ),
+        fit_scale_limits: FullscreenFitScaleLimits::default(),
+        pixels_per_point: 1.0,
+        placement: ResolvedDisplayPlacement::Normal { zoom_pan: None },
+        pixel_fit: RectPixelFit::Texels,
+    })
+    .unwrap()
+}
+
+#[test]
+fn ref_board_fullscreen_capture_uses_painted_pair_and_excludes_cover_supplement() {
+    use crate::{
+        displayed_image_transform::FullscreenPageLayoutKind, ui_fullscreen::SpreadPageOccurrence,
+    };
+    for supplement in [false, true] {
+        let mut app = unprepared_spread_app();
+        // The painted pair differs from the ordinary 0/1 topology. It must win
+        // even when no navigation/rotation cache has been prepared.
+        app.fullscreen_page_layout
+            .begin(FullscreenPageLayoutKind::Spread);
+        app.fullscreen_page_layout.push_occurrence(
+            painted_page(2),
+            if supplement {
+                SpreadPageOccurrence::final_cover_supplement(2, 0)
+            } else {
+                SpreadPageOccurrence::navigation(2, 0)
+            },
+        );
+        app.fullscreen_page_layout
+            .push_occurrence(painted_page(0), SpreadPageOccurrence::navigation(0, 0));
+        let reads = crate::rotation_db::read_operations_for_test();
+        let material = app.prepare_ref_board_material(0, true).unwrap();
+        assert_eq!(reads, crate::rotation_db::read_operations_for_test());
+        if supplement {
+            assert!(
+                matches!(material.source, crate::materializer::MaterializeSource::File { path, image_page: true } if path == app.tmp.path().join("0.png"))
+            );
+        } else {
+            assert_spread_material(
+                material,
+                &app.tmp.path().join("2.png"),
+                &app.tmp.path().join("0.png"),
+            );
+        }
+    }
+}
+
 #[test]
 fn ref_board_capture_refuses_edits_and_commit_but_not_grid_or_preview() {
     let mut app = crate::app::setup_app_for_test();
@@ -432,6 +594,59 @@ fn ref_board_menu_commands_and_counts_are_derived_from_snapshot() {
                     .query_by_label("すべての付箋をこの画面に集める")
                     .is_none()
             );
+        }
+    }
+}
+
+#[test]
+fn ref_board_menu_recovery_actions_precede_display_mode_and_boards() {
+    for mode in [OperationMode::Movable, OperationMode::ViewOnly] {
+        for offscreen in [0, 2] {
+            let mut state = snapshot();
+            state.mode = mode;
+            state.display = Some(RuntimeDisplayState::Shown {
+                workspace: WorkspaceId(7),
+                phase: ShownPhase::Ready,
+            });
+            state.shown_item_count = 4;
+            state.offscreen_item_count = offscreen;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui(move |ui| {
+                    draw_board_menu(ui, &state, |_| {});
+                });
+            harness.run_steps(2);
+            let mut labels = Vec::new();
+            if offscreen > 0 {
+                labels.push("画面外の付箋を引き寄せる (2 枚)");
+            } else {
+                assert!(
+                    harness
+                        .query_by_label("画面外の付箋を引き寄せる (0 枚)")
+                        .is_none()
+                );
+            }
+            labels.extend([
+                "すべての付箋をこの画面に集める",
+                "付箋を隠す",
+                if mode == OperationMode::Movable {
+                    "見るだけにする"
+                } else {
+                    "動かせるようにする"
+                },
+                "資料 A",
+                "ボードの管理…",
+            ]);
+            for adjacent in labels.windows(2) {
+                let above = harness.get_by_label(adjacent[0]).rect();
+                let below = harness.get_by_label(adjacent[1]).rect();
+                assert!(
+                    above.bottom() <= below.top(),
+                    "{} before {}",
+                    adjacent[0],
+                    adjacent[1]
+                );
+            }
         }
     }
 }

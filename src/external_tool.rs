@@ -2746,8 +2746,8 @@ impl crate::app::App {
         self.materialize_request_snapshots(self.settings.bake_stage_external_tool)
     }
 
-    /// Event-time capture shared with sticky-note placement. Edit payloads stay
-    /// worker-owned; the caller selects its own bake stage.
+    /// External tools retain their existing visible-spread resolution, including
+    /// rebuilding missing topology. Sticky-note admission must not call this path.
     fn materialize_request_snapshots(
         &mut self,
         stage: crate::bake_stage::BakeStage,
@@ -2773,6 +2773,18 @@ impl crate::app::App {
                 .and_then(|pages| spread_both_pages_order(&pages))
                 .map(|order| (index, merged_spread_screen_order(left, right), order))
         });
+        let mut snapshots = self.materialize_settings_snapshots(stage);
+        snapshots.video_frame = video_frame;
+        snapshots.spread = spread;
+        snapshots
+    }
+
+    /// Memory-only event-time settings. Saved edit payloads remain worker-owned;
+    /// callers resolve their own source selection before constructing descriptors.
+    fn materialize_settings_snapshots(
+        &self,
+        stage: crate::bake_stage::BakeStage,
+    ) -> ExternalRequestSnapshots {
         ExternalRequestSnapshots {
             stage,
             raw_brightness: self.settings.raw_brightness,
@@ -2781,15 +2793,15 @@ impl crate::app::App {
             erase_mono_tolerance: self.settings.erase_inpaint_mono_tolerance,
             creative_luts: self.creative_lut_library.snapshot(),
             ai_materials: stage.includes_ai().then(|| self.book_ai_materials()),
-            video_frame,
-            spread,
+            video_frame: None,
+            spread: None,
         }
     }
 
     /// Called while the invoking viewer is already mounted. Deliberately does
     /// not use prepare_edited_clipboard_pages / book_baked_edit_snapshot.
     pub(crate) fn prepare_ref_board_material(
-        &mut self,
+        &self,
         idx: usize,
         fullscreen: bool,
     ) -> Result<crate::ref_board::prepare_worker::PlacementMaterial, String> {
@@ -2803,7 +2815,8 @@ impl crate::app::App {
             return Err("編集モードや補正・解析パネルを閉じてから付箋にしてください".into());
         }
         let pair = if fullscreen {
-            self.resolve_visible_spread_output_pair(idx)
+            self.peek_visible_spread_output_pair(idx)
+                .ok_or_else(|| "表示の準備ができてから付箋にしてください".to_owned())?
         } else {
             SpreadPair::Single
         };
@@ -2829,7 +2842,7 @@ impl crate::app::App {
         }) {
             return Err("この項目は付箋にできません".into());
         }
-        let snapshots = self.materialize_request_snapshots(self.settings.bake_stage_clipboard);
+        let snapshots = self.materialize_settings_snapshots(self.settings.bake_stage_clipboard);
         // Reuse only descriptor construction, with the same image rendering
         // options as clipboard output. No temporary file or launch lifecycle.
         let options = ExternalTool::defaults_for_viewing();

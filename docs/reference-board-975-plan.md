@@ -1080,7 +1080,8 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::board_thread::drive
 
 - `service.rs`: `EnsureStarted` は受付境界で起動だけを要求し、reducer へ配送しない。
   snapshot の本番の書き手は引き続き board だけ。起動時の store callback から一覧を公開する経路は追加しない。
-- `external_tool.rs`: `materialize_request_snapshots(stage)` を外部ツールと付箋で共有。
+- `external_tool.rs`: 初版では `materialize_request_snapshots(stage)` を外部ツールと付箋で共有
+  (独立レビュー後、下記 P2 対応でメモリ上の設定捕捉だけを共有する形へ修正)。
   外部ツールは従来の `bake_stage_external_tool`、付箋は `bake_stage_clipboard` を渡す。
   付箋の対象と見開き・拒否条件は既存コピーに合わせるが、コピーの準備は呼ばず変更もしない。
   UI で source・有効補正・素材を捕捉し、保存済み編集・crop・フォントは既存準備 worker が読む。
@@ -1181,6 +1182,44 @@ P2c-2 で付箋の表示・実機の操作を確認したという意味では�
   今回 `docs/keymap.ini.default` は編集しない。
 
 今回もビルド・テスト・PNG作成・コミットは実行していない。
+
+#### P2c-2 独立レビュー P2/P3 への対応 (2026-12-03、修正後のビルド・テスト未実行)
+
+利用者から、`5e6d89271` で設計担当の関連840件とスナップショット確認が成功し、
+独立レビューは **ACCEPT WITH CHANGES** (P2/P3 各1件) だったと報告を受けた。
+名前欄の `Response` を明示的に clone してから `labelled_by` を呼ぶ設計担当の修正は保持する。
+以下の修正後については、成功結果・確認レビュー結果をまだ受け取っていない。
+
+- **P2 (受付からの同期 DB 読み出し)**: 外部ツールの `ExternalRequestSnapshots.spread` は、
+  描画済みレイアウトが無ければ通常の見開き構成を解決し、回転キャッシュが未準備なら
+  `RotationDb::get_many` へ到達することをコードで確認した。
+  `materialize_settings_snapshots` へ設定・AI/LUT のメモリ上の捕捉だけを分離し、付箋はこれを使用する。
+  付箋の `prepare_ref_board_material` は `&self` で、全画面は新しい
+  `peek_visible_spread_output_pair` から描画済みの組を優先して取得する。
+  レイアウトが無い場合も既存の読み取り専用 resolver で、現行の navigation / unit token / 回転世代 /
+  完全性の証明を検査するだけとし、ナビ列・見開き・回転を構築しない。
+  連結読みでは表示と同じ静止画ナビ列の token を使う。組が未確定なら
+  「表示の準備ができてから付箋にしてください」と拒否し、単ページへの暗黙の切替はしない。
+  描画済みの単ページと末尾の補助表紙の除外は保ち、コピー・外部ツールの既存 resolver / 捕捉の結果は変えない。
+  mounted context のメモリを読むだけで、新しい viewport 配送・状態 owner・DB 読み出しは追加しない。
+- **P3 (回収項目の順序)**: `draw_board_menu` で引き寄せ・集めるを表示/モード/ボード一覧より前へ移動。
+  引き寄せは画面外ありのとき先頭、集めるは画面外0枚でも表示中の付箋があれば先頭群に常設する。
+  非表示・空ボードの非表示条件と、見るだけの間の利用を保つ (§11.1)。
+
+追加したテスト (すべて `ui_dialogs::ref_board::tests::`、未実行):
+
+- `ref_board_fullscreen_capture_refuses_unprepared_spread_without_database_reads`:
+  実 rotation DB を持ち、描画・見開き・回転キャッシュが無い条件で、拒否文言・送信なし・モニター捕捉なし・
+  回転 DB 読取回数不変を検査。同状態の Grid 受付も DB を読まないことを検査する。
+  その後、従来 resolver は同じ fixture で DB を読んで組を解決できることを確かめ、未準備条件を証明する。
+- `ref_board_fullscreen_capture_uses_prepared_spread_without_database_reads`:
+  単位準備後の LTR/RTL・ページ/縦連結で、回転 DB 読取回数を増やさず見開きの素材を `Place` へ送ることを検査。
+- `ref_board_fullscreen_capture_uses_painted_pair_and_excludes_cover_supplement`:
+  通常の組と異なる描画済みペアを、ナビ/回転キャッシュが無くても優先し、補助表紙は出力へ含めないことを検査。
+- `ref_board_menu_recovery_actions_precede_display_mode_and_boards`:
+  動かせる/見るだけ、画面外あり/0枚で、実 renderer の widget 矩形から項目順を検査。
+
+`cargo fmt` と UI 文字検査は成功。ビルド・テスト・コミット・PNG 作成・htdocs 変更は行っていない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

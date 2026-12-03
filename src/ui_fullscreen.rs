@@ -22292,7 +22292,11 @@ impl App {
         let navigation = &self.viewer_navigation_caches;
         let cache = &self.spread_display_units_cache;
         let token = cache.token.as_ref()?;
-        let nav = navigation.nav_indices.as_ref()?;
+        let nav = if self.continuous_reading_active_for_idx(anchor_idx) {
+            navigation.still_image_indices.as_ref()?
+        } else {
+            navigation.nav_indices.as_ref()?
+        };
         if !self.final_demand_visible_inputs_are_current()
             || navigation.source != Some((self.items_generation, self.reading_flow))
             || !Arc::ptr_eq(nav, &token.nav)
@@ -35188,6 +35192,55 @@ impl App {
         } else {
             self.resolve_visible_spread_pair(idx)
         }
+    }
+
+    /// Sticky-note admission reads only the displayed layout or validated,
+    /// installed topology. Missing display preparation is unknown, never a
+    /// request to rebuild topology (which may read the rotation DB).
+    pub(crate) fn peek_visible_spread_output_pair(&self, idx: usize) -> Option<SpreadPair> {
+        if !self.spread_mode.is_spread() {
+            return Some(SpreadPair::Single);
+        }
+        if let Some([left, right]) = self.fullscreen_page_layout.spread_occurrences()
+            && [left, right]
+                .iter()
+                .any(|page| page.role == SpreadPageRole::Navigation && page.idx == idx)
+        {
+            return Some(
+                if [left, right]
+                    .iter()
+                    .any(|page| page.role == SpreadPageRole::FrontCoverSupplement)
+                {
+                    SpreadPair::Single
+                } else {
+                    SpreadPair::Double {
+                        left: left.idx,
+                        right: right.idx,
+                    }
+                },
+            );
+        }
+        if self
+            .fullscreen_page_layout
+            .single_page()
+            .is_some_and(|page| {
+                page.occurrence().role == SpreadPageRole::Navigation && page.page_idx() == idx
+            })
+        {
+            return Some(SpreadPair::Single);
+        }
+        let composition = self.peek_spread_display_composition_for_anchor(idx)?;
+        Some(
+            if composition
+                .pages_in_reading_order()
+                .iter()
+                .any(|page| page.role == SpreadPageRole::FrontCoverSupplement)
+            {
+                SpreadPair::Single
+            } else {
+                composition.spread_pair(self.spread_mode)
+            },
+        )
     }
 
     /// Role-aware pages in the reader's order for the spread currently on screen.

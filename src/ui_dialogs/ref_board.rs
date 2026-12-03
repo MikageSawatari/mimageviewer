@@ -83,6 +83,28 @@ fn draw_board_menu(
         return false;
     }
     let shown = matches!(snapshot.display, Some(RuntimeDisplayState::Shown { .. }));
+    if shown
+        && snapshot.offscreen_item_count > 0
+        && ui
+            .button(format!(
+                "画面外の付箋を引き寄せる ({} 枚)",
+                snapshot.offscreen_item_count
+            ))
+            .clicked()
+    {
+        dispatch(ServiceCommand::RecallOffscreen);
+        ui.close();
+    }
+    if shown
+        && snapshot.shown_item_count > 0
+        && ui.button("すべての付箋をこの画面に集める").clicked()
+    {
+        dispatch(ServiceCommand::GatherAll);
+        ui.close();
+    }
+    if shown && snapshot.shown_item_count > 0 {
+        ui.separator();
+    }
     if ui
         .button(if shown {
             "付箋を隠す"
@@ -125,25 +147,6 @@ fn draw_board_menu(
             dispatch(ServiceCommand::Switch(workspace.id));
             ui.close();
         }
-    }
-    if shown
-        && snapshot.offscreen_item_count > 0
-        && ui
-            .button(format!(
-                "画面外の付箋を引き寄せる ({} 枚)",
-                snapshot.offscreen_item_count
-            ))
-            .clicked()
-    {
-        dispatch(ServiceCommand::RecallOffscreen);
-        ui.close();
-    }
-    if shown
-        && snapshot.shown_item_count > 0
-        && ui.button("すべての付箋をこの画面に集める").clicked()
-    {
-        dispatch(ServiceCommand::GatherAll);
-        ui.close();
     }
     ui.separator();
     let manage = ui.button("ボードの管理…").clicked();
