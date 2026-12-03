@@ -99394,8 +99394,26 @@ mod tests {
             }
         );
         // In-range requests cannot put an upscale name on an unupscaled result.
+        // Since §1.969 the request-relevant size limits are part of the final
+        // keys, so a raised ordinary limit addresses a different composite. Keep
+        // the recorded denoise-only result exact under the raised limit; the
+        // label must still follow the recorded stages, not the in-range request.
+        let entry = app.final_composite_cache.remove(&final_key).unwrap();
         app.settings.ai_upscale_size_limit =
             Some(crate::ai::upscale::AiProcessSizeLimit::square(4096));
+        let raised_key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(0),
+            [1200, 1600],
+            app.effective_params(0),
+        );
+        assert_ne!(raised_key, final_key);
+        app.final_composite_cache.insert(raised_key, entry);
+        assert!(matches!(
+            app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+                .unwrap()
+                .1,
+            D::Applied { .. }
+        ));
         assert_eq!(
             app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
                 .unwrap()
