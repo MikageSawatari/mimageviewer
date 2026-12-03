@@ -106,6 +106,73 @@
 - 計測するのは ClaudeCode (メイン PC、開発用のプログラムのみ、製品の exe は起動しない)。サブ PC の値はサブ PC の Claude に依頼する。内蔵 GPU の値はサブ PC2 の内蔵 GPU で、測れるものだけ。
 - 費用の見込み: 計測用のモードの追加 200〜400 行と、その検証、計測の実施 (メイン PC 半日、サブ PC の依頼 1 回)。表示の実装 (表・GPU の口・各画面のツールチップと行) 500〜800 行。合わせて実装担当の作業 2〜3 日 + 計測 1 日の見込み。
 
+#### 4.3.1 段1: 開発用 footprint モード (2026-12-03)
+
+`bench_ai --footprint` を追加。製品 UI は変えない。実装・自動検証の引き渡し段階で、
+ビルド・テスト・GPU 実測・独立レビューは未実施。実装担当への指示により Cargo の
+build/test/check/nextest は実行せず、共有 runner で設計担当が検証する。
+
+- `--target NAME` を1対象ずつ繰り返す。従来の拡大5種、`denoise_realplksr`、
+  具体的な MangaJaNai の ModelKind 名、`migan`、`subject_matte`、`depth_da3`、`tagger`。
+  `migan` / `depth_da3` はそれぞれ `inpaint_migan` / `depth_da3_mono_large` の別名。
+  `--model-path TARGET=PATH` は全対象で使用可。標準6種と MI-GAN は `vendor/models` が既定。
+  追加モデルはパス必須。tagger は製品と同じ語彙 JSON を `--tagger-metadata PATH` で渡す。
+- 1プロセス・1つの `AiRuntime` で対象を順に作成→製品推論→保持→解放する。
+  複数対象では前の解放後に次の基準値を採る。ドライバ等の残留分も基準値に含むので、
+  対象ごとに別の起動で採ると比較しやすい。製品 exe・child worker は起動しない。
+- 明示的な `--data-dir DIR` が必須。logger・ORT DLL 展開・TRT pack/engine はこの配下だけ。
+  data-dir・モデル・語彙・出力の明示パスも APPDATA 配下は拒否する。既存の junction の
+  行き先も検査する。モデルの自動展開や製品の追加モデル状態は参照しない。
+- サンプラ専用スレッドが既存の PDH 照会で現在 PID の dedicated/shared を採る。
+  `--sample-interval-ms 50`、`--runs 5`、`--hold-ms 3000` が既定。
+  周期の基点は固定し、遅れた周期は飛ばして `missed_sample_ticks` に残す。
+  フェーズ境界でも採り、切り替え完了を待ってから次の処理に入る。読み込み・推論時間には
+  境界の採取待ちを含めない。欠けた採取は0にせず無効にする。
+- baseline はセッション作成前の3周期のサンプル中央値。load/run は各区間の最大値から
+  baseline を引く。最初の1回はメモリ最大に含め、時間は `first_run_ms` に分ける。
+  `timed_ms` の中央値だけを `median_ms` にする。保持 H ms のサンプル中央値から baseline を
+  引いて resident とする。lease を落として `unload_model` (tagger は対象外部キャッシュの解放)
+  を呼び、H ms 待った後の1点から baseline を引いて released とする。符号付き MiB、
+  dedicated/shared は別々。PDH のプロセス別 attribution であり、物理的な常駐 VRAM の保証ではない。
+- 実際の登録経路は dev-tools 限定のスレッド内観測で取得する。DirectML selected / ORT default /
+  CPU を区別し selected の device ID も記録。CPU は `valid=false`、再試行しない。
+  TensorRT は既存と同じ EP 設定・順序で登録結果を観測する bench 限定経路を使う。
+  演算ごとの EP 配置の保証ではない。製品側の登録・推論の挙動は変更しない。
+- `--backend tensorrt-inproc` は既存の明示 engine-dir セッション経路を使う。
+  engine-dir は `<data-dir>/tensorrt-engines/<ModelKind>`。pack は予め同じ data-dir に用意する。
+  高速汎用・tagger・MI-GAN・matte・depth は理由付き skip。pack 不在や CPU/CUDA fallback も無効。
+  この値は製品 worker の値とは別と記録する。
+- 入力はすべてメモリ生成。拡大/denoise は1920×1080 RGBの固定seed gradient/noise、
+  MangaJaNai は1200×1700 Gray8の余白・枠・線・網点 (生成式をJSONに記録)。
+  MI-GAN は512角 RGBと矩形穴 x=208,y=224,w=96,h=64、製品の段階補完入口を使う。
+  matte/depth/tagger は1024角 RGB。matte は製品の被写体分離、tagger は `tagger::infer`。
+  depth は GPU readback だけをCPU Triangleによる504角へのstretchで置き換え、
+  `depth_estimation::infer_disparity` の製品推論へ渡す。深度表示用の後処理・描画は含めない。
+  生成式・元画素SHA-256・深度用縮小後のSHA-256・前処理・maskをJSONに残す。
+  拡大系は `PreparedModel` + 製品のタイルpipeline、タイルは製品既定値。
+- stdout は対象ごとに1行のJSON (JSON Lines)。`--json FILE` に同じ内容を保存可。
+  人向けの短い要約は stderr。失敗/skip も `valid=false` と理由を記録する。
+  スクリプト側は exit code だけでなく各行の `valid` / `reason` を確認する。
+
+共有 runner での検証候補 (実装担当は未実行):
+
+```powershell
+cargo test -p mimageviewer --features dev-tools --bin bench_ai
+cargo test -p mimageviewer --features dev-tools --lib footprint_observation
+cargo test -p mimageviewer --features dev-tools --lib external_model_bench_release
+cargo test -p mimageviewer --lib ai::runtime::directml::tests::
+cargo build -p mimageviewer --release --features dev-tools --bin bench_ai
+```
+
+計測例 (モデル・語彙は APPDATA 外の作業用コピー):
+
+```powershell
+.\target\release\bench_ai.exe --footprint --target realesrgan_anime6b --data-dir .\target\footprint-data --json .\target\anime6b.jsonl
+.\target\release\bench_ai.exe --footprint --target mangajanai_2x_1600p --model-path 'mangajanai_2x_1600p=C:\bench-models\2x.onnx' --data-dir .\target\footprint-data
+.\target\release\bench_ai.exe --footprint --target tagger --model-path 'tagger=C:\bench-models\model.onnx' --tagger-metadata C:\bench-models\metadata.json --data-dir .\target\footprint-data
+.\target\release\bench_ai.exe --footprint --target realesrgan_x4plus --backend tensorrt-inproc --data-dir .\target\footprint-trt-data
+```
+
 ## 5. 状態を減らす検討 (CLAUDE.md「設計の簡素化」)
 
 - 目安は固定の表 1 つで持ち、その場で測らない (実行時の状態で表示が変わらない。計測の仕組みを製品に入れない)。

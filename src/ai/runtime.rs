@@ -33,6 +33,11 @@ use crate::previous_run_diagnostics::checkpoint::{ActivityLease, CheckpointPubli
 #[path = "directml.rs"]
 mod directml;
 
+/// Developer-only measurement seams; absent from distribution builds.
+#[cfg(feature = "dev-tools")]
+#[path = "footprint_bench.rs"]
+pub mod footprint_bench;
+
 #[path = "model_sessions.rs"]
 mod model_sessions;
 use model_sessions::ModelSessions;
@@ -620,6 +625,12 @@ impl<T> ExternalModelCache<T> {
         Self {
             entries: VecDeque::new(),
         }
+    }
+
+    #[cfg(any(test, feature = "dev-tools"))]
+    fn remove_path_for_bench(&mut self, canonical_path: &Path) {
+        self.entries
+            .retain(|(cached, _)| cached.path != canonical_path);
     }
 
     fn get_or_load<E>(
@@ -1226,6 +1237,10 @@ impl AiRuntime {
         let cuda = ort::ep::CUDA::default().build();
         #[cfg(test)]
         crate::test_gpu_group::assert_gpu_test_group();
+        #[cfg(feature = "dev-tools")]
+        if footprint_bench::is_observing() {
+            return footprint_bench::register_providers(builder, trt, cuda);
+        }
         match builder.with_execution_providers([trt, cuda]) {
             Ok(b) => b,
             Err(e) => {
@@ -1275,6 +1290,17 @@ impl AiRuntime {
         let mut sessions = self.sessions.lock().unwrap();
         wait.acquired();
         sessions.remove(&kind);
+    }
+
+    /// Serialized benchmark only: drop this external session, preserving siblings.
+    #[cfg(feature = "dev-tools")]
+    pub fn release_external_session_for_bench(&self, path: &Path) -> Result<(), AiError> {
+        let canonical_path = std::fs::canonicalize(path).map_err(AiError::Io)?;
+        self.external_sessions
+            .lock()
+            .unwrap()
+            .remove_path_for_bench(&canonical_path);
+        Ok(())
     }
 
     /// The real inference mutex, without constructing an ORT session/GPU device.
@@ -1428,6 +1454,26 @@ mod tests {
         assert_eq!(cache.entries.len(), 2);
         drop(cache);
         assert_eq!(*dropped.lock().unwrap(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn external_model_bench_release_drops_only_the_requested_path() {
+        let tagger = external_model_key("tagger.onnx", 1, 1);
+        let detector = external_model_key("detector.onnx", 2, 2);
+        let tagger_alive = Arc::new(());
+        let detector_alive = Arc::new(());
+        let mut cache = ExternalModelCache::new();
+        cache
+            .get_or_load(tagger.clone(), || Ok::<_, ()>(tagger_alive.clone()))
+            .unwrap();
+        cache
+            .get_or_load(detector.clone(), || Ok::<_, ()>(detector_alive.clone()))
+            .unwrap();
+        cache.remove_path_for_bench(&tagger.path);
+        assert_eq!(Arc::strong_count(&tagger_alive), 1);
+        assert_eq!(Arc::strong_count(&detector_alive), 2);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.entries[0].0, detector);
     }
 
     #[test]

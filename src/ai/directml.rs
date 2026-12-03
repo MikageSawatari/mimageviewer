@@ -313,11 +313,17 @@ pub(super) fn create_session(
     path: &Path,
     use_directml: bool,
 ) -> Result<Session, AiError> {
-    create_with_fallback(
+    #[cfg(feature = "dev-tools")]
+    let observed = std::cell::Cell::new(Target::Cpu);
+    let result = create_with_fallback(
         use_directml,
         selected_device_id,
         |settings| configured_session_builder(environment, settings),
-        register,
+        |builder, target| {
+            #[cfg(feature = "dev-tools")]
+            observed.set(target);
+            register(builder, target)
+        },
         |mut builder| {
             builder.commit_from_file(path).map_err(|error| {
                 let provider_failure =
@@ -334,7 +340,17 @@ pub(super) fn create_session(
             })
         },
         crate::logger::log,
-    )
+    );
+    #[cfg(feature = "dev-tools")]
+    if result.is_ok() {
+        use super::footprint_bench::{RegistrationRoute, record_route};
+        record_route(match observed.get() {
+            Target::Selected(id) => RegistrationRoute::DirectMlSelected(id),
+            Target::Default => RegistrationRoute::OrtDefault,
+            Target::Cpu => RegistrationRoute::Cpu,
+        });
+    }
+    result
 }
 
 #[cfg(test)]

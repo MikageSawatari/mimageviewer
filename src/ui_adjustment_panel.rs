@@ -5693,7 +5693,7 @@ fn resize_local_adjust_mask_bilinear(
     local_adjust_core::resize_mask_bilinear(src, src_w, src_h, dst_w, dst_h)
 }
 
-fn run_local_adjust_subject_segmentation(
+pub(crate) fn run_local_adjust_subject_segmentation(
     runtime: Arc<crate::ai::runtime::AiRuntime>,
     model_path: std::path::PathBuf,
     source: Arc<egui::ColorImage>,

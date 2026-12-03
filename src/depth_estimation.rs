@@ -447,7 +447,7 @@ fn depth_to_disparity(depth: &[f32], sky: &[f32]) -> Result<Vec<f32>, String> {
 }
 
 /// Worker/headless tests only. No dimension override: the distributed graph is fixed.
-fn infer_disparity(
+pub(crate) fn infer_disparity(
     runtime: &AiRuntime,
     model_path: Option<&Path>,
     rgba: &[u8],
