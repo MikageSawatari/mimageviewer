@@ -527,6 +527,7 @@ fn spread_plane_affine_cover_solves_fixed_gap_once_and_preserves_single_margin()
 fn spread_plane_rounding_error_stays_in_spread_margin_for_all_stages() {
     // Include near-integer page layout origins, fractional contain, collapse-to-one trim,
     // independent fallback aspect, physical ppp, final spine rounding and source maps.
+    let mut empty_joint_supports = 0;
     for ppp in [1., 1.25, 1.5, 2.] {
         for mode in [FullscreenFitMode::Page, FullscreenFitMode::Original] {
             for trim in [
@@ -550,8 +551,63 @@ fn spread_plane_rounding_error_stays_in_spread_margin_for_all_stages() {
                     let input = rebuild(input);
                     for pan in [vec2(0.49, 0.51), vec2(-1800.31, 1700.27)] {
                         let continuous = input.quad(zoom, pan, RectPixelFit::Proportional).unwrap();
-                        let texels = input.quad(zoom, pan, RectPixelFit::Texels).unwrap();
-                        for (a, b) in continuous.into_iter().zip(texels) {
+                        assert_eq!(input.composition, PlaneSpreadQComposition::Joined);
+                        let placement = input.resolve(zoom, pan, RectPixelFit::Texels).unwrap();
+                        let pages = placement.pages.map(Option::unwrap);
+                        let support = [0, 1].map(|slot| {
+                            Rect::from_points(
+                                &plane_effective_quad(&pages[slot], input.materials[slot]).unwrap(),
+                            )
+                        });
+                        // One-pixel preservation of each independently quantized trim can put
+                        // their vertical bands on adjacent rows. Keep comparing all four signed
+                        // boundaries against delta even when the joint Q has no positive area.
+                        let signed_texels = Rect::from_min_max(
+                            pos2(support[0].left(), support[0].top().max(support[1].top())),
+                            pos2(
+                                support[1].right(),
+                                support[0].bottom().min(support[1].bottom()),
+                            ),
+                        );
+                        let texel_quad = input.quad(zoom, pan, RectPixelFit::Texels);
+                        if signed_texels.is_positive() {
+                            assert_eq!(
+                                texel_quad.map(|q| Rect::from_points(&q)),
+                                Some(signed_texels)
+                            );
+                        } else {
+                            empty_joint_supports += 1;
+                            assert!(trim.is_some_and(|r| r.height() < 0.001));
+                            assert!(signed_texels.width() > 0.);
+                            assert!(signed_texels.top() >= signed_texels.bottom());
+                            for page_support in support {
+                                assert!((page_support.height() * ppp - 1.).abs() < 0.001);
+                            }
+                            assert_eq!(texel_quad, None);
+                            for lens in PlaneLensKind::ALL {
+                                let params = [0, 1].map(|slot| {
+                                    crate::plane_view_wgpu::PlaneRenderParams::screen_with_fill_mode(
+                                        &pages[slot], input.geometry.viewport, Vec2::splat(0.5), 1.,
+                                        lens, PlaneTilt::default(), input.materials[slot],
+                                        &crate::ui_fullscreen::FsBgStyle::Solid(egui::Color32::WHITE),
+                                        egui::Color32::BLACK, PlaneFillMode::Auto,
+                                    ).0
+                                });
+                                let (params, fill) = params[0]
+                                    .with_second_page(&params[1], placement.spine.0 * ppp)
+                                    .with_effective_quad(texel_quad, PlaneFillMode::Auto);
+                                assert_eq!(fill, 0.);
+                                assert_eq!(params.values[2][0], 0.);
+                                assert_eq!(params.values[24][0], 1.);
+                            }
+                        }
+                        let signed_corners = [
+                            signed_texels.left_top(),
+                            signed_texels.right_top(),
+                            signed_texels.right_bottom(),
+                            signed_texels.left_bottom(),
+                        ];
+                        for (a, b) in continuous.into_iter().zip(signed_corners) {
                             assert!(
                                 (a - b).abs().max_elem() * ppp
                                     <= PLANE_SPREAD_COVER_MARGIN_PHYSICAL,
@@ -563,6 +619,10 @@ fn spread_plane_rounding_error_stays_in_spread_margin_for_all_stages() {
             }
         }
     }
+    assert!(
+        empty_joint_supports > 0,
+        "collapsed trim must exercise an empty joint Q"
+    );
 }
 
 #[test]

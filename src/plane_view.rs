@@ -962,6 +962,21 @@ pub(crate) fn camera_point(
     valid.then_some(point)
 }
 
+/// Spread camera uses the same stable equisolid evaluation as its shader slots.
+/// Existing single-page fixtures retain their revision-1/2 exact-identity path.
+#[cfg(test)]
+pub(crate) fn camera_point_for_spread(
+    p: Pos2,
+    canvas: Rect,
+    center: Vec2,
+    k: f32,
+    lens: PlaneLensKind,
+    tilt: PlaneTilt,
+) -> Option<Pos2> {
+    let (point, valid) = camera_sample_with_projection(p, canvas, center, k, lens, tilt, true);
+    valid.then_some(point)
+}
+
 /// Finite shader-like coordinates are retained even when the sample is masked out.
 #[cfg(test)]
 pub(crate) fn camera_sample(
@@ -972,6 +987,21 @@ pub(crate) fn camera_sample(
     lens: PlaneLensKind,
     tilt: PlaneTilt,
 ) -> (Pos2, bool) {
+    camera_sample_with_projection(p, canvas, center, k, lens, tilt, false)
+}
+
+#[cfg(test)]
+fn camera_sample_with_projection(
+    p: Pos2,
+    canvas: Rect,
+    center: Vec2,
+    k: f32,
+    lens: PlaneLensKind,
+    tilt: PlaneTilt,
+    spread: bool,
+) -> (Pos2, bool) {
+    let stable_equisolid =
+        lens == PlaneLensKind::EquisolidAngle && (spread || !tilt.is_exact_identity());
     let r_scale = 0.5 * canvas.size().min_elem();
     if r_scale <= 0. {
         return (p, false);
@@ -983,8 +1013,7 @@ pub(crate) fn camera_sample(
     let mut offset = p - c;
     let mut fish_point = p;
     if k > 1.0e-7 {
-        let (sigma, cosine) = if !tilt.is_exact_identity() && lens == PlaneLensKind::EquisolidAngle
-        {
+        let (sigma, cosine) = if stable_equisolid {
             // g(theta)=2*sin(theta/2): avoid asin followed by sin/cos before a
             // projective division can magnify their independent approximation errors.
             let kr = k * r;

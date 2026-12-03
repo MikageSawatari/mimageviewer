@@ -584,8 +584,8 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `plane_effective_quad` | `src/plane_view/spread.rs` | 286, 288 | B |
 | `PlaneMaterial` | `src/plane_view/spread.rs` | 8, 149, 166 | B |
 | `PlaneMaterial` | `src/plane_view/spread_reference.rs` | 4, 15 | T |
-| `PlaneCoverInput` | `src/plane_view/spread_tests.rs` | 510, 645, 712 | T |
-| `plane_effective_quad` | `src/plane_view/spread_tests.rs` | 334, 362, 448 | T |
+| `PlaneCoverInput` | `src/plane_view/spread_tests.rs` | 510, 705, 772 | T |
+| `plane_effective_quad` | `src/plane_view/spread_tests.rs` | 334, 362, 448, 559 | T |
 | `PlaneCoverInput` | `src/plane_view.rs` | 297, 305, 315, 324, 840 | B |
 | `plane_effective_quad` | `src/plane_view.rs` | 62, 367 | B |
 | `last_drawn` | `src/plane_view.rs` | 759, 769 | B |
@@ -595,9 +595,9 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `PlaneCoverInput` | `src/plane_view_wgpu/gpu_tests.rs` | 1134 | T |
 | `plane_effective_quad` | `src/plane_view_wgpu/gpu_tests.rs` | 1019, 1039, 1173, 1180 | T |
 | `PlaneMaterial` | `src/plane_view_wgpu/gpu_tests.rs` | 36, 86, 88, 104, 125, 815, 865, 993, 1131, 1336 | T |
-| `plane_effective_quad` | `src/plane_view_wgpu.rs` | 247 | C |
-| `PlaneMaterial` | `src/plane_view_wgpu.rs` | 156, 158, 161, 169, 172, 191, 217, 421, 422, 434, 435 | C |
-| `group 0 / material_bind` | `src/plane_view_wgpu.rs` | 724 | C: snapshot.material_bind |
+| `plane_effective_quad` | `src/plane_view_wgpu.rs` | 251 | C |
+| `PlaneMaterial` | `src/plane_view_wgpu.rs` | 160, 162, 165, 173, 176, 195, 221, 425, 426, 438, 439 | C |
+| `group 0 / material_bind` | `src/plane_view_wgpu.rs` | 728 | C: snapshot.material_bind |
 | `FsExclusiveView::PlaneView` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 110, 177, 220, 242, 275, 280, 299 | T |
 | `plane_view_anchor` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 105 | T |
 | `last_drawn` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 180, 220, 249, 278, 281, 300 | T |
@@ -617,23 +617,23 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 18, 360, 494 | T |
 | `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 858 | T |
 | `PlaneFillLockCandidate` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 730, 734 | T |
-| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 197 | T |
-| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 41, 296 | T |
-| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 89, 171, 209 | T |
-| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 42, 286 | T |
-| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 36, 87, 148, 158, 186, 201, 220, 239, 253, 274, 307, 323, 329, 366, 370, 380, 382, 391, 399, 413, 425, 429, 441, 453, 476, 481, 493, 509, 514 | T |
-| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 300 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 198 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 42, 297 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 90, 172, 210 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 40, 287 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 36, 88, 149, 159, 187, 202, 221, 240, 254, 275, 308, 324, 330, 367, 371, 381, 383, 392, 400, 414, 426, 430, 442, 454, 477, 482, 494, 510, 515 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 301 | T |
 | `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 6 | T |
 | `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 66 | T |
-| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 52, 101, 144, 162, 176, 242, 249, 279, 590, 599, 607, 642, 694 | T |
-| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 440, 466 | T |
-| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 41, 63, 69, 99, 175, 327, 353, 676 | T |
-| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 293, 367, 408, 427, 451, 710 | T |
-| `PlaneCoverInput` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 409, 451, 711 | T |
-| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 145, 180, 242, 254, 264, 282, 590, 599, 607, 642, 698 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 52, 101, 144, 162, 176, 246, 253, 295, 652, 661, 669, 704, 757 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 479, 523 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 41, 63, 69, 99, 175, 344, 370, 739 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 309, 384, 454, 473, 498, 773 | T |
+| `PlaneCoverInput` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 455, 498, 774 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 145, 180, 246, 258, 268, 298, 652, 661, 669, 704, 761 | T |
 | `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 163 | T |
 | `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 145, 163 | T |
-| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 192, 268, 335, 594, 611, 645 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 192, 272, 352, 656, 673, 707 | T |
 | `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 130, 147, 165, 234, 267, 294, 334, 337, 433, 495, 542, 570, 608, 619, 657, 735, 755, 917 | T |
 | `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 54, 60, 66, 791, 867 | T |
 | `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 82, 135, 218, 270, 315, 431, 528, 566, 614, 652, 825, 835, 892 | T |
@@ -668,8 +668,50 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `last_drawn` | `src/video/native_presenter/render_core.rs` | 2308, 2311, 2914, 2919, 2926, 2931, 2933, 2934, 2938, 2939, 2946, 2952, 2955, 2960, 2964, 4772, 4773, 4774, 4775, 4776, 4777, 4780, 4782, 4783, 4784, 4785, 4786, 4787, 11129, 11132, 11239, 11240, 11242, 11243, 11244, 11245, 11246, 11247, 11248, 11249, 11250, 11251, 11252, 11967, 11971, 12620, 12624, 12798, 12914, 13092, 13147, 13178, 13187, 13202, 13775, 13791, 13807, 13821, 13827, 13840, 13859, 13863, 13877, 13887, 13896, 13905, 13932, 13954, 14012, 14014, 14838, 14841, 14842, 14843, 14844, 14845, 14846, 14847, 14848, 14849, 14850, 14851, 14954, 14962, 14969, 14979, 15016, 15024, 15031, 15041, 15108, 15110, 15131, 15141, 15152, 15160, 15167, 15280, 15289, 15300, 15515, 15784, 16035, 16036, 16037, 16038, 16039, 16040, 16041, 16042, 16043, 16044, 16045, 16134, 16135, 16136, 16138, 16139, 16140, 16141, 16142, 16143, 16144, 16145, 16146, 16161, 16163, 17199, 17240, 17628, 17634, 17973, 18721, 21554, 21569, 21584, 21624, 21645, 21660, 21680, 21716, 21718, 21768 | U |
 | `FsExclusiveView::PlaneView` | `src/vram_budget.rs` | 158, 179 | D |
 
-Search-hit lines: 705; grouped rows: 114 (including direct group-0 binds).
+Search-hit lines: 706; grouped rows: 114 (including direct group-0 binds).
 <!-- 944-INVENTORY-END -->
+
+### 関連テストの失敗 7 件の修正 (2026-12-04)
+
+設計担当から、`214ae795f` の実装と `352e8dfa4` の型・借用エラー修正の後、共有runnerで
+関連800件中793件成功・7件失敗との結果を受領した。以下はその失敗に対する実装記録であり、
+独立レビューの記録ではない。こちらではcargoのビルド・テスト・check・clippyを実行しておらず、
+修正後の再実行・成功判定は共有runnerへ引き継ぐ。コミットも行わない。
+
+| 件 | 失敗した試験 (識別できる短縮名) | 判定 | 原因と修正・維持した検査 |
+| --- | --- | --- | --- |
+| 1 | `plane_tilt_uniform_appends_three_columns_and_does_not_change_fill_or_output_mapping` | 試験 | 16vec4の後ろに10個追加する設計への追従漏れ。長さを26へ変更し、先頭16の既存列・tilt flag・fillを従来以上に検査する。追加8個のページ値が既存の対応値と一致し、2個の有効フラグ/白紙値が0であることも検査。出力時はflagとmapping以外の全26要素を保存し、mappingの具体値も確認する |
+| 2 | `spread_plane_rounding_error_stays_in_spread_margin_for_all_stages` | 試験 | 両ページへ幅/高さ0.0002の極細trimを適用したfixtureで、Texelsの1画素帯の確保とページごとのcontain/高さの差により、縦の共通範囲が空になる。固定のJoined構成でも描画QはNoneになり、Autoのk_fill=0が正しい。全ケース非空Qとしてunwrapした前提を修正。各slotのsupportがあることを確認して符号付きのQ境界4つを作り、空でもδ=8の全辺比較を続ける。空ケースは極細trim・各supportが1物理画素・共通縦範囲非正・quad=Noneを確認し、全3レンズで描画paramsまで通してfill/kが0になることを検査。ケースのskip・δ拡張はしない |
+| 3 | `plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output` | 実装 (数値評価) | 見開きの等立体角のcamera評価も、既存の傾け経路と同じ半角恒等式へ変更。asin→sin/cosの独立した近似を介さず、source/paintの有効性判定へ渡すqを安定して計算する。CPU参照も同じ評価条件の共有helperへ揃える。単ページ・白紙のexact-identity経路と既存の傾け経路は維持。背景/左右の画素のassert・許容値は変えず、失敗時のlens/strength/p/qを追加する。GPUの失敗画素の位置の特定と修正効果は下記のとおり再runner待ち |
+| 4 | `plane_spread_captured_holdover_and_missing_companion_clear_output_for_whole_unit_2d` | 試験 | holdoverの直接passがtime=Noneでeguiのpredicted_dt(f32)を加え、その後の直接paint helperが未加算のApp counter由来のf64時刻に戻っていた。holdoverとhelperの両方をRootDepthViewerと同じcounter加算→counter/60の時計へ統一。holdover/片側欠落でlast_drawn=None・出力不可・全体2Dの検査は維持 |
+| 5 | `plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cover_input` | 試験 | `Context::set_pixels_per_point(1.25)` はモニターDPI変更ではなくUI zoomの予約。vendor eguiのbegin_passが次passのscreen_rectを旧viewport×旧新zoom比へ置き換えるため、参照だけが1200×760、handlerは旧1093×614の縮尺という異なるcanvasになっていた。RawInputのROOT viewportのnative_pixels_per_point=1.25を渡すfixtureへ修正し、ui.max_rect・実handler canvas・pppの完全一致を追加。凍結したrotation/trim/layout基準/material/Q構成も検査し、layoutと現在rotation/trimを書き換えてから遅延適用する検査は維持。設計§4.3・§7では同じ現在passのcanvasから作った値が正しく、製品側の凍結処理の変更は不要 |
+| 6 | `plane_spread_final_cover_supplement_is_retained_by_capture_copy_and_export` | 試験 | viewerの作成時にidx0のfinal素材を作った後、fixtureがitemsとitems_generationを直接差し替えて旧final cacheを残した。添えた表紙のidx参照の誤りではない。items置換前に既存のclear_all_final_pipeline_caches(ItemsChanged)で旧素材を退役。同じitems置換を行う白紙fixtureも修正。debug assertと表紙の役割・snapshot・capture/export・identity終了の検査は維持 |
+| 7 | `plane_spread_pdf_pending_pair_uses_matching_geometry_or_whole_unit_2d_and_refreshes_record` | 試験 | 既定の1093×614のviewerでは新しい819px rasterが表示需要の90%を満たしており、追加要求が無いのが正常。不足する1600×1200のviewerを用意し、実targetに対して819pxが90%未満とassertした上で、現在rasterの寸法から決まる正確な(page=1,target)の要求を検査する。Pageの前素材の再利用・Originalの全体2D・次の採用時の記録更新という既存の目的も維持 |
+
+**3の証拠の範囲**: shaderの`page_point`、CPUの`texture_point`/`spread_reference::sample_point`の
+paint・crop・coverage/material・半開区間の条件は同じ意味で、報告の画素は背景との境界の食い違い。
+`k=0.2100000083`、候補の画素中心`p=(23.5,24.5)`を式で計算すると、倍精度の三角式は
+`q=(22.4611885127,23.9966583515)`、f32の半角式は`q=(22.4611854553,23.9966564178)`で、
+どちらもページ上端24の約0.00334物理画素外にある。GPUの色`[66,0,50,255]`は左素材の上端付近と整合する。
+受領ログには失敗座標がないため、この座標とasin/cos近似の対応づけは**source/数値からの推定**であり、
+GPUでその位置を再観測した結果ではない。修正後の厳密な背景/ページ判定は同じGPU試験で再確認する。
+半角式は実数上は既存式と同一であり、判定の許容帯や境界の移動は加えていない。
+
+**実装の同型経路の確認**: 3は画面callbackとworker出力が同じPLANE_SHADERを使うこと、
+`stable_equisolid`の条件が実際の見開きまたは従来の非恒等tiltだけであることを確認。
+単ページ/白紙はslots.x=0のため従来の恒等tilt経路を保ち、非恒等tiltの半角式も変更しない。
+GPU試験内のcamera参照7箇所のうち実見開き2箇所を`camera_point_for_spread`へ揃え、単ページ5箇所は維持した。
+等距離・立体射影、slotごとの逆写像/微分/所有、bind group、last_drawn/出力要求の寿命は変更していない。
+試験fixtureの同型経路として、4の直接paint helperの呼出先、6の白紙のitems置換、
+7のPage/Original両方と90%判定・PDF需要の入口も確認した。
+
+変更ファイル: `src/plane_view/tilt_tests.rs`、`src/plane_view/spread_tests.rs`、`src/plane_view.rs`
+(CPU参照)、`src/plane_view_wgpu.rs`、`src/plane_view_wgpu/gpu_tests.rs`、
+`src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs`、この文書の§13。
+個別nextest filterは上の追加試験表の同名のものを使う。1の既存試験は
+`test(=plane_view::tilt_tests::plane_tilt_uniform_appends_three_columns_and_does_not_change_fill_or_output_mapping)`。
+製品コードを変更した3に加え、既存の単ページ/傾け/白紙と画面・出力の回帰filterも設計担当のrunnerへ引き継ぐ。
+最終の引数なし`cargo fmt`と`git diff --check`は成功。修正後のcargoビルド・テストは未実施。
 
 ## 14. テスト
 

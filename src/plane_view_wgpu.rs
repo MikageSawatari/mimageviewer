@@ -56,18 +56,22 @@ fn page_point(q:vec2<f32>, paint:vec4<f32>, frame:vec4<f32>, crop:vec4<f32>,
     let radius=0.5*min(params.canvas.z,params.canvas.w);
     let u=(p-c)/radius; let r=length(u); let k=params.camera.x;
     let kr=k*r;
+    // Equisolid has an algebraic inverse before projection. Use it for spreads and
+    // the existing tilted path; retain the exact single-page identity arithmetic.
+    let stable_equisolid=params.lens.w>1.5 && (params.camera.z<0.5 || params.slots.x>0.5);
     var theta=kr; var valid=true;
     if params.lens.w>0.5 && params.lens.w<1.5 { theta=2.*atan(0.5*kr); }
     if params.lens.w>1.5 {
         valid=kr<=2.;
-        if params.camera.z>0.5 { theta=2.*asin(clamp(0.5*kr,0.,1.)); }
+        if !stable_equisolid { theta=2.*asin(clamp(0.5*kr,0.,1.)); }
     } else { valid=theta<3.141592653589793; }
     theta=select(0.,theta,valid);
     var sigma=select(sin(theta)/max(r,1.e-6),k,r<1.e-6);
     var cosine=cos(theta);
-    if params.camera.z<0.5 && params.lens.w>1.5 {
-        // Same equisolid half-angle identities as the CPU camera. Preserve the exact-I
-        // revision-1/2 path, but avoid an inverse-trig round trip before perspective.
+    if stable_equisolid {
+        // sin(2 asin(x))=2*x*sqrt(1-x*x), cos(2 asin(x))=1-2*x*x.
+        // The inverse-trig round trip can move a spread sample across a paint edge;
+        // before perspective its independent approximations are magnified as well.
         let safe_kr=select(0.,kr,valid); let squared=safe_kr*safe_kr;
         let sine=safe_kr*sqrt(max(1.-0.25*squared,0.));
         sigma=select(sine/max(r,1.e-6),k,r<1.e-6);

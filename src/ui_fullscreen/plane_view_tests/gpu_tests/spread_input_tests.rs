@@ -225,6 +225,10 @@ fn plane_spread_pdf_pending_pair_uses_matching_geometry_or_whole_unit_2d_and_ref
     for fit in [FullscreenFitMode::Page, FullscreenFitMode::Original] {
         let mut app = crate::app::setup_app_for_test();
         let mut viewer = viewer(&mut app);
+        // Keep the newly completed 819px raster below the actual display demand.
+        // The default 614px-high viewer already has enough pixels and correctly
+        // does not issue another fit request while color registration is pending.
+        viewer.size = egui::vec2(1600., 1200.);
         let probe = crate::app::PdfRerenderRequestProbe::start();
         for page in 0..2 {
             app.items[page] = GridItem::PdfPage {
@@ -270,9 +274,21 @@ fn plane_spread_pdf_pending_pair_uses_matching_geometry_or_whole_unit_2d_and_ref
             );
         }
         assert_eq!(app.fullscreen_page_layout.displayed_pages().count(), 2);
+        let target = crate::pdf_loader::display_render_long_edge(
+            app.fs_pdf_display_target
+                .expect("real viewer display target"),
+            634.,
+            819.,
+            false,
+            PdfPageContentType::Vector,
+        );
         assert!(
-            probe.take_requests().iter().any(|(page, _)| *page == 1),
-            "pending color never stops PDF demand"
+            819. < target as f32 * 0.9,
+            "the completed raster must still require refinement for this display"
+        );
+        assert!(
+            probe.take_requests().contains(&(1, target)),
+            "pending color never stops the required current-raster PDF demand"
         );
         register_page(&mut app, &viewer, 1);
         viewer.frame(&mut app, vec![]);
@@ -307,6 +323,7 @@ fn plane_spread_final_cover_supplement_is_retained_by_capture_copy_and_export() 
     let mut app = crate::app::setup_app_for_test();
     let mut viewer = viewer(&mut app);
     let folder = app.tmp.path().join("plane-final-cover");
+    app.clear_all_final_pipeline_caches(crate::app::FinalPipelineInvalidation::ItemsChanged);
     app.current_folder = Some(folder.clone());
     app.top_level_grid_view
         .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
@@ -387,7 +404,10 @@ fn plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cov
             egui::Pos2::ZERO,
             canvas.size() + egui::vec2(0., StillSeekGeometry::bar_only().reserved_height),
         );
-        viewer.ctx.set_pixels_per_point(1.25);
+        // Supply monitor DPI with the resized viewport. set_pixels_per_point queues
+        // a UI zoom change, whose next begin_pass replaces screen_rect with the
+        // previous viewport scaled by the zoom ratio, discarding this resize.
+        app.frame_counter += 1;
         let mut events = vec![
             egui::Event::PointerMoved(canvas.center()),
             wheel(0., 40., egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
@@ -400,11 +420,37 @@ fn plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cov
             .run_ui(
                 egui::RawInput {
                     screen_rect: Some(full_rect),
-                    time: Some((app.frame_counter + 1) as f64 / 60.),
+                    time: Some(app.frame_counter as f64 / 60.),
+                    viewports: [(
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(1.25),
+                            focused: Some(true),
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
                     events,
                     ..Default::default()
                 },
                 |ui| {
+                    assert_eq!(
+                        ui.max_rect(),
+                        full_rect,
+                        "the input pass uses the resized viewport"
+                    );
+                    assert_eq!(ui.ctx().pixels_per_point(), 1.25);
+                    let input_canvas = app.fullscreen_media_rect_with_geometry(
+                        ui.max_rect(),
+                        0,
+                        false,
+                        StillSeekGeometry::bar_only(),
+                    );
+                    assert_eq!(
+                        input_canvas, canvas,
+                        "the reference and handler use the same canvas"
+                    );
                     let cover = app.plane_cover_input_for_canvas(ui.ctx(), canvas).unwrap();
                     let PlaneCoverInput::Spread(spread_cover) = cover else {
                         panic!("spread cover")
@@ -454,6 +500,16 @@ fn plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cov
                         };
                         assert_eq!(frozen.geometry.viewport, canvas);
                         assert_eq!(frozen.geometry.content, spread_cover.geometry.content);
+                        assert_eq!(
+                            frozen.geometry.pages[0].unwrap().transform.rotation,
+                            crate::rotation_db::Rotation::Cw180
+                        );
+                        assert_eq!(
+                            frozen.geometry.layout_sizes,
+                            spread_cover.geometry.layout_sizes
+                        );
+                        assert_eq!(frozen.materials, spread_cover.materials);
+                        assert_eq!(frozen.composition, spread_cover.composition);
                         // Drawing/replacement after proposal must not change actual application.
                         app.fullscreen_page_layout.clear();
                         app.rotation_cache
@@ -472,6 +528,9 @@ fn plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cov
 }
 
 fn draw_current_spread(app: &mut App, viewer: &RootDepthViewer) -> FsNavigatorTextureSources {
+    // Direct paint passes share RootDepthViewer's integer frame clock. Mixing
+    // implicit predicted_dt (f32) with counter / 60 (f64) can move time backwards.
+    app.frame_counter += 1;
     let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, viewer.size);
     let mut sources = None;
     viewer
@@ -479,7 +538,7 @@ fn draw_current_spread(app: &mut App, viewer: &RootDepthViewer) -> FsNavigatorTe
         .run_ui(
             egui::RawInput {
                 screen_rect: Some(canvas),
-                time: Some((app.frame_counter + 1) as f64 / 60.),
+                time: Some(app.frame_counter as f64 / 60.),
                 ..Default::default()
             },
             |ui| {
@@ -574,11 +633,13 @@ fn plane_spread_captured_holdover_and_missing_companion_clear_output_for_whole_u
     let held = app.capture_fs_display_unit(0).expect("captured pair");
     assert_eq!(held.pages.len(), 2);
     let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, viewer.size);
+    app.frame_counter += 1;
     viewer
         .ctx
         .run_ui(
             egui::RawInput {
                 screen_rect: Some(canvas),
+                time: Some(app.frame_counter as f64 / 60.),
                 ..Default::default()
             },
             |ui| {
@@ -654,6 +715,7 @@ fn plane_white_companion_actual_paint_keeps_single_identity_cover_and_free_rotat
     let mut app = crate::app::setup_app_for_test();
     let mut viewer = viewer(&mut app);
     let folder = app.tmp.path().join("plane-white-companion");
+    app.clear_all_final_pipeline_caches(crate::app::FinalPipelineInvalidation::ItemsChanged);
     app.current_folder = Some(folder.clone());
     app.top_level_grid_view
         .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);

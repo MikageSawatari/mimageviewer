@@ -1404,15 +1404,15 @@ fn plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output() {
             for y in 0..96u32 {
                 for x in 0..144u32 {
                     let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
-                    let point = camera_point(
+                    let camera = camera_point_for_spread(
                         p,
                         canvas,
                         Vec2::splat(0.5),
                         strength * 0.3,
                         lens,
                         PlaneTilt::default(),
-                    )
-                    .and_then(|q| {
+                    );
+                    let point = camera.and_then(|q| {
                         sample_point(
                             q,
                             &[
@@ -1439,11 +1439,19 @@ fn plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output() {
                         }
                         Some(PlaneSamplePoint::Page { slot: 1, .. }) => {
                             counts[1] += 1;
-                            assert_eq!(actual, &[19, 211, 71, 255]);
+                            assert_eq!(
+                                actual,
+                                &[19, 211, 71, 255],
+                                "right {lens:?} strength={strength} p={p:?} camera={camera:?}"
+                            );
                         }
                         None => {
                             counts[2] += 1;
-                            assert_eq!(actual, &[13, 23, 37, 255]);
+                            assert_eq!(
+                                actual,
+                                &[13, 23, 37, 255],
+                                "outside {lens:?} strength={strength} p={p:?} camera={camera:?}"
+                            );
                         }
                         _ => panic!("unexpected slot"),
                     }
@@ -1470,7 +1478,7 @@ fn plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output() {
             let checker_bytes = r.render().unwrap();
             for (x, y) in [(90u32, 32u32), (100, 40), (110, 55)] {
                 let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
-                let q = camera_point(
+                let q = camera_point_for_spread(
                     p,
                     canvas,
                     Vec2::splat(0.5),
