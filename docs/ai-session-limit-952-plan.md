@@ -81,7 +81,7 @@
 ### 4.1 計測の結果 (2026-12-03 17:05〜17:10、ClaudeCode、メイン PC RTX 4090 24 GB)
 
 - 道具: `bench_ai --footprint` (ブランチ `claude/ai-model-info-951` の `f26132279`、開発用のプログラム)。1 対象ずつ別のプロセスで測り、入力は生成した画像、推論は製品の入口を通した。
-- 値: プロセスの GPU 専用メモリ (PDH) の、読み込む前からの差 (MiB)。17 件すべてで登録の経路は意図どおり (DirectML は選んだ GPU、TensorRT は TensorRT)。生の結果は `G:\home\mimageviewer-ai-951-952	argetootprint-results\`。
+- 値: プロセスの GPU 専用メモリ (PDH) の、読み込む前からの差 (MiB)。17 件すべてで登録の経路は意図どおり (DirectML は選んだ GPU、TensorRT は TensorRT)。生の結果は `G:/home/mimageviewer-ai-951-952/target/footprint-results/`。
 
 | 対象 (DirectML) | 読み込み | 保持中 | 外した後 |
 | --- | --- | --- | --- |
