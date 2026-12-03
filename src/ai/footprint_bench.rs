@@ -110,15 +110,19 @@ pub fn infer_erase(
     .map_err(|error| error.to_string())
 }
 
+/// Since §1.952 §3.4 this is the transient product path: each call creates,
+/// infers and drops the session under the matte-only lock.
 pub fn infer_matte(
     runtime: Arc<AiRuntime>,
     path: &Path,
     source: Arc<egui::ColorImage>,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     crate::ui_adjustment_panel::run_local_adjust_subject_segmentation(
         runtime,
         path.to_path_buf(),
         source,
+        cancel,
     )
     .map(drop)
 }

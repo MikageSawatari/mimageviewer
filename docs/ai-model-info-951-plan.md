@@ -315,4 +315,4 @@ MouseWheel phase/source と pages の global_style_mut)。さらに、環境設�
   - P2-3 計測の基準の経路 → 本体は DirectML、説明文・文字起こしは Vulkan、CPU に落ちた計測は未計測、と §4.1 に書いた。
   - P3 高画質のモデルの一覧に高速汎用が無い → 一覧を許可の判定から作る形にし、テストを足した。
 - **実装の独立レビュー** (2026-12-03、gpt-6.1-sol / xhigh、read-only、実装担当とは別のセッション、対象 `f26132279`〜`cb444d55b`): 1 回目 ACCEPT-WITH-CHANGES (P2: AI 説明文の時間が製品と違う条件の値、内部用語「セッションの登録経路」「ORT の既定」。P3: 画面の条件の行が技術的で長い)、直した後の 2 回目 ACCEPT。
-- **取り込みの注意**: §1.952 のブランチは被写体マスクを共有の置き場に入れない (`run_transient_session`)。このブランチの `bench_ai --footprint` の `subject_matte` は `acquire_model` を使うので、取り込みのときに「作る → 推論 → 捨てる」の 1 回の計測に直す (ai-session-limit-952-plan.md §3.4)。
+- **取り込みの注意**: §1.952 のブランチは被写体マスクを共有の置き場に入れない (`run_transient_session`)。このブランチの `bench_ai --footprint` の `subject_matte` は `acquire_model` を使うので、取り込みのときに「作る → 推論 → 捨てる」の 1 回の計測に直す (ai-session-limit-952-plan.md §3.4)。 (2026-12-03、取り込み後の直しのブランチ `claude/ai-merge-fix-951-952` で対応済み: 被写体マスクは読み込みの段を持たず、1 回の処理ごとに作る → 推論 → 捨てる計測にし、登録の経路は 1 回目の処理で記録する。1 回の処理の時間には読み込みが含まれる)
