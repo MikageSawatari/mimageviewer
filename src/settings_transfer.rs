@@ -2952,7 +2952,7 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 539);
+        assert_eq!(entries.len(), 540);
         assert_eq!(
             entries
                 .iter()
@@ -2965,7 +2965,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            357 // AT1d keeps content_category_filter at the destination.
+            358 // 1.969 adds manga_upscale_size_limit beside the other AI size limits (@prefs).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
