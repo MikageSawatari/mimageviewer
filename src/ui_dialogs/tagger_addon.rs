@@ -435,6 +435,7 @@ fn draw_dialog(
                     Dialog::Confirm => {
                         ui.label("画像に AI でタグと内容の区分を付ける追加モデルを取得します。");
                         ui.label("取得するもの: haruka-tagger (約 0.84 GB)");
+                        crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Tagger);
                         ui.label("ライセンス: Apache License 2.0 (土台: MIT。LICENSE と NOTICE を同時に取得)");
                         ui.label("取得元: mImageViewer の GitHub Releases (tagger-model-v1)");
                         ui.label("画像は PC の外へ出ません。");
@@ -485,6 +486,7 @@ pub(super) fn draw_preferences(
     ui.add_space(8.0);
     ui.label(&view.status);
     ui.label(format!("モデルの大きさ: {}", view.size));
+    crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Tagger);
     ui.label("モデル: haruka-tagger / ライセンス: Apache License 2.0 (土台: MIT)");
     ui.label("取得元: mImageViewer の GitHub Releases (tagger-model-v1)");
     ui.label(format!("保存先: {}", view.path.display()));
@@ -727,5 +729,31 @@ mod tests {
                 assert_ne!(*harness.state(), Action::None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+
+    #[test]
+    fn model_footprint_tagger_addon_confirmation_reads_shared_table() {
+        assert_test_table_rendered(FootprintKey::Tagger, |ui| {
+            let _ = draw_dialog(
+                ui.ctx(),
+                &Dialog::Confirm,
+                &InstallProgress::Idle,
+                AddonOperation::None,
+                std::path::Path::new("C:/disposable/tagger"),
+            );
+        });
+    }
+
+    #[test]
+    fn model_footprint_tagger_addon_preferences_reads_shared_table() {
+        assert_test_table_rendered(FootprintKey::Tagger, |ui| {
+            let _ = draw_preferences(ui, &TaggerPreferencesView::default());
+        });
     }
 }

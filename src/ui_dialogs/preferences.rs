@@ -1487,7 +1487,9 @@ pub(crate) struct PreferencesState {
     pub send_to_action_message: Option<String>,
 
     // ── AI バックエンド ページ用のキャッシュ ────────────────────
-    /// プライマリ GPU のベンダー (NVIDIA でなければ TRT は disabled に)
+    /// 表示取得の起動口。UI テストでは既定で何もせず、偽の起動器だけを注入する。
+    pub gpu_display_starter: fn(&egui::Context),
+    /// 表示 worker が得た従来の primary vendor 判定 (NVIDIA なら TRT を選べる)。
     pub gpu_vendor: Option<crate::gpu_info::GpuVendor>,
     /// TRT lifecycle owner が現在 `Attached` か (Phase 3、ホットリロード)。
     /// `true` ならアップスケール/デノイズはワーカー経由 TRT で動いている。
@@ -1589,6 +1591,17 @@ pub(crate) struct PreferencesState {
     /// One-shot UI command, not worker lifecycle state.
     pub diag_export_submit: bool,
 }
+
+#[cfg(not(test))]
+fn start_ai_gpu_display(ctx: &egui::Context) {
+    crate::ai::runtime::directml::request_adapter_display(ctx);
+    crate::ai::backend_display::request(ctx);
+}
+
+// Rendering preferences in a headless test must never enumerate native GPUs or
+// start the ASR inventory child. Probe tests exercise DisplayProbe with fakes.
+#[cfg(test)]
+fn start_ai_gpu_display(_ctx: &egui::Context) {}
 
 impl PreferencesState {
     fn command_keymap(&mut self) -> Arc<CommandKeymapCache> {
@@ -2048,6 +2061,7 @@ impl PreferencesState {
             favorite_view_state_clear_result: None,
             send_to_status: None,
             send_to_action_message: None,
+            gpu_display_starter: start_ai_gpu_display,
             gpu_vendor: None,
             trt_worker_active: false,
             current_runtime_fallback_reason: None,
@@ -2150,7 +2164,6 @@ impl PreferencesState {
         };
 
         // AI バックエンドページ用の情報を 1 回だけ取得 (環境設定ダイアログを開いた時点)
-        let gpu_vendor = crate::gpu_info::query_primary_gpu_vendor();
         let current_runtime_fallback_reason =
             ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone());
         let trt_worker_active = trt_worker_snapshot.is_attached();
@@ -2195,7 +2208,6 @@ impl PreferencesState {
         self.audio_normalize_entry_count = audio_normalize_entry_count;
         self.book_resume_entry_count = book_resume_entry_count;
         self.reading_history_entry_count = reading_history_entry_count;
-        self.gpu_vendor = gpu_vendor;
         self.trt_worker_active = trt_worker_active;
         self.current_runtime_fallback_reason = current_runtime_fallback_reason;
         self.trt_pack_installed = trt_pack_installed;
@@ -2931,6 +2943,8 @@ impl App {
             settings.page_turn_animation_duration_ms,
             settings.page_turn_animation_style,
         );
+        self.ai_runtime_init
+            .set_upscale_resident_limit(settings.ai_upscale_resident_limit);
         *self.settings = settings;
         self.apply_auto_tag_display_settings();
         if !self.settings.preferences_restore_position {
@@ -5541,6 +5555,67 @@ mod tests {
         assert!(!harness.state().show_preferences);
         assert!(harness.state().pref_state.is_none());
         assert_eq!(harness.state().settings.cache_threshold_ms, 25);
+    }
+
+    #[test]
+    fn ai_upscale_resident_limit_preferences_edit_cancel_and_ok_update_runtime() {
+        use egui_kittest::kittest::Queryable;
+        let label = "AI の拡大モデルを読み込んだままにする数:";
+        let mut app = crate::app::setup_app_for_test();
+        let runtime = std::sync::Arc::new(crate::ai::runtime::AiRuntime::empty_for_test());
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone());
+        app.open_preferences_page(PreferencesPage::GpuMemory);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |ui, app| app.show_preferences_dialog(&ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("5 (すべて残す)").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .ai_upscale_resident_limit,
+            5
+        );
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 3);
+        assert_eq!(runtime.upscale_resident_limit(), 3);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(2);
+        assert!(harness.state().show_preferences_discard_confirm);
+        harness.state_mut().discard_preferences_dialog();
+        assert_eq!(runtime.upscale_resident_limit(), 3);
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 3);
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::GpuMemory);
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("5 (すべて残す)").click();
+        harness.run_steps(2);
+        // OK must publish without taking the GPU-session mutex.
+        runtime.hold_sessions_for_test(|| {
+            harness.get_by_label("  OK  ").click();
+            harness.run_steps(3);
+        });
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 5);
+        assert_eq!(runtime.upscale_resident_limit(), 5);
+        assert!(!harness.state().show_preferences);
     }
 
     #[test]

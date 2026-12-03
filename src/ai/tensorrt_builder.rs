@@ -109,34 +109,34 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
         crate::exit_startup(1);
     }
 
-    // load_model → session.commit_from_file が走り、形状情報が固定されると
+    // acquire_model → session.commit_from_file が走り、形状情報が固定されると
     // engine の準備に入る。動的 shape のモデルは最初の session.run で完全に
     // コンパイルされるので、後段の warmup が必須。
     println!("[compile] {kind_str}");
 
     let t0 = std::time::Instant::now();
-    if let Err(e) = runtime.load_model(kind, &model_path) {
-        eprintln!("[error] {kind_str}: load_model failed: {e}");
-        crate::exit_startup(1);
-    }
-
     // ── warmup inference: runtime tile size でダミー session.run ──
-    // 動的形状モデル (Real-ESRGAN / NMKD-Siax / RealCUGAN) は load_model だけでは
+    // 動的形状モデル (Real-ESRGAN / NMKD-Siax / RealCUGAN) は acquire_model だけでは
     // 完全に engine がコンパイルされず、最初の session.run() で shape 単位の
     // 最終コンパイルが走る。配布用 engine では「shape 込みでフルコンパイル済み」
     // にしておきたいので、ここで強制的に session.run を走らせる。
     let (n, c, h, w) = warmup_input_shape(kind);
     let dummy = ndarray::Array4::<f32>::zeros((n, c, h, w));
-    let warmup_result = runtime.with_session(kind, |session| {
-        let tensor = ort::value::Tensor::from_array(dummy)
-            .map_err(|e| super::AiError::Ort(format!("warmup tensor: {e}")))?;
-        let _ = session
-            .run(ort::inputs![tensor])
-            .map_err(|e| super::AiError::Ort(format!("warmup session.run: {e}")))?;
-        Ok(())
-    });
+    let warmup_result = warmup_with_lease(
+        || runtime.acquire_model(kind, &model_path),
+        || {
+            runtime.with_session(kind, |session| {
+                let tensor = ort::value::Tensor::from_array(dummy)
+                    .map_err(|e| super::AiError::Ort(format!("warmup tensor: {e}")))?;
+                let _ = session
+                    .run(ort::inputs![tensor])
+                    .map_err(|e| super::AiError::Ort(format!("warmup session.run: {e}")))?;
+                Ok(())
+            })
+        },
+    );
     if let Err(e) = warmup_result {
-        eprintln!("[error] {kind_str}: warmup inference failed: {e}");
+        eprintln!("[error] {kind_str}: acquire/warmup failed: {e}");
         crate::exit_startup(1);
     }
 
@@ -147,6 +147,15 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
         cache_dir.display()
     );
     crate::exit_startup(0);
+}
+
+/// Pin before warmup and drop outside its session callback, also on errors.
+pub(super) fn warmup_with_lease<L, E>(
+    acquire: impl FnOnce() -> Result<L, E>,
+    warmup: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let _model_lease = acquire()?;
+    warmup()
 }
 
 /// 各 ModelKind に対する warmup 推論の入力テンソル shape (N, C, H, W)。

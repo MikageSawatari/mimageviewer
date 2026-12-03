@@ -4,7 +4,8 @@
 # トレイ常駐などで `mimageviewer.exe` が動いていると、cargo がリンク段階で
 # `target/release/mimageviewer.exe` を上書きできず LNK1104 (アクセスが拒否
 # されました) で失敗する。本スクリプトは:
-#   1. 実行中の mimageviewer.exe / mimageviewer-susie32.exe を `taskkill` で停止
+#   1. 共通関数が選んだ出力・同じ版のランタイムだけを PID で停止
+#      別の版のインストール版は動かし、判定不能なら何も止めずに終了
 #   2. ファイルハンドル解放を待つ
 #   3. VST3 C++ bridge を再ビルド (core が include_bytes! で内包するため)
 #   4. core → remote → EPUB worker → MCP → editor → browser-host → launcher の 7 段階 cargo build (CARGO_INCREMENTAL=0)
@@ -65,32 +66,31 @@ invoke_release_cargo() {
 exact_pids=$(powershell.exe -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
     . "./scripts/build-process-policy.ps1"
-    $release = Join-Path (Get-Location).Path "target\release"
+    $repoRoot = (Get-Location).Path
+    $release = Join-Path $repoRoot "target\release"
     $outputs = @((Join-Path $release "mimageviewer.exe"), (Join-Path $release "mimageviewer-mcp.exe"), (Join-Path $release "mimageviewer-browser-host.exe"))
-    Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -in @("mimageviewer", "mimageviewer-mcp", "mimageviewer-browser-host") } |
-        Where-Object { Test-MivExactBuildProcess -Process $_ -OutputPaths $outputs } |
-        ForEach-Object { $_.Id }
+    $appDataRoot = Join-Path $env:APPDATA "mimageviewer"
+    $version = Get-MivWorkspaceVersion -RepoRoot $repoRoot
+    $runtimeDir = Join-Path $appDataRoot "runtime\$version"
+    $selection = Select-MivBuildProcesses -Snapshot @(Get-MivProcessSnapshot) -RepoRoot $repoRoot -OutputPaths $outputs -RuntimeDir $runtimeDir -AppDataRoot $appDataRoot
+    if ($selection.Undecidable.Count -gt 0) {
+        $list = ($selection.Undecidable | ForEach-Object { "{0}({1}): {2}" -f $_.Name, $_.ProcessId, $_.Reason }) -join ", "
+        throw "Cannot determine build process ownership: $list. Close these processes and retry; nothing was stopped."
+    }
+    $selection.Target | ForEach-Object { $_.ProcessId }
 ')
-targets=("mimageviewer-susie32.exe" "mimageviewer-core.exe" "mimageviewer-remote.exe" "mimageviewer-epub-pdf.exe" "mimageviewer-vst3-host.exe")
-killed=0
 for process_id in $exact_pids; do
     process_id=${process_id//$'\r'/}
     [[ "$process_id" =~ ^[0-9]+$ ]] || { echo "[build-release] invalid process query result" >&2; exit 1; }
+done
+killed=0
+for process_id in $exact_pids; do
+    process_id=${process_id//$'\r'/}
     if taskkill //PID "$process_id" //F >/dev/null 2>&1; then
         echo "[build-release] stopped PID $process_id"
         killed=1
     fi
 done
-for name in "${targets[@]}"; do
-    # tasklist は exit 0 で「該当なし」を返す系統と stderr に書く系統があるため、
-    # Windows 上では taskkill /IM ... /F を直接打って exit code で分岐する。
-    if taskkill //IM "$name" //F >/dev/null 2>&1; then
-        echo "[build-release] stopped $name"
-        killed=1
-    fi
-done
-
 if [ "$killed" = "1" ]; then
     # OS のファイルハンドル解放は数百 ms 遅れることがあるので少し待つ。
     sleep 0.5

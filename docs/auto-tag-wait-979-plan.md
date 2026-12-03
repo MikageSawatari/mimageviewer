@@ -62,6 +62,7 @@ worker の側だけで測れば、App のフレームの都合 (表示中・最�
   `received(now) -> Instant` を項目の受信直後に呼ぶ。`done(outcome, received_at, now)` は `ItemDone` の送信 helper が
   戻った直後の時刻を受け取り、送信と repaint 要求までを処理時間に含める。最初の件の待ちは `None` で、perf の `wait_ms` も付けない。
 - 計測を置く関数は `auto_tag_job_worker::run` (`auto_tag` / `auto_tag_job`)、
+  (master の §1.952 取り込み後は、`run` の入口で作った計測を受信の繰り返しの関数 `receive_commands` へ渡し、その中で 1 件ごとに記録する。集計の 1 行はモデルのセッションを外す前に出す)、
   `caption_job_worker::run_started_worker` (`caption` / `caption_job`)、
   `transcript_job_worker::run` (`transcript` / `transcript_job`)。AI のタグ付けの `Created` は、その前の `Changed` 送信も処理時間に含む。
   worker の処理順・通知の内容・中止条件、App のキューは変更しない。
@@ -201,6 +202,16 @@ worker の側だけで測れば、App のフレームの都合 (表示中・最�
 遷移は今と同じ。窓の中身は「送ったが戻っていない件」という 1 つの意味だけを持つ。まれな失敗 (送信の失敗など) は今と同じく
 終了とログ・通知で割り切る。
 
+### 3.6 §1.952 (タグ付けのモデルをジョブの終わりに外す) との組み合わせ
+
+§1.952 は、AI のタグ付けの worker が受信の繰り返しを抜けた時点 (`Finish` の受信・チャンネル切断・中止・失敗) でモデルのセッションを外し、その後に `Finished` を返す。境界は「受信の終わり」で、待ち行列が一時的に空になった時点ではない。
+先送りの窓はこの境界を変えない。
+
+- `Finish` は App が `Running` → `Stopping` のときに 1 回だけ送る (待ち行列も窓も空になったとき、または中止)。`Finish` の前に送った件は、同じチャンネルの順に worker が全部処理してから `Finish` を受けるので、外すのは最後の件の推論の後になる。
+- 窓が埋まっている間、worker は次の件を待たずに受け取れる。チャンネルが一時的に空になっても worker は `recv` で待つだけで、セッションは外さない (§1.952 の規則どおり)。
+- 中止では、App が中止の印を立ててから `Finish` を送る。worker は処理中の件を終えたら中止の印で抜け、セッションを外し、`Finished` を返す。チャンネルに残った件は処理しない。App は `Finished` で、結果の届かなかった窓の残りを数えずに捨てる。
+- 外す処理は `Finished` の前に必ず終わる (`receive_commands` が受信を抜けた後に外し、呼び出し元がその後に `Finished` を送る)。App が `Finished` を待たずにジョブを終える経路は 2 つで、どちらも窓の追加で増えていない。1 つは窓を埋める送信の失敗 (`advance` の `Err`) で、受け手の `Receiver` は `receive_commands` が外す処理を終えて戻った後に捨てられるので、送信の失敗が見えた時点で外す処理は済んでいる。もう 1 つは mIV の終了 (`stop_auto_tag_job_for_exit`) で、次のジョブは無い。したがって、窓があっても次のジョブが前のジョブのセッションと重ならない。
+
 ### 段階 2 の実装 (2026-12-03)
 
 実装差分を作成した。独立実装レビュー・整形確認・コンパイル・自動テスト・実機計測は未実施。
@@ -305,8 +316,12 @@ worker の側だけで測れば、App のフレームの都合 (表示中・最�
   P3: 常設の設計文書 (`architecture-overview.md`・`async-architecture.md`) の `Finish` の書き方が旧い → 窓・`Finish` 1 回・中止後の結果の採用に直した。
   補充の送信の失敗で後続の通知を捨て得る点は worker の致命的な失敗の後に限られ、既定のまれな失敗の割り切り (ログ + 通知) で扱うとの判断。
 
+- master 取り込みの衝突解消 (2026-12-03、GPT-6.1 Sol / xhigh、読み取り専用、master fa7b27413 との未コミットのマージ): **ACCEPT** (指摘なし)。
+  §1.952 の受信の終わりでセッションを外す処理と窓・`Finish` の組み合わせ (§3.6)、計測の移動、両側の意図の保持を確認。
+
 ## 7. 検証
 
 - 関連 nextest 102 件成功 (auto_tag_job・ui_dialogs::caption_job・両 worker・app::folder_targets・ui_dialogs::auto_tag_job・ai::job_item_timing、設計担当が実行)。
   段階 1 の時点では 40 件成功。
+- master (fa7b27413、§1.952・§1.980 ほか) の取り込み後: 関連 nextest 600 件成功 (lib の `auto_tag|caption|job_item_timing|transient_session|model_sessions|folder_target|tags_db|tag_ops|tag_write_worker|tagger`、設計担当が共有の実行枠で実行)。統合テストの `ui_snapshot::` の auto_tag・caption 3 件成功。lib 全件は統括が master 取り込みの後に流す。
 - 製品は起動していない。直した後の実機の計測はサブ PC の Claude が実施し、結果は §2.5。

@@ -268,6 +268,10 @@ fn draw_dialog(
                             );
                             ui.separator();
                             ui.label("取得するもの: whisper large-v3-turbo Q5_0 (約 574 MB)");
+                            crate::ai::model_footprint::draw_addon(
+                                ui,
+                                crate::ai::model_footprint::AddonKind::Asr,
+                            );
                             ui.label("取得元: mImageViewer の GitHub Releases");
                             ui.label("ライセンス: MIT (LICENSE と NOTICE を同時に取得)");
                             ui.label("中断しても次回は続きから取得できます。");
@@ -456,5 +460,23 @@ mod tests {
             });
         harness.run_steps(4);
         harness.snapshot("asr_setup_confirm_dark");
+    }
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+
+    #[test]
+    fn model_footprint_asr_addon_confirmation_reads_shared_table() {
+        assert_test_table_rendered(FootprintKey::Asr, |ui| {
+            let _ = draw_dialog(
+                ui.ctx(),
+                &Dialog::Confirm(TranscriptTargets::default()),
+                &InstallProgress::Idle,
+                AddonOperation::None,
+            );
+        });
     }
 }

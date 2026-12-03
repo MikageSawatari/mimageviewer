@@ -51,13 +51,19 @@ pub fn draw_base_models(
         );
     }
     for (label, value) in crate::adjustment::upscale_menu_items_for_mode(mode) {
-        if ui
-            .radio(
-                params.upscale_model.as_deref() == value,
-                egui::RichText::new(label).color(ui.visuals().text_color()),
+        let response = ui.radio(
+            params.upscale_model.as_deref() == value,
+            egui::RichText::new(label).color(ui.visuals().text_color()),
+        );
+        let response = if let Some(kind) = value.and_then(crate::ai::ModelKind::from_str) {
+            crate::ai::model_footprint::tooltip(
+                response,
+                crate::ai::model_footprint::model_tooltip(kind),
             )
-            .clicked()
-        {
+        } else {
+            response
+        };
+        if response.clicked() {
             params.upscale_model = value.map(str::to_owned);
             changed = true;
         }
@@ -133,7 +139,8 @@ pub fn draw_controls(
                     (MangaScale::X2, "2 倍"),
                     (MangaScale::X4, "4 倍"),
                 ] {
-                    if ui.radio(value.scale == scale, label).clicked() {
+                    if crate::ai::model_footprint::tooltip(ui.radio(value.scale == scale, label), crate::ai::model_footprint::manga_tooltip(scale))
+                        .clicked() {
                         request = Some(Some(MangaOverlay { scale, ..value }));
                     }
                 }
@@ -226,6 +233,149 @@ pub(crate) fn draw_trt_engine_hint(ui: &mut egui::Ui, visible: bool) -> bool {
 mod tests {
     use super::*;
     use crate::mangajanai_addon::{InstallationState, Snapshot};
+
+    #[test]
+    fn model_footprint_base_picker_tooltip_reads_shared_table() {
+        use crate::ai::model_footprint::{
+            EstimateRange, FootprintKey, ModelFootprint, ProcessingTime, lookup,
+            with_test_footprint,
+        };
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let kind = crate::ai::ModelKind::UpscaleRealEsrganX4Plus;
+        let entry = ModelFootprint {
+            gpu_memory_mib: Some(EstimateRange::single(73728.0)),
+            processing: Some(ProcessingTime::PerImageMs(EstimateRange::single(9876.0))),
+            machine_label: "picker sentinel GPU",
+            ..lookup(kind)
+        };
+        with_test_footprint(FootprintKey::Model(kind), entry, || {
+            let expected = crate::ai::model_footprint::model_tooltip(kind);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui(|ui| {
+                    ui.ctx()
+                        .global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                    draw_base_models(
+                        ui,
+                        &mut crate::adjustment::AdjustParams::default(),
+                        AiFeatureMode::HighQuality,
+                    );
+                });
+            harness.run();
+            assert!(harness.query_by_label(&expected).is_none());
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::RadioButton, kind.display_label())
+                .hover();
+            harness.run();
+            assert!(harness.query_by_label(&expected).is_some());
+        });
+    }
+
+    #[test]
+    fn model_footprint_manga_scale_tooltips_read_shared_table() {
+        use crate::ai::model_footprint::{
+            EstimateRange, FootprintKey, ModelFootprint, ProcessingTime, lookup,
+            with_test_footprint,
+        };
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for (scale, label, kind) in [
+            (
+                MangaScale::Auto,
+                "自動",
+                crate::ai::ModelKind::UpscaleMangaJaNai2x1600p,
+            ),
+            (
+                MangaScale::X2,
+                "2 倍",
+                crate::ai::ModelKind::UpscaleMangaJaNai2x1600p,
+            ),
+            (
+                MangaScale::X4,
+                "4 倍",
+                crate::ai::ModelKind::UpscaleMangaJaNai4x1600p,
+            ),
+        ] {
+            let entry = ModelFootprint {
+                gpu_memory_mib: Some(EstimateRange::single(73728.0)),
+                processing: Some(ProcessingTime::PerImageMs(EstimateRange::single(9876.0))),
+                machine_label: "manga sentinel GPU",
+                ..lookup(kind)
+            };
+            with_test_footprint(FootprintKey::Model(kind), entry, || {
+                let expected = crate::ai::model_footprint::manga_tooltip(scale);
+                assert!(expected.contains("manga sentinel GPU"));
+                assert!(expected.contains("72.0 GB"));
+                assert_eq!(expected.contains("2 倍 (1600p"), scale != MangaScale::X4);
+                assert_eq!(expected.contains("4 倍 (1600p"), scale != MangaScale::X2);
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .build_ui(|ui| {
+                        ui.ctx()
+                            .global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                        draw_controls(
+                            ui,
+                            Some(MangaOverlay {
+                                scope: MangaScope::All,
+                                scale: MangaScale::Auto,
+                            }),
+                            &mut 10,
+                            &mut 0,
+                            &mut false,
+                            &mut false,
+                            AiFeatureMode::HighQuality,
+                            None,
+                        );
+                    });
+                harness.run();
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::RadioButton, label)
+                    .hover();
+                harness.run();
+                assert!(harness.query_by_label(&expected).is_some(), "{scale:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn model_footprint_manga_auto_tooltip_fits_small_viewport() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let size = egui::vec2(546.5, 307.0);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+            })
+            .with_size(size)
+            .build_ui(|ui| {
+                draw_controls(
+                    ui,
+                    Some(MangaOverlay {
+                        scope: MangaScope::All,
+                        scale: MangaScale::Auto,
+                    }),
+                    &mut 10,
+                    &mut 0,
+                    &mut false,
+                    &mut false,
+                    AiFeatureMode::HighQuality,
+                    None,
+                );
+            });
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::RadioButton, "自動")
+            .hover();
+        harness.run();
+        let rect = harness
+            .get_by_label(&crate::ai::model_footprint::manga_tooltip(MangaScale::Auto))
+            .rect();
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(rect),
+            "{rect:?}"
+        );
+    }
 
     #[test]
     fn mangajanai_trt_hint_only_offers_management_for_missing_engines() {

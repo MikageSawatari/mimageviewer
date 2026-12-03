@@ -465,7 +465,8 @@ impl App {
         self.analysis_hist_cache = None;
         self.analysis_sv_cache = None;
         self.fs_context_menu_idx = None;
-        self.adjust_scope_selection_idx = None;
+        // ★固定などの一覧載せ替えでは、従来どおりパネル選択も初期値から導出し直す。
+        self.adjust_scope_selection_page = None;
         if policy == ViewerIndexSwapPolicy::Snapshot {
             self.fs_secondary_press.cancel();
             self.cancel_mouse_ring_flick();

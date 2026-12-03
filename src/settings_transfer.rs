@@ -703,6 +703,7 @@ preferences_policy! {
         thumb_prev_pages => @prefs("サムネイルの後方先読みページ数", "prefetch/thumbnail", |v, _| *v <= THUMB_PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         thumb_next_pages => @prefs("サムネイルの前方先読みページ数", "prefetch/thumbnail", |v, _| *v <= THUMB_PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         gpu_memory_percent => @prefs("GPU メモリの上限 (%)", "gpu-memory/limit", |v, _| *v <= GPU_MEMORY_PERCENT_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
+        ai_upscale_resident_limit => @prefs("AI の拡大モデルを読み込んだままにする数", "gpu-memory/ai-upscale-resident-limit", |v, _| (1..=5).contains(v), plain, plain) "AI モデルのメモリ保持数";
         thumb_idle_upgrade => @prefs("アイドル時にキャッシュ由来のサムネイルを高画質化する", "thumbnail/idle-upgrade", |_, _| true, plain, plain) "同上";
         tags => "利用データ・登録先・履歴・検索対象";
         show_toolbar_drives => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -2952,7 +2953,7 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 540);
+        assert_eq!(entries.len(), 541);
         assert_eq!(
             entries
                 .iter()
@@ -2965,7 +2966,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            358 // 1.969 adds manga_upscale_size_limit beside the other AI size limits (@prefs).
+            359 // Includes the environment-specific AI upscale resident limit.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());

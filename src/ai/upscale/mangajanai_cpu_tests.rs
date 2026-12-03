@@ -304,10 +304,7 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
             None,
             Some(&|completed, _| {
                 if completed > 0 {
-                    assert_eq!(
-                        runtime.model_lease_count_for_test(kind),
-                        usize::from(kind.is_mangajanai())
-                    );
+                    assert_eq!(runtime.model_lease_count_for_test(kind), 1);
                 }
             }),
             &|loaded_kind, loaded_path| {

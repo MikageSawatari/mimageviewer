@@ -5,6 +5,8 @@
 # usage by mIV and mIV Sound (data goes to <exe_dir>\data). User VSTs may use
 # their own nonportable storage. See docs/portable-build-plan.md.
 #
+# Shared process policy covers repo paths and exact outputs only; APPDATA runtime
+# processes do not block this portable-only build. Unreadable helper paths abort.
 # Output:
 #   dist\mImageViewer_portable_v<VERSION>\        (loose folder)
 #   dist\mImageViewer_portable_v<VERSION>.zip     (distributable)
@@ -323,14 +325,9 @@ function Ensure-LibclangPath {
 }
 
 # ---------------------------------------------------------------------------
-# Read package version from Cargo.toml (first `version = "x"` under [package]).
+# Read the workspace version through the shared Cargo.toml parser.
 # ---------------------------------------------------------------------------
-$cargoToml = Get-Content (Join-Path $repoRoot 'Cargo.toml')
-$version = $null
-foreach ($line in $cargoToml) {
-    if ($line -match '^version\s*=\s*"([^"]+)"') { $version = $Matches[1]; break }
-}
-if (-not $version) { throw "[portable] could not parse version from Cargo.toml" }
+$version = Get-MivWorkspaceVersion -RepoRoot $repoRoot
 Write-Host "[portable] version = $version"
 
 # Resolve every build/package output before deciding which processes may lock it.
@@ -354,7 +351,6 @@ $pkgDir = if ($DebugAssertions) {
 } else {
     Join-Path $distRoot $pkgName
 }
-$exactBuildProcessNames = @('mimageviewer', 'mimageviewer-mcp', 'mimageviewer-browser-host')
 $exactBuildOutputPaths = @((Join-Path $pkgDir 'mimageviewer.exe'), (Join-Path $pkgDir 'mimageviewer-mcp.exe'), (Join-Path $pkgDir 'mimageviewer-browser-host.exe'))
 if (-not $SkipBuild) { $exactBuildOutputPaths += @($mcpExe, $browserHostExe) }
 $editorPackageDir = $pkgDir
@@ -368,53 +364,29 @@ Assert-MivMusicvideoBuildOutputsIdle -OutputPaths @(
 # Stop any running core/portable instances that may lock the exe.
 # Only repo-built ones (path under repo root) are touched.
 # -KeepRunning skips only this block so build/package preparation can proceed
-# while a portable copy is open. The default behavior remains unchanged.
+# while a portable copy is open. -PreserveRuntime checks the same target set.
+# Diagnostic builds keep their no-stop behavior unless -PreserveRuntime is set.
 # ---------------------------------------------------------------------------
-$repoPrefix = ($repoRoot.TrimEnd('\') + '\').ToLower()
-# Exact names only. "mimageviewer*" also matches Cargo's test harnesses
-# (target\debug\build\mimageviewer\<hash>\out\mimageviewer-<hash>.exe), which live under the repo root and so pass
-# the path check - stopping those killed another session's `cargo test` (backlog 5.3).
-$stoppableProcessNames = @(
-    'mimageviewer',
-    'mimageviewer-mcp',
-    'mimageviewer-browser-host',
-    'mimageviewer-core',
-    'mimageviewer-remote',
-    'mimageviewer-epub-pdf',
-    'mimageviewer-vst3-host',
-    'mimageviewer-susie32'
-)
 if ($KeepRunning) {
     Write-Host "[portable] leaving repo-built app processes running"
-} elseif ($PreserveRuntime) {
-    $running = @(Get-Process -ErrorAction SilentlyContinue |
-        Where-Object {
-            ($stoppableProcessNames -contains $_.Name) -and
-            (($exactBuildProcessNames -notcontains $_.Name) -or
-                (Test-MivExactBuildProcess -Process $_ -OutputPaths $exactBuildOutputPaths))
-        })
-    if ($running.Count -gt 0) {
-        $list = ($running | ForEach-Object { "{0}({1})" -f $_.Name, $_.Id }) -join ', '
-        throw ("[portable] mImageViewer is running: {0}. -PreserveRuntime refuses to stop it; close it and retry." -f $list)
+} elseif ($PreserveRuntime -or (-not $SmokeTestScript -and -not $DebugAssertions)) {
+    $processSelection = Select-MivBuildProcesses -Snapshot @(Get-MivProcessSnapshot) -RepoRoot $repoRoot `
+        -OutputPaths $exactBuildOutputPaths
+    if ($processSelection.Undecidable.Count -gt 0) {
+        $list = ($processSelection.Undecidable | ForEach-Object { "{0}({1}): {2}" -f $_.Name, $_.ProcessId, $_.Reason }) -join ', '
+        throw "[portable] Cannot determine build process ownership: $list. Close these processes and retry; nothing was stopped."
     }
-} elseif (-not $SmokeTestScript -and -not $DebugAssertions) {
-    Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $stoppableProcessNames -contains $_.Name } |
-        ForEach-Object {
-            if ($exactBuildProcessNames -contains $_.Name) {
-                if (Test-MivExactBuildProcess -Process $_ -OutputPaths $exactBuildOutputPaths) {
-                    Write-Host "[portable] stopping $($_.Name) (PID=$($_.Id))"
-                    try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch {}
-                }
-                return
-            }
-            $p = $null
-            try { $p = $_.Path } catch { $p = $null }
-            if ($p -and $p.ToLower().StartsWith($repoPrefix)) {
-                Write-Host "[portable] stopping $($_.Name) (PID=$($_.Id))"
-                try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch {}
-            }
+    if ($PreserveRuntime) {
+        if ($processSelection.Target.Count -gt 0) {
+            $list = ($processSelection.Target | ForEach-Object { "{0}({1})" -f $_.Name, $_.ProcessId }) -join ', '
+            throw "[portable] mImageViewer is running: $list. -PreserveRuntime refuses to stop it; close it and retry."
         }
+    } else {
+        foreach ($entry in $processSelection.Target) {
+            Write-Host "[portable] stopping $($entry.Name) (PID=$($entry.ProcessId))"
+            try { Stop-Process -Id $entry.ProcessId -Force -ErrorAction Stop } catch {}
+        }
+    }
 }
 
 # ---------------------------------------------------------------------------

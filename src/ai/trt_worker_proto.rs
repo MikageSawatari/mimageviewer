@@ -10,7 +10,7 @@
 //!
 //! プロトコル例:
 //! ```text
-//! 親 → 子: '{"cmd":"load_model","kind":"realesrgan_anime6b"}\n'
+//! 親 → 子: '{"cmd":"load_model","kind":"realesrgan_anime6b","upscale_resident_limit":3}\n'
 //! 子 → 親: '{"ok":true,"elapsed_ms":1234}\n'
 //!
 //! 親 → 子: '{"cmd":"infer","kind":"realesrgan_anime6b",
@@ -36,6 +36,7 @@ pub enum WorkerCmd {
     /// なら数秒、cold compile なら 30 秒〜数分)。
     LoadModel {
         kind: String,
+        upscale_resident_limit: u32,
         /// Both paths are required for MangaJaNai, forbidden for builtin pack models.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         onnx_path: Option<std::path::PathBuf>,
@@ -210,19 +211,27 @@ mod tests {
     #[test]
     fn cmd_roundtrip_load_model() {
         let c = WorkerCmd::LoadModel {
+            upscale_resident_limit: 3,
             kind: "realesrgan_anime6b".to_string(),
             onnx_path: None,
             engine_dir: None,
         };
         let s = serde_json::to_string(&c).unwrap();
-        assert_eq!(s, r#"{"cmd":"load_model","kind":"realesrgan_anime6b"}"#);
+        assert_eq!(
+            s,
+            r#"{"cmd":"load_model","kind":"realesrgan_anime6b","upscale_resident_limit":3}"#
+        );
         let back: WorkerCmd = serde_json::from_str(&s).unwrap();
         match back {
             WorkerCmd::LoadModel {
+                upscale_resident_limit,
                 kind,
                 onnx_path: None,
                 engine_dir: None,
-            } => assert_eq!(kind, "realesrgan_anime6b"),
+            } => {
+                assert_eq!(upscale_resident_limit, 3);
+                assert_eq!(kind, "realesrgan_anime6b");
+            }
             _ => panic!("wrong variant"),
         }
     }
@@ -231,6 +240,7 @@ mod tests {
     fn worker_948_load_model_paths_roundtrip_and_legacy_builtin_remains_pathless() {
         for model in crate::mangajanai_addon::MODELS {
             let command = WorkerCmd::LoadModel {
+                upscale_resident_limit: 3,
                 kind: model.kind.as_str().to_owned(),
                 onnx_path: Some(std::path::PathBuf::from("verified models").join(model.filename)),
                 engine_dir: Some(std::path::PathBuf::from("verified engines")),
@@ -239,10 +249,12 @@ mod tests {
             let decoded: WorkerCmd = serde_json::from_str(&json).unwrap();
             match decoded {
                 WorkerCmd::LoadModel {
+                    upscale_resident_limit,
                     kind,
                     onnx_path,
                     engine_dir,
                 } => {
+                    assert_eq!(upscale_resident_limit, 3);
                     assert_eq!(kind, model.kind.as_str());
                     assert_eq!(
                         onnx_path.unwrap(),
@@ -256,8 +268,10 @@ mod tests {
                 _ => panic!("expected LoadModel"),
             }
         }
-        let legacy: WorkerCmd =
-            serde_json::from_str(r#"{"cmd":"load_model","kind":"realesrgan_anime6b"}"#).unwrap();
+        let legacy: WorkerCmd = serde_json::from_str(
+            r#"{"cmd":"load_model","kind":"realesrgan_anime6b","upscale_resident_limit":3}"#,
+        )
+        .unwrap();
         assert!(matches!(
             legacy,
             WorkerCmd::LoadModel {

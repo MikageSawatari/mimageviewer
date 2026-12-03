@@ -1,4 +1,6 @@
 //! AI upscale benchmark: disjoint wall intervals and exact premultiplied output hashes.
+#[path = "bench_ai/footprint.rs"]
+mod footprint;
 use mimageviewer::ai::trt_model_source::TrtModelSource;
 use mimageviewer::ai::upscale::UpscaleTimings;
 use mimageviewer::ai::{
@@ -480,6 +482,7 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Args, String
     Ok(args)
 }
 fn print_help() {
+    println!("GPU footprint measurement: bench_ai --footprint --help\n");
     println!(
         "bench_ai [OPTIONS]\n\n  --image PATH             Input image (repeatable)\n  --synthetic WxH[:alpha]   Fixed-seed gradient/noise input (repeatable)\n  --models a,b,c           Model names\n  --model-path MODEL=PATH  MangaJaNai concrete model and explicit ONNX path (repeatable)\n  --engine-dir MODEL=DIR   MangaJaNai cache (repeatable; requires --backend tensorrt; mandatory for MangaJaNai worker)\n  --ort-verbose            In-process ORT verbose diagnostics on stderr\n  --backend NAME           directml (default), tensorrt, cpu\n  --data-dir DIR           Models/pack/engines/logs; passed to worker\n  --warmup N               Warmup calls [default: 1]\n  --runs N                 Measured calls [default: 3]\n  --tile-size a,b,c         Positive tile-size sweep\n  --target-max-dim N       Use the capped production output route\n  --save-output DIR        Save final PNG (premultiplied diagnostic only)\n  --json PATH              Environment, per-run timings and hashes\n  --legacy-direct-trt      Diagnostic in-process TRT, no worker\n  --help, -h               Show help"
     );
@@ -636,6 +639,14 @@ fn call_upscale(
     }
 }
 fn main() {
+    let raw: Vec<_> = std::env::args().skip(1).collect();
+    if raw.iter().any(|arg| arg == "--footprint") {
+        if let Err(error) = footprint::run(raw) {
+            eprintln!("ERROR: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Publish the resolved directory before logger, model extraction, or runtime access.
     let args = parse_args();
     // Diagnostic sources use only the explicit files; no GUI add-on state is read.

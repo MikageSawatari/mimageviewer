@@ -12,6 +12,7 @@
 pub mod asr_worker;
 #[cfg(windows)]
 pub(crate) mod auto_tag_job_worker;
+pub(crate) mod backend_display;
 #[cfg(windows)]
 pub(crate) mod caption_job_worker;
 pub mod classify;
@@ -19,11 +20,13 @@ pub mod denoise;
 pub mod detect;
 pub(crate) mod detector_catalog;
 pub(crate) mod diagnostic_observation;
+pub(crate) mod display_probe;
 pub(crate) mod failure;
 pub mod final_pipeline;
 #[cfg(windows)]
 pub(crate) mod image_job_input;
 pub(crate) mod job_item_timing;
+pub mod model_footprint;
 pub mod model_manager;
 pub mod runtime;
 pub mod tagger;

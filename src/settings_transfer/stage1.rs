@@ -1060,6 +1060,60 @@ mod tests {
         settings
     }
     #[test]
+    fn ai_upscale_resident_limit_stage1_validates_edits_and_transfer_keeps_destination() {
+        let settings = default_settings();
+        let rows = capture_stage1(&settings, false, false);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "ai_upscale_resident_limit")
+            .unwrap();
+        assert_eq!(row.value, json!(3));
+        assert!(STAGE1_MARKED_ANCHORS.contains(&(
+            "ai_upscale_resident_limit",
+            "gpu-memory/ai-upscale-resident-limit"
+        )));
+        for value in [1, 5] {
+            let mut candidate = stage1_validate(
+                &settings,
+                &change("ai_upscale_resident_limit", json!(value)),
+            )
+            .unwrap();
+            let mut live = settings.clone();
+            candidate.overwrite_non_preferences_from(&mut live);
+            assert_eq!(candidate.ai_upscale_resident_limit, value);
+        }
+        for invalid in [json!(0), json!(6), json!(-1), json!(1.5), Value::Null] {
+            assert!(
+                stage1_validate(&settings, &change("ai_upscale_resident_limit", invalid)).is_err()
+            );
+        }
+        // The existing AI memory/backend settings are machine-specific and
+        // excluded from portable transfer, while still editable via Stage1.
+        let exported = export_preferences(&settings).unwrap();
+        let wire: Value = serde_json::from_str(&exported.json).unwrap();
+        assert!(
+            wire["preferences"]
+                .get("ai_upscale_resident_limit")
+                .is_none()
+        );
+        let parsed = parse_preferences(
+            &json!({
+                "format":"mimageviewer.preferences", "format_version":1,
+                "preferences":{"ai_upscale_resident_limit":1}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut destination = Settings {
+            ai_upscale_resident_limit: 5,
+            ..settings
+        };
+        let report = parsed.apply_to(&mut destination);
+        assert_eq!(report.unknown_count, 1);
+        assert_eq!(destination.ai_upscale_resident_limit, 5);
+    }
+
+    #[test]
     fn stage1_has_every_export_key_and_unique_keys_and_real_anchors() {
         let settings = default_settings();
         let rows = capture_stage1(&settings, false, false);
@@ -1071,8 +1125,8 @@ mod tests {
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(export.len(), 180);
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 65);
-        assert_eq!(rows.len(), 238);
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
+        assert_eq!(rows.len(), 239);
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

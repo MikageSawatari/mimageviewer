@@ -3,28 +3,82 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::ModelKind;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 
 const MANGAJANAI_SESSION_LIMIT: usize = 2;
 
-struct MangaSessionUse {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionGroup {
+    Upscale = 0,
+    MangaJaNai = 1,
+}
+
+impl SessionGroup {
+    fn limit(self, upscale_limit: &AtomicU32) -> usize {
+        match self {
+            Self::Upscale => upscale_limit.load(Ordering::Relaxed).clamp(1, 5) as usize,
+            Self::MangaJaNai => MANGAJANAI_SESSION_LIMIT,
+        }
+    }
+}
+
+/// The sole group membership table, shared by main and TensorRT runtimes.
+pub(super) fn session_group(kind: ModelKind) -> Option<SessionGroup> {
+    use ModelKind::*;
+    match kind {
+        UpscaleRealEsrganX4Plus
+        | UpscaleRealEsrganAnime6B
+        | UpscaleRealEsrGeneralV3
+        | UpscaleRealCugan4x
+        | UpscaleNmkdSiax4x => Some(SessionGroup::Upscale),
+        UpscaleMangaJaNai2x1200p
+        | UpscaleMangaJaNai2x1300p
+        | UpscaleMangaJaNai2x1400p
+        | UpscaleMangaJaNai2x1500p
+        | UpscaleMangaJaNai2x1600p
+        | UpscaleMangaJaNai2x1920p
+        | UpscaleMangaJaNai2x2048p
+        | UpscaleMangaJaNai4x1200p
+        | UpscaleMangaJaNai4x1300p
+        | UpscaleMangaJaNai4x1400p
+        | UpscaleMangaJaNai4x1500p
+        | UpscaleMangaJaNai4x1600p
+        | UpscaleMangaJaNai4x1920p
+        | UpscaleMangaJaNai4x2048p => Some(SessionGroup::MangaJaNai),
+        DenoiseRealplksr | InpaintMiGan | SubjectMatte | DepthDa3MonoLarge => None,
+    }
+}
+
+struct SessionUse {
     kind: ModelKind,
     pins: usize,
 }
 
-/// Ordinary models remain cached until explicitly removed. MangaJaNai models
-/// additionally have request pins and a most-recently-acquired-first LRU.
-/// All access, including creation and session destruction, uses the owning
-/// runtime's existing sessions mutex; this store does not add another lock.
+/// Each group has request pins and a most-recently-acquired-first LRU.
+/// Ungrouped sessions remain until explicitly removed. All creation/destruction
+/// and bookkeeping use the runtime's existing sessions mutex; no extra lock.
 pub(super) struct ModelSessions<S> {
     sessions: HashMap<ModelKind, S>,
-    manga_lru: VecDeque<MangaSessionUse>,
+    group_lru: [VecDeque<SessionUse>; 2],
+    upscale_resident_limit: Arc<AtomicU32>,
 }
 
 impl<S> ModelSessions<S> {
+    #[cfg(test)]
     pub(super) fn new() -> Self {
+        Self::with_upscale_resident_limit(Arc::new(AtomicU32::new(
+            crate::settings::AI_UPSCALE_RESIDENT_LIMIT_DEFAULT,
+        )))
+    }
+
+    pub(super) fn with_upscale_resident_limit(upscale_resident_limit: Arc<AtomicU32>) -> Self {
         Self {
+            upscale_resident_limit,
             sessions: HashMap::new(),
-            manga_lru: VecDeque::new(),
+            group_lru: std::array::from_fn(|_| VecDeque::new()),
         }
     }
 
@@ -37,101 +91,116 @@ impl<S> ModelSessions<S> {
         self.sessions.get_mut(kind)
     }
 
-    /// Test fixtures for ordinary models need no MangaJaNai lease metadata.
+    /// Test fixtures for ungrouped sessions need no lease metadata.
     #[cfg(test)]
     pub(super) fn insert(&mut self, kind: ModelKind, session: S) -> Option<S> {
-        assert!(!kind.is_mangajanai(), "MangaJaNai requires acquire_with");
+        assert_ne!(kind, ModelKind::SubjectMatte, "SubjectMatte is transient");
+        assert!(
+            session_group(kind).is_none(),
+            "grouped models require acquire_with"
+        );
         self.sessions.insert(kind, session)
     }
 
     #[cfg(test)]
     pub(super) fn lease_count(&self, kind: ModelKind) -> usize {
-        self.manga_lru
-            .iter()
-            .find(|entry| entry.kind == kind)
+        session_group(kind)
+            .and_then(|group| {
+                self.group_lru[group as usize]
+                    .iter()
+                    .find(|entry| entry.kind == kind)
+            })
             .map_or(0, |entry| entry.pins)
     }
 
     /// Explicit unload must preserve a session still owned by a request.
     pub(super) fn remove(&mut self, kind: &ModelKind) -> Option<S> {
-        if let Some(position) = self.manga_lru.iter().position(|entry| entry.kind == *kind) {
-            if self.manga_lru[position].pins != 0 {
-                return None;
+        if let Some(group) = session_group(*kind) {
+            let lru = &mut self.group_lru[group as usize];
+            if let Some(position) = lru.iter().position(|entry| entry.kind == *kind) {
+                if lru[position].pins != 0 {
+                    return None;
+                }
+                lru.remove(position);
             }
-            self.manga_lru.remove(position);
         }
         self.sessions.remove(kind)
     }
 
     /// Acquire one request pin, loading only when the session is absent.
-    /// Non-MangaJaNai sessions deliberately have neither pins nor LRU metadata.
     pub(super) fn acquire_with<E>(
         &mut self,
         kind: ModelKind,
         create: impl FnOnce() -> Result<S, E>,
     ) -> Result<(), E> {
+        assert_ne!(kind, ModelKind::SubjectMatte, "SubjectMatte is transient");
+        let group = session_group(kind);
         if self.sessions.contains_key(&kind) {
-            if kind.is_mangajanai() {
-                let position = self
-                    .manga_lru
+            if let Some(group) = group {
+                let lru = &mut self.group_lru[group as usize];
+                let position = lru
                     .iter()
                     .position(|entry| entry.kind == kind)
-                    .expect("cached MangaJaNai session has lease metadata");
-                let mut entry = self.manga_lru.remove(position).unwrap();
+                    .expect("cached grouped session has lease metadata");
+                let mut entry = lru.remove(position).unwrap();
                 entry.pins += 1;
-                self.manga_lru.push_front(entry);
+                lru.push_front(entry);
             }
             return Ok(());
         }
-
-        if kind.is_mangajanai() {
-            // Drop unused sessions before allocating the new one, avoiding an
-            // unnecessary N+1 memory peak. All-pinned entries may exceed N.
-            self.trim_manga_to(MANGAJANAI_SESSION_LIMIT - 1);
+        if let Some(group) = group {
+            // Destroy unpinned sessions before allocating. Only all-pinned
+            // entries may temporarily require more than the group's limit.
+            self.trim_to(group, group.limit(&self.upscale_resident_limit) - 1);
         }
         let session = create()?;
         self.sessions.insert(kind, session);
-        if kind.is_mangajanai() {
-            self.manga_lru.push_front(MangaSessionUse { kind, pins: 1 });
+        if let Some(group) = group {
+            self.group_lru[group as usize].push_front(SessionUse { kind, pins: 1 });
         }
         Ok(())
     }
 
-    /// Legacy non-MangaJaNai loading keeps its existing unleased lifetime.
+    /// The runtime rejects grouped models before this internal unleased path.
     pub(super) fn load_unleased_with<E>(
         &mut self,
         kind: ModelKind,
         create: impl FnOnce() -> Result<S, E>,
     ) -> Result<(), E> {
-        assert!(!kind.is_mangajanai(), "MangaJaNai requires acquire_with");
+        assert!(
+            session_group(kind).is_none(),
+            "grouped models require acquire_with"
+        );
         self.acquire_with(kind, create)
     }
 
-    /// Called by the request lease's Drop, including during unwinding. Releasing
-    /// an ordinary model or an already absent entry has no bookkeeping effect.
+    /// Called by the request lease's Drop, including during unwinding.
     pub(super) fn release(&mut self, kind: ModelKind) {
-        if let Some(entry) = self.manga_lru.iter_mut().find(|entry| entry.kind == kind) {
-            if entry.pins != 0 {
-                entry.pins -= 1;
+        if let Some(group) = session_group(kind) {
+            if let Some(entry) = self.group_lru[group as usize]
+                .iter_mut()
+                .find(|entry| entry.kind == kind)
+            {
+                if entry.pins != 0 {
+                    entry.pins -= 1;
+                }
+                self.trim_to(group, group.limit(&self.upscale_resident_limit));
             }
-            self.trim_manga_to(MANGAJANAI_SESSION_LIMIT);
         }
     }
 
-    fn trim_manga_to(&mut self, limit: usize) {
-        while self.manga_lru.len() > limit {
-            let Some(position) = self.manga_lru.iter().rposition(|entry| entry.pins == 0) else {
+    fn trim_to(&mut self, group: SessionGroup, limit: usize) {
+        let lru = &mut self.group_lru[group as usize];
+        while lru.len() > limit {
+            let Some(position) = lru.iter().rposition(|entry| entry.pins == 0) else {
                 break;
             };
-            let entry = self.manga_lru.remove(position).unwrap();
-            // Complete session destruction here, before a caller can create
-            // another session. Do not retain the removed value for logging.
+            let entry = lru.remove(position).unwrap();
             drop(self.sessions.remove(&entry.kind));
             crate::logger::log(&format!(
-                "[AI] MangaJaNai session evicted {:?} (kept: {})",
+                "[AI] session evicted {:?} group={group:?} (kept: {})",
                 entry.kind,
-                self.manga_lru
-                    .iter()
+                lru.iter()
                     .map(|entry| format!("{:?}", entry.kind))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -231,7 +300,10 @@ mod tests {
             }
         }
         assert_eq!(lifetime.borrow().peak, MANGAJANAI_SESSION_LIMIT);
-        assert_eq!(sessions.manga_lru.len(), MANGAJANAI_SESSION_LIMIT);
+        assert_eq!(
+            sessions.group_lru[SessionGroup::MangaJaNai as usize].len(),
+            MANGAJANAI_SESSION_LIMIT
+        );
         assert_eq!(
             lifetime
                 .borrow()
@@ -350,30 +422,50 @@ mod tests {
         );
         assert!(!sessions.contains_key(&A));
         assert!(!sessions.contains_key(&C));
-        assert_eq!(sessions.manga_lru.len(), 1);
+        assert_eq!(
+            sessions.group_lru[SessionGroup::MangaJaNai as usize].len(),
+            1
+        );
         assert_eq!(lifetime.borrow().live, 1);
         sessions.release(C);
         cache(&mut sessions, C, &lifetime);
-        assert_eq!(sessions.manga_lru.front().unwrap().pins, 0);
+        assert_eq!(
+            sessions.group_lru[SessionGroup::MangaJaNai as usize]
+                .front()
+                .unwrap()
+                .pins,
+            0
+        );
     }
 
     #[test]
-    fn ordinary_sessions_have_no_pin_or_lru_metadata_and_are_never_evicted() {
+    fn ungrouped_sessions_have_no_pin_or_lru_metadata_and_are_never_evicted() {
         let lifetime = Rc::default();
         let mut sessions = ModelSessions::new();
-        for kind in [COLOR, ModelKind::DenoiseRealplksr, ModelKind::SubjectMatte] {
+        for kind in [
+            ModelKind::InpaintMiGan,
+            ModelKind::DenoiseRealplksr,
+            ModelKind::DepthDa3MonoLarge,
+        ] {
             acquire(&mut sessions, kind, &lifetime);
         }
-        assert!(sessions.manga_lru.is_empty());
-        for kind in [A, B, C, D] {
+        assert!(sessions.group_lru.iter().all(VecDeque::is_empty));
+        for kind in ORDINARY.into_iter().chain([A, B, C, D]) {
             cache(&mut sessions, kind, &lifetime);
         }
-        for kind in [COLOR, ModelKind::DenoiseRealplksr, ModelKind::SubjectMatte] {
+        for kind in [
+            ModelKind::InpaintMiGan,
+            ModelKind::DenoiseRealplksr,
+            ModelKind::DepthDa3MonoLarge,
+        ] {
             assert!(sessions.contains_key(&kind));
             sessions.release(kind);
         }
-        assert_eq!(sessions.manga_lru.len(), 2);
-        assert_eq!(lifetime.borrow().live, 5);
+        assert_eq!(
+            sessions.group_lru[SessionGroup::MangaJaNai as usize].len(),
+            2
+        );
+        assert_eq!(lifetime.borrow().live, 8);
     }
 
     #[test]
@@ -398,26 +490,35 @@ mod tests {
         assert_eq!(lifetime.borrow().live, 1);
         sessions.release(A);
         drop(sessions.remove(&A).unwrap());
-        assert!(sessions.manga_lru.is_empty());
+        assert!(sessions.group_lru[SessionGroup::MangaJaNai as usize].is_empty());
         assert_eq!(lifetime.borrow().live, 0);
         cache(&mut sessions, A, &lifetime);
-        assert_eq!(sessions.manga_lru.front().unwrap().pins, 0);
+        assert_eq!(
+            sessions.group_lru[SessionGroup::MangaJaNai as usize]
+                .front()
+                .unwrap()
+                .pins,
+            0
+        );
     }
 
     #[test]
-    fn unleased_ordinary_loading_reuses_and_can_unload_session() {
+    fn unleased_ungrouped_loading_reuses_and_can_unload_session() {
         let lifetime = Rc::default();
         let mut sessions = ModelSessions::new();
         sessions
-            .load_unleased_with(COLOR, || Ok::<_, ()>(FakeSession::new(COLOR, &lifetime)))
-            .unwrap();
-        sessions
-            .load_unleased_with(COLOR, || -> Result<FakeSession, ()> {
-                panic!("already loaded")
+            .load_unleased_with(ModelKind::DenoiseRealplksr, || {
+                Ok::<_, ()>(FakeSession::new(ModelKind::DenoiseRealplksr, &lifetime))
             })
             .unwrap();
-        assert!(sessions.manga_lru.is_empty());
-        drop(sessions.remove(&COLOR));
+        sessions
+            .load_unleased_with(
+                ModelKind::DenoiseRealplksr,
+                || -> Result<FakeSession, ()> { panic!("already loaded") },
+            )
+            .unwrap();
+        assert!(sessions.group_lru[SessionGroup::MangaJaNai as usize].is_empty());
+        drop(sessions.remove(&ModelKind::DenoiseRealplksr));
         assert_eq!(lifetime.borrow().live, 0);
     }
 
@@ -429,6 +530,311 @@ mod tests {
             acquire(&mut sessions, kind, &lifetime);
         }
         assert_eq!(lifetime.borrow().live, 4);
+        drop(sessions);
+        assert_eq!(lifetime.borrow().live, 0);
+    }
+
+    const ORDINARY: [ModelKind; 5] = [
+        ModelKind::UpscaleRealEsrganX4Plus,
+        ModelKind::UpscaleRealEsrganAnime6B,
+        ModelKind::UpscaleRealEsrGeneralV3,
+        ModelKind::UpscaleRealCugan4x,
+        ModelKind::UpscaleNmkdSiax4x,
+    ];
+
+    #[test]
+    fn both_groups_evict_oldest_before_create_and_refresh_only_on_acquire() {
+        for (kinds, limit) in [(&ORDINARY[..], 3), (&[A, B, C, D][..], 2)] {
+            let lifetime = Rc::default();
+            let mut sessions = ModelSessions::new();
+            for &kind in &kinds[..limit] {
+                cache(&mut sessions, kind, &lifetime);
+            }
+            // Merely running a tile does not update acquisition recency.
+            sessions.get_mut(&kinds[0]).unwrap().tiles += 1;
+            cache(&mut sessions, kinds[0], &lifetime);
+            cache(&mut sessions, kinds[limit], &lifetime);
+            assert!(sessions.contains_key(&kinds[0]));
+            assert!(!sessions.contains_key(&kinds[1]));
+            assert_eq!(lifetime.borrow().peak, limit);
+            assert_eq!(lifetime.borrow().events[limit], (kinds[1], "drop"));
+            assert_eq!(
+                lifetime.borrow().events[limit + 1],
+                (kinds[limit], "create")
+            );
+            drop(sessions);
+            assert_eq!(lifetime.borrow().live, 0);
+        }
+    }
+
+    #[test]
+    fn both_groups_skip_pins_allow_all_pinned_overflow_and_count_duplicate_leases() {
+        for (kinds, limit) in [(&ORDINARY[..], 3), (&[A, B, C, D][..], 2)] {
+            let lifetime = Rc::default();
+            let mut sessions = ModelSessions::new();
+            acquire(&mut sessions, kinds[0], &lifetime);
+            for &kind in &kinds[1..=limit] {
+                cache(&mut sessions, kind, &lifetime);
+            }
+            assert!(sessions.contains_key(&kinds[0]));
+            assert!(!sessions.contains_key(&kinds[1]));
+            sessions.get_mut(&kinds[0]).unwrap().tiles += 1;
+            drop(sessions);
+            assert_eq!(lifetime.borrow().live, 0);
+
+            let mut sessions = ModelSessions::new();
+            for &kind in &kinds[..=limit] {
+                acquire(&mut sessions, kind, &lifetime);
+            }
+            acquire(&mut sessions, kinds[0], &lifetime);
+            assert_eq!(sessions.lease_count(kinds[0]), 2);
+            assert_eq!(lifetime.borrow().live, limit + 1);
+            sessions.release(kinds[0]);
+            assert_eq!(lifetime.borrow().live, limit + 1);
+            assert!(sessions.remove(&kinds[0]).is_none());
+            sessions.release(kinds[0]);
+            assert!(!sessions.contains_key(&kinds[0]));
+            assert_eq!(lifetime.borrow().live, limit);
+            for &kind in &kinds[1..=limit] {
+                sessions.release(kind);
+            }
+            drop(sessions);
+            assert_eq!(lifetime.borrow().live, 0);
+        }
+    }
+
+    #[test]
+    fn both_groups_failed_creation_leaves_no_pin_and_does_not_restore_eviction() {
+        for (kinds, limit) in [(&ORDINARY[..], 3), (&[A, B, C, D][..], 2)] {
+            let lifetime = Rc::default();
+            let mut sessions = ModelSessions::new();
+            for &kind in &kinds[..limit] {
+                cache(&mut sessions, kind, &lifetime);
+            }
+            let missing = kinds[limit];
+            assert_eq!(
+                sessions.acquire_with(missing, || Err("failed")),
+                Err("failed")
+            );
+            assert_eq!(sessions.lease_count(missing), 0);
+            assert!(!sessions.contains_key(&missing));
+            assert!(!sessions.contains_key(&kinds[0]));
+            assert_eq!(lifetime.borrow().live, limit - 1);
+            sessions.release(missing);
+            cache(&mut sessions, missing, &lifetime);
+            assert_eq!(sessions.lease_count(missing), 0);
+            assert_eq!(lifetime.borrow().peak, limit);
+            drop(sessions);
+            assert_eq!(lifetime.borrow().live, 0);
+        }
+    }
+
+    #[test]
+    fn groups_remain_independent_for_mono_only_and_ordinary_model_pressure() {
+        let lifetime = Rc::default();
+        let mut sessions = ModelSessions::new();
+        for _ in 0..3 {
+            for kind in [ORDINARY[0], A, ORDINARY[1], B, ORDINARY[2], A] {
+                cache(&mut sessions, kind, &lifetime);
+            }
+        }
+        assert_eq!(lifetime.borrow().events.len(), 5);
+        assert_eq!(lifetime.borrow().live, 5);
+        for &kind in &ORDINARY {
+            cache(&mut sessions, kind, &lifetime);
+        }
+        assert!(sessions.contains_key(&A));
+        assert!(sessions.contains_key(&B));
+        for model in crate::mangajanai_addon::MODELS {
+            cache(&mut sessions, model.kind, &lifetime);
+        }
+        for &kind in &ORDINARY[2..] {
+            assert!(sessions.contains_key(&kind));
+        }
+        assert_eq!(lifetime.borrow().peak, 5);
+    }
+
+    #[test]
+    fn auto_light_hq_and_video_sets_fix_reload_cost_at_three_sessions() {
+        use crate::ai::ImageCategory::{Comic, Illustration, RealLife};
+        use crate::settings::AiFeatureMode;
+        let video = crate::video::upscale::job::VideoUpscaleOptions::default()
+            .normalized_for_video_export()
+            .model
+            .model_kind();
+        assert_eq!(video, ModelKind::UpscaleRealEsrGeneralV3);
+        for (mode, with_video, unique, creations) in [
+            (AiFeatureMode::Light, false, 2, 2),
+            (AiFeatureMode::HighQuality, false, 3, 3),
+            (AiFeatureMode::Light, true, 2, 2),
+            (AiFeatureMode::HighQuality, true, 4, 12),
+        ] {
+            let lifetime = Rc::default();
+            let mut sessions = ModelSessions::new();
+            for _ in 0..3 {
+                for category in [Illustration, Comic, RealLife] {
+                    cache(
+                        &mut sessions,
+                        mode.auto_upscale_model(category).unwrap(),
+                        &lifetime,
+                    );
+                }
+                if with_video {
+                    cache(&mut sessions, video, &lifetime);
+                }
+            }
+            assert_eq!(
+                lifetime
+                    .borrow()
+                    .events
+                    .iter()
+                    .filter(|(_, e)| *e == "create")
+                    .count(),
+                creations,
+                "mode={mode:?}, video={with_video}, unique={unique}"
+            );
+            assert_eq!(lifetime.borrow().peak, unique.min(3));
+        }
+    }
+
+    #[test]
+    fn auto_hq_and_video_pins_preserve_all_four_until_requests_finish() {
+        use crate::ai::ImageCategory::{Comic, Illustration, RealLife};
+        use crate::settings::AiFeatureMode;
+        let lifetime = Rc::default();
+        let mut sessions = ModelSessions::new();
+        let video = crate::video::upscale::job::VideoUpscaleOptions::default()
+            .normalized_for_video_export()
+            .model
+            .model_kind();
+        acquire(&mut sessions, video, &lifetime);
+        let hq = [Illustration, Comic, RealLife].map(|category| {
+            AiFeatureMode::HighQuality
+                .auto_upscale_model(category)
+                .unwrap()
+        });
+        for &kind in &hq {
+            acquire(&mut sessions, kind, &lifetime);
+        }
+        assert_eq!(lifetime.borrow().live, 4);
+        for kind in hq.into_iter().chain([video]) {
+            acquire(&mut sessions, kind, &lifetime);
+            sessions.get_mut(&kind).unwrap().tiles += 1;
+            sessions.release(kind);
+            assert_eq!(sessions.lease_count(kind), 1);
+        }
+        assert_eq!(
+            lifetime.borrow().events.len(),
+            4,
+            "pins prevent reloads during requests"
+        );
+        sessions.release(video);
+        assert!(!sessions.contains_key(&video));
+        assert_eq!(lifetime.borrow().live, 3);
+        for kind in hq {
+            sessions.release(kind);
+        }
+        cache(&mut sessions, video, &lifetime);
+        assert_eq!(
+            lifetime
+                .borrow()
+                .events
+                .iter()
+                .filter(|(_, e)| *e == "create")
+                .count(),
+            5,
+            "the next frame must reload a session evicted on prior release"
+        );
+    }
+
+    #[test]
+    fn main_and_worker_ordinary_limits_are_counted_separately() {
+        use crate::ai::trt_model_source::{LoadedTrtSources, TrtModelSource};
+        let main_lifetime = Rc::default();
+        let worker_lifetime = Rc::default();
+        let mut main = ModelSessions::new();
+        for &kind in &ORDINARY[..3] {
+            cache(&mut main, kind, &main_lifetime);
+        }
+        let worker = Rc::new(RefCell::new(ModelSessions::new()));
+        let mut sources = LoadedTrtSources::default();
+        for _ in 0..2 {
+            for index in [0, 1, 3, 4] {
+                drop(worker_acquire(
+                    &mut sources,
+                    &worker,
+                    &worker_lifetime,
+                    &TrtModelSource::Builtin(ORDINARY[index]),
+                ));
+                assert!(worker_lifetime.borrow().live <= 3);
+                for &kind in &ORDINARY[..3] {
+                    assert!(main.contains_key(&kind));
+                }
+            }
+        }
+        assert_eq!(main_lifetime.borrow().events.len(), 3);
+        assert_eq!(main_lifetime.borrow().peak, 3);
+        assert_eq!(worker_lifetime.borrow().peak, 3);
+        assert_eq!(
+            main_lifetime.borrow().live + worker_lifetime.borrow().live,
+            6
+        );
+        drop(worker);
+        assert_eq!(worker_lifetime.borrow().live, 0);
+        assert_eq!(main_lifetime.borrow().live, 3);
+    }
+
+    #[test]
+    fn configured_limit_decrease_waits_for_next_creation_or_lease_release() {
+        for trim_on_release in [false, true] {
+            let limit = Arc::new(AtomicU32::new(5));
+            let mut sessions = ModelSessions::with_upscale_resident_limit(limit.clone());
+            let lifetime = Rc::default();
+            for &kind in &ORDINARY[..4] {
+                cache(&mut sessions, kind, &lifetime);
+            }
+            // Keep MangaJaNai independent of the configurable ordinary group.
+            cache(&mut sessions, A, &lifetime);
+            cache(&mut sessions, B, &lifetime);
+            acquire(&mut sessions, ORDINARY[3], &lifetime);
+            limit.store(1, Ordering::Relaxed);
+            assert_eq!(
+                lifetime.borrow().live,
+                6,
+                "an atomic store must not destroy sessions"
+            );
+            if trim_on_release {
+                sessions.release(ORDINARY[3]);
+                assert!(sessions.contains_key(&ORDINARY[3]));
+            } else {
+                cache(&mut sessions, ORDINARY[4], &lifetime);
+                assert!(
+                    sessions.contains_key(&ORDINARY[3]),
+                    "the active request remains pinned"
+                );
+                sessions.release(ORDINARY[3]);
+            }
+            assert_eq!(lifetime.borrow().live, 3);
+            assert!(sessions.contains_key(&A));
+            assert!(sessions.contains_key(&B));
+        }
+    }
+
+    #[test]
+    fn configured_five_keeps_all_ordinary_models_without_reloads() {
+        let limit = Arc::new(AtomicU32::new(1));
+        let mut sessions = ModelSessions::with_upscale_resident_limit(limit.clone());
+        let lifetime = Rc::default();
+        cache(&mut sessions, ORDINARY[0], &lifetime);
+        limit.store(5, Ordering::Relaxed);
+        for _ in 0..3 {
+            for &kind in &ORDINARY {
+                cache(&mut sessions, kind, &lifetime);
+            }
+        }
+        assert_eq!(lifetime.borrow().events.len(), 5);
+        assert_eq!(lifetime.borrow().live, 5);
+        assert_eq!(lifetime.borrow().peak, 5);
         drop(sessions);
         assert_eq!(lifetime.borrow().live, 0);
     }
@@ -493,54 +899,72 @@ mod tests {
 
     #[test]
     fn worker_infer_reloads_evicted_session_even_when_parent_source_cache_hits() {
-        use crate::ai::trt_model_source::LoadedTrtSources;
-
-        let lifetime = Rc::default();
-        let sessions = Rc::new(RefCell::new(ModelSessions::new()));
-        let mut parent = LoadedTrtSources::default();
-        let mut worker = LoadedTrtSources::default();
-        let mut load_commands = 0;
-        // Each request first uses the parent's LoadModel optimization, then
-        // repeats its source on Infer, as the production pool does.
-        for kind in [A, B, A, C, B] {
-            let source = worker_source(kind, "admission-a");
-            parent
-                .load_if_needed(
-                    &source,
-                    || true,
-                    || {
-                        load_commands += 1;
-                        drop(worker_acquire(&mut worker, &sessions, &lifetime, &source));
-                        Ok::<_, ()>(())
-                    },
-                )
-                .unwrap();
-            let lease = worker_acquire(&mut worker, &sessions, &lifetime, &source);
-            let mut store = sessions.borrow_mut();
-            assert_eq!(store.lease_count(kind), 1);
-            store.get_mut(&kind).unwrap().tiles += 1;
-            drop(store);
-            drop(lease);
-            assert!(lifetime.borrow().live <= 2);
+        use crate::ai::trt_model_source::{LoadedTrtSources, TrtModelSource};
+        // GeneralV3 is DirectML-only. Exercise all four TRT ordinary models.
+        for (sequence, limit, loads, creates) in [
+            (vec![A, B, A, C, B], 2, 3, 4),
+            (
+                vec![
+                    ORDINARY[0],
+                    ORDINARY[1],
+                    ORDINARY[3],
+                    ORDINARY[4],
+                    ORDINARY[0],
+                ],
+                3,
+                4,
+                5,
+            ),
+        ] {
+            let lifetime = Rc::default();
+            let sessions = Rc::new(RefCell::new(ModelSessions::new()));
+            let mut parent = LoadedTrtSources::default();
+            let mut worker = LoadedTrtSources::default();
+            let mut load_commands = 0;
+            for &kind in &sequence {
+                let source = if kind.is_mangajanai() {
+                    worker_source(kind, "admission-a")
+                } else {
+                    TrtModelSource::Builtin(kind)
+                };
+                parent
+                    .load_if_needed(
+                        &source,
+                        || true,
+                        || {
+                            load_commands += 1;
+                            drop(worker_acquire(&mut worker, &sessions, &lifetime, &source));
+                            Ok::<_, ()>(())
+                        },
+                    )
+                    .unwrap();
+                let lease = worker_acquire(&mut worker, &sessions, &lifetime, &source);
+                let mut store = sessions.borrow_mut();
+                assert_eq!(store.lease_count(kind), 1);
+                store.get_mut(&kind).unwrap().tiles += 1;
+                drop(store);
+                drop(lease);
+                assert!(lifetime.borrow().live <= limit);
+            }
+            assert_eq!(
+                load_commands, loads,
+                "last Infer must be a stale parent hit"
+            );
+            assert_eq!(lifetime.borrow().peak, limit);
+            assert_eq!(
+                lifetime
+                    .borrow()
+                    .events
+                    .iter()
+                    .filter(|(_, e)| *e == "create")
+                    .count(),
+                creates
+            );
+            assert!(sessions.borrow().contains_key(sequence.last().unwrap()));
+            assert_eq!(sessions.borrow().lease_count(*sequence.last().unwrap()), 0);
+            drop(sessions);
+            assert_eq!(lifetime.borrow().live, 0);
         }
-        assert_eq!(
-            load_commands, 3,
-            "the final B request was a stale parent hit"
-        );
-        assert_eq!(lifetime.borrow().peak, 2);
-        assert_eq!(
-            lifetime
-                .borrow()
-                .events
-                .iter()
-                .filter(|(_, event)| *event == "create")
-                .count(),
-            4
-        );
-        assert!(sessions.borrow().contains_key(&B));
-        assert!(sessions.borrow().contains_key(&C));
-        assert!(!sessions.borrow().contains_key(&A));
-        assert_eq!(sessions.borrow().lease_count(B), 0);
     }
 
     #[test]

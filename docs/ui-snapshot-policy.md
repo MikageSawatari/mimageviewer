@@ -4,6 +4,26 @@
 PNG の生成・目視・通常比較の状況は正本 §10 に記録する。
 設計担当runnerへ、対象テストの完全名・選択filter・未実施項目を [正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) で引き継ぐ。
 
+§1.951 段2は共通のモデル目安の行を追加するため、既存の
+`mangajanai_download_small_light` / `mangajanai_preferences_dark` /
+`depth_addon_confirm_dark` / `depth_addon_preferences_dark` /
+`vlm_setup_confirm_dark` / `vlm_setup_preferences_dark` / `asr_setup_confirm_dark` /
+`mangajanai_trt_preferences_dark` / `auto_tag_preferences_dark` / `auto_tag_preferences_light`
+の10枚が更新対象になる。後ろの3枚も、ClaudeCode の共有実行枠で差分が報告された。
+`4c1d676f9` では ClaudeCode がテストを行い、この10枚を更新・目視した (利用者からの報告)。
+その後の実装レビュー対応で「処理時間の目安」への改名、短い条件文・共通注記、VLM の C9 の時間へ
+変えるため、同じ10枚が再び更新対象になる。この追補で実装担当は PNG に触れていない。
+選択肢の名前は変えず tooltip だけなので、`mangajanai_panel_dark` は変更しない見込み。
+実装担当は PNG を生成・更新していない。共有 runner で生成・比較し、設計担当が折り返し・本文の到達性・操作行を目視する。
+実 UI renderer に数値表の差し替えを渡す handler-level 検査、小画面の tooltip 全体の矩形、
+編集用追加ファイルの固定操作と本文の wheel 到達は headless 回帰に追加した。この追補の実行・実機確認は未実施。
+GPU 設定の公開名・標準設定の意味は `ai_model_info_tests`、短い条件文と新しい見出し・VLM の中央値は
+`model_footprint::tests` で検査する。新しい GPU 設定の描画は既存の PNG fixture には含まれていない。
+条件文変更後は ClaudeCode が10枚を再生成し、関連586件のうち小画面のモード tooltip の矩形検査1件が
+失敗、他585件は成功したとの利用者報告。修正はモード tooltip の末尾の共通条件・注記の削除だけで、
+既存の tooltip の矩形検査は維持する。この tooltip を開く既存 PNG は無く、今回の PNG 更新対象はない。
+実装担当は ClaudeCode が再生成した10枚を変更していない。修正後のテストは共有実行枠へ引き継ぐ。
+
 §1.969 は環境設定の本体 renderer を使う headless 回帰
 `ui_dialogs::preferences::pages::ai_size_limit_preferences_tests::manga_size_limit_third_row_explanation_and_edit_preserve_other_limits`
 で明暗の3行の順序・注記の到達性・9候補の表示と編集を検査する。新しい PNG は追加せず、既存の AI size combo の候補と型の対応も共有する。
@@ -54,6 +74,13 @@ App・実ファイル・worker は使わない。設計担当が生成・目視�
 セル見本は代表画像あり・アイコンのみ・検索結果・選択中・画像・書庫内フォルダ・チェック中・本・ドライブを描く。
 App・実ファイル・worker は使わず、代表画像はメモリ内の単色テクスチャ。
 PNG の生成・目視・通常比較は未実施で、ClaudeCode が行う。`integration` の `ui_snapshot::` モジュールは既存の gpu group 対象。
+
+§1.952 の保持数設定は GPU メモリのページに追加した。ページ自体の既存 PNG は無い。
+新しい検索項目が「GPU」に一致するため、既存 `preferences_search_results.png` が更新対象。
+PNG は実装担当では生成・更新していない。設計担当の共有 runner で生成・目視・通常比較を行う。
+本体の環境設定 renderer と OK handler を使う
+`ui_dialogs::preferences::tests::ai_upscale_resident_limit_preferences_edit_cancel_and_ok_update_runtime`
+で、下書き・キャンセル・確定と runtime の atomic まで検査する。テスト実行は未実施。
 
 # UI スナップショットテスト運用方針
 

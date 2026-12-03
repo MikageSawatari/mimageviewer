@@ -19311,10 +19311,10 @@ pub struct App {
     /// 参照されない。`open_fullscreen` / spread_mode 切替で明示選択を解除する。
     /// None follows the current spread's reading start; Some is an explicit screen-side choice.
     pub(crate) adjust_spread_target: Option<AdjustSpreadTarget>,
-    /// 補正パネルの標準 / このページ選択。対象 idx が変わったときだけ初期化する。
+    /// 補正パネルの標準 / このページ選択。対象ページの鍵が変わったときだけ初期化する。
     pub(crate) adjust_scope_selection: AdjustScopeSelection,
-    /// `adjust_scope_selection` を初期化済みの編集対象 idx。
-    pub(crate) adjust_scope_selection_idx: Option<usize>,
+    /// `adjust_scope_selection` を初期化済みのページの鍵 (補正の保存と同じ)。
+    pub(crate) adjust_scope_selection_page: Option<String>,
     /// ページ個別の補正パラメータ: item_idx → AdjustParams
     /// ここに登録されていないページは「お気に入り標準 → グローバル (settings.global_preset)」
     /// の順でフォールバックする。解決は [`App::effective_params`] に集約。
@@ -22511,7 +22511,7 @@ impl App {
             sns_split_spread_ctx: None,
             adjust_spread_target: None,
             adjust_scope_selection: AdjustScopeSelection::Standard,
-            adjust_scope_selection_idx: None,
+            adjust_scope_selection_page: None,
             adjustment_page_params: std::collections::HashMap::new(),
             adjusted_page_keys,
             local_adjust_page_keys,
@@ -23041,6 +23041,8 @@ impl App {
             .as_deref()
             .and_then(crate::ai::AiBackend::from_str)
             .unwrap_or_default();
+        app.ai_runtime_init
+            .set_upscale_resident_limit(app.settings.ai_upscale_resident_limit);
         app.ai_runtime_init
             .trt_worker_lifecycle()
             .configure_at_app_start(initial_ai_backend);
@@ -96887,13 +96889,8 @@ impl App {
         // ライセンス表示キャッシュも次回ダイアログ表示時に組み直させる。
         self.editing_pack_about_loaded = false;
         self.editing_pack_about = None;
-        // pack の入れ替え / 削除でモデル実体 (パス) が変わるので、AiRuntime にキャッシュ済みの
-        // SubjectMatte session を破棄して次回生成で新しいパスから読み直させる。
-        // 破棄しないと load_model() が「既にロード済み」で早期 return し、更新後も旧 BiRefNet
-        // session を使い続ける / uninstall 後も VRAM を抱えたままになる (Codex P2)。
-        if let Some(rt) = self.ai_runtime_init.ready_runtime() {
-            rt.unload_model(crate::ai::ModelKind::SubjectMatte);
-        }
+        // 各 worker は取得済みのパスと一回限りのセッションを使い切る。
+        // 次の要求から更新したパスを使う。UI は推論用ロックに触れない。
         crate::logger::log(format!(
             "[editing pack] 被写体マットモデル: {}",
             self.subject_matte_path

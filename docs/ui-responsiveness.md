@@ -760,6 +760,13 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+§1.951 段2の GPU 表示は `DisplayProbe` の OnceLock::get と AtomicBool の要求受付だけを UI に置く。
+DXGI 列挙・D3D12 device の生成／UMA 照会・ASR の child inventory は短命 worker で行い、
+完了後の repaint で表示する。モデルの目安は固定表の書式化だけで、計測やファイル I/O はしない。
+`enrich_for_display` の primary vendor 同期照会を外し、TensorRT の判定は同じ関数を worker から呼ぶ。
+プロセス固定の取得なので close/reopen では取消・再取得せず、UI の待機・join・周期 poll は追加しない。
+`ai/gpu_display_probe` に取得時間・成功を記録する。実行時の応答性・GPU 実機確認は未実施。
+
 tags.db の初回書込み前バックアップ（§1.935）は、読み取り専用の別接続の snapshot 固定だけを
 呼出元で行い、全ページのコピーと世代回しを低優先度の短命 worker へ渡す。
 import の毎 frame の判定は registry の `try_lock` で競合・in-flight を busy として返し、
