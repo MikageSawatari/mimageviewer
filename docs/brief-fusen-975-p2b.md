@@ -5,6 +5,7 @@
 
 第 2 版 (2026-12-03): 第 1 版 (`1043388ea`) への実装前の設計レビュー (Codex `gpt-6.1-sol` / xhigh、REJECT、11 件) を受けて、
 入力の所有・再入・生成と破棄・描画状態の共通の契約を **P2b-0** として先に確定する形に改めた。各単位は P2b-0 の契約を使うだけにする。
+第 3 版 (2026-12-03): 第 2 回の設計レビュー (REJECT、6 件) を受けて、効果が同期的に生んだ window のイベントの扱い、capture の token を取得ごとに、外部からの取り込みの表示元の照合、z の採番を store に一本化、常に手前の適用の対象、ドロップの許す効果の条件を直した。
 
 | 単位 | 中身 | 本物の窓 |
 | --- | --- | --- |
@@ -66,31 +67,45 @@ native は値を計算せず、次のような意図を渡す (名前は実装�
 | `Duplicate(item)` / `CopyItem(item)` / メニューの各項目 | 下の 6・7 |
 
 - 連続した操作 (回転を 2 回、不透明度を何ノッチか) は、reducer が自分の最新の view から順に計算するので取りこぼさない。テストで確かめる。
-- `DpiChanged` も今どおり event で渡す。
+- `DpiChanged { item, suggested, monitor }` も event で渡す。画像の寸法・view は event に載せず、reducer が `ShownItem` から取る (古い payload で上書きしない)。
 
 ### 3. capture の token
 
-- `Gesture` の開始ごとに新しい `CaptureToken` を割り当て、`AcquireCapture { item, token }` で host に渡す。host は今持っている capture の token を覚え、
-  `WM_CAPTURECHANGED` を受けたら `Event::CaptureLost { token }` (そのとき覚えていた token) を渡す。
-- reducer は、token が今の Gesture の token と一致する `CaptureLost` だけを「予期しない喪失」として扱い、それ以外は捨てる。
+- **capture を取得するたびに**新しい `CaptureToken` を割り当て、`AcquireCapture { item, token }` で host に渡す。`Moving` / `Resizing` は Gesture が、
+  `Cropping` は枠のドラッグ (`drag`) が token を持つ (切り抜きの編集の中で枠のドラッグを何度も行うので、編集全体の 1 つの token にしない)。解放 (`ReleaseCapture`) でその所有を終える。
+- host は今持っている capture の token を覚え、`WM_CAPTURECHANGED` を受けたら `Event::CaptureLost { token }` (そのとき覚えていた token) を渡す。
+- reducer は、token が今 capture を所有している Gesture / 枠のドラッグの token と一致する `CaptureLost` だけを「予期しない喪失」として扱い、それ以外は捨てる。
   これで「`PointerUp(A)` → `ReleaseCapture` → (FIFO の) `BeginResize(B)` → A の古い `CaptureLost`」の順でも B は取り消されない。
-- 本番の driver を通して上の順序のテストを置く (既存の `deferred_replay_preserves_each_capture_transition_boundary` は callback をその場で reducer に渡すので、この保証の代わりにならない)。
+- 本番の driver を通して上の順序と、「同じ切り抜きの編集の中で続けて行った 2 回の枠のドラッグ」(1 回目の遅れた `CaptureLost` が 2 回目を取り消さない) のテストを置く
+  (既存の `deferred_replay_preserves_each_capture_transition_boundary` は callback をその場で reducer に渡すので、この保証の代わりにならない)。
 
 ### 4. 効果の実行中の保留と、メニューの区間
 
 - driver は、効果を実行している間、window procedure・hook・channel から来た入力を**保留の FIFO** に積み、実行が終わってから受付順に処理する。window procedure が engine・host を再入して借用することはない。
+- **効果の実行が同期的に生んだ window のイベントは、その効果の結果として扱う**。`SetWindowPos` の中で届く `WM_DPICHANGED`、`ReleaseCapture` の中で届く `WM_CAPTURECHANGED` など、
+  効果の実行中に host が受けた window のイベントは FIFO の末尾ではなく効果の結果の一覧に集め、その効果の実行が終わって借用を放した後、**次の外部入力より先に** reducer に渡す
+  (既存の `CollectArrangement` → `prepend_deferred` と同じ形)。これで「`PointerMove` の `SetWindow` で DPI が変わり、待っていた `PointerUp` が古いモニター・倍率で保存する」順序が起きない。
+  本番の driver で、Move・Up が待っている間に Move の `SetWindow` が `DpiChanged` を生む順序のテストを置く。
 - **ネイティブのメニュー (ホットキーのメニューと付箋の右クリックメニュー) は、通常の効果とは別の区間**にする。`OpenMenu(owner)` は driver の共通経路 (Platform) で扱い、
   engine・host の借用をすべて放し、保留を解いた状態で modal loop に入る (その間の入力は通常どおり driver に届き、reducer の `ModalState` がコマンドを `MenuClosed` まで遅延させる。
   メニューのキー・直接のホットキー・終了は既存どおり `EndMenu` してから処理)。今 `OpenMenu(Item)` / `CloseMenu(Item)` が汎用の `host.effect()` に落ちている経路をやめ、両方のメニューを同じ経路にする。
 - メニューで選ばれた項目のコマンドは、メニュー中に遅延したイベントを追い越さない順序で処理する (既存のホットキーのメニューの順序に揃え、付箋のメニューも同じにする)。
-- **外部データの取得区間**: P2b-3 のドロップの `GetData` (他プロセスの COM 呼び出しの間に message が pump される) と貼り付けのクリップボードの読み取りも、効果の実行中と同じ保留の区間で囲む。
-  区間に入った時点の FIFO の位置を覚え、区間の後に作った `Place` をその位置に入れる (区間の間に届いたボードの切り替えなどより前に処理され、宛先がドロップの時点のボードになる)。
-- テスト: 効果の実行中に積んだ入力の順序、メニュー中の再入 (両方のメニュー)、メニューの選択と遅延イベントの順序、取得区間の間に届いた `Switch` より前に `Place` が処理されること。
+- **外部からの取り込みは、表示元を付けて reducer が照合する** (待ち列の位置で宛先を保証しようとしない。今は receiver・`Engine::pending`・`ModalState::deferred` に別々の待ち列があるため):
+  - ドロップ・貼り付けで作る `Place` は、受け付けた時点に表示していたボードと表示の ticket (`origin: { workspace, ticket }`) を持つ。
+    reducer は、`origin` が今の表示済みのボード・ticket と一致するときだけ `AcceptedPlacement` を確定し、違えば置かずに「受け付けられません」を通知する
+    (ドロップの途中にボードを切り替えた場合などの、利用者の操作が重なったときの結果)。
+  - ドロップの `GetData` (他プロセスの COM 呼び出しの間に message が pump される) の間は、engine・host の借用を持たない。その間に届いた入力は通常どおり処理されてよい (宛先は上の照合で守る)。
+  - 貼り付けは、`Key(Ctrl+V)` を reducer が受け付けた時点で要求 ID・`origin`・位置を固定した効果 (例: `ReadClipboard { request, origin, position }`) を出し、
+    driver が効果の実行の中でクリップボードを読む (クリップボードの読み取りは message を pump しない)。
+  - メニューを開いている間 (`ModalState` が `Open` / `Closing`) と、保留中のコマンドがある間は、§8 の問い合わせが「受け付けない」を返し、ドロップを始めさせない。
+- テスト: 効果の実行中に積んだ入力の順序、効果の結果のイベントの扱い、メニュー中の再入 (両方のメニュー)、メニューの選択と遅延イベントの順序、
+  ドロップより前に届いていた `Switch` と、`GetData` の途中に届いた `Switch` のそれぞれで、`Place` が元のボードにも別のボードにも置かれず通知されること。
 
 ### 5. 効果の約束 (保存と native への適用を分ける)
 
 - 保存の効果と native への適用の効果を別にする。今 `execute_store_effect` が消費して host に届かない `SetTopmost` と `RemoveItem` を分ける:
-  - 常に手前: `SaveTopmost` (store) と `ApplyTopmost(bool)` (host)。
+  - 常に手前: 保存 `SaveTopmost { workspace, topmost }` は指定のボードに行い、native への適用 `ApplyTopmost(bool)` は**そのボードが表示中のときだけ** reducer が出す
+    (管理画面は表示中でないボードの設定も変えられる。A を表示中に B の設定を変えても A の窓は変わらないことをテストする)。
   - 外す: `RemoveItem` (store) と `CloseItem(item)` (host。窓を壊し、その画像を使う付箋が無くなれば表示用の素材も解放)。
 - `CreateWindows` / `CreateItemWindow` は、作るときのモード (動かせる / 見るだけ) と常に手前を持つ (起動時の復元で `ViewOnly` のボードを出す場合も、窓は最初から見るだけのスタイルで作る)。
 - view の変更で窓の大きさが変わる場合 (非正方形の 90 度回転、切り抜きを戻す) は、reducer が geometry から新しい窓を求めて `SetWindow` も出す。回転では左上の位置を保ち、配置の列は保存しない (§11 の既存の規則)。
@@ -100,9 +115,12 @@ native は値を計算せず、次のような意図を渡す (名前は実装�
 
 ### 6. z の割り当て・前面化・複製
 
-- 追加と複製の z は **store が挿入の transaction の中で「そのボードの最大の z + 1」** を割り当てる (今の `prepared()` は要求 ID を z にしており、再起動後の z 順と整合しない)。
-- 前面化 `Raise(item)`: reducer が `ShownItem` の最大の z + 1 を割り当て、`SaveZ` (store の `SetZ`) と `ApplyZOrder(item)` (host: その窓を表示中の付箋の一番上へ、`SWP_NOACTIVATE`) を出す。すでに一番上なら何もしない。
-- 複製 `Duplicate(item)`: store が複製の行を作り、元の位置から 24 logical px (配置の DPI で換算) ずらし、上の z を割り当てる。応答の行で窓を作る (宛先が表示済みのときだけ)。
+- **z の採番は store だけが行う** (store worker の受付順が唯一の順序): 追加・複製・前面化のいずれも、store が transaction の中で「そのボードの最大の z + 1」を割り当てて応答で返す
+  (今の `prepared()` は要求 ID を z にしており、再起動後の z 順と整合しない)。
+- 前面化 `Raise(item)`: reducer は `RaiseItem(item)` を store へ出し (`ShownItem` で既に一番上なら出さない)、応答 `Raised { item, z }` を受けて `ShownItem` の z を更新し、`ApplyZOrder(item)` を出す。
+- host は窓を作るとき・`ApplyZOrder` のとき、その窓を**確定した z 順の位置**に置く (z が直下の窓の上へ `SetWindowPos(hWndInsertAfter, ..., SWP_NOACTIVATE)`)。
+  store の応答は受付順に届くので、表示の順と保存の順が一致する。「追加が処理待ちの間に前面化を 2 回」の順序のテストを置く。
+- 複製 `Duplicate(item)`: store が複製の行を作り、元の位置から 24 logical px (配置の DPI で換算) ずらし、上の規則で z を割り当てる。応答の行で窓を作る (宛先が表示済みのときだけ)。
 
 ### 7. コピーの予約
 
@@ -112,7 +130,7 @@ native は値を計算せず、次のような意図を渡す (名前は実装�
 
 ### 8. 読み取り専用の問い合わせ
 
-- `cursor_for(item, point) -> CursorKind` (辺・角・中・切り抜きの各部) と `accepts_external_input(kind) -> bool` (表示済み・動かせる・Idle・変更可能) を reducer に置く。
+- `cursor_for(item, point) -> CursorKind` (辺・角・中・切り抜きの各部) と `accepts_external_input(kind) -> Option<Origin>` (表示済み・動かせる・Idle・変更可能・メニューが開いていない・保留中のコマンドが無いときに、今の表示元を返す) を reducer に置く。
   effect の実行中で借用できない場合は「矢印 / 受け付けない」を返す。これらは状態を変えず、最終の受付は通常のコマンドで reducer が決める。
 
 ### 9. 表示用の素材の要求の流れ
@@ -129,7 +147,7 @@ native は値を計算せず、次のような意図を渡す (名前は実装�
 
 上の各項に書いたもののほか:
 意図から求める値 (ドラッグ・リサイズの縦横比・ホイールの中心・連続した回転と不透明度・矢印)、当たり判定の境界 (DPI 換算)、`SetView` での `SetWindow` (非正方形の回転・切り抜きを戻す)、
-切り抜きの preview の開始・確定・取消の効果の並び、`CloseItem` / `ApplyTopmost` / 生成時のモードと常に手前、z の割り当て (追加・複製・前面化、再読み込み後の順序)、複製のずらし、
+切り抜きの preview の開始・確定・取消の効果の並び、`CloseItem` / `ApplyTopmost` / 生成時のモードと常に手前、z の割り当て (追加・複製・前面化がすべて store の採番、追加の処理待ち中の前面化、再読み込み後の順序)、複製のずらし、
 追加・複製の行の寿命 (遅延・再投入・不採用で解放)、表示用のデコードの未回収 1 件・世代・使われなくなった画像・失敗の画像単位の扱い・上限、コピーの seq の予約時点と後続の本体コピーに負けること。
 
 ## P2b-1: 付箋の窓と描画
@@ -189,13 +207,14 @@ P2b-0 の意図・問い合わせ・メニューの区間を使う。reducer の
 ## P2b-3: ドロップと貼り付け (§6.2)
 
 - **ドロップ**: 付箋の窓ごとに `RegisterDragDrop` (board スレッドは STA、`OleInitialize` 済み)。`IDataObject` は board スレッドの外へ出さない。
-  - `DragEnter` / `DragOver`: `accepts_external_input(Drop)` (P2b-0 の 8) が真で、`CF_HDROP` があれば `DROPEFFECT_COPY`、それ以外は `DROPEFFECT_NONE`。見るだけの間は窓がクリック透過なので、ドロップは下のアプリへ届く (§15.1 S4、これで正しい)。
-  - `Drop`: P2b-0 の 4 の取得区間の中でパスを取り出し、画像ファイルごとに `Command::Place` (`PlaceSource::Drop`、`PlacePosition::Drop { point, monitor }`) を区間に入った時点の位置へ入れる。最終の受付は reducer。
+  - `DragEnter` / `DragOver` / `Drop`: `accepts_external_input(Drop)` (P2b-0 の 8) が表示元を返し、`CF_HDROP` があり、**送り手が許す効果 (`*pdwEffect`) に `DROPEFFECT_COPY` が含まれる**ときだけ `DROPEFFECT_COPY`、それ以外は `DROPEFFECT_NONE`。
+    見るだけの間は窓がクリック透過なので、ドロップは下のアプリへ届く (§15.1 S4、これで正しい)。
+  - `Drop`: engine・host の借用を持たずに `GetData` でパスを取り出し、画像ファイルごとに `Command::Place` (`PlaceSource::Drop`、`PlacePosition::Drop { point, monitor }`、`Drop` の入口で取った表示元 `origin`) を送る。最終の受付は reducer の照合 (P2b-0 の 4)。
     複数のファイルは少しずつずらす。フォルダ・ZIP・PDF・動画・非対応のファイルは置かず、理由を通知する (1 回のドロップで 1 回)。
   - **デコードは準備 worker で行う**。設計書 §6.2 は「store worker が読む」と書いていたが、`PlacementMaterial` を受ける準備 worker が FIFO・世代の取消・store への受け渡しの ACK を既に持つので、
     そこへ「ファイル」の素材を足す (store worker は保存する画像の符号化・復号と DB の読み書きを担当するまま)。デコーダは既存のクリップボードへのコピーと同じ `image_decode::decode` (RAW は準備 worker の RAW の文脈)。
     設計書 §6.2 をこの判断に合わせて直す。
-- **貼り付け** (付箋で Ctrl+V): board スレッドで、再試行しない有界の読み取り (クリップボードを 1 回だけ開き、PNG / DIBV5 / DIB のバイト列を上限つきで読む) を行う。
+- **貼り付け** (付箋で Ctrl+V): P2b-0 の 4 の `ReadClipboard` 効果の実行の中で、再試行しない有界の読み取り (クリップボードを 1 回だけ開き、PNG / DIBV5 / DIB のバイト列を上限つきで読む) を行う。
   既存の `clipboard_capture::native::read_manual` は worker 用の sleep の再試行を含むので board スレッドでは使わない。読み取りの部分を共有できるよう小さな関数に切り出す。
   バイト列を「クリップボード」の素材として準備 worker へ渡し、RGBA を返す内部の helper で復号する (`clipboard_capture::data::decode_image` は PNG を持つ `CapturedImage` を返すので、
   その内側の形式の優先順・サイズの上限・監視の除外の規則を保ったまま RGBA を返す helper を切り出し、既存の取り込み用の wrapper はそれを使う形にする)。開けなかった・画像が無いときは通知する。
@@ -204,7 +223,7 @@ P2b-0 の意図・問い合わせ・メニューの区間を使う。reducer の
   保存後の寸法と倍率から求めた窓全体を、ずらしの後で対象のモニターの作業領域に収める純粋な関数を足す (§11.1 の「受付時のモニターの作業領域の中に置く」)。
 - `PlacementMaterial` に「ファイル」「クリップボード」を足す形 (enum にする等) は実装で決め、既存の一覧・全画面からの素材の経路と取消・ACK を変えない。
 - ブラウザからの URL のドロップは扱わない (§6.2)。
-- テスト: 受け入れの判定 (拡張子・フォルダ・ZIP/PDF/動画の除外と通知の回数)、取得区間の間の `Switch` より前に `Place` が処理されること (P2b-0 のテストを本物の素材で)、複数ファイルのずらしと作業領域への収め、
+- テスト: 受け入れの判定 (拡張子・フォルダ・ZIP/PDF/動画の除外と通知の回数、送り手が COPY を許さない場合)、表示元の照合 (P2b-0 のテストを本物の素材で)、複数ファイルのずらしと作業領域への収め、
   準備 worker の新しい素材 (差し替えたデコーダで、取消・ACK・受付順が既存の素材と同じ)、貼り付けの PNG / DIB の復号 helper の共有と既存の取り込みの挙動が変わらないこと。
 
 ## 実機確認 (P2b-3 の後、設計担当が利用者に頼む)
