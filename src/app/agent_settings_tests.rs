@@ -145,7 +145,7 @@ fn agent_settings_folder_thumb_layout_get_choices_set_save_and_request() {
             .iter()
             .map(|choice| choice.label.as_str())
             .collect::<Vec<_>>(),
-        vec!["1 枚", "最大 4 枚を並べる"]
+        vec!["1 枚", "最大 4 枚"]
     );
 
     let result = app

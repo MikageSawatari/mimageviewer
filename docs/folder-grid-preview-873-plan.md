@@ -83,8 +83,8 @@
 
 - 新しい設定は `Settings::folder_thumb_layout: FolderThumbLayout { Single, Grid4 }`。serde の既定は `Single` (利用者の決定 4)。
   - 既存の設定に足すだけなので、移行は要らない (項目が無ければ `Single`)。
-- 置き場所は §11 の Q1 で決める。推奨は 環境設定 > フォルダ >「フォルダサムネイル」(代表画像の選択基準の下)。
-  - 表示は「フォルダのサムネイル: 1 枚 / 最大 4 枚を並べる」の選択肢と、1〜2 行の説明。
+- 置き場所は §11 Q1 の決定どおり、環境設定 > フォルダの既存の「フォルダサムネイル」節内で「代表画像の選択基準」の下。独立した見出しは付けない。
+  - 表示は「表示する枚数: 1 枚 / 最大 4 枚」の選択肢と、1〜2 行の説明。説明は同ページの補足文の文字サイズ・色を使う。単体 snapshot も既存の `pref_panel_scroll_style()` による本文とスクロールバーの幅を再現する。
 - OK で値が変わったら、自動の表紙範囲を切り替えたときと同じく、一覧を読み直す (`apply_file_type_visibility_change`)。
 - 一覧の素材の再利用を判断するキーで、`folder_thumb_sort` / `folder_thumb_depth` を含むものには、すべて `folder_thumb_layout` も加える。
   - 例: `CollectionGridPrepareReuseKey` (`src/app/top_level_grid_view.rs:807`)。

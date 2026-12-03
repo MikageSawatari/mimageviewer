@@ -2437,7 +2437,7 @@ impl FolderThumbLayout {
     pub fn label(self) -> &'static str {
         match self {
             Self::Single => "1 枚",
-            Self::Grid4 => "最大 4 枚を並べる",
+            Self::Grid4 => "最大 4 枚",
         }
     }
 

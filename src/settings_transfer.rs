@@ -454,7 +454,7 @@ preferences_policy! {
         show_hidden_files: bool => ("隠しファイルを表示", |_, _| true, plain, plain);
         file_type_visibility: crate::file_type_visibility::FileTypeVisibility => ("表示するファイル種類", |_, _| true, plain, plain);
         folder_thumb_sort: SortOrder => ("フォルダ代表画像の選定順", |v, _raw| matches!(v, SortOrder::FileName | SortOrder::Numeric | SortOrder::DateAsc | SortOrder::DateDesc), plain, plain);
-        folder_thumb_layout: FolderThumbLayout => ("フォルダのサムネイル", |_, _| true, plain, plain);
+        folder_thumb_layout: FolderThumbLayout => ("フォルダサムネイルの表示枚数", |_, _| true, plain, plain);
         folder_thumb_depth: u32 => ("フォルダ代表画像の探索深さ", |v, _raw| (0..=10).contains(v), plain, plain);
         thumb_cover_auto_crop: bool => ("つながった表紙の自動切り出し", |_, _| true, plain, plain);
         thumb_cover_auto_crop_binding: ReadingDirection => ("表紙の自動切り出しの綴じ方向", |_, _| true, plain, plain);

@@ -4306,7 +4306,7 @@ fn folder_thumb_layout_settings_light_single() {
     snapshot_with_theme_at_size(
         "folder_thumb_layout_settings_light_single",
         mimageviewer::os_theme::ResolvedTheme::Light,
-        egui::vec2(520.0, 135.0),
+        egui::vec2(520.0, 200.0),
         None,
         |ui| mimageviewer::draw_folder_thumb_layout_settings_snapshot_fixture(ui, false),
     );
@@ -4317,7 +4317,7 @@ fn folder_thumb_layout_settings_dark_grid4_narrow() {
     snapshot_with_theme_at_size(
         "folder_thumb_layout_settings_dark_grid4_narrow",
         mimageviewer::os_theme::ResolvedTheme::Dark,
-        egui::vec2(340.0, 175.0),
+        egui::vec2(340.0, 260.0),
         None,
         |ui| mimageviewer::draw_folder_thumb_layout_settings_snapshot_fixture(ui, true),
     );

@@ -96,7 +96,18 @@ pub fn draw_folder_thumb_layout_settings_snapshot_fixture(ui: &mut egui::Ui, gri
     if grid4 {
         settings.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
     }
-    pages::draw_folder_thumb_layout_settings(ui, &mut settings);
+    // Match the preferences page's reserved scrollbar width and include the
+    // preceding row so snapshots also cover the single shared section heading.
+    ui.spacing_mut().scroll = pref_panel_scroll_style();
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.scope(|ui| pages::draw_folder_thumb_sort_settings(ui, &mut settings));
+            ui.add_space(4.0);
+            ui.scope(|ui| pages::draw_folder_thumb_layout_settings(ui, &mut settings));
+        });
 }
 
 #[doc(hidden)]
@@ -5605,10 +5616,10 @@ mod tests {
         let original_generation = harness.state().items_generation;
         for cancel in [true, false] {
             harness
-                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "フォルダのサムネイル")
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "表示する枚数")
                 .click();
             harness.run_steps(2);
-            harness.get_by_label("最大 4 枚を並べる").click();
+            harness.get_by_label("最大 4 枚").click();
             harness.run_steps(2);
             assert_eq!(
                 harness

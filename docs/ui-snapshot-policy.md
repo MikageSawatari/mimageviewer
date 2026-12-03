@@ -1,6 +1,7 @@
 §1.873 は環境設定の本体 renderer を使う `tests/ui_snapshot.rs` の
-`folder_thumb_layout_settings_light_single`（520×135）と
-`folder_thumb_layout_settings_dark_grid4_narrow`（340×175）の 2 定義を追加する。
+`folder_thumb_layout_settings_light_single`（520×200）と
+`folder_thumb_layout_settings_dark_grid4_narrow`（340×260）の 2 定義を追加する。
+既存の「フォルダサムネイル」見出し・「代表画像の選択基準」・「表示する枚数」を一緒に描き、見出しの重複を検査できる範囲にする。単体 fixture も実画面と同じ `pref_panel_scroll_style()` と常設スクロールバーで本文の右側を確保する。
 既存の `ui_dialogs::preferences::tests::preferences_folder_edit_restore_snapshot` の
 `preferences_folder_edit_restore.png` も、フォルダの頁へ設定を追加するため更新対象。
 PNG の生成・目視・通常比較は未実施で、実装担当は画像を変更していない。

@@ -997,11 +997,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
     entry!(
         "folder/thumbnail-layout",
         Folder,
-        "フォルダのサムネイル",
+        "表示する枚数",
         [
-            "最大 4 枚を並べる",
+            "最大 4 枚",
             "1 枚",
             "フォルダサムネイル",
+            "フォルダのサムネイル",
             "代表画像",
             "固定",
             "表紙範囲"
@@ -1979,7 +1980,12 @@ mod tests {
 
     #[test]
     fn folder_thumb_layout_search_uses_folder_layout_anchor() {
-        for query in ["最大 4 枚", "フォルダサムネイル", "表紙範囲"] {
+        for query in [
+            "表示する枚数",
+            "最大 4 枚",
+            "フォルダサムネイル",
+            "表紙範囲",
+        ] {
             assert!(
                 search_preferences(query, test_tree_position)
                     .iter()
