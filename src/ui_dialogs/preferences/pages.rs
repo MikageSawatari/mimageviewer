@@ -10158,6 +10158,45 @@ pub(super) fn draw_file_organize_destinations_settings(ui: &mut egui::Ui, settin
     }
 }
 
+pub(super) fn draw_folder_thumb_sort_settings(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.label(egui::RichText::new("フォルダサムネイル").strong());
+    ui.add_space(4.0);
+    ui.label("フォルダの代表画像を選ぶ順序を指定します。");
+    ui.add_space(4.0);
+    egui::ComboBox::from_label("代表画像の選択基準")
+        .selected_text(settings.folder_thumb_sort.label())
+        .show_ui(ui, |ui| {
+            for &order in SortOrder::folder_thumb_options() {
+                ui.selectable_value(&mut settings.folder_thumb_sort, order, order.label());
+            }
+        });
+}
+
+pub(super) fn draw_folder_thumb_layout_settings(ui: &mut egui::Ui, settings: &mut Settings) {
+    use crate::settings::FolderThumbLayout;
+    egui::ComboBox::from_label("表示する枚数")
+        .selected_text(settings.folder_thumb_layout.label())
+        .show_ui(ui, |ui| {
+            for &layout in FolderThumbLayout::all() {
+                ui.selectable_value(&mut settings.folder_thumb_layout, layout, layout.label());
+            }
+        });
+    ui.label(
+        egui::RichText::new(
+            "自動で選ぶ画像を最大 4 枚まで並べます。固定したフォルダは 1 枚で表示します。",
+        )
+        .size(11.0)
+        .color(ui.visuals().weak_text_color()),
+    );
+    ui.label(
+        egui::RichText::new(
+            "4 枚表示では自動の表紙範囲を使いません。表紙範囲を指定すると 1 枚に戻ります。",
+        )
+        .size(11.0)
+        .color(ui.visuals().weak_text_color()),
+    );
+}
+
 pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "folder/organize-destinations", |ui, state| {
         draw_file_organize_destinations_settings(ui, &mut state.settings);
@@ -10178,21 +10217,11 @@ pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
     ui.add_space(12.0);
     anchored(ui, state, "folder/thumbnail-sort", |ui, state| {
-        let s = &mut state.settings;
-        ui.label(egui::RichText::new("フォルダサムネイル").strong());
+        draw_folder_thumb_sort_settings(ui, &mut state.settings);
         ui.add_space(4.0);
-        ui.label(
-            "フォルダの代表画像をどの順序で選ぶか。\n先頭の画像がサムネイルとして表示されます。",
-        );
-        ui.add_space(4.0);
-        egui::ComboBox::from_label("代表画像の選択基準")
-            .selected_text(s.folder_thumb_sort.label())
-            .show_ui(ui, |ui| {
-                for &order in SortOrder::folder_thumb_options() {
-                    ui.selectable_value(&mut s.folder_thumb_sort, order, order.label());
-                }
-            });
-
+    });
+    anchored(ui, state, "folder/thumbnail-layout", |ui, state| {
+        draw_folder_thumb_layout_settings(ui, &mut state.settings);
         ui.add_space(12.0);
     });
     anchored(ui, state, "folder/thumbnail-depth", |ui, state| {

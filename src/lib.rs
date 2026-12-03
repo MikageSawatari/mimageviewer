@@ -140,6 +140,8 @@ pub use ui_dialogs::preferences::draw_book_cover_only_snapshot_fixture;
 pub use ui_dialogs::preferences::draw_book_resume_meter_settings_snapshot_fixture;
 pub use ui_dialogs::preferences::draw_file_organize_destinations_settings_snapshot_fixture;
 #[doc(hidden)]
+pub use ui_dialogs::preferences::draw_folder_thumb_layout_settings_snapshot_fixture;
+#[doc(hidden)]
 pub use ui_dialogs::preferences::draw_fullscreen_fit_cycle_settings_snapshot_fixture;
 pub use ui_dialogs::preferences::draw_grid_background_double_click_settings_snapshot_fixture;
 #[doc(hidden)]
@@ -278,6 +280,7 @@ mod filename_stack_ui;
 pub(crate) mod folder_order;
 pub mod folder_pane;
 pub mod folder_rating_counter;
+mod folder_thumb_layout;
 pub mod folder_thumb_pins;
 pub mod folder_tree;
 pub mod font_assets;

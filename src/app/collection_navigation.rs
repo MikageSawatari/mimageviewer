@@ -6591,6 +6591,10 @@ mod tests {
         folder_sort.folder_thumb_sort = crate::settings::SortOrder::DateDesc;
         assert_ne!(folder_sort, installed.reuse_key);
         mismatches.push(("folder thumb sort", folder_sort));
+        let mut folder_layout = installed.reuse_key.clone();
+        folder_layout.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+        assert_ne!(folder_layout, installed.reuse_key);
+        mismatches.push(("folder thumb layout", folder_layout));
         let mut thumbnail_source_epoch = installed.reuse_key.clone();
         thumbnail_source_epoch.thumbnail_source_epoch = thumbnail_source_epoch
             .thumbnail_source_epoch

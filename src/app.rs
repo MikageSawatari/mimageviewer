@@ -23952,7 +23952,7 @@ impl App {
                 let Some((mtime, file_size)) = self.image_metas.get(idx).and_then(|m| *m) else {
                     continue;
                 };
-                let Some(req) = make_load_request_with_crop_scope(
+                let Some(req) = make_load_request_with_layout(
                     item,
                     idx,
                     mtime,
@@ -23970,6 +23970,8 @@ impl App {
                     use_full_path_keys,
                     self.listing_file_type_visibility(),
                     &cover_auto_crop_scope,
+                    self.settings.folder_thumb_layout,
+                    self.items_are_drive_list,
                 ) else {
                     continue;
                 };
@@ -34436,35 +34438,18 @@ impl App {
         // 画像ファイル名集合 (カタログ掃除用キー)。pinned 形式 (`{base}#pin:{source_id}`)
         // も含めることで、`delete_missing` がピン由来の cache 行を巻き添えで消さない
         // (Codex Phase B P2 指摘)。pin DB lookup は load_folder 1 回あたり 1 度だけ実行。
-        let pin_map_for_existing: std::collections::HashMap<
-            String,
-            crate::folder_thumb_pins::FolderPin,
-        > = if let Some(db) = self.folder_thumb_pin_db.as_ref() {
-            let containers: Vec<&std::path::Path> = items
-                .iter()
-                .filter_map(|it| match it {
-                    GridItem::Folder(p) | GridItem::ZipFile(p) | GridItem::PdfFile(p) => {
-                        Some(p.as_path())
-                    }
-                    GridItem::ConvertibleArchive { path, .. } => Some(path.as_path()),
-                    _ => None,
-                })
-                .collect();
-            if containers.is_empty() {
-                std::collections::HashMap::new()
-            } else {
-                db.lookup_many(containers)
-            }
-        } else {
-            std::collections::HashMap::new()
-        };
+        let pin_map_for_existing = folder_thumb_retention_pin_map(
+            &items,
+            Some(&path),
+            self.folder_thumb_pin_db.as_deref(),
+        );
         let cover_auto_crop_scope =
             crate::cover_auto_crop::CoverAutoCropScope::from_settings(&self.settings);
         let existing_keys: std::collections::HashSet<String> = items
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -34474,6 +34459,9 @@ impl App {
                     use_full_path_cache_keys,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    Some(&path),
+                    false,
                 )
             })
             .collect();
@@ -37104,7 +37092,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -37114,6 +37102,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -37586,7 +37577,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -37598,6 +37589,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -38020,7 +38014,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -38030,6 +38024,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -41811,6 +41808,7 @@ impl App {
                 pin_db: self.folder_thumb_pin_db.clone(),
                 folder_thumb_sort: self.settings.folder_thumb_sort,
                 folder_thumb_depth: self.settings.folder_thumb_depth,
+                folder_thumb_layout: self.settings.folder_thumb_layout,
                 edits: page_edit_snapshot::PageEditAvailability::for_app(self),
                 tags_db_path: self
                     .tags_db
@@ -42005,7 +42003,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -42015,6 +42013,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -49719,28 +49720,15 @@ impl App {
     }
 
     fn should_force_cache_for_drive_list_pin(&self, item: &GridItem) -> bool {
-        let Some(container) = self.current_folder.as_ref() else {
-            return false;
-        };
-        if self.items_are_drive_list || !crate::path_key::is_drive_or_share_root(container) {
-            return false;
-        }
-        let Some(source) = crate::folder_thumb_pins::source_from_grid_item(container, item) else {
-            return false;
-        };
-        if matches!(
-            source,
-            crate::folder_thumb_pins::FolderPinSource::File {
-                kind: crate::folder_thumb_pins::FileKind::Video,
-                ..
-            }
-        ) {
-            return false;
-        }
-        let container_key = crate::path_key::normalize_keep_drive(container);
-        self.folder_pin_map
-            .get(&container_key)
-            .is_some_and(|pinned| pinned.source == source)
+        crate::folder_thumb_layout::is_drive_list_pin_target(
+            self.current_folder.as_deref(),
+            self.items_are_drive_list,
+            self.current_folder.as_ref().and_then(|container| {
+                self.folder_pin_map
+                    .get(&crate::path_key::normalize_keep_drive(container))
+            }),
+            item,
+        )
     }
 
     /// 指定 container の代表サムネピンを `source` に設定 (上書き) し、再ロード予約を立てる。
@@ -53215,6 +53203,7 @@ impl App {
                 .map(|catalog| Arc::as_ptr(catalog) as usize),
             sort: self.settings.folder_thumb_sort,
             depth: self.settings.folder_thumb_depth,
+            layout: self.settings.folder_thumb_layout,
             full_path: self.use_full_path_cache_keys(),
         }
     }
@@ -60021,6 +60010,13 @@ impl App {
             }
             let pixels = msg.into_pixels().expect("owner queues only image messages");
             // Validate after the CPU-image queue wait, immediately before adoption.
+            if !self.composite_rotation_is_current(pixels.composite_rotation.as_ref()) {
+                self.requested.settle_image(i, request_id);
+                if !matches!(self.thumbnails[i], ThumbnailState::Loaded { .. }) {
+                    self.thumbnails[i] = ThumbnailState::Evicted;
+                }
+                continue;
+            }
             if converted_archive_sources::binding_is_stale(
                 pixels.converted_source_binding.as_ref(),
                 &self.converted_archive_cache_paths,
@@ -60029,6 +60025,7 @@ impl App {
                 continue;
             }
             let crate::thumb_loader::ThumbPixels {
+                composite_rotation,
                 converted_source_binding,
                 cover,
                 auto_material,
@@ -60120,6 +60117,7 @@ impl App {
                 );
                 let cover_cache_stamp = self.automatic_cover_stamp(i, &cover, auto_material);
                 self.thumbnails[i] = ThumbnailState::Loaded {
+                    composite_rotation,
                     converted_source_binding,
                     cover: crate::cover_source_scope::LoadedCoverIdentity::from_material(
                         cover, scope,
@@ -60924,7 +60922,7 @@ impl App {
                 return PriorityThumbnailAdmission::MissingMetadata;
             };
             self.items.get(idx).and_then(|item| {
-                make_load_request_with_crop_scope(
+                make_load_request_with_layout(
                     item,
                     idx,
                     mtime,
@@ -60942,6 +60940,8 @@ impl App {
                     use_full_path_keys,
                     self.listing_file_type_visibility(),
                     cover_auto_crop_scope,
+                    self.settings.folder_thumb_layout,
+                    self.items_are_drive_list,
                 )
             })
         };
@@ -61343,7 +61343,7 @@ impl App {
                     continue;
                 };
                 self.items.get(i).and_then(|item| {
-                    make_load_request_with_crop_scope(
+                    make_load_request_with_layout(
                         item,
                         i,
                         mtime,
@@ -61361,6 +61361,8 @@ impl App {
                         use_full_path_keys,
                         self.listing_file_type_visibility(),
                         &cover_auto_crop_scope,
+                        self.settings.folder_thumb_layout,
+                        self.items_are_drive_list,
                     )
                 })
             };
@@ -62023,7 +62025,7 @@ impl App {
             // T54: Ctrl+S 検索結果は full-path キーで衝突回避 (= idle upgrade も同じく)
             let use_full_path_keys = self.use_full_path_cache_keys();
             let Some(mut req) = self.items.get(i).and_then(|item| {
-                make_load_request_with_crop_scope(
+                make_load_request_with_layout(
                     item,
                     i,
                     mtime,
@@ -62041,6 +62043,8 @@ impl App {
                     use_full_path_keys,
                     self.listing_file_type_visibility(),
                     &cover_auto_crop_scope,
+                    self.settings.folder_thumb_layout,
+                    self.items_are_drive_list,
                 )
             }) else {
                 continue;
@@ -108883,6 +108887,33 @@ pub(crate) fn configured_thumbnail_auto_crop(
 }
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn folder_grid_request_for_test(&self, idx: usize) -> Option<LoadRequest> {
+        let item = self.items.get(idx)?;
+        let (mtime, file_size) = self.image_metas.get(idx).copied().flatten()?;
+        make_load_request_with_layout(
+            item,
+            idx,
+            mtime,
+            file_size,
+            false,
+            self.pdf_current_password.as_deref(),
+            Some(self.settings.folder_thumb_sort),
+            self.settings.folder_thumb_depth,
+            &self.folder_pin_map,
+            &self.converted_archive_cache_paths,
+            self.archive_source_override.as_deref(),
+            self.current_folder.as_deref(),
+            self.folder_thumb_pin_db.as_deref(),
+            self.video_pin_db.as_ref(),
+            self.use_full_path_cache_keys(),
+            self.listing_file_type_visibility(),
+            &self.thumbnail_auto_crop_scope(),
+            self.settings.folder_thumb_layout,
+            self.items_are_drive_list,
+        )
+    }
+
     fn thumbnail_auto_crop_scope(&self) -> crate::cover_auto_crop::CoverAutoCropScope {
         if self.items_are_drive_list {
             Default::default()
@@ -108990,6 +109021,76 @@ fn make_load_request_with_crop_scope(
         auto,
     )?;
     request.cover_auto_crop_scope = scope.clone();
+    Some(request)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_load_request_with_layout(
+    item: &GridItem,
+    idx: usize,
+    mtime: i64,
+    file_size: i64,
+    bypass_cache: bool,
+    pdf_password: Option<&str>,
+    folder_thumb_sort: Option<crate::settings::SortOrder>,
+    folder_thumb_depth: u32,
+    pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    converted_archive_cache_paths: &HashMap<String, ConvertedArchiveSourceState>,
+    archive_source_override: Option<&Path>,
+    current_folder: Option<&Path>,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+    video_pin_db: Option<&crate::video_pins::VideoPinDb>,
+    use_full_path_keys: bool,
+    visibility: &crate::file_type_visibility::FileTypeVisibility,
+    scope: &crate::cover_auto_crop::CoverAutoCropScope,
+    configured_layout: crate::settings::FolderThumbLayout,
+    items_are_drive_list: bool,
+) -> Option<LoadRequest> {
+    let auto = cover_auto_crop_for_item(scope, item, archive_source_override, current_folder);
+    let mut request = make_load_request_with_auto_crop(
+        item,
+        idx,
+        mtime,
+        file_size,
+        bypass_cache,
+        pdf_password,
+        folder_thumb_sort,
+        folder_thumb_depth,
+        pin_map,
+        converted_archive_cache_paths,
+        archive_source_override,
+        current_folder,
+        pin_db,
+        video_pin_db,
+        use_full_path_keys,
+        visibility,
+        auto,
+    )?;
+    request.cover_auto_crop_scope = scope.clone();
+    let item_pin_registered = item
+        .container_path()
+        .is_some_and(|path| pin_map.contains_key(&crate::path_key::normalize_keep_drive(path)));
+    let container_pin =
+        current_folder.and_then(|path| pin_map.get(&crate::path_key::normalize_keep_drive(path)));
+    let layout = crate::folder_thumb_layout::folder_thumb_layout_for(
+        &crate::folder_thumb_layout::FolderLayoutInputs {
+            configured: configured_layout,
+            item,
+            item_pin_registered,
+            container: current_folder,
+            container_pin,
+            items_are_drive_list,
+        },
+    );
+    // This is the final boundary: automatic cropping has already been applied,
+    // and the layout setter atomically replaces its key and policy for Grid4.
+    request.set_folder_thumb_layout(layout, use_full_path_keys);
+    request.force_cache |= crate::folder_thumb_layout::is_drive_list_pin_target(
+        current_folder,
+        items_are_drive_list,
+        container_pin,
+        item,
+    );
     Some(request)
 }
 
@@ -109573,6 +109674,79 @@ pub(crate) fn folder_thumb_existing_keys_for(
     )
 }
 
+/// Retention is prepared before the destination becomes App::current_folder.
+/// Include the destination's own pin so a drive-list target keeps its Single row.
+fn folder_thumb_retention_pin_map(
+    items: &[GridItem],
+    container: Option<&Path>,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+) -> HashMap<String, crate::folder_thumb_pins::FolderPin> {
+    let Some(db) = pin_db else {
+        return HashMap::new();
+    };
+    db.lookup_many(
+        items
+            .iter()
+            .filter_map(GridItem::container_path)
+            .chain(container),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn folder_thumb_existing_keys_for_with_layout(
+    item: &GridItem,
+    item_meta: Option<(i64, i64)>,
+    pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+    folder_thumb_sort: Option<crate::settings::SortOrder>,
+    folder_thumb_depth: u32,
+    use_full_path_keys: bool,
+    visibility: &crate::file_type_visibility::FileTypeVisibility,
+    auto: Option<crate::cover_auto_crop::AutoCropIdentity>,
+    configured_layout: crate::settings::FolderThumbLayout,
+    container: Option<&Path>,
+    items_are_drive_list: bool,
+) -> Vec<String> {
+    let item_pin_registered = item
+        .container_path()
+        .is_some_and(|path| pin_map.contains_key(&crate::path_key::normalize_keep_drive(path)));
+    let container_pin =
+        container.and_then(|path| pin_map.get(&crate::path_key::normalize_keep_drive(path)));
+    let layout = crate::folder_thumb_layout::folder_thumb_layout_for(
+        &crate::folder_thumb_layout::FolderLayoutInputs {
+            configured: configured_layout,
+            item,
+            item_pin_registered,
+            container,
+            container_pin,
+            items_are_drive_list,
+        },
+    );
+    if layout == crate::settings::FolderThumbLayout::Grid4
+        && let GridItem::Folder(path) = item
+    {
+        return crate::thumb_loader::folder_thumb_grid_cache_key_for_path(
+            path,
+            use_full_path_keys,
+            folder_thumb_sort.unwrap_or(crate::settings::SortOrder::Numeric),
+            folder_thumb_depth,
+        )
+        .map(|base| representative_existing_keys(&base, visibility, None))
+        .unwrap_or_default();
+    }
+    folder_thumb_existing_keys_for_with_auto_crop(
+        item,
+        item_meta,
+        pin_map,
+        pin_db,
+        folder_thumb_sort,
+        folder_thumb_depth,
+        use_full_path_keys,
+        visibility,
+        auto,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn folder_thumb_existing_keys_for_with_auto_crop(
     item: &GridItem,
@@ -110125,6 +110299,7 @@ fn apply_folder_thumb_pin(
             resolve_override: None,
             folder_thumb_sort: base_req.folder_thumb_sort,
             folder_thumb_depth: base_req.folder_thumb_depth,
+            folder_grid: false,
             folder_thumb_provenance: folder_provenance,
             idx: base_req.idx,
             request_id: base_req.request_id,
@@ -110290,6 +110465,7 @@ fn apply_folder_thumb_pin(
         // base_req から継承するので Folder → Folder の pin で sort/depth が消えない。
         folder_thumb_sort: base_req.folder_thumb_sort,
         folder_thumb_depth: base_req.folder_thumb_depth,
+        folder_grid: false,
         folder_thumb_provenance: folder_provenance,
         idx: base_req.idx,
         request_id: base_req.request_id,
@@ -110913,6 +111089,8 @@ mod cover_scope_tests;
 mod favorite_cover_auto_crop_tests;
 #[cfg(test)]
 mod favsearch_typing_frame_tests;
+#[cfg(test)]
+mod folder_grid_request_tests;
 #[cfg(test)]
 mod folder_pane_refresh_tests;
 #[cfg(test)]

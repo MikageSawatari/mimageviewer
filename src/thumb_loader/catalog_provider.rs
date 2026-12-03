@@ -694,6 +694,7 @@ mod tests {
         drop(creating);
         let writer = CatalogWork::capture(&cache).open(&identity).unwrap();
         let proof = crate::catalog::FolderSelectionProof {
+            grid: None,
             directories: Vec::new(),
             pin_store: crate::catalog::PinStoreProof::NotConsulted,
             winner: crate::catalog::FolderSelectionWinner {

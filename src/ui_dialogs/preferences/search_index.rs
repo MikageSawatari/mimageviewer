@@ -995,6 +995,20 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["フォルダサムネイル", "並び順", "ソート"]
     ),
     entry!(
+        "folder/thumbnail-layout",
+        Folder,
+        "表示する枚数",
+        [
+            "最大 4 枚",
+            "1 枚",
+            "フォルダサムネイル",
+            "フォルダのサムネイル",
+            "代表画像",
+            "固定",
+            "表紙範囲"
+        ]
+    ),
+    entry!(
         "folder/thumbnail-depth",
         Folder,
         "サブフォルダ探索階層:",
@@ -1982,6 +1996,23 @@ pub(super) fn search_preferences(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn folder_thumb_layout_search_uses_folder_layout_anchor() {
+        for query in [
+            "表示する枚数",
+            "最大 4 枚",
+            "フォルダサムネイル",
+            "表紙範囲",
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::Folder
+                        && entry.anchor == "folder/thumbnail-layout")
+            );
+        }
+    }
 
     #[test]
     fn upscale_resident_limit_search_uses_gpu_memory_anchor() {

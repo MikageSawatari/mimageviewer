@@ -136,6 +136,163 @@ pub struct FolderSelectionProof {
     /// cannot silently deserialize as "no pin dependency".
     pub pin_store: PinStoreProof,
     pub winner: FolderSelectionWinner,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridSelectionProof>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSelectionProof {
+    pub effective_books_root: PathBuf,
+    pub composite: Option<CompositeSelectionProof>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSelectionProof {
+    pub source_directory: CompositeSourceDirectory,
+    pub slots: Vec<CompositeSlotStamp>,
+    pub rotation: CompositeRotationSnapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSourceDirectory {
+    pub path: PathBuf,
+    pub mtime: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSlotStamp {
+    pub path: PathBuf,
+    pub mtime: i64,
+    pub file_size: i64,
+}
+
+/// The UI compares only settings and memory; default known-folder resolution
+/// belongs exclusively to worker-side proof validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeRotationSnapshot {
+    pub book_root_setting: Option<PathBuf>,
+    pub slots: Vec<CompositeSlotRotation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSlotRotation {
+    pub key: Option<String>,
+    pub angle: i32,
+}
+
+pub fn composite_rotations_current(
+    snapshot: &CompositeRotationSnapshot,
+    current_book_root_setting: &Option<PathBuf>,
+    mut lookup: impl FnMut(&str) -> Option<i32>,
+) -> bool {
+    snapshot.book_root_setting == *current_book_root_setting
+        && snapshot.slots.iter().all(|slot| {
+            slot.key
+                .as_deref()
+                .is_none_or(|key| lookup(key) == Some(slot.angle))
+        })
+}
+
+#[cfg(test)]
+mod folder_grid_proof_tests {
+    use super::*;
+
+    #[test]
+    fn folder_grid_single_proof_json_is_byte_identical_and_legacy_readable() {
+        let proof = FolderSelectionProof {
+            directories: vec![],
+            pin_store: PinStoreProof::NotConsulted,
+            winner: FolderSelectionWinner {
+                path: PathBuf::from("cover.jpg"),
+                mtime: 17,
+                file_size: 23,
+                archive_row_key: None,
+            },
+            grid: None,
+        };
+        let released = r#"{"directories":[],"pin_store":"NotConsulted","winner":{"path":"cover.jpg","mtime":17,"file_size":23,"archive_row_key":null}}"#;
+        assert_eq!(serde_json::to_string(&proof).unwrap(), released);
+        assert_eq!(
+            serde_json::from_str::<FolderSelectionProof>(released).unwrap(),
+            proof
+        );
+    }
+
+    #[test]
+    fn folder_grid_rotation_predicate_has_identical_database_and_memory_answers() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("rotation.db");
+        let db = crate::rotation_db::RotationDb::open_at(&path).unwrap();
+        let key = "c:/pictures/page.png";
+        db.set_key(key, crate::rotation_db::Rotation::Cw90).unwrap();
+        let snapshot = CompositeRotationSnapshot {
+            book_root_setting: None,
+            slots: vec![
+                CompositeSlotRotation {
+                    key: Some(key.into()),
+                    angle: 90,
+                },
+                CompositeSlotRotation {
+                    key: None,
+                    angle: 0,
+                },
+            ],
+        };
+        let memory = std::collections::BTreeMap::from([(key.to_owned(), 90)]);
+        let readonly = crate::rotation_db::RotationDb::open_readonly_at(&path).unwrap();
+        for expected in [0, 90, 180, 270] {
+            let mut changed = snapshot.clone();
+            changed.slots[0].angle = expected;
+            let from_db = composite_rotations_current(&changed, &None, |key| {
+                crate::edit_source::read_caption_rotation(Some(&readonly), Some(key))
+                    .ok()
+                    .map(|r| r.degrees())
+            });
+            let from_memory = composite_rotations_current(&changed, &None, |key| {
+                Some(memory.get(key).copied().unwrap_or(0))
+            });
+            assert_eq!(from_db, from_memory);
+            assert_eq!(from_db, expected == 90);
+        }
+        assert!(!composite_rotations_current(
+            &snapshot,
+            &Some("c:/books".into()),
+            |_| Some(90)
+        ));
+        assert!(!composite_rotations_current(&snapshot, &None, |_| None));
+        let no_key = CompositeRotationSnapshot {
+            book_root_setting: None,
+            slots: vec![CompositeSlotRotation {
+                key: None,
+                angle: 0,
+            }],
+        };
+        assert!(composite_rotations_current(&no_key, &None, |_| panic!(
+            "book slot has no lookup"
+        )));
+    }
+
+    #[test]
+    fn folder_grid_rgba_webp_roundtrip_retains_transparent_slots() {
+        let mut image = image::RgbaImage::new(32, 32);
+        image::imageops::replace(
+            &mut image,
+            &image::RgbaImage::from_pixel(15, 15, image::Rgba([200, 50, 20, 255])),
+            0,
+            0,
+        );
+        let (bytes, w, h) = encode_thumb_webp_rgba_with_aspect_dims(
+            &image::DynamicImage::ImageRgba8(image),
+            32,
+            80.0,
+            (32, 32),
+        )
+        .unwrap();
+        let (rw, rh, rgba) = decode_thumb_to_rgba(&bytes).unwrap();
+        assert_eq!((rw, rh), (w, h));
+        assert_eq!(rgba[3], 255);
+        assert_eq!(*rgba.last().unwrap(), 0);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3174,6 +3331,27 @@ pub fn encode_thumb_webp_with_aspect_dims(
     Some((webp_data.to_vec(), w, h))
 }
 
+/// Composite rows alone retain transparent slots and gutters. Keep the released
+/// RGB encoder above untouched for all single-image rows.
+pub fn encode_thumb_webp_rgba_with_aspect_dims(
+    img: &image::DynamicImage,
+    long_side: u32,
+    quality: f32,
+    aspect_dims: (u32, u32),
+) -> Option<(Vec<u8>, u32, u32)> {
+    let thumb = crate::fast_resize::resize_dynamic_fit_with_source_aspect(
+        img,
+        long_side,
+        long_side,
+        aspect_dims,
+        crate::fast_resize::Quality::Lanczos3,
+    )
+    .to_rgba8();
+    let (w, h) = thumb.dimensions();
+    let encoded = webp::Encoder::from_rgba(thumb.as_raw(), w, h).encode(quality.clamp(1.0, 100.0));
+    Some((encoded.to_vec(), w, h))
+}
+
 /// キャッシュされたサムネイル (WebP あるいは旧 JPEG) を egui::ColorImage にデコードする。
 /// `image::load_from_memory` が自動でフォーマット判定するため両対応。
 pub fn decode_thumb_to_color_image(data: &[u8]) -> Option<egui::ColorImage> {
@@ -4529,6 +4707,7 @@ mod tests {
     #[test]
     fn folder_proof_without_pin_provenance_cannot_deserialize_as_no_dependency() {
         let proof = FolderSelectionProof {
+            grid: None,
             directories: Vec::new(),
             pin_store: PinStoreProof::NotConsulted,
             winner: FolderSelectionWinner {

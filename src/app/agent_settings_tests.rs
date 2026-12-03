@@ -122,6 +122,80 @@ fn assert_no_publication(app: &App) {
 }
 
 #[test]
+fn agent_settings_folder_thumb_layout_get_choices_set_save_and_request() {
+    use crate::settings::FolderThumbLayout;
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let folder = app.tmp.path().join("folder-layout-agent");
+    std::fs::create_dir_all(folder.join("child")).unwrap();
+    app.load_folder_and_finish_for_test(folder);
+    let generation = app.items_generation;
+    let initial = detail(&app, "folder_thumb_layout");
+    assert_eq!(initial.value, json!("Single"));
+    let choices = initial.choices.unwrap().unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| choice.value.clone())
+            .collect::<Vec<_>>(),
+        vec![json!("Single"), json!("Grid4")]
+    );
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| choice.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["1 枚", "最大 4 枚"]
+    );
+
+    let result = app
+        .agent_set_settings(
+            &changes(json!({"folder_thumb_layout": "Grid4"})),
+            "folder-layout-client",
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(result.changed.len(), 1);
+    assert_eq!(app.settings.folder_thumb_layout, FolderThumbLayout::Grid4);
+    assert_eq!(
+        Settings::load().folder_thumb_layout,
+        FolderThumbLayout::Grid4
+    );
+    assert_eq!(detail(&app, "folder_thumb_layout").value, json!("Grid4"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while app.items_generation == generation {
+        app.poll_current_view_order_refresh_for_test(&ctx);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "layout reload did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let idx = app
+        .items
+        .iter()
+        .position(|item| item.name() == "child")
+        .unwrap();
+    let request = app.folder_grid_request_for_test(idx).unwrap();
+    assert!(
+        request
+            .cache_key_override
+            .as_deref()
+            .unwrap()
+            .starts_with("folderthumb:grid4-v1:")
+    );
+    assert!(
+        app.agent_set_settings(
+            &changes(json!({"folder_thumb_layout": "grid4"})),
+            "invalid-layout",
+            &ctx,
+        )
+        .is_err()
+    );
+    assert_eq!(app.settings.folder_thumb_layout, FolderThumbLayout::Grid4);
+}
+
+#[test]
 fn agent_settings_accepts_low_contrast_folder_background_without_confirmation() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);

@@ -58,6 +58,7 @@ const REMOTE_LISTING_SETTINGS_SQL: &str = r#"SELECT key, value FROM settings_kv 
     'same_name_folder_book', 'skip_zip_if_folder_exists', 'skip_archive_if_zip_exists', 'skip_epub_if_pdf_exists',
     'skip_image_if_video_exists', 'video_thumb_use_sidecar_image', 'audio_thumbnail_indicator',
     'skip_duplicate_images', 'image_ext_priority', 'book_root',
+    'folder_thumb_sort', 'folder_thumb_depth', 'folder_thumb_layout',
     'auto_fullscreen_zip_pdf', 'auto_fullscreen_image_folders',
     'detached_viewer_open_images_in_window', 'thumb_aspect', 'thumb_aspect_auto'
 )"#;
@@ -321,6 +322,9 @@ pub(crate) struct RemoteListingSettings {
     skip_duplicate_images: bool,
     image_ext_priority: Vec<String>,
     book_root: Option<PathBuf>,
+    folder_thumb_sort: crate::settings::SortOrder,
+    folder_thumb_depth: u32,
+    folder_thumb_layout: crate::settings::FolderThumbLayout,
     auto_fullscreen_zip_pdf: bool,
     auto_fullscreen_image_folders: bool,
     detached_viewer_open_images_in_window: bool,
@@ -409,6 +413,9 @@ impl RemoteListingSettings {
             skip_duplicate_images: settings.skip_duplicate_images,
             image_ext_priority: settings.image_ext_priority.clone(),
             book_root: settings.book_root.clone(),
+            folder_thumb_sort: settings.folder_thumb_sort,
+            folder_thumb_depth: settings.folder_thumb_depth,
+            folder_thumb_layout: settings.folder_thumb_layout,
             auto_fullscreen_zip_pdf: settings.auto_fullscreen_zip_pdf,
             auto_fullscreen_image_folders: settings.auto_fullscreen_image_folders,
             detached_viewer_open_images_in_window: settings.detached_viewer_open_images_in_window,
@@ -435,6 +442,9 @@ impl RemoteListingSettings {
         settings.skip_duplicate_images = self.skip_duplicate_images;
         settings.image_ext_priority = self.image_ext_priority;
         settings.book_root = self.book_root;
+        settings.folder_thumb_sort = self.folder_thumb_sort;
+        settings.folder_thumb_depth = self.folder_thumb_depth;
+        settings.folder_thumb_layout = self.folder_thumb_layout;
         settings.auto_fullscreen_zip_pdf = self.auto_fullscreen_zip_pdf;
         settings.auto_fullscreen_image_folders = self.auto_fullscreen_image_folders;
         settings.detached_viewer_open_images_in_window = self.detached_viewer_open_images_in_window;
@@ -3427,6 +3437,9 @@ fn apply_remote_listing_setting(
         "skip_duplicate_images" => assign!(skip_duplicate_images),
         "image_ext_priority" => assign!(image_ext_priority),
         "book_root" => assign!(book_root),
+        "folder_thumb_sort" => assign!(folder_thumb_sort),
+        "folder_thumb_depth" => assign!(folder_thumb_depth),
+        "folder_thumb_layout" => assign!(folder_thumb_layout),
         "auto_fullscreen_zip_pdf" => assign!(auto_fullscreen_zip_pdf),
         "auto_fullscreen_image_folders" => assign!(auto_fullscreen_image_folders),
         "detached_viewer_open_images_in_window" => {
@@ -7193,6 +7206,9 @@ mod tests {
         live.skip_duplicate_images = false;
         live.image_ext_priority = vec!["avif".to_owned(), "png".to_owned()];
         live.book_root = Some(PathBuf::from(r"D:\Books"));
+        live.folder_thumb_sort = SortOrder::DateDesc;
+        live.folder_thumb_depth = 5;
+        live.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
         live.auto_fullscreen_zip_pdf = true;
         live.auto_fullscreen_image_folders = true;
         live.detached_viewer_open_images_in_window = true;
@@ -7212,6 +7228,51 @@ mod tests {
             RemoteListingSettings::from_settings(&live)
         );
         assert_eq!(startup_snapshot.thumb_quality, 17);
+    }
+
+    #[test]
+    fn folder_grid_remote_listing_settings_tracks_live_generation_conditions() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let startup = Settings::default();
+        let mut live = startup.clone();
+        live.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+        live.folder_thumb_sort = crate::settings::SortOrder::NumericDesc;
+        live.folder_thumb_depth = 5;
+        live.book_root = Some(PathBuf::from("D:/Books"));
+        live.file_type_visibility
+            .excluded_categories
+            .insert(crate::file_type_visibility::FileTypeCategory::Video);
+        db.save_full(&live).unwrap();
+        let mut first = startup.clone();
+        db.load_remote_listing_settings(&startup)
+            .unwrap()
+            .apply_to(&mut first);
+        assert_eq!(
+            RemoteListingSettings::from_settings(&first),
+            RemoteListingSettings::from_settings(&live)
+        );
+
+        live.folder_thumb_layout = crate::settings::FolderThumbLayout::Single;
+        live.folder_thumb_sort = crate::settings::SortOrder::DateDesc;
+        live.folder_thumb_depth = 1;
+        live.book_root = None;
+        live.file_type_visibility = Default::default();
+        db.save_full(&live).unwrap();
+        let mut next = startup.clone();
+        db.load_remote_listing_settings(&startup)
+            .unwrap()
+            .apply_to(&mut next);
+        assert_eq!(
+            RemoteListingSettings::from_settings(&next),
+            RemoteListingSettings::from_settings(&live)
+        );
+        assert_eq!(
+            first.folder_thumb_layout,
+            crate::settings::FolderThumbLayout::Grid4
+        );
+        assert_eq!(first.folder_thumb_depth, 5);
+        assert_ne!(first.book_root, next.book_root);
+        assert_ne!(first.file_type_visibility, next.file_type_visibility);
     }
 
     #[test]

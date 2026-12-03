@@ -149,12 +149,44 @@ impl WorkerContext {
     }
 }
 
+/// Immutable conditions for both in-flight sharing and folder generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ThumbnailGenerationSettings {
+    folder_thumb_sort: crate::settings::SortOrder,
+    folder_thumb_depth: u32,
+    folder_thumb_layout: crate::settings::FolderThumbLayout,
+    book_root: Option<std::path::PathBuf>,
+    file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
+}
+
+impl ThumbnailGenerationSettings {
+    fn from_settings(settings: &crate::settings::Settings) -> Self {
+        Self {
+            folder_thumb_sort: settings.folder_thumb_sort,
+            folder_thumb_depth: settings.folder_thumb_depth,
+            folder_thumb_layout: settings.folder_thumb_layout,
+            book_root: settings.book_root.clone(),
+            file_type_visibility: settings.file_type_visibility.clone(),
+        }
+    }
+}
+
+impl Hash for ThumbnailGenerationSettings {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(&self.folder_thumb_sort).hash(state);
+        self.folder_thumb_depth.hash(state);
+        std::mem::discriminant(&self.folder_thumb_layout).hash(state);
+        self.book_root.hash(state);
+        self.file_type_visibility.hash(state);
+    }
+}
+
 #[derive(Clone, Eq)]
 struct RequestKey {
     address: RemoteAddress,
     source_address: Option<RemoteAddress>,
     target_px: u32,
-    policy_fingerprint: u64,
+    generation: ThumbnailGenerationSettings,
     session: (String, String),
     admission: crate::catalog::CatalogAdmission,
 }
@@ -164,7 +196,7 @@ impl PartialEq for RequestKey {
         self.address == other.address
             && self.source_address == other.source_address
             && self.target_px == other.target_px
-            && self.policy_fingerprint == other.policy_fingerprint
+            && self.generation == other.generation
             && self.session == other.session
             && self.admission == other.admission
     }
@@ -175,7 +207,7 @@ impl Hash for RequestKey {
         self.address.hash(state);
         self.source_address.hash(state);
         self.target_px.hash(state);
-        self.policy_fingerprint.hash(state);
+        self.generation.hash(state);
         self.session.hash(state);
         self.admission.hash(state);
     }
@@ -232,7 +264,7 @@ impl ThumbnailEngine {
             address: request.address.clone(),
             source_address: request.source_address.clone(),
             target_px: request.target_px,
-            policy_fingerprint: settings.file_type_visibility.fingerprint(),
+            generation: ThumbnailGenerationSettings::from_settings(&settings),
             session: (owner.client_id.clone(), owner.session_id.clone()),
             admission,
         };
@@ -273,6 +305,7 @@ impl ThumbnailEngine {
                 context,
                 container_engine,
                 &settings,
+                &key.generation,
                 admission,
                 cancellation,
             )
@@ -304,6 +337,7 @@ impl ThumbnailEngine {
         context: &WorkerContext,
         container_engine: &ContainerEngine,
         settings: &crate::settings::Settings,
+        generation: &ThumbnailGenerationSettings,
         admission: crate::catalog::CatalogAdmission,
         cancellation: &super::session::RemoteOperationCancellation,
     ) -> ThumbnailResponse {
@@ -339,6 +373,7 @@ impl ThumbnailEngine {
             request.target_px,
             context,
             settings,
+            generation,
             admission,
             container_engine.raw_develop_executor(),
             cancellation,
@@ -355,6 +390,7 @@ impl ThumbnailEngine {
         target_px: u32,
         context: &WorkerContext,
         settings: &crate::settings::Settings,
+        generation: &ThumbnailGenerationSettings,
         admission: crate::catalog::CatalogAdmission,
         raw_executor: &crate::raw::RawDevelopExecutor,
         cancellation: &super::session::RemoteOperationCancellation,
@@ -404,7 +440,7 @@ impl ThumbnailEngine {
             resolved,
             target_px,
             context,
-            &settings.file_type_visibility,
+            generation,
             admission,
             &cancellation.flag(),
         )
@@ -424,7 +460,7 @@ impl ThumbnailEngine {
             resolved,
             target_px,
             context,
-            &self.settings.file_type_visibility,
+            &ThumbnailGenerationSettings::from_settings(&self.settings),
             admission,
             &Arc::new(AtomicBool::new(false)),
         )
@@ -435,7 +471,7 @@ impl ThumbnailEngine {
         resolved: &ResolvedPath,
         target_px: u32,
         context: &WorkerContext,
-        policy: &crate::file_type_visibility::FileTypeVisibility,
+        generation: &ThumbnailGenerationSettings,
         admission: crate::catalog::CatalogAdmission,
         cancellation: &Arc<AtomicBool>,
     ) -> Result<Vec<u8>, ThumbnailResponse> {
@@ -461,8 +497,8 @@ impl ThumbnailEngine {
             crate::thumb_loader::folder_thumb_auto_cache_key_for_path(
                 &resolved.logical,
                 use_full_path_key,
-                self.settings.folder_thumb_sort,
-                self.settings.folder_thumb_depth,
+                generation.folder_thumb_sort,
+                generation.folder_thumb_depth,
             )
         } else if use_full_path_key {
             Some(format!("imgthumb:{}", resolved.logical.to_string_lossy()))
@@ -481,37 +517,57 @@ impl ThumbnailEngine {
         })?;
 
         let mut load_request = crate::thumb_loader::LoadRequest {
-            books_root: self.settings.book_root.clone(),
+            books_root: generation.book_root.clone(),
             request_id: crate::thumb_loader::ThumbnailRequestId::Standalone,
             // decode は検証済みの logical path を使う。catalog key、pin DB、回転 DB が
             // 本体 UI と同じ spelling になり、canonical path は境界判定専用に保つ。
             path: resolved.logical.clone(),
-            file_type_visibility: policy.clone(),
+            file_type_visibility: generation.file_type_visibility.clone(),
             mtime,
             file_size,
             priority: true,
             pdf_render_validity: crate::pdf_loader::PdfRenderValidity::Unscoped,
             cache_key_override: Some(cache_key),
-            folder_thumb_sort: is_folder.then_some(self.settings.folder_thumb_sort),
-            folder_thumb_depth: self.settings.folder_thumb_depth,
+            folder_thumb_sort: is_folder.then_some(generation.folder_thumb_sort),
+            folder_thumb_depth: generation.folder_thumb_depth,
             folder_thumb_provenance: is_folder
                 .then_some(crate::catalog::FolderThumbProvenance::AutoSelected),
             ..Default::default()
         };
         if is_folder {
-            apply_supported_folder_pin(
+            let item_pin_registered = apply_supported_folder_pin(
                 &mut load_request,
                 &resolved.logical,
                 context.folder_pin_db.as_ref(),
             );
+            let item = crate::grid_item::GridItem::Folder(resolved.logical.clone());
+            let container_pin = context
+                .folder_pin_db
+                .as_ref()
+                .and_then(|db| db.lookup(parent));
+            let layout = crate::folder_thumb_layout::folder_thumb_layout_for(
+                &crate::folder_thumb_layout::FolderLayoutInputs {
+                    configured: generation.folder_thumb_layout,
+                    item: &item,
+                    item_pin_registered,
+                    container: Some(parent),
+                    container_pin: container_pin.as_ref(),
+                    items_are_drive_list: false,
+                },
+            );
+            load_request.set_folder_thumb_layout(layout, use_full_path_key);
         }
 
         // Resolve a folder representative before the catalog lookup. Remote
         // accepts any usable RAW preview, and otherwise only reads the catalog.
-        let raw_requirement = crate::thumb_loader::remote_raw_thumbnail_requirement(
-            &load_request,
-            context.folder_pin_db.as_ref(),
-        );
+        let raw_requirement = if load_request.folder_grid {
+            crate::thumb_loader::RemoteRawThumbRequirement::NotRaw
+        } else {
+            crate::thumb_loader::remote_raw_thumbnail_requirement(
+                &load_request,
+                context.folder_pin_db.as_ref(),
+            )
+        };
         match raw_requirement {
             crate::thumb_loader::RemoteRawThumbRequirement::NotRaw => {}
             crate::thumb_loader::RemoteRawThumbRequirement::PreviewAvailable => {
@@ -649,7 +705,9 @@ impl ThumbnailEngine {
             )
         })?;
         // A folder rotates by the page that actually supplied its pixels, not its own path.
-        let rotation = if is_folder {
+        let rotation = if pixels.composite_rotation.is_some() {
+            crate::rotation_db::Rotation::None
+        } else if is_folder {
             context.rotation_for_remote_cover(&pixels.cover)
         } else {
             context.rotation_for_remote_page(&resolved.logical, &RemoteSubresource::File)
@@ -660,13 +718,21 @@ impl ThumbnailEngine {
             crate::rotation_db::Rotation::Cw180 => image.rotate180(),
             crate::rotation_db::Rotation::Cw270 => image.rotate270(),
         };
-        crate::catalog::encode_thumb_webp(
-            &image,
-            effective_target,
-            self.settings.thumb_quality as f32,
-        )
-        .map(|(bytes, _, _)| bytes)
-        .ok_or_else(|| {
+        let encoded = if pixels.composite_rotation.is_some() {
+            crate::catalog::encode_thumb_webp_rgba_with_aspect_dims(
+                &image,
+                effective_target,
+                self.settings.thumb_quality as f32,
+                (image.width(), image.height()),
+            )
+        } else {
+            crate::catalog::encode_thumb_webp(
+                &image,
+                effective_target,
+                self.settings.thumb_quality as f32,
+            )
+        };
+        encoded.map(|(bytes, _, _)| bytes).ok_or_else(|| {
             error_response(
                 ThumbnailErrorCode::GenerationFailed,
                 "WebP エンコードに失敗しました",
@@ -709,7 +775,7 @@ impl ThumbnailEngine {
                 sidecar,
                 target_px,
                 context,
-                &settings.file_type_visibility,
+                &ThumbnailGenerationSettings::from_settings(settings),
                 admission,
                 &cancel_flag,
             );
@@ -903,7 +969,7 @@ impl ThumbnailEngine {
                 &sidecar,
                 target_px,
                 context,
-                &settings.file_type_visibility,
+                &ThumbnailGenerationSettings::from_settings(settings),
                 admission,
                 cancellation,
             );
@@ -1041,21 +1107,32 @@ impl ThumbnailEngine {
     }
 }
 
+/// Return registration independently of whether its current target is usable.
 fn apply_supported_folder_pin(
     request: &mut crate::thumb_loader::LoadRequest,
     container: &Path,
     pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
-) {
+) -> bool {
     let Some(pin_db) = pin_db else {
-        return;
+        return false;
     };
     let Some(source) = pin_db.lookup(container) else {
-        return;
+        return false;
     };
+    apply_registered_folder_pin(request, container, pin_db, &source);
+    true
+}
+
+fn apply_registered_folder_pin(
+    request: &mut crate::thumb_loader::LoadRequest,
+    container: &Path,
+    pin_db: &crate::folder_thumb_pins::FolderThumbPinDb,
+    source: &crate::folder_thumb_pins::FolderPin,
+) {
     let lookup = |path: &Path| pin_db.lookup(path);
     let Some(resolved) = crate::folder_thumb_pins::resolve_pin_target_cascaded_via(
         container,
-        &source,
+        source,
         lookup,
         request.folder_thumb_depth as usize,
     ) else {
@@ -1440,6 +1517,7 @@ mod tests {
         let meta = std::fs::metadata(&folder).unwrap();
         let raw_meta = std::fs::metadata(&raw_path).unwrap();
         let proof = crate::catalog::FolderSelectionProof {
+            grid: None,
             directories: Vec::new(),
             pin_store: crate::catalog::PinStoreProof::NotConsulted,
             winner: crate::catalog::FolderSelectionWinner {
@@ -1611,6 +1689,64 @@ mod tests {
                 .unwrap()
                 .contains("auto-v3")
         );
+    }
+
+    #[test]
+    fn folder_grid_remote_unusable_pin_registration_is_preserved() {
+        use crate::folder_thumb_pins::{FileKind, FolderPinSource};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("folder");
+        std::fs::create_dir_all(&root).unwrap();
+        let db = crate::folder_thumb_pins::FolderThumbPinDb::open_at(&temp.path().join("pins.db"))
+            .unwrap();
+        let source = root.join("cover.png");
+        let item = crate::grid_item::GridItem::Folder(root.clone());
+        db.set(
+            &root,
+            &FolderPinSource::File {
+                rel: "cover.png".into(),
+                kind: FileKind::Image,
+            },
+        )
+        .unwrap();
+        for exists in [false, true] {
+            if exists {
+                std::fs::write(&source, b"not decoded by request assembly").unwrap();
+            }
+            let mut request = crate::thumb_loader::LoadRequest {
+                path: root.clone(),
+                folder_thumb_sort: Some(crate::settings::SortOrder::Numeric),
+                cache_key_override: crate::thumb_loader::folder_thumb_auto_cache_key_for_path(
+                    &root,
+                    false,
+                    crate::settings::SortOrder::Numeric,
+                    3,
+                ),
+                ..Default::default()
+            };
+            if exists {
+                request
+                    .file_type_visibility
+                    .excluded_categories
+                    .insert(crate::file_type_visibility::FileTypeCategory::Image);
+            }
+            let key = request.cache_key_override.clone();
+            let registered = apply_supported_folder_pin(&mut request, &root, Some(&db));
+            assert!(registered);
+            let layout = crate::folder_thumb_layout::folder_thumb_layout_for(
+                &crate::folder_thumb_layout::FolderLayoutInputs {
+                    configured: crate::settings::FolderThumbLayout::Grid4,
+                    item: &item,
+                    item_pin_registered: registered,
+                    container: root.parent(),
+                    container_pin: None,
+                    items_are_drive_list: false,
+                },
+            );
+            request.set_folder_thumb_layout(layout, false);
+            assert!(!request.folder_grid);
+            assert_eq!(request.cache_key_override, key);
+        }
     }
 
     #[test]
@@ -1853,6 +1989,7 @@ mod tests {
                 64,
                 &context,
                 &hidden_audio,
+                &ThumbnailGenerationSettings::from_settings(&hidden_audio),
                 admission,
                 &raw_executor,
                 &cancel,
@@ -1875,6 +2012,7 @@ mod tests {
                     64,
                     &context,
                     &hidden_image,
+                    &ThumbnailGenerationSettings::from_settings(&hidden_image),
                     admission,
                     &raw_executor,
                     &cancel,
@@ -2122,13 +2260,133 @@ mod tests {
     }
 
     #[test]
-    fn flights_do_not_merge_visibility_policy_session_or_catalog_admission_epochs() {
+    fn folder_grid_remote_snapshot_switches_layout_and_preserves_rotated_slot_alpha() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let folder = data.path().join("remote-grid-snapshot");
+        std::fs::create_dir_all(&folder).unwrap();
+        let page = folder.join("cover.png");
+        image::RgbaImage::from_pixel(96, 48, image::Rgba([230, 20, 30, 255]))
+            .save(&page)
+            .unwrap();
+        let rotations = crate::rotation_db::RotationDb::open().unwrap();
+        rotations
+            .set(&page, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        rotations
+            .set(&folder, crate::rotation_db::Rotation::Cw180)
+            .unwrap();
+        let startup = crate::settings::Settings {
+            cache_policy: crate::settings::CachePolicy::Always,
+            ..Default::default()
+        };
+        let engine = ThumbnailEngine::new(startup.clone());
+        let context = WorkerContext::open();
+        let resolved = resolve_existing(folder.to_string_lossy().as_ref()).unwrap();
+        let mut current = startup;
+        current.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+        current.folder_thumb_sort = crate::settings::SortOrder::NumericDesc;
+        current.folder_thumb_depth = 5;
+        current.book_root = Some(data.path().join("other-books"));
+        let admission =
+            crate::catalog::CatalogAccess::for_cache_dir(&crate::catalog::default_cache_dir())
+                .admit();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let snapshot = ThumbnailGenerationSettings::from_settings(&current);
+        let grid = engine
+            .generate_catalog_resolved_admitted(
+                &resolved, 64, &context, &snapshot, admission, &cancel,
+            )
+            .unwrap();
+        let grid = image::load_from_memory(&grid).unwrap().to_rgba8();
+        assert!(
+            grid.width() < grid.height(),
+            "only the slot rotation determines canvas aspect"
+        );
+        assert_eq!(
+            grid.get_pixel(grid.width() * 3 / 4, grid.height() * 3 / 4)[3],
+            0
+        );
+        assert!(grid.get_pixel(grid.width() / 4, grid.height() / 4)[3] > 240);
+        let catalog = crate::catalog::CatalogDb::open(
+            &crate::catalog::default_cache_dir(),
+            folder.parent().unwrap(),
+        )
+        .unwrap();
+        let key = crate::thumb_loader::folder_thumb_grid_cache_key_for_path(
+            &folder,
+            false,
+            current.folder_thumb_sort,
+            current.folder_thumb_depth,
+        )
+        .unwrap();
+        let row = catalog.load_one(&key).unwrap().unwrap();
+        assert_eq!(row.cover, crate::cover_identity::CoverIdentity::Unrotatable);
+        let saved = image::load_from_memory(&row.jpeg_data).unwrap().to_rgba8();
+        assert_eq!(
+            saved.get_pixel(saved.width() * 3 / 4, saved.height() * 3 / 4)[3],
+            0
+        );
+
+        current.folder_thumb_layout = crate::settings::FolderThumbLayout::Single;
+        let single = engine
+            .generate_catalog_resolved_admitted(
+                &resolved,
+                64,
+                &context,
+                &ThumbnailGenerationSettings::from_settings(&current),
+                admission,
+                &cancel,
+            )
+            .unwrap();
+        let single = image::load_from_memory(&single).unwrap().to_rgba8();
+        assert!(single.pixels().all(|pixel| pixel[3] == 255));
+        let single_key = crate::thumb_loader::folder_thumb_auto_cache_key_for_path(
+            &folder,
+            false,
+            current.folder_thumb_sort,
+            current.folder_thumb_depth,
+        )
+        .unwrap();
+        assert!(catalog.load_one(&single_key).unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_grid_remote_raw_first_without_preview_keeps_later_slot() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let folder = data.path().join("remote-grid-raw-first");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("1.cr2"), b"invalid raw without preview").unwrap();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([20, 230, 30, 255]))
+            .save(folder.join("2.png"))
+            .unwrap();
+        let engine = ThumbnailEngine::new(crate::settings::Settings {
+            folder_thumb_layout: crate::settings::FolderThumbLayout::Grid4,
+            folder_thumb_sort: crate::settings::SortOrder::Numeric,
+            ..Default::default()
+        });
+        let resolved = resolve_existing(folder.to_string_lossy().as_ref()).unwrap();
+        let bytes = engine
+            .generate_catalog_resolved(&resolved, 64, &WorkerContext::open())
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(image.get_pixel(image.width() / 4, image.height() / 4)[3], 0);
+        assert!(image.get_pixel(image.width() * 3 / 4, image.height() / 4)[3] > 240);
+        assert_eq!(
+            image.get_pixel(image.width() * 3 / 4, image.height() * 3 / 4)[3],
+            0
+        );
+    }
+
+    #[test]
+    fn folder_grid_flights_do_not_merge_generation_settings_session_or_admission() {
         let first = RequestKey {
             address: RemoteAddress::file("C:/Music/song.mp3"),
             source_address: None,
             target_px: 128,
-            policy_fingerprint: crate::file_type_visibility::FileTypeVisibility::default()
-                .fingerprint(),
+            generation: ThumbnailGenerationSettings::from_settings(
+                &crate::settings::Settings::default(),
+            ),
             session: ("client".into(), "session-a".into()),
             admission: crate::catalog::CatalogAdmission::Admitted(1),
         };
@@ -2137,7 +2395,19 @@ mod tests {
             .excluded_categories
             .insert(crate::file_type_visibility::FileTypeCategory::Audio);
         let mut second = first.clone();
-        second.policy_fingerprint = policy.fingerprint();
+        second.generation.file_type_visibility = policy;
+        assert!(first != second);
+        second = first.clone();
+        second.generation.folder_thumb_sort = crate::settings::SortOrder::Numeric;
+        assert!(first != second);
+        second = first.clone();
+        second.generation.folder_thumb_depth += 1;
+        assert!(first != second);
+        second = first.clone();
+        second.generation.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+        assert!(first != second);
+        second = first.clone();
+        second.generation.book_root = Some("C:/OtherBooks".into());
         assert!(first != second);
         second = first.clone();
         second.session.1 = "session-b".into();
@@ -2155,8 +2425,9 @@ mod tests {
             address: RemoteAddress::file("C:/Pictures/b.jpg"),
             source_address: None,
             target_px: 128,
-            policy_fingerprint: crate::file_type_visibility::FileTypeVisibility::default()
-                .fingerprint(),
+            generation: ThumbnailGenerationSettings::from_settings(
+                &crate::settings::Settings::default(),
+            ),
             session: ("client".into(), "session".into()),
             admission: crate::catalog::CatalogAdmission::Admitted(0),
         };

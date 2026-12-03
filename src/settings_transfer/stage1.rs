@@ -560,6 +560,17 @@ impl Stage1Value for SlideshowEndAction {
         ])
     }
 }
+impl Stage1Value for FolderThumbLayout {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .map(|&value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
+
 impl Stage1Value for SortOrder {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -1134,9 +1145,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 182);
+        assert_eq!(export.len(), 183); // §1.873 adds folder_thumb_layout to exports.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 241);
+        assert_eq!(rows.len(), 242); // §1.873 adds the exported layout row, without a marked anchor.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1261,6 +1272,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(choices("folder_thumb_sort").len(), 4);
+        assert_eq!(choices("folder_thumb_layout").len(), 2);
         assert!(!choices("fullscreen_fit_mode").contains(&json!("MarginFit")));
         assert!(!choices("archive_file_handling").contains(&json!("Legacy")));
         assert_eq!(

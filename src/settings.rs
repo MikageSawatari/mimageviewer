@@ -2421,6 +2421,32 @@ impl FacetNameFilterWidth {
 }
 
 // -----------------------------------------------------------------------
+// FolderThumbLayout
+// -----------------------------------------------------------------------
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FolderThumbLayout {
+    #[default]
+    Single,
+    Grid4,
+}
+
+impl FolderThumbLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "1 枚",
+            Self::Grid4 => "最大 4 枚",
+        }
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[Self::Single, Self::Grid4]
+    }
+}
+
+// -----------------------------------------------------------------------
 // SortOrder
 // -----------------------------------------------------------------------
 
@@ -6579,6 +6605,10 @@ pub struct Settings {
     #[serde(default = "default_folder_thumb_sort")]
     pub folder_thumb_sort: SortOrder,
 
+    /// 自動選定したフォルダサムネイルの並べ方。固定した代表は常に 1 枚。
+    #[serde(default)]
+    pub folder_thumb_layout: FolderThumbLayout,
+
     /// フォルダの代表画像を探すときの最大探索階層数（デフォルト: 3）
     #[serde(default = "default_folder_thumb_depth")]
     pub folder_thumb_depth: u32,
@@ -9053,6 +9083,7 @@ impl Default for Settings {
             operation_script_enabled: false,
             operation_script_notice_confirmed: false,
             folder_thumb_sort: default_folder_thumb_sort(),
+            folder_thumb_layout: FolderThumbLayout::default(),
             folder_thumb_depth: default_folder_thumb_depth(),
             recent_open_with_apps: Vec::new(),
             custom_open_with_apps: Vec::new(),
@@ -17007,6 +17038,25 @@ mod tests {
     }
 
     #[test]
+    fn folder_thumb_layout_defaults_and_serialization_roundtrip() {
+        let legacy: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(legacy.folder_thumb_layout, FolderThumbLayout::Single);
+        for &layout in FolderThumbLayout::all() {
+            let settings = Settings {
+                folder_thumb_layout: layout,
+                ..Settings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["folder_thumb_layout"],
+                serde_json::to_value(layout).unwrap()
+            );
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.folder_thumb_layout, layout);
+        }
+    }
+
+    #[test]
     fn settings_default_values() {
         let s = Settings::default();
         assert_eq!(s.grid_cols, 4);
@@ -17045,6 +17095,7 @@ mod tests {
         assert!(!s.show_hidden_files);
         assert_eq!(s.sort_order, SortOrder::FileName);
         assert_eq!(s.folder_thumb_sort, SortOrder::FileName);
+        assert_eq!(s.folder_thumb_layout, FolderThumbLayout::Single);
         assert_eq!(s.subfolder_expansion_order, SubfolderExpansionOrder::Flat);
         assert_eq!(
             s.subfolder_expansion_max_depth,

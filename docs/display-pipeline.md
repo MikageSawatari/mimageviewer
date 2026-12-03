@@ -710,6 +710,13 @@ SQLite 更新、LRU prune はすべて専用 worker 上で行い、UI スレッ�
 
 ### 1.3.2 親コンテナの代表サムネ — 優先順位
 
+フォルダの自動代表は `folder_thumb_layout` の既定 `Single` では従来の 1 枚、`Grid4` では選定済みの直下画像一覧の先頭から最大 4 枚を worker 内で合成する。
+自身の固定（フォルダ固定と cascade、無効になった固定の登録を含む）とドライブ一覧の固定先は Single を優先する。
+子の固定や完成済み書庫の表紙が勝者なら Grid4 のキーでも従来の 1 枚の素材を使う。
+合成は EXIF と各枠の保存回転を焼き込んだ RGBA WebP（`CoverIdentity::Unrotatable`）で、個別補正・自動表紙範囲は適用しない。
+手動の表紙範囲は固定になるため Single へ戻る。要求と retention は同じ純粋な layout 判定を使い、合成のキーは `folderthumb:grid4-v1:` として既存の Single/pin キーから分ける。
+合成寸法・proof・要求の寿命・Remote の契約は [§1.873 の設計](folder-grid-preview-873-plan.md) を正本とする。
+
 手動の表紙範囲（§1.764）は leaf の EXIF 適用後・保存回転前の ppm 座標をピンに保持する。
 `ResolvedPinTarget` の helper がキーと `LoadRequest.cover_crop` を同時に設定する。
 範囲付きは編集 preview を使わず、元寸法確定と類似画像索引への raster offer の後、縮小前に切る。
