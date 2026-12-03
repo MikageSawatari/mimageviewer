@@ -201,6 +201,7 @@ fn permission_is_live_and_handshake_negotiates_before_business_requests() {
     assert_eq!(
         status.permission,
         PermissionSnapshot {
+            sidecars: false,
             auto_tags: false,
             current_view: false,
             settings: false,
@@ -569,7 +570,7 @@ fn search_items_allowed_ai_captions_match_images_and_books_in_query_and_postfilt
 
 #[test]
 fn continued_search_and_folder_reject_every_permission_change_from_admission_grant() {
-    for field in ["captions", "gps", "thumbnails", "level"] {
+    for field in ["captions", "gps", "sidecars", "thumbnails", "level"] {
         let f = Fixture::new();
         f.seed_index();
         let root = f._dir.path().join("folder");
@@ -595,6 +596,7 @@ fn continued_search_and_folder_reject_every_permission_change_from_admission_gra
             panic!()
         };
         let folder_command = |cursor| Command::ListFolder {
+            media: false,
             min_stars: None,
             max_stars: None,
             kinds: None,
@@ -618,6 +620,7 @@ fn continued_search_and_folder_reject_every_permission_change_from_admission_gra
             match field {
                 "captions" => settings.agent_show_ai_captions = true,
                 "gps" => settings.agent_show_gps = true,
+                "sidecars" => settings.agent_show_sidecars = true,
                 "thumbnails" => settings.agent_show_thumbnails = true,
                 "level" => settings.agent_level = AgentLevel::ReadAndOpen,
                 _ => unreachable!(),

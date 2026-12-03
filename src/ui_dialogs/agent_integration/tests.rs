@@ -109,6 +109,7 @@ fn exposure_descriptions_are_left_aligned_without_justification_and_still_wrap()
                 level: AgentLevel::Organize,
                 thumbnails: true,
                 gps: true,
+                sidecars: false,
                 ai_captions: true,
                 transcripts: true,
             };
@@ -223,6 +224,7 @@ fn caption_and_transcript_descriptions_are_indented_wrapping_paragraphs() {
                     level: AgentLevel::ReadOnly,
                     thumbnails: false,
                     gps: false,
+                    sidecars: false,
                     ai_captions: false,
                     transcripts: false,
                 },
@@ -230,6 +232,26 @@ fn caption_and_transcript_descriptions_are_indented_wrapping_paragraphs() {
         },
     );
     let texts = painted_text(&output);
+    let sidecar_checkbox = texts
+        .iter()
+        .find(|text| text.galley.job.text == "画像の横のファイル (JSON・TXT) の中身を AI に見せる")
+        .unwrap();
+    let sidecar_description = texts
+        .iter()
+        .find(|text| {
+            text.galley
+                .job
+                .text
+                .starts_with("撮影位置などを含むことがあります。")
+        })
+        .unwrap();
+    assert!(sidecar_description.galley.job.text.contains("設定とは別に"));
+    assert!(sidecar_description.galley.rows.len() > 1);
+    assert_eq!(sidecar_description.fallback_color, normal_color);
+    assert!((sidecar_description.pos.x - sidecar_checkbox.pos.x).abs() <= 1.0);
+    assert!(sidecar_description.pos.y > sidecar_checkbox.pos.y);
+    let rect = sidecar_description.visual_bounding_rect();
+    assert!(rect.left() >= bounds.left() && rect.right() <= bounds.right() + 1.0);
     let sentences = [
         "ON にすると、AI アプリが AI 説明文 (説明文・画像内の文字・検索語) で検索でき、内容も受け取ります。",
         "画像内の文字には、氏名・連絡先などが含まれる場合があります。",
@@ -474,15 +496,19 @@ fn agent_guide_checkboxes_start_off_and_change_the_permission_selection() {
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .build_ui_state(draw_images, PermissionSelection::from(&Settings::default()));
     harness.run();
+    assert!(!harness.state().sidecars);
     assert!(!harness.state().current_view);
     assert!(!harness.state().settings);
     for label in [
+        "画像の横のファイル (JSON・TXT) の中身を AI に見せる",
         "今開いている場所を AI に見せる",
         "設定の確認と変更を AI に任せる",
     ] {
         harness.get_by_label(label).click();
         harness.run();
     }
+    assert!(harness.state().sidecars);
+    assert!(!harness.state().gps);
     assert!(harness.state().current_view);
     assert!(harness.state().settings);
 }
@@ -508,6 +534,7 @@ fn agent_exposure_all_sixty_four_permission_combinations() {
                             level,
                             thumbnails,
                             gps,
+                            sidecars: false,
                             ai_captions,
                             transcripts,
                         });
@@ -1800,6 +1827,7 @@ fn agent_integration_footer_close_stays_visible_after_scroll_and_preserves_saved
             app.settings.agent_level = AgentLevel::Organize;
             app.settings.agent_show_thumbnails = true;
             app.settings.agent_show_gps = true;
+            app.settings.agent_show_sidecars = true;
             app.settings.agent_show_ai_captions = true;
             app.settings.agent_show_transcripts = true;
             app.settings.agent_show_current_view = true;
@@ -2548,6 +2576,7 @@ fn agent_integration_is_nonmodal_until_registration_and_preserves_preferences_pe
     app.settings.agent_level = AgentLevel::Organize;
     app.settings.agent_show_thumbnails = true;
     app.settings.agent_show_gps = true;
+    app.settings.agent_show_sidecars = true;
     app.settings.agent_show_ai_captions = true;
     app.settings.agent_show_transcripts = true;
     crate::ui_dialogs::preferences::prepare_preferences_settings_for_commit(
@@ -2558,6 +2587,7 @@ fn agent_integration_is_nonmodal_until_registration_and_preserves_preferences_pe
     assert!(
         edited.agent_show_thumbnails
             && edited.agent_show_gps
+            && edited.agent_show_sidecars
             && edited.agent_show_ai_captions
             && edited.agent_show_transcripts
     );
@@ -2585,6 +2615,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             level: AgentLevel::Organize,
             thumbnails: false,
             gps: false,
+            sidecars: false,
             ai_captions: false,
             transcripts: false,
         },
@@ -2596,6 +2627,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: false,
+            sidecars: false,
             ai_captions: false,
             transcripts: false,
         },
@@ -2607,6 +2639,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: true,
+            sidecars: false,
             ai_captions: false,
             transcripts: false,
         },
@@ -2618,6 +2651,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: true,
+            sidecars: false,
             ai_captions: true,
             transcripts: false,
         },
@@ -2629,6 +2663,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: true,
+            sidecars: false,
             ai_captions: true,
             transcripts: true,
         },
@@ -2640,6 +2675,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: true,
+            sidecars: false,
             ai_captions: true,
             transcripts: false,
         },
@@ -2651,6 +2687,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             level: AgentLevel::ReadOnly,
             thumbnails: true,
             gps: true,
+            sidecars: false,
             ai_captions: true,
             transcripts: false,
         },
@@ -2661,6 +2698,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
         assert_eq!(current.0.level, selection.level);
         assert_eq!(current.0.thumbnails, selection.thumbnails);
         assert_eq!(current.0.gps, selection.gps);
+        assert_eq!(current.0.sidecars, selection.sidecars);
         assert_eq!(current.0.ai_captions, selection.ai_captions);
         assert_eq!(current.0.transcripts, selection.transcripts);
         assert_ne!(current.1, previous.1);
@@ -2693,6 +2731,60 @@ fn agent_integration_guide_permissions_commit_and_survive_existing_control_edits
         assert_eq!(app.settings.agent_show_current_view, view);
         assert_eq!(app.settings.agent_allow_settings, settings);
     }
+}
+
+#[test]
+fn agent_sidecar_permission_exposure_and_immediate_commit_are_independent_of_gps() {
+    let mut app = crate::app::setup_app_for_test();
+    assert!(app.settings.save_checked());
+    let read = || crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    let mut selection = PermissionSelection::from(&*app.settings);
+    selection.level = AgentLevel::ReadOnly;
+    app.commit_agent_permissions(selection);
+    let mut previous = read();
+    for allowed in [true, false] {
+        selection.sidecars = allowed;
+        app.commit_agent_permissions(selection);
+        assert_eq!(PermissionSelection::from(&*app.settings), selection);
+        let current = read();
+        assert_eq!(current.0.sidecars, allowed);
+        assert!(!current.0.gps);
+        assert_ne!(current.1, previous.1);
+        assert_eq!(
+            crate::settings_db::with_db_result(|db| db.load_into_settings())
+                .unwrap()
+                .agent_show_sidecars,
+            allowed
+        );
+        let rows = exposure(selection);
+        assert_eq!(
+            rows.shown
+                .iter()
+                .any(|line| line.starts_with("画像の横のファイル")),
+            allowed
+        );
+        assert_eq!(
+            rows.hidden
+                .contains(&"画像の横のファイル (JSON・TXT) の中身"),
+            !allowed
+        );
+        previous = current;
+    }
+    selection.gps = true;
+    assert!(
+        !exposure(selection)
+            .shown
+            .iter()
+            .any(|line| line.starts_with("画像の横のファイル"))
+    );
+    selection.level = AgentLevel::Disabled;
+    selection.sidecars = true;
+    assert!(
+        !exposure(selection)
+            .shown
+            .iter()
+            .any(|line| line.starts_with("画像の横のファイル"))
+    );
 }
 
 #[test]

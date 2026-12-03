@@ -504,7 +504,7 @@ impl Input {
                 hooks::infer_erase(runtime, &self.color, &self.mask, cancel).map(drop)
             }
             Target::Model(ModelKind::SubjectMatte) => {
-                hooks::infer_matte(Arc::clone(runtime), path, Arc::clone(&self.color))
+                hooks::infer_matte(Arc::clone(runtime), path, Arc::clone(&self.color), cancel)
             }
             Target::Model(ModelKind::DepthDa3MonoLarge) => {
                 hooks::infer_depth(runtime, &self.depth_rgba, cancel)
@@ -605,8 +605,19 @@ fn measure(
     let sampler = Sampler::start(args.interval_ms)?;
     std::thread::sleep(Duration::from_millis(args.interval_ms * 3));
     sampler.phase(Phase::Load)?;
+    // §1.952 §3.4: the subject matte never enters the shared session cache.
+    // Each run creates, infers and drops it, so there is no separate load
+    // phase; the route is observed during the first run instead.
+    let transient = target == Target::Model(ModelKind::SubjectMatte);
+    if transient {
+        record["session_lifetime"] =
+            json!("transient: each run creates, infers and drops the session (load included)");
+    }
     let started = Instant::now();
-    let (loaded, route) = hooks::observe_load(|| -> Result<Option<ModelLease>, String> {
+    let (loaded, mut route) = hooks::observe_load(|| -> Result<Option<ModelLease>, String> {
+        if transient {
+            return Ok(None);
+        }
         match target {
             Target::Tagger => runtime
                 .with_external_session(&path, |_| Ok(()))
@@ -632,16 +643,30 @@ fn measure(
         record["directml_device_id"] = json!(id);
     }
     sampler.phase(Phase::Run)?;
-    let mut error = loaded
-        .as_ref()
-        .err()
-        .cloned()
-        .or_else(|| route_invalid_reason(args.backend, route).map(str::to_owned));
+    let mut error = loaded.as_ref().err().cloned();
+    if !transient {
+        error = error.or_else(|| route_invalid_reason(args.backend, route).map(str::to_owned));
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     let mut timed = Vec::new();
     if error.is_none() {
         let started = Instant::now();
-        let result = input.infer(runtime, target, &path, metadata.as_ref(), &cancel);
+        let result = if transient {
+            let (result, observed) = hooks::observe_load(|| {
+                input.infer(runtime, target, &path, metadata.as_ref(), &cancel)
+            });
+            route = observed;
+            record["route"] = json!(route.map(RegistrationRoute::as_str));
+            if let Some(RegistrationRoute::DirectMlSelected(id)) = route {
+                record["directml_device_id"] = json!(id);
+            }
+            result.and_then(|()| match route_invalid_reason(args.backend, route) {
+                Some(reason) => Err(reason.to_owned()),
+                None => Ok(()),
+            })
+        } else {
+            input.infer(runtime, target, &path, metadata.as_ref(), &cancel)
+        };
         record["first_run_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
         error = result.err();
         if error.is_none() {
@@ -670,6 +695,8 @@ fn measure(
                 error = Some(failure.to_string());
             }
         }
+        // Nothing of the transient matte stays in the shared cache.
+        Target::Model(_) if transient => {}
         Target::Model(kind) => runtime.unload_model(kind),
     }
     std::thread::sleep(Duration::from_millis(args.hold_ms));

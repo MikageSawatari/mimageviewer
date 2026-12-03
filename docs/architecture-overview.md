@@ -1,5 +1,17 @@
 # アーキテクチャ概観
 
+## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
+
+コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。
+全文索引はキー定数だけを共有して文字列の組み立てを維持し、検索の対象は広げない。
+`agent_ipc/media.rs::MediaRequest` が要求開始時の cache dir / admission と単一の `CatalogState` を所有し、
+既存 agent worker 内で最大 1 接続の catalog 照会・保存を行う。行の鍵はドライブを残した絶対パス。
+長さ・寸法・コーデックは details probe と開いた Input から作る関数を共有する。
+画像の XMP・横のファイルは要求ごとに上限付きで読み、動画の XMP は埋め込み情報と同じ cache payload に持つ。
+`agent_show_sidecars` は既定 OFF・自動転送対象外の独立許可で、snapshot / epoch と即時保存に参加する。
+GPS は画像・動画の撮影位置の投影を制御し、横のファイルの許可とは独立する。新しい UI worker・App 状態は作らない。
+IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未実施の検証は [MCP 設計 §44](mcp-integration-plan.md) を参照。
+
 ## AI の GPU・モデルの目安の表示 (§1.951 段2、検証待ち)
 
 `ai::runtime::directml` は既存の選択 OnceLock を表示とセッション作成で共有する。
@@ -58,6 +70,10 @@ UI は対象の一致を確かめ、箱の図形と輪郭パッチを各ツー�
 詳細と未実施の検証は [自動検出計画 §5〜§7・§9・§23](auto-conceal-detection-plan.md) を参照。
 
 ## 操作のスクリプト（§1.363 段1〜5・§17・§1.927 段1）
+
+§1.945 の入れ物の評価は `app/container_rating.rs` のキー付き状態で保持し、viewer context の bundle と交換する。
+メイン・前面独立 viewer の poll が読み取り worker を起こす。snapshot は session と一致するキーの確定値だけを読み、DB に到達しない。
+取得・置換・fork・停止の契約は [実装記録 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) に記録する (第2段は未検証)。
 
 `operation_script` がサンドボックス、状態の写し、スロット・戻り値の解釈、操作の許可表と並びの検査を持つ。
 §17.2/17.3では画像の3D・スライドショーを手動の種別Aへ追加し、キーの各処理位置に残す純粋判定と
@@ -157,7 +173,7 @@ Web の AI は同じ worker で案内の文をコピーし、共通の App 受�
 操作の要求内では override 名を一度ずつ解釈する索引を作り、実効キー・変更前後の値・置換位置に共有する。
 `agent/get_operations`・`agent/set_operations` は許可検査から応答までの `duration_ms`、`agent/set_operations_commit` は既存確定経路の時間を記録する。
 `agent-ipc::bound_page_rows` は設定と操作の単行・ページ合計予算を共通化し、所属を保ったまま大きい行を省く。
-IPC 版は 9（`SoundChain` を追加、直前の版8の凍結fixtureを保持）。スタック用スクリプトの本文は、同じ設定許可の `stack_script` で読み書きする。
+IPC 版は 10（§1.957 のメタ情報を追加、直前の版9の凍結fixtureを保持）。`SoundChain` は版9で追加した。スタック用スクリプトの本文は、同じ設定許可の `stack_script` で読み書きする。
 本文の取得・検査は agent worker、AI の照合付き書き込みと環境設定の「既定に戻す」「スクリプトを開く」は
 `filename_stack_script` の単一 FIFO worker に集約する。ボタンは enqueue だけで、UI は I/O・完了待ち・監視を行わない。
 書き込みは本文全体の SHA-256 を照合し、変更行とログには本文を出さず行数だけを残す。
@@ -950,6 +966,17 @@ ORT 出力から推論スレッドで変換する既存経路を維持する。b
 
 #### ローカル AI 説明文の作成ジョブ (V1-3c / V1-4b)
 
+§1.978 のフォルダ対象の拡張は実装済み (独立レビュー・自動検証は設計書の記録を参照)。
+今回のビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施で、[正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) に引き継ぐ。
+`app/folder_targets.rs` の App 共通 `FolderTargetRequest` が、AI タグ付け・AI 説明文の集計と確認を
+`purpose` と `Counting / Confirm` の単一状態で所有する。共通 walker とサブ展開の分類を worker で使い、
+本なら表紙だけ、それ以外は再帰した対象を直接対象と worker で結合・重複除去する。UI は対象の再走査をしない。
+本棚の場所の解決も worker に置き、集計・確認の modal で移動や設定変更との組み合わせを作らない。
+Drop で取消・受信口を破棄し join しない。完了後は各作成の既存受付へ渡し、進捗窓の表示とジョブの寿命を分ける。
+削除はフォルダの DB 実キーへ集計 worker で展開して既存の削除・変更通知を共用する。
+正本は [§1.978 設計 §3〜§5](auto-tag-folder-978-plan.md#3-設計)、非同期境界は
+[非同期設計](async-architecture.md) を参照。以下の初期設計のフォルダ対象はこの改定を優先する。
+
 本の表紙への拡張（V1-4b）は実装・検証中で、検収・実機確認は未完了。
 
 `App::caption_job` が全 viewport 共通の単一ジョブを所有する。右クリックから既存の選択規則で
@@ -957,8 +984,10 @@ ORT 出力から推論スレッドで変換する既存経路を維持する。b
 `CaptionTarget` の画像または本を渡す。選択した ZIP・PDF・EPUB・書庫・フォルダは本の対象、
 無選択の直下対象は画像とファイルの本で、サブフォルダは含めない。仮想ページ・`ZipDir`・動画・音声は対象外として数える。
 待ち行列・追加の受付・次の1件・ジョブの終了判断も App に集約し、worker が空キューを見て自律終了しない。
-状態は `Running` / `Stopping`。中止操作または最後の結果の採用で先に受付を閉じ、
-処理中の1件が無くなってから `Finish` を送る。worker 完了を非blocking poll で採用して初めて owner を解放する。
+状態は `Running` / `Stopping`。App は送ったが結果を受け取っていない件を最大 32 件の窓 (`in_flight`) に持ち、
+1 件ずつの往復で UI のフレームを待たないようにする (§1.979、[設計](auto-tag-wait-979-plan.md))。
+`Finish` は `Running` → `Stopping` のとき 1 回だけ送る (最後の結果でキューも窓も空になったとき、または中止操作のとき)。
+中止の後に届いた結果も採用し、`Finished` の時点で結果が届かなかった窓の残りだけを数えずに捨てる。worker 完了を非blocking poll で採用して初めて owner を解放する。
 
 job worker は画像の署名・既存説明文を確認し、canonical decode → 非破壊回転 → 長辺1024pxまでの縮小 →
 RGB8 → 別プロセスの推論 → 署名を再確認して保存、を1件ずつ行う。中止後の処理中結果は保存せず、

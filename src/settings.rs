@@ -4268,6 +4268,39 @@ impl FullscreenSeekDirection {
     }
 }
 
+/// ページシークバー横のページ数を置く側。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenSeekPageLabelPosition {
+    #[default]
+    FollowBar,
+    Right,
+    Left,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FullscreenSeekPageLabelPosition {
+    pub fn all() -> &'static [Self] {
+        &[Self::FollowBar, Self::Right, Self::Left]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::FollowBar => "シークバーの方向に合わせる",
+            Self::Right => "右に固定",
+            Self::Left => "左に固定",
+            Self::Unknown => unreachable!(),
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::FollowBar,
+            value => value,
+        }
+    }
+}
+
 /// 静止画フルスクリーンの通常の左右カーソルキーで、左右のどちらを前方として扱うか。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FullscreenHorizontalCursorDirection {
@@ -6105,6 +6138,9 @@ pub struct Settings {
     /// 静止画・本のフルスクリーンで、画像の外側に表示する RGB 色。
     #[serde(default = "default_fullscreen_image_margin_color")]
     pub fullscreen_image_margin_color: [u8; 3],
+    /// 動画の映像外に表示する RGB 色。音声画面には適用しない。
+    #[serde(default = "default_fullscreen_image_margin_color")]
+    pub fullscreen_video_margin_color: [u8; 3],
     /// フルスクリーンの倍率/フィット基準。
     #[serde(default)]
     pub fullscreen_fit_mode: FullscreenFitMode,
@@ -6233,6 +6269,9 @@ pub struct Settings {
     /// 静止画フルスクリーン下部のページシークバーの左右方向。
     #[serde(default)]
     pub fullscreen_seek_direction: FullscreenSeekDirection,
+    /// ページシークバー横のページ数の表示位置。
+    #[serde(default)]
+    pub fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition,
     /// 静止画フルスクリーンの通常の左右カーソルキーの方向。
     #[serde(default)]
     pub fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection,
@@ -6337,6 +6376,10 @@ pub struct Settings {
     /// AI アプリへ撮影位置 (GPS) を送る許可。既定 OFF。
     #[serde(default)]
     pub agent_show_gps: bool,
+
+    /// AI アプリへ画像の横の JSON・TXT の中身を渡す許可。撮影位置等を含み得る。既定 OFF。
+    #[serde(default)]
+    pub agent_show_sidecars: bool,
 
     /// AI アプリへ AI 説明文を渡し、説明文での検索を許可する。既定 OFF。
     #[serde(default)]
@@ -8849,6 +8892,7 @@ impl Default for Settings {
             spread_page_gap_px: default_spread_page_gap_px(),
             continuous_reading_gap_px: default_continuous_reading_gap_px(),
             fullscreen_image_margin_color: FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT,
+            fullscreen_video_margin_color: FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT,
             fullscreen_fit_mode: FullscreenFitMode::default(),
             fullscreen_page_start_position: FullscreenPageStartPosition::default(),
             fullscreen_specified_scale: FullscreenSpecifiedScale::default(),
@@ -8888,6 +8932,7 @@ impl Default for Settings {
             touch_video_chrome_learned: false,
             fullscreen_fixed_bar_gap_px: 0,
             fullscreen_seek_direction: FullscreenSeekDirection::default(),
+            fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition::default(),
             fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection::default(),
             fullscreen_up_down_key_action: FullscreenUpDownKeyAction::default(),
             fullscreen_wheel_action: FullscreenWheelAction::default(),
@@ -8918,6 +8963,7 @@ impl Default for Settings {
             agent_level: AgentLevel::default(),
             agent_show_thumbnails: false,
             agent_show_gps: false,
+            agent_show_sidecars: false,
             agent_show_ai_captions: false,
             agent_show_auto_tags: false,
             auto_tag_threshold_general: default_auto_tag_threshold(),
@@ -23333,6 +23379,7 @@ impl<'de> serde::Deserialize<'de> for Settings {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
         if let Some(map) = value.as_object_mut() {
+            canonicalize_video_margin_color(map);
             crate::same_name_folder_book::canonicalize(map).map_err(serde::de::Error::custom)?;
             if let Err(error) = canonicalize_container_icon_kinds(map) {
                 log::warn!("{error}; using default container icon selection");
@@ -23453,6 +23500,21 @@ mod search_input_history_tests {
     }
 }
 
+/// Split the released shared margin color before defaults or partial merges apply.
+/// A present video key wins, including malformed values that callers must validate.
+/// Invalid legacy input stays on its original key for validation, without a duplicate issue.
+pub(crate) fn canonicalize_video_margin_color(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    if !map.contains_key("fullscreen_video_margin_color") {
+        if let Some(color) = map.get("fullscreen_image_margin_color").cloned() {
+            if serde_json::from_value::<[u8; 3]>(color.clone()).is_ok() {
+                map.insert("fullscreen_video_margin_color".into(), color);
+            }
+        }
+    }
+}
+
 /// Convert the released all-or-nothing preference before defaults or partial merges apply.
 /// A present new key wins even when malformed; each entry point validates it normally.
 pub(crate) fn canonicalize_container_icon_kinds(
@@ -23525,5 +23587,69 @@ mod pinned_search_settings_tests {
             ]
         );
         assert_eq!(complete.len(), order.len());
+    }
+}
+
+#[cfg(test)]
+mod label_margin_settings_tests {
+    use super::*;
+
+    #[test]
+    fn seek_page_label_position_defaults_missing_roundtrip_and_unknown() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(
+                settings.fullscreen_seek_page_label_position,
+                FullscreenSeekPageLabelPosition::FollowBar
+            );
+        }
+        for &position in FullscreenSeekPageLabelPosition::all() {
+            let settings = Settings {
+                fullscreen_seek_page_label_position: position,
+                ..Settings::default()
+            };
+            let loaded: Settings =
+                serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+            assert_eq!(loaded.fullscreen_seek_page_label_position, position);
+        }
+        let unknown: FullscreenSeekPageLabelPosition =
+            serde_json::from_str(r#""FuturePosition""#).unwrap();
+        assert_eq!(unknown, FullscreenSeekPageLabelPosition::Unknown);
+        assert_eq!(
+            unknown.normalized(),
+            FullscreenSeekPageLabelPosition::FollowBar
+        );
+    }
+
+    #[test]
+    fn video_margin_color_defaults_legacy_migration_and_explicit_precedence() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(
+                settings.fullscreen_image_margin_color,
+                FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT
+            );
+            assert_eq!(
+                settings.fullscreen_video_margin_color,
+                FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT
+            );
+        }
+        let old: Settings = serde_json::from_value(serde_json::json!({
+            "fullscreen_image_margin_color": [17, 34, 51]
+        }))
+        .unwrap();
+        assert_eq!(old.fullscreen_video_margin_color, [17, 34, 51]);
+        let separate: Settings = serde_json::from_value(serde_json::json!({
+            "fullscreen_image_margin_color": [17, 34, 51],
+            "fullscreen_video_margin_color": [90, 80, 70]
+        }))
+        .unwrap();
+        assert_eq!(separate.fullscreen_image_margin_color, [17, 34, 51]);
+        assert_eq!(separate.fullscreen_video_margin_color, [90, 80, 70]);
+        assert!(
+            serde_json::from_value::<Settings>(serde_json::json!({
+                "fullscreen_image_margin_color": [17, 34, 51],
+                "fullscreen_video_margin_color": [1, 2, 3, 4]
+            }))
+            .is_err()
+        );
     }
 }

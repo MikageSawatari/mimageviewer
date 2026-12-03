@@ -59,8 +59,9 @@ fn every_permission_combination_has_identical_full_discovery_without_core_querie
             AgentLevel::ReadAndOpen,
             AgentLevel::Organize,
         ] {
-            for bits in 0..64 {
+            for bits in 0..128 {
                 *backend.0.lock().unwrap() = PermissionSnapshot {
+                    sidecars: bits & 64 != 0,
                     auto_tags: false,
                     current_view: bits & 16 != 0,
                     settings: bits & 32 != 0,

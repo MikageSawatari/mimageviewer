@@ -626,6 +626,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.poll_metadata_load();
+        self.poll_container_rating(ctx);
         #[cfg(test)]
         super::egui037_connection_tests::observe("search_after", self, ctx);
     }
@@ -850,6 +851,8 @@ impl App {
         self.show_tagger_setup_dialog(ctx);
         #[cfg(windows)]
         self.show_auto_tag_job_progress(ctx);
+        #[cfg(windows)]
+        self.show_folder_target_dialog(ctx);
         #[cfg(windows)]
         self.show_auto_tag_removal_dialog(ctx);
         #[cfg(windows)]

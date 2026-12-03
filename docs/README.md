@@ -138,7 +138,7 @@
 | [local-vlm-caption-plan.md](local-vlm-caption-plan.md) | ローカル AI 説明文の正本。V1-3 の独立レビュー済み設計は §21.7。V1-3b の worker 内包・protocol 2・source identity・分割モデル取得・GPU 判定・初回案内・設定ページの実装と検証記録は §21.8。作成ジョブ (V1-3c) の受付・進捗・中止と検証記録は §21.9。実モデルの公開、表紙 (V1-4)、検索/MCP は別段階 |
 | [local-asr-transcript-plan.md](local-asr-transcript-plan.md) | ローカル文字起こし (whisper、動画・音声) の計画。worker・client・GPU・モデル取得の [区切り1](local-asr-t1-chunk1-report.md)、作成ジョブ・DB等の [区切り2](local-asr-t1-chunk2-report.md)、表示cache・動画/音楽panelの [区切り3](local-asr-t1-chunk3-report.md)。MCP・検索は後続 |
 | [local-vlm-v0-procedure.md](local-vlm-v0-procedure.md) | **手順の下書き (2026-11-02、未実行)**。ローカル AI 説明文の V0。Qwen3.5-4B/9B と Gemma 4 E4B の比較、VLM・AI 補正・表示用テクスチャの VRAM を同じ物差しで計測、利用者による目隠しの品質比較、4B 固定と U1 の判断基準 |
-| [mcp-integration-plan.md](mcp-integration-plan.md) | **段階 0 試験実装中 (2026-10-30)**。AI 連携 (MCP)。stdio の別 exe と本体の agent lane (Remote IPC とは別の pipe・版)、Remote 操作権との関係、安全性。実装・検証と未決事項は §14 |
+| [mcp-integration-plan.md](mcp-integration-plan.md) | AI 連携 (MCP)。stdio の別 exe と本体の agent lane (Remote IPC とは別の pipe・版)、Remote 操作権との関係、安全性。§44 は動画・音声の埋め込み情報、画像・動画の投稿情報、横の JSON/TXT の独立許可、catalog 保存。§1.957 は実装済み・検証待ちで、記録と未実施事項は §44.17 |
 | [mcp-guide-settings-plan.md](mcp-guide-settings-plan.md) | **設計 (2026-11-21)、実装は未着手**。§1.843 MCP で使い方の案内と、設定の確認・変更。マニュアルを MCP exe に同梱して引かせる tool、今開いている場所、環境設定の読み書き (環境設定の OK と同じ確定処理を通す)、お気に入りの登録と索引。許可はチェック欄 2 つ (既定オフ)。書き出し・取り込みの表にある設定は AI が読めて変えられる。第 2 段はキー割り当て、第 3 段は mIV Sound。公開文書の書き換え案を含む |
 | [mcp-sound-catalog-value-audit.md](mcp-sound-catalog-value-audit.md) | §1.843 第 3 段の sound_effects 全数値鍵の保存形式・表示換算・JS/DSP 範囲の照合記録 (§21.4.1.1) |
 | [ask-ai-help-plan.md](ask-ai-help-plan.md) | **実装済み (2026-11-25、ブランチ ask-ai-894、実機は未確認)**。§1.894 ヘルプメニューの「AI で調べる」。MCP 登録済みの AI アプリ (Claude Desktop・ChatGPT の Codex) を案内の文入りで開く (登録したアプリの分だけ)。登録済みのアプリが無いときだけ、Web の AI (案内の文をコピーして入口を開く) と AI 連携の始め方へのリンク。登録の検出は worker、Shell は external-open worker、固定 ID のサブメニュー |
@@ -268,7 +268,9 @@
 | [search-container-item-redesign.md](search-container-item-redesign.md) | 検索を「コンテナ検索 (Ctrl+S) / アイテム検索 (Ctrl+G)」モデルへ整理する再設計案。Ctrl+G 一覧/集約ビュー・動画索引除外・mtime 追加・Ctrl+F の構造アイテム絞り込み |
 | [global-search-progress-and-prompt-provenance-plan.md](global-search-progress-and-prompt-provenance-plan.md) | **§1.252 / §1.253 とも実装・自動検証・独立レビュー済み**。Ctrl+G の走査件数表示・デバウンス起床の再武装・検索中の描画間引き (§1.252) と、ComfyUI のワイルドカードテンプレートを索引しない typed provenance + INDEX_VERSION 10 の durable 再構築 (§1.253)。perf ログと索引実測 (58 GB / 79 万件) の出どころ付き |
 | [tag-catalog-redesign-plan.md](tag-catalog-redesign-plan.md) | `tags.db`、タグ facet、メタデータ転送を含む現行タグ機能の正本 |
-| [auto-tagging-946-plan.md](auto-tagging-946-plan.md) | §1.946 AI による自動タグ付けの設計案 (モデルの比較・日本語の語彙・`tags.db` の自動の印)。未実装 |
+| [auto-tagging-946-plan.md](auto-tagging-946-plan.md) | §1.946 AI による自動タグ付けの正本 (モデルの比較・日本語の語彙・`tags.db` の自動の印、AT1a〜AT1d の実装・レビュー記録)。フォルダ対象・進捗の後続仕様は §1.978 |
+| [auto-tag-folder-978-plan.md](auto-tag-folder-978-plan.md) | §1.978 実装済み。設計・実装とも独立レビュー ACCEPT、本体 lib 全件成功、実機確認は未実施。AI タグ付け・AI 説明文の共有集計・確認、本は表紙だけ・普通のフォルダは再帰、子の実キーへの削除範囲展開、進捗窓の再表示・閉じる・実測の残り時間。§10 が runner 引継ぎ。§1.978a と §1.979 は別作業 |
+| [auto-tag-wait-979-plan.md](auto-tag-wait-979-plan.md) | §1.979 実装済み。AI タグ付け・AI 説明文で、App がキューの持ち主のまま最大 32 件を先に worker へ送る窓 (1 件ごとに UI のフレームを待たない)。worker の 1 件ごとの処理と待ちの計測 (通常ログの timing の行)。設計・実装とも独立レビュー ACCEPT、サブ PC の計測は直す前 §2.4・直した後 §2.5 (作る件の待ち ほぼ 0、流し直し 約 25〜40 倍速) |
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
 | [video-architecture.md](video-architecture.md) | 動画サブシステムの恒久正本。D3D11VA + native presenter、channel/pacing、current module responsibility、ownership 負債を記載。行数 snapshot は監査記録へ分離 |
 | [video-secondary-monitor-flicker-investigation.md](video-secondary-monitor-flicker-investigation.md) | 5ch >>557〜567のサブモニター点滅調査。回答済み条件、表示面サイズと配置、非表示Win32 probeで確認したHUD前面化の自己通知、次版向け限定修正・診断の対策案と受け入れ条件 |

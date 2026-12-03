@@ -22,9 +22,19 @@ pub(crate) enum CaptionDeleteState {
     },
 }
 
+#[cfg(test)]
 fn count_at(path: &Path, keys: &[String]) -> rusqlite::Result<CaptionDeletionCandidates> {
+    count_folders_at(path, keys, &[])
+}
+
+fn count_folders_at(
+    path: &Path,
+    keys: &[String],
+    folders: &[String],
+) -> rusqlite::Result<CaptionDeletionCandidates> {
     match CaptionDb::open_read_only(path)? {
-        Some(db) => db.count_existing(keys),
+        Some(db) if folders.is_empty() => db.count_existing(keys),
+        Some(db) => db.count_existing(&db.expand_folder_keys(keys, folders)?),
         None => Ok(CaptionDeletionCandidates::default()),
     }
 }
@@ -92,14 +102,27 @@ impl App {
             self.show_feedback_result(reason.into(), FeedbackKind::Info);
             return;
         }
-        let keys = self
-            .caption_targets(background)
-            .paths
-            .iter()
-            .map(|target| CaptionDb::normalize_path(target.path()))
-            .collect::<Vec<_>>();
+        let targets = self.caption_targets(background);
         let path = CaptionDb::db_path();
-        match spawn(ctx, move || count_at(&path, &keys)) {
+        match spawn(ctx, move || {
+            let keys = targets
+                .paths
+                .iter()
+                .map(|target| CaptionDb::normalize_path(target.path()))
+                .collect::<Vec<_>>();
+            let folders = targets
+                .paths
+                .iter()
+                .filter_map(|target| match target {
+                    crate::ai::caption_job_worker::CaptionTarget::Book {
+                        path,
+                        kind: crate::app::book_cover::BookKind::Folder,
+                    } => Some(CaptionDb::normalize_path(path)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            count_folders_at(&path, &keys, &folders)
+        }) {
             Ok(rx) => self.caption_delete = Some(CaptionDeleteState::Counting { rx }),
             Err(error) => self.caption_deletion_failed(error),
         }
@@ -383,6 +406,34 @@ mod tests {
             .keys
             .is_empty()
         );
+    }
+
+    #[test]
+    fn caption_delete_selected_folder_expands_on_count_worker_and_notifies_generation_once() {
+        let mut app = fixture();
+        let root = app.current_folder.clone().unwrap();
+        app.items = vec![
+            GridItem::Folder(root.clone()),
+            GridItem::Image(root.join("ok.png")),
+        ];
+        app.checked = [0, 1].into_iter().collect();
+        let data = app.tmp.path().join("index");
+        let epoch = app.derived_text_epoch_for_test(&data);
+        let before = epoch.load(Ordering::Acquire);
+        app.caption_display.seed_for_test("child");
+        app.auto_tag_display.seed_for_test("child");
+        let ctx = egui::Context::default();
+        app.request_delete_ai_captions(&ctx, false);
+        wait(&mut app, true);
+        let Some(CaptionDeleteState::Confirm { keys, ok, failed }) = &app.caption_delete else {
+            panic!()
+        };
+        assert_eq!((keys.len(), *ok, *failed), (2, 1, 1));
+        app.confirm_caption_deletion(&ctx);
+        wait(&mut app, false);
+        assert_eq!(epoch.load(Ordering::Acquire), before + 1);
+        assert!(!app.caption_display.contains_for_test("child"));
+        assert!(!app.auto_tag_display.contains_for_test("child"));
     }
 
     #[test]

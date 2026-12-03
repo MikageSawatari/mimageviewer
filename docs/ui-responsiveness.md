@@ -4,6 +4,15 @@
 
 最大 4 枚の縮小デコード・EXIF／保存回転・合成・RGBA WebP 保存は既存の thumbnail heavy-I/O worker の中で行う。代表選定の直下画像一覧を再利用し、新しい走査や書庫／PDF の読み出しは足さない。キャッシュヒットの worker では既存 proof に加えて元ディレクトリと最大 4 枚の stamp、読み取り専用の回転 DB、実効の本棚を照合する。UI の採用直前・保持復元・回転変更では同じ純粋関数へメモリ上の設定値と回転値だけを渡し、同期 I/O・既定の本棚の解決・待機を追加しない。`thumb/folder_grid_compose` の decode/compose/encode 時間と、`thumb/folder_proof_validate` の composite/slots_ms/rotation_ms で費用を計測する。設定変更は既存の一覧再読込へ接続する。受け入れ性能のシナリオと計測待ちは [設計 §9](folder-grid-preview-873-plan.md#9-計装と性能の受け入れ) を参照。
 
+## AI 連携の動画・音声・横のファイル (§1.957、実装済み・検証待ち)
+
+メタ情報・XMP・JSON/TXT の読み取り、FFmpeg open、catalog の照会と保存は既存 agent 読み取り worker 内で行う。
+権限チェックはメモリ上の選択を既存の即時保存へ渡し、UI からファイルの存在確認や解析を始めない。
+横のファイルの許可が OFF なら worker 側でも検出しない。完成行ごとの publish と既存の応答期限を使い、
+UI へ同期 fallback・追加の join・待機を持ち込まない。I/O permit は Normal、1 件の予算は要求の残り時間にも従う。
+`agent/media_tags` は件数・cache hit / read / failure・合計時間だけを記録し、ファイル名や本文は残さない。
+性能値・UI snapshot・実機の受入は未実施。正本は [MCP 設計 §44](mcp-integration-plan.md) を参照。
+
 ## 魚眼ズームの写しと出力 (§1.917)
 
 画面素材の写しは共有 `ColorMipCopier` のGPU blit/mip生成だけで、UIではreadback/poll(Wait)を行わない。

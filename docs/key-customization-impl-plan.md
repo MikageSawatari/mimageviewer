@@ -1,5 +1,12 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.978: `ToolsShowAutoTagProgress`（「AI のタグ付けの作成状況」）を
+`ToolsCreateAutoTags` の直後に置く。メニューだけの操作（`action: None`）で、
+KeyAction・既定キーは追加しない。表示・非表示・順序の編集は既存メニューと同じ。
+フォルダ集計・確認のモーダルの Escape はキャンセル、Enter は開始しない固定操作。
+AI のタグ付け・AI 説明文の進捗窓の Escape / × /「閉じる」は表示だけを閉じる。
+詳細は [§1.978 設計](auto-tag-folder-978-plan.md) §3〜§5。
+
 §1.917: `FsFisheyeIn` / `FsFisheyeOut` を FsImage / Press・既定なしで追加する。
 ini名、説明、ALL_ACTIONS、context / trigger / default、利用側と `docs/keymap.ini.default` を揃える。
 リング・マウスボタンの候補には追加しない。Ctrl+Shift+ホイールと魚眼中のShift+左ドラッグは

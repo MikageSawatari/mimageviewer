@@ -1475,6 +1475,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   テスト名は `folder_grid_rotation_in_another_context_evicts_only_stale_at_rest_and_retiring_tiles`。
   実装担当は依頼に従い Rust のビルド・テスト・監査コマンドを実行せず、共有 runner へ引き継ぐ。
 
+### 2026-12-03: 入れ物の評価をキー付きの context 所有状態へ移す (§1.945 第2段、検証待ち)
+
+独立レビューの P2 (キーなしキャッシュの取り違え・通常閲覧で未取得が続く) を統括が確認し、
+統括 (ClaudeCode) から、実装前に独立レビュー担当が確認した確定設計として受領した。表示先の判定へ条件を足す症状パッチではなく、評価の値と受信口の所有境界を置き換える。
+`ContainerRatingState` を bundle と交換し、park・resume・promote は保持、fork は Ready のみ複製、stop・retire・drop は receiver を破棄する。
+前面の独立 viewer の metadata 回収の隣でだけ poll を追加し、連動 F12 はメイン側の poll で取得する。
+viewport の生成・placement・linked 判定・入力資格・一時 mount の動作は変更しない。cache worker として resource 監査へ明示的に加える。
+実装・未確認のテストは [操作スクリプト計画 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) を参照。
+
 ### 2026-12-02: viewer context の大きな Option 状態を Box に移す（§1.967 U4）
 
 対象は `folder_pane_open_pending`、`global_search_subfolder_restore`、`external_rescan_pending`、
@@ -4946,6 +4955,9 @@ player と既存 native canvas / shader owner へ同じ設定 snapshot を届け
 §2 が禁じる症状パッチではないと実装前に合意した。native seek strip 両表示の固定暗色復旧と range 文字の
 色適用修正も predicate / viewport / runtime / host / placement / focus / lifecycle を変えない共通 paint policy として、
 親 Codex と独立 reviewer が構造的に合意した。
+
+2026-12-03 §1.985 / §1.986: 動画の余白は別設定 `fullscreen_video_margin_color` へ分離し、旧色を引き継ぐ。画像は旧キーを保ち、ページ数の左右は共通 painter の設定で選ぶ。
+この変更は設定値の読み先と共通描画だけで、detached の述語・viewport 経路・ライフサイクルは変更しない。
 
 **2026-09-09 §4.2: 標準 raw XButton の context-owned seek hold:**
 

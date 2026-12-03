@@ -25,6 +25,7 @@ pub(crate) mod failure;
 pub mod final_pipeline;
 #[cfg(windows)]
 pub(crate) mod image_job_input;
+pub(crate) mod job_item_timing;
 pub mod model_footprint;
 pub mod model_manager;
 pub mod runtime;

@@ -210,7 +210,7 @@ impl SubfolderExpansionScanFilter {
         }
     }
 }
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const PREPARE_CONFIRM_ITEM_THRESHOLD: usize = 100_000;
 /// `sort_unstable_by` の比較関数を途中で変えずにキャンセルへ応答するためのソート単位。
 const SUBFOLDER_SORT_CHUNK_SIZE: usize = 16_384;
@@ -229,7 +229,7 @@ pub(crate) struct SubfolderExpansionOptions {
     include_epub: bool,
     show_hidden_files: bool,
     image_ext_priority: Vec<String>,
-    scan_filter: SubfolderExpansionScanFilter,
+    pub(crate) scan_filter: SubfolderExpansionScanFilter,
 }
 
 impl From<&crate::settings::Settings> for SubfolderExpansionOptions {
@@ -694,6 +694,39 @@ fn normalize_expansion_roots(root: &Path, roots: Vec<PathBuf>) -> Vec<PathBuf> {
     normalized
 }
 
+/// Shared physical classification. Scan filters remain an explicit option; callers
+/// that collect AI targets use an empty filter. All filesystem work is worker-only.
+#[derive(Default)]
+pub(crate) struct ClassifiedSnapshotDirectory {
+    pub(crate) entries: Vec<SubfolderExpansionEntry>,
+    pub(crate) video_thumb_overrides: HashMap<String, PathBuf>,
+    pub(crate) diag: SubfolderExpansionDiag,
+    pub(crate) subdirs: Vec<PathBuf>,
+    pub(crate) image_only_book: bool,
+}
+
+pub(crate) fn classify_snapshot_directory(
+    dir: &Path,
+    read_dir: std::fs::ReadDir,
+    options: &SubfolderExpansionOptions,
+    filter_now: i64,
+    cancel: &AtomicBool,
+) -> ClassifiedSnapshotDirectory {
+    let mut result = ClassifiedSnapshotDirectory::default();
+    let mut subdirs = Vec::new();
+    classify_snapshot_directory_into(
+        dir,
+        read_dir,
+        options,
+        filter_now,
+        cancel,
+        &mut result,
+        &mut subdirs,
+    );
+    result.subdirs = subdirs;
+    result
+}
+
 fn scan_one_directory(
     dir: &Path,
     read_dir: std::fs::ReadDir,
@@ -701,6 +734,27 @@ fn scan_one_directory(
     filter_now: i64,
     cancel: &AtomicBool,
     result: &mut SubfolderExpansionResult,
+    subdirs: &mut Vec<PathBuf>,
+) {
+    let classified = classify_snapshot_directory(dir, read_dir, options, filter_now, cancel);
+    result.entries.extend(classified.entries);
+    result
+        .video_thumb_overrides
+        .extend(classified.video_thumb_overrides);
+    result.diag.items_found += classified.diag.items_found;
+    result.diag.entry_errors += classified.diag.entry_errors;
+    result.diag.file_type_errors += classified.diag.file_type_errors;
+    result.diag.metadata_errors += classified.diag.metadata_errors;
+    subdirs.extend(classified.subdirs);
+}
+
+fn classify_snapshot_directory_into(
+    dir: &Path,
+    read_dir: std::fs::ReadDir,
+    options: &SubfolderExpansionOptions,
+    filter_now: i64,
+    cancel: &AtomicBool,
+    result: &mut ClassifiedSnapshotDirectory,
     subdirs: &mut Vec<PathBuf>,
 ) {
     let mut media: Vec<super::folder_scan::ScannedMediaEntry> = Vec::new();
@@ -852,12 +906,11 @@ fn scan_one_directory(
     });
     super::folder_scan::filter_upscaled_video_pairs_fast(&mut media, &entry_file_names_ci);
     apply_duplicate_filters_to_media(&mut media, options);
-    if options.image_folder_books
-        && super::folder_scan::is_image_only_book_contents(
-            has_book_container || has_visible_audio,
-            &media,
-        )
-    {
+    result.image_only_book = super::folder_scan::is_image_only_book_contents(
+        has_book_container || has_visible_audio,
+        &media,
+    );
+    if options.image_folder_books && result.image_only_book {
         let metadata = std::fs::metadata(dir).ok();
         if metadata.is_none() {
             result.diag.metadata_errors += 1;

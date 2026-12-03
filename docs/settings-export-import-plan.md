@@ -49,6 +49,15 @@ import 専用の live rebuild や detached 述語・viewport 経路を新設し�
 
 ### 2.0 現在の分類 (§1.362 段 C 追加後)
 
+§1.985 / §1.986 は `fullscreen_video_margin_color` と `fullscreen_seek_page_label_position` を
+画像余白色・シーク方向と同じ plain / plain の対象へ追加する。現在のコードの期待値は
+全543 / 対象184 / 除外359、転送182項目。実装担当は cargo を実行せず、共有runnerでの検証待ち。
+旧画像キーだけの取り込みは、部分適用前に Settings と共用の `canonicalize_video_margin_color` で動画色を導出する。
+動画キーがあればその値を検証し、不正でも画像色へ置き換えない。両キー欠落は転送先を保持する。
+旧画像キー自体が不正な場合は導出せず、その項目の issue として両色を保持する。
+導出はファイル入口の `parse_preferences` に限定し、検証を共有する Stage1 / AI の項目編集では
+画像色と動画色を独立して扱う。Stage1 の公開候補も新しい位置の3択を持ち、行数は241となる。
+
 §1.917 の `plane_view_lens` は、端末固有のパスや履歴を含まない表示の設定なので転送対象に追加する。
 3種類のレンズだけを受け付け、欠落・不正値では取り込み先の値を保持する。網羅的な分解は `..` を追加せず維持する。
 この追加後のコードの期待値は全525 / 対象175 / 除外350、転送173項目。追加の往復・欠落・不正値の回帰は未実行。
@@ -290,7 +299,8 @@ sanitize に未知値を既定値へ落とす型があっても、その挙動�
 | video_seek_small / medium / large_secs | VIDEO_SEEK_SECONDS_MIN..MAX、現行 1–600 (`settings.rs:6174`)。UI と同じく大小の順序条件を新設しない。 |
 | video_seek_thumbnail_tolerance / strip_min_interval / strip_waveform_span_secs | 各 MIN / MAX 定数。現行 0–30 / 0.1–1800 / 5–10800 (`settings.rs:6199`)。 |
 | *_seek_preview_size_values / *_seek_strip_height_values | smallest / small / medium / large / maximum の 5 整数が必須。各 UI と同じ MIN_POINTS / MAX_POINTS (`settings.rs:6354`、`:6374`、`video/seek_strip_layout.rs:44`)。値の大小関係は新設しない。 |
-| fullscreen_image_margin_color | ちょうど 3 個の u8。文字列や第 4 要素を許容しない。 |
+| fullscreen_image_margin_color / fullscreen_video_margin_color | ちょうど 3 個の u8。文字列や第 4 要素を許容しない。 |
+| fullscreen_seek_page_label_position | FollowBar / Right / Left の3択。欠落は転送先保持、未知値は issue。 |
 | grid_display_order | ちょうど 4 行の配列で各組込みカテゴリがちょうど 1 回。空行は保持。重複・欠落・未知カテゴリ・不正行数は項目全体を無視。GridDisplayOrder の寛容な Deserialize による補完は使わない (`settings.rs:2387`)。 |
 | video_seek_strip_cycle | thumbnails_window / thumbnails_whole / waveform_window / waveform_whole の 4 bool が必須で、少なくとも 1 個が true。全 false / 欠落 / 型違いは項目全体を無視し、normalized() による既定補完を使わない (`video/seek_strip_layout.rs:284`、`:341`)。 |
 | image_ext_priority | 組込み default_image_ext_priority() の候補の重複なし完全な並べ替えのみ。余分な任意文字列、パス、URL、Susie 固有拡張子が入る列は項目全体を無視。 |

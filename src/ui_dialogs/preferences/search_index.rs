@@ -1141,13 +1141,26 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
     entry!(
         "spread/image-margin-color",
         SpreadMode,
-        "画像・動画の余白色",
+        "画像の余白色",
         [
             "フルスクリーン",
             "背景色",
             "余白",
-            "レターボックス",
             "サムネイル",
+            "黒",
+            "灰",
+            "白",
+            "RGB"
+        ]
+    ),
+    entry!(
+        "spread/video-margin-color",
+        SpreadMode,
+        "動画の余白色",
+        [
+            "フルスクリーン",
+            "背景色",
+            "レターボックス",
             "黒",
             "灰",
             "白",
@@ -1403,6 +1416,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         SpreadMode,
         "ページシークバーの方向",
         ["読み方向", "先頭", "末尾"]
+    ),
+    entry!(
+        "spread/seek-page-label-position",
+        SpreadMode,
+        "シークバー横のページ数の位置",
+        ["ページ番号", "方向に合わせる", "右に固定", "左に固定"]
     ),
     entry!(
         "spread/cursor-direction",
@@ -2388,6 +2407,25 @@ mod tests {
                     .iter()
                     .any(|entry| entry.anchor == "spread/page-layout-plain-folders"
                         && entry.page == PreferencesPage::SpreadMode)
+            );
+        }
+    }
+
+    #[test]
+    fn label_margin_settings_search_has_independent_anchors() {
+        for (query, anchor) in [
+            ("画像 余白色", "spread/image-margin-color"),
+            ("動画 余白色", "spread/video-margin-color"),
+            ("ページ数 右に固定", "spread/seek-page-label-position"),
+            ("ページ数 左に固定", "spread/seek-page-label-position"),
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(
+                        |entry| entry.anchor == anchor && entry.page == PreferencesPage::SpreadMode
+                    ),
+                "{query}: {anchor}"
             );
         }
     }

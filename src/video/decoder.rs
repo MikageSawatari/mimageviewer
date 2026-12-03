@@ -2990,33 +2990,16 @@ fn run_decoder(
     // ── 埋め込みメタデータ + チャプター (Phase 5.4) ──
     // 標準キーを拾う。Matroska / MP4 / ffmetadata で共通する小文字キー名を探し、
     // 大文字違いも順に試す。値が空なら None。
-    let title = read_metadata_value(&input, &["title", "TITLE"]);
-    let album = read_metadata_value(&input, &["album", "ALBUM"]);
-    let artist = read_metadata_value(&input, &["artist", "ARTIST", "author"]);
-    let original_url = read_metadata_http_url(
-        &input,
-        &[
-            "purl",
-            "PURL",
-            "url",
-            "URL",
-            "webpage_url",
-            "WEBPAGE_URL",
-            "source_url",
-            "SOURCE_URL",
-            "original_url",
-            "ORIGINAL_URL",
-            "comment",
-            "COMMENT",
-        ],
-    );
-    let description = read_metadata_value(
-        &input,
-        &["description", "DESCRIPTION", "comment", "COMMENT"],
-    );
+    let metadata = crate::media_tags::read_container_tags(&input);
+    let title = metadata.title;
+    let album = metadata.album;
+    let artist = metadata.artist;
+    let original_url = metadata.original_url;
+    let description = metadata.description;
     let chapters: Vec<Chapter> = input
         .chapters()
-        .map(|c| {
+        .enumerate()
+        .map(|(index, c)| {
             // chapter time は AVChapter::time_base 単位の整数で、秒換算は
             // start * (num/den)。time_base が 0/0 なら 0.0 にフォールバック。
             let tb = c.time_base();
@@ -3029,13 +3012,7 @@ fn run_decoder(
                     0.0
                 }
             };
-            let title = {
-                let md = c.metadata();
-                md.get("title")
-                    .or_else(|| md.get("TITLE"))
-                    .map(|s| s.to_string())
-                    .filter(|s| !s.is_empty())
-            };
+            let title = metadata.chapters[index].clone();
             Chapter {
                 start_secs: to_secs(c.start()),
                 end_secs: to_secs(c.end()),
@@ -9295,38 +9272,6 @@ fn read_embedded_lyrics(input: &ffmpeg_the_third::format::context::Input) -> Opt
         );
     }
     result
-}
-
-fn read_metadata_value(
-    input: &ffmpeg_the_third::format::context::Input,
-    keys: &[&str],
-) -> Option<String> {
-    let dict = input.metadata();
-    for k in keys {
-        if let Some(v) = dict.get(k) {
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    for (key, value) in dict.iter() {
-        if keys
-            .iter()
-            .any(|candidate| key.eq_ignore_ascii_case(candidate))
-            && !value.trim().is_empty()
-        {
-            return Some(value.to_string());
-        }
-    }
-    None
-}
-
-fn read_metadata_http_url(
-    input: &ffmpeg_the_third::format::context::Input,
-    keys: &[&str],
-) -> Option<String> {
-    read_metadata_value(input, keys)
-        .and_then(|value| crate::external_links::normalize_http_url(&value))
 }
 
 /// AV_PIX_FMT_D3D11 の AVFrame を mIV 側 D3D11 デバイス上で NV12→RGBA blit して

@@ -19,6 +19,10 @@ use crate::grid_item::GridItem;
 
 const STOPPING_MESSAGE: &str = "前のジョブを終えています。終わってから選び直してください";
 
+/// Maximum sent items whose ItemDone has not yet been adopted by the App.
+/// Shared with auto tagging; two events per tagged item fit its 64-event poll.
+pub(crate) const SEND_AHEAD_WINDOW: usize = 32;
+
 /// Captured at the menu boundary and retained as one value through model setup.
 /// Unsupported items need no file reads, but remain in the final/progress counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,9 +62,10 @@ struct CaptionProgress {
 }
 
 pub(crate) struct CaptionJob {
+    started_at: std::time::Instant,
     state: JobState,
     queue: VecDeque<CaptionTarget>,
-    current: Option<CaptionTarget>,
+    in_flight: VecDeque<CaptionTarget>,
     progress: Arc<CaptionProgress>,
     cancel: Arc<AtomicBool>,
     worker: CaptionWorker,
@@ -74,7 +79,7 @@ impl CaptionJob {
     }
 
     #[cfg(test)]
-    pub(super) fn queued_paths_for_test(&self) -> Vec<PathBuf> {
+    pub(crate) fn queued_paths_for_test(&self) -> Vec<PathBuf> {
         self.queue
             .iter()
             .map(|target| target.path().to_owned())
@@ -84,8 +89,9 @@ impl CaptionJob {
     pub(super) fn new(worker: CaptionWorker, cancel: Arc<AtomicBool>) -> Self {
         Self {
             state: JobState::Running,
+            started_at: std::time::Instant::now(),
             queue: VecDeque::new(),
-            current: None,
+            in_flight: VecDeque::new(),
             progress: Arc::default(),
             cancel,
             worker,
@@ -115,32 +121,45 @@ impl CaptionJob {
         true
     }
 
+    fn current_path(&self) -> Option<&Path> {
+        self.in_flight.front().map(CaptionTarget::path)
+    }
+
     /// Called only at initial admission and after one item result. No worker
     /// observes the queue or decides when admission ends. Finish is sent once.
     fn advance(&mut self) -> Result<(), String> {
-        debug_assert!(self.current.is_none());
-        let command = if self.state == JobState::Running {
-            if let Some(path) = self.queue.pop_front() {
-                self.current = Some(path.clone());
-                CaptionWorkerCommand::Item(path)
-            } else {
-                self.state = JobState::Stopping;
-                CaptionWorkerCommand::Finish
-            }
-        } else {
-            CaptionWorkerCommand::Finish
-        };
-        self.worker
-            .commands
-            .send(command)
-            .map_err(|_| "説明文の作成処理が終了しました".into())
+        if self.state != JobState::Running {
+            return Ok(());
+        }
+        while self.in_flight.len() < SEND_AHEAD_WINDOW {
+            let Some(target) = self.queue.pop_front() else {
+                break;
+            };
+            self.worker
+                .commands
+                .send(CaptionWorkerCommand::Item(target.clone()))
+                .map_err(|_| "説明文の作成処理が終了しました".to_owned())?;
+            self.in_flight.push_back(target);
+        }
+        if self.queue.is_empty() && self.in_flight.is_empty() {
+            self.state = JobState::Stopping;
+            self.worker
+                .commands
+                .send(CaptionWorkerCommand::Finish)
+                .map_err(|_| "説明文の作成処理が終了しました".to_owned())?;
+        }
+        Ok(())
     }
 
-    pub(super) fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         // Close admission immediately, before the current inference returns.
-        self.state = JobState::Stopping;
         self.cancel.store(true, Ordering::Release);
         self.queue.clear();
+        if self.state == JobState::Running {
+            self.state = JobState::Stopping;
+            // Finish follows the sent window and also wakes an idle worker.
+            let _ = self.worker.commands.send(CaptionWorkerCommand::Finish);
+        }
     }
 
     fn item_done(
@@ -149,7 +168,7 @@ impl CaptionJob {
         display: &mut crate::caption_display_cache::CaptionDisplayCache,
     ) -> Result<(), String> {
         // Every outcome rechecks this path. Failed inference may retain an older ok row.
-        if let Some(path) = self.current.take() {
+        if let Some(path) = self.in_flight.pop_front() {
             display.invalidate(&crate::ai_caption_db::CaptionDb::normalize_path(
                 path.path(),
             ));
@@ -311,13 +330,22 @@ impl App {
         &self,
         background: bool,
     ) -> Option<&'static str> {
+        if let Some(reason) = self.caption_creation_admission_reason() {
+            return Some(reason);
+        }
+        if self.caption_targets(background).paths.is_empty() {
+            return Some(crate::context_menu_model::CAPTION_NO_TARGET_REASON);
+        }
+        None
+    }
+
+    fn caption_creation_admission_reason(&self) -> Option<&'static str> {
         if self.remote_session_blocks_local_control() {
             return Some("リモート閲覧中は AI 説明文を作れません");
         }
         if self.caption_delete.is_some() {
             return Some("AI 説明文の削除を処理しています。終わってから選んでください");
         }
-        // A native/egui menu still owns its command while this is queried.
         if self.main_chrome_pointer_blocked() {
             return Some("ほかの操作を終えてから AI 説明文を作ってください");
         }
@@ -328,9 +356,6 @@ impl App {
         {
             return Some(STOPPING_MESSAGE);
         }
-        if self.caption_targets(background).paths.is_empty() {
-            return Some(crate::context_menu_model::CAPTION_NO_TARGET_REASON);
-        }
         None
     }
 
@@ -340,6 +365,30 @@ impl App {
             return;
         }
         let targets = self.caption_targets(background);
+        let targets = match self.request_folder_targets(
+            ctx,
+            background,
+            targets,
+            crate::app::folder_targets::FolderTargetPurpose::Caption,
+        ) {
+            Ok(()) => return,
+            Err(targets) => targets,
+        };
+        self.request_create_ai_captions_for_targets(ctx, targets);
+    }
+
+    pub(crate) fn request_create_ai_captions_for_targets(
+        &mut self,
+        ctx: &egui::Context,
+        targets: CaptionTargets,
+    ) {
+        if let Some(reason) = self.caption_creation_admission_reason() {
+            self.show_feedback_result(reason.into(), FeedbackKind::Info);
+            return;
+        }
+        if targets.paths.is_empty() {
+            return;
+        }
         if self.caption_job.is_some() {
             self.append_caption_job_targets(targets);
             return;
@@ -375,6 +424,13 @@ impl App {
         targets: CaptionTargets,
         config: CaptionWorkerConfig,
     ) {
+        if self.remote_session_blocks_local_control() {
+            self.show_feedback_result(
+                "リモート閲覧中は AI 説明文を作れません".into(),
+                FeedbackKind::Info,
+            );
+            return;
+        }
         if self.caption_delete.is_some() {
             // Model preparation excludes deletion, so reserved targets cannot normally reach this fence.
             crate::logger::log(format!(
@@ -518,18 +574,20 @@ impl App {
             self.show_caption_progress = false;
             return;
         };
-        if draw_caption_progress(
+        if draw_caption_progress_with_elapsed(
             ctx,
             &job.progress,
-            job.current.as_ref().map(CaptionTarget::path),
+            job.current_path(),
             job.state,
             &mut self.show_caption_progress,
+            job.started_at.elapsed(),
         ) {
             job.stop();
         }
     }
 }
 
+#[cfg(test)]
 fn draw_caption_progress(
     ctx: &egui::Context,
     progress: &CaptionProgress,
@@ -537,16 +595,36 @@ fn draw_caption_progress(
     state: JobState,
     open: &mut bool,
 ) -> bool {
+    draw_caption_progress_with_elapsed(
+        ctx,
+        progress,
+        current,
+        state,
+        open,
+        std::time::Duration::ZERO,
+    )
+}
+
+fn draw_caption_progress_with_elapsed(
+    ctx: &egui::Context,
+    progress: &CaptionProgress,
+    current: Option<&Path>,
+    state: JobState,
+    open: &mut bool,
+    elapsed: std::time::Duration,
+) -> bool {
     let mut stop = false;
+    let mut close = false;
     egui::Window::new("AI 説明文を作成")
         .id(egui::Id::unique("caption_job_progress"))
         .open(open)
-        .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
-        .default_width(360.0)
+        .default_pos(ctx.content_rect().min + egui::vec2(16.0, 16.0))
+        .default_width(420.0)
         .max_width((ctx.content_rect().width() - 32.0).max(180.0))
         .resizable(false)
         .collapsible(false)
         .show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 130.0).max(40.0)).show(ui, |ui| {
             ui.label(format!("{} / {} 件", progress.done, progress.total));
             // One elided line keeps the fixed action visible even for long filenames.
             ui.add(
@@ -574,7 +652,13 @@ fn draw_caption_progress(
                 "読めなかった・失敗 {} / 変更により破棄 {}",
                 progress.failed, progress.discarded
             ));
+            if let Some(remaining) = crate::app::folder_targets::remaining_time(elapsed, progress.done, progress.total) {
+                ui.label(remaining);
+            }
+            ui.label("閉じても作業は続きます。ツールメニューの『AI 説明文の作成状況』で開き直せます。");
+            });
             ui.horizontal(|ui| {
+                close = ui.button("閉じる").clicked();
                 stop = ui
                     .add_enabled(state == JobState::Running, egui::Button::new("中止"))
                     .clicked();
@@ -583,6 +667,9 @@ fn draw_caption_progress(
                 }
             });
         });
+    if close {
+        *open = false;
+    }
     stop
 }
 
@@ -590,6 +677,55 @@ fn draw_caption_progress(
 mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn caption_model_preparation_completion_rechecks_remote_before_start_or_append() {
+        for running in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            if running {
+                app.caption_job = Some(job().0);
+            }
+            let target = app.tmp.path().join("one.png");
+            let config = CaptionWorkerConfig {
+                worker_executable: None,
+                load: crate::ai::vlm_worker::LoadRequest {
+                    model_path: PathBuf::new(),
+                    mmproj_path: PathBuf::new(),
+                    device_luid: String::new(),
+                    cpu_threads: 4,
+                },
+                model_id: "fixture".into(),
+                caption_db_path: app.tmp.path().join("caption.db"),
+                rotation_db_path: app.tmp.path().join("rotation.db"),
+                raw: crate::raw::RawDecodeContext::new(
+                    app.raw_develop_executor.clone(),
+                    app.settings.raw_brightness,
+                ),
+                book_cover_env: Default::default(),
+            };
+            let handle = crate::remote_ipc::session::SessionHandle::new();
+            app.set_remote_session_handle(handle.clone());
+            handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                client_id: "caption-model-test".into(),
+                peer: mimageviewer_ipc::SessionPeerInfo {
+                    connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                    device_name: None,
+                },
+            });
+            app.start_caption_job(&egui::Context::default(), vec![target].into(), config);
+            assert_eq!(app.caption_job.is_some(), running);
+            if let Some(job) = &app.caption_job {
+                assert!(job.queue.is_empty());
+            }
+            assert!(
+                app.fs_feedback_toast
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .contains("リモート閲覧中")
+            );
+        }
+    }
 
     fn job() -> (
         CaptionJob,
@@ -608,6 +744,190 @@ mod tests {
             }
             CaptionWorkerCommand::Finish => panic!("premature Finish"),
         }
+    }
+
+    fn window_targets(count: usize) -> CaptionTargets {
+        (0..count)
+            .map(|index| PathBuf::from(format!("C:/window/{index}.png")))
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    #[test]
+    fn caption_job_send_ahead_starts_at_window_and_refills_fifo_on_item_done() {
+        let mut app = crate::app::setup_app_for_test();
+        let (mut job, commands, events) = job();
+        let targets = window_targets(SEND_AHEAD_WINDOW + 1);
+        job.append(targets.clone());
+        job.advance().unwrap();
+        for target in &targets.paths[..SEND_AHEAD_WINDOW] {
+            assert_item(&commands, target.path().to_str().unwrap());
+        }
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW);
+        assert_eq!(job.queue.len(), 1);
+        assert_eq!(job.current_path(), Some(targets.paths[0].path()));
+        app.caption_job = Some(job);
+        events
+            .send(CaptionWorkerEvent::ItemDone(CaptionItemOutcome::Created))
+            .unwrap();
+        app.poll_caption_job();
+        let job = app.caption_job.as_ref().unwrap();
+        assert_eq!(job.state, JobState::Running);
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW);
+        assert_eq!(job.in_flight.back(), targets.paths.last());
+        assert!(job.queue.is_empty());
+        assert_eq!(job.current_path(), Some(targets.paths[1].path()));
+        assert_eq!((job.progress.done, job.progress.created), (1, 1));
+        assert_item(
+            &commands,
+            targets.paths[SEND_AHEAD_WINDOW].path().to_str().unwrap(),
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn caption_job_send_ahead_finishes_once_only_after_queue_and_window_are_empty() {
+        let mut app = crate::app::setup_app_for_test();
+        let (mut job, commands, events) = job();
+        job.append(window_targets(SEND_AHEAD_WINDOW));
+        job.advance().unwrap();
+        assert_eq!(commands.try_iter().count(), SEND_AHEAD_WINDOW);
+        app.caption_job = Some(job);
+        for done in 1..=SEND_AHEAD_WINDOW {
+            events
+                .send(CaptionWorkerEvent::ItemDone(
+                    CaptionItemOutcome::AlreadyCreated,
+                ))
+                .unwrap();
+            app.poll_caption_job();
+            let job = app.caption_job.as_ref().unwrap();
+            assert!(job.queue.is_empty());
+            assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW - done);
+            if done < SEND_AHEAD_WINDOW {
+                assert_eq!(job.state, JobState::Running);
+                assert!(matches!(
+                    commands.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+            }
+        }
+        let job = app.caption_job.as_mut().unwrap();
+        assert_eq!(job.state, JobState::Stopping);
+        assert_eq!(job.current_path(), None);
+        assert_eq!(job.progress.done, SEND_AHEAD_WINDOW);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(CaptionWorkerCommand::Finish)
+        ));
+        job.stop();
+        job.stop();
+        job.advance().unwrap();
+        app.poll_caption_job();
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn caption_job_send_ahead_stop_finishes_once_adopts_results_and_discards_unreturned_window() {
+        let mut app = crate::app::setup_app_for_test();
+        let (mut job, commands, events) = job();
+        let targets = window_targets(SEND_AHEAD_WINDOW + 1);
+        job.append(targets.clone());
+        job.advance().unwrap();
+        assert_eq!(commands.try_iter().count(), SEND_AHEAD_WINDOW);
+        job.stop();
+        job.stop();
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(CaptionWorkerCommand::Finish)
+        ));
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        app.caption_job = Some(job);
+        for outcome in [CaptionItemOutcome::Created, CaptionItemOutcome::Cancelled] {
+            events.send(CaptionWorkerEvent::ItemDone(outcome)).unwrap();
+        }
+        app.poll_caption_job();
+        let job = app.caption_job.as_ref().unwrap();
+        assert_eq!(job.state, JobState::Stopping);
+        assert!(job.cancel.load(Ordering::Acquire));
+        assert!(job.queue.is_empty());
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW - 2);
+        assert_eq!(job.current_path(), Some(targets.paths[2].path()));
+        assert_eq!((job.progress.done, job.progress.created), (2, 1));
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        // Finished is a non-ItemDone event: remaining sent items have no result
+        // and must not contribute to the completion summary.
+        events.send(CaptionWorkerEvent::Finished(Ok(()))).unwrap();
+        app.poll_caption_job();
+        assert!(app.caption_job.is_none());
+        let summary = &app.fs_feedback_toast.as_ref().unwrap().0;
+        assert!(summary.contains("作成 1、既にあり 0"), "{summary}");
+        // Existing CaptionWorker::Drop sends its exit wake-up after Finished.
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(CaptionWorkerCommand::Finish)
+        ));
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn caption_job_send_ahead_append_deduplicates_only_unsent_queue() {
+        let (mut job, _commands, _events) = job();
+        let targets = window_targets(SEND_AHEAD_WINDOW + 1);
+        job.append(targets.clone());
+        job.advance().unwrap();
+        job.append(CaptionTargets {
+            paths: vec![
+                targets.paths[SEND_AHEAD_WINDOW].clone(),
+                targets.paths[0].clone(),
+                targets.paths[0].clone(),
+            ],
+            unsupported: 0,
+        });
+        assert_eq!(job.progress.total, SEND_AHEAD_WINDOW + 2);
+        assert_eq!(
+            job.queue.iter().cloned().collect::<Vec<_>>(),
+            vec![
+                targets.paths[SEND_AHEAD_WINDOW].clone(),
+                targets.paths[0].clone(),
+            ]
+        );
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW);
+    }
+
+    #[test]
+    fn caption_job_send_ahead_empty_start_finishes_once() {
+        let (mut job, commands, _events) = job();
+        job.advance().unwrap();
+        assert_eq!(job.state, JobState::Stopping);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(CaptionWorkerCommand::Finish)
+        ));
+        job.advance().unwrap();
+        job.stop();
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
     }
 
     #[test]
@@ -791,77 +1111,98 @@ mod tests {
     }
 
     #[test]
-    fn caption_job_item_done_invalidates_only_current_key_for_every_outcome() {
-        for outcome in [
-            CaptionItemOutcome::Created,
-            CaptionItemOutcome::AlreadyCreated,
-            CaptionItemOutcome::Missing,
-            CaptionItemOutcome::Unconverted,
-            CaptionItemOutcome::PasswordRequired,
-            CaptionItemOutcome::VideoCover,
-            CaptionItemOutcome::Failed,
-            CaptionItemOutcome::FailedWritten,
-            CaptionItemOutcome::Discarded,
-            CaptionItemOutcome::Cancelled,
-        ] {
-            let mut app = crate::app::setup_app_for_test();
-            let index_data = app.tmp.path().join("caption-index");
-            let derived_text_epoch = app.derived_text_epoch_for_test(&index_data);
-            let before = derived_text_epoch.load(Ordering::Acquire);
-            let (mut job, commands, events) = job();
-            job.append(vec!["C:/images/a.png".into(), "C:/images/b.png".into()].into());
-            job.advance().unwrap();
-            assert_item(&commands, "C:/images/a.png");
-            let key = crate::ai_caption_db::CaptionDb::normalize_path(Path::new("C:/images/a.png"));
-            let sibling =
-                crate::ai_caption_db::CaptionDb::normalize_path(Path::new("C:/images/b.png"));
-            app.caption_display.seed_for_test(&key);
-            app.caption_display.seed_for_test(&sibling);
-            let epoch = app.caption_display.epoch_for_test();
-            app.caption_job = Some(job);
-            events.send(CaptionWorkerEvent::ItemDone(outcome)).unwrap();
-            app.poll_caption_job();
-            assert!(!app.caption_display.contains_for_test(&key), "{outcome:?}");
-            assert!(
-                app.caption_display.contains_for_test(&sibling),
-                "{outcome:?}"
-            );
-            assert_eq!(app.caption_display.epoch_for_test(), epoch);
-            let committed = matches!(
-                outcome,
-                CaptionItemOutcome::Created | CaptionItemOutcome::FailedWritten
-            );
-            assert_eq!(
-                derived_text_epoch.load(Ordering::Acquire),
-                before + u64::from(committed),
-                "{outcome:?}"
-            );
-            assert_eq!(
-                app.caption_job.as_ref().unwrap().progress.failed,
-                usize::from(matches!(
+    fn caption_job_item_done_invalidates_only_window_front_for_every_outcome_running_or_stopping() {
+        for stopping in [false, true] {
+            for outcome in [
+                CaptionItemOutcome::Created,
+                CaptionItemOutcome::AlreadyCreated,
+                CaptionItemOutcome::Missing,
+                CaptionItemOutcome::Unconverted,
+                CaptionItemOutcome::PasswordRequired,
+                CaptionItemOutcome::VideoCover,
+                CaptionItemOutcome::Failed,
+                CaptionItemOutcome::FailedWritten,
+                CaptionItemOutcome::Discarded,
+                CaptionItemOutcome::Cancelled,
+            ] {
+                let mut app = crate::app::setup_app_for_test();
+                let index_data = app.tmp.path().join("caption-index");
+                let derived_text_epoch = app.derived_text_epoch_for_test(&index_data);
+                let before = derived_text_epoch.load(Ordering::Acquire);
+                let (mut job, commands, events) = job();
+                job.append(vec!["C:/images/a.png".into(), "C:/images/b.png".into()].into());
+                job.advance().unwrap();
+                assert_item(&commands, "C:/images/a.png");
+                let key =
+                    crate::ai_caption_db::CaptionDb::normalize_path(Path::new("C:/images/a.png"));
+                let sibling =
+                    crate::ai_caption_db::CaptionDb::normalize_path(Path::new("C:/images/b.png"));
+                app.caption_display.seed_for_test(&key);
+                app.caption_display.seed_for_test(&sibling);
+                let epoch = app.caption_display.epoch_for_test();
+                if stopping {
+                    job.stop();
+                }
+                app.caption_job = Some(job);
+                events.send(CaptionWorkerEvent::ItemDone(outcome)).unwrap();
+                app.poll_caption_job();
+                assert!(!app.caption_display.contains_for_test(&key), "{outcome:?}");
+                assert!(
+                    app.caption_display.contains_for_test(&sibling),
+                    "{outcome:?}"
+                );
+                assert_eq!(app.caption_display.epoch_for_test(), epoch);
+                let committed = matches!(
                     outcome,
-                    CaptionItemOutcome::Failed | CaptionItemOutcome::FailedWritten
-                ))
-            );
-            assert_item(&commands, "C:/images/b.png");
+                    CaptionItemOutcome::Created | CaptionItemOutcome::FailedWritten
+                );
+                assert_eq!(
+                    derived_text_epoch.load(Ordering::Acquire),
+                    before + u64::from(committed),
+                    "{outcome:?}"
+                );
+                assert_eq!(
+                    app.caption_job.as_ref().unwrap().progress.failed,
+                    usize::from(matches!(
+                        outcome,
+                        CaptionItemOutcome::Failed | CaptionItemOutcome::FailedWritten
+                    ))
+                );
+                assert_item(&commands, "C:/images/b.png");
+                if stopping {
+                    assert!(matches!(
+                        commands.try_recv(),
+                        Ok(CaptionWorkerCommand::Finish)
+                    ));
+                }
+                assert!(matches!(
+                    commands.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+                let job = app.caption_job.as_ref().unwrap();
+                assert_eq!(job.in_flight.len(), 1);
+                assert_eq!(job.current_path(), Some(Path::new("C:/images/b.png")));
+                assert_eq!(job.progress.done, 1);
+            }
         }
     }
 
     #[test]
     fn caption_job_additions_before_and_after_result_keep_fifo_without_duplicates() {
         let (mut job, commands, _) = job();
+        assert!(job.append(vec![PathBuf::from("C:/images/a.png")].into()));
+        job.advance().unwrap();
+        assert_item(&commands, "C:/images/a.png");
         assert!(
             job.append(
                 vec![
-                    PathBuf::from("C:/images/a.png"),
-                    PathBuf::from("C:/images/b.png")
+                    "C:/images/b.png".into(),
+                    "c:/images/B.png".into(),
+                    "C:/images/c.png".into()
                 ]
                 .into()
             )
         );
-        job.advance().unwrap();
-        assert_item(&commands, "C:/images/a.png");
-        assert!(job.append(vec!["c:/images/B.png".into(), "C:/images/c.png".into()].into()));
         job.item_done(CaptionItemOutcome::Created, &mut Default::default())
             .unwrap();
         assert_item(&commands, "C:/images/b.png");
@@ -933,21 +1274,22 @@ mod tests {
         job.append(vec!["a.png".into(), "queued.png".into()].into());
         job.advance().unwrap();
         assert_item(&commands, "a.png");
+        assert_item(&commands, "queued.png");
         job.stop();
         assert!(job.cancel.load(Ordering::Acquire));
         assert_eq!(job.state, JobState::Stopping);
-        assert!(job.current.is_some());
+        assert_eq!(job.in_flight.len(), 2);
         assert!(job.queue.is_empty());
         assert!(!job.append(vec!["after-cancel.png".into()].into()));
         assert!(matches!(
             commands.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
+            Ok(CaptionWorkerCommand::Finish)
         ));
         job.item_done(CaptionItemOutcome::Cancelled, &mut Default::default())
             .unwrap();
         assert!(matches!(
             commands.try_recv(),
-            Ok(CaptionWorkerCommand::Finish)
+            Err(mpsc::TryRecvError::Empty)
         ));
         assert_eq!(job.progress.created, 0);
     }
@@ -1189,18 +1531,18 @@ mod tests {
         assert_eq!(job.queue.len(), 1);
         assert_eq!(job.progress.total, 2);
         job.stop();
-        assert!(job.current.is_some());
+        assert_eq!(job.in_flight.len(), 1);
         assert!(job.queue.is_empty());
         assert!(!job.append(vec!["late.png".into()].into()));
         assert!(matches!(
             commands.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
+            Ok(CaptionWorkerCommand::Finish)
         ));
         job.item_done(CaptionItemOutcome::Cancelled, &mut Default::default())
             .unwrap();
         assert!(matches!(
             commands.try_recv(),
-            Ok(CaptionWorkerCommand::Finish)
+            Err(mpsc::TryRecvError::Empty)
         ));
     }
 
@@ -1282,7 +1624,7 @@ mod tests {
 
     #[test]
     fn caption_job_progress_close_and_escape_leave_job_running() {
-        for close in ["Close window", "Escape"] {
+        for close in ["Close window", "閉じる", "Escape"] {
             let mut app = crate::app::setup_app_for_test();
             let (mut job, _commands, _events) = job();
             job.append(vec!["a.png".into()].into());
@@ -1309,7 +1651,7 @@ mod tests {
             assert!(!harness.state().show_caption_progress, "{close}");
             let job = harness.state().caption_job.as_ref().unwrap();
             assert_eq!(job.state, JobState::Running, "{close}");
-            assert!(job.current.is_some(), "{close}");
+            assert_eq!(job.in_flight.len(), 1, "{close}");
             assert!(!cancel.load(Ordering::Acquire), "{close}");
         }
     }
@@ -1408,6 +1750,12 @@ mod tests {
             assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(cancel.rect()));
             let close = harness.get_by_label("Close window");
             assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(close.rect()));
+            let close_button =
+                harness.get_by_role_and_label(egui::accesskit::Role::Button, "閉じる");
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, size)
+                    .contains_rect(close_button.rect())
+            );
             cancel.click();
             harness.run_steps(2);
             assert!(*harness.state());
@@ -1441,5 +1789,52 @@ mod tests {
             });
         harness.run_steps(4);
         harness.snapshot("caption_job_progress");
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+
+    #[test]
+    fn caption_progress_snapshots_with_background_notice_and_eta() {
+        let mut snapshots = egui_kittest::SnapshotResults::default();
+        for dark in [false, true] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 420.0))
+                .build_ui(move |ui| {
+                    crate::os_theme::apply_resolved(
+                        ui.ctx(),
+                        if dark {
+                            crate::os_theme::ResolvedTheme::Dark
+                        } else {
+                            crate::os_theme::ResolvedTheme::Light
+                        },
+                    );
+                    draw_caption_progress_with_elapsed(
+                        ui.ctx(),
+                        &CaptionProgress {
+                            total: 220000,
+                            done: 20,
+                            created: 18,
+                            already_created: 2,
+                            ..Default::default()
+                        },
+                        Some(Path::new("表紙の画像.png")),
+                        JobState::Running,
+                        &mut true,
+                        std::time::Duration::from_secs(30),
+                    );
+                });
+            harness.run_steps(4);
+            harness.snapshot(if dark {
+                "caption_progress_background_dark"
+            } else {
+                "caption_progress_background_light"
+            });
+            snapshots.extend(harness.take_snapshot_results());
+        }
+        snapshots.unwrap();
     }
 }

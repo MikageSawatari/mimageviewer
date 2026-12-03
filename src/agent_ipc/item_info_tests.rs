@@ -1,8 +1,182 @@
 use super::*;
 use std::io::Write;
 
+#[test]
+fn description_budget_shrinks_generation_sidecar_post_media_then_caption() {
+    let f = super::super::tests::Fixture::new();
+    let mut output = read(
+        &ItemRef {
+            path: f._dir.path().to_string_lossy().into_owned(),
+            subresource: None,
+        },
+        permission(false),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let long = || TextValue {
+        text: format!("\"\\{}", "字".repeat(3_997)),
+        truncated: false,
+    };
+    output.generation = InfoField::Present(GenerationInfo {
+        prompt: Some(long()),
+        ..Default::default()
+    });
+    output.sidecar = SidecarField::Present(SidecarInfo {
+        file: "a.txt".into(),
+        text: Some(long()),
+        ..Default::default()
+    });
+    output.post = PostField::Present(PostInfo {
+        text: Some(long()),
+        ..Default::default()
+    });
+    output.media = InfoField::Present(MediaTagsInfo {
+        description: Some(long()),
+        ..Default::default()
+    });
+    output.ai_caption = CaptionField::Present(AiCaptionInfo {
+        caption: long(),
+        visible_text: text(""),
+        keywords: Vec::new(),
+        model: "fixture".into(),
+        created_at: 0,
+        stale: None,
+    });
+    let caption = output.ai_caption.clone();
+    trim_descriptions(&mut output).unwrap();
+    assert!(mcp_content_chars(&output).unwrap() <= MAX_ITEM_CHARS);
+    let InfoField::Present(generation) = output.generation else {
+        panic!()
+    };
+    let SidecarField::Present(sidecar) = output.sidecar else {
+        panic!()
+    };
+    let PostField::Present(post) = output.post else {
+        panic!()
+    };
+    let InfoField::Present(media) = output.media else {
+        panic!()
+    };
+    for value in [generation.prompt, sidecar.text, post.text] {
+        let value = value.unwrap();
+        assert!(value.text.is_empty());
+        assert!(value.truncated);
+    }
+    assert!(media.description.unwrap().truncated);
+    // At this point the higher-priority caption fits without being changed.
+    assert_eq!(output.ai_caption, caption);
+}
+
+#[test]
+fn v9_item_budget_and_page_membership_ignore_additive_metadata_columns() {
+    let f = super::super::tests::Fixture::new();
+    let mut output = read(
+        &ItemRef {
+            path: f._dir.path().to_string_lossy().into_owned(),
+            subresource: None,
+        },
+        permission(false),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    output.generation = InfoField::Present(GenerationInfo {
+        prompt: Some(text("")),
+        ..Default::default()
+    });
+    let base = content_chars_for_adapter(&output, 9).unwrap();
+    let InfoField::Present(generation) = &mut output.generation else {
+        panic!()
+    };
+    generation.prompt = Some(text("a".repeat((MAX_ITEM_CHARS - base) / 2)));
+    assert!(content_chars_for_adapter(&output, 9).unwrap() <= MAX_ITEM_CHARS);
+    assert!(mcp_content_chars(&output).unwrap() > MAX_ITEM_CHARS);
+    let expected = output.generation.clone();
+    // Even huge columns unknown to v9 cannot shorten a field it understands.
+    output.media = InfoField::Present(MediaTagsInfo {
+        chapters: vec!["章".repeat(200); 30],
+        chapter_count: 30,
+        ..Default::default()
+    });
+    output.sidecar = SidecarField::Present(SidecarInfo {
+        file: "a.json".into(),
+        entries: (0..100)
+            .map(|_| SidecarEntry {
+                key: "k".repeat(200),
+                value: text("v"),
+            })
+            .collect(),
+        ..Default::default()
+    });
+    trim_descriptions_for_adapter(&mut output, 9).unwrap();
+    assert_eq!(output.generation, expected);
+    let rows = vec![output; 4];
+    let (page, _, truncated) = super::super::bounded_rows_for_adapter(
+        rows,
+        0,
+        false,
+        "get_item_info",
+        serde_json::json!(["legacy-budget"]),
+        "items",
+        0,
+        9,
+    )
+    .unwrap();
+    assert_eq!(page.len(), 3);
+    assert!(page.iter().all(|row| matches!(row, PageRow::Value(_))));
+    assert!(truncated);
+    assert!(
+        content_chars_for_adapter(
+            &serde_json::json!({"items":page,"cursor":null,"truncated":true}),
+            9
+        )
+        .unwrap()
+            <= MAX_PAGE_CHARS
+    );
+}
+
+#[test]
+fn v9_handler_skips_sidecar_reads_and_preserves_existing_image_row() {
+    let f = super::super::tests::Fixture::new();
+    let path = f._dir.path().join("legacy.png");
+    std::fs::write(&path, png(&[])).unwrap();
+    let content = (0..100)
+        .map(|index| {
+            (
+                format!("{}{index}", "k".repeat(200)),
+                serde_json::json!("value"),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    std::fs::write(
+        path.with_extension("png.json"),
+        serde_json::to_vec(&content).unwrap(),
+    )
+    .unwrap();
+    let snapshot = PermissionSnapshot {
+        sidecars: true,
+        ..permission(false)
+    };
+    let ctx = super::super::ReadContext::for_adapter(
+        &f.handlers,
+        (snapshot, 0),
+        std::sync::Arc::new(AtomicBool::new(false)),
+        9,
+    );
+    let page = f
+        .handlers
+        .item_info(vec![item(&path, None)], None, None, &ctx)
+        .unwrap();
+    let PageRow::Value(row) = &page.items[0] else {
+        panic!("new metadata cannot hide an old image row")
+    };
+    assert_eq!(row.sidecar, SidecarField::NotApplicable);
+    assert_eq!(row.post, PostField::NotApplicable);
+    assert_eq!(row.media, InfoField::NotApplicable);
+}
+
 fn permission(gps: bool) -> PermissionSnapshot {
     PermissionSnapshot {
+        sidecars: false,
         auto_tags: false,
         current_view: false,
         settings: false,
@@ -1921,6 +2095,9 @@ fn pdf_page_rating_and_container_tags_match_ui_without_starting_pdf_worker() {
     fixture.handlers.readers.install_book_composition(service);
     let before = std::fs::read(crate::rating_db::RatingDb::db_path()).unwrap();
     let mut output = ItemInfo {
+        media: InfoField::NotApplicable,
+        post: PostField::NotApplicable,
+        sidecar: SidecarField::NotApplicable,
         auto_tags: AutoTagsField::None,
         item: item(&path, Some("page_2")),
         name: "Page 3".into(),

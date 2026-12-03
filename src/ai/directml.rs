@@ -690,7 +690,10 @@ mod tests {
             record_created_session(&result, true, target, &route);
             assert_eq!(read_route(&route), expected);
             if target == Target::Selected(2) {
-                sessions.insert(a, target);
+                // Ordinary upscale models are grouped (§1.952): create through
+                // the leased path, then return the request lease.
+                sessions.acquire_with(a, || Ok::<_, &str>(target)).unwrap();
+                sessions.release(a);
             }
             sessions.insert(b, target);
             sessions
@@ -698,6 +701,7 @@ mod tests {
                     panic!("cached session recreated")
                 })
                 .unwrap();
+            sessions.release(a);
             assert_eq!(sessions.get_mut(&a).copied(), Some(Target::Selected(2)));
             assert_eq!(read_route(&route), expected);
         }

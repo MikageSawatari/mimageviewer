@@ -7,6 +7,15 @@
 一覧の右クリックにも作成と範囲の消去を置く。範囲の消去は確認後の主ボタンクリックだけで確定し、
 Enter では消さない。進捗窓の Escape は窓を閉じるだけで、処理の中止は「中止」で行う。
 
+§1.978: 「AI でタグを付ける」の直後に、メニューだけの操作
+`MenuCommandId::ToolsShowAutoTagProgress`（「AI のタグ付けの作成状況」）を置く。
+`action: None` のまま KeyAction・既定キーを追加せず、メニューの表示・非表示・順序編集の対象にする。
+`Running` / `Stopping` のときだけ有効で、窓だけを開き直す。
+AI のタグ付け・AI 説明文で共有するフォルダの集計・確認モーダルは Escape でキャンセルし、
+Enter では開始しない。固定のダイアログ内操作なので KeyAction 対象外。
+両方の進捗窓の「閉じる」・×・Escape は表示だけを閉じる。
+詳細は [フォルダ対象の設計](auto-tag-folder-978-plan.md) §3〜§5。
+
 ## 色覚シミュレーション（§1.931）
 
 `ViewCvdSimToggle` は既定 Ctrl+Alt+V で、最後に選んだ型の表示を ON/OFF する。

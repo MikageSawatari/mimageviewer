@@ -3058,7 +3058,7 @@ impl App {
         }
         // Ctrl+G 中は current_folder_rating() が 0 を返す規約なので、
         // 旧フォルダの★が残っているとアドレスバーにちらつく。
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // 防御的: 前回 Ctrl+G セッションの cancel が残っていれば落とす
         // (close_global_search で必ずクリアされる想定だが念のため)。
         if let Some(old) = self.search_video_thread_cancel.take() {
@@ -3130,7 +3130,7 @@ impl App {
         self.global_search.last_change_at = None;
         self.global_search.has_focus = false;
         // Ctrl+G 中に 0 で埋めたキャッシュを破棄して、復帰先フォルダの実値を再計算させる。
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // Codex round-9 Should-fix #2: drill state / all_hits / done フラグも明示クリア。
         // 旧実装は containers だけクリアしていたため、DrilledInto のまま閉じて再度 Ctrl+G を
         // 開くと、検索前なのに戻るボタンや古い drill-down UI が残る可能性があった。

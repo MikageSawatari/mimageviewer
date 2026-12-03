@@ -4,10 +4,21 @@
 既存の「フォルダサムネイル」見出し・「代表画像の選択基準」・「表示する枚数」を一緒に描き、見出しの重複を検査できる範囲にする。単体 fixture も実画面と同じ `pref_panel_scroll_style()` と常設スクロールバーで本文の右側を確保する。
 既存の `ui_dialogs::preferences::tests::preferences_folder_edit_restore_snapshot` の
 `preferences_folder_edit_restore.png` も、フォルダの頁へ設定を追加するため更新対象。
-PNG の生成・目視・通常比較は未実施で、実装担当は画像を変更していない。
-共有 runner で生成後、明暗・狭幅の選択肢、説明の折り返し、本文の到達性を目視する。
+2026-12-04 に設計担当が共有 runner で 3 枚を生成・目視し、更新指定なしの比較を通した。
+目視では明暗・狭幅の選択肢、説明の折り返し、本文の到達性、見出しが 1 つであることを確かめた。
 編集・Cancel・OK・保存・一覧再読込・新しい要求キーは、製品の環境設定と factory を通る
 `folder_thumb_layout_preferences_edit_cancel_ok_reload_and_request` で別に検査する。
+
+§1.957 は AI 連携の許可欄に画像の横の JSON・TXT の独立チェックと補足を加え、見せる情報に動画・音声の埋め込み情報と投稿情報を追加する。
+更新対象は既存の `agent_integration_window_{disabled,read,open,organize,records}_{light,dark}` 10枚。
+2026-12-04 に設計担当が共有 runner で 10 枚を生成し、目視と更新指定なしの比較 (10/10 PASS) を済ませた。
+共通 renderer のマニュアル図 `fig-ai-tag-agent.webp` も再生成して目視した。
+
+§1.978 はフォルダ確認の `auto_tag_folder_confirmation_{light,dark}` /
+`caption_folder_confirmation_{light,dark}` と、進捗窓の `auto_tag_progress_background_{light,dark}` /
+`caption_progress_background_{light,dark}` の計8面を追加する。既存 `caption_job_progress` も更新対象。
+PNG の生成・目視・通常比較の状況は正本 §10 に記録する。
+設計担当runnerへ、対象テストの完全名・選択filter・未実施項目を [正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) で引き継ぐ。
 
 §1.951 段2は共通のモデル目安の行を追加するため、既存の
 `mangajanai_download_small_light` / `mangajanai_preferences_dark` /

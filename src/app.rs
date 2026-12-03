@@ -663,6 +663,7 @@ pub(crate) use facet_navigation::{FacetNavigationState, FacetRoute, FacetScope};
 pub(crate) mod book_cover;
 pub(crate) mod book_materialization;
 pub(crate) mod book_preferred_rating;
+pub(crate) mod container_rating;
 use book_preferred_rating::{ContainerRatingTarget, ContainerRatingToast};
 #[cfg(test)]
 mod book_preferred_rating_tests;
@@ -795,6 +796,8 @@ mod startup_ops;
 pub(crate) use external_open::{
     ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenIntent, ViewerOpenRequest,
 };
+#[cfg(windows)]
+pub(crate) mod folder_targets;
 pub(crate) mod operation_script_grid;
 #[cfg(test)]
 mod operation_script_grid_admission_tests;
@@ -18553,11 +18556,8 @@ pub struct App {
     /// modal import中だけ保持する、path keyから現在context cache indexへの逆引き。
     /// import開始前に1回構築し、streaming refresh batchごとの全items走査を避ける。
     metadata_import_refresh_index: Option<MetadataImportRefreshState>,
-    /// `current_folder` (コンテナ) 自身のレーティングキャッシュ。アドレスバー描画で
-    /// 毎フレーム参照されるので SQLite を叩かない。`None` は未計算を意味する。
-    /// `load_folder` / `set_current_folder_rating` / `set_rating` (コンテナ変更時) で
-    /// `None` に戻して無効化する。
-    pub(crate) current_folder_rating_cache: Option<u8>,
+    /// 入れ物のキー・確定値・非同期読み取りの受信口を context ごとに所有する。
+    pub(crate) container_rating_state: container_rating::ContainerRatingState,
     /// ファイルメニュー / 場所▼ の ★別件数。描画フレームごとの SQLite 集計を避け、
     /// レーティング DB を変更した経路で無効化する。
     pub(crate) rating_counts_cache: Option<[usize; 6]>,
@@ -19831,6 +19831,8 @@ pub struct App {
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     #[cfg(windows)]
+    pub(crate) folder_target_request: Option<Box<folder_targets::FolderTargetRequest>>,
+    #[cfg(windows)]
     pub(crate) caption_job: Option<crate::ui_dialogs::caption_job::CaptionJob>,
     #[cfg(windows)]
     pub(crate) auto_tag: Option<Box<crate::auto_tag_job::AutoTagActivity>>,
@@ -20686,11 +20688,14 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.container_rating_state = Default::default();
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();
         #[cfg(windows)]
         self.stop_auto_tag_job_for_exit();
+        #[cfg(windows)]
+        self.cancel_folder_targets();
         self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();
@@ -22225,7 +22230,7 @@ impl App {
             #[cfg(test)]
             rating_publication_count: 0,
             metadata_import_refresh_index: None,
-            current_folder_rating_cache: None,
+            container_rating_state: Default::default(),
             rating_counts_cache: None,
             folder_rating_counts: std::collections::HashMap::new(),
             folder_rating_counts_loaded: false,
@@ -22695,6 +22700,8 @@ impl App {
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
+            #[cfg(windows)]
+            folder_target_request: None,
             #[cfg(windows)]
             caption_job: None,
             #[cfg(windows)]
@@ -24949,6 +24956,10 @@ impl App {
         #[cfg(windows)]
         if self.transcript_delete_dialog_visible() || self.asr_setup.modal_open() {
             return Some("transcript_modal");
+        }
+        #[cfg(windows)]
+        if self.folder_target_request.is_some() {
+            return Some("folder_targets");
         }
         #[cfg(windows)]
         if self.caption_delete_dialog_visible() {
@@ -30875,7 +30886,7 @@ impl App {
         self.current_folder_last_mtime = None;
         self.current_folder_signature = None;
         self.folder_observation = None;
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.archive_source_override = None;
         self.address.clear();
         self.settings.last_folder = Some(drive_list_last_folder_sentinel());
@@ -42486,7 +42497,7 @@ impl App {
             .map(Path::to_path_buf)
             .or(self.archive_source_override.take());
         self.current_folder = Some(zip_path.clone());
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.current_folder_last_mtime = None;
         self.current_folder_signature = None;
         self.folder_observation = None;
@@ -43588,7 +43599,7 @@ impl App {
         }
         // ZIP 内の階層ごとに Shift+F のコンテナ★キーが変わるため、アドレスバー★の
         // メモ化値も階層切替ごとに捨てる。
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // 確保しておいた Loaded サムネを新 idx に転送 (invalidate の後 = thumb_pixels が
         // clear された後)。Loaded のままなら upload backlog に乗らず同一フレームで前回の
         // テクスチャが見え続けるのでちらつかない。
@@ -45719,6 +45730,10 @@ impl App {
     }
 
     pub(crate) fn document_open_modal_admission_blocked(&self) -> bool {
+        #[cfg(windows)]
+        if self.folder_target_request.is_some() {
+            return true;
+        }
         self.combine_dialog_modal()
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
@@ -46934,7 +46949,7 @@ impl App {
         let assign_t0 = std::time::Instant::now();
         self.display_epub_source = display_epub_source;
         self.current_folder = Some(source_path.clone());
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         if !detached_physical {
             self.reset_folder_rating_counts();
         }
@@ -52337,7 +52352,7 @@ impl App {
         let matches_key = removed_path_key_matcher(removed);
         self.rating_cache.clear();
         self.clear_rotation_cache_for_reload();
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.retain_tags_cache(|key| !matches_key(key));
         self.folder_pin_map.retain(|key, _| !matches_key(key));
         self.rating_view_rows.retain(|row| !matches_key(&row.key));
@@ -53303,7 +53318,10 @@ impl App {
             rating_cache_replaced || tags_cache_replaced || result.page_state.is_some();
         if let Some(ratings) = result.rating_cache.take() {
             self.rating_cache = ratings;
-            self.current_folder_rating_cache = result.current_rating;
+            self.container_rating_state = result.current_rating.take().map_or(
+                container_rating::ContainerRatingState::Empty,
+                |(key, stars)| container_rating::ContainerRatingState::Ready { key, stars },
+            );
             self.rating_session_write_seen_generation = self.rating_session_write_generation;
             if let Some(pending) = self.tag_prewarm_pending.take() {
                 pending.cancel();
@@ -54787,7 +54805,7 @@ impl App {
             self.rehydrate_page_edit_state_for_current_items(&folder);
         }
         self.rating_cache.clear();
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.clear_tags_cache();
     }
 
@@ -72987,6 +73005,7 @@ impl App {
                 // metadata / tag hydrate は表示 context ごとの cache と pending を持つ。
                 // active bundle を mount している間に回収し、main grid へ結果を混入させない。
                 app.poll_metadata_load();
+                app.poll_container_rating(ctx);
                 app.poll_tag_prewarm_results();
                 // 名前 facet の正規化結果も items と同じ bundle が所有する。active detached
                 // を mount したこの境界で pending を回収し、main の cache へ混入させない。
@@ -82486,16 +82505,21 @@ impl App {
             .collect::<Vec<_>>();
         let folder_update = self
             .current_container_rating_key_and_source()
-            .and_then(|(key, _)| self.rating_session_writes.get(&key).copied())
-            .filter(|write| write.generation > seen)
-            .map(|write| write.stars);
+            .and_then(|(key, _)| {
+                self.rating_session_writes
+                    .get(&key)
+                    .filter(|write| write.generation > seen)
+                    .map(|write| (key, write.stars))
+            });
 
         let mut changed = false;
         for (idx, stars) in item_updates {
             changed |= self.rating_cache.insert(idx, stars) != Some(stars);
         }
-        if let Some(stars) = folder_update {
-            changed |= self.current_folder_rating_cache.replace(stars) != Some(stars);
+        if let Some((key, stars)) = folder_update {
+            changed |= self.container_rating_state.ready_for(&key) != Some(stars);
+            self.container_rating_state =
+                container_rating::ContainerRatingState::Ready { key, stars };
         }
         changed
     }
@@ -83059,7 +83083,7 @@ impl App {
         let current = book_container_key_from_segs(root, nav.current());
         if !path_in_subtree_ci(&current, anchor) {
             self.restore_rating_filter_suppression();
-            self.current_folder_rating_cache = None;
+            self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         }
     }
 
@@ -83300,20 +83324,21 @@ impl App {
 
     /// 現在一覧表示中のコンテナ (フォルダ / ZIP / PDF / ネスト ZIP の本) の
     /// レーティングを取得する。
-    /// アドレスバー右端の★表示で毎フレーム呼ばれるため、`current_folder_rating_cache`
-    /// でメモ化して SQLite クエリと path 正規化コストを回避する。
+    /// アドレスバー右端の★表示で毎フレーム呼ばれるため、`container_rating_state`
+    /// の一致するキーを再利用し、SQLite クエリを回避する。
     /// 検索結果ビューなど、実在しない合成パスに対しては 0 を返す。
     /// Ctrl+G 検索中は `current_folder` が検索前のフォルダを指したままなので、
     /// 直前に開いていた実フォルダの★が表示されないように 0 を返す。
     pub(crate) fn current_folder_rating(&mut self) -> u8 {
-        if let Some(v) = self.current_folder_rating_cache {
+        let Some((key, _)) = self.current_container_rating_key_and_source() else {
+            return 0;
+        };
+        if let Some(v) = self.container_rating_state.ready_for(&key) {
             return v;
         }
-        let value = self
-            .current_container_rating_key_and_source()
-            .and_then(|(key, _)| self.rating_db.as_ref().map(|db| db.get(&key)))
-            .unwrap_or(0);
-        self.current_folder_rating_cache = Some(value);
+        let value = self.rating_db.as_ref().map(|db| db.get(&key)).unwrap_or(0);
+        self.container_rating_state =
+            container_rating::ContainerRatingState::Ready { key, stars: value };
         value
     }
 
@@ -83406,7 +83431,7 @@ impl App {
     /// Shared by Step and the writer so their cache/DB choice cannot diverge.
     fn container_rating_before(&self, key: &str) -> u8 {
         self.showing_container_rating_key(key)
-            .then_some(self.current_folder_rating_cache)
+            .then(|| self.container_rating_state.ready_for(key))
             .flatten()
             .or_else(|| self.rating_db.as_ref().map(|db| db.get(key)))
             .unwrap_or(0)
@@ -85474,7 +85499,7 @@ impl App {
                             self.settings.video_scale_filter,
                             self.settings.video_downscale_smoothing_percent,
                             self.settings.video_anime4k_budget,
-                            self.settings.fullscreen_image_margin_color,
+                            self.settings.fullscreen_video_margin_color,
                             self.native_chrome_snapshot(idx),
                             // 動画経路: 常に映像フレームを持つ。
                             false,
@@ -105385,7 +105410,7 @@ impl App {
         #[cfg(windows)]
         let native_text_contrast = self.settings.text_contrast;
         #[cfg(windows)]
-        let native_video_canvas_color = self.settings.fullscreen_image_margin_color;
+        let native_video_canvas_color = self.settings.fullscreen_video_margin_color;
         #[cfg(windows)]
         let native_display_color_transform = self.native_display_color_snapshot();
         #[cfg(windows)]
@@ -107975,6 +108000,8 @@ impl eframe::App for App {
         self.poll_tagger_setup(ctx);
         #[cfg(windows)]
         self.poll_auto_tag_job();
+        #[cfg(windows)]
+        self.poll_folder_targets();
         self.poll_auto_tag_display_state(ctx);
         #[cfg(windows)]
         self.poll_auto_tag_removal();
@@ -108057,6 +108084,8 @@ impl eframe::App for App {
         self.stop_caption_job_for_exit();
         #[cfg(windows)]
         self.stop_auto_tag_job_for_exit();
+        #[cfg(windows)]
+        self.cancel_folder_targets();
         self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();
@@ -110970,7 +110999,7 @@ fn native_video_presenter_config(
     scale_filter: crate::settings::VideoScaleFilter,
     downscale_smoothing_percent: u32,
     anime4k_budget: crate::video::anime4k_policy::VideoAnime4kBudgetPreset,
-    fullscreen_image_margin_color: [u8; 3],
+    video_margin_color: [u8; 3],
     // presenter が生まれた瞬間から使う上下バー固定状態。App の毎フレーム sync
     // (`sync_native_video_metadata`) より前に 1 枚目が出るため、ここで渡さないと
     // 固定なしの全域表示が一瞬見えてから縮む。
@@ -111026,7 +111055,7 @@ fn native_video_presenter_config(
         in_main_window,
         audio_only,
         video_canvas_color: native_video_canvas_color_for_item(
-            fullscreen_image_margin_color,
+            video_margin_color,
             audio_only,
             false,
         ),

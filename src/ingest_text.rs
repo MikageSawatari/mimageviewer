@@ -331,29 +331,10 @@ fn read_video_metadata_raw(path: &Path) -> Option<String> {
         ffmpeg::format::input_with_interrupt(path, move || std::time::Instant::now() >= deadline)
             .ok()?;
     let mut parts: Vec<String> = Vec::new();
-    push_metadata_value(&mut parts, &input, &["title", "TITLE"]);
-    push_metadata_value(&mut parts, &input, &["artist", "ARTIST", "author"]);
-    push_metadata_value(
-        &mut parts,
-        &input,
-        &[
-            "purl",
-            "PURL",
-            "url",
-            "URL",
-            "webpage_url",
-            "WEBPAGE_URL",
-            "source_url",
-            "SOURCE_URL",
-            "original_url",
-            "ORIGINAL_URL",
-        ],
-    );
-    push_metadata_value(
-        &mut parts,
-        &input,
-        &["description", "DESCRIPTION", "comment", "COMMENT"],
-    );
+    push_metadata_value(&mut parts, &input, crate::media_tags::TITLE_KEYS);
+    push_metadata_value(&mut parts, &input, crate::media_tags::ARTIST_KEYS);
+    push_metadata_value(&mut parts, &input, crate::media_tags::SEARCH_URL_KEYS);
+    push_metadata_value(&mut parts, &input, crate::media_tags::DESCRIPTION_KEYS);
 
     for chapter in input.chapters() {
         let md = chapter.metadata();
@@ -378,7 +359,14 @@ fn push_metadata_value(
     input: &ffmpeg_the_third::format::context::Input,
     keys: &[&str],
 ) {
-    let dict = input.metadata();
+    push_dictionary_value(out, &input.metadata(), keys);
+}
+
+fn push_dictionary_value(
+    out: &mut Vec<String>,
+    dict: &ffmpeg_the_third::DictionaryRef<'_>,
+    keys: &[&str],
+) {
     for k in keys {
         if let Some(v) = dict.get(k).filter(|s| !s.trim().is_empty()) {
             out.push(v.to_string());
@@ -617,6 +605,34 @@ fn build_per_source_for_file_legacy(path: &Path) -> PerSourceText {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_metadata_keys_preserve_search_text_and_comment_url_difference() {
+        let mut dictionary = ffmpeg_the_third::Dictionary::new();
+        dictionary.set("title", "  Title  ");
+        dictionary.set("artist", "Artist");
+        dictionary.set("comment", "https://example.com/original");
+        let mut out = Vec::new();
+        for keys in [
+            crate::media_tags::TITLE_KEYS,
+            crate::media_tags::ARTIST_KEYS,
+            crate::media_tags::SEARCH_URL_KEYS,
+            crate::media_tags::DESCRIPTION_KEYS,
+        ] {
+            super::push_dictionary_value(&mut out, &dictionary, keys);
+        }
+        assert_eq!(
+            out.join("\n"),
+            "  Title  \nArtist\nhttps://example.com/original"
+        );
+        dictionary.set("title", "  ");
+        let mut out = Vec::new();
+        super::push_dictionary_value(&mut out, &dictionary, crate::media_tags::TITLE_KEYS);
+        assert!(
+            out.is_empty(),
+            "search still rejects whitespace-only values"
+        );
+    }
+
     use super::*;
     use std::fs;
     use tempfile::TempDir;

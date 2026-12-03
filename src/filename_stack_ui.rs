@@ -2539,7 +2539,7 @@ impl crate::app::App {
             self.restore_subfolder_expansion_view_state_after_items_install();
         }
         self.invalidate_idx_state_and_queues();
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // The worker's exact page-key snapshot owns this new order, including real members of
         // a synthetic sub-folder expansion. Never hydrate by the synthetic folder prefix.
         self.install_prepared_page_edits(edits);

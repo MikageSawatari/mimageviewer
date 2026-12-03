@@ -7,7 +7,7 @@ fn request(value: Value) -> SoundChainRequest {
 
 #[test]
 fn sound_chain_v9_actions_round_trip_through_command_frames() {
-    assert_eq!(AGENT_PROTOCOL_VERSION, 9);
+    assert_eq!(AGENT_PROTOCOL_VERSION, 10);
     assert_eq!(MIN_ADAPTER_PROTOCOL_VERSION, 3);
     for arguments in [
         json!({"action":"lock"}),

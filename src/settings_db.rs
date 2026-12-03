@@ -1125,6 +1125,7 @@ impl SettingsDb {
                 level: settings.agent_level,
                 thumbnails: settings.agent_show_thumbnails,
                 gps: settings.agent_show_gps,
+                sidecars: settings.agent_show_sidecars,
                 ai_captions: settings.agent_show_ai_captions,
                 auto_tags: settings.agent_show_auto_tags,
                 transcripts: settings.agent_show_transcripts,
@@ -3456,6 +3457,7 @@ fn read_agent_permission(conn: &Connection) -> Result<PermissionSnapshot, Settin
         level: read_settings_kv_typed(conn, "agent_level", AgentLevel::default)?,
         thumbnails: read_settings_kv_typed(conn, "agent_show_thumbnails", || false)?,
         gps: read_settings_kv_typed(conn, "agent_show_gps", || false)?,
+        sidecars: read_settings_kv_typed(conn, "agent_show_sidecars", || false)?,
         ai_captions: read_settings_kv_typed(conn, "agent_show_ai_captions", || false)?,
         auto_tags: read_settings_kv_typed(conn, "agent_show_auto_tags", || false)?,
         transcripts: read_settings_kv_typed(conn, "agent_show_transcripts", || false)?,
@@ -4958,6 +4960,7 @@ mod tests {
                 level: AgentLevel::ReadAndOpen,
                 thumbnails: true,
                 gps: true,
+                sidecars: false,
                 ai_captions: true,
                 transcripts: true,
             }
@@ -4998,6 +5001,7 @@ mod tests {
                     level,
                     thumbnails,
                     gps,
+                    sidecars: false,
                     ai_captions,
                     transcripts,
                 }
@@ -5032,6 +5036,74 @@ mod tests {
         assert!(!missing.ai_captions);
         assert!(!missing.transcripts);
         assert!(!db.load_into_settings().unwrap().agent_show_transcripts);
+    }
+
+    #[test]
+    fn agent_sidecar_permission_defaults_off_roundtrips_and_advances_epoch() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!missing.agent_show_sidecars);
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let mut previous = db.load_agent_permission().unwrap();
+        assert!(!previous.0.sidecars);
+        for allowed in [true, false, true] {
+            settings.agent_show_sidecars = allowed;
+            db.save_full(&settings).unwrap();
+            let current = db.load_agent_permission().unwrap();
+            assert_eq!(current.0.sidecars, allowed);
+            assert_ne!(current.1, previous.1);
+            assert_eq!(
+                db.load_into_settings().unwrap().agent_show_sidecars,
+                allowed
+            );
+            db.save_full(&settings).unwrap();
+            assert_eq!(db.load_agent_permission().unwrap(), current);
+            previous = current;
+        }
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
+        assert!(db.load_agent_permission().unwrap().0.sidecars);
+        assert!(db.load_into_settings().unwrap().agent_show_sidecars);
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'agent_show_sidecars'",
+                [],
+            )
+            .unwrap();
+        assert!(!db.load_agent_permission().unwrap().0.sidecars);
+        assert!(!db.load_into_settings().unwrap().agent_show_sidecars);
+    }
+
+    #[test]
+    fn failed_sidecar_permission_commit_preserves_snapshot_and_epoch() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let admitted = db.load_agent_permission().unwrap();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER reject_agent_sidecars BEFORE INSERT ON settings_kv
+             WHEN NEW.key = 'agent_show_sidecars' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+            )
+            .unwrap();
+        settings.agent_show_sidecars = true;
+        assert!(db.save_full(&settings).is_err());
+        assert_eq!(db.load_agent_permission().unwrap(), admitted);
+        assert!(!db.load_into_settings().unwrap().agent_show_sidecars);
     }
 
     #[test]
@@ -7569,6 +7641,61 @@ mod tests {
         assert_eq!(
             second.conceal_preset,
             crate::conceal::ConcealPreset::from_settings(&settings)
+        );
+    }
+
+    #[test]
+    fn label_margin_settings_db_roundtrip_and_legacy_color_stays_independent() {
+        use crate::settings::FullscreenSeekPageLabelPosition as Position;
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        settings.fullscreen_image_margin_color = [17, 34, 51];
+        settings.fullscreen_video_margin_color = [90, 80, 70];
+        for &position in Position::all() {
+            settings.fullscreen_seek_page_label_position = position;
+            db.save_full(&settings).unwrap();
+            let loaded = db.load_into_settings().unwrap();
+            assert_eq!(loaded.fullscreen_seek_page_label_position, position);
+            assert_eq!(loaded.fullscreen_image_margin_color, [17, 34, 51]);
+            assert_eq!(loaded.fullscreen_video_margin_color, [90, 80, 70]);
+        }
+        db.inner.lock().unwrap().conn.execute(
+            "DELETE FROM settings_kv WHERE key IN ('fullscreen_video_margin_color', 'fullscreen_seek_page_label_position')",
+            [],
+        ).unwrap();
+        let mut migrated = db.load_into_settings().unwrap();
+        assert_eq!(migrated.fullscreen_video_margin_color, [17, 34, 51]);
+        assert_eq!(
+            migrated.fullscreen_seek_page_label_position,
+            Position::FollowBar
+        );
+        migrated.fullscreen_image_margin_color = [200, 150, 100];
+        db.save_full(&migrated).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.fullscreen_image_margin_color, [200, 150, 100]);
+        assert_eq!(loaded.fullscreen_video_margin_color, [17, 34, 51]);
+
+        // Even a migrated black must be saved explicitly, rather than derived again later.
+        db.inner.lock().unwrap().conn.execute(
+            "DELETE FROM settings_kv WHERE key IN ('fullscreen_image_margin_color', 'fullscreen_video_margin_color')",
+            [],
+        ).unwrap();
+        let missing = db.load_into_settings().unwrap();
+        assert_eq!(missing.fullscreen_image_margin_color, [0; 3]);
+        assert_eq!(missing.fullscreen_video_margin_color, [0; 3]);
+        db.inner.lock().unwrap().conn.execute(
+            "INSERT INTO settings_kv(key, value) VALUES ('fullscreen_image_margin_color', '[0,0,0]')",
+            [],
+        ).unwrap();
+        let mut migrated_black = db.load_into_settings().unwrap();
+        assert_eq!(migrated_black.fullscreen_video_margin_color, [0; 3]);
+        migrated_black.fullscreen_image_margin_color = [255; 3];
+        db.save_full(&migrated_black).unwrap();
+        assert_eq!(
+            db.load_into_settings()
+                .unwrap()
+                .fullscreen_video_margin_color,
+            [0; 3]
         );
     }
 

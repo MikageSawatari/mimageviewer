@@ -20,14 +20,14 @@ fn shipped_hello_fixture_has_exact_adapter_bytes() {
     v3_wire::write_frame(&mut bytes, &hello()).unwrap();
     assert_eq!(bytes, include_bytes!("v3_wire/hello.frame"));
     assert_eq!(v3_wire::AGENT_PROTOCOL_VERSION, 3);
-    assert_eq!(current::AGENT_PROTOCOL_VERSION, 9);
+    assert_eq!(current::AGENT_PROTOCOL_VERSION, 10);
     assert_eq!(current::MIN_ADAPTER_PROTOCOL_VERSION, 3);
-    for version in [0, 2, 3, 4, 5, 6, 7, 8, 9, u32::MAX] {
+    for version in [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, u32::MAX] {
         assert_eq!(
             current::supports_adapter_version(version),
-            matches!(version, 3 | 4 | 5 | 6 | 7 | 8 | 9)
+            matches!(version, 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10)
         );
-        assert_eq!(current::check_version(version).is_ok(), version == 9);
+        assert_eq!(current::check_version(version).is_ok(), version == 10);
     }
 }
 
@@ -124,6 +124,7 @@ fn all_shipped_tool_response_families_decode_and_pass_old_structured_output_chec
         search_scope_truncated: false,
         app_version: "fixture".into(),
         permission: current::PermissionSnapshot {
+            sidecars: false,
             auto_tags: false,
             level: current::AgentLevel::Organize,
             thumbnails: true,
@@ -236,6 +237,7 @@ fn all_shipped_tool_response_families_decode_and_pass_old_structured_output_chec
     .into_iter()
     .map(|kind| {
         current::FolderItem {
+            media: None,
             path: "C:/fixture".into(),
             subresource: Some("page".into()),
             name: "fixture".into(),
@@ -506,6 +508,7 @@ fn shipped_folder_requests_default_to_nonrecursive_unfiltered_expansion() {
     assert!(matches!(
         decoded.command,
         current::Command::ListFolder {
+            media: false,
             recursive: false,
             max_depth: None,
             name_contains: None,

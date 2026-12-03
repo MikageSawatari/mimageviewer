@@ -1183,10 +1183,12 @@ ui_fullscreen.rs::render_fullscreen_viewport
     └─ update_prefetch_window(idx)     # フィルタ後の前後数枚を先読み / 範囲外を解放
 ```
 
-フルスクリーン余白色の正本は global な `Settings::fullscreen_image_margin_color` である。
+フルスクリーン余白色の正本は global な `Settings::fullscreen_image_margin_color` (画像) と
+`Settings::fullscreen_video_margin_color` (動画) である。旧画像キーだけの場合は Deserialize で動画へ同じ値を引き継ぎ、以後は独立して保存する。
 静止画キャンバスでは画像外の余白と seek strip のセル外空欄へ使い、通常画像、ZIP / PDF、
 単ページ、見開き、連結読み、比較、360 度パノラマ、画像分析で共有する。native 動画では DComp root
-最下層の canvas と、拡大・パン / display-resolved scaling の source 外画素へ同じ値を投影する。
+最下層の canvas と、拡大・パン / display-resolved scaling の source 外画素へ動画用の値を投影する。
+ページシークバー横のページ数は `fullscreen_seek_page_label_position` で実効バー方向への連動 / 右固定 / 左固定を選ぶ。入力の方向とサムネイル順は従来の正本を保つ。
 native 動画の seek strip は場面サムネイル / 波形の両表示とも全域で従来の暗色下地と配色を保ち、
 `NativeEguiOverlay` は canvas RGB の snapshot を持たない。動画画素、素材に含まれる黒帯、字幕、
 音声 / 動画の音声モード、HUD / 左右パネル、ナビゲータやルーペなど部品内部の黒も余白設定へ接続しない。
