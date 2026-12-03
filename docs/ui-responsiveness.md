@@ -13,9 +13,13 @@ UI へ同期 fallback・追加の join・待機を持ち込まない。I/O permi
 
 画面素材の写しは共有 `ColorMipCopier` のGPU blit/mip生成だけで、UIではreadback/poll(Wait)を行わない。
 写しの確保・encode・submitを含むCPU時間を `plane_view/color_copy` へ記録する。
+見開きも左右の素材を縮小せず個別に写し、`slot` と各写しの `bytes` を同じイベントへ記録する。
+全スロットの登録を確かめてから写す。登録待ちの間は両方の前素材の配置枠が一致する場合だけ再利用し、
+それ以外は見開き全体を2Dで描く。待機ループや合成用の追加passは設けない。
 キャプチャ・コピー・Ctrl+Eの既存workerが描画・readbackを行い、`plane_view/export_draw` / `readback` を記録する。
 perf extrasは有効時だけ作る。UIに新しいファイル読込・走査・CPUデコード・GPU待機は追加しない。
 通常のrenderer登録待ちは所有viewportの次pass要求だけで進める。snapshotが素材をArcで保持し、workerはlive Appを参照しない。
+見開きのsnapshotは左右のArcと組の不変bind groupを保持する。単ページは同じ写しを両bindingへ結ぶ。
 実行時間・VRAMの実測と実機の受入は未実施。
 
 ## 外部リンクと起動先・場所のフォルダ走査（§1.861・§1.853、実装・検証待ち）

@@ -127,10 +127,14 @@ r13は再生/ループ/全シーク9操作をイベント不可にし、共用�
 
 ## 魚眼ズームと写真の板の傾け (PlaneView)
 
-- `plane_view.rs`: レンズの設定型、ページ/slice anchor、純粋なホイール遷移、魚眼と遠近のCPU参照式、四元数の傾き、パン/レンズ/傾けの排他的なドラッグ所有型。
+- `plane_view.rs`: レンズの設定型、単ページ/slice・左右のページと役割を持つ表示単位anchor、純粋なホイール遷移、魚眼と遠近のCPU参照式、四元数の傾き、パン/レンズ/傾けの排他的なドラッグ所有型。
+- `plane_view/spread.rs`: 2D/魚眼/覆う計算共通の値だけの見開き配置、実際の背、支持範囲と固定のQ構成。単ページと見開きの覆う入力・描画時の素材記録はそれぞれenumで1つの所有者に集約する。
 - `app/plane_view.rs`: 共通の入口/継続照合、傾けの所有と最初の非ゼロ移動による入場、素材採用、描画snapshot、出力要求、表示所有者交代時のDepth/PlaneView退役。
 - `plane_view_wgpu.rs` / `plane_view_wgpu/export.rs`: 共通WGSL、format別pipeline、不変素材、callback別uniform、workerでのoffscreen描画とreadback。
 - `gpu_color_copy.rs`: DepthとPlaneView共用のblit/mip生成。context共通の可変素材slotは置かない。
+  見開きの左右の写しは縮小せず個別に保持し、組のbind groupはframe snapshotが所有する。
+  表示単位のidentity拡張で非表示中のApp/contextまで大きくしないよう、`FsExclusiveView::PlaneView`の既存payloadをBoxに置く。
+  contextの退避項目、detachedの述語・viewport・配送・終了経路は増やさない。
 
 状態は既存 `FsExclusiveView` のvariant。detachedの配送とviewportは拡張せず、既存ownerの中で完結する。
 キャプチャ/コピー/書き出しの既存workerへ不変snapshotを渡し、GPU待機をUIへ持ち込まない。

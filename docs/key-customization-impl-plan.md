@@ -7,6 +7,10 @@ KeyAction・既定キーは追加しない。表示・非表示・順序の編�
 AI のタグ付け・AI 説明文の進捗窓の Escape / × /「閉じる」は表示だけを閉じる。
 詳細は [§1.978 設計](auto-tag-folder-978-plan.md) §3〜§5。
 
+§1.944: 既存の `FsFisheyeIn/Out`・`FsPlaneTiltReset` と固定のホイール・ドラッグを見開きにも適用する。
+新しい操作・割り当ては追加しない。見開きの傾けの押下は現在の表示単位と一致する素材記録を必要とする。
+詳細は [見開き設計](spread-plane-view-944-plan.md) §4 と [キー仕様](keymap-spec.md) を参照。
+
 §1.917: `FsFisheyeIn` / `FsFisheyeOut` を FsImage / Press・既定なしで追加する。
 ini名、説明、ALL_ACTIONS、context / trigger / default、利用側と `docs/keymap.ini.default` を揃える。
 リング・マウスボタンの候補には追加しない。Ctrl+Shift+ホイールと魚眼中のShift+左ドラッグは

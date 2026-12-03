@@ -28,14 +28,16 @@ fn corners(r: Rect) -> [Pos2; 4] {
 fn anchor() -> PlaneViewAnchor {
     PlaneViewAnchor {
         fs_idx: 0,
-        item: crate::item_identity::ItemId::NONE,
+        unit: PlaneUnitIdentity::Single {
+            item: crate::item_identity::ItemId::NONE,
+            slice: crate::page_split::PageSlice::Full,
+        },
         items_generation: 1,
-        slice: crate::page_split::PageSlice::Full,
     }
 }
 
 pub(super) fn fixture(canvas: Rect, source: Vec2) -> PlaneCoverInput {
-    PlaneCoverInput {
+    PlaneCoverInput::Single(PlaneSingleCoverInput {
         transform: DisplayedImageTransformInput {
             page_idx: 0,
             viewport_rect: canvas,
@@ -62,7 +64,7 @@ pub(super) fn fixture(canvas: Rect, source: Vec2) -> PlaneCoverInput {
             ),
             material_kind: crate::gpu_lanczos::FullscreenPageMaterialKind::Complete,
         },
-    }
+    })
 }
 
 fn transition(

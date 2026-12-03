@@ -457,9 +457,11 @@ fn plane_tilt_wheel_keeps_zero_strength_for_tilt_or_owned_drag_without_changing_
     let cover = super::revision_tests::fixture(canvas, vec2(800., 450.));
     let anchor = PlaneViewAnchor {
         fs_idx: 0,
-        item: crate::item_identity::ItemId::NONE,
+        unit: PlaneUnitIdentity::Single {
+            item: crate::item_identity::ItemId::NONE,
+            slice: crate::page_split::PageSlice::Full,
+        },
         items_generation: 1,
-        slice: crate::page_split::PageSlice::Full,
     };
     let pose = PlaneViewPose {
         anchor,
@@ -541,7 +543,13 @@ fn plane_tilt_uniform_appends_three_columns_and_does_not_change_fill_or_output_m
         let (params, fill) = make(tilt);
         assert_eq!(fill, flat_fill);
         assert_eq!(params.values[2][0], flat.values[2][0]);
-        assert_eq!(params.values.len(), 16);
+        // Spread slots append ten vec4s after the released sixteen; existing indices stay fixed.
+        assert_eq!(params.values.len(), 26);
+        for i in [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+            assert_eq!(params.values[i], flat.values[i]);
+        }
+        assert_eq!(params.values[2][1], flat.values[2][1]);
+        assert_eq!(params.values[2][3], flat.values[2][3]);
         assert_eq!(flat.values[2][2], 1.);
         assert_eq!(params.values[2][2], 0.);
         for i in 0..3 {
@@ -550,12 +558,36 @@ fn plane_tilt_uniform_appends_three_columns_and_does_not_change_fill_or_output_m
                 [columns[i][0], columns[i][1], columns[i][2], 0.]
             );
         }
+        for (appended, original) in [
+            (16, 3),
+            (17, 4),
+            (18, 5),
+            (19, 6),
+            (20, 7),
+            (21, 9),
+            (22, 10),
+            (23, 12),
+        ] {
+            assert_eq!(params.values[appended], params.values[original]);
+            assert_eq!(params.values[appended], flat.values[appended]);
+        }
+        assert_eq!(params.values[24], [0.; 4]);
+        assert_eq!(params.values[25], [0.; 4]);
         let output = params.for_output([320, 180]);
-        for i in [0, 1, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15] {
+        for i in (0..params.values.len()).filter(|&i| i != 2 && i != 8) {
             assert_eq!(output.values[i], params.values[i]);
         }
         assert_eq!(output.values[2][0..3], params.values[2][0..3]);
         assert_eq!(output.values[2][3], 1.);
+        assert_eq!(
+            output.values[8],
+            [
+                canvas.min.x,
+                canvas.min.y,
+                canvas.width() / 320.,
+                canvas.height() / 180.
+            ]
+        );
     }
 }
 
@@ -565,9 +597,11 @@ fn plane_tilt_zero_strength_outward_segment_preserves_even_offscreen_pan_exactly
     let cover = super::revision_tests::fixture(canvas, vec2(800., 450.));
     let anchor = PlaneViewAnchor {
         fs_idx: 0,
-        item: crate::item_identity::ItemId::NONE,
+        unit: PlaneUnitIdentity::Single {
+            item: crate::item_identity::ItemId::NONE,
+            slice: crate::page_split::PageSlice::Full,
+        },
         items_generation: 1,
-        slice: crate::page_split::PageSlice::Full,
     };
     let pose = PlaneViewPose {
         anchor,

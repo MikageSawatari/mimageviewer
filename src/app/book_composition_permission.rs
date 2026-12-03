@@ -373,11 +373,13 @@ impl ViewerPresentationPermission {
             .values()
             .any(|state| matches!(state, OccurrencePermission::Checking { .. }))
     }
+    /// Unbound fork copies may retain receipts until their first binding.
+    fn binding_is_valid_for(&self, context: u64, generation: u64) -> bool {
+        self.binding
+            .is_none_or(|binding| binding == (context, generation))
+    }
     fn bind(&mut self, context: u64, generation: u64) {
-        if self
-            .binding
-            .is_some_and(|binding| binding != (context, generation))
-        {
+        if !self.binding_is_valid_for(context, generation) {
             self.source_lifetime = std::sync::Arc::new(());
             self.occurrences.clear();
             self.open = OpenPermission::Idle;
@@ -414,14 +416,22 @@ impl ViewerPresentationPermission {
     fn decision(&self, demand: &[PresentationOccurrence]) -> PresentationDecision {
         self.decision_with_missing(demand, |_| false)
     }
+    #[cfg(test)]
     fn decision_with_missing(
         &self,
         demand: &[PresentationOccurrence],
         missing_allowed: impl Fn(&PresentationOccurrence) -> bool,
     ) -> PresentationDecision {
+        Self::decision_from_occurrences(demand, missing_allowed, Some(&self.occurrences))
+    }
+    fn decision_from_occurrences(
+        demand: &[PresentationOccurrence],
+        missing_allowed: impl Fn(&PresentationOccurrence) -> bool,
+        occurrences: Option<&HashMap<PresentationOccurrence, OccurrencePermission>>,
+    ) -> PresentationDecision {
         let mut allowed = Vec::with_capacity(demand.len());
         for occurrence in demand {
-            match self.occurrences.get(occurrence) {
+            match occurrences.and_then(|states| states.get(occurrence)) {
                 Some(OccurrencePermission::Complete(
                     CandidatePermission::Allowed(_) | CandidatePermission::AbsentArchive(_),
                 )) => allowed.push(true),
@@ -700,6 +710,27 @@ impl App {
         })
     }
 
+    /// A read-only preview of retain.bind followed by target permission lookup.
+    /// Older bound receipts will be retired by the drawing owner, so they must not
+    /// affect a pre-draw identity. Unbound fork copies deliberately keep Allowed receipts.
+    pub(crate) fn current_book_presentation_target_allowed(
+        &self,
+        demand: &[PresentationOccurrence],
+    ) -> PresentationDecision {
+        let permission = self
+            .book_composition_permission
+            .binding_is_valid_for(
+                self.spread_shift_context_id().serial(),
+                self.items_generation,
+            )
+            .then_some(&self.book_composition_permission);
+        self.compute_book_presentation_decision_from(
+            demand,
+            |occurrence| self.presentation_permission_candidate(occurrence).is_none(),
+            permission,
+        )
+    }
+
     fn book_presentation_decision(
         &self,
         demand: &[PresentationOccurrence],
@@ -732,6 +763,19 @@ impl App {
         demand: &[PresentationOccurrence],
         missing_allowed: impl Fn(&PresentationOccurrence) -> bool,
     ) -> PresentationDecision {
+        self.compute_book_presentation_decision_from(
+            demand,
+            missing_allowed,
+            Some(&self.book_composition_permission),
+        )
+    }
+
+    fn compute_book_presentation_decision_from(
+        &self,
+        demand: &[PresentationOccurrence],
+        missing_allowed: impl Fn(&PresentationOccurrence) -> bool,
+        permission: Option<&ViewerPresentationPermission>,
+    ) -> PresentationDecision {
         if (self.book_composition.is_pending()
             || self.pairing_edit_availability()
                 == crate::spread_shift::PairingEditAvailability::Unreadable)
@@ -744,7 +788,7 @@ impl App {
                 .iter()
                 .map(|occurrence| {
                     !matches!(
-                        self.book_composition_permission.occurrences.get(occurrence),
+                        permission.and_then(|state| state.occurrences.get(occurrence)),
                         Some(OccurrencePermission::Complete(CandidatePermission::Hidden(
                             _
                         )))
@@ -757,8 +801,11 @@ impl App {
                 PresentationDecision::Hidden
             };
         }
-        self.book_composition_permission
-            .decision_with_missing(demand, missing_allowed)
+        ViewerPresentationPermission::decision_from_occurrences(
+            demand,
+            missing_allowed,
+            permission.map(|state| &state.occurrences),
+        )
     }
     pub(crate) fn book_presentation_current(
         &self,

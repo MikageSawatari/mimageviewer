@@ -8736,3 +8736,18 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   症状パッチではなく構造的な修正であることに合意した。実装レビュー (`843b2ec83`、ACCEPT) の言葉:
   「Detached claim: AGREE — registry 差分は private フィールドの型・名前と既存初期化・分解・swap の対応置換だけです。
   mount／swap・viewport／detached述語を変えず、誤ったページ同一性を所有境界で直す構造的修正です。」
+
+### 2026-12-04: 見開きを魚眼・傾けで扱う (§1.944)
+
+- 変更: 見開き (と白紙の相方を添えた単ページ) を魚眼・板の傾けで描く。設計の正本は `docs/spread-plane-view-944-plan.md`。
+  既存の所有者の内側だけを拡張した: `FsExclusiveView::PlaneView` の表示単位の identity (`PlaneUnitIdentity::{Single, Spread}`)、
+  `PlaneColorPhase` が持つ素材 (`PlaneMaterials::{Single, Spread}`、左右別の写しと組の bind group を snapshot が所有)、
+  `fullscreen_page_layout` の記録 (`PlaneCoverRecord::{Single, Spread}`)。表示単位は、描画と同じ「許可の投影を通した後の構成」から
+  副作用なしで解決する (`current_permitted_paged_composition`)。
+- detached の述語、viewport の生成・退役、入力の配送、終了の経路、context の mount / swap、viewer context の退避項目は変えない。
+  App に新しい bool / Option は足さない。`FsExclusiveView::PlaneView` の payload は App の大きさの上限のため Box にした (Depth と同じ形。
+  inactive の context を膨らませず、移譲・drop の経路は同じ)。
+- 合意: 実装担当 (GPT-6.1 Sol / high)、設計担当 ClaudeCode、独立実装レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話
+  `01a23cfe-ffd0-73f2-82e1-91f7b6f7eddd`) が、症状パッチではなく構造的な追加であることに合意した。設計段階の R1〜R5 でも同じ判断。
+  IR1 の言葉: 「既存の `FsExclusiveView`・`PlaneColorPhase`・`fullscreen_page_layout` 内の拡張であり、述語・viewport・入力配送・終了経路を
+  変更していません。Box化もinactive contextを膨らませず、既存の移譲・drop経路を維持しています。」 IR2 (ACCEPT WITH NITS) で同意を維持。

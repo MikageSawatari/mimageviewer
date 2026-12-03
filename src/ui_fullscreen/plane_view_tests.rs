@@ -7,10 +7,21 @@ mod gpu_tests {
     mod additional_coverage;
     mod revision2_input_tests;
     mod revision_input_tests;
+    mod spread_input_tests;
     mod tilt_input_tests;
     mod transition_and_click_tests;
     use super::*;
     use crate::app::depth_main_window_tests::RootDepthViewer;
+    fn single_cover(
+        record: &crate::displayed_image_transform::PlaneCoverRecord,
+    ) -> crate::displayed_image_transform::PlaneSingleCoverRecord {
+        match record {
+            crate::displayed_image_transform::PlaneCoverRecord::Single(single) => *single,
+            crate::displayed_image_transform::PlaneCoverRecord::Spread(_) => {
+                panic!("single fixture")
+            }
+        }
+    }
     fn viewer(app: &mut App) -> RootDepthViewer {
         let mut viewer = RootDepthViewer::new(app);
         viewer.ready(app);
@@ -876,7 +887,7 @@ mod gpu_tests {
             .fullscreen_page_layout
             .plane_cover
             .as_deref()
-            .copied()
+            .map(single_cover)
             .unwrap();
         assert_eq!(accepted.material, first_material.description);
         assert_eq!(accepted.input.source_size, first.transform.source_size);
@@ -1033,6 +1044,8 @@ mod gpu_tests {
                 context: crate::app::ViewerContextId::for_test(917_099),
                 anchor: frozen.anchor,
                 material: frozen.material.clone(),
+                second_material: frozen.second_material.clone(),
+                material_bind: frozen.material_bind.clone(),
                 params: frozen.params,
                 k_fill: frozen.k_fill,
             }));

@@ -170,7 +170,7 @@ pub(super) fn spread_clip_rect(
 
 /// Common fit/bbox stage, before optional interactive zoom. Each page retains
 /// its own size; physical snapping and the final inner-edge alignment follow.
-pub(super) fn spread_auto_layout(
+pub(crate) fn spread_auto_layout(
     sizes: [egui::Vec2; 2],
     content: [Option<egui::Rect>; 2],
     mode: FullscreenFitMode,
@@ -205,7 +205,7 @@ pub(super) fn spread_auto_layout(
 
 /// This is also the ordinary Pair page transform, after resource/fit provenance
 /// has been resolved by its existing owner. No cache reads or generation occur.
-pub(super) fn spread_page_transform(
+pub(crate) fn spread_page_transform(
     input: DisplayedImageTransformInput,
     layout_size: egui::Vec2,
     rect: egui::Rect,

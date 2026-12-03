@@ -46,11 +46,26 @@ native 動画の映像・背景・overlay は各 surface の最後で変換す�
 
 ## 魚眼と写真の板の傾けの表示レイヤー (PlaneView)
 
-正本: [魚眼と板の傾け設計](fisheye-plane-view-plan.md) §3〜§6・§16〜§19。単ページの静止画を対象とし、
+正本: [魚眼と板の傾け設計](fisheye-plane-view-plan.md) §3〜§6・§16〜§19、[見開きの設計](spread-plane-view-944-plan.md)。単ページと見開き2ページの静止画を対象とし、
 `FsExclusiveView::PlaneView` が context ごとの強さ・レンズ中心・素材・直近の描画 snapshot を所有する。
 2D の selector、zoom / pan / 回転 / trim / fit と `commit_fs_single_page_placement` を共用する。
 resampler の準備より前に採用を決め、元の TextureHandle から `gpu_color_copy` (Depth と共用) で mip を作る。
 PlaneView は拡大方式の resampler を通らず、最終の補正・AI・元画像ホールドの選択をそのまま描く。
+
+見開きは歪める前の画面座標 `q` に2スロットを置く。`resolve_spread_page_transforms` を通常/capturedの2D、魚眼、覆う計算で共有し、
+ページ間隔は `q` の平面で通常表示と同じ一定幅に保つ。配置の基準・素材・現在passの表示条件・Normal/Zの配置を値で分け、
+contain後の内側辺の幾何的な位置合わせは両経路、物理画素への丸めは `Texels` だけで行う。
+表示単位は `PlaneUnitIdentity::Single / Spread` として現在の許可済みの構成から作り、左右のidx・item・役割を照合する。
+`current_permitted_paged_composition` / `project_permitted_paged_composition` をanchor・入口・記録・cover input・描画で共有する。
+Checking/Hidden、またはNavigationが残らない投影は `Unavailable` として入場せず、前の魚眼を退役する。
+照会は需要のretain/poll/bindをせず、現在のcontext/items世代と一致するreceipt (未bindingのforkの写しを含む) だけを読む。
+需要の取得・保持とmode transitionは従来の描画ownerが行う。片側HiddenのSingleは実際に描くitemを照合し、navigationのidx所有者と分ける。
+描画の公開時の `PlaneCoverRecord::Spread` は素材側だけを記録し、回転・trim・fit・canvas・DPIは予測前の現在passから組み立て直す。
+
+見開きの `Q` は支持範囲の縦の共通範囲を使い、両素材が内側方向のsource外端まで届く場合にだけ背を含む `Joined` とする。
+それ以外は連続配置で支持面積の大きいページだけを使い、同面積では左とする。この組み立て方は倍率や画素の丸めで変えない。
+覆う最小倍率はページ部分と一定の背の幅の1次式から求める。基準点はcanvas全体で定義し、背の中では中心線からの画面上の距離を保つ。
+白紙付き単ページはSingleのまま、白紙の矩形をshaderへ渡す。白紙は覆う計算に含めず、ページを前に描く。
 
 魚眼の係数は `k = strength × k_fill`。`PlaneViewState` の `PlaneFillMode` が `Auto` のとき、`k_fill` はその pass に描く素材の paint 四角形と
 `coverage ∩ material_source` の交わりから作る有効四角形 `Q` により、canvas 全体で余白を出さない最大値を求める。
@@ -86,7 +101,10 @@ strengthだけを1ノッチ1/4ずつ下げ、0かつ傾き恒等かつ傾け所�
 予測前に確定した `PlaneCoverInput` を即時適用と描画後の遅延適用で共用する。
 最小の重なりの pan 制約は寄る遷移の最後に同じ入力で1回だけ適用し、layout による再クランプはしない。
 まだ描画記録のないページでは、その frame の魚眼操作の量を使わない。
-量子化との差への余裕は4物理画素。覆いを保証する範囲の候補は、表示の縦横比32以下・遷移後の連続配置の
+量子化との差への余裕は単ページ4物理画素、見開き8物理画素。見開きは位置合わせ後の外側辺の誤差も数え、
+幾何の丸めの上限7.52物理画素にf32用の0.48を残す。見開きの数値検証の候補範囲は表示の縦横比32以下・
+連続配置のpaint/support座標の絶対値2¹⁴物理画素以下で、境界の追加試験は共有runnerで未実施。
+単ページで覆いを保証する範囲の候補は、表示の縦横比32以下・遷移後の連続配置の
 座標の絶対値が2²¹物理画素以下であり、倍率の再計算と平均・trim・自由回転を通る実経路の総誤差の試験で確定する。
 範囲の外でも同じ覆う計算を使い、誤差に応じた余裕の再計算や追加の補正経路は設けない。
 `Auto` ではズーム上限や範囲の外で描画の `Q` が canvas を覆わなければ、`k_fill = 0` で魚眼の写像が恒等となる。
@@ -97,7 +115,9 @@ strengthだけを1ノッチ1/4ずつ下げ、0かつ傾き恒等かつ傾け所�
 魚眼の結果を `v₁` とし、canvasの半対角 `ρ_d` と対角画角50°から焦点距離 `f_p = ρ_d / tan(25°)` を求める。
 `d = (v₁.x, v₁.y, f_p)`、`P₀ = (0, 0, f_p)`、`n = Rot·ẑ` とし、
 `t = (n·P₀)/(n·d)`、`L = (Rotᵀ·(t·d − P₀)).xy`、`q = c + L` を既存の2D/source写像へ渡す。
-傾き恒等では従来の魚眼と同じ演算順を保ち、魚眼の係数0では純粋な遠近になる。
+傾き恒等の単ページ (白紙付きを含む) では従来の魚眼と同じ演算順を保ち、魚眼の係数0では純粋な遠近になる。
+等立体角の見開きと非恒等の傾けは半角式で評価し、傾き恒等の単ページは従来のasin→sin/cosを維持する。
+実数上は同じ写像でもf32では表示の種類間で境界の1画素の所属が分かれ得る契約とし、各式の有効領域に許容帯は足さない。
 負の `den = n·d` は裏側の有効な交点を含むため潰さない。平行判定と `t ≤ 0` は無効にし、
 除算前の有限な代用値と微分後のマスクで扱う。真横の姿勢ではcanvas全体が下地となり、裏側は反転した絵を描く。
 
@@ -113,12 +133,18 @@ Ctrl+Shift+左ドラッグの物理移動から `ω = ((π/2)/R)·(dy,−dx,0)` 
 `DisplayedImageGeometry::placement_frame` は sampler を contain / 丸めする前の枠で、旧来の SourceLayout もこれを返す。
 `fullscreen_page_layout` / last_drawn は実際に描いた変換を記録する。PDF の需要は止めず、指定倍率の需要用矩形は
 単ページ描画の戻り値 `FsSinglePageDraw` で現在素材の変換から並べて返す。
+見開きでは左右2件を描画の戻り値に並べ、実際の素材の変換を公開する `Spread` layoutとは分離する。
+片側でも素材なし・NativeOnly・holdover、または登録待ちで前素材の配置枠がどちらか一致しなければ、全体を2Dに戻してlast_drawnを消す。
 
-画面と書き出しは `PLANE_SHADER` 1本。group0 は不変素材、group1 は callback / 出力ごとの uniform、pipeline は target format ごと。
+画面と書き出しは `PLANE_SHADER` 1本。group0 は2枚のtextureとsamplerを組にしたsnapshot所有の不変bind group、group1 は callback / 出力ごとの uniform、pipeline は target format ごと。
+単ページは同じ写しを両bindingに結ぶ。追加uniformは従来の16個のvec4の後ろに置く。
+両スロットの逆写像と素材UVの微分を一様に計算し、選択した側で1回だけtextureSampleGradする。
+背の左端を境に左は半開区間、境界は右が所有する。市松の原点はスロットごとのpaint矩形の左上。
 傾きは回転行列を末尾の3つのvec4へ渡し、従来の13個のuniformのindexを維持する。CPU参照式は `plane_view::{camera_point,texture_point}`。
 2Dで描いたpassは last_drawn を消す。キャプチャ・画像コピー・Ctrl+E は一致する last_drawn の Arc だけを要求へ渡し、
 既存workerで `PlaneFrameRenderer` の描画・読み戻しを行う。出力座標と市松の座標はcanvas基準。
 傾きと裏側も最後のsnapshotのuniformで出力し、出力時に姿勢や魚眼の係数を計算し直さない。
+見開きは左右の素材と組のbind groupも同じsnapshotから使い、末尾に添えた表紙も出力する。
 寸法の上限は行padding込みbufferとtextureの両方を resolver で守り、Ctrl+Eの追加縮小は通さない。
 写しのVRAMは allocation lifetime のRAII会計で、終了後にcallback / 出力要求だけが持つ世代も重複なく数える。
 
