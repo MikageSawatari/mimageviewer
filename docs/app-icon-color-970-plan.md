@@ -1,6 +1,7 @@
 # §1.970 アプリのアイコンの色を選べるようにする — 設計
 
-- 状態: 設計 (2026-12-03、ブランチ `claude/app-icon-color-970`)。色は利用者の選択待ち。独立レビュー前。
+- 状態: 設計 第 2 版 (2026-12-03、ブランチ `claude/app-icon-color-970`)。第 1 版 (d1a8f7db6) への独立レビュー R1 の指摘を反映 (§12)。
+  色は利用者の選択待ち。再レビュー前。
 - 担当: 設計 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の GPT-6.1 Sol / xhigh。
 - 出どころの書き方: 「コード」= この repo のコードを読んだもの、「MS 文書」= Microsoft Learn の該当ページ、
   「未確認」= 実機で誰も見ていないもの。**エージェントは製品を起動していないので、実行時の見え方はすべて未確認**。
@@ -8,15 +9,13 @@
 ## 1. 目的と範囲
 
 アイコンの「mIV」の文字・影・角丸はそのままに、背景のグラデーションの 2 色だけを、7 色ほどから選べるようにする。
-既定は今のピンクのまま。
-
-対象:
+既定は今のピンクのまま。**選んだ色は次回の起動から使う** (§4.6 で理由)。
 
 | 場所 | 変える | 方法 (§4) |
 | --- | --- | --- |
-| mIV の窓 (メイン・全画面・F12 の別窓など、core の窓すべて) のタイトルバー・Alt+Tab・ピン留めしていないタスクバーのボタン | 変える | 窓ごとに `WM_SETICON` |
-| 通知領域 (トレイ) の常駐アイコン | 変える | tray-icon の `set_icon` |
-| 起動中の窓から「タスクバーにピン留めする」で作るピン | **ピン留めした時点の色**になる | 窓の `System.AppUserModel.Relaunch*` |
+| mIV の窓 (メイン・全画面・F12 の別窓など core の窓すべて) のタイトルバー・Alt+Tab・タスクバーのボタン | 変える | 起動時の色の絵を、今と同じ eframe の経路で窓に渡す |
+| 通知領域 (トレイ) の常駐アイコン | 変える | 起動時の色の絵を、今と同じ経路でトレイに渡す |
+| 起動中の窓から「タスクバーにピン留めする」で作るピン | **ピン留めした時点で動いている mIV の色**になる見込み | AppUserModelID と窓の `System.AppUserModel.Relaunch*` |
 | スタートメニュー・デスクトップのショートカット (インストーラが作るもの) | 変えない (§4.7) | — |
 | exe そのもののアイコン (エクスプローラーで見える) | 変えない | ビルド時に埋め込み、署名後に書き換えない |
 | 音響調整 (mIV Sound) の窓・ミュージックビデオのエディタ・mIV Remote の Web 画面 | 変えない | 別の実行体・別の画面。範囲外 |
@@ -29,12 +28,18 @@
   背景は左上 `#ff60c0` → 右下 `#d63384` の斜めグラデーション、角丸、白い「mIV」(Arial Bold、大きさの 40%)、
   48 px 以上だけ黒 alpha 70 の影。**今の `assets/icon.ico` の全フレームと `assets/icon.png` は、このスクリプトの出力と
   画素単位で一致する** (2026-12-03、ClaudeCode が比較)。したがって色違いは同じスクリプトの 2 色を変えるだけで作れる。
-- 窓のアイコン: `src/lib.rs` の `load_icon()` が `assets/icon.png` (256 px) を RGBA にして、メインの viewport の
-  `ViewportBuilder::with_icon` に渡す。**F12 の別窓・全画面の窓などほかの viewport はアイコンを指定していない**
-  (`ViewportBuilder::default()` の 13 か所)。
-- トレイ: `src/tray.rs` の `load_embedded_icon_rgba()` が同じ PNG を RGBA にして `TrayIconBuilder::with_icon` に渡す。
-  トレイは専用スレッドで動き、`TrayCommand` のチャネルで操作する (`set_tooltip` が先例)。
-- exe のアイコン: core は `build.rs`、launcher は `crates/launcher/build.rs` が winresource で `assets/icon.ico` を埋め込む。
+- 窓のアイコン (コード):
+  - `src/lib.rs` の `load_icon()` が `assets/icon.png` (256 px) を RGBA にし、メインの viewport の `with_icon` に渡す。
+    設定は `load_icon` より前に読まれ、`--settings-override` も適用済み (`src/lib.rs` の `Settings::load_with_meta` →
+    `settings_override::apply` → `load_icon`)。
+  - eframe は起動時に `AppTitleIconSetter` で、その絵を `GetActiveWindow()` の窓へ `WM_SETICON` (大小) する。
+    設定できるまで毎フレーム試し、一度設定したら終わる (`vendor/eframe/src/native/app_icon.rs`)。
+    アイコンを指定しないと egui の既定のアイコンになる (`vendor/eframe/src/native/epi_integration.rs`)。
+  - 子の viewport は、builder にアイコンが無ければ親の builder のアイコンを引き継ぐ
+    (`vendor/eframe/src/native/wgpu_integration.rs` の viewport 作成)。全画面・F12 の別窓などはこれでピンクになっている。
+- トレイ (コード): `src/tray_integration.rs` が `tray::load_embedded_icon_rgba()` (同じ PNG) を RGBA にしてトレイを作る。
+- exe のアイコン (コード): core は `build.rs`、launcher は `crates/launcher/build.rs` が winresource の `set_icon`
+  (ID 1) で `assets/icon.ico` を埋め込む。
 
 ### 2.2 配布形態と、窓を持つプロセス (コード)
 
@@ -47,7 +52,7 @@
 
 - launcher は core に `MIV_LAUNCHER_EXE_PATH` で自分の場所を渡す。`explorer_integration::app_executable_path()` が
   「launcher があればそれ、無ければ自分」を返す (SendTo の登録と同じ解決)。
-- 古い版の `runtime\<版>\` は、起動後に `src/runtime_cleanup.rs` が消す。
+- 古い版の `runtime\<版>\` は、起動後に `src/runtime_cleanup.rs` が条件付きで消す。
 
 **バックログの前提の訂正**: §1.970 には「Microsoft Store 版のスタート・ピン留めのアイコンはパッケージの定義で固定」と
 あるが、Store 版は MSIX ではなくインストーラ版と同じものなので、**Store 版もインストーラ版と同じに扱える**
@@ -56,28 +61,22 @@
 ### 2.3 ピン留めの仕組み (MS 文書)
 
 - `System.AppUserModel.RelaunchCommand`・`RelaunchDisplayNameResource`・`RelaunchIconResource` は、
-  **窓に明示の `System.AppUserModel.ID` (AppUserModelID) が設定されているときだけ使われる**。無ければ無視され、
+  **窓に明示の `System.AppUserModel.ID` (AppUserModelID) があるときだけ使われる**。無ければ無視され、
   窓は持ち主のプロセスの一部としてまとめられ、ピン留めされる。
-- `RelaunchCommand` と `RelaunchDisplayNameResource` は必ず組で設定する (片方だけだと両方使われない)。
-  `RelaunchIconResource` は任意 (無ければ RelaunchCommand の対象のアイコン)。
-- `RelaunchIconResource` の形式は `"<path>,-<resource id>"` (`-` が必須、`@` を付けない)、または `.ico` を
-  `"<path>,0"`。
-- 窓の property は、窓を閉じる前に `VT_EMPTY` を設定して外す (外さないと資源が返らない)。`SetValue` で即座に
-  反映され `Commit` は不要。
-- ピン留め後に property を変えたとき既存のピンが変わるか、ピンのアイコンのキャッシュについては文書に記述が無い
-  (§1.970 の「ピン留め後に色を変えてもピン留め済みのボタンは変わらない」は統括の理解。未確認)。
+- `RelaunchCommand` と `RelaunchDisplayNameResource` は必ず組で設定する。`RelaunchIconResource` は任意。
+- `RelaunchIconResource` の形式は `"<path>,-<resource id>"` (`-` が必須、`@` を付けない)。
+- 関連する property は **ID より先に**設定する (ID を設定したときにタスクバーが更新を受けるため。`System.AppUserModel.ID` のページ)。
+- 窓の property は、窓を閉じる前に `VT_EMPTY` を設定して外す。`SetValue` で即座に反映され `Commit` は不要。
+- 窓ごとの ID で、プロセスの ID が無いと、共通のファイルダイアログはその ID を推定できず、最近使ったファイルの登録を
+  アプリが自分で行う必要がある (appids のページ。R1 の指摘)。**プロセスの ID を設定すればこの問題は起きない**。
+- ピン留め後に property を変えたとき既存のピンが変わるか、ピンのアイコンのキャッシュについては文書に記述が無い (未確認)。
 
 ### 2.4 今のピン留めの不具合の疑い (コードからの推定、未確認)
 
-明示の AppUserModelID が無いので、起動中の mIV の窓を「タスクバーにピン留めする」と、Windows は窓の持ち主の
-exe、つまり `runtime\<版>\mimageviewer-core.exe` をピン留めすると考えられる (スタートメニューのショートカットは
-launcher を指していて対応しない)。すると:
-
-- 更新で `runtime\<旧版>\` が消えると、そのピンは壊れる (起動できない、またはアイコンが消える) 見込み。
-- ピンから起動すると launcher を通らず core を直接起動する。
-
-本設計で窓に AppUserModelID と RelaunchCommand (launcher の場所) を設定すると、ピンは launcher を指し、
-更新で壊れなくなる見込み。**今の挙動は実機で確かめてから扱いを決める** (§10 の依頼 A)。
+明示の AppUserModelID が無いので、起動中の mIV の窓をピン留めすると、Windows は窓の持ち主の exe、
+つまり `runtime\<版>\mimageviewer-core.exe` をピン留めすると考えられる。すると、更新で `runtime\<旧版>\` が消えると
+そのピンは壊れ、ピンから起動すると launcher を通らない見込み。本設計ではピンが launcher を指すので、更新で壊れなくなる見込み。
+**今の挙動は実機で確かめてから扱いを決める** (§10 の依頼 A)。依頼 A の結果が出るまで、「今のピンが失うものは小さい」は判断材料にしない。
 
 ## 3. 色と絵
 
@@ -102,134 +101,136 @@ launcher を指していて対応しない)。すると:
 
 ### 3.1 アイコンの作り方
 
-- `tools/make_icon.py` を、色の表を持つ形に広げる。`pink` の出力は今の `assets/icon.ico` と**バイト単位で同じ**であること
-  を `--check` で検査する (Pillow の版で変わったら検査が止まる)。
-- 色違いは `assets/app-icons/miv-<キー>.ico` に保存し、コミットする。フレームの大きさは今の `icon.ico` と同じ
-  (256/128/64/48/32/16)。描き方も同じなので、色以外の違いは出ない。
-- `--check` は全色の ICO を作り直して、コミット済みのものと一致するかを見る (`scripts/generate-effetune-icon.py`
-  の `--check` と同じ考え方)。build.rs の `rerun-if-changed` に足す。
+- `tools/make_icon.py` を、色の表を持つ形に広げる。`pink` の出力は今の `assets/icon.ico`・`assets/icon.png` と
+  **バイト単位で同じ**であることを `--check` で検査する (Pillow の版で変わったら検査が止まる)。
+- 色違いは `assets/app-icons/miv-<キー>.ico` (exe の資源用、フレームは今の `icon.ico` と同じ 256/128/64/48/32/16) と
+  `assets/app-icons/miv-<キー>.png` (256 px、窓・トレイ・環境設定の見本用。今の `icon.png` と同じ作り) に保存し、コミットする。
+  描き方は同じなので、色以外の違いは出ない。pink は今の `icon.ico`・`icon.png` をそのまま使い、複製を作らない。
+- `--check` は全色を作り直して、コミット済みのものと一致するかを見る (`scripts/generate-effetune-icon.py` の `--check` と同じ考え方)。
+  build.rs の `rerun-if-changed` に足す。
 
 ## 4. 設計
 
 ### 4.1 設定
 
 - `Settings` に `app_icon_color: AppIconColor` を足す。`#[serde(default)]`、既定は `Pink`。
-- 未知の値 (後の版で足した色を古い版で読む、など) は、**ほかの設定を巻き込まずに既定のピンクとして読む**
-  (今の設定の読み込みで enum の未知値がどう扱われるかを実装者が確かめ、必要なら `deserialize_with` を足す)。
+- 未知の値は、既存の `#[serde(other)]` の形で既定のピンクとして読み、ほかの設定を巻き込まない。新しい版の DB を古い版で
+  開くときの版の検査 (`src/settings_db.rs`) はそのまま保つ。
 - 新しい項目で、リリース済みのデータの意味は変えないので、移行は要らない (serde の既定値で足りる)。
 - 置き場所: 環境設定 > 全般 の「テーマ」「文字のコントラスト」の後に「アプリのアイコンの色」。
-  色ごとの見本 (32 px 程度) を並べて 1 つ選ぶ。見本の絵は §3.1 の ICO と同じ絵から作り、別の絵を持たない。
+  色ごとの見本 (§3.1 の PNG を縮小して表示) を並べて 1 つ選ぶ。別の絵は持たない。
 - 説明文 (案。実機確認の後で確定):
-  - 「mIV の窓・タスクバー・通知領域のアイコンの色を変えます。」
-  - 「タスクバーにピン留めしたボタンは、ピン留めしたときの色のままです。色を変えたら、mIV を起動した状態で
-    タスクバーのボタンを右クリックし、ピン留めを外してから、もう一度ピン留めしてください。」
-  - 「スタートメニュー・デスクトップのショートカットと、エクスプローラーで見える mimageviewer.exe のアイコンは
-    変わりません。」
-- 設定の書き出し: **書き出しの対象にする** (`ui_theme` と同じ扱いの好みの設定。PC ごとの事情に依存しない)。
-  `settings_transfer.rs` の分類表に足し、`all_settings_fields_are_classified` の件数を 1 つずつ増やす
-  (全体 +1、書き出し +1)。並行のブランチも件数を変えているので、取り込みの順で数え直す。
-- MCP の `set_settings` と設定の取り込みは、環境設定の OK と同じ `apply_preferences_dialog` を通る (コード:
-  `src/app/agent_settings.rs`)。反映の入口はここ 1 か所にする (§4.4)。
+  - 「mIV の窓・タスクバー・通知領域のアイコンの色を選びます。次回の起動から変わります。」
+  - 「タスクバーにピン留めしたボタンは、ピン留めしたときの色のままです。色を変えたら、mIV を再起動してから
+    タスクバーのボタンを右クリックし、ピン留めを外して、もう一度ピン留めしてください。」
+  - 「スタートメニュー・デスクトップのショートカットと、エクスプローラーで見える mimageviewer.exe のアイコンは変わりません。」
+  - 設定の値と今動いている色が違うときは、「今の窓は起動したときの色 (〇〇) です」と添える。
+- 設定の書き出し: **書き出しの対象にする** (`ui_theme` と同じ扱いの好みの設定)。`settings_transfer.rs` の分類表と
+  `Stage1Value` の選択肢に足し、`all_settings_fields_are_classified` などの件数を 1 つずつ増やす (全体 +1、書き出し +1)。
+  並行のブランチも件数を変えているので、取り込みの順で数え直す。
+- 環境設定の検索の索引 (`src/ui_dialogs/preferences/search_index.rs`) に項目を足す。
+- 反映: 設定は保存するだけで、動いているプロセスには何もしない (環境設定の OK・MCP の `set_settings`・設定の取り込み・
+  バックアップの復元のどれでも同じ)。次回の起動で `load_icon` の前に読まれる。
 
-### 4.2 exe への埋め込み
+### 4.2 exe への埋め込み (ピン用)
 
 - core (`build.rs`) と launcher (`crates/launcher/build.rs`) の両方に、色違いの ICO を
   `set_icon_with_id(path, "<ID>")` で**追加で**埋め込む。今の主アイコン (`assets/icon.ico`、ID 1) は変えない。
-  exe のアイコン (エクスプローラーでの見え方) は今のまま。
-- ID は固定: `pink` = 1 (今の主アイコンをそのまま使う)、それ以外は 2001 から表の順に割り当て、
-  **一度出荷した ID は変えない・再利用しない** (ピンが `"<launcher>,-2003"` のように ID で覚えるため)。
-  色を後で外しても ID は欠番にする。ID と色の対応表は `AppIconColor` の 1 か所に書き、テストで固定する。
+- ID は固定: `pink` = 1 (今の主アイコンをそのまま使う)、それ以外は 2001 から表の順に割り当てる。
+  **一度出荷した色の ICO と ID は、UI の選択肢から外した後も両方の exe に残し、ID を変えない・再利用しない**
+  (既存のピンが `"<launcher>,-2003"` のように ID で覚えるため)。ID と色の対応表は `AppIconColor` の 1 か所に書き、
+  出荷済みの ID の一覧をテストで固定する。
 - Windows は数値の ID が最も小さいアイコンを exe のアイコンにする (winresource の説明)。色違いは 2001 以降なので、
   exe のアイコンは ID 1 の今のピンクのまま。build.rs で主アイコンを最初に・最小の ID で足す順を保つ。
-- **署名との関係**: 追加の資源はビルド時に入り、署名はその後なので、今の署名の手順は変わらない。
-  起動中・インストール後に exe を書き換えることはしない (統括の指示「exe に埋め込んだアイコンは署名の都合で変えない」は、
-  主アイコンを変えない・exe を後から書き換えない、の意味と解した。違えば指摘してほしい)。
-- ファイルを書き出さない: ピンのアイコンを `%APPDATA%` などへ書いた `.ico` で指す案もあるが、書き出しの非同期・
-  失敗・データフォルダの削除でピンが壊れる、を抱えるので採らない。exe の資源なら I/O が無く、更新後も同じ場所・同じ ID で読める。
+- **署名との関係**: 追加の資源はビルド時に入り、署名はその後なので、今の署名の手順は変わらない。起動中・インストール後に
+  exe を書き換えることはしない (統括の指示「exe に埋め込んだアイコンは署名の都合で変えない」は、主アイコンを変えない・
+  exe を後から書き換えない、の意味と解した。違えば指摘してほしい)。
+- ファイルを書き出さない: ピンのアイコンを `%APPDATA%` などへ書いた `.ico` で指す案は、書き出しの非同期・失敗・データフォルダの
+  削除でピンが壊れる、を抱えるので採らない。
 
-### 4.3 窓のアイコンとシェルの情報の持ち主
+### 4.3 起動時の色の持ち主
 
-新しいモジュール `src/app_icon.rs` (Windows 専用部分は `cfg(windows)`) を、窓のアイコンとシェルの情報の**唯一の持ち主**にする。
+新しいモジュール `src/app_icon.rs` を、アイコンの色とシェルの情報の**唯一の持ち主**にする。
 
-- 窓の一覧: vendor の eframe には、native の窓が作られたとき・作り直す/閉じる前に同期で呼ばれる
-  `NativeWindowInputListener` がある (`vendor/eframe/src/native_window_input.rs`。`Viewport` の Drop で
-  `retire()` が窓の破棄より先に走る)。今は `key_input::NativeKeyInputListener` だけが登録されている (登録口は 1 つ)。
-  - `src/lib.rs` で、`key_input` の listener と `app_icon` の listener を束ねる小さな listener を登録する。
-    install は key_input → app_icon の順、retire は逆順。**key_input の install の成否や挙動は変えない**
-    (app_icon の失敗は key_input に影響させず、ログだけ)。vendor の eframe は変えない。
-  - app_icon の install: その HWND を一覧に登録し、今の色のアイコンを `WM_SETICON` (ICON_BIG / ICON_SMALL) で設定し、
-    §4.5 の property を設定する。retire: property を `VT_EMPTY` で外し、一覧から外す。
-- アイコンの HICON: `LoadImageW(core の module, MAKEINTRESOURCE(ID), IMAGE_ICON, cx, cy, 0)` で、
-  ICON_BIG は `GetSystemMetricsForDpi(SM_CXICON, 窓の DPI)`、ICON_SMALL は `SM_CXSMICON` の大きさで読む。
-  (色, 大きさ) ごとに 1 つ作ってプロセス終了まで持つ (色 7 × 大きさ数個で上限がある)。DPI が変わっても作り直さない
-  (Windows の拡大縮小に任せる。今の 256 px の縮小と同程度)。
-- メインの viewport の `with_icon(load_icon())` は外し、窓のアイコンの書き手を app_icon の 1 つにする。
-  listener は登録時に既存の窓へも install が再生される (`set_native_window_input_listener` の replay)。
-  **確かめること**: メインの窓が見える前に install が走るか (走らないと、ピンク以外を選んだ人に起動直後だけ
-  ピンクが見える)。実装者がコードで確かめ、見える場合は報告する (遅延や再設定で塞がない)。
-- 実行中の色の変更: `apply_preferences_dialog` で `app_icon_color` が変わったとき、UI スレッドで
-  `app_icon::set_color(color)` を呼ぶ。一覧の全 HWND に `WM_SETICON` と `RelaunchIconResource` を設定し直し、
-  トレイへ `TrayCommand::SetIcon` を送る。資源から読むだけで I/O は無く、非同期にしない。
-  新しく作られる窓は、install のときに今の色を読む。
+- `src/lib.rs` で設定を読み `--settings-override` を適用した後、`load_icon` の前に `app_icon::init_process(color, relaunch)` を
+  **1 回だけ**呼ぶ。ここで決めた色 (「起動時の色」) と §4.5 の情報はプロセスの終わりまで変えない (`OnceLock`)。
+  ワーカーなど窓を持たない起動モードでは呼ばない。テストのための試験モードの扱いは実装者が既存の分岐に合わせる。
+- 窓: `load_icon` を `app_icon::process_icon_data()` (起動時の色の PNG を RGBA にしたもの) に置き換え、今と同じく
+  メインの viewport の `with_icon` に渡す。eframe の `AppTitleIconSetter` と子の viewport の引き継ぎも今のまま使う。
+  **書き手は今と同じ eframe の経路だけで、mIV 側から `WM_SETICON` は送らない**。pink のときは今と同じバイト列を渡すので、
+  既定の利用者の見え方は変わらない。
+- トレイ: `tray::load_embedded_icon_rgba()` を起動時の色の PNG から作るようにする。トレイを後から ON にしても、
+  起動時の色を使う。実行中にトレイのアイコンを差し替える命令は足さない (R1 の P2-5 の待ちは起きない)。
 
-**既定のピンクでも見え方が少し変わる**: 今の窓とトレイは 256 px の絵を Windows が縮小して使っている。本設計では
-exe のアイコンと同じ 16/32 px 用の絵を使う (エクスプローラーやピンで見えている絵と同じ)。小さい大きさの線の太さが
-わずかに変わり得る (U3)。
+### 4.4 AppUserModelID (プロセス)
 
-### 4.4 トレイ
+`app_icon::init_process` の中で、窓を作る前に `SetCurrentProcessExplicitAppUserModelID` で次の ID を設定する。
 
-- `TrayCommand::SetIcon(AppIconColor)` を足し、トレイのスレッドで `tray_icon::Icon::from_resource(ID, Some((cx, cy)))`
-  (`SM_CXSMICON`) を作って `set_icon` する。起動時の `with_icon` も同じ関数で今の色から作る。
-- `load_embedded_icon_rgba()` の呼び出し元を実装者が洗い、ほかに使っていなければ外す。
+- launcher から起動された (`MIV_LAUNCHER_EXE_PATH` がある) → 固定の `MikageSawatari.mImageViewer`。
+  インストーラ版・Store 版・単体 exe 版は同じ ID。
+- それ以外 (ポータブル版、開発中に core を直接起動) → `MikageSawatari.mImageViewer.P<exe の正規化したパスのハッシュ 8 桁>`。
+  別の場所のポータブル版や開発用のビルドが、インストール版のピンへ混ざらないようにする。
+- 実行時の状態で変えない (決定的)。
+- プロセスの ID にする理由 (R1 の P2-2・P2-3): ID が窓より先に決まるので、別窓が表示された後に ID を付けてタスクバーの
+  ボタンが組み替わる、が起きない。共通のファイルダイアログも ID を推定できる。core の窓はもともと同じ exe なので
+  1 つのボタンにまとまっており、まとまり方は変わらない。子プロセス (PDF のワーカー・音響調整の host・エディタなど) は
+  ID を継がないので、今までどおり別に扱われる (mIV Sound は独立したボタン、の契約どおり)。
+- 影響 (U2): 明示の ID の無い今までのピン (§2.4) と、ID を持たないスタートメニューのショートカットからのピンは、
+  新しい版の窓と別のボタンになる見込み。タスクバーのジャンプリストの「最近使ったもの」があれば、ID が変わるので一度空になる見込み。
+  依頼 A の結果を添えて利用者に判断をもらう。
 
-### 4.5 ピン留め (AppUserModelID と Relaunch の property)
+### 4.5 ピン留め (窓の Relaunch の property)
 
-窓の install のとき、`SHGetPropertyStoreForWindow` で次を設定する (MS 文書どおり ID を含む 4 つ。
-`PreventPinning` は使わない)。
+ピンのアイコンを起動時の色にするには、窓ごとの Relaunch の property が要る (プロセスの ID だけでは、Windows は exe か、
+同じ ID のショートカットをピン留めする)。
 
-| property | 値 |
-| --- | --- |
-| `System.AppUserModel.ID` | 下の規則 |
-| `System.AppUserModel.RelaunchCommand` | `"<app_executable_path()>"` (引用符付き、引数なし) |
-| `System.AppUserModel.RelaunchDisplayNameResource` | `mImageViewer` (文字列。MUI 資源は持っていない) |
-| `System.AppUserModel.RelaunchIconResource` | `<app_executable_path()>,-<ID>` (pink は `,-1`) |
+- 設定する値 (起動時に `init_process` で 1 回作り、変えない):
 
-- AppUserModelID の規則 (決定的。実行時の状態で変えない):
-  - launcher から起動された (`MIV_LAUNCHER_EXE_PATH` がある) → 固定の `MikageSawatari.mImageViewer`。
-    インストーラ版・Store 版・単体 exe 版は同じ ID になり、どこにある launcher から起動しても同じボタンにまとまる。
-  - それ以外 (ポータブル版、開発中に core を直接起動) → `MikageSawatari.mImageViewer.P<exe の正規化したパスの
-    ハッシュ 8 桁>`。別の場所のポータブル版や開発用のビルドが、インストール版のピンへ混ざらないようにする。
-- 明示の ID を付けると、ピンはこの 4 つの property から作られる見込み。ピンは launcher (ポータブル版は自分) を指し、
-  アイコンはピン留めした時点の色の資源を指す。
-- 引数: RelaunchCommand に、起動時の引数 (開いたファイル・`--data-dir` など) は付けない。ピンは「mIV を起動する」だけ。
-- core の窓はすべて同じ ID にする (今もすべて同じ core の exe なので 1 つのボタンにまとまっている。まとまり方は変えない)。
-  プロセス全体の ID (`SetCurrentProcessExplicitAppUserModelID`) は設定しない (通知・ジャンプリストなど影響の範囲を広げない)。
-- **今の利用者への影響** (U2): 明示の ID の無い今までのピン (§2.4 の `runtime\<版>\` の core を指すもの) は、
-  新しい版の窓と別のボタンになる見込み。§2.4 のとおり今までのピンは更新のたびに壊れている疑いがあるので、
-  失うものは小さいと見ているが、実機で確かめてから決める。新しい版でピン留めし直せば直る。
-  スタートメニューからピン留めしたもの (launcher のショートカット) は、今も起動中の窓と別のボタンで、変わらない見込み。
+  | 順 | property | 値 |
+  | --- | --- | --- |
+  | 1 | `System.AppUserModel.RelaunchCommand` | `"<app_executable_path()>"` (引用符付き、引数なし) |
+  | 2 | `System.AppUserModel.RelaunchDisplayNameResource` | `mImageViewer` (文字列。MUI 資源は持っていない) |
+  | 3 | `System.AppUserModel.RelaunchIconResource` | `<app_executable_path()>,-<起動時の色の ID>` |
+  | 4 | `System.AppUserModel.ID` | §4.4 と同じ値 (**最後に**設定する) |
+
+  RelaunchCommand に起動時の引数 (開いたファイル・`--data-dir` など) は付けない。ピンは「mIV を起動する」だけ。
+- 設定する場所: vendor の eframe の native の窓の割り当ての listener (`vendor/eframe/src/native_window_input.rs`)。
+  全 viewport (ROOT・immediate・deferred) の窓が作られたとき (登録時の再生を含む) に同期で install され、作り直し・閉じる・
+  終了の前に retire される (R1 で確認: 作り直しは窓の解放前、GC は `Viewport::drop`、終了は全 lease を明示的に retire)。
+  - 登録口は 1 つで、今は `key_input::NativeKeyInputListener` だけ。`src/lib.rs` で key_input と app_icon を束ねる listener を
+    登録する。install は key_input → app_icon、retire は逆順。束ねた lease は両方の lease を持ち、**片方の install が失敗しても
+    もう片方の lease を失わない**。key_input の install の成否・エラーの報告・挙動は変えない。
+  - app_icon の install: `SHGetPropertyStoreForWindow` で上の 4 つを順に `SetValue` する。retire: 4 つを `VT_EMPTY` にする
+    (順は ID を先に外す)。HWND の一覧は持たない (実行中に設定し直すことが無いため)。ロックを持ったまま Shell を呼ばない。
+  - listener の契約の文 (`native_window_input.rs` 冒頭の「native input resources の設置・撤去に限る」) を、
+    「窓の割り当てに結び付いた native の資源 (入力・シェルの property)。アプリへ入らない・窓の寿命の操作を始めない」へ
+    広げる (vendor の文書の 1 文の変更。コードは変えない)。
+  - 別窓が表示された後に property が付くことはあり得る (R1 の P2-2) が、ID はプロセスで先に決まっているので
+    ボタンの組み替わりは起きない。影響は「表示直後の一瞬にピン留めすると色が付かない」だけで、見えるちらつきは無い。
+    遅延・再設定・追加の repaint は足さない。
+- 引数の無いピンの起動は、launcher → core の通常の起動 (単一インスタンスの扱いを含む) になる。
 
 ### 4.6 状態の組み合わせを減らす検討 (CLAUDE.md 2026-09-28)
 
-- 「次回起動時に反映」にする案: 実行中の変更の経路 (全窓への再設定・トレイへの送信) は無くなるが、新しく作る窓のために
-  install で今の色を読む処理はどのみち要る。実行中の変更は資源から読み直して設定するだけで非同期も I/O も無く、
-  入口も `apply_preferences_dialog` の 1 か所なので、**すぐ反映**を採る。
-- 色ごとの `.ico` をデータフォルダへ書き出す案は、書き出しの完了待ち・失敗・削除を抱えるので採らない (§4.2)。
-- 窓のアイコンの書き手は app_icon の 1 つ (メインの `with_icon` を外す)。窓の一覧は eframe の割り当ての寿命に従い、
-  自前で窓の開閉を追わない。
-- ピンク以外を選んだときだけ AppUserModelID を付ける案は、設定で窓のまとまり方が変わる組み合わせを作るので採らない。
-  ID と Relaunch の property は色に関係なく常に付ける。
+- **次回起動から反映を採る** (第 1 版の「すぐ反映」から変更)。すぐ反映するには、窓のアイコンの書き手を eframe から
+  取り上げて全窓へ送り直すか (R1 の P1: eframe が起動時に上書きする、子の窓は表示後に届く)、全 viewport の builder に
+  毎フレームアイコンを渡す必要があり、トレイへの送信の待ち (R1 の P2-5)、取り込みの OK/Cancel、MCP からの変更が絡む。
+  色はめったに変えない設定なので、再起動を求める代わりに、これらの経路と状態をすべて無くす。
+- 書き手は今のまま (eframe の経路、トレイの作成時)。mIV 側の新しい書き手はシェルの property だけで、それも起動時に決めた
+  値を窓の寿命に合わせて付け外しするだけ。
+- 色ごとの `.ico` をデータフォルダへ書き出す案は採らない (§4.2)。
+- ピンク以外を選んだときだけ ID を付ける案は、設定で窓のまとまり方が変わる組み合わせを作るので採らない。
 
 ### 4.7 インストーラ版のショートカット — やらない
 
-スタートメニュー・デスクトップのショートカットのアイコンを、選んだ色へ書き換えることはしない。
+ショートカットのアイコンの書き換えも、ショートカットへの AppUserModelID の追加も行わない。
 
-- インストーラは管理者権限で、全利用者の場所 (`{group}`・`{autodesktop}`) にショートカットを作る。利用者ごとの設定で
-  全利用者のショートカットを書き換えるには昇格が要り、ほかの利用者の見え方も変わる。
-- 更新のたびにインストーラが作り直すので、書き換えても次の更新で戻る。
-- 単体 exe 版・ポータブル版にはショートカットが無く、形態で挙動が分かれる。
-- ショートカットへ AppUserModelID を付けて、スタートメニューからのピンと起動中の窓を 1 つのボタンにまとめる改善は、
-  ピンの色と別の話なので本件では行わない (必要なら別のバックログにする)。
+- アイコン: インストーラは管理者権限で全利用者の場所 (`{group}`・`{autodesktop}`) に作る。利用者ごとの設定で書き換えるには
+  昇格が要り、ほかの利用者の見え方も変わる。更新のたびに作り直されるので戻る。単体 exe 版・ポータブル版には無い。
+- ID: ショートカットに同じ ID を付けると、起動中の窓をピン留めしたとき、Windows が Relaunch の property ではなく
+  そのショートカット (ピンクのアイコン) をピン留めする可能性がある (MS 文書はショートカットがあればショートカットに ID を
+  付けるよう勧めており、両方あるときの優先は書いていない。未確認)。色付きのピンを優先し、ID は付けない。
+  スタートメニューからのピンと起動中の窓が別のボタンになるのは今と同じ見込み (依頼 A で確かめる)。
 
 ### 4.8 変わらないもの
 
@@ -238,65 +239,79 @@ exe のアイコン、インストーラ・アンインストールの一覧の�
 
 ## 5. まれな失敗
 
-まれな失敗は割り切り (ログ + 次の操作で設定し直し)。`LoadImageW`・`SHGetPropertyStoreForWindow`・`SetValue`・
-トレイの `set_icon` が失敗したら、ログに残して、その窓・トレイは前のアイコンのまま続ける。再試行はしない。
+まれな失敗は割り切り (ログ + 通知)。`SetCurrentProcessExplicitAppUserModelID`・`SHGetPropertyStoreForWindow`・`SetValue` が
+失敗したら、ログに残し、プロセスで 1 回だけ既存の通知の経路で「タスクバーのピン留め用の情報を設定できませんでした」と出す。
+窓とトレイは表示を続ける。再試行・回復の状態は足さない。
 
 ## 6. detached viewer リワークとの関係
 
 窓の割り当ての listener (viewport の native 経路) に触れるので、CLAUDE.md の「Detached viewer リワーク中のルール」に従う。
-本件は窓ごとの症状への対処ではなく、全 viewport の割り当てと同じ寿命でアイコンとシェルの情報を持つ構造の追加である。
-レビューでこの主張への合意を取り、`docs/detached-rework-plan.md` に触れた範囲を記録する。
+本件は窓ごとの症状への対処ではなく、全 viewport の割り当てと同じ寿命でシェルの property を持つ構造の追加である。
+独立レビューでこの主張への合意を取り、`docs/detached-rework-plan.md` に触れた範囲を記録する。
+listener の束ね方は入力の土台に触れるので、**共有の土台の変更**として本体 lib の全件と、key_input と複数窓のシナリオの
+テストを流す (development-build-and-test.md)。
 
 ## 7. テスト
 
-- `AppIconColor`: ID の対応表 (固定)、キー、既定 = pink、serde の往復と未知値 → pink (ほかの項目が残ること)。
-- 設定の書き出し: 分類表に入っていること、`all_settings_fields_are_classified` の件数、書き出し → 取り込みの往復。
-- `apply_preferences_dialog`: 色が変わったときだけ app_icon へ 1 回通知する (handler-level。シェルへの書き込みは
-  差し替え可能な sink で数える)。MCP の `set_settings` からも同じく通知されること。
-- app_icon: AppUserModelID の規則 (launcher 有り → 固定、無し → パスのハッシュ。同じパスなら同じ値)、
-  RelaunchCommand の引用符、RelaunchIconResource の形式、install で 4 つを設定し retire で 4 つを外すこと、
-  束ねた listener で key_input の install/retire の順と結果が変わらないこと。いずれも差し替えの sink で検査し、
-  本物のシェルや窓は触らない。
-- `tools/make_icon.py --check`: pink が今の `icon.ico` と一致、全色がコミット済みと一致。
+- `AppIconColor`: ID の対応表と出荷済み ID の一覧 (固定)、キー、既定 = pink、serde の往復、未知値 → pink (ほかの項目が残る)。
+- 設定の書き出し: 分類表・`Stage1Value` の選択肢に入っていること、`all_settings_fields_are_classified` などの件数、書き出し →
+  取り込みの往復。
+- 起動時の色: `--settings-override` で色を変えたとき、`init_process` に渡る色がその値であること (lib.rs の順序)。
+  色を変えた設定を保存しても、動いているプロセスの色・property は変わらないこと。
+- `make_icon.py --check`: pink が今の `icon.ico`・`icon.png` と一致、全色がコミット済みと一致。
+- app_icon: ID の規則 (launcher 有り → 固定、無し → パスのハッシュ。同じパスなら同じ値)、RelaunchCommand の引用符、
+  RelaunchIconResource の形式、install で 4 つを**この順で**設定し retire で外すこと (差し替え可能な sink で数える。本物のシェルは
+  触らない)。
+- 束ねた listener: ROOT の再生、子の作成、作り直し、閉じる、終了、同じ HWND の再利用で、key_input の install/retire の順・結果が
+  今と同じであること。片方の install が失敗しても、もう片方の lease を retire すること。既存の key_input と複数窓のシナリオの
+  テストを流す。
+- 完成した exe の資源: release の core・launcher・ポータブル版の exe に ID 1 と全色の ID の icon group があることを
+  `LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE)` で読んで確かめる検査を作り、`build-dist.ps1` の最後の PE の検査に足す。
 - 環境設定 > 全般 の UI スナップショット (`tests/ui_snapshot.rs`) を追加・更新する。
-- 関連テストだけを流す (CLAUDE.md のテストの段階分け)。`src/lib.rs` の listener 登録は App 全体の共有の土台では
-  ないが、key_input の入力経路に触れるので、key_input の既存テスト一式を流す。
 
 ## 8. 文書の更新
 
-- `htdocs/mimageviewer/manual/settings.html` (全般) に項目と注意書き。FAQ に「ピン留めの色が変わらない」を足すかは
-  実機確認の後で決める。
-- `docs/architecture-overview.md` のモジュールマップに `app_icon`。`docs/detached-rework-plan.md` に §6 の記録。
+- `htdocs/mimageviewer/manual/settings.html` (全般) に項目と注意書き。FAQ に「ピン留めの色が変わらない」を足すかは実機確認の後で決める。
+- `docs/spec.md` (設定の一覧)、`docs/architecture-overview.md` のモジュールマップに `app_icon`、`docs/detached-rework-plan.md` に §6 の記録。
 - `docs/next-release-backlog.md` §1.970 の状態と、Store 版の前提の訂正。CHANGELOG は統括の取り込みのときに。
 
 ## 9. 実装の順序
 
-1. `tools/make_icon.py` の拡張と ICO の生成・コミット (色の決定後)。
-2. `AppIconColor`・設定・書き出しの分類・環境設定の UI。
-3. build.rs と launcher の build.rs への埋め込み。
-4. `app_icon` (HICON の持ち方、property、install/retire、set_color) と束ねた listener、メインの `with_icon` を外す。
-5. トレイ。
-6. テスト・文書・`build-dev.ps1`。
+1. `tools/make_icon.py` の拡張と ICO・PNG の生成・コミット (色の決定後)。
+2. `AppIconColor`・設定・書き出しの分類・検索の索引・環境設定の UI。
+3. build.rs と launcher の build.rs への埋め込み、完成した exe の資源の検査。
+4. `app_icon` (`init_process`、プロセスの ID、窓の property の install/retire) と束ねた listener、`load_icon` とトレイの置き換え。
+5. テスト・文書。実機確認用は `build-dev.ps1` ではなく、launcher を含む `build-release.ps1` (資源と RelaunchCommand が launcher に
+   依存するため。development-build-and-test-native.md)。
 
 ## 10. 実機確認 (サブ PC への依頼)
 
-依頼文は共有メモ `icon-color-970\subpc-brief-970.md`。
-
-- **依頼 A (今すぐできる、実装の前)**: v5.12.0 のインストーラ版で、起動中の窓からタスクバーにピン留めし、
-  `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\` にできたショートカットの
-  対象と AppUserModelID を記録する。§2.4 の推定 (core を指す) を確かめる。
-- **依頼 B (実装の後)**: 色を変えたときの窓・Alt+Tab・タスクバー・トレイ、ピン留め → 再起動 → 色の変更 →
-  ピンが変わらないこと、ピン留めし直しで変わること、更新 (版を上げたインストーラ) の後もピンから起動できること、
-  ポータブル版のピン、DPI 150% での見え方。
+- **依頼 A (今すぐできる、実装の前)**: 共有メモ `icon-color-970\subpc-brief-970-A.md`。v5.12.0 のインストーラ版で、
+  起動中の窓からのピンと、スタートメニューからのピンが何を指し、起動中の窓と同じボタンになるかを記録する。
+- **依頼 B (実装の後、release の launcher と core で)**: 色を変えて再起動したときの窓・全画面・F12 の別窓・Alt+Tab・タスクバー・
+  トレイ、別窓の初回の表示と作り直し、ピン留め → 色の変更 → 再起動でピンが変わらないこと・ピン留めし直しで変わること、
+  版を上げたインストーラの後もピンから起動できること、ポータブル版のピン、混在 DPI のモニター間の移動、mIV Sound が独立した
+  ボタンのままであること、ファイルを開くダイアログを使った後のジャンプリスト。
 
 ## 11. 利用者への確認事項
 
 - U1: 採用する色 (§3)。
-- U2: 窓に明示の AppUserModelID を付ける (§4.5)。今までに起動中の窓からピン留めしたものは、新しい版でピン留めし直す
-  必要がある見込み (依頼 A の結果を添えて聞く)。
-- U3: 既定のピンクのままでも、窓とトレイの小さいアイコンが exe と同じ小さい大きさ用の絵になる (§4.3)。
+- U2: プロセスに AppUserModelID を付ける (§4.4)。今までのピンは新しい版でピン留めし直す必要がある見込み (依頼 A の結果を添えて聞く)。
+- U3: 色は次回の起動から変わる (§4.6)。
 - U4: スタートメニュー・デスクトップのショートカットは変えない (§4.7)。
 
 ## 12. レビュー記録
 
-(独立レビューの結果をここに追記する)
+### R1 (2026-12-03、GPT-6.1 Sol / xhigh、第 1 版 d1a8f7db6)
+
+| 指摘 | 対応 |
+| --- | --- |
+| P1 メインの `with_icon` を外すと eframe が既定のアイコンで上書きする | 採用。書き手を今の eframe の経路のままにし、mIV から `WM_SETICON` を送らない (§4.3) |
+| P2 子の窓は表示後に listener へ届く、listener の契約は入力に限る | ID をプロセスで先に決めて組み替わりを無くす (§4.4)。property は表示後でもよいことを明記し、契約の文を広げる (§4.5) |
+| P2 窓だけの ID は共通ダイアログ・ショートカットに影響、プロセスの ID を再評価 | 採用。プロセスの ID にした (§4.4)。ショートカットへの ID は付けない理由を §4.7 に分けて書いた。依頼 A にスタートメニューからのピンを足した |
+| P2 property の順序 (ID を最後) | 採用 (§4.5 の表、§7) |
+| P2 トレイの送信が UI を待たせ得る | 次回起動から反映にして、実行中の送信を無くした (§4.3・§4.6) |
+| P2 検証の範囲 (release の資源、listener の寿命、起動時の初期化、サブ PC の項目) | 採用 (§6・§7・§9・§10) |
+| P3 外した色の資源も残す | 採用 (§4.2) |
+| P3 まれな失敗に通知 | 採用 (§5) |
+| 文書: spec.md・検索の索引・`Stage1Value` | 採用 (§4.1・§8) |
