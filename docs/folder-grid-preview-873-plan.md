@@ -348,7 +348,7 @@ UI 側の照合 (メモリの lookup で、3 か所とも同じ関数を呼ぶ):
 - catalog の `thumbnails` テーブルの列は変えない。
   - 合成の行は、新しいキー空間 `folderthumb:grid4-v1:` に置く新しい行で、既存の行の意味は変えない。
   - したがって、スキーマの移行は要らない。
-- `FolderSelectionProof` の JSON に、任意の項目 `composite` を足す。
+- `FolderSelectionProof` の JSON に、任意の項目 `grid` を足す。
   - 既存の行には出ないので、読み書きとも互換が保たれる。
   - 旧版の mIV は grid4 の行を要求しない (キーを作らない)。旧版の整理 (`delete_missing`) が grid4 の行を不要として消すのは構わない (作り直せるキャッシュ)。
 - 設定に `folder_thumb_layout` を足す。項目が無ければ `Single`。
@@ -401,7 +401,7 @@ UI 側の照合 (メモリの lookup で、3 か所とも同じ関数を呼ぶ):
   - 旧世代の遅れた到着が、新しい要求を解除しないこと (レビュー P3-12)。
 - proof:
   - 次のそれぞれで選び直すこと: 2〜4 枚目の変更、`source_directory` の mtime の変化、各枠の回転の変化、本棚の設定の変化、回転 DB を開けないとき。
-  - `composite` の無い既存の proof の JSON が、今と同じ文字列で、読めること。
+  - `grid` の無い既存の proof の JSON が、今と同じ文字列で、読めること。
   - `composite_rotations_current` の単体テスト (DB の lookup とメモリの lookup で、同じ入力に同じ答えを返すこと)。
 - UI 側の回転の照合:
   - 採用の直前: worker が古い角度を読んだ後に回転したとき、また CPU 画像の待ち行列で待っている間に回転したときに、古い合成を採らず、要求の 2 つの終わり方が揃い、次の要求で新しい角度の合成になること。
