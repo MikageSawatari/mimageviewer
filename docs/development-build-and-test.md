@@ -310,7 +310,9 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
   安定判定と診断は context の読み取り専用 API を使い、sidecar は `target_context()` が対象窓と一致するときだけ blocker とする。
   診断には対象 context・generation、sidecar の対象 context・generation・phase、起動 resolver の残存も出す。
   回帰 `multiwindow_i2_main_sidecar_restore_does_not_block_parked_content_or_paint` は I2 と同じ fixture の baseline 後に
-  main の live hydration をテスト用の受信境界で未完了に保ち、200 へ切り替えて park した 100 の内容・描画が変わらないことを検査する。
+  main の `current_folder` を復元の source と一致させた上で、live hydration をテスト用の受信境界で未完了に保つ。
+  200 へ切り替えて park した 100 を描画した後にも、main の復元の context・generation に加え continuation が `Live` のままであることを確かめ、
+  100 の内容・描画が変わらないことを検査する。破棄済みの復元が残るだけでは成功にしない。
   待ち・再試行・追加 repaint や製品の挙動変更は加えない。この修正のビルド・テスト実行は統括に引き継ぐ。
   修正前の 2 回目 (2026-12-03) は 22,818 件すべて成功した (この 1 件も成功、観測者はサブ PC の Claude、統括が中継)。
 - 依頼文に、上の手順の外でファイルを消す手順を足さない。`subpc-test-run.ps1` が消すのは、自分の置き場所

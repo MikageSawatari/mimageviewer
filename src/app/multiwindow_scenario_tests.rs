@@ -2564,6 +2564,8 @@ fn multiwindow_i2_main_sidecar_restore_does_not_block_parked_content_or_paint() 
             .with_viewer_context(main, |owner| {
                 // Use the live-hydration fixture, then hold its receive boundary.
                 // No worker scheduling or wall-clock delay determines this state.
+                // Match the captured source so ROOT polling retains the live target.
+                owner.current_folder = Some(folder.clone());
                 let thumb_rx = owner.activate_live_sidecar_restore_for_test(folder);
                 let page_index_tx = owner
                     .sidecar_restore
@@ -2576,12 +2578,9 @@ fn multiwindow_i2_main_sidecar_restore_does_not_block_parked_content_or_paint() 
         let main_generation = app
             .with_viewer_context_ref(main, |owner| owner.items_generation())
             .unwrap();
-        assert!(
-            app.sidecar_restore
-                .as_ref()
-                .unwrap()
-                .target_matches(main, main_generation)
-        );
+        let restore = app.sidecar_restore.as_ref().unwrap();
+        assert!(restore.target_matches(main, main_generation));
+        assert!(restore.has_live_continuation_for_test());
 
         app.queue_deferred_detached_window_activation(200, "i2_main_sidecar_test");
         driver.focus(App::detached_image_window_viewport_id(200));
@@ -2592,12 +2591,13 @@ fn multiwindow_i2_main_sidecar_restore_does_not_block_parked_content_or_paint() 
             Some(DetachedWindowState::Parked)
         );
         let after = driver.deferred(viewport);
-        // The main restore must still be present at the exact stability check.
+        // The main restore must still be live, not a discarded target kept by
+        // the pending receiver, at the exact stability check after parking.
+        let restore = app.sidecar_restore.as_ref().unwrap();
+        assert!(restore.target_matches(main, main_generation));
         assert!(
-            app.sidecar_restore
-                .as_ref()
-                .unwrap()
-                .target_matches(main, main_generation)
+            restore.has_live_continuation_for_test(),
+            "main hydration must remain live after parking and deferred paint"
         );
         let after_state = stable_content(&app, 100).unwrap_or_else(|| {
             panic!(

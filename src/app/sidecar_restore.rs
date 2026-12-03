@@ -855,6 +855,11 @@ fn reuse_proof_apply(
 
 impl SidecarRestoreState {
     #[cfg(test)]
+    pub(super) fn has_live_continuation_for_test(&self) -> bool {
+        matches!(&self.common.continuation, ContinuationOwner::Live(_))
+    }
+
+    #[cfg(test)]
     pub(super) fn diagnostic_for_test(&self) -> String {
         let phase = match self.phase {
             Phase::PreparingPageIndex(_) => "PreparingPageIndex",
