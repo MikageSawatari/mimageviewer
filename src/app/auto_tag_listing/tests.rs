@@ -291,6 +291,133 @@ fn content_category_ordinary_folder_cover_follows_effective_book_setting() {
 }
 
 #[test]
+fn content_category_preferences_commit_rebuilds_rating_view_for_effective_book_setting() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    app.settings.book_root = Some(root.join("books"));
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.detached_viewer_open_images_in_window = false;
+    install(
+        app,
+        vec![
+            GridItem::Folder(root.join("ordinary")),
+            GridItem::Folder(root.join("without-record")),
+            GridItem::Image(root.join("image.png")),
+        ],
+    );
+    app.items_are_rating_view = true;
+    app.rating_view_stars = 3;
+    app.rating_cache = (0..3).map(|idx| (idx, 3)).collect();
+    seed(app, vec![Some(row(4, &[])), None, Some(row(1, &[]))]);
+    app.settings.content_category_filter = [true, true, true, true, false];
+    let stamp = app.main_auto_tag_listing.reader.requested_stamp();
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    // Drive the same commit boundary as Preferences OK, without a manual rebuild.
+    // Also change each prerequisite while leaving the image-folder checkbox on.
+    for (image_folders, zip_pdf, detached, enabled) in [
+        (true, true, false, true),
+        (false, true, false, false),
+        (true, true, false, true),
+        (true, false, false, false),
+        (true, false, true, true),
+        (true, false, false, false),
+    ] {
+        let mut edited = (*app.settings).clone();
+        edited.auto_fullscreen_image_folders = image_folders;
+        edited.auto_fullscreen_zip_pdf = zip_pdf;
+        edited.detached_viewer_open_images_in_window = detached;
+        app.install_preferences_settings(edited);
+        assert_eq!(
+            app.settings.auto_fullscreen_image_folders_enabled(),
+            enabled
+        );
+        assert_eq!(
+            app.visible_indices,
+            if enabled { vec![1, 2] } else { vec![0, 1, 2] }
+        );
+        assert_eq!(app.main_auto_tag_listing.reader.requested_stamp(), stamp);
+        assert!(app.items_are_rating_view);
+    }
+}
+
+#[test]
+fn content_category_preferences_commit_rebuilds_rating_view_for_books_root_change() {
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let shelf_a = root.join("shelf-a");
+    let shelf_b = root.join("shelf-b");
+    let app = &mut env.app;
+    app.settings.book_root = Some(root.join("other-shelf"));
+    app.settings.auto_fullscreen_image_folders = false;
+    install(
+        app,
+        vec![
+            GridItem::Folder(shelf_a.join("book-a")),
+            GridItem::Folder(shelf_b.join("book-b")),
+            GridItem::Folder(root.join("without-record")),
+        ],
+    );
+    app.items_are_rating_view = true;
+    app.rating_view_stars = 3;
+    app.rating_cache = (0..3).map(|idx| (idx, 3)).collect();
+    seed(app, vec![Some(row(4, &[])), Some(row(4, &[])), None]);
+    app.settings.content_category_filter = [true, true, true, true, false];
+    let stamp = app.main_auto_tag_listing.reader.requested_stamp();
+    for (books_root, expected) in [
+        (shelf_a.clone(), vec![1, 2]),
+        (shelf_b, vec![0, 2]),
+        (root.join("other-shelf"), vec![0, 1, 2]),
+        (shelf_a, vec![1, 2]),
+    ] {
+        let mut edited = (*app.settings).clone();
+        edited.book_root = Some(books_root);
+        app.install_preferences_settings(edited);
+        assert_eq!(app.visible_indices, expected);
+        assert_eq!(app.main_auto_tag_listing.reader.requested_stamp(), stamp);
+        assert!(app.items_are_rating_view);
+    }
+}
+
+#[test]
+fn content_category_first_setup_changes_rebuild_the_listing() {
+    use egui_kittest::kittest::Queryable;
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    app.settings.book_root = Some(root.join("books"));
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.detached_viewer_open_images_in_window = false;
+    app.settings.first_setup_completed = false;
+    install(app, vec![GridItem::Folder(root.join("ordinary"))]);
+    seed(app, vec![Some(row(4, &[]))]);
+    app.settings.content_category_filter = [true, true, true, true, false];
+    let mut edited = (*app.settings).clone();
+    edited.auto_fullscreen_image_folders = true;
+    app.install_preferences_settings(edited);
+    assert!(app.visible_indices.is_empty());
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 800.0))
+        .build_ui_state(
+            |ui, env| {
+                env.show_first_setup_dialog(ui.ctx());
+            },
+            env,
+        );
+    harness.run();
+    harness.get_by_label("本はページ一覧を表示して開く").click();
+    harness.run();
+    assert_eq!(harness.state().visible_indices, [0]);
+    harness.get_by_label("本はページを表示して開く").click();
+    harness.run();
+    assert!(harness.state().visible_indices.is_empty());
+    assert!(!harness.state().settings.first_setup_completed);
+}
+
+#[test]
 fn content_category_compiled_book_cover_applies_with_image_folder_setting_off() {
     let mut env = crate::app::setup_app_for_test();
     let root = env.tmp.path().to_path_buf();
