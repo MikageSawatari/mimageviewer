@@ -494,7 +494,8 @@ preferences_policy! {
         last_page_alone_enabled: bool => ("最終ページを単独表示", |_, _| true, plain, plain);
         spread_page_gap_px: u32 => ("見開きページ間隔", |v, _raw| (0..=200).contains(v), plain, plain);
         continuous_reading_gap_px: u32 => ("連結読書のページ間隔", |v, _raw| (0..=200).contains(v), plain, plain);
-        fullscreen_image_margin_color: [u8; 3] => ("閲覧表示の余白色", |_, _| true, plain, plain);
+        fullscreen_image_margin_color: [u8; 3] => ("画像の余白色", |_, _| true, plain, plain);
+        fullscreen_video_margin_color: [u8; 3] => ("動画の余白色", |_, _| true, plain, plain);
         fullscreen_fit_mode: FullscreenFitMode => ("閲覧表示のフィット方法", |v, _raw| FullscreenFitMode::all().contains(v), plain, fit_mode);
         fullscreen_page_start_position: FullscreenPageStartPosition => ("ページ切替後の表示位置", |v, _raw| FullscreenPageStartPosition::all().contains(v), plain, plain);
         fullscreen_specified_scale: FullscreenSpecifiedScale => ("指定サイズの幅・高さ", |v, _| v.is_valid(), specified_scale, specified_scale);
@@ -512,6 +513,7 @@ preferences_policy! {
         fullscreen_top_bar_locked: bool => ("静止画の上部バー固定", |_, _| true, plain, plain);
         fullscreen_fixed_bar_gap_px: u32 => ("固定バーと画像の間隔", |v, _raw| (0..=FULLSCREEN_FIXED_BAR_GAP_MAX_PX).contains(v), plain, plain);
         fullscreen_seek_direction: FullscreenSeekDirection => ("静止画のシーク方向", |v, _raw| !matches!(v, FullscreenSeekDirection::Unknown), plain, plain);
+        fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition => ("シークバー横のページ数の位置", |v, _raw| FullscreenSeekPageLabelPosition::all().contains(v), plain, plain);
         fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection => ("閲覧表示の横カーソル方向", |v, _raw| !matches!(v, FullscreenHorizontalCursorDirection::Unknown), plain, plain);
         fullscreen_up_down_key_action: FullscreenUpDownKeyAction => ("閲覧表示の上下キー操作", |v, _raw| FullscreenUpDownKeyAction::all().contains(v), plain, plain);
         fullscreen_wheel_action: FullscreenWheelAction => ("閲覧表示の通常ホイール操作", |v, _raw| FullscreenWheelAction::all().contains(v), plain, plain);
@@ -1037,7 +1039,11 @@ pub fn parse_preferences(json: &str) -> Result<ParsedPreferences, String> {
         .get("preferences")
         .and_then(Value::as_object)
         .ok_or("設定項目の形式が正しくありません")?;
-    Ok(parse_items(preferences))
+    // Only files use the legacy shared-color interpretation. Current field edits
+    // (Stage1/AI) share validation, but must keep image and video independent.
+    let mut preferences = preferences.clone();
+    canonicalize_video_margin_color(&mut preferences);
+    Ok(parse_items(&preferences))
 }
 
 pub fn read_preferences(path: &Path) -> Result<ParsedPreferences, String> {
@@ -1079,6 +1085,80 @@ pub fn write_preferences(path: &Path, json: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_margin_transfer_legacy_new_precedence_missing_invalid_and_export() {
+        for (items, image, video, issues) in [
+            (json!({}), [1, 2, 3], [4, 5, 6], 0),
+            (
+                json!({"fullscreen_image_margin_color": [17, 34, 51]}),
+                [17, 34, 51],
+                [17, 34, 51],
+                0,
+            ),
+            (
+                json!({"fullscreen_image_margin_color": [17, 34, 51], "fullscreen_video_margin_color": [90, 80, 70]}),
+                [17, 34, 51],
+                [90, 80, 70],
+                0,
+            ),
+            (
+                json!({"fullscreen_video_margin_color": [90, 80, 70]}),
+                [1, 2, 3],
+                [90, 80, 70],
+                0,
+            ),
+            (
+                json!({"fullscreen_image_margin_color": [17, 34, 51], "fullscreen_video_margin_color": null}),
+                [17, 34, 51],
+                [4, 5, 6],
+                1,
+            ),
+        ] {
+            let mut destination = Settings {
+                fullscreen_image_margin_color: [1, 2, 3],
+                fullscreen_video_margin_color: [4, 5, 6],
+                ..Settings::default()
+            };
+            let report = parse_preferences(&document(items))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.issues.len(), issues);
+            assert_eq!(report.unknown_count, 0);
+            assert_eq!(destination.fullscreen_image_margin_color, image);
+            assert_eq!(destination.fullscreen_video_margin_color, video);
+            let (map, export_issues) = project(capture_export(&destination));
+            assert!(export_issues.is_empty());
+            assert_eq!(map["fullscreen_image_margin_color"], json!(image));
+            assert_eq!(map["fullscreen_video_margin_color"], json!(video));
+        }
+    }
+
+    #[test]
+    fn seek_page_label_position_transfer_roundtrip_missing_and_invalid() {
+        for &position in FullscreenSeekPageLabelPosition::all() {
+            let source = Settings {
+                fullscreen_seek_page_label_position: position,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            let mut destination = Settings::default();
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.fullscreen_seek_page_label_position, position);
+            for items in [
+                json!({}),
+                json!({"fullscreen_seek_page_label_position": "FuturePosition"}),
+            ] {
+                parse_preferences(&document(items))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(destination.fullscreen_seek_page_label_position, position);
+            }
+        }
+    }
+
     #[test]
     fn container_icon_kinds_legacy_transfer_partial_and_new_precedence() {
         use crate::grid_item::ContainerIconKinds as Kinds;
@@ -1730,6 +1810,8 @@ mod tests {
             200
         };
         settings.fullscreen_image_margin_color = [23, 49, 91];
+        settings.fullscreen_video_margin_color = [91, 49, 23];
+        settings.fullscreen_seek_page_label_position = FullscreenSeekPageLabelPosition::Right;
         settings.fullscreen_fit_mode = different_enum(
             &settings.fullscreen_fit_mode,
             &[
@@ -2953,13 +3035,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 541);
+        assert_eq!(entries.len(), 543);
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            182 // AT1b exports the seven automatic-tag display preferences.
+            184 // Includes the video margin color and seek page label position.
         );
         assert_eq!(
             entries
@@ -3027,7 +3109,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 180);
+        assert_eq!(wire.len(), 182);
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -4229,6 +4311,15 @@ mod tests {
             ("slideshow_interval_secs", json!("2.0")),
             ("fullscreen_image_margin_color", json!([0, 0, 0, 0])),
             ("fullscreen_image_margin_color", json!([0, 0, 256])),
+            ("fullscreen_video_margin_color", json!([0, 0])),
+            ("fullscreen_video_margin_color", json!([0, 0, 0, 0])),
+            ("fullscreen_video_margin_color", json!([0, 0, 256])),
+            ("fullscreen_video_margin_color", json!([-1, 0, 0])),
+            ("fullscreen_video_margin_color", json!([0, 0, 1.5])),
+            (
+                "fullscreen_seek_page_label_position",
+                json!("FuturePosition"),
+            ),
             ("archive_file_handling", json!("Legacy")),
             (
                 "image_ext_priority",

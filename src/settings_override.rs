@@ -115,6 +115,7 @@ pub(crate) fn apply(
     if !overlay.is_object() {
         return Err(OverrideError::NotAnObject);
     }
+    crate::settings::canonicalize_video_margin_color(overlay.as_object_mut().unwrap());
     crate::settings::canonicalize_container_icon_kinds(overlay.as_object_mut().unwrap())
         .map_err(|error| OverrideError::Rejected(serde::de::Error::custom(error)))?;
 
@@ -166,6 +167,38 @@ fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_margin_override_legacy_new_precedence_and_invalid_rejection() {
+        for (json, expected) in [
+            (
+                serde_json::json!({"fullscreen_image_margin_color": [17, 34, 51]}),
+                [17, 34, 51],
+            ),
+            (
+                serde_json::json!({"fullscreen_image_margin_color": [17, 34, 51], "fullscreen_video_margin_color": [90, 80, 70]}),
+                [90, 80, 70],
+            ),
+        ] {
+            let mut settings = Settings::default();
+            apply(&mut settings, &overlay(&json.to_string()), true).unwrap();
+            assert_eq!(settings.fullscreen_image_margin_color, [17, 34, 51]);
+            assert_eq!(settings.fullscreen_video_margin_color, expected);
+        }
+        let mut settings = Settings::default();
+        let before = serde_json::to_value(&settings).unwrap();
+        assert!(matches!(
+            apply(
+                &mut settings,
+                &overlay(
+                    r#"{"fullscreen_image_margin_color":[17,34,51],"fullscreen_video_margin_color":[1,2]}"#
+                ),
+                true
+            ),
+            Err(OverrideError::Rejected(_))
+        ));
+        assert_eq!(serde_json::to_value(&settings).unwrap(), before);
+    }
 
     #[test]
     fn container_icon_kinds_legacy_override_precedence_and_rejection() {

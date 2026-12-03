@@ -10,12 +10,15 @@
 - 単ページ、見開き、縦 / 横連結、比較、表示トリム、90 度回転、任意角度回転、通常フルスクリーン、in-window、F12 の active / holdover / passive frozen で同じ意味にする。
 - 360 度パノラマと画像分析も、静止画のメインキャンバスを使う範囲では同じ余白色にする。
 - 静止画 seek strip は `strip_content` のセル外空欄を同じ余白色にする。列固定ボタンと、通常バーを隠したときの表示切替ボタンはセル上へ重ね、専用の黒い空欄幅を残さない。
-- native 動画は DComp canvas の letterbox と、拡大・パン / scaling resolve の source 外画素を同じ余白色にする。native seek strip は場面サムネイル / 波形の両表示とも余白色から独立し、全域で従来の暗色下地と配色を維持する。実動画画素、素材に含まれる黒帯、字幕は変更しない。
+- native 動画は DComp canvas の letterbox と、拡大・パン / scaling resolve の source 外画素を動画専用の余白色にする。native seek strip は場面サムネイル / 波形の両表示とも余白色から独立し、全域で従来の暗色下地と配色を維持する。実動画画素、素材に含まれる黒帯、字幕は変更しない。
 - 音声、動画の音声モードは黒を維持する。ナビゲータ、ルーペ、HUD、左右パネル、静止画 strip の実セル背景など、部品内部の黒 / 暗色も変更しない。
 
 ## 2. 所有権
 
-`Settings::fullscreen_image_margin_color: [u8; 3]` を永続値の唯一の所有者にする。
+画像は `Settings::fullscreen_image_margin_color: [u8; 3]`、動画は `Settings::fullscreen_video_margin_color: [u8; 3]` をそれぞれ永続値の所有者にする。
+§1.985 で動画を独立させ、旧画像キーだけの設定は動画にも同じ色を引き継ぐ。
+`Settings` の Deserialize 前に map を正規化し、import / override は部分マージ前に同じ helper を使う。
+settings.db は raw KV map を Deserialize に渡し、save_full は既定値を含む両キーを保存するため、移行後に画像色だけを変えても動画色は追従しない。
 `App.settings` から各フレームで読むため、`ViewerContextBundle` や frozen snapshot へ複製しない。
 環境設定は既存どおり編集用 `Settings` のコピーを変更し、既存の Apply / 保存経路へ渡す。
 設定 DB は `Settings` の通常の `settings_kv` 保存を使い、新しいテーブルや同期 I/O を追加しない。
@@ -84,6 +87,8 @@ passive frozen single の direct texture は常に source-region mesh を使い�
 
 ## 5. 受け入れ条件
 
+- §1.985: 両キー欠落は既定の黒、旧画像キーだけなら動画へ同値を引き継ぐ。新動画キーがあれば優先し、移行後に画像だけ変えて保存・再読込しても動画は不変。import / override も同じ移行と検証を行う。通常の項目編集と Stage1 / AI は両色を独立して変更する。
+- §1.986: ページシークバー横のページ数は実効方向連動 (既定) / 右固定 / 左固定。方向自体・入力の fraction / knob / filled / tick・サムネイル順・右下の常時表示は不変。狭幅の多桁見開き表記もラベル領域に収める。detached の述語・viewport 経路・ライフサイクルは変更しない。
 - 設定キー欠落時は黒になり、任意 RGB が通常の Settings DB save / reload を往復する。
 - 黒、灰、白ボタンと RGB picker は同じ 3 byte 値だけを変更し、検索から該当箇所へ移動できる。
 - 90 度 4 方向、任意角度回転、表示トリムで、画像 texture と下地の quad 頂点が一致する。

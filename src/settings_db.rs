@@ -7512,6 +7512,61 @@ mod tests {
     }
 
     #[test]
+    fn label_margin_settings_db_roundtrip_and_legacy_color_stays_independent() {
+        use crate::settings::FullscreenSeekPageLabelPosition as Position;
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        settings.fullscreen_image_margin_color = [17, 34, 51];
+        settings.fullscreen_video_margin_color = [90, 80, 70];
+        for &position in Position::all() {
+            settings.fullscreen_seek_page_label_position = position;
+            db.save_full(&settings).unwrap();
+            let loaded = db.load_into_settings().unwrap();
+            assert_eq!(loaded.fullscreen_seek_page_label_position, position);
+            assert_eq!(loaded.fullscreen_image_margin_color, [17, 34, 51]);
+            assert_eq!(loaded.fullscreen_video_margin_color, [90, 80, 70]);
+        }
+        db.inner.lock().unwrap().conn.execute(
+            "DELETE FROM settings_kv WHERE key IN ('fullscreen_video_margin_color', 'fullscreen_seek_page_label_position')",
+            [],
+        ).unwrap();
+        let mut migrated = db.load_into_settings().unwrap();
+        assert_eq!(migrated.fullscreen_video_margin_color, [17, 34, 51]);
+        assert_eq!(
+            migrated.fullscreen_seek_page_label_position,
+            Position::FollowBar
+        );
+        migrated.fullscreen_image_margin_color = [200, 150, 100];
+        db.save_full(&migrated).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.fullscreen_image_margin_color, [200, 150, 100]);
+        assert_eq!(loaded.fullscreen_video_margin_color, [17, 34, 51]);
+
+        // Even a migrated black must be saved explicitly, rather than derived again later.
+        db.inner.lock().unwrap().conn.execute(
+            "DELETE FROM settings_kv WHERE key IN ('fullscreen_image_margin_color', 'fullscreen_video_margin_color')",
+            [],
+        ).unwrap();
+        let missing = db.load_into_settings().unwrap();
+        assert_eq!(missing.fullscreen_image_margin_color, [0; 3]);
+        assert_eq!(missing.fullscreen_video_margin_color, [0; 3]);
+        db.inner.lock().unwrap().conn.execute(
+            "INSERT INTO settings_kv(key, value) VALUES ('fullscreen_image_margin_color', '[0,0,0]')",
+            [],
+        ).unwrap();
+        let mut migrated_black = db.load_into_settings().unwrap();
+        assert_eq!(migrated_black.fullscreen_video_margin_color, [0; 3]);
+        migrated_black.fullscreen_image_margin_color = [255; 3];
+        db.save_full(&migrated_black).unwrap();
+        assert_eq!(
+            db.load_into_settings()
+                .unwrap()
+                .fullscreen_video_margin_color,
+            [0; 3]
+        );
+    }
+
+    #[test]
     fn manga_size_limit_db_roundtrip_and_missing_key_default() {
         use crate::ai::upscale::AiProcessSizeLimit;
 

@@ -5431,6 +5431,19 @@ fn resolve_still_seek_directions(
     }
 }
 
+fn seek_page_label_on_left(
+    position: crate::settings::FullscreenSeekPageLabelPosition,
+    bar_is_rtl: bool,
+) -> bool {
+    use crate::settings::FullscreenSeekPageLabelPosition;
+    match position.normalized() {
+        FullscreenSeekPageLabelPosition::FollowBar => bar_is_rtl,
+        FullscreenSeekPageLabelPosition::Right => false,
+        FullscreenSeekPageLabelPosition::Left => true,
+        FullscreenSeekPageLabelPosition::Unknown => unreachable!(),
+    }
+}
+
 fn draw_still_seek_strip_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32) {
     for offset in [-0.68_f32, 0.0, 0.68] {
         painter.rect_stroke(
@@ -27994,9 +28007,18 @@ impl App {
             let label_width = (sample_galley.size().x + 18.0 * bar_scale)
                 .max(minimum_label_width)
                 .min((inner.width() * 0.32).max(minimum_label_width));
+            // Keep the widest page count inside its slot even in a narrow window.
+            // Changing the label side must never paint text over the track or controls.
+            let label_font = egui::FontId::monospace(
+                font.size
+                    * ((label_width - 18.0 * bar_scale) / sample_galley.size().x.max(1.0)).min(1.0),
+            );
             let gap = 12.0 * bar_scale;
             let track_half_height = 4.0 * bar_scale;
-            let (label_rect, track_rect) = if bar_is_rtl {
+            let (label_rect, track_rect) = if seek_page_label_on_left(
+                self.settings.fullscreen_seek_page_label_position,
+                bar_is_rtl,
+            ) {
                 let label_rect =
                     egui::Rect::from_min_size(inner.min, egui::vec2(label_width, inner.height()));
                 let track_rect = egui::Rect::from_min_max(
@@ -28212,7 +28234,7 @@ impl App {
                     label_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     label,
-                    font,
+                    label_font,
                     FULLSCREEN_PAGE_NUMBER_TEXT_COLOR,
                 );
             }
@@ -89477,6 +89499,20 @@ mod tests {
     }
 
     #[test]
+    fn seek_page_label_position_uses_effective_bar_direction() {
+        use crate::settings::FullscreenSeekPageLabelPosition as Position;
+        for (position, ltr_left, rtl_left) in [
+            (Position::FollowBar, false, true),
+            (Position::Right, false, false),
+            (Position::Left, true, true),
+            (Position::Unknown, false, true),
+        ] {
+            assert_eq!(seek_page_label_on_left(position, false), ltr_left);
+            assert_eq!(seek_page_label_on_left(position, true), rtl_left);
+        }
+    }
+
+    #[test]
     fn still_seek_strip_and_bar_resolve_their_two_direction_axes_independently() {
         let images = [10, 11, 12, 13];
         let row = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 40.0));
@@ -92000,11 +92036,152 @@ mod tests {
     }
 
     #[test]
+    fn seek_page_label_positions_keep_layout_and_pointer_page_mapping() {
+        use crate::settings::{FullscreenSeekPageLabelPosition as Position, StillSeekBarWithStrip};
+        for width in [360.0, 800.0] {
+            for rtl in [false, true] {
+                for &position in Position::all() {
+                    let full =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+                    let mut app = still_seek_edge_test_app();
+                    app.reading_direction = if rtl {
+                        ReadingDirection::Rtl
+                    } else {
+                        ReadingDirection::Ltr
+                    };
+                    app.settings.fullscreen_seek_direction =
+                        crate::settings::FullscreenSeekDirection::FollowReading;
+                    app.settings.fullscreen_seek_page_label_position = position;
+                    app.settings.still_seek_bar_with_strip = StillSeekBarWithStrip::Show;
+                    let ctx = egui::Context::default();
+                    let frame = still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+                    let track = frame.track.as_ref().expect("seek track").rect;
+                    let (_, text) = still_seek_overlay_text(&frame, "4 / 10");
+                    let label = text.galley.rect.translate(text.pos.to_vec2());
+                    let on_left = seek_page_label_on_left(position, rtl);
+                    assert_eq!(label.center().x < track.center().x, on_left);
+                    assert!(!label.intersects(track));
+                    let controls = still_seek_control_rects(
+                        app.still_seek_geometry_for_idx(full, 3, false),
+                        full,
+                    );
+                    for control in [controls.toggle, controls.bar_lock].into_iter().flatten() {
+                        assert!(!label.intersects(control));
+                        assert!(!track.intersects(control));
+                    }
+
+                    // Label exchange translates the track; equal positions within the actual
+                    // track still mean the same page, for click and horizontal drag alike.
+                    let point = |fraction: f32| {
+                        egui::pos2(track.left() + track.width() * fraction, track.center().y)
+                    };
+                    let click = point(0.25);
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![egui::Event::PointerMoved(click)],
+                    );
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(click, true)],
+                    );
+                    let clicked = still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(click, false)],
+                    );
+                    assert_eq!(clicked.target, Some(if rtl { 7 } else { 2 }));
+                    let origin = point(0.2);
+                    let end = point(0.8);
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![egui::Event::PointerMoved(origin)],
+                    );
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(origin, true)],
+                    );
+                    let dragged = still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![egui::Event::PointerMoved(end)],
+                    );
+                    assert_eq!(dragged.target, Some(if rtl { 2 } else { 7 }));
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(end, false)],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seek_page_label_long_spread_count_fits_narrow_window_on_both_sides() {
+        use crate::settings::{FullscreenSeekPageLabelPosition as Position, StillSeekBarWithStrip};
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+        let mut app = still_seek_edge_test_app();
+        app.items = (0..10_000)
+            .map(|idx| GridItem::Image(PathBuf::from(format!("c:/seek/page-{idx}.png"))))
+            .collect();
+        app.thumbnails = vec![ThumbnailState::Failed; app.items.len()];
+        app.image_metas = vec![Some((600, 900)); app.items.len()];
+        app.visible_indices = (0..app.items.len()).collect();
+        app.details_order = app.visible_indices.clone();
+        for idx in 0..app.items.len() {
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::None);
+        }
+        app.spread_mode = SpreadMode::Rtl;
+        app.settings.still_seek_bar_with_strip = StillSeekBarWithStrip::Show;
+        app.settings.fullscreen_page_number_overlay = false;
+        for &position in Position::all() {
+            app.settings.fullscreen_seek_page_label_position = position;
+            let frame = still_seek_edge_frame(&mut app, &egui::Context::default(), full, vec![]);
+            let track = frame.track.as_ref().expect("seek track").rect;
+            let text = frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().contains(" / 10000") => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .expect("long spread page label");
+            assert!(
+                text.galley.text().contains(", "),
+                "spread label must include two pages"
+            );
+            let label = text.galley.rect.translate(text.pos.to_vec2());
+            assert!(full.contains_rect(label));
+            assert!(!label.intersects(track));
+            let controls =
+                still_seek_control_rects(app.still_seek_geometry_for_idx(full, 3, false), full);
+            for control in [controls.toggle, controls.bar_lock].into_iter().flatten() {
+                assert!(!label.intersects(control));
+            }
+        }
+    }
+
+    #[test]
     fn still_seek_strip_empty_area_uses_margin_color_while_panel_and_cells_stay_dark() {
         let full = egui::Rect::from_min_size(egui::pos2(11.0, 13.0), egui::vec2(800.0, 600.0));
         let mut app = still_seek_edge_test_app();
         let configured = [17, 34, 201];
         app.settings.fullscreen_image_margin_color = configured;
+        app.settings.fullscreen_video_margin_color = [201, 190, 180];
         let frame = still_seek_edge_frame(&mut app, &egui::Context::default(), full, vec![]);
         let canvas_fill = fullscreen_image_margin_color(configured);
         let panel_fill = egui::Color32::from_rgba_unmultiplied(8, 10, 14, 224);
@@ -92345,27 +92522,51 @@ mod tests {
 
     #[test]
     fn still_seek_real_overlay_snapshots() {
-        use crate::settings::StillSeekBarWithStrip;
+        use crate::settings::{FullscreenSeekPageLabelPosition as Position, StillSeekBarWithStrip};
         let mut snapshots = egui_kittest::SnapshotResults::new();
-        for (name, mixed, bar) in [
+        for (name, mixed, bar, position, reading) in [
             (
                 "still_seek_real_overlay_mixed_media",
                 true,
                 StillSeekBarWithStrip::Hide,
+                Position::FollowBar,
+                None,
             ),
             (
                 "still_seek_real_overlay_hidden_bar_page_number",
                 false,
                 StillSeekBarWithStrip::Hide,
+                Position::FollowBar,
+                None,
             ),
             (
                 "still_seek_real_overlay_visible_bar_page_number",
                 false,
                 StillSeekBarWithStrip::Show,
+                Position::FollowBar,
+                None,
+            ),
+            (
+                "still_seek_real_overlay_page_label_fixed_right",
+                false,
+                StillSeekBarWithStrip::Show,
+                Position::Right,
+                Some(ReadingDirection::Rtl),
+            ),
+            (
+                "still_seek_real_overlay_page_label_fixed_left",
+                false,
+                StillSeekBarWithStrip::Show,
+                Position::Left,
+                Some(ReadingDirection::Ltr),
             ),
         ] {
             let mut app = still_seek_edge_test_app();
             app.settings.still_seek_bar_with_strip = bar;
+            app.settings.fullscreen_seek_page_label_position = position;
+            if let Some(reading) = reading {
+                app.reading_direction = reading;
+            }
             if mixed {
                 app.items[9] = GridItem::Video(PathBuf::from("c:/seek/movie.mp4"));
             }

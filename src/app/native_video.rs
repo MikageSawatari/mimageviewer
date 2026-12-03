@@ -14373,7 +14373,7 @@ impl App {
             self.settings.video_scale_filter,
             self.settings.video_downscale_smoothing_percent,
             self.settings.video_anime4k_budget,
-            self.settings.fullscreen_image_margin_color,
+            self.settings.fullscreen_video_margin_color,
             self.native_chrome_snapshot(fs_idx),
             true, // audio_only (frameless present、Inc 6 ②-1)
         ) else {
@@ -15241,7 +15241,7 @@ impl App {
                 self.settings.video_scale_filter,
                 self.settings.video_downscale_smoothing_percent,
                 self.settings.video_anime4k_budget,
-                self.settings.fullscreen_image_margin_color,
+                self.settings.fullscreen_video_margin_color,
                 self.native_chrome_snapshot(fs_idx),
                 false,
             )

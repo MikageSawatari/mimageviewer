@@ -9742,6 +9742,7 @@ fn deferred_static_view_projects_current_margin_without_changing_captured_underl
     let placement = app.detached_viewer_window_placement();
 
     app.settings.fullscreen_image_margin_color = [17, 34, 51];
+    app.settings.fullscreen_video_margin_color = [201, 190, 180];
     let first = app.deferred_detached_image_window_view(&snapshot, placement, false);
     assert_eq!(first.margin_color, egui::Color32::from_rgb(17, 34, 51));
     assert!(matches!(
@@ -113148,6 +113149,11 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
         bar_lock: crate::video::NativeBarLockState,
         audio_only: bool,
     ) -> crate::video::NativeVideoOutputConfig {
+        let settings = crate::settings::Settings {
+            fullscreen_image_margin_color: [90, 80, 70],
+            fullscreen_video_margin_color: [17, 34, 201],
+            ..Default::default()
+        };
         super::super::native_video_presenter_config(
             0,
             windows::Win32::Foundation::RECT {
@@ -113174,7 +113180,7 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
             crate::settings::VideoScaleFilter::OsDefault,
             0,
             crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
-            [17, 34, 201],
+            settings.fullscreen_video_margin_color,
             crate::video::NativeChromeSnapshot {
                 policy: crate::video::NativeChromePolicy {
                     bars: bar_lock,
@@ -113243,7 +113249,8 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let configured = [17, 34, 201];
-        app.settings.fullscreen_image_margin_color = configured;
+        app.settings.fullscreen_image_margin_color = [90, 80, 70];
+        app.settings.fullscreen_video_margin_color = configured;
         install_canvas_test_player(&mut app, PathBuf::from(r"C:\clips\main.mp4"), false);
 
         app.build_active_context_for_test(Some(200), DetachedSource::Video, |active| {
@@ -113252,8 +113259,16 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
         app.push_window_context_for_test(&ctx, 201, |parked| {
             install_canvas_test_player(parked, PathBuf::from(r"C:\clips\parked.flac"), true);
         });
+        app.push_window_context_for_test(&ctx, 202, |parked| {
+            install_canvas_test_player(parked, PathBuf::from(r"C:\clips\parked.mp4"), false);
+        });
         app.transition_detached_window_state(
             201,
+            DetachedWindowState::ParkedLive,
+            "test_video_canvas_color",
+        );
+        app.transition_detached_window_state(
+            202,
             DetachedWindowState::ParkedLive,
             "test_video_canvas_color",
         );
@@ -113301,6 +113316,27 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
                 unreachable!();
             };
             assert_eq!(player.native_video_canvas_color_for_test(), Some([0, 0, 0]));
+        })
+        .unwrap();
+        app.with_window_viewer_context(202, |parked| {
+            parked.poll_video(&ctx);
+            let Some(FsCacheEntry::Video { player, .. }) = parked.fs_cache.get(&0) else {
+                unreachable!();
+            };
+            assert_eq!(
+                player.native_video_canvas_color_for_test(),
+                Some(configured)
+            );
+            parked.settings.fullscreen_image_margin_color = [255; 3];
+            parked.settings.fullscreen_video_margin_color = [90, 123, 210];
+            parked.poll_video(&ctx);
+            let Some(FsCacheEntry::Video { player, .. }) = parked.fs_cache.get(&0) else {
+                unreachable!();
+            };
+            assert_eq!(
+                player.native_video_canvas_color_for_test(),
+                Some([90, 123, 210])
+            );
         })
         .unwrap();
     }

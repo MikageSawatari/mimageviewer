@@ -141,7 +141,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(12.0);
     ui.label(
         egui::RichText::new(
-            "画像・動画の余白色は「表示 › 閲覧表示」で変更できます。\n\
+            "画像の余白色と動画の余白色は「表示 › 閲覧表示」で変更できます。\n\
              Shift+B キーは透過画像内の背景だけを循環します (黒 → 白 → 市松)。",
         )
         .weak(),
@@ -11491,7 +11491,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.add_space(8.0);
     anchored(ui, state, "spread/image-margin-color", |ui, state| {
         let color = &mut state.settings.fullscreen_image_margin_color;
-        ui.label(egui::RichText::new("画像・動画の余白色").strong());
+        ui.label(egui::RichText::new("画像の余白色").strong());
         ui.horizontal_wrapped(|ui| {
             for (label, preset) in [
                 ("黒", [0, 0, 0]),
@@ -11506,8 +11506,29 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             let color_label = ui.label("任意の色");
             ui.color_edit_button_srgb(color).labelled_by(color_label.id);
         });
-        ui.small("静止画・本の画像外、静止画サムネイル列の空欄、動画の映像外に共通で使います。透過画像内の黒 / 白 / 市松、音声画面、操作パネルは変わりません。");
+        ui.small("静止画・本の画像外と、静止画サムネイル列の空欄に使います。");
     });
+    ui.add_space(8.0);
+    anchored(ui, state, "spread/video-margin-color", |ui, state| {
+        let color = &mut state.settings.fullscreen_video_margin_color;
+        ui.label(egui::RichText::new("動画の余白色").strong());
+        ui.horizontal_wrapped(|ui| {
+            for (label, preset) in [
+                ("黒", [0, 0, 0]),
+                ("灰", [128, 128, 128]),
+                ("白", [255, 255, 255]),
+            ] {
+                if ui.selectable_label(*color == preset, label).clicked() {
+                    *color = preset;
+                }
+            }
+            ui.separator();
+            let color_label = ui.label("任意の色");
+            ui.color_edit_button_srgb(color).labelled_by(color_label.id);
+        });
+        ui.small("動画の映像外に使います。動画に元から含まれる黒帯や字幕は変わりません。");
+    });
+    ui.small("どちらの余白色を変えても、透過画像内の黒 / 白 / 市松、音声画面、操作パネルは変わりません。");
     ui.add_space(8.0);
     ui.label(egui::RichText::new("前後移動").strong());
     anchored(ui, state, "spread/manual-nav-wrap", |ui, state| {
@@ -11766,6 +11787,22 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 .labelled_by(ui.label("ページシークバーの方向").id);
         });
         ui.small("「読み方向に合わせる」では、右→左の本はシークバー右端が先頭です。この設定はシークバーのつまみ・塗り・バー上のクリック／ドラッグに適用されます。");
+    });
+    anchored(ui, state, "spread/seek-page-label-position", |ui, state| {
+        let position = &mut state.settings.fullscreen_seek_page_label_position;
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("シークバー横のページ数の位置")
+                .selected_text(position.label())
+                .show_ui(ui, |ui| {
+                    for &value in crate::settings::FullscreenSeekPageLabelPosition::all() {
+                        ui.selectable_value(position, value, value.label());
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("シークバー横のページ数の位置").id);
+        });
+        ui.small("方向に合わせる場合、右→左のバーでは左、左→右のバーでは右に表示します。ページの進む方向やサムネイル列の並びは変わりません。");
     });
     anchored(ui, state, "spread/cursor-direction", |ui, state| {
         let s = &mut state.settings;
