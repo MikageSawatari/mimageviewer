@@ -792,10 +792,26 @@ fn extracted_permission_spread(
     // as production, before installing any PDF raster or final material.
     app.install_new_items(items, vec![None; 2]);
     app.invalidate_idx_state_and_queues();
+    // Seed both sources before presenting either one. Polling the first PDF
+    // while page 0 is displayed would prefetch the unseeded page 1 from the
+    // nonexistent fixture path. That ordinary worker is outside the rerender
+    // probe and its Failed result can replace our synthetic StaticPdf result.
+    app.fullscreen_idx = None;
     app.rebuild_visible_indices();
     app.details_order = (0..2).collect();
     for page in 0..2 {
         install_pdf_page(app, viewer, probe, page, [317, 409]);
+        assert!(
+            app.fs_pending.is_empty(),
+            "source seeding must not start an ordinary PDF load before publication"
+        );
+        assert!(app.fs_upload_backlog.is_empty());
+        assert_eq!(
+            app.current_raw_source_pixels(page)
+                .expect("synthetic PDF completion must be adopted before material registration")
+                .size,
+            [317, 409]
+        );
         register_page(app, viewer, page);
     }
     app.projection_recipe = crate::app::book_materialization::ProjectionRecipe::ExtractedResult(

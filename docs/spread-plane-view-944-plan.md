@@ -653,16 +653,16 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 36, 88, 149, 159, 187, 202, 221, 240, 254, 275, 308, 324, 330, 367, 371, 381, 383, 392, 400, 414, 426, 430, 442, 454, 477, 482, 494, 510, 515 | T |
 | `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 301 | T |
 | `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 6 | T |
-| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 82, 918, 1004 | T |
-| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 68, 117, 160, 178, 192, 262, 269, 311, 659, 668, 676, 711, 753, 904, 950, 965 | T |
-| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 486, 530, 944 | T |
-| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 57, 79, 85, 115, 191, 351, 377, 735, 856, 898, 916, 963, 984, 1040, 1066 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 82, 934, 1020 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 68, 117, 160, 178, 192, 262, 269, 311, 659, 668, 676, 711, 753, 920, 966, 981 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 486, 530, 960 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 57, 79, 85, 115, 191, 351, 377, 735, 872, 914, 932, 979, 1000, 1056, 1082 | T |
 | `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 325, 391, 461, 480, 505, 769 | T |
 | `PlaneCoverInput` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 462, 505, 770 | T |
 | `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 161, 196, 262, 274, 284, 314, 659, 668, 676, 711, 757 | T |
 | `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 179 | T |
 | `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 161, 179 | T |
-| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 208, 288, 359, 663, 680, 714, 882 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 208, 288, 359, 663, 680, 714, 898 | T |
 | `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 130, 147, 165, 234, 267, 294, 334, 337, 433, 495, 542, 570, 608, 619, 657, 735, 755, 917 | T |
 | `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 54, 60, 66, 791, 867 | T |
 | `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 82, 135, 218, 270, 315, 431, 528, 566, 614, 652, 825, 835, 892 | T |
@@ -788,6 +788,35 @@ ready viewerの旧idx素材を退役してからPDF rasterと素材を入れる�
 同型経路としてwheel/drag/click/fill-lock/outputのanchor照合、単ページと見開きの公開・採用、
 通常のpermission-free画像・qualified候補・世代変更・forkの未bindingの写しを確認した。
 detachedの述語・viewport・入力配送・終了経路・cacheの所有は変更していない。
+
+**P2の新規2試験の素材登録失敗への修正 (2026-12-04)**:
+判定は**試験fixtureの誤り**。両試験の `extracted_permission_spread` は、Hidden/Checkingの設定と
+composition serviceの設置より前に `register_page` を呼ぶ。許可の投影による素材拒否ではない。
+同helperは全itemsをPDFへ置換した後、`fullscreen_idx=Some(0)` のまま1件ずつ
+合成したStaticPdfの完了を投入していた。1件目の `poll_prefetch` の採用後は
+`update_prefetch_window` がまだ素材のない2件目を通常ロードする (`src/app.rs:103574`、`86825`、`86967`)。
+`PdfRerenderRequestProbe` が止めるのは再レンダのdispatch (`86680`) だけで、初回ロード
+(`start_fs_load_with_priority`、`85734`の別probe境界) は実在しないfixtureのPDFを読もうとする。
+そのFailed完了 (`85949`) を次のpollが受け取ると、同idxのbacklogを置き換える規則
+(`enqueue_fs_upload_result_for_generation`、`94156`) により、手動投入したStaticPdfを上書きできる。
+その場合はraw sourceがなく、`assemble_edit_result_pixels` (`93379`) → `ensure_edit_result_pixels` →
+`ensure_final_composite_texture_impl` → `ensure_final_composite_material` がNoneを返す。
+受領したログには失敗時のpage番号がないため、実行中のpage番号/完了順は未観測だが、
+この競合とNoneへ至る経路をコードで特定した。
+
+fixtureの素材準備中は表示対象を持たせず (`fullscreen_idx=None`)、両ページのraster・素材の登録が
+終わってから、従来どおりのExtracted/Paged/Ltr/anchor=0を公開する形へ揃えた。
+各完了の採用後、初回ロードのpendingとbacklogが空で、指定した317×409のraw sourceがあることを
+assertしてから、元の `register_page` を呼ぶ。タイミング待ち、再試行、Noneの許容、個別cacheの消去は足さない。
+既存のHidden左右・Checking/Hidden・傾け・許可変更・旧世代receiptの検査は維持する。
+同じhelperを使う許可投影5試験すべてに修正と準備条件の検査が適用される。
+他の `install_pdf_page` のfixtureはページごとにitemをPDFへ変えてから投入しており、
+未投入の2ページ目まで先にPDFへ変える今回の構築順とは異なることもコードで確認した。
+製品の許可投影・2D/捕捉時の再描画・PDF需要・先読みの処理は変更しない。
+再実行は§13の追加試験表にあるP2の5件のfilter (特に今回失敗した2件の同名filter) を用い、成功判定は共有runnerへ引き継ぐ。
+この修正の変更ファイルは `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` とこの文書の§13。
+この修正でも引数なしの `cargo fmt` と `git diff --check` は成功。
+cargoのビルド・テスト・check・clippyとコミットは行っていない。
 
 #### 等立体角の表示の種類ごとの契約
 
