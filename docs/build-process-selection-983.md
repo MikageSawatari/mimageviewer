@@ -1,6 +1,6 @@
 # 配布ビルドが止めるプロセスの選び方 (§1.983)
 
-- 状態: 設計 (2026-12-03)。独立レビュー待ち。
+- 状態: 設計 ACCEPT (2026-12-03、独立レビュー 2 回目)。実装中。
 - 対象: `scripts/build-process-policy.ps1`、`scripts/build-release.ps1`、`scripts/build-dist.ps1`、
   `scripts/build-portable.ps1`、`scripts/build-release.sh`、`scripts/test-build-process-policy.ps1`。
 - きっかけ: 利用者要望 (2026-12-03)「ビルド中使えないのは少し不便、改善を後で検討したい」。
@@ -202,3 +202,4 @@ Susie worker は `%APPDATA%\mimageviewer\mimageviewer-susie32.exe` (`src/susie_l
   P2 テストが呼び出し側の文脈と既存ゲートを押さえていない → §7 の 4・10・13。P3 portable 単体の `-PreserveRuntime` の違いを明記 → §5・§7 の 5、
   `docs/development-build-and-test.md` を §8 に追加。前提 (ランチャーは引き渡し後に終了、remote・EPUB worker は core と同じフォルダ、
   別の版のために VST3 host を止める必要は無い) は確認済みとの所見。同じ版の MCP・エディタを表示に含める提案も §5 の 7 に取り入れた。
+- 設計 2 回目 (同、dff071ee0): **ACCEPT**。指摘なし。同じ版のインストール版の例外を明示する方式で十分で、由来を追う仕組みの追加は要らないとの所見。
