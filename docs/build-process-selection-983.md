@@ -1,6 +1,6 @@
 # 配布ビルドが止めるプロセスの選び方 (§1.983)
 
-- 状態: 設計 ACCEPT (2026-12-03、独立レビュー 2 回目)。実装中。
+- 状態: 実装済み・独立レビュー ACCEPT (2026-12-03、ブランチ `claude/release-build-kill-983`、`ce096a3cd`)。master への取り込みは v5.12.0 の公開の後に統括が行う。
 - 対象: `scripts/build-process-policy.ps1`、`scripts/build-release.ps1`、`scripts/build-dist.ps1`、
   `scripts/build-portable.ps1`、`scripts/build-release.sh`、`scripts/test-build-process-policy.ps1`。
 - きっかけ: 利用者要望 (2026-12-03)「ビルド中使えないのは少し不便、改善を後で検討したい」。
@@ -203,3 +203,7 @@ Susie worker は `%APPDATA%\mimageviewer\mimageviewer-susie32.exe` (`src/susie_l
   `docs/development-build-and-test.md` を §8 に追加。前提 (ランチャーは引き渡し後に終了、remote・EPUB worker は core と同じフォルダ、
   別の版のために VST3 host を止める必要は無い) は確認済みとの所見。同じ版の MCP・エディタを表示に含める提案も §5 の 7 に取り入れた。
 - 設計 2 回目 (同、dff071ee0): **ACCEPT**。指摘なし。同じ版のインストール版の例外を明示する方式で十分で、由来を追う仕組みの追加は要らないとの所見。
+- 実装 (GPT-6.1 Sol / high、ce096a3cd): 設計担当が `scripts/test-build-process-policy.ps1` (Bash の部分と実際の CIM の問い合わせを含む) と
+  `scripts/test-release-build-safety.ps1` を流し、どちらも PASS。ビルドのスクリプト・cargo・製品は動かしていない。
+- 実装レビュー (GPT-6.1 Sol / xhigh、実装とは別の会話): **ACCEPT**。指摘なし。§5 の判定、呼び出し側ごとの停止前の拒否、
+  開始時の集合 = 後で止める集合の和のテスト、別の版のインストール版で後段が止まる経路が無いことを確認したとの所見。
