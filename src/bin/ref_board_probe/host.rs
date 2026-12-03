@@ -20,6 +20,9 @@ use windows::{
         Graphics::Gdi::*,
         System::{
             Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler},
+            Diagnostics::Debug::{
+                FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
+            },
             LibraryLoader::GetModuleHandleW,
             Ole::{IDropTarget, OleInitialize, OleUninitialize, RegisterDragDrop, RevokeDragDrop},
             SystemInformation::OSVERSIONINFOW,
@@ -37,6 +40,8 @@ use windows::{
 mod drop_target;
 #[path = "render.rs"]
 mod render;
+#[path = "zorder.rs"]
+mod zorder;
 
 const PING: u32 = WM_APP + 1;
 const COMMAND: u32 = WM_APP + 2;
@@ -46,6 +51,7 @@ const MENU: usize = 1;
 const MODE: usize = 2;
 const VISIBILITY: usize = 3;
 const EXIT: usize = 4;
+const TOPMOST: usize = 5;
 static CONTROL: AtomicIsize = AtomicIsize::new(0);
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -62,12 +68,14 @@ enum Mode {
 
 struct Options {
     mode: Mode,
+    show_topmost: bool,
     log: PathBuf,
 }
 impl Options {
     fn parse() -> Result<Self, String> {
         let mut result = Self {
             mode: Mode::Dcomp,
+            show_topmost: false,
             log: std::env::current_exe()
                 .map_err(|e| e.to_string())?
                 .with_file_name("ref_board_probe.log"),
@@ -82,9 +90,11 @@ impl Options {
                 };
             } else if arg == "--log" {
                 result.log = args.next().ok_or("--log requires a path")?.into();
+            } else if arg == "--show-topmost" {
+                result.show_topmost = true;
             } else {
                 return Err(format!(
-                    "unknown argument: {} (usage: --mode dcomp|layered --log <path>)",
+                    "unknown argument: {} (usage: --mode dcomp|layered --log <path> [--show-topmost])",
                     arg.to_string_lossy()
                 ));
             }
@@ -108,7 +118,50 @@ impl Trace {
         ));
     }
     fn result<T: std::fmt::Debug>(&self, name: &str, result: &windows::core::Result<T>) {
-        self.event(name, format!("result={}", quoted(format!("{result:?}"))));
+        self.event(name, format!("result={}", quoted(win_result(result))));
+    }
+}
+fn win_error(error: &windows::core::Error) -> String {
+    // Do not use Error's Display/Debug message: obtain Unicode directly from the
+    // system message table, then let the log writer write Rust's UTF-8 bytes.
+    let code = error.code().0 as u32;
+    let message_id = if code & 0xffff0000 == 0x80070000 {
+        code & 0xffff
+    } else {
+        code
+    };
+    let mut buffer = [0u16; 4096];
+    let len = unsafe {
+        FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            None,
+            message_id,
+            0,
+            PWSTR(buffer.as_mut_ptr()),
+            buffer.len() as u32,
+            None,
+        )
+    } as usize;
+    let message = if len == 0 {
+        "system message unavailable".into()
+    } else {
+        String::from_utf16_lossy(&buffer[..len]).trim().to_owned()
+    };
+    format!("HRESULT=0x{code:08X} message={message}")
+}
+fn win_result<T: std::fmt::Debug>(result: &windows::core::Result<T>) -> String {
+    match result {
+        Ok(value) => format!("Ok({value:?})"),
+        Err(error) => format!("Err({})", win_error(error)),
+    }
+}
+fn win32_detail(error: WIN32_ERROR) -> String {
+    if error.0 == 0 {
+        "none".into()
+    } else {
+        win_error(&windows::core::Error::from_hresult(
+            windows::core::HRESULT::from_win32(error.0),
+        ))
     }
 }
 fn quoted(value: impl AsRef<str>) -> String {
@@ -143,6 +196,7 @@ struct Note {
 struct Board {
     log: Trace,
     mode: Mode,
+    show_topmost: bool,
     control: Cell<HWND>,
     menu_hwnd: Cell<HWND>,
     notes: RefCell<Vec<Rc<Note>>>,
@@ -162,9 +216,8 @@ fn board() -> Option<Rc<Board>> {
     BOARD.with(|b| b.borrow().clone())
 }
 
-unsafe fn foreground() -> String {
+unsafe fn window_process(hwnd: HWND) -> (u32, String) {
     unsafe {
-        let hwnd = GetForegroundWindow();
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let process = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
@@ -180,11 +233,18 @@ unsafe fn foreground() -> String {
                 let _ = CloseHandle(process);
                 match result {
                     Ok(()) => String::from_utf16_lossy(&text[..len as usize]),
-                    Err(e) => format!("unavailable:{e}"),
+                    Err(e) => format!("unavailable:{}", win_error(&e)),
                 }
             }
-            Err(e) => format!("unavailable:{e}"),
+            Err(e) => format!("unavailable:{}", win_error(&e)),
         };
+        (pid, process)
+    }
+}
+unsafe fn foreground() -> String {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let (pid, process) = window_process(hwnd);
         format!(
             "foreground={} pid={} process={}",
             handle(hwnd),
@@ -227,7 +287,7 @@ unsafe extern "system" fn monitor_callback(
             primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
             dpi: (x, y),
             detail: format!(
-                "device:{};rect:{};work:{};dpi:{},{};primary:{};info_ok:{};dpi_result:{:?}",
+                "device:{};rect:{};work:{};dpi:{},{};primary:{};info_ok:{};dpi_result:{}",
                 String::from_utf16_lossy(&info.szDevice[..len]),
                 rectangle(info.monitorInfo.rcMonitor),
                 rectangle(info.monitorInfo.rcWork),
@@ -235,7 +295,7 @@ unsafe extern "system" fn monitor_callback(
                 y,
                 info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
                 ok,
-                dpi_result
+                win_result(&dpi_result)
             ),
         });
     }));
@@ -290,8 +350,48 @@ impl Board {
                     ),
                 );
             }
+            if shown && self.show_topmost {
+                self.reapply_topmost("show");
+            }
             self.log
                 .event("show_after", format!("shown={} {}", shown, foreground()));
+            if shown {
+                zorder::snapshot(self, "show");
+            }
+        }
+    }
+
+    unsafe fn reapply_topmost(&self, reason: &str) {
+        unsafe {
+            self.log.event(
+                "topmost_before",
+                format!("reason={} {}", reason, foreground()),
+            );
+            for note in self.notes() {
+                let result = SetWindowPos(
+                    note.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                self.log.event(
+                    "topmost_reapply",
+                    format!(
+                        "id={} hwnd={} reason={} result={}",
+                        note.id,
+                        handle(note.hwnd),
+                        reason,
+                        quoted(win_result(&result))
+                    ),
+                );
+            }
+            self.log.event(
+                "topmost_after",
+                format!("reason={} {}", reason, foreground()),
+            );
         }
     }
 
@@ -320,8 +420,8 @@ impl Board {
                 SetLastError(WIN32_ERROR(0));
                 let previous = SetWindowLongPtrW(note.hwnd, GWL_EXSTYLE, style.0 as isize);
                 let error = GetLastError();
-                self.log.event("exstyle", format!("id={} readonly={} old=0x{:08x} requested=0x{:08x} actual=0x{:08x} previous=0x{:x} last_error={}",
-                    note.id, readonly, old, style.0, GetWindowLongPtrW(note.hwnd, GWL_EXSTYLE) as u32, previous, error.0));
+                self.log.event("exstyle", format!("id={} readonly={} old=0x{:08x} requested=0x{:08x} actual=0x{:08x} previous=0x{:x} last_error={} last_error_detail={}",
+                    note.id, readonly, old, style.0, GetWindowLongPtrW(note.hwnd, GWL_EXSTYLE) as u32, previous, error.0, quoted(win32_detail(error))));
                 if readonly && self.mode == Mode::Dcomp {
                     self.log.result(
                         "layered_attributes",
@@ -387,11 +487,11 @@ impl Board {
             self.log.event(
                 "position_after",
                 format!(
-                    "id={} reason={} rect={} rect_result={:?} {}",
+                    "id={} reason={} rect={} rect_result={} {}",
                     note.id,
                     reason,
                     rectangle(actual),
-                    result,
+                    quoted(win_result(&result)),
                     foreground()
                 ),
             );
@@ -434,6 +534,10 @@ impl Board {
                     MENU => self.popup(None),
                     MODE => self.set_mode(!self.readonly.get()),
                     VISIBILITY => self.show(!self.shown.get()),
+                    TOPMOST => {
+                        self.reapply_topmost("hotkey_t");
+                        zorder::snapshot(self, "hotkey_t");
+                    }
                     EXIT => {
                         self.stopping.set(true);
                         PostQuitMessage(0);
@@ -455,7 +559,7 @@ impl Board {
                 Ok(menu) => menu,
                 Err(e) => {
                     self.log
-                        .event("menu_error", format!("error={}", quoted(e.to_string())));
+                        .event("menu_error", format!("error={}", quoted(win_error(&e))));
                     return;
                 }
             };
@@ -484,7 +588,7 @@ impl Board {
             })();
             if let Err(e) = built {
                 self.log
-                    .event("menu_error", format!("error={}", quoted(e.to_string())));
+                    .event("menu_error", format!("error={}", quoted(win_error(&e))));
                 let _ = DestroyMenu(menu);
                 return;
             }
@@ -539,9 +643,10 @@ impl Board {
             self.log.event(
                 "menu_closed",
                 format!(
-                    "selected={} last_error={} close={} evidence={} {}",
+                    "selected={} last_error={} last_error_detail={} close={} evidence={} {}",
                     selected,
                     error.0,
+                    quoted(win32_detail(error)),
                     if selected != 0 {
                         "selection"
                     } else {
@@ -580,6 +685,7 @@ impl Board {
             self.log.result("menu_destroy", &DestroyMenu(menu));
             // Required by TrackPopupMenu's notification-area menu guidance.
             let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+            zorder::snapshot(self, "menu_closed");
             // Requests delivered during the modal loop stay in arrival order.
             if selected != 0 {
                 self.pending.borrow_mut().push_back(selected);
@@ -616,8 +722,8 @@ impl Board {
                 };
                 let opaque = WindowFromPoint(opaque_point);
                 let hole = WindowFromPoint(hole_point);
-                self.log.event("window_sample", format!("id={} hwnd={} rect={} rect_result={:?} dpi={} visible={} owner={} exstyle=0x{:08x} opaque_hit={} hole_hit={} above={} compositor_visibility=not_inferred",
-                    note.id, handle(note.hwnd), rectangle(r), result, GetDpiForWindow(note.hwnd), IsWindowVisible(note.hwnd).as_bool(),
+                self.log.event("window_sample", format!("id={} hwnd={} rect={} rect_result={} dpi={} visible={} owner={} exstyle=0x{:08x} opaque_hit={} hole_hit={} above={} compositor_visibility=not_inferred",
+                    note.id, handle(note.hwnd), rectangle(r), quoted(win_result(&result)), GetDpiForWindow(note.hwnd), IsWindowVisible(note.hwnd).as_bool(),
                     handle(GetWindow(note.hwnd, GW_OWNER).unwrap_or_default()), GetWindowLongPtrW(note.hwnd, GWL_EXSTYLE) as u32, handle(opaque), handle(hole),
                     handle(GetWindow(note.hwnd, GW_HWNDPREV).unwrap_or_default())));
                 // Raw desktop readback is evidence, not proof that an exclusive
@@ -658,7 +764,7 @@ impl Board {
                 let result = UnregisterHotKey(Some(self.control.get()), id);
                 self.log.event(
                     "hotkey_unregister",
-                    format!("id={} result={}", id, quoted(format!("{result:?}"))),
+                    format!("id={} result={}", id, quoted(win_result(&result))),
                 );
             }
             for note in self.notes() {
@@ -864,7 +970,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             "id={} hwnd={} result={}",
                             note.id,
                             handle(hwnd),
-                            quoted(format!("{result:?}"))
+                            quoted(win_result(&result))
                         ),
                     );
                 }
@@ -1039,6 +1145,7 @@ unsafe fn create(
 
 unsafe fn board_thread(
     mode: Mode,
+    show_topmost: bool,
     log: Trace,
     ready: mpsc::Sender<isize>,
 ) -> windows::core::Result<()> {
@@ -1058,10 +1165,10 @@ unsafe fn board_thread(
             ..Default::default()
         };
         let version_status = RtlGetVersion(&mut version);
-        log.event("startup", format!("mode={:?} os={}.{}.{} os_status={} monitors={} enum_ok={} dpi_context_ok={} dpi_error={} board_thread={} unix_ms={}",
-            mode, version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber, version_status,
+        log.event("startup", format!("mode={:?} show_topmost={} os={}.{}.{} os_status={} monitors={} enum_ok={} dpi_context_ok={} dpi_error={} dpi_error_detail={} board_thread={} unix_ms={}",
+            mode, show_topmost, version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber, version_status,
             quoted(monitors.iter().map(|m| m.detail.as_str()).collect::<Vec<_>>().join("|")), enumerated.as_bool(),
-            !previous_dpi.0.is_null(), dpi_error.0, GetCurrentThreadId(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()));
+            !previous_dpi.0.is_null(), dpi_error.0, quoted(win32_detail(dpi_error)), GetCurrentThreadId(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()));
         // -1 is the valid UNAWARE context, despite the generated is_invalid helper.
         if previous_dpi.0.is_null() {
             return Err(E_FAIL.into());
@@ -1075,6 +1182,7 @@ unsafe fn board_thread(
         let b = Rc::new(Board {
             log: log.clone(),
             mode,
+            show_topmost,
             control: Cell::new(HWND::default()),
             menu_hwnd: Cell::new(HWND::default()),
             notes: RefCell::new(Vec::new()),
@@ -1127,7 +1235,12 @@ unsafe fn board_thread(
                     handle(b.menu_hwnd.get())
                 ),
             );
-            for (id, key) in [(MENU, b'Z'), (MODE, b'X'), (VISIBILITY, b'C')] {
+            for (id, key) in [
+                (MENU, b'Z'),
+                (MODE, b'X'),
+                (VISIBILITY, b'C'),
+                (TOPMOST, b'T'),
+            ] {
                 let result = RegisterHotKey(
                     Some(b.control.get()),
                     id as i32,
@@ -1140,7 +1253,7 @@ unsafe fn board_thread(
                         "id={} key={} modifiers=ctrl+shift+alt+norepeat result={}",
                         id,
                         key as char,
-                        quoted(format!("{result:?}"))
+                        quoted(win_result(&result))
                     ),
                 );
                 if result.is_ok() {
@@ -1197,7 +1310,7 @@ unsafe fn board_thread(
                 let registered = RegisterDragDrop(hwnd, &target);
                 log.event(
                     "drop_register",
-                    format!("id={} result={}", id, quoted(format!("{registered:?}"))),
+                    format!("id={} result={}", id, quoted(win_result(&registered))),
                 );
                 registered?;
                 *note.drop_target.borrow_mut() = Some(target);
@@ -1259,7 +1372,7 @@ pub(super) fn run() -> Result<(), String> {
     let mut file =
         File::create(&options.log).map_err(|e| format!("{}: {e}", options.log.display()))?;
     eprintln!(
-        "ref_board_probe {:?}; log: {}\nCtrl+Shift+Alt+Z: menu, X: view/move, C: hide/show. Ctrl+C: exit.",
+        "ref_board_probe {:?}; log: {}\nCtrl+Shift+Alt+Z: menu, X: view/move, C: hide/show, T: reapply topmost. Ctrl+C: exit.",
         options.mode,
         options.log.display()
     );
@@ -1279,7 +1392,7 @@ pub(super) fn run() -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     unsafe {
-        SetConsoleCtrlHandler(Some(console_handler), true).map_err(|e| e.to_string())?;
+        SetConsoleCtrlHandler(Some(console_handler), true).map_err(|e| win_error(&e))?;
     }
     let (ready_tx, ready_rx) = mpsc::channel();
     let board_log = log.clone();
@@ -1287,8 +1400,9 @@ pub(super) fn run() -> Result<(), String> {
     let worker = thread::Builder::new()
         .name("ref-board-probe".into())
         .spawn(move || {
-            let result = unsafe { board_thread(options.mode, board_log, ready_tx) }
-                .map_err(|e| e.to_string());
+            let result =
+                unsafe { board_thread(options.mode, options.show_topmost, board_log, ready_tx) }
+                    .map_err(|e| win_error(&e));
             let _ = done_tx.send(());
             result
         })
@@ -1315,7 +1429,7 @@ pub(super) fn run() -> Result<(), String> {
                             "sequence={} sent_ms={} result={}",
                             sequence,
                             sent_ms,
-                            quoted(format!("{posted:?}"))
+                            quoted(win_result(&posted))
                         ),
                     );
                     if INTERRUPTED.load(Ordering::Acquire) {
