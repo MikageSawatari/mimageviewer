@@ -12,7 +12,7 @@
 //! 2. 子: data_dir::init → ORT を TRT pack で初期化 → ハンドシェイク待機
 //! 3. ループ:
 //!    - stdin から WorkerCmd を読む
-//!    - LoadModel: AiRuntime::load_model でセッション作成 (engine cache HIT で速い)
+//!    - LoadModel: AiRuntime::acquire_model でセッション作成 (engine cache HIT で速い)
 //!    - Infer: shm から入力読み、推論、shm に結果書き、Resp 返す (Step 2)
 //!    - Shutdown: ループ抜け
 //! 4. AiRuntime drop → ORT セッション破棄 → exit 0
@@ -147,6 +147,7 @@ pub fn run_infer_worker() -> ! {
             } => {
                 // The parent cache only avoids redundant LoadModel IPC. The worker
                 // owns live sessions and rechecks this identity after every eviction.
+                // Both ordinary upscale (3) and MangaJaNai (2) use this path.
                 let _model_lease = match prepare_worker_model(
                     &runtime,
                     &mm,

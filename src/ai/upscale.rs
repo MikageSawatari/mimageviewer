@@ -79,8 +79,8 @@ impl PreparedModel {
         })
     }
 
-    /// Explicit local route for CPU-only fixtures/preloaded ordinary models.
-    /// Product MangaJaNai requests must use prepare and acquire_model.
+    /// Explicit local route for CPU-only fixtures.
+    /// Product grouped-model requests must use prepare and acquire_model.
     pub fn local(kind: ModelKind, path: PathBuf) -> Self {
         Self {
             kind,
@@ -595,13 +595,13 @@ fn upscale_with_timings_using(
         route: mut inference_route,
         mut model_lease,
     } = model;
-    if model_kind.is_mangajanai()
+    if super::runtime::model_requires_lease(model_kind)
         && !inference_route.uses_worker()
         && model_lease.is_none()
         && runtime.active_backend().effective != super::AiBackend::Cpu
     {
         return Err(AiError::ImageProcessing(
-            "MangaJaNai requires a prepared model lease".into(),
+            "Grouped models require a prepared model lease".into(),
         ));
     }
     let route = if inference_route.uses_worker() {

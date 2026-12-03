@@ -28,6 +28,10 @@ use std::time::{Instant, SystemTime};
 use ort::session::Session;
 
 use super::{AiBackend, AiError, ModelKind};
+
+#[cfg(all(test, windows))]
+#[path = "auto_tag_session_tests.rs"]
+mod auto_tag_session_tests;
 use crate::previous_run_diagnostics::checkpoint::{ActivityLease, CheckpointPublisher};
 
 #[path = "directml.rs"]
@@ -36,6 +40,10 @@ mod directml;
 #[path = "model_sessions.rs"]
 mod model_sessions;
 use model_sessions::ModelSessions;
+
+pub(super) fn model_requires_lease(kind: ModelKind) -> bool {
+    model_sessions::session_group(kind).is_some()
+}
 
 #[path = "ort_logging.rs"]
 pub(crate) mod ort_logging;
@@ -622,6 +630,12 @@ impl<T> ExternalModelCache<T> {
         }
     }
 
+    fn remove_path(&mut self, path: &Path) {
+        // Identity changes can leave multiple versions of this path in FIFO.
+        // Keep every other model, including its original load order.
+        self.entries.retain(|(key, _)| key.path != path);
+    }
+
     fn get_or_load<E>(
         &mut self,
         key: ExternalModelKey,
@@ -907,7 +921,7 @@ impl AiRuntime {
     }
 
     /// モデルファイルからセッションをロードしてキャッシュする。
-    /// すでにロード済みの場合は何もしない。白黒漫画モデルは acquire_model を使う。
+    /// すでにロード済みの場合は何もしない。組に属するモデルは acquire_model を使う。
     pub fn load_model(&self, kind: ModelKind, model_path: &Path) -> Result<(), AiError> {
         self.load_model_inner(kind, model_path, false)
     }
@@ -952,9 +966,9 @@ impl AiRuntime {
         model_path: &Path,
         force_cpu: bool,
     ) -> Result<(), AiError> {
-        if kind.is_mangajanai() {
+        if model_requires_lease(kind) {
             return Err(AiError::ImageProcessing(
-                "MangaJaNai requires acquire_model and a request-owned lease".into(),
+                "Grouped models require acquire_model and a request-owned lease".into(),
             ));
         }
         let wait = crate::perf::close_nav::Wait::new(
@@ -996,7 +1010,7 @@ impl AiRuntime {
     ) -> Result<ModelLease, AiError> {
         sessions.acquire_with(kind, create)?;
         Ok(ModelLease {
-            sessions: if kind.is_mangajanai() {
+            sessions: if model_requires_lease(kind) {
                 Arc::downgrade(&self.sessions)
             } else {
                 Weak::new()
@@ -1106,6 +1120,18 @@ impl AiRuntime {
         F: FnOnce(&mut Session) -> Result<R, AiError>,
     {
         self.with_external_session_traced(path, "unspecified", f)
+    }
+
+    /// Release just this external model after a job has actually ended.
+    /// Worker-only: canonicalization and session destruction may block. The
+    /// independent cache mutex waits for any in-flight inference to return.
+    pub(crate) fn release_external_session(&self, path: &Path) -> Result<(), AiError> {
+        let path = std::fs::canonicalize(path)?;
+        self.external_sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove_path(&path);
+        Ok(())
     }
 
     /// Worker-only external session API with an opaque perf correlation label.
@@ -1295,20 +1321,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mangajanai_unleased_load_is_rejected_before_session_creation() {
+    fn grouped_unleased_load_is_rejected_before_session_creation() {
         let runtime = AiRuntime::empty_for_test();
-        let kind = ModelKind::UpscaleMangaJaNai2x1200p;
         let path = Path::new("must-not-load-unleased.onnx");
-        assert!(matches!(
-            runtime.load_model(kind, path),
-            Err(AiError::ImageProcessing(_))
-        ));
-        assert!(matches!(
-            runtime.load_model_cpu(kind, path),
-            Err(AiError::ImageProcessing(_))
-        ));
-        assert!(!runtime.is_loaded(kind));
-        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        let kinds = [
+            ModelKind::UpscaleRealEsrganX4Plus,
+            ModelKind::UpscaleRealEsrganAnime6B,
+            ModelKind::UpscaleRealEsrGeneralV3,
+            ModelKind::UpscaleRealCugan4x,
+            ModelKind::UpscaleNmkdSiax4x,
+        ]
+        .into_iter()
+        .chain(
+            crate::mangajanai_addon::MODELS
+                .iter()
+                .map(|entry| entry.kind),
+        );
+        for kind in kinds {
+            assert!(matches!(
+                runtime.load_model(kind, path),
+                Err(AiError::ImageProcessing(_))
+            ));
+            assert!(matches!(
+                runtime.load_model_cpu(kind, path),
+                Err(AiError::ImageProcessing(_))
+            ));
+            assert!(!runtime.is_loaded(kind));
+            assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        }
     }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

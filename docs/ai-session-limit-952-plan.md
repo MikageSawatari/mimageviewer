@@ -1,6 +1,6 @@
 # §1.952 AI のモデルを、種類ごとに何個まで読み込んだままにするか — 設計案
 
-- 状態: **設計確定 (2026-12-03、U1 = 3 個、U2 = 外す)**。設計案 第 2 版 (2026-12-03、ClaudeCode Opus 5.5)。独立レビュー 1 回目 REJECT を受けて書き直し、2 回目 ACCEPT-WITH-CHANGES (§4 の計測の後に U1・U2 の判断を受ける条件) の指摘を反映した (§9)。**利用者の判断待ち** (§6)。実装していない。
+- 状態: **設計確定 (2026-12-03、U1 = 3 個、U2 = 外す)**。設計案 第 2 版 (2026-12-03、ClaudeCode Opus 5.5)。独立レビュー 1 回目 REJECT を受けて書き直し、2 回目 ACCEPT-WITH-CHANGES (§4 の計測の後に U1・U2 の判断を受ける条件) の指摘を反映した (§9)。**実装済み (未テスト)**、ブランチ `claude/ai-session-limit-952`。利用者の最終判断は §6、実装の対応は §10。
 - 対象の版: v5.13.0 (統括の指示 2026-12-03)。ブランチ `claude/ai-session-limit-952` (master `f66902181` から)。
 - 関連: §1.950 ([ai-first-request-950-plan.md](ai-first-request-950-plan.md) §7、白黒漫画モデルの最大 2 個)、§1.948 ([mangajanai-trt-948-plan.md](mangajanai-trt-948-plan.md) §4.3、worker でも 2 個)、§1.951 ([ai-model-info-951-plan.md](ai-model-info-951-plan.md))。
 - 主語の無い記述は、コードを読んで確かめた内容 (2026-12-03、ClaudeCode・調査用のサブエージェント・独立レビュー)。
@@ -172,3 +172,16 @@
   - P2-1 U1 の表の説明がモデルの集合と合わない → 「同じ runtime で続けて使う種類が N を超えるとき」で各案を書き直し、軽量の自動と動画の併用の誤り・手で切り替える費用を直した。
   - P2-2 TensorRT の残る量・戻る量の計測の持ち主 → 1 つの runtime で作る・処理する・外すを行い、そのプロセスを測る形にした (§4)。
   - P3 タグ付けの数値の出どころ → Python の評価と mIV の本体の値を分け、本体の読み込み約 1.8 秒を書いた。未計測は外した後の読み込み直しと戻る量・残る量。
+
+
+## 10. 実装の記録
+
+2026-12-03、`claude/ai-session-limit-952`。U1 = 3、U2 = 外すを実装。ビルド・テスト・check・nextest は実行せず、統括の共有 runner に引き継ぐ。コミットはしていない。
+
+- `model_sessions.rs`: 唯一の `ModelKind → SessionGroup` 表、通常拡大 3 / MangaJaNai 2 の組別 LRU と pin。組外 4 種は従来の寿命。作成前の drop、全使用中のみ超過、返却時の trim、作成失敗時の pin 不増、組付きログを共通化。
+- `runtime.rs`: 両組の `ModelLease` が同じ cache owner を弱参照し、`load_model` / `load_model_cpu` は両組をエラーで拒否。`tensorrt_builder.rs` は `warmup_with_lease` の中で `acquire_model` → warmup し、セッション callback を抜けてから lease を返す。
+- 入口の確認: `app.rs` の旧表示入口、`ai/final_pipeline.rs` の `load_requested_model_with` (静止画・Remote・合成)、`video/upscale/job.rs` (フレームごと)、`bin/bench_ai.rs`、`bin/compare_alpha_upscale.rs` は `PreparedModel` を保持して共通 pipeline へ渡す。T51 の遅延読み込みも要求の `model_lease` に保持する。普通のモデルを lease なしでロードする製品経路は無い。`tests/test_ai_upscale.rs` の直接ロードも取得へ移した。
+- `trt_worker_runtime.rs`: 既存の Infer 受付の `LoadedTrtSources::acquire_with` が本体と独立した同じ `ModelSessions` を使い、source が親のキャッシュに残っていても worker の実在を確認して取り直す。通常モデルも同じ経路で保護する。
+- `auto_tag_job_worker.rs`: 製品の受信ループを `receive_commands` にまとめ、成功・中止・失敗・切断の結果を得てから 1 回だけ解放し、呼出元がその後に `Finished` を送る。`AiRuntime::release_external_session` は canonical path が一致する外部 cache 行だけを除き、検出器と他行の FIFO 順序を保つ。項目間の待ちには介入しない。
+- 自動テスト: 組ごとの LRU/pin/生存数/作成失敗、組の独立、「自動」軽量・高画質と動画の組合せ、親 cache hit 後の worker 再取得、通常モデルの load 拒否、製品 prepare/tile/blend/finish と動画フレーム中の別スレッドの読込、warmup の lease、タグ付けの完了・中止・失敗・切断・項目追加・次ジョブ再読込を追加。実 GPU は使わず、cache の偽セッションと隔離 CPU ONNX グラフで所有境界を確かめる。
+- マニュアルの `モデル読み込み` / `GPU メモリ` を検索し、処理時間の説明がある `manual/settings.html` に通常拡大の読み込み直しとタグ付けの次回読み込みを追記。深度と被写体マスクの経路は変更していない。

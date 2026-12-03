@@ -1750,14 +1750,23 @@ T51 後も取得元の Worker identity を保持するため、同 revision の�
 選択 GPU の登録・初期化失敗時は新しい builder で既定を一度だけ試し、それも失敗なら CPU へ移る。
 CPU 専用セッションはこの選択を呼ばない。
 
-§1.950 R4: `acquire_model` が白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
+§1.950 R4 / §1.952: `acquire_model` が通常拡大・白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
 ローカル変数へ移し、全タイル・合成・仕上げまで保持する。T51 の取得結果も要求側に保持する。
 同じセッション用 mutex の中で LRU と lease 数を管理し、新しいセッションを作る前に未使用のものを外す。
-通常は 2 個まで、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
-従来モデルは数えず、外さない。`load_model` / `load_model_cpu` は白黒漫画モデルをエラーで拒否する。
+`ModelKind → SessionGroup` の共通表で通常拡大 5 種は 3 個、白黒漫画は 2 個に分けて数える。
+各組の未使用を LRU 順に上限−1 個まで drop してから作成し、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
+ノイズ除去・消しゴム・被写体マスク・深度は組に属さず、自動では外さない。
+`load_model` / `load_model_cpu` は両組をエラーで拒否する。TensorRT ビルダーも `acquire_model` で warmup の終了まで保持する。
+TensorRT worker も同じ表と上限を使い、本体とは別に数える。親の source cache hit にかかわらず Infer ごとに
+実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
+外した際のログは `[AI] session evicted <kind> group=<group> (kept: ...)` に統一する。
 CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
 lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。
 保持結果と Remote のキャッシュのヒットでは取得を追加しない。
+自動タグ worker は受信ループが実際に終わった後、`Finished` を送る前に `release_external_session(path)` で
+タグ付けモデルの canonical path の行だけを外す。完了・チャネル切断・中止・処理失敗・イベント送信失敗を同じ出口へ通す。
+項目間の `recv` 待ちでは外さず、取り消し中の同期推論も戻ってから外す。顔検出など他の外部モデルの行と FIFO 順序は保持する。
+外部モデル全体の FIFO 上限 2 は変更しない。追加実装と未実施の検証は [§1.952](ai-session-limit-952-plan.md#10-実装の記録) を参照。
 ORT の両初期化経路は共通の警告 logger を登録し、環境作成後のレベルを Warning にする。
 callback は文字列を組み立てる前にレベルを除外し、既存の非同期ログへ送るだけで ORT 呼び直し・flush をしない。
 ワーカーでは `trt-worker.log` に残し、本体へ転送しない。今回追加分のコンパイル・テスト・ログ量と実機メモリの実測は未実施。

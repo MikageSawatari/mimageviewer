@@ -436,6 +436,206 @@ fn runtime_can_drop_before_outstanding_model_lease() {
     drop(lease);
 }
 
+#[test]
+fn ordinary_video_frame_continues_tiles_and_finish_under_still_image_eviction_pressure() {
+    if isolated(
+        "ordinary_video_frame_continues_tiles_and_finish_under_still_image_eviction_pressure",
+    ) {
+        return;
+    }
+    let environment = environment();
+    let runtime = Arc::new(AiRuntime::empty_for_test());
+    let directory = tempfile::tempdir().unwrap();
+    let video = crate::video::upscale::job::VideoUpscaleOptions::default()
+        .normalized_for_video_export()
+        .model
+        .model_kind();
+    let prepared = prepare(&runtime, &environment, video, model_path(&directory));
+    assert_eq!(runtime.model_lease_count_for_test(video), 1);
+    let (paused_tx, paused_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let request_runtime = runtime.clone();
+    let frame = std::thread::spawn(move || {
+        pipeline(
+            &request_runtime,
+            prepared,
+            &Arc::new(AtomicBool::new(false)),
+            Some(&|completed, total| {
+                assert_eq!(request_runtime.model_lease_count_for_test(video), 1);
+                if completed == 1 {
+                    assert!(total > 1);
+                    paused_tx.send(()).unwrap();
+                    resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            }),
+        )
+    });
+    paused_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    for &kind in ModelKind::upscale_models() {
+        if kind != video {
+            drop(acquire(&runtime, &environment, kind));
+        }
+    }
+    assert!(runtime.is_loaded(video));
+    let pressure: Vec<_> = ModelKind::upscale_models()
+        .iter()
+        .copied()
+        .filter(|&kind| kind != video)
+        .map(|kind| acquire(&runtime, &environment, kind))
+        .collect();
+    assert!(
+        ModelKind::upscale_models()
+            .iter()
+            .all(|&kind| runtime.is_loaded(kind))
+    );
+    resume_tx.send(()).unwrap();
+    let (output, timings) = frame.join().unwrap().unwrap();
+    assert!(timings.tiles.len() > 1);
+    assert_eq!(output.image.size, [80, 74]);
+    assert_eq!(runtime.model_lease_count_for_test(video), 0);
+    assert!(
+        !runtime.is_loaded(video),
+        "release trims the completed frame under all-pinned pressure"
+    );
+    drop(pressure);
+    // The next video frame reacquires; pinning remains per frame, not per job.
+    let next = prepare(&runtime, &environment, video, model_path(&directory));
+    pipeline(&runtime, next, &Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert_eq!(runtime.model_lease_count_for_test(video), 0);
+}
+
+#[test]
+fn ordinary_prepared_requests_release_on_success_cancel_error_and_panic() {
+    if isolated("ordinary_prepared_requests_release_on_success_cancel_error_and_panic") {
+        return;
+    }
+    let environment = environment();
+    let directory = tempfile::tempdir().unwrap();
+    for &kind in ModelKind::upscale_models() {
+        let runtime = AiRuntime::empty_for_test();
+        let path = model_path(&directory);
+        let first = prepare(&runtime, &environment, kind, path.clone());
+        let second = prepare(&runtime, &environment, kind, path.clone());
+        assert_eq!(runtime.model_lease_count_for_test(kind), 2);
+        drop(first);
+        assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+        pipeline(
+            &runtime,
+            second,
+            &Arc::new(AtomicBool::new(false)),
+            Some(&|_, _| {
+                assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+            }),
+        )
+        .unwrap();
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        let prepared = prepare(&runtime, &environment, kind, path.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        assert!(matches!(
+            pipeline(
+                &runtime,
+                prepared,
+                &cancel,
+                Some(&|done, _| {
+                    if done == 1 {
+                        cancel.store(true, Ordering::Release);
+                    }
+                })
+            ),
+            Err(AiError::Cancelled)
+        ));
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        let prepared = prepare(&runtime, &environment, kind, path.clone());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = pipeline(
+                    &runtime,
+                    prepared,
+                    &Arc::new(AtomicBool::new(false)),
+                    Some(&|done, _| {
+                        if done == 1 {
+                            panic!("ordinary tile panic");
+                        }
+                    }),
+                );
+            }))
+            .is_err()
+        );
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        // A deliberately wrong graph reaches real tile-output validation.
+        let bad_runtime = AiRuntime::empty_for_test();
+        let prepared = PreparedModel::prepare_with(
+            kind,
+            path,
+            &AtomicBool::new(false),
+            || Ok(TrtInferenceRoute::direct_ml()),
+            |_| {
+                bad_runtime
+                    .acquire_model_with_for_test(kind, || Ok(session(&environment, 2)))
+                    .map(Some)
+            },
+        )
+        .unwrap();
+        assert!(
+            pipeline(
+                &bad_runtime,
+                prepared,
+                &Arc::new(AtomicBool::new(false)),
+                None
+            )
+            .is_err()
+        );
+        assert_eq!(bad_runtime.model_lease_count_for_test(kind), 0);
+    }
+}
+
+#[test]
+fn tensorrt_builder_lease_covers_warmup_and_returns_after_callback_on_error() {
+    if isolated("tensorrt_builder_lease_covers_warmup_and_returns_after_callback_on_error") {
+        return;
+    }
+    use crate::ai::tensorrt_builder::warmup_with_lease;
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let kind = ModelKind::UpscaleRealEsrganX4Plus;
+    for fail in [false, true] {
+        let result = warmup_with_lease(
+            || Ok::<_, AiError>(acquire(&runtime, &environment, kind)),
+            || {
+                assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+                for &other in ModelKind::upscale_models() {
+                    if other != kind {
+                        drop(acquire(&runtime, &environment, other));
+                    }
+                }
+                runtime.with_session(kind, |session| {
+                    let input =
+                        ort::value::Tensor::from_array(ndarray::Array4::<f32>::zeros((1, 3, 2, 2)))
+                            .map_err(|e| AiError::Ort(e.to_string()))?;
+                    session
+                        .run(ort::inputs![input])
+                        .map_err(|e| AiError::Ort(e.to_string()))?;
+                    if fail {
+                        Err(AiError::Ort("warmup failure".into()))
+                    } else {
+                        Ok(())
+                    }
+                })
+            },
+        );
+        assert_eq!(result.is_err(), fail);
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        runtime.with_session(kind, |_| Ok(())).unwrap();
+    }
+    assert!(
+        warmup_with_lease(
+            || Err::<ModelLease, _>("creation failure"),
+            || { panic!("warmup must not run after failed acquisition") }
+        )
+        .is_err()
+    );
+}
+
 fn isolated(name: &str) -> bool {
     const CHILD_ENV: &str = "MIV_AI_MODEL_LEASE_CPU_TEST_CHILD";
     let test_name = format!("ai::upscale::model_lease_tests::{name}");
