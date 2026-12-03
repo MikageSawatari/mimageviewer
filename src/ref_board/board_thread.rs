@@ -1,5 +1,6 @@
 //! Effect adapter. State is committed before effects; native calls run outside
 //! the engine borrow so TrackPopupMenu/EndMenu may dispatch this owner again.
+use super::geometry::ItemWindowGeometry;
 use super::{
     board_state::*,
     hotkey::Hotkeys,
@@ -38,6 +39,69 @@ impl StoreReply {
 pub(crate) trait ItemWindowHost {
     fn effect(&mut self, effect: &Effect);
     fn loaded(&mut self, _workspace: WorkspaceId, _ticket: Ticket, _items: &[ItemRow]) {}
+    /// Current physical rectangles in stable order, not saved DB placements.
+    fn current_windows(&self) -> Vec<ItemWindowGeometry> {
+        Vec::new()
+    }
+}
+
+/// Stateless OS queries. Every survey obtains a fresh monitor list; fakes never
+/// touch a desktop and can model a display disappearing between observations.
+pub(crate) trait ScreenSource {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String>;
+    fn cursor_monitor(&mut self) -> Result<Monitor, String>;
+}
+
+#[cfg(any(test, not(windows)))]
+struct EmptyScreenSource;
+#[cfg(any(test, not(windows)))]
+impl ScreenSource for EmptyScreenSource {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(Vec::new())
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Err("headless board has no cursor monitor".into())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct OffscreenNotices {
+    highest_notified: usize,
+}
+impl OffscreenNotices {
+    pub fn reset(&mut self) {
+        self.highest_notified = 0;
+    }
+    pub fn observe(&mut self, count: usize) -> Option<usize> {
+        if count > self.highest_notified {
+            self.highest_notified = count;
+            Some(count)
+        } else {
+            None
+        }
+    }
+}
+
+pub(super) fn survey_windows(
+    host: &dyn ItemWindowHost,
+    screens: &mut dyn ScreenSource,
+) -> Result<(Vec<ItemWindowGeometry>, Vec<Monitor>), String> {
+    Ok((host.current_windows(), screens.monitors()?))
+}
+
+pub(super) fn collect_arrangement(
+    context: ArrangementContext,
+    host: &dyn ItemWindowHost,
+    screens: &mut dyn ScreenSource,
+) -> Result<Command, String> {
+    let (windows, monitors) = survey_windows(host, screens)?;
+    let target = screens.cursor_monitor()?;
+    Ok(Command::ArrangeItems {
+        context,
+        windows,
+        monitors,
+        target,
+    })
 }
 pub(super) struct NullItemWindowHost;
 impl ItemWindowHost for NullItemWindowHost {
@@ -49,14 +113,27 @@ impl ItemWindowHost for NullItemWindowHost {
 pub(super) struct RecordingItemWindowHost {
     pub effects: Vec<Effect>,
     pub loads: Vec<(WorkspaceId, Ticket, Vec<ItemRow>)>,
+    pub windows: Vec<ItemWindowGeometry>,
 }
 #[cfg(test)]
 impl ItemWindowHost for RecordingItemWindowHost {
     fn effect(&mut self, effect: &Effect) {
         self.effects.push(effect.clone());
+        match effect {
+            Effect::CloseAllItems => self.windows.clear(),
+            Effect::SetWindow { item, window } => {
+                if let Some(entry) = self.windows.iter_mut().find(|entry| entry.item == *item) {
+                    entry.window = *window;
+                }
+            }
+            _ => {}
+        }
     }
     fn loaded(&mut self, workspace: WorkspaceId, ticket: Ticket, items: &[ItemRow]) {
         self.loads.push((workspace, ticket, items.to_vec()));
+    }
+    fn current_windows(&self) -> Vec<ItemWindowGeometry> {
+        self.windows.clone()
     }
 }
 
@@ -65,7 +142,7 @@ pub(super) enum Action {
     Hotkeys(Hotkeys),
     Store(Request, StoreReply),
     Loaded(WorkspaceId, Ticket, Vec<ItemRow>),
-    Prepared(PreparedPlacement),
+    RefreshWindows { notify: bool },
 }
 
 pub(super) struct Engine {
@@ -76,6 +153,8 @@ pub(super) struct Engine {
     materials: HashMap<u64, (PlacementMaterial, u64)>,
     workspaces: HashMap<WorkspaceId, Workspace>,
     loaded_rows: HashMap<(WorkspaceId, u64), Vec<ItemRow>>,
+    prepared: HashMap<u64, PreparedPlacement>,
+    offscreen_notices: OffscreenNotices,
     pub stop: bool,
 }
 
@@ -89,6 +168,8 @@ impl Engine {
             materials: HashMap::new(),
             workspaces: HashMap::new(),
             loaded_rows: HashMap::new(),
+            prepared: HashMap::new(),
+            offscreen_notices: OffscreenNotices::default(),
             stop: false,
         }
     }
@@ -128,12 +209,71 @@ impl Engine {
         if let Some(state) = &self.state {
             self.snapshot.display = Some(state.display());
             self.snapshot.mode = state.mode();
+            if state.changes() == ChangeState::Stopped {
+                self.snapshot.availability = Availability::ChangesStopped;
+            }
             self.snapshot.workspaces = state
                 .workspaces()
                 .iter()
                 .filter_map(|id| self.workspaces.get(id).cloned())
                 .collect();
+            if state.run_state() != RunState::Running
+                || !matches!(
+                    state.display(),
+                    RuntimeDisplayState::Shown {
+                        phase: ShownPhase::Ready,
+                        ..
+                    }
+                )
+            {
+                self.snapshot.shown_item_count = 0;
+                self.snapshot.offscreen_item_count = 0;
+                self.offscreen_notices.reset();
+            }
         }
+    }
+
+    pub fn refresh_windows(
+        &mut self,
+        windows: &[ItemWindowGeometry],
+        monitors: &[Monitor],
+        notify: bool,
+        service: &RefBoardService,
+    ) {
+        if !self.state.as_ref().is_some_and(|state| {
+            state.run_state() == RunState::Running
+                && matches!(
+                    state.display(),
+                    RuntimeDisplayState::Shown {
+                        phase: ShownPhase::Ready,
+                        ..
+                    }
+                )
+        }) {
+            self.snapshot.shown_item_count = 0;
+            self.snapshot.offscreen_item_count = 0;
+            self.offscreen_notices.reset();
+            return;
+        }
+        let areas: Vec<_> = monitors
+            .iter()
+            .map(|monitor| (monitor.work_area(), monitor.dpi))
+            .collect();
+        let count = windows
+            .iter()
+            .filter(|entry| super::geometry::is_offscreen(entry.window.rect, &areas))
+            .count();
+        self.snapshot.shown_item_count = windows.len();
+        self.snapshot.offscreen_item_count = count;
+        if notify && let Some(count) = self.offscreen_notices.observe(count) {
+            service.notify(RefBoardNotification::OffscreenItems { count });
+        }
+    }
+
+    pub fn windows_closed(&mut self) {
+        self.snapshot.shown_item_count = 0;
+        self.snapshot.offscreen_item_count = 0;
+        self.offscreen_notices.reset();
     }
 
     pub fn accept(&mut self, input: Input, service: &RefBoardService) {
@@ -156,10 +296,17 @@ impl Engine {
             }
             #[cfg(test)]
             Input::Panic => panic!("injected board panic"),
-            Input::Service(command) => self.command(command, service),
+            Input::Service(command) => self.command(command),
             Input::Event(event) => self.event(event),
-            Input::Prepared(prepared) => self.actions.push_back(Action::Prepared(prepared)),
+            Input::Prepared(prepared) => {
+                let placement = prepared.placement.clone();
+                self.prepared.insert(placement.request.id.0, prepared);
+                self.event(Event::Command(Command::CompletePreparation(placement)));
+            }
             Input::Store(kind, result) => self.reply(kind, result, service),
+            Input::RefreshWindows { notify } => {
+                self.actions.push_back(Action::RefreshWindows { notify })
+            }
         }
     }
 
@@ -177,7 +324,7 @@ impl Engine {
         }
     }
 
-    fn command(&mut self, command: ServiceCommand, service: &RefBoardService) {
+    fn command(&mut self, command: ServiceCommand) {
         let command = match command {
             ServiceCommand::Show => Command::Show,
             ServiceCommand::Hide => Command::Hide,
@@ -187,6 +334,8 @@ impl Engine {
             ServiceCommand::PreviousBoard => Command::PreviousBoard,
             ServiceCommand::SetMode(mode) => Command::SetMode(mode),
             ServiceCommand::ToggleMode => Command::ToggleMode,
+            ServiceCommand::RecallOffscreen => Command::RecallOffscreen,
+            ServiceCommand::GatherAll => Command::GatherAll,
             ServiceCommand::CreateWorkspace(name) => Command::CreateWorkspace(name),
             ServiceCommand::DeleteWorkspace(ws) => Command::DeleteWorkspace(ws),
             ServiceCommand::ApplyHotkeys(keys) => {
@@ -194,22 +343,10 @@ impl Engine {
                 return;
             }
             ServiceCommand::RenameWorkspace { workspace, name } => {
-                self.actions.push_back(Action::Store(
-                    Request::RenameWorkspace { workspace, name },
-                    StoreReply::Saved,
-                ));
-                self.actions
-                    .push_back(Action::Store(Request::LoadSummary, StoreReply::Properties));
-                return;
+                Command::RenameWorkspace { workspace, name }
             }
             ServiceCommand::SetTopmost { workspace, topmost } => {
-                self.actions.push_back(Action::Store(
-                    Request::SetTopmost { workspace, topmost },
-                    StoreReply::Saved,
-                ));
-                self.actions
-                    .push_back(Action::Store(Request::LoadSummary, StoreReply::Properties));
-                return;
+                Command::SetTopmost { workspace, topmost }
             }
             ServiceCommand::Place {
                 request,
@@ -217,11 +354,11 @@ impl Engine {
                 budget_bytes,
             } => {
                 if !material.is_image() {
-                    service.notify(RefBoardNotification::Board(Notification::InputRejected));
+                    self.event(Event::Command(Command::RejectInput));
                     return;
                 }
                 if self.materials.contains_key(&request.id.0) {
-                    service.notify(RefBoardNotification::Board(Notification::InputRejected));
+                    self.event(Event::Command(Command::RejectInput));
                     return;
                 }
                 self.materials
@@ -248,10 +385,7 @@ impl Engine {
                     || (kind.mutation()
                         && matches!(error, WorkerError::Store(StoreError::Database(_))))
                 {
-                    if self.snapshot.availability != Availability::ChangesStopped {
-                        self.snapshot.availability = Availability::ChangesStopped;
-                        service.notify(RefBoardNotification::ChangesStopped);
-                    }
+                    self.event(Event::ChangesStopped);
                 }
                 if let StoreReply::Created(reason) = kind {
                     self.event(Event::WorkspaceCreationFailed(reason));
@@ -330,15 +464,27 @@ impl Engine {
     ) -> Option<(PlacementMaterial, u64)> {
         self.materials.remove(&placement.request.id.0)
     }
+    pub fn take_prepared(&mut self, request: RequestId) -> Option<PreparedPlacement> {
+        self.prepared.remove(&request.0)
+    }
+    pub fn cancel_preparation(&mut self) {
+        self.materials.clear();
+        self.prepared.clear();
+    }
 
     pub fn discard_unused_materials(&mut self) {
         if let Some(state) = &self.state {
             let mut pending = state.pending_placements();
             pending.extend(self.pending.iter().filter_map(|input| match input {
                 Input::Event(Event::Command(Command::Place(request))) => Some(request.id),
+                Input::Event(Event::Command(Command::CompletePreparation(placement))) => {
+                    Some(placement.request.id)
+                }
                 _ => None,
             }));
             self.materials
+                .retain(|id, _| pending.iter().any(|request| request.0 == *id));
+            self.prepared
                 .retain(|id, _| pending.iter().any(|request| request.0 == *id));
             let mut loads = state.deferred_loads();
             loads.extend(self.pending.iter().filter_map(|input| match input {
@@ -399,6 +545,30 @@ pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -
             StoreReply::Created(*reason),
         ),
         Effect::DeleteWorkspace(ws) => (Request::DeleteWorkspace(*ws), StoreReply::Deleted(*ws)),
+        Effect::RenameWorkspace { workspace, name } => {
+            submit(
+                service,
+                Request::RenameWorkspace {
+                    workspace: *workspace,
+                    name: name.clone(),
+                },
+                StoreReply::Saved,
+                None,
+            );
+            (Request::LoadSummary, StoreReply::Properties)
+        }
+        Effect::SetTopmost { workspace, topmost } => {
+            submit(
+                service,
+                Request::SetTopmost {
+                    workspace: *workspace,
+                    topmost: *topmost,
+                },
+                StoreReply::Saved,
+                None,
+            );
+            (Request::LoadSummary, StoreReply::Properties)
+        }
         Effect::SavePlacement { item, placement } => (
             Request::UpdatePlacement {
                 item: *item,
@@ -497,6 +667,9 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
     });
 }
 
+#[path = "board_driver.rs"]
+pub(super) mod driver;
+
 #[cfg(windows)]
 #[path = "board_native.rs"]
 mod native;
@@ -523,70 +696,35 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
     }
 }
 
-/// No HWND, OS registration or desktop interaction. Also used by actor tests.
+/// No HWND, OS registration or desktop interaction. Same drive/execute as native.
 #[cfg(any(test, not(windows)))]
 pub(super) fn run_headless(
     service: RefBoardService,
     receiver: mpsc::Receiver<Input>,
 ) -> Result<(), String> {
-    let mut engine = Engine::new();
-    let mut host = NullItemWindowHost;
+    let driver = driver::Driver::new(
+        service.clone(),
+        receiver,
+        Box::new(NullItemWindowHost),
+        Box::new(EmptyScreenSource),
+        Box::new(driver::HeadlessRegistrar),
+        Box::new(driver::HeadlessPlatform),
+    );
     submit(&service, Request::LoadSummary, StoreReply::Initial, None);
     loop {
-        if let Some(action) = engine.actions.pop_front() {
-            match action {
-                Action::Effect(effect) if execute_store_effect(&service, &effect) => {}
-                Action::Effect(Effect::PreparePlacement(placement)) => {
-                    if let Some((material, budget)) = engine.take_material(&placement) {
-                        service.prepare(placement, material, budget);
-                    }
-                }
-                Action::Effect(Effect::CancelPreparation) => {
-                    service.0.preparation.cancel(false);
-                    engine.materials.clear();
-                }
-                Action::Effect(Effect::DrainStoreAndStop) => break,
-                Action::Effect(Effect::Notify(notice)) => {
-                    service.notify(RefBoardNotification::Board(notice))
-                }
-                Action::Effect(Effect::DispatchDeferred(events)) => {
-                    for event in events.into_iter().rev() {
-                        engine.pending.push_front(Input::Event(event));
-                    }
-                }
-                Action::Effect(Effect::OpenMenu(owner) | Effect::CloseMenu(owner)) => {
-                    engine.event(Event::MenuClosed(owner))
-                }
-                Action::Effect(effect) => host.effect(&effect),
-                Action::Store(request, kind) => submit(&service, request, kind, None),
-                Action::Prepared(result) => prepared(&service, result),
-                Action::Loaded(workspace, ticket, items) => host.loaded(workspace, ticket, &items),
-                Action::Hotkeys(keys) => {
-                    engine.snapshot.hotkeys = hotkey_entries(keys)
-                        .into_iter()
-                        .map(|(action, key)| HotkeyRegistration {
-                            action,
-                            key,
-                            registered: (key != super::hotkey::Hotkey::None).then_some(true),
-                        })
-                        .collect()
-                }
-            }
-        } else {
-            engine.discard_unused_materials();
-            let input = match engine.take_pending() {
-                Some(input) => input,
-                None => match receiver.recv() {
-                    Ok(input) => input,
-                    Err(_) => break,
-                },
-            };
-            engine.accept(input, &service);
+        driver.drive();
+        if driver.stopped() {
+            break;
         }
-        if engine.stop {
-            return Err("store unavailable".into());
+        match driver.receive() {
+            Ok(input) => driver.accept(input),
+            Err(_) => break,
         }
-        service.publish(engine.snapshot.clone());
     }
-    Ok(())
+    driver.cleanup();
+    if service.snapshot().availability == Availability::Unavailable {
+        Err("store unavailable".into())
+    } else {
+        Ok(())
+    }
 }

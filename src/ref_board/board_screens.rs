@@ -1,0 +1,99 @@
+//! Thin, stateless USER32 monitor queries on the board owner thread.
+use super::*;
+use windows::{
+    Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+            MONITORINFOEXW, MonitorFromPoint,
+        },
+        UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+    },
+    core::BOOL,
+};
+
+pub(super) struct NativeScreens;
+
+fn read_monitor(handle: HMONITOR) -> Result<Monitor, String> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if !unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) }.as_bool() {
+        return Err(format!("GetMonitorInfoW: {:?}", unsafe { GetLastError() }));
+    }
+    let (mut x, mut y) = (0, 0);
+    unsafe { GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut x, &mut y) }
+        .map_err(|error| error.to_string())?;
+    let length = info
+        .szDevice
+        .iter()
+        .position(|&value| value == 0)
+        .unwrap_or(info.szDevice.len());
+    let work = info.monitorInfo.rcWork;
+    let monitor = Monitor {
+        device: String::from_utf16_lossy(&info.szDevice[..length]),
+        work_rect: [work.left, work.top, work.right, work.bottom],
+        dpi: x,
+    };
+    if !monitor.work_area().is_valid() || x == 0 {
+        return Err("invalid monitor work area/DPI".into());
+    }
+    Ok(monitor)
+}
+
+#[derive(Default)]
+struct Enumeration {
+    monitors: Vec<Monitor>,
+    error: Option<String>,
+    panic: Option<Box<dyn std::any::Any + Send>>,
+}
+
+unsafe extern "system" fn enumerate(handle: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    let output = unsafe { &mut *(data.0 as *mut Enumeration) };
+    match catch_unwind(AssertUnwindSafe(|| {
+        let monitor = read_monitor(handle)?;
+        output.monitors.push(monitor);
+        Ok::<(), String>(())
+    })) {
+        Ok(Ok(())) => true.into(),
+        Ok(Err(error)) => {
+            output.error = Some(error);
+            false.into()
+        }
+        Err(panic) => {
+            output.panic = Some(panic);
+            false.into()
+        }
+    }
+}
+
+impl ScreenSource for NativeScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        let mut output = Enumeration::default();
+        let result = unsafe {
+            EnumDisplayMonitors(
+                None,
+                None,
+                Some(enumerate),
+                LPARAM(&mut output as *mut _ as isize),
+            )
+        };
+        if let Some(panic) = output.panic {
+            std::panic::resume_unwind(panic);
+        }
+        if let Some(error) = output.error {
+            return Err(error);
+        }
+        if !result.as_bool() {
+            return Err(format!("EnumDisplayMonitors: {:?}", unsafe {
+                GetLastError()
+            }));
+        }
+        Ok(output.monitors)
+    }
+
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }.map_err(|error| error.to_string())?;
+        read_monitor(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) })
+    }
+}

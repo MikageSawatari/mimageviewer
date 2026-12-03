@@ -5,6 +5,325 @@ const B: WorkspaceId = WorkspaceId(2);
 const C: WorkspaceId = WorkspaceId(3);
 const ITEM: ItemId = ItemId(10);
 
+#[test]
+fn change_stop_rejects_all_persistent_commands_without_altering_runtime_state() {
+    let transition = ready().reduce_checked(Event::ChangesStopped);
+    let stopped = transition.state;
+    assert_eq!(stopped.changes(), ChangeState::Stopped);
+    assert!(matches!(
+        transition.effects.as_slice(),
+        [
+            Effect::CancelPreparation,
+            Effect::Notify(Notification::ChangesStopped)
+        ]
+    ));
+    let accepted = AcceptedPlacement {
+        workspace: A,
+        request: request(1, PlaceSource::Main),
+    };
+    let context = ArrangementContext {
+        workspace: A,
+        ticket: Ticket(1),
+        scope: ArrangementScope::All,
+    };
+    for command in [
+        Command::CreateWorkspace("new".into()),
+        Command::RenameWorkspace {
+            workspace: A,
+            name: "rename".into(),
+        },
+        Command::DeleteWorkspace(A),
+        Command::SetTopmost {
+            workspace: A,
+            topmost: false,
+        },
+        Command::Place(request(1, PlaceSource::Main)),
+        Command::CompletePreparation(accepted),
+        Command::BeginMove(drag()),
+        Command::BeginResize(drag()),
+        Command::DragTo(window()),
+        Command::BeginCrop(crop_edit()),
+        Command::BeginCropDrag,
+        Command::CropTo(NormRect::default()),
+        Command::ReleasePointer,
+        Command::ConfirmCrop,
+        Command::SetView {
+            item: ITEM,
+            view: ItemView::default(),
+        },
+        Command::RemoveItem(ITEM),
+        Command::CommitPlacement {
+            item: ITEM,
+            window: window(),
+            monitor: monitor(),
+        },
+        Command::ResetActualSize {
+            item: ITEM,
+            window: window(),
+            cursor: Point { x: 0.0, y: 0.0 },
+            monitor: monitor(),
+            view: ItemView::default(),
+        },
+        Command::RecallOffscreen,
+        Command::GatherAll,
+        arrange_command(context),
+        Command::RejectInput,
+    ] {
+        let transition = cmd(stopped.clone(), command);
+        assert_eq!(transition.state, stopped);
+        assert_eq!(
+            transition.effects,
+            [Effect::Notify(Notification::ChangesStopped)]
+        );
+    }
+    assert!(
+        stopped
+            .reduce_checked(Event::ChangesStopped)
+            .effects
+            .is_empty()
+    );
+}
+
+#[test]
+fn change_stop_allows_display_mode_and_menu_operations_without_saves() {
+    let stopped = ready().reduce_checked(Event::ChangesStopped).state;
+    for command in [
+        Command::Show,
+        Command::Hide,
+        Command::ToggleDisplay,
+        Command::Switch(B),
+        Command::NextBoard,
+        Command::PreviousBoard,
+        Command::SetMode(OperationMode::ViewOnly),
+        Command::ToggleMode,
+        Command::Direct(DirectHotkey::ToggleMode),
+        Command::Direct(DirectHotkey::ToggleDisplay),
+        Command::Direct(DirectHotkey::NextBoard),
+        Command::Direct(DirectHotkey::PreviousBoard),
+        Command::MenuKey,
+        Command::ItemMenu(ITEM),
+    ] {
+        let transition = cmd(stopped.clone(), command);
+        assert!(!transition.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::SaveDisplay(_)
+                | Effect::SaveMode(_)
+                | Effect::Notify(Notification::ChangesStopped)
+        )));
+        assert_eq!(transition.state.changes(), ChangeState::Stopped);
+    }
+    assert_eq!(
+        cmd(stopped.clone(), Command::Hide).state.display(),
+        RuntimeDisplayState::Hidden(A)
+    );
+    let view_only = cmd(stopped.clone(), Command::ToggleMode).state;
+    assert_eq!(view_only.mode(), OperationMode::ViewOnly);
+    let movable = cmd(view_only, Command::ToggleMode);
+    assert_eq!(movable.state.mode(), OperationMode::Movable);
+    assert_eq!(movable.effects, [Effect::ApplyMode(OperationMode::Movable)]);
+    let menu = cmd(stopped, Command::MenuKey);
+    let direct = cmd(menu.state, Command::Direct(DirectHotkey::ToggleMode));
+    assert_eq!(direct.effects, [Effect::CloseMenu(MenuOwner::Hotkey)]);
+    let closed = deliver(direct.state, Event::MenuClosed(MenuOwner::Hotkey));
+    assert_eq!(closed.state.mode(), OperationMode::ViewOnly);
+    assert_eq!(closed.effects, [Effect::ApplyMode(OperationMode::ViewOnly)]);
+}
+
+#[test]
+fn change_stop_is_immediate_in_modal_loop_and_cancels_gestures_and_pending_creation() {
+    let dragging = cmd(ready(), Command::BeginMove(drag())).state;
+    let stopped = dragging.reduce_checked(Event::ChangesStopped);
+    assert_eq!(stopped.state.gesture(), &Gesture::Idle);
+    assert!(matches!(
+        stopped.effects.as_slice(),
+        [
+            Effect::SetWindow { .. },
+            Effect::ReleaseCapture,
+            Effect::CancelPreparation,
+            Effect::Notify(Notification::ChangesStopped)
+        ]
+    ));
+    let creating = cmd(empty(), Command::Place(request(3, PlaceSource::Main))).state;
+    let stopped = creating.reduce_checked(Event::ChangesStopped);
+    assert!(stopped.state.pending_placements().is_empty());
+    let menu = cmd(ready(), Command::MenuKey);
+    let queued = cmd(menu.state, Command::DeleteWorkspace(A));
+    let stopped = queued.state.reduce_checked(Event::ChangesStopped);
+    assert_eq!(stopped.state.changes(), ChangeState::Stopped);
+    assert!(matches!(stopped.state.modal(), ModalState::Open { .. }));
+    let replay = deliver(stopped.state, Event::MenuClosed(MenuOwner::Hotkey));
+    assert_eq!(replay.state.workspaces(), &[A, B]);
+    assert_eq!(
+        replay.effects,
+        [Effect::Notify(Notification::ChangesStopped)]
+    );
+}
+
+fn collected_context(transition: &Transition) -> ArrangementContext {
+    transition
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::CollectArrangement(context) => Some(*context),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn arrange_command(context: ArrangementContext) -> Command {
+    let windows = vec![
+        ItemWindowGeometry {
+            item: ITEM,
+            window: window(),
+        },
+        ItemWindowGeometry {
+            item: ItemId(11),
+            window: WindowGeometry {
+                rect: Rect {
+                    x: 1190.0,
+                    ..window().rect
+                },
+                ..window()
+            },
+        },
+        ItemWindowGeometry {
+            item: ItemId(12),
+            window: WindowGeometry {
+                rect: Rect {
+                    x: 3000.0,
+                    y: 200.0,
+                    width: 2400.0,
+                    height: 1200.0,
+                },
+                scale: 3.0,
+            },
+        },
+    ];
+    Command::ArrangeItems {
+        context,
+        windows,
+        monitors: vec![monitor()],
+        target: Monitor {
+            device: "cursor-monitor".into(),
+            work_rect: [-1600, -900, -400, 0],
+            dpi: 144,
+        },
+    }
+}
+
+#[test]
+fn recall_and_gather_cancel_each_gesture_before_collecting_current_rectangles() {
+    for start in [
+        Command::BeginMove(drag()),
+        Command::BeginResize(drag()),
+        Command::BeginCrop(crop_edit()),
+    ] {
+        for command in [Command::RecallOffscreen, Command::GatherAll] {
+            let state = cmd(ready(), start.clone()).state;
+            let state = if matches!(state.gesture(), Gesture::Cropping { .. }) {
+                cmd(state, Command::BeginCropDrag).state
+            } else {
+                state
+            };
+            let transition = cmd(state, command);
+            assert_eq!(transition.state.gesture(), &Gesture::Idle);
+            assert!(
+                matches!(transition.effects.as_slice(), [Effect::SetWindow { item: ITEM, window: restored }, Effect::ReleaseCapture, Effect::CollectArrangement(_)] if *restored == window())
+            );
+            assert!(!transition.effects.iter().any(|effect| matches!(
+                effect,
+                Effect::SavePlacement { .. } | Effect::SaveCrop { .. } | Effect::SaveView { .. }
+            )));
+        }
+    }
+}
+
+#[test]
+fn recall_saves_only_offscreen_and_gather_saves_all_even_in_view_only() {
+    for mode in [OperationMode::Movable, OperationMode::ViewOnly] {
+        for (command, scope, expected) in [
+            (Command::RecallOffscreen, ArrangementScope::Offscreen, 2),
+            (Command::GatherAll, ArrangementScope::All, 3),
+        ] {
+            let state = cmd(ready(), Command::SetMode(mode)).state;
+            let requested = cmd(state, command);
+            let context = collected_context(&requested);
+            assert_eq!(context.scope, scope);
+            let transition = cmd(requested.state, arrange_command(context));
+            assert_eq!(transition.state.mode(), mode);
+            assert_eq!(transition.effects.len(), expected * 2);
+            for pair in transition.effects.chunks_exact(2) {
+                let [
+                    Effect::SetWindow { item, window },
+                    Effect::SavePlacement {
+                        item: saved_item,
+                        placement,
+                    },
+                ] = pair
+                else {
+                    panic!("{pair:?}")
+                };
+                assert_eq!(item, saved_item);
+                assert_eq!(placement.monitor_device, "cursor-monitor");
+                assert_eq!(placement.dpi, 144);
+                assert_eq!(
+                    (placement.x, placement.y, placement.scale),
+                    (
+                        window.rect.x.round() as i32,
+                        window.rect.y.round() as i32,
+                        window.scale
+                    )
+                );
+                assert_eq!(window.scale, if *item == ItemId(12) { 1.5 } else { 0.5 });
+                if scope == ArrangementScope::Offscreen {
+                    assert_ne!(*item, ITEM);
+                }
+                assert!(!geometry::is_offscreen(
+                    window.rect,
+                    &[(
+                        Rect {
+                            x: -1600.0,
+                            y: -900.0,
+                            width: 1200.0,
+                            height: 900.0
+                        },
+                        144
+                    )]
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn arrangements_reject_hidden_loading_stale_and_stopped_contexts_and_defer_in_menu() {
+    for state in [hidden(), empty(), cmd(hidden(), Command::Show).state] {
+        for command in [Command::RecallOffscreen, Command::GatherAll] {
+            assert!(cmd(state.clone(), command).effects.is_empty());
+        }
+    }
+    let requested = cmd(ready(), Command::GatherAll);
+    let context = collected_context(&requested);
+    for state in [
+        cmd(requested.state.clone(), Command::Hide).state,
+        loaded(cmd(requested.state.clone(), Command::Switch(A)).state).state,
+        cmd(requested.state.clone(), Command::Shutdown).state,
+    ] {
+        assert!(cmd(state, arrange_command(context)).effects.is_empty());
+    }
+    let menu = cmd(ready(), Command::MenuKey);
+    let deferred = cmd(menu.state, Command::RecallOffscreen);
+    assert!(deferred.effects.is_empty());
+    let closed = deliver(deferred.state, Event::MenuClosed(MenuOwner::Hotkey));
+    assert!(matches!(
+        closed.effects.as_slice(),
+        [Effect::CollectArrangement(ArrangementContext {
+            scope: ArrangementScope::Offscreen,
+            ..
+        })]
+    ));
+}
+
 // Legacy event fixtures start from an already persisted, resolved selection.
 fn stored_state(
     workspaces: Vec<WorkspaceId>,
@@ -17,6 +336,15 @@ fn stored_state(
 /// Seed from the initial store snapshot, then retain the last emitted save
 /// across events. This checks the effect stream, without simulating a DB.
 fn assert_display_save(last_saved: &mut SavedDisplayState, transition: &Transition) {
+    if transition.state.changes() == ChangeState::Stopped {
+        assert!(
+            !transition
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SaveDisplay(_) | Effect::SaveMode(_)))
+        );
+        return;
+    }
     for effect in &transition.effects {
         if let Effect::SaveDisplay(display) = effect {
             *last_saved = *display;

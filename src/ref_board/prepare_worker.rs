@@ -119,6 +119,25 @@ struct Job {
     token: PreparationToken,
 }
 
+#[cfg(test)]
+pub(super) fn prepared_for_test(
+    control: &PreparationControl,
+    placement: AcceptedPlacement,
+) -> (PreparedPlacement, mpsc::Receiver<()>) {
+    let (acknowledge, receive) = mpsc::channel();
+    (
+        PreparedPlacement {
+            placement,
+            token: control.token(),
+            result: Ok(image::RgbaImage::new(1, 1)),
+            source_label: "test".into(),
+            budget_bytes: 4,
+            acknowledge,
+        },
+        receive,
+    )
+}
+
 pub(super) struct PrepareWorker {
     sender: Option<mpsc::Sender<Job>>,
     thread: Option<JoinHandle<()>>,

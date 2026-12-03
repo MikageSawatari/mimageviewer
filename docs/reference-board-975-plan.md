@@ -212,7 +212,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 | (a) `WS_EX_LAYERED` + `UpdateLayeredWindow` (CPU で拡大縮小した premultiplied BGRA) | 透過・クリック透過・不透明度が OS の標準の組み合わせ。D3D 不要 | 大きな窓のリサイズ中に CPU の拡大縮小が追いつかない恐れ。高品質な縮小を worker に出すと「途中は粗い画」の 2 段構えになる |
 | (b) DirectComposition + Direct2D (`WS_EX_NOREDIRECTIONBITMAP`) | GPU で拡大縮小・不透明度。リサイズ中も 1 段で滑らか。mIV は動画で DComp を使っている | DComp の描画先が layered window であることは Microsoft の文書で許容されているが、`WS_EX_NOREDIRECTIONBITMAP` を含む組み合わせでのクリック透過は未確認 |
 
-推奨は (b)。S1 で確かめ、成立しなければ (a)。
+推奨は (b)。S1 で確かめ、成立しなければ (a)。**S1 の結果で (b) に決めた (2026-12-03、§15.1)。**
 
 #### メモリ
 
@@ -571,7 +571,8 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 まれな失敗は割り切り (ログ + 通知)。具体的には:
 
 - DB を開けない・読めない・版が違う: 原本を残し、そのセッションは付箋ボードを使えないと通知する。勝手に作り直さない。
-- 書き込みの失敗: ログと通知。再試行しない。**そのセッションは付箋ボードの変更の受付を止める** (表示・隠す・切り替えだけはできる)。
+- 書き込みの失敗: ログと通知。再試行しない。**そのセッションは付箋ボードの変更の受付を止める** (以下の操作だけは実行時の状態を変えられる)。
+  停止後も表示・隠す・表示の切り替え・ボードの切り替え (次/前を含む)・見るだけ/動かせるの切り替え・メニューの開閉を許し、保存の効果は出さない。それ以外の変更は拒否して「変更を止めています」と通知する (設計担当判断 2026-12-03)。
   既存の DB の内容と、表示中の付箋はそのまま。commit 済みの内容は残る。失敗した操作と、通知の時点で書き込み待ちだった操作の保存は保証されない。
   失敗の後も操作を続けられるようにすると、たとえばボードの作成の失敗の後に続く画像の追加も保存されないなど、失われる範囲を説明しきれないため。
   この割り切りで足りるかは Q12 で利用者に確認する (利用者が作ったデータに関わるため)。
@@ -962,6 +963,80 @@ P2c-2 は `next_request_id` で採った一意な `PlaceRequest::id`・受付時
 P2b は `ItemWindowHost` の空実装を置換し、付箋の HWND・描画・capture・ドロップ/貼り付けを担当する。
 本段で付箋の窓を出すことはなく、起動条件を満たすと制御窓・メニュー窓とホットキーだけが有効になる。
 
+#### P2c-1 追加: 画面外の付箋の検出と手動回収 (2026-12-03、今回のビルド・テスト未実行)
+
+設計担当から、基点 `f054f3466` は wake の `FnOnce` 化と `try_update` への変更後にテスト 358 件成功との報告を受けた。
+以下はその後の追加であり、上の成功に含まれない。この追加に対する独立レビュー結果は受け取っていない。
+§11.1 の設計文は変更していない。以前の節にある一時配置と `relocate_offscreen` の記録は旧実装の履歴であり、現行は次の実装に置き換える。
+
+- `geometry.rs`: `relocate_offscreen` とそのテスト・呼び出しを除去。`is_offscreen(Rect, &[(Rect, dpi)])` に
+  各モニターの 48 px の縦横の重なりを集約し、件数と回収対象の両方がこれを使う。
+  `ItemWindowGeometry` と `arrange_windows` は純粋な値/計算。倍率を保ち、作業領域を超える分だけ縮小する。
+  左上から 24 logical px (対象モニターの DPI 換算) ずつずらし、16 位置で折り返す。各窓が作業領域内に収まるようずらし幅を制限する。
+- `board_state.rs`: `RecallOffscreen` / `GatherAll` は表示済みの間だけ受け付け、見るだけモードでも使える。
+  先に Gesture の取消を確定し、取消の `SetWindow` / `ReleaseCapture` の後の `CollectArrangement` 効果で
+  **今の矩形を取り直す**。切り抜きの一時矩形や取消前のドラッグ位置を回収・保存の基準にしないための順序である。
+  別の待ち状態・worker は足さず、取得した値を `ArrangeItems` コマンドで、新しい channel 入力より先に reducer に戻す。
+  ボード/ticket と Idle を照合し、対象の選択・配置の計算・`SetWindow` / `SavePlacement` を reducer が決める。
+- `board_thread.rs`: `ItemWindowHost::current_windows` は現在の物理矩形と倍率を安定した順で返す (空の host は空の一覧)。
+  `ScreenSource` が毎回のモニター一覧とカーソルのモニターを供給し、テストは差し替える。
+  snapshot の `shown_item_count` / `offscreen_item_count` は host の値から更新する。
+  `OffscreenNotices::observe/reset` は同じ表示期間で通知済みの最大件数を超えたときだけ件数を返す純粋な状態判定。
+  非表示・切り替えの `CloseAllItems` でリセットし、再び表示した場合は改めて知らせる。
+- `board_native.rs` / 新設 `board_screens.rs`: `CreateWindows` の直後と `WM_DISPLAYCHANGE` 後に調べて通知を判定する。
+  message-only 窓は broadcast を受けないため、非表示の間も生きている top-level のメニュー窓で `WM_DISPLAYCHANGE` を受ける。
+  メニューを開く直前と窓の効果の後にも件数を更新するが、これらだけでは通知を出し直さない。
+  モニターを覚える cache は持たず、EnumDisplayMonitors / GetMonitorInfoW / GetDpiForMonitor / MonitorFromPoint は薄い関数に置く。
+- `service.rs` / `hotkey_runtime.rs`: `ServiceCommand::RecallOffscreen/GatherAll`、通知 `OffscreenItems { count }` を追加。
+  表示済みで付箋がある場合だけ A を出し、画面外があれば件数付きの G を先頭に出す。H/M とボードの選択は保つ。
+  メニュー ID は H=1、M=2、G=3、A=4、ボード=5 以降として衝突を避ける。
+
+追加テスト (いずれも Win32 窓・実際のモニター/カーソルに触れず、未実行): geometry の 48 px の境界・混在 DPI・小さな窓・
+同じモニターで縦横を満たすこと・配置の倍率/縮小/ずらし、reducer の各 Gesture の取消順・対象と保存・見るだけ・
+非表示/読み込み中/古い ticket の拒否・メニューの遅延、host と差し替えた ScreenSource による毎回の再取得・
+表示直後/構成変更の件数と通知・自動では動かさないこと・取消後の矩形の使用・実際の store worker への新配置の保存、
+G/A の件数・アクセラレータ・Command 対応・表示条件。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::geometry::tests::/) | test(/ref_board::board_state::tests::/) | test(/ref_board::board_thread::tests::/) | test(/ref_board::hotkey_runtime::tests::/)'
+```
+
+P2b は実 host の `current_windows` と窓の効果を実装し、`OffscreenItems` をマウスのモニターへ非アクティブ表示する。
+通知文に使うメニューのキーは snapshot のホットキーから取る。P2c-2 のツールメニューも同じ snapshot の件数と service コマンドを使う。
+この段の実 host は空なので、製品で実際に付箋が移動したことや通知が表示されたことは確認していない。
+
+#### P2c-1 独立レビュー P2/P3 への対応 (2026-12-03、今回のビルド・テスト未実行)
+
+設計担当から、別の Codex による `f054f3466` の独立レビューは **REJECT**、変更停止後の受付 (P2) と
+本番の driver を通らない再入テスト (P3) の指摘があったと伝達された。以下はその指摘と設計担当の上記の判断への実装であり、
+今回の差分に対する再レビューの結果はまだ受け取っていない。画面外の追加と合わせて未ビルド・未テスト。
+
+- `BoardState` が `ChangeState::Writable / Stopped` を所有し、`Event::ChangesStopped` はメニューの modal 中でも直ちに適用する。
+  手の操作を取り消し、未完了のボード作成用の取り込み要求と準備 worker を取り消す。許可は reducer の共通入口だけで決める。
+  メニューに遅延済みのコマンドも再投入時に同じ判定を通る。表示・モード・メニューは継続できるが、`SaveDisplay` / `SaveMode` は出さない。
+- 名前の変更と常に手前を store へ直接送る分岐をやめ、reducer の Command/Effect に移した。
+  準備済み画像も `CompletePreparation` → `StorePreparedPlacement` を通す。RGBA と ACK は adapter が所有し、
+  拒否/取消で捨てたときにも ACK を解放する。board は snapshot の停止表示から独自の受付条件を導かない。
+  ホットキーの設定は Settings 側の確定値の適用であり、付箋 DB の変更とは分け、従来どおり受け取る。
+- 新設 `board_driver.rs` に本番の `Driver::drive` / `execute` とメニュー・ホットキー・効果の実行を集約した。
+  ネイティブ側は message-only HWND、PostMessage、STA、OS のメニュー/登録/終了だけを担当する。
+  headless の経路も同じ driver を使い、別の効果実行器を持たない。メニューの呼び出し中は engine を借用しない。
+- 新設 `board_driver_tests.rs` は OS のメニューと登録を差し替え、**本番と同じ drive/execute のメニュー呼び出しの中から再入**する。
+  channel の起床、実際の store worker の応答 (属性の更新・古い読み込み ticket)、メニューのキー、直接のキー、終了を注入し、
+  閉じる通知前に状態を適用しないこと・EndMenu・遅延再投入・Shutdown・窓を古い応答で作り直さないことを検査する。
+  従来の独自 Harness から直接 `run_hotkey_menu` を呼ぶテストはこのテストへ置き換えた。
+- reducer の拒否表と保存なしの許可表、modal 中の即時停止・遅延済み削除の拒否、実 DB の書き込み失敗後の受付と
+  表示/モードの非永続化、準備済み画像の拒否と ACK の解放を追加した。再試行・復旧処理は追加していない。
+
+設計担当の実行用 filter (画面外の追加・今回の P2/P3 対応を含む。実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::/)'
+```
+
+今回の追加テストは Win32 の窓・本物の RegisterHotKey・desktop 入力を使わない。実装担当は cargo fmt のみを実行し、
+ビルド・テスト・アプリ起動・コミット・htdocs の変更は行わない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
@@ -972,6 +1047,26 @@ P2b は `ItemWindowHost` の空実装を置換し、付箋の HWND・描画・ca
 | S4 | board スレッドの drop target (STA、`OleInitialize`) がエクスプローラーからのドロップを受けられるか。見るだけの間に拒否できるか | 必須 |
 
 スパイクは使い捨ての試作 (`src/bin/` の probe) で行い、製品の mIV は起動しない。実機での確認は利用者またはサブ PC で行う。
+
+### 15.1 スパイクの結果と判断 (2026-12-03)
+
+観測者: サブ PC2 の Claude (S4 のドロップ 4 回と layered の「Z メニュー中の X」は利用者が手で操作)。環境は Win11 Pro 26H2、モニター 1 台 (1920×1080・DPI 96)。
+結果の正本は `C:\home\mimageviewer-subpc\fusen975\results\notes.md` (ログ・Z 順の記録・写真を含む)。
+
+| 観測 | 判断 |
+| --- | --- |
+| S1: 両方式とも、半透明・穴・不透明の描画、表示 / 隠すで前面を奪わないこと、「見るだけ」のクリック透過 (3 往復)、ドラッグ・ホイールが成立。dcomp の `GetMaximumBitmapSize` は 16384 | **描画は §5.5 (b) DirectComposition + Direct2D を採る**。表示用の素材の上限は 8192 のまま (§5.5) |
+| 「動かせる」状態で画像の透明な穴をクリック: dcomp は付箋が受け、layered は下の窓へ素通し | dcomp の挙動を仕様にする (透明な部分を掴んでも動かせる。「動かせる」の間は付箋の矩形全体が付箋の入力) |
+| 「動かせる」状態のクリックで付箋が前面を取る (`WA_CLICKACTIVE`) | §8 のとおり (動かせる状態ではクリックした付箋がキーを受ける)。変更なし |
+| 付箋が別の仮想デスクトップにも表示される (owner なし + `WS_EX_TOOLWINDOW`、dcomp で観測) | **利用者決定 2026-12-03: すべての仮想デスクトップに出す仕様にする**。見たくないときは「付箋を隠す」。マニュアルに書く。窓の作りは変えない |
+| dcomp で 1 回: Z メニューで隠した後に C で出すと、付箋がメモ帳 (topmost でない) の下に回った。Z 順の記録では、メモ帳が付箋だけでなく Claude アプリの topmost の窓よりも上にあった。C の再操作では戻らず、クリックした付箋だけ戻った。layered では 1 回試して起きなかった | OS が背面のアプリを topmost の窓より上に置いた状態と見られ、付箋だけの問題ではない (原因は未確認。メモ帳は Alt のアクセスキーの吹き出しを多数出していた)。**付箋を出すとき (表示のオン・切り替え・起動時の復元・引き寄せ・集める) は、「常に手前」のボードの付箋に `SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)` を表示の手順の一部としてかける** (再試行ではない)。これで戻るかを S5 で確かめる。定期的に前面へ出し直す仕組みは作らない。戻らない場合は既知の制限 (付箋をクリックするか、隠して出す) としてマニュアルに書く |
+| S3: メニューの選択・Esc・外側のクリックのどれで閉じても前面が背面のアプリへ戻った。外側のクリックはそのまま背面のアプリにも届いた (TrackPopupMenu の通常の動作)。メニュー中も制御窓は起きていた。Z メニュー中の X は `msgfilter → EndMenu → menu_closed → command` の順。右クリックメニュー中の X はメニューが閉じた後に処理された | §9.3 のとおり。**付箋の右クリックメニューにも、ホットキーのメニューと同じ message filter (メニュー中の付箋ボードのホットキーで `EndMenu` してから処理) を付ける** (P2b) |
+| 二重起動でホットキーの登録が `0x80070581` (既に登録済み)。ログの日本語のエラー文字列が化けた | 製品のログには Win32 のエラー番号を必ず残し、文字列は UTF-8 で書く |
+| S4: dcomp の「動かせる」ではエクスプローラーからのドロップが届いた。両方式の「見るだけ」では付箋に何も届かず、下のアプリへ素通しした。layered の「動かせる」はドロップの記録が無かった (位置は未確認) | dcomp を採るので layered の件は追わない。「見るだけ」の間に付箋の下のアプリへドロップが届くのは、クリック透過と同じ意味で正しい (§6.2 の「受け付けない」を満たす) |
+| 速いドラッグへの追従: 観測ツールでは dcomp の方が遅れて見えた (ツールの都合で断定できない) | S5 で利用者の手で確かめる |
+| S2 (ゲームの手前に出続けるか)・DPI の違うモニター・コンソールの Ctrl+C | 未確認。S2 は §15 の判断どおり保証しない (既知の制限としてマニュアルに書く)。DPI は実装後の実機確認で見る |
+
+**S5 (追加の確認、依頼中)**: 「Z メニューで隠す → C で出す」の再現の頻度 (背面をメモ帳とエクスプローラーの窓の 2 通り、dcomp と layered)、試作の T (`HWND_TOPMOST` の付け直し) と `--show-topmost` で付箋が手前に戻るか、利用者の手での速いドラッグの追従。
 
 ## 16. 検証計画 (実装時)
 

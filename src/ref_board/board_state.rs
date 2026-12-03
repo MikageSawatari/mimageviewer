@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 mod tests;
 
 use super::{
-    geometry::{self, CropSession, ImageSize, Point, Rect, WindowGeometry},
+    geometry::{self, CropSession, ImageSize, ItemWindowGeometry, Point, Rect, WindowGeometry},
     model::{
         DisplayRestore, DisplayState as SavedDisplayState, ItemId, ItemView, NormRect,
         OperationMode, Placement, WorkspaceId,
@@ -205,6 +205,19 @@ pub(crate) enum DirectHotkey {
     PreviousBoard,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArrangementScope {
+    Offscreen,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ArrangementContext {
+    pub workspace: WorkspaceId,
+    pub ticket: Ticket,
+    pub scope: ArrangementScope,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Command {
     Show,
@@ -215,8 +228,28 @@ pub(crate) enum Command {
     PreviousBoard,
     SetMode(OperationMode),
     ToggleMode,
+    RecallOffscreen,
+    GatherAll,
+    /// Internal continuation: collect only AFTER cancellation's SetWindow and
+    /// ReleaseCapture effects. No new pending state or asynchronous worker.
+    ArrangeItems {
+        context: ArrangementContext,
+        windows: Vec<ItemWindowGeometry>,
+        monitors: Vec<Monitor>,
+        target: Monitor,
+    },
     Place(PlaceRequest),
+    CompletePreparation(AcceptedPlacement),
+    RejectInput,
     CreateWorkspace(String),
+    RenameWorkspace {
+        workspace: WorkspaceId,
+        name: String,
+    },
+    SetTopmost {
+        workspace: WorkspaceId,
+        topmost: bool,
+    },
     DeleteWorkspace(WorkspaceId),
     MenuKey,
     ItemMenu(ItemId),
@@ -256,6 +289,8 @@ pub(crate) enum Command {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
     Command(Command),
+    /// Applied immediately, including inside a native menu's modal loop.
+    ChangesStopped,
     Loaded {
         workspace: WorkspaceId,
         ticket: Ticket,
@@ -293,6 +328,7 @@ pub(crate) enum Notification {
     OverBudget,
     InputRejected,
     CreationFailed,
+    ChangesStopped,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,8 +353,18 @@ pub(crate) enum Effect {
         name: String,
         reason: CreationReason,
     },
+    RenameWorkspace {
+        workspace: WorkspaceId,
+        name: String,
+    },
+    SetTopmost {
+        workspace: WorkspaceId,
+        topmost: bool,
+    },
     DeleteWorkspace(WorkspaceId),
     PreparePlacement(AcceptedPlacement),
+    StorePreparedPlacement(RequestId),
+    CollectArrangement(ArrangementContext),
     Notify(Notification),
     SetWindow {
         item: ItemId,
@@ -369,6 +415,12 @@ pub(crate) enum RunState {
     Stopped,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChangeState {
+    Writable,
+    Stopped,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BoardState {
     display: RuntimeDisplayState,
@@ -379,6 +431,7 @@ pub(crate) struct BoardState {
     ticket: Ticket,
     creation: CreationState,
     run: RunState,
+    changes: ChangeState,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -405,6 +458,7 @@ impl BoardState {
             ticket: Ticket(0),
             creation: CreationState::Idle,
             run: RunState::Running,
+            changes: ChangeState::Writable,
         };
         let mut effects = Vec::new();
         match display_restore.resolved() {
@@ -423,6 +477,9 @@ impl BoardState {
     }
     pub fn mode(&self) -> OperationMode {
         self.mode
+    }
+    pub fn changes(&self) -> ChangeState {
+        self.changes
     }
     pub fn gesture(&self) -> &Gesture {
         &self.gesture
@@ -450,6 +507,9 @@ impl BoardState {
         {
             ids.extend(deferred.iter().filter_map(|event| match event {
                 Event::Command(Command::Place(request)) => Some(request.id),
+                Event::Command(Command::CompletePreparation(placement)) => {
+                    Some(placement.request.id)
+                }
                 _ => None,
             }));
         }
@@ -479,7 +539,7 @@ impl BoardState {
         // The store only executes these explicit saves; create/delete never
         // choose a selection. Loading/Ready alone is not a persisted change.
         let after = self.display.saved();
-        if after != before {
+        if self.changes == ChangeState::Writable && after != before {
             effects.push(Effect::SaveDisplay(after));
         }
         Transition {
@@ -572,6 +632,43 @@ impl BoardState {
         if self.run == RunState::Stopped {
             return;
         }
+        if matches!(event, Event::ChangesStopped) {
+            if self.changes == ChangeState::Writable {
+                self.changes = ChangeState::Stopped;
+                self.cancel_gesture(effects);
+                self.creation = CreationState::Idle;
+                effects.extend([
+                    Effect::CancelPreparation,
+                    Effect::Notify(Notification::ChangesStopped),
+                ]);
+            }
+            return;
+        }
+        // One admission rule for App/tray, native keys/menus, gesture handlers
+        // and async preparation continuations. Deferred commands pass it again
+        // when replayed, so a modal loop cannot preserve obsolete admission.
+        if self.changes == ChangeState::Stopped
+            && let Event::Command(command) = &event
+            && !matches!(
+                command,
+                Command::Show
+                    | Command::Hide
+                    | Command::ToggleDisplay
+                    | Command::Switch(_)
+                    | Command::NextBoard
+                    | Command::PreviousBoard
+                    | Command::SetMode(_)
+                    | Command::ToggleMode
+                    | Command::MenuKey
+                    | Command::ItemMenu(_)
+                    | Command::Direct(_)
+                    | Command::CancelGesture
+                    | Command::Shutdown
+            )
+        {
+            effects.push(Effect::Notify(Notification::ChangesStopped));
+            return;
+        }
         if let Event::MenuClosed(closed) = event {
             let owner = match &self.modal {
                 ModalState::None => return,
@@ -619,6 +716,7 @@ impl BoardState {
             return;
         }
         match event {
+            Event::ChangesStopped => unreachable!(),
             Event::Command(command) => self.command(command, effects),
             Event::Loaded {
                 workspace,
@@ -760,7 +858,10 @@ impl BoardState {
                         self.cancel_gesture(effects);
                     }
                     self.mode = mode;
-                    effects.extend([Effect::ApplyMode(mode), Effect::SaveMode(mode)]);
+                    effects.push(Effect::ApplyMode(mode));
+                    if self.changes == ChangeState::Writable {
+                        effects.push(Effect::SaveMode(mode));
+                    }
                 }
             }
             Command::ToggleMode => self.command(
@@ -771,11 +872,80 @@ impl BoardState {
                 }),
                 effects,
             ),
+            Command::RecallOffscreen | Command::GatherAll => {
+                if !self.ready() {
+                    return;
+                }
+                self.cancel_gesture(effects);
+                effects.push(Effect::CollectArrangement(ArrangementContext {
+                    workspace: self.display.selected().unwrap(),
+                    ticket: self.ticket,
+                    scope: if matches!(command, Command::RecallOffscreen) {
+                        ArrangementScope::Offscreen
+                    } else {
+                        ArrangementScope::All
+                    },
+                }));
+            }
+            Command::ArrangeItems {
+                context,
+                windows,
+                monitors,
+                target,
+            } => {
+                if self.display
+                    != (RuntimeDisplayState::Shown {
+                        workspace: context.workspace,
+                        phase: ShownPhase::Ready,
+                    })
+                    || self.ticket != context.ticket
+                    || self.gesture != Gesture::Idle
+                {
+                    return;
+                }
+                let areas: Vec<_> = monitors
+                    .iter()
+                    .map(|monitor| (monitor.work_area(), monitor.dpi))
+                    .collect();
+                let windows: Vec<_> = windows
+                    .into_iter()
+                    .filter(|entry| {
+                        context.scope == ArrangementScope::All
+                            || geometry::is_offscreen(entry.window.rect, &areas)
+                    })
+                    .collect();
+                let Some(arranged) =
+                    geometry::arrange_windows(&windows, target.work_area(), target.dpi)
+                else {
+                    effects.push(Effect::Notify(Notification::InputRejected));
+                    return;
+                };
+                for entry in arranged {
+                    effects.push(Effect::SetWindow {
+                        item: entry.item,
+                        window: entry.window,
+                    });
+                    effects.push(Effect::SavePlacement {
+                        item: entry.item,
+                        placement: target.placement(entry.window),
+                    });
+                }
+            }
             Command::Place(request) => self.place(request, effects),
+            Command::CompletePreparation(placement) => {
+                effects.push(Effect::StorePreparedPlacement(placement.request.id))
+            }
+            Command::RejectInput => effects.push(Effect::Notify(Notification::InputRejected)),
             Command::CreateWorkspace(name) => effects.push(Effect::CreateWorkspace {
                 name,
                 reason: CreationReason::Management,
             }),
+            Command::RenameWorkspace { workspace, name } => {
+                effects.push(Effect::RenameWorkspace { workspace, name })
+            }
+            Command::SetTopmost { workspace, topmost } => {
+                effects.push(Effect::SetTopmost { workspace, topmost })
+            }
             Command::DeleteWorkspace(ws) => {
                 if !self.workspaces.contains(&ws) {
                     return;

@@ -1,6 +1,6 @@
 //! Registration and menu models are testable without USER32.
 use super::{
-    board_state::{Command, RuntimeDisplayState},
+    board_state::{Command, RuntimeDisplayState, ShownPhase},
     hotkey::Hotkeys,
     model::OperationMode,
     service::*,
@@ -87,7 +87,34 @@ pub(super) struct MenuEntry {
 
 pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
     let shown = matches!(snapshot.display, Some(RuntimeDisplayState::Shown { .. }));
-    let mut entries = vec![
+    let mut entries = Vec::new();
+    if matches!(
+        snapshot.display,
+        Some(RuntimeDisplayState::Shown {
+            phase: ShownPhase::Ready,
+            ..
+        })
+    ) && snapshot.shown_item_count > 0
+    {
+        if snapshot.offscreen_item_count > 0 {
+            entries.push(MenuEntry {
+                id: 3,
+                label: format!(
+                    "画面外の付箋を引き寄せる ({} 枚) (&G)",
+                    snapshot.offscreen_item_count
+                ),
+                checked: false,
+                command: Some(Command::RecallOffscreen),
+            });
+        }
+        entries.push(MenuEntry {
+            id: 4,
+            label: "すべての付箋をこの画面に集める (&A)".into(),
+            checked: false,
+            command: Some(Command::GatherAll),
+        });
+    }
+    entries.extend([
         MenuEntry {
             id: 1,
             label: if shown {
@@ -110,10 +137,10 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
             checked: false,
             command: Some(Command::ToggleMode),
         },
-    ];
+    ]);
     if snapshot.workspaces.is_empty() {
         entries.push(MenuEntry {
-            id: 3,
+            id: 5,
             label: "ボードがありません".into(),
             checked: false,
             command: None,
@@ -122,7 +149,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
         for (index, ws) in snapshot.workspaces.iter().enumerate() {
             let name = ws.name.replace('&', "&&");
             entries.push(MenuEntry {
-                id: index as u32 + 3,
+                id: index as u32 + 5,
                 label: if index < 9 {
                     format!("{name} (&{})", index + 1)
                 } else {
@@ -172,6 +199,90 @@ mod tests {
         model::{Workspace, WorkspaceId},
     };
     use super::*;
+
+    #[test]
+    fn recovery_menu_entries_use_counts_g_a_and_stable_command_ids_in_both_modes() {
+        for mode in [OperationMode::Movable, OperationMode::ViewOnly] {
+            for offscreen in [0, 1, 7] {
+                let snapshot = RefBoardSnapshot {
+                    display: Some(RuntimeDisplayState::Shown {
+                        workspace: WorkspaceId(1),
+                        phase: ShownPhase::Ready,
+                    }),
+                    mode,
+                    shown_item_count: 10,
+                    offscreen_item_count: offscreen,
+                    workspaces: vec![Workspace {
+                        id: WorkspaceId(1),
+                        name: "board".into(),
+                        topmost: false,
+                        sort_order: 0,
+                    }],
+                    ..Default::default()
+                };
+                let entries = menu_entries(&snapshot);
+                let gather = entries.iter().find(|entry| entry.id == 4).unwrap();
+                assert_eq!(gather.label, "すべての付箋をこの画面に集める (&A)");
+                assert_eq!(menu_command(&entries, gather.id), Some(Command::GatherAll));
+                if offscreen == 0 {
+                    assert_eq!(menu_command(&entries, 3), None);
+                    assert_eq!(entries[0].id, 4);
+                } else {
+                    assert_eq!(
+                        entries[0].label,
+                        format!("画面外の付箋を引き寄せる ({offscreen} 枚) (&G)")
+                    );
+                    assert_eq!(
+                        menu_command(&entries, entries[0].id),
+                        Some(Command::RecallOffscreen)
+                    );
+                }
+                assert_eq!(menu_command(&entries, 1), Some(Command::ToggleDisplay));
+                assert_eq!(menu_command(&entries, 2), Some(Command::ToggleMode));
+                assert_eq!(
+                    menu_command(&entries, 5),
+                    Some(Command::Switch(WorkspaceId(1)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_entries_are_absent_when_hidden_loading_or_without_windows() {
+        for display in [
+            None,
+            Some(RuntimeDisplayState::Empty),
+            Some(RuntimeDisplayState::Hidden(WorkspaceId(1))),
+            Some(RuntimeDisplayState::Shown {
+                workspace: WorkspaceId(1),
+                phase: ShownPhase::Loading(super::super::board_state::Ticket(1)),
+            }),
+            Some(RuntimeDisplayState::Shown {
+                workspace: WorkspaceId(1),
+                phase: ShownPhase::Ready,
+            }),
+        ] {
+            let snapshot = RefBoardSnapshot {
+                display,
+                shown_item_count: if matches!(
+                    display,
+                    Some(RuntimeDisplayState::Shown {
+                        phase: ShownPhase::Ready,
+                        ..
+                    })
+                ) {
+                    0
+                } else {
+                    9
+                },
+                offscreen_item_count: 9,
+                ..Default::default()
+            };
+            let entries = menu_entries(&snapshot);
+            assert_eq!(menu_command(&entries, 3), None);
+            assert_eq!(menu_command(&entries, 4), None);
+        }
+    }
 
     #[derive(Default)]
     struct Registrar {
@@ -301,7 +412,7 @@ mod tests {
                     assert_eq!(menu_command(&entries, 2), Some(Command::ToggleMode));
                     assert_eq!(menu_command(&entries, 0), None);
                     if count == 0 {
-                        assert_eq!(menu_command(&entries, 3), None);
+                        assert_eq!(menu_command(&entries, 5), None);
                         assert_eq!(entries[2].label, "ボードがありません");
                     } else {
                         assert!(entries[2].checked);

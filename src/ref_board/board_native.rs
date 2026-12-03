@@ -1,7 +1,5 @@
-use super::super::hotkey_runtime::{
-    HotkeyRegistrar, MenuEntry, MenuLoop, Registrations, apply_hotkeys, menu_entries,
-    run_hotkey_menu,
-};
+use super::super::hotkey_runtime::{HotkeyRegistrar, MenuEntry, MenuLoop};
+use super::driver::{Driver, Platform};
 use super::*;
 use std::{
     cell::RefCell,
@@ -27,6 +25,9 @@ use windows::{
 
 const WAKE: u32 = WM_APP + 197;
 
+#[path = "board_screens.rs"]
+mod screens;
+
 struct NativeRegistrar(HWND);
 impl HotkeyRegistrar for NativeRegistrar {
     fn unregister(&mut self, id: i32) {
@@ -36,17 +37,6 @@ impl HotkeyRegistrar for NativeRegistrar {
         unsafe { RegisterHotKey(Some(self.0), id, HOT_KEY_MODIFIERS(modifiers), key) }
             .map_err(|_| unsafe { GetLastError().0 })
     }
-}
-
-struct Driver {
-    engine: RefCell<Engine>,
-    receiver: RefCell<mpsc::Receiver<Input>>,
-    host: RefCell<Box<dyn ItemWindowHost>>,
-    service: RefBoardService,
-    registrations: RefCell<Registrations>,
-    control: HWND,
-    menu: HWND,
-    panicked: std::cell::Cell<bool>,
 }
 
 thread_local! { static DRIVER: RefCell<Option<Rc<Driver>>> = const { RefCell::new(None) }; }
@@ -70,23 +60,21 @@ unsafe extern "system" fn window_proc(
     match catch_unwind(AssertUnwindSafe(|| match message {
         WAKE => {
             if let Some(driver) = driver() {
-                drive(&driver);
+                driver.drive();
             }
             LRESULT(0)
         }
         WM_HOTKEY => {
             if let Some(driver) = driver() {
-                if let Some(action) = wparam
-                    .0
-                    .checked_sub(1)
-                    .and_then(|index| HotkeyAction::ALL.get(index))
-                    .copied()
-                {
-                    driver
-                        .service
-                        .enqueue(Input::Event(Event::Command(action.command())));
-                    drive(&driver);
-                }
+                driver.hotkey(wparam.0);
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            // HWND_MESSAGE does not receive broadcasts. The top-level menu
+            // owner remains alive even while hidden and receives this event.
+            if let Some(driver) = driver() {
+                driver.display_changed();
             }
             LRESULT(0)
         }
@@ -95,12 +83,7 @@ unsafe extern "system" fn window_proc(
         Ok(result) => result,
         Err(_) => {
             if let Some(driver) = driver() {
-                driver.panicked.set(true);
-                driver.service.unavailable();
-                unsafe {
-                    let _ = EndMenu();
-                    PostQuitMessage(1);
-                }
+                driver.fail();
             }
             LRESULT(0)
         }
@@ -198,16 +181,14 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
         }
         .map_err(|e| e.to_string())?,
     );
-    let driver = Rc::new(Driver {
-        engine: RefCell::new(Engine::new()),
-        receiver: RefCell::new(receiver),
-        host: RefCell::new(Box::new(NullItemWindowHost)),
-        service: service.clone(),
-        registrations: RefCell::new(Registrations::default()),
-        control: control.0,
-        menu: menu.0,
-        panicked: std::cell::Cell::new(false),
-    });
+    let driver = Driver::new(
+        service.clone(),
+        receiver,
+        Box::new(NullItemWindowHost),
+        Box::new(screens::NativeScreens),
+        Box::new(NativeRegistrar(control.0)),
+        Box::new(NativePlatform { menu: menu.0 }),
+    );
     DRIVER.with(|slot| *slot.borrow_mut() = Some(driver.clone()));
     // Publish only after a real message-only HWND exists. The first drive also
     // drains commands sent while it was being created (PostMessage saw zero).
@@ -217,7 +198,7 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
         .store(control.0.0 as isize, Ordering::Release);
     submit(&service, Request::LoadSummary, StoreReply::Initial, None);
     let result = catch_unwind(AssertUnwindSafe(|| {
-        drive(&driver);
+        driver.drive();
         let mut message = MSG::default();
         loop {
             let result = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
@@ -232,7 +213,7 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
                 DispatchMessageW(&message);
             }
         }
-        if driver.panicked.get() {
+        if driver.has_panicked() {
             Err("board callback panicked".into())
         } else {
             Ok(())
@@ -240,117 +221,32 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
     }));
     // Teardown runs even after panic, before HWND/STA destruction.
     service.0.hwnd.store(0, Ordering::Release);
-    driver
-        .registrations
-        .borrow_mut()
-        .clear(&mut NativeRegistrar(control.0));
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        driver.host.borrow_mut().effect(&Effect::CloseAllItems)
-    }));
+    driver.cleanup();
     DRIVER.with(|slot| slot.borrow_mut().take());
     result.unwrap_or_else(|_| Err("board thread panicked".into()))
 }
 
-fn drive(driver: &Rc<Driver>) {
-    loop {
-        if driver.panicked.get() {
-            return;
+struct NativePlatform {
+    menu: HWND,
+}
+impl Platform for NativePlatform {
+    fn show_menu(&self, entries: &[MenuEntry], _: &Rc<Driver>) -> Result<u32, String> {
+        NativeMenu(self.menu).show(entries)
+    }
+    fn end_menu(&self) {
+        let _ = unsafe { EndMenu() };
+    }
+    fn stop(&self) {
+        unsafe {
+            PostQuitMessage(0);
         }
-        // Never keep these temporaries/RefMut alive across execute/USER32.
-        let action = { driver.engine.borrow_mut().actions.pop_front() };
-        if let Some(action) = action {
-            execute(driver, action);
-        } else {
-            let pending = {
-                let mut engine = driver.engine.borrow_mut();
-                engine.discard_unused_materials();
-                engine.take_pending()
-            };
-            let input = pending.or_else(|| driver.receiver.borrow_mut().try_recv().ok());
-            let Some(input) = input else {
-                break;
-            };
-            driver.engine.borrow_mut().accept(input, &driver.service);
-        }
-        if driver.panicked.get() {
-            return;
-        }
-        let (stop, snapshot) = {
-            let engine = driver.engine.borrow();
-            (engine.stop, engine.snapshot.clone())
-        };
-        if stop {
-            unsafe {
-                let _ = EndMenu();
-                PostQuitMessage(0);
-            }
-            return;
-        }
-        driver.service.publish(snapshot);
     }
 }
 
-fn execute(driver: &Rc<Driver>, action: Action) {
-    match action {
-        Action::Store(request, kind) => submit(&driver.service, request, kind, None),
-        Action::Loaded(workspace, ticket, items) => {
-            driver.host.borrow_mut().loaded(workspace, ticket, &items)
-        }
-        Action::Prepared(result) => prepared(&driver.service, result),
-        Action::Hotkeys(keys) => {
-            let mut snapshot = { driver.engine.borrow().snapshot.clone() };
-            apply_hotkeys(
-                keys,
-                &mut driver.registrations.borrow_mut(),
-                &mut NativeRegistrar(driver.control),
-                &mut snapshot,
-                &driver.service,
-            );
-            driver.engine.borrow_mut().snapshot.hotkeys = snapshot.hotkeys;
-        }
-        Action::Effect(effect) if execute_store_effect(&driver.service, &effect) => {}
-        Action::Effect(Effect::PreparePlacement(placement)) => {
-            let material = { driver.engine.borrow_mut().take_material(&placement) };
-            if let Some((material, budget)) = material {
-                driver.service.prepare(placement, material, budget);
-            }
-        }
-        Action::Effect(Effect::CancelPreparation) => driver.service.0.preparation.cancel(false),
-        Action::Effect(Effect::DrainStoreAndStop) => {
-            driver.engine.borrow_mut().stop = true;
-        }
-        Action::Effect(Effect::Notify(notice)) => {
-            driver.service.notify(RefBoardNotification::Board(notice))
-        }
-        Action::Effect(Effect::DispatchDeferred(events)) => {
-            // Keep one event's state/effects visible until those effects finish.
-            driver.engine.borrow_mut().prepend_deferred(events);
-        }
-        Action::Effect(Effect::OpenMenu(MenuOwner::Hotkey)) => open_menu(driver),
-        Action::Effect(Effect::CloseMenu(MenuOwner::Hotkey)) => {
-            let _ = unsafe { EndMenu() };
-        }
-        Action::Effect(effect) => driver.host.borrow_mut().effect(&effect),
-    }
-}
-
-fn open_menu(driver: &Rc<Driver>) {
-    let snapshot = { driver.engine.borrow().snapshot.clone() };
-    let entries = menu_entries(&snapshot);
-    run_hotkey_menu(&mut NativeMenu(driver), &entries, |event| {
-        if !driver.panicked.get() {
-            driver
-                .engine
-                .borrow_mut()
-                .accept(Input::Event(event), &driver.service);
-        }
-    });
-}
-
-struct NativeMenu<'a>(&'a Rc<Driver>);
-impl MenuLoop for NativeMenu<'_> {
+struct NativeMenu(HWND);
+impl MenuLoop for NativeMenu {
     fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String> {
-        let driver = self.0;
+        let owner = self.0;
         let menu = Menu(unsafe { CreatePopupMenu() }.map_err(|e| e.to_string())?);
         for entry in entries {
             let text: Vec<u16> = entry.label.encode_utf16().chain(Some(0)).collect();
@@ -372,8 +268,8 @@ impl MenuLoop for NativeMenu<'_> {
         let mut point = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut point);
-            let _ = ShowWindow(driver.menu, SW_SHOWNOACTIVATE);
-            let _ = SetForegroundWindow(driver.menu);
+            let _ = ShowWindow(owner, SW_SHOWNOACTIVATE);
+            let _ = SetForegroundWindow(owner);
         }
         // No engine/host/registrations borrow spans this native modal loop.
         let selected = unsafe {
@@ -383,16 +279,16 @@ impl MenuLoop for NativeMenu<'_> {
                 point.x,
                 point.y,
                 Some(0),
-                driver.menu,
+                owner,
                 None,
             )
         }
         .0 as u32;
         unsafe {
-            if GetForegroundWindow() == driver.menu && IsWindow(Some(previous)).as_bool() {
+            if GetForegroundWindow() == owner && IsWindow(Some(previous)).as_bool() {
                 let _ = SetForegroundWindow(previous);
             }
-            let _ = ShowWindow(driver.menu, SW_HIDE);
+            let _ = ShowWindow(owner, SW_HIDE);
         }
         Ok(selected)
     }

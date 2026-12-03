@@ -25,6 +25,8 @@ pub(crate) enum ServiceCommand {
     PreviousBoard,
     SetMode(OperationMode),
     ToggleMode,
+    RecallOffscreen,
+    GatherAll,
     CreateWorkspace(String),
     RenameWorkspace {
         workspace: WorkspaceId,
@@ -106,6 +108,8 @@ pub(crate) struct RefBoardSnapshot {
     pub mode: OperationMode,
     pub hotkeys: Vec<HotkeyRegistration>,
     pub availability: Availability,
+    pub shown_item_count: usize,
+    pub offscreen_item_count: usize,
 }
 
 impl Default for RefBoardSnapshot {
@@ -116,6 +120,8 @@ impl Default for RefBoardSnapshot {
             mode: OperationMode::Movable,
             hotkeys: Vec::new(),
             availability: Availability::Unloaded,
+            shown_item_count: 0,
+            offscreen_item_count: 0,
         }
     }
 }
@@ -123,10 +129,18 @@ impl Default for RefBoardSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RefBoardNotification {
     Board(board_state::Notification),
-    HotkeyFailed { action: HotkeyAction, key: Hotkey },
+    HotkeyFailed {
+        action: HotkeyAction,
+        key: Hotkey,
+    },
     Unavailable,
     ChangesStopped,
     PreparationFailed(String),
+    /// P2b presents this on the cursor's monitor without activation, including
+    /// the current menu-key name from the service snapshot.
+    OffscreenItems {
+        count: usize,
+    },
 }
 
 pub(super) enum Input {
@@ -134,6 +148,9 @@ pub(super) enum Input {
     Event(Event),
     Store(super::board_thread::StoreReply, WorkerResult),
     Prepared(PreparedPlacement),
+    RefreshWindows {
+        notify: bool,
+    },
     #[cfg(test)]
     Barrier(mpsc::Sender<()>),
     #[cfg(test)]

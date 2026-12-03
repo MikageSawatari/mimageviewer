@@ -1,5 +1,5 @@
 //! Physical-pixel geometry only. Saved `Placement` is never mutated here.
-use super::model::{ItemView, NormRect, Rotation90};
+use super::model::{ItemId, ItemView, NormRect, Rotation90};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Point {
@@ -56,6 +56,75 @@ impl WindowGeometry {
     pub fn is_valid(self) -> bool {
         self.rect.is_valid() && self.scale.is_finite() && self.scale > 0.0
     }
+}
+
+/// Stable host order (normally z order). Geometry always describes the current
+/// physical window, including a temporary crop editor or an active drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ItemWindowGeometry {
+    pub item: ItemId,
+    pub window: WindowGeometry,
+}
+
+/// The single offscreen predicate for status, menu counts and recall targets.
+/// Enough width AND height must overlap the SAME monitor's work area.
+pub(crate) fn is_offscreen(window: Rect, monitors: &[(Rect, u32)]) -> bool {
+    !window.is_valid()
+        || !monitors.iter().any(|(work, dpi)| {
+            if !work.is_valid() || *dpi == 0 {
+                return false;
+            }
+            let minimum = 48.0 * f64::from(*dpi) / 96.0;
+            let width = ((window.x + window.width).min(work.x + work.width) - window.x.max(work.x))
+                .max(0.0);
+            let height = ((window.y + window.height).min(work.y + work.height)
+                - window.y.max(work.y))
+            .max(0.0);
+            width >= minimum.min(window.width) && height >= minimum.min(window.height)
+        })
+}
+
+/// User-confirmed recall/gather placement, never an automatic restore override.
+/// Keep scale unless too large; stagger by 24 logical px and wrap after 16
+/// positions, clamping offsets so even oversized windows stay inside the work area.
+pub(crate) fn arrange_windows(
+    windows: &[ItemWindowGeometry],
+    work: Rect,
+    dpi: u32,
+) -> Option<Vec<ItemWindowGeometry>> {
+    if !work.is_valid() || dpi == 0 {
+        return None;
+    }
+    let step = 24.0 * f64::from(dpi) / 96.0;
+    windows
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let before = entry.window;
+            if !before.is_valid() {
+                return None;
+            }
+            let ratio = (work.width / before.rect.width)
+                .min(work.height / before.rect.height)
+                .min(1.0);
+            let width = before.rect.width * ratio;
+            let height = before.rect.height * ratio;
+            let offset = (index % 16) as f64 * step;
+            let window = WindowGeometry {
+                rect: Rect {
+                    x: work.x + offset.min((work.width - width).max(0.0)),
+                    y: work.y + offset.min((work.height - height).max(0.0)),
+                    width,
+                    height,
+                },
+                scale: before.scale * ratio,
+            };
+            window.is_valid().then_some(ItemWindowGeometry {
+                item: entry.item,
+                window,
+            })
+        })
+        .collect()
 }
 
 /// One transform convention for all geometry: flip in source-image axes first,
@@ -304,35 +373,6 @@ pub(crate) fn cancel_crop(session: &CropSession) -> WindowGeometry {
     session.original
 }
 
-/// Returns a temporary geometry only when no work area overlaps the saved rect.
-pub(crate) fn relocate_offscreen(
-    saved: WindowGeometry,
-    work_areas: &[Rect],
-    primary: Rect,
-) -> Option<WindowGeometry> {
-    if !saved.is_valid()
-        || !primary.is_valid()
-        || work_areas
-            .iter()
-            .any(|r| r.is_valid() && saved.rect.overlaps(*r))
-    {
-        return None;
-    }
-    let ratio = (primary.width / saved.rect.width)
-        .min(primary.height / saved.rect.height)
-        .min(1.0);
-    let geometry = WindowGeometry {
-        rect: Rect {
-            x: primary.x + (primary.width - saved.rect.width * ratio) / 2.0,
-            y: primary.y + (primary.height - saved.rect.height * ratio) / 2.0,
-            width: saved.rect.width * ratio,
-            height: saved.rect.height * ratio,
-        },
-        scale: saved.scale * ratio,
-    };
-    geometry.is_valid().then_some(geometry)
-}
-
 /// Adopt the OS rectangle exactly. Its width determines scale; height can differ
 /// by a rounding pixel. No persistence takes place until a user commits a move.
 pub(crate) fn dpi_changed(
@@ -536,29 +576,154 @@ mod tests {
     }
 
     #[test]
-    fn offscreen_relocation_is_temporary_and_partial_overlap_stays() {
-        let saved = WindowGeometry {
+    fn offscreen_requires_48_dpi_scaled_pixels_on_both_axes_of_one_monitor() {
+        let work = Rect {
+            x: -1200.0,
+            y: -900.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        for dpi in [96, 120, 144, 192] {
+            let minimum = 48.0 * f64::from(dpi) / 96.0;
+            let at_edge = Rect {
+                x: -minimum,
+                y: -minimum,
+                width: 200.0,
+                height: 200.0,
+            };
+            assert!(!is_offscreen(at_edge, &[(work, dpi)]));
+            assert!(is_offscreen(
+                Rect {
+                    x: at_edge.x + 0.5,
+                    ..at_edge
+                },
+                &[(work, dpi)]
+            ));
+            assert!(is_offscreen(
+                Rect {
+                    y: at_edge.y + 0.5,
+                    ..at_edge
+                },
+                &[(work, dpi)]
+            ));
+            assert!(is_offscreen(Rect { x: -1.0, ..at_edge }, &[(work, dpi)]));
+        }
+        let tiny = Rect {
+            x: -20.0,
+            y: -12.0,
+            width: 20.0,
+            height: 12.0,
+        };
+        assert!(!is_offscreen(tiny, &[(work, 192)]));
+        assert!(is_offscreen(Rect { x: -19.0, ..tiny }, &[(work, 192)]));
+        assert!(is_offscreen(Rect { y: -11.0, ..tiny }, &[(work, 192)]));
+        let wide_short = Rect {
+            x: -48.0,
+            y: -10.0,
+            width: 200.0,
+            height: 10.0,
+        };
+        assert!(!is_offscreen(wide_short, &[(work, 96)]));
+        assert!(is_offscreen(wide_short, &[(work, 192)]));
+        assert!(is_offscreen(window().rect, &[]));
+        let edge = Rect {
+            x: -60.0,
+            y: -60.0,
+            width: 200.0,
+            height: 200.0,
+        };
+        assert!(is_offscreen(edge, &[(work, 192)]));
+        assert!(!is_offscreen(edge, &[(work, 192), (work, 96)]));
+        // Neither monitor alone has sufficient overlap in both directions.
+        let current = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        };
+        let horizontal = Rect {
+            x: 0.0,
+            y: 180.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        let vertical = Rect {
+            x: 180.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        assert!(is_offscreen(current, &[(horizontal, 96), (vertical, 96)]));
+        assert!(!is_offscreen(
+            current,
+            &[
+                (horizontal, 96),
+                (
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1200.0,
+                        height: 900.0
+                    },
+                    96
+                )
+            ]
+        ));
+    }
+
+    #[test]
+    fn gather_staggers_inside_cursor_work_area_preserves_scale_and_only_shrinks_oversized() {
+        let work = Rect {
+            x: -1600.0,
+            y: 100.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        let small = window();
+        let large = WindowGeometry {
             rect: Rect {
-                x: 3000.0,
-                y: -500.0,
                 width: 2400.0,
                 height: 1200.0,
+                ..small.rect
             },
             scale: 3.0,
         };
-        let temporary = relocate_offscreen(saved, &[work()], work()).unwrap();
-        assert_eq!(saved.rect.x, 3000.0);
-        assert!(temporary.rect.width <= work().width);
-        assert!(temporary.rect.height <= work().height);
-        assert!(relocate_offscreen(window(), &[work()], work()).is_none());
-        let partial = WindowGeometry {
-            rect: Rect {
-                x: 1099.0,
-                ..window().rect
-            },
-            ..window()
-        };
-        assert!(relocate_offscreen(partial, &[work()], work()).is_none());
+        let inputs: Vec<_> = (0..35)
+            .map(|index| ItemWindowGeometry {
+                item: ItemId(index),
+                window: if index == 2 { large } else { small },
+            })
+            .collect();
+        let result = arrange_windows(&inputs, work, 144).unwrap();
+        assert_eq!(result.len(), inputs.len());
+        assert_eq!(
+            (result[0].window.rect.x, result[0].window.rect.y),
+            (work.x, work.y)
+        );
+        assert_eq!(
+            (result[1].window.rect.x, result[1].window.rect.y),
+            (work.x + 36.0, work.y + 36.0)
+        );
+        for (before, after) in inputs.iter().zip(&result) {
+            assert_eq!(before.item, after.item);
+            let rect = after.window.rect;
+            assert!(rect.x >= work.x && rect.y >= work.y);
+            assert!(
+                rect.x + rect.width <= work.x + work.width
+                    && rect.y + rect.height <= work.y + work.height
+            );
+            assert_eq!(
+                after.window.scale,
+                if before.item == ItemId(2) {
+                    1.5
+                } else {
+                    before.window.scale
+                }
+            );
+            assert!(!is_offscreen(rect, &[(work, 144)]));
+        }
+        assert_eq!(inputs[0].window, small);
+        assert_eq!(arrange_windows(&[], work, 96), Some(Vec::new()));
     }
 
     #[test]
@@ -852,12 +1017,22 @@ mod tests {
             },
             scale: 1.0,
         };
-        let primary = Rect {
+        let work = Rect {
             x: 0.0,
             y: 0.0,
             width: 1e-300,
             height: 1e-300,
         };
-        assert!(relocate_offscreen(saved, &[primary], primary).is_none());
+        assert!(
+            arrange_windows(
+                &[ItemWindowGeometry {
+                    item: ItemId(1),
+                    window: saved
+                }],
+                work,
+                96
+            )
+            .is_none()
+        );
     }
 }
