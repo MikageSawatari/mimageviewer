@@ -112,11 +112,11 @@ impl ModelFootprint {
                 let unit = if matches!(self.processing, Some(ProcessingTime::PerImageMs(_))) {
                     "1 枚"
                 } else {
-                    "1 回の推論"
+                    "1 回"
                 };
                 let precision = if value.min < 100.0 || value.min != value.max {
                     2
-                } else if value.min < 1000.0 && unit == "1 回の推論" {
+                } else if value.min < 1000.0 && unit == "1 回" {
                     2
                 } else {
                     1
@@ -146,9 +146,10 @@ impl ModelFootprint {
     }
 }
 
-const IMAGE: &str = "DirectML / 1920×1080 / 読み込み後の処理時間。内蔵 GPU では未計測。";
-const SQUARE: &str = "DirectML / 入力 1024×1024 / 読み込み後の推論時間。内蔵 GPU では未計測。";
-pub const ESTIMATE_NOTE: &str = "目安は GPU・設定・画像の大きさで変わります。本体は DirectML、AI 説明文・文字起こしは Vulkan の値です。TensorRT では値が異なります。";
+const IMAGE: &str = "1920×1080 の画像での目安です。初回の準備の時間は含みません。";
+const SQUARE: &str = "1024×1024 の画像での目安です。初回の準備の時間は含みません。";
+const MANGA: &str = "1200×1700 の漫画のページでの目安です。初回の準備の時間は含みません。";
+pub const ESTIMATE_NOTE: &str = "目安は GPU・設定・画像の大きさで変わります。";
 
 fn measured(
     memory_mib: f64,
@@ -176,6 +177,9 @@ fn measured(
 /// use before measurement 1,205 MiB; nvidia-smi-before.txt/csv records 1,210 MiB.
 /// Raw results: C:/home/mimageviewer-subpc/footprint951/results/subpc (read-only).
 /// These time measurements do not replace the RTX 4090 memory measurements.
+/// ORT inputs: upscale/denoise 1920x1080; Manga 1200x1700, 1600p models
+/// with tiles 512 (2x) / 256 (4x); MI-GAN 512x512; others 1024x1024
+/// (depth is resized to 504x504). PerInferenceMs excludes drawing.
 fn table(key: FootprintKey) -> ModelFootprint {
     use ModelKind::*;
     use ProcessingTime::*;
@@ -195,29 +199,17 @@ fn table(key: FootprintKey) -> ModelFootprint {
             UpscaleRealCugan4x => image(588.0, 1406.0, IMAGE),
             UpscaleNmkdSiax4x => image(1042.0, 11127.0, IMAGE),
             DenoiseRealplksr => image(389.0, 6182.0, IMAGE),
-            UpscaleMangaJaNai2x1600p => image(
-                1421.0,
-                1910.0,
-                "DirectML / 2 倍 1600p モデル / 入力 1200×1700 / タイル 512。読み込み後の処理時間。ほかの解像度のモデル・内蔵 GPU では未計測。",
-            ),
-            UpscaleMangaJaNai4x1600p => image(
-                1418.0,
-                7383.0,
-                "DirectML / 4 倍 1600p モデル / 入力 1200×1700 / タイル 256。読み込み後の処理時間。ほかの解像度のモデル・内蔵 GPU では未計測。",
-            ),
+            UpscaleMangaJaNai2x1600p => image(1421.0, 1910.0, MANGA),
+            UpscaleMangaJaNai4x1600p => image(1418.0, 7383.0, MANGA),
             InpaintMiGan => inference(
                 707.0,
                 32.0,
-                "DirectML / 入力 512×512 / 読み込み後の推論時間。内蔵 GPU では未計測。",
+                "512×512 の範囲での目安です。初回の準備の時間は含みません。",
             ),
             SubjectMatte => inference(10196.0, 374.0, SQUARE),
             DepthDa3MonoLarge => ModelFootprint {
                 shared_memory_mib: Some(EstimateRange::single(683.0)),
-                ..inference(
-                    1325.0,
-                    107.0,
-                    "DirectML / 入力 1024×1024 を 504×504 に縮小 / 読み込み後の推論時間 (描画を含みません)。内蔵 GPU では未計測。",
-                )
+                ..inference(1325.0, 107.0, SQUARE)
             },
             UpscaleMangaJaNai2x1200p
             | UpscaleMangaJaNai2x1300p
@@ -238,18 +230,22 @@ fn table(key: FootprintKey) -> ModelFootprint {
             },
         },
         FootprintKey::Tagger => image(1162.0, 82.0, SQUARE),
-        // ClaudeCode / RTX4090 / Vulkan / 2026-11-02 / local-vlm-caption-plan.md §18.1 C1/C1r.
-        // This is whole-process VRAM peak (4.34 GiB), unlike the model deltas above.
+        // Time: ClaudeCode / RTX4090 / Vulkan / 2026-11-02 / local-vlm-caption-plan.md §18.7 C9.
+        // 1024px, v0-3 prompt + schema limits, transcription field included: median 1.59 s.
+        // C9 has no recorded VRAM peak. Retain §18.1 C1r's 4.34 GiB whole-process
+        // peak (old prompt without transcription), unlike the model deltas above.
         FootprintKey::Vlm => ModelFootprint {
             memory_scope: MemoryScope::WholeProcessPeak,
             ..measured(
                 4.34 * 1024.0,
-                PerImageMs(EstimateRange::range(1310.0, 1390.0)),
-                "Vulkan / 読み込み後の処理時間。内蔵 GPU では未計測。ほかのモデルの増分値とは計測条件が異なります。",
+                PerImageMs(EstimateRange::single(1590.0)),
+                "長辺 1024 ピクセルまでの画像での目安です。初回の準備の時間は含みません。",
             )
         },
         // ClaudeCode / Vulkan / 2026-11-12 / local-asr-transcript-plan.md §18.3.
         // Source dedicated 0.94–1.30 GB; Intel integrated shared 905 MB.
+        // Vulkan, 30-minute audio windows; loading about 0.5s per window,
+        // integrated GPU's first shader preparation about 5s (not shown in UI).
         FootprintKey::Asr => ModelFootprint {
             memory_scope: MemoryScope::WholeProcessPeak,
             gpu_memory_mib: Some(EstimateRange::range(0.94 * 1024.0, 1.30 * 1024.0)),
@@ -261,7 +257,7 @@ fn table(key: FootprintKey) -> ModelFootprint {
             ..measured(
                 0.0,
                 AudioRatio(EstimateRange::range(0.012, 0.034)),
-                "Vulkan / 読み込み後の処理時間。モデル読み込みは 30 分の窓ごとに約 0.5 秒、内蔵 GPU の初回シェーダ準備は約 5 秒。",
+                "1 時間の音声での目安です。初回の準備の時間は含みません。",
             )
         },
     }
@@ -309,9 +305,14 @@ pub fn addon_entries(kind: AddonKind) -> &'static [(FootprintKey, &'static str)]
 }
 
 fn estimate_lines(value: ModelFootprint) -> [String; 3] {
+    let integrated = if value.integrated.is_none() {
+        " (内蔵 GPU では未計測)"
+    } else {
+        ""
+    };
     [
-        format!("GPU メモリの目安: {}", value.gpu_memory_text()),
-        format!("処理の重さ: {}", value.processing_text()),
+        format!("GPU メモリの目安: {}{integrated}", value.gpu_memory_text()),
+        format!("処理時間の目安: {}", value.processing_text()),
         value.conditions.to_owned(),
     ]
 }
@@ -384,22 +385,21 @@ pub fn mode_tooltip(mode: AiFeatureMode) -> String {
     if models.is_empty() {
         return "表示時の AI 処理は行いません。".to_owned();
     }
-    let rows = models
+    // Keep only the two estimate lines per model. Shared measurement conditions
+    // are in the linked manual; adding them here clips the small 200% viewport.
+    models
         .into_iter()
         .map(|model| {
             let value = lookup(model);
             format!(
-                "{}: {} / {}",
+                "{} - GPU メモリの目安: {}\n処理時間の目安: {}",
                 model.display_label(),
                 value.gpu_memory_text(),
                 value.processing_text()
             )
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "GPU メモリの目安 / 処理の重さ\n{rows}\n\nDirectML、入力 1920×1080。初回の読み込みを除く目安です。GPU・設定・画像の大きさで変わります。TensorRT では値が異なります。内蔵 GPU では未計測。"
-    )
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -567,6 +567,81 @@ mod tests {
     }
 
     #[test]
+    fn model_footprint_vlm_uses_product_prompt_time_and_documents_memory_reference() {
+        let entry = lookup_key(FootprintKey::Vlm);
+        let Some(ProcessingTime::PerImageMs(time)) = entry.processing else {
+            panic!("VLM must use per-image milliseconds");
+        };
+        assert_eq!(
+            time,
+            EstimateRange::single(1590.0),
+            "1024px C9, including transcription"
+        );
+        assert_eq!(
+            entry.gpu_memory_mib,
+            Some(EstimateRange::single(4.34 * 1024.0)),
+            "C1r reference peak; C9 has no memory measurement"
+        );
+        assert!(matches!(entry.memory_scope, MemoryScope::WholeProcessPeak));
+        assert_eq!(entry.machine_label, "RTX 4090");
+    }
+
+    #[test]
+    fn model_footprint_public_estimates_use_short_conditions_and_time_heading() {
+        let mut texts = Vec::new();
+        for kind in [
+            AddonKind::MangaJaNai,
+            AddonKind::Tagger,
+            AddonKind::Depth,
+            AddonKind::Editing,
+            AddonKind::Vlm,
+            AddonKind::Asr,
+        ] {
+            for &(key, _) in addon_entries(kind) {
+                let lines = estimate_lines(lookup_key(key));
+                assert!(lines[0].starts_with("GPU メモリの目安: "));
+                assert!(lines[1].starts_with("処理時間の目安: "));
+                assert_eq!(lines[2].lines().count(), 1);
+                texts.push(lines.join("\n"));
+            }
+        }
+        for &model in ModelKind::upscale_models()
+            .iter()
+            .chain(ModelKind::denoise_models())
+        {
+            texts.push(model_tooltip(model));
+        }
+        texts.push(manga_tooltip(MangaScale::Auto));
+        for &mode in AiFeatureMode::all() {
+            let text = mode_tooltip(mode);
+            assert_eq!(
+                text.matches("GPU メモリの目安:").count(),
+                mode_models(mode).len()
+            );
+            assert_eq!(
+                text.matches("処理時間の目安:").count(),
+                mode_models(mode).len()
+            );
+            texts.push(text);
+        }
+        texts.push(ESTIMATE_NOTE.to_owned());
+        for text in texts {
+            for internal in [
+                "タイル",
+                "DirectML",
+                "Vulkan",
+                "推論",
+                "30 分",
+                "シェーダ",
+                "処理の重さ",
+                "ORT",
+            ] {
+                assert!(!text.contains(internal), "{internal}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn model_footprint_formats_measurement_units_and_ranges() {
         assert_eq!(
             lookup(ModelKind::UpscaleRealEsrganX4Plus).processing_text(),
@@ -574,11 +649,11 @@ mod tests {
         );
         assert_eq!(
             lookup(ModelKind::InpaintMiGan).processing_text(),
-            "RTX 4060 Ti で 1 回の推論 約 0.03 秒"
+            "RTX 4060 Ti で 1 回 約 0.03 秒"
         );
         assert_eq!(
             lookup(ModelKind::SubjectMatte).processing_text(),
-            "RTX 4060 Ti で 1 回の推論 約 0.37 秒"
+            "RTX 4060 Ti で 1 回 約 0.37 秒"
         );
         assert_eq!(
             lookup(ModelKind::DepthDa3MonoLarge).gpu_memory_text(),
@@ -586,7 +661,7 @@ mod tests {
         );
         assert_eq!(
             lookup_key(FootprintKey::Vlm).processing_text(),
-            "RTX 4090 で 1 枚 約 1.31〜1.39 秒"
+            "RTX 4090 で 1 枚 約 1.6 秒"
         );
         assert_eq!(
             lookup_key(FootprintKey::Asr).processing_text(),

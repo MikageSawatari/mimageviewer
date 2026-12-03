@@ -7919,15 +7919,15 @@ fn draw_ai_gpu_info(
     };
     ui.label(format!("DirectML の優先 GPU: {gpu}"));
     let route = match route {
-        RegistrationRoute::None => "まだ作っていません",
+        RegistrationRoute::None => "まだ準備していません",
         RegistrationRoute::Selected(_) => "優先 GPU",
-        RegistrationRoute::OrtDefault => "ORT の既定",
+        RegistrationRoute::OrtDefault => "標準設定",
         RegistrationRoute::Cpu => "CPU",
     };
     ui.label(format!(
-        "直近に作った DirectML のセッションの登録経路: {route}"
+        "最後に準備した AI モデルの GPU 設定 (DirectML): {route}"
     ));
-    ui.label(egui::RichText::new("TensorRT は NVIDIA の既定の GPU を使います。AI 説明文は AI 説明文のページ、文字起こしはこの下に表示する GPU を使います。").weak());
+    ui.label(egui::RichText::new("準備済みのモデルを使っても変わりません。標準設定は Windows の既定の GPU と同じとは限りません。").weak());
     ui.label(match vendor {
         None => "TensorRT: 確認中",
         Some(Ok(Some(crate::gpu_info::GpuVendor::Nvidia))) => "TensorRT: 使えます (NVIDIA の GPU)",
@@ -13432,13 +13432,13 @@ mod ai_model_info_tests {
                     AdapterDisplayState::Checking,
                     RegistrationRoute::None,
                     "確認中".to_owned(),
-                    "まだ作っていません",
+                    "まだ準備していません",
                 ),
                 (
                     AdapterDisplayState::Unavailable,
                     RegistrationRoute::OrtDefault,
                     "確認できませんでした".to_owned(),
-                    "ORT の既定",
+                    "標準設定",
                 ),
                 (
                     AdapterDisplayState::Ready(AdapterDisplay {
@@ -13493,8 +13493,9 @@ mod ai_model_info_tests {
                 harness.run();
                 harness.get_by_label(&format!("DirectML の優先 GPU: {expected_gpu}"));
                 harness.get_by_label(&format!(
-                    "直近に作った DirectML のセッションの登録経路: {expected_route}"
+                    "最後に準備した AI モデルの GPU 設定 (DirectML): {expected_route}"
                 ));
+                harness.get_by_label("準備済みのモデルを使っても変わりません。標準設定は Windows の既定の GPU と同じとは限りません。");
                 harness.get_by_label("TensorRT: 使えます (NVIDIA の GPU)");
                 harness.get_by_label("文字起こし: ASR GPU");
             }
