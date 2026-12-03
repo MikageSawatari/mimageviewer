@@ -4,7 +4,7 @@
 //! Production callers use `store_worker`; `store` is the synchronous worker-side
 //! implementation. Opening, image coding and SQLite work must stay off the UI thread.
 
-// P2b item windows and P2c-2 UI consumers are not connected yet.
+// P2b item windows are not connected yet.
 #![allow(dead_code)]
 
 pub(crate) mod board_state;

@@ -3618,6 +3618,10 @@ impl App {
 
         // 初回: 一時コピーを作成
         self.ensure_preferences_state();
+        let ref_board_hotkey_failures = ref_board_hotkey_registration_failures(
+            &self.settings.ref_board_hotkeys,
+            &self.ref_board_service.snapshot(),
+        );
         if let Some(state) = self.pref_state.as_mut() {
             state.search_input_history_entry_count = self.settings.search_input_history.len();
         }
@@ -3878,7 +3882,12 @@ impl App {
                             None => {}
                         }
                     } else {
-                        draw_page(ui, state, enter_pressed);
+                        draw_page_with_ref_board_hotkey_results(
+                            ui,
+                            state,
+                            enter_pressed,
+                            &ref_board_hotkey_failures,
+                        );
                     }
                 });
                 #[cfg(test)]
@@ -4880,6 +4889,43 @@ fn draw_tree(ui: &mut egui::Ui, state: &mut PreferencesState) {
 // ── 右パネル ページ描画 ─────────────────────────────────────────
 
 fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: bool) {
+    draw_page_with_ref_board_hotkey_results(ui, state, enter_pressed, &[]);
+}
+
+fn ref_board_hotkey_registration_failures(
+    committed: &crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+    snapshot: &crate::ref_board::service::RefBoardSnapshot,
+) -> Vec<crate::ref_board::service::HotkeyAction> {
+    use crate::ref_board::hotkey::Hotkey;
+    use crate::ref_board::service::{Availability, HotkeyAction};
+    if snapshot.availability == Availability::Unloaded {
+        return Vec::new();
+    }
+    let keys = committed.resolved();
+    HotkeyAction::ALL
+        .into_iter()
+        .filter(|&action| {
+            let key = match action {
+                HotkeyAction::Menu => keys.menu,
+                HotkeyAction::ToggleDisplay => keys.toggle_display,
+                HotkeyAction::ToggleMode => keys.toggle_mode,
+                HotkeyAction::NextBoard => keys.next_board,
+                HotkeyAction::PreviousBoard => keys.previous_board,
+            };
+            key != Hotkey::None
+                && snapshot.hotkeys.iter().any(|result| {
+                    result.action == action && result.key == key && result.registered == Some(false)
+                })
+        })
+        .collect()
+}
+
+fn draw_page_with_ref_board_hotkey_results(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    enter_pressed: bool,
+    ref_board_hotkey_failures: &[crate::ref_board::service::HotkeyAction],
+) {
     ui.heading(state.selected.label());
     ui.add_space(8.0);
 
@@ -4918,7 +4964,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::RawDevelop => page_raw_develop(ui, state),
         PreferencesPage::IndexerSpeed => page_indexer_speed(ui, state),
         PreferencesPage::TrayResidency => page_tray_residency(ui, state),
-        PreferencesPage::RefBoard => page_ref_board(ui, state),
+        PreferencesPage::RefBoard => page_ref_board(ui, state, ref_board_hotkey_failures),
         PreferencesPage::Rating => page_rating(ui, state),
         PreferencesPage::UpdateCheck => page_update_check(ui, state),
         PreferencesPage::Video => page_video(ui, state),
@@ -4945,6 +4991,47 @@ pub fn draw_ref_board_hotkeys_snapshot_fixture(ui: &mut egui::Ui) {
     );
     state.selected = PreferencesPage::RefBoard;
     draw_page(ui, &mut state, false);
+}
+
+#[doc(hidden)]
+pub fn draw_ref_board_hotkeys_registration_result_snapshot_fixture(ui: &mut egui::Ui) {
+    use crate::ref_board::service::{
+        Availability, HotkeyAction, HotkeyRegistration, RefBoardSnapshot,
+    };
+    let mut settings = Settings::default();
+    settings
+        .ref_board_hotkeys
+        .toggle_display
+        .set("F13".parse().unwrap());
+    let snapshot = RefBoardSnapshot {
+        availability: Availability::Available,
+        hotkeys: vec![
+            HotkeyRegistration {
+                action: HotkeyAction::Menu,
+                key: settings.ref_board_hotkeys.menu.effective(),
+                registered: Some(false),
+            },
+            HotkeyRegistration {
+                action: HotkeyAction::ToggleDisplay,
+                key: settings.ref_board_hotkeys.toggle_display.effective(),
+                registered: Some(false),
+            },
+        ],
+        ..Default::default()
+    };
+    let failures = ref_board_hotkey_registration_failures(&settings.ref_board_hotkeys, &snapshot);
+    let mut state = PreferencesState::from_settings(
+        &settings,
+        crate::external_tool::LaunchTarget::None,
+        None,
+        crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new().snapshot(),
+        false,
+        0,
+        0,
+        0,
+    );
+    state.selected = PreferencesPage::RefBoard;
+    draw_page_with_ref_board_hotkey_results(ui, &mut state, false, &failures);
 }
 
 pub(crate) fn draw_raw_settings_snapshot_fixture(ui: &mut egui::Ui) {

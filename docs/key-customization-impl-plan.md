@@ -1,5 +1,10 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.975 P2c-2: `GridRefBoardPlaceImage` / `FsRefBoardPlaceImage` を Grid / FsImage の
+Press・既定なしで追加。ini 名・説明・ALL_ACTIONS・context / trigger / default・既定ini・
+既存キー受付位置と右クリックの共通配送を揃える。動画・音声・ページ一覧には配送しない。
+リング等や Global の表示切替は追加しない。詳細は [キー仕様](keymap-spec.md#付箋にする-1975-p2c-2)。
+
 §1.917: `FsFisheyeIn` / `FsFisheyeOut` を FsImage / Press・既定なしで追加する。
 ini名、説明、ALL_ACTIONS、context / trigger / default、利用側と `docs/keymap.ini.default` を揃える。
 リング・マウスボタンの候補には追加しない。Ctrl+Shift+ホイールと魚眼中のShift+左ドラッグは

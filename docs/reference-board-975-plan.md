@@ -172,6 +172,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 - 起動時、App は store worker を起こし、store worker が DB を開いて表示状態を 1 回読む (DB の cold open を UI スレッドで行わない。[ui-responsiveness.md §4](ui-responsiveness.md))。
   表示状態が `Shown(ws)` のとき、または有効な OS 全体のホットキーが 1 つでもあるとき (メニューのキーは既定で割り当てるので、通常はこちら) に board スレッドを起動する。
   それ以外は、利用者が付箋ボードを初めて操作したときに起動する。board スレッドは起動しても、付箋を出すまでは制御窓とメニュー用の窓だけを持つ。
+  ツールの「付箋ボード」サブメニュー・ボードの管理を開くことも初回の操作に含み、開いたときだけ `EnsureStarted` を送る。表示状態と保存は変えず、読み込み中は「読み込み中…」を表示する。
   描画デバイス・準備 worker は付箋を初めて出す・置くときに作る。store worker は起動時の 1 回の読み取りのために常に起動する。
   P2c-1 では `run` の `RefBoardProcessOwner` が store を起こし、`LoadSummary` の応答後の callback が起動条件を判定する。
   board 自身の `LoadSummary` が届くまで状態コマンドを FIFO で保留し、制御窓の公開前に送られたコマンドも初回の drain で処理する。
@@ -1070,6 +1071,116 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::board_thread::drive
 ```
 
 全体の回帰には既存の `test(/ref_board::/)` を使う。実装担当は cargo fmt のみを実行し、ビルド・テスト・アプリ起動・コミット・htdocs 編集は行わない。
+
+### 14.4 P2c-2 App の UI 接続 (2026-12-03、ビルド・テスト・独立レビュー未実施)
+
+実装担当が P2c-1 の未起動時の一覧取得口の不足を報告し、設計担当から今回の範囲へ
+`ServiceCommand::EnsureStarted` を含める判断を受けた。以下はその判断と
+[実装指示書](brief-fusen-975-p2c2.md) に基づく実装記録であり、実行結果・レビュー結果ではない。
+
+- `service.rs`: `EnsureStarted` は受付境界で起動だけを要求し、reducer へ配送しない。
+  snapshot の本番の書き手は引き続き board だけ。起動時の store callback から一覧を公開する経路は追加しない。
+- `external_tool.rs`: `materialize_request_snapshots(stage)` を外部ツールと付箋で共有。
+  外部ツールは従来の `bake_stage_external_tool`、付箋は `bake_stage_clipboard` を渡す。
+  付箋の対象と見開き・拒否条件は既存コピーに合わせるが、コピーの準備は呼ばず変更もしない。
+  UI で source・有効補正・素材を捕捉し、保存済み編集・crop・フォントは既存準備 worker が読む。
+- `keymap.rs`・`context_menu_model.rs`・`context_menu.rs`: Grid / FsImage の既定なし Press 操作と
+  「付箋にする」を追加。既存の入力受付位置を使い、動画・音声・ページ一覧へ配送しない。
+  F12 では呼び出し時に mount 済みの context を使い、新しい切替経路は追加しない。
+- `ui_tools_menu.rs`・`ui_main.rs`・新設 `ui_dialogs/ref_board.rs`: snapshot からサブメニュー・管理画面を描く。
+  サブメニューと管理画面を開くとき各1回だけ起動を要求し、未読込では操作や一覧を描かない。
+  管理画面の状態は閉じる・一覧・名前の下書き・削除確認だけで、一覧や変更結果の楽観的な写しは持たない。
+  名前は IME helper、Enter / Escape は dialog helper を使う。共通 modal 登録は detached 計画 §11 に記録した。
+  カーソルのモニターは既存の軽い Win32 query を共有し、取り込みごとの位置・ID・素材を `Place` へ送る。
+  表示素材の予算には §5.5 の初期値 2 GiB を渡す。容量の実測と実際の付箋描画の検証は未実施。
+- 通知はメインが可視で最小化されていないときだけ、既存トーストの MainWindow 面へ出す。
+  非表示時はログだけで、画面外通知と「見るだけ」直後の案内は作らない。
+- 環境設定は毎描画で確定済みキーと snapshot の登録結果を照合し、該当する失敗だけを表示。
+  下書きや PreferencesState へ登録結果の写しを保持しない。既存の結果なし snapshot fixture は維持した。
+- `tray.rs`・`tray_integration.rs`: service の clone をトレイスレッドへ渡し、表示切替と
+  `SetMode(Movable)` を直接送る。App の更新やイベント採用を待たない。
+
+追加したテストは未実行。設計担当用の lib filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board/) | test(/ui_tools_menu::/) | test(/context_menu_model::/) | test(/keymap::tests::/) | test(/external_tool::tests::/) | test(/edited_clipboard_copy::/) | test(/search_nav_entry_inventory/) | test(/typing_singleline_helpers_have_exactly_one_test_or_reason/) | test(/raw_text_edits_are_ime_aware_or_explicitly_exempt/)'
+```
+
+取り込みの画素比較は `ref_board_placement_pixels_match_edited_copy_` の3件で、
+本番の App 捕捉→準備 worker と、既存コピーの準備→Ctrl+E と共通の合成器を比較する。
+段ごと・単ページ/見開き・不透明/部分透明/ノイズ除去だけを、既存の偽 AI worker で検査する。
+`EnsureStarted` は headless の実起動・保存監査と FIFO 非配送、UI は開閉時の送信回数・読込中・
+snapshot 採用・コマンド・modal・1093×614 の操作位置、トレイは本番と同じ送信 closure を検査する。
+
+integration の環境設定 snapshot filter:
+
+```powershell
+cargo nextest run -p mimageviewer --test integration -E 'test(/ui_snapshot::ref_board_hotkeys_preferences/)'
+```
+
+`UPDATE_SNAPSHOTS` が必要なのは、新規の
+`ref_board_hotkeys_preferences_registration_result_light` と、項目が増える既存 lib の
+`ui_tools_menu::tests::tools_menu_snapshot_dark_and_light` (`tools_menu_dark` / `tools_menu_light`)。
+PNG は生成・更新していない。従来の `ref_board_hotkeys_preferences_light/dark` は結果なしのまま比較する。
+
+P2b への申し送り: 付箋の HWND・描画・ドロップ・貼り付け・付箋メニューは引き続き未実装。
+`OffscreenItems` と「見るだけ」直後の通知は board 側で前面を奪わず表示する。
+P2c-2 で付箋の表示・実機の操作を確認したという意味ではない。
+
+変更・追加ファイル (この単位):
+
+| 範囲 | ファイル |
+| --- | --- |
+| UI 配線 | `src/app.rs`、`src/ui_main.rs`、`src/ui_tools_menu.rs`、`src/ui_dialogs/mod.rs`、新規 `src/ui_dialogs/ref_board.rs`、`src/ui_dialogs/context_menu.rs` |
+| 操作定義 | `src/keymap.rs`、`src/context_menu_model.rs`、`docs/keymap.ini.default`、`src/app/search_nav_entry_inventory_tests.rs` |
+| 捕捉・service | `src/external_tool.rs`、`src/ref_board/board_native.rs`、`src/ref_board/board_thread.rs`、`src/ref_board/service.rs`、`src/ref_board/mod.rs`、`src/ref_board/prepare_worker.rs` |
+| 環境設定 | `src/ui_dialogs/preferences.rs`、`src/ui_dialogs/preferences/pages.rs`、`src/ui_dialogs/preferences/ref_board_tests.rs`、`src/lib.rs`、`tests/ui_snapshot.rs` |
+| トレイ | `src/tray.rs`、`src/tray_integration.rs` |
+| 回帰テスト | 新規 `src/ref_board/placement_pixels_tests.rs`、新規 `src/ui_dialogs/ref_board_tests.rs`、新規 `src/ui_dialogs/ref_board_key_tests.rs`、`src/app/tests/typing/inventory.rs` |
+| 設計・仕様 | 本書、`docs/detached-rework-plan.md`、`docs/keymap-spec.md`、`docs/key-customization-impl-plan.md`、`docs/ui-responsiveness.md` |
+
+#### P2c-2 テストコンパイル指摘への修正 (2026-12-03、修正後のコンパイル未実施)
+
+設計担当から、`resolve_visible_spread_output_pair` を `pub(crate)` にして core bin の
+`cargo check` が通り、lib のテストコンパイルでは11件のエラーが出たと報告を受けた。
+その可視性変更は保持し、今回の実装担当はビルド・テストを実行していない。
+
+- `ref_board_key_tests.rs`: 存在しない `Context::run` を既存の `run_ui` へ置換。
+  closure では `ui.ctx()` を使い、出力は既存の流儀で `drop_without_applying_deltas` する。
+- `ref_board_tests.rs`: 存在しない `build_state` を `build_ui_state` へ置換し、
+  `Ui` から Context を渡す。名前の代入は明示的に `String` を作る `to_owned` にした。
+  `app.tmp` のパスは `install_new_items` の前に作り、`AppTestEnv` の DerefMut による
+  receiver 借用と wrapper の `tmp` 参照の衝突を解消する。
+- `search_nav_entry_inventory_tests.rs`: `ToolsRefBoard` は検索・閲覧の場所を変えないため、
+  他のツール管理画面と同じ `MenuEntry::NoLocationChange` の明示的な一覧へ追加した。
+- `ui_tools_menu.rs` / `ui_main.rs`: service を渡す本番入口を `draw_with_ref_board` とし、
+  既存の4引数 `draw` は同じ描画本体を呼ぶ headless テスト用入口として保つ。
+  これにより既存の `image_combine_eligibility_tests.rs` を変更せずに引数追加の影響を解消する。
+  提示ログの E0502 は同ファイルではなく、新規 `ref_board_tests.rs` のパス構築箇所であった。
+
+今回の修正後のビルド・テスト・独立レビュー結果は未受領。PNG・htdocs・コミットの変更は行わない。
+
+#### P2c-2 初回テスト失敗への修正 (2026-12-03、修正後は未実行)
+
+設計担当から、テストのコンパイルは通り、838件中5件が失敗したと報告を受けた。
+以下はその失敗への修正であり、修正後の成功結果はまだ受け取っていない。
+
+- context menu の Grid の Image / ZipImage / PdfPage の期待値へ、編集済みコピー直後の
+  「付箋にする」を追加。Fullscreen の同3種類には明示的な全ラベル一覧を追加した。
+  全13種類・両面・チェックの有無の組で、付箋は単一の画像/ページだけに1回出ること、
+  動画・音声・フォルダ等には出ないことと順序を検査する。
+- キーの非消費テストは、その pass の keyboard owner を登録していなかった。
+  `keymap_owner_blocks_shortcuts` が未登録を fail-closed にするため、後からの消費による
+  検査も false となり、「入力が消費された」とは判断できないテストだった。
+  既存テストと同じ Fullscreen の `ApplicationShortcut` owner を登録し、
+  割当・処理前後の F13 入力の存在・後続の1回の消費・service 送信なしを検査する。
+  本番は画像対象/ページ一覧の判定を消費前に行っており、この件で本番の配送条件は変えていない。
+- 名前欄の表示ラベルを TextInput の response に `labelled_by` で結び付けた。
+  IME テストは accessible name で欄を検索し、アクセシビリティ検査を有効のまま保つ。
+- 既定 keymap の不一致2件は設計担当が `UPDATE_KEYMAP_DEFAULT=1` で再生成する。
+  今回 `docs/keymap.ini.default` は編集しない。
+
+今回もビルド・テスト・PNG作成・コミットは実行していない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

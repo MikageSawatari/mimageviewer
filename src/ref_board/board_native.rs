@@ -29,6 +29,11 @@ const WAKE: u32 = WM_APP + 197;
 #[path = "board_screens.rs"]
 mod screens;
 
+/// Stateless, bounded Win32 query, also used by App at placement acceptance.
+pub(super) fn cursor_monitor() -> Result<Monitor, String> {
+    screens::NativeScreens.cursor_monitor()
+}
+
 struct NativeRegistrar(HWND);
 impl HotkeyRegistrar for NativeRegistrar {
     fn unregister(&mut self, id: i32) {

@@ -512,11 +512,14 @@ pub use ui_dialogs::preferences::draw_effetune_input_limit_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_favorite_view_state_settings_snapshot_fixture;
 #[doc(hidden)]
-pub use ui_dialogs::preferences::draw_ref_board_hotkeys_snapshot_fixture;
-#[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_bar_visibility_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_thumbnail_indicator_settings_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::preferences::{
+    draw_ref_board_hotkeys_registration_result_snapshot_fixture,
+    draw_ref_board_hotkeys_snapshot_fixture,
+};
 mod edit_preview;
 mod ui_erase;
 mod ui_folder_pane;

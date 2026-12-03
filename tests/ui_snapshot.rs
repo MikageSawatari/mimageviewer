@@ -3042,6 +3042,19 @@ fn ref_board_hotkeys_preferences_dark() {
 }
 
 #[test]
+fn ref_board_hotkeys_preferences_registration_result_light() {
+    snapshot_with_theme_options(
+        "ref_board_hotkeys_preferences_registration_result_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(520.0, 400.0),
+        None,
+        mimageviewer::draw_ref_board_hotkeys_registration_result_snapshot_fixture,
+        |_| {},
+    );
+}
+
+#[test]
 fn preferences_file_organize_dark() {
     snapshot_with_theme(
         "preferences_file_organize_dark",

@@ -161,6 +161,7 @@ impl App {
                         std::sync::Arc::clone(&self.activity_gate),
                         io_sem,
                         slot,
+                        self.ref_board_service.clone(),
                     );
                     if self.tray_controller.is_none() {
                         crate::logger::log(

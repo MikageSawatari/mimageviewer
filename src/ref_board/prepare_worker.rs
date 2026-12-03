@@ -248,6 +248,10 @@ impl PrepareWorker {
 }
 
 #[cfg(test)]
+#[path = "placement_pixels_tests.rs"]
+mod placement_pixels_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::board_state::*;
     use super::super::model::WorkspaceId;

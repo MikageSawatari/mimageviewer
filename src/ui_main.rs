@@ -11718,16 +11718,18 @@ impl App {
                                     transcript_progress_available: self.transcript_job.is_some(),
                                     video_selected: self.grid_item_input_allowed() && selected_video_path.is_some(),
                                 };
-                                crate::ui_tools_menu::draw(ui, &resolved_top_menu.commands, &self.keymap, state)
+                                crate::ui_tools_menu::draw_with_ref_board(ui, &resolved_top_menu.commands, &self.keymap, state, &self.ref_board_service)
                             });
                             if response.inner.is_none() {
                                 self.image_combine.tools_menu_owner = None;
+                                crate::ui_dialogs::ref_board::tools_menu_closed(ctx);
                             }
                             if let Some(Some(command)) = response.inner {
                                 match command {
                                     MenuCommandId::ConvertToZip => self.start_batch_convert_to_zip(),
                                     MenuCommandId::ToolsCombineImages => self.open_image_combine_dialog(ctx),
                                     MenuCommandId::ToolsCombineReopen => self.open_image_combine_reopen_context_dialog(ctx, self.selected, false),
+                                    MenuCommandId::ToolsRefBoard => self.open_ref_board_manager(),
                                     MenuCommandId::ToolsCreateAiCaptions => self.request_create_ai_captions(ctx, false),
                                     MenuCommandId::ToolsCreateAutoTags => self.request_auto_tags_from_ui(ctx, false),
                                     MenuCommandId::ToolsShowCaptionProgress => self.show_caption_progress = true,

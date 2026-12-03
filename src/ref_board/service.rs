@@ -17,6 +17,8 @@ use std::{
 
 #[derive(Clone)]
 pub(crate) enum ServiceCommand {
+    /// Start the board owner and its initial read without changing any state.
+    EnsureStarted,
     Show,
     Hide,
     ToggleDisplay,
@@ -190,6 +192,8 @@ pub(super) struct Shared {
     raw: Option<crate::raw::RawDecodeContext>,
     start_mode: StartMode,
     request_sequence: AtomicU64,
+    #[cfg(test)]
+    sent_commands: Mutex<Vec<ServiceCommand>>,
 }
 
 #[derive(Clone, Copy)]
@@ -230,6 +234,8 @@ impl RefBoardService {
             raw,
             start_mode,
             request_sequence: AtomicU64::new(1),
+            #[cfg(test)]
+            sent_commands: Mutex::new(Vec::new()),
         }))
     }
 
@@ -306,6 +312,8 @@ impl RefBoardService {
         ) {
             return false;
         }
+        #[cfg(test)]
+        self.0.sent_commands.lock().unwrap().push(command.clone());
         if let ServiceCommand::ApplyHotkeys(keys) = &command {
             if admission.hotkeys == *keys {
                 return true;
@@ -319,6 +327,9 @@ impl RefBoardService {
             }
         }
         self.start_locked(&mut admission);
+        if matches!(command, ServiceCommand::EnsureStarted) {
+            return !matches!(admission.lifecycle, Lifecycle::Unavailable);
+        }
         let accepted = self.0.sender.send(Input::Service(command)).is_ok();
         self.wake();
         accepted
@@ -340,6 +351,18 @@ impl RefBoardService {
 
     pub fn snapshot(&self) -> Arc<RefBoardSnapshot> {
         self.0.snapshot.lock().unwrap().clone()
+    }
+    #[cfg(test)]
+    pub(crate) fn take_commands_for_test(&self) -> Vec<ServiceCommand> {
+        std::mem::take(&mut *self.0.sent_commands.lock().unwrap())
+    }
+    #[cfg(test)]
+    pub(crate) fn publish_for_test(&self, snapshot: RefBoardSnapshot) {
+        self.publish(snapshot);
+    }
+    #[cfg(test)]
+    pub(crate) fn notify_for_test(&self, notice: RefBoardNotification) {
+        self.notify(notice);
     }
     pub fn next_request_id(&self) -> board_state::RequestId {
         board_state::RequestId(
@@ -477,6 +500,78 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         service.enqueue(Input::Barrier(tx));
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn ensure_started_loads_dormant_board_without_state_commands_or_saves() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let ws = {
+            let mut store = Store::open_at(&path).unwrap();
+            let ws = store.create_workspace("saved board").unwrap().id;
+            store.set_display_state(DisplayState::Hidden(ws)).unwrap();
+            store.set_operation_mode(OperationMode::ViewOnly).unwrap();
+            ws
+        };
+        let audit = rusqlite::Connection::open(&path).unwrap();
+        audit.execute_batch("CREATE TABLE mutation_audit (value TEXT);
+            CREATE TRIGGER audit_state_insert AFTER INSERT ON state BEGIN INSERT INTO mutation_audit VALUES ('insert'); END;
+            CREATE TRIGGER audit_state_update AFTER UPDATE ON state BEGIN INSERT INTO mutation_audit VALUES ('update'); END;
+            CREATE TRIGGER audit_state_delete AFTER DELETE ON state BEGIN INSERT INTO mutation_audit VALUES ('delete'); END;").unwrap();
+        let mut owner = RefBoardProcessOwner::with_store(
+            StoreWorker::start_at(path.clone()),
+            none(),
+            None,
+            StartMode::Headless,
+        );
+        let service = owner.client();
+        // Synchronize startup's read callback without starting the board.
+        let (tx, rx) = mpsc::channel();
+        service
+            .0
+            .store
+            .as_ref()
+            .unwrap()
+            .send(Request::LoadSummary, tx, Box::new(|| {}))
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!(!service.started_for_test());
+        assert_eq!(service.snapshot().availability, Availability::Unloaded);
+        assert!(service.send(ServiceCommand::EnsureStarted));
+        barrier(&service);
+        assert!(service.started_for_test());
+        for _ in 0..3 {
+            assert!(service.send(ServiceCommand::EnsureStarted));
+        }
+        barrier(&service);
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.availability, Availability::Available);
+        assert_eq!(snapshot.display, Some(RuntimeDisplayState::Hidden(ws)));
+        assert_eq!(snapshot.mode, OperationMode::ViewOnly);
+        assert_eq!(snapshot.workspaces[0].name, "saved board");
+        let (tx, rx) = mpsc::channel();
+        service
+            .0
+            .store
+            .as_ref()
+            .unwrap()
+            .send(Request::LoadSummary, tx, Box::new(|| {}))
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let writes: i64 = audit
+            .query_row("SELECT count(*) FROM mutation_audit", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(writes, 0);
+        owner.shutdown_and_join();
+
+        // The admission-only command must never enter the state-command FIFO.
+        let inert = RefBoardService::inert();
+        inert.send(ServiceCommand::EnsureStarted);
+        let admission = inert.0.admission.lock().unwrap();
+        let Lifecycle::Dormant(receiver) = &admission.lifecycle else {
+            panic!("inert service started")
+        };
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

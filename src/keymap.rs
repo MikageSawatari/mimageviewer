@@ -1721,6 +1721,7 @@ pub enum KeyAction {
     GridSearchNameLocal,
     GridCopyImage,
     GridCopyEditedImage,
+    GridRefBoardPlaceImage,
     GridOrganizeFiles,
     GridToggleCheck,
     GridDelete,
@@ -1868,6 +1869,7 @@ pub enum KeyAction {
     FsAddToCollectionTarget,
     FsExport,
     FsCopyEditedImage,
+    FsRefBoardPlaceImage,
     FsCopyFiles,
     FsCopyPath,
     FsCopyFileName,
@@ -2442,6 +2444,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridSearchNameLocal,
     KeyAction::GridCopyImage,
     KeyAction::GridCopyEditedImage,
+    KeyAction::GridRefBoardPlaceImage,
     KeyAction::GridOrganizeFiles,
     KeyAction::GridToggleCheck,
     KeyAction::GridDelete,
@@ -2589,6 +2592,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsAddToCollectionTarget,
     KeyAction::FsExport,
     KeyAction::FsCopyEditedImage,
+    KeyAction::FsRefBoardPlaceImage,
     KeyAction::FsCopyFiles,
     KeyAction::FsCopyPath,
     KeyAction::FsCopyFileName,
@@ -3005,6 +3009,7 @@ pub enum MenuCommandId {
     ConvertToZip,
     ToolsCombineImages,
     ToolsCombineReopen,
+    ToolsRefBoard,
     ToolsCreateAiCaptions,
     ToolsShowCaptionProgress,
     ToolsCreateAutoTags,
@@ -3072,6 +3077,7 @@ impl MenuCommandId {
         Self::ConvertToZip,
         Self::ToolsCombineImages,
         Self::ToolsCombineReopen,
+        Self::ToolsRefBoard,
         Self::ToolsCreateAiCaptions,
         Self::ToolsShowCaptionProgress,
         Self::ToolsCreateAutoTags,
@@ -3137,6 +3143,7 @@ impl MenuCommandId {
             MenuCommandId::ConvertToZip => "ConvertToZip",
             MenuCommandId::ToolsCombineImages => "ToolsCombineImages",
             MenuCommandId::ToolsCombineReopen => "ToolsCombineReopen",
+            MenuCommandId::ToolsRefBoard => "ToolsRefBoard",
             MenuCommandId::ToolsCreateAiCaptions => "ToolsCreateAiCaptions",
             MenuCommandId::ToolsShowCaptionProgress => "ToolsShowCaptionProgress",
             MenuCommandId::ToolsCreateAutoTags => "ToolsCreateAutoTags",
@@ -3419,6 +3426,12 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         parent: TopMenuId::Tools,
         label: "結合をやり直す...",
         action: Some(KeyAction::GridCombineReopen),
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::ToolsRefBoard,
+        parent: TopMenuId::Tools,
+        label: "付箋ボード",
+        action: None,
     },
     MenuCommandSpec {
         id: MenuCommandId::ToolsCreateAiCaptions,
@@ -4851,6 +4864,7 @@ impl KeyAction {
             GridSearchNameLocal => "GridSearchNameLocal",
             GridCopyImage => "GridCopyImage",
             GridCopyEditedImage => "GridCopyEditedImage",
+            GridRefBoardPlaceImage => "GridRefBoardPlaceImage",
             GridOrganizeFiles => "GridOrganizeFiles",
             GridToggleCheck => "GridToggleCheck",
             GridDelete => "GridDelete",
@@ -4998,6 +5012,7 @@ impl KeyAction {
             FsAddToCollectionTarget => "FsAddToCollectionTarget",
             FsExport => "FsExport",
             FsCopyEditedImage => "FsCopyEditedImage",
+            FsRefBoardPlaceImage => "FsRefBoardPlaceImage",
             FsCopyFiles => "FsCopyFiles",
             FsCopyPath => "FsCopyPath",
             FsCopyFileName => "FsCopyFileName",
@@ -5729,6 +5744,7 @@ impl KeyAction {
             GridSearchNameLocal => "名前で検索: この場所で絞り込む",
             GridCopyImage => "画像をクリップボードにコピー",
             GridCopyEditedImage => "編集を反映した画像をコピー",
+            GridRefBoardPlaceImage => "付箋にする",
             GridOrganizeFiles => "選択中またはチェック済みの実ファイル/実フォルダの整理先を選ぶ",
             GridToggleCheck => "選択中の項目のチェックを切り替える",
             GridDelete => {
@@ -5884,6 +5900,7 @@ impl KeyAction {
             FsAddToCollectionTarget => "現在の実画像を追加先のコレクションへ追加する",
             FsExport => "現在の表示結果を別ファイルへ書き出す",
             FsCopyEditedImage => "編集を反映した画像をコピー",
+            FsRefBoardPlaceImage => "付箋にする",
             FsCopyFiles => "表示中の実ファイルをコピーする",
             FsCopyPath => "パスをコピー",
             FsCopyFileName => "ファイル名をコピー",
@@ -6410,6 +6427,7 @@ impl KeyAction {
             | GridSearchNameLocal
             | GridCopyImage
             | GridCopyEditedImage
+            | GridRefBoardPlaceImage
             | GridOrganizeFiles
             | GridToggleCheck
             | GridDelete
@@ -6550,6 +6568,7 @@ impl KeyAction {
             | FsAddToCollectionTarget
             | FsExport
             | FsCopyEditedImage
+            | FsRefBoardPlaceImage
             | FsCopyFiles
             | FsCopyPath
             | FsCopyFileName
@@ -7073,6 +7092,7 @@ impl KeyAction {
             | GridSearchNameLocal
             | GridCopyImage
             | GridCopyEditedImage
+            | GridRefBoardPlaceImage
             | GridOrganizeFiles
             | GridToggleCheck
             | GridDelete
@@ -7220,6 +7240,7 @@ impl KeyAction {
             | FsAddToCollectionTarget
             | FsExport
             | FsCopyEditedImage
+            | FsRefBoardPlaceImage
             | FsCopyFiles
             | FsCopyPath
             | FsCopyFileName
@@ -7767,6 +7788,7 @@ impl KeyAction {
             GridSearchNameLocal => ChordList::EMPTY,
             GridCopyImage => ChordList::EMPTY,
             GridCopyEditedImage => ChordList::EMPTY,
+            GridRefBoardPlaceImage => ChordList::EMPTY,
             GridToggleCheck => ChordList::one(Chord::key(Space)),
             GridDelete => ChordList::one(Chord::key(Delete)),
             GridRename | GridReload | GridOrganizeFiles => ChordList::EMPTY,
@@ -7900,6 +7922,7 @@ impl KeyAction {
             FsAddToCollectionTarget => ChordList::EMPTY,
             FsExport => ChordList::one(Chord::ctrl(E)),
             FsCopyEditedImage => ChordList::EMPTY,
+            FsRefBoardPlaceImage => ChordList::EMPTY,
             FsCopyFiles => ChordList::EMPTY,
             FsCopyPath => ChordList::EMPTY,
             FsCopyFileName => ChordList::EMPTY,
@@ -13155,6 +13178,37 @@ mod tests {
     }
 
     #[test]
+    fn ref_board_place_actions_are_unbound_surface_specific_press_actions() {
+        for (action, name, context) in [
+            (
+                KeyAction::GridRefBoardPlaceImage,
+                "GridRefBoardPlaceImage",
+                KeyContext::Grid,
+            ),
+            (
+                KeyAction::FsRefBoardPlaceImage,
+                "FsRefBoardPlaceImage",
+                KeyContext::FsImage,
+            ),
+        ] {
+            assert!(KeyAction::all().contains(&action));
+            assert_eq!(action.ini_name(), name);
+            assert_eq!(KeyAction::parse_ini_name(name), Some(action));
+            assert_eq!(action.context(), context);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(action.default_chords().iter().next().is_none());
+            assert!(action.is_user_facing());
+            assert!(include_str!("../docs/keymap.ini.default").contains(&format!("{name} = none")));
+            let mut settings = KeymapSettings::default();
+            settings.set_override_chords(action, vec![Chord::ctrl_shift(KeyName::J)]);
+            assert_eq!(
+                Keymap::from_settings(&settings).effective_chords(action),
+                vec![Chord::ctrl_shift(KeyName::J)]
+            );
+        }
+    }
+
+    #[test]
     fn exif_copy_is_an_unbound_rebindable_fullscreen_press_action() {
         let action = KeyAction::FsCopyExif;
         assert!(KeyAction::all().contains(&action));
@@ -13987,6 +14041,7 @@ mod tests {
                 MenuCommandId::ConvertToZip,
                 MenuCommandId::ToolsCombineImages,
                 MenuCommandId::ToolsCombineReopen,
+                MenuCommandId::ToolsRefBoard,
                 MenuCommandId::ToolsCreateAiCaptions,
                 MenuCommandId::ToolsShowCaptionProgress,
                 MenuCommandId::ToolsCreateAutoTags,

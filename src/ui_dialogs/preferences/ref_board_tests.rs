@@ -3,6 +3,150 @@ use crate::ref_board::hotkey::Hotkey;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 #[test]
+fn ref_board_hotkeys_registration_failures_filter_each_action_and_result() {
+    use crate::ref_board::service::{
+        Availability, HotkeyAction, HotkeyRegistration, RefBoardSnapshot,
+    };
+    let key = "F13".parse().unwrap();
+    let other_key = "F14".parse().unwrap();
+    let mut committed = crate::ref_board::hotkey_preferences::RefBoardHotkeys::default();
+    for stored in [
+        &mut committed.menu,
+        &mut committed.toggle_display,
+        &mut committed.toggle_mode,
+        &mut committed.next_board,
+        &mut committed.previous_board,
+    ] {
+        stored.set(key);
+    }
+    for action in HotkeyAction::ALL {
+        for (availability, result_key, registered, expected) in [
+            (Availability::Available, key, Some(false), vec![action]),
+            (Availability::ChangesStopped, key, Some(false), vec![action]),
+            (Availability::Unavailable, key, Some(false), vec![action]),
+            (Availability::Unloaded, key, Some(false), vec![]),
+            (Availability::Available, key, Some(true), vec![]),
+            (Availability::Available, key, None, vec![]),
+            (Availability::Available, other_key, Some(false), vec![]),
+        ] {
+            let snapshot = RefBoardSnapshot {
+                availability,
+                hotkeys: vec![HotkeyRegistration {
+                    action,
+                    key: result_key,
+                    registered,
+                }],
+                ..Default::default()
+            };
+            assert_eq!(
+                ref_board_hotkey_registration_failures(&committed, &snapshot),
+                expected,
+                "{action:?}: {availability:?}, {result_key:?}, {registered:?}"
+            );
+        }
+    }
+    assert!(ref_board_hotkey_registration_failures(&committed, &Default::default()).is_empty());
+    for stored in [
+        &mut committed.menu,
+        &mut committed.toggle_display,
+        &mut committed.toggle_mode,
+        &mut committed.next_board,
+        &mut committed.previous_board,
+    ] {
+        stored.set(Hotkey::None);
+    }
+    let snapshot = RefBoardSnapshot {
+        availability: Availability::Available,
+        hotkeys: HotkeyAction::ALL
+            .into_iter()
+            .map(|action| HotkeyRegistration {
+                action,
+                key: Hotkey::None,
+                registered: Some(false),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert!(ref_board_hotkey_registration_failures(&committed, &snapshot).is_empty());
+}
+
+#[test]
+fn ref_board_hotkeys_ui_registration_result_uses_committed_keys_and_refreshes() {
+    use crate::ref_board::service::{
+        Availability, HotkeyAction, HotkeyRegistration, RefBoardSnapshot,
+    };
+    let mut harness = super::tests::preferences_view_harness(PreferencesPage::RefBoard);
+    assert!(harness.query_by_label("登録できません").is_none());
+    let committed_key = harness.state().settings.ref_board_hotkeys.menu.effective();
+    let draft_key = "F13".parse().unwrap();
+    harness
+        .state_mut()
+        .pref_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ref_board_hotkeys
+        .menu
+        .set(draft_key);
+    let failed = |key| RefBoardSnapshot {
+        availability: Availability::Available,
+        hotkeys: vec![HotkeyRegistration {
+            action: HotkeyAction::Menu,
+            key,
+            registered: Some(false),
+        }],
+        ..Default::default()
+    };
+    harness
+        .state()
+        .ref_board_service
+        .publish_for_test(failed(committed_key));
+    harness.run();
+    assert!(harness.query_by_label("登録できません").is_some());
+
+    // A late result for the draft is not a result for the committed setting.
+    harness
+        .state()
+        .ref_board_service
+        .publish_for_test(failed(draft_key));
+    harness.run();
+    assert!(harness.query_by_label("登録できません").is_none());
+
+    harness
+        .state_mut()
+        .settings
+        .ref_board_hotkeys
+        .menu
+        .set(draft_key);
+    harness.run();
+    assert!(harness.query_by_label("登録できません").is_some());
+    for registered in [Some(true), None] {
+        let mut snapshot = failed(draft_key);
+        snapshot.hotkeys[0].registered = registered;
+        harness.state().ref_board_service.publish_for_test(snapshot);
+        harness.run();
+        assert!(harness.query_by_label("登録できません").is_none());
+    }
+    let mut snapshot = failed(draft_key);
+    snapshot.availability = Availability::Unloaded;
+    harness.state().ref_board_service.publish_for_test(snapshot);
+    harness.run();
+    assert!(harness.query_by_label("登録できません").is_none());
+    harness
+        .state_mut()
+        .settings
+        .ref_board_hotkeys
+        .menu
+        .set(Hotkey::None);
+    harness
+        .state()
+        .ref_board_service
+        .publish_for_test(failed(Hotkey::None));
+    harness.run();
+    assert!(harness.query_by_label("登録できません").is_none());
+}
+
+#[test]
 fn ref_board_hotkeys_startup_and_preferences_ok_publish_without_starting_test_board() {
     let mut app = crate::app::setup_app_for_test();
     assert_eq!(
@@ -83,6 +227,7 @@ fn ref_board_hotkeys_popup_wheel_does_not_scroll_parent_when_combo_closes() {
                                 ui,
                                 "メニュー",
                                 &mut state.settings.ref_board_hotkeys.menu,
+                                false,
                             );
                             ui.add_space(800.0);
                         });
@@ -241,6 +386,7 @@ fn ref_board_hotkeys_popup_wheel_tail_does_not_scroll_parent_after_selection() {
                                 ui,
                                 "メニュー",
                                 &mut state.settings.ref_board_hotkeys.menu,
+                                false,
                             );
                             ui.add_space(800.0);
                         });

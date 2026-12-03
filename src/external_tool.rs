@@ -2743,6 +2743,15 @@ impl crate::app::App {
     }
 
     fn external_request_snapshots(&mut self) -> ExternalRequestSnapshots {
+        self.materialize_request_snapshots(self.settings.bake_stage_external_tool)
+    }
+
+    /// Event-time capture shared with sticky-note placement. Edit payloads stay
+    /// worker-owned; the caller selects its own bake stage.
+    fn materialize_request_snapshots(
+        &mut self,
+        stage: crate::bake_stage::BakeStage,
+    ) -> ExternalRequestSnapshots {
         let video_frame = self
             .fullscreen_idx
             .and_then(|index| self.items.get(index))
@@ -2765,20 +2774,87 @@ impl crate::app::App {
                 .map(|order| (index, merged_spread_screen_order(left, right), order))
         });
         ExternalRequestSnapshots {
-            stage: self.settings.bake_stage_external_tool,
+            stage,
             raw_brightness: self.settings.raw_brightness,
             global_params: self.settings.global_preset.clone(),
             conceal_preset: self.current_conceal_preset_from_settings(),
             erase_mono_tolerance: self.settings.erase_inpaint_mono_tolerance,
             creative_luts: self.creative_lut_library.snapshot(),
-            ai_materials: self
-                .settings
-                .bake_stage_external_tool
-                .includes_ai()
-                .then(|| self.book_ai_materials()),
+            ai_materials: stage.includes_ai().then(|| self.book_ai_materials()),
             video_frame,
             spread,
         }
+    }
+
+    /// Called while the invoking viewer is already mounted. Deliberately does
+    /// not use prepare_edited_clipboard_pages / book_baked_edit_snapshot.
+    pub(crate) fn prepare_ref_board_material(
+        &mut self,
+        idx: usize,
+        fullscreen: bool,
+    ) -> Result<crate::ref_board::prepare_worker::PlacementMaterial, String> {
+        use crate::ref_board::prepare_worker::PlacementMaterial;
+        use crate::ui_fullscreen::SpreadPair;
+        if fullscreen
+            && (self.is_overlay_edit_mode_active()
+                || self.adjustment_mode.is_open()
+                || self.analysis_mode)
+        {
+            return Err("編集モードや補正・解析パネルを閉じてから付箋にしてください".into());
+        }
+        let pair = if fullscreen {
+            self.resolve_visible_spread_output_pair(idx)
+        } else {
+            SpreadPair::Single
+        };
+        let indices = match pair {
+            SpreadPair::Single => vec![idx],
+            SpreadPair::Double { left, right } => vec![left, right],
+        };
+        if self.erase_inpaint_pending.keys().any(|key| {
+            indices.contains(&key.idx)
+                && matches!(key.kind, crate::ui_erase::EraseInpaintKind::Commit)
+        }) {
+            return Err("消しゴム補完の完了後に付箋にしてください".into());
+        }
+        if indices.iter().any(|&index| {
+            !matches!(
+                self.items.get(index),
+                Some(
+                    crate::grid_item::GridItem::Image(_)
+                        | crate::grid_item::GridItem::ZipImage { .. }
+                        | crate::grid_item::GridItem::PdfPage { .. }
+                )
+            )
+        }) {
+            return Err("この項目は付箋にできません".into());
+        }
+        let snapshots = self.materialize_request_snapshots(self.settings.bake_stage_clipboard);
+        // Reuse only descriptor construction, with the same image rendering
+        // options as clipboard output. No temporary file or launch lifecycle.
+        let options = ExternalTool::defaults_for_viewing();
+        let request = match pair {
+            SpreadPair::Single => self.materialize_target(
+                &options,
+                &LaunchTarget::from_grid_item(self.items.get(idx)),
+                Some(idx),
+                &snapshots,
+            )?,
+            SpreadPair::Double { left, right } => {
+                self.merged_spread_target(&options, left, right, &snapshots)?
+            }
+        };
+        let source_label = match &request.source {
+            crate::materializer::MaterializeSource::MergedSpread { label, .. } => label.clone(),
+            _ => self.capture_basename_for_idx(idx).unwrap_or_default(),
+        };
+        Ok(PlacementMaterial {
+            source: request.source,
+            page_edits: request.page_edits,
+            pdf_render_long_edge: request.pdf_render_long_edge,
+            raw_brightness: request.raw_brightness,
+            source_label,
+        })
     }
 
     fn retire_external_operation(&mut self) {

@@ -582,6 +582,13 @@ stamp / decode で共有する EPUB read target の寿命を従来どおり保�
 DB / フォント読み込みの継続確認位置は変えず、従来の `check_current` を呼び出し側から渡す。
 付箋ボードの App / UI / worker からの呼び出しと、既存 clipboard 経路の載せ替えは P0 に含めない。
 
+P2c-2 では App の付箋入口を `materialize_request_snapshots(stage)` と既存の素材記述子の構築へ接続した。
+付箋は `bake_stage_clipboard`、外部ツールは従来の `bake_stage_external_tool` を渡す。
+UI は source・有効補正・AI/LUT 等を捕捉するだけで、保存済み編集・crop・フォントは準備 worker が読む。
+一覧・画像閲覧の受付位置と既存コピーは変更せず、新しい DB 読み込みやデコードを UI へ追加しない。
+メニュー/管理画面を開く際の `EnsureStarted` は起動の要求だけで完了を待たず、一覧は board の snapshot と repaint で更新する。
+本番の準備 worker を通る画素比較と UI の送信テストを追加したが、今回のビルド・テストは未実行。
+
 ### 2.1.2 AI runtime 初期化 owner
 
 DirectML用DLLの展開と `ort::init_from` は `AiRuntimeInitOwner` の専用 worker が一度だけ実行する。

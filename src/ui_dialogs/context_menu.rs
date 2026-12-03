@@ -961,6 +961,7 @@ impl crate::app::App {
                 ContextMenuSurface::Grid,
                 MenuCommand::CopyEditedImageToClipboard,
             ),
+            GridRefBoardPlaceImage => (ContextMenuSurface::Grid, MenuCommand::RefBoardPlaceImage),
             FsCopyFiles => (ContextMenuSurface::Fullscreen, MenuCommand::CopyFiles),
             FsCopyPath => (ContextMenuSurface::Fullscreen, MenuCommand::CopyPath),
             FsCopyFileName => (ContextMenuSurface::Fullscreen, MenuCommand::CopyFileName),
@@ -972,9 +973,16 @@ impl crate::app::App {
                 ContextMenuSurface::Fullscreen,
                 MenuCommand::CopyEditedImageToClipboard,
             ),
+            FsRefBoardPlaceImage => (
+                ContextMenuSurface::Fullscreen,
+                MenuCommand::RefBoardPlaceImage,
+            ),
             _ => return false,
         };
         if !self.grid_item_input_allowed() {
+            return false;
+        }
+        if action == FsRefBoardPlaceImage && !self.ref_board_image_key_target_available() {
             return false;
         }
         let idx = match surface {
@@ -1071,6 +1079,29 @@ impl crate::app::App {
                 self.execute_copy_key_action(ctx, action);
             }
         }
+        let action = if fullscreen {
+            FsRefBoardPlaceImage
+        } else {
+            GridRefBoardPlaceImage
+        };
+        if (!fullscreen || self.ref_board_image_key_target_available())
+            && self.keymap.consume_action_no_repeat(ctx, action)
+        {
+            self.execute_copy_key_action(ctx, action);
+        }
+    }
+
+    fn ref_board_image_key_target_available(&self) -> bool {
+        self.page_overview.session().is_none()
+            && self
+                .fullscreen_idx
+                .and_then(|idx| self.items.get(idx))
+                .is_some_and(|item| {
+                    matches!(
+                        item,
+                        GridItem::Image(_) | GridItem::ZipImage { .. } | GridItem::PdfPage { .. }
+                    )
+                })
     }
     pub(crate) fn capture_grid_context_menu_owner(&self, index: usize) -> GridContextMenuOwner {
         GridContextMenuOwner {
@@ -2271,6 +2302,15 @@ impl crate::app::App {
                 if let Some(idx) = target.item_index {
                     self.request_edited_clipboard_copy(
                         ctx,
+                        idx,
+                        target.surface == ContextMenuSurface::Fullscreen,
+                    );
+                }
+                None
+            }
+            MenuCommand::RefBoardPlaceImage => {
+                if let Some(idx) = target.item_index {
+                    self.request_ref_board_place(
                         idx,
                         target.surface == ContextMenuSurface::Fullscreen,
                     );
@@ -4699,6 +4739,10 @@ mod copy_action_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ref_board_key_tests.rs"]
+mod ref_board_key_tests;
 
 #[cfg(test)]
 mod raw_clipboard_tests {

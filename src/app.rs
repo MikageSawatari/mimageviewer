@@ -19760,6 +19760,7 @@ pub struct App {
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
+    pub(crate) ref_board_manager: crate::ui_dialogs::ref_board::ManagerState,
     #[cfg(windows)]
     pub(crate) caption_job: Option<crate::ui_dialogs::caption_job::CaptionJob>,
     #[cfg(windows)]
@@ -22630,6 +22631,7 @@ impl App {
             ref_board_service: crate::ref_board::service::RefBoardService::inert_with_hotkeys(
                 ref_board_hotkeys_for_service,
             ),
+            ref_board_manager: Default::default(),
             #[cfg(windows)]
             caption_job: None,
             #[cfg(windows)]
@@ -24956,6 +24958,7 @@ impl App {
             self.show_toolbar_reset_confirm => "toolbar_reset_confirm",
             self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
+            self.ref_board_manager_visible() => "ref_board_manager",
             self.show_archive_cache_manager => "archive_cache_manager",
             self.show_epub_cache_manager => "epub_cache_manager",
             self.show_metadata_cleanup => "metadata_cleanup",
@@ -106484,6 +106487,7 @@ impl App {
         self.show_omitted_entries_dialog(ctx);
         self.show_rotation_reset_confirm_dialog(ctx);
         self.show_folder_order_reset_confirm_dialog(ctx);
+        self.show_ref_board_manager(ctx);
         self.show_reading_history_clear_confirm_dialog(ctx);
         self.show_cover_crop_dialog(ctx);
         let context_nav = self.show_context_menu(ctx);
@@ -107750,9 +107754,11 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        for notice in self.ref_board_service.drain_notifications() {
-            crate::logger::log(format!("[RefBoard] {notice:?}"));
-        }
+        #[cfg(windows)]
+        let ref_board_main_visible = self.window_visible && !self.native_video_main_cloaked;
+        #[cfg(not(windows))]
+        let ref_board_main_visible = self.window_visible;
+        self.poll_ref_board_notifications(ctx, ref_board_main_visible);
         #[cfg(windows)]
         if ctx.current_pass_index() == 0 {
             self.record_detached_host_placements_before_commands(ctx);

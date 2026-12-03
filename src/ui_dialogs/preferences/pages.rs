@@ -30,7 +30,12 @@ use crate::settings::{
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 
-pub(super) fn page_ref_board(ui: &mut egui::Ui, state: &mut PreferencesState) {
+pub(super) fn page_ref_board(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    failures: &[crate::ref_board::service::HotkeyAction],
+) {
+    use crate::ref_board::service::HotkeyAction;
     anchored(ui, state, "ref-board/hotkeys", |ui, _| {
         ui.label(egui::RichText::new("付箋ボードのホットキー").strong());
         ui.label("OS 全体で効き、mIV の操作より優先します。他のアプリでも同じキーの操作は使えなくなります。競合は検出しません。");
@@ -39,7 +44,12 @@ pub(super) fn page_ref_board(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     ui.add_space(8.0);
     anchored(ui, state, "ref-board/menu", |ui, state| {
-        draw_ref_board_hotkey_row(ui, "メニュー", &mut state.settings.ref_board_hotkeys.menu);
+        draw_ref_board_hotkey_row(
+            ui,
+            "メニュー",
+            &mut state.settings.ref_board_hotkeys.menu,
+            failures.contains(&HotkeyAction::Menu),
+        );
     });
     ui.label(egui::RichText::new("直接のキー").strong());
     anchored(ui, state, "ref-board/toggle-display", |ui, state| {
@@ -47,6 +57,7 @@ pub(super) fn page_ref_board(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui,
             "付箋を出す / 隠す",
             &mut state.settings.ref_board_hotkeys.toggle_display,
+            failures.contains(&HotkeyAction::ToggleDisplay),
         );
     });
     anchored(ui, state, "ref-board/toggle-mode", |ui, state| {
@@ -54,6 +65,7 @@ pub(super) fn page_ref_board(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui,
             "見るだけ / 動かせる",
             &mut state.settings.ref_board_hotkeys.toggle_mode,
+            failures.contains(&HotkeyAction::ToggleMode),
         );
     });
     anchored(ui, state, "ref-board/next-board", |ui, state| {
@@ -61,6 +73,7 @@ pub(super) fn page_ref_board(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui,
             "次のボード",
             &mut state.settings.ref_board_hotkeys.next_board,
+            failures.contains(&HotkeyAction::NextBoard),
         );
     });
     anchored(ui, state, "ref-board/previous-board", |ui, state| {
@@ -68,6 +81,7 @@ pub(super) fn page_ref_board(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui,
             "前のボード",
             &mut state.settings.ref_board_hotkeys.previous_board,
+            failures.contains(&HotkeyAction::PreviousBoard),
         );
     });
 }
@@ -76,6 +90,7 @@ pub(super) fn draw_ref_board_hotkey_row(
     ui: &mut egui::Ui,
     label: &str,
     stored: &mut crate::ref_board::hotkey_preferences::StoredHotkey,
+    registration_failed: bool,
 ) {
     use crate::ref_board::hotkey::{Hotkey, Key, Modifiers, validate};
     let (mut key, mut modifiers) = match stored.effective() {
@@ -143,7 +158,10 @@ pub(super) fn draw_ref_board_hotkey_row(
                 crate::wheel_input::consume_popup_wheel_input(ui.ctx());
                 ui.ctx().input_mut(|input| input.discard_pending_scroll());
             }
-        })
+        });
+        if registration_failed {
+            ui.colored_label(ui.visuals().error_fg_color, "登録できません");
+        }
     });
     if changed {
         let hotkey = key.map_or(Hotkey::None, |key| {

@@ -329,6 +329,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | GridCopyFileName
         | GridCopyImage
         | GridCopyEditedImage
+        | GridRefBoardPlaceImage
         | GridOrganizeFiles
         | GridToggleCheck
         | GridDelete
@@ -454,6 +455,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsAddToCollectionTarget
         | FsExport
         | FsCopyEditedImage
+        | FsRefBoardPlaceImage
         | FsCopyFiles
         | FsCopyPath
         | FsCopyFileName
@@ -759,6 +761,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | ConvertToZip
         | ToolsCombineImages
         | ToolsCombineReopen
+        | ToolsRefBoard
         | ToolsCreateAiCaptions
         | ToolsCreateAutoTags
         | ToolsShowCaptionProgress

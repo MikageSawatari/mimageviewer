@@ -20,7 +20,7 @@ pub(crate) struct ToolsMenuState<'a> {
 fn group(command: MenuCommandId) -> Option<u8> {
     use MenuCommandId::*;
     match command {
-        ConvertToZip | ToolsCombineImages | ToolsCombineReopen => Some(0),
+        ConvertToZip | ToolsCombineImages | ToolsCombineReopen | ToolsRefBoard => Some(0),
         ToolsCreateAiCaptions
         | ToolsShowCaptionProgress
         | ToolsCreateAutoTags
@@ -31,11 +31,29 @@ fn group(command: MenuCommandId) -> Option<u8> {
     }
 }
 
+/// Preserve the existing headless menu entry point for tests unrelated to the board.
+#[cfg(test)]
 pub(crate) fn draw(
     ui: &mut egui::Ui,
     commands: &[MenuCommandId],
     keymap: &Keymap,
     state: ToolsMenuState<'_>,
+) -> Option<MenuCommandId> {
+    draw_with_ref_board(
+        ui,
+        commands,
+        keymap,
+        state,
+        &crate::ref_board::service::RefBoardService::inert(),
+    )
+}
+
+pub(crate) fn draw_with_ref_board(
+    ui: &mut egui::Ui,
+    commands: &[MenuCommandId],
+    keymap: &Keymap,
+    state: ToolsMenuState<'_>,
+    ref_board: &crate::ref_board::service::RefBoardService,
 ) -> Option<MenuCommandId> {
     let mut previous_group = None;
     let mut clicked = None;
@@ -47,6 +65,17 @@ pub(crate) fn draw(
             ui.separator();
         }
         previous_group = Some(current_group);
+        if command == MenuCommandId::ToolsRefBoard {
+            if crate::ui_dialogs::ref_board::draw_tools_submenu(
+                ui,
+                keymap.menu_command_label(command),
+                ref_board,
+            ) {
+                clicked = Some(command);
+                ui.close();
+            }
+            continue;
+        }
         let reason = match command {
             MenuCommandId::ConvertToZip => (!state.convert_enabled).then_some(
                 "RAR/CBR/7z/CB7/LZH/LHA ファイルを選択してください (スペースキーで複数選択可)",
@@ -176,6 +205,7 @@ mod tests {
                 ConvertToZip,
                 ToolsCombineImages,
                 ToolsCombineReopen,
+                ToolsRefBoard,
                 ToolsCreateAiCaptions,
                 ToolsShowCaptionProgress,
                 ToolsCreateAutoTags,
@@ -189,6 +219,7 @@ mod tests {
         assert_eq!(
             commands.iter().copied().map(group).collect::<Vec<_>>(),
             [
+                Some(0),
                 Some(0),
                 Some(0),
                 Some(0),
@@ -274,6 +305,7 @@ mod tests {
                     MenuCommandId::ConvertToZip => convert,
                     MenuCommandId::ToolsCombineImages
                     | MenuCommandId::ToolsCombineReopen
+                    | MenuCommandId::ToolsRefBoard
                     | MenuCommandId::ToolsCreateAutoTags => true,
                     MenuCommandId::ToolsCreateAiCaptions
                     | MenuCommandId::ToolsCreateTranscripts => caption,

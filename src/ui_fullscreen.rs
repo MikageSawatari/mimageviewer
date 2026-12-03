@@ -35175,7 +35175,7 @@ impl App {
 
     /// Export and capture use navigation pages. A cover supplement occupies a
     /// visible slot but is never part of the saved output.
-    fn resolve_visible_spread_output_pair(&mut self, idx: usize) -> SpreadPair {
+    pub(crate) fn resolve_visible_spread_output_pair(&mut self, idx: usize) -> SpreadPair {
         if self
             .resolve_visible_spread_presentation_in_reading_order(idx)
             .is_some_and(|pages| {

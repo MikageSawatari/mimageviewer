@@ -326,6 +326,7 @@ impl Engine {
 
     fn command(&mut self, command: ServiceCommand) {
         let command = match command {
+            ServiceCommand::EnsureStarted => return,
             ServiceCommand::Show => Command::Show,
             ServiceCommand::Hide => Command::Hide,
             ServiceCommand::ToggleDisplay => Command::ToggleDisplay,
@@ -676,6 +677,17 @@ mod native;
 
 #[cfg(windows)]
 pub(crate) use native::MenuMessageFilter;
+
+pub(crate) fn cursor_monitor() -> Result<Monitor, String> {
+    #[cfg(windows)]
+    {
+        native::cursor_monitor()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("cursor monitor is only available on Windows".into())
+    }
+}
 
 #[cfg(test)]
 #[path = "board_thread_tests.rs"]
