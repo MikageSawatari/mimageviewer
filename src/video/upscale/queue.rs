@@ -30,6 +30,8 @@ pub struct VideoUpscaleTask {
     pub state: TaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<FailureReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_detail: Option<String>,
     pub created_unix_ms: u64,
     pub updated_unix_ms: u64,
 }
@@ -120,6 +122,7 @@ impl TaskQueue {
             options,
             state: TaskState::Queued,
             failure_reason: None,
+            failure_detail: None,
             created_unix_ms: now,
             updated_unix_ms: now,
         });
@@ -133,6 +136,7 @@ impl TaskQueue {
         task.state = state;
         if state != TaskState::Failed {
             task.failure_reason = None;
+            task.failure_detail = None;
         }
         task.updated_unix_ms = now_unix_ms();
         true
@@ -143,11 +147,21 @@ impl TaskQueue {
     }
 
     pub fn mark_failed(&mut self, task_id: Uuid, reason: FailureReason) -> bool {
+        self.mark_failed_with_detail(task_id, reason, None)
+    }
+
+    pub fn mark_failed_with_detail(
+        &mut self,
+        task_id: Uuid,
+        reason: FailureReason,
+        detail: Option<String>,
+    ) -> bool {
         let Some(task) = self.tasks.iter_mut().find(|task| task.task_id == task_id) else {
             return false;
         };
         task.state = TaskState::Failed;
         task.failure_reason = Some(reason);
+        task.failure_detail = detail;
         task.updated_unix_ms = now_unix_ms();
         true
     }
@@ -314,6 +328,7 @@ mod tests {
                 options: VideoUpscaleOptions::default(),
                 state: TaskState::Failed,
                 failure_reason: Some(FailureReason::NoSpace),
+                failure_detail: Some("disk full".to_owned()),
                 created_unix_ms: 10,
                 updated_unix_ms: 20,
             }],
@@ -417,14 +432,43 @@ mod tests {
             PathBuf::from("manifest.json"),
             VideoUpscaleOptions::default(),
         );
-        assert!(queue.mark_failed(task_id, FailureReason::Io));
+        assert!(queue.mark_failed_with_detail(
+            task_id,
+            FailureReason::Io,
+            Some("failure detail".to_owned())
+        ));
+        let path = tempfile::tempdir().unwrap();
+        let queue_path = path.path().join("queue.json");
+        queue.save_atomic(&queue_path).unwrap();
+        let loaded = TaskQueue::load(&queue_path).unwrap();
+        assert_eq!(
+            loaded.tasks[0].failure_detail.as_deref(),
+            Some("failure detail")
+        );
 
         assert!(queue.mark_state(task_id, TaskState::Running));
         assert_eq!(queue.tasks[0].state, TaskState::Running);
         assert_eq!(queue.tasks[0].failure_reason, None);
+        assert_eq!(queue.tasks[0].failure_detail, None);
 
+        queue.mark_failed_with_detail(task_id, FailureReason::Io, Some("again".to_owned()));
         assert!(queue.mark_done(task_id));
         assert_eq!(queue.tasks[0].state, TaskState::Done);
+        assert_eq!(queue.tasks[0].failure_detail, None);
+    }
+
+    #[test]
+    fn old_queue_without_failure_detail_loads_and_omits_none() {
+        let mut queue = TaskQueue::new();
+        queue.push_task(
+            PathBuf::from("movie.mp4"),
+            PathBuf::from("manifest.json"),
+            VideoUpscaleOptions::default(),
+        );
+        let json = serde_json::to_string(&queue).unwrap();
+        assert!(!json.contains("failure_detail"));
+        let loaded: TaskQueue = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.tasks[0].failure_detail, None);
     }
 
     #[test]

@@ -32,10 +32,6 @@ pub fn segment_part_path(work_dir: &Path, index: u32) -> PathBuf {
     segments_dir_for(work_dir).join(segment_part_file_name(index))
 }
 
-pub fn worker_segment_part_path(work_dir: &Path, index: u32, worker_id: &str) -> PathBuf {
-    segments_dir_for(work_dir).join(format!("{}.part.{worker_id}", segment_file_name(index)))
-}
-
 pub fn final_output_path_for(source_path: &Path) -> PathBuf {
     source_path.with_file_name(format!("{}.miv.mkv", source_stem(source_path)))
 }
@@ -147,8 +143,8 @@ mod tests {
         assert_eq!(segment_file_name(7), "000007.mkv");
         assert_eq!(segment_part_file_name(7), "000007.mkv.part");
         assert_eq!(
-            worker_segment_part_path(work, 7, "abc"),
-            PathBuf::from(r"C:\videos\movie.miv.work\segments\000007.mkv.part.abc")
+            segment_part_path(work, 7),
+            PathBuf::from(r"C:\videos\movie.miv.work\segments\000007.mkv.part")
         );
     }
 
