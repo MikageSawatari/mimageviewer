@@ -437,6 +437,16 @@ impl Stage1Value for FullscreenSeekDirection {
         ])
     }
 }
+impl Stage1Value for FullscreenSeekPageLabelPosition {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .map(|&value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
 impl Stage1Value for FullscreenUpDownKeyAction {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -1124,9 +1134,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 180);
+        assert_eq!(export.len(), 182);
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 239);
+        assert_eq!(rows.len(), 241);
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1149,6 +1159,32 @@ mod tests {
             assert!(index.contains(&format!("\"{anchor}\"")), "{key}: {anchor}");
         }
     }
+    #[test]
+    fn stage1_margin_color_edits_keep_the_other_color_independent() {
+        let mut settings = default_settings();
+        settings.fullscreen_image_margin_color = [17, 34, 51];
+        settings.fullscreen_video_margin_color = [90, 80, 70];
+        let image = stage1_validate(
+            &settings,
+            &change("fullscreen_image_margin_color", json!([1, 2, 3])),
+        )
+        .unwrap();
+        assert_eq!(image.fullscreen_image_margin_color, [1, 2, 3]);
+        assert_eq!(image.fullscreen_video_margin_color, [90, 80, 70]);
+        let video = stage1_validate(
+            &settings,
+            &change("fullscreen_video_margin_color", json!([4, 5, 6])),
+        )
+        .unwrap();
+        assert_eq!(video.fullscreen_image_margin_color, [17, 34, 51]);
+        assert_eq!(video.fullscreen_video_margin_color, [4, 5, 6]);
+        let row = capture_stage1(&settings, false, false)
+            .into_iter()
+            .find(|row| row.key == "fullscreen_seek_page_label_position")
+            .unwrap();
+        assert_eq!(row.choices.unwrap().len(), 3);
+    }
+
     #[test]
     fn stage1_valid_values_roundtrip_and_every_choice_passes_its_field_validator() {
         let settings = default_settings();

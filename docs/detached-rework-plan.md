@@ -4930,6 +4930,9 @@ player と既存 native canvas / shader owner へ同じ設定 snapshot を届け
 色適用修正も predicate / viewport / runtime / host / placement / focus / lifecycle を変えない共通 paint policy として、
 親 Codex と独立 reviewer が構造的に合意した。
 
+2026-12-03 §1.985 / §1.986: 動画の余白は別設定 `fullscreen_video_margin_color` へ分離し、旧色を引き継ぐ。画像は旧キーを保ち、ページ数の左右は共通 painter の設定で選ぶ。
+この変更は設定値の読み先と共通描画だけで、detached の述語・viewport 経路・ライフサイクルは変更しない。
+
 **2026-09-09 §4.2: 標準 raw XButton の context-owned seek hold:**
 
 fresh provenance trace で、AHK 有効時は scan 付き browser key DOWN / UP と direct AppCommand が

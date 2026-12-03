@@ -85486,7 +85486,7 @@ impl App {
                             self.settings.video_scale_filter,
                             self.settings.video_downscale_smoothing_percent,
                             self.settings.video_anime4k_budget,
-                            self.settings.fullscreen_image_margin_color,
+                            self.settings.fullscreen_video_margin_color,
                             self.native_chrome_snapshot(idx),
                             // 動画経路: 常に映像フレームを持つ。
                             false,
@@ -105397,7 +105397,7 @@ impl App {
         #[cfg(windows)]
         let native_text_contrast = self.settings.text_contrast;
         #[cfg(windows)]
-        let native_video_canvas_color = self.settings.fullscreen_image_margin_color;
+        let native_video_canvas_color = self.settings.fullscreen_video_margin_color;
         #[cfg(windows)]
         let native_display_color_transform = self.native_display_color_snapshot();
         #[cfg(windows)]
@@ -110814,7 +110814,7 @@ fn native_video_presenter_config(
     scale_filter: crate::settings::VideoScaleFilter,
     downscale_smoothing_percent: u32,
     anime4k_budget: crate::video::anime4k_policy::VideoAnime4kBudgetPreset,
-    fullscreen_image_margin_color: [u8; 3],
+    video_margin_color: [u8; 3],
     // presenter が生まれた瞬間から使う上下バー固定状態。App の毎フレーム sync
     // (`sync_native_video_metadata`) より前に 1 枚目が出るため、ここで渡さないと
     // 固定なしの全域表示が一瞬見えてから縮む。
@@ -110870,7 +110870,7 @@ fn native_video_presenter_config(
         in_main_window,
         audio_only,
         video_canvas_color: native_video_canvas_color_for_item(
-            fullscreen_image_margin_color,
+            video_margin_color,
             audio_only,
             false,
         ),
