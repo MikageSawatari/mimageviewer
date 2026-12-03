@@ -79588,6 +79588,7 @@ impl App {
         let mut old_visible_cursor = 0;
         let cover_auto_crop_scope = self.thumbnail_auto_crop_scope();
         let mut result = Vec::with_capacity(n);
+        let content_category_books_root = std::cell::OnceCell::new();
         for i in 0..n {
             if !self.direct_media_basis_allows_index(i) {
                 continue;
@@ -79639,7 +79640,7 @@ impl App {
             {
                 continue;
             }
-            if !self.passes_content_category_filter(i) {
+            if !self.passes_content_category_filter_with(i, &content_category_books_root) {
                 continue;
             }
             if !self.passes_facet_filter(i, None) {
@@ -79808,6 +79809,7 @@ impl App {
             && !self.items_are_rating_view
             && !rating_filter.iter().all(|&b| b);
         let mut out = Vec::new();
+        let content_category_books_root = std::cell::OnceCell::new();
         for i in 0..self.items.len() {
             if !self.direct_media_basis_allows_index(i) {
                 continue;
@@ -79832,7 +79834,9 @@ impl App {
             {
                 continue;
             }
-            if ignore != FacetField::ContentCategory && !self.passes_content_category_filter(i) {
+            if ignore != FacetField::ContentCategory
+                && !self.passes_content_category_filter_with(i, &content_category_books_root)
+            {
                 continue;
             }
             if self.passes_facet_filter(i, Some(ignore)) {

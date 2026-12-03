@@ -2878,6 +2878,7 @@ impl App {
         // This is the accepted boundary, before executor reconfiguration,
         // reader-policy changes, settings replacement, or index submission.
         let books_root_changed = self.settings.books_root_path() != settings.books_root_path();
+        let old_image_folder_books_enabled = self.settings.auto_fullscreen_image_folders_enabled();
         if books_root_changed && self.book_order_saving() {
             self.show_feedback_warning("本の順序を保存中は本棚フォルダを変更できません".into());
             return;
@@ -2957,6 +2958,12 @@ impl App {
         if books_root_changed {
             self.book_shelf_root_changed();
             self.sync_shared_favorite_indexers();
+        }
+        if books_root_changed
+            || old_image_folder_books_enabled
+                != self.settings.auto_fullscreen_image_folders_enabled()
+        {
+            self.auto_tag_listing_filter_changed();
         }
     }
 

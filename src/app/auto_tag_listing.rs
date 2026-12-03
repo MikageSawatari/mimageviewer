@@ -1,6 +1,7 @@
 //! Automatic metadata belongs to Main, outside the swapped viewer payload.
 use super::*;
 use crate::auto_tag_listing::{AutoTagListing, ListingRow, ListingStamp};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -270,6 +271,16 @@ impl App {
 
     /// Pending is not the same as a confirmed missing inference record.
     pub(crate) fn passes_content_category_filter(&self, idx: usize) -> bool {
+        self.passes_content_category_filter_with(idx, &OnceCell::new())
+    }
+
+    /// Share one lazy books root across the caller's item pass. Resolving the
+    /// default root calls the Shell, so do it only for folder records that need it.
+    pub(crate) fn passes_content_category_filter_with(
+        &self,
+        idx: usize,
+        books_root: &OnceCell<PathBuf>,
+    ) -> bool {
         if self
             .settings
             .content_category_filter
@@ -281,13 +292,13 @@ impl App {
         if idx >= self.items.len() {
             return false;
         }
-        self.content_category_bucket(idx)
+        self.content_category_bucket(idx, books_root)
             .is_none_or(|bucket| self.settings.content_category_filter[bucket])
     }
 
     /// Only classify rows from the already adopted table. Pending/structural rows
     /// pass the predicate and are not counted as confirmed unclassified items.
-    fn content_category_bucket(&self, idx: usize) -> Option<usize> {
+    fn content_category_bucket(&self, idx: usize, books_root: &OnceCell<PathBuf>) -> Option<usize> {
         let item = self.items.get(idx)?;
         if !item.accepts_rating() {
             return None;
@@ -295,6 +306,15 @@ impl App {
         let known = self.auto_tag_listing_row(idx)?;
         let bucket = match (item, known) {
             (GridItem::Folder(_), None) => return None,
+            (GridItem::Folder(path), Some(_))
+                if !self.settings.auto_fullscreen_image_folders_enabled()
+                    && !crate::books::is_direct_book_folder(
+                        books_root.get_or_init(|| self.book_root_path()),
+                        path,
+                    ) =>
+            {
+                return None;
+            }
             (GridItem::Video(_) | GridItem::Audio(_), _) | (_, None) => 0,
             (_, Some(row)) => crate::content_category_filter::category_bucket(&row.ratings),
         };
@@ -303,8 +323,9 @@ impl App {
 
     pub(crate) fn facet_content_category_counts(&mut self) -> [usize; 5] {
         let mut counts = [0; 5];
+        let books_root = OnceCell::new();
         for idx in self.facet_candidate_indices(FacetField::ContentCategory) {
-            if let Some(bucket) = self.content_category_bucket(idx) {
+            if let Some(bucket) = self.content_category_bucket(idx, &books_root) {
                 counts[bucket] += 1;
             }
         }

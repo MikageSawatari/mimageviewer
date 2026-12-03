@@ -689,6 +689,7 @@ impl App {
             && !self.items_are_reading_history_view
             && !rating_filter.iter().all(|&b| b);
         let mut out = Vec::new();
+        let content_category_books_root = std::cell::OnceCell::new();
         for i in 0..self.items.len() {
             if !self.smart_folder_rule_qualifies_index(i) {
                 continue;
@@ -709,7 +710,7 @@ impl App {
                     continue;
                 }
             }
-            if !self.passes_content_category_filter(i) {
+            if !self.passes_content_category_filter_with(i, &content_category_books_root) {
                 continue;
             }
             if !self.items_are_reading_history_view && !self.passes_facet_filter(i, None) {
