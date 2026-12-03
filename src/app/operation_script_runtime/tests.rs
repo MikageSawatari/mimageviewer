@@ -798,7 +798,7 @@ fn snapshot_945_container_book_rating_is_independent_of_page_rating() {
         app.projection_recipe = recipe;
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
-        app.current_folder_rating_cache = Some(4);
+        app.set_container_rating_for_test(Some(4));
         app.rating_cache.insert(0, 0);
         let reads = crate::rating_db::read_operations_for_test();
         for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
@@ -852,7 +852,7 @@ fn snapshot_945_container_script_repeats_unrated_three_four_using_session_before
             app.fullscreen_idx = Some(0);
             app.viewer_presentation = ViewerPresentation::Fullscreen;
         }
-        app.current_folder_rating_cache = Some(0);
+        app.set_container_rating_for_test(Some(0));
         app.rating_cache.insert(0, 0);
         let key = app.current_container_rating_target().unwrap().key;
         let ctx = egui::Context::default();
@@ -861,7 +861,7 @@ fn snapshot_945_container_script_repeats_unrated_three_four_using_session_before
             assert_eq!(app.rating_session_value_for_key(&key), Some(stars));
             // Simulate a stale worker cache and then no cache: the latest write wins.
             for cache in [Some(0), None] {
-                app.current_folder_rating_cache = cache;
+                app.set_container_rating_for_test(cache);
                 let reads = crate::rating_db::read_operations_for_test();
                 assert_eq!(
                     app.collect_operation_script_snapshot(surface)
@@ -871,10 +871,10 @@ fn snapshot_945_container_script_repeats_unrated_three_four_using_session_before
                 );
                 assert_eq!(crate::rating_db::read_operations_for_test(), reads);
             }
-            app.current_folder_rating_cache = Some(stars);
+            app.set_container_rating_for_test(Some(stars));
         }
         app.record_rating_session_write(key, 0, true);
-        app.current_folder_rating_cache = Some(5);
+        app.set_container_rating_for_test(Some(5));
         assert_eq!(app.operation_script_cached_container_rating(), Some(0));
     }
 }
@@ -884,7 +884,7 @@ fn snapshot_945_container_search_synthetic_and_missing_targets_are_unit() {
     let mut app = grid_app("[]");
     let key = app.current_container_rating_target().unwrap().key;
     app.record_rating_session_write(key, 5, true);
-    app.current_folder_rating_cache = Some(4);
+    app.set_container_rating_for_test(Some(4));
     app.fullscreen_idx = Some(0);
     let physical = app.current_folder.clone();
     let reads = crate::rating_db::read_operations_for_test();
@@ -919,7 +919,7 @@ fn snapshot_945_container_cache_miss_does_not_read_existing_database_value() {
     let mut app = grid_app("[]");
     let key = app.current_container_rating_target().unwrap().key;
     app.rating_db.as_ref().unwrap().set(&key, 5).unwrap();
-    app.current_folder_rating_cache = None;
+    app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     app.fullscreen_idx = Some(0);
     assert_eq!(app.rating_session_value_for_key(&key), None);
     let reads = crate::rating_db::read_operations_for_test();
@@ -930,15 +930,18 @@ fn snapshot_945_container_cache_miss_does_not_read_existing_database_value() {
                 .rating,
             None
         );
-        assert_eq!(app.current_folder_rating_cache, None);
-        app.current_folder_rating_cache = Some(0);
+        assert!(matches!(
+            app.container_rating_state,
+            crate::app::container_rating::ContainerRatingState::Empty
+        ));
+        app.set_container_rating_for_test(Some(0));
         assert_eq!(
             app.collect_operation_script_snapshot(surface)
                 .container
                 .rating,
             Some(0)
         );
-        app.current_folder_rating_cache = None;
+        app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     }
     assert_eq!(crate::rating_db::read_operations_for_test(), reads);
 }
@@ -949,7 +952,7 @@ fn snapshot_945_container_folder_differs_from_book_preferred_viewer_item() {
     app.projection_recipe = crate::app::book_materialization::ProjectionRecipe::OrdinaryList;
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::Fullscreen;
-    app.current_folder_rating_cache = Some(4);
+    app.set_container_rating_for_test(Some(4));
     app.rating_cache.insert(0, 1);
     assert!(matches!(
         app.resolve_book_preferred_viewer_target(),
@@ -1016,7 +1019,7 @@ fn snapshot_945_container_nested_zip_and_converted_archive_read_the_operation_ke
             };
             app.fullscreen_idx = Some(0);
             app.viewer_presentation = ViewerPresentation::Fullscreen;
-            app.current_folder_rating_cache = Some(0);
+            app.set_container_rating_for_test(Some(0));
             let target = app.current_container_rating_target().unwrap();
             let expected = if nested {
                 crate::spread_db::container_key(&logical, &["inner.zip".into()])
@@ -1032,7 +1035,7 @@ fn snapshot_945_container_nested_zip_and_converted_archive_read_the_operation_ke
                 app.apply_rating_edit_to_current_container(crate::keymap::RatingEdit::Assign(3))
             );
             assert_eq!(app.rating_session_value_for_key(&target.key), Some(3));
-            app.current_folder_rating_cache = None;
+            app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
             let reads = crate::rating_db::read_operations_for_test();
             for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
                 assert_eq!(
@@ -1051,6 +1054,8 @@ fn snapshot_945_container_nested_zip_and_converted_archive_read_the_operation_ke
 #[test]
 fn snapshot_945_container_linked_detached_reads_only_the_mounted_context() {
     let mut app = grid_app("[]");
+    let reads = crate::app::container_rating::tests::FakeReads::install();
+    let ctx = egui::Context::default();
     app.settings.detached_viewer_enabled = true;
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
@@ -1062,9 +1067,8 @@ fn snapshot_945_container_linked_detached_reads_only_the_mounted_context() {
     );
     app.begin_active_detached_session(945_001, crate::app::DetachedSource::Image);
     app.mark_active_detached_viewport_rendered(&egui::Context::default());
-    app.current_folder_rating_cache = Some(4);
-    let main_key = app.current_container_rating_target().unwrap().key;
-    app.record_rating_session_write(main_key, 4, true);
+    app.poll_container_rating(&ctx);
+    let main_request = reads.next();
     let other = app.build_window_context_for_test(945_002, |mounted| {
         crate::app::seed_snapshot_context_for_test(
             mounted,
@@ -1072,10 +1076,23 @@ fn snapshot_945_container_linked_detached_reads_only_the_mounted_context() {
             &[r"C:\script-other-945\page.jpg"],
         );
         mounted.fullscreen_idx = Some(0);
-        mounted.current_folder_rating_cache = Some(2);
-        let key = mounted.current_container_rating_target().unwrap().key;
-        mounted.record_rating_session_write(key, 2, true);
     });
+    reads.assert_idle();
+    assert!(app.rating_session_writes.is_empty());
+    app.with_viewer_context(other, |mounted| {
+        mounted.poll_container_rating(&ctx);
+        let other_request = reads.next();
+        assert_ne!(main_request.key, other_request.key);
+        assert!(main_request.reply(Ok(4)));
+        mounted.poll_container_rating(&ctx);
+        assert_eq!(mounted.operation_script_cached_container_rating(), None);
+        assert!(other_request.reply(Ok(2)));
+        mounted.poll_container_rating(&ctx);
+        assert_eq!(mounted.operation_script_cached_container_rating(), Some(2));
+    })
+    .unwrap();
+    assert_eq!(app.operation_script_cached_container_rating(), None);
+    app.poll_container_rating(&ctx);
     assert_eq!(
         app.script_viewer_placement(),
         ScriptViewerPlacement::LinkedDetachedAtRest

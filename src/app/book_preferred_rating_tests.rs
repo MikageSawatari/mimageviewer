@@ -782,12 +782,12 @@ fn book_preferred_search_book_step_uses_database_instead_of_address_bar_zero_cac
     let book_key = resolved_book(&app).key;
     let page_key = app.rating_path_key(0).unwrap();
     app.rating_db.as_ref().unwrap().set(&book_key, 2).unwrap();
-    app.current_folder_rating_cache = Some(0);
+    app.set_container_rating_for_test(Some(0));
     bind_action(&mut app, "RatingBookPreferredStepUp");
     viewer_key(&mut app);
     assert_eq!(app.rating_db.as_ref().unwrap().get(&book_key), 3);
     assert_eq!(app.rating_db.as_ref().unwrap().get(&page_key), 0);
-    assert_eq!(app.current_folder_rating_cache, Some(0));
+    assert_eq!(app.container_rating_stars_for_test(), Some(0));
     app.apply_meta_undo();
     assert_eq!(app.rating_db.as_ref().unwrap().get(&book_key), 2);
 }
@@ -802,7 +802,7 @@ fn book_preferred_detached_input_uses_mounted_book_and_preserves_unrelated_main_
     app.current_folder = Some(main.clone());
     app.projection_recipe = ProjectionRecipe::OrdinaryList;
     app.rating_cache.insert(0, 2);
-    app.current_folder_rating_cache = Some(3);
+    app.set_container_rating_for_test(Some(3));
     let main_key = app.rating_path_key(0).unwrap();
     let book_key = parent_cell_key(&mut app, GridItem::Folder(book.clone()));
     bind_action(&mut app, "RatingBookPreferred4");
@@ -817,7 +817,7 @@ fn book_preferred_detached_input_uses_mounted_book_and_preserves_unrelated_main_
     });
     let main_items = app.items.clone();
     let main_ratings = app.rating_cache.clone();
-    let main_container_rating = app.current_folder_rating_cache;
+    let main_container_rating = app.container_rating_stars_for_test();
     app.with_active_viewer_context(|detached| {
         assert_eq!(resolved_book(detached).key, book_key);
         viewer_key(detached);
@@ -827,7 +827,7 @@ fn book_preferred_detached_input_uses_mounted_book_and_preserves_unrelated_main_
     assert_eq!(app.rating_db.as_ref().unwrap().get(&main_key), 0);
     assert_eq!(app.items, main_items);
     assert_eq!(app.rating_cache, main_ratings);
-    assert_eq!(app.current_folder_rating_cache, main_container_rating);
+    assert_eq!(app.container_rating_stars_for_test(), main_container_rating);
     assert!(matches!(
         app.resolve_book_preferred_viewer_target(),
         BookPreferredRatingTarget::ViewerItem

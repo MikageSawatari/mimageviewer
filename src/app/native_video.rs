@@ -17788,7 +17788,8 @@ mod configurable_video_seek_dispatch_tests {
                 app.rating_db.as_ref().unwrap().set(&item_key, 3).unwrap();
                 app.rating_db.as_ref().unwrap().set(&book_key, 3).unwrap();
                 app.rating_cache.clear();
-                app.current_folder_rating_cache = None;
+                app.container_rating_state =
+                    crate::app::container_rating::ContainerRatingState::Empty;
                 app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
                     "[Rating]\n{} = F16\n",
                     action.ini_name()
@@ -18963,7 +18964,7 @@ mod configurable_video_seek_dispatch_tests {
             })
         );
         assert_eq!(app.rating_db.as_ref().unwrap().get(&book_key), 4);
-        assert_eq!(app.current_folder_rating_cache, Some(4));
+        assert_eq!(app.container_rating_stars_for_test(), Some(4));
         assert_eq!(app.rating_db.as_ref().unwrap().get(&item_key), 0);
         assert_eq!(app.get_rating(idx), 0);
         assert_eq!(app.meta_undo.undo_len(), 1);

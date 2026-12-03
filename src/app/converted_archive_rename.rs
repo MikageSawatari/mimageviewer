@@ -209,7 +209,7 @@ impl App {
             self.prepare_page_edits_for_current_virtual_items();
         }
         self.rating_cache.clear();
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.clear_tags_cache();
     }
 }

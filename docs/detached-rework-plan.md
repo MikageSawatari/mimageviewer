@@ -1458,6 +1458,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-03: 入れ物の評価をキー付きの context 所有状態へ移す (§1.945 第2段、検証待ち)
+
+独立レビューの P2 (キーなしキャッシュの取り違え・通常閲覧で未取得が続く) を統括が確認し、
+統括 (ClaudeCode) から、実装前に独立レビュー担当が確認した確定設計として受領した。表示先の判定へ条件を足す症状パッチではなく、評価の値と受信口の所有境界を置き換える。
+`ContainerRatingState` を bundle と交換し、park・resume・promote は保持、fork は Ready のみ複製、stop・retire・drop は receiver を破棄する。
+前面の独立 viewer の metadata 回収の隣でだけ poll を追加し、連動 F12 はメイン側の poll で取得する。
+viewport の生成・placement・linked 判定・入力資格・一時 mount の動作は変更しない。cache worker として resource 監査へ明示的に加える。
+実装・未確認のテストは [操作スクリプト計画 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) を参照。
+
 ### 2026-12-02: viewer context の大きな Option 状態を Box に移す（§1.967 U4）
 
 対象は `folder_pane_open_pending`、`global_search_subfolder_restore`、`external_rescan_pending`、

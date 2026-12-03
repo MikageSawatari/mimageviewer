@@ -860,7 +860,7 @@ impl App {
     pub(crate) fn operation_script_cached_container_rating(&self) -> Option<u8> {
         let (key, _) = self.current_container_rating_key_and_source()?;
         self.rating_session_value_for_key(&key)
-            .or(self.current_folder_rating_cache)
+            .or_else(|| self.container_rating_state.ready_for(&key))
     }
 
     pub(crate) fn collect_operation_script_snapshot(

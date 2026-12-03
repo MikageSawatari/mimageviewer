@@ -2434,7 +2434,7 @@ pub(in crate::app) struct ViewerContextBundle {
     /// App-global な path rating 更新をこの context の idx cache へ反映済みの世代。
     rating_session_write_seen_generation: u64,
     metadata_import_refresh_index: Option<MetadataImportRefreshState>,
-    current_folder_rating_cache: Option<u8>,
+    container_rating_state: super::container_rating::ContainerRatingState,
     current_folder_last_mtime: Option<std::time::SystemTime>,
     current_folder_signature: Option<folder_scan::FolderScanSignature>,
     folder_observation: Option<FolderObservation>,
@@ -3600,6 +3600,7 @@ impl ViewerContextBundle {
     /// one-shot worker だが、owner の消滅後に CPU / GPU / AI 処理を続ける理由がないので、
     /// 各 worker が既に監視している cancel token を立てる。
     fn cancel_all_context_work(&mut self) {
+        self.container_rating_state = Default::default();
         self.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::None;
         self.page_overview.close();
         if let Some(pending) = self.external_rescan_pending.take() {
@@ -3835,7 +3836,7 @@ impl ViewerContextBundle {
             rating_filter_suppressed_at: None,
             rating_session_write_seen_generation: 0,
             metadata_import_refresh_index: None,
-            current_folder_rating_cache: None,
+            container_rating_state: Default::default(),
             current_folder_last_mtime: None,
             current_folder_signature: None,
             folder_observation: None,
@@ -4279,7 +4280,7 @@ impl App {
             rating_filter_suppressed_at,
             rating_session_write_seen_generation,
             metadata_import_refresh_index,
-            current_folder_rating_cache,
+            container_rating_state,
             current_folder_last_mtime,
             current_folder_signature,
             folder_observation,
@@ -4612,7 +4613,7 @@ impl App {
         swap_field!(rating_cache);
         swap_field!(rating_session_write_seen_generation);
         swap_field!(metadata_import_refresh_index);
-        swap_field!(current_folder_rating_cache);
+        swap_field!(container_rating_state);
         swap_field!(current_folder_last_mtime);
         swap_field!(current_folder_signature);
         swap_field!(folder_observation);
@@ -5065,7 +5066,7 @@ impl App {
             rating_cache,
             rating_filter_suppressed_at,
             rating_session_write_seen_generation,
-            current_folder_rating_cache,
+            container_rating_state,
             current_folder_last_mtime,
             current_folder_signature,
             folder_observation,
@@ -5318,7 +5319,6 @@ impl App {
             rating_cache,
             rating_filter_suppressed_at,
             rating_session_write_seen_generation,
-            current_folder_rating_cache,
             tags_cache,
             current_folder_last_mtime,
             current_folder_signature,
@@ -5340,6 +5340,7 @@ impl App {
             reading_history_return_from,
             bookmark_view_state,
         );
+        *container_rating_state = self.container_rating_state.clone_ready();
         // A fork starts without a transient origin; the source context is unchanged.
         retire_spread_step(spread_step);
         // Its duplicated cache must not retain the source effective projection.
@@ -10285,8 +10286,16 @@ mod tests {
         let mut fields = bundle
             .lines()
             .filter_map(|line| line.trim().split_once(':').map(|(name, _)| name))
-            .filter(|name| name.ends_with("pending"))
+            .filter(|name| name.ends_with("pending") || *name == "container_rating_state")
             .collect::<std::collections::BTreeSet<_>>();
+        // This cache owns a receiver inside a typed state, without a pending suffix.
+        assert!(
+            bundle
+                .contains("container_rating_state: super::container_rating::ContainerRatingState")
+        );
+        assert!(
+            source.contains("*container_rating_state = self.container_rating_state.clone_ready()")
+        );
         // The detection aggregate is still a context-owned producer. Boxing it
         // must not hide newly added waits from this inventory.
         assert!(bundle.contains("mask_detect_context: Box<mask_detect::MaskDetectContextState>"));
@@ -10329,6 +10338,7 @@ mod tests {
         // These are cache/write workers, not a document-open or fullscreen request. Their
         // established mounted frame and resume lifecycles remain separate from park terminal.
         let cache_or_write = [
+            "container_rating_state",
             "folder_refresh_pending",
             // Edit producers retain their request/claim while parked. Existing mounted
             // polls resume them; bundle apply drains them through the all-context poll.

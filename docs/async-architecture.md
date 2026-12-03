@@ -1,5 +1,15 @@
 # 非同期・並列アーキテクチャ
 
+## 入れ物の評価の取得 (§1.945 第2段、検証待ち)
+
+`ContainerRatingState` が表示 context のキー・確定値・読み取り receiver を一つで所有する。
+メインの全画面早期 return 前と、前面の独立 viewer の metadata 回収直後だけで poll し、未取得の1キーを one-shot worker へ渡す。
+worker は既存接続の DB パスを read-only で開き、未登録の0とエラーを区別して送り、ROOT の repaint を要求する。
+snapshot は session → キーの一致する Ready の順で保持値だけを読む。Failed の同じキーは再試行せず、周期的な repaint や join はしない。
+既知値の採用と無効化は receiver ごと状態を置き換え、古い結果を捨てる。swap・park・resume・promote は状態全体を保持する。
+一時 mount では起動せず、fork は Ready のみ複製する。停止・破棄は receiver を捨て、worker の送信失敗は無視する。
+詳細と未確認の検証は [操作スクリプト計画 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) を参照。
+
 ## AI の GPU 表示 (§1.951 段2、検証待ち)
 
 `DisplayProbe<T>` はプロセス単位で結果の OnceLock と起動中の AtomicBool を持つ。
