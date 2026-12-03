@@ -5,7 +5,7 @@
 //! asks it for a request route, while backend/pack/manual operations use explicit rearm methods.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
@@ -237,6 +237,7 @@ trait TrtPoolFactory: Send + Sync {
     fn start(
         &self,
         worker_exe: Option<&Path>,
+        upscale_resident_limit: Arc<AtomicU32>,
     ) -> Result<Arc<dyn TrtWorkerEndpoint>, WorkerStartError>;
 }
 
@@ -250,12 +251,15 @@ impl TrtPoolFactory for RealTrtPoolFactory {
     fn start(
         &self,
         worker_exe: Option<&Path>,
+        upscale_resident_limit: Arc<AtomicU32>,
     ) -> Result<Arc<dyn TrtWorkerEndpoint>, WorkerStartError> {
         let pool = match worker_exe {
             Some(exe) => TrtWorkerPool::start_with_exe(exe)?,
             None => TrtWorkerPool::start()?,
         };
-        Ok(Arc::new(pool))
+        Ok(Arc::new(pool.with_upscale_resident_limit_source(
+            upscale_resident_limit,
+        )))
     }
 }
 
@@ -553,9 +557,23 @@ pub struct TrtWorkerLifecycleOwner {
     retry_backoff: Duration,
     worker_exe: Option<PathBuf>,
     retire_tx: Mutex<Option<mpsc::Sender<TrtRetireJob>>>,
+    upscale_resident_limit: Arc<AtomicU32>,
 }
 
 impl TrtWorkerLifecycleOwner {
+    pub(crate) fn upscale_resident_limit_source(&self) -> Arc<AtomicU32> {
+        self.upscale_resident_limit.clone()
+    }
+
+    pub(crate) fn set_upscale_resident_limit(&self, limit: u32) {
+        self.upscale_resident_limit
+            .store(limit.clamp(1, 5), Ordering::Relaxed);
+    }
+
+    pub(crate) fn upscale_resident_limit(&self) -> u32 {
+        self.upscale_resident_limit.load(Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     pub(crate) fn attached_for_route_test() -> Arc<Self> {
         tests::attached_owner()
@@ -594,6 +612,9 @@ impl TrtWorkerLifecycleOwner {
             retry_backoff: START_RETRY_BACKOFF,
             worker_exe,
             retire_tx: Mutex::new(None),
+            upscale_resident_limit: Arc::new(AtomicU32::new(
+                crate::settings::AI_UPSCALE_RESIDENT_LIMIT_DEFAULT,
+            )),
         })
     }
 
@@ -621,6 +642,9 @@ impl TrtWorkerLifecycleOwner {
             retry_backoff: Duration::ZERO,
             worker_exe: None,
             retire_tx: Mutex::new(None),
+            upscale_resident_limit: Arc::new(AtomicU32::new(
+                crate::settings::AI_UPSCALE_RESIDENT_LIMIT_DEFAULT,
+            )),
         })
     }
 
@@ -1153,7 +1177,10 @@ impl TrtWorkerLifecycleOwner {
                 return Some(TrtStartOutcome::PackUnavailable(unavailable));
             }
         }
-        let outcome = match self.factory.start(self.worker_exe.as_deref()) {
+        let outcome = match self.factory.start(
+            self.worker_exe.as_deref(),
+            self.upscale_resident_limit_source(),
+        ) {
             Ok(pool) => match self.ensure_reaper() {
                 Ok(()) => TrtStartOutcome::Started(pool),
                 Err(detail) => {
@@ -1789,6 +1816,7 @@ pub(crate) mod test_support {
         fn start(
             &self,
             _worker_exe: Option<&Path>,
+            _upscale_resident_limit: Arc<AtomicU32>,
         ) -> Result<Arc<dyn TrtWorkerEndpoint>, WorkerStartError> {
             self.starts.fetch_add(1, Ordering::AcqRel);
             Ok(Arc::new(PipelineEndpoint {
@@ -2244,6 +2272,7 @@ mod tests {
         fn start(
             &self,
             _worker_exe: Option<&Path>,
+            _upscale_resident_limit: Arc<AtomicU32>,
         ) -> Result<Arc<dyn TrtWorkerEndpoint>, WorkerStartError> {
             self.starts.fetch_add(1, Ordering::AcqRel);
             match self.outcomes.lock().unwrap().pop_front().unwrap() {

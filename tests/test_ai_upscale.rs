@@ -104,8 +104,8 @@ fn test_runtime_and_model_loading() {
             continue;
         }
         print!("Loading {:?} ({})... ", kind, filename);
-        match runtime.load_model(*kind, &path) {
-            Ok(()) => println!("OK"),
+        match runtime.acquire_model(*kind, &path) {
+            Ok(_lease) => println!("OK"),
             Err(e) => {
                 println!("FAIL: {}", e);
                 panic!("Model load failed for {:?}: {}", kind, e);

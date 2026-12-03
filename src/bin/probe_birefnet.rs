@@ -74,20 +74,19 @@ fn run() -> Result<(), String> {
     println!("creating DirectML AiRuntime...");
     let rt = AiRuntime::new().map_err(|e| format!("AiRuntime::new: {e}"))?;
     let t_load = std::time::Instant::now();
-    rt.load_model(ModelKind::SubjectMatte, &model_path)
-        .map_err(|e| format!("load_model (DirectML): {e}"))?;
-    println!(
-        "model loaded (DirectML) in {:.0} ms",
-        t_load.elapsed().as_secs_f64() * 1000.0
-    );
-
-    // --- 2 回推論 (cold=shader compile 込み / warm) ---
-    let mut last: Option<(Vec<i64>, Vec<f32>)> = None;
-    for pass in 0..2 {
-        let input_tensor = ort::value::Tensor::from_array(input.clone())
-            .map_err(|e| format!("Tensor::from_array (pass {pass}): {e}"))?;
-        let result = rt
-            .with_session(ModelKind::SubjectMatte, |session| {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    // One probe owns one transient session; keep both cold/warm measurements.
+    let last = rt
+        .run_transient_session(ModelKind::SubjectMatte, &model_path, &cancel, |session| {
+            println!(
+                "model loaded (DirectML) in {:.0} ms",
+                t_load.elapsed().as_secs_f64() * 1000.0
+            );
+            let mut last = None;
+            for pass in 0..2 {
+                let input_tensor = ort::value::Tensor::from_array(input.clone()).map_err(|e| {
+                    mimageviewer::ai::AiError::Ort(format!("Tensor::from_array (pass {pass}): {e}"))
+                })?;
                 if pass == 0 {
                     println!("--- session io ---");
                     for i in session.inputs() {
@@ -106,19 +105,15 @@ fn run() -> Result<(), String> {
                 let (shape, raw) = outputs[0]
                     .try_extract_tensor::<f32>()
                     .map_err(|e| mimageviewer::ai::AiError::Ort(format!("extract: {e}")))?;
-                Ok((
-                    shape.iter().copied().collect::<Vec<i64>>(),
-                    raw.to_vec(),
-                    run_ms,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let (shape, raw, run_ms) = result;
-        println!("pass {pass}: output shape {shape:?}, run {run_ms:.0} ms");
-        last = Some((shape, raw));
-    }
+                let shape = shape.iter().copied().collect::<Vec<i64>>();
+                println!("pass {pass}: output shape {shape:?}, run {run_ms:.0} ms");
+                last = Some((shape, raw.to_vec()));
+            }
+            Ok(last)
+        })
+        .map_err(|e| e.to_string())?;
 
-    // --- マット保存 (warm pass) ---
+    // The transient session has already been destroyed before PNG output.
     let (shape, raw) = last.ok_or("no inference result")?;
     let n = shape.len();
     if n < 2 {

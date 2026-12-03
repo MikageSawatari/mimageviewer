@@ -168,41 +168,71 @@ fn run(
         Err(e) => return Err(e.to_string()),
     };
     let run_id = next_run_id(db.connection_mut()).map_err(|e| e.to_string())?;
-    while let Ok(command) = requests.recv() {
-        let AutoTagCommand::Item(target) = command else {
-            break;
-        };
-        let result = process_target(
-            config,
-            db.connection_mut(),
-            rotation.as_ref(),
-            cancel,
-            &target,
-            run_id,
-            &mut |image| {
-                super::tagger::infer(&runtime, &metadata, image, &config.model_path)
-                    .map_err(|e| e.to_string())
-            },
-        )?;
-        if result == AutoTagOutcome::Created
-            && !send(
-                events,
-                repaint,
-                AutoTagEvent::Changed {
-                    item_key: crate::tags_db::item_key_for_path(target.path()),
+    receive_commands(
+        requests,
+        cancel,
+        events,
+        repaint,
+        |target| {
+            process_target(
+                config,
+                db.connection_mut(),
+                rotation.as_ref(),
+                cancel,
+                target,
+                run_id,
+                &mut |image| {
+                    super::tagger::infer(&runtime, &metadata, image, &config.model_path)
+                        .map_err(|e| e.to_string())
                 },
             )
-        {
-            break;
+        },
+        || {
+            if let Err(error) = runtime.release_external_session(&config.model_path) {
+                crate::logger::log(format!("auto_tag_job: release tagger session: {error}"));
+            }
+        },
+    )
+}
+
+/// The job boundary is the end of recv, never a temporarily empty queue.
+/// All normal, cancellation and error exits release before Finished is sent.
+pub(super) fn receive_commands(
+    requests: Receiver<AutoTagCommand>,
+    cancel: &AtomicBool,
+    events: &Sender<AutoTagEvent>,
+    repaint: &egui::Context,
+    mut process: impl FnMut(&CaptionTarget) -> Result<AutoTagOutcome, String>,
+    release: impl FnOnce(),
+) -> Result<(), String> {
+    let result = (|| {
+        while let Ok(command) = requests.recv() {
+            let AutoTagCommand::Item(target) = command else {
+                break;
+            };
+            let result = process(&target)?;
+            if result == AutoTagOutcome::Created
+                && !send(
+                    events,
+                    repaint,
+                    AutoTagEvent::Changed {
+                        item_key: crate::tags_db::item_key_for_path(target.path()),
+                    },
+                )
+            {
+                break;
+            }
+            if !send(events, repaint, AutoTagEvent::ItemDone(result)) {
+                break;
+            }
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
         }
-        if !send(events, repaint, AutoTagEvent::ItemDone(result)) {
-            break;
-        }
-        if cancel.load(Ordering::Acquire) {
-            break;
-        }
-    }
-    Ok(())
+        Ok(())
+    })();
+    release();
+    result
 }
 
 fn next_run_id(conn: &mut Connection) -> rusqlite::Result<i64> {

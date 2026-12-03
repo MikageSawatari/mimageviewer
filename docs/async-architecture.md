@@ -1765,14 +1765,36 @@ T51 後も取得元の Worker identity を保持するため、同 revision の�
 選択 GPU の登録・初期化失敗時は新しい builder で既定を一度だけ試し、それも失敗なら CPU へ移る。
 CPU 専用セッションはこの選択を呼ばない。
 
-§1.950 R4: `acquire_model` が白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
+§1.950 R4 / §1.952: `acquire_model` が通常拡大・白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
 ローカル変数へ移し、全タイル・合成・仕上げまで保持する。T51 の取得結果も要求側に保持する。
 同じセッション用 mutex の中で LRU と lease 数を管理し、新しいセッションを作る前に未使用のものを外す。
-通常は 2 個まで、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
-従来モデルは数えず、外さない。`load_model` / `load_model_cpu` は白黒漫画モデルをエラーで拒否する。
+`ModelKind → SessionGroup` の共通表で通常拡大 5 種は既定 3 個、白黒漫画は 2 個に分けて数える。
+通常拡大の上限は環境設定 `ai_upscale_resident_limit` (1〜5、既定 3、読み込み時に範囲内へ収める)。
+App は起動時と環境設定の受理時に `AiRuntimeInitOwner::set_upscale_resident_limit` で atomic だけを書き換える。
+同じ `Arc<AtomicU32>` を初期化 owner の lifecycle、本体の `ModelSessions`、稼働中・今後開始する TRT pool が共有する。
+初期化前・初期化中の変更も同じ値へ届き、UI は sessions ロックを取らず、そこで解放しない。次の取得・返却の解放境界で参照する。
+各組の未使用を LRU 順に上限−1 個まで drop してから作成し、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
+ノイズ除去・消しゴム・深度は組に属さず、自動では外さない。
+被写体マスク (`SubjectMatte`) は `run_transient_session` で一回だけ使い、共有の `sessions` に入れない。
+専用の `subject_matte_lock` を worker が取り、取得後・作成前の取消確認 → 作成 → 推論 → 破棄まで同じ区間に保つ。
+viewer context ごとに重なる要求もこの境界で直列化し、取消待機者は作成せず終了する。始めた推論は完了後に破棄する。
+通常の sessions ロックは取らず、拡大・白黒漫画・他のモデルの寿命には触れない。
+`load_model` / `load_model_cpu` / `acquire_model` / 明示 TRT・既存モデル取得の各共有入口は SubjectMatte をエラーで拒否する。
+`refresh_subject_matte_path` はパス・表示用キャッシュの更新だけを行い、モデルの unload や推論用ロック取得はしない。
+取得済みのパスは要求の実終了まで使い、次の要求から更新したパスを使う。被写体と他モデルが同時に動く場合の総 GPU メモリ上限は保証しない。
+`load_model` / `load_model_cpu` は両組をエラーで拒否する。TensorRT ビルダーも `acquire_model` で warmup の終了まで保持する。
+TensorRT worker も同じ表と上限を使い、本体とは別に数える。親の source cache hit にかかわらず Infer ごとに
+実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
+TRT の `LoadModel` は上限も送り、worker はモデルの準備前に自身の atomic へ適用する。親の source cache は最後に送った上限も保持し、
+上限が変わった後は source が同じでも次の要求で `LoadModel` を送る。通常のタイルごとの冗長な LoadModel は増やさない。
+外した際のログは `[AI] session evicted <kind> group=<group> (kept: ...)` に統一する。
 CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
 lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。
 保持結果と Remote のキャッシュのヒットでは取得を追加しない。
+自動タグ worker は受信ループが実際に終わった後、`Finished` を送る前に `release_external_session(path)` で
+タグ付けモデルの canonical path の行だけを外す。完了・チャネル切断・中止・処理失敗・イベント送信失敗を同じ出口へ通す。
+項目間の `recv` 待ちでは外さず、取り消し中の同期推論も戻ってから外す。顔検出など他の外部モデルの行と FIFO 順序は保持する。
+外部モデル全体の FIFO 上限 2 は変更しない。追加実装と未実施の検証は [§1.952](ai-session-limit-952-plan.md#10-実装の記録) を参照。
 ORT の両初期化経路は共通の警告 logger を登録し、環境作成後のレベルを Warning にする。
 callback は文字列を組み立てる前にレベルを除外し、既存の非同期ログへ送るだけで ORT 呼び直し・flush をしない。
 ワーカーでは `trt-worker.log` に残し、本体へ転送しない。今回追加分のコンパイル・テスト・ログ量と実機メモリの実測は未実施。

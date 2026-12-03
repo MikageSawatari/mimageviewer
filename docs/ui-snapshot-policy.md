@@ -69,6 +69,13 @@ App・実ファイル・worker は使わない。設計担当が生成・目視�
 App・実ファイル・worker は使わず、代表画像はメモリ内の単色テクスチャ。
 PNG の生成・目視・通常比較は未実施で、ClaudeCode が行う。`integration` の `ui_snapshot::` モジュールは既存の gpu group 対象。
 
+§1.952 の保持数設定は GPU メモリのページに追加した。ページ自体の既存 PNG は無い。
+新しい検索項目が「GPU」に一致するため、既存 `preferences_search_results.png` が更新対象。
+PNG は実装担当では生成・更新していない。設計担当の共有 runner で生成・目視・通常比較を行う。
+本体の環境設定 renderer と OK handler を使う
+`ui_dialogs::preferences::tests::ai_upscale_resident_limit_preferences_edit_cancel_and_ok_update_runtime`
+で、下書き・キャンセル・確定と runtime の atomic まで検査する。テスト実行は未実施。
+
 # UI スナップショットテスト運用方針
 
 §1.956 段階1は lib の `ui_dialogs::metadata_cleanup::watched_tests::gpu_tests::metadata_cleanup_missing_folder_snapshots`

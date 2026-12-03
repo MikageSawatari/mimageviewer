@@ -5548,6 +5548,12 @@ pub struct Settings {
         default = "default_gpu_memory_percent"
     )]
     pub gpu_memory_percent: u32,
+    /// Ordinary upscale sessions kept after requests finish (1..=5).
+    #[serde(
+        default = "default_ai_upscale_resident_limit",
+        deserialize_with = "deserialize_ai_upscale_resident_limit"
+    )]
+    pub ai_upscale_resident_limit: u32,
     /// 段階 E: アイドル時にキャッシュから復元されたサムネイルを
     /// 元画像から再デコードして高画質化する。
     ///
@@ -8285,6 +8291,18 @@ fn default_thumb_prev_pages() -> u32 {
 fn default_thumb_next_pages() -> u32 {
     4
 }
+pub const AI_UPSCALE_RESIDENT_LIMIT_DEFAULT: u32 = 3;
+
+fn default_ai_upscale_resident_limit() -> u32 {
+    AI_UPSCALE_RESIDENT_LIMIT_DEFAULT
+}
+
+fn deserialize_ai_upscale_resident_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    Ok(<i64 as serde::Deserialize>::deserialize(deserializer)?.clamp(1, 5) as u32)
+}
+
 fn default_gpu_memory_percent() -> u32 {
     50
 }
@@ -8725,6 +8743,7 @@ impl Default for Settings {
             thumb_prev_pages: default_thumb_prev_pages(),
             thumb_next_pages: default_thumb_next_pages(),
             gpu_memory_percent: default_gpu_memory_percent(),
+            ai_upscale_resident_limit: default_ai_upscale_resident_limit(),
             thumb_idle_upgrade: true,
             thumb_name_font_scale_percent: default_thumb_name_font_scale_percent(),
             thumb_name_max_lines: default_thumb_name_max_lines(),
@@ -11183,6 +11202,7 @@ impl Settings {
     /// 読み込んだ設定値を安全範囲に補正する (JSON 手編集で範囲外の値が入った場合の防衛)。
     /// お気に入りの UUID マイグレーションもここで行う。
     pub(super) fn sanitize(&mut self) {
+        self.ai_upscale_resident_limit = self.ai_upscale_resident_limit.clamp(1, 5);
         self.auto_tag_threshold_general =
             normalize_auto_tag_threshold(self.auto_tag_threshold_general);
         self.auto_tag_threshold_character =
@@ -17107,6 +17127,35 @@ mod tests {
         assert!(!s.first_setup_completed);
         assert_eq!(s.ai_feature_mode, AiFeatureMode::Light);
         assert_eq!(s.text_contrast, TextContrast::Standard);
+    }
+
+    #[test]
+    fn ai_upscale_resident_limit_defaults_clamps_on_load_and_roundtrips() {
+        assert_eq!(Settings::default().ai_upscale_resident_limit, 3);
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .ai_upscale_resident_limit,
+            3
+        );
+        for (raw, expected) in [(-1, 1), (0, 1), (1, 1), (3, 3), (5, 5), (6, 5)] {
+            let loaded: Settings =
+                serde_json::from_value(serde_json::json!({"ai_upscale_resident_limit": raw}))
+                    .unwrap();
+            assert_eq!(loaded.ai_upscale_resident_limit, expected);
+            let encoded = serde_json::to_value(&loaded).unwrap();
+            assert_eq!(encoded["ai_upscale_resident_limit"], expected);
+            let copy: Settings = serde_json::from_value(encoded).unwrap();
+            assert_eq!(copy.ai_upscale_resident_limit, expected);
+        }
+        for (value, expected) in [(0, 1), (6, 5), (u32::MAX, 5)] {
+            let mut settings = Settings {
+                ai_upscale_resident_limit: value,
+                ..Settings::default()
+            };
+            settings.sanitize();
+            assert_eq!(settings.ai_upscale_resident_limit, expected);
+        }
     }
 
     #[test]

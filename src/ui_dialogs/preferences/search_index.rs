@@ -753,6 +753,21 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["GPU メモリ", "VRAM", "容量", "無制限"]
     ),
     entry!(
+        "gpu-memory/ai-upscale-resident-limit",
+        GpuMemory,
+        "AI の拡大モデルを読み込んだままにする数:",
+        [
+            "AI",
+            "アップスケール",
+            "モデル",
+            "GPU メモリ",
+            "読み込み直し",
+            "保持",
+            "上限",
+            "すべて残す"
+        ]
+    ),
+    entry!(
         "ai-backend/backend",
         AiBackend,
         "バックエンド:",
@@ -1948,6 +1963,18 @@ pub(super) fn search_preferences(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn upscale_resident_limit_search_uses_gpu_memory_anchor() {
+        for query in ["AI", "GPU", "読み込み直し"] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::GpuMemory
+                        && entry.anchor == "gpu-memory/ai-upscale-resident-limit")
+            );
+        }
+    }
 
     #[test]
     fn settings_window_hints_match_window_titles_and_main_items_only() {

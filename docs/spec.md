@@ -2970,6 +2970,7 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `thumb_prev_pages` | u32 | 2 | サムネイル先読み（前方ページ数） |
 | `thumb_next_pages` | u32 | 4 | サムネイル先読み（後方ページ数） |
 | `thumb_vram_cap_percent` | u32 | 50 | mImageViewer 全体の GPU メモリ上限（VRAM の %）。Rust 側では `gpu_memory_percent` として扱うが、既存 settings.db 互換のため永続キー名は維持する。0 で無制限 |
+| `ai_upscale_resident_limit` | u32 | 3 | GPU メモリのページで変更する従来の拡大モデルの保持数。1〜5、読み込み時に範囲へ収める。5 は全種類保持。確定時は atomic の更新だけで、次の読み込み・要求終了から新しい上限を使う。白黒漫画の2個とタグ付けのジョブ終了時解放は別扱い |
 | `thumb_idle_upgrade` | bool | true | アイドル時にキャッシュ由来サムネイルを高画質化 |
 | `prefetch_back` | usize | 4 | フルスクリーン先読み（前方枚数） |
 | `prefetch_forward` | usize | 12 | フルスクリーン先読み（後方枚数） |
