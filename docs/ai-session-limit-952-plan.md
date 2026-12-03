@@ -254,3 +254,4 @@
 - `refresh_subject_matte_path` の unload を削除した。パスと表示用キャッシュだけを更新し、実行中の要求に触れない。マニュアル `local-adjustment.html` の被写体の説明に毎回の読み込み時間と終了時の解放を1文で追記した。
 - `ai::runtime::transient_session_tests` は ORT・実 GPU を使わない偽セッションで、成功・失敗・取消の破棄、次要求の再作成、2要求の直列化、A実行中のB取消とC作成 (B作成0・同時生存1・A破棄がC作成より先)、共有入口の拒否、共有 mutex との独立性、被写体が共有キャッシュに入らないことを検査する。実際の共有 mutex を保持したまま一回の作成・推論・破棄が完了することで、他モデルの行を読み書きしないことを検査する。headless App fixture で共有・専用の両 mutex を別workerが保持中でもパス更新が待たずに終わることも検査する。実行は共有 runner へ引き継ぐ。
 - **§1.951 取り込み時の注意**: 別ブランチの `bench_ai --footprint` の `subject_matte` は先に `acquire_model` で共有キャッシュへ入れるため、この拒否により動かなくなる。統括が取り込む際に、`run_transient_session` による「作る → 推論 → 捨てる」の一回の計測へ移す必要がある。今回はそのブランチの計測コードを変更していない。
+- 独立実装レビュー P2 対応 (基準 `8a2f2caa9`): LoadModel 失敗時に親の `resident_limit` を None にし、元の上限へ戻して別のキャッシュ済みモデルを使う場合も再送するよう修正。回帰テスト `resident_limit_failure_then_revert_resends_for_another_cached_model` を追加 (修正後のコンパイル・テストは未実行)。

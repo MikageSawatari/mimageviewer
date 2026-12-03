@@ -470,9 +470,15 @@ impl LoadedWorkerModels {
         load: impl FnOnce() -> Result<u64, E>,
     ) -> Result<Option<u64>, E> {
         let policy_matches = self.resident_limit == Some(resident_limit);
-        let result = self
-            .sources
-            .load_if_needed(source, || policy_matches, load)?;
+        let result = match self.sources.load_if_needed(source, || policy_matches, load) {
+            Ok(result) => result,
+            Err(error) => {
+                // The worker applies the limit before attempting model load.
+                // On failure its current policy is no longer acknowledged here.
+                self.resident_limit = None;
+                return Err(error);
+            }
+        };
         self.resident_limit = Some(resident_limit);
         Ok(result)
     }
@@ -991,6 +997,57 @@ mod tests {
         assert_eq!(
             loaded.load_if_needed(&a, 2, || Ok::<_, ()>(11)),
             Ok(Some(11))
+        );
+    }
+
+    #[test]
+    fn resident_limit_failure_then_revert_resends_for_another_cached_model() {
+        let a = TrtModelSource::Builtin(super::super::ModelKind::UpscaleRealEsrganX4Plus);
+        let b = TrtModelSource::Builtin(super::super::ModelKind::UpscaleRealCugan4x);
+        let mut loaded = LoadedWorkerModels::default();
+        let mut child_limit = 0;
+        let mut commands = Vec::new();
+        for source in [&a, &b] {
+            assert_eq!(
+                loaded.load_if_needed(source, 1, || {
+                    child_limit = 1;
+                    commands.push((source.kind(), 1));
+                    Ok::<_, &str>(7)
+                }),
+                Ok(Some(7))
+            );
+        }
+        assert_eq!(
+            loaded.load_if_needed(&b, 5, || {
+                child_limit = 5; // Applied even though this LoadModel fails.
+                commands.push((b.kind(), 5));
+                Err("model load failed")
+            }),
+            Err("model load failed")
+        );
+        assert_eq!(child_limit, 5);
+        assert_eq!(loaded.resident_limit, None);
+        // A is still in the parent's source cache. Reverting the setting must
+        // resend the policy instead of trusting the previous successful limit.
+        assert_eq!(
+            loaded.load_if_needed(&a, 1, || {
+                child_limit = 1;
+                commands.push((a.kind(), 1));
+                Ok::<_, &str>(11)
+            }),
+            Ok(Some(11))
+        );
+        assert_eq!(child_limit, 1);
+        assert_eq!(loaded.resident_limit, Some(1));
+        assert_eq!(
+            commands,
+            [(a.kind(), 1), (b.kind(), 1), (b.kind(), 5), (a.kind(), 1)]
+        );
+        assert_eq!(
+            loaded.load_if_needed(&a, 1, || -> Result<u64, &str> {
+                panic!("acknowledged policy and source must hit again")
+            }),
+            Ok(None)
         );
     }
 
