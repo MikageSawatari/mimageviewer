@@ -31,6 +31,22 @@ pub(super) fn spread(app: &mut App, viewer: &mut RootDepthViewer) {
     register_page(app, viewer, 1);
 }
 
+fn install_folder_pages(app: &mut App, folder: &std::path::Path, count: usize) {
+    app.current_folder = Some(folder.to_path_buf());
+    app.top_level_grid_view
+        .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
+    let items = (0..count)
+        .map(|page| GridItem::Image(folder.join(format!("{page}.png"))))
+        .collect();
+    // Match production's lightweight item-replacement boundary (e.g. ZIP level
+    // adoption): install/bump the identity first, then retire all old idx owners
+    // and pending work together, before seeding the replacement page materials.
+    app.install_new_items(items, vec![None; count]);
+    app.invalidate_idx_state_and_queues();
+    app.rebuild_visible_indices();
+    app.details_order = (0..count).collect();
+}
+
 #[test]
 fn plane_spread_anchor_uses_current_screen_order_and_retires_the_previous_unit() {
     let _keys = crate::key_input::lock_test_input();
@@ -323,16 +339,7 @@ fn plane_spread_final_cover_supplement_is_retained_by_capture_copy_and_export() 
     let mut app = crate::app::setup_app_for_test();
     let mut viewer = viewer(&mut app);
     let folder = app.tmp.path().join("plane-final-cover");
-    app.clear_all_final_pipeline_caches(crate::app::FinalPipelineInvalidation::ItemsChanged);
-    app.current_folder = Some(folder.clone());
-    app.top_level_grid_view
-        .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
-    app.items = (0..4)
-        .map(|page| GridItem::Image(folder.join(format!("{page}.png"))))
-        .collect();
-    app.items_generation += 1;
-    app.rebuild_visible_indices();
-    app.details_order = vec![0, 1, 2, 3];
+    install_folder_pages(&mut app, &folder, 4);
     for page in 0..4 {
         crate::app::source_texture_test_support::seed(&mut app, &viewer.ctx, page);
         register_page(&mut app, &viewer, page);
@@ -715,18 +722,7 @@ fn plane_white_companion_actual_paint_keeps_single_identity_cover_and_free_rotat
     let mut app = crate::app::setup_app_for_test();
     let mut viewer = viewer(&mut app);
     let folder = app.tmp.path().join("plane-white-companion");
-    app.clear_all_final_pipeline_caches(crate::app::FinalPipelineInvalidation::ItemsChanged);
-    app.current_folder = Some(folder.clone());
-    app.top_level_grid_view
-        .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
-    app.items = (0..3)
-        .map(|page| GridItem::Image(folder.join(format!("{page}.png"))))
-        .collect();
-    app.items_generation += 1;
-    app.rebuild_visible_indices();
-    app.details_order = vec![0, 1, 2];
-    app.image_metas = vec![None; 3];
-    app.thumbnails = vec![ThumbnailState::Pending; 3];
+    install_folder_pages(&mut app, &folder, 3);
     for page in 0..3 {
         crate::app::source_texture_test_support::seed(&mut app, &viewer.ctx, page);
         register_page(&mut app, &viewer, page);

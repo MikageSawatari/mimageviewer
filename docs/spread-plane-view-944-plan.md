@@ -624,16 +624,16 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 36, 88, 149, 159, 187, 202, 221, 240, 254, 275, 308, 324, 330, 367, 371, 381, 383, 392, 400, 414, 426, 430, 442, 454, 477, 482, 494, 510, 515 | T |
 | `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 301 | T |
 | `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 6 | T |
-| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 66 | T |
-| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 52, 101, 144, 162, 176, 246, 253, 295, 652, 661, 669, 704, 757 | T |
-| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 479, 523 | T |
-| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 41, 63, 69, 99, 175, 344, 370, 739 | T |
-| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 309, 384, 454, 473, 498, 773 | T |
-| `PlaneCoverInput` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 455, 498, 774 | T |
-| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 145, 180, 246, 258, 268, 298, 652, 661, 669, 704, 761 | T |
-| `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 163 | T |
-| `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 145, 163 | T |
-| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 192, 272, 352, 656, 673, 707 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 82 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 68, 117, 160, 178, 192, 262, 269, 311, 659, 668, 676, 711, 753 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 486, 530 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 57, 79, 85, 115, 191, 351, 377, 735 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 325, 391, 461, 480, 505, 769 | T |
+| `PlaneCoverInput` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 462, 505, 770 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 161, 196, 262, 274, 284, 314, 659, 668, 676, 711, 757 | T |
+| `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 179 | T |
+| `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 161, 179 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 208, 288, 359, 663, 680, 714 | T |
 | `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 130, 147, 165, 234, 267, 294, 334, 337, 433, 495, 542, 570, 608, 619, 657, 735, 755, 917 | T |
 | `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 54, 60, 66, 791, 867 | T |
 | `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 82, 135, 218, 270, 315, 431, 528, 566, 614, 652, 825, 835, 892 | T |
@@ -685,7 +685,7 @@ Search-hit lines: 706; grouped rows: 114 (including direct group-0 binds).
 | 3 | `plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output` | 実装 (数値評価) | 見開きの等立体角のcamera評価も、既存の傾け経路と同じ半角恒等式へ変更。asin→sin/cosの独立した近似を介さず、source/paintの有効性判定へ渡すqを安定して計算する。CPU参照も同じ評価条件の共有helperへ揃える。単ページ・白紙のexact-identity経路と既存の傾け経路は維持。背景/左右の画素のassert・許容値は変えず、失敗時のlens/strength/p/qを追加する。GPUの失敗画素の位置の特定と修正効果は下記のとおり再runner待ち |
 | 4 | `plane_spread_captured_holdover_and_missing_companion_clear_output_for_whole_unit_2d` | 試験 | holdoverの直接passがtime=Noneでeguiのpredicted_dt(f32)を加え、その後の直接paint helperが未加算のApp counter由来のf64時刻に戻っていた。holdoverとhelperの両方をRootDepthViewerと同じcounter加算→counter/60の時計へ統一。holdover/片側欠落でlast_drawn=None・出力不可・全体2Dの検査は維持 |
 | 5 | `plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cover_input` | 試験 | `Context::set_pixels_per_point(1.25)` はモニターDPI変更ではなくUI zoomの予約。vendor eguiのbegin_passが次passのscreen_rectを旧viewport×旧新zoom比へ置き換えるため、参照だけが1200×760、handlerは旧1093×614の縮尺という異なるcanvasになっていた。RawInputのROOT viewportのnative_pixels_per_point=1.25を渡すfixtureへ修正し、ui.max_rect・実handler canvas・pppの完全一致を追加。凍結したrotation/trim/layout基準/material/Q構成も検査し、layoutと現在rotation/trimを書き換えてから遅延適用する検査は維持。設計§4.3・§7では同じ現在passのcanvasから作った値が正しく、製品側の凍結処理の変更は不要 |
-| 6 | `plane_spread_final_cover_supplement_is_retained_by_capture_copy_and_export` | 試験 | viewerの作成時にidx0のfinal素材を作った後、fixtureがitemsとitems_generationを直接差し替えて旧final cacheを残した。添えた表紙のidx参照の誤りではない。items置換前に既存のclear_all_final_pipeline_caches(ItemsChanged)で旧素材を退役。同じitems置換を行う白紙fixtureも修正。debug assertと表紙の役割・snapshot・capture/export・identity終了の検査は維持 |
+| 6 | `plane_spread_final_cover_supplement_is_retained_by_capture_copy_and_export` | 試験 | viewerの作成後、fixtureがitemsとitems_generationを直接差し替えて旧idxの素材を残した。前回のfinal pipelineだけの退役は不十分で、a95704729の共有runnerでは799/800成功・この試験がedit_resultの旧identityで失敗したとの報告を受けた。cacheを個別に消す処置を外し、本番の軽量items置換と同じinstall_new_items→invalidate_idx_state_and_queuesをfixtureの共通入口にした。items/metadata/thumbnailsと世代の採用後、旧idxのcache・キュー・pendingをまとめて退役してから新素材をseedする。白紙fixtureも同じ入口へ揃える。debug assertと表紙の役割・snapshot・capture/export・identity終了の検査は維持。製品コードは変更しない |
 | 7 | `plane_spread_pdf_pending_pair_uses_matching_geometry_or_whole_unit_2d_and_refreshes_record` | 試験 | 既定の1093×614のviewerでは新しい819px rasterが表示需要の90%を満たしており、追加要求が無いのが正常。不足する1600×1200のviewerを用意し、実targetに対して819pxが90%未満とassertした上で、現在rasterの寸法から決まる正確な(page=1,target)の要求を検査する。Pageの前素材の再利用・Originalの全体2D・次の採用時の記録更新という既存の目的も維持 |
 
 **3の証拠の範囲**: shaderの`page_point`、CPUの`texture_point`/`spread_reference::sample_point`の
@@ -696,6 +696,22 @@ paint・crop・coverage/material・半開区間の条件は同じ意味で、報
 受領ログには失敗座標がないため、この座標とasin/cos近似の対応づけは**source/数値からの推定**であり、
 GPUでその位置を再観測した結果ではない。修正後の厳密な背景/ページ判定は同じGPU試験で再確認する。
 半角式は実数上は既存式と同一であり、判定の許容帯や境界の移動は加えていない。
+
+**6の再修正で確認した本番の境界**:
+通常フォルダの採用は`start_loading_items`→`start_loading_items_inner`→`install_loading_items_inner`
+(`src/app.rs:46195`、`46543`、`46615`)へ進み、`install_new_items_inner`でitemsを採用する
+(`47057`)。その同じ採用処理内で`edit_result_cache.clear()`と
+`clear_all_final_pipeline_caches(ItemsChanged)`を行い(`47328`〜`47344`)、ローカル補正/inpaintのpendingもcancelする。
+したがって、この通常フォルダ採用の完了後もedit_resultが残るという根拠はなく、今回の残留はその境界を通さないfixtureによるもの。
+
+軽量のitems置換を行う本番の`install_zip_current_level`も、`install_new_items`に続けて
+`invalidate_idx_state_and_queues`を呼ぶ(`src/app.rs:43578`、`43581`)。
+`install_new_items_inner`はitems/metadata/thumbnailsと世代をまとめて更新し、世代更新はFS cache/pending/backlogのownerにも反映する
+(`48338`、`48200`〜`48260`)。共通idx無効化入口(`50499`)は、旧idxの要求/キュー、回転・寸法・補正・AI・
+edit_result・final pipeline・FS表示cache等を退役し(`50545`〜`50568`を含む)、FS/AI/inpaint等のpendingをcancelする。
+fixtureの`install_folder_pages`はこの本番で使われる2つの入口を同じ順で呼ぶ。個別cacheの列挙や世代の手動加算をfixtureに持たず、
+metadata/thumbnailsの手動再構築も採用入口へ任せる。変更は表紙/白紙の2fixtureとこの記録だけで、
+detachedの述語・共有cacheの所有・製品の無効化処理は変更しない。今回の再修正もcargoのビルド・テストは未実施。
 
 **実装の同型経路の確認**: 3は画面callbackとworker出力が同じPLANE_SHADERを使うこと、
 `stable_equisolid`の条件が実際の見開きまたは従来の非恒等tiltだけであることを確認。
