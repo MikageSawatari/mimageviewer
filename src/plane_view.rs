@@ -731,6 +731,8 @@ pub(crate) struct PlaneViewAnchor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaneUnitIdentity {
+    /// Permission is pending/hidden, or its projection has no navigation page to draw.
+    Unavailable,
     Single {
         item: crate::item_identity::ItemId,
         slice: crate::page_split::PageSlice,

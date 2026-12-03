@@ -260,20 +260,30 @@ impl App {
         used || ctx.data(|data| data.get_temp::<u64>(key)) == Some(frame)
     }
     pub(crate) fn plane_view_anchor(&mut self, idx: usize) -> PlaneViewAnchor {
-        let pages = self
-            .spread_display_composition_for_anchor(idx)
-            .pages_in_screen_order(self.spread_mode);
-        let unit = if let [left, right] = pages.as_slice() {
-            PlaneUnitIdentity::Spread([*left, *right].map(|page| PlaneSpreadSlotIdentity {
-                idx: page.idx,
-                item: self.item_id(page.idx),
-                role: page.role,
-            }))
-        } else {
-            PlaneUnitIdentity::Single {
-                item: self.item_id(idx),
-                slice: self.fullscreen_page_slice,
+        let composition = self.current_permitted_paged_composition(idx);
+        self.plane_view_anchor_for_composition(idx, composition.as_ref())
+    }
+    pub(crate) fn plane_view_anchor_for_composition(
+        &self,
+        idx: usize,
+        composition: Option<&crate::ui_fullscreen::SpreadDisplayComposition>,
+    ) -> PlaneViewAnchor {
+        let pages = composition
+            .map(|composition| composition.pages_in_screen_order(self.spread_mode))
+            .unwrap_or_default();
+        let unit = match pages.as_slice() {
+            [left, right] => {
+                PlaneUnitIdentity::Spread([*left, *right].map(|page| PlaneSpreadSlotIdentity {
+                    idx: page.idx,
+                    item: self.item_id(page.idx),
+                    role: page.role,
+                }))
             }
+            [page] => PlaneUnitIdentity::Single {
+                item: self.item_id(page.idx),
+                slice: self.fullscreen_page_slice,
+            },
+            _ => PlaneUnitIdentity::Unavailable,
         };
         PlaneViewAnchor {
             fs_idx: idx,
@@ -281,13 +291,24 @@ impl App {
             unit,
         }
     }
+    pub(crate) fn plane_single_page_is_current(&mut self, page_idx: usize) -> bool {
+        self.fullscreen_idx
+            .and_then(|idx| self.current_permitted_paged_composition(idx))
+            .is_some_and(|composition| {
+                matches!(composition.pages_in_screen_order(self.spread_mode).as_slice(),
+                    [page] if page.idx == page_idx)
+            })
+    }
     fn plane_tilt_record_matches(&self, anchor: PlaneViewAnchor) -> bool {
-        !matches!(anchor.unit, PlaneUnitIdentity::Spread(_))
-            || self
+        match anchor.unit {
+            PlaneUnitIdentity::Unavailable => false,
+            PlaneUnitIdentity::Single { .. } => true,
+            PlaneUnitIdentity::Spread(_) => self
                 .fullscreen_page_layout
                 .plane_cover
                 .as_ref()
-                .is_some_and(|record| matches!(record.as_ref(), crate::displayed_image_transform::PlaneCoverRecord::Spread(spread) if spread.anchor == anchor))
+                .is_some_and(|record| matches!(record.as_ref(), crate::displayed_image_transform::PlaneCoverRecord::Spread(spread) if spread.anchor == anchor)),
+        }
     }
     pub(crate) fn plane_view_pose(&self) -> Option<PlaneViewPose> {
         match &self.fs_exclusive_view {
@@ -303,13 +324,14 @@ impl App {
         if self.fullscreen_idx != Some(idx) {
             return Err(NotImage);
         }
-        let anchor = self.plane_view_anchor(idx);
-        let pages = match anchor.unit {
-            PlaneUnitIdentity::Single { .. } => vec![idx],
-            PlaneUnitIdentity::Spread(slots) => slots.map(|slot| slot.idx).to_vec(),
-        };
+        let composition = self
+            .current_permitted_paged_composition(idx)
+            .ok_or(NotImage)?;
+        let projected_idx = composition.navigation_anchor_idx();
+        let pages = composition.pages_in_screen_order(self.spread_mode);
         let spread = pages.len() == 2;
         for page in pages {
+            let page = page.idx;
             if !self.items.get(page).is_some_and(GridItem::has_page_data)
                 || matches!(
                     self.items.get(page),
@@ -356,7 +378,7 @@ impl App {
             if self.page_turn_barrier_active() || self.page_turn_completion_active() {
                 return Err(PageTurn);
             }
-            if self.fs_exclusive_view.is_depth() || self.is_panorama_mode_active(idx) {
+            if self.fs_exclusive_view.is_depth() || self.is_panorama_mode_active(projected_idx) {
                 return Err(OtherProjection);
             }
             Ok(())

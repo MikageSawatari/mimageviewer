@@ -55,7 +55,11 @@ PlaneView は拡大方式の resampler を通らず、最終の補正・AI・元
 見開きは歪める前の画面座標 `q` に2スロットを置く。`resolve_spread_page_transforms` を通常/capturedの2D、魚眼、覆う計算で共有し、
 ページ間隔は `q` の平面で通常表示と同じ一定幅に保つ。配置の基準・素材・現在passの表示条件・Normal/Zの配置を値で分け、
 contain後の内側辺の幾何的な位置合わせは両経路、物理画素への丸めは `Texels` だけで行う。
-表示単位は `PlaneUnitIdentity::Single / Spread` として現在の構成から作り、左右のidx・item・役割を照合する。
+表示単位は `PlaneUnitIdentity::Single / Spread` として現在の許可済みの構成から作り、左右のidx・item・役割を照合する。
+`current_permitted_paged_composition` / `project_permitted_paged_composition` をanchor・入口・記録・cover input・描画で共有する。
+Checking/Hidden、またはNavigationが残らない投影は `Unavailable` として入場せず、前の魚眼を退役する。
+照会は需要のretain/poll/bindをせず、現在のcontext/items世代と一致するreceipt (未bindingのforkの写しを含む) だけを読む。
+需要の取得・保持とmode transitionは従来の描画ownerが行う。片側HiddenのSingleは実際に描くitemを照合し、navigationのidx所有者と分ける。
 描画の公開時の `PlaneCoverRecord::Spread` は素材側だけを記録し、回転・trim・fit・canvas・DPIは予測前の現在passから組み立て直す。
 
 見開きの `Q` は支持範囲の縦の共通範囲を使い、両素材が内側方向のsource外端まで届く場合にだけ背を含む `Joined` とする。
@@ -111,7 +115,9 @@ strengthだけを1ノッチ1/4ずつ下げ、0かつ傾き恒等かつ傾け所�
 魚眼の結果を `v₁` とし、canvasの半対角 `ρ_d` と対角画角50°から焦点距離 `f_p = ρ_d / tan(25°)` を求める。
 `d = (v₁.x, v₁.y, f_p)`、`P₀ = (0, 0, f_p)`、`n = Rot·ẑ` とし、
 `t = (n·P₀)/(n·d)`、`L = (Rotᵀ·(t·d − P₀)).xy`、`q = c + L` を既存の2D/source写像へ渡す。
-傾き恒等では従来の魚眼と同じ演算順を保ち、魚眼の係数0では純粋な遠近になる。
+傾き恒等の単ページ (白紙付きを含む) では従来の魚眼と同じ演算順を保ち、魚眼の係数0では純粋な遠近になる。
+等立体角の見開きと非恒等の傾けは半角式で評価し、傾き恒等の単ページは従来のasin→sin/cosを維持する。
+実数上は同じ写像でもf32では表示の種類間で境界の1画素の所属が分かれ得る契約とし、各式の有効領域に許容帯は足さない。
 負の `den = n·d` は裏側の有効な交点を含むため潰さない。平行判定と `t ≤ 0` は無効にし、
 除算前の有限な代用値と微分後のマスクで扱う。真横の姿勢ではcanvas全体が下地となり、裏側は反転した絵を描く。
 

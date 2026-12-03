@@ -770,3 +770,313 @@ fn plane_white_companion_actual_paint_keeps_single_identity_cover_and_free_rotat
         Some(PlaneCoverInput::Single(_))
     ));
 }
+
+fn extracted_permission_spread(
+    app: &mut App,
+    viewer: &mut RootDepthViewer,
+    probe: &crate::app::PdfRerenderRequestProbe,
+) -> (
+    tempfile::TempDir,
+    crate::book_composition::BookCompositionProcessOwner,
+    Vec<crate::book_composition::PresentationOccurrence>,
+) {
+    let data = tempfile::tempdir().unwrap();
+    let items = (0..2)
+        .map(|page| GridItem::PdfPage {
+            pdf_path: data.path().join("permission-source.pdf"),
+            page_num: page as u32,
+            content_type: Some(PdfPageContentType::Vector),
+        })
+        .collect();
+    // Replace the ready viewer's old image identities through the same boundary
+    // as production, before installing any PDF raster or final material.
+    app.install_new_items(items, vec![None; 2]);
+    app.invalidate_idx_state_and_queues();
+    app.rebuild_visible_indices();
+    app.details_order = (0..2).collect();
+    for page in 0..2 {
+        install_pdf_page(app, viewer, probe, page, [317, 409]);
+        register_page(app, viewer, page);
+    }
+    app.projection_recipe = crate::app::book_materialization::ProjectionRecipe::ExtractedResult(
+        crate::app::book_materialization::ExtractedSurface::Rating,
+    );
+    app.settings.default_reading_direction = crate::settings::ReadingDirection::Ltr;
+    app.begin_extracted_result_view();
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    app.reading_flow = crate::settings::ReadingFlow::Paged;
+    app.fullscreen_idx = Some(0);
+    app.viewer_navigation_caches.invalidate();
+    let (service, owner) =
+        crate::book_composition::BookCompositionService::spawn_at(data.path().to_path_buf(), None)
+            .unwrap();
+    app.install_book_composition_runtime(service);
+    let demand = app
+        .spread_display_composition_for_anchor(0)
+        .presentation_demand(app.spread_mode, app.fullscreen_page_slice);
+    assert_eq!(
+        demand
+            .iter()
+            .map(|occurrence| occurrence.item_index)
+            .collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    app.install_allowed_presentation_for_test(&demand);
+    (data, owner, demand)
+}
+
+fn permission_demand_snapshot(app: &App) -> Vec<crate::book_composition::PresentationOccurrence> {
+    let mut demand = app.book_presentation_demand_snapshot();
+    demand.sort_by_key(|occurrence| format!("{occurrence:?}"));
+    demand
+}
+
+#[test]
+fn plane_permission_projected_single_uses_visible_item_for_anchor_entry_and_actual_paint() {
+    let _keys = crate::key_input::lock_test_input();
+    for hidden in [0, 1] {
+        let mut app = crate::app::setup_app_for_test();
+        let mut viewer = viewer(&mut app);
+        let probe = crate::app::PdfRerenderRequestProbe::start();
+        let (_data, owner, demand) = extracted_permission_spread(&mut app, &mut viewer, &probe);
+        app.install_hidden_presentation_for_test(&demand[hidden..hidden + 1]);
+        let before = permission_demand_snapshot(&app);
+        let visible = 1 - hidden;
+        let projected = app
+            .current_permitted_paged_composition(0)
+            .expect("one permitted page");
+        assert_eq!(
+            projected
+                .pages_in_screen_order(app.spread_mode)
+                .iter()
+                .map(|page| page.idx)
+                .collect::<Vec<_>>(),
+            vec![visible]
+        );
+        let anchor = app.plane_view_anchor(0);
+        assert_eq!(
+            anchor.fs_idx, 0,
+            "navigation ownership stays on the accepted raw anchor"
+        );
+        assert!(matches!(anchor.unit, PlaneUnitIdentity::Single { item, .. }
+            if item == app.item_id(visible)));
+        assert_eq!(app.plane_view_entry_allowed(0), Ok(()));
+        assert_eq!(
+            permission_demand_snapshot(&app),
+            before,
+            "anchor and entry queries must not retain, poll or prune permission demand"
+        );
+        enter(&mut app, &mut viewer);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(
+            app.fullscreen_page_layout.kind(),
+            FullscreenPageLayoutKind::Single
+        );
+        let pages = app
+            .fullscreen_page_layout
+            .displayed_pages()
+            .collect::<Vec<_>>();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].transform.page_idx, visible);
+        let request = app
+            .plane_frame_request(crate::plane_view_wgpu::PlaneOutputChoice::Canvas)
+            .unwrap();
+        assert_eq!(request.snapshot.anchor, anchor);
+        assert!(request.snapshot.second_material.is_none());
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn plane_permission_single_spread_mask_changes_retire_the_old_projection() {
+    let _keys = crate::key_input::lock_test_input();
+    let mut app = crate::app::setup_app_for_test();
+    let mut viewer = viewer(&mut app);
+    let probe = crate::app::PdfRerenderRequestProbe::start();
+    let (_data, owner, demand) = extracted_permission_spread(&mut app, &mut viewer, &probe);
+    for hide_companion in [true, false] {
+        let anchor = app.plane_view_anchor(0);
+        assert_eq!(
+            matches!(anchor.unit, PlaneUnitIdentity::Spread(_)),
+            hide_companion
+        );
+        app.set_fs_exclusive_view(
+            FsExclusiveView::PlaneView(PlaneViewState::new(PlaneViewPose {
+                anchor,
+                strength: 0.25,
+                lens_center: egui::Vec2::splat(0.5),
+            })),
+            "permission_mask_fixture",
+        );
+        if hide_companion {
+            app.install_hidden_presentation_for_test(&demand[1..]);
+        } else {
+            app.install_allowed_presentation_for_test(&demand);
+        }
+        assert_ne!(app.plane_view_anchor(0), anchor);
+        assert!(!app.plane_view_may_continue(0));
+        assert!(!app.fs_exclusive_view.is_plane_view());
+    }
+    owner.shutdown_and_join();
+}
+
+#[test]
+fn plane_permission_hidden_animated_companion_allows_visible_single_tilt() {
+    let _keys = crate::key_input::lock_test_input();
+    let mut app = crate::app::setup_app_for_test();
+    let mut viewer = viewer(&mut app);
+    let probe = crate::app::PdfRerenderRequestProbe::start();
+    let (_data, owner, demand) = extracted_permission_spread(&mut app, &mut viewer, &probe);
+    app.install_hidden_presentation_for_test(&demand[1..]);
+    let Some(FsCacheEntry::Static { animation, .. }) = app.fs_cache.get_mut(&1) else {
+        panic!("companion")
+    };
+    *animation = crate::fs_animation::StaticAnimationState::FirstFrameOnly(
+        crate::canonical_image_loader::CanonicalAnimatedFormat::Gif,
+    );
+    assert_eq!(app.plane_view_entry_allowed(0), Ok(()));
+    viewer.frame(&mut app, vec![]);
+    assert_eq!(
+        app.fullscreen_page_layout.kind(),
+        FullscreenPageLayoutKind::Single
+    );
+    super::tilt_input_tests::enter_tilt(&mut viewer, &mut app);
+    let pose = app.plane_view_pose().expect("visible page entered tilt");
+    assert!(
+        matches!(pose.anchor.unit, PlaneUnitIdentity::Single { item, .. } if item == app.item_id(0))
+    );
+    assert_eq!(pose.strength, 0.);
+    assert!(
+        matches!(&app.fs_exclusive_view, FsExclusiveView::PlaneView(state) if !state.tilt.is_identity())
+    );
+    owner.shutdown_and_join();
+}
+
+#[test]
+fn plane_permission_checking_and_hidden_produce_no_anchor_without_mutating_permission_demand() {
+    let _keys = crate::key_input::lock_test_input();
+    for checking in [true, false] {
+        let mut app = crate::app::setup_app_for_test();
+        let mut viewer = viewer(&mut app);
+        let probe = crate::app::PdfRerenderRequestProbe::start();
+        let (_data, owner, demand) = extracted_permission_spread(&mut app, &mut viewer, &probe);
+        let anchor = app.plane_view_anchor(0);
+        app.set_fs_exclusive_view(
+            FsExclusiveView::PlaneView(PlaneViewState::new(PlaneViewPose {
+                anchor,
+                strength: 0.25,
+                lens_center: egui::Vec2::splat(0.5),
+            })),
+            "permission_unavailable_fixture",
+        );
+        let requests = if checking {
+            app.install_checking_presentation_for_test(&demand)
+        } else {
+            app.install_hidden_presentation_for_test(&demand);
+            Vec::new()
+        };
+        let before = permission_demand_snapshot(&app);
+        let pending = app.pending_book_target_demand_for_test();
+        let correlations =
+            checking.then(|| app.checking_presentation_correlations_for_test(&demand));
+        for _ in 0..3 {
+            assert_eq!(
+                app.plane_view_anchor(0).unit,
+                PlaneUnitIdentity::Unavailable
+            );
+            assert!(app.current_permitted_paged_composition(0).is_none());
+            assert_eq!(
+                app.plane_view_entry_allowed(0),
+                Err(PlaneViewEntryBlock::NotImage)
+            );
+        }
+        assert_eq!(permission_demand_snapshot(&app), before);
+        assert_eq!(app.presentation_demand_count_for_test(), before.len());
+        assert_eq!(app.pending_book_target_demand_for_test(), pending);
+        if let Some(correlations) = correlations {
+            assert_eq!(
+                app.checking_presentation_correlations_for_test(&demand),
+                correlations,
+                "read-only anchor queries must not replace Checking requests or their identity"
+            );
+        }
+        assert!(!app.plane_view_may_continue(0));
+        assert!(!app.fs_exclusive_view.is_plane_view());
+        assert_eq!(permission_demand_snapshot(&app), before);
+        let presentation = app.resolve_book_fullscreen_presentation(0);
+        assert!(
+            !presentation.allowed,
+            "drawing must refuse the same unavailable unit"
+        );
+        assert!(presentation.checking_mode_surface.is_none());
+        drop(requests);
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn plane_permission_stale_generation_receipts_are_ignored_without_retaining_new_demand() {
+    use crate::book_composition::PresentationDecision;
+    let _keys = crate::key_input::lock_test_input();
+    // Ordinary images need no qualified receipt in the successor generation.
+    {
+        let mut app = crate::app::setup_app_for_test();
+        let mut viewer = viewer(&mut app);
+        spread(&mut app, &mut viewer);
+        let demand = app
+            .spread_display_composition_for_anchor(0)
+            .presentation_demand(app.spread_mode, app.fullscreen_page_slice);
+        app.install_hidden_presentation_for_test(&demand);
+        app.bump_items_generation();
+        for page in 0..2 {
+            app.record_page_dims_for_spread(page, (400, 600));
+        }
+        let before = permission_demand_snapshot(&app);
+        assert_eq!(
+            app.book_presentation_allowed(&demand),
+            PresentationDecision::Hidden
+        );
+        assert!(
+            matches!(app.plane_view_anchor(0).unit, PlaneUnitIdentity::Spread(_)),
+            "a previous generation's Hidden receipt cannot hide permission-free current images"
+        );
+        assert_eq!(app.plane_view_entry_allowed(0), Ok(()));
+        assert_eq!(permission_demand_snapshot(&app), before);
+        assert_eq!(
+            app.book_presentation_allowed(&demand),
+            PresentationDecision::Hidden,
+            "pre-draw queries leave old receipts for the draw owner's bind/retire boundary"
+        );
+    }
+    // Qualified document pages need fresh admission; an old Allowed receipt is insufficient.
+    {
+        let mut app = crate::app::setup_app_for_test();
+        let mut viewer = viewer(&mut app);
+        let probe = crate::app::PdfRerenderRequestProbe::start();
+        let (_data, owner, demand) = extracted_permission_spread(&mut app, &mut viewer, &probe);
+        app.bump_items_generation();
+        for page in 0..2 {
+            app.record_page_layout_dims_for_spread(page, (61313, 79188));
+            app.record_page_dims_for_spread(page, (317, 409));
+        }
+        let before = permission_demand_snapshot(&app);
+        let old_decision = PresentationDecision::Allowed(vec![true, true]);
+        assert_eq!(app.book_presentation_allowed(&demand), old_decision);
+        assert_eq!(
+            app.plane_view_anchor(0).unit,
+            PlaneUnitIdentity::Unavailable
+        );
+        assert_eq!(
+            app.plane_view_entry_allowed(0),
+            Err(PlaneViewEntryBlock::NotImage)
+        );
+        assert!(app.current_permitted_paged_composition(0).is_none());
+        assert_eq!(permission_demand_snapshot(&app), before);
+        assert_eq!(
+            app.book_presentation_allowed(&demand),
+            old_decision,
+            "the query must neither reuse old admission nor mutate it into a new request"
+        );
+        owner.shutdown_and_join();
+    }
+}

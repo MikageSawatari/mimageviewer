@@ -1731,3 +1731,275 @@ fn plane_spread_gpu_pair_snapshots_isolate_contexts_and_retain_three_generations
     assert!(weak.iter().all(|w| w.upgrade().is_none()));
     assert_eq!(resident_bytes(), baseline);
 }
+
+/// Independent, texture-free ownership reference for the two equisolid evaluations.
+/// It intentionally does not include or rewrite PLANE_SHADER. Only the uniform prefix
+/// and the mathematical camera/paint inverse are shared contracts.
+fn equisolid_boundary_reference_pipeline(
+    device: &wgpu::Device,
+    base: &PlanePipeline,
+    stable: bool,
+) -> Arc<PlanePipeline> {
+    let evaluation = if stable {
+        r#"
+    let squared=kr*kr;
+    let sine=kr*sqrt(max(1.-0.25*squared,0.));
+    let sigma=sine/max(r,1.e-6);
+    let cosine=1.-0.5*squared;
+"#
+    } else {
+        r#"
+    let theta=2.*asin(clamp(0.5*kr,0.,1.));
+    let sigma=sin(theta)/max(r,1.e-6);
+    let cosine=cos(theta);
+"#
+    };
+    let shader_source = format!(
+        r#"
+struct Vertex {{ @builtin(position) position:vec4<f32> }};
+@vertex fn vs_main(@builtin(vertex_index) i:u32)->Vertex {{
+    var points=array<vec2<f32>,3>(vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));
+    var result:Vertex; result.position=vec4(points[i],0.,1.); return result;
+}}
+struct Params {{
+    canvas:vec4<f32>, lens:vec4<f32>, camera:vec4<f32>, paint:vec4<f32>, frame:vec4<f32>,
+    crop:vec4<f32>, coverage:vec4<f32>, material:vec4<f32>, mapping:vec4<f32>,
+}};
+@group(1) @binding(0) var<uniform> params:Params;
+fn inside(p:vec2<f32>,lo:vec2<f32>,hi:vec2<f32>)->bool {{
+    return all(p>=lo) && all(p<=hi);
+}}
+@fragment fn fs_main(vertex:Vertex)->@location(0) vec4<f32> {{
+    let p=params.mapping.xy+vertex.position.xy*params.mapping.zw;
+    let center=params.canvas.xy+params.lens.xy*params.canvas.zw;
+    let radius=0.5*min(params.canvas.z,params.canvas.w);
+    let u=(p-center)/radius; let r=length(u); let k=params.camera.x; let kr=k*r;
+{evaluation}
+    let direction=vec3(sigma*u,cosine);
+    let t=1./max(direction.z,1.e-6);
+    let v=max(t,0.)*direction-vec3(0.,0.,1.);
+    let q=center+(radius/max(k,1.e-7))*v.xy;
+    // Keep the paint inverse's f32 operations: identity frame and full crop are
+    // asserted by the fixture, but rounding those operations away is not its contract.
+    let delta=q-params.frame.xy;
+    let local=vec2(params.frame.z*delta.x+params.frame.w*delta.y,
+        -params.frame.w*delta.x+params.frame.z*delta.y);
+    let in_uv=(params.frame.xy+local-params.paint.xy)/params.paint.zw;
+    let source=mix(params.crop.xy,params.crop.zw,in_uv);
+    let texture_uv=(source-params.material.xy)/params.material.zw;
+    let owned=kr<=2. && direction.z>1.e-6 && inside(in_uv,vec2(0.),vec2(1.))
+        && inside(source,params.coverage.xy,params.coverage.zw)
+        && inside(texture_uv,vec2(0.),vec2(1.));
+    // The real ramp's blue is uniformly 50; outside blue is 37. Compare ownership
+    // exactly, independently of texture filtering or CPU transcendental precision.
+    return vec4(0.,0.,select(37./255.,50./255.,owned),1.);
+}}
+"#
+    );
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("independent equisolid boundary reference"),
+        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("independent equisolid boundary reference"),
+        bind_group_layouts: &[Some(&base.material_layout), Some(&base.uniform_layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("independent equisolid boundary reference"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: base.format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    Arc::new(PlanePipeline {
+        format: base.format,
+        pipeline,
+        material_layout: base.material_layout.clone(),
+        uniform_layout: base.uniform_layout.clone(),
+    })
+}
+
+#[test]
+fn plane_equisolid_gpu_boundary_contract_preserves_single_white_and_spread_evaluations() {
+    use crate::plane_view::spread_reference::{PlaneSamplePoint, sample_point};
+    let gpu = OffscreenGpu::new();
+    let mut cache = PlaneRendererCache::default();
+    let page = material(&gpu, &mut cache, 9448, false);
+    let canvas = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(144., 96.));
+    let left = spread_page_transform(
+        Rect::from_min_size(egui::pos2(0., 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    let dummy = spread_page_transform(
+        Rect::from_min_size(egui::pos2(80., 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    let center = Vec2::splat(0.5);
+    let k = 0.209319979_f32;
+    let lens = PlaneLensKind::EquisolidAngle;
+    let tilt = PlaneTilt::default();
+    let mut single = request_for_transform(
+        &gpu,
+        &mut cache,
+        page.clone(),
+        &left,
+        canvas,
+        center,
+        lens,
+        1.,
+    );
+    let mut params = single.snapshot.params;
+    params.values[2][0] = k;
+    assert_eq!(params.values[3], [0., 24., 64., 48.]);
+    assert_eq!(params.values[4], [32., 48., 1., 0.]);
+    assert_eq!(params.values[5], [0., 0., 1., 1.]);
+    assert_eq!(params.values[6], [0., 0., 1., 1.]);
+    assert_eq!(params.values[7], [0., 0., 1., 1.]);
+    assert_eq!(params.values[2][2], 1.);
+    assert_eq!(params.values[12][0], 0.);
+    replace_pair_snapshot(&mut single, None, params, k);
+    // White is real and enabled, but cannot own any canvas sample in this fixture.
+    let offscreen_white = Rect::from_min_size(egui::pos2(10_000., 10_000.), Vec2::new(64., 48.));
+    let mut white = single.clone();
+    replace_pair_snapshot(
+        &mut white,
+        None,
+        params.with_white_companion(offscreen_white),
+        k,
+    );
+    let dummy_request = request_for_transform(
+        &gpu,
+        &mut cache,
+        page.clone(),
+        &dummy,
+        canvas,
+        center,
+        lens,
+        1.,
+    );
+    let mut spread = single.clone();
+    replace_pair_snapshot(
+        &mut spread,
+        Some(page.clone()),
+        params.with_second_page(&dummy_request.snapshot.params, left.paint_rect.right()),
+        k,
+    );
+    assert_eq!(
+        &single.snapshot.params.values[..16],
+        &white.snapshot.params.values[..16]
+    );
+    assert_eq!(
+        &single.snapshot.params.values[..16],
+        &spread.snapshot.params.values[..16]
+    );
+
+    let probe = egui::pos2(23.5, 24.5);
+    let single_q = camera_point(probe, canvas, center, k, lens, tilt).unwrap();
+    let spread_q = camera_point_for_spread(probe, canvas, center, k, lens, tilt).unwrap();
+    assert!(single_q.x < left.paint_rect.right() && spread_q.x < left.paint_rect.right());
+    assert!(!dummy.paint_rect.contains(single_q) && !dummy.paint_rect.contains(spread_q));
+    assert!(!offscreen_white.contains(single_q) && !offscreen_white.contains(spread_q));
+    // This f32 example is deliberately at the strict edge: old trig evaluation is
+    // just outside and the algebraic evaluation lands on the inclusive paint edge.
+    // No epsilon, snapped coordinate or widened valid region is introduced.
+    assert!(
+        single_q.y < left.paint_rect.top(),
+        "legacy CPU q={single_q:?}"
+    );
+    assert_eq!(spread_q.y, left.paint_rect.top());
+    assert_eq!(
+        sample_point(single_q, &[(&left, page.description)], None, None),
+        None
+    );
+    assert!(matches!(
+        sample_point(
+            spread_q,
+            &[(&left, page.description), (&dummy, page.description)],
+            Some(left.paint_rect.right()),
+            None
+        ),
+        Some(PlaneSamplePoint::Page { slot: 0, .. })
+    ));
+    assert_eq!(
+        sample_point(
+            single_q,
+            &[(&left, page.description)],
+            None,
+            Some(offscreen_white)
+        ),
+        None
+    );
+
+    let single_pixels = single.render().unwrap();
+    let white_pixels = white.render().unwrap();
+    let spread_pixels = spread.render().unwrap();
+    assert_eq!(
+        single_pixels, white_pixels,
+        "white decoration must not choose the spread camera"
+    );
+    let mut legacy_reference = single.clone();
+    legacy_reference.pipeline =
+        equisolid_boundary_reference_pipeline(&gpu.device, &single.pipeline, false);
+    let mut stable_reference = single.clone();
+    stable_reference.pipeline =
+        equisolid_boundary_reference_pipeline(&gpu.device, &single.pipeline, true);
+    let legacy_pixels = legacy_reference.render().unwrap();
+    let stable_pixels = stable_reference.render().unwrap();
+    for (x, y) in [(23u32, 24u32), (23, 23), (23, 25), (32, 48), (4, 4)] {
+        let offset = ((y * 144 + x) * 4) as usize;
+        assert_eq!(
+            single_pixels[offset + 2],
+            legacy_pixels[offset + 2],
+            "single must use legacy GPU expression at ({x},{y})"
+        );
+        assert_eq!(
+            white_pixels[offset + 2],
+            legacy_pixels[offset + 2],
+            "white must use legacy GPU expression at ({x},{y})"
+        );
+        assert_eq!(
+            spread_pixels[offset + 2],
+            stable_pixels[offset + 2],
+            "spread must use stable GPU expression at ({x},{y})"
+        );
+        assert!(matches!(single_pixels[offset + 2], 37 | 50));
+        assert!(matches!(spread_pixels[offset + 2], 37 | 50));
+    }
+    // Away from the boundary both types agree with strict CPU ownership. At the
+    // edge each product path is checked against its own GPU expression above;
+    // GPU trig approximations are not assumed to reproduce CPU f32 bits, nor is
+    // a cross-type edge difference required on every adapter.
+    for ((x, y), expected_blue) in [((32u32, 48u32), 50u8), ((4, 4), 37)] {
+        let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+        for q in [
+            camera_point(p, canvas, center, k, lens, tilt).unwrap(),
+            camera_point_for_spread(p, canvas, center, k, lens, tilt).unwrap(),
+        ] {
+            let owned = sample_point(q, &[(&left, page.description)], None, None).is_some();
+            assert_eq!(owned, expected_blue == 50);
+        }
+        let offset = ((y * 144 + x) * 4) as usize;
+        assert_eq!(single_pixels[offset + 2], expected_blue);
+        assert_eq!(white_pixels[offset + 2], expected_blue);
+        assert_eq!(spread_pixels[offset + 2], expected_blue);
+    }
+}

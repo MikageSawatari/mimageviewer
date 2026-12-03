@@ -325,6 +325,15 @@ detached の述語・viewport の経路・入力の配送・終了の経路は�
 - 魚眼で描いた frame は resampler (Lanczos 等) を通らない三線形の標本になる (単ページの魚眼と同じ)。
 - 魚眼の連続の配置は物理画素への寄せをしない。描画は 2D と同じ量子化した配置 (`Texels`) を使うので、描いた位置は 2D と同じ。
 - 案 X で縮めた場合、大きく拡大すると元画像より粗い。
+- 等立体角・`k > 0` の数値評価は、傾き恒等の単ページ (白紙付きを含む) は従来の
+  `θ = 2 asin(kr/2)` → `sin θ` / `cos θ`、見開きは半角式
+  `sin θ = kr sqrt(1 − (kr)²/4)`、`cos θ = 1 − (kr)²/2` を使う。
+  非恒等の傾けは従来どおり表示の種類によらず半角式。
+  実数では同じ逆写像でもf32の評価結果は一致を保証せず、単ページ/白紙付き単ページと見開きで
+  境界の1画素のページ/背景の所属が分かれ得る。単ページの既存の画素を維持し、見開きは
+  逆三角関数と三角関数の独立した近似を避けるため、この差を契約とする。
+  有効領域へ許容帯・座標の丸めは加えず、各表示をそれぞれの式で検査する。
+  白紙が重ならない所では単ページと白紙付き単ページの出力は同じで、画面と出力も同じsnapshotの式を使う。
 
 ## 10. 負荷と実機確認 (サブ PC へ依頼する)
 
@@ -554,18 +563,18 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | Name | File | Lines (all) | Handling / reason |
 | --- | --- | --- | --- |
 | `FsExclusiveView::PlaneView` | `src/app/depth_view.rs` | 930, 964 | D |
-| `is_plane_view` | `src/app/plane_view.rs` | 12, 90, 869, 875, 882, 884, 897, 919, 923, 927, 940, 942, 972, 974, 978 | A |
-| `FsExclusiveView::PlaneView` | `src/app/plane_view.rs` | 17, 38, 56, 72, 97, 215, 227, 231, 242, 294, 384, 428, 486, 614, 650, 696, 738, 789, 829 | A |
-| `plane_view_pose` | `src/app/plane_view.rs` | 121, 198, 292, 366, 797, 832 | A |
-| `plane_view_anchor` | `src/app/plane_view.rs` | 16, 37, 115, 262, 306, 369, 381, 406, 737, 784 | A |
-| `plane_cover` | `src/app/plane_view.rs` | 288 | A |
-| `PlaneCoverInput` | `src/app/plane_view.rs` | 400 | A |
-| `last_drawn` | `src/app/plane_view.rs` | 8, 21, 427, 429, 489, 718, 727, 742 | A |
-| `PlaneMaterial` | `src/app/plane_view.rs` | 436, 437, 457, 459, 460, 471, 473, 474, 485, 571, 577, 578, 606, 641, 686, 687 | A |
-| `PlaneColorPhase` | `src/app/plane_view.rs` | 500, 501, 502, 581, 593 | A |
-| `select_plane_material` | `src/app/plane_view.rs` | 451, 458, 472, 477 | A |
-| `paint_plane_view` | `src/app/plane_view.rs` | 603 | A |
-| `plane_frame_request` | `src/app/plane_view.rs` | 730 | A |
+| `is_plane_view` | `src/app/plane_view.rs` | 12, 90, 891, 897, 904, 906, 919, 941, 945, 949, 962, 964, 994, 996, 1000 | A |
+| `FsExclusiveView::PlaneView` | `src/app/plane_view.rs` | 17, 38, 56, 72, 97, 215, 227, 231, 242, 315, 406, 450, 508, 636, 672, 718, 760, 811, 851 | A |
+| `plane_view_pose` | `src/app/plane_view.rs` | 121, 198, 313, 388, 819, 854 | A |
+| `plane_view_anchor` | `src/app/plane_view.rs` | 16, 37, 115, 262, 264, 266, 391, 403, 428, 759, 806 | A |
+| `plane_cover` | `src/app/plane_view.rs` | 308 | A |
+| `PlaneCoverInput` | `src/app/plane_view.rs` | 422 | A |
+| `last_drawn` | `src/app/plane_view.rs` | 8, 21, 449, 451, 511, 740, 749, 764 | A |
+| `PlaneMaterial` | `src/app/plane_view.rs` | 458, 459, 479, 481, 482, 493, 495, 496, 507, 593, 599, 600, 628, 663, 708, 709 | A |
+| `PlaneColorPhase` | `src/app/plane_view.rs` | 522, 523, 524, 603, 615 | A |
+| `select_plane_material` | `src/app/plane_view.rs` | 473, 480, 494, 499 | A |
+| `paint_plane_view` | `src/app/plane_view.rs` | 625 | A |
+| `plane_frame_request` | `src/app/plane_view.rs` | 752 | A |
 | `PlaneFillLockCandidate` | `src/app/plane_view.rs` | 11, 23, 32, 46 | A |
 | `plane_cover` | `src/app/tests.rs` | 4099, 4110 | T |
 | `plane_cover` | `src/displayed_image_transform.rs` | 1172, 1219, 1231, 1233, 1238, 1242, 1251, 1263 | B |
@@ -573,6 +582,11 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `FsExclusiveView::PlaneView` | `src/export_dialog.rs` | 530, 543, 551, 568 | D |
 | `is_plane_view` | `src/fs_exclusive_view.rs` | 37 | D |
 | `FsExclusiveView::PlaneView` | `src/fs_exclusive_view.rs` | 38, 43 | D |
+| `PlaneCoverInput` | `src/plane_view.rs` | 297, 305, 315, 324, 842 | B |
+| `plane_effective_quad` | `src/plane_view.rs` | 62, 367 | B |
+| `last_drawn` | `src/plane_view.rs` | 761, 771 | B |
+| `PlaneMaterial` | `src/plane_view.rs` | 64, 247, 776, 777, 778, 780, 781, 790, 791 | B |
+| `PlaneColorPhase` | `src/plane_view.rs` | 760, 770, 788 | B |
 | `PlaneCoverInput` | `src/plane_view/precision_tests.rs` | 17, 20, 53, 81, 119, 145, 279 | T |
 | `plane_effective_quad` | `src/plane_view/precision_tests.rs` | 54 | T |
 | `PlaneMaterial` | `src/plane_view/precision_tests.rs` | 11, 39 | T |
@@ -586,22 +600,37 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `PlaneMaterial` | `src/plane_view/spread_reference.rs` | 4, 15 | T |
 | `PlaneCoverInput` | `src/plane_view/spread_tests.rs` | 510, 705, 772 | T |
 | `plane_effective_quad` | `src/plane_view/spread_tests.rs` | 334, 362, 448, 559 | T |
-| `PlaneCoverInput` | `src/plane_view.rs` | 297, 305, 315, 324, 840 | B |
-| `plane_effective_quad` | `src/plane_view.rs` | 62, 367 | B |
-| `last_drawn` | `src/plane_view.rs` | 759, 769 | B |
-| `PlaneMaterial` | `src/plane_view.rs` | 64, 247, 774, 775, 776, 778, 779, 788, 789 | B |
-| `PlaneColorPhase` | `src/plane_view.rs` | 758, 768, 786 | B |
+| `group 0 / material_bind` | `src/plane_view_wgpu.rs` | 728 | C: snapshot.material_bind |
+| `plane_effective_quad` | `src/plane_view_wgpu.rs` | 251 | C |
+| `PlaneMaterial` | `src/plane_view_wgpu.rs` | 160, 162, 165, 173, 176, 195, 221, 425, 426, 438, 439 | C |
 | `group 0 / material_bind` | `src/plane_view_wgpu/export.rs` | 123 | C: snapshot.material_bind |
 | `PlaneCoverInput` | `src/plane_view_wgpu/gpu_tests.rs` | 1134 | T |
 | `plane_effective_quad` | `src/plane_view_wgpu/gpu_tests.rs` | 1019, 1039, 1173, 1180 | T |
 | `PlaneMaterial` | `src/plane_view_wgpu/gpu_tests.rs` | 36, 86, 88, 104, 125, 815, 865, 993, 1131, 1336 | T |
-| `plane_effective_quad` | `src/plane_view_wgpu.rs` | 251 | C |
-| `PlaneMaterial` | `src/plane_view_wgpu.rs` | 160, 162, 165, 173, 176, 195, 221, 425, 426, 438, 439 | C |
-| `group 0 / material_bind` | `src/plane_view_wgpu.rs` | 728 | C: snapshot.material_bind |
+| `is_plane_view` | `src/ui_dialogs/context_menu.rs` | 995, 1683, 2240 | D |
 | `FsExclusiveView::PlaneView` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 110, 177, 220, 242, 275, 280, 299 | T |
 | `plane_view_anchor` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 105 | T |
 | `last_drawn` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 180, 220, 249, 278, 281, 300 | T |
-| `is_plane_view` | `src/ui_dialogs/context_menu.rs` | 995, 1683, 2240 | D |
+| `is_plane_view` | `src/ui_fullscreen.rs` | 15856, 16250, 26842, 26924, 29950, 30362, 31438, 31617, 39205, 40791, 43170, 43379, 43942, 45286, 47951, 49383, 50488, 61027, 61471, 62727 | A/D (T: test modules) |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen.rs` | 45583, 45589, 45594 | A/D (T: test modules) |
+| `plane_view_pose` | `src/ui_fullscreen.rs` | 39179, 44781, 45572, 45625 | A/D (T: test modules) |
+| `plane_view_anchor` | `src/ui_fullscreen.rs` | 44499, 44747, 45195, 45328, 45501, 45524, 45574, 45627 | A/D (T: test modules) |
+| `plane_cover` | `src/ui_fullscreen.rs` | 20814, 20852, 30423, 30717, 30786, 39172, 44442, 44450, 44504, 44704, 44782, 45316, 45325, 45485, 45528, 45613, 49745, 49746, 49759, 49811, 49822, 49830, 49897 | A/D (T: test modules) |
+| `PlaneCoverInput` | `src/ui_fullscreen.rs` | 20852, 45320, 45336, 45383, 45622 | A/D (T: test modules) |
+| `last_drawn` | `src/ui_fullscreen.rs` | 49385, 55697 | A/D (T: test modules) |
+| `PlaneMaterial` | `src/ui_fullscreen.rs` | 45490, 45512, 57072 | A/D (T: test modules) |
+| `select_plane_material` | `src/ui_fullscreen.rs` | 49575 | A/D (T: test modules) |
+| `paint_plane_view` | `src/ui_fullscreen.rs` | 49737 | A/D (T: test modules) |
+| `plane_frame_request` | `src/ui_fullscreen.rs` | 61473, 62729 | A/D (T: test modules) |
+| `PlaneFillLockCandidate` | `src/ui_fullscreen.rs` | 20819, 20853 | A/D (T: test modules) |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests.rs` | 176, 211, 258, 287, 332, 343, 357, 378, 425, 470, 504, 506, 510, 653, 676 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 879, 938, 980, 986, 1033, 1042 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests.rs` | 66, 89, 90, 168, 239, 254, 519, 575, 603, 655, 658 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests.rs` | 55, 833, 888, 899 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 880, 943, 983, 990, 996, 1031, 1034, 1043 | T |
+| `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 941 | T |
+| `select_plane_material` | `src/ui_fullscreen/plane_view_tests.rs` | 700, 712, 728 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests.rs` | 1014, 1028, 1038, 1054 | T |
 | `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 22, 328, 350, 587 | T |
 | `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 132, 141, 210, 238, 264, 284, 429, 560 | T |
 | `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 453, 496 | T |
@@ -624,16 +653,16 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 36, 88, 149, 159, 187, 202, 221, 240, 254, 275, 308, 324, 330, 367, 371, 381, 383, 392, 400, 414, 426, 430, 442, 454, 477, 482, 494, 510, 515 | T |
 | `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 301 | T |
 | `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 6 | T |
-| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 82 | T |
-| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 68, 117, 160, 178, 192, 262, 269, 311, 659, 668, 676, 711, 753 | T |
-| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 486, 530 | T |
-| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 57, 79, 85, 115, 191, 351, 377, 735 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 82, 918, 1004 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 68, 117, 160, 178, 192, 262, 269, 311, 659, 668, 676, 711, 753, 904, 950, 965 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 486, 530, 944 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 57, 79, 85, 115, 191, 351, 377, 735, 856, 898, 916, 963, 984, 1040, 1066 | T |
 | `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 325, 391, 461, 480, 505, 769 | T |
 | `PlaneCoverInput` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 462, 505, 770 | T |
 | `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 161, 196, 262, 274, 284, 314, 659, 668, 676, 711, 757 | T |
 | `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 179 | T |
 | `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 161, 179 | T |
-| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 208, 288, 359, 663, 680, 714 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 208, 288, 359, 663, 680, 714, 882 | T |
 | `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 130, 147, 165, 234, 267, 294, 334, 337, 433, 495, 542, 570, 608, 619, 657, 735, 755, 917 | T |
 | `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 54, 60, 66, 791, 867 | T |
 | `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 82, 135, 218, 270, 315, 431, 528, 566, 614, 652, 825, 835, 892 | T |
@@ -645,31 +674,24 @@ tableの行番号は最終整形後のsourceに対応する。名前の出現全
 | `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs` | 48 | T |
 | `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs` | 77, 204, 208 | T |
 | `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs` | 41 | T |
-| `is_plane_view` | `src/ui_fullscreen/plane_view_tests.rs` | 176, 211, 258, 287, 332, 343, 357, 378, 425, 470, 504, 506, 510, 653, 676 | T |
-| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 879, 938, 980, 986, 1033, 1042 | T |
-| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests.rs` | 66, 89, 90, 168, 239, 254, 519, 575, 603, 655, 658 | T |
-| `plane_cover` | `src/ui_fullscreen/plane_view_tests.rs` | 55, 833, 888, 899 | T |
-| `last_drawn` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 880, 943, 983, 990, 996, 1031, 1034, 1043 | T |
-| `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 941 | T |
-| `select_plane_material` | `src/ui_fullscreen/plane_view_tests.rs` | 700, 712, 728 | T |
-| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests.rs` | 1014, 1028, 1038, 1054 | T |
-| `is_plane_view` | `src/ui_fullscreen.rs` | 15856, 16250, 26842, 26924, 29950, 30362, 31438, 31617, 39205, 40791, 43170, 43379, 43942, 45286, 47939, 49371, 50475, 61002, 61446, 62702 | A/D (T: test modules) |
-| `FsExclusiveView::PlaneView` | `src/ui_fullscreen.rs` | 45571, 45577, 45582 | A/D (T: test modules) |
-| `plane_view_pose` | `src/ui_fullscreen.rs` | 39179, 44781, 45560, 45613 | A/D (T: test modules) |
-| `plane_view_anchor` | `src/ui_fullscreen.rs` | 44499, 44747, 45195, 45327, 45488, 45512, 45562, 45615 | A/D (T: test modules) |
-| `plane_cover` | `src/ui_fullscreen.rs` | 20814, 20852, 30423, 30717, 30786, 39172, 44442, 44450, 44504, 44704, 44782, 45316, 45324, 45478, 45516, 45601, 49732, 49733, 49746, 49798, 49809, 49817, 49884 | A/D (T: test modules) |
-| `PlaneCoverInput` | `src/ui_fullscreen.rs` | 20852, 45320, 45335, 45376, 45610 | A/D (T: test modules) |
-| `last_drawn` | `src/ui_fullscreen.rs` | 49373, 55672 | A/D (T: test modules) |
-| `PlaneMaterial` | `src/ui_fullscreen.rs` | 45483, 45500, 57047 | A/D (T: test modules) |
-| `select_plane_material` | `src/ui_fullscreen.rs` | 49562 | A/D (T: test modules) |
-| `paint_plane_view` | `src/ui_fullscreen.rs` | 49724 | A/D (T: test modules) |
-| `plane_frame_request` | `src/ui_fullscreen.rs` | 61448, 62704 | A/D (T: test modules) |
-| `PlaneFillLockCandidate` | `src/ui_fullscreen.rs` | 20819, 20853 | A/D (T: test modules) |
 | `last_drawn` | `src/video/native_presenter/render_core.rs` | 2308, 2311, 2914, 2919, 2926, 2931, 2933, 2934, 2938, 2939, 2946, 2952, 2955, 2960, 2964, 4772, 4773, 4774, 4775, 4776, 4777, 4780, 4782, 4783, 4784, 4785, 4786, 4787, 11129, 11132, 11239, 11240, 11242, 11243, 11244, 11245, 11246, 11247, 11248, 11249, 11250, 11251, 11252, 11967, 11971, 12620, 12624, 12798, 12914, 13092, 13147, 13178, 13187, 13202, 13775, 13791, 13807, 13821, 13827, 13840, 13859, 13863, 13877, 13887, 13896, 13905, 13932, 13954, 14012, 14014, 14838, 14841, 14842, 14843, 14844, 14845, 14846, 14847, 14848, 14849, 14850, 14851, 14954, 14962, 14969, 14979, 15016, 15024, 15031, 15041, 15108, 15110, 15131, 15141, 15152, 15160, 15167, 15280, 15289, 15300, 15515, 15784, 16035, 16036, 16037, 16038, 16039, 16040, 16041, 16042, 16043, 16044, 16045, 16134, 16135, 16136, 16138, 16139, 16140, 16141, 16142, 16143, 16144, 16145, 16146, 16161, 16163, 17199, 17240, 17628, 17634, 17973, 18721, 21554, 21569, 21584, 21624, 21645, 21660, 21680, 21716, 21718, 21768 | U |
 | `FsExclusiveView::PlaneView` | `src/vram_budget.rs` | 158, 179 | D |
 
-Search-hit lines: 706; grouped rows: 114 (including direct group-0 binds).
+Search-hit lines: 723; grouped rows: 114 (including direct group-0 binds).
 <!-- 944-INVENTORY-END -->
+
+#### §8.1 追加: 許可の投影の経路
+
+| File / functions (定義行) | 扱い・理由 |
+| --- | --- |
+| `src/ui_fullscreen.rs` — `current_permitted_paged_composition`:50948, `project_permitted_paged_composition`:50956 | 現在のbase構成に現在ownerの許可を投影する共通の照会。anchor・入口・coverと描画で共有。retain/pollなし |
+| `src/app/book_composition_permission.rs` — `current_book_presentation_target_allowed`:714, `compute_book_presentation_decision_from`:775, `decision_from_occurrences`:425 | bind後を読み取りだけで先読みする。旧bindingを読まず、未bindingのforkの写しは維持。receipt/demandを変更しない |
+| `src/ui_fullscreen.rs` — `resolve_book_fullscreen_presentation`:50970, `pending_book_mode_surface`:51003 | 描画ownerがmode transitionと需要の保持を行った後、同じprojectorを使う。continuousの既存経路は維持 |
+| `src/app/book_composition_permission.rs` — `retain_book_presentation_demand`:651, `bind_book_presentation_demand`:645 | 既存の需要取得・poll・世代/context不一致の退役境界。anchorからは呼ばない |
+| `src/app/plane_view.rs` — `plane_view_anchor`:262, `plane_view_anchor_for_composition`:266, `plane_view_entry_allowed`:319, `plane_single_page_is_current`:294 | Singleは実際のitem、Spreadは許可後の左右のidx/item/role、無表示はUnavailable。entryは許可後のページだけを判定 |
+| `src/ui_fullscreen.rs` — `plane_cover_input_for_canvas`:45316, `plane_cover_record`:45485, `publish_plane_spread_cover`:45509 | 同じ許可後のanchorを照合して記録。Singleの実ページとnavigationのidx所有者を区別し、現在passの配置を組み立てる |
+| `src/ui_fullscreen.rs` — `paged_draw_materialization_demand`:50925 | 描画の前の需要も同じprojectorを使い、許可後のSingle/Spreadと一致させる |
+
 
 ### 関連テストの失敗 7 件の修正 (2026-12-04)
 
@@ -728,6 +750,81 @@ GPU試験内のcamera参照7箇所のうち実見開き2箇所を`camera_point_f
 `test(=plane_view::tilt_tests::plane_tilt_uniform_appends_three_columns_and_does_not_change_fill_or_output_mapping)`。
 製品コードを変更した3に加え、既存の単ページ/傾け/白紙と画面・出力の回帰filterも設計担当のrunnerへ引き継ぐ。
 最終の引数なし`cargo fmt`と`git diff --check`は成功。修正後のcargoビルド・テストは未実施。
+
+### 独立実装レビューの指摘への対応 (2026-12-04)
+
+#### 許可済みの表示単位を共通にする
+
+`current_permitted_paged_composition` をui_fullscreenの構成解決の隣に置き、
+現在のbase構成と許可マスクの投影を `project_permitted_paged_composition` にまとめた。
+anchor、入口、公開するSingle/Spreadの記録、cover input、描画側の
+`resolve_book_fullscreen_presentation` とmaterialization需要が同じ投影を使う。
+直前のlayoutからidentityを作る経路は追加しない。
+Hiddenの左右どちらが残ってもSingleのitemは実際に描くページとし、
+`fs_idx` は元のnavigation所有者を維持する。Singleの記録・回転/trim・singleton配置と
+素材の継続判定も、navigation所有者と実際のページを区別する。
+Checking/Hidden、またはNavigationが1件も残らない投影は `PlaneUnitIdentity::Unavailable`
+とし、入口は既存のNotImage、前の有効なanchorとの不一致で魚眼を退役させる。
+単ページの傾けにはSpreadの記録を要求しない従来の条件を保つ。
+
+副作用を持つ `resolve_book_fullscreen_presentation` はanchorから呼ばない。
+需要のretain/bind/pollとmode transitionは元の描画側の入口に残した。
+新しい許可reader `current_book_presentation_target_allowed` はメモリ上のreceiptと
+candidateの有無だけを読み、需要の取得・保持・poll・キャンセル・ownerのbindをしない。
+構成の取得は旧anchorと同じ既存resolverを使う。navigation/topologyのmemo更新と
+`spread_shift.resolve` に伴う既存の表示単位の無効化は維持し、今回追加した許可投影は読み取りだけにする。
+itemsの世代/contextが変わって描画ownerのbind前の場合は、旧bindingのreceiptを読まず、
+bind後と同様にreceiptなしとして判定する。未bindingのforkのAllowed/AbsentArchiveの写しは保持する。
+permission不要の画像はretain前でも許可でき、PDF/ZIPの未取得receiptはCheckingになる。
+このreaderは既存の判定本体を共有し、古いreceiptやdemandを実際に退役する所有境界は変えない。
+
+試験は左右Hiddenの実描画・Singleのcover/snapshot、Hiddenの動画相当の相方を入口判定から外した傾け入力、
+Single↔Spreadの許可変更によるanchor変更と終了、Checking/Hiddenの入口拒否と終了を検査する。
+照会の繰り返しがdemand数・pending target・Checkingのcorrelationを変えず、
+描画resolverも同じ単位を不許可にすることを検査する。
+旧世代Hidden画像/Allowed PDFのreceiptを残したfixtureで、現在世代の判定と旧receiptの不変性も検査する。
+新しいPDF fixtureは `install_new_items` → `invalidate_idx_state_and_queues` を通し、
+ready viewerの旧idx素材を退役してからPDF rasterと素材を入れる。
+同型経路としてwheel/drag/click/fill-lock/outputのanchor照合、単ページと見開きの公開・採用、
+通常のpermission-free画像・qualified候補・世代変更・forkの未bindingの写しを確認した。
+detachedの述語・viewport・入力配送・終了経路・cacheの所有は変更していない。
+
+#### 等立体角の表示の種類ごとの契約
+
+§9に、単ページ/白紙付きの従来演算を維持し、見開きは半角式を使う契約と理由を記載した。
+shader/CPUの製品の式は変更しない。新しい試験は先頭16vec4が完全に同じuniformを用意し、
+canvas=144×96、中心=(72,48)、p=(23.5,24.5)、k=0.209319979のCPU参照で
+従来式のq.yがページ上端24より小さく、半角式は24になることと、厳密な所属の違いを検査する。
+GPUでは製品shaderを複製/書換えせず、textureを使わない独立のWGSL参照を2式それぞれに用意し、
+同じ境界と隣接画素のページ/背景の所属を青成分で完全一致させる。
+単ページ/白紙付きは全画素RGBA一致、境界から離れた内外はCPU/GPU・表示の種類間で一致を要求する。
+GPUの三角関数の近似がCPUとbit一致することや、全adapterで表示の種類間の差が必ず現れることは要求しない。
+境界の許容帯・色の許容幅を足さず、各式の契約を検査する。
+画面/worker出力の共通shader、既存の非恒等tiltの半角式、等距離/立体射影は維持する。
+
+#### 追加試験と引き継ぎ
+
+すべて既存の `gpu_tests` 配下に置き、nextestの `test-group gpu` が適用される。
+
+| 試験 | nextest filter |
+| --- | --- |
+| 左右HiddenのSingle・entry・実描画・cover/snapshot | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_permission_projected_single_uses_visible_item_for_anchor_entry_and_actual_paint)` |
+| 許可のSingle↔Spreadと前の魚眼の終了 | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_permission_single_spread_mask_changes_retire_the_old_projection)` |
+| Hiddenの相方を除いて単ページの傾けを開始 | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_permission_hidden_animated_companion_allows_visible_single_tilt)` |
+| Checking/Hiddenのanchor・入口・描画と照会の不変性 | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_permission_checking_and_hidden_produce_no_anchor_without_mutating_permission_demand)` |
+| 世代変更前のreceiptを再使用/変異しない | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_permission_stale_generation_receipts_are_ignored_without_retaining_new_demand)` |
+| 等立体角・k>0のSingle/白紙/Spreadの厳密な境界契約 | `test(=plane_view_wgpu::gpu_tests::plane_equisolid_gpu_boundary_contract_preserves_single_white_and_spread_evaluations)` |
+
+変更ファイルは `src/app/book_composition_permission.rs`、`src/app/plane_view.rs`、
+`src/plane_view.rs`、`src/ui_fullscreen.rs`、
+`src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs`、`src/plane_view_wgpu/gpu_tests.rs`、
+`docs/display-pipeline.md`、この文書の§9・§13。
+§8.1の全出現表を更新し、許可の投影と需要の所有境界の表を追加した。
+UI文字列の変更なし。cargoのビルド・テスト・check・clippyは実行せず、共有runnerへ引き継ぐ。
+既存の関連filterと許可/構成の回帰filterも、同じsourceで確認を依頼する。
+許可の回帰は `test(/^app::book_composition_permission::tests::/)`、
+新規の許可投影5試験は `test(/^ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_permission_/)`
+でまとめて選べる。引数なしの `cargo fmt` と `git diff --check` は成功。
 
 ## 14. テスト
 

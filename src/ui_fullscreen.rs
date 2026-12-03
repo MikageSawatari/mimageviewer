@@ -45319,12 +45319,13 @@ impl App {
         canvas: egui::Rect,
     ) -> Option<crate::plane_view::PlaneCoverInput> {
         let idx = self.fullscreen_idx?;
+        let composition = self.current_permitted_paged_composition(idx)?;
         let accepted = self
             .fullscreen_page_layout
             .plane_cover
             .as_deref()
             .copied()?;
-        if accepted.anchor() != self.plane_view_anchor(idx) {
+        if accepted.anchor() != self.plane_view_anchor_for_composition(idx, Some(&composition)) {
             return None;
         }
         let accepted = match accepted {
@@ -45335,13 +45336,19 @@ impl App {
                     .map(crate::plane_view::PlaneCoverInput::Spread);
             }
         };
+        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let [page] = pages.as_slice() else {
+            return None;
+        };
+        let idx = page.idx;
+        if accepted.input.page_idx != idx {
+            return None;
+        }
         let rotation = self.get_rotation(idx);
         let trim = self.view_trim_single_content_bbox(idx);
         let content_bbox = self.fs_page_content_bbox(idx, rotation, trim);
         let ppp = ctx.pixels_per_point();
-        let side = self
-            .spread_display_composition_for_anchor(idx)
-            .singleton_placement();
+        let side = composition.singleton_placement();
         let placement = if side == SingletonSpreadPlacement::Center {
             ResolvedDisplayPlacement::Normal {
                 zoom_pan: self.fs_zoom_pan(),
@@ -45482,16 +45489,21 @@ impl App {
         layout_source_size: Option<egui::Vec2>,
         material: crate::plane_view_wgpu::PlaneMaterialDescription,
     ) -> Option<crate::displayed_image_transform::PlaneCoverRecord> {
-        (self.fullscreen_idx == Some(page_idx)).then(|| {
-            crate::displayed_image_transform::PlaneCoverRecord::Single(
-                crate::displayed_image_transform::PlaneSingleCoverRecord {
-                    anchor: self.plane_view_anchor(page_idx),
-                    input,
-                    layout_source_size,
-                    material,
-                },
-            )
-        })
+        let idx = self.fullscreen_idx?;
+        let composition = self.current_permitted_paged_composition(idx)?;
+        let pages = composition.pages_in_screen_order(self.spread_mode);
+        if !matches!(pages.as_slice(), [page] if page.idx == page_idx) || input.page_idx != page_idx
+        {
+            return None;
+        }
+        Some(crate::displayed_image_transform::PlaneCoverRecord::Single(
+            crate::displayed_image_transform::PlaneSingleCoverRecord {
+                anchor: self.plane_view_anchor_for_composition(idx, Some(&composition)),
+                input,
+                layout_source_size,
+                material,
+            },
+        ))
     }
 
     fn publish_plane_spread_cover(
@@ -49557,7 +49569,8 @@ impl App {
                 && self.depth_view_may_continue(page_idx)
                 && self.depth_paint_ready(resource);
             let mut plane_selected = if matches!(layout_source, FsPageLayoutSource::CurrentItem)
-                && self.plane_view_may_continue(page_idx)
+                && self.plane_view_may_continue(self.fullscreen_idx.unwrap_or(page_idx))
+                && self.plane_single_page_is_current(page_idx)
             {
                 self.select_plane_material(
                     ui.ctx(),
@@ -50917,14 +50930,7 @@ impl App {
             return Vec::new();
         }
         let base = self.spread_display_composition_for_anchor(anchor_idx);
-        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
-        let permitted = match self.book_presentation_target_allowed(&demand) {
-            crate::book_composition::PresentationDecision::Allowed(allowed) => {
-                base.permitted_projection(self.spread_mode, &allowed)
-            }
-            crate::book_composition::PresentationDecision::Checking
-            | crate::book_composition::PresentationDecision::Hidden => None,
-        };
+        let permitted = self.project_permitted_paged_composition(&base);
         if !self.paged_viewer_materialization_allowed(
             permitted.is_some(),
             self.continuous_reading_active_for_idx(anchor_idx),
@@ -50934,6 +50940,31 @@ impl App {
         permitted
             .unwrap()
             .presentation_demand(self.spread_mode, self.fullscreen_page_slice)
+    }
+
+    /// Current topology and its permission projection, without acquiring, retaining or
+    /// polling presentation demand. Missing permission-free pages have the same answer
+    /// they will have after the drawing owner retains them; Checking/Hidden stay blocked.
+    pub(crate) fn current_permitted_paged_composition(
+        &mut self,
+        anchor_idx: usize,
+    ) -> Option<SpreadDisplayComposition> {
+        let base = self.spread_display_composition_for_anchor(anchor_idx);
+        self.project_permitted_paged_composition(&base)
+    }
+
+    fn project_permitted_paged_composition(
+        &self,
+        base: &SpreadDisplayComposition,
+    ) -> Option<SpreadDisplayComposition> {
+        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        match self.current_book_presentation_target_allowed(&demand) {
+            crate::book_composition::PresentationDecision::Allowed(allowed) => {
+                base.permitted_projection(self.spread_mode, &allowed)
+            }
+            crate::book_composition::PresentationDecision::Checking
+            | crate::book_composition::PresentationDecision::Hidden => None,
+        }
     }
 
     fn resolve_book_fullscreen_presentation(&mut self, anchor_idx: usize) -> FsBookPresentation {
@@ -50951,13 +50982,7 @@ impl App {
             if checking_mode_surface.is_none() {
                 self.retain_book_presentation_demand(&demand);
             }
-            match self.book_presentation_allowed(&demand) {
-                crate::book_composition::PresentationDecision::Allowed(allowed) => {
-                    base.permitted_projection(self.spread_mode, &allowed)
-                }
-                crate::book_composition::PresentationDecision::Checking
-                | crate::book_composition::PresentationDecision::Hidden => None,
-            }
+            self.project_permitted_paged_composition(&base)
         };
         let allowed = permitted.is_some();
         let composition = permitted.unwrap_or(base);
