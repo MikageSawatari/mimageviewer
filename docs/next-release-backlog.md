@@ -103,7 +103,7 @@
 
 ### 1.973 実行する PC の環境に依存して落ちるテスト 3 件を直す — §1.963 のサブ PC での実行から (2026-12-02)
 
-- 状態: **2 件を直し、1 件は原因が未確定 (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)**。対象: `multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint` (park の後の待ち)、`preferences_parallelism_pdf_count_snapshot` (CPU のスレッド数を描く)、`lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info` (PATH の ffmpeg に依存)。詳細は §1.963 の記録。
+- 状態: **2 件を直し、1 件は原因が未確定 (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)。2026-12-03 のサブ PC の 2 回目 (§1.963) では 3 件とも成功した (観測者: サブ PC の Claude、統括が中継。`multiwindow_i2_...` は 9.8 秒で成功、診断の表示は出ていない)**。`multiwindow_i2_...` は、落ちたときの表示を待つ扱いのまま。対象: `multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint` (park の後の待ち)、`preferences_parallelism_pdf_count_snapshot` (CPU のスレッド数を描く)、`lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info` (PATH の ffmpeg に依存)。詳細は §1.963 の記録。
 - 直した 2 件:
   - `preferences_parallelism_pdf_count_snapshot`: 環境設定の「自動」の表示と、無効の手動の欄 (どちらも `available_parallelism() / 2`) を、テストの中で 12 に固定した。スナップショットは変えていない。
   - `lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info`: PATH の ffmpeg / ffprobe で素材を作るのをやめ、`testdata/audio-tracks/lyrics-{timed,plain}.{mp3,flac,m4a}` (6 個、約 21 KB、FFmpeg 9.0.2 で生成) を読む。素材は `scripts/ui-smoke/generate_audio_tracks_fixture.py --only-lyrics` で作り直せる。各形式の標準の歌詞タグがファイルにあることと、リンクした FFmpeg での読み取りは今までどおり確かめる。
@@ -196,7 +196,7 @@
 
 ### 1.963 全件テストの実行を、サブ PC・サブ PC2 に分けられるか試す — 開発の基盤、利用者の発案 (2026-12-02)
 
-- 状態: **続けて使うための scripts を作った (2026-12-02、利用者「作る」、ブランチ `claude/subpc-tests-963-3f6b53`)。サブ PC での 2 回目の実行は、統括が依頼する (12-03 の 1 度目はサブ PC が止めた。下の「2 回目は」)**。開発の流れの改善で、製品の変更ではない。
+- 状態: **続けて使うための scripts を作り (2026-12-02、利用者「作る」、ブランチ `claude/subpc-tests-963-3f6b53`)、サブ PC での 2 回目は全件成功 (2026-12-03 09:11、22,818 件、失敗 0。下の「2 回目の結果」)**。1 回目の写し 2 か所は残っていて、消すかどうかは統括が利用者に確認する。開発の流れの改善で、製品の変更ではない。
   - `scripts/subpc-test-pack.ps1` (メイン PC) と `scripts/subpc-test-run.ps1` (サブ PC)。使い方は `docs/development-build-and-test.md` の「②をサブ PC で流す」。対象は統括が master へ取り込んだ後の全件 (②)。
   - 1 回目の不備を直した: 記録は cmd の書き出しで UTF-8 のまま (罫線が化けない、`RemoteException` の行が入らない)、`--show-progress counter` で 1 件ごとに `(n/全件)` が出る (`-Step status` で見る)。
   - 独立レビュー (Codex gpt-6.1-sol / xhigh、2026-12-02) の指摘 4 件を直した: 置き場所・親・中の junction / シンボリックリンクを拒否する (`/MIR` が外を消さないように、`/XJ` も付けた)、前回の junit を消してから流し、結論は `ok` (終了コード 0・今回の junit・1 件以上の実行・失敗 0) だけで読む、キットを作る前に `test-lib-full.ps1` と同じ viewer context の静的監査を流す、空白を含むパスでも裏の起動が壊れないように引数を引用する。
@@ -206,6 +206,11 @@
   - 直したこと (2026-12-03): キットは master の作業場所ではなく、専用の worktree `C:\miv-nextest\mimageviewer` (`subpc-test-pack.ps1` の `-RepoRoot` の既定。初回に作り、毎回 `-Ref` の commit へ切り替え、vendor は master の作業場所から実体を写す) でビルドする。`subpc-test-run.ps1` は、置き場所の親に `.git` があれば止まり、00:00〜07:00 は `check` と `start` で止まる。1 回目の写しの片付け (依頼文に付けるスクリプト) は、目印のある写しと 1 回目のキットの 2 か所だけを消し、親フォルダには触れない。
   - 独立レビュー (Codex gpt-6.1-sol / xhigh、2026-12-03、4 往復) の指摘 P1 4 件・P2 2 件をすべて直した: 専用の worktree は作ったときの目印 `.miv-nextest-build-root` が無ければ切り替えない (ほかの worktree を流用しない)、checkout の前に worktree 全体 (target を含む) の junction / シンボリックリンクを拒否する、同じ worktree・キットの置き場所での同時の作成を排他にする、`--git-common-dir` を絶対パスで読む、相対パスを PowerShell の現在位置で解決する、キットの置き場所を worktree の中に置かない。片付けのスクリプトは対象を固定し、1 回目のキットには `run-on-subpc.ps1` があることを確かめてから消す。
   - 専用の worktree での初回のビルドは 16 分 (キットの作成全体で 03:56〜04:13)。2 回目からは、ビルド済みなら約 3 分。
+  - **2 回目の結果 (2026-12-03 08:49 頃〜09:11、`summary.json` の終了時刻と全体の秒数から。観測者: サブ PC の Claude、統括が中継。結果のファイルは `C:\home\mimageviewer-subpc\nextest-kit-results\20261203-0911-7bb8da70d-DESKTOP-4060TI\`)**: キットは `7bb8da70d` (master `7e5369b9a` = §1.967 の取り込みの後に、この手順の修正だけを足したもの)。
+    - fetch 64 秒 (1,711 MB、ハッシュ一致)。check: 置き場所 `C:\miv-nextest\mimageviewer`・状態 free。python あり、ffmpeg・exiftool なし、mIV のプロセスは常駐の `mimageviewer-mcp` 1 本 (`C:\mcp740-test\app`、テストとは無関係)。sync: vendor 7 秒・source 17 秒。
+    - nextest: 終了コード 0、全体 1,383 秒 (12 本並行)。22,933 件のうち 115 件が対象外、**22,818 件を実行して全件成功**。`summary.json` の `ok` は `true` (写された `summary.json`・`failed-tests.txt` (空)・`nextest.log` を §1.963 のセッションが読んで確かめた)。1 回目に落ちた 3 件はどれも成功 (§1.973 の 2 件の直しと、`multiwindow_i2_...` は 9.8 秒で成功)。
+    - サブ PC の作業ツリー (`C:\home\mimageviewer`) の `git status --short` の数は、前後とも 11 で変わっていない。
+    - **手順 2 (1 回目の写しの片付け) は実行されていない**。サブ PC の Claude の自動の許可判定が、片付けのスクリプトを乾式 (消さずに対象を表示するだけ) も含めて断った (断った理由の詳しい文面は未確認)。片付けは、サブ PC の Claude が普段使う作業ツリーの中 (`C:\home\mimageviewer\.claude\worktrees\...`) を `rmdir /s /q` で消す専用のスクリプトで、定常の手順には無い。定常の手順 (`subpc-test-run.ps1` の fetch・check・sync・start・status) は今回すべて通り、消すのは自分の置き場所 (`C:\miv-subpc-test\`・`C:\miv-nextest\mimageviewer\`) の中だけなので、同じ断りは起きないと見ている (次の回で sync が初めて `/MIR` で消す側に回るが、コマンドは今回通ったものと同じ)。手順は変えず、`docs/development-build-and-test.md` に「依頼文に、この 2 か所の外を消す手順を足さない。残った物の片付けは利用者に頼む」と書いた。
 - 試しの形 (2026-12-02、§1.963 のセッション):
   - 包み: メイン PC で `cargo nextest archive -p mimageviewer --lib --cargo-profile test` (run-heavy 経由)。**395 MB** (`.tar.zst`、テスト 22,857 件)。新しい worktree からのビルドで 13 分、包むのは 2 秒。
   - テストの実行ファイルには、ビルドしたときの `env!("CARGO_MANIFEST_DIR")` (絶対パス) が埋め込まれ、約 150 か所がそこからソース・`testdata/`・`vendor/`・`target/` を読む。nextest の `--workspace-remap` は実行時の環境変数しか変えないので、**サブ PC でもビルドしたときと同じ絶対パスに**、git 管理のファイル一式と gitignore の vendor (pdfium・ort・ffmpeg・models・raw-samples・vlm-worker・miv-sound・vst3-host など) を置く。この包みが **1,015 MB** (zip、8,024 ファイル、作成 31 秒)。
