@@ -41,6 +41,7 @@ bench_thumbs.tsv
 !/testdata/mpeg-keyframe-seek/
 !/testdata/audio-tail/
 !/testdata/avif/
+!/testdata/video-upscale/
 # Local tooling / scratch (Claude Code, Codex レビューメモ)
 /.claude/
 /codex-review*.md
