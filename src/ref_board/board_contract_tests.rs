@@ -14,6 +14,7 @@ type MenuCallback = Box<dyn FnOnce(&[MenuEntry], &Rc<Driver>) -> u32>;
 
 #[derive(Clone, Copy)]
 enum Trigger {
+    Create,
     Window,
     Release,
 }
@@ -21,7 +22,11 @@ impl Trigger {
     fn matches(self, effect: &Effect) -> bool {
         matches!(
             (self, effect),
-            (Self::Window, Effect::SetWindow { .. }) | (Self::Release, Effect::ReleaseCapture)
+            (
+                Self::Create,
+                Effect::CreateWindows { .. } | Effect::CreateItemWindow { .. }
+            ) | (Self::Window, Effect::SetWindow { .. })
+                | (Self::Release, Effect::ReleaseCapture)
         )
     }
 }
@@ -264,6 +269,19 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_placement_and_screens(
+            Placement {
+                x: 100,
+                y: 100,
+                scale: 1.0,
+                monitor_device: primary().device,
+                monitor_work_rect: primary().work_rect,
+                dpi: 96,
+            },
+            Box::new(Screens),
+        )
+    }
+    fn with_placement_and_screens(placement: Placement, screens: Box<dyn ScreenSource>) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(DB_NAME);
         let (workspace, other, item, summary) = {
@@ -279,14 +297,7 @@ impl Fixture {
                     image::RgbaImage::from_pixel(80, 40, image::Rgba([10, 20, 30, 255])),
                     "fixture".into(),
                     &NewItem {
-                        placement: Placement {
-                            x: 100,
-                            y: 100,
-                            scale: 1.0,
-                            monitor_device: primary().device,
-                            monitor_work_rect: primary().work_rect,
-                            dpi: 96,
-                        },
+                        placement,
                         ..NewItem::default()
                     },
                     1_000_000,
@@ -304,7 +315,7 @@ impl Fixture {
             service.clone(),
             receiver,
             Box::new(Host(trace.clone())),
-            Box::new(Screens),
+            screens,
             Box::new(HeadlessRegistrar),
             Box::new(MenuPlatform(trace.clone())),
         );
@@ -422,6 +433,200 @@ impl Drop for Fixture {
         self.driver.cleanup();
         self.worker.shutdown_and_join();
     }
+}
+
+struct MutableScreens {
+    monitors: Rc<RefCell<Vec<Monitor>>>,
+    queries: Rc<RefCell<Vec<geometry::WindowGeometry>>>,
+}
+impl ScreenSource for MutableScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(self.monitors.borrow().clone())
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Ok(self.monitors.borrow()[0].clone())
+    }
+    fn monitor_for(&mut self, window: geometry::WindowGeometry) -> Result<Monitor, String> {
+        self.queries.borrow_mut().push(window);
+        Ok(self.monitors.borrow()[0].clone())
+    }
+}
+
+#[test]
+fn restored_item_uses_current_monitor_without_rescaling_saved_physical_geometry() {
+    let placement = Placement {
+        x: 100,
+        y: 100,
+        scale: 1.5,
+        monitor_device: "saved-monitor".into(),
+        monitor_work_rect: [0, 0, 2400, 1800],
+        dpi: 192,
+    };
+    let fixture = Fixture::with_placement_and_screens(placement.clone(), Box::new(Screens));
+    let shown = fixture.shown();
+    assert_eq!(shown.monitor, primary());
+    assert_eq!(shown.placement, placement);
+    assert_eq!(shown.window.scale, 1.5);
+    assert_eq!(
+        shown.window.rect,
+        Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 120.0,
+            height: 60.0
+        }
+    );
+    assert_eq!(fixture.trace.windows.borrow()[0].window, shown.window);
+    assert_eq!(fixture.saved().placement, placement);
+
+    fixture.key(ItemKey::C, false);
+    fixture.driver.dispatch_event(Event::DpiChanged {
+        item: fixture.item,
+        suggested: Rect {
+            x: 1400.0,
+            y: 100.0,
+            width: 180.0,
+            height: 90.0,
+        },
+        monitor: secondary(),
+    });
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+    assert_eq!(
+        fixture.shown().window.scale,
+        2.25,
+        "crop cancellation uses current 96 DPI, not saved 192 DPI"
+    );
+    assert_eq!(fixture.saved().placement, placement);
+}
+
+#[test]
+fn display_change_updates_runtime_work_area_only_and_crop_uses_it() {
+    let monitors = Rc::new(RefCell::new(vec![primary()]));
+    let queries = Rc::new(RefCell::new(Vec::new()));
+    let placement = Placement {
+        x: 100,
+        y: 100,
+        scale: 10.0,
+        monitor_device: primary().device,
+        monitor_work_rect: primary().work_rect,
+        dpi: 96,
+    };
+    let fixture = Fixture::with_placement_and_screens(
+        placement.clone(),
+        Box::new(MutableScreens {
+            monitors: monitors.clone(),
+            queries: queries.clone(),
+        }),
+    );
+    let original = fixture.shown();
+    let current = Monitor {
+        work_rect: [0, 0, 300, 200],
+        ..primary()
+    };
+    monitors.borrow_mut()[0] = current.clone();
+    queries.borrow_mut().clear();
+    fixture.driver.display_changed();
+    let shown = fixture.shown();
+    assert_eq!(*queries.borrow(), [original.window]);
+    assert_eq!(shown.monitor, current);
+    assert_eq!(shown.window, original.window);
+    assert_eq!(shown.placement, placement);
+    assert!(fixture.trace.effects.borrow().is_empty());
+    assert_eq!(fixture.saved().placement, placement);
+
+    let expected = geometry::enter_crop(
+        shown.image_size,
+        &shown.view,
+        shown.window,
+        current.work_area(),
+    )
+    .unwrap();
+    fixture.key(ItemKey::C, false);
+    let Gesture::Cropping { edit, .. } = fixture.gesture() else {
+        panic!("crop did not start")
+    };
+    assert_eq!(edit.session, expected);
+    assert_eq!(edit.monitor, current);
+    assert!(edit.session.editor.scale < original.window.scale);
+    assert_eq!(fixture.saved().placement, placement);
+}
+
+#[test]
+fn creation_monitor_query_follows_synchronous_dpi_results_and_final_window() {
+    let fixture = Fixture::new();
+    let saved = fixture.saved();
+    fixture.command(Command::Hide);
+    let item = fixture.item;
+    fixture.inject(Trigger::Create, move |driver| {
+        driver.window_event(Event::DpiChanged {
+            item,
+            suggested: Rect {
+                x: 1400.0,
+                y: 100.0,
+                width: 120.0,
+                height: 60.0,
+            },
+            monitor: secondary(),
+        });
+    });
+    fixture.command(Command::Show);
+    fixture.settle();
+    let shown = fixture.shown();
+    assert_eq!(shown.monitor, secondary());
+    assert_eq!(shown.window.rect.x, 1400.0);
+    assert_eq!(shown.window.scale, 1.5);
+    assert_eq!(fixture.trace.windows.borrow()[0].window, shown.window);
+    assert_eq!(fixture.saved(), saved);
+}
+
+#[test]
+fn created_item_refreshes_runtime_monitors_for_each_current_window() {
+    let fixture = Fixture::new();
+    let saved = fixture.saved();
+    // A duplicated row retains its saved monitor metadata; its actual placement
+    // is resolved only after CreateItemWindow has applied the native geometry.
+    let mut row = saved.clone();
+    row.id = ItemId(fixture.item.0 + 100);
+    row.placement.x = 1400;
+    row.placement.monitor_device = "old-monitor".into();
+    row.placement.dpi = 192;
+    let origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    fixture.driver.accept(Input::Store(
+        StoreReply::Duplicated(origin),
+        Ok(Response::Duplicated(Some(row.clone()))),
+    ));
+    fixture.driver.drive();
+    let shown = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .shown_items()
+        .to_vec();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(
+        shown
+            .iter()
+            .find(|item| item.id == fixture.item)
+            .unwrap()
+            .monitor,
+        primary()
+    );
+    let created = shown.iter().find(|item| item.id == row.id).unwrap();
+    assert_eq!(created.monitor, secondary());
+    assert_eq!(created.placement, row.placement);
+    assert_eq!(created.window, ShownItem::from_row(&row).unwrap().window);
+    assert_eq!(fixture.saved(), saved);
 }
 
 fn assert_close(actual: f64, expected: f64) {

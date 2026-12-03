@@ -5,6 +5,15 @@ use super::{
     service::{HotkeyAction, RefBoardNotification, RefBoardSnapshot},
 };
 
+/// Native creation contract: layered + transparent provides input passthrough
+/// to windows in other processes, without relying on WM_NCHITTEST forwarding.
+pub(crate) const NOTICE_EXTENDED_STYLE: u32 = 0x00000080 // WS_EX_TOOLWINDOW
+    | 0x08000000 // WS_EX_NOACTIVATE
+    | 0x00000008 // WS_EX_TOPMOST
+    | 0x00000020 // WS_EX_TRANSPARENT
+    | 0x00080000; // WS_EX_LAYERED
+pub(crate) const NOTICE_ALPHA: u8 = 255;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeAnchor {
     CursorMonitor,
@@ -106,6 +115,12 @@ pub(crate) fn plan(
 mod tests {
     use super::*;
     use crate::ref_board::{hotkey::Hotkeys, service::HotkeyRegistration};
+
+    #[test]
+    fn notice_style_is_layered_transparent_and_fully_opaque_without_activation() {
+        assert_eq!(NOTICE_EXTENDED_STYLE, 0x080800a8);
+        assert_eq!(NOTICE_ALPHA, 255);
+    }
 
     fn snapshot(registered: Option<bool>) -> RefBoardSnapshot {
         RefBoardSnapshot {

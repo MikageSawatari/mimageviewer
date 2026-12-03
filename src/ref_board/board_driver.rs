@@ -370,7 +370,19 @@ impl Driver {
                 }
                 self.sync_materials();
             }
-            Action::RefreshWindows { notify } => self.refresh_windows(notify),
+            Action::RefreshWindows { notify } => {
+                self.refresh_windows(notify);
+                let origin = self
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .and_then(BoardState::origin);
+                if let Some(origin) = origin {
+                    self.refresh_item_monitors(origin);
+                }
+            }
+            Action::RefreshItemMonitors(origin) => self.refresh_item_monitors(origin),
             Action::Store(request, kind) => submit(&self.service, request, kind, None),
             Action::Loaded(workspace, ticket, items) => {
                 self.host.borrow_mut().loaded(workspace, ticket, &items)
@@ -487,6 +499,10 @@ impl Driver {
             }
             Action::Effect(effect) => {
                 let notification = matches!(effect, Effect::CreateWindows { .. });
+                let created = matches!(
+                    effect,
+                    Effect::CreateWindows { .. } | Effect::CreateItemWindow { .. }
+                );
                 let closed = matches!(effect, Effect::CloseAllItems);
                 let material_change = matches!(
                     effect,
@@ -526,6 +542,16 @@ impl Driver {
                     self.sync_materials();
                 }
                 self.refresh_windows(notification);
+                if created {
+                    let mut engine = self.engine.borrow_mut();
+                    if let Some(origin) = engine.state.as_ref().and_then(BoardState::origin) {
+                        // execute prepends synchronous results before this
+                        // continuation, including any DPI-induced SetWindow.
+                        engine
+                            .actions
+                            .push_front(Action::RefreshItemMonitors(origin));
+                    }
+                }
             }
         }
     }
@@ -578,6 +604,31 @@ impl Driver {
                 result: Err(error),
             });
         }
+    }
+
+    fn refresh_item_monitors(&self, origin: Origin) {
+        if self
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .and_then(BoardState::origin)
+            != Some(origin)
+        {
+            return;
+        }
+        let windows = self.host.borrow().current_windows();
+        let mut monitors = Vec::with_capacity(windows.len());
+        let mut screens = self.screens.borrow_mut();
+        for window in windows {
+            match screens.monitor_for(window.window) {
+                Ok(monitor) => monitors.push((window.item, monitor)),
+                Err(error) => log::error!("[RefBoard] current item monitor: {error}"),
+            }
+        }
+        self.effect_results
+            .borrow_mut()
+            .push_back(Event::MonitorsResolved { origin, monitors });
     }
 
     fn refresh_windows(&self, notify: bool) {

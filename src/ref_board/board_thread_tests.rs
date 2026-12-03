@@ -155,7 +155,10 @@ impl Harness {
                     self.host.loaded(workspace, ticket, &items)
                 }
                 Action::Store(request, kind) => submit(&self.service, request, kind, None),
-                Action::Hotkeys(_) | Action::Display(..) | Action::CopyImage { .. } => {
+                Action::Hotkeys(_)
+                | Action::Display(..)
+                | Action::CopyImage { .. }
+                | Action::RefreshItemMonitors(_) => {
                     unreachable!()
                 }
                 Action::Result(event) => self.engine.accept(Input::Event(event), &self.service),

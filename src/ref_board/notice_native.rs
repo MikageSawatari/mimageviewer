@@ -90,7 +90,7 @@ impl NoticeWindow {
             let module = GetModuleHandleW(None)
                 .map_err(|error| api_error("GetModuleHandleW notice", error))?;
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+                WINDOW_EX_STYLE(super::notices::NOTICE_EXTENDED_STYLE),
                 w!("mImageViewer.RefBoardNotice"),
                 w!("付箋ボード"),
                 WS_POPUP,
@@ -105,7 +105,12 @@ impl NoticeWindow {
             )
             .map_err(|error| api_error("CreateWindowExW notice", error))?
         };
-        Ok(Self { hwnd, state })
+        let window = Self { hwnd, state };
+        unsafe {
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), super::notices::NOTICE_ALPHA, LWA_ALPHA)
+                .map_err(|error| api_error("SetLayeredWindowAttributes notice", error))?;
+        }
+        Ok(window)
     }
 
     /// `anchor` is beside a shown item or on the cursor monitor, chosen by the host.
@@ -312,7 +317,6 @@ unsafe extern "system" fn window_proc(
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
-            WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_TIMER if wparam.0 == HIDE_TIMER => {
                 if Instant::now() >= (*state).expires {

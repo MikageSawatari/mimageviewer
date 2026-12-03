@@ -1405,7 +1405,8 @@ P2b-2 のマウス/キー/項目別メニュー、P2b-3 の drop target/clipboar
   `WM_SETCURSOR` は本段では矢印。DComp の保持面を使うので WM_PAINT は検証のみで描画 host を再入しない。
   callback panic は既存 fail/終了経路へ渡す。DestroyWindow 前に userdata を切り離して寿命を保護する。
 - デバイスは最初の実付箋生成で一度だけ作り、最後の付箋を閉じても保持する。CloseAll は窓・素材を解放する。
-  surface の大きさだけは適用済みの物理 client 寸法に追従し、窓の寸法自体は既存 geometry の結果を使う。
+  窓の寸法自体は既存 geometry の結果を使う。surface は client 寸法をデバイス上限内へ一様に縮小し、
+  描画の縮小と DComp visual の逆拡大で元の窓を満たす (端数は surface の確保だけ外側へ丸める)。
   ビットマップはハッシュに一個、worker で縮小した RGBA を消費して BGRA premultiplied に変換し、upload 後は CPU 画素を保持しない。
 - 補間は D2D の `HIGH_QUALITY_CUBIC`。物理 96 DPI / pixel unit で描画し、全体 opacity は DComp の effect group に一回適用する。
   正規化 crop と source 軸の反転→時計回り回転を使うため、worker 縮小後も同じ範囲になる。
@@ -1426,7 +1427,7 @@ P2b-2 のマウス/キー/項目別メニュー、P2b-3 の drop target/clipboar
 - Offscreen はカーソルのモニター、ViewOnly は表示中の付箋の近く (無ければカーソルのモニター) へ常に通知する。
   その他はメインが見えていないときだけ board 窓にも出す。App の従来のログと可視時 toast は維持する。
   メニュー/直接キーの案内には board の成功した登録だけを使い、無効/登録失敗時はツール・トレイ・環境設定を案内する。
-- 通知 HWND は TOOLWINDOW / NOACTIVATE / TOPMOST / TRANSPARENT、SW_SHOWNOACTIVATE。
+- 通知 HWND は TOOLWINDOW / NOACTIVATE / TOPMOST / LAYERED / TRANSPARENT、全体 alpha=255、SW_SHOWNOACTIVATE。
   新通知が本文とタイマー期限を置き換える。古い queued WM_TIMER は新しい期限より前には消さない。
 
 設計担当の実行用 filter (実装担当は未実行):
@@ -1449,11 +1450,43 @@ P2b-2 への申し送りと実機だけで確認する項目:
 3. 実機では初回復元 ViewOnly の click-through、Movable 復帰、透明な穴の入力、生成/再表示で前面を奪わないこと、
    通常/常に手前の z 順と引き寄せ後の付け直し、混在 DPI の同期通知/最終矩形、DComp の surface 更新、
    画像の向き/alpha/crop/拡大時の補間、preview、DirectWrite の表示と読みやすさを確認する。
-4. GDI 通知の非アクティブ・クリック透過・DPI/作業領域内の位置・置換/消去・登録失敗時の案内、
+4. GDI 通知の非アクティブ・別プロセスのアプリへのクリック透過・DPI/作業領域内の位置・置換/消去・登録失敗時の案内、
    メイン/トレイ状態での通知先、実デバイス上限/大きい窓と VRAM、デバイス喪失時の再生成は未確認。
 
 `cargo fmt` は成功。この単位ではビルド・テスト・UI 文字検査・実機起動・検証バイナリ作成・PNG 作成・コミット・htdocs の変更を行っていない。
 検証バイナリと実機確認は設計担当のビルド・テスト後の担当である。
+
+#### 独立レビュー第1回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、P2b-1 のコミット済み実装は関連 552 件成功、独立レビューは **ACCEPT WITH CHANGES (P2 三件)**、
+三件とも修正方針に合意済みと伝達された。552 件は修正前の証跡であり、今回差分のテスト・再レビュー・実機確認は未実施。
+
+- `render_plan.rs`・`item_render.rs`: `SurfacePlan` で窓 geometry と surface の解像度を分離した。
+  初回生成と resize の両方でデバイス上限へ一様に縮小し、D2D の描画縮小と DComp visual の逆拡大を組み合わせる。
+  crop/回転/反転/preview/文字にも同じ倍率を適用し、通常の拡大で surface 上限を超えて描画停止しない。
+  小さい fake 上限を使う記録テストで上限を跨ぐ拡大・縮小と描画/visual の対応を検査する。
+- `notices.rs`・`notice_native.rs`: 通知の生成スタイルに LAYERED を追加し、
+  `SetLayeredWindowAttributes(255, LWA_ALPHA)` と TRANSPARENT を適用する。`HTTRANSPARENT` への依存を撤去した。
+  純粋な生成契約のテストを追加。別プロセスへクリックが届くことは上記の実機項目で確認する。
+- `board_driver.rs`・`board_thread.rs`・`board_state.rs`: `Action::RefreshItemMonitors(origin)` の継続から、
+  host の現在矩形を `ScreenSource::monitor_for` で照会し、`Event::MonitorsResolved` を効果結果として返す。
+  CreateWindows / CreateItemWindow の同期イベントとそれに伴う効果の後、および WM_DISPLAYCHANGE で実行する。
+  reducer は現在の origin に一致する結果だけを採用し、ShownItem の runtime monitor だけを更新する。
+  保存配置・復元倍率・窓矩形は更新しない。`board_contract_tests.rs` は保存 DPI と現在 DPI が異なる復元、
+  同一 DPI の作業領域変更と crop、生成時の同期 DPI 結果の後の照会、個別追加の各窓を本番 Driver::drive/execute で検査する。
+  `board_thread_tests.rs` は Action の追加に追従した。
+
+今回の Cargo feature 追加はない。P2b-2 は新しい入力の前に完了するこの継続と runtime monitor を使い、
+保存モニター情報を現在の DPI/作業領域として使わない。実機では上限を超える大きい窓の描画・preview・文字・VRAM と、
+表示構成変更後の crop と混在 DPI、別プロセスへの通知のクリック透過を確認する。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::render_plan::tests::/) | test(/bounded_surface_transform/) | test(/notice_style_is_layered/) | test(/restored_item_uses_current_monitor/) | test(/display_change_updates_runtime_work_area/) | test(/creation_monitor_query_follows/) | test(/created_item_refreshes_runtime_monitors/)'
+```
+
+`cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

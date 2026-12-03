@@ -205,6 +205,8 @@ pub(super) enum Action {
     RefreshWindows {
         notify: bool,
     },
+    /// Runs after creation's synchronous results and their effects finish.
+    RefreshItemMonitors(Origin),
 }
 
 pub(super) struct Engine {

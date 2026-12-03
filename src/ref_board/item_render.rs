@@ -24,7 +24,7 @@ use super::{
     display_materials::MaterialStatus,
     geometry::Rect,
     model::{ImageHash, ItemView, NormRect},
-    render_plan::{RenderPlan, placeholder_text, render_plan},
+    render_plan::{RenderPlan, SurfacePlan, Transform, placeholder_text, render_plan},
     store_worker::DecodedImage,
 };
 
@@ -43,6 +43,7 @@ pub(crate) struct ItemSurface {
     visual: IDCompositionVisual,
     opacity: IDCompositionEffectGroup,
     surface: IDCompositionSurface,
+    /// Allocated drawing size, independent of the native client dimensions.
     width: u32,
     height: u32,
 }
@@ -145,12 +146,14 @@ impl Device {
         if hwnd.is_invalid() || width == 0 || height == 0 {
             return Err(E_INVALIDARG.into());
         }
+        let plan =
+            SurfacePlan::new(width, height, self.maximum_bitmap_size()).ok_or(E_INVALIDARG)?;
         unsafe {
             let target = self.composition.CreateTargetForHwnd(hwnd, true)?;
             let visual = self.composition.CreateVisual()?;
             let opacity = self.composition.CreateEffectGroup()?;
             visual.SetEffect(&opacity)?;
-            let surface = self.new_surface(width, height)?;
+            let surface = self.new_surface(plan)?;
             target.SetRoot(&visual)?;
             // Content is committed after its initial full drawing has succeeded.
             Ok(ItemSurface {
@@ -158,17 +161,17 @@ impl Device {
                 visual,
                 opacity,
                 surface,
-                width,
-                height,
+                width: plan.width,
+                height: plan.height,
             })
         }
     }
 
-    fn new_surface(&self, width: u32, height: u32) -> Result<IDCompositionSurface> {
+    fn new_surface(&self, plan: SurfacePlan) -> Result<IDCompositionSurface> {
         unsafe {
             self.composition.CreateSurface(
-                width,
-                height,
+                plan.width,
+                plan.height,
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )
@@ -212,6 +215,8 @@ impl Device {
     }
 
     pub fn draw(&mut self, item: &mut ItemSurface, scene: RenderScene<'_>) -> Result<()> {
+        let surface_plan = SurfacePlan::new(scene.width, scene.height, self.maximum_bitmap_size())
+            .ok_or(E_INVALIDARG)?;
         let plan = render_plan(scene.view, scene.preview, scene.width, scene.height)
             .ok_or(E_INVALIDARG)?;
         if scene.status == MaterialStatus::Released {
@@ -222,10 +227,10 @@ impl Device {
         } else {
             None
         };
-        if (item.width, item.height) != (scene.width, scene.height) {
-            item.surface = self.new_surface(scene.width, scene.height)?;
-            item.width = scene.width;
-            item.height = scene.height;
+        if (item.width, item.height) != (surface_plan.width, surface_plan.height) {
+            item.surface = self.new_surface(surface_plan)?;
+            item.width = surface_plan.width;
+            item.height = surface_plan.height;
         }
         unsafe {
             let mut offset = POINT::default();
@@ -246,6 +251,7 @@ impl Device {
                     scene.status,
                     scene.width,
                     scene.height,
+                    surface_plan,
                     offset,
                 );
                 let result = self.context.EndDraw(None, None);
@@ -256,6 +262,10 @@ impl Device {
             drawn?;
             ended?;
             item.visual.SetContent(&item.surface)?;
+            item.visual.SetTransform2(&native_transform(
+                surface_plan.visual_transform(),
+                POINT::default(),
+            ))?;
             // One opacity covers the composed image, editor and placeholder.
             // Applying it separately to overlapping primitives changes alpha.
             item.opacity.SetOpacity2(plan.opacity)?;
@@ -270,17 +280,23 @@ impl Device {
         status: MaterialStatus,
         width: u32,
         height: u32,
+        surface_plan: SurfacePlan,
         offset: POINT,
     ) {
         unsafe {
-            let base = Matrix3x2 {
-                M11: 1.0,
-                M12: 0.0,
-                M21: 0.0,
-                M22: 1.0,
-                M31: offset.x as f32,
-                M32: offset.y as f32,
-            };
+            // Image, editor, placeholder text and clip all use native client
+            // coordinates, uniformly reduced into the bounded drawing surface.
+            let base = native_transform(
+                surface_plan.drawing_transform(Transform {
+                    m11: 1.0,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: 1.0,
+                    dx: 0.0,
+                    dy: 0.0,
+                }),
+                offset,
+            );
             self.context.SetTransform(&base);
             let client = D2D_RECT_F {
                 left: 0.0,
@@ -299,15 +315,10 @@ impl Device {
                     right: (plan.source.right * f64::from(size.width)) as f32,
                     bottom: (plan.source.bottom * f64::from(size.height)) as f32,
                 };
-                let t = plan.transform;
-                self.context.SetTransform(&Matrix3x2 {
-                    M11: t.m11 as f32,
-                    M12: t.m12 as f32,
-                    M21: t.m21 as f32,
-                    M22: t.m22 as f32,
-                    M31: t.dx as f32 + offset.x as f32,
-                    M32: t.dy as f32 + offset.y as f32,
-                });
+                self.context.SetTransform(&native_transform(
+                    surface_plan.drawing_transform(plan.transform),
+                    offset,
+                ));
                 // Source dimensions may have been limited by the worker. A unit
                 // destination keeps the affine transform independent of that size.
                 self.context.DrawBitmap(
@@ -369,6 +380,17 @@ impl Device {
     }
 }
 
+fn native_transform(transform: Transform, offset: POINT) -> Matrix3x2 {
+    Matrix3x2 {
+        M11: transform.m11 as f32,
+        M12: transform.m12 as f32,
+        M21: transform.m21 as f32,
+        M22: transform.m22 as f32,
+        M31: transform.dx as f32 + offset.x as f32,
+        M32: transform.dy as f32 + offset.y as f32,
+    }
+}
+
 fn bitmap_properties(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -402,6 +424,31 @@ fn premultiply_bgra(pixels: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_surface_transform_scales_content_without_scaling_atlas_offset() {
+        let surface = SurfacePlan::new(400, 200, 100).unwrap();
+        let drawing = native_transform(
+            surface.drawing_transform(Transform {
+                m11: -400.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: 200.0,
+                dx: 400.0,
+                dy: 0.0,
+            }),
+            POINT { x: 17, y: 31 },
+        );
+        assert_eq!(drawing.M11, -100.0);
+        assert_eq!(drawing.M22, 50.0);
+        assert_eq!(drawing.M31, 117.0);
+        assert_eq!(drawing.M32, 31.0);
+        let visual = native_transform(surface.visual_transform(), POINT::default());
+        assert_eq!(visual.M11, 4.0);
+        assert_eq!(visual.M22, 4.0);
+        assert_eq!(visual.M31, 0.0);
+        assert_eq!(visual.M32, 0.0);
+    }
 
     #[test]
     fn upload_conversion_premultiplies_alpha_and_swaps_only_color_axes() {

@@ -22,6 +22,63 @@ impl Transform {
             y: point.x * self.m12 + point.y * self.m22 + self.dy,
         }
     }
+
+    fn scaled(self, scale: f64) -> Self {
+        Self {
+            m11: self.m11 * scale,
+            m12: self.m12 * scale,
+            m21: self.m21 * scale,
+            m22: self.m22 * scale,
+            dx: self.dx * scale,
+            dy: self.dy * scale,
+        }
+    }
+}
+
+/// Drawing resolution is independent of the native window's geometry. One
+/// uniform scale preserves the image aspect even when the surface is bounded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SurfacePlan {
+    pub width: u32,
+    pub height: u32,
+    draw_scale: f64,
+}
+
+impl SurfacePlan {
+    pub fn new(width: u32, height: u32, maximum_size: u32) -> Option<Self> {
+        if width == 0 || height == 0 || maximum_size == 0 {
+            return None;
+        }
+        let longest = width.max(height);
+        let draw_scale = (f64::from(maximum_size) / f64::from(longest)).min(1.0);
+        // Round the allocation outwards, never the content. The short axis may
+        // have <1 surface pixel of padding, clipped by the original HWND. This
+        // keeps a uniform transform even for extremely thin native windows.
+        let dimension = |value: u32| {
+            (u64::from(value) * u64::from(maximum_size.min(longest))).div_ceil(u64::from(longest))
+                as u32
+        };
+        Some(Self {
+            width: dimension(width),
+            height: dimension(height),
+            draw_scale,
+        })
+    }
+
+    pub fn drawing_transform(self, transform: Transform) -> Transform {
+        transform.scaled(self.draw_scale)
+    }
+
+    pub fn visual_transform(self) -> Transform {
+        Transform {
+            m11: 1.0 / self.draw_scale,
+            m12: 0.0,
+            m21: 0.0,
+            m22: 1.0 / self.draw_scale,
+            dx: 0.0,
+            dy: 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,7 +217,152 @@ pub(crate) fn render_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ref_board::geometry::{ImageSize, WindowGeometry, source_point, transformed_bounds};
+    use crate::ref_board::geometry::{
+        ImageSize, WindowGeometry, source_point, transformed_bounds, window_geometry,
+    };
+
+    #[test]
+    fn surface_plan_bounds_allocations_without_changing_aspect_or_thin_windows() {
+        for (width, height, limit, expected) in [
+            (63, 31, 64, (63, 31)),
+            (64, 32, 64, (64, 32)),
+            (128, 64, 64, (64, 32)),
+            (257, 129, 64, (64, 33)),
+            (129, 257, 64, (33, 64)),
+            (1, u32::MAX, 64, (1, 64)),
+            (u32::MAX, 1, 1, (1, 1)),
+            (u32::MAX, u32::MAX, u32::MAX, (u32::MAX, u32::MAX)),
+        ] {
+            let plan = SurfacePlan::new(width, height, limit).unwrap();
+            assert_eq!((plan.width, plan.height), expected);
+            assert!(plan.width <= limit && plan.height <= limit);
+            let visual = plan.visual_transform();
+            assert_eq!(visual.m11, visual.m22);
+            let draw = plan.drawing_transform(Transform {
+                m11: 1.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: 1.0,
+                dx: 0.0,
+                dy: 0.0,
+            });
+            for point in [
+                Point { x: 0.0, y: 0.0 },
+                Point {
+                    x: f64::from(width),
+                    y: f64::from(height),
+                },
+            ] {
+                let surface = draw.map(point);
+                assert!(surface.x <= f64::from(plan.width));
+                assert!(surface.y <= f64::from(plan.height));
+                let displayed = visual.map(surface);
+                assert!((displayed.x - point.x).abs() <= f64::from(width) * 1e-12);
+                assert!((displayed.y - point.y).abs() <= f64::from(height) * 1e-12);
+            }
+        }
+        assert!(SurfacePlan::new(0, 1, 64).is_none());
+        assert!(SurfacePlan::new(1, 0, 64).is_none());
+        assert!(SurfacePlan::new(1, 1, 0).is_none());
+    }
+
+    #[test]
+    fn recording_renderer_zoom_past_small_surface_limit_preserves_window_and_preview() {
+        #[derive(Default)]
+        struct RecordingRenderer {
+            allocated: Option<(u32, u32)>,
+            allocations: Vec<(u32, u32)>,
+            frames: Vec<(WindowGeometry, SurfacePlan, RenderPlan)>,
+        }
+        impl RecordingRenderer {
+            fn draw(&mut self, window: WindowGeometry, view: &ItemView, preview: Option<NormRect>) {
+                // The real renderer uses these same plans for initial allocation,
+                // subsequent drawing and DComp presentation. A tiny fake device
+                // catches an accidental return to native-size allocation.
+                let width = window.rect.width as u32;
+                let height = window.rect.height as u32;
+                let surface = SurfacePlan::new(width, height, 64).unwrap();
+                let render = render_plan(view, preview, width, height).unwrap();
+                let size = (surface.width, surface.height);
+                assert!(
+                    size.0 <= 64 && size.1 <= 64,
+                    "fake device rejected allocation"
+                );
+                if self.allocated != Some(size) {
+                    self.allocations.push(size);
+                    self.allocated = Some(size);
+                }
+                self.frames.push((window, surface, render));
+            }
+        }
+        let crop = NormRect {
+            left: 0.25,
+            top: 0.125,
+            right: 0.75,
+            bottom: 0.875,
+        };
+        let view = ItemView {
+            rotation: Rotation90::Deg90,
+            flip_h: true,
+            opacity: 0.35,
+            ..ItemView::default()
+        };
+        let mut recording = RecordingRenderer::default();
+        for scale in [0.5, 1.0, 2.0, 4.0, 0.5] {
+            let window = window_geometry(
+                ImageSize {
+                    width: 64,
+                    height: 32,
+                },
+                &view,
+                Point {
+                    x: -200.0,
+                    y: 100.0,
+                },
+                scale,
+            )
+            .unwrap();
+            recording.draw(window, &view, Some(crop));
+            let (recorded_window, surface, render) = recording.frames.last().unwrap();
+            assert_eq!(*recorded_window, window);
+            assert_eq!(render.source, NormRect::default());
+            assert_eq!(render.opacity, view.opacity);
+            let draw = surface.drawing_transform(render.transform);
+            let visual = surface.visual_transform();
+            for point in [
+                Point { x: 0.0, y: 0.0 },
+                Point { x: 1.0, y: 1.0 },
+                Point {
+                    x: crop.left,
+                    y: crop.top,
+                },
+                Point {
+                    x: crop.right,
+                    y: crop.bottom,
+                },
+            ] {
+                let expected = render.transform.map(point);
+                let displayed = visual.map(draw.map(point));
+                assert!((displayed.x - expected.x).abs() < 1e-12);
+                assert!((displayed.y - expected.y).abs() < 1e-12);
+            }
+            let frame = render.frame.unwrap();
+            let shaded: f64 = render
+                .shade
+                .iter()
+                .map(|rect| rect.width * rect.height)
+                .sum();
+            assert_eq!(
+                shaded + frame.width * frame.height,
+                window.rect.width * window.rect.height
+            );
+        }
+        assert_eq!(recording.frames.len(), 5);
+        assert_eq!(recording.allocations, [(16, 32), (32, 64), (16, 32)]);
+        assert_eq!(recording.frames[2].1.visual_transform().m11, 2.0);
+        assert_eq!(recording.frames[3].1.visual_transform().m11, 4.0);
+        assert_eq!(recording.frames[4].1.visual_transform().m11, 1.0);
+    }
 
     #[test]
     fn render_plan_matches_geometry_for_every_rotation_and_source_axis_flip() {

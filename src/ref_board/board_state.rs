@@ -407,6 +407,12 @@ pub(crate) enum Command {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
     RenderingFailed(RenderFailure),
+    /// Runtime facts collected after native creation/display changes. Saved
+    /// placement and the restored physical geometry are deliberately untouched.
+    MonitorsResolved {
+        origin: Origin,
+        monitors: Vec<(ItemId, Monitor)>,
+    },
     Command(Command),
     /// Applied immediately, including inside a native menu's modal loop.
     ChangesStopped,
@@ -851,6 +857,16 @@ impl BoardState {
         if self.run == RunState::Stopped {
             return;
         }
+        if let Event::MonitorsResolved { origin, monitors } = event {
+            if self.origin() == Some(origin) {
+                for (item, monitor) in monitors {
+                    if let Some(shown) = self.item_mut(item) {
+                        shown.monitor = monitor;
+                    }
+                }
+            }
+            return;
+        }
         if let Event::RenderingFailed(failure) = event {
             if self.rendering == RenderRecovery::Disabled {
                 return;
@@ -967,6 +983,7 @@ impl BoardState {
             return;
         }
         match event {
+            Event::MonitorsResolved { .. } => unreachable!(),
             Event::RenderingFailed(_) => unreachable!(),
             Event::ChangesStopped => unreachable!(),
             Event::Command(command) => self.command(command, effects),
