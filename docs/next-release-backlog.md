@@ -140,7 +140,7 @@
 
 ### 1.973 実行する PC の環境に依存して落ちるテスト 3 件を直す — §1.963 のサブ PC での実行から (2026-12-02)
 
-- 状態: **2 件を直し、1 件は原因が未確定 (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)。2026-12-03 のサブ PC の 2 回目 (§1.963) では 3 件とも成功した (観測者: サブ PC の Claude、統括が中継。`multiwindow_i2_...` は 9.8 秒で成功、診断の表示は出ていない)**。`multiwindow_i2_...` は、落ちたときの表示を待つ扱いのまま。対象: `multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint` (park の後の待ち)、`preferences_parallelism_pdf_count_snapshot` (CPU のスレッド数を描く)、`lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info` (PATH の ffmpeg に依存)。詳細は §1.963 の記録。
+- 状態: **master に取り込み済み (2026-12-03、40097ca22、v5.13.0)。残る `multiwindow_i2_...` は、テストが実際のデスクトップを読んでいたことと、安定の判定が窓の context に絞られていなかったことが原因で、テスト側を直した (ブランチ `claude/i2-flake-973` f62ba581b、独立レビュー ACCEPT、関連テスト 204 件成功。旧判定ではサブ PC と同じ表示で落ちることを確認、観測者: small-5130 セッション)**。 以前の状態: **2 件を直し、1 件は原因が未確定 (2026-12-02、ブランチ `claude/subpc-tests-963-3f6b53`)。2026-12-03 のサブ PC の 2 回目 (§1.963) では 3 件とも成功した (観測者: サブ PC の Claude、統括が中継。`multiwindow_i2_...` は 9.8 秒で成功、診断の表示は出ていない)**。`multiwindow_i2_...` は、落ちたときの表示を待つ扱いのまま。対象: `multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint` (park の後の待ち)、`preferences_parallelism_pdf_count_snapshot` (CPU のスレッド数を描く)、`lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info` (PATH の ffmpeg に依存)。詳細は §1.963 の記録。
 - 直した 2 件:
   - `preferences_parallelism_pdf_count_snapshot`: 環境設定の「自動」の表示と、無効の手動の欄 (どちらも `available_parallelism() / 2`) を、テストの中で 12 に固定した。スナップショットは変えていない。
   - `lyrics_ffmpeg_uslt_flac_and_m4a_metadata_keys_and_video_info`: PATH の ffmpeg / ffprobe で素材を作るのをやめ、`testdata/audio-tracks/lyrics-{timed,plain}.{mp3,flac,m4a}` (6 個、約 21 KB、FFmpeg 9.0.2 で生成) を読む。素材は `scripts/ui-smoke/generate_audio_tracks_fixture.py --only-lyrics` で作り直せる。各形式の標準の歌詞タグがファイルにあることと、リンクした FFmpeg での読み取りは今までどおり確かめる。
@@ -148,7 +148,7 @@
 
 ### 1.972 QuickViewer から移る方への移行ガイド (`migrate-quickviewer.html`) — 利用者の判断 (2026-12-02)
 
-- 状態: **ページは公開済み、残作業 1 件 (下のチュートリアル画像の撮り直し)**。製品のコードは変えない、サイトのページの追加。
+- 状態: **master に取り込み済み (2026-12-03、2283af44a、v5.13.0)。チュートリアル画像 2 枚をサブ PC で撮り直して差し替え、alt も直した。サイトへの反映は v5.13.0 の公開のとき**。 以前の状態: **ページは公開済み、残作業 1 件 (下のチュートリアル画像の撮り直し)**。製品のコードは変えない、サイトのページの追加。
   - 2026-12-02、master に取り込み (c8ddc5cdd)、サイトに反映 (統括の報告: 公開 URL の照合は 413 件中 412 件が一致、.htaccess の 403 は想定どおり)。
   - 事実確認は 2 段で行った (Codex gpt-6.1-sol / xhigh で全文を 1 文ずつ公式資料・マニュアル・コードと照合、最終 177 文中、事実を含む 163 文すべて確認できた。Astra gpt-6-astra / medium で書き方の偏りを確認、残る指摘なし)。記録は 725ec21ee・b154855f0 のコミットメッセージ。
   - 確認の途中で、既存の移行ガイドから流用した 5 種類の誤り (おすすめ設定の項目名、0 キーの「指定サイズ」の欠落、EXIF の I / Tab、「以降の本すべてに適用」、単ページ既定の理由) が見つかり、既存の移行ガイド 6 本・guide-ai-images・マニュアル 3 ページも同じ文面に直した (0aec58891)。
@@ -241,7 +241,7 @@
 
 ### 1.945 操作のスクリプトから、今のフォルダ・ZIP・PDF などの入れ物全体の評価を読めるようにする (`s.container.rating` 案) — 5ch >>936 (2026-12-01)
 
-- 状態: **v5.13.0 以降に延期 (利用者 2026-12-03、v5.12.0 は §1.976・§1.977 を優先して出すため)**。 以前の状態: **v5.12.0 に延期 (利用者 2026-12-02。v5.11.0 は §1.946・§1.948 を中心に 12-03 に早めに出すため)**。 以前の状態: **次の版 (v5.10.0 の次) に入れる (利用者決定 2026-12-01)。方針は `s.container.rating` を足す形、規模は小さめの見込み (統括のコード読み: 評価を変える側は既に `current_container_rating_target` と `rating_session_value_for_key` で入れ物の対象と保存待ちの値を持っている。スクリプトが動くのはメインの窓と、連動した F12 の別窓の静止時だけで、どちらもメインの App の状態を読む。読み取りはこの対象・保存待ちの値・`current_folder_rating_cache` (一覧の読み込みの完了時に worker の結果で入る) から取り、どれも無ければ `()`。DB は読まない)**。 以前の状態: **起票のみ、未着手、収録版未定**。調査は別のセッションがコードを読んで行い、実アプリでの再現はしていない。製品のコードは変えていない。
+- 状態: **master に取り込み済み (2026-12-03、dbaf29d10、v5.13.0)。独立レビュー ACCEPT、関連テスト 1,935 件成功。実アプリでは未確認**。 以前の状態: **v5.13.0 以降に延期 (利用者 2026-12-03、v5.12.0 は §1.976・§1.977 を優先して出すため)**。 以前の状態: **v5.12.0 に延期 (利用者 2026-12-02。v5.11.0 は §1.946・§1.948 を中心に 12-03 に早めに出すため)**。 以前の状態: **次の版 (v5.10.0 の次) に入れる (利用者決定 2026-12-01)。方針は `s.container.rating` を足す形、規模は小さめの見込み (統括のコード読み: 評価を変える側は既に `current_container_rating_target` と `rating_session_value_for_key` で入れ物の対象と保存待ちの値を持っている。スクリプトが動くのはメインの窓と、連動した F12 の別窓の静止時だけで、どちらもメインの App の状態を読む。読み取りはこの対象・保存待ちの値・`current_folder_rating_cache` (一覧の読み込みの完了時に worker の結果で入る) から取り、どれも無ければ `()`。DB は読まない)**。 以前の状態: **起票のみ、未着手、収録版未定**。調査は別のセッションがコードを読んで行い、実アプリでの再現はしていない。製品のコードは変えていない。
 - 報告 ([>>936](https://egg.5ch.io/test/read.cgi/software/1782419551/936)): 「本が未評価なら★3、それ以外なら評価を 1 段上げる」スクリプトを `if s.item.rating == 0 { ["RatingBookPreferred3"] } else { ["RatingBookPreferredStepUp"] }` と書いたが、本を見ている間の `s.item.rating` は表示中のページの評価なので、ページが未評価だと毎回★3 の分岐に入る。報告者は `s.book.rating` の追加を希望。
 - コードから分かったこと (調査セッション、コード読みだけ): `s.item.rating` は一覧の選択項目か、閲覧中のページの評価。`RatingBookPreferred*` は、本として見ているときは本全体、本として扱っていない通常の閲覧では表示中の項目を評価する。`RatingContainer*` は今のフォルダ・ZIP・PDF などの入れ物全体を評価する。今の `s.book` には `path` と `kind` しかなく、評価は読めない。入れ物の★は青系、項目の★は黄色系で描く。評価の書き込みの不具合ではなく、読む対象と書く対象の違いと、入れ物の評価を読む口が無いことによる機能不足。
 - 利用者と調査セッションの案: 通常のフォルダ・PDF 全体・ZIP 全体も対象にしたいので、名前は `s.container.rating` を候補にする。`s.item.rating` の意味は変えず、`s.book.path` / `kind` も残す。名前は検討段階で、API 全体の改名までは決めていない。
