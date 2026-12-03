@@ -156,16 +156,32 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">15 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">88 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">89 版</span></button>
     </div>
 
     <section class="ver-group" id="v5">
+      <h2 id="v5.12.0">v5.12.0 <span class="ver-date">2026-12-04</span></h2>
+
+      <ul>
+        <li><strong>白黒漫画モデルで、濃淡の自動補正を使えるようになりました。</strong> 一番濃い所を黒、一番白い所を白に引き伸ばしてから処理するので、スキャンの黒が真っ黒でないページで、黒い塗りが網点のように見えることが減ります。補正パネルの白黒漫画モデルの欄で、強さを 0〜100% で選べます（初期値は 100%）。0% にすると、これまでと同じ処理になります。補正するときは、ページを白黒にしてから処理します。</li>
+        <li>白黒漫画モデルで処理するページの大きさの上限を、別に選べるようにしました（環境設定 → パフォーマンス → 先読みの「AI 処理のサイズ上限」の「白黒漫画モデル」、初期値は 4096 x 2048 未満）。これまでは、通常の上限のために、高さ 2048px 以上のページが AI アップスケールの対象外でした。</li>
+        <li>内容の区分の絞り込みを、上部のツールバーのボタンから、絞り込みのツールバーのプルダウンへ移しました。「絞り込み:」を右クリックして「内容の区分」を選ぶと表示できます。区分ごとの件数も表示します。区分で絞り込んでいる間は、表示する項目に選んでいなくても、プルダウンを表示します。</li>
+        <li>AI のタグの日本語名を見直しました。一般のタグの訳を約 3,900 語直し、キャラクター名（約 1,900）と作品名（約 880）の日本語名を加えました。誤っていた名前も直しました。日本語名は表示のときに辞書から引くので、付けたタグを作り直す必要はありません。</li>
+        <li>フォルダを選んで AI でタグを付けると、本として扱わないフォルダも表紙の内容の区分で絞り込まれ、区分を外すと一覧から消えていた問題を修正しました。フォルダの区分で絞り込むのは、製本した本と、設定「画像のみのフォルダは、PDF/ZIP のように本として扱う」がオンのときのフォルダだけです。</li>
+        <li>「メタデータを整理…」で、フォルダごと無くなった画像の記録（補正の個別設定・評価・タグなど）も整理できるようにしました。スキャン結果の「フォルダの一覧」で場所と行数を確かめ、「フォルダごと無くなった行も整理する」を選んだときだけ整理します。ドライブ・NAS がつながっていない場所の行は残します。mIV の外でフォルダを消して同じ名前で作り直すと、前の補正などが当てはまるので、作り直す前に整理してください。</li>
+        <li>補正パネルの「このフォルダの全画像を標準に揃える」を、選んでいる範囲にかかわらず同じ位置に置くようにしました。これまでは、ページに個別設定があると、同じ位置のボタンが「フォルダ全画像をこのページに揃える」に変わり、逆の操作になることがありました。「フォルダ全画像をこのページに揃える」は、「このページ」を選んだときの末尾に置きます。個別設定のある画像が無かったときは、完了ではなく「個別設定のある画像はありません」と表示します。</li>
+        <li>本棚のすぐ下のフォルダにある画像（本のページ）で、補正パネルが「標準（共通）」と表示し、変更しても効かなかった問題を修正しました。本のページでは「標準（本の無補正）」と表示します。補正するときは「このページ」を選びます。</li>
+        <li>「このフォルダの全画像を標準に揃える」「フォルダ全画像をこのページに揃える」で変わった個別設定の一部が、元に戻す（<kbd>Ctrl</kbd>+<kbd>Z</kbd>）で戻らないことがあった問題を修正しました。</li>
+        <li>閲覧履歴の「閲覧位置」が、本を読み進めても開いたときのページのままになることがあった問題を修正しました。</li>
+        <li>ゲームパッドのリングピッカーで補正を選び、確定せずに閉じたときに、選んでいる間に試した補正が標準に残っていた問題を修正しました。</li>
+      </ul>
+
       <h2 id="v5.11.0">v5.11.0 <span class="ver-date">2026-12-02</span></h2>
 
       <ul>
