@@ -934,7 +934,7 @@ ORT 出力から推論スレッドで変換する既存経路を維持する。b
 
 #### ローカル AI 説明文の作成ジョブ (V1-3c / V1-4b)
 
-§1.978 のフォルダ対象の拡張は実装済み・静的実装レビュー ACCEPT。
+§1.978 のフォルダ対象の拡張は実装済み (独立レビュー・自動検証は設計書の記録を参照)。
 今回のビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施で、[正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) に引き継ぐ。
 `app/folder_targets.rs` の App 共通 `FolderTargetRequest` が、AI タグ付け・AI 説明文の集計と確認を
 `purpose` と `Counting / Confirm` の単一状態で所有する。共通 walker とサブ展開の分類を worker で使い、

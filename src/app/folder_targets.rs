@@ -225,7 +225,7 @@ impl App {
         {
             return Err(targets);
         }
-        let mut options = SubfolderExpansionOptions::from(&self.settings);
+        let mut options = SubfolderExpansionOptions::from(self.settings.as_ref());
         options.scan_filter = SubfolderExpansionScanFilter::default();
         let image_folder_books = self.settings.auto_fullscreen_image_folders_enabled();
         let books_root = self.settings.book_root.clone();
@@ -399,7 +399,7 @@ fn draw_folder_targets(
                             if caption { "に AI 説明文を作ります。" } else { "に AI でタグを付けます。" }));
                         if summary.folders != 0 { ui.label(format!("本と判定したフォルダ {} 個", summary.folders)); }
                         ui.label(if caption { "既に説明文がある画像は飛ばします。動画・音声は対象外です。" } else { "既にタグがある画像は飛ばします。動画・音声は対象外です。" });
-                        ui.label(format!("画像だけのフォルダは、設定『画像のみのフォルダを本として扱う』が ON なら本 (表紙だけ)、OFF なら中の画像に付けます。今の設定: {}", if request.image_folder_books { "ON" } else { "OFF" }));
+                        ui.label(format!("画像だけのフォルダは、設定『画像のみのフォルダは、PDF/ZIP のように本として扱う』が有効でオンなら本 (表紙だけ)、そうでなければ中の画像に付けます。今の設定: {}", if request.image_folder_books { "有効でオン" } else { "オフまたは無効" }));
                         ui.label(format!("作業は裏で進みます。進捗の窓は閉じても続き、ツールメニューの『{}』で開き直せます。", if caption { "AI 説明文の作成状況" } else { "AI のタグ付けの作成状況" }));
                         if caption { ui.label("1 件に数秒かかることがあり、件数が多いと数時間〜数日かかります。"); }
                         if appending { ui.label("作成中の作業の後ろに足します。"); }

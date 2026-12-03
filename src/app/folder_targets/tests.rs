@@ -257,6 +257,257 @@ fn counting(
     )
 }
 
+fn open_modal_fixture(
+    purpose: FolderTargetPurpose,
+    is_counting: bool,
+) -> (
+    crate::app::AppTestEnvForTest,
+    mpsc::Sender<FolderCountEvent>,
+    PathBuf,
+    PathBuf,
+) {
+    let mut app = crate::app::setup_app_for_test();
+    let origin = app.tmp.path().join("origin");
+    let target = app.tmp.path().join("external-open");
+    std::fs::create_dir(&origin).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    app.current_folder = Some(origin.clone());
+    app.active_quick_folder_slot = None;
+    app.initialized = true;
+    app.settings.book_root = Some(app.tmp.path().join("books"));
+    app.settings.detached_viewer_enabled = false;
+    app.settings.detached_viewer_open_images_in_window = false;
+    app.settings.auto_fullscreen_zip_pdf = false;
+    let (request, _, tx) = counting(purpose);
+    app.folder_target_request = Some(if is_counting {
+        request
+    } else {
+        confirm(purpose, vec![origin.join("image.png")].into())
+    });
+    (app, tx, origin, target)
+}
+
+fn assert_open_keeps_folder_modal(
+    app: &mut App,
+    owner: *const FolderTargetRequest,
+    is_counting: bool,
+    origin: &Path,
+    generation: u64,
+) {
+    assert_eq!(app.current_folder.as_deref(), Some(origin));
+    assert_eq!(app.items_generation, generation);
+    assert!(app.fullscreen_idx.is_none());
+    assert!(app.common_modal_dialog_open());
+    assert!(app.document_open_modal_admission_blocked());
+    let request = app.folder_target_request.as_deref().unwrap();
+    assert!(std::ptr::eq(owner, request));
+    assert_eq!(
+        matches!(&request.state, FolderTargetState::Counting { .. }),
+        is_counting
+    );
+    // Exercise the retained owner through the actual modal renderer without a
+    // native application window, input, worker polling, or GPU snapshot.
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    for _ in 0..3 {
+        let output = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1093.0, 614.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.show_folder_target_dialog(ctx),
+        );
+        let has_shapes = !output.shapes.is_empty();
+        output.drop_without_applying_deltas();
+        assert!(has_shapes);
+    }
+    assert!(std::ptr::eq(
+        owner,
+        app.folder_target_request.as_deref().unwrap()
+    ));
+}
+
+#[test]
+fn folder_targets_activation_open_stays_queued_until_counting_or_confirm_closes() {
+    use crate::app::StartupOpenPathSource;
+    use crate::app::external_open::{ExplicitOpenPath, ViewerOpenRequest};
+    use crate::app::startup_ops::{ActivationOpenRefusal, StartupOpenAdmission};
+
+    for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
+        for is_counting in [false, true] {
+            for via_channel in [false, true] {
+                let (mut app, _count_events, origin, target) =
+                    open_modal_fixture(purpose, is_counting);
+                let owner =
+                    app.folder_target_request.as_deref().unwrap() as *const FolderTargetRequest;
+                let generation = app.items_generation;
+                let ctx = egui::Context::default();
+                assert_eq!(
+                    app.activation_open_precheck(None),
+                    Some(ActivationOpenRefusal::DocumentModal)
+                );
+                if via_channel {
+                    app.activation_open_path_tx
+                        .send(crate::single_instance::ActivationOpenPath::received(
+                            target.clone(),
+                            None,
+                        ))
+                        .unwrap();
+                } else {
+                    assert_eq!(
+                        app.start_startup_open_request_with_navigation(
+                            ExplicitOpenPath::new(target.clone(), ViewerOpenRequest::preferences()),
+                            StartupOpenPathSource::Activation,
+                            &ctx,
+                            None,
+                        ),
+                        StartupOpenAdmission::Requeued
+                    );
+                }
+                app.poll_activation_open_paths(&ctx);
+                assert!(app.startup_open_path_resolve_pending.is_none());
+                assert_open_keeps_folder_modal(&mut app, owner, is_counting, &origin, generation);
+                app.cancel_folder_targets();
+                assert!(!app.document_open_modal_admission_blocked());
+                assert_eq!(app.activation_open_precheck(None), None);
+                app.poll_activation_open_paths(&ctx);
+                assert_eq!(
+                    app.startup_open_path_resolve_pending
+                        .as_ref()
+                        .unwrap()
+                        .requested
+                        .as_path(),
+                    target.as_path()
+                );
+                app.cancel_unresolved_open_for_navigation(true);
+            }
+        }
+    }
+}
+
+fn enqueue_agent_open(
+    controller: &Arc<crate::agent_ipc::open::OpenController>,
+    path: &Path,
+) -> std::thread::JoinHandle<
+    Result<mimageviewer_agent_ipc::OpenResult, mimageviewer_agent_ipc::AgentError>,
+> {
+    let (ready, queued) = mpsc::channel();
+    controller.set_enqueue_observer(ready);
+    let controller = controller.clone();
+    let path = path.to_string_lossy().into_owned();
+    let worker = std::thread::spawn(move || controller.execute(path, &AtomicBool::new(false)));
+    queued
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("agent request queued for UI admission");
+    worker
+}
+
+#[test]
+fn folder_targets_agent_open_refused_until_counting_or_confirm_closes() {
+    use mimageviewer_agent_ipc::{AgentLevel, ErrorCode, OpenStatus};
+
+    for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
+        for is_counting in [false, true] {
+            let (mut app, _count_events, origin, target) = open_modal_fixture(purpose, is_counting);
+            let owner = app.folder_target_request.as_deref().unwrap() as *const FolderTargetRequest;
+            let generation = app.items_generation;
+            let ctx = egui::Context::default();
+            app.settings.agent_level = AgentLevel::ReadAndOpen;
+            let controller = crate::agent_ipc::open::OpenController::new(None);
+            app.install_agent_open(controller.clone(), &ctx);
+            let queued = enqueue_agent_open(&controller, &target);
+            app.poll_agent_open_requests(&ctx);
+            let error = queued.join().unwrap().unwrap_err();
+            assert_eq!(error.code, ErrorCode::Busy);
+            assert!(app.startup_open_path_resolve_pending.is_none());
+            assert!(app.activation_open_path_rx.try_recv().is_err());
+            assert_open_keeps_folder_modal(&mut app, owner, is_counting, &origin, generation);
+            app.cancel_folder_targets();
+            assert!(!app.document_open_modal_admission_blocked());
+            let queued = enqueue_agent_open(&controller, &target);
+            app.poll_agent_open_requests(&ctx);
+            assert_eq!(queued.join().unwrap().unwrap().status, OpenStatus::Accepted);
+            assert_eq!(
+                app.startup_open_path_resolve_pending
+                    .as_ref()
+                    .unwrap()
+                    .requested
+                    .as_path(),
+                target.as_path()
+            );
+            app.cancel_unresolved_open_for_navigation(true);
+        }
+    }
+}
+
+#[test]
+fn folder_targets_resolver_completion_waits_until_counting_or_confirm_closes() {
+    use crate::app::external_open::ViewerOpenRequest;
+    use crate::app::startup_ops::{StartupResolveInputKind, StartupScanPhase};
+    use crate::app::{
+        StartupOpenPathOwner, StartupOpenPathResolvePending, StartupOpenPathResolveResult,
+        StartupOpenPathSource,
+    };
+
+    for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
+        for is_counting in [false, true] {
+            let (mut app, _count_events, origin, target) = open_modal_fixture(purpose, is_counting);
+            let owner = app.folder_target_request.as_deref().unwrap() as *const FolderTargetRequest;
+            let generation = app.items_generation;
+            let (tx, rx) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            app.startup_open_path_resolve_pending = Some(Box::new(StartupOpenPathResolvePending {
+                requested: crate::pdf_loader::LeasedEpubPath::try_new(target.clone()).unwrap(),
+                owner: StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+                input_kind: StartupResolveInputKind::Explicit(StartupOpenPathSource::Activation),
+                navigation: None,
+                cancel: cancel.clone(),
+                rx,
+                started_at: Instant::now(),
+                toast_shown: false,
+                scan_phase: Arc::new(StartupScanPhase::new()),
+                held_resolve_for_activation_admission: None,
+                diagnostic: None,
+            }));
+            let resolver = app.startup_open_path_resolve_pending.as_deref().unwrap()
+                as *const StartupOpenPathResolvePending;
+            tx.send(StartupOpenPathResolveResult {
+                requested: target.clone(),
+                resolved: Some(crate::folder_tree::OpenablePathResolution {
+                    path: target.clone(),
+                    kind: crate::folder_tree::OpenablePathKind::Directory,
+                    requested_is_file: false,
+                }),
+                rar_volume_proof: None,
+                bookmark_relative_page_openable: None,
+                elapsed_ms: 1.0,
+                direct_media: None,
+                folder_scan: Some(Ok(crate::app::folder_scan::scan_directory(&target))),
+                scan_policy: None,
+                scan_policy_mixed: false,
+                default_target: None,
+            })
+            .unwrap();
+            let ctx = egui::Context::default();
+            app.poll_startup_open_path_resolve(&ctx);
+            assert!(std::ptr::eq(
+                resolver,
+                app.startup_open_path_resolve_pending.as_deref().unwrap()
+            ));
+            assert!(!cancel.load(Ordering::Acquire));
+            assert_open_keeps_folder_modal(&mut app, owner, is_counting, &origin, generation);
+            app.cancel_folder_targets();
+            app.poll_startup_open_path_resolve(&ctx);
+            assert!(app.startup_open_path_resolve_pending.is_none());
+            app.finish_history_restore_preparation_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&target));
+        }
+    }
+}
+
 #[test]
 fn folder_targets_count_to_confirm_keeps_exact_targets_and_modal_blocks_other_actions() {
     for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
@@ -270,6 +521,7 @@ fn folder_targets_count_to_confirm_keeps_exact_targets_and_modal_blocks_other_ac
         app.folder_target_request = Some(request);
         assert!(app.common_modal_dialog_open());
         assert!(app.main_chrome_pointer_blocked());
+        assert!(app.document_open_modal_admission_blocked());
         assert!(!app.grid_open_from_click_allowed());
         assert!(app.auto_tag_creation_disabled_reason(false).is_some());
         assert!(app.caption_creation_disabled_reason(false).is_some());
@@ -302,6 +554,7 @@ fn folder_targets_count_to_confirm_keeps_exact_targets_and_modal_blocks_other_ac
         assert_eq!(actual, &targets);
         app.cancel_folder_targets();
         assert!(!app.common_modal_dialog_open());
+        assert!(!app.document_open_modal_admission_blocked());
     }
 }
 
@@ -744,6 +997,7 @@ mod gpu_tests {
     use super::*;
     #[test]
     fn folder_targets_confirmation_snapshots_light_and_dark() {
+        let mut snapshots = egui_kittest::SnapshotResults::default();
         for dark in [false, true] {
             for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
                 let request = FolderTargetRequest {
@@ -781,7 +1035,9 @@ mod gpu_tests {
                     (FolderTargetPurpose::Caption, false) => "caption_folder_confirmation_light",
                     (FolderTargetPurpose::Caption, true) => "caption_folder_confirmation_dark",
                 });
+                snapshots.extend(harness.take_snapshot_results());
             }
         }
+        snapshots.unwrap();
     }
 }

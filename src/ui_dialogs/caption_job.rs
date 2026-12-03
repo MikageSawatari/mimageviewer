@@ -1575,6 +1575,7 @@ mod gpu_tests {
 
     #[test]
     fn caption_progress_snapshots_with_background_notice_and_eta() {
+        let mut snapshots = egui_kittest::SnapshotResults::default();
         for dark in [false, true] {
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -1609,6 +1610,8 @@ mod gpu_tests {
             } else {
                 "caption_progress_background_light"
             });
+            snapshots.extend(harness.take_snapshot_results());
         }
+        snapshots.unwrap();
     }
 }

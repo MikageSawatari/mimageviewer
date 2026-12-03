@@ -350,7 +350,7 @@ source 切替・OFF・presentation変更・Dropは receiver/cancel と自分の 
 停止・3D終了では枠のDropで取り消し、兄弟contextは変更しない。進行中の既存producerだけを
 待つread-only分類と共通登録予算、所有描画後だけのタイマー評価は [§1.771](depth-slideshow-plan.md) に従う。
 
-## AI タグ付け・AI 説明文のフォルダ対象（§1.978、実装済み・静的実装レビュー ACCEPT）
+## AI タグ付け・AI 説明文のフォルダ対象（§1.978、実装済み）
 
 今回のビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施。[正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) に引き継ぐ。
 

@@ -45728,6 +45728,10 @@ impl App {
     }
 
     pub(crate) fn document_open_modal_admission_blocked(&self) -> bool {
+        #[cfg(windows)]
+        if self.folder_target_request.is_some() {
+            return true;
+        }
         self.combine_dialog_modal()
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
