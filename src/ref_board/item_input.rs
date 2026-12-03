@@ -107,11 +107,11 @@ impl InputState {
                     0x33 => ItemKey::Three,
                     0x34 => ItemKey::Four,
                     0x43 => ItemKey::C,
+                    0x56 if modifiers.ctrl => ItemKey::V,
                     0x2e => ItemKey::Delete,
                     0x0d => ItemKey::Enter,
                     0x1b => ItemKey::Escape,
-                    // Ctrl+V belongs to P2b-3. VK_PROCESSKEY and unrelated
-                    // keys must remain available to the OS/IME.
+                    // VK_PROCESSKEY and unrelated keys remain with the OS/IME.
                     _ => return None,
                 };
                 vec![Command::Key {
@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_keys_forward_modifiers_and_leave_paste_and_ime_to_later_owners() {
+    fn fixed_keys_forward_modifiers_and_paste_but_leave_ime_to_os() {
         let item = ItemId(1);
         let mut state = InputState::default();
         for (vk, key) in [
@@ -222,6 +222,16 @@ mod tests {
                 );
             }
         }
+        let mut paste = message(KEY_DOWN, 0x56);
+        paste.modifiers.ctrl = true;
+        assert_eq!(
+            state.commands(item, paste),
+            Some(vec![Command::Key {
+                item,
+                key: ItemKey::V,
+                modifiers: paste.modifiers
+            }])
+        );
         for vk in [0x56, 0xe5, 0x41] {
             assert_eq!(state.commands(item, message(KEY_DOWN, vk)), None);
         }

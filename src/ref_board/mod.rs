@@ -10,6 +10,7 @@
 pub(crate) mod board_state;
 pub(crate) mod board_thread;
 pub(crate) mod display_materials;
+pub(crate) mod drop_input;
 pub(crate) mod geometry;
 pub(crate) mod hotkey;
 pub(crate) mod hotkey_preferences;

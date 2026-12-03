@@ -579,7 +579,9 @@ fn real_write_failure_rejects_new_mutations_and_allows_unsaved_runtime_operation
 fn stopped_driver_rejects_image_admission_and_render_completion_without_stalling_ack() {
     use crate::{
         materializer::MaterializeSource,
-        ref_board::prepare_worker::{PlacementMaterial, prepared_for_test},
+        ref_board::prepare_worker::{
+            EditedPlacementMaterial, PlacementMaterial, prepared_for_test,
+        },
     };
     let mut fixture = Fixture::new(None, false);
     fixture
@@ -598,7 +600,7 @@ fn stopped_driver_rejects_image_admission_and_render_completion_without_stalling
             dpi: 96,
         }),
     };
-    let material = PlacementMaterial {
+    let material = PlacementMaterial::Edited(EditedPlacementMaterial {
         source: MaterializeSource::File {
             path: "must-not-open.png".into(),
             image_page: true,
@@ -607,7 +609,7 @@ fn stopped_driver_rejects_image_admission_and_render_completion_without_stalling
         pdf_render_long_edge: 1024,
         raw_brightness: crate::settings::Settings::default().raw_brightness,
         source_label: "test".into(),
-    };
+    });
     fixture.driver.service.send(ServiceCommand::Place {
         request: request.clone(),
         material,

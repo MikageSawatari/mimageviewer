@@ -173,6 +173,7 @@ impl Harness {
                 }
                 Action::Store(request, kind) => submit(&self.service, request, kind, None),
                 Action::Hotkeys(_)
+                | Action::DropPathsReady(_)
                 | Action::Display(..)
                 | Action::CopyImage { .. }
                 | Action::RefreshItemMonitors(_) => {

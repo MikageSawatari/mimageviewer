@@ -303,6 +303,13 @@ struct NativePlatform {
     notice: RefCell<super::super::notice_native::NoticeWindow>,
 }
 impl Platform for NativePlatform {
+    fn read_clipboard(
+        &self,
+        _: &PlaceRequest,
+        _: &Rc<Driver>,
+    ) -> Result<crate::clipboard_capture::data::RawClipboardData, String> {
+        crate::clipboard_capture::read_image_once()
+    }
     fn notices_enabled(&self) -> bool {
         true
     }

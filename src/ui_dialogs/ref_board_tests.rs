@@ -12,6 +12,15 @@ use std::{
     sync::{Arc, atomic::AtomicBool, mpsc},
 };
 
+fn edited_material(
+    material: crate::ref_board::prepare_worker::PlacementMaterial,
+) -> crate::ref_board::prepare_worker::EditedPlacementMaterial {
+    let crate::ref_board::prepare_worker::PlacementMaterial::Edited(material) = material else {
+        panic!("expected App edited material")
+    };
+    material
+}
+
 fn snapshot() -> RefBoardSnapshot {
     RefBoardSnapshot {
         availability: Availability::Available,
@@ -70,7 +79,7 @@ fn ref_board_capture_uses_clipboard_stage_without_ui_database_payload_reads() {
     for stage in BakeStage::ALL {
         app.settings.bake_stage_clipboard = stage;
         let reads = crate::rotation_db::read_operations_for_test();
-        let material = app.prepare_ref_board_material(0, false).unwrap();
+        let material = edited_material(app.prepare_ref_board_material(0, false).unwrap());
         assert_eq!(reads, crate::rotation_db::read_operations_for_test());
         let Some(MaterializePageEdits::Single(edits)) = material.page_edits else {
             panic!("single edits")
@@ -80,7 +89,7 @@ fn ref_board_capture_uses_clipboard_stage_without_ui_database_payload_reads() {
         assert!(!edits.load_page_params_from_db);
         assert_eq!(material.raw_brightness, app.settings.raw_brightness);
     }
-    let material = app.prepare_ref_board_material(1, false).unwrap();
+    let material = edited_material(app.prepare_ref_board_material(1, false).unwrap());
     assert!(
         matches!(material.source, MaterializeSource::PdfPage { pdf_path, page_num: 3, password: Some(password) } if pdf_path == pdf && password == "captured-password")
     );
@@ -167,6 +176,7 @@ fn assert_spread_material(
     right: &std::path::Path,
 ) {
     use crate::materializer::{MaterializePageEdits, MaterializeSource};
+    let material = edited_material(material);
     let MaterializeSource::MergedSpread {
         left: actual_left,
         right: actual_right,
@@ -262,6 +272,7 @@ fn ref_board_fullscreen_capture_uses_painted_pair_and_excludes_cover_supplement(
         let material = app.prepare_ref_board_material(0, true).unwrap();
         assert_eq!(reads, crate::rotation_db::read_operations_for_test());
         if supplement {
+            let material = edited_material(material);
             assert!(
                 matches!(material.source, crate::materializer::MaterializeSource::File { path, image_page: true } if path == app.tmp.path().join("0.png"))
             );
@@ -320,6 +331,7 @@ fn ref_board_place_sends_unique_requests_with_captured_monitor_and_material() {
             PlacePosition::CursorMonitor(monitor().unwrap())
         );
         assert_eq!(budget_bytes, DISPLAY_BUDGET_BYTES);
+        let material = edited_material(material);
         assert!(
             matches!(material.source, crate::materializer::MaterializeSource::File { path: source, image_page: true } if source == path)
         );

@@ -285,9 +285,16 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 ### 6.2 付箋へのドロップ・貼り付け
 
-- エクスプローラーからの画像ファイルのドロップ: board スレッドの drop target が受け、パスだけを store worker へ渡し、store worker が mIV の通常の画像デコーダで読む。
-  ドロップした位置に置く (宛先はドロップした時点の表示中のボード。§6.1 と同じ相関)。フォルダ・ZIP・PDF・動画のドロップは B1 では受け付けない (理由を通知する)。
-- 付箋で Ctrl+V: クリップボードの画像 (DIB / PNG) を取り込む。DIB の解釈はクリップボード取り込み (`clipboard_capture/data.rs`) と共有する。
+- エクスプローラーからの画像ファイルのドロップ: board スレッドの drop target がパスだけを準備 worker へ渡す。
+  ファイル属性と対応拡張子は準備 worker で検査し、画像ごとの Place を reducer が最終受付した後、同じ worker が
+  `image_decode::decode` (RAW は worker の RAW 文脈) で読む。既存の一覧・全画面の素材と同じ FIFO・世代取消・store への ACK を使う。
+  store worker は保存画像の符号化・復号と DB を担当する。IDataObject は board の STA から出さない。
+  ドロップ時の表示元 {workspace, ticket} を保ち、少しずつずらした後で保存寸法・倍率による窓全体を受付時の作業領域内へ収める。
+  フォルダ・ZIP・PDF・動画・非対応ファイルは置かず、混在していても除外の通知は drop 一回につき一回とする。
+- 付箋で Ctrl+V: ReadClipboard 効果内で一回だけ開き、PNG / DIBV5 / DIB を上限つきで読む (再試行・sleep なし)。
+  既存の手動読み取りと形式優先順・分類を共有し、画像のない clipboard は通知する。
+  バイト列の復号は準備 worker で `clipboard_capture/data.rs` の RGBA helper を使い、既存の取り込み wrapper も同じ helper を使う。
+  読み取り中に届いた切り替え等の入力は、捕捉した origin を持つ Place より先に処理する。置く位置はマウスの位置とし、drop と同じ収め方を使う。
 - **見るだけの間はドロップを受け付けない** (drop target の受け口で拒否する)。切り抜きの編集中もドロップ・貼り付けを受け付けない。
 - ブラウザからの画像のドロップ (URL) は B1 では扱わない (通信を伴うため。§12 のプライバシーの記述を変えずに済む)。
 
@@ -1621,6 +1628,65 @@ cargo nextest run -p mimageviewer --lib -E 'test(/pointer_messages_preserve_poin
 設計担当の追記 (2026-12-04): この修正は `41b418511` でコミット。関連 filter (ref_board・ui_dialogs::ref_board・
 context_menu・clipboard・keymap) で 804 件成功。独立レビュー第 2 回は **ACCEPT** (追加の指摘なし。Cropping 中 0 件・
 拒否条件・中クリック・メニュー中の再判定が維持されていることを確認)。実機での確認は未実施。
+
+### 14.8 P2b-3 ドロップと貼り付け (2026-12-04、ビルド・テスト・実機確認未実施)
+
+P2b-2 (`4d01d49ae`・`41b418511`、完了記録 `935253186`) の上に実装した。
+以下の差分は実装担当によるビルド・テスト・実機確認を行っていない。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| 新設 `src/ref_board/item_drop.rs`・`item_host.rs` | 各 HWND の `Registration` が RegisterDragDrop / RevokeDragDrop を所有。STA / 非 agile IDropTarget は Weak<Driver> と drag 中の形式の有無だけを持つ。HWND userdata の破棄より先に revoke |
+| 新設 `src/ref_board/drop_input.rs`・`mod.rs` | 純粋な accepts_copy、accepts_file (path / directory / image support の事実)、staggered_point。COPY の送り手マスク・CF_HDROP・reducer の origin 問い合わせが揃ったときだけ COPY |
+| `src/ref_board/prepare_worker.rs` | `PlacementMaterial::{Edited(EditedPlacementMaterial), File(PathBuf), Clipboard(Arc<RawClipboardData>)}`。file / clipboard constructor、source_label、同じ素材 dispatch の FileDecoder 差し替え seam。通常画像は image_decode::decode と向き補正、RAW は worker の RawDecodeContext、clipboard は共有 RGBA helper |
+| `src/ref_board/service.rs`・`board_thread.rs` | lazy な worker 起動を共用し、同じ FIFO に inspect_drop を送る。型付き InspectDrop job が属性/対応形式の検査結果だけを DropPathsReady として board へ返す。実画像の Prepare job の取消・ACK は従来どおり |
+| `src/ref_board/board_driver.rs`・`board_native.rs` | place_drop_paths、monitor_at、Platform::read_clipboard seam。GetData/clipboard の pump 前に捕捉した origin を最後まで保ち、外部入力の FIFO で素材付き Place を送り、reducer の最終照合を通す。NativePlatform は一回読み取りだけを呼ぶ |
+| `src/ref_board/geometry.rs`・`board_thread.rs::prepared` | clamp_initial_placement が保存後の寸法・view・倍率で窓全体を求め、ずらし後の原点を work area に収める。永続化/ HWND の整数丸めに余白を取り、必要な場合だけ一様に縮小。サイズの正本は window_geometry |
+| `src/clipboard_capture/data.rs` | decode_image_rgba を共有。既存 decode_image wrapper は元 PNG / content hash / origin と DIB からの PNG 符号化を維持。PNG > DIBV5 > DIB、上限、優先形式の失敗時に fallback しない規則は同じ |
+| `src/clipboard_capture/native.rs`・`mod.rs` | read_image_once は一回の OpenClipboard と有界のバイト列コピーだけ。共有 read_clipboard / copy_image_formats / observation_raw を用い、board で read_manual / STA の再初期化 / sleep / retry を使わない。既存 read_manual の STA・再試行と自動監視の除外は維持 |
+| `src/ref_board/item_input.rs`・`docs/keymap-spec.md` | Ctrl+V → Key(V) を接続し、固定入力の記録を更新。Ctrl なしの V・IME のキーは処理しない |
+| `src/ref_board/notices.rs` | DropFilesSkipped の文言を一元化。混在 drop の非対応項目を一回だけ通知し、App/board への振り分けは既存の規則を使う |
+| `src/external_tool.rs`・`placement_pixels_tests.rs`・`board_driver_tests.rs`・`src/ui_dialogs/ref_board_tests.rs` | 一覧/全画面の既存の5フィールドを Edited の中へそのまま移す。編集合成・ページ/RAW設定・元の pixel 比較は変更しない |
+| `board_contract_tests.rs`・`board_thread_tests.rs`・各層内 tests | 実素材と本番 driver、共有 decode/read、属性検査、cancel/FIFO/ACK、stagger/fit の検査と既存 harness の追従 |
+
+実装時の判断:
+
+- CF_HDROP にはパスしかなく、フォルダ名が画像の拡張子を持つ場合も除外する必要がある。
+  また既存の対応拡張子判定は Susie の初期化を待つ場合がある。board で filesystem / plugin 待ちをせず、
+  既存準備 worker の同じ FIFO に InspectDrop を置いた。別の検査スレッド群や I/O 待ち状態を native に追加しない。
+  検査結果の accepted paths だけに連番を付けて Place を送り、skipped は batch ごとに一回通知する。
+  callback は取消 token の with_current 内で queue へ送るだけとし、cancel と配送の順を確定する。
+- Drop の入口で origin と monitor を捕捉し、GetData の前後に engine/host を借用しない。
+  IDataObject / STGMEDIUM は board 内で解放する。画像ファイル名だけが worker へ渡る。
+  処理中の Switch / Hide / crop / mode / ChangesStopped は既存の最終 Place 受付が判定し、origin を取り直さない。
+- clipboard の明示読み取りは既存 Manual(Image) と同じ分類を使う (CF_HDROP/files が画像より優先)。
+  画像のない場合はその場で通知する。自動監視の除外・手動と自動の差・画像形式の優先順は変更していない。
+  PNG/DIB の復号とファイルの復号は worker だけで行い、read が pump した入力を素材の Place より先に処理する。
+- 各ファイルの初期位置は20 logical pxずつずらし、その後に clamp する。右下で複数の原点が同じになる場合も、
+  受付時の work area から窓がはみ出さない条件を優先する。通常の initial_placement の倍率は保つ。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::drop_input::tests::/) | test(/ref_board::prepare_worker::tests::/) | test(/paste_/) | test(/drop_batch_real_/) | test(/drop_get_data_switch_/) | test(/incoming_staggered_window_/) | test(/clipboard_capture::data::tests::/) | test(/clipboard_capture::native::tests::/) | test(/ref_board::placement_pixels_tests::/) | test(/ui_dialogs::ref_board::tests::/)'
+```
+
+関連全体は `test(/ref_board::/) | test(/clipboard_capture::/) | test(/ui_dialogs::ref_board::tests::/)`。
+実 driver テストは in-memory DIB と一時 BMP ファイルを用い、実 clipboard / OLE の実窓には触れない。
+GetData 相当の切り替えと clipboard effect 内の再入、A→B→A の古い ticket、実 File/Clipboard 素材、
+accepted file 順・除外通知一回・右下の保存矩形、復号前の gates、OpenClipboard/no-image の一回通知を検査する。
+
+実機でのみ確認する項目:
+
+- Explorer の複数画像/RAW、混在するフォルダ (画像拡張子を持つ名前を含む)・ZIP/PDF/動画/非対応ファイル、notice 一回。
+- MOVE/LINK のみを許す送り手、URL drag の拒否、見るだけで下のアプリへ届くこと、作成/破棄時の登録と revoke。
+- GetData が遅延する送り手での切り替え/非表示と最終受付、負座標・混在 DPI・右下でのずらしと収まり。
+- 他アプリの PNG / DIBV5 / DIB の Ctrl+V、clipboard 競合時に retry しないこと、crop/見るだけ/変更停止中の拒否。
+- 既存 clipboard 取り込みの監視除外・保存・参照元、画像の向き/alpha、既存の一覧/全画面からの編集合成の維持。
+
+Cargo.toml の feature 追加はない。`cargo fmt` は成功。
+利用可能な Python で `python scripts/check_ui_glyphs.py` を実行し、`ok: no dangerous glyphs found in UI strings.` (exit 0) を確認した。
+ビルド・テスト・製品起動・検証バイナリ作成・PNG ファイル作成・コミット・htdocs の編集は行っていない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

@@ -60,6 +60,9 @@ impl RefBoardNotification {
                 format!("付箋の画像を準備できませんでした: {error}")
             }
             Self::PlacementFailed => "付箋の配置を取得できませんでした".into(),
+            Self::DropFilesSkipped => {
+                "フォルダ・ZIP・PDF・動画・対応していない画像は付箋にできません".into()
+            }
             Self::MenuFailed => "付箋ボードのメニューを開けませんでした".into(),
             Self::OffscreenItems { .. } | Self::ViewOnly => return None,
         })

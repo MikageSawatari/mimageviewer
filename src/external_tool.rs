@@ -2805,7 +2805,7 @@ impl crate::app::App {
         idx: usize,
         fullscreen: bool,
     ) -> Result<crate::ref_board::prepare_worker::PlacementMaterial, String> {
-        use crate::ref_board::prepare_worker::PlacementMaterial;
+        use crate::ref_board::prepare_worker::{EditedPlacementMaterial, PlacementMaterial};
         use crate::ui_fullscreen::SpreadPair;
         if fullscreen
             && (self.is_overlay_edit_mode_active()
@@ -2861,13 +2861,13 @@ impl crate::app::App {
             crate::materializer::MaterializeSource::MergedSpread { label, .. } => label.clone(),
             _ => self.capture_basename_for_idx(idx).unwrap_or_default(),
         };
-        Ok(PlacementMaterial {
+        Ok(PlacementMaterial::Edited(EditedPlacementMaterial {
             source: request.source,
             page_edits: request.page_edits,
             pdf_render_long_edge: request.pdf_render_long_edge,
             raw_brightness: request.raw_brightness,
             source_label,
-        })
+        }))
     }
 
     fn retire_external_operation(&mut self) {

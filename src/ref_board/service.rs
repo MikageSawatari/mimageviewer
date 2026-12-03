@@ -151,6 +151,15 @@ pub(crate) enum RefBoardNotification {
         count: usize,
     },
     ViewOnly,
+    DropFilesSkipped,
+}
+
+pub(super) struct DropPathsReady {
+    pub paths: Vec<std::path::PathBuf>,
+    pub skipped: bool,
+    pub point: super::geometry::Point,
+    pub monitor: board_state::Monitor,
+    pub origin: board_state::Origin,
 }
 
 pub(super) enum Input {
@@ -164,6 +173,7 @@ pub(super) enum Input {
         result: WorkerResult,
     },
     Prepared(PreparedPlacement),
+    DropPathsReady(DropPathsReady),
     RefreshWindows {
         notify: bool,
     },
@@ -470,6 +480,31 @@ impl RefBoardService {
         material: PlacementMaterial,
         budget_bytes: u64,
     ) {
+        self.with_prepare_worker(|worker| worker.send(placement, material, budget_bytes));
+    }
+
+    pub(super) fn inspect_drop(
+        &self,
+        paths: Vec<std::path::PathBuf>,
+        point: super::geometry::Point,
+        monitor: board_state::Monitor,
+        origin: board_state::Origin,
+    ) {
+        let service = self.clone();
+        self.with_prepare_worker(|worker| {
+            worker.inspect_drop(paths, move |paths, skipped| {
+                service.enqueue(Input::DropPathsReady(DropPathsReady {
+                    paths,
+                    skipped,
+                    point,
+                    monitor,
+                    origin,
+                }));
+            })
+        });
+    }
+
+    fn with_prepare_worker(&self, use_worker: impl FnOnce(&PrepareWorker)) {
         let mut worker = self.0.prepare_worker.lock().unwrap();
         if worker.is_none() {
             let service = self.clone();
@@ -485,10 +520,7 @@ impl RefBoardService {
                 }
             }
         }
-        worker
-            .as_ref()
-            .unwrap()
-            .send(placement, material, budget_bytes);
+        use_worker(worker.as_ref().unwrap());
     }
 
     #[cfg(test)]

@@ -168,7 +168,7 @@ pub(crate) fn classify_manual(formats: &ClipboardFormats) -> ClipboardKind {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct RawClipboardData {
     pub png: Option<Vec<u8>>,
     pub dib_v5: Option<Vec<u8>>,
@@ -282,14 +282,15 @@ pub(crate) struct CapturedImage {
     pub origin: CaptureOrigin,
 }
 
-pub(crate) fn decode_image(raw: &RawClipboardData) -> Result<CapturedImage, String> {
+/// Decode the preferred image without encoding or copying a PNG for storage.
+pub(crate) fn decode_image_rgba(raw: &RawClipboardData) -> Result<image::RgbaImage, String> {
     // Selection is deterministic. A malformed or over-budget preferred format
     // is rejected; another decoder cannot bypass the entrance budget.
-    let (png, width, height, rgba) = if let Some(bytes) = &raw.png {
+    if let Some(bytes) = &raw.png {
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err("クリップボード画像が大きすぎます".into());
         }
-        let (width, height) = png_dimensions(bytes)?;
+        png_dimensions(bytes)?;
         let mut reader =
             image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
         let mut limits = image::Limits::default();
@@ -297,12 +298,10 @@ pub(crate) fn decode_image(raw: &RawClipboardData) -> Result<CapturedImage, Stri
         limits.max_image_height = Some(32768);
         limits.max_alloc = Some(MAX_RGBA_BYTES);
         reader.limits(limits);
-        let rgba = reader
+        Ok(reader
             .decode()
             .map_err(|error| format!("PNG を読み取れませんでした: {error}"))?
-            .into_rgba8()
-            .into_raw();
-        (bytes.clone(), width, height, rgba)
+            .into_rgba8())
     } else {
         let bytes = raw
             .dib_v5
@@ -310,6 +309,17 @@ pub(crate) fn decode_image(raw: &RawClipboardData) -> Result<CapturedImage, Stri
             .or(raw.dib.as_deref())
             .ok_or("クリップボードに画像がありません")?;
         let (width, height, rgba) = decode_capture_dib(bytes)?;
+        image::RgbaImage::from_raw(width, height, rgba)
+            .ok_or_else(|| "クリップボード画像のサイズが不正です".into())
+    }
+}
+
+pub(crate) fn decode_image(raw: &RawClipboardData) -> Result<CapturedImage, String> {
+    let rgba = decode_image_rgba(raw)?;
+    let (width, height) = rgba.dimensions();
+    let png = if let Some(bytes) = &raw.png {
+        bytes.clone()
+    } else {
         let mut png = Vec::new();
         {
             let mut encoder = png::Encoder::new(&mut png, width, height);
@@ -317,15 +327,15 @@ pub(crate) fn decode_image(raw: &RawClipboardData) -> Result<CapturedImage, Stri
             encoder.set_depth(png::BitDepth::Eight);
             encoder
                 .write_header()
-                .and_then(|mut writer| writer.write_image_data(&rgba))
+                .and_then(|mut writer| writer.write_image_data(rgba.as_raw()))
                 .map_err(|error| format!("PNG を作成できませんでした: {error}"))?;
         }
-        (png, width, height, rgba)
+        png
     };
     let mut hash = Sha256::new();
     hash.update(width.to_le_bytes());
     hash.update(height.to_le_bytes());
-    hash.update(&rgba);
+    hash.update(rgba.as_raw());
     Ok(CapturedImage {
         png,
         width,
@@ -945,6 +955,7 @@ mod tests {
             ..Default::default()
         };
         let image = decode_image(&raw).unwrap();
+        assert_eq!(decode_image_rgba(&raw).unwrap().as_raw(), &[1, 2, 3, 0]);
         assert_eq!(image.png, transparent);
         assert_eq!(
             image::load_from_memory(&image.png)
@@ -959,6 +970,10 @@ mod tests {
             ..Default::default()
         };
         let image = decode_image(&partial).unwrap();
+        assert_eq!(
+            decode_image_rgba(&partial).unwrap().as_raw(),
+            &[1, 2, 3, 0, 1, 2, 3, 128]
+        );
         assert_eq!((image.width, image.height), (2, 1));
         assert_eq!(
             image::load_from_memory(&image.png)
@@ -967,11 +982,15 @@ mod tests {
                 .as_raw(),
             &[1, 2, 3, 0, 1, 2, 3, 128]
         );
-        let undefined = decode_image(&RawClipboardData {
+        let undefined_raw = RawClipboardData {
             dib: Some(dib(1, &[0])),
             ..Default::default()
-        })
-        .unwrap();
+        };
+        let undefined = decode_image(&undefined_raw).unwrap();
+        assert_eq!(
+            decode_image_rgba(&undefined_raw).unwrap().as_raw(),
+            &[1, 2, 3, 255]
+        );
         assert_eq!(
             image::load_from_memory(&undefined.png)
                 .unwrap()
@@ -1003,6 +1022,63 @@ mod tests {
     }
 
     #[test]
+    fn rgba_helper_and_capture_wrapper_reject_the_same_preferred_format() {
+        for raw in [
+            RawClipboardData::default(),
+            RawClipboardData {
+                png: Some(vec![0; 33]),
+                dib_v5: Some(dib(1, &[255])),
+                ..Default::default()
+            },
+            RawClipboardData {
+                png: Some(png(1, 1, &[1, 2, 3, 255])[..33].to_vec()),
+                dib_v5: Some(dib(1, &[255])),
+                ..Default::default()
+            },
+            RawClipboardData {
+                dib_v5: Some(vec![0; 40]),
+                dib: Some(dib(1, &[255])),
+                ..Default::default()
+            },
+            RawClipboardData {
+                dib_v5: Some(dib(40000, &[])),
+                dib: Some(dib(1, &[255])),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                decode_image_rgba(&raw).unwrap_err(),
+                decode_image(&raw).unwrap_err()
+            );
+        }
+    }
+
+    #[test]
+    fn rgba_helper_keeps_capture_png_bytes_hash_and_origin() {
+        let raw = RawClipboardData {
+            png: Some(png(2, 1, &[1, 2, 3, 0, 4, 5, 6, 128])),
+            chromium_source: Some(b"https://example.com/page\0".to_vec()),
+            ..Default::default()
+        };
+        let rgba = decode_image_rgba(&raw).unwrap();
+        let captured = decode_image(&raw).unwrap();
+        let mut expected_hash = Sha256::new();
+        expected_hash.update(2u32.to_le_bytes());
+        expected_hash.update(1u32.to_le_bytes());
+        expected_hash.update(rgba.as_raw());
+        assert_eq!((captured.width, captured.height), rgba.dimensions());
+        assert_eq!(captured.png, *raw.png.as_ref().unwrap());
+        assert_eq!(
+            captured.content_hash,
+            <[u8; 32]>::from(expected_hash.finalize())
+        );
+        assert_eq!(
+            captured.origin.page_url.as_deref(),
+            Some("https://example.com/page")
+        );
+    }
+
+    #[test]
     fn oversized_headers_are_rejected_before_pixel_data_or_fallback() {
         let mut giant_png = png(1, 1, &[1, 2, 3, 255]);
         giant_png[16..20].copy_from_slice(&40000u32.to_be_bytes());
@@ -1012,6 +1088,10 @@ mod tests {
             ..Default::default()
         };
         assert!(decode_image(&raw).unwrap_err().contains("大きすぎ"));
+        assert_eq!(
+            decode_image_rgba(&raw).unwrap_err(),
+            decode_image(&raw).unwrap_err()
+        );
         // No pixel bytes are present: the size budget must win before the
         // common decoder's missing-pixel-data validation or allocation.
         assert!(

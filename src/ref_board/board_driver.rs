@@ -17,6 +17,14 @@ pub(super) trait Platform {
     fn notices_enabled(&self) -> bool {
         false
     }
+    /// One bounded read; may pump messages, so the caller holds no state/host borrow.
+    fn read_clipboard(
+        &self,
+        _request: &PlaceRequest,
+        _driver: &Rc<Driver>,
+    ) -> Result<crate::clipboard_capture::data::RawClipboardData, String> {
+        Err("クリップボードに画像がありません".into())
+    }
     fn notice(
         &self,
         _text: &str,
@@ -118,6 +126,62 @@ impl Driver {
     pub fn display_changed(self: &Rc<Self>) {
         self.service.enqueue(Input::RefreshWindows { notify: true });
         self.drive();
+    }
+    pub fn monitor_at(&self, point: super::super::geometry::Point) -> Result<Monitor, String> {
+        self.screens
+            .borrow_mut()
+            .monitor_for(super::super::geometry::WindowGeometry {
+                rect: super::super::geometry::Rect {
+                    x: point.x,
+                    y: point.y,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                scale: 1.0,
+            })
+    }
+    pub fn place_drop_paths(
+        self: &Rc<Self>,
+        paths: Vec<std::path::PathBuf>,
+        point: super::super::geometry::Point,
+        monitor: Monitor,
+        origin: Origin,
+    ) {
+        self.service.inspect_drop(paths, point, monitor, origin);
+    }
+    pub fn place_external(
+        self: &Rc<Self>,
+        source: PlaceSource,
+        position: PlacePosition,
+        origin: Origin,
+        material: super::super::prepare_worker::PlacementMaterial,
+    ) {
+        self.place_material(
+            PlaceRequest {
+                id: self.service.next_request_id(),
+                source,
+                position,
+                origin: Some(origin),
+            },
+            material,
+        );
+    }
+    fn place_material(
+        self: &Rc<Self>,
+        request: PlaceRequest,
+        material: super::super::prepare_worker::PlacementMaterial,
+    ) {
+        // Normal FIFO, not an effect result: input pumped by GetData or a
+        // clipboard read must precede the final reducer acceptance.
+        self.service.enqueue(Input::Service(ServiceCommand::Place {
+            request,
+            material,
+            budget_bytes: super::super::DISPLAY_BUDGET_BYTES,
+        }));
+        self.drive();
+    }
+    pub fn report_drop_files_skipped(&self) {
+        self.service.notify(RefBoardNotification::DropFilesSkipped);
     }
     pub fn has_panicked(&self) -> bool {
         self.panicked.get()
@@ -346,6 +410,27 @@ impl Driver {
 
     fn execute_inner(self: &Rc<Self>, action: Action) {
         match action {
+            Action::DropPathsReady(batch) => {
+                if batch.skipped {
+                    self.report_drop_files_skipped();
+                }
+                for (index, path) in batch.paths.into_iter().enumerate() {
+                    let point = super::super::drop_input::staggered_point(
+                        batch.point,
+                        index,
+                        batch.monitor.dpi,
+                    );
+                    self.place_external(
+                        PlaceSource::Drop,
+                        PlacePosition::Drop {
+                            point,
+                            monitor: batch.monitor.clone(),
+                        },
+                        batch.origin,
+                        super::super::prepare_worker::PlacementMaterial::file(path),
+                    );
+                }
+            }
             Action::Notice(notice) => self.show_notice(&notice),
             Action::CopyImage {
                 image_hash,
@@ -463,6 +548,31 @@ impl Driver {
                             log::error!("[RefBoard] collect placement: {error}");
                             self.service.notify(RefBoardNotification::PlacementFailed);
                         }
+                    }
+                }
+            }
+            Action::Effect(Effect::ReadClipboard {
+                request,
+                origin,
+                position,
+            }) => {
+                let request = PlaceRequest {
+                    id: request,
+                    source: PlaceSource::Paste,
+                    position,
+                    origin: Some(origin),
+                };
+                match self.platform.read_clipboard(&request, self) {
+                    Ok(bytes) => self.place_material(
+                        request,
+                        super::super::prepare_worker::PlacementMaterial::clipboard(
+                            std::sync::Arc::new(bytes),
+                        ),
+                    ),
+                    Err(error) => {
+                        log::error!("[RefBoard] read clipboard: {error}");
+                        self.service
+                            .notify(RefBoardNotification::PreparationFailed(error));
                     }
                 }
             }

@@ -373,6 +373,50 @@ pub(crate) fn initial_placement(
     )
 }
 
+/// Fit the complete saved window AFTER the caller has staggered its origin.
+/// Integer work-area margins also survive rounding the persisted x/y and HWND
+/// client dimensions. Window size always comes from window_geometry.
+pub(crate) fn clamp_initial_placement(
+    size: ImageSize,
+    view: &ItemView,
+    point: Point,
+    scale: f64,
+    work: Rect,
+) -> Option<WindowGeometry> {
+    if !work.is_valid()
+        || !point.x.is_finite()
+        || !point.y.is_finite()
+        || !scale.is_finite()
+        || scale <= 0.0
+    {
+        return None;
+    }
+    let left = work.x.ceil();
+    let top = work.y.ceil();
+    let width = (work.x + work.width).floor() - left;
+    let height = (work.y + work.height).floor() - top;
+    if width < 1.0 || height < 1.0 {
+        return None;
+    }
+    let bounds = transformed_bounds(size, view)?;
+    let fitted = scale.min(width / bounds.width).min(height / bounds.height);
+    let mut window = window_geometry(size, view, point, fitted)?;
+    if window.rect.width.ceil() > width || window.rect.height.ceil() > height {
+        // Keep a division/multiplication rounding bit from demanding one extra
+        // physical pixel at an exactly fitted monitor edge.
+        window = window_geometry(size, view, point, fitted.next_down())?;
+    }
+    window.rect.x = point
+        .x
+        .round()
+        .clamp(left, left + (width - window.rect.width.ceil()).max(0.0));
+    window.rect.y = point
+        .y
+        .round()
+        .clamp(top, top + (height - window.rect.height.ceil()).max(0.0));
+    Some(window)
+}
+
 /// Keep the source point under `cursor` at the same screen position.
 pub(crate) fn zoom_at(window: WindowGeometry, cursor: Point, scale: f64) -> Option<WindowGeometry> {
     if !window.is_valid() || !scale.is_finite() || scale <= 0.0 {
@@ -758,6 +802,98 @@ mod tests {
         )
         .unwrap();
         assert_eq!(small.scale, 1.0);
+    }
+
+    #[test]
+    fn incoming_staggered_window_is_clamped_after_size_and_scale_are_known() {
+        let work = Rect {
+            x: -1600.0,
+            y: -200.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        for rotation in [Rotation90::Deg0, Rotation90::Deg90] {
+            let view = ItemView {
+                rotation,
+                ..ItemView::default()
+            };
+            for point in [
+                Point {
+                    x: -1599.4,
+                    y: -199.6,
+                },
+                Point {
+                    x: -401.0,
+                    y: 699.0,
+                },
+                Point {
+                    x: 5000.0,
+                    y: -5000.0,
+                },
+            ] {
+                for scale in [0.375, 1.0, 20.0] {
+                    let window = clamp_initial_placement(
+                        ImageSize {
+                            width: 201,
+                            height: 99,
+                        },
+                        &view,
+                        point,
+                        scale,
+                        work,
+                    )
+                    .unwrap();
+                    assert!(window.rect.x >= work.x && window.rect.y >= work.y);
+                    assert!(window.rect.x + window.rect.width.ceil() <= work.x + work.width);
+                    assert!(window.rect.y + window.rect.height.ceil() <= work.y + work.height);
+                    assert_eq!(
+                        window,
+                        window_geometry(
+                            ImageSize {
+                                width: 201,
+                                height: 99
+                            },
+                            &view,
+                            Point {
+                                x: window.rect.x,
+                                y: window.rect.y
+                            },
+                            window.scale
+                        )
+                        .unwrap()
+                    );
+                    assert!(window.scale <= scale);
+                }
+            }
+        }
+        let at_edge = clamp_initial_placement(
+            ImageSize {
+                width: 667,
+                height: 100,
+            },
+            &ItemView::default(),
+            Point {
+                x: -400.0,
+                y: 700.0,
+            },
+            0.5,
+            work,
+        )
+        .unwrap();
+        assert_eq!((at_edge.rect.x, at_edge.rect.y), (-734.0, 650.0));
+        assert!(
+            clamp_initial_placement(
+                size(),
+                &ItemView::default(),
+                Point {
+                    x: f64::NAN,
+                    y: 0.0
+                },
+                1.0,
+                work
+            )
+            .is_none()
+        );
     }
 
     #[test]

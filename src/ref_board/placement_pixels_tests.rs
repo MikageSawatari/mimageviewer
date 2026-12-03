@@ -234,8 +234,11 @@ fn run_pixels_case(case: PixelsCase) {
         };
         for fullscreen in [false, true] {
             let material = app.prepare_ref_board_material(0, fullscreen).unwrap();
+            let PlacementMaterial::Edited(edited) = &material else {
+                panic!("App must capture the edited material path");
+            };
             assert_eq!(
-                matches!(&material.source, MaterializeSource::MergedSpread { .. }),
+                matches!(&edited.source, MaterializeSource::MergedSpread { .. }),
                 fullscreen
             );
             let pages = app.prepare_edited_clipboard_pages(0, fullscreen).unwrap();

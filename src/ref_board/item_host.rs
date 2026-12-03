@@ -25,6 +25,9 @@ use windows::{
     core::{Error, Result as WinResult},
 };
 
+#[path = "item_drop.rs"]
+mod item_drop;
+
 struct WindowData {
     item: ItemId,
     driver: Weak<Driver>,
@@ -34,9 +37,12 @@ struct WindowData {
 struct ItemWindow {
     hwnd: HWND,
     data: Box<WindowData>,
+    drop_target: Option<item_drop::Registration>,
 }
 impl Drop for ItemWindow {
     fn drop(&mut self) {
+        // OLE releases its reference while HWND and its callback data are live.
+        drop(self.drop_target.take());
         // A failed DestroyWindow must never leave a live HWND with a dangling
         // pointer to the Box that is about to be dropped.
         unsafe {
@@ -151,7 +157,12 @@ impl NativeItemHost {
                         Some((&*data as *const WindowData).cast()),
                     )
                 }?;
-                let window = ItemWindow { hwnd, data };
+                let mut window = ItemWindow {
+                    hwnd,
+                    data,
+                    drop_target: None,
+                };
+                window.drop_target = Some(item_drop::Registration::new(hwnd, driver)?);
                 if style.mode == OperationMode::ViewOnly {
                     unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }?;
                 }

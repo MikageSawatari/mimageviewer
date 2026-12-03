@@ -197,6 +197,7 @@ pub(super) enum Action {
     Loaded(WorkspaceId, Ticket, Vec<ItemRow>),
     Result(Event),
     Display(super::display_materials::DisplayKey, WorkerResult),
+    DropPathsReady(DropPathsReady),
     CopyImage {
         image_hash: ImageHash,
         view: ItemView,
@@ -395,6 +396,7 @@ impl Engine {
                 self.prepared.insert(placement.request.id.0, prepared);
                 self.event(Event::Command(Command::CompletePreparation(placement)));
             }
+            Input::DropPathsReady(batch) => self.actions.push_back(Action::DropPathsReady(batch)),
             Input::Store(kind, result) => self.reply(kind, result, service),
             Input::Display { key, result } => self.actions.push_back(Action::Display(key, result)),
             Input::RefreshWindows { notify } => {
@@ -767,8 +769,19 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                 return;
             };
             if let PlacePosition::Drop { point, .. } = &placement.request.position {
-                geometry.rect.x = point.x;
-                geometry.rect.y = point.y;
+                let Some(fitted) = super::geometry::clamp_initial_placement(
+                    super::geometry::ImageSize { width, height },
+                    &view,
+                    *point,
+                    geometry.scale,
+                    monitor.work_area(),
+                ) else {
+                    service.notify(RefBoardNotification::PreparationFailed(
+                        "付箋の配置を決められませんでした".into(),
+                    ));
+                    return;
+                };
+                geometry = fitted;
             }
             let item = NewItem {
                 placement: Placement {

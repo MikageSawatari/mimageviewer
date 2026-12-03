@@ -17,6 +17,9 @@ use std::{
 
 type EffectCallback = Box<dyn FnOnce(&Rc<Driver>)>;
 type MenuCallback = Box<dyn FnOnce(&[MenuEntry], &Rc<Driver>) -> u32>;
+type ClipboardCallback = Box<
+    dyn FnOnce(&Rc<Driver>) -> Result<crate::clipboard_capture::data::RawClipboardData, String>,
+>;
 
 #[derive(Clone, Copy)]
 enum Trigger {
@@ -39,6 +42,9 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    clipboard: RefCell<Option<ClipboardCallback>>,
+    clipboard_reads: Cell<usize>,
+    clipboard_contexts: RefCell<Vec<PlaceRequest>>,
     store_raise_requests: Arc<AtomicUsize>,
     failure: RefCell<Option<HostFailure>>,
     effects: RefCell<Vec<Effect>>,
@@ -232,6 +238,19 @@ impl ScreenSource for Screens {
 
 struct MenuPlatform(Rc<Trace>);
 impl Platform for MenuPlatform {
+    fn read_clipboard(
+        &self,
+        request: &PlaceRequest,
+        driver: &Rc<Driver>,
+    ) -> Result<crate::clipboard_capture::data::RawClipboardData, String> {
+        self.0.clipboard_reads.set(self.0.clipboard_reads.get() + 1);
+        self.0.clipboard_contexts.borrow_mut().push(request.clone());
+        let read = self.0.clipboard.borrow_mut().take();
+        read.map_or_else(
+            || Err("クリップボードに画像がありません".into()),
+            |read| read(driver),
+        )
+    }
     fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String> {
         assert!(driver.engine.try_borrow_mut().is_ok());
         assert!(driver.host.try_borrow_mut().is_ok());
@@ -684,6 +703,350 @@ fn translated_menu_left_press_is_raised_once_only_after_replay() {
             .count(),
         1
     );
+}
+
+fn clipboard_dib() -> crate::clipboard_capture::data::RawClipboardData {
+    let mut dib = vec![0_u8; 40];
+    dib[0..4].copy_from_slice(&40_u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&2_i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&1_i32.to_le_bytes());
+    dib[12..14].copy_from_slice(&1_u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32_u16.to_le_bytes());
+    dib.extend_from_slice(&[30, 20, 10, 255, 60, 50, 40, 255]);
+    crate::clipboard_capture::data::RawClipboardData {
+        dib: Some(dib),
+        ..Default::default()
+    }
+}
+
+struct ExternalPreparation {
+    driver: Rc<Driver>,
+    delivered: mpsc::Receiver<AcceptedPlacement>,
+}
+impl ExternalPreparation {
+    fn install(fixture: &Fixture) -> Self {
+        let service = fixture.driver.service.clone();
+        let (send, delivered) = mpsc::channel();
+        let callback = service.clone();
+        let worker = crate::ref_board::prepare_worker::PrepareWorker::start(
+            service.0.preparation.clone(),
+            None,
+            move |result| {
+                let token = result.token.clone();
+                let _ = token.with_current(|| {
+                    let placement = result.placement.clone();
+                    callback.enqueue(Input::Prepared(result));
+                    let _ = send.send(placement);
+                });
+            },
+        )
+        .unwrap();
+        assert!(
+            service
+                .replace_prepare_worker_for_test(Some(worker))
+                .is_none()
+        );
+        Self {
+            driver: fixture.driver.clone(),
+            delivered,
+        }
+    }
+    fn wait(&self, fixture: &Fixture) -> AcceptedPlacement {
+        let placement = self
+            .delivered
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        fixture.settle();
+        placement
+    }
+}
+impl Drop for ExternalPreparation {
+    fn drop(&mut self) {
+        self.driver.service.0.preparation.cancel(true);
+        self.driver.drive();
+        if let Some(mut worker) = self.driver.service.replace_prepare_worker_for_test(None) {
+            worker.shutdown_and_join();
+        }
+    }
+}
+
+fn pump_drop_inspection(fixture: &Fixture) {
+    let input = fixture
+        .driver
+        .receiver
+        .borrow()
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    fixture.driver.service.input_received();
+    assert!(matches!(&input, Input::DropPathsReady(_)));
+    fixture.driver.accept(input);
+    fixture.driver.drive();
+}
+
+fn write_drop_bmp(path: &std::path::Path) {
+    let dib = clipboard_dib().dib.unwrap();
+    let mut bytes = vec![b'B', b'M'];
+    bytes.extend_from_slice(&(14_u32 + dib.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&[0; 4]);
+    bytes.extend_from_slice(&54_u32.to_le_bytes());
+    bytes.extend_from_slice(&dib);
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn paste_real_clipboard_material_uses_captured_origin_mouse_position_and_closes_read_before_decode()
+{
+    let fixture = Fixture::new();
+    let preparation = ExternalPreparation::install(&fixture);
+    let origin = fixture
+        .driver
+        .accepts_external_input(ExternalInputKind::Paste)
+        .unwrap();
+    *fixture.trace.clipboard.borrow_mut() = Some(Box::new(move |driver| {
+        assert!(driver.engine.try_borrow_mut().is_ok());
+        assert!(driver.host.try_borrow_mut().is_ok());
+        Ok(clipboard_dib())
+    }));
+    fixture.command(Command::Key {
+        item: fixture.item,
+        key: ItemKey::V,
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: false,
+        },
+    });
+    let accepted = preparation.wait(&fixture);
+    assert_eq!(accepted.request.source, PlaceSource::Paste);
+    assert_eq!(accepted.request.origin, Some(origin));
+    assert_eq!(
+        accepted.request.position,
+        PlacePosition::Drop {
+            point: Point {
+                x: 1400.0,
+                y: 200.0
+            },
+            monitor: secondary()
+        }
+    );
+    assert_eq!(fixture.trace.clipboard_reads.get(), 1);
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn paste_pumped_switch_precedes_final_place_and_rejects_the_old_real_clipboard_material() {
+    let fixture = Fixture::new();
+    let preparation = ExternalPreparation::install(&fixture);
+    let other = fixture.other;
+    *fixture.trace.clipboard.borrow_mut() = Some(Box::new(move |driver| {
+        assert!(driver.engine.try_borrow_mut().is_ok());
+        assert!(driver.host.try_borrow_mut().is_ok());
+        driver.dispatch_event(Event::Command(Command::Switch(other)));
+        Ok(clipboard_dib())
+    }));
+    fixture.command(Command::Key {
+        item: fixture.item,
+        key: ItemKey::V,
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: false,
+        },
+    });
+    fixture.settle();
+    assert!(preparation.delivered.try_recv().is_err());
+    assert!(fixture.driver.engine.borrow().materials.is_empty());
+    assert_eq!(
+        Store::open_at(&fixture.temp.path().join(DB_NAME))
+            .unwrap()
+            .load_items(other)
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(fixture.trace.clipboard_reads.get(), 1);
+}
+
+#[test]
+fn paste_is_gated_before_read_and_one_shot_errors_notify_once() {
+    for gate in 0..3 {
+        let fixture = Fixture::new();
+        match gate {
+            0 => fixture.key(ItemKey::C, false),
+            1 => fixture.command(Command::SetMode(OperationMode::ViewOnly)),
+            _ => fixture.driver.dispatch_event(Event::ChangesStopped),
+        }
+        fixture.command(Command::Key {
+            item: fixture.item,
+            key: ItemKey::V,
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: false,
+            },
+        });
+        assert_eq!(fixture.trace.clipboard_reads.get(), 0);
+    }
+    for error in ["OpenClipboard: busy", "クリップボードに画像がありません"] {
+        let fixture = Fixture::new();
+        fixture.driver.service.drain_notifications();
+        *fixture.trace.clipboard.borrow_mut() = Some(Box::new(move |_| Err(error.into())));
+        fixture.command(Command::Key {
+            item: fixture.item,
+            key: ItemKey::V,
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: false,
+            },
+        });
+        assert_eq!(fixture.trace.clipboard_reads.get(), 1);
+        assert_eq!(
+            fixture
+                .driver
+                .service
+                .drain_notifications()
+                .iter()
+                .filter(|notice| matches!(notice, RefBoardNotification::PreparationFailed(_)))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn drop_batch_real_file_materials_stagger_then_fit_and_notify_skips_once() {
+    for point in [
+        Point {
+            x: 1400.0,
+            y: 200.0,
+        },
+        Point {
+            x: 2399.0,
+            y: 899.0,
+        },
+    ] {
+        let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.bmp");
+        let b = dir.path().join("b.bmp");
+        write_drop_bmp(&a);
+        write_drop_bmp(&b);
+        let folder = dir.path().join("folder.bmp");
+        std::fs::create_dir(&folder).unwrap();
+        fixture.driver.service.drain_notifications();
+        let origin = fixture
+            .driver
+            .accepts_external_input(ExternalInputKind::Drop)
+            .unwrap();
+        fixture.driver.place_drop_paths(
+            vec![
+                a,
+                folder,
+                dir.path().join("book.zip"),
+                dir.path().join("book.pdf"),
+                dir.path().join("movie.mp4"),
+                b,
+            ],
+            point,
+            secondary(),
+            origin,
+        );
+        pump_drop_inspection(&fixture);
+        for index in 0..2 {
+            let accepted = preparation.wait(&fixture);
+            assert_eq!(accepted.request.source, PlaceSource::Drop);
+            assert_eq!(accepted.request.origin, Some(origin));
+            assert_eq!(
+                accepted.request.position,
+                PlacePosition::Drop {
+                    point: crate::ref_board::drop_input::staggered_point(point, index, 144),
+                    monitor: secondary()
+                }
+            );
+        }
+        let rows = Store::open_at(&fixture.temp.path().join(DB_NAME))
+            .unwrap()
+            .load_items(fixture.workspace)
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows.iter().filter(|row| row.id != fixture.item) {
+            let window = ShownItem::from_row(row).unwrap().window;
+            assert!(window.rect.x >= 1200.0 && window.rect.y >= 0.0);
+            assert!(
+                window.rect.x + window.rect.width <= 2400.0
+                    && window.rect.y + window.rect.height <= 900.0
+            );
+        }
+        assert_eq!(
+            fixture
+                .driver
+                .service
+                .drain_notifications()
+                .iter()
+                .filter(|notice| matches!(notice, RefBoardNotification::DropFilesSkipped))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn drop_get_data_switch_origin_is_not_replaced_before_real_file_material_admission() {
+    for return_to_a in [false, true] {
+        let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bmp");
+        write_drop_bmp(&path);
+        let origin = fixture
+            .driver
+            .accepts_external_input(ExternalInputKind::Drop)
+            .unwrap();
+        // GetData can pump exactly this switch before returning its owned paths.
+        fixture.command(Command::Switch(fixture.other));
+        fixture.settle();
+        if return_to_a {
+            fixture.command(Command::Switch(fixture.workspace));
+            fixture.settle();
+        }
+        fixture.driver.place_drop_paths(
+            vec![path],
+            Point {
+                x: 1400.0,
+                y: 200.0,
+            },
+            secondary(),
+            origin,
+        );
+        pump_drop_inspection(&fixture);
+        fixture.settle();
+        assert!(preparation.delivered.try_recv().is_err());
+        assert!(fixture.driver.engine.borrow().materials.is_empty());
+        assert!(
+            Store::open_at(&fixture.temp.path().join(DB_NAME))
+                .unwrap()
+                .load_items(fixture.other)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            Store::open_at(&fixture.temp.path().join(DB_NAME))
+                .unwrap()
+                .load_items(fixture.workspace)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 }
 
 struct MutableScreens {
@@ -1808,7 +2171,7 @@ fn clipboard_copy_reserves_the_common_generation_and_keeps_the_accepted_snapshot
 }
 
 #[test]
-fn paste_context_is_fixed_before_a_later_switch_and_does_not_read_the_clipboard() {
+fn paste_context_is_fixed_before_a_later_switch_and_passed_to_the_fake_reader() {
     let fixture = Fixture::new();
     let origin = fixture
         .driver
@@ -1830,22 +2193,14 @@ fn paste_context_is_fixed_before_a_later_switch_and_does_not_read_the_clipboard(
         .service
         .enqueue(Input::Event(Event::Command(Command::Switch(fixture.other))));
     fixture.driver.drive();
-    let effects = fixture.trace.effects.borrow();
-    let (request, actual_origin, position) = effects
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::ReadClipboard {
-                request,
-                origin,
-                position,
-            } => Some((*request, *origin, position.clone())),
-            _ => None,
-        })
-        .unwrap();
-    assert_ne!(request, RequestId(0));
-    assert_eq!(actual_origin, origin);
+    let contexts = fixture.trace.clipboard_contexts.borrow();
+    assert_eq!(contexts.len(), 1);
+    let request = &contexts[0];
+    assert_ne!(request.id, RequestId(0));
+    assert_eq!(request.origin, Some(origin));
+    assert_eq!(request.source, PlaceSource::Paste);
     assert_eq!(
-        position,
+        request.position,
         PlacePosition::Drop {
             point: Point {
                 x: 1400.0,
@@ -2273,7 +2628,7 @@ fn late_item_intents_cannot_mutate_an_item_in_a_board_that_is_no_longer_shown() 
 fn prepared_add_creates_its_window_after_a_b_a_has_finished_loading() {
     use crate::{
         materializer::MaterializeSource,
-        ref_board::prepare_worker::{PlacementMaterial, PrepareWorker},
+        ref_board::prepare_worker::{EditedPlacementMaterial, PlacementMaterial, PrepareWorker},
     };
     let fixture = Fixture::new();
     let service = fixture.driver.service.clone();
@@ -2330,7 +2685,7 @@ fn prepared_add_creates_its_window_after_a_b_a_has_finished_loading() {
     };
     assert!(service.send(ServiceCommand::Place {
         request: request.clone(),
-        material: PlacementMaterial {
+        material: PlacementMaterial::Edited(EditedPlacementMaterial {
             source: MaterializeSource::File {
                 path: "not-opened-by-fake-renderer.png".into(),
                 image_page: true
@@ -2339,7 +2694,7 @@ fn prepared_add_creates_its_window_after_a_b_a_has_finished_loading() {
             pdf_render_long_edge: 1024,
             raw_brightness: crate::settings::Settings::default().raw_brightness,
             source_label: "paused preparation".into(),
-        },
+        }),
         budget_bytes: 1_000_000,
     }));
     fixture.driver.drive();

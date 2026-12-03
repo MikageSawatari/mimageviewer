@@ -1,4 +1,6 @@
-//! One lazy FIFO renderer. A store acknowledgement bounds raster handoff to one.
+//! One lazy FIFO for drop inspection and rendering. A store acknowledgement
+//! bounds raster handoff to one.
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -9,10 +11,18 @@ use std::thread::{self, JoinHandle};
 use super::board_state::AcceptedPlacement;
 use crate::materializer::{EditRenderer, MaterializePageEdits, MaterializeSource};
 
+/// Owned inputs only: file and clipboard decoding belong to this worker.
+#[derive(Clone)]
+pub(crate) enum PlacementMaterial {
+    Edited(EditedPlacementMaterial),
+    File(PathBuf),
+    Clipboard(Arc<crate::clipboard_capture::data::RawClipboardData>),
+}
+
 /// Captured by App without database reads. MergedSpread carries both pages and
 /// uses the same renderer/compositor as edited export (including transparency).
 #[derive(Clone)]
-pub(crate) struct PlacementMaterial {
+pub(crate) struct EditedPlacementMaterial {
     pub source: MaterializeSource,
     pub page_edits: Option<MaterializePageEdits>,
     pub pdf_render_long_edge: u32,
@@ -21,6 +31,26 @@ pub(crate) struct PlacementMaterial {
 }
 
 impl PlacementMaterial {
+    pub fn file(path: PathBuf) -> Self {
+        Self::File(path)
+    }
+
+    pub fn clipboard(bytes: Arc<crate::clipboard_capture::data::RawClipboardData>) -> Self {
+        Self::Clipboard(bytes)
+    }
+
+    pub fn source_label(&self) -> String {
+        match self {
+            Self::Edited(material) => material.source_label.clone(),
+            Self::File(path) => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            Self::Clipboard(_) => "クリップボード".into(),
+        }
+    }
+
     pub fn is_image(&self) -> bool {
         fn image(source: &MaterializeSource) -> bool {
             match source {
@@ -30,7 +60,13 @@ impl PlacementMaterial {
                 MaterializeSource::ZipEntry { .. } | MaterializeSource::PdfPage { .. } => true,
             }
         }
-        image(&self.source)
+        match self {
+            Self::Edited(material) => image(&material.source),
+            // Actual format support is resolved by InspectDrop on this worker;
+            // the board's admission query must never wait for the Susie pool.
+            Self::File(path) => super::drop_input::accepts_file(path, false, true),
+            Self::Clipboard(_) => true,
+        }
     }
 }
 
@@ -112,11 +148,20 @@ pub(super) struct PreparedPlacement {
     pub acknowledge: mpsc::Sender<()>,
 }
 
-struct Job {
+struct PrepareJob {
     placement: AcceptedPlacement,
     material: PlacementMaterial,
     budget_bytes: u64,
     token: PreparationToken,
+}
+
+enum Job {
+    Prepare(PrepareJob),
+    InspectDrop {
+        paths: Vec<PathBuf>,
+        reply: Box<dyn FnOnce(Vec<PathBuf>, bool) + Send>,
+        token: PreparationToken,
+    },
 }
 
 #[cfg(test)]
@@ -148,19 +193,77 @@ type Render = Box<
     dyn FnMut(&PlacementMaterial, &PreparationToken) -> Result<image::RgbaImage, String> + Send,
 >;
 
-impl PrepareWorker {
-    pub fn start(
-        control: PreparationControl,
-        raw: Option<crate::raw::RawDecodeContext>,
-        deliver: impl Fn(PreparedPlacement) + Send + 'static,
-    ) -> std::io::Result<Self> {
-        let mut renderer = EditRenderer::new(raw);
-        Self::start_with(
-            control,
-            Box::new(move |material, token| {
-                if !material.is_image() {
-                    return Err("動画・音声は付箋にできません".into());
+type FileDecoder = Box<
+    dyn FnMut(
+            &Path,
+            Option<&crate::raw::RawDecodeContext>,
+            &PreparationToken,
+        ) -> Result<image::RgbaImage, String>
+        + Send,
+>;
+
+fn decode_file(
+    path: &Path,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    token: &PreparationToken,
+) -> Result<image::RgbaImage, String> {
+    token.ensure_current()?;
+    let pixels = if crate::raw_format::is_raw_path(path) {
+        raw.ok_or_else(|| "RAW の読み込みを準備できませんでした".to_owned())?
+            .full(
+                crate::raw::RawOwnedSource::Path(path.to_path_buf()),
+                Some(token.cancel.clone()),
+            )
+            .map_err(|error| error.to_string())?
+    } else {
+        let source = crate::image_decode::Source::Path(path);
+        crate::image_decode::decode(
+            source,
+            crate::avif_decoder::Workload::Display,
+            true,
+            Some(&token.cancel),
+        )
+        .map_err(|error| error.to_string())?
+        .oriented(source)
+    };
+    token.ensure_current()?;
+    Ok(pixels.into_rgba8())
+}
+
+fn recognizes_file(path: &Path, is_directory: bool) -> bool {
+    // Reject containers/media/directories before asking the plugin pool.
+    if !super::drop_input::accepts_file(path, is_directory, true) {
+        return false;
+    }
+    let supports_image = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            crate::folder_tree::is_recognized_image_ext(&extension.to_ascii_lowercase())
+        });
+    super::drop_input::accepts_file(path, is_directory, supports_image)
+}
+
+/// All material variants share the worker's cancellation and ACK boundary.
+fn material_renderer(raw: Option<crate::raw::RawDecodeContext>, mut file: FileDecoder) -> Render {
+    let mut renderer = EditRenderer::new(raw.clone());
+    Box::new(move |material, token| {
+        token.ensure_current()?;
+        if !material.is_image() {
+            return Err("動画・音声は付箋にできません".into());
+        }
+        match material {
+            PlacementMaterial::File(path) => {
+                if !recognizes_file(path, false) {
+                    return Err("このファイルは付箋にできません".into());
                 }
+                token.ensure_current()?;
+                file(path, raw.as_ref(), token)
+            }
+            PlacementMaterial::Clipboard(bytes) => {
+                crate::clipboard_capture::data::decode_image_rgba(bytes)
+            }
+            PlacementMaterial::Edited(material) => {
                 let pixels = renderer.render(
                     &material.source,
                     material.page_edits.as_ref(),
@@ -176,7 +279,20 @@ impl PrepareWorker {
                     rgba,
                 )
                 .ok_or_else(|| "画像の寸法が不正です".into())
-            }),
+            }
+        }
+    })
+}
+
+impl PrepareWorker {
+    pub fn start(
+        control: PreparationControl,
+        raw: Option<crate::raw::RawDecodeContext>,
+        deliver: impl Fn(PreparedPlacement) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_with(
+            control,
+            material_renderer(raw, Box::new(decode_file)),
             deliver,
         )
     }
@@ -191,6 +307,37 @@ impl PrepareWorker {
             .name("ref-board-prepare".into())
             .spawn(move || {
                 for job in receiver {
+                    let job = match job {
+                        Job::Prepare(job) => job,
+                        Job::InspectDrop {
+                            paths,
+                            reply,
+                            token,
+                        } => {
+                            if token.ensure_current().is_err() {
+                                continue;
+                            }
+                            let mut files = Vec::new();
+                            let mut skipped = false;
+                            for path in paths {
+                                if token.ensure_current().is_err() {
+                                    break;
+                                }
+                                let accepted = std::fs::metadata(&path).is_ok_and(|metadata| {
+                                    metadata.is_file() && recognizes_file(&path, metadata.is_dir())
+                                });
+                                if accepted {
+                                    files.push(path);
+                                } else {
+                                    skipped = true;
+                                }
+                            }
+                            // Linearize delivery with cancellation. This reply
+                            // only queues an event and posts the board wakeup.
+                            let _ = token.with_current(|| reply(files, skipped));
+                            continue;
+                        }
+                    };
                     if job.token.ensure_current().is_err() {
                         continue;
                     }
@@ -206,7 +353,7 @@ impl PrepareWorker {
                         placement: job.placement,
                         token: job.token,
                         result,
-                        source_label: job.material.source_label,
+                        source_label: job.material.source_label(),
                         budget_bytes: job.budget_bytes,
                         acknowledge,
                     });
@@ -229,10 +376,27 @@ impl PrepareWorker {
         budget_bytes: u64,
     ) {
         if let Some(sender) = &self.sender {
-            let _ = sender.send(Job {
+            let _ = sender.send(Job::Prepare(PrepareJob {
                 placement,
                 material,
                 budget_bytes,
+                token: self.control.token(),
+            }));
+        }
+    }
+
+    /// Resolve filesystem and image support facts on the preparation FIFO.
+    /// Reply only queues/posts to the board: it runs under the cancellation
+    /// control lock and must not re-enter preparation or perform blocking work.
+    pub(super) fn inspect_drop(
+        &self,
+        paths: Vec<PathBuf>,
+        reply: impl FnOnce(Vec<PathBuf>, bool) + Send + 'static,
+    ) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Job::InspectDrop {
+                paths,
+                reply: Box::new(reply),
                 token: self.control.token(),
             });
         }
@@ -259,7 +423,11 @@ mod tests {
     use std::time::Duration;
 
     fn material() -> PlacementMaterial {
-        PlacementMaterial {
+        PlacementMaterial::Edited(edited_material())
+    }
+
+    fn edited_material() -> EditedPlacementMaterial {
+        EditedPlacementMaterial {
             source: MaterializeSource::File {
                 path: "unused.png".into(),
                 image_page: true,
@@ -284,6 +452,235 @@ mod tests {
                 }),
             },
         }
+    }
+
+    fn clipboard_material() -> PlacementMaterial {
+        let mut dib = vec![0; 44];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[40..44].copy_from_slice(&[30, 20, 10, 128]);
+        PlacementMaterial::clipboard(Arc::new(crate::clipboard_capture::data::RawClipboardData {
+            dib: Some(dib),
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn file_and_clipboard_dispatch_share_fifo_and_error_ack() {
+        let (tx, rx) = mpsc::channel();
+        let (started, starts) = mpsc::channel();
+        let render = material_renderer(
+            None,
+            Box::new(move |path, raw, token| {
+                assert!(raw.is_none());
+                token.ensure_current()?;
+                started.send(path.to_path_buf()).unwrap();
+                if path == Path::new("bad.png") {
+                    Err("decode failed".into())
+                } else {
+                    Ok(image::RgbaImage::from_pixel(
+                        2,
+                        1,
+                        image::Rgba([1, 2, 3, 64]),
+                    ))
+                }
+            }),
+        );
+        let mut worker =
+            PrepareWorker::start_with(PreparationControl::default(), render, move |result| {
+                tx.send(result).unwrap()
+            })
+            .unwrap();
+        worker.send(placement(1), PlacementMaterial::file("first.PNG".into()), 4);
+        worker.send(placement(2), clipboard_material(), 4);
+        worker.send(placement(3), PlacementMaterial::file("bad.png".into()), 4);
+        worker.send(placement(4), PlacementMaterial::file("last.png".into()), 4);
+
+        let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            starts.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Path::new("first.PNG")
+        );
+        assert_eq!(first.placement.request.id, RequestId(1));
+        assert_eq!(first.source_label, "first.PNG");
+        assert_eq!(
+            first.result.as_ref().unwrap().get_pixel(0, 0).0,
+            [1, 2, 3, 64]
+        );
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(first);
+
+        let clipboard = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(clipboard.placement.request.id, RequestId(2));
+        assert_eq!(clipboard.source_label, "クリップボード");
+        assert_eq!(
+            clipboard.result.as_ref().unwrap().get_pixel(0, 0).0,
+            [10, 20, 30, 128]
+        );
+        assert!(matches!(starts.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(clipboard);
+
+        let failed = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            starts.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Path::new("bad.png")
+        );
+        assert_eq!(failed.placement.request.id, RequestId(3));
+        assert_eq!(failed.result.as_ref().unwrap_err(), "decode failed");
+        assert!(matches!(starts.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(failed);
+
+        let last = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(last.placement.request.id, RequestId(4));
+        assert!(last.result.is_ok());
+        drop(last);
+        worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn cancelled_file_decode_discards_old_file_and_clipboard_before_new_generation() {
+        let control = PreparationControl::default();
+        let (tx, rx) = mpsc::channel();
+        let (started, starts) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let render = material_renderer(
+            None,
+            Box::new(move |path, _, token| {
+                started.send(path.to_path_buf()).unwrap();
+                if path == Path::new("running.png") {
+                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                    assert!(token.cancel.load(Ordering::Acquire));
+                }
+                // Even a decoder that finishes successfully after cancellation must
+                // not publish a stale raster.
+                Ok(image::RgbaImage::new(1, 1))
+            }),
+        );
+        let mut worker = PrepareWorker::start_with(control.clone(), render, move |result| {
+            tx.send(result).unwrap();
+        })
+        .unwrap();
+        worker.send(
+            placement(1),
+            PlacementMaterial::file("running.png".into()),
+            4,
+        );
+        starts.recv_timeout(Duration::from_secs(10)).unwrap();
+        worker.send(placement(2), clipboard_material(), 4);
+        worker.send(
+            placement(3),
+            PlacementMaterial::file("queued.png".into()),
+            4,
+        );
+        control.cancel(false);
+        worker.send(placement(4), clipboard_material(), 4);
+        worker.send(
+            placement(5),
+            PlacementMaterial::file("current.png".into()),
+            4,
+        );
+        release.send(()).unwrap();
+        let clipboard = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(clipboard.placement.request.id, RequestId(4));
+        assert!(matches!(starts.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(clipboard);
+        let current = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(current.placement.request.id, RequestId(5));
+        assert_eq!(
+            starts.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Path::new("current.png")
+        );
+        drop(current);
+        worker.shutdown_and_join();
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn file_material_accepts_recognized_images_and_raw_but_not_media_or_archives() {
+        for path in ["image.PNG", "photo.cr2", "picture.avif"] {
+            assert!(PlacementMaterial::file(path.into()).is_image(), "{path}");
+        }
+        for path in ["movie.mp4", "sound.mp3", "pages.zip", "pages.pdf"] {
+            assert!(!PlacementMaterial::file(path.into()).is_image(), "{path}");
+        }
+    }
+
+    #[test]
+    fn drop_inspection_waits_for_ack_and_reports_skipped_paths_once_per_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("file.png");
+        let second = temp.path().join("second.JPG");
+        let directory = temp.path().join("directory.png");
+        let archive = temp.path().join("pages.zip");
+        std::fs::write(&file, b"not decoded during inspection").unwrap();
+        std::fs::write(&second, b"not decoded during inspection").unwrap();
+        std::fs::write(&archive, b"not an accepted image").unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let (prepared, result) = mpsc::channel();
+        let (inspected, inspection) = mpsc::channel();
+        let mut worker = PrepareWorker::start_with(
+            PreparationControl::default(),
+            Box::new(|_, _| Ok(image::RgbaImage::new(1, 1))),
+            move |value| prepared.send(value).unwrap(),
+        )
+        .unwrap();
+        worker.send(placement(1), material(), 4);
+        let outstanding = result.recv_timeout(Duration::from_secs(10)).unwrap();
+        worker.inspect_drop(
+            vec![
+                file.clone(),
+                directory,
+                archive,
+                temp.path().join("missing.png"),
+                second.clone(),
+            ],
+            move |files, skipped| inspected.send((files, skipped)).unwrap(),
+        );
+        assert!(matches!(
+            inspection.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        drop(outstanding);
+        let (files, skipped) = inspection.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(files, vec![file, second]);
+        assert!(skipped);
+        worker.shutdown_and_join();
+        assert!(inspection.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancelled_drop_inspection_is_suppressed_before_current_batch_proceeds() {
+        let control = PreparationControl::default();
+        let (prepared, result) = mpsc::channel();
+        let (old, old_result) = mpsc::channel();
+        let (current, current_result) = mpsc::channel();
+        let mut worker = PrepareWorker::start_with(
+            control.clone(),
+            Box::new(|_, _| Ok(image::RgbaImage::new(1, 1))),
+            move |value| prepared.send(value).unwrap(),
+        )
+        .unwrap();
+        worker.send(placement(1), material(), 4);
+        let outstanding = result.recv_timeout(Duration::from_secs(10)).unwrap();
+        worker.inspect_drop(Vec::new(), move |files, skipped| {
+            old.send((files, skipped)).unwrap();
+        });
+        control.cancel(false);
+        worker.inspect_drop(Vec::new(), move |files, skipped| {
+            current.send((files, skipped)).unwrap();
+        });
+        drop(outstanding);
+        let (files, skipped) = current_result
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert!(files.is_empty());
+        assert!(!skipped);
+        assert!(old_result.try_recv().is_err());
+        worker.shutdown_and_join();
     }
 
     #[test]
@@ -440,22 +837,22 @@ mod tests {
 
     #[test]
     fn video_audio_and_spreads_containing_them_are_refused() {
-        let mut input = material();
+        let mut input = edited_material();
         input.source = MaterializeSource::VideoFrame {
             path: "movie.mp4".into(),
             target_millis: 0,
         };
-        assert!(!input.is_image());
+        assert!(!PlacementMaterial::Edited(input.clone()).is_image());
         input.source = MaterializeSource::MergedSpread {
             label: "spread".into(),
-            left: Box::new(material().source),
+            left: Box::new(edited_material().source),
             right: Box::new(input.source),
         };
-        assert!(!input.is_image());
+        assert!(!PlacementMaterial::Edited(input.clone()).is_image());
         input.source = MaterializeSource::File {
             path: "sound.mp3".into(),
             image_page: false,
         };
-        assert!(!input.is_image());
+        assert!(!PlacementMaterial::Edited(input).is_image());
     }
 }
