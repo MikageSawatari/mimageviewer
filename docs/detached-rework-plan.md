@@ -1458,6 +1458,20 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-03: 起動時のアイコン色と窓のピン留め情報 (§1.970)
+
+対象は `vendor/eframe/src/native_window_input.rs` 冒頭の契約文、`src/lib.rs` の listener 登録と
+新規 `src/app_icon.rs` の install/retire。契約文を native allocation に結び付く入力・シェルの property に広げ、
+backend の実装は変更しない。起動時に固定した情報を全 viewport の native allocation と同じ寿命で持たせる。
+install は key_input→app_icon、retire は逆順。key_input の失敗時も app_icon の lease をその場で retire し、
+入力の Err と既存の報告経路は維持する。property の部分的な設定失敗でも retire は全4項目を外す。
+
+症状パッチではなく、既存の窓の割り当ての所有境界へ資源を追加する構造的変更である。
+detached 専用の状態、探索、待機、再試行、追加 repaint は増やさない。窓の位置・表示・作り直しの契機は変えない。
+設計段階の双方の合意と理由は [設計 §6](app-icon-color-970-plan.md#6-detached-viewer-リワークとの関係) を参照。
+この実装の独立レビュー・自動テスト・実機確認は未実施。子の窓の表示後に property が付く期間の採用条件は同設計 §4.5 のまま。
+
+
 ### 2026-12-02: viewer context の大きな Option 状態を Box に移す（§1.967 U4）
 
 対象は `folder_pane_open_pending`、`global_search_subfolder_restore`、`external_rescan_pending`、

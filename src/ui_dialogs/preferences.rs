@@ -84,6 +84,15 @@ pub fn draw_notification_duration_snapshot_fixture(
     pages::draw_notification_duration_setting(ui, &mut value);
 }
 
+#[doc(hidden)]
+pub fn draw_app_icon_color_settings_snapshot_fixture(
+    ui: &mut egui::Ui,
+    mut selected: crate::settings::AppIconColor,
+    running: crate::settings::AppIconColor,
+) {
+    pages::draw_app_icon_color_setting(ui, &mut selected, running);
+}
+
 pub fn draw_preferences_restore_position_snapshot_fixture(ui: &mut egui::Ui, enabled: bool) {
     let mut settings = Settings::default();
     settings.preferences_restore_position = enabled;

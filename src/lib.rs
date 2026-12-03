@@ -296,6 +296,8 @@ pub use global_search_ui::{
     draw_everything_search_disabled_menu_snapshot_fixture, draw_everything_search_snapshot_fixture,
     draw_global_search_reject_snapshot_fixture,
 };
+pub mod app_icon;
+mod app_icon_palette;
 pub mod gpu_info;
 #[cfg(any(test, feature = "dev-tools"))]
 pub mod gpu_lanczos_spike;
@@ -324,6 +326,8 @@ pub(crate) mod local_adjust_parameter_edit;
 pub(crate) mod local_adjust_write_worker;
 pub(crate) mod log_writer;
 pub mod logger;
+#[doc(hidden)]
+pub use ui_dialogs::preferences::draw_app_icon_color_settings_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_diagnostics_export_snapshot_fixture;
 pub mod depth_export;
@@ -1862,6 +1866,9 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         }
     }
 
+    // Freeze after settings overrides, before creating any GUI window or icon.
+    app_icon::init_process(saved.app_icon_color, app_icon::RelaunchTarget::resolve());
+
     // PDF pool は遅延初期化されるため、設定を pool 初期化時に読むと変更の反映時期が
     // 「最初の PDF を既に開いたか」に依存してしまう。起動時の設定 snapshot をここで
     // 1 回だけ固定し、環境設定での変更は常に次回起動から有効にする。
@@ -2220,7 +2227,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             let native_input_listener_result =
                 eframe::native_window_input::set_native_window_input_listener(
                     &cc.egui_ctx,
-                    Arc::new(key_input::NativeKeyInputListener),
+                    Arc::new(app_icon::NativeWindowListener::for_process()),
                 );
             #[cfg(windows)]
             if let Err(error) = native_input_listener_result {
@@ -2738,16 +2745,7 @@ fn sane_window_size(size: [f32; 2]) -> bool {
 }
 
 fn load_icon() -> egui::IconData {
-    let bytes = include_bytes!("../assets/icon.png");
-    let img = image::load_from_memory(bytes)
-        .expect("icon.png の読み込み失敗")
-        .into_rgba8();
-    let (width, height) = img.dimensions();
-    egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
-    }
+    app_icon::process_icon_data()
 }
 
 #[cfg(test)]

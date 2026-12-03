@@ -4275,6 +4275,36 @@ fn notification_duration_preferences_light_standard() {
 }
 
 #[test]
+fn app_icon_color_preferences_light_pink() {
+    snapshot_with_theme_at_size(
+        "app_icon_color_preferences_light_pink",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(560.0, 360.0),
+        None,
+        |ui| mimageviewer::draw_app_icon_color_settings_snapshot_fixture(
+            ui,
+            mimageviewer::settings::AppIconColor::Pink,
+            mimageviewer::settings::AppIconColor::Pink,
+        ),
+    );
+}
+
+#[test]
+fn app_icon_color_preferences_dark_changed_narrow() {
+    snapshot_with_theme_at_size(
+        "app_icon_color_preferences_dark_changed_narrow",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(320.0, 520.0),
+        None,
+        |ui| mimageviewer::draw_app_icon_color_settings_snapshot_fixture(
+            ui,
+            mimageviewer::settings::AppIconColor::Sky,
+            mimageviewer::settings::AppIconColor::Pink,
+        ),
+    );
+}
+
+#[test]
 fn notification_duration_preferences_dark_short_narrow() {
     snapshot_with_theme_at_size(
         "notification_duration_preferences_dark_short_narrow",

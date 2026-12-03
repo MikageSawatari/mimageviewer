@@ -1,3 +1,8 @@
+§1.970: `app_icon_color_preferences_light_pink` (560×360) と
+`app_icon_color_preferences_dark_changed_narrow` (320×520) を追加する。
+環境設定 > 全般と同じ renderer で、7色の見本、説明、選択中の色と起動時の色が違う場合の注記を描く。
+PNG は未生成・未目視・比較未実行。設計担当が `UPDATE_SNAPSHOTS` で生成して確認する。
+
 §1.951 段2は共通のモデル目安の行を追加するため、既存の
 `mangajanai_download_small_light` / `mangajanai_preferences_dark` /
 `depth_addon_confirm_dark` / `depth_addon_preferences_dark` /

@@ -390,6 +390,7 @@ macro_rules! preferences_policy {
 preferences_policy! {
     export {
         ui_theme: UiTheme => ("テーマ", |v, _raw| matches!(v, UiTheme::System | UiTheme::Light | UiTheme::Dark), plain, plain);
+        app_icon_color: AppIconColor => ("アプリのアイコンの色", |_, _raw| true, plain, plain);
         notification_duration: NotificationDuration => ("通知の表示時間", |v, _raw| !matches!(v, NotificationDuration::Unknown), plain, plain);
         preferences_restore_position: bool => ("環境設定の前回位置を復元", |_, _| true, plain, plain);
         text_contrast: TextContrast => ("文字コントラスト", |v, _raw| matches!(v, TextContrast::Standard | TextContrast::Strong), plain, plain);
@@ -1197,6 +1198,70 @@ mod tests {
         json!({"format": FORMAT, "format_version": 1, "preferences": items}).to_string()
     }
 
+    #[test]
+    fn app_icon_color_transfer_roundtrip_missing_invalid_and_stage1_choices() {
+        for color in AppIconColor::ALL {
+            let source = Settings {
+                app_icon_color: color,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            assert!(exported.issues.is_empty(), "{:?}", exported.issues);
+            let raw: Value = serde_json::from_str(&exported.json).unwrap();
+            assert_eq!(raw["preferences"]["app_icon_color"], color.key());
+            let mut destination = Settings {
+                app_icon_color: different_enum(&color, &AppIconColor::ALL),
+                ..Settings::default()
+            };
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert!(
+                report
+                    .changed_fields
+                    .iter()
+                    .any(|label| label == "アプリのアイコンの色")
+            );
+            assert_eq!(destination.app_icon_color, color);
+            parse_preferences(&document(json!({})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.app_icon_color, color);
+            for invalid in [
+                json!("future_color"),
+                json!("Pink"),
+                json!(true),
+                Value::Null,
+            ] {
+                let changes = json!({"app_icon_color": invalid});
+                let report = parse_preferences(&document(changes.clone()))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(report.accepted_count, 0);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(destination.app_icon_color, color);
+                assert!(stage1_validate(&destination, changes.as_object().unwrap()).is_err());
+            }
+        }
+
+        let settings = Settings::default();
+        let rows = capture_stage1(&settings, false, false);
+        let row = rows.iter().find(|row| row.key == "app_icon_color").unwrap();
+        let choices = row
+            .choices
+            .as_ref()
+            .expect("application icon color choices");
+        assert_eq!(choices.len(), AppIconColor::ALL.len());
+        for (choice, color) in choices.iter().zip(AppIconColor::ALL) {
+            assert_eq!(choice.value, color.key());
+            assert_eq!(choice.label, color.display_name());
+            let changes = json!({"app_icon_color": choice.value});
+            let changed = stage1_validate(&settings, changes.as_object().unwrap()).unwrap();
+            assert_eq!(changed.app_icon_color, color);
+        }
+    }
+
     fn auto_tag_values(settings: &Settings) -> Value {
         json!({
             "auto_tag_threshold_general": settings.auto_tag_threshold_general,
@@ -1436,6 +1501,7 @@ mod tests {
             &settings.text_contrast,
             &[TextContrast::Standard, TextContrast::Strong],
         );
+        settings.app_icon_color = different_enum(&settings.app_icon_color, &AppIconColor::ALL);
         settings.ai_feature_mode = different_enum(
             &settings.ai_feature_mode,
             &[
@@ -2953,13 +3019,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 541);
+        assert_eq!(entries.len(), 542);
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            182 // AT1b exports the seven automatic-tag display preferences.
+            183 // Includes the application icon color.
         );
         assert_eq!(
             entries
@@ -3027,7 +3093,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 180);
+        assert_eq!(wire.len(), 181);
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

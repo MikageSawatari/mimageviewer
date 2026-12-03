@@ -631,6 +631,14 @@ navigation/load admission、配送先とstable operation ID、F12の既存動画
 
 ## 2. モジュールマップ
 
+`app_icon.rs` は起動時に設定（テスト用 override 適用後）の色・RGBA・プロセスの ID・Relaunch の値を一度だけ保持する。
+窓の property は native allocation の lease と同じ寿命を持ち、入力 listener と束ねた install は入力→icon、retire は icon→入力の順。
+入力 install の失敗は元の Err をそのまま返し、icon の lease を直ちに retire する。icon の失敗はログとプロセスで一度の通知に留め、
+App の通常 update で通知を drain する。設定保存時の再設定や HWND の独自一覧は持たない。
+パレットと永続的な資源 ID は `app_icon_palette.rs` の一表を本体・core build・launcher build で共有する。
+完成した core・launcher・portable の icon group は `scripts/check-app-icon-resources.ps1` が起動せず検査する。
+実装のコンパイル・テスト・実機検証は未実施。構造と実機の採用条件は [設計](app-icon-color-970-plan.md) を参照。
+
 §1.165 B1（2026-10-21、実装・自動検証済み・独立レビュー受入可・ClaudeCode の隔離環境で実アプリ確認済み、利用者の実機確認は未）は crop 済みの編集 preview を
 部分素材として扱う。収録範囲は生成時の実整数 pixel bounds から求めて preview と同時保存し、
 現在 crop から復元しない。一覧は crop 後の比率を使い、部分素材のページ構成・座標基準には

@@ -78,6 +78,18 @@
 そのピンは壊れ、ピンから起動すると launcher を通らない見込み。本設計ではピンが launcher を指すので、更新で壊れなくなる見込み。
 **今の挙動は実機で確かめてから扱いを決める** (§10 の依頼 A)。依頼 A の結果が出るまで、「今のピンが失うものは小さい」は判断材料にしない。
 
+**依頼 A の結果** (2026-12-03、観測者 = サブ PC2 の Claude、右クリックの操作は利用者が手で行った。インストール済みの v5.7.0。
+統括経由。詳細はサブ PC2 の `C:\miv-test-v5\icon970\notes.md` と `shots\`):
+
+- 起動中の窓からのピン: TargetPath = `%APPDATA%\mimageviewer\runtime\5.7.0\mimageviewer-core.exe`、WorkingDirectory も同じフォルダ、
+  Arguments は空、IconLocation は `,0`、AppUserModelID は空。このピンから起動すると core の親は explorer.exe で、launcher を通らない
+  (データは通常の `%APPDATA%`)。→ 上の推定のうち「core を指す」「launcher を通らない」は観測で確かめられた。
+- スタートメニューからのピン: TargetPath = `C:\Program Files\mImageViewer\mimageviewer.exe`、AppUserModelID は空。起動すると、ピンの
+  ボタンとは別に 2 つ目のボタンが出て、1 つにまとまらない。→ §4.5・§4.7 の「今と同じく別のボタン」は今の挙動として確かめられた。
+- 確かめていないこと: 古い runtime が消えたときにピンが実際に壊れるか (runtime に触らない決まりのため)。コードでは
+  `runtime_cleanup` が古い版のフォルダを消すので、壊れる見込みは変わらない (未確認)。
+- 利用者の判断 U2「付ける」は、この結果とも合っている (統括)。
+
 ## 3. 色と絵
 
 - 見本: 共有メモ `icon-color-970\icon-color-candidates-970.png` (暗い背景・明るい背景に 16/24/32/48 px の実寸と 6 倍)、

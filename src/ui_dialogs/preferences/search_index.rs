@@ -154,6 +154,29 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["文字色", "見やすさ", "contrast"]
     ),
     entry!(
+        "general/app-icon-color",
+        General,
+        "アプリのアイコンの色",
+        [
+            "アイコン色",
+            "タスクバー",
+            "通知領域",
+            "トレイ",
+            "ピン留め",
+            "次回起動",
+            "再起動",
+            "ピンク",
+            "スカイブルー",
+            "グリーン",
+            "オレンジ",
+            "ネイビー",
+            "ティール",
+            "グラファイト",
+            "icon",
+            "color"
+        ]
+    ),
+    entry!(
         "general/notification-duration",
         General,
         "通知の表示時間",
@@ -2044,6 +2067,24 @@ mod tests {
                 result.title,
                 "同名のフォルダと本 (ZIP/PDF/EPUB/RAR/7z/LZH) がある場合"
             );
+        }
+    }
+
+    #[test]
+    fn app_icon_color_search_finds_color_tray_and_pinning_setting() {
+        for query in [
+            "アイコン 色",
+            "タスクバー ピン留め",
+            "トレイ 色",
+            "スカイブルー",
+            "icon color",
+        ] {
+            let results = search_preferences(query, test_tree_position);
+            let found = results
+                .iter()
+                .find(|entry| entry.anchor == "general/app-icon-color")
+                .unwrap_or_else(|| panic!("application icon setting missing for {query}"));
+            assert_eq!(found.page, PreferencesPage::General);
         }
     }
 

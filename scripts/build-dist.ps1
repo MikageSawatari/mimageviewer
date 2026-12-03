@@ -252,6 +252,11 @@ Assert-MivEffetuneStage -RepoRoot $repoRoot -SourceRoot (Join-Path $repoRoot 'ta
 & (Join-Path $scripts 'check-vcrt-pe-dependencies.ps1') `
     -InputPaths $setupExe `
     -ReportPath 'target\vcrt-pe-reports\dist-installer.json'
+& (Join-Path $scripts 'check-app-icon-resources.ps1') -InputPaths @(
+    (Join-Path $releaseDir 'mimageviewer-core.exe'),
+    (Join-Path $releaseDir 'mimageviewer.exe'),
+    (Join-Path $portableDir 'mimageviewer.exe')
+)
 
 # --- Summary ---
 Write-Host ""
