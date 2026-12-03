@@ -224,11 +224,14 @@ mod tests {
         let back: WorkerCmd = serde_json::from_str(&s).unwrap();
         match back {
             WorkerCmd::LoadModel {
-                upscale_resident_limit: 3,
+                upscale_resident_limit,
                 kind,
                 onnx_path: None,
                 engine_dir: None,
-            } => assert_eq!(kind, "realesrgan_anime6b"),
+            } => {
+                assert_eq!(upscale_resident_limit, 3);
+                assert_eq!(kind, "realesrgan_anime6b");
+            }
             _ => panic!("wrong variant"),
         }
     }
@@ -328,7 +331,6 @@ mod tests {
                     engine_dir,
                     ..
                 } => {
-                    assert_eq!(upscale_resident_limit, 3);
                     assert_eq!(kind, model.kind.as_str());
                     assert_eq!(onnx_path, Some(onnx));
                     assert_eq!(engine_dir, Some(engines));

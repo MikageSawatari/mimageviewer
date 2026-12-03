@@ -225,3 +225,13 @@
 - 設定転送は既存の AI backend / 入力サイズ上限と同じ環境依存の除外分類 (`@prefs` で Stage1 からは編集可能)。静的に数え直した件数は分類 541 = 書き出し分類 182 + 除外 359、転送 wire 180、Stage1 anchor 66・項目 239。分類・件数・値の検証と下書き所有のテストを更新した。
 - 追加テストは既定・範囲・往復、初期化前/中の変更、即時解放しないことと次の作成/返却、5種の再読み込みなし、通常の request lease の返却、TRT 命令の伝達と親 cache hit、UI の編集→キャンセル/OK→runtime を扱う。UI の OK テストは sessions ロックを保持しても確定できることを検査する。
 - GPU メモリのページ自体に既存 PNG はない。検索「GPU」の結果が増えるので `tests/snapshots/preferences_search_results.png` が更新対象。PNG は生成・更新していない。共有 runner で生成・目視・通常比較する。
+
+### 10.2 §3.4 の前提確認で停止 (未実装)
+
+2026-12-03、基準 `61315dd6c`。§3.3 の実装は ClaudeCode が `9ee7eaa78` でコミット済み。
+
+- コンパイルエラー E0425 の修正: `trt_worker_proto.rs` の Infer 往復テストに混入した `upscale_resident_limit` の assert を除去した。欄を持つ LoadModel の往復テストではパターンから値を束縛し、assert で検証する。全 LoadModel の組立・パターンを src / tests で検索して確認した。cargo によるコンパイル・テスト確認は行っていない。
+- §3.4 の「同時に1つだけ」という前提は満たされない。`local_adjust_segmentation_pending` は `ViewerStateBundle` に入り、context の mount / park で交換される (`viewer_context_registry.rs`)。開始時の確認は現在の context の pending だけで、別 context の pending は確認しない。
+- `LocalAdjustSegmentationPending::drop` は cancel flag を立てるだけで worker の実終了を待たない。画面を閉じる等で pending を None にした後も、既に開始した推論は続き得る。`run_local_adjust_subject_segmentation` は読み込みと推論を別の sessions ロック区間で行い、実行開始後は cancel flag を見ない。
+- この状態で要求 A の終了時に SubjectMatte を外すと、要求 B の `load_model` 成功後・`with_session` 前に外れて B が `ModelNotFound` になる順序が可能。別要求が推論中なら sessions ロックで待つが、読み込みと推論の間や取り消し後の worker 寿命は保護されない。
+- 指示に従い、§3.4 の製品変更・マニュアルの動作説明・偽セッション回帰テストは未実装。runtime 側で SubjectMatte の読み込みから推論・解放までを一つの worker 実行境界として直列化する等、実終了までの所有を保証する設計を先に確定する必要がある。追加レビューは受けていない。
