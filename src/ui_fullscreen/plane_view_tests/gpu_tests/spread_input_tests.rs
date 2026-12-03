@@ -430,14 +430,15 @@ fn plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cov
                             .anchor(),
                         old_record.anchor()
                     );
+                    let (zoom, pan, pose) = (app.fs_zoom, app.fs_pan, app.plane_view_pose());
                     let expected = plane_view_wheel_transition(
                         app.plane_view_wheel_input(
                             canvas,
                             Some(canvas.center()),
                             1.,
-                            app.fs_zoom,
-                            app.fs_pan,
-                            app.plane_view_pose(),
+                            zoom,
+                            pan,
+                            pose,
                             Some(cover),
                         )
                         .unwrap(),

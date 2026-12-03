@@ -328,6 +328,6 @@ impl PlaneSpreadCoverInput {
         };
         let origin = self.geometry.viewport.center() + pan;
         let y = origin.y + (center.y - origin.y) * (next_zoom / zoom);
-        Some(pan + center - egui::pos2(x, y))
+        Some(pan + (center - egui::pos2(x, y)))
     }
 }

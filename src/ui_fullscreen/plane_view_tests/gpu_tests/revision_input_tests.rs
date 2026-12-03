@@ -37,9 +37,10 @@ fn r9_record(app: &mut App, viewport: egui::Rect) {
     app.fullscreen_page_layout.publish_single(drawn, record);
     app.fs_zoom = 4.;
     app.fs_pan = egui::vec2(2202., 0.);
+    let anchor = app.plane_view_anchor(0);
     app.set_fs_exclusive_view(
         FsExclusiveView::PlaneView(PlaneViewState::new(PlaneViewPose {
-            anchor: app.plane_view_anchor(0),
+            anchor,
             strength: 0.25,
             lens_center: egui::vec2(0., 0.5),
         })),
