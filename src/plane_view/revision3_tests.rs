@@ -21,9 +21,11 @@ fn input(
         current,
         anchor: PlaneViewAnchor {
             fs_idx: 0,
-            item: crate::item_identity::ItemId::NONE,
+            unit: PlaneUnitIdentity::Single {
+                item: crate::item_identity::ItemId::NONE,
+                slice: crate::page_split::PageSlice::Full,
+            },
             items_generation: 1,
-            slice: crate::page_split::PageSlice::Full,
         },
         zoom,
         pan,

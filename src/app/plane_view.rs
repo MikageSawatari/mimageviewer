@@ -7,13 +7,16 @@ use crate::plane_view_wgpu::*;
 impl App {
     /// Capture the picture the user saw, before paint clears last_drawn.
     pub(crate) fn plane_fill_lock_candidate(
-        &self,
+        &mut self,
     ) -> Option<crate::ui_fullscreen::PlaneFillLockCandidate> {
+        if !self.fs_exclusive_view.is_plane_view() {
+            return None;
+        }
+        let idx = self.fullscreen_idx?;
+        let anchor = self.plane_view_anchor(idx);
         let FsExclusiveView::PlaneView(state) = &self.fs_exclusive_view else {
             return None;
         };
-        let idx = self.fullscreen_idx?;
-        let anchor = self.plane_view_anchor(idx);
         let context = self.edit_request_owner_context();
         let frame = state.last_drawn.as_ref()?;
         (state.pose.anchor == anchor && frame.anchor == anchor && frame.context == context)
@@ -25,7 +28,7 @@ impl App {
     }
 
     pub(crate) fn plane_fill_lock_candidate_matches(
-        &self,
+        &mut self,
         candidate: crate::ui_fullscreen::PlaneFillLockCandidate,
     ) -> bool {
         self.edit_request_owner_context() == candidate.context
@@ -183,7 +186,9 @@ impl App {
                 && let Some(start) = press_origin.filter(|p| canvas.contains(*p))
             {
                 if ctrl {
-                    if self.plane_view_entry_allowed(idx).is_ok() {
+                    if self.plane_view_entry_allowed(idx).is_ok()
+                        && self.plane_tilt_record_matches(anchor)
+                    {
                         self.fs_canvas_drag = FsCanvasDrag::PlaneTilt {
                             anchor,
                             start,
@@ -254,13 +259,35 @@ impl App {
         let frame = ctx.cumulative_frame_nr();
         used || ctx.data(|data| data.get_temp::<u64>(key)) == Some(frame)
     }
-    pub(crate) fn plane_view_anchor(&self, idx: usize) -> PlaneViewAnchor {
+    pub(crate) fn plane_view_anchor(&mut self, idx: usize) -> PlaneViewAnchor {
+        let pages = self
+            .spread_display_composition_for_anchor(idx)
+            .pages_in_screen_order(self.spread_mode);
+        let unit = if let [left, right] = pages.as_slice() {
+            PlaneUnitIdentity::Spread([*left, *right].map(|page| PlaneSpreadSlotIdentity {
+                idx: page.idx,
+                item: self.item_id(page.idx),
+                role: page.role,
+            }))
+        } else {
+            PlaneUnitIdentity::Single {
+                item: self.item_id(idx),
+                slice: self.fullscreen_page_slice,
+            }
+        };
         PlaneViewAnchor {
             fs_idx: idx,
-            item: self.item_id(idx),
             items_generation: self.items_generation,
-            slice: self.fullscreen_page_slice,
+            unit,
         }
+    }
+    fn plane_tilt_record_matches(&self, anchor: PlaneViewAnchor) -> bool {
+        !matches!(anchor.unit, PlaneUnitIdentity::Spread(_))
+            || self
+                .fullscreen_page_layout
+                .plane_cover
+                .as_ref()
+                .is_some_and(|record| matches!(record.as_ref(), crate::displayed_image_transform::PlaneCoverRecord::Spread(spread) if spread.anchor == anchor))
     }
     pub(crate) fn plane_view_pose(&self) -> Option<PlaneViewPose> {
         match &self.fs_exclusive_view {
@@ -273,23 +300,27 @@ impl App {
         idx: usize,
     ) -> Result<(), PlaneViewEntryBlock> {
         use PlaneViewEntryBlock::*;
-        if self.fullscreen_idx != Some(idx)
-            || !self.items.get(idx).is_some_and(GridItem::has_page_data)
-            || matches!(
-                self.items.get(idx),
-                Some(GridItem::Video(_) | GridItem::Audio(_))
-            )
-        {
+        if self.fullscreen_idx != Some(idx) {
             return Err(NotImage);
         }
-        if self.fs_entry_is_animated(idx) {
-            return Err(Animation);
-        }
-        if matches!(
-            self.resolve_visible_spread_pair(idx),
-            crate::ui_fullscreen::SpreadPair::Double { .. }
-        ) {
-            return Err(Spread);
+        let anchor = self.plane_view_anchor(idx);
+        let pages = match anchor.unit {
+            PlaneUnitIdentity::Single { .. } => vec![idx],
+            PlaneUnitIdentity::Spread(slots) => slots.map(|slot| slot.idx).to_vec(),
+        };
+        let spread = pages.len() == 2;
+        for page in pages {
+            if !self.items.get(page).is_some_and(GridItem::has_page_data)
+                || matches!(
+                    self.items.get(page),
+                    Some(GridItem::Video(_) | GridItem::Audio(_))
+                )
+            {
+                return Err(if spread { SpreadNotImage } else { NotImage });
+            }
+            if self.fs_entry_is_animated(page) {
+                return Err(if spread { SpreadAnimation } else { Animation });
+            }
         }
         if !self.reading_flow.is_paged() {
             return Err(Continuous);
@@ -346,16 +377,15 @@ impl App {
         }
         true
     }
-    pub(crate) fn plane_wheel_end_input(&self) -> crate::ui_fullscreen::PlaneWheelEndInput {
+    pub(crate) fn plane_wheel_end_input(&mut self) -> crate::ui_fullscreen::PlaneWheelEndInput {
+        let anchor = self.fullscreen_idx.map(|idx| self.plane_view_anchor(idx));
         crate::ui_fullscreen::PlaneWheelEndInput {
             tilt_is_identity: match &self.fs_exclusive_view {
                 FsExclusiveView::PlaneView(state) => state.tilt.is_identity(),
                 _ => true,
             },
             tilt_drag_owned: self.fs_canvas_drag.is_tilt()
-                && self.fullscreen_idx.is_some_and(|idx| {
-                    self.fs_canvas_drag.plane_anchor() == Some(self.plane_view_anchor(idx))
-                }),
+                && self.fs_canvas_drag.plane_anchor() == anchor,
         }
     }
 
@@ -425,35 +455,76 @@ impl App {
         source_size: egui::Vec2,
         texture_size: egui::Vec2,
     ) -> Option<Arc<PlaneMaterial>> {
+        match self.select_plane_materials(ctx, &[(resource, source_size, texture_size)])? {
+            PlaneMaterials::Single(material) => Some(material),
+            PlaneMaterials::Spread(_) => None,
+        }
+    }
+    pub(crate) fn select_plane_spread_materials(
+        &mut self,
+        ctx: &egui::Context,
+        pages: [(
+            &crate::gpu_lanczos::FullscreenPaintPayload,
+            egui::Vec2,
+            egui::Vec2,
+        ); 2],
+    ) -> Option<[Arc<PlaneMaterial>; 2]> {
+        match self.select_plane_materials(ctx, &pages)? {
+            PlaneMaterials::Spread(materials) => Some(materials),
+            PlaneMaterials::Single(_) => None,
+        }
+    }
+    fn select_plane_materials(
+        &mut self,
+        ctx: &egui::Context,
+        pages: &[(
+            &crate::gpu_lanczos::FullscreenPaintPayload,
+            egui::Vec2,
+            egui::Vec2,
+        )],
+    ) -> Option<PlaneMaterials> {
         let FsExclusiveView::PlaneView(state) = &mut self.fs_exclusive_view else {
             return None;
         };
         state.last_drawn = None;
-        let texture = resource.source_texture()?;
-        let description = Self::plane_material_description(resource, source_size, texture_size)?;
+        let requested = pages
+            .iter()
+            .map(|(resource, source, texture)| {
+                Some((
+                    resource.source_texture()?,
+                    Self::plane_material_description(resource, *source, *texture)?,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
         let previous = match &state.color {
-            PlaneColorPhase::Ready(material) => Some(material.clone()),
+            PlaneColorPhase::Ready(materials) => Some(materials.clone()),
             PlaneColorPhase::Pending { previous } => previous.clone(),
             PlaneColorPhase::Empty => None,
-        };
-        if let Some(previous) = &previous
-            && previous.copy.texture_id == texture.id()
-        {
-            let material = if previous.description == description {
-                previous.clone()
-            } else {
-                PlaneMaterial::with_description(previous.copy.clone(), description)
-            };
-            state.color = PlaneColorPhase::Ready(material.clone());
-            return Some(material);
         }
+        .filter(|materials| materials.pages().len() == requested.len());
+        let retained = |index: usize| previous.as_ref().map(|group| &group.pages()[index]);
         #[cfg(windows)]
         if let Some(render) = self.wgpu_render_state.clone() {
             let mut renderer = render.renderer.write();
-            let source = renderer
-                .texture(&texture.id())
-                .and_then(|entry| entry.texture.clone());
-            if let Some(source) = source {
+            // Registration is an atomic prerequisite: never copy one new page while
+            // its companion is still absent from the renderer's texture registry.
+            let sources = requested
+                .iter()
+                .enumerate()
+                .map(|(index, (texture, _))| {
+                    if retained(index)
+                        .is_some_and(|material| material.copy.texture_id == texture.id())
+                    {
+                        Some(None)
+                    } else {
+                        renderer
+                            .texture(&texture.id())
+                            .and_then(|entry| entry.texture.clone())
+                            .map(Some)
+                    }
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(sources) = sources {
                 if renderer
                     .callback_resources
                     .get::<PlaneRendererCache>()
@@ -467,21 +538,48 @@ impl App {
                     .callback_resources
                     .get_mut::<PlaneRendererCache>()
                     .expect("installed plane pipelines");
-                match cache.copy(
-                    &render.device,
-                    &render.queue,
-                    texture.id(),
-                    &source,
-                    render
-                        .adapter
-                        .get_downlevel_capabilities()
-                        .flags
-                        .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING),
-                ) {
-                    Ok(copy) => {
-                        let material = PlaneMaterial::with_description(copy, description);
-                        state.color = PlaneColorPhase::Ready(material.clone());
-                        return Some(material);
+                let materials = requested
+                    .iter()
+                    .zip(sources)
+                    .enumerate()
+                    .map(|(index, ((texture, description), source))| {
+                        if source.is_none()
+                            && let Some(material) = retained(index)
+                            && material.description == *description
+                        {
+                            return Ok(material.clone());
+                        }
+                        let copy = if let Some(source) = source {
+                            cache.copy_slot(
+                                &render.device,
+                                &render.queue,
+                                texture.id(),
+                                &source,
+                                render
+                                    .adapter
+                                    .get_downlevel_capabilities()
+                                    .flags
+                                    .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING),
+                                index,
+                            )?
+                        } else {
+                            retained(index)
+                                .expect("retained source was checked")
+                                .copy
+                                .clone()
+                        };
+                        Ok(PlaneMaterial::with_description(copy, *description))
+                    })
+                    .collect::<Result<Vec<_>, String>>();
+                match materials {
+                    Ok(materials) => {
+                        let group = match materials.as_slice() {
+                            [page] => PlaneMaterials::Single(page.clone()),
+                            [left, right] => PlaneMaterials::Spread([left.clone(), right.clone()]),
+                            _ => unreachable!("a plane display unit has one or two pages"),
+                        };
+                        state.color = PlaneColorPhase::Ready(group.clone());
+                        return Some(group);
                     }
                     Err(error) => {
                         drop(renderer);
@@ -498,6 +596,8 @@ impl App {
             // Managed texture registration occurs after UI; request its owning next pass.
             ctx.request_repaint_of(ctx.viewport_id());
         }
+        #[cfg(not(windows))]
+        let _ = ctx;
         previous
     }
     pub(crate) fn paint_plane_view(
@@ -507,18 +607,15 @@ impl App {
         transform: &crate::displayed_image_transform::DisplayedImageTransform,
         canvas: egui::Rect,
         underlay: &crate::ui_fullscreen::FsBgStyle,
+        white_companion: Option<egui::Rect>,
     ) -> bool {
         #[cfg(windows)]
         {
-            let Some(render) = self.wgpu_render_state.clone() else {
-                return false;
-            };
-            let context = self.edit_request_owner_context();
-            let FsExclusiveView::PlaneView(state) = &mut self.fs_exclusive_view else {
+            let FsExclusiveView::PlaneView(state) = &self.fs_exclusive_view else {
                 return false;
             };
             let rgb = self.settings.fullscreen_image_margin_color;
-            let (params, k_fill) = PlaneRenderParams::screen_with_fill_mode(
+            let (mut params, k_fill) = PlaneRenderParams::screen_with_fill_mode(
                 transform,
                 canvas,
                 state.pose.lens_center,
@@ -530,36 +627,105 @@ impl App {
                 egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
                 state.fill_mode,
             );
-            let snapshot = Arc::new(PlaneFrameSnapshot {
-                context,
-                anchor: state.pose.anchor,
-                material,
-                params,
-                k_fill,
-            });
-            let pipeline = render
-                .renderer
-                .write()
-                .callback_resources
-                .get_mut::<PlaneRendererCache>()
-                .expect("material installed the cache")
-                .pipeline(&render.device, render.target_format);
-            let clip = canvas.intersect(painter.clip_rect());
-            if !clip.is_positive() {
-                state.last_drawn = None;
-                return false;
+            if let Some(white) = white_companion {
+                params = params.with_white_companion(white * transform.pixels_per_point);
             }
-            painter.add(egui::Shape::Callback(
-                egui_wgpu::Callback::new_paint_callback(
-                    clip,
-                    PlaneShaderCallback::new(&render.device, pipeline, snapshot.clone()),
-                ),
-            ));
-            state.last_drawn = Some(snapshot);
-            return true;
+            return self.paint_plane_snapshot(painter, material, None, params, k_fill, canvas);
         }
         #[cfg(not(windows))]
         false
+    }
+    pub(crate) fn paint_plane_spread_view(
+        &mut self,
+        painter: &egui::Painter,
+        materials: [Arc<PlaneMaterial>; 2],
+        transforms: &[crate::displayed_image_transform::DisplayedImageTransform; 2],
+        spine: egui::Rect,
+        effective_quad: Option<[egui::Pos2; 4]>,
+        canvas: egui::Rect,
+        underlay: &crate::ui_fullscreen::FsBgStyle,
+    ) -> bool {
+        #[cfg(windows)]
+        {
+            let FsExclusiveView::PlaneView(state) = &self.fs_exclusive_view else {
+                return false;
+            };
+            let rgb = self.settings.fullscreen_image_margin_color;
+            let page_params = [0, 1].map(|slot| {
+                PlaneRenderParams::screen_with_fill_mode(
+                    &transforms[slot],
+                    canvas,
+                    state.pose.lens_center,
+                    state.pose.strength,
+                    self.settings.plane_view_lens,
+                    state.tilt,
+                    materials[slot].description,
+                    underlay,
+                    egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                    PlaneFillMode::Locked(0.),
+                )
+                .0
+            });
+            let ppp = transforms[0].pixels_per_point;
+            let (params, k_fill) = page_params[0]
+                .with_second_page(&page_params[1], spine.min.x * ppp)
+                .with_effective_quad(
+                    effective_quad.map(|quad| quad.map(|point| point * ppp)),
+                    state.fill_mode,
+                );
+            let [left, right] = materials;
+            return self.paint_plane_snapshot(painter, left, Some(right), params, k_fill, canvas);
+        }
+        #[cfg(not(windows))]
+        false
+    }
+    #[cfg(windows)]
+    fn paint_plane_snapshot(
+        &mut self,
+        painter: &egui::Painter,
+        material: Arc<PlaneMaterial>,
+        second_material: Option<Arc<PlaneMaterial>>,
+        params: PlaneRenderParams,
+        k_fill: f32,
+        canvas: egui::Rect,
+    ) -> bool {
+        let Some(render) = self.wgpu_render_state.clone() else {
+            return false;
+        };
+        let context = self.edit_request_owner_context();
+        let FsExclusiveView::PlaneView(state) = &mut self.fs_exclusive_view else {
+            return false;
+        };
+        let pipeline = render
+            .renderer
+            .write()
+            .callback_resources
+            .get_mut::<PlaneRendererCache>()
+            .expect("material installed the cache")
+            .pipeline(&render.device, render.target_format);
+        let snapshot = Arc::new(PlaneFrameSnapshot::new(
+            &render.device,
+            &pipeline,
+            context,
+            state.pose.anchor,
+            material,
+            second_material,
+            params,
+            k_fill,
+        ));
+        let clip = canvas.intersect(painter.clip_rect());
+        if !clip.is_positive() {
+            state.last_drawn = None;
+            return false;
+        }
+        painter.add(egui::Shape::Callback(
+            egui_wgpu::Callback::new_paint_callback(
+                clip,
+                PlaneShaderCallback::new(&render.device, pipeline, snapshot.clone()),
+            ),
+        ));
+        state.last_drawn = Some(snapshot);
+        return true;
     }
     pub(crate) fn plane_frame_request(
         &mut self,
@@ -637,7 +803,12 @@ mod tests {
             match mismatch {
                 1 => anchor.fs_idx += 1,
                 2 => anchor.items_generation += 1,
-                3 => anchor.slice = crate::page_split::PageSlice::Left,
+                3 => {
+                    anchor.unit = PlaneUnitIdentity::Single {
+                        item: app.item_id(0),
+                        slice: crate::page_split::PageSlice::Left,
+                    }
+                }
                 _ => {}
             }
             app.fs_canvas_drag = if mismatch == 4 {

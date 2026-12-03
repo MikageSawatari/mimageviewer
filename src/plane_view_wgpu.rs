@@ -23,17 +23,32 @@ struct Params {
     crop:vec4<f32>, coverage:vec4<f32>, material:vec4<f32>, mapping:vec4<f32>,
     underlay:vec4<f32>, checker:vec4<f32>, background:vec4<f32>, view:vec4<f32>,
     board_x:vec4<f32>, board_y:vec4<f32>, board_z:vec4<f32>,
+    paint2:vec4<f32>, frame2:vec4<f32>, crop2:vec4<f32>, coverage2:vec4<f32>,
+    material2:vec4<f32>, underlay2:vec4<f32>, checker2:vec4<f32>, view2:vec4<f32>,
+    slots:vec4<f32>, white:vec4<f32>,
 };
 @group(0) @binding(0) var color:texture_2d<f32>;
 @group(0) @binding(1) var samp:sampler;
+@group(0) @binding(2) var color2:texture_2d<f32>;
 @group(1) @binding(0) var<uniform> params:Params;
 fn inside(p:vec2<f32>, lo:vec2<f32>, hi:vec2<f32>)->bool { return all(p>=lo) && all(p<=hi); }
-fn rotate_uv(p:vec2<f32>)->vec2<f32> {
-    let q=u32(params.view.x+0.5)%4u;
+fn rotate_uv(p:vec2<f32>, rotation:f32)->vec2<f32> {
+    let q=u32(rotation+0.5)%4u;
     if q==1u {return vec2(p.y,1.-p.x);}
     if q==2u {return vec2(1.-p.x,1.-p.y);}
     if q==3u {return vec2(1.-p.y,p.x);}
     return p;
+}
+fn page_point(q:vec2<f32>, paint:vec4<f32>, frame:vec4<f32>, crop:vec4<f32>,
+              coverage:vec4<f32>, material:vec4<f32>, view:vec4<f32>)->vec3<f32> {
+    let delta=q-frame.xy;
+    let local=vec2(frame.z*delta.x+frame.w*delta.y,-frame.w*delta.x+frame.z*delta.y);
+    let in_uv=(frame.xy+local-paint.xy)/paint.zw;
+    let source_uv=mix(crop.xy,crop.zw,rotate_uv(in_uv,view.x));
+    let tex_uv=(source_uv-material.xy)/material.zw;
+    let valid=inside(in_uv,vec2(0.),vec2(1.)) && inside(source_uv,coverage.xy,coverage.zw)
+        && inside(tex_uv,vec2(0.),vec2(1.));
+    return vec3(tex_uv,select(0.,1.,valid));
 }
 @fragment fn fs_main(in:Vertex)->@location(0) vec4<f32> {
     let p=params.mapping.xy+in.position.xy*params.mapping.zw;
@@ -79,24 +94,34 @@ fn rotate_uv(p:vec2<f32>)->vec2<f32> {
         let board_v=board_t*ray-vec3(0.,0.,focal);
         q=c+vec2(dot(nx,board_v),dot(ny,board_v));
     }
-    let delta=q-params.frame.xy;
-    let local=vec2(params.frame.z*delta.x+params.frame.w*delta.y,-params.frame.w*delta.x+params.frame.z*delta.y);
-    let in_uv=(params.frame.xy+local-params.paint.xy)/params.paint.zw;
-    let source_uv=mix(params.crop.xy,params.crop.zw,rotate_uv(in_uv));
-    let tex_uv=(source_uv-params.material.xy)/params.material.zw;
-    // Derivatives and the only sample are evaluated uniformly, even on rejected rays.
-    let dx=dpdx(tex_uv); let dy=dpdy(tex_uv);
-    let sample_color=textureSampleGrad(color,samp,tex_uv,dx,dy);
-    valid=valid && inside(in_uv,vec2(0.),vec2(1.))
-        && inside(source_uv,params.coverage.xy,params.coverage.zw)
-        && inside(tex_uv,vec2(0.),vec2(1.));
-    let check=floor((p-params.checker.xy)/params.checker.zw);
+    let first=page_point(q,params.paint,params.frame,params.crop,params.coverage,params.material,params.view);
+    let second=page_point(q,params.paint2,params.frame2,params.crop2,params.coverage2,params.material2,params.view2);
+    // Every lane computes each slot's own gradients before ownership is selected.
+    // Selecting UV first would create a false derivative across the spine's 2x2 quad.
+    let dx=dpdx(first.xy); let dy=dpdy(first.xy);
+    let dx2=dpdx(second.xy); let dy2=dpdy(second.xy);
+    let spread=params.slots.x>0.5;
+    let owns_first=!spread || q.x<params.slots.y;
+    let owns_second=spread && q.x>=params.slots.y;
+    var sample_color=vec4(0.); var underlay=params.underlay; var checker=params.checker;
+    var page_valid=false;
+    if valid && owns_first && first.z>0.5 {
+        sample_color=textureSampleGrad(color,samp,first.xy,dx,dy);
+        page_valid=true;
+    } else if valid && owns_second && second.z>0.5 {
+        sample_color=textureSampleGrad(color2,samp,second.xy,dx2,dy2);
+        underlay=params.underlay2; checker=params.checker2;
+        page_valid=true;
+    }
+    let check=floor((p-checker.xy)/checker.zw);
     let odd=((check.x+check.y)%2.+2.)%2.;
     let gray=select(224./255.,176./255.,odd>=1.);
-    let under=select(params.underlay.xyz,vec3(gray),params.underlay.w>0.5);
+    let under=select(underlay.xyz,vec3(gray),underlay.w>0.5);
     let pixel=vec4(sample_color.rgb+under*(1.-sample_color.a),1.);
     let outside=select(vec4(0.),vec4(params.background.xyz,1.),params.camera.w>0.5);
-    return select(outside,pixel,valid);
+    let white_valid=valid && params.slots.z>0.5 && inside(q,params.white.xy,params.white.zw);
+    // The real page owns overlaps with its unrotated white companion.
+    return select(select(outside,vec4(1.),white_valid),pixel,page_valid);
 }
 "#;
 
@@ -121,7 +146,7 @@ impl Drop for PlaneAllocation {
 pub(crate) struct PlaneGpuResources {
     // Explicitly retain the copied texture for the material allocation lifetime.
     pub _color: crate::gpu_color_copy::MipColor,
-    pub bind: wgpu::BindGroup,
+    pub sampler: wgpu::Sampler,
 }
 pub(crate) struct PlaneGpuCopy {
     pub texture_id: egui::TextureId,
@@ -152,7 +177,7 @@ impl PlaneMaterial {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlaneRenderParams {
-    pub values: [[f32; 4]; 16],
+    pub values: [[f32; 4]; 26],
 }
 impl PlaneRenderParams {
     #[cfg(test)]
@@ -281,10 +306,91 @@ impl PlaneRenderParams {
                     [nx[0], nx[1], nx[2], 0.],
                     [ny[0], ny[1], ny[2], 0.],
                     [n[0], n[1], n[2], 0.],
+                    // Inactive slot still has finite UVs and derivatives.
+                    [paint.min.x, paint.min.y, paint.width(), paint.height()],
+                    [frame.x, frame.y, cos, sin],
+                    [crop.min.x, crop.min.y, crop.max.x, crop.max.y],
+                    [
+                        coverage.min.x,
+                        coverage.min.y,
+                        coverage.max.x,
+                        coverage.max.y,
+                    ],
+                    [source.min.x, source.min.y, source.width(), source.height()],
+                    [
+                        rgb[0] as f32 / 255.,
+                        rgb[1] as f32 / 255.,
+                        rgb[2] as f32 / 255.,
+                        kind,
+                    ],
+                    [paint.min.x, paint.min.y, cell.x, cell.y],
+                    [transform.rotation.degrees() as f32 / 90., 0., 0., 0.],
+                    [0.; 4],
+                    [0.; 4],
                 ],
             },
             k_fill,
         )
+    }
+    /// Add the right page; camera/tilt/canvas remain shared with the left page.
+    pub(crate) fn with_second_page(mut self, right: &Self, spine_left_physical_x: f32) -> Self {
+        for (dst, src) in [
+            (16, 3),
+            (17, 4),
+            (18, 5),
+            (19, 6),
+            (20, 7),
+            (21, 9),
+            (22, 10),
+            (23, 12),
+        ] {
+            self.values[dst] = right.values[src];
+        }
+        self.values[24][0] = 1.;
+        self.values[24][1] = spine_left_physical_x;
+        self
+    }
+    pub(crate) fn with_white_companion(mut self, rect_physical: Rect) -> Self {
+        self.values[24][2] = 1.;
+        self.values[25] = [
+            rect_physical.min.x,
+            rect_physical.min.y,
+            rect_physical.max.x,
+            rect_physical.max.y,
+        ];
+        self
+    }
+    pub(crate) fn with_effective_quad(
+        mut self,
+        quad_physical: Option<[egui::Pos2; 4]>,
+        fill_mode: crate::plane_view::PlaneFillMode,
+    ) -> (Self, f32) {
+        let lens = match self.values[1][3] as u32 {
+            1 => PlaneLensKind::Stereographic,
+            2 => PlaneLensKind::EquisolidAngle,
+            _ => PlaneLensKind::Equidistant,
+        };
+        let canvas = self.canvas();
+        let center = egui::vec2(self.values[1][0], self.values[1][1]);
+        let started = crate::perf::is_enabled().then(std::time::Instant::now);
+        let k_fill = crate::plane_view::plane_fill_for_mode(
+            canvas,
+            canvas.min + center * canvas.size(),
+            quad_physical,
+            lens,
+            fill_mode,
+        );
+        if let Some(started) = started {
+            crate::perf::event(
+                "plane_view",
+                "fill_coefficient",
+                None,
+                0,
+                &[("ms", (started.elapsed().as_secs_f64() * 1000.).into())],
+            );
+        }
+        self.values[2][0] = self.values[1][2] * k_fill;
+        (self, k_fill)
     }
     fn bytes(&self) -> Vec<u8> {
         self.values
@@ -313,9 +419,52 @@ pub(crate) struct PlaneFrameSnapshot {
     pub context: crate::app::ViewerContextId,
     pub anchor: PlaneViewAnchor,
     pub material: Arc<PlaneMaterial>,
+    pub second_material: Option<Arc<PlaneMaterial>>,
+    pub material_bind: wgpu::BindGroup,
     pub params: PlaneRenderParams,
     /// Actual pre-strength coefficient used for this frame, including its 80° bound.
     pub k_fill: f32,
+}
+impl PlaneFrameSnapshot {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        pipeline: &PlanePipeline,
+        context: crate::app::ViewerContextId,
+        anchor: PlaneViewAnchor,
+        material: Arc<PlaneMaterial>,
+        second_material: Option<Arc<PlaneMaterial>>,
+        params: PlaneRenderParams,
+        k_fill: f32,
+    ) -> Self {
+        let second = second_material.as_ref().unwrap_or(&material);
+        let material_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("plane immutable slot pair"),
+            layout: &pipeline.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&material.copy.gpu._color.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&material.copy.gpu.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&second.copy.gpu._color.view),
+                },
+            ],
+        });
+        Self {
+            context,
+            anchor,
+            material,
+            second_material,
+            material_bind,
+            params,
+            k_fill,
+        }
+    }
 }
 #[derive(Clone)]
 pub struct PlaneFrameRequest {
@@ -347,9 +496,9 @@ impl PlaneFrameRequest {
     }
 }
 
-fn texture_entry() -> wgpu::BindGroupLayoutEntry {
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
-        binding: 0,
+        binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -371,7 +520,8 @@ impl PlanePipeline {
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("plane material"),
             entries: &[
-                texture_entry(),
+                texture_entry(0),
+                texture_entry(2),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -460,12 +610,22 @@ impl PlaneRendererCache {
         source: &wgpu::Texture,
         anisotropic: bool,
     ) -> Result<Arc<PlaneGpuCopy>, String> {
+        self.copy_slot(device, queue, texture_id, source, anisotropic, 0)
+    }
+    pub(crate) fn copy_slot(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture_id: egui::TextureId,
+        source: &wgpu::Texture,
+        anisotropic: bool,
+        slot: usize,
+    ) -> Result<Arc<PlaneGpuCopy>, String> {
         let started = crate::perf::is_enabled().then(std::time::Instant::now);
         let copier = self
             .copier
             .get_or_insert_with(|| crate::gpu_color_copy::ColorMipCopier::new(device));
         let color = copier.copy_color(device, queue, source)?;
-        let pipeline = self.pipeline(device, wgpu::TextureFormat::Rgba8Unorm);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("plane trilinear"),
             anisotropy_clamp: if anisotropic { 16 } else { 1 },
@@ -473,20 +633,6 @@ impl PlaneRendererCache {
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
-        });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("plane immutable material"),
-            layout: &pipeline.material_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&color.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
         });
         let bytes = color.byte_size();
         if let Some(started) = started {
@@ -498,6 +644,9 @@ impl PlaneRendererCache {
                 &[
                     ("ms", (started.elapsed().as_secs_f64() * 1000.).into()),
                     ("bytes", bytes.into()),
+                    ("slot", (slot as u64).into()),
+                    ("width", u64::from(source.width()).into()),
+                    ("height", u64::from(source.height()).into()),
                 ],
             );
         }
@@ -505,7 +654,7 @@ impl PlaneRendererCache {
             texture_id,
             gpu: PlaneGpuResources {
                 _color: color,
-                bind,
+                sampler,
             },
             _allocation: PlaneAllocation::new(bytes),
         }))
@@ -572,7 +721,7 @@ impl egui_wgpu::CallbackTrait for PlaneShaderCallback {
         _resources: &egui_wgpu::CallbackResources,
     ) {
         pass.set_pipeline(&self.pipeline.pipeline);
-        pass.set_bind_group(0, &self.snapshot.material.copy.gpu.bind, &[]);
+        pass.set_bind_group(0, &self.snapshot.material_bind, &[]);
         pass.set_bind_group(1, &self.uniform.bind, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -629,7 +778,7 @@ mod tests {
     #[test]
     fn plane_output_pixel_centers_and_checker_mapping_are_in_canvas_coordinates() {
         let mut params = PlaneRenderParams {
-            values: [[0.; 4]; 16],
+            values: [[0.; 4]; 26],
         };
         params.values[0] = [21., 37., 800., 600.];
         for size in [[800, 600], [1600, 1200], [400, 300]] {

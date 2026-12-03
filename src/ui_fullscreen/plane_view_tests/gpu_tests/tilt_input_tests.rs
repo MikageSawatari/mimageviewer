@@ -437,7 +437,7 @@ fn plane_tilt_focus_modal_and_page_changes_retire_only_the_owning_drag() {
 }
 
 #[test]
-fn plane_tilt_ineligible_animation_keeps_free_rotation_and_spread_keeps_its_no_rotation_rule() {
+fn plane_tilt_animation_and_spread_without_matching_record_keep_existing_rotation_rules() {
     let _keys = crate::key_input::lock_test_input();
     let _clear = ClearPhysicalInput;
     for spread in [false, true] {
@@ -452,10 +452,7 @@ fn plane_tilt_ineligible_animation_keeps_free_rotation_and_spread_keeps_its_no_r
                 app.resolve_visible_spread_pair(0),
                 SpreadPair::Double { .. }
             ));
-            assert_eq!(
-                app.plane_view_entry_allowed(0),
-                Err(PlaneViewEntryBlock::Spread)
-            );
+            assert_eq!(app.plane_view_entry_allowed(0), Ok(()));
         } else {
             let Some(FsCacheEntry::Static { animation, .. }) = app.fs_cache.get_mut(&0) else {
                 panic!("still fixture")
@@ -512,6 +509,24 @@ fn plane_tilt_ineligible_animation_keeps_free_rotation_and_spread_keeps_its_no_r
             assert!((app.fs_free_rotation - before).abs() > 1.0e-4);
         }
     }
+}
+
+#[test]
+fn plane_tilt_spread_matching_record_enters_without_free_rotation() {
+    let _keys = crate::key_input::lock_test_input();
+    let _clear = ClearPhysicalInput;
+    let mut app = crate::app::setup_app_for_test();
+    let mut viewer = viewer(&mut app);
+    super::spread_input_tests::spread(&mut app, &mut viewer);
+    viewer.frame(&mut app, vec![]);
+    let anchor = app.plane_view_anchor(0);
+    assert!(matches!(app.fullscreen_page_layout.plane_cover.as_deref(),
+        Some(crate::displayed_image_transform::PlaneCoverRecord::Spread(record)) if record.anchor == anchor));
+    let rotation = app.fs_free_rotation;
+    enter_tilt(&mut viewer, &mut app);
+    assert_eq!(app.fs_free_rotation, rotation);
+    assert_eq!(app.plane_view_pose().unwrap().anchor, anchor);
+    assert!(snapshot(&app).second_material.is_some());
 }
 
 #[test]

@@ -120,7 +120,7 @@ impl PlaneFrameRenderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.request.pipeline.pipeline);
-            pass.set_bind_group(0, &self.request.snapshot.material.copy.gpu.bind, &[]);
+            pass.set_bind_group(0, &self.request.snapshot.material_bind, &[]);
             pass.set_bind_group(1, &self.uniform.bind, &[]);
             pass.draw(0..3, 0..1);
         }

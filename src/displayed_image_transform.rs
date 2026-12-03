@@ -1173,11 +1173,43 @@ pub(crate) struct FullscreenPageLayout {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PlaneCoverRecord {
+pub(crate) struct PlaneSingleCoverRecord {
     pub(crate) anchor: crate::plane_view::PlaneViewAnchor,
     pub(crate) input: DisplayedImageTransformInput,
     pub(crate) layout_source_size: Option<egui::Vec2>,
     pub(crate) material: crate::plane_view_wgpu::PlaneMaterialDescription,
+}
+
+/// Only material-side values survive the paint boundary. Rotation, trim, fitting and viewport
+/// are supplied by the current pass before predicting any input.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlaneSpreadPageRecord {
+    pub(crate) layout_size: egui::Vec2,
+    pub(crate) source_size: egui::Vec2,
+    pub(crate) material: crate::plane_view_wgpu::PlaneMaterialDescription,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlaneSpreadCoverRecord {
+    pub(crate) anchor: crate::plane_view::PlaneViewAnchor,
+    /// Unrotated selected layout candidates, retained even if paint fell back to thumbnails.
+    pub(crate) layout_sizes: [egui::Vec2; 2],
+    pub(crate) pages: [PlaneSpreadPageRecord; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PlaneCoverRecord {
+    Single(PlaneSingleCoverRecord),
+    Spread(PlaneSpreadCoverRecord),
+}
+
+impl PlaneCoverRecord {
+    pub(crate) fn anchor(self) -> crate::plane_view::PlaneViewAnchor {
+        match self {
+            Self::Single(record) => record.anchor,
+            Self::Spread(record) => record.anchor,
+        }
+    }
 }
 
 impl FullscreenPageLayout {
@@ -1198,7 +1230,8 @@ impl FullscreenPageLayout {
         transform: DisplayedImageTransform,
         plane_cover: Option<PlaneCoverRecord>,
     ) {
-        debug_assert!(plane_cover.is_none_or(|record| record.input.page_idx == transform.page_idx));
+        debug_assert!(plane_cover.is_none_or(|record| matches!(record,
+            PlaneCoverRecord::Single(record) if record.input.page_idx == transform.page_idx)));
         self.begin(FullscreenPageLayoutKind::Single);
         self.push(transform);
         // One small allocation per published pass keeps the inline layout small (App size test).

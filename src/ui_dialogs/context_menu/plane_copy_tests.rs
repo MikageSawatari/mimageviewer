@@ -282,6 +282,8 @@ mod gpu_tests {
                     context: crate::app::ViewerContextId::for_test(917_999),
                     anchor: frozen.anchor,
                     material: frozen.material.clone(),
+                    second_material: frozen.second_material.clone(),
+                    material_bind: frozen.material_bind.clone(),
                     params: frozen.params,
                     k_fill: frozen.k_fill,
                 }));

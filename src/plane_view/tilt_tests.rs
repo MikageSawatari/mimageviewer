@@ -457,9 +457,11 @@ fn plane_tilt_wheel_keeps_zero_strength_for_tilt_or_owned_drag_without_changing_
     let cover = super::revision_tests::fixture(canvas, vec2(800., 450.));
     let anchor = PlaneViewAnchor {
         fs_idx: 0,
-        item: crate::item_identity::ItemId::NONE,
+        unit: PlaneUnitIdentity::Single {
+            item: crate::item_identity::ItemId::NONE,
+            slice: crate::page_split::PageSlice::Full,
+        },
         items_generation: 1,
-        slice: crate::page_split::PageSlice::Full,
     };
     let pose = PlaneViewPose {
         anchor,
@@ -565,9 +567,11 @@ fn plane_tilt_zero_strength_outward_segment_preserves_even_offscreen_pan_exactly
     let cover = super::revision_tests::fixture(canvas, vec2(800., 450.));
     let anchor = PlaneViewAnchor {
         fs_idx: 0,
-        item: crate::item_identity::ItemId::NONE,
+        unit: PlaneUnitIdentity::Single {
+            item: crate::item_identity::ItemId::NONE,
+            slice: crate::page_split::PageSlice::Full,
+        },
         items_generation: 1,
-        slice: crate::page_split::PageSlice::Full,
     };
     let pose = PlaneViewPose {
         anchor,

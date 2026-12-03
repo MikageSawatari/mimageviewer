@@ -279,7 +279,7 @@ fn plane_revision2_ordinary_shrink_keeps_visible_distortion_and_second_zoom_keep
         .fullscreen_page_layout
         .plane_cover
         .as_deref()
-        .copied()
+        .map(single_cover)
         .unwrap();
     let drawn = *app.fullscreen_page_layout.displayed_pages().next().unwrap();
     let quad = plane_effective_quad(&drawn.transform, accepted.material).unwrap();
@@ -443,7 +443,7 @@ fn plane_revision2_locked_outward_keeps_geometry_and_inward_gradually_covers() {
         .fullscreen_page_layout
         .plane_cover
         .as_deref()
-        .copied()
+        .map(single_cover)
         .unwrap();
     let drawn = app
         .fullscreen_page_layout
@@ -733,7 +733,10 @@ fn plane_revision2_candidates_reject_foreign_context_or_anchor_and_mounts_keep_s
     };
     let bad_anchor = PlaneFillLockCandidate {
         anchor: PlaneViewAnchor {
-            slice: crate::page_split::PageSlice::Left,
+            unit: PlaneUnitIdentity::Single {
+                item: app.item_id(0),
+                slice: crate::page_split::PageSlice::Left,
+            },
             ..valid.anchor
         },
         ..valid
@@ -1097,7 +1100,7 @@ fn plane_revision3_locked_combined_integer_and_fractional_wheels_agree_without_o
                     .fullscreen_page_layout
                     .plane_cover
                     .as_deref()
-                    .copied()
+                    .map(single_cover)
                     .unwrap();
                 let transform = resolve_fs_image_transform(
                     DisplayedImageTransformInput {

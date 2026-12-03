@@ -4728,6 +4728,7 @@ mod tests {
                 decision: FsPageTurnDecision::normal(),
                 source_policy: FsSubmittedSourcePolicy::Normal,
                 sources: FsNavigatorTextureSources {
+                    pdf_demand_rects: Vec::new(),
                     pages: Vec::new(),
                     submission: FsDisplayUnitSubmission::Paged(receipt),
                 },
@@ -6107,6 +6108,7 @@ mod tests {
         let painted = unit(&ctx, tex, 1);
         let page = &painted.pages[0];
         let sources = FsNavigatorTextureSources {
+            pdf_demand_rects: Vec::new(),
             pages: vec![FsNavigatorTextureSource {
                 occurrence: page.occurrence,
                 resource: page.resource.clone(),

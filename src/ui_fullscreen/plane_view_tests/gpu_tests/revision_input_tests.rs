@@ -153,14 +153,15 @@ fn plane_revision_r9_prediction_immediate_and_delayed_use_frozen_geometry_withou
                                 &mut app,
                                 egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 200.)),
                             );
-                            app.fullscreen_page_layout
-                                .plane_cover
-                                .as_mut()
-                                .unwrap()
-                                .material
-                                .coverage
-                                .max
-                                .x = 0.1;
+                            let crate::displayed_image_transform::PlaneCoverRecord::Single(record) =
+                                app.fullscreen_page_layout
+                                    .plane_cover
+                                    .as_deref_mut()
+                                    .unwrap()
+                            else {
+                                panic!("single fixture")
+                            };
+                            record.material.coverage.max.x = 0.1;
                             app.claim_fs_wheel_frame_after_ui(&mut proposal);
                             result =
                                 app.apply_fs_wheel_frame_proposal(proposal, false, &mut operation);
@@ -218,7 +219,7 @@ fn plane_revision_cover_producer_rebinds_current_canvas_dpi_rotation_and_fit() {
         .fullscreen_page_layout
         .plane_cover
         .as_deref()
-        .copied()
+        .map(single_cover)
         .unwrap();
     let canvas = egui::Rect::from_min_size(egui::pos2(11., 17.), egui::vec2(614., 1093.));
     app.fs_free_rotation = 17_f32.to_radians();
@@ -272,7 +273,7 @@ fn plane_revision_real_paint_publishes_material_and_transform_together() {
             .fullscreen_page_layout
             .plane_cover
             .as_deref()
-            .copied()
+            .map(single_cover)
             .expect("a completed real single-page paint publishes its accepted material");
         let drawn = {
             let pages = app
@@ -319,7 +320,7 @@ fn plane_revision_layout_replacements_retire_accepted_material_before_the_next_i
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, viewer.size);
     r9_record(&mut app, viewport);
     let original = app.fullscreen_page_layout.clone();
-    let old = original.plane_cover.as_deref().copied().unwrap();
+    let old = original.plane_cover.as_deref().map(single_cover).unwrap();
     let transform = resolve_fs_image_transform(old.input, old.layout_source_size).unwrap();
     let occurrence = SpreadPageOccurrence::navigation(transform.page_idx, transform.page_idx);
     for boundary in 0..10 {
@@ -388,7 +389,8 @@ fn plane_revision_layout_replacements_retire_accepted_material_before_the_next_i
     assert_eq!(
         app.fullscreen_page_layout
             .plane_cover
-            .as_ref()
+            .as_deref()
+            .map(single_cover)
             .unwrap()
             .material,
         old.material
@@ -410,7 +412,7 @@ fn plane_revision_record_creation_is_independent_of_layout_and_publication_is_ex
         .fullscreen_page_layout
         .plane_cover
         .as_deref()
-        .copied()
+        .map(single_cover)
         .unwrap();
     let mut material = old.material;
     material.coverage = egui::Rect::from_min_max(egui::pos2(0.2, 0.1), egui::pos2(0.8, 0.9));
@@ -425,7 +427,8 @@ fn plane_revision_record_creation_is_independent_of_layout_and_publication_is_ex
     assert_eq!(
         app.fullscreen_page_layout
             .plane_cover
-            .as_ref()
+            .as_deref()
+            .map(single_cover)
             .unwrap()
             .material,
         old.material
@@ -436,7 +439,8 @@ fn plane_revision_record_creation_is_independent_of_layout_and_publication_is_ex
     assert_eq!(
         app.fullscreen_page_layout
             .plane_cover
-            .as_ref()
+            .as_deref()
+            .map(single_cover)
             .unwrap()
             .material,
         material
@@ -447,7 +451,8 @@ fn plane_revision_record_creation_is_independent_of_layout_and_publication_is_ex
     assert_eq!(
         app.fullscreen_page_layout
             .plane_cover
-            .as_ref()
+            .as_deref()
+            .map(single_cover)
             .unwrap()
             .material,
         material
@@ -487,7 +492,7 @@ fn plane_revision_record_creation_is_independent_of_layout_and_publication_is_ex
             .fullscreen_page_layout
             .plane_cover
             .as_deref()
-            .copied()
+            .map(single_cover)
             .unwrap();
         assert_eq!(accepted.material, material);
         assert_ne!(accepted.material, old.material);

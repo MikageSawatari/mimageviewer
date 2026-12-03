@@ -142,18 +142,23 @@ fn request_for_transform(
         egui::Color32::from_rgb(13, 23, 37),
         PlaneFillMode::Auto,
     );
-    let snapshot = Arc::new(PlaneFrameSnapshot {
-        context: crate::app::ViewerContextId::for_test(917),
-        anchor: PlaneViewAnchor {
+    let snapshot = Arc::new(PlaneFrameSnapshot::new(
+        &gpu.device,
+        &cache.pipeline(&gpu.device, wgpu::TextureFormat::Rgba8Unorm),
+        crate::app::ViewerContextId::for_test(917),
+        PlaneViewAnchor {
             fs_idx: 0,
-            item: crate::item_identity::ItemId::NONE,
             items_generation: 1,
-            slice: crate::page_split::PageSlice::Full,
+            unit: PlaneUnitIdentity::Single {
+                item: crate::item_identity::ItemId::NONE,
+                slice: crate::page_split::PageSlice::Full,
+            },
         },
         material,
+        None,
         params,
         k_fill,
-    });
+    ));
     PlaneFrameRequest {
         size: resolve_plane_output_size(
             canvas.size() * ppp,
@@ -192,6 +197,8 @@ fn set_tilt(
         context: old.context,
         anchor: old.anchor,
         material: old.material.clone(),
+        second_material: old.second_material.clone(),
+        material_bind: old.material_bind.clone(),
         params,
         k_fill,
     });
@@ -573,6 +580,8 @@ fn plane_gpu_pipeline_formats_and_sibling_callback_uniforms_are_independent() {
         context: crate::app::ViewerContextId::for_test(918),
         anchor: old.anchor,
         material: old.material.clone(),
+        second_material: old.second_material.clone(),
+        material_bind: old.material_bind.clone(),
         params: old.params,
         k_fill: old.k_fill,
     });
@@ -673,6 +682,8 @@ fn plane_locked_snapshot_preserves_displayed_fill_and_gpu_pixels_for_copy_and_ex
             context: screen.snapshot.context,
             anchor: screen.snapshot.anchor,
             material: material.clone(),
+            second_material: None,
+            material_bind: screen.snapshot.material_bind.clone(),
             params,
             k_fill,
         });
@@ -759,6 +770,8 @@ fn plane_checker_underlay_is_frozen_in_canvas_coordinates_at_double_output() {
         context: old.context,
         anchor: old.anchor,
         material: old.material.clone(),
+        second_material: old.second_material.clone(),
+        material_bind: old.material_bind.clone(),
         params,
         k_fill: old.k_fill,
     });
@@ -900,6 +913,8 @@ fn plane_gpu_partial_material_roi_trim_and_quarter_rotation_match_cpu() {
             context: r.snapshot.context,
             anchor: r.snapshot.anchor,
             material: material.clone(),
+            second_material: None,
+            material_bind: r.snapshot.material_bind.clone(),
             params,
             k_fill,
         });
@@ -1094,9 +1109,11 @@ fn plane_gpu_extreme_aspects_use_drawn_quad_for_fill_and_identity() {
     let center = Vec2::splat(0.5);
     let anchor = PlaneViewAnchor {
         fs_idx: 0,
-        item: crate::item_identity::ItemId::NONE,
         items_generation: 1,
-        slice: crate::page_split::PageSlice::Full,
+        unit: PlaneUnitIdentity::Single {
+            item: crate::item_identity::ItemId::NONE,
+            slice: crate::page_split::PageSlice::Full,
+        },
     };
     for source_size in [
         Vec2::new(4096., 1.),
@@ -1114,7 +1131,7 @@ fn plane_gpu_extreme_aspects_use_drawn_quad_for_fill_and_identity() {
         let material = PlaneMaterial::with_description(base.copy.clone(), description);
         for ppp in [1., 1.25, 1.75] {
             for angle in [0.0_f32, std::f32::consts::FRAC_PI_2] {
-                let cover = PlaneCoverInput {
+                let cover = PlaneCoverInput::Single(PlaneSingleCoverInput {
                     transform: DisplayedImageTransformInput {
                         page_idx: 0,
                         viewport_rect: canvas,
@@ -1133,7 +1150,7 @@ fn plane_gpu_extreme_aspects_use_drawn_quad_for_fill_and_identity() {
                     },
                     layout_source_size: None,
                     material: description,
-                };
+                });
                 // The ordinary cover transition also handles these unsupported aspect ratios.
                 let out = plane_view_wheel_transition(PlaneViewWheelInput {
                     current: None,
@@ -1289,5 +1306,420 @@ fn plane_callback_and_output_request_keep_copy_alive_after_state_is_dropped() {
     assert!(weak.upgrade().is_some());
     drop(callback);
     assert!(weak.upgrade().is_none());
+    assert_eq!(resident_bytes(), baseline);
+}
+
+fn spread_page_transform(rect: Rect, free_rotation_rad: f32) -> DisplayedImageTransform {
+    DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+        page_idx: 0,
+        viewport_rect: rect,
+        source_size: Vec2::new(64., 48.),
+        texture_size: Vec2::new(64., 48.),
+        rotation: crate::rotation_db::Rotation::None,
+        free_rotation_rad,
+        content_bbox: None,
+        fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::legacy(
+            crate::settings::FullscreenFitMode::Page,
+        ),
+        fit_scale_limits: Default::default(),
+        pixels_per_point: 1.,
+        placement: ResolvedDisplayPlacement::Normal {
+            zoom_pan: Some((1., Vec2::ZERO)),
+        },
+        pixel_fit: RectPixelFit::Proportional,
+    })
+    .unwrap()
+}
+
+fn replace_pair_snapshot(
+    request: &mut PlaneFrameRequest,
+    second: Option<Arc<PlaneMaterial>>,
+    params: PlaneRenderParams,
+    k_fill: f32,
+) {
+    let old = &request.snapshot;
+    request.snapshot = Arc::new(PlaneFrameSnapshot::new(
+        &request.device,
+        &request.pipeline,
+        old.context,
+        old.anchor,
+        old.material.clone(),
+        second,
+        params,
+        k_fill,
+    ));
+}
+
+#[test]
+fn plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output() {
+    use crate::plane_view::spread_reference::{PlaneSamplePoint, sample_point};
+    let mut gpu = OffscreenGpu::new();
+    let mut cache = PlaneRendererCache::default();
+    let left_material = material(&gpu, &mut cache, 9440, false);
+    let right_material = material(&gpu, &mut cache, 9441, true);
+    let canvas = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(144., 96.));
+    let left = spread_page_transform(
+        Rect::from_min_size(egui::pos2(0., 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    let right = spread_page_transform(
+        Rect::from_min_size(egui::pos2(80., 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    for lens in PlaneLensKind::ALL {
+        for strength in [0., 0.7] {
+            let mut r = request_for_transform(
+                &gpu,
+                &mut cache,
+                left_material.clone(),
+                &left,
+                canvas,
+                Vec2::splat(0.5),
+                lens,
+                strength,
+            );
+            let (mut right_params, _) = PlaneRenderParams::screen_with_fill_mode(
+                &right,
+                canvas,
+                Vec2::splat(0.5),
+                strength,
+                lens,
+                PlaneTilt::default(),
+                right_material.description,
+                &crate::ui_fullscreen::FsBgStyle::Solid(egui::Color32::from_rgb(19, 211, 71)),
+                egui::Color32::from_rgb(13, 23, 37),
+                PlaneFillMode::Locked(0.3),
+            );
+            let mut params = r
+                .snapshot
+                .params
+                .with_second_page(&right_params, left.paint_rect.right());
+            params.values[2][0] = strength * 0.3;
+            // Per-slot checker origin must be independent as well as per-slot color.
+            right_params.values[10][0] += 7.;
+            let params = params.with_second_page(&right_params, left.paint_rect.right());
+            replace_pair_snapshot(&mut r, Some(right_material.clone()), params, 0.3);
+            let bytes = r.render().unwrap();
+            let mut counts = [0usize; 3];
+            for y in 0..96u32 {
+                for x in 0..144u32 {
+                    let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    let point = camera_point(
+                        p,
+                        canvas,
+                        Vec2::splat(0.5),
+                        strength * 0.3,
+                        lens,
+                        PlaneTilt::default(),
+                    )
+                    .and_then(|q| {
+                        sample_point(
+                            q,
+                            &[
+                                (&left, left_material.description),
+                                (&right, right_material.description),
+                            ],
+                            Some(left.paint_rect.right()),
+                            None,
+                        )
+                    });
+                    let actual =
+                        &bytes[((y * 144 + x) * 4) as usize..((y * 144 + x) * 4 + 4) as usize];
+                    match point {
+                        Some(PlaneSamplePoint::Page { slot: 0, uv }) => {
+                            counts[0] += 1;
+                            let red = (uv.x * 64. - 0.5).clamp(0., 63.) * 3.;
+                            let green = (uv.y * 48. - 0.5).clamp(0., 47.) * 4.;
+                            assert!(
+                                actual[0].abs_diff(red.round() as u8) <= 3
+                                    && actual[1].abs_diff(green.round() as u8) <= 3,
+                                "left {lens:?} {p:?}: {actual:?}, {uv:?}"
+                            );
+                            assert_eq!(actual[2], 50);
+                        }
+                        Some(PlaneSamplePoint::Page { slot: 1, .. }) => {
+                            counts[1] += 1;
+                            assert_eq!(actual, &[19, 211, 71, 255]);
+                        }
+                        None => {
+                            counts[2] += 1;
+                            assert_eq!(actual, &[13, 23, 37, 255]);
+                        }
+                        _ => panic!("unexpected slot"),
+                    }
+                }
+            }
+            assert!(counts.into_iter().all(|n| n > 100));
+            let callback = crate::egui037_stage4_gpu_tests::callback(
+                canvas,
+                PlaneShaderCallback::new(&gpu.device, r.pipeline.clone(), r.snapshot.clone()),
+            );
+            let screen: Vec<u8> = gpu
+                .render(&[callback], [144, 96], [13, 23, 37, 255])
+                .into_iter()
+                .flatten()
+                .collect();
+            assert_eq!(
+                screen, bytes,
+                "screen and export must read snapshot's immutable pair"
+            );
+            let mut checkered = params;
+            checkered.values[21][3] = 1.;
+            checkered.values[22] = [right.paint_rect.min.x, right.paint_rect.min.y, 7., 5.];
+            replace_pair_snapshot(&mut r, Some(right_material.clone()), checkered, 0.3);
+            let checker_bytes = r.render().unwrap();
+            for (x, y) in [(90u32, 32u32), (100, 40), (110, 55)] {
+                let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                let q = camera_point(
+                    p,
+                    canvas,
+                    Vec2::splat(0.5),
+                    strength * 0.3,
+                    lens,
+                    PlaneTilt::default(),
+                )
+                .unwrap();
+                assert!(matches!(
+                    sample_point(
+                        q,
+                        &[
+                            (&left, left_material.description),
+                            (&right, right_material.description)
+                        ],
+                        Some(left.paint_rect.right()),
+                        None
+                    ),
+                    Some(PlaneSamplePoint::Page { slot: 1, .. })
+                ));
+                let cx = ((p.x - right.paint_rect.min.x) / 7.).floor() as i32;
+                let cy = ((p.y - right.paint_rect.min.y) / 5.).floor() as i32;
+                let gray = if (cx + cy).rem_euclid(2) == 0 {
+                    224
+                } else {
+                    176
+                };
+                let i = ((y * 144 + x) * 4) as usize;
+                assert_eq!(
+                    &checker_bytes[i..i + 4],
+                    &[gray, gray, gray, 255],
+                    "right checker origin uses its own paint rect"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn plane_spread_gpu_shared_edge_uses_right_and_gradients_stay_slot_local() {
+    let gpu = OffscreenGpu::new();
+    let mut cache = PlaneRendererCache::default();
+    let first = material(&gpu, &mut cache, 9442, false);
+    let second = material(&gpu, &mut cache, 9443, false);
+    let canvas = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(130., 96.));
+    // Boundary lies in a 2x2 fragment quad, exactly at one pixel center.
+    let left = spread_page_transform(
+        Rect::from_min_size(egui::pos2(0.5, 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    let right = spread_page_transform(
+        Rect::from_min_size(egui::pos2(64.5, 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    let mut l = request_for_transform(
+        &gpu,
+        &mut cache,
+        first.clone(),
+        &left,
+        canvas,
+        Vec2::splat(0.5),
+        PlaneLensKind::Equidistant,
+        0.,
+    );
+    let r = request_for_transform(
+        &gpu,
+        &mut cache,
+        second.clone(),
+        &right,
+        canvas,
+        Vec2::splat(0.5),
+        PlaneLensKind::Equidistant,
+        0.,
+    );
+    let standalone_left = l.render().unwrap();
+    let standalone_right = r.render().unwrap();
+    let params = l.snapshot.params.with_second_page(&r.snapshot.params, 64.5);
+    replace_pair_snapshot(&mut l, Some(second), params, 0.);
+    let joined = l.render().unwrap();
+    for y in 26..70usize {
+        for x in 61..68usize {
+            let offset = (y * 130 + x) * 4;
+            let expected = if x < 64 {
+                &standalone_left
+            } else {
+                &standalone_right
+            };
+            assert_eq!(
+                &joined[offset..offset + 4],
+                &expected[offset..offset + 4],
+                "2x2 spine derivative ({x},{y})"
+            );
+        }
+    }
+    assert!(
+        joined[(48 * 130 + 64) * 4] < 3,
+        "exact shared edge belongs to right page (UV 0)"
+    );
+}
+
+#[test]
+fn plane_single_gpu_white_companion_preserves_page_priority_and_disabled_slot() {
+    use crate::plane_view::spread_reference::{PlaneSamplePoint, sample_point};
+    let gpu = OffscreenGpu::new();
+    let mut cache = PlaneRendererCache::default();
+    let page = material(&gpu, &mut cache, 9444, false);
+    let canvas = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(128., 96.));
+    let t = spread_page_transform(
+        Rect::from_min_size(egui::pos2(32., 24.), Vec2::new(64., 48.)),
+        0.4,
+    );
+    let mut r = request_for_transform(
+        &gpu,
+        &mut cache,
+        page.clone(),
+        &t,
+        canvas,
+        Vec2::splat(0.5),
+        PlaneLensKind::Equidistant,
+        0.,
+    );
+    let before = r.render().unwrap();
+    let mut unused = r.snapshot.params;
+    unused.values[16] = [5000., 6000., 0.1, 0.1];
+    // Disabled new slot and white preserve single-page output bit for bit.
+    replace_pair_snapshot(&mut r, None, unused, 0.);
+    assert_eq!(before, r.render().unwrap());
+    let white = Rect::from_min_size(egui::pos2(64., 24.), Vec2::new(64., 48.));
+    replace_pair_snapshot(&mut r, None, unused.with_white_companion(white), 0.);
+    let bytes = r.render().unwrap();
+    let mut counts = [0; 3];
+    for y in 0..96u32 {
+        for x in 0..128u32 {
+            let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+            let i = ((y * 128 + x) * 4) as usize;
+            match sample_point(p, &[(&t, page.description)], None, Some(white)) {
+                Some(PlaneSamplePoint::Page { .. }) => {
+                    counts[0] += 1;
+                    assert_eq!(&bytes[i..i + 4], &before[i..i + 4]);
+                }
+                Some(PlaneSamplePoint::White) => {
+                    counts[1] += 1;
+                    assert_eq!(&bytes[i..i + 4], &[255; 4]);
+                }
+                None => {
+                    counts[2] += 1;
+                    assert_eq!(&bytes[i..i + 4], &[13, 23, 37, 255]);
+                }
+            }
+        }
+    }
+    assert!(counts.into_iter().all(|n| n > 100));
+}
+
+#[test]
+fn plane_spread_gpu_pair_snapshots_isolate_contexts_and_retain_three_generations_once() {
+    let gpu = OffscreenGpu::new();
+    let mut cache = PlaneRendererCache::default();
+    let baseline = resident_bytes();
+    let a = material(&gpu, &mut cache, 9445, false);
+    let b = material(&gpu, &mut cache, 9446, true);
+    let c = material(&gpu, &mut cache, 9447, false);
+    let bytes = a.copy.gpu._color.byte_size()
+        + b.copy.gpu._color.byte_size()
+        + c.copy.gpu._color.byte_size();
+    let weak = [
+        Arc::downgrade(&a.copy),
+        Arc::downgrade(&b.copy),
+        Arc::downgrade(&c.copy),
+    ];
+    let canvas = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(128., 96.));
+    let left = spread_page_transform(
+        Rect::from_min_size(egui::pos2(0., 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    let right = spread_page_transform(
+        Rect::from_min_size(egui::pos2(64., 24.), Vec2::new(64., 48.)),
+        0.,
+    );
+    let mut first = request_for_transform(
+        &gpu,
+        &mut cache,
+        a.clone(),
+        &left,
+        canvas,
+        Vec2::splat(0.5),
+        PlaneLensKind::Equidistant,
+        0.,
+    );
+    let second_page = request_for_transform(
+        &gpu,
+        &mut cache,
+        b.clone(),
+        &right,
+        canvas,
+        Vec2::splat(0.5),
+        PlaneLensKind::Equidistant,
+        0.,
+    );
+    let params = first
+        .snapshot
+        .params
+        .with_second_page(&second_page.snapshot.params, 64.);
+    replace_pair_snapshot(&mut first, Some(b.clone()), params, 0.);
+    drop(second_page);
+    let original = first.render().unwrap();
+    let mut sibling = request_for_transform(
+        &gpu,
+        &mut cache,
+        c.clone(),
+        &left,
+        canvas,
+        Vec2::splat(0.5),
+        PlaneLensKind::Equidistant,
+        0.,
+    );
+    let mut reversed = params;
+    reversed.values[21] = [0., 0., 0., 0.];
+    replace_pair_snapshot(&mut sibling, Some(a.clone()), reversed, 0.);
+    let old = &sibling.snapshot;
+    sibling.snapshot = Arc::new(PlaneFrameSnapshot::new(
+        &gpu.device,
+        &sibling.pipeline,
+        crate::app::ViewerContextId::for_test(945),
+        old.anchor,
+        old.material.clone(),
+        old.second_material.clone(),
+        old.params,
+        old.k_fill,
+    ));
+    assert_ne!(sibling.render().unwrap(), original);
+    assert_eq!(
+        first.render().unwrap(),
+        original,
+        "sibling pair construction must not replace the first bind"
+    );
+    let retained = first.clone();
+    drop(a);
+    drop(b);
+    drop(c);
+    drop(first);
+    assert_eq!(resident_bytes(), baseline + bytes);
+    drop(sibling);
+    assert!(weak[2].upgrade().is_none());
+    assert!(
+        weak[..2].iter().all(|w| w.upgrade().is_some()),
+        "output request retains its pair after state exits"
+    );
+    drop(retained);
+    assert!(weak.iter().all(|w| w.upgrade().is_none()));
     assert_eq!(resident_bytes(), baseline);
 }

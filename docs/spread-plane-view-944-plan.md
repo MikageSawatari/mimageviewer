@@ -375,7 +375,301 @@ R1 の改訂 1 で挙げた「ページ間隔の見え方」は、この改訂�
 
 ## 13. 実装記録
 
-(実装担当が書く。設計との差分、入口の文言、型の形、§7 の `δ`、§8.1 の表、変更ファイル、テストの対応表)
+### 実装の範囲と検証の引き継ぎ (2026-12-03)
+
+案Yを実装。以下は実装の記録であり、独立レビューや共有runnerの成功の記録ではない。
+利用者の指定によりcargoのビルド・テスト・check・clippy、実アプリの起動、コミットは行わない。
+最終の引数なしの `cargo fmt` は成功。`python scripts/check_ui_glyphs.py` は危険なグリフ0件、
+`python scripts/check_site_cards.py` は58カード・上限超過0件、`git diff --check` は問題なし。
+ビルド・全試験・実機・独立実装レビューは設計担当へ引き継ぐ。
+§16と独立実装レビュー、detached §11のレビュー合意の記録は設計担当が書く。
+
+### 配置・記録・入口・素材・出力
+
+- `plane_view::spread::resolve_spread_page_transforms` を通常/capturedの2D、魚眼、覆う計算で共有。
+  入力は `SpreadGeometryInput` (単位の配置基準、実素材の `SpreadPageInput`、passの表示条件) と
+  `ResolvedDisplayPlacement` (Normal/Z)、`RectPixelFit` に分けた。素材選択・fallback・初期配置のcommitは外に残す。
+  `SpreadPagePlacement` がページのtransform、位置合わせ後の背、描画用rect/offsetを返す。
+  部分読み込みを維持するため `pages` の要素はOptionで、左右の寸法が揃わない仮配置では記録を公開しない。
+- `PlaneUnitIdentity::{Single,Spread}`。Spreadは画面の左右順のidx・item identity・役割。
+  `plane_view_anchor` は現在の `spread_display_composition_for_anchor` から作り、直前のlayoutを優先するresolverは使わない。
+  元のcomposition resolverがmutableであるためanchorおよび固定候補のadapterも `&mut self` にした。
+- `PlaneCoverInput::{Single,Spread}`、既存layout内の1つの `PlaneCoverRecord::{Single,Spread}`。
+  Spreadの記録は未回転の配置候補寸法、実素材のlayout/source寸法と記述だけ。
+  回転・trim・canvas/DPI・fit・gapは予測前の現在passから組み立て、proposalの凍結入力を実適用でも使う。
+- 入口は全ページを検査する。追加の拒否文言は「見開きの片側が静止画ではないため魚眼を使えません」
+  「見開きの片側がアニメーション画像のため魚眼を使えません」。傾けの押下は一致するSpread記録を必要とする。
+- 素材の相互排他性は `PlaneMaterials::{Single,Spread}` を `PlaneColorPhase` が所有する形にした。
+  全ページのrenderer登録を確認してから写し、Pendingは前の組全体を保持する。
+  スロットごとの前素材の記述で配置枠を解き直し、全辺1/64物理画素以内が全スロットで成立するときだけ描く。
+  片側なし・NativeOnly・holdoverは全体2D、last_drawnを消して古いsnapshotから出力しない。
+- snapshotは左右のArcと組の不変bind groupを所有。単ページは同じ写しを両bindingに結ぶ。
+  uniformの追加は既存16個の後ろの10vec4。shaderは共有cameraからqを1回求め、各素材の逆写像・微分の後、
+  半開区間で選んだ側を1回sampleする。単ページの白紙はqの矩形で、実ページを優先する。
+  CPU参照は既存camera/texture式と `spread_reference::sample_point` の所有判定を組み合わせる。
+- 左右の実transformをSpread layoutへ公開し、両素材kindで初期配置を確定。
+  現在素材のPDF需要用rectは `FsNavigatorTextureSources::pdf_demand_rects` の左右2件として描画から返す。
+  Ctrl+S・コピー・Ctrl+Eは同じsnapshotを既存workerへ渡し、添えた表紙も含む。
+  UIでのreadback、デコード・縮小、GPU完了待ち、追加のcontext退避項目はない。
+  `plane_view/color_copy` はslotとbytesを記録し、perf extrasは有効時だけ作る。
+
+### 設計から具体化した点
+
+- `FsExclusiveView::PlaneView` の既存payloadをBoxにした。左右identityの拡張をinlineで持つと、
+  `app::tests` のexclusive stateの128bytes上限に抵触する大きさになるため。
+  Depthと同じく既存owner内だけをheapへ置き、inactiveのApp/contextを膨らませない。
+  constructorは `Box<PlaneViewState>` を返し、述語・viewport・入力配送・終了経路は変更しない。
+- 配置の内側では既存の2D helperを残して共通関数から呼ぶ。既存の連結読み・canonical demandの利用経路を変えず、
+  helperにpixel_fitを通すvariantを追加した。旧wrapperはTexelsを渡す。
+- Zの量子化経路は `gap * (total_scale / fit_scale.max(EPSILON))` の演算順も維持する。
+  Proportionalは量子化を除いた1次式。通常の魚眼はZを使わない。
+- topologyは丸め前の配置基準・source支持範囲から決める。面積の同点は未拡大の座標でf64比較し、
+  canvas位置やgapによる差し引きの丸めでOnly側が入れ替わらないようにした。
+- 既存単ページ試験のfield操作はtest限定のSingleへのDerefを使い、既存の期待値は維持する。
+  本番のgeometryの利用はenumで明示的に分岐する。
+
+### §7の余裕 δ
+
+見開きは **δ=8物理画素**。単ページの4は変更しない。
+位置合わせ前の1辺の幾何誤差の保守的な合計Eは、layout原点0.5、sampler原点0.51
+(物理画素への量子化のtie bias 0.01を含む)、寸法floor/clamp1、trim/collapse1.5から **3.51**。
+位置合わせ後の外側support辺は位置合わせ前の辺の線形結合になり、係数の絶対値の和が2。
+背の境界のroundを0.5加えて **2E+0.5=7.52**。幾何としての幅差の補正は両経路共通なので誤差に数えない。
+残り **0.48物理画素**をf32の演算の予算にする。
+
+数値の受入候補範囲は表示の縦横比32以下、連続配置のpaint/support座標の絶対値2¹⁴物理画素以下。
+この範囲を含む境界matrixと段別の丸めの試験を追加したが、**未実行でありf32の予算の受入は未確認**。
+普遍的な保証とはせず、共有runnerの数値結果を設計担当が確かめる。範囲外でも同じ式を使い、描画のQからk_fillを決める。
+
+### Texelsの2Dの一致を確かめる方法
+
+抽出前のhelperの呼出順を独立に綴った `released_placement` を試験側に置き、抽出後との
+rect・hit rect・2ページのtransform・offset・unit・実際の背・fit scale・gapを **完全一致** で比較する。
+LTR/RTL相当の入替、Page/Original、高さ揃え、回転、左右のtrim、gap0/200、Z、候補とは別寸法のfallback、
+capturedとして凍結した値をmatrixにした。通常/capturedの実描画の入口も同じ関数へ接続する。
+既存の見開きの描画・間隔・初期配置・snapshotを更新せずに走らせ、1物理画素の差も受け入れない。
+今回これらの試験を実行したという意味ではない。
+
+### 追加試験とnextest filter
+
+以下の試験は追加済み・未実行。GPU試験は既存 `.config/nextest.toml` の `gpu_tests::` matcherで
+`test-group = gpu` に入る。filterは共有runnerへ渡す値であり、ここではcargoを実行していない。
+
+<!-- 944-TESTS-BEGIN -->
+| Test | nextest filter | Group |
+| --- | --- | --- |
+| `spread_plane_texels_matches_released_resolver_matrix` | `test(=plane_view::spread_tests::spread_plane_texels_matches_released_resolver_matrix)` | headless |
+| `spread_plane_actual_spine_uses_aligned_paint_and_keeps_gap_constant` | `test(=plane_view::spread_tests::spread_plane_actual_spine_uses_aligned_paint_and_keeps_gap_constant)` | headless |
+| `spread_plane_proportional_placement_is_affine_in_pan_and_zoom` | `test(=plane_view::spread_tests::spread_plane_proportional_placement_is_affine_in_pan_and_zoom)` | headless |
+| `spread_plane_z_scales_gap_and_incomplete_material_preserves_other_page` | `test(=plane_view::spread_tests::spread_plane_z_scales_gap_and_incomplete_material_preserves_other_page)` | headless |
+| `spread_plane_tiny_inner_missing_strip_is_only_at_every_scale` | `test(=plane_view::spread_tests::spread_plane_tiny_inner_missing_strip_is_only_at_every_scale)` | headless |
+| `spread_plane_crop_endpoint_is_not_source_outer_edge_but_full_material_is_joined` | `test(=plane_view::spread_tests::spread_plane_crop_endpoint_is_not_source_outer_edge_but_full_material_is_joined)` | headless |
+| `spread_plane_inner_source_edge_follows_quarter_turn` | `test(=plane_view::spread_tests::spread_plane_inner_source_edge_follows_quarter_turn)` | headless |
+| `spread_plane_only_ties_choose_left_and_vertical_disjoint_uses_larger_support` | `test(=plane_view::spread_tests::spread_plane_only_ties_choose_left_and_vertical_disjoint_uses_larger_support)` | headless |
+| `spread_plane_only_equal_area_choice_is_independent_of_canvas_gap_and_dpi` | `test(=plane_view::spread_tests::spread_plane_only_equal_area_choice_is_independent_of_canvas_gap_and_dpi)` | headless |
+| `spread_plane_joined_q_is_covered_by_supports_and_actual_gap` | `test(=plane_view::spread_tests::spread_plane_joined_q_is_covered_by_supports_and_actual_gap)` | headless |
+| `spread_plane_zoom_anchor_is_defined_on_pages_gap_margins_and_missing_material` | `test(=plane_view::spread_tests::spread_plane_zoom_anchor_is_defined_on_pages_gap_margins_and_missing_material)` | headless |
+| `spread_plane_affine_cover_solves_fixed_gap_once_and_preserves_single_margin` | `test(=plane_view::spread_tests::spread_plane_affine_cover_solves_fixed_gap_once_and_preserves_single_margin)` | headless |
+| `spread_plane_rounding_error_stays_in_spread_margin_for_all_stages` | `test(=plane_view::spread_tests::spread_plane_rounding_error_stays_in_spread_margin_for_all_stages)` | headless |
+| `spread_plane_total_error_at_coordinate_and_aspect_budget` | `test(=plane_view::spread_tests::spread_plane_total_error_at_coordinate_and_aspect_budget)` | headless |
+| `spread_plane_wheel_partition_uses_same_cover_and_no_layout_reclamp` | `test(=plane_view::spread_tests::spread_plane_wheel_partition_uses_same_cover_and_no_layout_reclamp)` | headless |
+| `spread_plane_minimum_overlap_matches_source_uv_bounds_at_proposed_placement` | `test(=plane_view::spread_tests::spread_plane_minimum_overlap_matches_source_uv_bounds_at_proposed_placement)` | headless |
+| `plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output` | `test(=plane_view_wgpu::gpu_tests::plane_spread_gpu_slots_match_cpu_across_spine_gap_and_output)` | gpu |
+| `plane_spread_gpu_shared_edge_uses_right_and_gradients_stay_slot_local` | `test(=plane_view_wgpu::gpu_tests::plane_spread_gpu_shared_edge_uses_right_and_gradients_stay_slot_local)` | gpu |
+| `plane_single_gpu_white_companion_preserves_page_priority_and_disabled_slot` | `test(=plane_view_wgpu::gpu_tests::plane_single_gpu_white_companion_preserves_page_priority_and_disabled_slot)` | gpu |
+| `plane_spread_gpu_pair_snapshots_isolate_contexts_and_retain_three_generations_once` | `test(=plane_view_wgpu::gpu_tests::plane_spread_gpu_pair_snapshots_isolate_contexts_and_retain_three_generations_once)` | gpu |
+| `plane_spread_anchor_uses_current_screen_order_and_retires_the_previous_unit` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_anchor_uses_current_screen_order_and_retires_the_previous_unit)` | gpu |
+| `plane_spread_entry_checks_the_companion_animation_state` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_entry_checks_the_companion_animation_state)` | gpu |
+| `plane_spread_material_registration_wait_retains_the_entire_previous_pair` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_material_registration_wait_retains_the_entire_previous_pair)` | gpu |
+| `plane_spread_actual_paint_and_output_snapshot_keep_both_page_materials` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_actual_paint_and_output_snapshot_keep_both_page_materials)` | gpu |
+| `plane_spread_pdf_pending_pair_uses_matching_geometry_or_whole_unit_2d_and_refreshes_record` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_pdf_pending_pair_uses_matching_geometry_or_whole_unit_2d_and_refreshes_record)` | gpu |
+| `plane_spread_final_cover_supplement_is_retained_by_capture_copy_and_export` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_final_cover_supplement_is_retained_by_capture_copy_and_export)` | gpu |
+| `plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cover_input` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_current_rotation_trim_resize_and_deferred_merge_share_frozen_cover_input)` | gpu |
+| `plane_spread_specified_scale_pdf_pending_demand_keeps_both_current_material_rectangles` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_specified_scale_pdf_pending_demand_keeps_both_current_material_rectangles)` | gpu |
+| `plane_spread_captured_holdover_and_missing_companion_clear_output_for_whole_unit_2d` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_captured_holdover_and_missing_companion_clear_output_for_whole_unit_2d)` | gpu |
+| `plane_spread_native_only_companion_cannot_adopt_one_page_or_keep_stale_output` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_spread_native_only_companion_cannot_adopt_one_page_or_keep_stale_output)` | gpu |
+| `plane_white_companion_actual_paint_keeps_single_identity_cover_and_free_rotation` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::spread_input_tests::plane_white_companion_actual_paint_keeps_single_identity_cover_and_free_rotation)` | gpu |
+| `plane_tilt_spread_matching_record_enters_without_free_rotation` | `test(=ui_fullscreen::plane_view_tests::gpu_tests::tilt_input_tests::plane_tilt_spread_matching_record_enters_without_free_rotation)` | gpu |
+<!-- 944-TESTS-END -->
+
+既存回帰の再利用/追加確認用filter:
+`test(plane_view) | test(plane_tilt) | test(plane_copy) | test(spread) | test(depth_transform) | test(depth_gpu) | test(depth_export_gpu)`。
+全gateと通常/portableのビルドは設計担当のrunnerに任せる。既存の単ページ・傾け・3D写真の期待値は弱めない。
+
+### 変更ファイル
+
+<!-- 944-FILES-BEGIN -->
+- `docs/architecture-overview.md`
+- `docs/display-pipeline.md`
+- `docs/fisheye-plane-view-plan.md`
+- `docs/key-customization-impl-plan.md`
+- `docs/keymap-spec.md`
+- `docs/next-release-backlog.md`
+- `docs/spread-plane-view-944-plan.md`
+- `docs/ui-responsiveness.md`
+- `htdocs/mimageviewer/index.html`
+- `htdocs/mimageviewer/manual/fullscreen.html`
+- `src/app/plane_view.rs`
+- `src/displayed_image_transform.rs`
+- `src/fs_exclusive_view.rs`
+- `src/plane_view.rs`
+- `src/plane_view/precision_tests.rs`
+- `src/plane_view/revision3_tests.rs`
+- `src/plane_view/revision_tests.rs`
+- `src/plane_view/spread.rs`
+- `src/plane_view/spread_reference.rs`
+- `src/plane_view/spread_tests.rs`
+- `src/plane_view/tilt_tests.rs`
+- `src/plane_view_wgpu.rs`
+- `src/plane_view_wgpu/export.rs`
+- `src/plane_view_wgpu/gpu_tests.rs`
+- `src/ui_dialogs/context_menu/plane_copy_tests.rs`
+- `src/ui_fullscreen.rs`
+- `src/ui_fullscreen/canonical_demand.rs`
+- `src/ui_fullscreen/page_turn.rs`
+- `src/ui_fullscreen/plane_view_tests.rs`
+- `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs`
+- `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs`
+- `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs`
+- `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs`
+- `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs`
+<!-- 944-FILES-END -->
+
+### §8.1 全出現の棚卸し
+
+対象名を部分文字列で検索し、同じfileと名前の全行をまとめた表。
+長い識別子・コメント・試験内の参照も含む。`Self::PlaneView` もvariantの出現として含める。
+tableの行番号は最終整形後のsourceに対応する。名前の出現全体とgroup0の直接bindの参照を次に列挙する。
+
+扱いの分類: **A** = 現在の表示単位・全素材・snapshotへ拡張したadapter。
+**B** = Single/Spreadを1つの型で持つgeometry・状態・記録。
+**C** = 2スロットとsnapshotの組のbindを使う画面/出力。
+**D** = 既存の占有・終了・context/入力境界を維持 (ページ数に依存せず、内部値の拡張がそのまま乗る)。
+**T** = 試験/fixture (旧Singleの期待値を維持し、新しいSpreadの受入を追加)。
+**U** = 名前の一部だけが一致する別機能の動画presenterのlast_drawn矩形 (PlaneViewの素材・snapshotではないため変更不要)。
+`ui_fullscreen.rs` は **A/D** の内訳として、cover adapter・2D/魚眼の描画・左右需要は拡張し、
+それ以外の占有抑止・zoom固定・snapshot出力の入口・所有者交代は既存の意味を維持する。
+
+<!-- 944-INVENTORY-BEGIN -->
+| Name | File | Lines (all) | Handling / reason |
+| --- | --- | --- | --- |
+| `FsExclusiveView::PlaneView` | `src/app/depth_view.rs` | 930, 964 | D |
+| `is_plane_view` | `src/app/plane_view.rs` | 12, 90, 869, 875, 882, 884, 897, 919, 923, 927, 940, 942, 972, 974, 978 | A |
+| `FsExclusiveView::PlaneView` | `src/app/plane_view.rs` | 17, 38, 56, 72, 97, 215, 227, 231, 242, 294, 384, 428, 486, 614, 650, 696, 738, 789, 829 | A |
+| `plane_view_pose` | `src/app/plane_view.rs` | 121, 198, 292, 366, 797, 832 | A |
+| `plane_view_anchor` | `src/app/plane_view.rs` | 16, 37, 115, 262, 306, 369, 381, 406, 737, 784 | A |
+| `plane_cover` | `src/app/plane_view.rs` | 288 | A |
+| `PlaneCoverInput` | `src/app/plane_view.rs` | 400 | A |
+| `last_drawn` | `src/app/plane_view.rs` | 8, 21, 427, 429, 489, 718, 727, 742 | A |
+| `PlaneMaterial` | `src/app/plane_view.rs` | 436, 437, 457, 459, 460, 471, 473, 474, 485, 571, 577, 578, 606, 641, 686, 687 | A |
+| `PlaneColorPhase` | `src/app/plane_view.rs` | 500, 501, 502, 581, 593 | A |
+| `select_plane_material` | `src/app/plane_view.rs` | 451, 458, 472, 477 | A |
+| `paint_plane_view` | `src/app/plane_view.rs` | 603 | A |
+| `plane_frame_request` | `src/app/plane_view.rs` | 730 | A |
+| `PlaneFillLockCandidate` | `src/app/plane_view.rs` | 11, 23, 32, 46 | A |
+| `plane_cover` | `src/app/tests.rs` | 4099, 4110 | T |
+| `plane_cover` | `src/displayed_image_transform.rs` | 1172, 1219, 1231, 1233, 1238, 1242, 1251, 1263 | B |
+| `PlaneMaterial` | `src/displayed_image_transform.rs` | 1180, 1189 | B |
+| `FsExclusiveView::PlaneView` | `src/export_dialog.rs` | 530, 543, 551, 568 | D |
+| `is_plane_view` | `src/fs_exclusive_view.rs` | 37 | D |
+| `FsExclusiveView::PlaneView` | `src/fs_exclusive_view.rs` | 38, 43 | D |
+| `PlaneCoverInput` | `src/plane_view/precision_tests.rs` | 17, 20, 53, 81, 119, 145, 279 | T |
+| `plane_effective_quad` | `src/plane_view/precision_tests.rs` | 54 | T |
+| `PlaneMaterial` | `src/plane_view/precision_tests.rs` | 11, 39 | T |
+| `PlaneCoverInput` | `src/plane_view/revision3_tests.rs` | 12, 44, 179 | T |
+| `plane_effective_quad` | `src/plane_view/revision3_tests.rs` | 108, 390, 524 | T |
+| `PlaneCoverInput` | `src/plane_view/revision_tests.rs` | 39, 40, 71, 95, 113, 144, 610, 641 | T |
+| `plane_effective_quad` | `src/plane_view/revision_tests.rs` | 145, 374, 385, 392 | T |
+| `PlaneMaterial` | `src/plane_view/revision_tests.rs` | 9, 56 | T |
+| `plane_effective_quad` | `src/plane_view/spread.rs` | 286, 288 | B |
+| `PlaneMaterial` | `src/plane_view/spread.rs` | 8, 149, 166 | B |
+| `PlaneMaterial` | `src/plane_view/spread_reference.rs` | 4, 15 | T |
+| `PlaneCoverInput` | `src/plane_view/spread_tests.rs` | 510, 645, 712 | T |
+| `plane_effective_quad` | `src/plane_view/spread_tests.rs` | 334, 362, 448 | T |
+| `PlaneCoverInput` | `src/plane_view.rs` | 297, 305, 315, 324, 840 | B |
+| `plane_effective_quad` | `src/plane_view.rs` | 62, 367 | B |
+| `last_drawn` | `src/plane_view.rs` | 759, 769 | B |
+| `PlaneMaterial` | `src/plane_view.rs` | 64, 247, 774, 775, 776, 778, 779, 788, 789 | B |
+| `PlaneColorPhase` | `src/plane_view.rs` | 758, 768, 786 | B |
+| `group 0 / material_bind` | `src/plane_view_wgpu/export.rs` | 123 | C: snapshot.material_bind |
+| `PlaneCoverInput` | `src/plane_view_wgpu/gpu_tests.rs` | 1134 | T |
+| `plane_effective_quad` | `src/plane_view_wgpu/gpu_tests.rs` | 1019, 1039, 1173, 1180 | T |
+| `PlaneMaterial` | `src/plane_view_wgpu/gpu_tests.rs` | 36, 86, 88, 104, 125, 815, 865, 993, 1131, 1336 | T |
+| `plane_effective_quad` | `src/plane_view_wgpu.rs` | 247 | C |
+| `PlaneMaterial` | `src/plane_view_wgpu.rs` | 156, 158, 161, 169, 172, 191, 217, 421, 422, 434, 435 | C |
+| `group 0 / material_bind` | `src/plane_view_wgpu.rs` | 724 | C: snapshot.material_bind |
+| `FsExclusiveView::PlaneView` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 110, 177, 220, 242, 275, 280, 299 | T |
+| `plane_view_anchor` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 105 | T |
+| `last_drawn` | `src/ui_dialogs/context_menu/plane_copy_tests.rs` | 180, 220, 249, 278, 281, 300 | T |
+| `is_plane_view` | `src/ui_dialogs/context_menu.rs` | 995, 1683, 2240 | D |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 22, 328, 350, 587 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 132, 141, 210, 238, 264, 284, 429, 560 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 453, 496 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 26 | T |
+| `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 329, 351, 588 | T |
+| `select_plane_material` | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 319, 343 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 467, 630, 638, 1026, 1059, 1267 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 6, 11, 18, 392, 770, 909, 991, 1091 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 270, 272, 398, 414, 431, 434, 526, 582, 680, 692, 808, 818, 929, 998, 1006, 1010, 1030, 1076, 1127, 1179, 1259 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 765 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 280, 400, 444, 1101 | T |
+| `plane_effective_quad` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 285, 454 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 18, 360, 494 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 858 | T |
+| `PlaneFillLockCandidate` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision2_input_tests.rs` | 730, 734 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 197 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 41, 296 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 89, 171, 209 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 42, 286 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 36, 87, 148, 158, 186, 201, 220, 239, 253, 274, 307, 323, 329, 366, 370, 380, 382, 391, 399, 413, 425, 429, 441, 453, 476, 481, 493, 509, 514 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 300 | T |
+| `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/revision_input_tests.rs` | 6 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 66 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 52, 101, 144, 162, 176, 242, 249, 279, 590, 599, 607, 642, 694 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 440, 466 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 28, 41, 63, 69, 99, 175, 327, 353, 676 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 293, 367, 408, 427, 451, 710 | T |
+| `PlaneCoverInput` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 409, 451, 711 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 145, 180, 242, 254, 264, 282, 590, 599, 607, 642, 698 | T |
+| `PlaneMaterial` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 163 | T |
+| `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 145, 163 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/spread_input_tests.rs` | 192, 268, 335, 594, 611, 645 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 130, 147, 165, 234, 267, 294, 334, 337, 433, 495, 542, 570, 608, 619, 657, 735, 755, 917 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 54, 60, 66, 791, 867 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 82, 135, 218, 270, 315, 431, 528, 566, 614, 652, 825, 835, 892 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 522, 785 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 171, 523 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 69 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests/gpu_tests/tilt_input_tests.rs` | 914 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs` | 140, 199, 224 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs` | 48 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs` | 77, 204, 208 | T |
+| `plane_view_anchor` | `src/ui_fullscreen/plane_view_tests/gpu_tests/transition_and_click_tests.rs` | 41 | T |
+| `is_plane_view` | `src/ui_fullscreen/plane_view_tests.rs` | 176, 211, 258, 287, 332, 343, 357, 378, 425, 470, 504, 506, 510, 653, 676 | T |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 879, 938, 980, 986, 1033, 1042 | T |
+| `plane_view_pose` | `src/ui_fullscreen/plane_view_tests.rs` | 66, 89, 90, 168, 239, 254, 519, 575, 603, 655, 658 | T |
+| `plane_cover` | `src/ui_fullscreen/plane_view_tests.rs` | 55, 833, 888, 899 | T |
+| `last_drawn` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 880, 943, 983, 990, 996, 1031, 1034, 1043 | T |
+| `PlaneColorPhase` | `src/ui_fullscreen/plane_view_tests.rs` | 737, 941 | T |
+| `select_plane_material` | `src/ui_fullscreen/plane_view_tests.rs` | 700, 712, 728 | T |
+| `plane_frame_request` | `src/ui_fullscreen/plane_view_tests.rs` | 1014, 1028, 1038, 1054 | T |
+| `is_plane_view` | `src/ui_fullscreen.rs` | 15856, 16250, 26842, 26924, 29950, 30362, 31438, 31617, 39205, 40791, 43170, 43379, 43942, 45286, 47939, 49371, 50475, 61002, 61446, 62702 | A/D (T: test modules) |
+| `FsExclusiveView::PlaneView` | `src/ui_fullscreen.rs` | 45571, 45577, 45582 | A/D (T: test modules) |
+| `plane_view_pose` | `src/ui_fullscreen.rs` | 39179, 44781, 45560, 45613 | A/D (T: test modules) |
+| `plane_view_anchor` | `src/ui_fullscreen.rs` | 44499, 44747, 45195, 45327, 45488, 45512, 45562, 45615 | A/D (T: test modules) |
+| `plane_cover` | `src/ui_fullscreen.rs` | 20814, 20852, 30423, 30717, 30786, 39172, 44442, 44450, 44504, 44704, 44782, 45316, 45324, 45478, 45516, 45601, 49732, 49733, 49746, 49798, 49809, 49817, 49884 | A/D (T: test modules) |
+| `PlaneCoverInput` | `src/ui_fullscreen.rs` | 20852, 45320, 45335, 45376, 45610 | A/D (T: test modules) |
+| `last_drawn` | `src/ui_fullscreen.rs` | 49373, 55672 | A/D (T: test modules) |
+| `PlaneMaterial` | `src/ui_fullscreen.rs` | 45483, 45500, 57047 | A/D (T: test modules) |
+| `select_plane_material` | `src/ui_fullscreen.rs` | 49562 | A/D (T: test modules) |
+| `paint_plane_view` | `src/ui_fullscreen.rs` | 49724 | A/D (T: test modules) |
+| `plane_frame_request` | `src/ui_fullscreen.rs` | 61448, 62704 | A/D (T: test modules) |
+| `PlaneFillLockCandidate` | `src/ui_fullscreen.rs` | 20819, 20853 | A/D (T: test modules) |
+| `last_drawn` | `src/video/native_presenter/render_core.rs` | 2308, 2311, 2914, 2919, 2926, 2931, 2933, 2934, 2938, 2939, 2946, 2952, 2955, 2960, 2964, 4772, 4773, 4774, 4775, 4776, 4777, 4780, 4782, 4783, 4784, 4785, 4786, 4787, 11129, 11132, 11239, 11240, 11242, 11243, 11244, 11245, 11246, 11247, 11248, 11249, 11250, 11251, 11252, 11967, 11971, 12620, 12624, 12798, 12914, 13092, 13147, 13178, 13187, 13202, 13775, 13791, 13807, 13821, 13827, 13840, 13859, 13863, 13877, 13887, 13896, 13905, 13932, 13954, 14012, 14014, 14838, 14841, 14842, 14843, 14844, 14845, 14846, 14847, 14848, 14849, 14850, 14851, 14954, 14962, 14969, 14979, 15016, 15024, 15031, 15041, 15108, 15110, 15131, 15141, 15152, 15160, 15167, 15280, 15289, 15300, 15515, 15784, 16035, 16036, 16037, 16038, 16039, 16040, 16041, 16042, 16043, 16044, 16045, 16134, 16135, 16136, 16138, 16139, 16140, 16141, 16142, 16143, 16144, 16145, 16146, 16161, 16163, 17199, 17240, 17628, 17634, 17973, 18721, 21554, 21569, 21584, 21624, 21645, 21660, 21680, 21716, 21718, 21768 | U |
+| `FsExclusiveView::PlaneView` | `src/vram_budget.rs` | 158, 179 | D |
+
+Search-hit lines: 705; grouped rows: 114 (including direct group-0 binds).
+<!-- 944-INVENTORY-END -->
 
 ## 14. テスト
 
