@@ -474,6 +474,14 @@ impl RefBoardService {
     }
 
     #[cfg(test)]
+    pub(super) fn replace_prepare_worker_for_test(
+        &self,
+        worker: Option<PrepareWorker>,
+    ) -> Option<PrepareWorker> {
+        std::mem::replace(&mut *self.0.prepare_worker.lock().unwrap(), worker)
+    }
+
+    #[cfg(test)]
     pub(crate) fn requested_hotkeys_for_test(&self) -> Hotkeys {
         self.0.admission.lock().unwrap().hotkeys
     }

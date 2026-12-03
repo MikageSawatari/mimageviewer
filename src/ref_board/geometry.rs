@@ -518,6 +518,38 @@ pub(crate) fn cancel_crop(session: &CropSession) -> WindowGeometry {
     session.original
 }
 
+/// The OS suggestion scales the full preview (possibly fitted down for editing).
+/// Keep the original crop's upper-left at its suggested preview position, but
+/// restore the pre-edit scale multiplied by the monitor DPI ratio. The normal
+/// window's dimensions always come from window_geometry and the original view.
+pub(crate) fn cancel_crop_for_dpi(
+    session: &CropSession,
+    suggested: Rect,
+    old_dpi: u32,
+    new_dpi: u32,
+) -> Option<WindowGeometry> {
+    if !suggested.is_valid() || old_dpi == 0 || new_dpi == 0 {
+        return None;
+    }
+    let crop = transformed_bounds(session.size, &session.original_view)?;
+    let full = transformed_bounds(
+        session.size,
+        &ItemView {
+            crop: NormRect::default(),
+            ..session.original_view.clone()
+        },
+    )?;
+    window_geometry(
+        session.size,
+        &session.original_view,
+        Point {
+            x: suggested.x + crop.x / full.width * suggested.width,
+            y: suggested.y + crop.y / full.height * suggested.height,
+        },
+        session.original.scale * (f64::from(new_dpi) / f64::from(old_dpi)),
+    )
+}
+
 /// Adopt the OS rectangle exactly. Its width determines scale; height can differ
 /// by a rounding pixel. No persistence takes place until a user commits a move.
 pub(crate) fn dpi_changed(

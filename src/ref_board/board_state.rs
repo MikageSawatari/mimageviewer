@@ -944,13 +944,11 @@ impl BoardState {
             Event::Added { placement, result } => match result {
                 _ if !self.workspaces.contains(&placement.workspace) => {}
                 AddResult::Added(item)
-                    if placement.request.origin == self.origin()
-                        && placement.request.origin.is_some()
-                        && self.display
-                            == (RuntimeDisplayState::Shown {
-                                workspace: placement.workspace,
-                                phase: ShownPhase::Ready,
-                            }) =>
+                    if self.display
+                        == (RuntimeDisplayState::Shown {
+                            workspace: placement.workspace,
+                            phase: ShownPhase::Ready,
+                        }) =>
                 {
                     effects.push(Effect::CreateItemWindow {
                         workspace: placement.workspace,
@@ -1017,16 +1015,22 @@ impl BoardState {
                 let Some(shown) = self.item(item) else { return };
                 let size = shown.image_size;
                 let view = shown.view.clone();
-                let normal_view = match &self.gesture {
+                let window = match &self.gesture {
                     Gesture::Cropping { edit, .. } if edit.item == item => {
-                        edit.session.original_view.clone()
+                        // The suggestion describes the full preview, not the
+                        // normal cropped window that cancellation restores.
+                        let window = geometry::cancel_crop_for_dpi(
+                            &edit.session,
+                            suggested,
+                            edit.monitor.dpi,
+                            monitor.dpi,
+                        );
+                        self.cancel_gesture(effects);
+                        window
                     }
-                    _ => view,
+                    _ => geometry::dpi_changed(size, &view, suggested),
                 };
-                if matches!(&self.gesture, Gesture::Cropping { edit, .. } if edit.item == item) {
-                    self.cancel_gesture(effects);
-                }
-                if let Some(window) = geometry::dpi_changed(size, &normal_view, suggested) {
+                if let Some(window) = window {
                     self.set_window(item, window);
                     if let Some(shown) = self.item_mut(item) {
                         shown.monitor = monitor.clone();
@@ -1346,15 +1350,17 @@ impl BoardState {
                     && edit.session.editor.is_valid()
                     && edit.session.original.is_valid()
                 {
+                    // Install preview before resizing: a synchronous DPI result
+                    // may cancel it and must leave no later preview-start effect.
+                    effects.push(Effect::BeginCropPreview {
+                        item: edit.item,
+                        crop: edit.crop,
+                    });
                     effects.push(Effect::SetWindow {
                         item: edit.item,
                         window: edit.session.editor,
                     });
                     self.set_window(edit.item, edit.session.editor);
-                    effects.push(Effect::BeginCropPreview {
-                        item: edit.item,
-                        crop: edit.crop,
-                    });
                     self.gesture = Gesture::Cropping { edit, drag: None };
                 }
             }

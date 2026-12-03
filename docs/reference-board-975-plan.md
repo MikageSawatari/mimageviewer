@@ -1224,7 +1224,8 @@ P2c-2 で付箋の表示・実機の操作を確認したという意味では�
 ### 14.5 P2b-0 契約の実装 (2026-12-03、ビルド・テスト・独立レビュー未実施)
 
 第 5 版の `brief-fusen-975-p2b.md` の P2b-0 だけを対象とした実装記録。
-本段の実装に対するレビュー結果は受け取っていない。実物の付箋窓・描画デバイス・drop target・
+以下は初回実装時点の記録で、その時点では本段のレビュー結果は受け取っていなかった。第 1 回の対応は本節末尾に記す。
+実物の付箋窓・描画デバイス・drop target・
 クリップボードの読み取りは追加していない。Windows の製品経路は `NullItemWindowHost` のまま。
 既存の記録 host と、差し替えた host / ScreenSource / MenuLoop を使う headless の経路を保つ。
 
@@ -1318,6 +1319,38 @@ P2b-1 への申し送り:
 
 `Cargo.toml` の feature 追加はない。`cargo fmt` と `git diff --check` は成功。
 ビルド・テスト・製品起動・PNG 作成・コミット・htdocs の変更は行っていない。
+
+#### 独立レビュー第 1 回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、初回実装 `2a813e2b0` はビルド成功・関連 533 件成功、別 Codex / xhigh の独立レビューは
+**REJECT (P1 一件・P2 二件)**、三件とも修正方針に合意済みと伝達された。533 件の既存証跡を再利用し、
+今回の修正後のビルド・テストと再レビューは未実施。
+
+- **追加応答の採用**: `Added` は宛先 workspace が現在 Ready なら採用する。外部の Drop/Paste の
+  `Place` 受付に使う origin/ticket の条件を、保存完了後の追加応答へ持ち込まない。
+  Hidden・別 workspace・Loading の応答を採用しない条件は維持する。
+- **preview 開始の順序**: `BeginCropPreview` を開始時の `SetWindow` より先に適用する。
+  同期 DPI 結果の取消が `EndCropPreview` を出した後に、古い開始効果が残らない順序にした。
+- **切り抜き中の DPI 取消**: 新設 `geometry::cancel_crop_for_dpi` が元の crop の位置を
+  推奨 preview 矩形内で求め、編集前倍率 × 新旧 DPI 比と元の view を `window_geometry` に渡す。
+  一時縮小した preview の倍率・縦横比を通常窓へ流用せず、保存列も変更しない。
+
+変更ファイルは `board_state.rs`・`geometry.rs`・`board_contract_tests.rs`・`prepare_worker.rs`・`service.rs` と本節。
+準備 renderer の差し替えには既存 `PrepareWorker::start_with` の ref_board 内公開と、
+テスト限定の `replace_prepare_worker_for_test` を使う。描画状態を記録する fake host と合わせ、次の三件は
+本番 `Driver::drive/execute` を通る (実窓・PNG・native clipboard は使わない):
+
+- `prepared_add_creates_its_window_after_a_b_a_has_finished_loading`: 準備 worker を止めて Ready の A→B→A を完了し、解放後の追加行・窓・adapter の解放を確認。
+- `synchronous_dpi_during_crop_start_leaves_host_and_reducer_in_normal_display`: 開始時の SetWindow に DPI を注入し、reducer が Idle、host が通常表示で終わることを確認。
+- `crop_dpi_cancel_restores_original_aspect_and_scale_at_the_suggested_crop_position`: 元画像と縦横比が異なる crop、一時縮小した preview、0/90 度回転で、取消後の矩形・倍率・位置と保存値の不変を確認。
+
+設計担当の追加・影響範囲の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/prepared_add_creates_its_window_after_a_b_a_has_finished_loading/) | test(/synchronous_dpi_during_crop_start/) | test(/crop_dpi_cancel_restores_original_aspect/) | test(/dpi_rebases_move_resize_and_commits_new_monitor/)'
+```
+
+実装担当の検証コマンドは `cargo fmt` のみ。ビルド・テスト・コミットは行わない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

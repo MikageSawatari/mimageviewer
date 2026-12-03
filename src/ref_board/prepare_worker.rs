@@ -181,7 +181,7 @@ impl PrepareWorker {
         )
     }
 
-    fn start_with(
+    pub(super) fn start_with(
         control: PreparationControl,
         mut render: Render,
         deliver: impl Fn(PreparedPlacement) + Send + 'static,

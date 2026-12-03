@@ -40,6 +40,7 @@ struct Trace {
     decode_requests: RefCell<Vec<(DisplayKey, u32)>>,
     materials: RefCell<Vec<(ImageHash, MaterialStatus)>>,
     orders: RefCell<Vec<Vec<ItemId>>>,
+    preview_crops: RefCell<std::collections::HashMap<ItemId, NormRect>>,
 }
 
 struct Host(Rc<Trace>);
@@ -72,6 +73,7 @@ impl ItemWindowHost for Host {
             Effect::CloseAllItems => {
                 self.0.rows.borrow_mut().clear();
                 self.0.windows.borrow_mut().clear();
+                self.0.preview_crops.borrow_mut().clear();
             }
             Effect::CreateWindows { items, .. } => {
                 *self.0.windows.borrow_mut() = self
@@ -109,11 +111,19 @@ impl ItemWindowHost for Host {
                     .unwrap()
                     .window = *window;
             }
-            Effect::CloseItem(item) => self
-                .0
-                .windows
-                .borrow_mut()
-                .retain(|entry| entry.item != *item),
+            Effect::BeginCropPreview { item, crop } | Effect::PreviewCrop { item, crop } => {
+                self.0.preview_crops.borrow_mut().insert(*item, *crop);
+            }
+            Effect::EndCropPreview { item, .. } => {
+                self.0.preview_crops.borrow_mut().remove(item);
+            }
+            Effect::CloseItem(item) => {
+                self.0
+                    .windows
+                    .borrow_mut()
+                    .retain(|entry| entry.item != *item);
+                self.0.preview_crops.borrow_mut().remove(item);
+            }
             _ => {}
         }
     }
@@ -1383,4 +1393,313 @@ fn late_item_intents_cannot_mutate_an_item_in_a_board_that_is_no_longer_shown() 
             .len(),
         1
     );
+}
+
+#[test]
+fn prepared_add_creates_its_window_after_a_b_a_has_finished_loading() {
+    use crate::{
+        materializer::MaterializeSource,
+        ref_board::prepare_worker::{PlacementMaterial, PrepareWorker},
+    };
+    let fixture = Fixture::new();
+    let service = fixture.driver.service.clone();
+    let original_origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    let (entered, wait_entered) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    // Release the fake renderer on assertion failure as well. No desktop/file
+    // decoding is performed; preparation, delivery and store ACK are real.
+    struct Resume(mpsc::Sender<()>);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let resume = Resume(resume);
+    let (delivered, wait_delivered) = mpsc::channel();
+    let deliver_service = service.clone();
+    let worker = PrepareWorker::start_with(
+        service.0.preparation.clone(),
+        Box::new(move |_, _| {
+            entered.send(()).unwrap();
+            wait_resume.recv().unwrap();
+            Ok(image::RgbaImage::from_pixel(
+                2,
+                1,
+                image::Rgba([30, 40, 50, 255]),
+            ))
+        }),
+        move |result| {
+            let placement = result.placement.clone();
+            deliver_service.enqueue(Input::Prepared(result));
+            delivered.send(placement).unwrap();
+        },
+    )
+    .unwrap();
+    assert!(
+        service
+            .replace_prepare_worker_for_test(Some(worker))
+            .is_none()
+    );
+    let request = PlaceRequest {
+        id: service.next_request_id(),
+        source: PlaceSource::Main,
+        position: PlacePosition::CursorMonitor(primary()),
+        origin: None,
+    };
+    assert!(service.send(ServiceCommand::Place {
+        request: request.clone(),
+        material: PlacementMaterial {
+            source: MaterializeSource::File {
+                path: "not-opened-by-fake-renderer.png".into(),
+                image_page: true
+            },
+            page_edits: None,
+            pdf_render_long_edge: 1024,
+            raw_brightness: crate::settings::Settings::default().raw_brightness,
+            source_label: "paused preparation".into(),
+        },
+        budget_bytes: 1_000_000,
+    }));
+    fixture.driver.drive();
+    wait_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    fixture.command(Command::Switch(fixture.other));
+    fixture.settle();
+    fixture.command(Command::Switch(fixture.workspace));
+    fixture.settle();
+    let current_origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    assert_eq!(current_origin.workspace, original_origin.workspace);
+    assert_ne!(current_origin.ticket, original_origin.ticket);
+    assert_eq!(fixture.trace.windows.borrow().len(), 1);
+    assert_eq!(fixture.saved().id, fixture.item);
+    fixture.trace.effects.borrow_mut().clear();
+    resume.0.send(()).unwrap();
+    let placement = wait_delivered
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(placement.workspace, fixture.workspace);
+    assert_eq!(placement.request.id, request.id);
+    assert_eq!(placement.request.origin, Some(original_origin));
+    fixture.driver.drive();
+    fixture.settle();
+    let store = Store::open_at(&fixture.temp.path().join(DB_NAME)).unwrap();
+    let rows = store.load_items(fixture.workspace).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(store.load_items(fixture.other).unwrap().is_empty());
+    let added = rows.iter().find(|row| row.id != fixture.item).unwrap();
+    assert!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .iter()
+            .any(|item| item.id == added.id)
+    );
+    assert_eq!(fixture.trace.windows.borrow().len(), 2);
+    assert_eq!(fixture.trace.effects.borrow().iter().filter(|effect| matches!(effect, Effect::CreateItemWindow { item, .. } if *item == added.id)).count(), 1);
+    assert!(fixture.driver.engine.borrow().item_rows.is_empty());
+    service
+        .replace_prepare_worker_for_test(None)
+        .unwrap()
+        .shutdown_and_join();
+}
+
+#[test]
+fn synchronous_dpi_during_crop_start_leaves_host_and_reducer_in_normal_display() {
+    let fixture = Fixture::new();
+    let view = ItemView {
+        crop: NormRect {
+            left: 0.25,
+            right: 0.75,
+            ..NormRect::default()
+        },
+        ..ItemView::default()
+    };
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: view.clone(),
+    });
+    let saved = fixture.saved();
+    let item = fixture.item;
+    let trace = fixture.trace.clone();
+    let suggested = Rect {
+        x: 1300.0,
+        y: 100.0,
+        width: 120.0,
+        height: 60.0,
+    };
+    fixture.trace.effects.borrow_mut().clear();
+    fixture.inject(Trigger::Window, move |driver| {
+        assert!(trace.preview_crops.borrow().contains_key(&item));
+        driver.window_event(Event::DpiChanged {
+            item,
+            suggested,
+            monitor: secondary(),
+        });
+    });
+    fixture.key(ItemKey::C, false);
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+    assert!(fixture.trace.preview_crops.borrow().is_empty());
+    assert_eq!(fixture.shown().view, view);
+    assert_eq!(
+        fixture.shown().window,
+        geometry::window_geometry(
+            saved.image_size,
+            &view,
+            Point {
+                x: 1330.0,
+                y: 100.0
+            },
+            1.5
+        )
+        .unwrap()
+    );
+    let effects = fixture.trace.effects.borrow();
+    assert!(matches!(effects[0], Effect::BeginCropPreview { .. }));
+    let end = effects
+        .iter()
+        .position(|effect| matches!(effect, Effect::EndCropPreview { .. }))
+        .unwrap();
+    assert!(!effects[end + 1..].iter().any(|effect| matches!(
+        effect,
+        Effect::BeginCropPreview { .. } | Effect::PreviewCrop { .. }
+    )));
+    drop(effects);
+    assert_eq!(
+        fixture.saved(),
+        saved,
+        "DPI cancellation must not save preview geometry"
+    );
+}
+
+#[test]
+fn crop_dpi_cancel_restores_original_aspect_and_scale_at_the_suggested_crop_position() {
+    for (rotation, expected) in [
+        (
+            Rotation90::Deg0,
+            Rect {
+                x: 1450.0,
+                y: 175.0,
+                width: 1200.0,
+                height: 900.0,
+            },
+        ),
+        (
+            Rotation90::Deg90,
+            Rect {
+                x: 1300.0,
+                y: 250.0,
+                width: 900.0,
+                height: 1200.0,
+            },
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let view = ItemView {
+            rotation,
+            crop: NormRect {
+                left: 0.25,
+                top: 0.25,
+                right: 0.75,
+                bottom: 1.0,
+            },
+            ..ItemView::default()
+        };
+        fixture.command(Command::SetView {
+            item: fixture.item,
+            view: view.clone(),
+        });
+        let normal = geometry::window_geometry(
+            fixture.shown().image_size,
+            &view,
+            Point { x: 100.0, y: 100.0 },
+            20.0,
+        )
+        .unwrap();
+        fixture.command(Command::CommitPlacement {
+            item: fixture.item,
+            window: normal,
+            monitor: primary(),
+        });
+        let saved = fixture.saved();
+        fixture.key(ItemKey::C, false);
+        let Gesture::Cropping { edit, .. } = fixture.gesture() else {
+            panic!("crop did not start")
+        };
+        assert!(
+            edit.session.editor.scale < edit.session.original.scale,
+            "exercise a temporarily fitted preview"
+        );
+        let frame = geometry::crop_frame(&edit.session, edit.crop).unwrap();
+        let corner = Point {
+            x: frame.x + frame.width,
+            y: frame.y + frame.height,
+        };
+        fixture.down(corner);
+        fixture.command(Command::PointerMove {
+            point: Point {
+                x: corner.x - 10.0,
+                ..corner
+            },
+        });
+        assert_ne!(
+            fixture.trace.preview_crops.borrow()[&fixture.item],
+            view.crop
+        );
+        let suggested = Rect {
+            x: 1300.0,
+            y: 100.0,
+            width: edit.session.editor.rect.width * 1.5,
+            height: edit.session.editor.rect.height * 1.5,
+        };
+        fixture.driver.dispatch_event(Event::DpiChanged {
+            item: fixture.item,
+            suggested,
+            monitor: secondary(),
+        });
+        let shown = fixture.shown();
+        assert_eq!(fixture.gesture(), Gesture::Idle);
+        assert!(fixture.trace.preview_crops.borrow().is_empty());
+        assert_eq!(shown.view, view, "cancel the uncommitted frame change");
+        assert_eq!(shown.window.rect, expected);
+        assert_close(shown.window.scale, 30.0);
+        assert_eq!(
+            shown.window,
+            geometry::window_geometry(
+                shown.image_size,
+                &view,
+                Point {
+                    x: expected.x,
+                    y: expected.y
+                },
+                30.0
+            )
+            .unwrap()
+        );
+        assert_eq!(shown.monitor, secondary());
+        assert_eq!(
+            fixture.saved(),
+            saved,
+            "DPI does not change stored view or placement"
+        );
+    }
 }
