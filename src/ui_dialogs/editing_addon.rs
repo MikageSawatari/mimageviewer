@@ -20,6 +20,10 @@
 
 use eframe::egui;
 
+#[cfg(test)]
+#[path = "../../tests/support/scroll_layout.rs"]
+mod scroll_layout;
+
 use crate::app::App;
 use crate::editing_addon_download::{InstallHandle, InstallProgress, start_install};
 
@@ -269,35 +273,24 @@ impl App {
         let mut decline = false;
         let mut retry_clicked = false;
 
-        let content = ctx.content_rect();
-        let default_pos = content.min + egui::vec2(80.0, 60.0);
-
-        egui::Window::new("編集用追加ファイルのダウンロード")
-            .drag_area(egui::WindowDrag::Anywhere)
-            .id(egui::Id::unique("editing_addon_dialog"))
-            .order(egui::Order::Foreground)
-            .default_pos(default_pos)
-            .default_width(560.0)
-            .resizable(false)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                match &state.phase {
-                    EditingAddonPhase::Confirm => {
-                        draw_confirm_phase(ui, &mut state, &mut decline);
-                    }
-                    EditingAddonPhase::Running => {
-                        draw_running_phase(ui, &state, &mut close_dialog);
-                    }
-                    EditingAddonPhase::Done => {
-                        draw_done_phase(ui, &state, &mut close_dialog);
-                    }
-                    EditingAddonPhase::Error(msg) => {
-                        let msg = msg.clone();
-                        draw_error_phase(ui, &msg, &mut close_dialog, &mut retry_clicked);
-                    }
+        editing_addon_window(ctx).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            match &state.phase {
+                EditingAddonPhase::Confirm => {
+                    draw_confirm_phase(ui, &mut state, &mut decline);
                 }
-            });
+                EditingAddonPhase::Running => {
+                    draw_running_phase(ui, &state, &mut close_dialog);
+                }
+                EditingAddonPhase::Done => {
+                    draw_done_phase(ui, &state, &mut close_dialog);
+                }
+                EditingAddonPhase::Error(msg) => {
+                    let msg = msg.clone();
+                    draw_error_phase(ui, &msg, &mut close_dialog, &mut retry_clicked);
+                }
+            }
+        });
 
         if retry_clicked {
             state.reset_to_confirm();
@@ -320,20 +313,57 @@ impl App {
     }
 }
 
-fn draw_confirm_phase(ui: &mut egui::Ui, state: &mut EditingAddonInstallState, decline: &mut bool) {
-    ui.label("追加の編集用フォント・AI モデルをダウンロードしますか？");
-    ui.add_space(2.0);
-    ui.indent("editing_addon_summary", |ui| {
-        ui.label("• オノマトペ / テキスト向けの日本語フォント");
-        ui.label("• 被写体分離 (人物などの切り抜き) 用 AI モデル");
-        ui.label(format!("• ダウンロードサイズ: 約 {APPROX_SIZE_MB} MB"));
-    });
-    ui.separator();
-    ui.label(
-        "追加ファイルが無くても基本的なテキスト編集はシステムフォントで利用できます。\
+fn editing_addon_window(ctx: &egui::Context) -> egui::Window<'static> {
+    let content = ctx.content_rect();
+    egui::Window::new("編集用追加ファイルのダウンロード")
+        .drag_area(egui::WindowDrag::Anywhere)
+        .id(egui::Id::unique("editing_addon_dialog"))
+        .order(egui::Order::Foreground)
+        .default_pos(content.min + egui::vec2(16.0, 16.0))
+        .default_width(560.0_f32.min((content.width() - 32.0).max(160.0)))
+        .max_height((content.height() - 64.0).max(120.0))
+        .resizable(false)
+        .collapsible(false)
+}
+
+fn draw_confirm_phase(
+    ui: &mut egui::Ui,
+    state: &mut EditingAddonInstallState,
+    decline: &mut bool,
+) -> egui::scroll_area::ScrollAreaOutput<()> {
+    let separator_height = 6.0;
+    let footer = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Button))
+        + 2.0 * ui.spacing().item_spacing.y
+        + separator_height;
+    let body_height = (ui.available_height() - footer).max(20.0);
+    ui.style_mut().spacing.scroll =
+        super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
+    let output = egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.label("追加の編集用フォント・AI モデルをダウンロードしますか？");
+            ui.add_space(2.0);
+            ui.indent("editing_addon_summary", |ui| {
+                ui.label("• オノマトペ / テキスト向けの日本語フォント");
+                ui.label("• 被写体分離 (人物などの切り抜き) 用 AI モデル");
+                ui.label(format!("• ダウンロードサイズ: 約 {APPROX_SIZE_MB} MB"));
+            });
+            crate::ai::model_footprint::draw_addon(
+                ui,
+                crate::ai::model_footprint::AddonKind::Editing,
+            );
+            ui.add(egui::Separator::default().spacing(separator_height));
+            ui.label(
+                "追加ファイルが無くても基本的なテキスト編集はシステムフォントで利用できます。\
          ダウンロードは中断・再開でき、後で環境設定からも導入できます。",
-    );
-    ui.separator();
+            );
+        });
+    ui.add(egui::Separator::default().spacing(separator_height));
     ui.horizontal(|ui| {
         if ui.button("ダウンロード").clicked() {
             state.start();
@@ -342,6 +372,7 @@ fn draw_confirm_phase(ui: &mut egui::Ui, state: &mut EditingAddonInstallState, d
             *decline = true;
         }
     });
+    output
 }
 
 fn draw_running_phase(ui: &mut egui::Ui, state: &EditingAddonInstallState, close: &mut bool) {
@@ -434,4 +465,79 @@ fn draw_error_phase(ui: &mut egui::Ui, message: &str, close: &mut bool, retry: &
             *close = true;
         }
     });
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+
+    #[test]
+    fn model_footprint_editing_addon_confirmation_reads_shared_table() {
+        assert_test_table_rendered(
+            FootprintKey::Model(crate::ai::ModelKind::InpaintMiGan),
+            |ui| {
+                let _ = draw_confirm_phase(ui, &mut EditingAddonInstallState::new(), &mut false);
+            },
+        );
+    }
+
+    #[test]
+    fn model_footprint_editing_confirmation_keeps_actions_visible_on_small_viewports() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .build_ui_state(
+                    |root, (state, declined, layout)| {
+                        editing_addon_window(root.ctx()).show(root.ctx(), |ui| {
+                            ui.spacing_mut().item_spacing.y = 10.0;
+                            *layout = Some(scroll_layout::ScrollLayout::from_output(
+                                &draw_confirm_phase(ui, state, declined),
+                            ));
+                        });
+                    },
+                    (
+                        EditingAddonInstallState::new(),
+                        false,
+                        None::<scroll_layout::ScrollLayout>,
+                    ),
+                );
+            harness.run();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for label in ["ダウンロード", "今はしない"] {
+                assert!(
+                    screen.contains_rect(harness.get_by_label(label).rect()),
+                    "{size:?}: {label}"
+                );
+            }
+            if size.y < 400.0 {
+                let before = harness.state().2.unwrap();
+                before.assert_height(scroll_layout::HeightExpectation::Scrolls, screen, 1.0);
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(before.inner.center()));
+                harness.input_mut().events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -3000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                harness.run_steps(30);
+                harness
+                    .state()
+                    .2
+                    .unwrap()
+                    .assert_scrolled_to_end(before, 1.0);
+            }
+            // Declining is pure UI; never activate the network/download path.
+            harness.get_by_label("今はしない").click();
+            harness.run();
+            assert!(harness.state().1);
+            assert!(harness.state().0.handle.is_none());
+        }
+    }
 }

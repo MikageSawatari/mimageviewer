@@ -1,3 +1,15 @@
+§1.951 段2は共通のモデル目安の行を追加するため、既存の
+`mangajanai_download_small_light` / `mangajanai_preferences_dark` /
+`depth_addon_confirm_dark` / `depth_addon_preferences_dark` /
+`vlm_setup_confirm_dark` / `vlm_setup_preferences_dark` / `asr_setup_confirm_dark` /
+`mangajanai_trt_preferences_dark` / `auto_tag_preferences_dark` / `auto_tag_preferences_light`
+の10枚が更新対象になる。後ろの3枚も、ClaudeCode の共有実行枠で差分が報告された。
+ORT の時間を RTX 4060 Ti の値へ差し替えたので、その値と機械名も含めて更新する。
+選択肢の名前は変えず tooltip だけなので、`mangajanai_panel_dark` は変更しない見込み。
+実装担当は PNG を生成・更新していない。共有 runner で生成・比較し、設計担当が折り返し・本文の到達性・操作行を目視する。
+実 UI renderer に数値表の差し替えを渡す handler-level 検査、小画面の tooltip 全体の矩形、
+編集用追加ファイルの固定操作と本文の wheel 到達は headless 回帰に追加した。この追補の実行・実機確認は未実施。
+
 §1.969 は環境設定の本体 renderer を使う headless 回帰
 `ui_dialogs::preferences::pages::ai_size_limit_preferences_tests::manga_size_limit_third_row_explanation_and_edit_preserve_other_limits`
 で明暗の3行の順序・注記の到達性・9候補の表示と編集を検査する。新しい PNG は追加せず、既存の AI size combo の候補と型の対応も共有する。

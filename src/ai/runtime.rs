@@ -31,7 +31,7 @@ use super::{AiBackend, AiError, ModelKind};
 use crate::previous_run_diagnostics::checkpoint::{ActivityLease, CheckpointPublisher};
 
 #[path = "directml.rs"]
-mod directml;
+pub mod directml;
 
 /// Developer-only measurement seams; absent from distribution builds.
 #[cfg(feature = "dev-tools")]

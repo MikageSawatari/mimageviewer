@@ -173,6 +173,74 @@ cargo build -p mimageviewer --release --features dev-tools --bin bench_ai
 .\target\release\bench_ai.exe --footprint --target realesrgan_x4plus --backend tensorrt-inproc --data-dir .\target\footprint-trt-data
 ```
 
+#### 4.3.2 段2: 製品の表示 (2026-12-03、実装引き渡し)
+
+初回の実装指示では RTX 4090 の値を機械名付きで表示した。その後、2026-12-03 17:39 の
+サブ PC の測定結果が届き、§4.1 に合わせて ORT モデルの処理時間を RTX 4060 Ti 16 GB の
+中央値へ差し替えた。GPU メモリはメイン PC の RTX 4090 の値を保持する。
+VLM・ASR の時間と機械名は RTX 4090 のまま。いずれも実装担当の実測ではない。
+
+処理時間の観測者は **サブ PC の Claude**。2026-12-03 17:39、`bench_ai --footprint f26132279`、
+DirectML。計測前に利用者のほかのアプリ (LM Studio など) が GPU を使っていた。
+引き渡しの報告は 1,205 MiB、保存済み `nvidia-smi-before.txt` / `nvidia-smi-before-csv.txt` は
+17:39:30 時点で 1,210 MiB を記録している。公開の注記はこの条件を「約 1.2 GB」とする。
+生の結果は `C:\home\mimageviewer-subpc\footprint951\results\subpc\` (読み取り専用)。
+実装担当は JSONL を読み、下の丸めた中央値と全12件の `directml_selected` / `valid=true` を確認した。
+
+| ORT モデル | RTX 4060 Ti の中央値 (ms) |
+| --- | ---: |
+| realesrgan_x4plus | 6817 |
+| realesrgan_anime6b | 3949 |
+| realesr_general_v3 | 1053 |
+| realcugan_4x | 1406 |
+| nmkd_siax_4x | 11127 |
+| denoise_realplksr | 6182 |
+| mangajanai_2x_1600p | 1910 |
+| mangajanai_4x_1600p | 7383 |
+| migan | 32 |
+| subject_matte | 374 |
+| depth_da3 | 107 |
+| tagger | 82 |
+
+被写体マスクはサブ PC でも専用 10,106 MiB だった。表のメモリはメイン PC の 10,196 MiB を
+維持し、原因調査は別に扱う。
+
+- DirectML: 選択結果へ専用・共有 bytes を追加。同じ選択 OnceLock を worker が初期化／再利用し、
+  選択済み LUID の実 D3D12 device で ARCHITECTURE1.UMA を照会して解放する。
+  UMA 失敗は種類不明のみ。表示口は get のみで、初期化・待機をしない。
+- 表示取得は `DisplayProbe<T>` の process-wide OnceLock + AtomicBool。DirectML・従来の
+  vendor 判定・ASR detect_gpu の3つは別 probe で、ASR inventory の待ちが TensorRT を妨げない。
+  閉じる／ページ移動で破棄せず、成功／失敗を固定して repaint。再試行・履歴・周期照会は追加しない。
+  起動口は `PreferencesState::gpu_display_starter` で差し替えられる。`cfg(test)` の既定は無処理で、
+  UI テストから D3D12・vendor 列挙・ASR inventory の子プロセスを起動しない。
+  起動口の UI 回帰は偽の起動器を注入し、probe の非同期回帰も既存の偽取得だけで検査する。
+- セッション作成成功時だけ最後の登録経路を一つの AtomicI64 に記録する。CPU 専用の要求、
+  作成失敗、既存セッションの再利用は更新しない。dev-tools の footprint hook は維持する。
+- `model_footprint.rs` の唯一の数値表は専用 MiB、任意の共有・内蔵の値、時間と単位、
+  機械名、条件を保持する。UI の GB 表記は指示の例に合わせ MiB / 1024 で丸める。
+  ORT メモリの出典は ClaudeCode / RTX 4090 / bench_ai --footprint f26132279 / 2026-12-03。
+  メモリは resident delta (= run max)、時間は上記のサブ PC の初回を除く中央値。
+  MangaJaNai の目安は 1600p の2倍／4倍を明示し、他の解像度の具体 ModelKind は未計測とする。
+- VLM は §18.1 C1/C1r の 4.34 GiB 全体ピーク・1.31〜1.39 秒、ASR は §18.3 の
+  専用 0.94〜1.30 GB 全体ピーク・実時間比 0.012〜0.034 を使う。ASR の Intel 内蔵 GPU
+  の共有 905 MB・実時間比 0.17〜0.20 も併記する。これらを ORT の増分値とは区別する。
+- §4.2 の全対象を共通表へ接続。モード一覧は既存の許可判定から生成する。
+  小画面で高画質の tooltip が長過ぎないよう、共通条件を一度だけ書く短い行へ変更。
+  egui 0.37 は wheel 後に tooltip を閉じるため ScrollArea は採用せず、画面幅に合わせる。
+  編集用追加ファイルの確認画面は本文をスクロールし、操作行を外側に保持する。
+- 回帰テスト: 選択／UMA／get／process probe の再表示・失敗・repaint／登録経路と実際の
+  ModelSessions 再利用、全 ModelKind・追加モデル・モードの表、各製品 renderer の数値差し替え、
+  モード／倍率の小画面 tooltip、編集画面の小画面操作と wheel 到達を追加した。
+
+実装担当は指示により cargo build/test/check/nextest・製品起動・検証バイナリ作成・コミットを行わない。
+Rust のコンパイル・テスト・PNG 生成／通常比較／目視、GPU 実機確認は共有 runner と設計担当へ引き継ぐ。
+PNG の更新対象は [snapshot 運用記録](ui-snapshot-policy.md) を参照。
+
+追補前の共有実行枠で ClaudeCode がコンパイルエラー2件を修正した (editing_addon の
+MouseWheel phase/source と pages の global_style_mut)。さらに、環境設定の全ページ幅テストから
+本物の表示取得が起動して GPU group の検査で panic することを報告したため、上記の起動口を分離した。
+この追補のコンパイル・テスト結果は未確認。
+
 ## 5. 状態を減らす検討 (CLAUDE.md「設計の簡素化」)
 
 - 目安は固定の表 1 つで持ち、その場で測らない (実行時の状態で表示が変わらない。計測の仕組みを製品に入れない)。
@@ -213,6 +281,7 @@ cargo build -p mimageviewer --release --features dev-tools --bin bench_ai
 - 内蔵 GPU での目安は、サブ PC2 で測れたものだけ。
 
 ## 9. 独立レビューの記録
+
 
 - **1 回目** (2026-12-03、gpt-6.1-sol / xhigh、read-only、基準 `c404709f2`): **REJECT**。P2 ×6・P3 ×1。
   - P2-1 DirectML の優先 GPU を「AI が使う GPU」と言えない → §3.1 で言葉を「DirectML の優先 GPU」にし、「実際に使った経路」の行と、ほかの AI の決め方の注記を足した。

@@ -1,7 +1,12 @@
 //! Main-process DirectML policy (§1.950). Adapter choice is process-wide;
 //! provider/session failures are request-local and never change that choice.
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicI64, Ordering},
+};
+
+use crate::ai::display_probe::DisplayProbe;
 
 use ort::environment::Environment;
 use ort::session::Session;
@@ -21,6 +26,8 @@ struct Adapter {
     luid: AdapterLuid,
     software: bool,
     d3d12: Result<(), String>,
+    dedicated_bytes: u64,
+    shared_bytes: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -28,6 +35,8 @@ struct SelectedAdapter {
     name: String,
     luid: AdapterLuid,
     device_id: i32,
+    dedicated_bytes: u64,
+    shared_bytes: u64,
 }
 
 /// The ORT DML device ID is the unfiltered EnumAdapters1 index, never a
@@ -55,10 +64,176 @@ fn select_adapter(
         name: candidate.name.clone(),
         luid: candidate.luid,
         device_id,
+        dedicated_bytes: candidate.dedicated_bytes,
+        shared_bytes: candidate.shared_bytes,
     })
 }
 
 static SELECTED_ADAPTER: OnceLock<Result<SelectedAdapter, String>> = OnceLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdapterKind {
+    Discrete,
+    Integrated,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdapterDisplay {
+    pub name: String,
+    pub device_id: i32,
+    pub dedicated_bytes: u64,
+    pub shared_bytes: u64,
+    pub kind: AdapterKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdapterDisplayState {
+    Checking,
+    Ready(AdapterDisplay),
+    Unavailable,
+}
+
+static ADAPTER_DISPLAY: DisplayProbe<AdapterDisplay> = DisplayProbe::new();
+
+/// Read-only: never enumerates, creates a device, initializes or waits.
+pub fn directml_adapter_display() -> AdapterDisplayState {
+    adapter_display_state(ADAPTER_DISPLAY.get())
+}
+
+fn adapter_display_state(value: Option<&Result<AdapterDisplay, String>>) -> AdapterDisplayState {
+    match value {
+        None => AdapterDisplayState::Checking,
+        Some(Ok(info)) => AdapterDisplayState::Ready(info.clone()),
+        Some(Err(_)) => AdapterDisplayState::Unavailable,
+    }
+}
+
+pub fn request_adapter_display(ctx: &egui::Context) {
+    ADAPTER_DISPLAY.request("directml-gpu-display", ctx, || {
+        let selected = cached_adapter(&SELECTED_ADAPTER, enumerate_and_select)
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(describe_selected_adapter(selected, query_uma))
+    });
+}
+
+fn describe_selected_adapter(
+    selected: &SelectedAdapter,
+    query: impl FnOnce(&SelectedAdapter) -> Result<bool, String>,
+) -> AdapterDisplay {
+    let kind = match query(selected) {
+        Ok(true) => AdapterKind::Integrated,
+        Ok(false) => AdapterKind::Discrete,
+        Err(reason) => {
+            crate::logger::log(format!("[AI] DirectML GPU UMA query failed: {reason}"));
+            AdapterKind::Unknown
+        }
+    };
+    crate::logger::log(format!(
+        "[AI] DirectML selected GPU display: name={}, LUID={:?}, device_id={}, dedicated_bytes={}, shared_bytes={}, kind={kind:?}",
+        selected.name,
+        selected.luid,
+        selected.device_id,
+        selected.dedicated_bytes,
+        selected.shared_bytes
+    ));
+    AdapterDisplay {
+        name: selected.name.clone(),
+        device_id: selected.device_id,
+        dedicated_bytes: selected.dedicated_bytes,
+        shared_bytes: selected.shared_bytes,
+        kind,
+    }
+}
+
+#[cfg(not(windows))]
+fn query_uma(_: &SelectedAdapter) -> Result<bool, String> {
+    Err("D3D12 is only available on Windows".into())
+}
+
+/// Only called on the display worker. This is independent of ORT registration.
+#[cfg(windows)]
+fn query_uma(selected: &SelectedAdapter) -> Result<bool, String> {
+    use windows::Win32::Foundation::LUID;
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_FEATURE_ARCHITECTURE1, D3D12_FEATURE_DATA_ARCHITECTURE1, D3D12CreateDevice,
+        ID3D12Device,
+    };
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
+    #[cfg(test)]
+    crate::test_gpu_group::assert_gpu_test_group();
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(|e| e.to_string())?;
+        let adapter: IDXGIAdapter1 = factory
+            .EnumAdapterByLuid(LUID {
+                LowPart: selected.luid.low,
+                HighPart: selected.luid.high,
+            })
+            .map_err(|e| e.to_string())?;
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)
+            .map_err(|e| e.to_string())?;
+        let device = device.ok_or_else(|| "D3D12CreateDevice returned no device".to_owned())?;
+        let mut architecture = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&mut architecture as *mut D3D12_FEATURE_DATA_ARCHITECTURE1).cast(),
+                std::mem::size_of_val(&architecture) as u32,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(architecture.UMA.as_bool())
+        // COM adapter/device references are released here, including on error.
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationRoute {
+    Selected(i32),
+    OrtDefault,
+    Cpu,
+    None,
+}
+
+// Negative sentinels cannot overlap DXGI's nonnegative adapter indices.
+static LAST_ROUTE: AtomicI64 = AtomicI64::new(-1);
+
+pub fn last_registration_route() -> RegistrationRoute {
+    read_route(&LAST_ROUTE)
+}
+
+fn read_route(route: &AtomicI64) -> RegistrationRoute {
+    match route.load(Ordering::Acquire) {
+        -1 => RegistrationRoute::None,
+        -2 => RegistrationRoute::OrtDefault,
+        -3 => RegistrationRoute::Cpu,
+        id => RegistrationRoute::Selected(id as i32),
+    }
+}
+
+fn record_registration(route: &AtomicI64, target: Target) {
+    route.store(
+        match target {
+            Target::Selected(id) => i64::from(id),
+            Target::Default => -2,
+            Target::Cpu => -3,
+        },
+        Ordering::Release,
+    );
+}
+
+fn record_created_session<S, E>(
+    result: &Result<S, E>,
+    use_directml: bool,
+    target: Target,
+    route: &AtomicI64,
+) {
+    if result.is_ok() && use_directml {
+        record_registration(route, target);
+    }
+}
 
 fn selected_device_id() -> Option<i32> {
     cached_adapter(&SELECTED_ADAPTER, enumerate_and_select)
@@ -75,8 +250,8 @@ fn cached_adapter(
             let selected = select();
             match &selected {
                 Ok(adapter) => crate::logger::log(format!(
-                    "[AI] DirectML selected GPU: name={}, LUID={:?}, device_id={}, preference=high_performance",
-                    adapter.name, adapter.luid, adapter.device_id
+                    "[AI] DirectML selected GPU: name={}, LUID={:?}, device_id={}, preference=high_performance, dedicated_bytes={}, shared_bytes={}, kind=pending",
+                    adapter.name, adapter.luid, adapter.device_id, adapter.dedicated_bytes, adapter.shared_bytes
                 )),
                 Err(reason) => crate::logger::log(format!(
                     "[AI] DirectML GPU selection unavailable, using ORT default: {reason}"
@@ -121,6 +296,8 @@ fn enumerate_and_select() -> Result<SelectedAdapter, String> {
                 },
                 software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
                 d3d12: Ok(()),
+                dedicated_bytes: desc.DedicatedVideoMemory as u64,
+                shared_bytes: desc.SharedSystemMemory as u64,
             })
         };
         let mut original_order = Vec::new();
@@ -313,14 +490,12 @@ pub(super) fn create_session(
     path: &Path,
     use_directml: bool,
 ) -> Result<Session, AiError> {
-    #[cfg(feature = "dev-tools")]
     let observed = std::cell::Cell::new(Target::Cpu);
     let result = create_with_fallback(
         use_directml,
         selected_device_id,
         |settings| configured_session_builder(environment, settings),
         |builder, target| {
-            #[cfg(feature = "dev-tools")]
             observed.set(target);
             register(builder, target)
         },
@@ -341,6 +516,7 @@ pub(super) fn create_session(
         },
         crate::logger::log,
     );
+    record_created_session(&result, use_directml, observed.get(), &LAST_ROUTE);
     #[cfg(feature = "dev-tools")]
     if result.is_ok() {
         use super::footprint_bench::{RegistrationRoute, record_route};
@@ -364,6 +540,8 @@ mod tests {
             luid: AdapterLuid { low: id, high: 7 },
             software: false,
             d3d12: Ok(()),
+            dedicated_bytes: 2048 * 1024 * 1024,
+            shared_bytes: 8192 * 1024 * 1024,
         }
     }
 
@@ -393,6 +571,8 @@ mod tests {
         .unwrap();
         assert_eq!(selected.device_id, 3);
         assert_eq!(selected.luid, discrete.luid);
+        assert_eq!(selected.dedicated_bytes, discrete.dedicated_bytes);
+        assert_eq!(selected.shared_bytes, discrete.shared_bytes);
     }
 
     #[test]
@@ -427,6 +607,104 @@ mod tests {
             }
             assert_eq!(calls.get(), 1);
         }
+    }
+
+    #[test]
+    fn display_getter_never_initializes_and_uma_is_information_only() {
+        let display = DisplayProbe::new();
+        assert_eq!(
+            adapter_display_state(display.get()),
+            AdapterDisplayState::Checking
+        );
+        assert!(display.get().is_none());
+        assert_eq!(
+            adapter_display_state(Some(&Err("DXGI unavailable".into()))),
+            AdapterDisplayState::Unavailable
+        );
+        for inference_first in [false, true] {
+            let selected_cache = OnceLock::new();
+            let selects = Cell::new(0);
+            let choose = || {
+                selects.set(selects.get() + 1);
+                select_adapter(&[adapter(1)], &[adapter(2), adapter(1)])
+            };
+            if inference_first {
+                let _ = cached_adapter(&selected_cache, choose);
+            }
+            let selected = cached_adapter(&selected_cache, choose).as_ref().unwrap();
+            let route = AtomicI64::new(-2);
+            for (uma, expected) in [
+                (Ok(true), AdapterKind::Integrated),
+                (Ok(false), AdapterKind::Discrete),
+                (Err("UMA unavailable".into()), AdapterKind::Unknown),
+            ] {
+                let info = describe_selected_adapter(selected, |actual| {
+                    assert_eq!(actual.device_id, 1);
+                    uma
+                });
+                assert_eq!(info.kind, expected);
+                assert_eq!(
+                    adapter_display_state(Some(&Ok(info.clone()))),
+                    AdapterDisplayState::Ready(info.clone())
+                );
+                assert_eq!(info.dedicated_bytes, 2048 * 1024 * 1024);
+                assert_eq!(info.shared_bytes, 8192 * 1024 * 1024);
+                assert_eq!(read_route(&route), RegistrationRoute::OrtDefault);
+            }
+            assert_eq!(
+                cached_adapter(&selected_cache, choose)
+                    .as_ref()
+                    .unwrap()
+                    .device_id,
+                selected.device_id
+            );
+            assert_eq!(
+                selects.get(),
+                1,
+                "display and inference must share the process choice"
+            );
+        }
+    }
+
+    #[test]
+    fn route_records_creation_only_and_cached_session_reuse_does_not_change_it() {
+        use super::super::model_sessions::ModelSessions;
+        use crate::ai::ModelKind;
+        let route = AtomicI64::new(-1);
+        assert_eq!(read_route(&route), RegistrationRoute::None);
+        let mut sessions = ModelSessions::new();
+        let a = ModelKind::UpscaleRealEsrGeneralV3;
+        let b = ModelKind::DenoiseRealplksr;
+        for (target, expected) in [
+            (Target::Selected(2), RegistrationRoute::Selected(2)),
+            (Target::Default, RegistrationRoute::OrtDefault),
+            (Target::Cpu, RegistrationRoute::Cpu),
+        ] {
+            let failures = match target {
+                Target::Selected(_) => vec![],
+                Target::Default => vec![Target::Selected(2)],
+                Target::Cpu => vec![Target::Selected(2), Target::Default],
+            };
+            let (result, _, _, _) = fallback_case(&failures, None, false, true, Some(2));
+            assert_eq!(result, Ok(target));
+            record_created_session(&result, true, target, &route);
+            assert_eq!(read_route(&route), expected);
+            if target == Target::Selected(2) {
+                sessions.insert(a, target);
+            }
+            sessions.insert(b, target);
+            sessions
+                .acquire_with(a, || -> Result<Target, &str> {
+                    panic!("cached session recreated")
+                })
+                .unwrap();
+            assert_eq!(sessions.get_mut(&a).copied(), Some(Target::Selected(2)));
+            assert_eq!(read_route(&route), expected);
+        }
+        let failed: Result<(), &str> = Err("model error");
+        record_created_session(&failed, true, Target::Default, &route);
+        record_created_session(&Ok::<_, &str>(()), false, Target::Cpu, &route);
+        assert_eq!(read_route(&route), RegistrationRoute::Cpu);
     }
 
     #[derive(Debug)]

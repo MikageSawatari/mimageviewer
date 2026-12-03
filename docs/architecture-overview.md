@@ -1,5 +1,16 @@
 # アーキテクチャ概観
 
+## AI の GPU・モデルの目安の表示 (§1.951 段2、検証待ち)
+
+`ai::runtime::directml` は既存の選択 OnceLock を表示とセッション作成で共有する。
+表示 worker だけが選択済み LUID から D3D12 device を実際に作り、UMA を問い合わせて解放する。
+専用・共有メモリは DXGI の選択結果に保持し、UMA 失敗は種類不明として選択・登録経路に影響させない。
+直近に成功した DirectML セッション作成の登録経路だけを AtomicI64 に保存し、キャッシュ再利用では更新しない。
+`ai::display_probe::DisplayProbe` は process lifetime の OnceLock と AtomicBool を所有し、UI は get のみ。
+`ai::backend_display` は既存の primary vendor 判定と ASR の選択を別々の表示 worker で取得する。
+`ai::model_footprint` の固定表を、補正パネル・環境設定・追加モデルの取得画面で共有する。
+表示の値は利用可否や実行経路の判定には使わない。設計・未確認事項は [計画](ai-model-info-951-plan.md) を参照。
+
 ## AI の要求経路 (§1.950、検証待ち)
 
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。

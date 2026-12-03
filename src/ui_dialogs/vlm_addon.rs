@@ -568,6 +568,7 @@ fn draw_dialog(
                             ui.label("画像は PC の外へ出ません。説明文や書き写した文字は正確とは限りません。");
                             ui.separator();
                             ui.label("取得するもの: Qwen3.5-4B のモデル (約 3.4 GB)");
+                            crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Vlm);
                             ui.label("取得元: mImageViewer の GitHub Releases");
                             ui.label("ライセンス: Apache License 2.0 (LICENSE と NOTICE を同時に取得)");
                             ui.label("取得中は約 7 GB の空き容量が必要です。中断しても次回は続きから取得できます。");
@@ -615,6 +616,7 @@ pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &VlmPreferencesView) -> 
     ui.add_space(8.0);
     ui.label(&view.status);
     ui.label(format!("モデルの大きさ: {}", view.size));
+    crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Vlm);
     ui.label("ライセンス: Apache License 2.0 (LICENSE と NOTICE を保存先に同梱)");
     ui.label(&view.gpu);
     if !view.activity.is_empty() {
@@ -1083,5 +1085,31 @@ mod tests {
                 .is_disabled()
         );
         harness.snapshot("vlm_setup_preferences_dark");
+    }
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+
+    #[test]
+    fn model_footprint_vlm_addon_confirmation_reads_shared_table() {
+        assert_test_table_rendered(FootprintKey::Vlm, |ui| {
+            let _ = draw_dialog(
+                ui.ctx(),
+                &Dialog::Confirm(vec![].into()),
+                false,
+                &InstallProgress::Idle,
+                AddonOperation::None,
+            );
+        });
+    }
+
+    #[test]
+    fn model_footprint_vlm_addon_preferences_reads_shared_table() {
+        assert_test_table_rendered(FootprintKey::Vlm, |ui| {
+            let _ = draw_preferences(ui, &VlmPreferencesView::default());
+        });
     }
 }

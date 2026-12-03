@@ -65,6 +65,20 @@ pub(super) fn draw_notification_duration_setting(
     );
 }
 
+fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
+    for &mode in AiFeatureMode::all() {
+        let response = ui.radio_value(
+            selected,
+            mode,
+            format!("{} - {}", mode.label(), mode.description()),
+        );
+        crate::ai::model_footprint::tooltip(
+            response,
+            crate::ai::model_footprint::mode_tooltip(mode),
+        );
+    }
+}
+
 pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if state.transfer_feedback.is_some() {
         super::transfer::render_transfer_feedback(ui, state.transfer_feedback.as_ref());
@@ -139,16 +153,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "general/ai-processing", |ui, state| {
         ui.label(egui::RichText::new("表示時の AI 処理 (アップスケール / ノイズ除去)").strong());
         ui.add_space(4.0);
-        for &mode in AiFeatureMode::all() {
-            let response = ui.radio_value(
-                &mut state.settings.ai_feature_mode,
-                mode,
-                format!("{} - {}", mode.label(), mode.description()),
-            );
-            if matches!(mode, AiFeatureMode::HighQuality) {
-                response.on_hover_text("GPU 負荷が高く、環境によっては表示が重くなります。");
-            }
-        }
+        draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode);
         ui.label(
             egui::RichText::new(
                 "画像を見るときの自動アップスケール / ノイズ除去だけを切り替えます。\n\
@@ -7888,6 +7893,56 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 
+/// Pure renderer: no GPU enumeration, device creation or worker inventory here.
+fn draw_ai_gpu_info(
+    ui: &mut egui::Ui,
+    adapter: crate::ai::runtime::directml::AdapterDisplayState,
+    route: crate::ai::runtime::directml::RegistrationRoute,
+    vendor: Option<&Result<Option<crate::gpu_info::GpuVendor>, String>>,
+    asr: Option<&Result<String, String>>,
+) {
+    use crate::ai::runtime::directml::{AdapterDisplayState, AdapterKind, RegistrationRoute};
+    let gpu = match adapter {
+        AdapterDisplayState::Checking => "確認中".into(),
+        AdapterDisplayState::Unavailable => "確認できませんでした".into(),
+        AdapterDisplayState::Ready(info) => format!(
+            "{} ({}、GPU メモリ 専用 {:.1} GB / 共有 {:.1} GB)",
+            info.name,
+            match info.kind {
+                AdapterKind::Discrete => "外付け",
+                AdapterKind::Integrated => "内蔵",
+                AdapterKind::Unknown => "種類は不明",
+            },
+            info.dedicated_bytes as f64 / 1_073_741_824.0,
+            info.shared_bytes as f64 / 1_073_741_824.0,
+        ),
+    };
+    ui.label(format!("DirectML の優先 GPU: {gpu}"));
+    let route = match route {
+        RegistrationRoute::None => "まだ作っていません",
+        RegistrationRoute::Selected(_) => "優先 GPU",
+        RegistrationRoute::OrtDefault => "ORT の既定",
+        RegistrationRoute::Cpu => "CPU",
+    };
+    ui.label(format!(
+        "直近に作った DirectML のセッションの登録経路: {route}"
+    ));
+    ui.label(egui::RichText::new("TensorRT は NVIDIA の既定の GPU を使います。AI 説明文は AI 説明文のページ、文字起こしはこの下に表示する GPU を使います。").weak());
+    ui.label(match vendor {
+        None => "TensorRT: 確認中",
+        Some(Ok(Some(crate::gpu_info::GpuVendor::Nvidia))) => "TensorRT: 使えます (NVIDIA の GPU)",
+        Some(Ok(Some(_))) => "TensorRT: NVIDIA の GPU が必要です",
+        Some(Ok(None) | Err(_)) => "TensorRT: GPU を確認できませんでした",
+    });
+    let asr = match asr {
+        None => "確認中",
+        Some(Ok(name)) => name,
+        Some(Err(_)) => "確認できませんでした",
+    };
+    ui.label(format!("文字起こし: {asr}"));
+    crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Asr);
+}
+
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。
 ///
 /// Phase 3 アーキテクチャ:
@@ -7919,15 +7974,17 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.separator();
     ui.add_space(8.0);
 
-    // 検出 GPU の表示
-    let vendor_label = match state.gpu_vendor {
-        Some(GpuVendor::Nvidia) => "NVIDIA (TensorRT 利用可能)",
-        Some(GpuVendor::Amd) => "AMD (DirectML のみ)",
-        Some(GpuVendor::Intel) => "Intel (DirectML のみ)",
-        Some(GpuVendor::Other(_)) => "その他 (DirectML のみ)",
-        None => "GPU 検出失敗 (DirectML のみ)",
-    };
-    ui.label(format!("検出 GPU: {vendor_label}"));
+    (state.gpu_display_starter)(ui.ctx());
+    if let Some(Ok(vendor)) = crate::ai::backend_display::vendor() {
+        state.gpu_vendor = *vendor;
+    }
+    draw_ai_gpu_info(
+        ui,
+        crate::ai::runtime::directml::directml_adapter_display(),
+        crate::ai::runtime::directml::last_registration_route(),
+        crate::ai::backend_display::vendor(),
+        crate::ai::backend_display::asr(),
+    );
     ui.add_space(8.0);
 
     // 起動時にフォールバックが起きた場合のバナー
@@ -8309,6 +8366,10 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                     "ディスク使用量: 約 {} MiB",
                     state.editing_addon_size_mib
                 ));
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
                 ui.label(format!(
                     "含まれるフォント: {} 書体",
                     state.editing_addon_font_count
@@ -8403,6 +8464,10 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                     "初めて編集機能へ入ったときにも確認ダイアログが出ますが、ここから\n\
                  先にダウンロードしておくこともできます (約 550 MB)。",
                 );
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
                 ui.add_space(10.0);
                 if ui
                     .button("ダウンロード")
@@ -8432,6 +8497,10 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                 ui.label(msg);
                 ui.add_space(10.0);
                 ui.label("再ダウンロードすると修復できます。");
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("再ダウンロード").clicked() {
@@ -13311,6 +13380,249 @@ fn open_in_explorer(path: &std::path::Path) {
     #[cfg(not(windows))]
     {
         let _ = path;
+    }
+}
+
+#[cfg(test)]
+mod ai_model_info_tests {
+    use super::*;
+    use crate::ai::runtime::directml::{
+        AdapterDisplay, AdapterDisplayState, AdapterKind, RegistrationRoute,
+    };
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn backend_page_uses_injected_starter_and_defaults_to_no_probe_in_ui_tests() {
+        thread_local! {
+            static STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn fake_start(_ctx: &egui::Context) {
+            STARTS.with(|starts| starts.set(starts.get() + 1));
+        }
+        let state = PreferencesState::for_commit(
+            &Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        assert!(std::ptr::fn_addr_eq(
+            state.gpu_display_starter,
+            super::super::start_ai_gpu_display as fn(&egui::Context)
+        ));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, 900.0))
+            .build_ui_state(|ui, state| page_ai_backend(ui, state), state);
+        // The actual page, including its startup boundary, uses the no-op
+        // default. No DirectML worker, vendor query or ASR child is started.
+        harness.run();
+        STARTS.with(|starts| starts.set(0));
+        harness.state_mut().gpu_display_starter = fake_start;
+        harness.run_steps(2);
+        assert!(STARTS.with(|starts| starts.get()) > 0);
+    }
+
+    #[test]
+    fn backend_gpu_information_shows_pending_failure_memory_kind_and_creation_route() {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            for (adapter, route, expected_gpu, expected_route) in [
+                (
+                    AdapterDisplayState::Checking,
+                    RegistrationRoute::None,
+                    "確認中".to_owned(),
+                    "まだ作っていません",
+                ),
+                (
+                    AdapterDisplayState::Unavailable,
+                    RegistrationRoute::OrtDefault,
+                    "確認できませんでした".to_owned(),
+                    "ORT の既定",
+                ),
+                (
+                    AdapterDisplayState::Ready(AdapterDisplay {
+                        name: "selected GPU".into(),
+                        device_id: 2,
+                        dedicated_bytes: 2 * 1024 * 1024 * 1024,
+                        shared_bytes: 8 * 1024 * 1024 * 1024,
+                        kind: AdapterKind::Integrated,
+                    }),
+                    RegistrationRoute::Selected(2),
+                    "selected GPU (内蔵、GPU メモリ 専用 2.0 GB / 共有 8.0 GB)".to_owned(),
+                    "優先 GPU",
+                ),
+                (
+                    AdapterDisplayState::Ready(AdapterDisplay {
+                        name: "unknown GPU".into(),
+                        device_id: 2,
+                        dedicated_bytes: 0,
+                        shared_bytes: 8 * 1024 * 1024 * 1024,
+                        kind: AdapterKind::Unknown,
+                    }),
+                    RegistrationRoute::Cpu,
+                    "unknown GPU (種類は不明、GPU メモリ 専用 0.0 GB / 共有 8.0 GB)".to_owned(),
+                    "CPU",
+                ),
+                (
+                    AdapterDisplayState::Ready(AdapterDisplay {
+                        name: "discrete GPU".into(),
+                        device_id: 1,
+                        dedicated_bytes: 24 * 1024 * 1024 * 1024,
+                        shared_bytes: 8 * 1024 * 1024 * 1024,
+                        kind: AdapterKind::Discrete,
+                    }),
+                    RegistrationRoute::Selected(1),
+                    "discrete GPU (外付け、GPU メモリ 専用 24.0 GB / 共有 8.0 GB)".to_owned(),
+                    "優先 GPU",
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(600.0, 950.0))
+                    .build_ui(move |ui| {
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        draw_ai_gpu_info(
+                            ui,
+                            adapter.clone(),
+                            route,
+                            Some(&Ok(Some(crate::gpu_info::GpuVendor::Nvidia))),
+                            Some(&Ok("ASR GPU".into())),
+                        );
+                    });
+                harness.run();
+                harness.get_by_label(&format!("DirectML の優先 GPU: {expected_gpu}"));
+                harness.get_by_label(&format!(
+                    "直近に作った DirectML のセッションの登録経路: {expected_route}"
+                ));
+                harness.get_by_label("TensorRT: 使えます (NVIDIA の GPU)");
+                harness.get_by_label("文字起こし: ASR GPU");
+            }
+        }
+        for (asr, expected) in [
+            (None, "確認中"),
+            (Some(Err("inventory failed".into())), "確認できませんでした"),
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(600.0, 950.0))
+                .build_ui(move |ui| {
+                    draw_ai_gpu_info(
+                        ui,
+                        AdapterDisplayState::Checking,
+                        RegistrationRoute::None,
+                        None,
+                        asr.as_ref(),
+                    );
+                });
+            harness.run();
+            harness.get_by_label(&format!("文字起こし: {expected}"));
+            harness.get_by_label("TensorRT: 確認中");
+        }
+    }
+
+    #[test]
+    fn installed_asr_estimate_is_visible_on_backend_page_without_setup() {
+        use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+        assert_test_table_rendered(FootprintKey::Asr, |ui| {
+            draw_ai_gpu_info(
+                ui,
+                AdapterDisplayState::Checking,
+                RegistrationRoute::None,
+                None,
+                Some(&Ok("installed ASR GPU".into())),
+            );
+        });
+    }
+
+    #[test]
+    fn editing_preferences_use_both_table_entries_when_installed_or_missing() {
+        use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+        for installed in [false, true] {
+            for kind in [
+                crate::ai::ModelKind::InpaintMiGan,
+                crate::ai::ModelKind::SubjectMatte,
+            ] {
+                let mut state = PreferencesState::for_commit(
+                    &Settings::default(),
+                    #[cfg(windows)]
+                    &[],
+                );
+                if installed {
+                    state.editing_addon_status = crate::editing_addon::AddonStatus::Valid {
+                        version: "fixture".into(),
+                    };
+                }
+                assert_test_table_rendered(FootprintKey::Model(kind), move |ui| {
+                    page_editing_addon(ui, &mut state);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn mode_radios_read_the_table_and_preserve_the_selected_mode() {
+        use crate::ai::model_footprint::{
+            FootprintKey, lookup, mode_models, mode_tooltip, with_test_footprint,
+        };
+        for mode in [AiFeatureMode::Light, AiFeatureMode::HighQuality] {
+            for model in mode_models(mode) {
+                let mut entry = lookup(model);
+                entry.machine_label = "table machine sentinel";
+                with_test_footprint(FootprintKey::Model(model), entry, || {
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(|ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                        })
+                        .with_size(egui::vec2(1093.0, 900.0))
+                        .build_ui_state(
+                            |ui, selected| draw_ai_feature_modes(ui, selected),
+                            AiFeatureMode::Disabled,
+                        );
+                    harness.run();
+                    let label = format!("{} - {}", mode.label(), mode.description());
+                    harness.get_by_label(&label).hover();
+                    harness.run();
+                    let tooltip = mode_tooltip(mode);
+                    assert!(tooltip.contains("table machine sentinel"));
+                    harness.get_by_label(&tooltip);
+                    assert_eq!(*harness.state(), AiFeatureMode::Disabled);
+                    harness.get_by_label(&label).click();
+                    harness.run();
+                    assert_eq!(*harness.state(), mode);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn mode_footprint_tooltips_fit_small_viewports() {
+        use crate::ai::model_footprint::mode_tooltip;
+        for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+            for mode in [AiFeatureMode::Light, AiFeatureMode::HighQuality] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(|ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                    })
+                    .with_size(size)
+                    .build_ui_state(
+                        |ui, selected| draw_ai_feature_modes(ui, selected),
+                        AiFeatureMode::Disabled,
+                    );
+                harness.run();
+                harness
+                    .get_by_label(&format!("{} - {}", mode.label(), mode.description()))
+                    .hover();
+                harness.run();
+                let rect = harness.get_by_label(&mode_tooltip(mode)).rect();
+                assert!(
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(rect),
+                    "{mode:?} {size:?}: {rect:?}"
+                );
+            }
+        }
     }
 }
 
