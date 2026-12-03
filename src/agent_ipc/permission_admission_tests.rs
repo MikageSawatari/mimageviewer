@@ -115,6 +115,7 @@ fn core_permission_matrix_keeps_gps_and_captions_as_content_permissions() {
     ] {
         for bits in 0..64 {
             let snapshot = PermissionSnapshot {
+                sidecars: false,
                 auto_tags: false,
                 current_view: bits & 16 != 0,
                 settings: bits & 32 != 0,

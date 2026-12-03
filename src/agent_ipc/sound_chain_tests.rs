@@ -264,6 +264,7 @@ fn sound_chain_permission_requires_settings_for_all_actions_and_preparation_is_w
         let args = parse_sound_chain_request(args).unwrap();
         for allowed in [false, true] {
             let snapshot = PermissionSnapshot {
+                sidecars: false,
                 auto_tags: false,
                 level: AgentLevel::ReadOnly,
                 settings: allowed,

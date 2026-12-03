@@ -1115,6 +1115,7 @@ impl SettingsDb {
                 level: settings.agent_level,
                 thumbnails: settings.agent_show_thumbnails,
                 gps: settings.agent_show_gps,
+                sidecars: settings.agent_show_sidecars,
                 ai_captions: settings.agent_show_ai_captions,
                 auto_tags: settings.agent_show_auto_tags,
                 transcripts: settings.agent_show_transcripts,
@@ -3443,6 +3444,7 @@ fn read_agent_permission(conn: &Connection) -> Result<PermissionSnapshot, Settin
         level: read_settings_kv_typed(conn, "agent_level", AgentLevel::default)?,
         thumbnails: read_settings_kv_typed(conn, "agent_show_thumbnails", || false)?,
         gps: read_settings_kv_typed(conn, "agent_show_gps", || false)?,
+        sidecars: read_settings_kv_typed(conn, "agent_show_sidecars", || false)?,
         ai_captions: read_settings_kv_typed(conn, "agent_show_ai_captions", || false)?,
         auto_tags: read_settings_kv_typed(conn, "agent_show_auto_tags", || false)?,
         transcripts: read_settings_kv_typed(conn, "agent_show_transcripts", || false)?,
@@ -4945,6 +4947,7 @@ mod tests {
                 level: AgentLevel::ReadAndOpen,
                 thumbnails: true,
                 gps: true,
+                sidecars: false,
                 ai_captions: true,
                 transcripts: true,
             }
@@ -4985,6 +4988,7 @@ mod tests {
                     level,
                     thumbnails,
                     gps,
+                    sidecars: false,
                     ai_captions,
                     transcripts,
                 }
@@ -5019,6 +5023,74 @@ mod tests {
         assert!(!missing.ai_captions);
         assert!(!missing.transcripts);
         assert!(!db.load_into_settings().unwrap().agent_show_transcripts);
+    }
+
+    #[test]
+    fn agent_sidecar_permission_defaults_off_roundtrips_and_advances_epoch() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!missing.agent_show_sidecars);
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let mut previous = db.load_agent_permission().unwrap();
+        assert!(!previous.0.sidecars);
+        for allowed in [true, false, true] {
+            settings.agent_show_sidecars = allowed;
+            db.save_full(&settings).unwrap();
+            let current = db.load_agent_permission().unwrap();
+            assert_eq!(current.0.sidecars, allowed);
+            assert_ne!(current.1, previous.1);
+            assert_eq!(
+                db.load_into_settings().unwrap().agent_show_sidecars,
+                allowed
+            );
+            db.save_full(&settings).unwrap();
+            assert_eq!(db.load_agent_permission().unwrap(), current);
+            previous = current;
+        }
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
+        assert!(db.load_agent_permission().unwrap().0.sidecars);
+        assert!(db.load_into_settings().unwrap().agent_show_sidecars);
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'agent_show_sidecars'",
+                [],
+            )
+            .unwrap();
+        assert!(!db.load_agent_permission().unwrap().0.sidecars);
+        assert!(!db.load_into_settings().unwrap().agent_show_sidecars);
+    }
+
+    #[test]
+    fn failed_sidecar_permission_commit_preserves_snapshot_and_epoch() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let admitted = db.load_agent_permission().unwrap();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER reject_agent_sidecars BEFORE INSERT ON settings_kv
+             WHEN NEW.key = 'agent_show_sidecars' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+            )
+            .unwrap();
+        settings.agent_show_sidecars = true;
+        assert!(db.save_full(&settings).is_err());
+        assert_eq!(db.load_agent_permission().unwrap(), admitted);
+        assert!(!db.load_into_settings().unwrap().agent_show_sidecars);
     }
 
     #[test]

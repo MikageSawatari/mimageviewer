@@ -4,6 +4,7 @@ fn base() -> StatusPayload {
     StatusPayload {
         app_version: "fixture".into(),
         permission: PermissionSnapshot {
+            sidecars: false,
             auto_tags: false,
             current_view: false,
             settings: false,

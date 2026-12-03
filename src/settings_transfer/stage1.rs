@@ -1517,6 +1517,7 @@ mod tests {
             "agent_level",
             "agent_show_thumbnails",
             "agent_show_gps",
+            "agent_show_sidecars",
             "agent_show_ai_captions",
             "agent_show_auto_tags",
             "agent_show_transcripts",

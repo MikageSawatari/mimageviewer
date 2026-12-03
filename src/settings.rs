@@ -6351,6 +6351,10 @@ pub struct Settings {
     #[serde(default)]
     pub agent_show_gps: bool,
 
+    /// AI アプリへ画像の横の JSON・TXT の中身を渡す許可。撮影位置等を含み得る。既定 OFF。
+    #[serde(default)]
+    pub agent_show_sidecars: bool,
+
     /// AI アプリへ AI 説明文を渡し、説明文での検索を許可する。既定 OFF。
     #[serde(default)]
     pub agent_show_ai_captions: bool,
@@ -8929,6 +8933,7 @@ impl Default for Settings {
             agent_level: AgentLevel::default(),
             agent_show_thumbnails: false,
             agent_show_gps: false,
+            agent_show_sidecars: false,
             agent_show_ai_captions: false,
             agent_show_auto_tags: false,
             auto_tag_threshold_general: default_auto_tag_threshold(),

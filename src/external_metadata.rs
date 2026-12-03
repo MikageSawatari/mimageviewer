@@ -190,6 +190,91 @@ pub enum SidecarDisplay {
     Text(String),
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct AgentSidecar {
+    /// Basename only; never expose the neighboring absolute path.
+    pub file: String,
+    pub content: SidecarDisplay,
+}
+
+/// Called only after the caller has authorized sidecar access. Keep the UI's
+/// candidate priority, but preserve errors and bound reads even if the file grows.
+pub(crate) fn read_for_agent(
+    image_path: &Path,
+    interrupted: &impl Fn() -> bool,
+) -> std::io::Result<Option<AgentSidecar>> {
+    use std::io;
+    for path in candidate_paths(image_path) {
+        if interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let metadata = match sidecar_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        if metadata.len() > MAX_SIDECAR_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sidecar exceeds 2 MiB",
+            ));
+        }
+        let opened = std::fs::File::open(&path)?;
+        let raw = read_agent_bytes(opened, interrupted)?;
+        let bytes = strip_utf8_bom(&raw);
+        let content = if is_json_ext(&path) {
+            SidecarDisplay::Json(
+                serde_json::from_slice(bytes)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+            )
+        } else {
+            SidecarDisplay::Text(String::from_utf8_lossy(bytes).into_owned())
+        };
+        if interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        return Ok(Some(AgentSidecar {
+            file: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            content,
+        }));
+    }
+    Ok(None)
+}
+
+fn read_agent_bytes(
+    reader: impl std::io::Read,
+    interrupted: &impl Fn() -> bool,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::{self, Read};
+    let mut limited = reader.take(MAX_SIDECAR_BYTES + 1);
+    let mut raw = Vec::new();
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        if interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let count = limited.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buffer[..count]);
+        if raw.len() as u64 > MAX_SIDECAR_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sidecar exceeds 2 MiB",
+            ));
+        }
+    }
+    Ok(raw)
+}
+
 /// 画像に対応するサイドカーを右パネル表示用に読む。JSON はパースして構造を保持、
 /// TXT はテキスト。サイズ超過・パース失敗・不正は `None`。
 pub fn read_for_display(image_path: &Path) -> Option<SidecarDisplay> {
@@ -702,5 +787,68 @@ mod tests {
         write(tmp.path(), "tc6b.jpg.txt", &bytes);
         let text = read_search_text(&img).unwrap();
         assert!(text.contains("風景"), "valid prefix lost: {text}");
+    }
+}
+
+#[cfg(test)]
+mod agent_read_tests {
+    use super::*;
+
+    #[test]
+    fn agent_sidecar_priority_and_invalid_json_are_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("photo.jpg");
+        std::fs::write(temp.path().join("photo.txt"), "stem").unwrap();
+        std::fs::write(temp.path().join("photo.jpg.txt"), "full").unwrap();
+        let read = read_for_agent(&image, &|| false).unwrap().unwrap();
+        assert_eq!(read.file, "photo.jpg.txt");
+        assert!(matches!(read.content, SidecarDisplay::Text(text) if text == "full"));
+        std::fs::write(temp.path().join("photo.jpg.json"), "{").unwrap();
+        assert_eq!(
+            read_for_agent(&image, &|| false).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        std::fs::write(
+            temp.path().join("photo.jpg.json"),
+            br#"{"a":[true,42,"value"]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            read_for_agent(&image, &|| false).unwrap().unwrap().content,
+            SidecarDisplay::Json(_)
+        ));
+    }
+
+    #[test]
+    fn agent_sidecar_metadata_and_stream_limit_both_reject_oversize() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("photo.jpg");
+        let file = std::fs::File::create(temp.path().join("photo.jpg.txt")).unwrap();
+        file.set_len(MAX_SIDECAR_BYTES + 1).unwrap();
+        assert_eq!(
+            read_for_agent(&image, &|| false).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        // Metadata may have been smaller when opened; the stream independently
+        // stops after exactly limit+1 bytes, even for an unending reader.
+        struct Growing(std::cell::Cell<u64>);
+        impl std::io::Read for &Growing {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                out.fill(b'x');
+                self.0.set(self.0.get() + out.len() as u64);
+                Ok(out.len())
+            }
+        }
+        let growing = Growing(std::cell::Cell::new(0));
+        assert!(read_agent_bytes(&growing, &|| false).is_err());
+        assert_eq!(growing.0.get(), MAX_SIDECAR_BYTES + 1);
+    }
+
+    #[test]
+    fn agent_cancel_before_detection_does_not_probe() {
+        let (result, probes) =
+            count_sidecar_probes(|| read_for_agent(Path::new("unused.jpg"), &|| true));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(probes, 0);
     }
 }

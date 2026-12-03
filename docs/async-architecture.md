@@ -1,5 +1,21 @@
 # 非同期・並列アーキテクチャ
 
+## AI 連携のメタ情報の読み取り (§1.957、実装済み・検証待ち)
+
+`get_item_info` と `list_folder(media: true)` は既存 agent 読み取り worker を使う。
+`MediaRequest` が要求開始時の cache dir / admission と単一 `CatalogState` を所有し、接続は同時最大 1 つ。
+FFmpeg open の前に `GlobalIoSemaphore` の Normal を取る。permit 待ちを含む 1 件の予算は、両方とも
+共通の `media::item_read_budget` で 10 秒と要求残り時間 − 1 秒の短い方にする (減算は 0 で飽和)。
+`work::now` と semaphore の deadline callback で同じ期限を使う。
+取消を permit 待ち・FFmpeg interrupt・XMP の候補/チャンク・ファイルの前後へ通し、worker 終端まで既存の同時実行枠を保持する。
+一覧の基本順序確定後に完成行ごとに prefix と進む cursor を publish し、外側の 20 秒の応答期限で最後の prefix を返す。
+完成行があり残り 1 秒になった場合は、新しい読み取りを始めず完成済み prefix を直ちに返す。
+1 行目の前に残り時間が 1 秒以下ならメディアを開かず unavailable で進む。
+保存の前と保存後の source stamp を照合し、変更時は media・動画 post・同じ probe の寸法の採否をまとめて決める。
+キャッシュ削除で admission が退役した後は保存せず応答を継続する。UI へ I/O・FFmpeg・DB open・終了待ちを持ち込まない。
+横のファイルの独立許可も既存 permission snapshot / epoch の受理時・送信直前の再照合に参加する。
+上限・まれな失敗と未実施の検証は [MCP 設計 §44](mcp-integration-plan.md) を参照。
+
 ## 入れ物の評価の取得 (§1.945 第2段、検証待ち)
 
 `ContainerRatingState` が表示 context のキー・確定値・読み取り receiver を一つで所有する。

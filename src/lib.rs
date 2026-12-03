@@ -324,6 +324,7 @@ pub(crate) mod local_adjust_parameter_edit;
 pub(crate) mod local_adjust_write_worker;
 pub(crate) mod log_writer;
 pub mod logger;
+pub(crate) mod media_tags;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_diagnostics_export_snapshot_fixture;
 pub mod depth_export;

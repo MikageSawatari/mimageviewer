@@ -39,6 +39,31 @@ pub struct FolderItem {
     pub modified: Option<i64>,
     pub rating: Option<u8>,
     pub tags: Option<Vec<String>>,
+    /// Absent unless list_folder explicitly requests media enrichment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<FolderMediaField>,
+}
+
+/// Compact list projection excludes descriptions, chapters, codec and GPS.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FolderMediaInfo {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub date: Option<String>,
+    pub genre: Option<String>,
+    pub original_url: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub truncated_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", content = "value", rename_all = "snake_case")]
+pub enum FolderMediaField {
+    Present(FolderMediaInfo),
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -228,6 +253,7 @@ mod tests {
         };
         for command in [
             Command::ListFolder {
+                media: false,
                 recursive: false,
                 max_depth: None,
                 name_contains: None,
@@ -322,6 +348,7 @@ mod tests {
         let page = FolderPage {
             items: vec![
                 FolderItem {
+                    media: None,
                     rating: Some(0),
                     tags: None,
                     path: "C:/book.pdf".into(),

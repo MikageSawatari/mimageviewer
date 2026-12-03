@@ -135,6 +135,88 @@ pub struct TextValue {
     pub truncated: bool,
 }
 
+/// Allowlisted embedded video/audio metadata; never a raw container dictionary.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MediaTagsInfo {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub genre: Option<String>,
+    pub date: Option<String>,
+    /// Container creation time, which need not be the camera's capture time.
+    pub creation_time: Option<String>,
+    pub original_url: Option<String>,
+    pub description: Option<TextValue>,
+    pub chapters: Vec<String>,
+    pub chapter_count: u64,
+    pub duration_secs: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub codec: Option<String>,
+    /// Projection includes this only with independent GPS permission.
+    pub gps: Option<GpsInfo>,
+    pub truncated_fields: Vec<String>,
+}
+
+/// Known XMP post columns only. URLs have passed the HTTP(S) normalizer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PostInfo {
+    pub post_url: Option<String>,
+    pub author_name: Option<String>,
+    pub author_handle: Option<String>,
+    pub author_url: Option<String>,
+    pub posted_at: Option<String>,
+    pub saved_from: Option<String>,
+    pub discovered_at: Option<String>,
+    pub thread_part: Option<u32>,
+    pub media_index: Option<u32>,
+    pub media_count: Option<u32>,
+    pub text: Option<TextValue>,
+    pub quoted_by_url: Option<String>,
+    pub quoted_by_handle: Option<String>,
+    pub truncated_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", content = "value", rename_all = "snake_case")]
+pub enum PostField {
+    Present(PostInfo),
+    None,
+    #[default]
+    NotApplicable,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SidecarEntry {
+    pub key: String,
+    pub value: TextValue,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SidecarInfo {
+    /// File name only; sidecar lives beside the source image.
+    pub file: String,
+    pub text: Option<TextValue>,
+    pub entries: Vec<SidecarEntry>,
+    pub entries_truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", content = "value", rename_all = "snake_case")]
+pub enum SidecarField {
+    Present(SidecarInfo),
+    None,
+    NotApplicable,
+    Unavailable,
+    #[default]
+    NotPermitted,
+}
+
+fn media_not_applicable() -> InfoField<MediaTagsInfo> {
+    InfoField::NotApplicable
+}
+
 /// General generation fields only. Raw JSON and generator-specific formats are
 /// intentionally absent; explanatory values explicitly expose truncation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -235,6 +317,12 @@ pub struct ItemInfo {
     pub container_tags: Vec<String>,
     pub exif: InfoField<ExifInfo>,
     pub generation: InfoField<GenerationInfo>,
+    #[serde(default = "media_not_applicable")]
+    pub media: InfoField<MediaTagsInfo>,
+    #[serde(default)]
+    pub post: PostField,
+    #[serde(default)]
+    pub sidecar: SidecarField,
     pub ai_caption: CaptionField,
     #[serde(default)]
     pub auto_tags: AutoTagsField,

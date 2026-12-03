@@ -315,6 +315,7 @@ mod immediate_agent_permission_tests {
             app.settings.agent_level = crate::settings::AgentLevel::Organize;
             app.settings.agent_show_thumbnails = true;
             app.settings.agent_show_gps = true;
+            app.settings.agent_show_sidecars = true;
             app.settings.agent_show_ai_captions = true;
             app.settings.agent_show_transcripts = true;
             app.settings.agent_show_current_view = true;
@@ -338,6 +339,7 @@ mod immediate_agent_permission_tests {
                 crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
             assert_eq!(saved.level, crate::settings::AgentLevel::Organize);
             assert!(saved.thumbnails && saved.gps && saved.ai_captions && saved.transcripts);
+            assert!(app.settings.agent_show_sidecars && saved.sidecars);
             assert!(saved.current_view && saved.settings);
         }
     }
@@ -348,6 +350,7 @@ mod immediate_agent_permission_tests {
         app.settings.agent_level = crate::settings::AgentLevel::ReadOnly;
         app.settings.agent_show_current_view = true;
         app.settings.agent_show_auto_tags = true;
+        app.settings.agent_show_sidecars = true;
         app.settings.agent_allow_settings = true;
         assert!(app.settings.save_checked());
         app.open_preferences_page(PreferencesPage::General);
@@ -361,6 +364,7 @@ mod immediate_agent_permission_tests {
         );
         app.settings.agent_show_current_view = false;
         app.settings.agent_show_auto_tags = false;
+        app.settings.agent_show_sidecars = false;
         app.settings.agent_allow_settings = false;
         assert!(app.settings.save_checked());
         app.apply_preferences_dialog(&egui::Context::default());
@@ -368,6 +372,7 @@ mod immediate_agent_permission_tests {
         let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
         assert!(!loaded.agent_show_current_view && !loaded.agent_allow_settings);
         assert!(!app.settings.agent_show_auto_tags && !loaded.agent_show_auto_tags);
+        assert!(!app.settings.agent_show_sidecars && !loaded.agent_show_sidecars);
     }
 }
 
@@ -2771,6 +2776,7 @@ pub(crate) fn prepare_preferences_settings_for_commit(
     edited.agent_level = live.agent_level;
     edited.agent_show_thumbnails = live.agent_show_thumbnails;
     edited.agent_show_gps = live.agent_show_gps;
+    edited.agent_show_sidecars = live.agent_show_sidecars;
     edited.agent_show_ai_captions = live.agent_show_ai_captions;
     edited.agent_show_auto_tags = live.agent_show_auto_tags;
     edited.agent_show_transcripts = live.agent_show_transcripts;

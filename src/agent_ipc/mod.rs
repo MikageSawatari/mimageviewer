@@ -15,6 +15,7 @@ mod folder;
 mod input_path;
 mod item_info;
 mod library;
+mod media;
 mod metadata_response;
 #[cfg(test)]
 mod metadata_response_tests;
@@ -966,6 +967,7 @@ impl Handlers {
                 name_contains,
                 extensions,
                 tagged,
+                media,
                 limit,
                 cursor,
             } => self.list_folder_with_options(
@@ -975,6 +977,7 @@ impl Handlers {
                 max_stars,
                 kinds,
                 folder::FolderOptions {
+                    media,
                     recursive,
                     max_depth,
                     name_contains,
@@ -1003,6 +1006,7 @@ impl Handlers {
                 max_stars,
                 kinds,
                 folder::FolderOptions {
+                    media: false,
                     recursive,
                     max_depth,
                     name_contains,
@@ -1228,6 +1232,19 @@ impl Handlers {
         cursor: Option<String>,
         ctx: &ReadContext,
     ) -> Result<InfoPage, AgentError> {
+        self.item_info_with_media_reader(items, limit, cursor, ctx, media::MediaRequest::new)
+    }
+
+    /// Keep validation, item enrichment and page publication on the same path
+    /// when tests supply a media reader with a controlled probe and I/O permit.
+    fn item_info_with_media_reader<'a>(
+        &self,
+        items: Vec<ItemRef>,
+        limit: Option<u32>,
+        cursor: Option<String>,
+        ctx: &'a ReadContext,
+        media_reader: impl FnOnce(&'a ReadContext) -> Result<media::MediaRequest<'a>, AgentError>,
+    ) -> Result<InfoPage, AgentError> {
         if items.is_empty() || items.len() > MAX_INFO_LIMIT as usize {
             return Err(error(
                 ErrorCode::BadRequest,
@@ -1252,15 +1269,25 @@ impl Handlers {
         let limit = limit_value(limit)?;
         let mut rows = Vec::new();
         let auto_context = self.readers.auto_tag_context();
+        let mut media = (ctx.adapter_protocol_version >= 10)
+            .then(|| media_reader(ctx))
+            .transpose()?;
         for item in items.iter().skip(offset).take(limit) {
             ctx.checkpoint()?;
-            rows.push(item_info::read_with_auto_tag_context(
+            if !rows.is_empty() && media::item_read_budget(ctx.remaining()).is_zero() {
+                // Leave the reserve to the completed prefix and its cursor,
+                // just as list_folder does after completing its first row.
+                break;
+            }
+            rows.push(item_info::read_with_media_context(
                 item,
                 ctx.granted.0,
                 &ctx.cancel,
                 auto_context.as_deref(),
+                media.as_mut(),
+                ctx.adapter_protocol_version,
             )?);
-            let (page_rows, cursor, truncated) = bounded_rows(
+            let (page_rows, cursor, truncated) = bounded_rows_for_adapter(
                 rows.clone(),
                 offset,
                 true,
@@ -1268,6 +1295,7 @@ impl Handlers {
                 args.clone(),
                 "items",
                 ctx.granted.1,
+                ctx.adapter_protocol_version,
             )?;
             let count = page_rows.len();
             ctx.publish(Payload::Info(InfoPage {
@@ -1284,7 +1312,7 @@ impl Handlers {
         }
         ctx.checkpoint()?;
         let more = offset + rows.len() < items.len();
-        let (items, cursor, truncated) = bounded_rows(
+        let (items, cursor, truncated) = bounded_rows_for_adapter(
             rows,
             offset,
             more,
@@ -1292,6 +1320,7 @@ impl Handlers {
             args,
             "items",
             ctx.granted.1,
+            ctx.adapter_protocol_version,
         )?;
         Ok(InfoPage {
             items,
@@ -1587,17 +1616,50 @@ fn page(
 fn bounded_rows<T: Serialize>(
     rows: Vec<T>,
     offset: usize,
-    mut truncated: bool,
+    truncated: bool,
     tool: &str,
     args: serde_json::Value,
     field: &str,
     permission_epoch: u64,
 ) -> Result<(Vec<PageRow<T>>, Option<String>, bool), AgentError> {
+    bounded_rows_for_adapter(
+        rows,
+        offset,
+        truncated,
+        tool,
+        args,
+        field,
+        permission_epoch,
+        AGENT_PROTOCOL_VERSION,
+    )
+}
+
+fn bounded_rows_for_adapter<T: Serialize>(
+    rows: Vec<T>,
+    offset: usize,
+    mut truncated: bool,
+    tool: &str,
+    args: serde_json::Value,
+    field: &str,
+    permission_epoch: u64,
+    adapter_protocol_version: u32,
+) -> Result<(Vec<PageRow<T>>, Option<String>, bool), AgentError> {
     let mut rows = rows
         .into_iter()
         .map(|row| {
-            if mcp_content_chars(&row).map_err(|_| internal())? > MAX_ITEM_CHARS {
-                PageRow::too_long(&row).map_err(|_| internal())
+            if item_info::content_chars_for_adapter(&row, adapter_protocol_version)
+                .map_err(|_| internal())?
+                > MAX_ITEM_CHARS
+            {
+                if adapter_protocol_version < 10 {
+                    PageRow::too_long(
+                        &item_info::value_for_adapter(&row, adapter_protocol_version)
+                            .map_err(|_| internal())?,
+                    )
+                    .map_err(|_| internal())
+                } else {
+                    PageRow::too_long(&row).map_err(|_| internal())
+                }
             } else {
                 Ok(PageRow::Value(row))
             }
@@ -1606,8 +1668,9 @@ fn bounded_rows<T: Serialize>(
     loop {
         let cursor = (truncated && !rows.is_empty())
             .then(|| encode_cursor(tool, args.clone(), offset + rows.len(), permission_epoch));
-        if mcp_content_chars(
+        if item_info::content_chars_for_adapter(
             &serde_json::json!({ (field): &rows, "cursor": &cursor, "truncated": truncated }),
+            adapter_protocol_version,
         )
         .map_err(|_| internal())?
             <= MAX_PAGE_CHARS

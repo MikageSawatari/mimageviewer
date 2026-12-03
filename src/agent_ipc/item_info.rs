@@ -1,4 +1,4 @@
-//! Column-specific, read-only metadata projection. No UI hydration or sidecars.
+//! Column-specific, read-only metadata projection. No UI hydration.
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +57,24 @@ pub(super) fn read_with_auto_tag_context(
     cancel: &AtomicBool,
     auto_context: Option<&crate::auto_tags::AutoTagReadContext>,
 ) -> Result<ItemInfo, AgentError> {
+    read_with_media_context(
+        input,
+        permission,
+        cancel,
+        auto_context,
+        None,
+        AGENT_PROTOCOL_VERSION,
+    )
+}
+
+pub(super) fn read_with_media_context(
+    input: &ItemRef,
+    permission: PermissionSnapshot,
+    cancel: &AtomicBool,
+    auto_context: Option<&crate::auto_tags::AutoTagReadContext>,
+    media: Option<&mut super::media::MediaRequest<'_>>,
+    adapter_protocol_version: u32,
+) -> Result<ItemInfo, AgentError> {
     check_cancel(cancel)?;
     let path = super::input_path::validate(&input.path)?;
     let metadata = std::fs::metadata(path).ok();
@@ -99,6 +117,9 @@ pub(super) fn read_with_auto_tag_context(
         container_tags: Vec::new(),
         exif: InfoField::NotApplicable,
         generation: InfoField::NotApplicable,
+        media: InfoField::NotApplicable,
+        post: PostField::NotApplicable,
+        sidecar: SidecarField::NotApplicable,
         ai_caption: if permission.ai_captions {
             CaptionField::None
         } else {
@@ -241,10 +262,14 @@ pub(super) fn read_with_auto_tag_context(
                                         &bytes,
                                     ),
                                 );
+                                if adapter_protocol_version >= 10 {
+                                    output.post = super::media::bytes_post(&bytes, cancel);
+                                }
                             } else {
                                 output.dimensions = InfoField::TooLarge;
                                 output.exif = InfoField::TooLarge;
                                 output.generation = InfoField::TooLarge;
+                                output.post = PostField::Unavailable;
                             }
                             zip.name
                         }
@@ -257,6 +282,7 @@ pub(super) fn read_with_auto_tag_context(
                             output.dimensions = InfoField::Unavailable;
                             output.exif = InfoField::Unavailable;
                             output.generation = InfoField::Unavailable;
+                            output.post = PostField::Unavailable;
                             member
                         }
                     };
@@ -278,6 +304,28 @@ pub(super) fn read_with_auto_tag_context(
             check_cancel(cancel)?;
             output.generation =
                 project_generation(crate::png_metadata::extract_metadata_for_agent(path));
+            if adapter_protocol_version >= 10 {
+                output.post = super::media::image_post(path, cancel);
+                check_cancel(cancel)?;
+                output.sidecar = super::media::sidecar(path, permission.sidecars, cancel);
+            }
+        } else if adapter_protocol_version >= 10
+            && matches!(kind, ItemKind::Video | ItemKind::Audio)
+        {
+            if let Some(media) = media {
+                let value = media.read(path, kind == ItemKind::Audio, media.item_budget());
+                output.media = value.media;
+                output.post = value.post;
+                output.dimensions = value.dimensions;
+            } else {
+                output.media = InfoField::Unavailable;
+                output.dimensions = if kind == ItemKind::Video {
+                    InfoField::Unavailable
+                } else {
+                    InfoField::NotApplicable
+                };
+                output.post = PostField::Unavailable;
+            }
         }
         GridItem::Image(path.to_owned())
     };
@@ -287,7 +335,7 @@ pub(super) fn read_with_auto_tag_context(
     enrich_caption(&mut output, path, metadata.as_ref(), permission.ai_captions)?;
     enrich_auto_tags(&mut output, path, permission.auto_tags, auto_context)?;
     enrich_transcript(&mut output, path, metadata.as_ref(), permission.transcripts)?;
-    trim_descriptions(&mut output)?;
+    trim_descriptions_for_adapter(&mut output, adapter_protocol_version)?;
     check_cancel(cancel)?;
     Ok(output)
 }
@@ -1074,10 +1122,61 @@ fn project_generation(
     InfoField::Present(output)
 }
 
+#[cfg(test)]
 fn trim_descriptions(output: &mut ItemInfo) -> Result<(), AgentError> {
+    trim_descriptions_for_adapter(output, AGENT_PROTOCOL_VERSION)
+}
+
+/// The adapter discards unknown columns before constructing its MCP response.
+/// Cost exactly that projection, so additive columns cannot consume a shipped
+/// adapter's existing row/page budget or shorten its generation descriptions.
+pub(super) fn content_chars_for_adapter<T: serde::Serialize>(
+    value: &T,
+    version: u32,
+) -> Result<usize, serde_json::Error> {
+    if version >= 10 {
+        return mcp_content_chars(value);
+    }
+    mcp_content_chars(&value_for_adapter(value, version)?)
+}
+
+pub(super) fn value_for_adapter<T: serde::Serialize>(
+    value: &T,
+    version: u32,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let mut value = serde_json::to_value(value)?;
+    if version >= 10 {
+        return Ok(value);
+    }
+    fn remove_new_columns(row: &mut serde_json::Value) {
+        if let Some(row) = row
+            .as_object_mut()
+            .filter(|row| row.contains_key("item") && row.contains_key("generation"))
+        {
+            for key in ["media", "post", "sidecar"] {
+                row.remove(key);
+            }
+        }
+    }
+    if let Some(items) = value
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for item in items {
+            remove_new_columns(item);
+        }
+    } else {
+        remove_new_columns(&mut value);
+    }
+    Ok(value)
+}
+
+fn trim_descriptions_for_adapter(output: &mut ItemInfo, version: u32) -> Result<(), AgentError> {
     // Restrict only explanatory TextValue fields. Other fields retain exact
     // identity; the page owner emits a digest marker if they alone are too big.
-    while mcp_content_chars(output).map_err(|_| super::internal())? > MAX_ITEM_CHARS {
+    while content_chars_for_adapter(output, version).map_err(|_| super::internal())?
+        > MAX_ITEM_CHARS
+    {
         let InfoField::Present(generation) = &mut output.generation else {
             break;
         };
@@ -1099,9 +1198,44 @@ fn trim_descriptions(output: &mut ItemInfo) -> Result<(), AgentError> {
         };
         shrink_text(value);
     }
+    // The order is generation, sidecar, post, media description, AI captions.
+    for stage in 0..3 {
+        while content_chars_for_adapter(output, version).map_err(|_| super::internal())?
+            > MAX_ITEM_CHARS
+        {
+            let value = match stage {
+                0 => match &mut output.sidecar {
+                    SidecarField::Present(info) => info
+                        .text
+                        .iter_mut()
+                        .chain(info.entries.iter_mut().map(|entry| &mut entry.value))
+                        .filter(|value| !value.text.is_empty())
+                        .max_by_key(|value| value.text.len()),
+                    _ => None,
+                },
+                1 => match &mut output.post {
+                    PostField::Present(info) => {
+                        info.text.as_mut().filter(|value| !value.text.is_empty())
+                    }
+                    _ => None,
+                },
+                _ => match &mut output.media {
+                    InfoField::Present(info) => info
+                        .description
+                        .as_mut()
+                        .filter(|value| !value.text.is_empty()),
+                    _ => None,
+                },
+            };
+            let Some(value) = value else { break };
+            shrink_text(value);
+        }
+    }
     // Generation details give up their budget first. Keep keywords/model and
     // identity exact; only explanatory caption text carries truncation marks.
-    while mcp_content_chars(output).map_err(|_| super::internal())? > MAX_ITEM_CHARS {
+    while content_chars_for_adapter(output, version).map_err(|_| super::internal())?
+        > MAX_ITEM_CHARS
+    {
         let longest = std::iter::once(&mut output.ai_caption)
             .chain(output.container_ai_caption.iter_mut())
             .filter_map(|field| match field {

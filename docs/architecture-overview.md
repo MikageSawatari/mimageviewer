@@ -1,5 +1,17 @@
 # アーキテクチャ概観
 
+## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
+
+コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。
+全文索引はキー定数だけを共有して文字列の組み立てを維持し、検索の対象は広げない。
+`agent_ipc/media.rs::MediaRequest` が要求開始時の cache dir / admission と単一の `CatalogState` を所有し、
+既存 agent worker 内で最大 1 接続の catalog 照会・保存を行う。行の鍵はドライブを残した絶対パス。
+長さ・寸法・コーデックは details probe と開いた Input から作る関数を共有する。
+画像の XMP・横のファイルは要求ごとに上限付きで読み、動画の XMP は埋め込み情報と同じ cache payload に持つ。
+`agent_show_sidecars` は既定 OFF・自動転送対象外の独立許可で、snapshot / epoch と即時保存に参加する。
+GPS は画像・動画の撮影位置の投影を制御し、横のファイルの許可とは独立する。新しい UI worker・App 状態は作らない。
+IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未実施の検証は [MCP 設計 §44](mcp-integration-plan.md) を参照。
+
 ## AI の GPU・モデルの目安の表示 (§1.951 段2、検証待ち)
 
 `ai::runtime::directml` は既存の選択 OnceLock を表示とセッション作成で共有する。
@@ -161,7 +173,7 @@ Web の AI は同じ worker で案内の文をコピーし、共通の App 受�
 操作の要求内では override 名を一度ずつ解釈する索引を作り、実効キー・変更前後の値・置換位置に共有する。
 `agent/get_operations`・`agent/set_operations` は許可検査から応答までの `duration_ms`、`agent/set_operations_commit` は既存確定経路の時間を記録する。
 `agent-ipc::bound_page_rows` は設定と操作の単行・ページ合計予算を共通化し、所属を保ったまま大きい行を省く。
-IPC 版は 9（`SoundChain` を追加、直前の版8の凍結fixtureを保持）。スタック用スクリプトの本文は、同じ設定許可の `stack_script` で読み書きする。
+IPC 版は 10（§1.957 のメタ情報を追加、直前の版9の凍結fixtureを保持）。`SoundChain` は版9で追加した。スタック用スクリプトの本文は、同じ設定許可の `stack_script` で読み書きする。
 本文の取得・検査は agent worker、AI の照合付き書き込みと環境設定の「既定に戻す」「スクリプトを開く」は
 `filename_stack_script` の単一 FIFO worker に集約する。ボタンは enqueue だけで、UI は I/O・完了待ち・監視を行わない。
 書き込みは本文全体の SHA-256 を照合し、変更行とログには本文を出さず行数だけを残す。

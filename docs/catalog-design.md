@@ -1,5 +1,23 @@
 # サムネイルカタログ 設計書
 
+## 動画・音声の埋め込み情報 (§1.957、実装済み・検証待ち)
+
+元フォルダの catalog の追加表 `media_tags` は、AI 連携の読み取り worker だけが読み書きする。
+`source_key` は `path_key::normalize_keep_drive` の絶対パスで、DB の hash がドライブ間で共通でも行を混ぜない。
+mtime・file_size・extractor_version が完全一致した行だけを使い、既存 `video_meta` と他の表の意味は変えない。
+画像の XMP と横の JSON・TXT は保存せず、動画の投稿情報は埋め込み情報と同じ payload に保存する。
+保存する説明文は 16,384 字まで。位置は cache に含み得るが、出力時の GPS 許可で投影する。
+
+要求開始時の cache dir / `CatalogAccess` admission を `open_admitted` へ渡し、接続は同時最大 1 つ。
+削除で admission が退役した後は保存せず、値の応答は続ける。source stamp の変更時は media・動画 post・同じ読み取りの寸法をまとめて採らない。
+確定した内容不正だけを失敗として保存し、I/O・取消・期限・動画 XMP の読取失敗は保存しない。
+まれな DB 障害はログと既存の一回通知で知らせ、再試行の状態を増やさない。
+
+`delete_missing` へは追加しない。指定フォルダ削除はドライブを含むそのフォルダ直下の行だけを消し、
+残った `media_tags` の行数も DB 全体を消してよいかの判断に含める。全件/期限削除は既存 catalog の扱いに従う。
+未訪問フォルダでも AI が読むと catalog を作り得る。表の追加だけで移行や既存行の読み替えはしない。
+正本・上限と未実施の検証は [MCP 設計 §44](mcp-integration-plan.md) を参照。
+
 ### 音声アルバムアート (§1.347、2026-10-08)
 
 MP3 の埋め込み画像の成功行は既存 `thumbnails` に保存し、`audio_art_absence` は保存対象の確定 NoArt だけを持つ。キーは `audioart:` namespace・drive を保持した実親 scope・版・basename、stamp は worker の fresh mtime 秒 / size。通常 `load_all` と `delete_missing` は SQL 段階でこの namespace を除外し、完全な物理 inventory を得た親だけ worker が成功・absence を prune する。旧 DB の hash / 既存行を維持し、absence schema は worker が保存するときだけ追加する。

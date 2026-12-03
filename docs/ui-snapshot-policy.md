@@ -1,3 +1,8 @@
+§1.957 は AI 連携の許可欄に画像の横の JSON・TXT の独立チェックと補足を加え、見せる情報に動画・音声の埋め込み情報と投稿情報を追加する。
+更新対象は既存の `agent_integration_window_{disabled,read,open,organize,records}_{light,dark}` 10枚。
+2026-12-04 に設計担当が共有 runner で 10 枚を生成し、目視と更新指定なしの比較 (10/10 PASS) を済ませた。
+共通 renderer のマニュアル図 `fig-ai-tag-agent.webp` も再生成して目視した。
+
 §1.978 はフォルダ確認の `auto_tag_folder_confirmation_{light,dark}` /
 `caption_folder_confirmation_{light,dark}` と、進捗窓の `auto_tag_progress_background_{light,dark}` /
 `caption_progress_background_{light,dark}` の計8面を追加する。既存 `caption_job_progress` も更新対象。

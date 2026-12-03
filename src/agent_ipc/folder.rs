@@ -15,7 +15,7 @@ struct FolderRow {
 }
 
 #[derive(Default, Serialize)]
-struct FolderFilters {
+pub(super) struct FolderFilters {
     min_stars: Option<u8>,
     max_stars: Option<u8>,
     kinds: Option<Vec<FolderKind>>,
@@ -121,6 +121,7 @@ impl FolderFilters {
 
 #[derive(Default)]
 pub(super) struct FolderOptions {
+    pub media: bool,
     pub recursive: bool,
     pub max_depth: Option<u32>,
     pub name_contains: Option<String>,
@@ -181,24 +182,43 @@ impl Handlers {
         ctx: &ReadContext,
     ) -> Result<Payload, AgentError> {
         folder_limit(limit)?;
+        // Capture maintenance admission before enumeration, including recursive
+        // requests that have not visited their later source folders yet.
+        let mut media = options
+            .media
+            .then(|| super::media::MediaRequest::new(ctx))
+            .transpose()?;
         let filters = FolderFilters::new(min_stars, max_stars, kinds)?.with_extra(&options)?;
         let listing =
             self.folder_listing(&path, subresource.as_deref(), &options, &filters, ctx)?;
-        let page = folder_page(
-            listing.items,
-            listing.applied,
-            limit,
-            cursor.as_deref(),
-            &listing.args,
-            ctx.granted.1,
-            &filters,
-            |items| {
-                if filters.tagged.is_none() {
-                    enrich_tags(items, ctx)?;
-                }
-                Ok(())
-            },
-        )?;
+        let page = if let Some(media) = media.as_mut() {
+            folder_media_page(
+                listing.items,
+                listing.applied,
+                limit,
+                cursor.as_deref(),
+                &listing.args,
+                ctx,
+                &filters,
+                media,
+            )?
+        } else {
+            folder_page(
+                listing.items,
+                listing.applied,
+                limit,
+                cursor.as_deref(),
+                &listing.args,
+                ctx.granted.1,
+                &filters,
+                |items| {
+                    if filters.tagged.is_none() {
+                        enrich_tags(items, ctx)?;
+                    }
+                    Ok(())
+                },
+            )?
+        };
         ctx.checkpoint()?;
         Ok(Payload::Folder(page))
     }
@@ -322,7 +342,8 @@ impl Handlers {
                 .collect::<Vec<_>>(),
             filters,
             options.recursive,
-            max_depth
+            max_depth,
+            options.media
         ]);
         Ok(FolderListing {
             items,
@@ -883,6 +904,7 @@ fn folder_items(
                     modified: meta.and_then(|(mtime, _)| mtime.checked_mul(1000)),
                     rating: None,
                     tags,
+                    media: None,
                 },
             })
         })
@@ -1075,6 +1097,107 @@ fn folder_page(
             return Err(internal());
         }
     }
+}
+
+pub(super) fn folder_media_page(
+    items: Vec<FolderItem>,
+    applied: bool,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+    args: &serde_json::Value,
+    ctx: &ReadContext,
+    filters: &FolderFilters,
+    media: &mut super::media::MediaRequest<'_>,
+) -> Result<FolderPage, AgentError> {
+    let limit = folder_limit(limit)?;
+    let args_digest = wire_digest(args).map_err(|_| internal())?;
+    let identity = items
+        .iter()
+        .map(|item| (physical_identity(Path::new(&item.path)), &item.subresource))
+        .collect::<Vec<_>>();
+    let listing_digest = wire_digest(&identity).map_err(|_| internal())?;
+    let offset = folder_offset(
+        cursor,
+        &args_digest,
+        &listing_digest,
+        items.len(),
+        ctx.granted.1,
+    )?;
+    let mut matching = items
+        .into_iter()
+        .enumerate()
+        .skip(offset)
+        .filter(|(_, item)| filters.matches(item));
+    let selected = matching.by_ref().take(limit).collect::<Vec<_>>();
+    let more = matching.next().is_some();
+    let (indices, mut selected): (Vec<_>, Vec<_>) = selected.into_iter().unzip();
+    if filters.tagged.is_none() {
+        enrich_tags(&mut selected, ctx)?;
+    }
+    let total = selected.len();
+    let mut page = FolderPage {
+        items: Vec::new(),
+        cursor: None,
+        truncated: false,
+        book_composition_applied: applied,
+    };
+    for mut item in selected {
+        ctx.checkpoint()?;
+        let budget = super::media::item_read_budget(ctx.remaining());
+        if budget.is_zero() && !page.items.is_empty() {
+            // The already published prefix owns the continuation. Do not start
+            // another open inside the reserve for sending a response.
+            break;
+        }
+        if matches!(item.kind, FolderKind::Video | FolderKind::Audio) && item.subresource.is_none()
+        {
+            item.media = Some(if budget.is_zero() {
+                FolderMediaField::Unavailable
+            } else {
+                media.read_folder(
+                    Path::new(&item.path),
+                    item.kind == FolderKind::Audio,
+                    budget,
+                )
+            });
+        }
+        let row = if mcp_content_chars(&item).map_err(|_| internal())? > MAX_ITEM_CHARS {
+            PageRow::too_long(&item).map_err(|_| internal())?
+        } else {
+            PageRow::Value(item)
+        };
+        page.items.push(row);
+        page.truncated = more || page.items.len() < total;
+        page.cursor = page.truncated.then(|| {
+            folder_cursor(
+                &args_digest,
+                &listing_digest,
+                indices[page.items.len() - 1] + 1,
+                ctx.granted.1,
+            )
+        });
+        if mcp_content_chars(&page).map_err(|_| internal())? > MAX_PAGE_CHARS {
+            page.items.pop();
+            if page.items.is_empty() {
+                return Err(internal());
+            }
+            break;
+        }
+        // Every completed row publishes a cursor into the base listing; it
+        // remains valid even when the next media read consumes the deadline.
+        ctx.publish(Payload::Folder(page.clone()));
+    }
+    page.truncated = more || page.items.len() < total;
+    page.cursor = (page.truncated && !page.items.is_empty()).then(|| {
+        folder_cursor(
+            &args_digest,
+            &listing_digest,
+            indices[page.items.len() - 1] + 1,
+            ctx.granted.1,
+        )
+    });
+    ctx.checkpoint()?;
+    Ok(page)
 }
 
 fn folder_limit(limit: Option<u32>) -> Result<usize, AgentError> {

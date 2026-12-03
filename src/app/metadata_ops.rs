@@ -1936,14 +1936,6 @@ pub(crate) fn probe_image_dims_from_bytes(bytes: &[u8], hint: &str) -> Option<(u
     Some((w, h))
 }
 
-pub(super) fn details_duration_to_secs(duration: i64) -> Option<f64> {
-    if duration == i64::MIN || duration <= 0 {
-        return None;
-    }
-    let secs = duration as f64 / 1_000_000.0;
-    (secs.is_finite() && secs > 0.0).then_some(secs)
-}
-
 pub(super) fn system_time_to_unix_secs(time: std::time::SystemTime) -> Option<i64> {
     time.duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -2209,7 +2201,6 @@ pub(super) fn probe_audio_details(path: &Path, cancel: &AtomicBool) -> DetailsMe
 }
 
 fn probe_media_details(path: &Path, cancel: &AtomicBool, audio: bool) -> DetailsMediaProbeOutcome {
-    use ffmpeg::media::Type as MediaType;
     use ffmpeg_the_third as ffmpeg;
 
     let interrupt = DetailsProbeInterrupt {
@@ -2229,38 +2220,12 @@ fn probe_media_details(path: &Path, cancel: &AtomicBool, audio: bool) -> Details
         if interrupt.should_interrupt() {
             return Err(ffmpeg::Error::Exit);
         }
-        let duration_secs = details_duration_to_secs(input.duration());
-        let stream = input
-            .streams()
-            .best(if audio {
-                MediaType::Audio
-            } else {
-                MediaType::Video
-            })
-            .ok_or(ffmpeg::Error::StreamNotFound)?;
-        let params = stream.parameters();
-        let codec = params.id().name().to_string();
-        let codec = (!codec.is_empty()).then_some(codec);
-        let dims = if audio {
-            if duration_secs.is_none() && codec.is_none() {
-                return Err(ffmpeg::Error::InvalidData);
-            }
-            None
-        } else {
-            let ctx = ffmpeg::codec::context::Context::from_parameters(params)?;
-            if interrupt.should_interrupt() {
-                return Err(ffmpeg::Error::Exit);
-            }
-            let decoder = ctx.decoder().video()?;
-            match (decoder.width(), decoder.height()) {
-                (w, h) if w > 0 && h > 0 => Some((w, h)),
-                _ => None,
-            }
-        };
+        let details =
+            crate::media_tags::probe_input_details(&input, audio, || interrupt.should_interrupt())?;
         Ok(DetailsVideoProbe {
-            duration_secs,
-            dims,
-            codec,
+            duration_secs: details.duration_secs,
+            dims: details.dims,
+            codec: details.codec,
         })
     })();
     interrupt.finish(result)

@@ -275,6 +275,7 @@ fn media_deadline_keeps_both_slots_until_actual_reads_finish() {
             &b,
             20,
             Command::ListFolder {
+                media: false,
                 min_stars: None,
                 max_stars: None,
                 kinds: None,
