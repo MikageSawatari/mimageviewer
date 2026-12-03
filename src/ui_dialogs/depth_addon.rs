@@ -438,6 +438,10 @@ fn draw_dialog(
                                 "写真やイラストの奥行きを PC 内で計算する追加モデルを取得します。",
                             );
                             ui.label("取得するもの: DA3 Mono-Large (約 0.67 GB)");
+                            crate::ai::model_footprint::draw_addon(
+                                ui,
+                                crate::ai::model_footprint::AddonKind::Depth,
+                            );
                             ui.label(
                                 "ライセンス: Apache License 2.0 (LICENSE と NOTICE を同時に取得)",
                             );
@@ -526,6 +530,7 @@ pub(super) fn draw_preferences(
     ui.add_space(8.0);
     ui.label(&view.status);
     ui.label(format!("モデルの大きさ: {}", view.size));
+    crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Depth);
     ui.label("ライセンス: Apache License 2.0 (LICENSE と NOTICE を保存先に同梱)");
     ui.label("取得元: mImageViewer の GitHub Releases (depth-model-v1)");
     ui.label(format!("保存先: {}", view.path.display()));
@@ -735,5 +740,38 @@ mod tests {
             });
         harness.run();
         harness.snapshot("depth_addon_preferences_dark");
+    }
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+
+    #[test]
+    fn model_footprint_depth_addon_confirmation_reads_shared_table() {
+        assert_test_table_rendered(
+            FootprintKey::Model(crate::ai::ModelKind::DepthDa3MonoLarge),
+            |ui| {
+                let _ = draw_dialog(
+                    ui.ctx(),
+                    &Dialog::Confirm,
+                    &InstallProgress::Idle,
+                    AddonOperation::None,
+                    std::path::Path::new("C:/disposable/depth"),
+                    "done",
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn model_footprint_depth_addon_preferences_reads_shared_table() {
+        assert_test_table_rendered(
+            FootprintKey::Model(crate::ai::ModelKind::DepthDa3MonoLarge),
+            |ui| {
+                let _ = draw_preferences(ui, &DepthPreferencesView::default());
+            },
+        );
     }
 }

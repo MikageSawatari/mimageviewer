@@ -787,6 +787,7 @@ fn draw_dialog_for_kind(
                     Phase::Confirm { bytes } => {
                         ui.label(if engine { "白黒漫画モデル用の TensorRT エンジンを追加します。" } else { "漫画向けの高画質化モデル MangaJaNai を追加します。" });
                         ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
+                        if !engine { crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::MangaJaNai); }
                         ui.label("このモデルは mImageViewer とは別のライセンスで提供されています。");
                         if engine { crate::ui_mangajanai::draw_trt_credits(ui); } else { crate::ui_mangajanai::draw_credits(ui); }
                         ui.label("取得元: mImageViewer の GitHub Releases");
@@ -829,6 +830,10 @@ pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &PreferencesView) -> (bo
         if let Some(bytes) = view.size {
             ui.label(format!("モデルの大きさ: {:.2} GB", bytes as f64 / 1e9));
         }
+        crate::ai::model_footprint::draw_addon(
+            ui,
+            crate::ai::model_footprint::AddonKind::MangaJaNai,
+        );
         crate::ui_mangajanai::draw_credits(ui);
         ui.label("取得元: mImageViewer の GitHub Releases");
         ui.label(format!("保存先: {}", view.path.display()));
@@ -918,3 +923,37 @@ pub fn draw_preferences_snapshot_fixture(ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+
+    #[test]
+    fn model_footprint_mangajanai_addon_confirmation_reads_shared_table() {
+        assert_test_table_rendered(
+            FootprintKey::Model(crate::ai::ModelKind::UpscaleMangaJaNai2x1600p),
+            |ui| {
+                let _ = draw_dialog(
+                    ui.ctx(),
+                    &Phase::Confirm {
+                        bytes: 1_000_000_000,
+                    },
+                    &InstallProgress::Idle,
+                    AddonOperation::None,
+                    std::path::Path::new("C:/disposable/manga"),
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn model_footprint_mangajanai_addon_preferences_reads_shared_table() {
+        assert_test_table_rendered(
+            FootprintKey::Model(crate::ai::ModelKind::UpscaleMangaJaNai2x1600p),
+            |ui| {
+                let _ = draw_preferences(ui, &PreferencesView::default());
+            },
+        );
+    }
+}

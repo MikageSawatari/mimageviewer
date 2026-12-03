@@ -1,5 +1,20 @@
 # 非同期・並列アーキテクチャ
 
+## AI の GPU 表示 (§1.951 段2、検証待ち)
+
+`DisplayProbe<T>` はプロセス単位で結果の OnceLock と起動中の AtomicBool を持つ。
+AI バックエンドのページから要求し、CAS に成功した一つの worker だけが取得する。
+ページの起動口は `PreferencesState::gpu_display_starter`。テストの既定は無処理とし、
+UI 回帰では偽の起動器だけを注入するので、描画から本物の D3D12 や ASR 子プロセスを起動しない。
+DirectML は従来の選択 OnceLock を初期化／再利用した後、選んだ LUID の UMA を問い合わせる。
+TensorRT の primary vendor 判定と ASR の `detect_gpu` は別々の probe を使うため、
+ASR の child inventory の待ちで TensorRT の表示・選択が遅れない。
+成功／失敗とも結果を固定してから起動中の印を落とし、要求元 Context に repaint を求める。
+ページ移動・ダイアログの閉鎖では取り消さず、再表示も同じ結果／起動中の印を使う。
+UI は結果取得・終了の待機や join をせず、未取得は「確認中」、失敗は確認不能と表示する。
+再試行や定期照会はなく、`ai/gpu_display_probe` で取得時間と結果を記録する。
+選択・セッション・既存 worker のジョブ寿命は変えない。[計画 §3・§6](ai-model-info-951-plan.md) を参照。
+
 ## tags.db の世代バックアップ（§1.935）
 
 `tags_db` の path 共通 registry が初回 claim・snapshot 固定・短命 `tags.db-backup` worker の

@@ -1487,7 +1487,9 @@ pub(crate) struct PreferencesState {
     pub send_to_action_message: Option<String>,
 
     // ── AI バックエンド ページ用のキャッシュ ────────────────────
-    /// プライマリ GPU のベンダー (NVIDIA でなければ TRT は disabled に)
+    /// 表示取得の起動口。UI テストでは既定で何もせず、偽の起動器だけを注入する。
+    pub gpu_display_starter: fn(&egui::Context),
+    /// 表示 worker が得た従来の primary vendor 判定 (NVIDIA なら TRT を選べる)。
     pub gpu_vendor: Option<crate::gpu_info::GpuVendor>,
     /// TRT lifecycle owner が現在 `Attached` か (Phase 3、ホットリロード)。
     /// `true` ならアップスケール/デノイズはワーカー経由 TRT で動いている。
@@ -1589,6 +1591,17 @@ pub(crate) struct PreferencesState {
     /// One-shot UI command, not worker lifecycle state.
     pub diag_export_submit: bool,
 }
+
+#[cfg(not(test))]
+fn start_ai_gpu_display(ctx: &egui::Context) {
+    crate::ai::runtime::directml::request_adapter_display(ctx);
+    crate::ai::backend_display::request(ctx);
+}
+
+// Rendering preferences in a headless test must never enumerate native GPUs or
+// start the ASR inventory child. Probe tests exercise DisplayProbe with fakes.
+#[cfg(test)]
+fn start_ai_gpu_display(_ctx: &egui::Context) {}
 
 impl PreferencesState {
     fn command_keymap(&mut self) -> Arc<CommandKeymapCache> {
@@ -2048,6 +2061,7 @@ impl PreferencesState {
             favorite_view_state_clear_result: None,
             send_to_status: None,
             send_to_action_message: None,
+            gpu_display_starter: start_ai_gpu_display,
             gpu_vendor: None,
             trt_worker_active: false,
             current_runtime_fallback_reason: None,
@@ -2150,7 +2164,6 @@ impl PreferencesState {
         };
 
         // AI バックエンドページ用の情報を 1 回だけ取得 (環境設定ダイアログを開いた時点)
-        let gpu_vendor = crate::gpu_info::query_primary_gpu_vendor();
         let current_runtime_fallback_reason =
             ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone());
         let trt_worker_active = trt_worker_snapshot.is_attached();
@@ -2195,7 +2208,6 @@ impl PreferencesState {
         self.audio_normalize_entry_count = audio_normalize_entry_count;
         self.book_resume_entry_count = book_resume_entry_count;
         self.reading_history_entry_count = reading_history_entry_count;
-        self.gpu_vendor = gpu_vendor;
         self.trt_worker_active = trt_worker_active;
         self.current_runtime_fallback_reason = current_runtime_fallback_reason;
         self.trt_pack_installed = trt_pack_installed;
