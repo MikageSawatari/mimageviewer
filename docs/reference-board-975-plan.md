@@ -1488,6 +1488,34 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::render_plan::tests:
 
 `cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
 
+#### 独立レビュー第2回への対応 (2026-12-03、修正後のビルド・テスト未実施)
+
+設計担当から、第1回修正 `2acf8c6b8` の関連 560 件成功と、独立レビュー第2回の
+**ACCEPT WITH CHANGES (P2 二件)**、提案どおりの修正への合意を受け取った。
+560 件は修正前の証跡であり、今回差分のテスト・再レビュー・実機確認は未実施。
+
+- `render_plan.rs`・`item_render.rs`: `SurfacePlan::begin_draw` の操作列を実描画と記録層で共用する。
+  identity 変換で atlas offset を加えた整数の確保矩形を clip → 全域を透明 Clear → clip 解除、
+  その後に縮小 client の変換と clip を適用する。端数寸法・非ゼロ offset の記録テストは
+  実行順に clip を target 座標へ固定し、Clear が端数余白を含む確保全域に及ぶことを検査する。
+- `board_state.rs`・`board_driver.rs`: 通常取消の復元 SetWindow (および自己 capture 解放) の後に
+  `Effect::CollectItemMonitors(origin)` を発行する。CaptureLost による移動/拡大縮小の復元後も同じ継続を通す。
+  driver は同期結果の処理後に現在矩形を再照会し、既存 MonitorsResolved で runtime monitor だけを更新する。
+  配置・倍率の保存は行わない。`board_state_tests.rs`・`board_thread_tests.rs` は効果の追加に追従した。
+- `board_contract_tests.rs`: 本番 Driver::drive/execute で、同一 DPI の作業領域変更後の
+  移動/拡大縮小の CancelGesture と CaptureLost、切り抜きの Key(Escape) を検査する。
+  復元後の矩形による再照会・runtime monitor・保存行の不変・次の切り抜きの作業領域を確認する。
+  現行契約で Key(Escape) は切り抜き用なので、移動/拡大縮小は既存 CancelGesture の入口を使用し、入力仕様を拡張していない。
+
+設計担当の確認用 filter (実装担当は未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/surface_setup_clears_integer_allocation/) | test(/cancel_gesture_requeries_current_monitor/) | test(/capture_lost_requeries_current_monitor/) | test(/escape_crop_cancel_requeries_current_monitor/) | test(/ref_board::board_state::tests::/) | test(/ref_board::board_thread::tests::/)'
+```
+
+Cargo feature 追加はない。実機での端の描画・クリック透過は引き続き未確認。
+`cargo fmt` は成功。今回差分のビルド・テスト・コミットは行っていない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

@@ -148,6 +148,7 @@ fn change_stop_is_immediate_in_modal_loop_and_cancels_gestures_and_pending_creat
         [
             Effect::SetWindow { .. },
             Effect::ReleaseCapture,
+            Effect::CollectItemMonitors(_),
             Effect::CancelPreparation,
             Effect::Notify(Notification::ChangesStopped)
         ]
@@ -245,7 +246,7 @@ fn recall_and_gather_cancel_each_gesture_before_collecting_current_rectangles() 
                 &transition.effects[..]
             };
             assert!(
-                matches!(cancellation, [Effect::SetWindow { item: ITEM, window: restored }, Effect::ReleaseCapture, Effect::CollectArrangement(_)] if *restored == window())
+                matches!(cancellation, [Effect::SetWindow { item: ITEM, window: restored }, Effect::ReleaseCapture, Effect::CollectItemMonitors(_), Effect::CollectArrangement(_)] if *restored == window())
             );
             assert!(!transition.effects.iter().any(|effect| matches!(
                 effect,
@@ -1092,10 +1093,13 @@ fn unexpected_capture_loss_restores_move_resize_and_only_active_crop_drag() {
         assert_eq!(lost.state.gesture, Gesture::Idle);
         assert_eq!(
             lost.effects,
-            vec![Effect::SetWindow {
-                item: ITEM,
-                window: window()
-            }]
+            vec![
+                Effect::SetWindow {
+                    item: ITEM,
+                    window: window()
+                },
+                Effect::CollectItemMonitors(lost.state.origin().unwrap())
+            ]
         );
     }
     let state = cmd(cropping(), Command::BeginCropDrag).state;

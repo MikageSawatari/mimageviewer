@@ -44,6 +44,16 @@ pub(crate) struct SurfacePlan {
     draw_scale: f64,
 }
 
+/// Executed in this order by the native renderer and the recording layer.
+/// Clear ignores the current transform, but respects the active target clip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SurfaceSetupOp {
+    SetTransform(Transform),
+    PushClip(Rect),
+    ClearTransparent,
+    PopClip,
+}
+
 impl SurfacePlan {
     pub fn new(width: u32, height: u32, maximum_size: u32) -> Option<Self> {
         if width == 0 || height == 0 || maximum_size == 0 {
@@ -78,6 +88,40 @@ impl SurfacePlan {
             dx: 0.0,
             dy: 0.0,
         }
+    }
+
+    pub fn begin_draw(self, width: u32, height: u32, offset: Point) -> [SurfaceSetupOp; 6] {
+        let identity = Transform {
+            m11: 1.0,
+            m12: 0.0,
+            m21: 0.0,
+            m22: 1.0,
+            dx: 0.0,
+            dy: 0.0,
+        };
+        let client = Transform {
+            dx: offset.x,
+            dy: offset.y,
+            ..self.drawing_transform(identity)
+        };
+        [
+            SurfaceSetupOp::SetTransform(identity),
+            SurfaceSetupOp::PushClip(Rect {
+                x: offset.x,
+                y: offset.y,
+                width: f64::from(self.width),
+                height: f64::from(self.height),
+            }),
+            SurfaceSetupOp::ClearTransparent,
+            SurfaceSetupOp::PopClip,
+            SurfaceSetupOp::SetTransform(client),
+            SurfaceSetupOp::PushClip(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(width),
+                height: f64::from(height),
+            }),
+        ]
     }
 }
 
@@ -220,6 +264,84 @@ mod tests {
     use crate::ref_board::geometry::{
         ImageSize, WindowGeometry, source_point, transformed_bounds, window_geometry,
     };
+
+    #[test]
+    fn surface_setup_clears_integer_allocation_before_fractional_client_clip_at_atlas_offset() {
+        // Execute the same operation stream as draw_commands. Clips are fixed
+        // in target coordinates at PushClip; Clear respects clips, not transforms.
+        struct RecordingContext {
+            transform: Transform,
+            clips: Vec<Rect>,
+            clears: Vec<Rect>,
+        }
+        impl RecordingContext {
+            fn execute(&mut self, op: SurfaceSetupOp) {
+                match op {
+                    SurfaceSetupOp::SetTransform(transform) => self.transform = transform,
+                    SurfaceSetupOp::PushClip(rect) => {
+                        assert!(
+                            self.clips.is_empty(),
+                            "allocation clip must be removed before client clip"
+                        );
+                        let start = self.transform.map(Point {
+                            x: rect.x,
+                            y: rect.y,
+                        });
+                        let end = self.transform.map(Point {
+                            x: rect.x + rect.width,
+                            y: rect.y + rect.height,
+                        });
+                        self.clips.push(Rect {
+                            x: start.x,
+                            y: start.y,
+                            width: end.x - start.x,
+                            height: end.y - start.y,
+                        });
+                    }
+                    SurfaceSetupOp::ClearTransparent => self.clears.push(
+                        *self
+                            .clips
+                            .last()
+                            .expect("bound clear to the allocated atlas region"),
+                    ),
+                    SurfaceSetupOp::PopClip => {
+                        self.clips.pop().expect("balanced allocation clip");
+                    }
+                }
+            }
+        }
+        for (width, height) in [(257, 129), (129, 257), (713, 997)] {
+            let surface = SurfacePlan::new(width, height, 64).unwrap();
+            let offset = Point { x: 17.0, y: 23.0 };
+            let mut recording = RecordingContext {
+                // A preceding draw may leave any transform. Setup must reset it
+                // before clipping the integer allocation in atlas coordinates.
+                transform: surface.visual_transform(),
+                clips: Vec::new(),
+                clears: Vec::new(),
+            };
+            for op in surface.begin_draw(width, height, offset) {
+                recording.execute(op);
+            }
+            let allocated = Rect {
+                x: offset.x,
+                y: offset.y,
+                width: f64::from(surface.width),
+                height: f64::from(surface.height),
+            };
+            assert_eq!(recording.clears, [allocated]);
+            let client = *recording.clips.last().unwrap();
+            assert_eq!((client.x, client.y), (offset.x, offset.y));
+            assert!(client.width <= allocated.width && client.height <= allocated.height);
+            assert!(
+                client.width < allocated.width || client.height < allocated.height,
+                "exercise fractional padding that must also be cleared"
+            );
+            // End of native draw_commands removes the client clip.
+            recording.execute(SurfaceSetupOp::PopClip);
+            assert!(recording.clips.is_empty());
+        }
+    }
 
     #[test]
     fn surface_plan_bounds_allocations_without_changing_aspect_or_thin_windows() {

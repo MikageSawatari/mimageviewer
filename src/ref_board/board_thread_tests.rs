@@ -142,6 +142,23 @@ impl Harness {
                         },
                     )]));
                 }
+                Action::Effect(Effect::CollectItemMonitors(origin)) => {
+                    if self.engine.state.as_ref().and_then(BoardState::origin) == Some(origin) {
+                        let monitors = self
+                            .host
+                            .current_windows()
+                            .into_iter()
+                            .map(|entry| {
+                                (entry.item, self.screens.monitor_for(entry.window).unwrap())
+                            })
+                            .collect();
+                        self.engine
+                            .prepend_deferred(VecDeque::from([Event::MonitorsResolved {
+                                origin,
+                                monitors,
+                            }]));
+                    }
+                }
                 Action::Effect(effect) => {
                     let notification = matches!(effect, Effect::CreateWindows { .. });
                     let closed = matches!(effect, Effect::CloseAllItems);

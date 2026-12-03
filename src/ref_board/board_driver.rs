@@ -427,6 +427,9 @@ impl Driver {
             }
             Action::Effect(Effect::OpenMenu(_)) => unreachable!(),
             Action::Effect(Effect::CloseMenu(_)) => self.platform.end_menu(),
+            Action::Effect(Effect::CollectItemMonitors(origin)) => {
+                self.refresh_item_monitors(origin)
+            }
             Action::Effect(Effect::CollectPlacement { item, kind }) => {
                 let window = {
                     self.engine.borrow().state.as_ref().and_then(|state| {

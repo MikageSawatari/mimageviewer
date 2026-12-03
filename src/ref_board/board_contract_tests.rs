@@ -551,6 +551,154 @@ fn display_change_updates_runtime_work_area_only_and_crop_uses_it() {
     assert_eq!(fixture.saved().placement, placement);
 }
 
+fn drag_cancel_requeries_changed_work_area(capture_lost: bool) {
+    for resize in [false, true] {
+        let monitors = Rc::new(RefCell::new(vec![primary()]));
+        let queries = Rc::new(RefCell::new(Vec::new()));
+        let fixture = Fixture::with_placement_and_screens(
+            Placement {
+                scale: 10.0,
+                x: 100,
+                y: 100,
+                monitor_device: primary().device,
+                monitor_work_rect: primary().work_rect,
+                dpi: 96,
+            },
+            Box::new(MutableScreens {
+                monitors: monitors.clone(),
+                queries: queries.clone(),
+            }),
+        );
+        let saved = fixture.saved();
+        let original = fixture.shown();
+        let anchor = Point {
+            x: original.window.rect.x + original.window.rect.width * if resize { 1.0 } else { 0.5 },
+            y: original.window.rect.y + original.window.rect.height * 0.5,
+        };
+        fixture.down(anchor);
+        assert_eq!(matches!(fixture.gesture(), Gesture::Resizing(_)), resize);
+        assert_eq!(matches!(fixture.gesture(), Gesture::Moving(_)), !resize);
+        let token = fixture.token();
+        fixture.command(Command::PointerMove {
+            point: Point {
+                x: anchor.x + 40.0,
+                y: anchor.y + 20.0,
+            },
+        });
+        assert_ne!(fixture.shown().window, original.window);
+        let current = Monitor {
+            work_rect: [0, 0, 300, 200],
+            ..primary()
+        };
+        monitors.borrow_mut()[0] = current.clone();
+        fixture.driver.display_changed();
+        assert_eq!(fixture.shown().monitor, current);
+        queries.borrow_mut().clear();
+        fixture.trace.effects.borrow_mut().clear();
+
+        if capture_lost {
+            fixture.driver.dispatch_event(Event::CaptureLost { token });
+        } else {
+            fixture.command(Command::CancelGesture);
+        }
+        assert_eq!(fixture.gesture(), Gesture::Idle);
+        assert_eq!(
+            *queries.borrow(),
+            [original.window],
+            "query the applied restore rectangle after SetWindow"
+        );
+        assert_eq!(
+            fixture.shown().monitor,
+            current,
+            "do not retain drag.original_monitor after cancellation"
+        );
+        assert_eq!(fixture.shown().window, original.window);
+        assert_eq!(fixture.shown().placement, original.placement);
+        assert_eq!(fixture.trace.windows.borrow()[0].window, original.window);
+        assert_eq!(
+            fixture.saved(),
+            saved,
+            "cancellation's monitor query must not save"
+        );
+
+        let expected = geometry::enter_crop(
+            original.image_size,
+            &original.view,
+            original.window,
+            current.work_area(),
+        )
+        .unwrap();
+        fixture.key(ItemKey::C, false);
+        let Gesture::Cropping { edit, .. } = fixture.gesture() else {
+            panic!("crop did not start")
+        };
+        assert_eq!(edit.session, expected);
+        assert_eq!(edit.monitor, current);
+        assert!(edit.session.editor.scale < original.window.scale);
+        assert_eq!(fixture.saved(), saved);
+    }
+}
+
+#[test]
+fn cancel_gesture_requeries_current_monitor_after_restoring_move_and_resize() {
+    drag_cancel_requeries_changed_work_area(false);
+}
+
+#[test]
+fn capture_lost_requeries_current_monitor_after_restoring_move_and_resize() {
+    drag_cancel_requeries_changed_work_area(true);
+}
+
+#[test]
+fn escape_crop_cancel_requeries_current_monitor_without_saving() {
+    let monitors = Rc::new(RefCell::new(vec![primary()]));
+    let queries = Rc::new(RefCell::new(Vec::new()));
+    let fixture = Fixture::with_placement_and_screens(
+        Placement {
+            x: 100,
+            y: 100,
+            scale: 10.0,
+            monitor_device: primary().device,
+            monitor_work_rect: primary().work_rect,
+            dpi: 96,
+        },
+        Box::new(MutableScreens {
+            monitors: monitors.clone(),
+            queries: queries.clone(),
+        }),
+    );
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: ItemView {
+            crop: NormRect {
+                left: 0.25,
+                right: 0.75,
+                ..NormRect::default()
+            },
+            ..ItemView::default()
+        },
+    });
+    let saved = fixture.saved();
+    let original = fixture.shown();
+    fixture.key(ItemKey::C, false);
+    assert_ne!(fixture.shown().window, original.window);
+    let current = Monitor {
+        work_rect: [0, 0, 300, 200],
+        ..primary()
+    };
+    monitors.borrow_mut()[0] = current.clone();
+    fixture.driver.display_changed();
+    queries.borrow_mut().clear();
+    fixture.key(ItemKey::Escape, false);
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+    assert_eq!(*queries.borrow(), [original.window]);
+    assert_eq!(fixture.shown().monitor, current);
+    assert_eq!(fixture.shown().window, original.window);
+    assert_eq!(fixture.trace.windows.borrow()[0].window, original.window);
+    assert!(fixture.trace.preview_crops.borrow().is_empty());
+    assert_eq!(fixture.saved(), saved);
+}
+
 #[test]
 fn creation_monitor_query_follows_synchronous_dpi_results_and_final_window() {
     let fixture = Fixture::new();

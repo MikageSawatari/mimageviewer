@@ -528,6 +528,8 @@ pub(crate) enum Effect {
     PreparePlacement(AcceptedPlacement),
     StorePreparedPlacement(RequestId),
     CollectArrangement(ArrangementContext),
+    /// Non-saving continuation after a restored window and its synchronous events.
+    CollectItemMonitors(Origin),
     CollectPlacement {
         item: ItemId,
         kind: PlacementSave,
@@ -793,6 +795,7 @@ impl BoardState {
                     window: drag.original,
                 });
                 effects.push(Effect::ReleaseCapture);
+                self.collect_item_monitors(effects);
             }
             Gesture::Cropping { edit, .. } => {
                 self.set_window(edit.item, edit.session.original);
@@ -805,6 +808,7 @@ impl BoardState {
                     window: geometry::cancel_crop(&edit.session),
                 });
                 effects.push(Effect::ReleaseCapture);
+                self.collect_item_monitors(effects);
             }
         }
     }
@@ -812,6 +816,12 @@ impl BoardState {
     fn show(&mut self, workspace: WorkspaceId, effects: &mut Vec<Effect>) {
         if let Some(ticket) = self.begin_show(workspace, effects) {
             effects.push(Effect::LoadBoard { workspace, ticket });
+        }
+    }
+
+    fn collect_item_monitors(&self, effects: &mut Vec<Effect>) {
+        if let Some(origin) = self.origin() {
+            effects.push(Effect::CollectItemMonitors(origin));
         }
     }
 
@@ -1732,6 +1742,7 @@ impl BoardState {
                     item: drag.item,
                     window: drag.original,
                 });
+                self.collect_item_monitors(effects);
             }
             Gesture::Cropping { mut edit, drag } => {
                 if let Some(drag) = drag {

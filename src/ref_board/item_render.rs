@@ -22,9 +22,11 @@ use windows_numerics::Matrix3x2;
 
 use super::{
     display_materials::MaterialStatus,
-    geometry::Rect,
+    geometry::{Point, Rect},
     model::{ImageHash, ItemView, NormRect},
-    render_plan::{RenderPlan, SurfacePlan, Transform, placeholder_text, render_plan},
+    render_plan::{
+        RenderPlan, SurfacePlan, SurfaceSetupOp, Transform, placeholder_text, render_plan,
+    },
     store_worker::DecodedImage,
 };
 
@@ -297,16 +299,35 @@ impl Device {
                 }),
                 offset,
             );
-            self.context.SetTransform(&base);
             let client = D2D_RECT_F {
                 left: 0.0,
                 top: 0.0,
                 right: width as f32,
                 bottom: height as f32,
             };
-            self.context
-                .PushAxisAlignedClip(&client, D2D1_ANTIALIAS_MODE_ALIASED);
-            self.context.Clear(Some(&D2D1_COLOR_F::default()));
+            // Initialize the complete integer allocation (including fractional
+            // client padding) before installing the scaled client clip.
+            for op in surface_plan.begin_draw(
+                width,
+                height,
+                Point {
+                    x: f64::from(offset.x),
+                    y: f64::from(offset.y),
+                },
+            ) {
+                match op {
+                    SurfaceSetupOp::SetTransform(transform) => self
+                        .context
+                        .SetTransform(&native_transform(transform, POINT::default())),
+                    SurfaceSetupOp::PushClip(rect) => self
+                        .context
+                        .PushAxisAlignedClip(&native_rect(rect), D2D1_ANTIALIAS_MODE_ALIASED),
+                    SurfaceSetupOp::ClearTransparent => {
+                        self.context.Clear(Some(&D2D1_COLOR_F::default()))
+                    }
+                    SurfaceSetupOp::PopClip => self.context.PopAxisAlignedClip(),
+                }
+            }
             if let Some(bitmap) = bitmap {
                 let size = bitmap.GetPixelSize();
                 let source = D2D_RECT_F {
