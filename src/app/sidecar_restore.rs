@@ -855,6 +855,42 @@ fn reuse_proof_apply(
 
 impl SidecarRestoreState {
     #[cfg(test)]
+    pub(super) fn diagnostic_for_test(&self) -> String {
+        let phase = match self.phase {
+            Phase::PreparingPageIndex(_) => "PreparingPageIndex",
+            Phase::Checking(_) => "Checking",
+            Phase::Quiescing(_) => "Quiescing",
+            Phase::Running(_) => "Running",
+            Phase::CacheRefreshing(_) => "CacheRefreshing",
+            Phase::InvalidatingPreview(_) => "InvalidatingPreview",
+            Phase::Resuming => "Resuming",
+        };
+        format!(
+            "target={:?} generation={} phase={phase}",
+            self.common.target_context, self.common.items_generation,
+        )
+    }
+
+    // Keep a live hydration at an explicit receive boundary, without a worker
+    // or elapsed-time dependency. The test owns the sender for the whole case.
+    #[cfg(test)]
+    pub(super) fn hold_page_index_for_test(
+        &mut self,
+    ) -> mpsc::Sender<super::file_type_resume::PreparedPageIdentityIndex> {
+        assert!(matches!(self.phase, Phase::Resuming));
+        assert!(matches!(
+            self.common.continuation,
+            ContinuationOwner::Live(_)
+        ));
+        let (tx, rx) = mpsc::channel();
+        self.phase = Phase::PreparingPageIndex(PreparingPageIndex {
+            rx,
+            next: PageIndexContinuation::ResumeDisplay,
+        });
+        tx
+    }
+
+    #[cfg(test)]
     pub(super) fn viewer_open_adoption_for_test(&self) -> Option<ViewerOpenAdoption> {
         self.common
             .deferred_fullscreen

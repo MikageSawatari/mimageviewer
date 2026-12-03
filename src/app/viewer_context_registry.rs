@@ -3238,6 +3238,32 @@ impl<'a> ContextRef<'a> {
     }
 
     #[cfg(test)]
+    pub(in crate::app) fn fs_pending_for_test(self) -> &'a ItemsGenerationMap<FsPendingValue> {
+        match self.source {
+            ContextRefSource::Mounted(app) => &app.fs_pending,
+            ContextRefSource::AtRest(bundle) => &bundle.fs_pending,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn spread_placement_for_test(
+        self,
+    ) -> (
+        crate::settings::SpreadMode,
+        crate::settings::SingletonSpreadEndpointPreferences,
+    ) {
+        match self.source {
+            ContextRefSource::Mounted(app) => {
+                (app.spread_mode, app.singleton_spread_endpoint_preferences)
+            }
+            ContextRefSource::AtRest(bundle) => (
+                bundle.spread_mode,
+                bundle.singleton_spread_endpoint_preferences,
+            ),
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::app) fn visible_indices_for_test(self) -> &'a [usize] {
         match self.source {
             ContextRefSource::Mounted(app) => &app.visible_indices,

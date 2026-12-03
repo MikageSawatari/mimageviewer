@@ -1909,41 +1909,56 @@ struct StableContent {
     singleton_enabled: crate::settings::SingletonSpreadEndpointSettings,
 }
 
-fn stable_content(app: &mut App, window_id: u64) -> Option<StableContent> {
-    app.with_window_viewer_context(window_id, |owner| {
-        let page = owner.fullscreen_idx?;
-        let item = owner.items.get(page)?.perf_key();
-        if owner.fs_pending.contains_key(&page) || owner.sidecar_restore.is_some() {
+fn stable_content(app: &App, window_id: u64) -> Option<StableContent> {
+    let (context, _) = app
+        .locate_window_context(window_id)
+        .expect("window retains its viewer-context binding");
+    app.with_viewer_context_ref(context, |owner| {
+        let page = owner.fullscreen_idx()?;
+        let item = owner.items().get(page)?.perf_key();
+        if owner.fs_pending_for_test().contains_key(&page)
+            || app
+                .sidecar_restore
+                .as_ref()
+                .is_some_and(|restore| restore.target_context() == context)
+        {
             return None;
         }
+        let (spread_mode, singleton_preference) = owner.spread_placement_for_test();
         Some(StableContent {
             viewport_size: CHILD_SIZE,
             pixels_per_point: 1.0,
-            items_generation: owner.items_generation,
+            items_generation: owner.items_generation(),
             item,
             page,
-            spread_mode: owner.spread_mode,
-            singleton_preference: owner.singleton_spread_endpoint_preferences,
+            spread_mode,
+            singleton_preference,
             singleton_enabled: crate::settings::SingletonSpreadEndpointSettings {
-                first: owner.settings.singleton_spread_first_enabled,
-                last: owner.settings.singleton_spread_last_enabled,
+                first: app.settings.singleton_spread_first_enabled,
+                last: app.settings.singleton_spread_last_enabled,
             },
         })
     })
     .expect("window retains its viewer context")
 }
 
-fn stable_content_blocker(app: &mut App, window_id: u64) -> String {
-    app.with_window_viewer_context(window_id, |owner| {
-        let page = owner.fullscreen_idx;
+fn stable_content_blocker(app: &App, window_id: u64) -> String {
+    let (context, _) = app
+        .locate_window_context(window_id)
+        .expect("window retains its viewer-context binding");
+    app.with_viewer_context_ref(context, |owner| {
+        let page = owner.fullscreen_idx();
+        let fs_pending = owner.fs_pending_for_test();
         let pending = page
-            .and_then(|page| owner.fs_pending.get(&page))
+            .and_then(|page| fs_pending.get(&page))
             .map(|value| format!("{:?} load_seq={}", value.purpose, value.load_seq));
         format!(
-            "page={page:?} items={} pending={pending:?} pending_pages={:?} sidecar_restore={}",
-            owner.items.len(),
-            owner.fs_pending.keys().copied().collect::<Vec<_>>(),
-            owner.sidecar_restore.is_some(),
+            "context={context:?} generation={} page={page:?} items={} pending={pending:?} pending_pages={:?} sidecar_restore={:?} startup_open_path_resolve_pending={}",
+            owner.items_generation(),
+            owner.items().len(),
+            fs_pending.keys().copied().collect::<Vec<_>>(),
+            app.sidecar_restore.as_ref().map(|restore| restore.diagnostic_for_test()),
+            app.startup_open_path_resolve_pending.is_some(),
         )
     })
     .expect("window retains its viewer context")
@@ -2056,6 +2071,8 @@ fn configure_active_still_pages(
 fn page_alone_white_companion_is_drawn_in_active_and_parked_window() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -2113,7 +2130,7 @@ fn page_alone_white_companion_is_drawn_in_active_and_parked_window() {
         let viewport = App::detached_image_window_viewport_id(100);
         driver.focus(viewport);
         let active = stable_paint_frame(&mut app, &mut driver, 100, true);
-        let owner = stable_content(&mut app, 100).expect("active book state");
+        let owner = stable_content(&app, 100).expect("active book state");
         assert_eq!(owner.spread_mode, crate::settings::SpreadMode::LtrCover);
         app.with_window_viewer_context(100, |owner| {
             assert!(owner.page_alone_enabled_for_current_book().after_cover);
@@ -2234,6 +2251,8 @@ fn page_alone_white_companion_is_drawn_in_active_and_parked_window() {
 fn page_alone_white_companion_does_not_paint_as_a_failed_real_texture() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -2283,6 +2302,8 @@ fn page_alone_white_companion_does_not_paint_as_a_failed_real_texture() {
 fn multiwindow_scenario_b_activation_keeps_singleton_paint() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -2337,7 +2358,7 @@ fn multiwindow_scenario_b_activation_keeps_singleton_paint() {
             before.records
         );
         assert_eq!(app.active_detached_window_id(), Some(100));
-        let before_state = stable_content(&mut app, 100).expect("active paint is stable");
+        let before_state = stable_content(&app, 100).expect("active paint is stable");
 
         // Focus metadata follows the request, but activation is committed by
         // the same deferred request owner consumed by the ROOT update.
@@ -2350,10 +2371,10 @@ fn multiwindow_scenario_b_activation_keeps_singleton_paint() {
             Some(DetachedWindowState::Parked)
         );
         let after = driver.deferred(first_viewport);
-        let after_state = stable_content(&mut app, 100).unwrap_or_else(|| {
+        let after_state = stable_content(&app, 100).unwrap_or_else(|| {
             panic!(
                 "parked paint is stable; {}",
-                stable_content_blocker(&mut app, 100)
+                stable_content_blocker(&app, 100)
             )
         });
         assert_eq!(before_state, after_state, "S-B changes only activation");
@@ -2372,14 +2393,16 @@ fn multiwindow_scenario_b_activation_keeps_singleton_paint() {
     .expect("scenario thread");
 }
 
-fn scenario_b_endpoint_paint_center(
+fn scenario_b_endpoint_fixture(
     label: &str,
     page: usize,
     preference: crate::settings::SingletonSpreadEndpointPreferences,
     global_first: bool,
     global_last: bool,
-) -> f32 {
+) -> (AppTestEnvForTest, ScenarioDriver) {
     let mut app = setup_app_for_test();
+    // This scenario starts with an already-open viewer/list, not app startup.
+    app.initialized = true;
     let mut driver = ScenarioDriver::new();
     crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
     app.indexer_init.mark_unavailable_if_not_ready();
@@ -2436,6 +2459,19 @@ fn scenario_b_endpoint_paint_center(
     app.detached_window_hwnd_set(200, 0x2000);
     let first_viewport = App::detached_image_window_viewport_id(100);
     driver.focus(first_viewport);
+    (app, driver)
+}
+
+fn scenario_b_endpoint_paint_center(
+    label: &str,
+    page: usize,
+    preference: crate::settings::SingletonSpreadEndpointPreferences,
+    global_first: bool,
+    global_last: bool,
+) -> f32 {
+    let (mut app, mut driver) =
+        scenario_b_endpoint_fixture(label, page, preference, global_first, global_last);
+    let first_viewport = App::detached_image_window_viewport_id(100);
     let before = stable_paint_frame(&mut app, &mut driver, 100, false);
     let before_paint = records_for(&before, first_viewport);
     assert_eq!(
@@ -2445,7 +2481,7 @@ fn scenario_b_endpoint_paint_center(
     );
     assert_eq!(before_paint[0].provenance.page, page);
     let center_x = visible_clip(&before_paint[0]).center().x;
-    let before_state = stable_content(&mut app, 100).expect("active paint is stable");
+    let before_state = stable_content(&app, 100).expect("active paint is stable");
 
     app.queue_deferred_detached_window_activation(200, "scenario_test_focus");
     driver.focus(App::detached_image_window_viewport_id(200));
@@ -2456,10 +2492,10 @@ fn scenario_b_endpoint_paint_center(
         Some(DetachedWindowState::Parked)
     );
     let after = driver.deferred(first_viewport);
-    let after_state = stable_content(&mut app, 100).unwrap_or_else(|| {
+    let after_state = stable_content(&app, 100).unwrap_or_else(|| {
         panic!(
             "parked paint is stable; {}",
-            stable_content_blocker(&mut app, 100)
+            stable_content_blocker(&app, 100)
         )
     });
     assert_eq!(
@@ -2503,6 +2539,88 @@ fn multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint() {
         let mixed_first_off =
             scenario_b_endpoint_paint_center("mixed-first-off", 0, mixed_first, false, false);
         assert!(mixed_first_on > mixed_first_off + 20.0, "mixed first inheritance must move real paint: on={mixed_first_on} off={mixed_first_off}");
+    })
+    .join()
+    .expect("scenario thread");
+}
+
+#[test]
+fn multiwindow_i2_main_sidecar_restore_does_not_block_parked_content_or_paint() {
+    std::thread::spawn(|| {
+        let label = "I2 main sidecar ownership";
+        let (mut app, mut driver) =
+            scenario_b_endpoint_fixture(label, 1, Default::default(), false, true);
+        let viewport = App::detached_image_window_viewport_id(100);
+        let before = stable_paint_frame(&mut app, &mut driver, 100, false);
+        let before_state = stable_content(&app, 100).expect("active paint is stable");
+        assert!(app.startup_open_path_resolve_pending.is_none());
+
+        let main = app.viewer_context_main();
+        let (first, _) = app.locate_window_context(100).unwrap();
+        assert_ne!(main, first);
+        let folder = app.tmp.path().join("main-hydration");
+        std::fs::create_dir(&folder).unwrap();
+        let (_thumb_rx, _page_index_tx) = app
+            .with_viewer_context(main, |owner| {
+                // Use the live-hydration fixture, then hold its receive boundary.
+                // No worker scheduling or wall-clock delay determines this state.
+                let thumb_rx = owner.activate_live_sidecar_restore_for_test(folder);
+                let page_index_tx = owner
+                    .sidecar_restore
+                    .as_mut()
+                    .unwrap()
+                    .hold_page_index_for_test();
+                (thumb_rx, page_index_tx)
+            })
+            .expect("main hydration owner mounts");
+        let main_generation = app
+            .with_viewer_context_ref(main, |owner| owner.items_generation())
+            .unwrap();
+        assert!(
+            app.sidecar_restore
+                .as_ref()
+                .unwrap()
+                .target_matches(main, main_generation)
+        );
+
+        app.queue_deferred_detached_window_activation(200, "i2_main_sidecar_test");
+        driver.focus(App::detached_image_window_viewport_id(200));
+        driver.root(&mut app);
+        assert_eq!(app.active_detached_window_id(), Some(200));
+        assert_eq!(
+            app.detached_window_state(100),
+            Some(DetachedWindowState::Parked)
+        );
+        let after = driver.deferred(viewport);
+        // The main restore must still be present at the exact stability check.
+        assert!(
+            app.sidecar_restore
+                .as_ref()
+                .unwrap()
+                .target_matches(main, main_generation)
+        );
+        let after_state = stable_content(&app, 100).unwrap_or_else(|| {
+            panic!(
+                "parked paint is stable; {}",
+                stable_content_blocker(&app, 100)
+            )
+        });
+        assert_eq!(before_state, after_state, "only activation changes");
+        assert_i2_stable_paint(label, viewport, &before, &after, 1.0);
+        assert!(app.startup_open_path_resolve_pending.is_none());
+
+        // A restore owned by 100 must still block 100's stability predicate.
+        app.sidecar_restore = None;
+        let _own_thumb_rx = app
+            .with_window_viewer_context(100, |owner| {
+                owner.activate_live_sidecar_restore_for_test(owner.current_folder.clone().unwrap())
+            })
+            .unwrap();
+        assert_eq!(
+            app.sidecar_restore.as_ref().unwrap().target_context(),
+            first
+        );
+        assert!(stable_content(&app, 100).is_none());
     })
     .join()
     .expect("scenario thread");
@@ -2598,6 +2716,8 @@ fn run_scenario_a(book: ScenarioABook) {
         ScenarioABook::Zip => "S-A ZIP",
     };
     let mut app = setup_app_for_test();
+    // This scenario starts with an already-open viewer/list, not app startup.
+    app.initialized = true;
     let mut driver = ScenarioDriver::new();
     crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
     app.indexer_init.mark_unavailable_if_not_ready();
@@ -2717,7 +2837,7 @@ fn run_scenario_a(book: ScenarioABook) {
             &before,
             &after,
         ) && app.sidecar_restore.is_none()
-            && stable_content(&mut app, window_id).is_some()
+            && stable_content(&app, window_id).is_some()
         {
             break;
         }
@@ -2880,7 +3000,7 @@ fn multiwindow_scenario_search_result_image_sidecar_reaches_paint() {
                 &before,
                 &after,
             );
-            if painted && app.sidecar_restore.is_none() && stable_content(&mut app, window_id).is_some() {
+            if painted && app.sidecar_restore.is_none() && stable_content(&app, window_id).is_some() {
                 break;
             }
             assert!(
@@ -3683,6 +3803,8 @@ fn collection_order_observe(
 fn multiwindow_scenario_collection_order_full_mode_control() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -3704,6 +3826,8 @@ fn multiwindow_scenario_collection_order_full_mode_control() {
 
 fn run_detached_collection_order_case(open_index: usize, forward: Option<bool>) {
     let mut app = setup_app_for_test();
+    // This scenario starts with an already-open viewer/list, not app startup.
+    app.initialized = true;
     let mut driver = ScenarioDriver::new();
     crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
     app.indexer_init.mark_unavailable_if_not_ready();
@@ -3747,6 +3871,8 @@ fn multiwindow_scenario_collection_order_detached_slideshow() {
 fn multiwindow_scenario_collection_root_detached_boundaries_and_spread() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -3808,6 +3934,8 @@ fn multiwindow_scenario_collection_root_detached_boundaries_and_spread() {
 fn multiwindow_scenario_collection_root_passive_reopen_without_bundle() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -3861,6 +3989,8 @@ fn multiwindow_scenario_collection_root_passive_reopen_without_bundle() {
 fn multiwindow_scenario_collection_root_removed_source_reopen_current_behavior() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -3926,6 +4056,8 @@ fn multiwindow_scenario_collection_root_removed_source_reopen_current_behavior()
 fn multiwindow_scenario_collection_root_detached_edit_delete_and_reopen() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4026,6 +4158,8 @@ fn multiwindow_scenario_collection_root_detached_edit_delete_and_reopen() {
 fn multiwindow_scenario_collection_root_f12_modes() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4064,6 +4198,8 @@ fn multiwindow_scenario_collection_root_f12_modes() {
 fn multiwindow_scenario_collection_root_detached_bs_and_esc() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4129,6 +4265,8 @@ fn multiwindow_scenario_collection_root_detached_bs_and_esc() {
 fn multiwindow_scenario_collection_root_sibling_watch_owners() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4233,6 +4371,8 @@ fn multiwindow_scenario_collection_root_sibling_watch_owners() {
 fn multiwindow_scenario_collection_root_async_sibling_result_is_owner_scoped() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4310,6 +4450,8 @@ fn multiwindow_scenario_collection_root_async_sibling_result_is_owner_scoped() {
 fn multiwindow_scenario_collection_root_ctrl_outer_navigation() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4351,6 +4493,8 @@ fn multiwindow_scenario_collection_root_ctrl_outer_navigation() {
 fn multiwindow_scenario_collection_root_slideshow_next_folder() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4387,6 +4531,8 @@ fn multiwindow_scenario_collection_root_slideshow_next_folder() {
 fn multiwindow_scenario_collection_root_detached_folder_child_restore() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         app.indexer_init.mark_unavailable_if_not_ready();
@@ -4690,6 +4836,8 @@ fn multiwindow_scenario_collection_parked_live_eof_owner_poll() {
 fn multiwindow_scenario_collection_root_stale_grid_open_is_terminal() {
     std::thread::spawn(|| {
         let mut app = setup_app_for_test();
+        // This scenario starts with an already-open viewer/list, not app startup.
+        app.initialized = true;
         let mut driver = ScenarioDriver::new();
         app.indexer_init.mark_unavailable_if_not_ready();
         app.settings.detached_viewer_open_images_in_window = true;
