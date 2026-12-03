@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::caption_job_worker::CaptionTarget;
+use super::job_item_timing::JobItemTiming;
 use super::runtime::{AiRuntimeInitOwner, AiRuntimeInitWait};
 use super::tagger::{TaggerMetadata, TaggerOutput};
 use crate::ai_caption_db::FileSignature;
@@ -149,6 +150,7 @@ fn run(
     events: &Sender<AutoTagEvent>,
     repaint: &egui::Context,
 ) -> Result<(), String> {
+    let mut timing = JobItemTiming::new("auto_tag", "auto_tag_job", Instant::now());
     let runtime = match owner.wait_terminal_while(|| !cancel.load(Ordering::Acquire)) {
         AiRuntimeInitWait::Ready(runtime) => runtime,
         AiRuntimeInitWait::Failed(error) => return Err(error.to_string()),
@@ -172,6 +174,7 @@ fn run(
         let AutoTagCommand::Item(target) = command else {
             break;
         };
+        let received_at = timing.received(Instant::now());
         let result = process_target(
             config,
             db.connection_mut(),
@@ -195,13 +198,17 @@ fn run(
         {
             break;
         }
-        if !send(events, repaint, AutoTagEvent::ItemDone(result)) {
+        let sent = send(events, repaint, AutoTagEvent::ItemDone(result));
+        let done_at = Instant::now();
+        timing.done(&format!("{result:?}"), received_at, done_at);
+        if !sent {
             break;
         }
         if cancel.load(Ordering::Acquire) {
             break;
         }
     }
+    timing.finish();
     Ok(())
 }
 

@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use super::job_item_timing::JobItemTiming;
 use super::vlm_worker::{
     self, CaptionOutcome, KillHandle, LoadRequest, PROMPT_VERSION, VlmError, VlmWorkerClient,
 };
@@ -255,6 +256,7 @@ fn run_started_worker(
     repaint: &egui::Context,
     client: &mut VlmWorkerClient,
 ) -> Result<(), String> {
+    let mut timing = JobItemTiming::new("caption", "caption_job", Instant::now());
     if stopped(cancel, lifetime) {
         return Ok(());
     }
@@ -284,6 +286,7 @@ fn run_started_worker(
         match command {
             CaptionWorkerCommand::Finish => break,
             CaptionWorkerCommand::Item(target) => {
+                let received_at = timing.received(Instant::now());
                 request_id += 1;
                 let outcome = if stopped(cancel, lifetime) {
                     CaptionItemOutcome::Cancelled
@@ -301,7 +304,10 @@ fn run_started_worker(
                 if outcome == CaptionItemOutcome::Discarded {
                     discarded += 1;
                 }
-                if !send_event(events, repaint, CaptionWorkerEvent::ItemDone(outcome)) {
+                let sent = send_event(events, repaint, CaptionWorkerEvent::ItemDone(outcome));
+                let done_at = Instant::now();
+                timing.done(&format!("{outcome:?}"), received_at, done_at);
+                if !sent {
                     break;
                 }
             }
@@ -310,6 +316,7 @@ fn run_started_worker(
     if discarded != 0 {
         crate::logger::log(format!("caption_job: discarded={discarded}"));
     }
+    timing.finish();
     Ok(())
 }
 
