@@ -449,13 +449,19 @@ fn encode_sequential_frames(
     if let Some(current) = encoder.take() {
         commit_segment(manifest, &manifest_path, current.finish(true)?)?;
     } else {
-        // EOF exactly on a boundary: mark the previous nonempty segment.
+        // EOF exactly on a boundary: the next index follows either the
+        // validated reusable prefix or the segment just committed. Manifest
+        // storage order need not be index order, especially after resume.
         manifest
             .segments
             .retain(|entry| entry.index < segment_index);
+        let last_index = segment_index
+            .checked_sub(1)
+            .ok_or("missing last sequential segment")?;
         let last = manifest
             .segments
-            .last_mut()
+            .iter_mut()
+            .find(|entry| entry.index == last_index && entry.state == SegmentState::Done)
             .ok_or("missing last sequential segment")?;
         last.eof = Some(true);
     }

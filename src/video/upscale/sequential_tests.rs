@@ -122,6 +122,85 @@ fn run_with(
     )
 }
 
+#[derive(Clone, Copy)]
+struct AudioPacketTimes {
+    pts: Option<f64>,
+    dts: Option<f64>,
+}
+
+fn audio_packet_times(path: &Path) -> Vec<Vec<AudioPacketTimes>> {
+    let mut input = ffmpeg::format::input(path).unwrap();
+    // The muxer copies audio streams in their original stream order.
+    let indices: Vec<_> = input
+        .streams()
+        .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+        .map(|stream| stream.index())
+        .collect();
+    let mut streams = vec![Vec::new(); indices.len()];
+    for packet in input.packets() {
+        let (stream, packet) = packet.unwrap();
+        let Some(index) = indices.iter().position(|&index| index == stream.index()) else {
+            continue;
+        };
+        let tb = stream.time_base();
+        let seconds = |ticks: i64| ticks as f64 * tb.numerator() as f64 / tb.denominator() as f64;
+        streams[index].push(AudioPacketTimes {
+            pts: packet.pts().map(seconds),
+            dts: packet.dts().map(seconds),
+        });
+    }
+    streams
+}
+
+fn assert_mux_timestamp_offsets(
+    video_origin_seconds: f64,
+    source_audio: &[Vec<AudioPacketTimes>],
+    output_audio: &[Vec<AudioPacketTimes>],
+) {
+    assert_eq!(output_audio.len(), source_audio.len(), "audio stream count");
+    if source_audio.is_empty() {
+        assert_eq!(
+            video_origin_seconds, 0.0,
+            "video-only output must start at zero"
+        );
+        return;
+    }
+    for (stream_index, (source, output)) in source_audio.iter().zip(output_audio).enumerate() {
+        assert!(
+            !source.is_empty(),
+            "audio stream {stream_index} has no packets"
+        );
+        assert_eq!(
+            output.len(),
+            source.len(),
+            "audio stream {stream_index} packet count"
+        );
+        for (packet_index, (source, output)) in source.iter().zip(output).enumerate() {
+            for (kind, before, after) in [
+                ("PTS", source.pts, output.pts),
+                ("DTS", source.dts, output.dts),
+            ] {
+                match (before, after) {
+                    (Some(before), Some(after)) => {
+                        // CFR video starts at zero before final muxing. Audio
+                        // retains source timestamps, with only the same muxer
+                        // offset allowed for every PTS/DTS of every stream.
+                        let offset = after - before;
+                        assert!(
+                            (offset - video_origin_seconds).abs() <= 0.002,
+                            "audio {kind} offset at stream {stream_index} packet {packet_index}: {offset} != video offset {video_origin_seconds}"
+                        );
+                    }
+                    (None, None) => {}
+                    _ => panic!(
+                        "audio {kind} presence changed at stream {stream_index} packet {packet_index}"
+                    ),
+                }
+            }
+        }
+    }
+}
+
 fn assert_output(job: &VideoUpscaleJob, expected_count: usize, expected_ids: Option<&[u32]>) {
     let output = final_part_path_for(&job.source_path);
     let frames = full_decode(&output);
@@ -132,10 +211,13 @@ fn assert_output(job: &VideoUpscaleJob, expected_count: usize, expected_ids: Opt
         .best(ffmpeg::media::Type::Video)
         .unwrap()
         .time_base();
-    // The muxer may shift every stream by the same amount (for example, copied
-    // AAC with a negative first timestamp from encoder priming), so compare
-    // times relative to the first output frame.
-    let origin = frames.first().and_then(|frame| frame.pts()).unwrap_or(0);
+    // Check relative CFR cadence here, and independently verify the shared
+    // audio/video offset below (including AAC's negative priming timestamps).
+    let origin = frames
+        .first()
+        .expect("output video frame")
+        .pts()
+        .expect("first output PTS");
     for (index, frame) in frames.iter().enumerate() {
         let pts = frame.pts().expect("output PTS") - origin;
         let actual = pts as f64 * tb.numerator() as f64 / tb.denominator() as f64;
@@ -155,14 +237,94 @@ fn assert_output(job: &VideoUpscaleJob, expected_count: usize, expected_ids: Opt
             );
         }
     }
-    let source = ffmpeg::format::input(&job.source_path).unwrap();
-    let audio = |input: &ffmpeg::format::context::Input| {
-        input
-            .streams()
-            .filter(|s| s.parameters().medium() == ffmpeg::media::Type::Audio)
-            .count()
-    };
-    assert_eq!(audio(&input), audio(&source));
+    let video_origin_seconds = origin as f64 * tb.numerator() as f64 / tb.denominator() as f64;
+    assert_mux_timestamp_offsets(
+        video_origin_seconds,
+        &audio_packet_times(&job.source_path),
+        &audio_packet_times(&output),
+    );
+}
+
+#[test]
+fn sequential_output_timestamps_allow_shared_mux_offset() {
+    let source = vec![vec![
+        AudioPacketTimes {
+            pts: Some(-0.021333),
+            dts: Some(-0.021333),
+        },
+        AudioPacketTimes {
+            pts: Some(0.0),
+            dts: Some(0.0),
+        },
+    ]];
+    let output = vec![vec![
+        AudioPacketTimes {
+            pts: Some(0.0),
+            dts: Some(0.0),
+        },
+        AudioPacketTimes {
+            pts: Some(0.021),
+            dts: Some(0.021),
+        },
+    ]];
+    assert_mux_timestamp_offsets(0.021, &source, &output);
+    assert_mux_timestamp_offsets(0.0, &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "audio PTS offset")]
+fn sequential_output_timestamps_reject_video_only_offset() {
+    let audio = vec![vec![AudioPacketTimes {
+        pts: Some(0.0),
+        dts: Some(0.0),
+    }]];
+    assert_mux_timestamp_offsets(0.021, &audio, &audio);
+}
+
+#[test]
+#[should_panic(expected = "audio DTS offset")]
+fn sequential_output_timestamps_reject_audio_dts_drift() {
+    let source = vec![vec![AudioPacketTimes {
+        pts: Some(-0.021333),
+        dts: Some(-0.021333),
+    }]];
+    let output = vec![vec![AudioPacketTimes {
+        pts: Some(0.0),
+        dts: Some(0.05),
+    }]];
+    assert_mux_timestamp_offsets(0.021, &source, &output);
+}
+
+#[test]
+#[should_panic(expected = "audio PTS offset")]
+fn sequential_output_timestamps_reject_later_audio_packet_drift() {
+    let source = vec![vec![
+        AudioPacketTimes {
+            pts: Some(0.0),
+            dts: Some(0.0),
+        },
+        AudioPacketTimes {
+            pts: Some(0.02),
+            dts: Some(0.02),
+        },
+    ]];
+    let output = vec![vec![
+        AudioPacketTimes {
+            pts: Some(0.021),
+            dts: Some(0.021),
+        },
+        AudioPacketTimes {
+            pts: Some(0.07),
+            dts: Some(0.041),
+        },
+    ]];
+    assert_mux_timestamp_offsets(0.021, &source, &output);
+}
+
+#[test]
+#[should_panic(expected = "video-only output must start at zero")]
+fn sequential_output_timestamps_reject_nonzero_video_origin_without_audio() {
+    assert_mux_timestamp_offsets(0.021, &[], &[]);
 }
 
 fn material_roundtrip(name: &str) {
@@ -402,6 +564,50 @@ fn sequential_boundary_n_plus_one() {
 #[test]
 fn sequential_boundary_two_n() {
     boundary(6, &[3, 3]);
+}
+
+#[test]
+fn sequential_resume_unsorted_done_entries_marks_eof_by_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let job = fixture_job(temp.path(), "valid-variable-timing-mpeg2.ts");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let notices = RefCell::new(Vec::new());
+    run_with(&job, 24, &nearest_upscale, &cancel, &notices).unwrap();
+    let path = manifest_path_for(&job.source_path);
+    let mut manifest = JobManifest::load(&path).unwrap();
+    assert_eq!(manifest.segments.len(), 2);
+    for entry in &mut manifest.segments {
+        entry.eof = Some(false);
+    }
+    manifest.segments.reverse();
+    manifest.save_atomic(&path).unwrap();
+    let saved = JobManifest::load(&path).unwrap();
+    assert_eq!(
+        saved
+            .segments
+            .iter()
+            .map(|entry| entry.index)
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
+
+    // The entire source is the reusable prefix. EOF arrives immediately after
+    // skipping it, without committing a new entry that could sort the array.
+    run_with(
+        &job,
+        24,
+        &|_, _| panic!("complete prefix invoked AI"),
+        &cancel,
+        &notices,
+    )
+    .unwrap();
+    let resumed = JobManifest::load(&path).unwrap();
+    assert_eq!(resumed.segments.len(), 2);
+    for entry in &resumed.segments {
+        assert_eq!(entry.eof, Some(entry.index == 1));
+    }
+    assert!(resumed.plan_is_complete(&work_dir_for(&job.source_path)));
+    assert_output(&job, 48, None);
 }
 
 #[test]
