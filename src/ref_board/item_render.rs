@@ -35,6 +35,7 @@ pub(crate) struct RenderScene<'a> {
     pub image_hash: ImageHash,
     pub view: &'a ItemView,
     pub preview: Option<NormRect>,
+    pub border: bool,
     pub status: MaterialStatus,
     pub width: u32,
     pub height: u32,
@@ -267,6 +268,7 @@ impl Device {
                     scene.width,
                     scene.height,
                     scene.dpi,
+                    scene.border,
                     surface_plan,
                     offset,
                 );
@@ -297,6 +299,7 @@ impl Device {
         width: u32,
         height: u32,
         dpi: u32,
+        border: bool,
         surface_plan: SurfacePlan,
         offset: POINT,
     ) {
@@ -395,7 +398,9 @@ impl Device {
                     );
                 }
             }
-            for op in plan.crop_overlay(dpi) {
+            for op in plan.crop_overlay(dpi).into_iter().chain(
+                crate::ref_board::render_plan::border_overlay(width, height, dpi, border),
+            ) {
                 let brush = |ink| match ink {
                     CropOverlayInk::Shade => &self.shade,
                     CropOverlayInk::Outline => &self.outline,

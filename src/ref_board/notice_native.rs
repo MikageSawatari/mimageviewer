@@ -269,7 +269,7 @@ impl NoticeWindow {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                SET_WINDOW_POS_FLAGS(super::pointer_feedback::REASSERT_FLAGS),
             ) {
                 crate::logger::log(format!(
                     "[RefBoard] {}",
@@ -277,6 +277,9 @@ impl NoticeWindow {
                 ));
             }
         }
+    }
+    pub(crate) fn visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
 }
 

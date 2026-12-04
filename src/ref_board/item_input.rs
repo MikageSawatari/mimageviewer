@@ -10,6 +10,7 @@ use super::{
 // without opening a window or importing USER32.
 pub(crate) const KEY_DOWN: u32 = 0x0100;
 pub(crate) const MOUSE_MOVE: u32 = 0x0200;
+pub(crate) const MOUSE_LEAVE: u32 = 0x02a3;
 pub(crate) const LEFT_DOWN: u32 = 0x0201;
 pub(crate) const LEFT_UP: u32 = 0x0202;
 pub(crate) const LEFT_DOUBLE_CLICK: u32 = 0x0203;
@@ -130,7 +131,8 @@ impl InputState {
                 modifiers,
                 double_click: id == MIDDLE_DOUBLE_CLICK || id == RIGHT_DOUBLE_CLICK,
             }],
-            MOUSE_MOVE => vec![Command::PointerMove { point }],
+            MOUSE_MOVE => vec![Command::PointerMove { item, point }],
+            MOUSE_LEAVE => vec![Command::PointerLeave(item)],
             LEFT_UP => vec![Command::PointerUp],
             RIGHT_UP => vec![Command::ItemMenu { item, point }],
             MOUSE_WHEEL => {
@@ -291,11 +293,18 @@ mod tests {
         );
         assert_eq!(
             state.commands(item, message(MOUSE_MOVE, 0)),
-            Some(vec![Command::PointerMove { point: input.point }])
+            Some(vec![Command::PointerMove {
+                item,
+                point: input.point
+            }])
         );
         assert_eq!(
             state.commands(item, message(LEFT_UP, 0)),
             Some(vec![Command::PointerUp])
+        );
+        assert_eq!(
+            state.commands(item, message(MOUSE_LEAVE, 0)),
+            Some(vec![Command::PointerLeave(item)])
         );
         // Middle-click is a discrete reset, with no owned pointer gesture.
         assert_eq!(state.commands(item, message(0x0208, 0)), None);

@@ -12,6 +12,13 @@ use std::{
 };
 
 pub(super) trait Platform {
+    fn observe_pointer(&self, _driver: &Driver) -> Result<PointerObservation, String> {
+        Ok(PointerObservation {
+            item: None,
+            point: super::super::geometry::Point { x: 0.0, y: 0.0 },
+        })
+    }
+    fn edge_hint(&self, _hint: Option<&EdgeHint>) {}
     fn show_menu(
         &self,
         entries: &[MenuEntry],
@@ -209,6 +216,9 @@ impl Driver {
     /// call it during an effect, or before any asynchronous Raised response.
     pub fn keep_notice_on_top(&self) {
         self.platform.keep_notice_on_top();
+    }
+    pub(super) fn item_for_window(&self, hwnd: isize) -> Option<ItemId> {
+        self.host.borrow().item_for_window(hwnd)
     }
     pub fn has_panicked(&self) -> bool {
         self.panicked.get()
@@ -489,6 +499,14 @@ impl Driver {
 
     fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
+            Action::Effect(Effect::CollectPointer) => match self.platform.observe_pointer(self) {
+                Ok(pointer) => self
+                    .effect_results
+                    .borrow_mut()
+                    .push_back(Event::PointerObserved(pointer)),
+                Err(error) => crate::logger::log(format!("[RefBoard] pointer survey: {error}")),
+            },
+            Action::Effect(Effect::SetEdgeHint(hint)) => self.platform.edge_hint(hint.as_ref()),
             Action::WithNoticeSource(..) => unreachable!(),
             Action::DropPathsReady(batch) => {
                 if batch.skipped {

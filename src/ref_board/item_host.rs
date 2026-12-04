@@ -18,7 +18,8 @@ use windows::{
         UI::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
-                GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_SHIFT,
+                GetCapture, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+                TrackMouseEvent, VK_CONTROL, VK_SHIFT,
             },
         },
     },
@@ -124,6 +125,7 @@ impl NativeItemHost {
             image_hash: current.shown.image_hash,
             view: &current.shown.view,
             preview: current.preview,
+            border: current.border,
             status: self.model.status(current.shown.image_hash),
             width: native.applied.rect.width as u32,
             height: native.applied.rect.height as u32,
@@ -326,6 +328,11 @@ impl NativeItemHost {
     }
 }
 impl ItemWindowHost for NativeItemHost {
+    fn item_for_window(&self, hwnd: isize) -> Option<ItemId> {
+        self.windows
+            .iter()
+            .find_map(|(item, native)| (native.window.hwnd.0 as isize == hwnd).then_some(*item))
+    }
     fn effect(&mut self, effect: &Effect) {
         self.effect_with(effect, None);
     }
@@ -491,6 +498,7 @@ unsafe extern "system" fn item_proc(
                     | WM_RBUTTONDOWN
                     | WM_RBUTTONDBLCLK
                     | WM_MOUSEMOVE
+                    | WM_MOUSELEAVE
                     | WM_LBUTTONUP
                     | WM_RBUTTONUP
                     | WM_MOUSEWHEEL
@@ -502,6 +510,17 @@ unsafe extern "system" fn item_proc(
             // borrow is used after the first dispatch.
             let item = data.item;
             let driver = data.driver.upgrade();
+            if message == WM_MOUSEMOVE {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    ..Default::default()
+                };
+                if let Err(error) = TrackMouseEvent(&mut track) {
+                    crate::logger::log(format!("[RefBoard] TrackMouseEvent: {error}"));
+                }
+            }
             let point = if message == WM_KEYDOWN {
                 Ok(Point { x: 0.0, y: 0.0 })
             } else {

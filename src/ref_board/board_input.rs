@@ -199,7 +199,7 @@ impl BoardState {
     }
     pub fn capture_token(&self) -> Option<CaptureToken> {
         match &self.gesture {
-            Gesture::Moving(drag) | Gesture::Resizing(drag) => Some(drag.token),
+            Gesture::Moving(drag) | Gesture::Resizing(drag, _) => Some(drag.token),
             Gesture::Cropping {
                 drag: Some(drag), ..
             } => Some(drag.token),
@@ -211,7 +211,7 @@ impl BoardState {
         item: ItemId,
         point: Point,
         button: PointerButton,
-        _modifiers: Modifiers,
+        modifiers: Modifiers,
         double_click: bool,
         effects: &mut Vec<Effect>,
     ) {
@@ -266,7 +266,10 @@ impl BoardState {
                 edit.monitor.dpi,
             );
             let token = self.next_capture();
-            self.pointer = point;
+            self.pointer = PointerObservation {
+                item: Some(item),
+                point,
+            };
             if let Gesture::Cropping { edit, drag } = &mut self.gesture {
                 *drag = Some(CropDrag {
                     before: edit.crop,
@@ -288,7 +291,10 @@ impl BoardState {
         if hit == geometry::Hit::Outside {
             return;
         }
-        self.pointer = point;
+        self.pointer = PointerObservation {
+            item: Some(item),
+            point,
+        };
         if button == PointerButton::Middle {
             self.command(
                 Command::ResetActualSize {
@@ -313,21 +319,38 @@ impl BoardState {
             anchor: point,
             hit,
         };
-        self.begin_drag(
-            drag,
-            if hit == geometry::Hit::Inside {
-                Gesture::Moving
+        if hit == geometry::Hit::Inside {
+            self.begin_drag(drag, Gesture::Moving, effects);
+        } else {
+            let kind = if modifiers.ctrl {
+                ResizeKind::Crop {
+                    original: shown.view.crop,
+                    baseline: shown.view.crop,
+                }
             } else {
-                Gesture::Resizing
-            },
-            effects,
-        );
+                ResizeKind::Normal
+            };
+            self.begin_drag(drag, |drag| Gesture::Resizing(drag, kind), effects);
+        }
     }
-    pub(super) fn pointer_move(&mut self, point: Point, effects: &mut Vec<Effect>) {
-        if self.gesture == Gesture::Idle || !point.x.is_finite() || !point.y.is_finite() {
+    pub(super) fn pointer_move(&mut self, item: ItemId, point: Point, effects: &mut Vec<Effect>) {
+        if !point.x.is_finite() || !point.y.is_finite() {
             return;
         }
-        self.pointer = point;
+        if matches!(&self.gesture,Gesture::Moving(drag)|Gesture::Resizing(drag,_) if drag.item!=item)
+        {
+            return;
+        }
+        if matches!(&self.gesture,Gesture::Cropping {edit,..} if edit.item!=item) {
+            return;
+        }
+        self.pointer = PointerObservation {
+            item: Some(item),
+            point,
+        };
+        if self.gesture == Gesture::Idle {
+            return;
+        }
         match self.gesture.clone() {
             Gesture::Moving(drag) => {
                 let window = WindowGeometry {
@@ -340,7 +363,33 @@ impl BoardState {
                 };
                 self.command(Command::DragTo(window), effects);
             }
-            Gesture::Resizing(drag) => {
+            Gesture::Resizing(drag, ResizeKind::Crop { baseline, .. }) => {
+                let Some(shown) = self.item(drag.item).cloned() else {
+                    return;
+                };
+                let view = ItemView {
+                    crop: baseline,
+                    ..shown.view
+                };
+                if let Some((crop, window)) = geometry::edge_crop_from(
+                    shown.image_size,
+                    &view,
+                    drag.baseline,
+                    drag.anchor,
+                    point,
+                    drag.hit,
+                ) {
+                    if let Some(shown) = self.item_mut(drag.item) {
+                        shown.view.crop = crop;
+                    }
+                    effects.push(Effect::ApplyView {
+                        item: drag.item,
+                        view: ItemView { crop, ..view },
+                    });
+                    self.command(Command::DragTo(window), effects);
+                }
+            }
+            Gesture::Resizing(drag, ResizeKind::Normal) => {
                 if let Some(window) =
                     geometry::resize_from(drag.baseline, drag.anchor, point, drag.hit)
                 {
@@ -353,52 +402,16 @@ impl BoardState {
             } => {
                 let source =
                     geometry::source_point(edit.session.editor, &edit.session.original_view, point);
-                let dx = source.x - drag.anchor.x;
-                let dy = source.y - drag.anchor.y;
-                let mut crop = drag.before;
-                match drag.hit {
-                    geometry::Hit::Inside => {
-                        let dx = dx.clamp(-crop.left, 1.0 - crop.right);
-                        let dy = dy.clamp(-crop.top, 1.0 - crop.bottom);
-                        crop.left += dx;
-                        crop.right += dx;
-                        crop.top += dy;
-                        crop.bottom += dy;
-                    }
-                    geometry::Hit::Outside => {
-                        crop = NormRect {
-                            left: source.x.min(drag.anchor.x),
-                            top: source.y.min(drag.anchor.y),
-                            right: source.x.max(drag.anchor.x),
-                            bottom: source.y.max(drag.anchor.y),
-                        };
-                    }
-                    geometry::Hit::Edge {
-                        left,
-                        right,
-                        top,
-                        bottom,
-                    } => {
-                        let minimum_x = 1.0 / f64::from(edit.session.size.width);
-                        let minimum_y = 1.0 / f64::from(edit.session.size.height);
-                        if left {
-                            crop.left =
-                                (crop.left + dx).clamp(0.0, (crop.right - minimum_x).max(0.0));
-                        }
-                        if right {
-                            crop.right =
-                                (crop.right + dx).clamp((crop.left + minimum_x).min(1.0), 1.0);
-                        }
-                        if top {
-                            crop.top =
-                                (crop.top + dy).clamp(0.0, (crop.bottom - minimum_y).max(0.0));
-                        }
-                        if bottom {
-                            crop.bottom =
-                                (crop.bottom + dy).clamp((crop.top + minimum_y).min(1.0), 1.0);
-                        }
-                    }
-                }
+                let crop = geometry::drag_crop(
+                    drag.before,
+                    drag.anchor,
+                    source,
+                    drag.hit,
+                    Point {
+                        x: 1.0 / f64::from(edit.session.size.width),
+                        y: 1.0 / f64::from(edit.session.size.height),
+                    },
+                );
                 self.command(Command::CropTo(crop), effects);
             }
             _ => {}
@@ -468,6 +481,12 @@ impl BoardState {
         modifiers: Modifiers,
         effects: &mut Vec<Effect>,
     ) {
+        if key == ItemKey::Escape
+            && matches!(&self.gesture, Gesture::Moving(drag) | Gesture::Resizing(drag, _) if drag.item == item)
+        {
+            self.cancel_gesture(effects);
+            return;
+        }
         if key == ItemKey::C && modifiers.ctrl {
             self.command(Command::CopyItem(item), effects);
             return;

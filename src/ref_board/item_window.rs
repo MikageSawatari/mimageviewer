@@ -63,6 +63,7 @@ pub(crate) enum WindowOp {
 pub(crate) struct PresentedItem {
     pub shown: ShownItem,
     pub preview: Option<NormRect>,
+    pub border: bool,
 }
 #[derive(Default)]
 pub(crate) struct WindowModel {
@@ -141,6 +142,7 @@ impl WindowModel {
                     PresentedItem {
                         shown,
                         preview: None,
+                        border: false,
                     },
                 );
                 created.push(item);
@@ -191,6 +193,15 @@ impl WindowModel {
     }
     pub fn effect(&mut self, effect: &Effect) -> Vec<WindowOp> {
         match effect {
+            Effect::SetBorder { item, visible } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    if current.border != *visible {
+                        current.border = *visible;
+                        return vec![WindowOp::Redraw(*item)];
+                    }
+                }
+                vec![]
+            }
             Effect::CreateWindows {
                 items,
                 mode,
@@ -345,6 +356,40 @@ impl WindowModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_border_redraws_only_changes_without_preview_or_material_requests() {
+        let mut model = WindowModel::default();
+        let row = row(1);
+        model.loaded(&[row.clone()]);
+        model.order(&[row.id]);
+        model.effect(&Effect::CreateWindows {
+            workspace: row.workspace_id,
+            items: vec![row.id],
+            mode: OperationMode::Movable,
+            topmost: true,
+        });
+        for visible in [true, false] {
+            assert_eq!(
+                model.effect(&Effect::SetBorder {
+                    item: row.id,
+                    visible
+                }),
+                [WindowOp::Redraw(row.id)]
+            );
+            assert!(
+                model
+                    .effect(&Effect::SetBorder {
+                        item: row.id,
+                        visible
+                    })
+                    .is_empty()
+            );
+            let shown = model.item(row.id).unwrap();
+            assert_eq!(shown.preview, None);
+            assert_eq!(shown.shown.view, row.view);
+            assert_eq!(shown.border, visible);
+        }
+    }
     fn row(id: i64) -> ItemRow {
         ItemRow {
             id: ItemId(id),

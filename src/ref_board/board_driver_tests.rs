@@ -130,6 +130,7 @@ fn menu_setup_failure_notifies_and_closes_modal_without_retry() {
 
 #[derive(Default)]
 struct Trace {
+    borders: RefCell<Vec<(ItemId, bool)>>,
     effects: RefCell<Vec<Effect>>,
     registrations: RefCell<Vec<(bool, i32)>>,
     opens: Cell<usize>,
@@ -139,6 +140,10 @@ struct Trace {
 struct Host(Rc<Trace>);
 impl ItemWindowHost for Host {
     fn effect(&mut self, effect: &Effect) {
+        if let Effect::SetBorder { item, visible } = effect {
+            self.0.borders.borrow_mut().push((*item, *visible));
+            return;
+        }
         self.0.effects.borrow_mut().push(effect.clone());
     }
 }

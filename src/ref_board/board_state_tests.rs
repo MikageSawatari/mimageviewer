@@ -6,6 +6,121 @@ const C: WorkspaceId = WorkspaceId(3);
 const ITEM: ItemId = ItemId(10);
 
 #[test]
+fn hover_observation_owns_border_hint_and_ignores_late_leave_and_unchanged_moves() {
+    let mut state = ready();
+    let other = ItemId(11);
+    state.shown.push(ShownItem::from_row(&row(other)).unwrap());
+    let point = Point { x: 300.0, y: 250.0 };
+    let moved = state.reduce(Event::Command(Command::PointerMove { item: ITEM, point }));
+    assert_eq!(moved.state.pointer_presentation().0, Some(ITEM));
+    assert!(moved.state.pointer_presentation().1.is_some());
+    assert!(matches!(
+        moved.effects.as_slice(),
+        [
+            Effect::SetBorder {
+                item: ITEM,
+                visible: true
+            },
+            Effect::SetEdgeHint(Some(_))
+        ]
+    ));
+    let repeated = moved
+        .state
+        .reduce(Event::Command(Command::PointerMove { item: ITEM, point }));
+    assert!(repeated.effects.is_empty());
+    let next = repeated
+        .state
+        .reduce(Event::Command(Command::PointerMove { item: other, point }));
+    assert_eq!(
+        &next.effects[..2],
+        &[
+            Effect::SetBorder {
+                item: ITEM,
+                visible: false
+            },
+            Effect::SetBorder {
+                item: other,
+                visible: true
+            }
+        ]
+    );
+    let late = next
+        .state
+        .reduce(Event::Command(Command::PointerLeave(ITEM)));
+    assert!(late.effects.is_empty());
+    assert_eq!(late.state.pointer_presentation().0, Some(other));
+    let left = late
+        .state
+        .reduce(Event::Command(Command::PointerLeave(other)));
+    assert_eq!(left.state.pointer_presentation(), (None, None));
+    assert_eq!(
+        left.effects,
+        [
+            Effect::SetBorder {
+                item: other,
+                visible: false
+            },
+            Effect::SetEdgeHint(None)
+        ]
+    );
+}
+
+#[test]
+fn hover_clears_for_modes_lifecycle_render_stop_and_c_editor_but_tracks_drag_owner() {
+    let point = Point { x: 300.0, y: 250.0 };
+    let state = ready()
+        .reduce(Event::Command(Command::PointerMove { item: ITEM, point }))
+        .state;
+    for event in [
+        Event::Command(Command::SetMode(OperationMode::ViewOnly)),
+        Event::Command(Command::Hide),
+        Event::Command(Command::Switch(B)),
+        Event::Command(Command::RemoveItem(ITEM)),
+        Event::Command(Command::DeleteWorkspace(A)),
+        Event::ChangesStopped,
+        Event::RenderingFailed(RenderFailure::Unavailable),
+        Event::Command(Command::StartCrop(ITEM)),
+    ] {
+        let next = state.clone().reduce(event);
+        assert_eq!(
+            next.state.pointer_presentation(),
+            (
+                matches!(next.state.gesture(), Gesture::Cropping { .. }).then_some(ITEM),
+                None
+            )
+        );
+        assert!(next.effects.contains(&Effect::SetEdgeHint(None)));
+    }
+    let down = state.reduce(Event::Command(Command::PointerDown {
+        item: ITEM,
+        point,
+        button: PointerButton::Left,
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: false,
+        },
+        double_click: false,
+    }));
+    assert!(matches!(
+        down.state.gesture(),
+        Gesture::Resizing(_, ResizeKind::Crop { .. })
+    ));
+    assert_eq!(down.state.pointer_presentation(), (Some(ITEM), None));
+    let left = down
+        .state
+        .reduce(Event::Command(Command::PointerLeave(ITEM)));
+    assert_eq!(left.state.pointer_presentation(), (Some(ITEM), None));
+    let menu = left.state.reduce(Event::Command(Command::MenuKey));
+    let ignored = menu
+        .state
+        .reduce(Event::Command(Command::PointerMove { item: ITEM, point }));
+    assert!(ignored.effects.is_empty());
+    assert!(matches!(ignored.state.modal(),ModalState::Open {deferred,..} if deferred.is_empty()));
+    let closed = ignored.state.reduce(Event::MenuClosed(MenuOwner::Hotkey));
+    assert!(closed.effects.contains(&Effect::CollectPointer));
+}
+
+#[test]
 fn bring_to_front_admission_matches_snapshot_menu_and_never_saves() {
     use crate::ref_board::{
         hotkey_runtime::{menu_command, menu_entries},
@@ -1246,8 +1361,17 @@ impl CheckedReduce for BoardState {
         // Every existing test event checks the inductive step. Longer traces
         // below additionally carry the last SaveDisplay across the whole trace.
         let mut last_saved = self.display().saved();
-        let transition = self.reduce(event);
+        let mut transition = self.reduce(event);
         assert_display_save(&mut last_saved, &transition);
+        // Legacy persistence/gesture contract snapshots project out temporary
+        // pointer presentation. Raw reduce tests below cover its complete order;
+        // production-driver tests execute the actual reconciliation continuation.
+        transition.effects.retain(|effect| {
+            !matches!(
+                effect,
+                Effect::SetBorder { .. } | Effect::SetEdgeHint(_) | Effect::CollectPointer
+            )
+        });
         transition
     }
 }
@@ -2461,11 +2585,11 @@ fn dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first() {
         let dpi = cmd(ready(), begin).state.reduce_checked(event.clone());
         assert!(matches!(
             dpi.state.gesture,
-            Gesture::Moving(_) | Gesture::Resizing(_)
+            Gesture::Moving(_) | Gesture::Resizing(..)
         ));
         assert!(!saves(&dpi.effects));
         assert!(
-            matches!(&dpi.state.gesture, Gesture::Moving(drag) | Gesture::Resizing(drag) if drag.baseline.rect == suggested)
+            matches!(&dpi.state.gesture, Gesture::Moving(drag) | Gesture::Resizing(drag, _) if drag.baseline.rect == suggested)
         );
         let committed = cmd(dpi.state, Command::ReleasePointer);
         assert!(matches!(
@@ -2798,7 +2922,7 @@ fn deferred_replay_preserves_each_capture_transition_boundary() {
         }
     }
     assert_eq!(commits, 1);
-    assert!(matches!(state.gesture, Gesture::Resizing(_)));
+    assert!(matches!(state.gesture, Gesture::Resizing(..)));
 }
 
 #[test]

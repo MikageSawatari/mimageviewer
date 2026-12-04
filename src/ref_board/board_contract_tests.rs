@@ -16,6 +16,314 @@ use std::{
 };
 
 type EffectCallback = Box<dyn FnOnce(&Rc<Driver>)>;
+
+fn translated_pointer(fixture: &Fixture, message: u32, point: Point, ctrl: bool) {
+    let mut input = crate::ref_board::item_input::InputState::default();
+    let wparam = if ctrl { 8 } else { 0 };
+    for command in input
+        .commands(
+            fixture.item,
+            crate::ref_board::item_input::Message {
+                id: message,
+                wparam,
+                point,
+                modifiers: crate::ref_board::item_input::mouse_modifiers(wparam),
+            },
+        )
+        .unwrap()
+    {
+        fixture.command(command);
+    }
+}
+
+#[test]
+fn ctrl_edge_input_driver_latches_modifiers_and_commits_crop_with_placement() {
+    use crate::ref_board::item_input::*;
+    for (ctrl, inside) in [(true, false), (false, false), (true, true)] {
+        let fixture = Fixture::new();
+        let original = fixture.shown();
+        let point = Point {
+            x: if inside { 140.0 } else { 100.0 },
+            y: 120.0,
+        };
+        translated_pointer(&fixture, LEFT_DOWN, point, ctrl);
+        fixture.settle(); // Raise is a real asynchronous store request.
+        assert!(match fixture.gesture() {
+            Gesture::Resizing(_, ResizeKind::Crop { .. }) => ctrl && !inside,
+            Gesture::Resizing(_, ResizeKind::Normal) => !ctrl && !inside,
+            Gesture::Moving(_) => inside,
+            _ => false,
+        });
+        translated_pointer(
+            &fixture,
+            MOUSE_MOVE,
+            Point {
+                x: point.x + 10.0,
+                y: point.y,
+            },
+            !ctrl,
+        );
+        let changed = fixture.shown();
+        let during = fixture.saved();
+        assert_eq!(during.view, original.view, "no view save during drag");
+        assert_eq!(
+            during.placement, original.placement,
+            "no placement save during drag"
+        );
+        assert_eq!(changed.view.crop != original.view.crop, ctrl && !inside);
+        if ctrl && !inside {
+            assert_eq!(changed.window.scale, original.window.scale);
+        }
+        translated_pointer(&fixture, LEFT_UP, point, !ctrl);
+        let saved = fixture.saved();
+        let final_item = fixture.shown();
+        assert_eq!(saved.view, final_item.view);
+        assert_eq!(
+            saved.placement,
+            final_item.monitor.placement(final_item.window)
+        );
+    }
+}
+
+#[test]
+fn ctrl_edge_driver_cancel_exits_restore_crop_window_monitor_and_capture_ownership() {
+    use crate::ref_board::item_input::*;
+    for exit in 0..8 {
+        let fixture = Fixture::new();
+        let original = fixture.shown();
+        let saved = fixture.saved();
+        let anchor = Point { x: 100.0, y: 120.0 };
+        translated_pointer(&fixture, LEFT_DOWN, anchor, true);
+        fixture.settle();
+        let token = fixture.token();
+        translated_pointer(&fixture, MOUSE_MOVE, Point { x: 115.0, y: 120.0 }, false);
+        assert_ne!(fixture.shown().view.crop, original.view.crop);
+        fixture.driver.dispatch_event(Event::CaptureLost {
+            token: CaptureToken(token.0 + 100),
+        });
+        assert_eq!(fixture.token(), token, "stale token does not cancel");
+        fixture.command(Command::RemoveItem(fixture.item));
+        assert!(
+            matches!(
+                fixture.gesture(),
+                Gesture::Resizing(_, ResizeKind::Crop { .. })
+            ),
+            "individual delete remains rejected during drag"
+        );
+        fixture.trace.effects.borrow_mut().clear();
+        match exit {
+            0 => fixture.key(ItemKey::Escape, false),
+            1 => fixture.driver.dispatch_event(Event::CaptureLost { token }),
+            2 => fixture.command(Command::SetMode(OperationMode::ViewOnly)),
+            3 => fixture.command(Command::Hide),
+            4 => fixture.command(Command::Switch(fixture.other)),
+            5 => fixture.command(Command::DeleteWorkspace(fixture.workspace)),
+            6 => fixture.command(Command::Shutdown),
+            _ => fixture.command(Command::CancelGesture),
+        }
+        assert!(fixture.trace.effects.borrow().contains(&Effect::SetWindow {
+            item: fixture.item,
+            window: original.window
+        }));
+        assert!(fixture.trace.effects.borrow().contains(&Effect::ApplyView {
+            item: fixture.item,
+            view: original.view.clone()
+        }));
+        if exit == 1 {
+            assert!(
+                !fixture
+                    .trace
+                    .effects
+                    .borrow()
+                    .contains(&Effect::ReleaseCapture)
+            );
+        }
+        if matches!(exit, 0 | 1 | 2 | 7) {
+            assert_eq!(fixture.shown().window, original.window);
+            assert_eq!(fixture.shown().monitor, original.monitor);
+            assert_eq!(fixture.shown().view, original.view);
+            let after = fixture.saved();
+            assert_eq!(after.view, saved.view);
+            assert_eq!(after.placement, saved.placement);
+        }
+        assert!(!fixture.driver.has_panicked());
+    }
+}
+
+#[test]
+fn ctrl_edge_click_without_motion_preserves_existing_tiny_crop_and_plain_drag_escape_works() {
+    use crate::ref_board::item_input::*;
+    let fixture = Fixture::new();
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: ItemView {
+            crop: NormRect {
+                left: 0.25,
+                top: 0.25,
+                right: 0.250001,
+                bottom: 0.250001,
+            },
+            ..Default::default()
+        },
+    });
+    let original = fixture.shown();
+    let before = fixture.saved();
+    let point = Point {
+        x: original.window.rect.x,
+        y: original.window.rect.y,
+    };
+    translated_pointer(&fixture, LEFT_DOWN, point, true);
+    fixture.settle();
+    translated_pointer(&fixture, LEFT_UP, point, false);
+    assert_eq!(fixture.shown().view, original.view);
+    assert_eq!(fixture.shown().window, original.window);
+    assert_eq!(fixture.saved().view, before.view);
+    assert_eq!(fixture.saved().placement, before.placement);
+    for inside in [false, true] {
+        let fixture = Fixture::new();
+        let original = fixture.shown();
+        let point = Point {
+            x: if inside { 140.0 } else { 100.0 },
+            y: 120.0,
+        };
+        translated_pointer(&fixture, LEFT_DOWN, point, false);
+        fixture.settle();
+        translated_pointer(
+            &fixture,
+            MOUSE_MOVE,
+            Point {
+                x: point.x + 10.0,
+                y: point.y,
+            },
+            true,
+        );
+        fixture.key(ItemKey::Escape, false);
+        assert_eq!(fixture.gesture(), Gesture::Idle);
+        assert_eq!(fixture.shown().window, original.window);
+        assert_eq!(fixture.shown().monitor, original.monitor);
+    }
+}
+
+#[test]
+fn ctrl_edge_synchronous_dpi_rebases_crop_then_saves_final_state_or_cancels() {
+    use crate::ref_board::item_input::*;
+    for cancel in [false, true] {
+        let fixture = Fixture::new();
+        let original = fixture.shown();
+        let saved = fixture.saved();
+        let item = fixture.item;
+        let anchor = Point { x: 100.0, y: 120.0 };
+        translated_pointer(&fixture, LEFT_DOWN, anchor, true);
+        fixture.settle();
+        fixture.inject(Trigger::Window, move |driver| {
+            driver.window_event(Event::DpiChanged {
+                item,
+                suggested: Rect {
+                    x: 1300.0,
+                    y: 100.0,
+                    width: 90.0,
+                    height: 60.0,
+                },
+                monitor: secondary(),
+            });
+        });
+        let point = Point { x: 120.0, y: 120.0 };
+        translated_pointer(&fixture, MOUSE_MOVE, point, false);
+        let rebased = fixture.shown();
+        assert!(
+            matches!(fixture.gesture(),Gesture::Resizing(drag,ResizeKind::Crop {baseline,..}) if baseline==rebased.view.crop && drag.baseline==rebased.window && drag.anchor==point)
+        );
+        translated_pointer(
+            &fixture,
+            MOUSE_MOVE,
+            Point {
+                x: point.x + 10.0,
+                y: point.y,
+            },
+            false,
+        );
+        if cancel {
+            fixture.key(ItemKey::Escape, false);
+            assert_eq!(fixture.shown().view, original.view);
+            assert_eq!(fixture.shown().window, original.window);
+            assert_eq!(fixture.shown().monitor, original.monitor);
+            assert_eq!(fixture.saved().view, saved.view);
+            assert_eq!(fixture.saved().placement, saved.placement);
+        } else {
+            fixture.inject(Trigger::Release, move |driver| {
+                driver.window_event(Event::DpiChanged {
+                    item,
+                    suggested: Rect {
+                        x: 1320.0,
+                        y: 110.0,
+                        width: 100.0,
+                        height: 80.0,
+                    },
+                    monitor: secondary(),
+                })
+            });
+            translated_pointer(&fixture, LEFT_UP, point, false);
+            let final_item = fixture.shown();
+            let saved = fixture.saved();
+            assert_eq!(saved.view, final_item.view);
+            assert_eq!(saved.placement, secondary().placement(final_item.window));
+        }
+    }
+}
+
+#[test]
+fn hover_driver_reconciles_stationary_pointer_after_menu_capture_end_and_cancel() {
+    use crate::ref_board::item_input::*;
+    let fixture = Fixture::new();
+    let point = Point { x: 100.0, y: 120.0 };
+    *fixture.trace.pointer_observation.borrow_mut() = Some(PointerObservation {
+        item: Some(fixture.item),
+        point,
+    });
+    translated_pointer(&fixture, MOUSE_MOVE, point, false);
+    assert_eq!(*fixture.trace.borders.borrow(), [(fixture.item, true)]);
+    let materials = fixture.trace.materials.borrow().len();
+    let requests = fixture.trace.decode_requests.borrow().len();
+    translated_pointer(&fixture, MOUSE_MOVE, point, false);
+    assert_eq!(fixture.trace.borders.borrow().len(), 1);
+    let queries = fixture.trace.pointer_surveys.get();
+    let item = fixture.item;
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |_, driver| {
+        driver.dispatch_event(Event::Command(Command::PointerMove {
+            item,
+            point: Point { x: 140.0, y: 120.0 },
+        }));
+        driver.dispatch_event(Event::Command(Command::PointerLeave(item)));
+        assert!(
+            matches!(driver.engine.borrow().state.as_ref().unwrap().modal(),ModalState::Open {deferred,..} if deferred.is_empty())
+        );
+        0
+    }));
+    fixture.command(Command::MenuKey);
+    assert_eq!(fixture.trace.pointer_surveys.get(), queries + 1);
+    assert!(fixture.trace.hints.borrow().last().unwrap().is_some());
+    translated_pointer(&fixture, LEFT_DOWN, point, true);
+    fixture.settle();
+    assert_eq!(fixture.trace.hints.borrow().last(), Some(&None));
+    translated_pointer(&fixture, MOUSE_LEAVE, point, false);
+    assert_eq!(
+        fixture.trace.borders.borrow().last(),
+        Some(&(fixture.item, true))
+    );
+    translated_pointer(&fixture, LEFT_UP, point, false);
+    assert!(fixture.trace.hints.borrow().last().unwrap().is_some());
+    translated_pointer(&fixture, LEFT_DOWN, point, true);
+    fixture.settle();
+    fixture.key(ItemKey::Escape, false);
+    assert!(fixture.trace.hints.borrow().last().unwrap().is_some());
+    fixture.key(ItemKey::C, false);
+    fixture.settle();
+    assert_eq!(fixture.trace.hints.borrow().last(), Some(&None));
+    fixture.key(ItemKey::Escape, false);
+    assert!(fixture.trace.hints.borrow().last().unwrap().is_some());
+    assert_eq!(fixture.trace.materials.borrow().len(), materials);
+    assert_eq!(fixture.trace.decode_requests.borrow().len(), requests);
+}
 type MenuCallback = Box<dyn FnOnce(&[MenuEntry], &Rc<Driver>) -> u32>;
 type ClipboardCallback = Box<
     dyn FnOnce(&Rc<Driver>) -> Result<crate::clipboard_capture::data::RawClipboardData, String>,
@@ -42,6 +350,10 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    borders: RefCell<Vec<(ItemId, bool)>>,
+    hints: RefCell<Vec<Option<EdgeHint>>>,
+    pointer_observation: RefCell<Option<PointerObservation>>,
+    pointer_surveys: Cell<usize>,
     record_notices: Cell<bool>,
     notices: RefCell<Vec<(String, Point)>>,
     notice_durations: RefCell<Vec<Duration>>,
@@ -102,6 +414,10 @@ impl ItemWindowHost for Host {
         }
     }
     fn effect(&mut self, effect: &Effect) {
+        if let Effect::SetBorder { item, visible } = effect {
+            self.0.borders.borrow_mut().push((*item, *visible));
+            return;
+        }
         self.0.effects.borrow_mut().push(effect.clone());
         match effect {
             Effect::CloseAllItems => {
@@ -246,6 +562,20 @@ impl ScreenSource for Screens {
 
 struct MenuPlatform(Rc<Trace>);
 impl Platform for MenuPlatform {
+    fn observe_pointer(&self, _: &Driver) -> Result<PointerObservation, String> {
+        self.0.pointer_surveys.set(self.0.pointer_surveys.get() + 1);
+        Ok(self
+            .0
+            .pointer_observation
+            .borrow()
+            .unwrap_or(PointerObservation {
+                item: None,
+                point: Point { x: 0.0, y: 0.0 },
+            }))
+    }
+    fn edge_hint(&self, hint: Option<&EdgeHint>) {
+        self.0.hints.borrow_mut().push(hint.cloned());
+    }
     fn activate_main(&self, _: &MainWindowTarget, driver: &Rc<Driver>) -> bool {
         assert!(driver.engine.try_borrow_mut().is_ok());
         assert!(driver.host.try_borrow_mut().is_ok());
@@ -700,6 +1030,7 @@ fn native_z_fact_reasserts_notice_during_effect_before_raised_reply() {
         });
     });
     fixture.command(Command::PointerMove {
+        item: fixture.item,
         point: Point { x: 130.0, y: 130.0 },
     });
     // Unblock before any assertion that could unwind Fixture while the store waits.
@@ -1781,7 +2112,7 @@ fn translated_left_press_does_not_raise_again_during_drag_or_after_changes_stop(
             y: 120.0,
         });
         fixture.settle();
-        assert_eq!(matches!(fixture.gesture(), Gesture::Resizing(_)), resize);
+        assert_eq!(matches!(fixture.gesture(), Gesture::Resizing(..)), resize);
         let before = fixture
             .trace
             .store_raise_requests
@@ -2916,10 +3247,11 @@ fn drag_cancel_requeries_changed_work_area(capture_lost: bool) {
             y: original.window.rect.y + original.window.rect.height * 0.5,
         };
         fixture.down(anchor);
-        assert_eq!(matches!(fixture.gesture(), Gesture::Resizing(_)), resize);
+        assert_eq!(matches!(fixture.gesture(), Gesture::Resizing(..)), resize);
         assert_eq!(matches!(fixture.gesture(), Gesture::Moving(_)), !resize);
         let token = fixture.token();
         fixture.command(Command::PointerMove {
+            item: fixture.item,
             point: Point {
                 x: anchor.x + 40.0,
                 y: anchor.y + 20.0,
@@ -3163,7 +3495,7 @@ fn delayed_capture_loss_cannot_cancel_a_resize_queued_after_release() {
         driver.dispatch_event(Event::CaptureLost { token: old });
     });
     fixture.command(Command::PointerUp);
-    assert!(matches!(fixture.gesture(), Gesture::Resizing(_)));
+    assert!(matches!(fixture.gesture(), Gesture::Resizing(..)));
     let current = fixture.token();
     assert_ne!(old, current);
     assert_eq!(
@@ -3189,6 +3521,7 @@ fn each_crop_frame_drag_has_its_own_capture_and_loss_restores_only_that_drag() {
     fixture.down(Point { x: 180.0, y: 120.0 });
     let old = fixture.token();
     fixture.command(Command::PointerMove {
+        item: fixture.item,
         point: Point { x: 160.0, y: 120.0 },
     });
     let item = fixture.item;
@@ -3210,6 +3543,7 @@ fn each_crop_frame_drag_has_its_own_capture_and_loss_restores_only_that_drag() {
         Gesture::Cropping { drag: Some(_), .. }
     ));
     fixture.command(Command::PointerMove {
+        item: fixture.item,
         point: Point { x: 140.0, y: 120.0 },
     });
     fixture
@@ -3247,6 +3581,7 @@ fn synchronous_dpi_result_precedes_a_pointer_up_queued_during_set_window() {
         });
     });
     fixture.command(Command::PointerMove {
+        item: fixture.item,
         point: Point { x: 150.0, y: 120.0 },
     });
     assert_eq!(fixture.gesture(), Gesture::Idle);
@@ -3312,6 +3647,7 @@ fn crop_commit_persists_crop_and_post_effect_dpi_placement_together() {
     );
     fixture.down(Point { x: 180.0, y: 120.0 });
     fixture.command(Command::PointerMove {
+        item: fixture.item,
         point: Point { x: 160.0, y: 120.0 },
     });
     fixture.command(Command::PointerUp);
@@ -3346,6 +3682,7 @@ fn item_intents_use_latest_geometry_and_view_for_every_operation() {
     let fixture = Fixture::new();
     fixture.down(Point { x: 140.0, y: 120.0 });
     fixture.command(Command::PointerMove {
+        item: fixture.item,
         point: Point { x: 150.0, y: 125.0 },
     });
     fixture.command(Command::PointerUp);
@@ -3360,6 +3697,7 @@ fn item_intents_use_latest_geometry_and_view_for_every_operation() {
     );
     fixture.down(Point { x: 190.0, y: 145.0 });
     fixture.command(Command::PointerMove {
+        item: fixture.item,
         point: Point { x: 230.0, y: 165.0 },
     });
     fixture.command(Command::PointerUp);
@@ -4700,6 +5038,7 @@ fn crop_dpi_cancel_restores_original_aspect_and_scale_at_the_suggested_crop_posi
         };
         fixture.down(corner);
         fixture.command(Command::PointerMove {
+            item: fixture.item,
             point: Point {
                 x: corner.x - 10.0,
                 ..corner
@@ -4883,6 +5222,7 @@ fn normal_crop_cancels_still_restore_original_window() {
         fixture.key(ItemKey::C, false);
         fixture.down(Point { x: 120.0, y: 120.0 });
         fixture.command(Command::PointerMove {
+            item: fixture.item,
             point: Point { x: 125.0, y: 120.0 },
         });
         assert_ne!(

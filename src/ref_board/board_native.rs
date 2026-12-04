@@ -257,6 +257,9 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
         Box::new(NativeRegistrar(control.0)),
         Box::new(NativePlatform {
             menu: menu.0,
+            hint: RefCell::new(
+                super::super::hint_native::HintWindow::new().map_err(|error| error.to_string())?,
+            ),
             notice: RefCell::new(super::super::notice_native::NoticeWindow::new(Rc::new(
                 || {
                     if let Some(driver) = driver() {
@@ -305,9 +308,34 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
 
 struct NativePlatform {
     menu: HWND,
+    hint: RefCell<super::super::hint_native::HintWindow>,
     notice: RefCell<super::super::notice_native::NoticeWindow>,
 }
 impl Platform for NativePlatform {
+    fn observe_pointer(&self, driver: &Driver) -> Result<PointerObservation, String> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }.map_err(|error| error.to_string())?;
+        let hwnd = unsafe { WindowFromPoint(point) };
+        // Do not hold an engine/host borrow across either USER32 query.
+        let item = driver.item_for_window(hwnd.0 as isize);
+        Ok(PointerObservation {
+            item,
+            point: super::super::geometry::Point {
+                x: f64::from(point.x),
+                y: f64::from(point.y),
+            },
+        })
+    }
+    fn edge_hint(&self, hint: Option<&EdgeHint>) {
+        if let Some(hint) = hint {
+            if let Err(error) = self.hint.borrow_mut().show(hint) {
+                crate::logger::log(format!("[RefBoard] edge hint: {error}"));
+            }
+        } else {
+            self.hint.borrow().hide();
+        }
+        self.keep_notice_on_top();
+    }
     fn read_clipboard(
         &self,
         _: &PlaceRequest,
@@ -319,7 +347,17 @@ impl Platform for NativePlatform {
         true
     }
     fn keep_notice_on_top(&self) {
-        self.notice.borrow().keep_on_top();
+        for overlay in super::super::pointer_feedback::overlay_order(
+            self.hint.borrow().visible(),
+            self.notice.borrow().visible(),
+        ) {
+            match overlay {
+                super::super::pointer_feedback::Overlay::Hint => self.hint.borrow().keep_on_top(),
+                super::super::pointer_feedback::Overlay::Notice => {
+                    self.notice.borrow().keep_on_top()
+                }
+            }
+        }
     }
     fn notice(
         &self,

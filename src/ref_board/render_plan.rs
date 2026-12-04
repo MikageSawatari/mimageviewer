@@ -206,6 +206,41 @@ fn inset(rect: Rect, amount: f64) -> Rect {
     }
 }
 
+/// Independent client border: no full-image preview, shading or handles.
+pub(crate) fn border_overlay(
+    width: u32,
+    height: u32,
+    dpi: u32,
+    visible: bool,
+) -> Vec<CropOverlayOp> {
+    if !visible || width == 0 || height == 0 {
+        return vec![];
+    }
+    let unit = f64::from(dpi.max(1)) / 96.0;
+    let thickness = (3.0 * unit).min(f64::from(width.min(height)) / 2.0);
+    let rect = inset(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(width),
+            height: f64::from(height),
+        },
+        thickness / 2.0,
+    );
+    vec![
+        CropOverlayOp::Stroke {
+            rect,
+            ink: CropOverlayInk::Outline,
+            width: thickness,
+        },
+        CropOverlayOp::Stroke {
+            rect,
+            ink: CropOverlayInk::Foreground,
+            width: unit.min(thickness),
+        },
+    ]
+}
+
 /// Clockwise from the top-left corner, alternating corners and edge midpoints.
 /// Handles stay INSIDE the crop's six-logical-pixel hit region. Centering them
 /// across the crop boundary would draw controls in the new-crop input region.
@@ -362,6 +397,48 @@ mod tests {
     use crate::ref_board::geometry::{
         Hit, ImageSize, WindowGeometry, hit_test, source_point, transformed_bounds, window_geometry,
     };
+
+    #[test]
+    fn hover_border_recording_is_two_dpi_strokes_without_crop_preview_or_handles() {
+        let view = ItemView {
+            crop: NormRect {
+                left: 0.1,
+                top: 0.2,
+                right: 0.8,
+                bottom: 0.9,
+            },
+            ..Default::default()
+        };
+        for dpi in [96, 144, 192] {
+            let plan = render_plan(&view, None, 800, 400).unwrap();
+            let before = plan.clone();
+            let ops = border_overlay(800, 400, dpi, true);
+            assert_eq!(ops.len(), 2);
+            assert!(matches!(
+                ops[0],
+                CropOverlayOp::Stroke {
+                    ink: CropOverlayInk::Outline,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                ops[1],
+                CropOverlayOp::Stroke {
+                    ink: CropOverlayInk::Foreground,
+                    ..
+                }
+            ));
+            assert!(
+                matches!(ops[1],CropOverlayOp::Stroke {width,..} if width==f64::from(dpi)/96.0)
+            );
+            assert_eq!(plan, before);
+            assert_eq!(plan.source, view.crop);
+            assert!(
+                plan.frame.is_none() && plan.shade.is_empty() && plan.crop_overlay(dpi).is_empty()
+            );
+            assert!(border_overlay(800, 400, dpi, false).is_empty());
+        }
+    }
 
     #[test]
     fn crop_overlay_recording_orders_dim_frame_and_eight_outlined_handles() {

@@ -125,6 +125,7 @@ impl NoticeSource {
                 // Native board commands or gesture continuations without an
                 // item payload. Service translation carries an explicit source.
                 Command::PointerMove { .. }
+                | Command::PointerLeave(_)
                 | Command::PointerUp
                 | Command::Show
                 | Command::Hide
@@ -156,6 +157,7 @@ impl NoticeSource {
             Event::Added { placement, .. } => Self::placement(&placement.request),
             Event::DpiChanged { item, .. } => Self::Item(*item),
             Event::PasteFinished(_)
+            | Event::PointerObserved(_)
             | Event::RenderingFailed(_)
             | Event::MonitorsResolved { .. }
             | Event::ChangesStopped

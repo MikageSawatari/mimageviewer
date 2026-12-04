@@ -177,11 +177,32 @@ pub(crate) enum Gesture {
     #[default]
     Idle,
     Moving(Drag),
-    Resizing(Drag),
+    Resizing(Drag, ResizeKind),
     Cropping {
         edit: CropEdit,
         drag: Option<CropDrag>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ResizeKind {
+    Normal,
+    Crop {
+        original: NormRect,
+        baseline: NormRect,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PointerObservation {
+    pub item: Option<ItemId>,
+    pub point: Point,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EdgeHint {
+    pub point: Point,
+    pub monitor: Monitor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -309,8 +330,10 @@ pub(crate) enum Command {
         double_click: bool,
     },
     PointerMove {
+        item: ItemId,
         point: Point,
     },
+    PointerLeave(ItemId),
     PointerUp,
     Wheel {
         item: ItemId,
@@ -416,6 +439,7 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
+    PointerObserved(PointerObservation),
     WithNoticeSource {
         source: super::notices::NoticeSource,
         event: Box<Event>,
@@ -510,6 +534,12 @@ pub(crate) enum Notification {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
+    CollectPointer,
+    SetBorder {
+        item: ItemId,
+        visible: bool,
+    },
+    SetEdgeHint(Option<EdgeHint>),
     ReleaseClipboard(RequestId),
     ResetRenderer,
     CloseAllItems,
@@ -677,7 +707,7 @@ pub(crate) struct BoardState {
     shown: Vec<ShownItem>,
     topmost: std::collections::HashMap<WorkspaceId, bool>,
     capture_serial: u64,
-    pointer: Point,
+    pointer: PointerObservation,
     paste: PasteState,
 }
 
@@ -726,7 +756,10 @@ impl BoardState {
             shown: Vec::new(),
             topmost: std::collections::HashMap::new(),
             capture_serial: 0,
-            pointer: Point { x: 0.0, y: 0.0 },
+            pointer: PointerObservation {
+                item: None,
+                point: Point { x: 0.0, y: 0.0 },
+            },
             paste: PasteState::Idle,
         };
         let mut effects = Vec::new();
@@ -810,11 +843,54 @@ impl BoardState {
     }
 
     pub fn reduce(mut self, event: Event) -> Transition {
+        let presentation = self.pointer_presentation();
+        let capture = self.capture_token();
+        let was_cropping = matches!(self.gesture, Gesture::Cropping { .. });
         let source = super::notices::NoticeSource::event(&event);
         let event = event.into_unsourced();
         let before = self.display.saved();
         let mut effects = Vec::new();
         self.handle(event, source, &mut effects);
+        if self.modal == ModalState::None
+            && ((capture.is_some() && self.capture_token().is_none())
+                || (was_cropping && self.gesture == Gesture::Idle))
+        {
+            effects.push(Effect::CollectPointer);
+        }
+        if !self.edits_available()
+            || self.modal != ModalState::None
+            || matches!(self.gesture, Gesture::Cropping { .. })
+        {
+            self.pointer.item = None;
+        }
+        if self
+            .pointer
+            .item
+            .is_some_and(|item| self.item(item).is_none())
+        {
+            self.pointer.item = None;
+        }
+        let next = self.pointer_presentation();
+        let mut decoration = Vec::new();
+        if presentation.0 != next.0 {
+            if let Some(item) = presentation.0 {
+                decoration.push(Effect::SetBorder {
+                    item,
+                    visible: false,
+                });
+            }
+            if let Some(item) = next.0 {
+                decoration.push(Effect::SetBorder {
+                    item,
+                    visible: true,
+                });
+            }
+        }
+        if presentation.1 != next.1 {
+            decoration.push(Effect::SetEdgeHint(next.1));
+        }
+        decoration.append(&mut effects);
+        effects = decoration;
         // One persistence boundary for every event, including async replies.
         // The store only executes these explicit saves; create/delete never
         // choose a selection. Loading/Ready alone is not a persisted change.
@@ -880,20 +956,72 @@ impl BoardState {
         self.edits_available() && self.gesture == Gesture::Idle
     }
 
+    pub fn pointer_presentation(&self) -> (Option<ItemId>, Option<EdgeHint>) {
+        if self.run != RunState::Running
+            || !self.edits_available()
+            || self.modal != ModalState::None
+        {
+            return (None, None);
+        }
+        match &self.gesture {
+            Gesture::Moving(drag) | Gesture::Resizing(drag, _) => (Some(drag.item), None),
+            Gesture::Cropping { edit, .. } => (Some(edit.item), None),
+            Gesture::Idle => {
+                let Some(shown) = self.pointer.item.and_then(|id| self.item(id)) else {
+                    return (None, None);
+                };
+                let hit =
+                    geometry::hit_test(shown.window.rect, self.pointer.point, shown.monitor.dpi);
+                if hit == geometry::Hit::Outside {
+                    return (None, None);
+                };
+                (
+                    Some(shown.id),
+                    matches!(hit, geometry::Hit::Edge { .. }).then(|| EdgeHint {
+                        point: self.pointer.point,
+                        monitor: shown.monitor.clone(),
+                    }),
+                )
+            }
+        }
+    }
+
+    fn restore_drag(
+        &mut self,
+        drag: Drag,
+        crop: Option<NormRect>,
+        release: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        self.set_window(drag.item, drag.original);
+        if let Some(shown) = self.item_mut(drag.item) {
+            shown.monitor = drag.original_monitor;
+            if let Some(crop) = crop {
+                shown.view.crop = crop;
+                effects.push(Effect::ApplyView {
+                    item: drag.item,
+                    view: shown.view.clone(),
+                });
+            }
+        }
+        effects.push(Effect::SetWindow {
+            item: drag.item,
+            window: drag.original,
+        });
+        if release {
+            effects.push(Effect::ReleaseCapture);
+        }
+        self.collect_item_monitors(effects);
+    }
+
     fn cancel_gesture(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
             Gesture::Idle => {}
-            Gesture::Moving(drag) | Gesture::Resizing(drag) => {
-                self.set_window(drag.item, drag.original);
-                if let Some(shown) = self.item_mut(drag.item) {
-                    shown.monitor = drag.original_monitor;
-                }
-                effects.push(Effect::SetWindow {
-                    item: drag.item,
-                    window: drag.original,
-                });
-                effects.push(Effect::ReleaseCapture);
-                self.collect_item_monitors(effects);
+            Gesture::Resizing(drag, ResizeKind::Crop { original, .. }) => {
+                self.restore_drag(drag, Some(original), true, effects)
+            }
+            Gesture::Moving(drag) | Gesture::Resizing(drag, _) => {
+                self.restore_drag(drag, None, true, effects);
             }
             Gesture::Cropping { edit, .. } => {
                 self.set_window(edit.item, edit.session.original);
@@ -967,6 +1095,23 @@ impl BoardState {
         source: super::notices::NoticeSource,
         effects: &mut Vec<Effect>,
     ) {
+        if let Event::PointerObserved(observation) = event {
+            if self.modal == ModalState::None && self.gesture == Gesture::Idle {
+                self.pointer = observation;
+            }
+            return;
+        }
+        if matches!(
+            event,
+            Event::Command(Command::PointerMove { .. } | Command::PointerLeave(_))
+        ) {
+            if self.modal == ModalState::None && self.edits_available() {
+                if let Event::Command(command) = event {
+                    self.command(command, effects);
+                }
+            }
+            return;
+        }
         if let Event::PasteFinished(request) = event {
             self.finish_paste(request, effects);
             return;
@@ -1100,6 +1245,7 @@ impl BoardState {
             if !deferred.is_empty() {
                 effects.push(Effect::DispatchDeferred(deferred));
             }
+            effects.push(Effect::CollectPointer);
             return;
         }
         if !matches!(self.modal, ModalState::None) {
@@ -1129,6 +1275,7 @@ impl BoardState {
             return;
         }
         match event {
+            Event::PointerObserved(_) => unreachable!(),
             Event::WithNoticeSource { .. } => unreachable!(),
             Event::PasteFinished(_) => unreachable!(),
             Event::MonitorsResolved { .. } => unreachable!(),
@@ -1266,11 +1413,21 @@ impl BoardState {
                         shown.monitor = monitor.clone();
                     }
                     effects.push(Effect::SetWindow { item, window });
+                    let current_crop = self.item(item).map(|shown| shown.view.crop);
+                    if let Gesture::Resizing(drag, ResizeKind::Crop { baseline, .. }) =
+                        &mut self.gesture
+                    {
+                        if drag.item == item {
+                            if let Some(crop) = current_crop {
+                                *baseline = crop;
+                            }
+                        }
+                    }
                     match &mut self.gesture {
-                        Gesture::Moving(drag) | Gesture::Resizing(drag) if drag.item == item => {
+                        Gesture::Moving(drag) | Gesture::Resizing(drag, _) if drag.item == item => {
                             drag.current = window;
                             drag.baseline = window;
-                            drag.anchor = self.pointer;
+                            drag.anchor = self.pointer.point;
                             drag.monitor = monitor;
                         }
                         _ => {}
@@ -1432,7 +1589,12 @@ impl BoardState {
                 modifiers,
                 double_click,
             } => self.pointer_down(item, point, button, modifiers, double_click, effects),
-            Command::PointerMove { point } => self.pointer_move(point, effects),
+            Command::PointerMove { item, point } => self.pointer_move(item, point, effects),
+            Command::PointerLeave(item) => {
+                if self.pointer.item == Some(item) {
+                    self.pointer.item = None;
+                }
+            }
             Command::PointerUp => self.release_pointer(effects),
             Command::Wheel {
                 item,
@@ -1621,10 +1783,14 @@ impl BoardState {
                 effects,
             ),
             Command::BeginMove(drag) => self.begin_drag(drag, Gesture::Moving, effects),
-            Command::BeginResize(drag) => self.begin_drag(drag, Gesture::Resizing, effects),
+            Command::BeginResize(drag) => self.begin_drag(
+                drag,
+                |drag| Gesture::Resizing(drag, ResizeKind::Normal),
+                effects,
+            ),
             Command::DragTo(window) => {
                 if window.is_valid() {
-                    if let Gesture::Moving(drag) | Gesture::Resizing(drag) = &mut self.gesture {
+                    if let Gesture::Moving(drag) | Gesture::Resizing(drag, _) = &mut self.gesture {
                         drag.current = window;
                         let item = drag.item;
                         effects.push(Effect::SetWindow { item, window });
@@ -1660,7 +1826,7 @@ impl BoardState {
                         *drag = Some(CropDrag {
                             before: edit.crop,
                             token,
-                            anchor: self.pointer,
+                            anchor: self.pointer.point,
                             hit: geometry::Hit::Inside,
                         });
                         effects.push(Effect::AcquireCapture {
@@ -1799,7 +1965,12 @@ impl BoardState {
         }
     }
 
-    fn begin_drag(&mut self, drag: Drag, kind: fn(Drag) -> Gesture, effects: &mut Vec<Effect>) {
+    fn begin_drag(
+        &mut self,
+        drag: Drag,
+        kind: impl FnOnce(Drag) -> Gesture,
+        effects: &mut Vec<Effect>,
+    ) {
         if self.can_edit()
             && self.item(drag.item).is_some()
             && drag.original.is_valid()
@@ -1917,7 +2088,15 @@ impl BoardState {
     fn release_pointer(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
             Gesture::Idle => {}
-            Gesture::Moving(drag) | Gesture::Resizing(drag) => {
+            Gesture::Resizing(drag, ResizeKind::Crop { .. }) => {
+                self.set_window(drag.item, drag.current);
+                effects.push(Effect::ReleaseCapture);
+                effects.push(Effect::CollectPlacement {
+                    item: drag.item,
+                    kind: PlacementSave::Crop,
+                });
+            }
+            Gesture::Moving(drag) | Gesture::Resizing(drag, _) => {
                 // Idle is installed before ReleaseCapture and the save effect.
                 effects.push(Effect::ReleaseCapture);
                 self.set_window(drag.item, drag.current);
@@ -1937,16 +2116,11 @@ impl BoardState {
 
     fn capture_lost(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
-            Gesture::Moving(drag) | Gesture::Resizing(drag) => {
-                self.set_window(drag.item, drag.original);
-                if let Some(shown) = self.item_mut(drag.item) {
-                    shown.monitor = drag.original_monitor;
-                }
-                effects.push(Effect::SetWindow {
-                    item: drag.item,
-                    window: drag.original,
-                });
-                self.collect_item_monitors(effects);
+            Gesture::Resizing(drag, ResizeKind::Crop { original, .. }) => {
+                self.restore_drag(drag, Some(original), false, effects)
+            }
+            Gesture::Moving(drag) | Gesture::Resizing(drag, _) => {
+                self.restore_drag(drag, None, false, effects);
             }
             Gesture::Cropping { mut edit, drag } => {
                 if let Some(drag) = drag {

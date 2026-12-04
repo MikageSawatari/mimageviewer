@@ -349,6 +349,16 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   5. 切り抜きの編集中は、その窓でも他の窓でも移動・回転・削除・貼り付け・ドロップを受け付けない (§5.2-6)。
      編集対象以外の付箋の項目メニューも、他の局所的な編集操作と同じく無通知で拒否し、編集中の状態を保つ。
      編集対象の項目メニューは従来どおり受け付け、開く前に編集を取り消す。変更停止後のコピー用メニューの受付は維持する。
+- **Ctrl+辺・角の左ドラッグ**でも、表示範囲を非破壊で変更できる。C 編集へは入れず、`Resizing` の通常 / 切り抜きの種類を押下時に確定する。
+  Ctrl を途中で離しても切り替えず、内側の Ctrl+押しは移動のまま。回転・反転前の元画像軸で、選択された辺だけを更新する。
+  同じ DPI の区間では画像の画面上の位置・倍率と反対辺を固定する。全体画像の外へ出さず、元画像 1 px・表示 1 物理 px を下限にし、
+  全画像でも 1 物理 px に満たない軸は全体の上限を優先する。既存の小さい crop を押しただけで拡げない。
+  `geometry::drag_crop` を C 編集と共有し (C 編集の最小値は従来の元画像 1 px)、通常の crop 済み窓からは `reset_crop` 相当の全体矩形を導いて逆変換する。
+  新原点は旧原点 + (新旧 transformed_bounds の原点差) × scale。窓だけを後から拡げない。
+  DPI 通知では通常リサイズと同じ suggested 矩形を採用し、窓・anchor・基準 crop を現在値へ再基準化する。取消用 crop・窓・monitor は保持する。
+  左 UP で `CollectPlacement(Crop)` を通して crop・配置を同時保存する。途中と取消では保存しない。
+  Esc は Idle のキー受付より前で移動 / リサイズを取り消す。capture 喪失・見るだけ・隠す・切替・受理したボード削除・終了も共通取消で戻す。
+  個別 RemoveItem はドラッグ中には引き続き拒否する。capture 喪失では他の窓の capture を解放せず、復元後の monitor は既存の保存しない再照会で確認する。
 - 同じ画像から別の範囲を切り抜いた付箋を複数作れる (「複製」してから切り抜く)。画像は重複保存しない。
 - 「切り抜きを戻す」は、**直前に見えていた範囲を画面上の同じ位置に残し、表示倍率も保つ**。
   回転・反転後の crop 原点 × 現在倍率だけ全体窓の原点を戻し、work area へ収め直さない。
@@ -361,6 +371,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 | | 動かせる状態 | 見るだけ |
 | --- | --- | --- |
 | マウス | 移動・拡大縮小・右クリックメニュー・切り抜き | **クリックは下の窓へ通り抜ける** (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) |
+| 一時表示 | 乗った付箋に明暗の二重線。gesture 中は対象から枠を導く。端・角では即時に「Ctrl+ドラッグ: 切り抜き」のヒント | 枠・ヒントを表示しない |
 | 前面化 | 左・右・中押しで reducer が Raise を受け付ける付箋が有効化され、キーを受ける。切り抜き中は編集対象だけ、X は不可 | クリックでは前面にならない (`WS_EX_NOACTIVATE`)。「付箋を手前に出す」を明示した場合は最上段を有効化する |
 | ドロップ | 受け付ける | 受け付けない |
 | 戻す入口 | — | 付箋ボードのホットキーのメニュー (§9.3)、直接のホットキー (割り当てた場合)、メインのメニュー、トレイのメニュー (トレイ常駐時) |
@@ -379,6 +390,12 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 「見るだけ」にした直後は、付箋の近くに前面を奪わない短い通知を出し、戻し方 (ホットキーの名前、またはトレイ) をその場で示す。
 初めて「見るだけ」にしたとき、ホットキーが未割り当て・登録できなかった場合は、通知でその旨と環境設定の場所を案内する。
 
+hover は reducer の対象 ItemId + 座標の観測一つから導き、native は Move / Leave の配送先を報告するだけとする。
+遅れた別項目の Leave では解除せず、gesture 中はその対象に枠を保つ。メニュー中の hover は保留しない。
+メニュー終了・capture 終了・取消の後、窓操作と同期通知が終わった時点で一度ポインターを再照合する。
+hint は非有効化・クリック透過の GDI 別窓とし、表示の待ち時間はない。通知とは状態を共有せず、「ヒント → 通知」の順に置き直す。
+二重枠は preview を使わず、旧・新の枠対象だけを再描画する。変化のない Move で付箋を再描画しない。
+
 ## 9. 入力 (keymap)
 
 ### 9.1 付箋の固定入力 (動かせる状態)
@@ -389,6 +406,8 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 | --- | --- |
 | 左ドラッグ | 窓を移動 |
 | 辺・角のドラッグ | 縦横比を保って拡大縮小 |
+| <kbd>Ctrl</kbd>+辺・角の左ドラッグ | 見せる範囲を変更。押した時の Ctrl で種類を固定し、UP で crop・配置を同時保存 |
+| <kbd>Esc</kbd> (移動 / リサイズ中) | 押す前の crop・窓・monitor へ取消 |
 | ホイール | カーソル位置を中心に拡大縮小 (1 ノッチ約 10%) |
 | <kbd>Ctrl</kbd>+ホイール | 不透明度 (5% 刻み) |
 | 中クリック | 有効化・前面化して、表示倍率 100% (画像の 1 px = 画面の 1 物理 px)・不透明度 100% に戻す |
@@ -2498,6 +2517,79 @@ service はその標本が false なら製品 logger に記録して要求を取
 
 型・可視性・cfg(windows) と新旧 cloak 呼出し元を検索・定義読みで照合した。ビルド・テスト・実機確認は未実施、cargo は fmt のみ。
 初期表示と要求公開の実際の前後関係、presenter 準備中の DWM cloak と管理画面の表示は実機未確認。本対応の再レビュー結果は未受領。
+
+### 14.14 Ctrl+端ドラッグの切り抜き・端のヒント・hover 枠 (2026-12-05)
+
+[指示書](brief-fusen-975-ctrl-crop-hover.md) 全文を読み、§7 の 1〜9 を優先して実装した。新たな前提矛盾は見つかっていない。
+detached の述語・viewport・寿命管理には変更なし。実装の独立レビュー・ビルド・テスト・実機確認は未実施。
+
+- `src/ref_board/board_state.rs`・`board_input.rs`: `Gesture::Resizing(Drag, ResizeKind)`。
+  切り抜きの種類だけ original / baseline crop を持ち、DPI で baseline のみ再基準化する。
+  Esc を Idle のキー gate より前に処理し、共通 restore_drag が crop・窓・monitor を復元する。
+  capture 喪失では ReleaseCapture を出さず、個別 RemoveItem は従来どおり拒否。確定の CollectPlacement(Crop) は本番の保存継続を使う。
+- `geometry.rs`: source_hit / drag_crop / edge_crop_from。C 編集の元画像軸での更新を共有する。
+  Ctrl の下限は元画像 / 表示の各 1 px と全体上限で解決し、既存の小さい crop は元の幅・高さを下限にして勝手に拡げない。
+  crop に一致する窓を純粋関数で返し、窓だけを広げない。画像位置・反対辺・同じ DPI 区間の scale を保つ。
+- `item_input.rs`・`item_host.rs`: Move / Leave に ItemId を付け、TrackMouseEvent(TME_LEAVE) を登録する。
+  reducer は PointerObservation 一つから枠対象・端・ヒントを導出する。メニュー中の Move / Leave は保留せず捨て、遅れた別項目の Leave は無視する。
+  gesture 中は対象から枠を導出 (C 編集も対象の外枠)。hint は Idle の端だけ。ChangesStopped・描画停止・編集開始等で消す。
+- `board_driver.rs`・`board_thread.rs`・`board_native.rs`: CollectPointer はウィンドウ操作と同期結果の処理後に実行し、
+  GetCursorPos / WindowFromPoint を各 1 回、host の HWND → ItemId 写像を通して PointerObserved を返す。
+  USER32 呼出し中に host / engine を借用しない。メニュー終了後と capture 終了 / 取消後に静止したポインターも再照合する。
+- 新規 `pointer_feedback.rs`・`hint_native.rs`: board 所有の GDI hint 1 窓。layered / transparent / noactivate / toolwindow、alpha 255。
+  固定文言と font / 計測を DPI ごとに保持し、Move ごとに作り直さない。通知の timer・クリック状態は共有しない。
+  Box::into_raw の単一 owner を使い、teardown は userdata 解除 → DestroyWindow → 一度だけ解放。
+  hint_rect と overlay_order は純粋関数。「ヒント → 通知」の可視なものだけを、非有効化で topmost に置き直す。
+  既存の item Z 変更経路と hint 表示から共通経路へ入り、hint 自身の Z 変更では再帰しない。`notice_native.rs` はこの順序の後段となる。
+- `item_window.rs`・`render_plan.rs`・`item_render.rs`: applied border を独立に保持し、旧・新の対象だけを再描画する。
+  二重 stroke のみを既存描画の末尾へ加え、preview・source crop・shade・handles・素材要求を変更しない。
+  変化のない Move は付箋を描き直さない。Cargo.toml の feature 追加なし (既存 GDI / USER32 / input 機能を使用)。
+- 文書: §7・§8・§9.1 と keymap-spec の固定入力を更新。新しい KeyAction は追加しない。
+
+追加したテストの完全名 (未実行):
+
+```text
+ref_board::geometry::tests::ctrl_edge_crop_preserves_source_origin_for_all_edges_rotations_and_flips
+ref_board::geometry::tests::ctrl_edge_crop_minimum_handles_tiny_crops_low_scale_and_click_without_motion
+ref_board::board_state::tests::hover_observation_owns_border_hint_and_ignores_late_leave_and_unchanged_moves
+ref_board::board_state::tests::hover_clears_for_modes_lifecycle_render_stop_and_c_editor_but_tracks_drag_owner
+ref_board::board_thread::driver::contracts::ctrl_edge_input_driver_latches_modifiers_and_commits_crop_with_placement
+ref_board::board_thread::driver::contracts::ctrl_edge_driver_cancel_exits_restore_crop_window_monitor_and_capture_ownership
+ref_board::board_thread::driver::contracts::ctrl_edge_click_without_motion_preserves_existing_tiny_crop_and_plain_drag_escape_works
+ref_board::board_thread::driver::contracts::ctrl_edge_synchronous_dpi_rebases_crop_then_saves_final_state_or_cancels
+ref_board::board_thread::driver::contracts::hover_driver_reconciles_stationary_pointer_after_menu_capture_end_and_cancel
+ref_board::item_window::tests::hover_border_redraws_only_changes_without_preview_or_material_requests
+ref_board::render_plan::tests::hover_border_recording_is_two_dpi_strokes_without_crop_preview_or_handles
+ref_board::pointer_feedback::tests::hint_styles_and_overlay_order_are_nonactivating_layered_and_notice_last
+```
+
+既存テストの型 / 入力変更に伴う更新 (完全名):
+
+```text
+ref_board::item_input::tests::pointer_messages_preserve_points_and_leave_raising_to_reducer
+ref_board::board_state::tests::dpi_rebases_move_resize_and_commits_new_monitor_but_cancels_crop_first
+ref_board::board_state::tests::deferred_replay_preserves_each_capture_transition_boundary
+ref_board::board_thread::driver::contracts::native_z_fact_reasserts_notice_during_effect_before_raised_reply
+ref_board::board_thread::driver::contracts::translated_left_press_does_not_raise_again_during_drag_or_after_changes_stop
+ref_board::board_thread::driver::contracts::display_change_updates_runtime_work_area_only_and_crop_uses_it
+ref_board::board_thread::driver::contracts::delayed_capture_loss_cannot_cancel_a_resize_queued_after_release
+ref_board::board_thread::driver::contracts::each_crop_frame_drag_has_its_own_capture_and_loss_restores_only_that_drag
+ref_board::board_thread::driver::contracts::synchronous_dpi_result_precedes_a_pointer_up_queued_during_set_window
+ref_board::board_thread::driver::contracts::crop_commit_persists_crop_and_post_effect_dpi_placement_together
+ref_board::board_thread::driver::contracts::item_intents_use_latest_geometry_and_view_for_every_operation
+ref_board::board_thread::driver::contracts::crop_dpi_cancel_restores_original_aspect_and_scale_at_the_suggested_crop_position
+ref_board::board_thread::driver::contracts::normal_crop_cancels_still_restore_original_window
+```
+
+古い保存 / capture の完全列 snapshot は、一時表示の効果だけを別記録 / 射影する test fixture に更新した。
+表示効果の完全列は raw reduce と WindowModel / 描画 recording の追加テストで、再照合の継続は本番 Driver の追加テストで検査する。
+旧 snapshot の保存・capture・replay の順序の検査は維持する。`board_driver_tests.rs` の recording host も border を別記録にする。
+
+統括用 nextest filter: `test(/ref_board::/)`。実装担当の cargo 実行は引数なし fmt のみ。
+`python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。型・可視性・import・cfg・旧 variant / 関数の参照を検索し、
+新しい Win32 API はローカル windows 0.61.3 の生成済み binding の定義とも照合した。
+未確認: 別プロセスへの hint のクリック透過、混在 DPI の crop / 枠 / hint、capture の実際の受渡しと mouse leave、
+白黒・透明・低不透明度画像の二重線、GDI の font / 計測 / 表示位置、hint → notice の実 OS Z 順とフォーカス維持。
 
 ## 15. 実装前のスパイク (未確認事項)
 

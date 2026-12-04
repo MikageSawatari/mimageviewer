@@ -50,6 +50,9 @@ pub(crate) trait ItemWindowHost {
     fn current_windows(&self) -> Vec<ItemWindowGeometry> {
         Vec::new()
     }
+    fn item_for_window(&self, _hwnd: isize) -> Option<ItemId> {
+        None
+    }
     /// Native hosts may use the driver only to report callbacks, never borrow
     /// its engine. Synchronous window callbacks become this effect's results.
     fn execute(&mut self, effect: &Effect, _driver: &std::rc::Rc<driver::Driver>) {
@@ -164,6 +167,7 @@ impl ItemWindowHost for NullItemWindowHost {
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct RecordingItemWindowHost {
+    pub pointer_feedback: Vec<Effect>,
     pub effects: Vec<Effect>,
     pub loads: Vec<(WorkspaceId, Ticket, Vec<ItemRow>)>,
     pub windows: Vec<ItemWindowGeometry>,
@@ -171,6 +175,13 @@ pub(super) struct RecordingItemWindowHost {
 #[cfg(test)]
 impl ItemWindowHost for RecordingItemWindowHost {
     fn effect(&mut self, effect: &Effect) {
+        if matches!(
+            effect,
+            Effect::SetBorder { .. } | Effect::SetEdgeHint(_) | Effect::CollectPointer
+        ) {
+            self.pointer_feedback.push(effect.clone());
+            return;
+        }
         self.effects.push(effect.clone());
         match effect {
             Effect::CloseAllItems => self.windows.clear(),

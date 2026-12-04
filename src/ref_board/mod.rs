@@ -12,6 +12,8 @@ pub(crate) mod board_thread;
 pub(crate) mod display_materials;
 pub(crate) mod drop_input;
 pub(crate) mod geometry;
+#[cfg(windows)]
+mod hint_native;
 pub(crate) mod hotkey;
 pub(crate) mod hotkey_preferences;
 mod hotkey_runtime;
@@ -25,6 +27,7 @@ pub(crate) mod notice_input;
 #[cfg(windows)]
 mod notice_native;
 pub(crate) mod notices;
+pub(crate) mod pointer_feedback;
 pub(crate) mod prepare_worker;
 pub(crate) mod render_plan;
 pub(crate) mod service;

@@ -211,6 +211,143 @@ pub(crate) fn crop_frame(session: &CropSession, crop: NormRect) -> Option<Rect> 
     })
 }
 
+/// Map selected screen edges into the unrotated source axes.
+pub(crate) fn source_hit(view: &ItemView, hit: Hit) -> Hit {
+    let Hit::Edge {
+        left: l,
+        right: r,
+        top: t,
+        bottom: b,
+    } = hit
+    else {
+        return hit;
+    };
+    let (mut l, mut r, mut t, mut b) = match view.rotation {
+        Rotation90::Deg0 => (l, r, t, b),
+        Rotation90::Deg90 => (t, b, r, l),
+        Rotation90::Deg180 => (r, l, b, t),
+        Rotation90::Deg270 => (b, t, l, r),
+    };
+    if view.flip_h {
+        std::mem::swap(&mut l, &mut r);
+    }
+    if view.flip_v {
+        std::mem::swap(&mut t, &mut b);
+    }
+    Hit::Edge {
+        left: l,
+        right: r,
+        top: t,
+        bottom: b,
+    }
+}
+
+/// Shared by the full-image editor and Ctrl edge resizing. Points/hit are in
+/// source axes. The caller supplies its minimum; no window-only enlargement.
+pub(crate) fn drag_crop(
+    before: NormRect,
+    anchor: Point,
+    point: Point,
+    hit: Hit,
+    minimum: Point,
+) -> NormRect {
+    let dx = point.x - anchor.x;
+    let dy = point.y - anchor.y;
+    if dx == 0.0 && dy == 0.0 {
+        return before;
+    }
+    let mut crop = before;
+    let mx = minimum.x.min(before.right - before.left);
+    let my = minimum.y.min(before.bottom - before.top);
+    match hit {
+        Hit::Inside => {
+            let dx = dx.clamp(-crop.left, 1.0 - crop.right);
+            let dy = dy.clamp(-crop.top, 1.0 - crop.bottom);
+            crop.left += dx;
+            crop.right += dx;
+            crop.top += dy;
+            crop.bottom += dy;
+        }
+        Hit::Outside => {
+            crop = NormRect {
+                left: point.x.min(anchor.x),
+                right: point.x.max(anchor.x),
+                top: point.y.min(anchor.y),
+                bottom: point.y.max(anchor.y),
+            };
+        }
+        Hit::Edge {
+            left,
+            right,
+            top,
+            bottom,
+        } => {
+            if left {
+                crop.left = (crop.left + dx).clamp(0.0, (crop.right - mx).max(0.0));
+            }
+            if right {
+                crop.right = (crop.right + dx).clamp((crop.left + mx).min(1.0), 1.0);
+            }
+            if top {
+                crop.top = (crop.top + dy).clamp(0.0, (crop.bottom - my).max(0.0));
+            }
+            if bottom {
+                crop.bottom = (crop.bottom + dy).clamp((crop.top + my).min(1.0), 1.0);
+            }
+        }
+    }
+    crop
+}
+
+/// Keep the source image fixed in screen space. The opposite edge and physical
+/// scale are invariant within one DPI segment, including already-cropped input.
+pub(crate) fn edge_crop_from(
+    size: ImageSize,
+    view: &ItemView,
+    window: WindowGeometry,
+    anchor: Point,
+    point: Point,
+    hit: Hit,
+) -> Option<(NormRect, WindowGeometry)> {
+    if ![anchor.x, anchor.y, point.x, point.y]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let full = reset_crop(size, view, window)?;
+    let crop = drag_crop(
+        view.crop,
+        source_point(full, view, anchor),
+        source_point(full, view, point),
+        source_hit(view, hit),
+        Point {
+            x: (1.0 / f64::from(size.width))
+                .max(1.0 / (f64::from(size.width) * window.scale))
+                .min(1.0),
+            y: (1.0 / f64::from(size.height))
+                .max(1.0 / (f64::from(size.height) * window.scale))
+                .min(1.0),
+        },
+    );
+    let before = transformed_bounds(size, view)?;
+    let next = ItemView {
+        crop,
+        ..view.clone()
+    };
+    let after = transformed_bounds(size, &next)?;
+    let window = window_geometry(
+        size,
+        &next,
+        Point {
+            x: window.rect.x + (after.x - before.x) * window.scale,
+            y: window.rect.y + (after.y - before.y) * window.scale,
+        },
+        window.scale,
+    )?;
+    Some((crop, window))
+}
+
 /// The single offscreen predicate for status, menu counts and recall targets.
 /// Enough width AND height must overlap the SAME monitor's work area.
 pub(crate) fn is_offscreen(window: Rect, monitors: &[(Rect, u32)]) -> bool {
@@ -641,6 +778,223 @@ pub(crate) fn dpi_changed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ctrl_edge_crop_preserves_source_origin_for_all_edges_rotations_and_flips() {
+        let size = ImageSize {
+            width: 800,
+            height: 400,
+        };
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                for scale in [0.25, 1.0, 2.0] {
+                    let view = ItemView {
+                        rotation,
+                        flip_h,
+                        flip_v,
+                        crop: NormRect {
+                            left: 0.2,
+                            top: 0.2,
+                            right: 0.8,
+                            bottom: 0.8,
+                        },
+                        ..Default::default()
+                    };
+                    let window = window_geometry(
+                        size,
+                        &view,
+                        Point {
+                            x: -900.0,
+                            y: -80.0,
+                        },
+                        scale,
+                    )
+                    .unwrap();
+                    for (x, y) in [
+                        (-1, 0),
+                        (1, 0),
+                        (0, -1),
+                        (0, 1),
+                        (-1, -1),
+                        (-1, 1),
+                        (1, -1),
+                        (1, 1),
+                    ] {
+                        let hit = Hit::Edge {
+                            left: x < 0,
+                            right: x > 0,
+                            top: y < 0,
+                            bottom: y > 0,
+                        };
+                        let anchor = Point {
+                            x: window.rect.x + window.rect.width * (f64::from(x) + 1.0) / 2.0,
+                            y: window.rect.y + window.rect.height * (f64::from(y) + 1.0) / 2.0,
+                        };
+                        let point = Point {
+                            x: anchor.x - f64::from(x) * window.rect.width * 0.1,
+                            y: anchor.y - f64::from(y) * window.rect.height * 0.1,
+                        };
+                        let (crop, next) =
+                            edge_crop_from(size, &view, window, anchor, point, hit).unwrap();
+                        assert_eq!(next.scale, window.scale);
+                        let full = reset_crop(size, &view, window).unwrap();
+                        let after = reset_crop(
+                            size,
+                            &ItemView {
+                                crop,
+                                ..view.clone()
+                            },
+                            next,
+                        )
+                        .unwrap();
+                        assert!(
+                            (full.rect.x - after.rect.x).abs() < 1e-9
+                                && (full.rect.y - after.rect.y).abs() < 1e-9
+                        );
+                        if x >= 0 {
+                            assert!((next.rect.x - window.rect.x).abs() < 1e-9);
+                        }
+                        if x <= 0 {
+                            assert!(
+                                (next.rect.x + next.rect.width - window.rect.x - window.rect.width)
+                                    .abs()
+                                    < 1e-9
+                            );
+                        }
+                        if y >= 0 {
+                            assert!((next.rect.y - window.rect.y).abs() < 1e-9);
+                        }
+                        if y <= 0 {
+                            assert!(
+                                (next.rect.y + next.rect.height
+                                    - window.rect.y
+                                    - window.rect.height)
+                                    .abs()
+                                    < 1e-9
+                            );
+                        }
+                        let Hit::Edge {
+                            left,
+                            right,
+                            top,
+                            bottom,
+                        } = source_hit(&view, hit)
+                        else {
+                            unreachable!()
+                        };
+                        for (selected, before, after) in [
+                            (left, view.crop.left, crop.left),
+                            (right, view.crop.right, crop.right),
+                            (top, view.crop.top, crop.top),
+                            (bottom, view.crop.bottom, crop.bottom),
+                        ] {
+                            assert_eq!(selected, (before - after).abs() > 1e-10);
+                        }
+                        // The full-image editor uses this same source-axis operation.
+                        assert_eq!(
+                            crop,
+                            drag_crop(
+                                view.crop,
+                                source_point(full, &view, anchor),
+                                source_point(full, &view, point),
+                                source_hit(&view, hit),
+                                Point {
+                                    x: 1.0 / 800.0,
+                                    y: 1.0 / 400.0
+                                }
+                            )
+                        );
+                        let outward = Point {
+                            x: anchor.x + f64::from(x) * 10000.0,
+                            y: anchor.y + f64::from(y) * 10000.0,
+                        };
+                        let (expanded, _) =
+                            edge_crop_from(size, &view, window, anchor, outward, hit).unwrap();
+                        assert!(expanded.is_valid());
+                        for (selected, value, limit) in [
+                            (left, expanded.left, 0.0),
+                            (right, expanded.right, 1.0),
+                            (top, expanded.top, 0.0),
+                            (bottom, expanded.bottom, 1.0),
+                        ] {
+                            if selected {
+                                assert!((value - limit).abs() < 1e-12);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_edge_crop_minimum_handles_tiny_crops_low_scale_and_click_without_motion() {
+        let size = ImageSize {
+            width: 80,
+            height: 40,
+        };
+        let hit = Hit::Edge {
+            left: false,
+            right: true,
+            top: false,
+            bottom: true,
+        };
+        for scale in [0.001, 0.25, 1.0] {
+            for crop in [
+                NormRect::default(),
+                NormRect {
+                    left: 0.25,
+                    top: 0.25,
+                    right: 0.25000001,
+                    bottom: 0.25000001,
+                },
+            ] {
+                let view = ItemView {
+                    crop,
+                    ..Default::default()
+                };
+                let window =
+                    window_geometry(size, &view, Point { x: -200.0, y: 50.0 }, scale).unwrap();
+                let anchor = Point {
+                    x: window.rect.x + window.rect.width,
+                    y: window.rect.y + window.rect.height,
+                };
+                assert_eq!(
+                    edge_crop_from(size, &view, window, anchor, anchor, hit).unwrap(),
+                    (crop, window)
+                );
+                let (small, geometry) = edge_crop_from(
+                    size,
+                    &view,
+                    window,
+                    anchor,
+                    Point {
+                        x: -10000.0,
+                        y: -10000.0,
+                    },
+                    hit,
+                )
+                .unwrap();
+                assert!(small.is_valid() && geometry.is_valid());
+                let mx = (1.0 / 80.0_f64)
+                    .max(1.0 / (80.0 * scale))
+                    .min(1.0)
+                    .min(crop.right - crop.left);
+                let my = (1.0 / 40.0_f64)
+                    .max(1.0 / (40.0 * scale))
+                    .min(1.0)
+                    .min(crop.bottom - crop.top);
+                assert!(
+                    small.right - small.left + 1e-12 >= mx
+                        && small.bottom - small.top + 1e-12 >= my
+                );
+            }
+        }
+    }
     use super::*;
 
     #[test]
