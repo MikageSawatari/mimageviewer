@@ -99661,7 +99661,7 @@ impl App {
         not(test),
         expect(
             dead_code,
-            reason = "Retain the favorite view-state reset lifecycle entry; current runtime reset operation uses remove_favorite_view_state directly"
+            reason = "Retain the favorite view-state reset lifecycle entry; favorites_editor runtime resets call reset_favorite_view_state_without_reload, then remove_favorite_view_state_deferred"
         )
     )]
     pub(crate) fn reset_favorite_view_state(&mut self, favorite_id: uuid::Uuid) {
