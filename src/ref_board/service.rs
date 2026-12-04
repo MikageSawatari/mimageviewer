@@ -316,7 +316,7 @@ impl RefBoardService {
         Self::new(None, keys, None, StartMode::Inert)
     }
 
-    fn start_locked(&self, admission: &mut Admission) {
+    fn start_locked(&self, admission: &mut Admission, source: NoticeSource) {
         if matches!(self.0.start_mode, StartMode::Inert) {
             return;
         }
@@ -329,9 +329,10 @@ impl RefBoardService {
             unreachable!()
         };
         // This is the first command even if a caller beats startup's summary reply.
-        self.enqueue(Input::Service(ServiceCommand::ApplyHotkeys(
-            admission.hotkeys,
-        )));
+        self.enqueue(
+            Input::Service(ServiceCommand::ApplyHotkeys(admission.hotkeys))
+                .with_notice_source(source),
+        );
         let service = self.clone();
         let spawn = std::thread::Builder::new()
             .name("ref-board".into())
@@ -390,12 +391,12 @@ impl RefBoardService {
             admission.hotkeys = *keys;
             if matches!(admission.lifecycle, Lifecycle::Dormant(_)) {
                 if keys.any_enabled() {
-                    self.start_locked(&mut admission);
+                    self.start_locked(&mut admission, source);
                 }
                 return !matches!(admission.lifecycle, Lifecycle::Unavailable);
             }
         }
-        self.start_locked(&mut admission);
+        self.start_locked(&mut admission, source);
         if matches!(command, ServiceCommand::EnsureStarted) {
             return !matches!(admission.lifecycle, Lifecycle::Unavailable);
         }
@@ -411,7 +412,7 @@ impl RefBoardService {
                 if admission.hotkeys.any_enabled()
                     || matches!(summary.display_state.resolved(), DisplayState::Shown(_))
                 {
-                    self.start_locked(&mut admission);
+                    self.start_locked(&mut admission, NoticeSource::Background);
                 }
             }
             _ => self.unavailable(),
@@ -694,6 +695,66 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         service.enqueue(Input::Barrier(tx));
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn dormant_preferences_hotkey_enable_preserves_source_and_startup_is_background() {
+        use crate::ref_board::hotkey::{Key, Modifiers};
+        // Trigger the existing validation-failure notice on the headless path,
+        // without relying on a real OS registration conflict or a new test seam.
+        let keys = Hotkeys {
+            toggle_mode: Hotkey::Chord {
+                modifiers: Modifiers::NONE,
+                key: Key::A,
+            },
+            ..Hotkeys::default()
+        };
+        for preferences in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut owner = RefBoardProcessOwner::with_store(
+                StoreWorker::start_at(temp.path().join(DB_NAME)),
+                if preferences { none() } else { keys },
+                None,
+                StartMode::Headless,
+            );
+            let service = owner.client();
+            // Runs after startup_summary's decision, without sleep or windows.
+            let (tx, rx) = mpsc::channel();
+            service
+                .0
+                .store
+                .as_ref()
+                .unwrap()
+                .send(Request::LoadSummary, tx, Box::new(|| {}))
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+            if preferences {
+                assert!(!service.started_for_test());
+                // Use the same public entry as preferences; do not attach
+                // MainWindow directly to the ApplyHotkeys input in this test.
+                assert!(service.send(ServiceCommand::ApplyHotkeys(keys)));
+            }
+            barrier(&service);
+            assert!(service.started_for_test());
+            let notices = service.drain_notices();
+            assert_eq!(notices.len(), 1);
+            assert_eq!(
+                notices[0].notice,
+                RefBoardNotification::HotkeyFailed {
+                    action: HotkeyAction::ToggleMode,
+                    key: keys.toggle_mode,
+                }
+            );
+            assert_eq!(
+                notices[0].source,
+                if preferences {
+                    NoticeSource::MainWindow
+                } else {
+                    NoticeSource::Background
+                }
+            );
+            owner.shutdown_and_join();
+        }
     }
 
     #[test]

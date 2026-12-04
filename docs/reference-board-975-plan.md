@@ -2066,6 +2066,16 @@ Command / Event の分類が全 variant を列挙していることも照合し�
 新しい UI 文言・Cargo feature の追加はない。ビルド・テスト・製品起動・コミットは行っていない。独立レビューの結果は記録していない。
 実機で未確認: メインが他アプリの奥の場合の混在 drop / Ctrl+V の board 通知、複数モニターの item/drop 位置、メニュー/トレイ/直接キーの通知位置と非アクティブ動作。
 
+##### §1 独立レビューの P3 への対応: 未起動からのホットキー有効化
+
+`send_from` が Dormant から起動するとき、初回 ApplyHotkeys に操作元が付かず Background になる経路を修正した。
+`service.rs::start_locked` は NoticeSource を受け取り、初回入力にも渡す。send_from は受け取った操作元を渡し、
+通常のアプリ起動 (`startup_summary`) は Background を明示する。
+追加テスト `ref_board::service::tests::dormant_preferences_hotkey_enable_preserves_source_and_startup_is_background` は、
+全キー無効・Dormant → 環境設定と同じ send(ApplyHotkeys) → 初回登録、を headless の実起動経路で通す。
+既存の不正 Chord 検証を失敗注入に使い、通知が MainWindow になることと、通常起動では Background になることを確認するテストである。
+実 Win32 の登録競合・窓・sleep には依存しない。テスト名と使用 API は定義を照合。引数なしの cargo fmt と git diff --check は成功。ビルド・テスト・コミットは未実施。
+
 #### §2 「付箋を手前に出す」(案 A)
 
 指示書 §2 と、メニュー・確定 Z・WindowOp の実装を確認した。前提との食い違いはなかった。
