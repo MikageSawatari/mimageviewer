@@ -83,7 +83,6 @@ fn count_targets(
     books_root: &Path,
     cancel: &AtomicBool,
     io_sem: Option<&crate::io_semaphore::GlobalIoSemaphore>,
-    activity_gate: Option<&crate::activity_gate::ActivityGate>,
     mut progress: impl FnMut(FolderCountSummary),
 ) -> (CaptionTargets, FolderCountSummary) {
     let started = Instant::now();
@@ -128,7 +127,8 @@ fn count_targets(
         crate::settings::SUBFOLDER_EXPANSION_MAX_DEPTH_DEFAULT,
         cancel,
         io_sem,
-        activity_gate,
+        // This modal foreground request must not wait for background-indexer idle.
+        None,
         |_, dir, entries, cancel| {
             let classified = classify_snapshot_directory(dir, entries, &options, 0, cancel);
             if crate::books::is_direct_book_folder(books_root, dir)
@@ -234,7 +234,6 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let io_sem = self.content_identity_fallback_io_sem.clone();
-        let activity_gate = self.activity_gate.clone();
         match std::thread::Builder::new()
             .name("ai-folder-count".into())
             .spawn(move || {
@@ -245,7 +244,6 @@ impl App {
                     &books_root,
                     &worker_cancel,
                     Some(&io_sem),
-                    Some(&activity_gate),
                     |p| {
                         if tx.send(FolderCountEvent::Progress(p)).is_err() {
                             worker_cancel.store(true, Ordering::Release);
