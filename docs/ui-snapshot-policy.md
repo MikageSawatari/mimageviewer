@@ -2,6 +2,7 @@
 `app_icon_color_preferences_dark_changed_narrow` (320×520) を追加する。
 環境設定 > 全般と同じ renderer で、7色の見本、説明、選択中の色と起動時の色が違う場合の注記を描く。
 2026-12-04 に設計担当が共有 runner で `UPDATE_SNAPSHOTS=1` により生成し、目視 (明暗・狭幅の折り返し・起動時の色の注記) のうえ、更新指定なしの比較も通過した。
+同日、色ごとの ID に合わせてピン留めの説明文を変えたので 2 枚を作り直し、同じく目視と更新指定なしの比較を通した。
 
 §1.951 段2は共通のモデル目安の行を追加するため、既存の
 `mangajanai_download_small_light` / `mangajanai_preferences_dark` /
