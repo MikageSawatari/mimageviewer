@@ -13,7 +13,7 @@ fn images(count: usize) -> AppTestEnvForTest {
     app.visible_indices = (0..count).collect();
     app.checked = (0..count).collect();
     app.items_generation = 1;
-    app.selected = (count > 0).then_some(0);
+    app.move_grid_cursor((count > 0).then_some(0), GridCursorIntent::Automatic);
     app.cached_handlers.insert(".png".into(), Vec::new());
     app
 }
@@ -623,10 +623,66 @@ fn flipbook_user_close_uses_presented_frame_and_preserves_checks() {
     app.flipbook = Some(FlipbookSession(Box::new(session)));
     app.close_flipbook(FlipbookCloseReason::UserClose);
     assert_eq!(app.selected, Some(1));
+    assert_eq!(
+        app.grid_click_selection_anchor
+            .and_then(|anchor| anchor.index_for_generation(app.items_generation)),
+        Some(1)
+    );
     assert_eq!(app.checked, checked);
     assert!(app.flipbook.is_none());
     assert_eq!(app.flipbook_textures().count(), 0);
     let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+}
+
+#[test]
+fn flipbook_user_close_revokes_rating_undo_grid_return_authority() {
+    use crate::rating_membership::RatingOriginTarget;
+    use crate::undo_stack::{RatingChange, UndoEntry};
+
+    // An explicit close also supersedes an older rating origin when the last
+    // presented frame happens to be the already-selected item.
+    for target in [0, 2] {
+        let mut app = images(3);
+        let origin = app.capture_rating_origin().unwrap();
+        let RatingOriginTarget::Grid(path_key) = &origin.target else {
+            panic!("fixture must retain a grid return target");
+        };
+        let change = RatingChange {
+            path_key: path_key.clone(),
+            source_path: app.items[0].drag_source_path().unwrap().to_path_buf(),
+            meta: None,
+            xmp_target: None,
+            before: 3,
+            after: 4,
+        };
+        app.meta_undo.push(UndoEntry::Rating {
+            changes: vec![change.clone()],
+            origin: Some(origin),
+            summary: "flipbook rating origin fixture".into(),
+        });
+        let ctx = context();
+        let mut session = ready_session_for_test(&ctx, 3, Instant::now());
+        set_presented(&mut session, target);
+        app.flipbook = Some(FlipbookSession(Box::new(session)));
+        app.close_flipbook(FlipbookCloseReason::UserClose);
+        assert_eq!(app.selected, Some(target));
+        assert_eq!(
+            app.grid_click_selection_anchor
+                .and_then(|anchor| anchor.index_for_generation(app.items_generation)),
+            Some(target)
+        );
+        let Some(UndoEntry::Rating {
+            changes,
+            origin: Some(origin),
+            ..
+        }) = app.meta_undo.peek_undo()
+        else {
+            panic!("closing must preserve the rating edit");
+        };
+        assert_eq!(origin.target, RatingOriginTarget::ValueOnly);
+        assert_eq!(changes, &[change]);
+        let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+    }
 }
 
 #[test]
@@ -642,7 +698,7 @@ fn flipbook_stale_or_stack_target_close_does_not_move_cursor() {
             app.items_generation = 1;
             Arc::make_mut(&mut session.specs)[2].grid_position = None;
         }
-        app.selected = Some(0);
+        app.move_grid_cursor(Some(0), GridCursorIntent::Automatic);
         app.flipbook = Some(FlipbookSession(Box::new(session)));
         app.close_flipbook(FlipbookCloseReason::UserClose);
         assert_eq!(app.selected, Some(0));
