@@ -777,6 +777,12 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+左ツリーの子フォルダの有無 (§1.941) は、描画範囲の key と現在の行集合の照合、node 状態からの矢印の導出だけを UI に置く。
+閉じた行の確認は既存の `folder-pane-scan` thread で `read_dir` + `entry.file_type()` を使い、表示される子を 1 つ見つけたら打ち切る。
+entry 上限・同時 2 本 (生存 thread 数)・demand 優先・範囲外での取消で負荷を抑え、採用は node 1 つの書き換え
+(空の完全な列挙だけ従来の prune。prune は key の前方一致で子孫だけを処理)。`folder_pane/probe_enqueue`・`probe_settled` を記録する。
+詳細と採用時間の計測は [設計](folder-tree-children-indicator-plan.md)。
+
 §1.951 段2の GPU 表示は `DisplayProbe` の OnceLock::get と AtomicBool の要求受付だけを UI に置く。
 DXGI 列挙・D3D12 device の生成／UMA 照会・ASR の child inventory は短命 worker で行い、
 完了後の repaint で表示する。モデルの目安は固定表の書式化だけで、計測やファイル I/O はしない。
