@@ -301,15 +301,20 @@ fn draw_folder_pane_row(
         ui.set_height(row_height);
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.add_space(row.depth as f32 * FOLDER_PANE_INDENT_WIDTH);
-        let arrow = if row.expanded || row.has_children_or_unknown {
-            if row.expanded { "▼" } else { "▶" }
+        let arrow_size = egui::vec2(FOLDER_PANE_ARROW_WIDTH, row_height);
+        let arrow_resp = if row.expanded || row.has_children_or_unknown {
+            let arrow = if row.expanded { "▼" } else { "▶" };
+            ui.add_sized(
+                arrow_size,
+                egui::Button::new(egui::RichText::new(arrow).size(16.0).strong()).frame(false),
+            )
         } else {
-            " "
+            // Retain the same sized child scope and label position without an
+            // empty, focusable disclosure button for a confirmed leaf.
+            ui.add_sized(arrow_size, |ui: &mut egui::Ui| {
+                ui.allocate_response(arrow_size, egui::Sense::hover())
+            })
         };
-        let arrow_resp = ui.add_sized(
-            egui::vec2(FOLDER_PANE_ARROW_WIDTH, row_height),
-            egui::Button::new(egui::RichText::new(arrow).size(16.0).strong()).frame(false),
-        );
 
         let label = folder_pane::folder_label(&row.path);
         let mut text = egui::RichText::new(label);
@@ -770,7 +775,14 @@ impl App {
                                 arrow_rect: display
                                     .rows
                                     .iter()
-                                    .any(|row| row.arrow_rect.contains(pos)),
+                                    .any(|row| {
+                                        row.arrow_rect.contains(pos)
+                                            // An inert leaf column must still terminate a
+                                            // preceding name click instead of continuing it.
+                                            || (!row.arrow_rect.is_positive()
+                                                && row.row_rect.contains(pos)
+                                                && pos.x < row.row_rect.left() + FOLDER_PANE_ARROW_WIDTH)
+                                    }),
                             },
                             widget,
                             diagnostic,
@@ -1820,6 +1832,104 @@ mod drop_tests;
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn virtual_tree_leaf_disclosure_space_is_not_a_button_or_focus_target() {
+        let mut test = VirtualTreeTest::new(3);
+        test.settle();
+        let target = test.paths[0].clone();
+        let old_label = test.row(&target).label;
+        let old_label_rect = test.row(&target).label_rect;
+        let old_row_rect = test.row(&target).row_rect;
+        let old_arrow_rect = test.row(&target).arrow_rect;
+        assert!(old_arrow_rect.is_positive());
+
+        test.app
+            .folder_pane
+            .test_seed_listing(&target, vec![], false);
+        test.frame(vec![]);
+        let arrow = test.row(&target).arrow;
+        assert!(!test.row(&target).arrow_rect.is_positive());
+        assert_eq!(test.row(&target).label, old_label);
+        assert_eq!(test.row(&target).label_rect, old_label_rect);
+        assert_eq!(test.row(&target).row_rect, old_row_rect);
+        let empty_rect = test.ctx.viewport(|viewport| {
+            let widgets = &viewport.prev_pass.widgets;
+            let empty = widgets.get(arrow).expect("leaf column allocation");
+            assert_eq!(empty.sense, egui::Sense::hover());
+            assert!(!empty.sense.is_focusable());
+            assert!(!empty.sense.interactive());
+            assert!(
+                widgets
+                    .info(arrow)
+                    .is_none_or(|info| info.role != egui::Role::Button)
+            );
+            empty.rect
+        });
+        assert_eq!(empty_rect, old_arrow_rect);
+        test.frame(vec![VirtualTreeTest::action(
+            arrow,
+            egui::accesskit::Action::Focus,
+        )]);
+        assert_ne!(test.ctx.memory(|memory| memory.focused()), Some(arrow));
+
+        test.click(empty_rect.center(), egui::PointerButton::Primary);
+        assert!(test.navigation.is_none());
+        assert!(
+            !test
+                .app
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .find(|row| row.path == target)
+                .unwrap()
+                .expanded
+        );
+        assert!(!test.ctx.read_response(arrow).unwrap().clicked());
+
+        // A nearby name click followed by a blank-column click remains inert.
+        let name_pos = egui::pos2(old_label_rect.left() + 0.1, old_label_rect.center().y);
+        let empty_pos = egui::pos2(empty_rect.right() - 0.1, empty_rect.center().y);
+        assert!(name_pos.distance(empty_pos) < 6.0);
+        test.click(name_pos, egui::PointerButton::Primary);
+        assert_eq!(
+            test.navigation,
+            Some(FolderPaneActivation::Open(target.clone()))
+        );
+        test.click(empty_pos, egui::PointerButton::Primary);
+        assert!(test.navigation.is_none());
+        assert!(
+            !test
+                .app
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .find(|row| row.path == target)
+                .unwrap()
+                .expanded
+        );
+
+        test.click(empty_rect.center(), egui::PointerButton::Secondary);
+        assert_eq!(
+            test.ctx
+                .data(|data| data.get_temp::<FolderPanePasteMenu>(folder_pane_paste_menu_id()))
+                .unwrap()
+                .path,
+            target
+        );
+        close_folder_pane_paste_menu(&test.ctx);
+        test.click(name_pos, egui::PointerButton::Primary);
+        test.click(name_pos, egui::PointerButton::Primary);
+        assert!(
+            test.app
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .find(|row| row.path == target)
+                .unwrap()
+                .expanded
+        );
+    }
 
     #[test]
     fn actual_folder_pane_empty_branch_can_collapse_and_mouse_reexpand_after_external_add() {
