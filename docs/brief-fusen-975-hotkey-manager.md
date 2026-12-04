@@ -80,3 +80,29 @@
 - 実装担当は `cargo fmt` (引数なし) 以外の cargo を実行しない。コミットしない。
 - 受けていないレビューを文書に「ACCEPT」と書かない。
 - まれな失敗は既定で割り切る (ログ + 再試行しない)。
+
+## 7. Sol の設計レビュー (2026-12-04、ACCEPT WITH CHANGES) を受けた確定事項
+
+§3 と食い違う所は、この節を優先する。
+
+1. **本番経路と前面を渡す位置 (P2)**: 本番のホットキーメニューは `Driver::open_menu` を通る (`run_hotkey_menu` は本番の呼び出し元が無い)。
+   今の `MenuLoop::show` は、返った時点で前の窓への復帰と `SW_HIDE` が済んでいるので、show の後の分岐では遅い。
+   - `TrackPopupMenu` の終了後、**復帰・hide の前に**呼び出し側の選択処理を呼べる境界を作る。選択は共通の型
+     (例: `MenuSelection::Board(Command) / OpenManager / None`) へ純粋関数で解決し、native はその型が指定する終了操作だけを行う
+     (`OpenManager` なら前の窓へ戻さず activate してから hide、それ以外は従来どおり)。
+   - App 向けの操作は board の Command にしない (board の書き込み停止などの受付条件に巻き込まない)。native 側の有効 / 無効 (MF_GRAYED) の判定も新しい操作を扱う。
+   - board スレッドから共有の `activate_main_window` を呼ぶのはよい。App は既存の `main_hwnd`・同じ `PlacementSlot`・Context が揃ってから、**一つの値として** service へ登録する。
+     取得用のロックと engine / host の借用を解放してから呼ぶ。前面化の完了は非同期になり得るので、直後の `GetForegroundWindow` の一致待ちや再試行は足さない。
+2. **トレイ復元の後処理 (P2)**: `sync_after_restore` は初回の復元で、保持していた全画面メディアへ Focus や presenter の前面化を要求し、渡した前面を別の面へ戻し得る。
+   - この要求では既存の `sync_after_restore_with_policy(ctx, MainRestorePolicy::PreserveForeground)` を使う。
+   - App 向け要求は、native の復元が App を起こし得る時点 (activate) **より前に** 公開する。App 側では、この要求の処理をトレイの後処理 (TrayEvent) より先に置き、
+     先に通常の (Activate の) 復元処理が走る窓を残さない。順序を実装とテストで固定する。
+3. **mIV の全画面表示中 (P2)**: **案 2 に確定**。App 側で **メインが所有する通常の全画面だけ** を既存の終了経路で閉じ、その後に管理画面を開く。
+   `fullscreen_idx` を直接書き換えない。F12 の別ウィンドウの状態・寿命は保つ (detached の凍結ルール)。
+   利用者は「管理画面を開くことで、ゲーム等の全画面が一度終了するのはOK」と了承している。
+4. **受付 (P2)**: 管理画面の入口自体には modal / Remote の受付判定が無い (ツールメニューは外側の chrome gate で制限されている)。App 側に受付を一か所置く:
+   - 既に管理画面が開いていれば、その状態 (Name / Delete を含む) を保つ。
+   - それ以外の共通 modal が開いている、または Remote が操作を持っているときは、要求を消費して開かない (保留して後から開く状態は持たない)。既存の modal を優先し、追加の通知は出さない。
+5. **配送とテスト (P3)**: 要求は 1 ビット (AtomicBool)。消費は `swap(false, …)`。起こすのは `request_repaint_of(ViewportId::ROOT)` を明示する (既存の `request_repaint()` は現在の viewport が対象)。
+   テストに次を足す: 本番 Driver からの「activate → hide」の順序、キャンセル・項目メニューは従来どおり前の窓へ戻す、要求の消費と再発行、トレイ復元との重複、
+   既存の Name / Delete 状態の保持、modal / Remote での拒否、通常の全画面を閉じてから開くことと F12 の分離。未使用の `run_hotkey_menu` だけを検査しない。
