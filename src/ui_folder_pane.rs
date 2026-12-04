@@ -1846,6 +1846,8 @@ mod tests {
         let mut fonts = false;
         let mut h = crate::test_ui::builder()
             .with_size(egui::vec2(480.0, 300.0))
+            // Each queued hover/press/release is a separate harness frame.
+            .with_step_dt(1.0 / 60.0)
             .build_ui(move |ui| {
                 if !fonts {
                     crate::ui_fonts::configure_fonts(ui.ctx());
@@ -1909,11 +1911,26 @@ mod tests {
         h.run_steps(1);
         h.get_by_label("empty").click();
         h.run_steps(2);
+        assert!(
+            app.borrow()
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .any(|row| { row.path == branch && row.expanded && row.loading }),
+            "double click must demand a new listing despite the old empty cache"
+        );
         app.borrow_mut().folder_pane.test_settle();
         h.run_steps(2);
         assert_eq!(
             app.borrow().folder_pane.test_children(&branch),
             vec![branch.join("new")]
+        );
+        assert!(
+            app.borrow()
+                .folder_pane
+                .visible_rows()
+                .iter()
+                .any(|row| { row.path == branch.join("new") })
         );
     }
 
@@ -2013,10 +2030,6 @@ mod tests {
         };
         // AccessKit clips partly visible labels. Use the real allocation rectangles,
         // including the portion above the viewport, for the path anchor assertion.
-        let viewport = h
-            .ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("folder_pane_test_viewport")))
-            .unwrap();
         let anchor = app
             .borrow()
             .folder_pane

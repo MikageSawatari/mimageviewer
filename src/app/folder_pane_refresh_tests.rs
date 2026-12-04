@@ -2484,8 +2484,19 @@ fn folder_pane_label_double_click_confirmed_empty_branch() {
 
 #[test]
 fn folder_pane_confirmed_leaf_finds_external_child_from_each_recheck_entry() {
-    for entry in ["accepted", "parent-reopen", "right", "double-click"] {
+    for entry in [
+        "active",
+        "reclick",
+        "accepted",
+        "parent-reopen",
+        "right",
+        "double-click",
+    ] {
         let (mut app, ctx, mut frame, branch, _) = navigation_tree_fixture();
+        if entry == "reclick" {
+            app.load_folder_and_finish_for_test(branch.clone());
+            settle(&mut app, &ctx);
+        }
         app.folder_pane.test_seed_listing(&branch, vec![], false);
         settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
         let row = app
@@ -2513,6 +2524,15 @@ fn folder_pane_confirmed_leaf_finds_external_child_from_each_recheck_entry() {
         let child = branch.join("external-child");
         std::fs::create_dir(&child).unwrap();
         match entry {
+            "active" => {
+                app.load_folder_and_finish_for_test(branch.clone());
+                settle(&mut app, &ctx);
+            }
+            "reclick" => {
+                let pos = visible_label_click_rect(&ctx, &branch).center();
+                pointer_tree_click(&mut app, &ctx, &mut frame, pos);
+                assert!(app.folder_pane_open_pending.is_none());
+            }
             "accepted" => app.folder_pane.observe_accepted_folder(&branch),
             "parent-reopen" => {
                 let parent = branch.parent().unwrap();
@@ -2714,11 +2734,26 @@ fn folder_pane_label_distant_row_navigates_to_second_row() {
 #[test]
 fn folder_pane_label_arrow_and_keyboard_keep_existing_behavior() {
     let (mut app, ctx, mut frame, b, _) = navigation_tree_fixture();
-    navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+    let child = b.join("child");
+    std::fs::create_dir(&child).unwrap();
+    app.folder_pane.test_seed_listing(&b, vec![child], false);
+    settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
     let label = visible_label_click_rect(&ctx, &b);
     // The arrow and label allocations are 2pt apart. These points cross the
     // arrow/label boundary within egui's double-click distance.
     let arrow_pos = egui::pos2(label.left() - 3.0, label.center().y);
+    assert!(
+        app.folder_pane
+            .label_display
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.path == b)
+            .unwrap()
+            .arrow_rect
+            .contains(arrow_pos)
+    );
     let label_pos = egui::pos2(label.left() + 0.5, label.center().y);
     pointer_tree_click(&mut app, &ctx, &mut frame, label_pos);
     let pending = app.folder_pane_open_pending.as_mut().unwrap();
@@ -4153,7 +4188,10 @@ fn folder_pane_main_return_rechecks_other_branch_even_when_list_a_is_equal() {
 #[test]
 fn folder_pane_label_ordered_arrow_then_nearby_label_is_single() {
     let (mut app, ctx, mut frame, b, _) = navigation_tree_fixture();
-    navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+    let child = b.join("child");
+    std::fs::create_dir(&child).unwrap();
+    app.folder_pane.test_seed_listing(&b, vec![child], false);
+    settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
     let primary_event = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -4163,6 +4201,18 @@ fn folder_pane_label_ordered_arrow_then_nearby_label_is_single() {
     ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
     let label = visible_label_click_rect(&ctx, &b);
     let arrow = egui::pos2(label.left() - 3.9, label.center().y);
+    assert!(
+        app.folder_pane
+            .label_display
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.path == b)
+            .unwrap()
+            .arrow_rect
+            .contains(arrow)
+    );
     let pos = egui::pos2(label.left() + 0.1, label.center().y);
     assert!(arrow.distance(pos) < 6.0);
     navigation_tree_frame(

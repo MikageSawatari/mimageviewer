@@ -1238,6 +1238,12 @@ impl FolderPaneState {
             self.active_key = key;
         }
         self.active_path = active;
+        if changed
+            && let Some(active) = self.active_path.clone()
+            && !self.demand.contains(&key_for(&active))
+        {
+            self.request_recheck(&active);
+        }
         if self.selection.follows_active() && (changed || self.cursor_path().is_none()) {
             let previous = self.selection.position().clone();
             self.resolve_follow_position();
@@ -1296,8 +1302,8 @@ impl FolderPaneState {
         }
     }
 
-    /// Recheck only the existing displayed demand. Keep cached rows and every
-    /// presentation/input owner intact, including a pending double-click gesture.
+    /// Recheck the existing displayed demand and resident active node. Keep cached
+    /// rows and every presentation/input owner intact, including a pending double-click gesture.
     pub(crate) fn recheck_displayed(&mut self) {
         let paths: Vec<_> = self
             .demand
@@ -1306,6 +1312,11 @@ impl FolderPaneState {
             .collect();
         for path in paths {
             self.request_recheck(&path);
+        }
+        if let Some(active) = self.active_path.clone()
+            && !self.demand.contains(&key_for(&active))
+        {
+            self.request_recheck(&active);
         }
     }
 

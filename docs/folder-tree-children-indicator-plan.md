@@ -161,7 +161,8 @@
   現在地の名前の再クリック (`recheck_displayed`)、並び・隠し項目の変更。
 - 矢印の消えた行そのものの再確認:
   - **その行へ移動する (現在地になる)。** `sync_to_active` で現在地が変わったとき (`changed`)、現在地の node に `request_recheck` を掛ける
-    (node があるときだけ。node を新しく作らない)。通常の移動では `observe_accepted_folder` は呼ばれない (呼ぶのは一覧の外部変更の
+    (node があり、`demand` に居ないときだけ。node を新しく作らない。開いている枝 (`demand`) へ移動したときに列挙し直して
+    spinner を出すと、今の移動の見た目が変わるので対象外にする。開いている枝の鮮度は既存の入口のまま)。通常の移動では `observe_accepted_folder` は呼ばれない (呼ぶのは一覧の外部変更の
     再走査の受理と §1.464 の転送完了だけ) ので、移動そのものを入口にする。費用は移動 1 回につき確認 1 件 (見えていれば)。
   - **現在地の名前の再クリック** (`recheck_displayed`、§1.828) は、表示中の `demand` に加えて現在地の node も確かめ直す。
   - 一覧が外部の変更を受理したとき (`observe_accepted_folder(その行)`)。
@@ -192,7 +193,7 @@
 | 親を閉じる | 子の行が `visible_rows` から消えるので、資格照合で `probe` から外れて取消 (次の描画を待たない) |
 | 閉じた行を開く (→ / ダブルクリック) | `demand` に入って列挙。確認中だった走査は `reconcile_demand` の `Queued` で置き換わり、`reconcile_probes` はそれを消さない |
 | 開いた行を閉じる | `demand` を離れ `Unverified` (従来)。見えていれば一度確認 |
-| 現在地の変更・自動展開・自動のドライブ変更 | 既存の `reveal_active` / `reconcile_demand` のまま。現在地が変わったら現在地の node に `request_recheck` (§3.5)。末尾の `reconcile_probes` が現在のツリーと照合する |
+| 現在地の変更・自動展開・自動のドライブ変更 | 既存の `reveal_active` / `reconcile_demand` のまま。現在地が変わったら、`demand` に居ない現在地の node に `request_recheck` (§3.5)。末尾の `reconcile_probes` が現在のツリーと照合する |
 | 一覧の受理通知 (`observe_accepted_folder`) | 従来の `request_recheck` のまま。親の再列挙の採用で子も確かめ直す |
 | 並び・隠し項目の変更 | `cancel_pending` → 全 `Unverified`。cache の `options` が古いので ▶ に戻り、見えている行から確かめ直す |
 | 枝の消失 (prune) | 消えた node は `nodes` からも `probe` からも外れる (資格照合)。走査は既存の退役で取消 |
@@ -343,4 +344,6 @@ r5 の §3.5 は「その行を開く → 一覧が受理 → `observe_accepted_
 `observe_accepted_folder` は `poll_external_rescan` の受理 (`app.rs`) と §1.464 の転送完了 (`ui_dialogs/file_organize.rs`) だけから
 呼ばれ、通常の移動では呼ばれない。§3.5 に「現在地が変わったら現在地の node を `request_recheck`」と「名前の再クリックで現在地も
 確かめ直す」を足し、§4・§7-9 を合わせた。実装のレビューでこの追補も確認対象にする。
+実装を読んだ後、移動での再確認は `demand` に居ない現在地だけに絞った (開いている枝へ移動するたびに列挙し直して spinner を出すと、
+今の移動の見た目が変わるため)。名前の再クリックは従来どおり `demand` も確かめ直す。
 

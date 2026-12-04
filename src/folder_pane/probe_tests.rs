@@ -98,6 +98,136 @@ fn receive(rx: &mpsc::Receiver<HeldScan>) -> HeldScan {
 }
 
 #[test]
+fn probe_active_change_rechecks_resident_leaf_once_without_expanding_it() {
+    let root = p(r"C:\");
+    let leaf = root.join("leaf");
+    let mut state = tree(&root, vec![leaf.clone()]);
+    state.test_seed_listing(&leaf, vec![], false);
+    state.set_probe_window(vec![key_for(&leaf)]);
+    assert!(!row(&state, &leaf).has_children_or_unknown);
+    let scans = hold_scans(&mut state);
+    state.sync_to_active(Some(&leaf), state.listing_options);
+    let scan = receive(&scans);
+    assert_eq!(scan.path, leaf);
+    assert_eq!(scan.kind, ScanKind::Probe);
+    assert!(!row(&state, &leaf).expanded);
+    assert!(!row(&state, &leaf).has_children_or_unknown);
+    for _ in 0..3 {
+        state.sync_to_active(Some(&leaf), state.listing_options);
+        assert!(matches!(
+            state.nodes[&key_for(&leaf)].scan,
+            NodeScan::Running(_, FollowUp::None)
+        ));
+    }
+    scan.complete(Ok(ScanResult::VisibleChildSeen));
+    state.test_settle();
+    assert!(row(&state, &leaf).has_children_or_unknown);
+    for _ in 0..3 {
+        state.sync_to_active(Some(&leaf), state.listing_options);
+    }
+    assert!(!state.has_pending());
+    assert!(scans.try_recv().is_err());
+}
+
+#[test]
+fn probe_active_change_to_demanded_branch_keeps_settled_without_spinner() {
+    let root = p(r"C:\");
+    let branch = root.join("branch");
+    for children in [vec![], vec![branch.join("child")]] {
+        let mut state = tree(&root, vec![branch.clone()]);
+        state.test_seed_listing(&branch, children, true);
+        let scans = hold_scans(&mut state);
+        state.sync_to_active(Some(&root), state.listing_options);
+        assert!(state.demand.contains(&key_for(&branch)));
+        assert!(matches!(
+            state.nodes[&key_for(&branch)].scan,
+            NodeScan::Settled { error: None, .. }
+        ));
+
+        state.sync_to_active(Some(&branch), state.listing_options);
+
+        assert_eq!(state.active_path(), Some(branch.as_path()));
+        assert!(state.demand.contains(&key_for(&branch)));
+        assert!(matches!(
+            state.nodes[&key_for(&branch)].scan,
+            NodeScan::Settled { error: None, .. }
+        ));
+        let branch_row = row(&state, &branch);
+        assert!(branch_row.expanded && branch_row.is_active);
+        assert!(!branch_row.loading);
+        assert!(!state.has_pending());
+        assert!(scans.try_recv().is_err());
+    }
+}
+
+#[test]
+fn probe_active_change_without_resident_node_does_not_create_or_scan_it() {
+    let root = p(r"C:\");
+    for active in [root.join("hidden"), p(r"D:\not-resident")] {
+        let mut state = tree(&root, vec![]);
+        // Complete membership may know a non-visible directory without owning a node.
+        state
+            .nodes
+            .get_mut(&key_for(&root))
+            .unwrap()
+            .cache
+            .as_mut()
+            .unwrap()
+            .membership
+            .insert(key_for(&active));
+        let scans = hold_scans(&mut state);
+        let before: HashSet<_> = state.nodes.keys().cloned().collect();
+        state.sync_to_active(Some(&active), state.listing_options);
+        assert_eq!(state.active_path(), Some(active.as_path()));
+        assert_eq!(state.nodes.keys().cloned().collect::<HashSet<_>>(), before);
+        assert!(!state.nodes.contains_key(&key_for(&active)));
+        assert!(!state.has_pending());
+        assert!(scans.try_recv().is_err());
+    }
+}
+
+#[test]
+fn probe_reclick_rechecks_resident_active_outside_demand_without_creating_missing_nodes() {
+    let root = p(r"C:\");
+    let leaf = root.join("leaf");
+    let mut state = tree(&root, vec![leaf.clone()]);
+    state.test_seed_listing(&leaf, vec![], false);
+    state.active_path = Some(leaf.clone());
+    state.active_key = Some(key_for(&leaf));
+    state.set_probe_window(vec![key_for(&leaf)]);
+    state.recheck_displayed();
+    assert!(matches!(
+        state.nodes[&key_for(&root)].scan,
+        NodeScan::Queued
+    ));
+    assert!(matches!(
+        state.nodes[&key_for(&leaf)].scan,
+        NodeScan::Unverified
+    ));
+    state.reconcile_demand();
+    assert!(matches!(
+        state.nodes[&key_for(&leaf)].scan,
+        NodeScan::Queued
+    ));
+    assert!(!row(&state, &leaf).expanded);
+    let reply = pending(&mut state, &leaf, ScanKind::Probe);
+    for _ in 0..3 {
+        state.recheck_displayed();
+    }
+    assert!(matches!(
+        state.nodes[&key_for(&leaf)].scan,
+        NodeScan::Running(_, FollowUp::Recheck)
+    ));
+    assert!(!reply.cancel.load(Ordering::Relaxed));
+    let missing = root.join("missing");
+    state.active_path = Some(missing.clone());
+    let before = state.nodes.len();
+    state.recheck_displayed();
+    assert!(!state.nodes.contains_key(&key_for(&missing)));
+    assert_eq!(state.nodes.len(), before);
+}
+
+#[test]
 fn probe_arrow_is_derived_from_cache_options_and_scan_outcome() {
     let root = p(r"C:\");
     let leaf = root.join("leaf");
@@ -670,13 +800,13 @@ fn probe_two_worker_limit_includes_cancelled_workers_until_they_exit() {
         state.nodes[&key_for(&leaves[2])].scan,
         NodeScan::Queued
     ));
-    assert_eq!(state.probe_workers.load(Ordering::Relaxed), 2);
+    assert_eq!(state.test_probe_worker_count(), 2);
     state.set_probe_window(vec![key_for(&leaves[2])]);
     for _ in 0..4 {
         state.start_queued();
         state.poll_pending();
     }
-    assert_eq!(state.probe_workers.load(Ordering::Relaxed), 2);
+    assert_eq!(state.test_probe_worker_count(), 2);
     assert!(matches!(
         state.nodes[&key_for(&leaves[2])].scan,
         NodeScan::Queued
@@ -691,12 +821,12 @@ fn probe_two_worker_limit_includes_cancelled_workers_until_they_exit() {
     });
     let third = receive(&scans);
     assert_eq!(third.path, leaves[2]);
-    assert_eq!(state.probe_workers.load(Ordering::Relaxed), 2);
+    assert_eq!(state.test_probe_worker_count(), 2);
     second.complete(Ok(ScanResult::VisibleChildSeen));
     third.complete(Ok(ScanResult::VisibleChildSeen));
     state.test_settle();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while state.probe_workers.load(Ordering::Relaxed) != 0 {
+    while state.test_probe_worker_count() != 0 {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
