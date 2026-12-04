@@ -1,6 +1,6 @@
 # §1.991 PDF の見開きを拡大したとき、相方のページも描き直す — 設計
 
-- 状態: 実装済み (レビュー指摘 2 件を修正、再レビュー前) (2026-12-04、設計担当 ClaudeCode Opus 5.5)。実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の GPT-6.1 Sol / xhigh。
+- 状態: 実装済み (再レビュー指摘を修正、再々レビュー前) (2026-12-04、設計担当 ClaudeCode Opus 5.5)。実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の GPT-6.1 Sol / xhigh。
 - バックログ: [next-release-backlog.md](next-release-backlog.md) §1.991。v5.14.0 の範囲 (利用者決定 2026-12-04)。
 
 ## 1. 観測と原因
@@ -59,7 +59,7 @@ PDF ページ** (= `fullscreen_idx` と `displayed_spread_partner(fullscreen_idx
 | 経路 | 今回の扱い |
 | --- | --- |
 | 作る側: `maybe_rerender_pdf` の全呼び出し元 (ホイール、キー、ピンチ終了、ゲームパッド、ナビゲーター、ドラッグ拡大の終了、平面ビューの出入り、リセット、Depth 解除後の再開、単ページ描画の `note_legacy`) | 全部が同じ関数を通るので、関数の中で一度だけ広げる。呼び出し元ごとに足さない |
-| 作る側: `ensure_pdf_display_resolution` (current / partner、毎フレーム) | 等倍不足でも、同じ source・取消前・target ≥ fit の pending があれば発行しない。満たさなければ既存の fit 要求を発行 |
+| 作る側: `ensure_pdf_display_resolution` (current / partner、毎フレーム) | 同じ source・取消前・target ≥ fit の pending、または同じ idx の backlog があれば共通 helper で発行を保留。backlog は先に採用／棄却し、次フレームに採用済み raster の不足を再判定 |
 | 表示中判定: `displayed_spread_partner` / `page_is_displayed_now` | 記録済み見開き優先、fallback は権限投影後の組。`resolve_visible_spread_pair` とその出力等の消費側は変更しない |
 | 使う側: `fs_pending[idx]` の合流 (同じ source・同じ長辺は取り消さない) | 変更しない。左右は別 idx なので互いに取り消さない |
 | 完了・失敗: `poll` → `fs_upload_backlog` → `fs_cache`、失敗は `pdf_rerender_failures` | 変更しない。相方も同じ入口で採用・失敗記録される |
@@ -95,10 +95,17 @@ PDF ページ** (= `fullscreen_idx` と `displayed_spread_partner(fullscreen_idx
    Checking / 全 Hidden も相方なし。繰り返し照会で提示需要・判断・Checking の相関を変えない。
    GPU を使わない同等 fixture を `src/app/tests.rs` に置き、全 §1.991 テストは
    `test(/pdf_spread_partner_rerender/)` で選べる。
+10. 他 idx の upload が先行して相方の拡大結果が backlog に残っても fit を発行しない。
+    通常完了と retained hit の両方で、採用後も拡大サイズを維持。小さい結果は queued 中だけ保留し、
+    採用後に fit を発行する。主ページにも同じ保留と拡大結果の採用を確認する (非 GPU)。
 
 ## 7. 簡素化の検討 (CLAUDE.md「状態の組み合わせを減らす」)
 
 - 採用: 既存の 1 つの producer の対象を広げるだけにし、新しい状態・要求表・世代を作らない。
+- 再レビュー後の採用: backlog は generation / idx / purpose を持つが source identity を持たないため、
+  source を追加して照合する設計にはせず、同じ idx の結果があれば先に採用／棄却する。
+  唯一のコストは、その結果の処理まで fit 判定を待つこと。既存の排出・世代／失効処理を使い、
+  upload 順序・枚数上限・共有入口の置換規則は変えない。
 - 不採用: 旧 4 方式も絶対需要 (各ページの画面上の大きさ) に移す案。式が変わり (1.10 の余裕・
   no-downscale の下限・2% の閾値)、リリース済みの単ページの描き直しの挙動まで変わるため。
 - まれな失敗 (描き直しの失敗) は既存の割り切り (ログ + 通知、保持した画で続ける) のまま。

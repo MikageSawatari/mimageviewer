@@ -86504,6 +86504,25 @@ impl App {
         )
     }
 
+    fn pdf_fit_refinement_should_defer(&self, idx: usize, target_px: u32) -> bool {
+        // Fit is a per-frame minimum refinement. A live same-source rerender
+        // at least this large covers it; a smaller pending keeps normal replacement.
+        // Backlog entries have no source identity: let any queued result for this
+        // idx be adopted/rejected first, then recheck the adopted raster next frame.
+        if self.fs_upload_backlog_contains(idx) {
+            return true;
+        }
+        let Some(source) = self.metadata_cache_key(idx) else {
+            return false;
+        };
+        self.fs_pending.get(&idx).is_some_and(|pending| {
+            !pending.ticket.cancel_token().load(Ordering::Relaxed)
+                && pending.pdf_rerender.as_ref().is_some_and(|identity| {
+                    identity.source == source && identity.target_px >= target_px
+                })
+        })
+    }
+
     pub(crate) fn ensure_pdf_display_resolution(
         &mut self,
         idx: usize,
@@ -86527,19 +86546,8 @@ impl App {
         };
         if (cached_long as f32) < (target_px as f32 * 0.9)
             && !self.pdf_raster_matches_target(idx, cached_long, target_px)
+            && !self.pdf_fit_refinement_should_defer(idx, target_px)
         {
-            // Fit is a minimum demand: a live larger rerender of this source
-            // already covers it. Keep zoom-out replacement in the shared entry.
-            if let Some(source) = self.metadata_cache_key(idx)
-                && self.fs_pending.get(&idx).is_some_and(|pending| {
-                    !pending.ticket.cancel_token().load(Ordering::Relaxed)
-                        && pending.pdf_rerender.as_ref().is_some_and(|identity| {
-                            identity.source == source && identity.target_px >= target_px
-                        })
-                })
-            {
-                return;
-            }
             self.request_pdf_rerender_at_target(idx, target_px, true);
         }
     }

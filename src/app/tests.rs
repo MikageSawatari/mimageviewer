@@ -62411,6 +62411,197 @@ mod pipeline_cache_refactor_tests {
         }
     }
 
+    fn pdf_rerender_test_result(size: [usize; 2]) -> FsLoadResult {
+        FsLoadResult::StaticPdf {
+            ci: egui::ColorImage::filled(size, egui::Color32::WHITE),
+            source_dims: size,
+            page_size_points: crate::pdf_loader::PdfPageSizePoints {
+                width: size[0] as f32,
+                height: size[1] as f32,
+            },
+            content_type: crate::pdf_loader::PdfPageContentType::Vector,
+        }
+    }
+
+    fn queue_pdf_rerender_upload_blocker(app: &mut App) -> usize {
+        let idx = push_image(app, r"C:\books\upload-blocker.png");
+        assert!(app.enqueue_fs_upload_result_for_generation(
+            app.items_generation,
+            idx,
+            FsLoadResult::StaticCached {
+                pixels: Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE)),
+                source_dims: [2, 3],
+            },
+            app.input_seq,
+            FsLoadPurpose::Prefetch,
+            None,
+        ));
+        idx
+    }
+
+    fn assert_pdf_spread_queued_zoom_survives_fit(retained: bool) {
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let [_, partner] = seed_pdf_rerender_spread(&mut app, &ctx);
+        app.fs_pdf_display_target.as_mut().unwrap().width_px = 280;
+        let fit = app
+            .pdf_display_render_long_edge_for_idx(
+                partner,
+                Some(crate::pdf_loader::PdfPageContentType::Vector),
+                None,
+            )
+            .unwrap();
+        let target = fit * 2;
+        let size = [target as usize * 11 / 12, target as usize];
+        let probe = PdfRerenderRequestProbe::start();
+        let blocker = queue_pdf_rerender_upload_blocker(&mut app);
+        if retained {
+            let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::WHITE));
+            app.settings.retained_final_ai_cache_max_entries = 8;
+            app.settings.retained_final_ai_cache_max_mib = 64;
+            assert!(app.insert_retained_pdf_page_raster(partner, size, Arc::clone(&pixels)));
+            app.request_pdf_rerender_at_target(partner, target, true);
+            assert!(
+                probe.take_requests().is_empty(),
+                "retained hit must not dispatch a worker"
+            );
+            assert!(!app.fs_pending.contains_key(&partner));
+            assert!(app.fs_upload_backlog.iter().any(|entry| {
+                entry.idx == partner && matches!(&entry.result,
+                    FsLoadResult::StaticCached { pixels: queued, .. } if Arc::ptr_eq(queued, &pixels))
+            }));
+        } else {
+            app.maybe_rerender_pdf(2.0);
+            let requests = probe.take_requests();
+            assert_eq!(requests.len(), 2);
+            assert!(requests.contains(&(partner, target)));
+            probe.send_pending(partner, pdf_rerender_test_result(size));
+        }
+
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+
+        assert!(
+            app.fs_cache.contains_key(&blocker),
+            "the other upload slot was consumed"
+        );
+        assert!(app.fs_upload_backlog_contains(partner));
+        assert!(!app.fs_pending.contains_key(&partner));
+        assert!(
+            matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
+            if pixels.size == [110, 120])
+        );
+        app.ensure_pdf_display_resolution(partner, None);
+        assert!(
+            probe.take_requests().is_empty(),
+            "queued zoom must survive the fit check"
+        );
+
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+
+        assert!(!app.fs_upload_backlog_contains(partner));
+        assert!(
+            matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
+            if pixels.size == size)
+        );
+        app.ensure_pdf_display_resolution(partner, None);
+        assert!(
+            probe.take_requests().is_empty(),
+            "adopted zoom already exceeds fit"
+        );
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_fit_defers_for_completed_zoom_backlog() {
+        assert_pdf_spread_queued_zoom_survives_fit(false);
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_fit_defers_for_retained_raster_backlog() {
+        assert_pdf_spread_queued_zoom_survives_fit(true);
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_fit_resumes_after_small_backlog_adoption() {
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let [_, partner] = seed_pdf_rerender_spread(&mut app, &ctx);
+        let probe = PdfRerenderRequestProbe::start();
+        queue_pdf_rerender_upload_blocker(&mut app);
+        let generation = app.items_generation;
+        let load_seq = app.input_seq;
+        assert!(app.enqueue_fs_upload_result_for_generation(
+            generation,
+            partner,
+            pdf_rerender_test_result([110, 120]),
+            load_seq,
+            FsLoadPurpose::Prefetch,
+            None,
+        ));
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+        assert!(app.fs_upload_backlog_contains(partner));
+        app.ensure_pdf_display_resolution(partner, None);
+        assert!(
+            probe.take_requests().is_empty(),
+            "even a small queued result defers fit"
+        );
+
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+
+        assert!(!app.fs_upload_backlog_contains(partner));
+        assert!(
+            matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
+            if pixels.size == [110, 120])
+        );
+        let fit = app
+            .pdf_display_render_long_edge_for_idx(
+                partner,
+                Some(crate::pdf_loader::PdfPageContentType::Vector),
+                None,
+            )
+            .unwrap();
+        assert!(fit as f32 * 0.9 > 120.0);
+        app.ensure_pdf_display_resolution(partner, None);
+        assert_eq!(probe.take_requests(), vec![(partner, fit)]);
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_current_fit_defers_for_queued_zoom() {
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let [current, _] = seed_pdf_rerender_spread(&mut app, &ctx);
+        app.fs_pdf_display_target.as_mut().unwrap().width_px = 280;
+        let probe = PdfRerenderRequestProbe::start();
+        app.maybe_rerender_pdf(2.0);
+        let target = probe
+            .take_requests()
+            .into_iter()
+            .find(|(idx, _)| *idx == current)
+            .unwrap()
+            .1;
+        let size = [target as usize * 2 / 3, target as usize];
+        let generation = app.items_generation;
+        assert!(probe.complete(
+            &mut app,
+            generation,
+            current,
+            pdf_rerender_test_result(size)
+        ));
+        assert!(!app.fs_pending.contains_key(&current));
+        assert!(app.fs_upload_backlog_contains(current));
+        app.ensure_pdf_display_resolution(current, None);
+        assert!(probe.take_requests().is_empty());
+
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+
+        assert!(!app.fs_upload_backlog_contains(current));
+        assert!(
+            matches!(app.fs_cache.get(&current), Some(FsCacheEntry::Static { pixels, .. })
+            if pixels.size == size)
+        );
+        app.ensure_pdf_display_resolution(current, None);
+        assert!(probe.take_requests().is_empty());
+    }
+
     #[test]
     fn pdf_spread_partner_rerender_fit_requests_without_covering_pending() {
         for smaller_pending in [false, true] {
