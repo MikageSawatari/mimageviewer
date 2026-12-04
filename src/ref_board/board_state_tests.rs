@@ -239,8 +239,8 @@ fn crop_raised_reply_preserves_session_crop_and_drag() {
         right: 0.8,
         bottom: 0.9,
     };
-    let state = cmd(cropping(), Command::SetCrop(crop)).state;
-    let state = cmd(state, Command::BeginCropDrag).state;
+    let state = cmd(cropping(), Command::BeginCropDrag).state;
+    let state = cmd(state, Command::CropTo(crop)).state;
     let gesture = state.gesture().clone();
     assert!(matches!(&gesture, Gesture::Cropping { edit, drag: Some(_), .. } if edit.crop == crop));
     let shown = state.shown_items()[0].clone();

@@ -902,9 +902,14 @@ fn crop_editor_press_after_async_added_raises_and_preserves_drag() {
         right: 0.8,
         bottom: 0.8,
     };
-    fixture.command(Command::SetCrop(crop));
+    fixture.command(Command::BeginCropDrag);
+    fixture.command(Command::CropTo(crop));
+    fixture.command(Command::ReleasePointer);
     fixture.settle();
     let original_gesture = fixture.gesture();
+    assert!(
+        matches!(&original_gesture, Gesture::Cropping { edit, drag: None } if edit.crop == crop)
+    );
     // Use the real store actor's asynchronous Added reply and production driver
     // adoption, rather than changing z/items directly in the test.
     submit(
