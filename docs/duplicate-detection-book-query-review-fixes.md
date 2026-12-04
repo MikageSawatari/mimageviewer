@@ -332,11 +332,25 @@ current hashのNone行はprivate map後に適格化し得る。旧hash行は取�
 ### 2026-12 Stage C: ブロック記述子と距離別の走査
 
 `MihLayout` / `MihBlock` の定数記述子でbit開始位置・幅・探索半径とslot開始位置を持つ。
-`base_layout` はbaseの全行数（quality / supersededで減らさない）だけで選ぶ。
-`LARGE_BASE_MIN_ROWS = 2^21` 未満は従来の16bit×16、ちょうど以上は
-21bit×7（各r=2）＋19bit×1・18bit×5（各r=1）の13blockとする。
-実行時の負荷・空きメモリで選ばず、小さいbaseには約66MBのoffset表を課さない。
-均等寄りの代案は採らず、指定の幅を使ってposting削減を優先する。しきい値の性能上の最適性は未実測。
+初版では総行数`2^21`をしきい値にしたが、2026-12のP2対応で以下の配列容量比較に置き換えた。
+`base_layout` はbaseの総行数Nと、索引化するquality>0の行数N_eだけで選ぶ。
+N_eは新しいbaseを構築する前にmetadataだけを1回走査して数え、1024行ごとと終端に取消を確認する。
+supersededは索引化後のmaskなのでN_eから減らさない。同じbaseの完成索引を再利用する場合は数え直さない。
+比較式は`base_layout`のdoc commentに集約し、容量計算はchecked / u64で行う。
+
+```text
+13block: (16,515,072 + 1) × 4 + 13 × N_e × 4
+変更前: ( 1,048,576 + 1) × 4 + 16 × N_e × 4 + 4 × N
+```
+
+13blockの値が変更前以下のときだけ、21bit×7（各r=2）＋19bit×1・18bit×5（各r=1）を使う。
+それ以外は16bit×16とする。変更前の値には旧base_marksの総行数N×4byteを含め、
+構築中だけのcounts表やdeltaはこの定常配列比較には含めない。
+同値な条件は`12 × N_e + 4 × N ≧ 61,865,984byte`で、全行quality>0なら
+**3,866,624行ちょうど**から13blockを選ぶ（1行少なければ16block）。
+例えば総行数2^21・N_e=3なら16block、N=N_e=4,662,417なら13blockとなる。
+データの行数だけで決め、実行時の負荷・空きメモリでは選ばない。どちらも厳密半径32の結果は同じ。
+均等寄りの代案は採らず、指定の幅を使う。容量条件を満たす範囲での性能は未実測。
 両記述子とも連続・重複なしの256bit分割、半径0〜2、Σ(r+1)≧33をテストとdebug_assertで確認する。
 LSB-firstの最大4byte切出しを使い、byte / u64境界をまたぐ18〜21bitも同じ規則で扱う。
 記述子はメモリ上の派生索引専用で、similar.baseの形式は変更しない。
@@ -367,11 +381,13 @@ HitFactMemoの上限とpage-order resolverのFIFOは再計算の有無だけに�
 同一性・revision・PDQ・距離のInvariant検査は省かず、DB不整合では検出箇所/早期Stopとの前後関係が
 変わり得る。取消・SQL等の失敗時刻は成功結果の順序非依存性とは別である。
 
-自己計算（実測ではない）ではN=4,662,417の有効base行、一様なblock値、deltaなしの場合、
+自己計算（実測ではない）ではN=N_e=4,662,417、一様なblock値、deltaなしの場合、
 13blockは1,739 bucket、平均posting数は21/19/18bitの各bucketで約2.223 / 8.893 / 17.786行、
 検索あたり約5,478 posting（旧約27,888の19.64%）となる。
 slot数16,515,072、offsetsは66,060,292byte（63.000MiB）、rowsは242,445,684byte（231.214MiB）。
 構築中のMIH配列peakは両者の和308,505,976byte（294.214MiB）で、定常と同じ大きさ。
+選択の比較対象である変更前のoffsets＋16block postings＋base_marksは321,238,664byte（306.357MiB）で、
+13blockは12,732,688byte（12.143MiB）少ないため、この件数では容量条件を満たす。
 baseの48byte/行とsuperseded maskを足すと532,884,800byte（508.199MiB）。
 allocator・DB・engineのmemo・他ownerの旧base・delta等はこの値に含めず、プロセスpeakは設計担当が測る。
 従来16×16のoffsets単体は4,194,308byte（約4MiB）、旧構築中のcountsとの合計が約8MiBである。
@@ -381,7 +397,10 @@ allocator・DB・engineのmemo・他ownerの旧base・delta等はこの値に含
 
 追加したテスト（すべて`src/similar_book_mih.rs`内、未実行）:
 
-- `book_mih_descriptors_threshold_and_bit_extraction`: しきい値の前後、記述子の条件、全256単bitと乱数の切出し。
+- `book_mih_descriptors_and_bit_extraction`: 記述子の条件、全256単bitと乱数の切出し（旧`book_mih_descriptors_threshold_and_bit_extraction`から選択境界を下記へ分離）。
+- `book_mih_base_layout_legacy_capacity_boundary_and_checked_overflow`: 全行有効およびquality0混在時の容量が等しい境界、総行数/有効行数が1行不足、quality0が多い条件、466万件の選択、checked容量計算のoverflow。
+- `book_mih_base_layout_counts_quality_and_cancels_before_publication`: quality>0の行数を数え、追加走査の各1024行/終端で取消し、旧base退役と未完成索引の非公開、再試行のhit一致。
+- `book_mih_base_layout_reuses_completed_base_without_recounting`: 同じbaseの完成索引と同じsnapshotの再利用で追加の計数走査をしない。
 - `book_mih_large_radius32_unique_rescue_at_every_block_bit_and_distance33_excluded`: 13blockの各bitを起点に唯一の救済blockを作り、距離32の256行だけを報告し、対の距離33を除外。
 - `book_mih_scan_visits_all_distance_zero_before_one_before_two`: 後方blockの距離0/1が先頭blockの距離2より前に報告される。
 - `book_mih_empty_or_ineligible_delta_has_no_postings_or_bucket_scan`: 空・削除/quality0だけのdeltaはNoneで追加bucket走査なし。有効deltaは常に小記述子。
@@ -627,6 +646,11 @@ Rareは全flush込みのExhaustedだけで確定する。error/取消/incomplete
 候補署名は先にorigin memoを参照し、未登録だけlocalへ保存する。総保持はO(U_origin + max U_candidate)、各Rare最大8冊。
 候補間で再登場するcandidate-only署名の再計算は許容し、同TX・完成memoだけを使う正確性は保つ。時間への影響は実測対象。
 この境界はB実装担当の現案にあり、新独立Solが2026-09-08に確認した。全候補の署名memoを要求終端まで累積しない。
+以上のcandidate-only memoの保持期間・上界は当時の記録であり、2026-12のStage Aで置き換えた。
+現在はorigin memoを先に参照し、そこにない候補署名のcommon判定だけを照会全体で1つの
+`HashMap<[u8; 32], bool>`に保持する。候補ごとの分類終了では破棄せず、照会終了時に破棄する。
+候補専用boolメモの件数は保持された候補の総ページ数以下で、候補ページ予算により抑えられる。
+総保持の上界はO(U_origin + 保持された候補の総ページ数)であり、Rareの箱を全候補分保持する形ではない。
 同レビューで別の保持経路を検出した。旧ZIP順のeffective_zip_ordersが触れた全冊分累積するため、Bで完成mapのordinal総数に上限を設ける。
 具体予算は131,072 ordinalsかつ64 entries、FIFO退役とする。None/emptyもweight=max(1,len)で数え、長いcontainer keyの本数も制限する。
 単独上限超のmapは使用中だけ保持し、cache上限と最大1冊の一時領域を区別する。1万頁×8冊のRareは予算内に収まる。

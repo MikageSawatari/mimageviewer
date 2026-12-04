@@ -13,7 +13,6 @@ use std::sync::{
 
 use crate::similar_search_array::{BaseArray, SearchSnapshot};
 
-const LARGE_BASE_MIN_ROWS: usize = 1 << 21;
 const CANCEL_INTERVAL: usize = 1 << 10;
 // Tune in one place when comparing the book-query benchmark on the target CPU.
 const PREFETCH_DISTANCE: usize = 8;
@@ -91,12 +90,48 @@ impl MihLayout {
     }
 }
 
-fn base_layout(row_count: usize) -> MihLayout {
-    if row_count < LARGE_BASE_MIN_ROWS {
-        SMALL_LAYOUT
-    } else {
+/// Choose 13 blocks only when their steady arrays do not exceed the pre-Stage-B
+/// arrays, including the old base_marks (one u32 per total base row):
+/// `(large_slots + 1) * 4 + 13 * eligible_rows * 4
+///  <= (small_slots + 1) * 4 + 16 * eligible_rows * 4 + row_count * 4`.
+/// Counts alone determine the choice; checked u64 arithmetic rejects overflow.
+fn base_layout(row_count: u64, eligible_rows: u64) -> Result<MihLayout, MihBuildError> {
+    let array_bytes = |layout: MihLayout| {
+        let slots = u64::try_from(layout.slot_count()).ok()?.checked_add(1)?;
+        let blocks = u64::try_from(layout.blocks.len()).ok()?;
+        slots
+            .checked_mul(4)?
+            .checked_add(eligible_rows.checked_mul(blocks)?.checked_mul(4)?)
+    };
+    let large_bytes = array_bytes(LARGE_LAYOUT).ok_or(MihBuildError::TooManyPostings)?;
+    let legacy_bytes = array_bytes(SMALL_LAYOUT)
+        .and_then(|bytes| bytes.checked_add(row_count.checked_mul(4)?))
+        .ok_or(MihBuildError::TooManyPostings)?;
+    Ok(if large_bytes <= legacy_bytes {
         LARGE_LAYOUT
+    } else {
+        SMALL_LAYOUT
+    })
+}
+
+fn count_indexed_base_rows(
+    base: &BaseArray,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<u64, MihBuildError> {
+    if base.len() > u32::MAX as usize {
+        return Err(MihBuildError::TooManyRows);
     }
+    let mut eligible = 0u64;
+    for row in 0..base.len() {
+        check_cancelled_at(row, cancelled)?;
+        if base.meta(row).expect("base row metadata").quality > 0 {
+            eligible = eligible.checked_add(1).ok_or(MihBuildError::TooManyRows)?;
+        }
+    }
+    if cancelled() {
+        return Err(MihBuildError::Cancelled);
+    }
+    Ok(eligible)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,21 +401,31 @@ impl BookMihRuntime {
         snapshot: Arc<SearchSnapshot>,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), MihBuildError> {
-        let layout = base_layout(snapshot.base.len());
-        self.prepare_checked_with_layout(snapshot, cancelled, layout)
+        self.prepare_checked_inner(snapshot, cancelled, None)
     }
 
     // Tests can force either constant descriptor without allocating millions of rows.
+    #[cfg(test)]
     fn prepare_checked_with_layout(
         &mut self,
         snapshot: Arc<SearchSnapshot>,
         cancelled: &mut impl FnMut() -> bool,
         layout: MihLayout,
     ) -> Result<(), MihBuildError> {
+        self.prepare_checked_inner(snapshot, cancelled, Some(layout))
+    }
+
+    fn prepare_checked_inner(
+        &mut self,
+        snapshot: Arc<SearchSnapshot>,
+        cancelled: &mut impl FnMut() -> bool,
+        forced_layout: Option<MihLayout>,
+    ) -> Result<(), MihBuildError> {
         if matches!(
             &self.cache,
             MihCacheState::Ready { base, derived }
-                if Arc::ptr_eq(&derived.snapshot, &snapshot) && base.postings.layout == layout
+                if Arc::ptr_eq(&derived.snapshot, &snapshot)
+                    && forced_layout.is_none_or(|layout| base.postings.layout == layout)
         ) {
             return Ok(());
         }
@@ -388,12 +433,14 @@ impl BookMihRuntime {
         let previous = std::mem::take(&mut self.cache);
         let base = match previous {
             MihCacheState::BaseOnly(base)
-                if Arc::ptr_eq(&base.array, &snapshot.base) && base.postings.layout == layout =>
+                if Arc::ptr_eq(&base.array, &snapshot.base)
+                    && forced_layout.is_none_or(|layout| base.postings.layout == layout) =>
             {
                 base
             }
             MihCacheState::Ready { base, derived }
-                if Arc::ptr_eq(&base.array, &snapshot.base) && base.postings.layout == layout =>
+                if Arc::ptr_eq(&base.array, &snapshot.base)
+                    && forced_layout.is_none_or(|layout| base.postings.layout == layout) =>
             {
                 // Release snapshot-specific memory before allocating the replacement.
                 drop(derived);
@@ -403,6 +450,15 @@ impl BookMihRuntime {
                 // A row index is meaningful only for the exact BaseArray allocation.
                 // Drop the old cache before evaluating the new build's allocations.
                 drop(previous);
+                let layout = match forced_layout {
+                    Some(layout) => layout,
+                    None => {
+                        let eligible = count_indexed_base_rows(&snapshot.base, cancelled)?;
+                        let row_count = u64::try_from(snapshot.base.len())
+                            .map_err(|_| MihBuildError::TooManyRows)?;
+                        base_layout(row_count, eligible)?
+                    }
+                };
                 let postings = MihPostings::build(
                     layout,
                     snapshot.base.len(),
@@ -1346,9 +1402,112 @@ mod tests {
     }
 
     #[test]
-    fn book_mih_descriptors_threshold_and_bit_extraction() {
-        assert_eq!(base_layout(LARGE_BASE_MIN_ROWS - 1), SMALL_LAYOUT);
-        assert_eq!(base_layout(LARGE_BASE_MIN_ROWS), LARGE_LAYOUT);
+    fn book_mih_base_layout_legacy_capacity_boundary_and_checked_overflow() {
+        // The fixed tables differ by 61,865,984 bytes. Each fully indexed row
+        // saves 12 posting bytes plus the legacy 4-byte mark: equality here.
+        let equal_rows = 3_866_624;
+        assert_eq!(base_layout(equal_rows, equal_rows), Ok(LARGE_LAYOUT));
+        assert_eq!(
+            base_layout(equal_rows - 1, equal_rows - 1),
+            Ok(SMALL_LAYOUT)
+        );
+        // Three extra total rows trade exactly for one fewer indexed row.
+        assert_eq!(
+            base_layout(equal_rows + 3, equal_rows - 1),
+            Ok(LARGE_LAYOUT)
+        );
+        assert_eq!(
+            base_layout(equal_rows + 3, equal_rows - 2),
+            Ok(SMALL_LAYOUT)
+        );
+        assert_eq!(
+            base_layout(equal_rows + 2, equal_rows - 1),
+            Ok(SMALL_LAYOUT)
+        );
+        assert_eq!(base_layout(4_662_417, 4_662_417), Ok(LARGE_LAYOUT));
+        assert_eq!(base_layout(1 << 21, 3), Ok(SMALL_LAYOUT));
+        assert_eq!(base_layout(4_662_417, 3), Ok(SMALL_LAYOUT));
+        assert_eq!(
+            base_layout(u64::MAX, 0),
+            Err(MihBuildError::TooManyPostings)
+        );
+        assert_eq!(
+            base_layout(u64::MAX, u64::MAX),
+            Err(MihBuildError::TooManyPostings)
+        );
+    }
+
+    #[test]
+    fn book_mih_base_layout_counts_quality_and_cancels_before_publication() {
+        let row_count = 2 * CANCEL_INTERVAL + 1;
+        let array = base(
+            (0..row_count)
+                .map(|row| {
+                    record(
+                        row as u64 + 1,
+                        [0; 32],
+                        u8::from(row % CANCEL_INTERVAL == 0),
+                    )
+                })
+                .collect(),
+            0,
+        );
+        let eligible = count_indexed_base_rows(&array, &mut || false).unwrap();
+        assert_eq!(eligible, 3);
+        assert_eq!(base_layout(4_662_417, eligible), Ok(SMALL_LAYOUT));
+        // Superseded quality-positive rows still belong to the base postings.
+        let target_snapshot = snapshot(array, Vec::new(), &[0]);
+        let checkpoints = row_count.div_ceil(CANCEL_INTERVAL) + 1;
+        for cancel_at in 0..checkpoints {
+            let mut runtime = BookMihRuntime::new();
+            // A different old base must be retired even if the counting pass cancels.
+            runtime
+                .prepare(
+                    snapshot(base(vec![record(9000, [0; 32], 1)], 0), Vec::new(), &[]),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+            let mut calls = 0;
+            let result = runtime.prepare_checked(Arc::clone(&target_snapshot), &mut || {
+                let cancel = calls == cancel_at;
+                calls += 1;
+                cancel
+            });
+            assert_eq!(result, Err(MihBuildError::Cancelled));
+            assert_eq!(runtime.cache_shape(), "empty");
+            runtime
+                .prepare(Arc::clone(&target_snapshot), &AtomicBool::new(false))
+                .unwrap();
+            assert_eq!(
+                query_all(&mut runtime, &[0; 32], 32).unwrap(),
+                book_mih_brute_hits(&target_snapshot, &[0; 32], 32)
+            );
+        }
+    }
+
+    #[test]
+    fn book_mih_base_layout_reuses_completed_base_without_recounting() {
+        let base = base(vec![record(1, [0; 32], 1)], 0);
+        let first = snapshot(Arc::clone(&base), Vec::new(), &[]);
+        let second = snapshot(base, Vec::new(), &[]);
+        let mut runtime = BookMihRuntime::new();
+        runtime.prepare(first, &AtomicBool::new(false)).unwrap();
+        let mut checks = 0;
+        runtime
+            .prepare_checked(Arc::clone(&second), &mut || {
+                checks += 1;
+                false
+            })
+            .unwrap();
+        // Only the empty delta's terminal check; no base counting or rebuilding.
+        assert_eq!(checks, 1);
+        runtime
+            .prepare_checked(second, &mut || panic!("ready snapshot needs no rebuild"))
+            .unwrap();
+    }
+
+    #[test]
+    fn book_mih_descriptors_and_bit_extraction() {
         for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
             assert!(layout.is_valid());
             assert_eq!(layout.blocks.iter().map(|b| b.width).sum::<u32>(), 256);
