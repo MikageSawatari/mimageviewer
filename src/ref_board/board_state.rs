@@ -131,7 +131,7 @@ impl Monitor {
         }
     }
 
-    fn placement(&self, window: WindowGeometry) -> Placement {
+    pub(super) fn placement(&self, window: WindowGeometry) -> Placement {
         Placement {
             x: window.rect.x.round() as i32,
             y: window.rect.y.round() as i32,
