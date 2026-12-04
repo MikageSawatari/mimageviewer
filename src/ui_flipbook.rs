@@ -19,13 +19,38 @@ fn canvas_layer() -> egui::LayerId {
 
 fn own_control_popup(ctx: &egui::Context, response: &egui::Response, open: bool) {
     if open {
+        let popup_id = response.id.with("popup");
+        if crate::keyboard_input::popup_owned_escape_at_pass_start(ctx, popup_id)
+            && crate::keyboard_input::popup_escape_pressed(ctx)
+        {
+            // egui may already have closed it. Claim the native twin here too,
+            // before a discarded pass can deliver it to the flipbook itself.
+            egui::Popup::close_id(ctx, popup_id);
+            crate::keyboard_input::claim_popup_escape(ctx);
+        }
         // Same-order popups must be direct children of the interactive Area.
         // Sibling sublayers have no relative ordering guarantee when clicked.
         ctx.set_sublayer(
             response.layer_id,
-            egui::LayerId::new(egui::Order::Foreground, response.id.with("popup")),
+            egui::LayerId::new(egui::Order::Foreground, popup_id),
         );
     }
+}
+
+fn own_control_input(response: egui::Response) -> egui::Response {
+    let ctx = &response.ctx;
+    // egui can clear focus on Escape before the widget is drawn. Read its
+    // pre-input focus as well, without retaining another copy of UI ownership.
+    let owned_focus =
+        response.has_focus() || ctx.memory(|memory| memory.had_focus_last_frame(response.id));
+    if owned_focus
+        && crate::keyboard_input::app_escape_allowed(ctx)
+        && crate::keyboard_input::popup_escape_pressed(ctx)
+    {
+        response.surrender_focus();
+        crate::keyboard_input::claim_popup_escape(ctx);
+    }
+    response
 }
 
 pub(crate) struct FlipbookSession(Box<Session>);
@@ -723,12 +748,25 @@ fn speed_combo_popup_height(ui: &egui::Ui) -> f32 {
     desired.min(available)
 }
 
-fn local_key_pressed(ctx: &egui::Context, key: egui::Key) -> bool {
-    if ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. } if *pressed == key && modifiers.is_none()))) { return true; }
+fn local_key_pressed(ctx: &egui::Context, key: egui::Key, allow_repeat: bool) -> bool {
+    let egui_pressed = ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key {
+                key: pressed, pressed: true, repeat, modifiers, ..
+            } if *pressed == key && modifiers.is_none() && (allow_repeat || !*repeat))
+        })
+    });
+    if egui_pressed {
+        return true;
+    }
     #[cfg(windows)]
     if let Some(key) = crate::keymap::KeyName::from_egui(key) {
         return crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| {
-            edge.virtual_key == key.to_vk() && !edge.ctrl && !edge.shift && !edge.alt
+            edge.virtual_key == key.to_vk()
+                && !edge.ctrl
+                && !edge.shift
+                && !edge.alt
+                && (allow_repeat || !edge.repeat)
         });
     }
     false
@@ -757,10 +795,26 @@ fn ui_flipbook(
         egui::pos2(screen.left(), screen.bottom() - 94.0),
         screen.max,
     );
-    let show_controls =
-        !ready || now < state.controls_until || pointer.is_some_and(|p| bar_rect.contains(p));
     let popup_at_start = crate::keyboard_input::popup_owns_keyboard(ctx);
+    // This modal surface owns the popup producers in this viewport. Keep
+    // drawing them even when the pointer is still over a candidate above the bar.
+    if popup_at_start {
+        state.controls_until = now + Duration::from_secs(2);
+    }
+    let show_controls = !ready
+        || popup_at_start
+        || now < state.controls_until
+        || pointer.is_some_and(|p| bar_rect.contains(p));
     let input_blocked = popup_at_start || ctx.memory(|memory| memory.focused().is_some());
+    // Remove repeat-only deliveries before focused buttons or popup widgets
+    // can act on them. Navigation keys intentionally keep their repeat behavior.
+    if !crate::ime_focus::ime_input_active(ctx) {
+        for key in [egui::Key::Space, egui::Key::Enter, egui::Key::Escape] {
+            if local_key_pressed(ctx, key, true) && !local_key_pressed(ctx, key, false) {
+                crate::keyboard_input::claim_local_key(ctx, key, true);
+            }
+        }
+    }
     let mut close = None;
     let mut counter_paint = None;
     // Register the paint-only layer before the interactive Area. It never
@@ -810,7 +864,7 @@ fn ui_flipbook(
                         ui.add(egui::ProgressBar::new(
                             *completed as f32 / state.frames.len().max(1) as f32,
                         ));
-                        if ui.button("キャンセル").clicked() {
+                        if own_control_input(ui.button("キャンセル")).clicked() {
                             close = Some(FlipbookCloseReason::UserClose);
                         }
                     }
@@ -840,7 +894,7 @@ fn ui_flipbook(
             egui::Key::ArrowDown,
             egui::Key::Enter,
         ] {
-            if !local_key_pressed(ctx, key) {
+            if !local_key_pressed(ctx, key, true) {
                 continue;
             }
             if key == egui::Key::Escape && crate::keyboard_input::app_escape_allowed(ctx) {
@@ -1001,22 +1055,21 @@ fn draw_controls(
 ) -> CounterPaint {
     let counter = ui
         .horizontal(|ui| {
-            if ui
-                .button(
-                    if matches!(state.playback, FlipbookPlayback::Playing { .. }) {
-                        "一時停止"
-                    } else {
-                        "再生"
-                    },
-                )
-                .clicked()
+            if own_control_input(ui.button(
+                if matches!(state.playback, FlipbookPlayback::Playing { .. }) {
+                    "一時停止"
+                } else {
+                    "再生"
+                },
+            ))
+            .clicked()
             {
                 state.toggle(now);
             }
-            if ui.button("コマ戻し").clicked() {
+            if own_control_input(ui.button("コマ戻し")).clicked() {
                 state.move_position(PositionMove::Previous, now);
             }
-            if ui.button("コマ送り").clicked() {
+            if own_control_input(ui.button("コマ送り")).clicked() {
                 state.move_position(PositionMove::Next, now);
             }
             let at = state
@@ -1026,13 +1079,14 @@ fn draw_controls(
             let mut position = at.position;
             let width = (ui.available_width() - 170.0).max(30.0);
             ui.spacing_mut().slider_width = width;
-            if ui
-                .add(
+            if own_control_input(
+                ui.add(
                     egui::Slider::new(&mut position, 0..=state.frames.len() - 1)
                         .show_value(false)
                         .text("位置"),
-                )
-                .changed()
+                ),
+            )
+            .changed()
             {
                 state.move_position(PositionMove::To(position), now);
             }
@@ -1044,7 +1098,7 @@ fn draw_controls(
                 color: ui.visuals().text_color(),
                 font: egui::TextStyle::Body.resolve(ui.style()),
             };
-            if ui.button("×").on_hover_text("閉じる").clicked() {
+            if own_control_input(ui.button("×").on_hover_text("閉じる")).clicked() {
                 *close = Some(FlipbookCloseReason::UserClose);
             }
             counter
@@ -1096,7 +1150,7 @@ fn draw_controls(
             });
         drop(area_style);
         own_control_popup(ui.ctx(), &speed_combo.response, speed_combo.inner.is_some());
-        speed_combo.response.labelled_by(speed_label.id);
+        own_control_input(speed_combo.response).labelled_by(speed_label.id);
         if fps != state.fps {
             state.change_fps(fps, now);
         }
@@ -1114,7 +1168,7 @@ fn draw_controls(
                 }
             });
         own_control_popup(ui.ctx(), &mode_combo.response, mode_combo.inner.is_some());
-        mode_combo.response.labelled_by(mode_label.id);
+        own_control_input(mode_combo.response).labelled_by(mode_label.id);
         let order_label = ui.label("順番");
         let order_combo = egui::ComboBox::from_id_salt("flipbook_order")
             .popup_style(crate::os_theme::dark_popup_style(ui.ctx()))
@@ -1125,7 +1179,7 @@ fn draw_controls(
                 }
             });
         own_control_popup(ui.ctx(), &order_combo.response, order_combo.inner.is_some());
-        order_combo.response.labelled_by(order_label.id);
+        own_control_input(order_combo.response).labelled_by(order_label.id);
         if mode != old_mode || order != old_order {
             state.pause_presented(now);
             state.mode = mode;

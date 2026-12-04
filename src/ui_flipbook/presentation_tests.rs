@@ -11,6 +11,7 @@ struct Fixture {
         Option<FlipbookFrameAt>,
         Option<FlipbookFrameAt>,
         bool,
+        Option<FlipbookCloseReason>,
     )>,
 }
 
@@ -48,6 +49,7 @@ fn harness_with_size(size: egui::Vec2) -> Harness<'static, Fixture> {
                     session.presentation.presented,
                     session.presentation.pending_present,
                     ctx.will_discard(),
+                    fixture.close,
                 ));
             },
             Fixture {
@@ -89,6 +91,36 @@ fn key(key: egui::Key) -> egui::Event {
         pressed: true,
         repeat: false,
         modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[cfg(windows)]
+fn native_key(key: egui::Key, repeat: bool) {
+    crate::key_input::set_test_frame(vec![crate::key_input::KeyEdge {
+        operation_id: crate::key_input::KeyOperationId::unassigned(),
+        source_hwnd: 0,
+        source_viewport: egui::ViewportId::ROOT,
+        virtual_key: crate::keymap::KeyName::from_egui(key).unwrap().to_vk(),
+        scan_code: 0,
+        extended: false,
+        pressed: true,
+        repeat,
+        ctrl: false,
+        shift: false,
+        alt: false,
+    }]);
+}
+
+fn deliver_key(h: &mut Harness<'_, Fixture>, pressed: egui::Key, repeat: bool, native: bool) {
+    if native {
+        #[cfg(windows)]
+        native_key(pressed, repeat);
+    } else {
+        let mut event = key(pressed);
+        if let egui::Event::Key { repeat: value, .. } = &mut event {
+            *value = repeat;
+        }
+        h.input_mut().events = vec![event];
     }
 }
 
@@ -265,6 +297,223 @@ fn flipbook_actual_ui_popup_owns_arrows_enter_and_escape() {
         assert!(
             matches!(h.state().session.as_ref().unwrap().playback, FlipbookPlayback::Paused { position: current, .. } if current == position)
         );
+    }
+}
+
+fn assert_escape_owner_survives_discard(popup: bool, egui_delivery: bool, native_delivery: bool) {
+    let _input = crate::key_input::lock_test_input();
+    let mut h = harness();
+    let popup_id = if popup {
+        let combo = h
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "速さ")
+            .rect()
+            .center();
+        h.hover_at(combo);
+        h.run_steps(2);
+        h.input_mut().events = click_events(combo);
+        h.run_steps(2);
+        Some(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap())
+    } else {
+        h.get_by_role_and_label(egui::accesskit::Role::Slider, "位置")
+            .focus();
+        h.run_steps(2);
+        assert!(h.ctx.memory(|memory| memory.focused().is_some()));
+        None
+    };
+    h.state_mut().discard = true;
+    h.state_mut().pass_observations.clear();
+    if egui_delivery {
+        h.input_mut().events = vec![key(egui::Key::Escape)];
+    }
+    if native_delivery {
+        #[cfg(windows)]
+        native_key(egui::Key::Escape, false);
+    }
+    h.step();
+    let passes = &h.state().pass_observations;
+    assert_eq!(passes.len(), 2);
+    assert!(passes[0].3);
+    assert!(!passes[1].3);
+    assert!(passes.iter().all(|pass| pass.4.is_none()));
+    assert!(h.state().close.is_none());
+    if let Some(id) = popup_id {
+        assert!(!egui::Popup::is_id_open(&h.ctx, id));
+    } else {
+        assert!(h.ctx.memory(|memory| memory.focused().is_none()));
+    }
+    assert!(!h.ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+    #[cfg(windows)]
+    assert!(!crate::key_input::pressed_key_down(
+        egui::ViewportId::ROOT,
+        |edge| edge.virtual_key == 0x1B
+    ));
+}
+
+#[test]
+fn flipbook_actual_ui_popup_escape_is_consumed_before_a_discarded_pass_replays() {
+    assert_escape_owner_survives_discard(true, true, false);
+}
+
+#[cfg(windows)]
+#[test]
+fn flipbook_actual_ui_popup_escape_claims_both_deliveries_before_discard() {
+    assert_escape_owner_survives_discard(true, true, true);
+    assert_escape_owner_survives_discard(true, false, true);
+}
+
+#[test]
+fn flipbook_actual_ui_focused_widget_escape_is_consumed_before_discard() {
+    assert_escape_owner_survives_discard(false, true, false);
+    #[cfg(windows)]
+    {
+        assert_escape_owner_survives_discard(false, true, true);
+        assert_escape_owner_survives_discard(false, false, true);
+    }
+}
+
+fn assert_space_repeats_keep_the_presented_frame(native: bool) {
+    let _input = crate::key_input::lock_test_input();
+    let mut h = harness();
+    play_at_two(&mut h);
+    let now = h.state().now;
+    h.state_mut().now = now + Duration::from_millis(550);
+    deliver_key(&mut h, egui::Key::Space, false, native);
+    h.step();
+    assert_paused_on_two(&h);
+    for second in 1..=4 {
+        h.state_mut().now = now + Duration::from_secs(second);
+        deliver_key(&mut h, egui::Key::Space, true, native);
+        h.step();
+        assert_paused_on_two(&h);
+        assert!(h.state().close.is_none());
+        assert!(!h.ctx.input(|input| input.key_pressed(egui::Key::Space)));
+        #[cfg(windows)]
+        assert!(!crate::key_input::pressed_key_down(
+            egui::ViewportId::ROOT,
+            |edge| edge.virtual_key == 0x20
+        ));
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_egui_space_repeats_keep_the_paused_frame() {
+    assert_space_repeats_keep_the_presented_frame(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn flipbook_actual_ui_native_space_repeats_keep_the_paused_frame() {
+    assert_space_repeats_keep_the_presented_frame(true);
+}
+
+#[test]
+fn flipbook_actual_ui_enter_and_escape_repeats_are_consumed_without_retriggering() {
+    let _input = crate::key_input::lock_test_input();
+    for native in [false, true] {
+        if native && !cfg!(windows) {
+            continue;
+        }
+        for pressed in [egui::Key::Enter, egui::Key::Escape] {
+            let mut h = harness();
+            play_at_two(&mut h);
+            deliver_key(&mut h, pressed, false, native);
+            h.step();
+            assert_eq!(
+                h.state().close,
+                Some(if pressed == egui::Key::Enter {
+                    FlipbookCloseReason::OpenInViewer
+                } else {
+                    FlipbookCloseReason::UserClose
+                })
+            );
+            for _ in 0..3 {
+                deliver_key(&mut h, pressed, true, native);
+                h.step();
+                assert!(h.state().close.is_none());
+                assert!(!h.ctx.input(|input| input.key_pressed(pressed)));
+                #[cfg(windows)]
+                assert!(!crate::key_input::pressed_key_down(
+                    egui::ViewportId::ROOT,
+                    |edge| edge.virtual_key
+                        == crate::keymap::KeyName::from_egui(pressed).unwrap().to_vk()
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_navigation_repeats_still_step_frames() {
+    let _input = crate::key_input::lock_test_input();
+    for native in [false, true] {
+        if native && !cfg!(windows) {
+            continue;
+        }
+        let mut h = harness();
+        play_at_two(&mut h);
+        let now = h.state().now;
+        h.state_mut().session.as_mut().unwrap().pause_presented(now);
+        deliver_key(&mut h, egui::Key::ArrowRight, true, native);
+        h.step();
+        assert!(matches!(
+            h.state().session.as_ref().unwrap().playback,
+            FlipbookPlayback::Paused { position: 3, .. }
+        ));
+        assert_eq!(
+            h.state()
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation
+                .pending_present
+                .unwrap()
+                .frame_index,
+            3
+        );
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_open_popup_keeps_controls_visible_and_selectable_after_two_seconds() {
+    for keyboard_navigation in [false, true] {
+        let mut h = harness();
+        let combo = h
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "速さ")
+            .rect()
+            .center();
+        h.hover_at(combo);
+        h.run_steps(2);
+        h.input_mut().events = click_events(combo);
+        h.run_steps(2);
+        let popup = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+        let candidate = h.get_by_label("10 枚/秒").rect().center();
+        h.hover_at(candidate);
+        h.run_steps(2);
+        if keyboard_navigation {
+            h.input_mut().events = vec![key(egui::Key::ArrowDown)];
+            h.step();
+        }
+        let now = h.state().now;
+        h.state_mut().now = now + Duration::from_secs(3);
+        h.run_steps(2);
+        assert!(egui::Popup::is_id_open(&h.ctx, popup));
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "速さ");
+        assert!(h.state().session.as_ref().unwrap().controls_until > h.state().now);
+        let choice = h.get_by_label("10 枚/秒").rect();
+        assert!(
+            egui::AreaState::load(&h.ctx, popup)
+                .unwrap()
+                .rect()
+                .contains_rect(choice)
+        );
+        assert_eq!(
+            h.ctx.layer_id_at(choice.center()),
+            Some(egui::LayerId::new(egui::Order::Foreground, popup))
+        );
+        h.input_mut().events = click_events(choice.center());
+        h.run_steps(2);
+        assert_eq!(h.state().session.as_ref().unwrap().fps, 10);
+        assert!(!egui::Popup::is_id_open(&h.ctx, popup));
     }
 }
 
