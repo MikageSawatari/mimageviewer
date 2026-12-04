@@ -209,13 +209,17 @@ impl MihPostings {
         // Shifting the final cursors right restores starts without a second table.
         let mut offsets = vec![0u32; slot_count + 1];
         let mut eligible = 0u32;
-        for row in 0..row_count {
-            check_cancelled_at(row, cancelled)?;
-            let Some(signature) = signature_at(row) else {
-                continue;
-            };
-            eligible = eligible.checked_add(1).ok_or(MihBuildError::TooManyRows)?;
-            for &block in layout.blocks {
+        // Keep random slot accesses within one block's table (at most 8 MiB).
+        // signature_at reads immutable rows; only the first block counts them.
+        for (block_index, &block) in layout.blocks.iter().enumerate() {
+            for row in 0..row_count {
+                check_cancelled_at(row, cancelled)?;
+                let Some(signature) = signature_at(row) else {
+                    continue;
+                };
+                if block_index == 0 {
+                    eligible = eligible.checked_add(1).ok_or(MihBuildError::TooManyRows)?;
+                }
                 let slot = posting_slot(&signature, block);
                 offsets[slot] = offsets[slot]
                     .checked_add(1)
@@ -245,12 +249,14 @@ impl MihPostings {
 
         let posting_count = total as usize;
         let mut rows = vec![0u32; posting_count];
-        for row in 0..row_count {
-            check_cancelled_at(row, cancelled)?;
-            let Some(signature) = signature_at(row) else {
-                continue;
-            };
-            for &block in layout.blocks {
+        // Each slot belongs to one block, and its rows still arrive in ascending
+        // order, so this produces exactly the same rows as row-major filling.
+        for &block in layout.blocks {
+            for row in 0..row_count {
+                check_cancelled_at(row, cancelled)?;
+                let Some(signature) = signature_at(row) else {
+                    continue;
+                };
                 let slot = posting_slot(&signature, block);
                 let position = offsets[slot] as usize;
                 let target = rows
@@ -1078,6 +1084,140 @@ mod tests {
         result
     }
 
+    // The previous row-major count/fill algorithm, independent of the product
+    // builder's block-major traversal. No cancellation is needed by this oracle.
+    fn book_mih_row_major_postings_reference(
+        layout: MihLayout,
+        row_count: usize,
+        signature_at: impl Fn(usize) -> Option<[u8; 32]>,
+    ) -> MihPostings {
+        let slot_count = layout.slot_count();
+        let mut offsets = vec![0u32; slot_count + 1];
+        for row in 0..row_count {
+            let Some(signature) = signature_at(row) else {
+                continue;
+            };
+            for &block in layout.blocks {
+                let slot = posting_slot(&signature, block);
+                offsets[slot] = offsets[slot].checked_add(1).unwrap();
+            }
+        }
+        let mut total = 0u32;
+        for count in &mut offsets[..slot_count] {
+            let next = total.checked_add(*count).unwrap();
+            *count = total;
+            total = next;
+        }
+        offsets[slot_count] = total;
+        let mut rows = vec![0u32; total as usize];
+        for row in 0..row_count {
+            let Some(signature) = signature_at(row) else {
+                continue;
+            };
+            for &block in layout.blocks {
+                let slot = posting_slot(&signature, block);
+                rows[offsets[slot] as usize] = row as u32;
+                offsets[slot] = offsets[slot].checked_add(1).unwrap();
+            }
+        }
+        offsets.copy_within(..slot_count, 1);
+        offsets[0] = 0;
+        MihPostings {
+            layout,
+            offsets: offsets.into_boxed_slice(),
+            rows: rows.into_boxed_slice(),
+        }
+    }
+
+    #[test]
+    fn book_mih_block_major_postings_match_row_major_with_random_base_delta() {
+        let mut state = 0x79ab_cdef_0123_4567;
+        let records = (0..CANCEL_INTERVAL + 73)
+            .map(|row| {
+                let signature = if row % 7 < 2 {
+                    [0; 32] // duplicates, including both quality-zero and live rows
+                } else {
+                    random_signature(&mut state)
+                };
+                record(row as u64 + 1, signature, u8::from(row % 5 != 0))
+            })
+            .collect();
+        let array = base(records, 0);
+        let delta = (0..97)
+            .map(|row| DeltaEntry {
+                item_id: row as u64 + 1,
+                seq: row as u64 + 1,
+                record: (row % 4 != 0).then(|| {
+                    record(
+                        row as u64 + 1,
+                        if row % 3 == 0 {
+                            [0; 32]
+                        } else {
+                            random_signature(&mut state)
+                        },
+                        u8::from(row % 5 != 0),
+                    )
+                }),
+            })
+            .collect::<Vec<_>>();
+        let superseded = (0..delta.len()).collect::<Vec<_>>();
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let expected_base = book_mih_row_major_postings_reference(layout, array.len(), |row| {
+                array
+                    .meta(row)
+                    .filter(|meta| meta.quality > 0)
+                    .and_then(|_| array.signature(row).copied())
+            });
+            let mut runtime = BookMihRuntime::new();
+            for with_delta in [false, true] {
+                let snapshot = snapshot(
+                    Arc::clone(&array),
+                    if with_delta {
+                        delta.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    if with_delta { &superseded } else { &[] },
+                );
+                runtime.prepare_with_layout(snapshot, layout);
+                let MihCacheState::Ready { base, derived } = &runtime.cache else {
+                    panic!("ready postings");
+                };
+                assert!(
+                    base.postings.offsets.as_ref() == expected_base.offsets.as_ref(),
+                    "base offsets, layout={layout:?}, delta={with_delta}"
+                );
+                assert!(
+                    base.postings.rows.as_ref() == expected_base.rows.as_ref(),
+                    "base rows, layout={layout:?}, delta={with_delta}"
+                );
+                if !with_delta {
+                    assert!(derived.delta_postings.is_none());
+                    continue;
+                }
+                let actual_delta = derived.delta_postings.as_ref().unwrap();
+                let expected_delta = book_mih_row_major_postings_reference(
+                    SMALL_LAYOUT,
+                    derived.snapshot.delta.len(),
+                    |row| {
+                        derived.snapshot.delta[row]
+                            .record
+                            .filter(|record| record.quality > 0)
+                            .map(|record| record.signature)
+                    },
+                );
+                assert!(
+                    actual_delta.offsets.as_ref() == expected_delta.offsets.as_ref(),
+                    "delta offsets, base layout={layout:?}"
+                );
+                assert!(
+                    actual_delta.rows.as_ref() == expected_delta.rows.as_ref(),
+                    "delta rows, base layout={layout:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn book_mih_order_stop_and_brute_force_match_with_random_base_delta() {
         for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
@@ -1680,7 +1820,8 @@ mod tests {
     fn book_mih_cancel_each_build_phase_never_publishes_partial_postings() {
         for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
             let row_count = CANCEL_INTERVAL + 1;
-            let row_checks = row_count.div_ceil(CANCEL_INTERVAL);
+            let row_checks_per_block = row_count.div_ceil(CANCEL_INTERVAL);
+            let row_checks = row_checks_per_block * layout.blocks.len();
             let slot_checks = layout.slot_count().div_ceil(CANCEL_INTERVAL);
             let prefix = row_checks + 1;
             let fill = prefix + slot_checks + 1;
@@ -1695,7 +1836,15 @@ mod tests {
                 Vec::new(),
                 &[],
             );
-            for cancel_at in [1, prefix + 1, fill + 1, restore + 1, restore + slot_checks] {
+            for cancel_at in [
+                1,
+                row_checks_per_block + 1,
+                prefix + 1,
+                fill + 1,
+                fill + row_checks_per_block + 1,
+                restore + 1,
+                restore + slot_checks,
+            ] {
                 let mut calls = 0;
                 let mut runtime = BookMihRuntime::new();
                 let result = runtime.prepare_checked_with_layout(
@@ -1738,12 +1887,21 @@ mod tests {
             let snapshot = snapshot(base, delta, &[]);
             // Two preflight checks find the first live delta row; the remaining
             // checkpoints are the same four phases as the base builder.
-            let row_checks = row_count.div_ceil(CANCEL_INTERVAL);
+            let row_checks_per_block = row_count.div_ceil(CANCEL_INTERVAL);
+            let row_checks = row_checks_per_block * SMALL_LAYOUT.blocks.len();
             let slot_checks = SMALL_LAYOUT.slot_count().div_ceil(CANCEL_INTERVAL);
             let prefix = 2 + row_checks + 1;
             let fill = prefix + slot_checks + 1;
             let restore = fill + row_checks + 1;
-            for cancel_at in [3, prefix + 1, fill + 1, restore + 1, restore + slot_checks] {
+            for cancel_at in [
+                3,
+                2 + row_checks_per_block + 1,
+                prefix + 1,
+                fill + 1,
+                fill + row_checks_per_block + 1,
+                restore + 1,
+                restore + slot_checks,
+            ] {
                 let mut calls = 0;
                 let result = runtime.prepare_checked_with_layout(
                     Arc::clone(&snapshot),

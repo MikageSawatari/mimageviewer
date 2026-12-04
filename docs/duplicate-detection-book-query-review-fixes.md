@@ -365,6 +365,9 @@ baseの完成後にdelta構築が取消された場合は従来どおりBaseOnly
 計数・prefix・充填・復元は各1024行/slotと各段の終端で取消を確認し、未完成の表は公開しない。
 行数・bucket計数・posting総数とcursorのchecked演算、TooManyRows / TooManyPostings / BucketOverflowは維持する。
 countsとoffsetsの併存、別cursor配列はない。旧deltaをdropしてから新deltaを構築する所有境界も維持する。
+計数と充填はblockを外側、行を内側の昇順に走査し、ランダムなslot表へのアクセスを1block分（最大8MiB）に収める。
+各slotは1blockだけに属し、slot内の行の昇順は従来の行優先と同じなので、offsets / rowsの内容は変わらない。
+eligibleは最初のblockだけで数え、各blockの1024行ごとと各段の終端で取消を確認する。行数比例の一時配列は増やさない。
 
 各postings内の走査を全blockの距離0→r≧1の全blockの距離1→r=2の全blockの距離2へ変える。
 同距離では記述子のblock順、bucket内では元のrow順とし、base完走後にdeltaを走査する。
