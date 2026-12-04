@@ -85,18 +85,25 @@ impl RelaunchTarget {
         })
     }
 
-    fn app_id(&self) -> String {
-        if self.via_launcher {
-            return INSTALLED_APP_ID.to_owned();
+    fn app_id(&self, color: AppIconColor) -> String {
+        let mut id = if self.via_launcher {
+            INSTALLED_APP_ID.to_owned()
+        } else {
+            use sha2::{Digest, Sha256};
+            let normalized = crate::path_key::normalize_keep_drive(
+                &crate::path_key::lexical_normalize(&self.path),
+            );
+            let hash = Sha256::digest(normalized.as_bytes());
+            format!(
+                "{INSTALLED_APP_ID}.P{:02x}{:02x}{:02x}{:02x}",
+                hash[0], hash[1], hash[2], hash[3]
+            )
+        };
+        if let Some(suffix) = color.entry().app_id_suffix {
+            id.push('.');
+            id.push_str(suffix);
         }
-        use sha2::{Digest, Sha256};
-        let normalized =
-            crate::path_key::normalize_keep_drive(&crate::path_key::lexical_normalize(&self.path));
-        let hash = Sha256::digest(normalized.as_bytes());
-        format!(
-            "{INSTALLED_APP_ID}.P{:02x}{:02x}{:02x}{:02x}",
-            hash[0], hash[1], hash[2], hash[3]
-        )
+        id
     }
 }
 
@@ -114,7 +121,7 @@ impl RelaunchProperties {
             command: format!("\"{}\"", target.path.display()),
             display_name: "mImageViewer".into(),
             icon_resource: format!("{},-{}", target.path.display(), color.resource_id()),
-            app_id: target.app_id(),
+            app_id: target.app_id(color),
         }
     }
 
@@ -562,17 +569,18 @@ mod tests {
     fn app_icon_color_shipped_ids_keys_and_serde_are_fixed() {
         assert_eq!(AppIconColor::default(), AppIconColor::Pink);
         let expected = [
-            ("pink", 1),
-            ("sky", 2001),
-            ("green", 2002),
-            ("orange", 2003),
-            ("navy", 2004),
-            ("teal", 2005),
-            ("graphite", 2006),
+            ("pink", 1, None),
+            ("sky", 2001, Some("Sky")),
+            ("green", 2002, Some("Green")),
+            ("orange", 2003, Some("Orange")),
+            ("navy", 2004, Some("Navy")),
+            ("teal", 2005, Some("Teal")),
+            ("graphite", 2006, Some("Graphite")),
         ];
         assert_eq!(APP_ICON_PALETTE.len(), expected.len());
-        for (color, (key, id)) in AppIconColor::ALL.into_iter().zip(expected) {
+        for (color, (key, id, suffix)) in AppIconColor::ALL.into_iter().zip(expected) {
             assert_eq!((color.key(), color.resource_id()), (key, id));
+            assert_eq!(color.entry().app_id_suffix, suffix);
             assert!(!color.display_name().is_empty());
             let json = serde_json::to_string(&color).unwrap();
             assert_eq!(json, format!("\"{key}\""));
@@ -591,20 +599,101 @@ mod tests {
 
     #[test]
     fn app_icon_process_identity_is_deterministic_and_path_scoped() {
-        assert_eq!(
-            target(r"C:\Program Files\mIV\mimageviewer.exe", true).app_id(),
-            INSTALLED_APP_ID
-        );
-        assert_eq!(target(r"D:\mIV.exe", true).app_id(), INSTALLED_APP_ID);
-        let portable = target(r"C:\portable\mIV.exe", false).app_id();
-        assert_eq!(portable, target("c:/portable/miv.exe", false).app_id());
-        assert_ne!(portable, target(r"D:\portable\mIV.exe", false).app_id());
-        assert_ne!(portable, INSTALLED_APP_ID);
-        let hash = portable
-            .strip_prefix(&format!("{INSTALLED_APP_ID}.P"))
-            .unwrap();
-        assert_eq!(hash.len(), 8);
-        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+        let expected = [
+            (
+                AppIconColor::Pink,
+                "MikageSawatari.mImageViewer",
+                "MikageSawatari.mImageViewer.P81dd5e5d",
+            ),
+            (
+                AppIconColor::Sky,
+                "MikageSawatari.mImageViewer.Sky",
+                "MikageSawatari.mImageViewer.P81dd5e5d.Sky",
+            ),
+            (
+                AppIconColor::Green,
+                "MikageSawatari.mImageViewer.Green",
+                "MikageSawatari.mImageViewer.P81dd5e5d.Green",
+            ),
+            (
+                AppIconColor::Orange,
+                "MikageSawatari.mImageViewer.Orange",
+                "MikageSawatari.mImageViewer.P81dd5e5d.Orange",
+            ),
+            (
+                AppIconColor::Navy,
+                "MikageSawatari.mImageViewer.Navy",
+                "MikageSawatari.mImageViewer.P81dd5e5d.Navy",
+            ),
+            (
+                AppIconColor::Teal,
+                "MikageSawatari.mImageViewer.Teal",
+                "MikageSawatari.mImageViewer.P81dd5e5d.Teal",
+            ),
+            (
+                AppIconColor::Graphite,
+                "MikageSawatari.mImageViewer.Graphite",
+                "MikageSawatari.mImageViewer.P81dd5e5d.Graphite",
+            ),
+        ];
+        let mut ids = std::collections::HashSet::new();
+        for (color, installed, portable) in expected {
+            let installed_id = target(r"C:\Program Files\mIV\mimageviewer.exe", true).app_id(color);
+            let portable_id = target(r"C:\portable\mIV.exe", false).app_id(color);
+            assert_eq!(installed_id, installed);
+            assert_eq!(portable_id, portable);
+            assert_eq!(target(r"D:\mIV.exe", true).app_id(color), installed);
+            assert_eq!(target("c:/portable/miv.exe", false).app_id(color), portable);
+            assert_ne!(
+                target(r"D:\portable\mIV.exe", false).app_id(color),
+                portable
+            );
+            let hash = portable_id
+                .strip_prefix("MikageSawatari.mImageViewer.P")
+                .unwrap()
+                .split('.')
+                .next()
+                .unwrap();
+            assert_eq!(hash, "81dd5e5d", "the path hash must not depend on color");
+            assert_eq!(hash.len(), 8);
+            assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+            for id in [installed_id, portable_id] {
+                assert!(id.encode_utf16().count() <= 128);
+                assert!(!id.chars().any(char::is_whitespace));
+                assert!(
+                    ids.insert(id),
+                    "each color and launch mode needs a distinct ID"
+                );
+            }
+        }
+        assert_eq!(ids.len(), 14);
+    }
+
+    #[test]
+    fn app_icon_process_and_relaunch_ids_match_for_every_color_and_launch_mode() {
+        for via_launcher in [true, false] {
+            for color in AppIconColor::ALL {
+                let native = FakeShell::default();
+                let failures = reporter(&native.calls);
+                let process = ProcessIcon::initialize(
+                    color,
+                    Ok(target(r"C:\portable\mIV.exe", via_launcher)),
+                    &native,
+                    &failures,
+                );
+                let properties = process.relaunch.unwrap();
+                assert_eq!(
+                    native.calls.lock().unwrap().as_slice(),
+                    &[Call::ProcessId(properties.app_id.clone())],
+                    "initialize must set the process ID once using the relaunch ID"
+                );
+                assert_eq!(
+                    properties.ordered_values()[3],
+                    (Property::Id, properties.app_id.as_str())
+                );
+                assert!(!failures.take_notice());
+            }
+        }
     }
 
     #[test]
@@ -622,7 +711,7 @@ mod tests {
             r"C:\Program Files\mIV\mimageviewer.exe,-2003"
         );
         assert_eq!(properties.display_name, "mImageViewer");
-        assert_eq!(properties.app_id, INSTALLED_APP_ID);
+        assert_eq!(properties.app_id, "MikageSawatari.mImageViewer.Orange");
         assert_eq!(
             properties.ordered_values().map(|(p, _)| p),
             [
@@ -648,7 +737,13 @@ mod tests {
             &failures,
         );
         assert_eq!(process.color, AppIconColor::Teal);
-        assert!(process.relaunch.unwrap().icon_resource.ends_with(",-2005"));
+        let properties = process.relaunch.unwrap();
+        assert!(properties.icon_resource.ends_with(",-2005"));
+        assert!(properties.app_id.ends_with(".Teal"));
+        assert_eq!(
+            native.calls.lock().unwrap().as_slice(),
+            &[Call::ProcessId(properties.app_id)]
+        );
         assert!(!failures.take_notice());
 
         // Guard the actual startup wiring as well as the injected initializer:
