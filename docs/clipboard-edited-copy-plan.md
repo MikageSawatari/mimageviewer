@@ -75,8 +75,8 @@ CF_DIB でクリップボードへ置く。
   クリップボードには持ち込まない。
 - 透過: CF_DIB (24bit) は透過を運べないので、Ctrl+E を JPEG で書き出すときと同じ下地
   (`edits.jpeg_matte` = フルスクリーンの透過背景設定) に重ねて平らにする。
-  既存コピーは alpha を捨てるだけ (透過部分の色は不定) なので、ここは新項目だけの扱い。
-  透過を保ったまま渡す (PNG 形式の追加) は v1 の範囲外。
+  下地への合成は本項目だけの扱い。通常の画像コピーは §13 のとおり透過を保つ。
+  本項目で透過を保ったまま渡す (PNG 形式の追加) は範囲外。
 - 結果の一致: 平らにする前の画素は、表示済みページ (canonical 寸法あり) なら同じ段の Ctrl+E
   (倍率 等倍、`_0`) と、未表示ページなら同じ段の一括書き出しと一致する (§3、テストで固定、§8)。
 
@@ -103,7 +103,7 @@ UI スレッド (メニュー dispatch)                     worker "clipboard-ed
   - mIV 内の画像コピー同士 (既存コピー・動画フレーム等): 既存の `CLIPBOARD_SEQ` を予約して共有する。
   - それ以外 (パスやファイル名のテキストコピー、Ctrl+C のファイルコピー、他のアプリ): 要求時に
     `GetClipboardSequenceNumber` を baseline として記録する (割り切りは §5.1)。
-- **要求と書き込みの順序** (共通 writer `write_image_clipboard_if_latest` に定義し、fake API で固定する):
+- **要求と書き込みの順序** (共通 writer `write_clipboard_if_latest` に定義し、fake API で固定する):
   1. 要求 (UI スレッド): `CLIPBOARD_SEQ` を進めて `my_seq` を得て、`GetClipboardSequenceNumber` を
      baseline として読む。**UI スレッドは lock を取らない** (§5.1)。
   2. 書き込み (worker): DIB を lock の外で作り、`CLIPBOARD_WRITE_MUTEX` を取って `OpenClipboard` に成功してから判定する。
@@ -114,7 +114,7 @@ UI スレッド (メニュー dispatch)                     worker "clipboard-ed
   - OS 世代が変わっていたときは書かずに、**「コピーの準備中にクリップボードが変わったため、
     クリップボードを書き換えませんでした」と通知する** (§5.1 の取りこぼしを利用者に見せる)。
   - 既存コピーへの影響: open 後の mIV 世代の再判定が加わる (古い書き込みが後の予約を見て止まる)。
-    出力や通常時の挙動は変わらない。既存コピーは OS 世代の判定をしない。
+    既存コピーは OS 世代の判定をしない。通常の画像コピーの透過形式追加は §13。
 
 ### 5.1 この規則の割り切り
 
@@ -310,3 +310,20 @@ detached 述語・viewport 経路には変更を加えていない。新しい�
     右クリック短押しは既定で「閉じる」のため、操作カスタマイズで「右クリックメニューを表示」に変えて試した。
     マニュアル (fullscreen.html・export.html) に、既定では長押しのメニューから使うことと短押しの設定先を書き足した。
   - 未確認: PDF のページ、焼き込みの段を変えたときの結果、準備中に他のアプリがクリップボードを変えたときの通知。
+
+## 13. 通常の画像コピーの透過 (§1.993、2026-12-04)
+
+- 対象はファイル・ZIP 内画像の `set_image_to_clipboard` と、フルスクリーンの
+  `copy_rgba_image_to_clipboard_async_seq`。編集を反映したコピーは既存の matte 合成と DIB だけを維持する。
+- alpha < 255 の画素が一つでもあれば、worker が writer mutex の外で PNG を速度優先
+  (`CompressionType::Fast`) で圧縮する。不透明画像には圧縮を足さない。
+- 同じ open 区間で **PNG → CF_DIB → origin marker** の順に置く。先頭形式を選ぶアプリでも
+  透過を使えるようにし、mIV の PNG → CF_DIBV5 → CF_DIB の読み順とも合わせる。
+  CF_DIB は従来の 24 bit のまま。straight / premultiplied の解釈差を避けるため自前の CF_DIBV5 は足さない。
+- 成功条件は CF_DIB。PNG の圧縮・登録・確保・lock・SetClipboardData の失敗はログに残し、
+  CF_DIB を続行する。未移譲の memory は open/empty の失敗、世代不一致、baseline 不一致でも解放する。
+  SetClipboardData 成功後はシステム所有。CF_DIB 失敗時に PNG だけ残る場合はまれな失敗としてログのみ。
+- 共有 writer の文字列経路には PNG を渡さず、呼び出し順も維持する。新しい worker や待機状態は作らず、
+  既存 worker と同じ世代・所有境界で完結させる。
+- fake API に形式順・不透明時の既存呼び出し列・任意形式の失敗・世代拒否時の解放・必須形式の失敗の
+  回帰と、PNG の alpha 境界・decode 往復を追加。今回のコンパイル・テスト・独立レビュー・実機確認は未実施。
