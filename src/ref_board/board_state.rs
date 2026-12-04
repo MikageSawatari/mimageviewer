@@ -986,7 +986,7 @@ impl BoardState {
                 )
             )
         {
-            crate::logger::log("[RefBoard] paste ignored: another paste is in flight");
+            // Key repeat while a paste is in flight: ignored without logging.
             return;
         }
         if let Event::Added { placement, .. } = &event

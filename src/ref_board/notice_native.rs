@@ -336,7 +336,7 @@ impl NoticeWindow {
         };
         let window = Self { hwnd, state };
         unsafe {
-            (*window.state.0).mouse.hwnd.set(hwnd);
+            (&(*window.state.0).mouse).hwnd.set(hwnd);
             SetLayeredWindowAttributes(hwnd, COLORREF(0), super::notices::NOTICE_ALPHA, LWA_ALPHA)
                 .map_err(|error| api_error("SetLayeredWindowAttributes notice", error))?;
         }
