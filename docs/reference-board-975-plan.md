@@ -521,6 +521,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   新しい通知は本文と期限を置き換える。フェードや hover 延長は加えず、App 側 toast の時間は変えない。
   通知はクリック透過させない。左/右/中の押下を集合へ加え、空から増えたときだけ WH_MOUSE_LL を入れる。
   所有するボタンの UP だけを捨て、最初の UP の post で隠す。集合が空になったら post 側で hook を外す。
+  hook 登録中だけ 250ms の物理押下照合を行い、取りこぼした UP の所有を外す。同じボタンの再 DOWN も所有を外して通す。
   期限切れでも集合が空になるまで hook を残す。前面でない窓の capture は窓外の解放を守れないため使わない。前面・フォーカスを変えない (§14.12)。
 
 ## 11. 複数モニター・DPI
@@ -2159,6 +2160,8 @@ keep_on_top は可視時だけ HWND_TOPMOST / NOMOVE / NOSIZE / NOACTIVATE。失
 | --- | --- |
 | 通知の左/右/中 DOWN | 集合へ追加。空から増えたときだけ install |
 | 集合にあるボタンの UP | swallow、集合から除去。最初の UP だけ hide、空になれば uninstall |
+| 集合にあるボタンの再 DOWN | 取りこぼした UP の証拠として集合から除去し、DOWN は通す。空になれば uninstall |
+| 押下状態の照合 / 終了 | 押されていないボタンを除去 / 全退役。空になれば uninstall / 終了は常に uninstall |
 | 移動・ホイール・集合に無いボタン・その他 | 変更せず通す |
 
 WindowState の単一 `Rc<MouseHook>` が集合と HHOOK を所有する。board thread の TLS は発見用の Weak だけを持ち、第二の状態を持たない。
@@ -2170,6 +2173,38 @@ USER32 呼出しをまたいで RefCell / &mut state は保持しない。hook �
 通知の破棄・board 終了は hook と集合を退役させてから userdata 切離し・DestroyWindow・raw state 解放。
 期限切れ/置換は集合を退役させない。登録/解除/post の失敗はログのみで、再試行・回復状態は足さない。
 WM_MOUSEACTIVATE は MA_NOACTIVATE。SetForegroundWindow / SetFocus / SetActiveWindow は通知から呼ばない。
+
+#### R2-2 の追加条件への対応 (2026-12-04)
+
+解除判断は同じ `notice_input::transition` に集約した。捨てるのは集合にある同じボタンの UP だけ。
+再 DOWN・移動・ホイール・他ボタンは CallNextHookEx、キーボードの hook は入れない。
+WH_MOUSE_LL の callback では判定・Cell 更新・post のみを行い、post 失敗/例外のログも callback 外の窓処理へ持ち越す。
+hook 登録成功時だけ独立の HOOK_TIMER (250ms) を入れ、通常の WM_TIMER で GetAsyncKeyState の high bit を照合する。
+通知を隠す HIDE_TIMER とは別で、通知が消えても所有ボタンがある間は続け、hook 解除時に KillTimer する。
+通知の置き直しや再試行のためのタイマーではない。登録失敗はエラーコード付きログを残して退役し、UP が下へ届き得ることはまれな失敗として割り切る。
+照合タイマーの登録失敗もログを残して hook を外し、無期限の入力 hook を残さない。再登録や別方式への切替はしない。
+
+| hook を外す経路 | 純粋な入力・判断 | native の実行場所 |
+| --- | --- | --- |
+| 1. 全部離して集合が空 | Hook(所有 UP) → swallow、最終ボタンで uninstall | post した MOUSE_RELEASED で、今も空なら解除 |
+| 2. 通知窓の破棄 / board 停止 / アプリ終了 | Stop → 全退役・uninstall (解除 post 待ちの空集合も対象) | NoticeWindow の Drop / WM_NCDESTROY。HHOOK を take して解除を一回だけ行う |
+| 3. UP が hook に来ない | Reconcile { down } → 非押下の所有ボタンを除去、空なら uninstall | 登録中だけの 250ms WM_TIMER。空なら解除し、解除成功を一行ログに残す |
+| 4. 所有ボタンの DOWN が再度来る | Hook(所有 DOWN) → そのボタンを除去・DOWN は通す、空なら uninstall | hook から post、通常の窓処理で解除。新しい DOWN の受付後なら古い解除 post で新しい所有を消さない |
+
+経路 3/4 は所有の取り消しだけを行い、通知の消去指示は実際に受けた最初の所有 UP に限定する。
+空集合を処理する post が失敗しても、登録中のタイマーが空集合を回収する。待ち・ロック・ログの書き出しは callback 内で行わない。
+UnhookWindowsHookEx の口を差し替えられる小さな seam を追加し、実 hook を入れず破棄時の解除回数を検査する。
+
+追加テスト (未実行):
+
+- `ref_board::notice_input::tests::all_owned_releases_remove_hook_only_after_last_button` (経路 1)
+- `ref_board::notice_input::tests::teardown_always_requests_hook_removal_including_pending_cleanup` (経路 2)
+- `ref_board::notice_input::tests::reconciliation_removes_missing_releases_and_unhooks_only_when_empty` (経路 3)
+- `ref_board::notice_input::tests::repeated_owned_down_passes_and_removes_only_that_button` (経路 4)
+- `ref_board::notice_native::tests::notice_destroy_unhooks_once_through_substituted_api` (実通知窓 Drop、解除口の差替え)
+
+既存の通過表テストにもキーボード相当・X ボタンを加え、所有 DOWN の変化だけは新テストで別途照合する。
+今回の変更ファイルは `notice_input.rs`・`notice_native.rs` と本計画書。前提との食い違いは見つかっていない。
 
 | ファイル | 第 2 回の変更 / API |
 | --- | --- |

@@ -13,12 +13,17 @@ use windows::{
         Foundation::{COLORREF, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
 
 const HIDE_TIMER: usize = 1;
+const HOOK_TIMER: usize = 2;
+const HOOK_POLL_MS: u32 = 250;
 const MOUSE_RELEASED: u32 = WM_APP + 1;
 const HIDE_NOTICE: usize = 1;
 const REMOVE_HOOK: usize = 2;
@@ -33,6 +38,13 @@ struct MouseHook {
     hwnd: Cell<HWND>,
     presses: Cell<Presses>,
     handle: Cell<Option<HHOOK>>,
+    unhook: Box<dyn Fn(HHOOK) -> windows::core::Result<()>>,
+    callback_error: Cell<Option<HookError>>,
+}
+#[derive(Clone, Copy)]
+enum HookError {
+    Post(i32),
+    Panic,
 }
 impl MouseHook {
     fn notice_down(self: &Rc<Self>, message: u32) {
@@ -48,6 +60,17 @@ impl MouseHook {
                 self.handle.set(Some(handle));
                 // A release/teardown may have reentered during installation.
                 self.remove_if_idle();
+                if self.handle.get().is_some() {
+                    if unsafe { SetTimer(Some(self.hwnd.get()), HOOK_TIMER, HOOK_POLL_MS, None) }
+                        == 0
+                    {
+                        log::error!("[RefBoard] {}", win32_error("SetTimer notice hook"));
+                        // Without the bounded reconciliation lifetime, do not
+                        // leave an input hook running. No retry/fallback hook.
+                        self.stop();
+                    }
+                    self.remove_if_idle();
+                }
             }
             Err(error) => {
                 log::error!(
@@ -58,27 +81,74 @@ impl MouseHook {
             }
         }
     }
-    fn remove_if_idle(&self) {
+    fn remove_if_idle(&self) -> bool {
         if self.presses.get() == Presses::Idle {
-            self.stop();
+            self.stop()
+        } else {
+            false
         }
     }
-    fn stop(&self) {
-        self.presses.set(Presses::Idle);
+    fn reconcile(&self) {
+        self.report_callback_error();
+        if self.handle.get().is_none() {
+            return;
+        }
+        let mut down = 0;
+        for (bit, key) in [
+            (notice_input::LEFT, VK_LBUTTON),
+            (notice_input::RIGHT, VK_RBUTTON),
+            (notice_input::MIDDLE, VK_MBUTTON),
+        ] {
+            if unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0 {
+                down |= bit;
+            }
+        }
+        let decision = notice_input::transition(self.presses.get(), Input::Reconcile { down });
+        self.presses.set(decision.presses);
+        if decision.uninstall && self.remove_if_idle() {
+            log::info!("[RefBoard] notice mouse hook removed after button-state reconciliation");
+        }
+    }
+    fn report_callback_error(&self) {
+        // Logging is only on the normal message/teardown path, never in WH_MOUSE_LL.
+        match self.callback_error.take() {
+            Some(HookError::Post(code)) => log::error!(
+                "[RefBoard] PostMessageW notice release: HRESULT=0x{:08x}",
+                code as u32
+            ),
+            Some(HookError::Panic) => log::error!("[RefBoard] notice mouse hook panicked"),
+            None => {}
+        }
+    }
+    fn stop(&self) -> bool {
+        let decision = notice_input::transition(self.presses.get(), Input::Stop);
+        self.presses.set(decision.presses);
         MOUSE_OWNER.with(|slot| {
             let ours = std::ptr::eq(slot.borrow().as_ptr(), self);
             if ours {
                 *slot.borrow_mut() = Weak::new();
             }
         });
-        if let Some(handle) = self.handle.take() {
-            if let Err(error) = unsafe { UnhookWindowsHookEx(handle) } {
-                log::error!(
-                    "[RefBoard] {}",
-                    api_error("UnhookWindowsHookEx notice", error)
-                );
-            }
+        let handle = self.handle.take();
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd.get()), HOOK_TIMER);
         }
+        let removed = if let Some(handle) = handle {
+            match (self.unhook)(handle) {
+                Ok(()) => true,
+                Err(error) => {
+                    log::error!(
+                        "[RefBoard] {}",
+                        api_error("UnhookWindowsHookEx notice", error)
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        self.report_callback_error();
+        removed
     }
 }
 
@@ -107,10 +177,9 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                             LPARAM(0),
                         )
                     } {
-                        log::error!(
-                            "[RefBoard] {}",
-                            api_error("PostMessageW notice release", error)
-                        );
+                        owner
+                            .callback_error
+                            .set(Some(HookError::Post(error.code().0)));
                     }
                 })
             })
@@ -118,7 +187,11 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
         match result {
             Ok(true) => return LRESULT(1),
             Ok(false) => {}
-            Err(_) => log::error!("[RefBoard] notice mouse hook panicked"),
+            Err(_) => MOUSE_OWNER.with(|slot| {
+                if let Some(owner) = slot.borrow().upgrade() {
+                    owner.callback_error.set(Some(HookError::Panic));
+                }
+            }),
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -207,12 +280,23 @@ fn register_class() -> Result<(), String> {
 
 impl NoticeWindow {
     pub(crate) fn new(on_panic: Rc<dyn Fn()>) -> Result<Self, String> {
+        Self::new_with_unhook(
+            on_panic,
+            Box::new(|handle| unsafe { UnhookWindowsHookEx(handle) }),
+        )
+    }
+    fn new_with_unhook(
+        on_panic: Rc<dyn Fn()>,
+        unhook: Box<dyn Fn(HHOOK) -> windows::core::Result<()>>,
+    ) -> Result<Self, String> {
         register_class()?;
         let state = WindowStateOwner(Box::into_raw(Box::new(WindowState {
             mouse: Rc::new(MouseHook {
                 hwnd: Cell::new(HWND::default()),
                 presses: Cell::new(Presses::Idle),
                 handle: Cell::new(None),
+                unhook,
+                callback_error: Cell::new(None),
             }),
             text: Vec::new(),
             font: HFONT::default(),
@@ -500,6 +584,37 @@ mod tests {
     }
 
     #[test]
+    fn notice_destroy_unhooks_once_through_substituted_api() {
+        let unhooks = Rc::new(Cell::new(0));
+        let count = unhooks.clone();
+        let window = NoticeWindow::new_with_unhook(
+            Rc::new(|| {}),
+            Box::new(move |_| {
+                count.set(count.get() + 1);
+                Ok(())
+            }),
+        )
+        .unwrap();
+        let mouse = unsafe { (*window.state.0).mouse.clone() };
+        mouse
+            .presses
+            .set(Presses::BeforeRelease(notice_input::RIGHT));
+        // Sentinel is observed only by the substituted unhook closure. No real
+        // hook is installed, and no input/focus/foreground operation is sent.
+        mouse.handle.set(Some(HHOOK(1 as *mut _)));
+        drop(window);
+        assert_eq!(unhooks.get(), 1);
+        assert_eq!(mouse.presses.get(), Presses::Idle);
+        assert!(mouse.handle.get().is_none());
+        mouse.stop();
+        assert_eq!(
+            unhooks.get(),
+            1,
+            "teardown and repeated cleanup cannot unhook twice"
+        );
+    }
+
+    #[test]
     fn notice_release_post_hides_and_expiry_preserves_owned_buttons_without_capture() {
         let panicked = Rc::new(Cell::new(false));
         let callback = panicked.clone();
@@ -661,6 +776,7 @@ unsafe extern "system" fn window_proc(
             }
             MOUSE_RELEASED => {
                 let mouse = (*state).mouse.clone();
+                mouse.report_callback_error();
                 if wparam.0 & HIDE_NOTICE != 0 {
                     hide(hwnd);
                 }
@@ -674,6 +790,11 @@ unsafe extern "system" fn window_proc(
                     // Expiry does not retire the hook: held releases remain ours.
                     hide(hwnd);
                 }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == HOOK_TIMER => {
+                let mouse = (*state).mouse.clone();
+                mouse.reconcile();
                 LRESULT(0)
             }
             WM_CLOSE => {
