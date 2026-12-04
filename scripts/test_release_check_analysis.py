@@ -441,6 +441,68 @@ class PerfTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual(result["metrics"]["gap_categories"], {"unexplained": 1})
 
+    def startup_precision_gap(self):
+        events = self.startup_overlay_gap(.112)
+        for event in events:
+            if event.get("cat") in ("frame", "ui", "startup"):
+                for field in ("t", "prev_update_start_t", "prev_update_end_t"):
+                    if field in event:
+                        event[field] -= 4.18
+        frame2 = next(e for e in events if e.get("cat") == "frame" and e.get("n") == 2)
+        frame2.update(prev_update_end_t=.8235728, prev_update_ms=3.5728)
+        init = next(e for e in events if e.get("kind") == "indexer_manager_new")
+        init.update(t=.824, ms=3.46, end_t=.8239728)
+        return events, init
+
+    def test_startup_first_frame_uses_precise_completion_after_update(self):
+        events, _ = self.startup_precision_gap()
+        result = perf(events)
+        self.assertEqual(result["verdict"], "PASS_WITH_WARNINGS", result)
+        self.assertEqual(result["metrics"]["gap_categories"], {"known-startup-first-frame": 1})
+        self.assertAlmostEqual(result["evidence"]["gaps"][0]["gap_ms"], 112)
+        self.assertEqual(result, perf(list(reversed(events))))
+
+    def test_startup_first_frame_completion_inside_update_stays_fail(self):
+        for end_t in (.8235, .8235728):
+            with self.subTest(end_t=end_t):
+                events, init = self.startup_precision_gap()
+                init["end_t"] = end_t
+                result = perf(events)
+                self.assertEqual(result["verdict"], "FAIL")
+                self.assertEqual(result["metrics"]["gap_categories"], {"unexplained": 1})
+
+    def test_startup_first_frame_legacy_completion_keeps_one_ms_margin(self):
+        for completion, expected in ((5.0014, "unexplained"), (5.006, "known-startup-first-frame")):
+            with self.subTest(completion=completion):
+                events = self.startup_overlay_gap()
+                init = next(e for e in events if e.get("kind") == "indexer_manager_new")
+                self.assertNotIn("end_t", init)
+                init.update(t=completion, ms=(completion - 5) * 1000)
+                result = perf(events)
+                self.assertEqual(result["verdict"], "FAIL" if expected == "unexplained" else "PASS_WITH_WARNINGS")
+                self.assertEqual(result["metrics"]["gap_categories"], {expected: 1})
+
+    def test_startup_first_frame_invalid_precise_completion_cannot_fall_back(self):
+        for end_t in (None, "5.006", True, math.nan, math.inf, 5.004, 5.005, 5.007, 5.008):
+            with self.subTest(end_t=end_t):
+                events = self.startup_overlay_gap()
+                init = next(e for e in events if e.get("kind") == "indexer_manager_new")
+                init["end_t"] = end_t
+                result = perf(events)
+                self.assertEqual(result["verdict"], "FAIL")
+                self.assertEqual(result["metrics"]["gap_categories"], {"unexplained": 1})
+
+    def test_startup_first_frame_precise_completion_preserves_init_start_bounds(self):
+        # With end_t=.8239728, these starts are respectively before the update
+        # tolerance and after update end. Rounded t would put the first inside.
+        for ms in (4.99, .1):
+            with self.subTest(ms=ms):
+                events, init = self.startup_precision_gap()
+                init["ms"] = ms
+                result = perf(events)
+                self.assertEqual(result["verdict"], "FAIL")
+                self.assertEqual(result["metrics"]["gap_categories"], {"unexplained": 1})
+
     def test_startup_early_return_on_later_frame_stays_fail(self):
         result = perf(self.startup_overlay_gap(frame=2))
         self.assertEqual(result["verdict"], "FAIL")

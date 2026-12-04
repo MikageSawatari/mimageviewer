@@ -689,10 +689,24 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
 
     def startup_first_frame_gap(gap: dict, tail: dict) -> bool:
         update = updates[gap["n"]]
+        if len(init_completions) != 1:
+            return False
+        init = init_completions[0]
+        if "end_t" in init:
+            init_end = number(init["end_t"])
+            if init_end is None:
+                return False
+            delta = abs(init_end - init["t"])
+            # Subtraction can put an exact 1ms discrepancy just below .001.
+            if delta >= .001 or math.isclose(delta, .001, rel_tol=0, abs_tol=1e-12):
+                return False
+            init_pending = init_end > update["end_t"]
+        else:
+            init_pending = init["t"] > update["end_t"] + .001
         # early_return alone also describes fullscreen/navigation exits. Prove
         # that the startup init worker was still pending after this update, so
-        # the earlier startup-overlay guard owned the return. Perf event t is
-        # rounded to milliseconds; require a full 1ms margin for that witness.
+        # the earlier startup-overlay guard owned the return. Only legacy logs
+        # without precise end_t need the rounded event t's full 1ms margin.
         return (gap["n"] == 1 and gap["next_n"] == 2
                 and gap["gap_ms"] <= STARTUP_FIRST_FRAME_MAX_GAP_MS + 1e-9
                 and tail.get("early_return") is True and tail.get("action") == "request_repaint"
@@ -702,10 +716,9 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
                 and first_operation_t is not None and gap["end_t"] < first_operation_t
                 and len(startup_first_frames) == 1
                 and abs(startup_first_frames[0]["t"] - gap["start_t"]) <= .001
-                and len(init_completions) == 1
-                and (init_span := interval(init_completions[0], "ms")) is not None
+                and (init_span := interval(init, "ms")) is not None
                 and update["start_t"] - .001 <= init_span[0] <= update["end_t"]
-                and init_completions[0]["t"] > update["end_t"] + .001)
+                and init_pending)
 
     for gap in gaps:
         n, tail = gap["n"], tails.get(gap["n"], {})
