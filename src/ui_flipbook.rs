@@ -869,8 +869,14 @@ fn ui_flipbook(
                 egui::Frame::popup(bar.style()).show(&mut bar, |ui| {
                     ui.set_width((screen.width() - 24.0).max(1.0));
                     if ready {
-                        counter_paint =
-                            Some(draw_controls(ui, state, now, slider_position, &mut close));
+                        counter_paint = Some(draw_controls(
+                            ui,
+                            state,
+                            now,
+                            slider_position,
+                            plan_at_start.is_none(),
+                            &mut close,
+                        ));
                     } else if let Preparation::Loading { completed, .. } = &state.preparation {
                         ui.label(format!("準備中 {} / {}", completed, state.frames.len()));
                         ui.add(egui::ProgressBar::new(
@@ -1073,16 +1079,30 @@ fn draw_controls(
     state: &mut Session,
     now: Instant,
     slider_position: usize,
+    accept_slider_input: bool,
     close: &mut Option<FlipbookCloseReason>,
 ) -> CounterPaint {
     let counter = ui
         .horizontal(|ui| {
-            if own_control_input(ui.button(
-                if matches!(state.playback, FlipbookPlayback::Playing { .. }) {
-                    "一時停止"
-                } else {
-                    "再生"
-                },
+            let labels = ["再生", "一時停止"].map(|label| {
+                egui::WidgetText::from(label).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+            });
+            let button_size = (labels[0].size().max(labels[1].size())
+                + 2.0 * ui.spacing().button_padding)
+                .max(ui.spacing().interact_size);
+            let label = if matches!(state.playback, FlipbookPlayback::Playing { .. }) {
+                labels[1].clone()
+            } else {
+                labels[0].clone()
+            };
+            if own_control_input(ui.add_sized(
+                button_size,
+                egui::Button::new(egui::WidgetText::Galley(label)),
             ))
             .clicked()
             {
@@ -1099,12 +1119,21 @@ fn draw_controls(
             ui.spacing_mut().slider_width = width;
             if own_control_input(
                 ui.add(
-                    egui::Slider::new(&mut position, 0..=state.frames.len() - 1)
-                        .show_value(false)
-                        .text("位置"),
+                    egui::Slider::from_get_set(0.0..=(state.frames.len() - 1) as f64, |value| {
+                        // A held pointer is reapplied even with no new events.
+                        // Corrective passes only display the frozen plan value.
+                        if accept_slider_input && let Some(value) = value {
+                            position = value as usize;
+                        }
+                        position as f64
+                    })
+                    .integer()
+                    .show_value(false)
+                    .text("位置"),
                 ),
             )
             .changed()
+                && accept_slider_input
             {
                 state.move_position(PositionMove::To(position), now);
             }

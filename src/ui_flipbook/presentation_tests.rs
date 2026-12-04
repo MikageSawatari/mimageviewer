@@ -300,6 +300,95 @@ fn flipbook_actual_ui_slider_alignment_respects_the_single_pass_limit() {
 }
 
 #[test]
+fn flipbook_actual_ui_held_slider_keeps_plan_playback_and_paint_aligned_across_passes_and_frames() {
+    // Include a point near an integer boundary, where a shifted rail would
+    // turn the same held pointer into a different frame number.
+    for fraction in [0.06, 0.38, 0.72] {
+        let mut h = harness();
+        play_at_two(&mut h);
+        let slider = h
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "位置")
+            .rect();
+        let point = egui::pos2(slider.left() + fraction * slider.width(), slider.center().y);
+        h.hover_at(point);
+        h.run_steps(2);
+        h.state_mut().pass_observations.clear();
+        // Press without releasing. The second pass has no new pointer event.
+        h.input_mut().events = vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        h.step();
+        let passes = &h.state().pass_observations;
+        assert_eq!(
+            passes.len(),
+            2,
+            "{fraction}: the changed slider needs a corrective pass"
+        );
+        assert!(passes[0].3);
+        assert!(!passes[1].3);
+        assert_eq!(passes[0].0, passes[1].0);
+        assert!(passes[0].2.is_none());
+        let position = passes[0].0.position;
+        assert_ne!(position, 2);
+        assert_slider_matches_painted_plan(&h, position);
+        assert!(matches!(h.state().session.as_ref().unwrap().playback,
+            FlipbookPlayback::Paused { position: stopped, .. } if stopped == position));
+        let now = h.state().now;
+        for second in 1..=3 {
+            h.state_mut().now = now + Duration::from_secs(second);
+            h.state_mut().pass_observations.clear();
+            h.step();
+            assert!(
+                h.ctx
+                    .input(|input| input.pointer.button_down(egui::PointerButton::Primary))
+            );
+            assert_eq!(h.ctx.input(|input| input.pointer.hover_pos()), Some(point));
+            assert_eq!(h.state().pass_observations.len(), 1);
+            assert_slider_matches_painted_plan(&h, position);
+            assert!(matches!(h.state().session.as_ref().unwrap().playback,
+                FlipbookPlayback::Paused { position: stopped, .. } if stopped == position));
+            assert_eq!(
+                h.get_by_role_and_label(egui::accesskit::Role::Slider, "位置")
+                    .rect(),
+                slider,
+                "{fraction}: stopping must not shift or resize the held slider"
+            );
+        }
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_play_pause_button_and_slider_rects_are_stable() {
+    let mut h = harness();
+    let paused_button = h.get_by_label("再生").rect();
+    let paused_slider = h
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "位置")
+        .rect();
+    play_at_two(&mut h);
+    assert_eq!(h.get_by_label("一時停止").rect(), paused_button);
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::Slider, "位置")
+            .rect(),
+        paused_slider
+    );
+    h.input_mut().events = vec![key(egui::Key::Space)];
+    h.step();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("再生").rect(), paused_button);
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::Slider, "位置")
+            .rect(),
+        paused_slider
+    );
+}
+
+#[test]
 fn flipbook_actual_ui_stops_presented_frame_for_space_click_button_and_enter() {
     for input in ["space", "image", "button", "enter"] {
         let mut h = harness();
