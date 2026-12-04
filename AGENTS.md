@@ -306,8 +306,9 @@ Details: `docs/development-build-and-test-native.md`.
 - Do not append `*>&1` when calling `build-release.ps1` from a tool (cargo
   stderr becomes a terminating error); call it plainly, or run its cargo build
   stages directly. It auto-stops a resident mIV to avoid LNK1104.
-- For these native features, commit after the user confirms on real hardware,
-  following the git rules below.
+- For these native features, you may commit on a branch before real-hardware
+  confirmation once the relevant automated tests pass; say in the commit
+  message that real-hardware confirmation is pending (`docs/git-workflow.md`).
 
 ## Documentation And Release Notes
 
