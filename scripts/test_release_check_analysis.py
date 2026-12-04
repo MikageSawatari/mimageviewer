@@ -462,6 +462,28 @@ class PerfTests(unittest.TestCase):
         self.assertAlmostEqual(result["evidence"]["gaps"][0]["gap_ms"], 112)
         self.assertEqual(result, perf(list(reversed(events))))
 
+    def test_startup_first_frame_allows_delayed_event_timestamp(self):
+        events, init = self.startup_precision_gap()
+        init["t"] = .826
+        self.assertEqual(init["end_t"], .8239728)
+        result = perf(events)
+        self.assertEqual(result["verdict"], "PASS_WITH_WARNINGS", result)
+        self.assertEqual(result["metrics"]["gap_categories"], {"known-startup-first-frame": 1})
+
+    def test_startup_first_frame_completion_cannot_exceed_event_rounding_range(self):
+        for offset, expected in ((.0004999, "known-startup-first-frame"),
+                                 (.0005, "known-startup-first-frame"),
+                                 (.0005001, "unexplained"), (.001, "unexplained")):
+            with self.subTest(offset=offset):
+                events, init = self.startup_precision_gap()
+                # Rounded t alone would pass the legacy check, so a fallback
+                # cannot hide a contradictory precise completion.
+                init["t"] = .826
+                init["end_t"] = init["t"] + offset
+                result = perf(events)
+                self.assertEqual(result["verdict"], "FAIL" if expected == "unexplained" else "PASS_WITH_WARNINGS")
+                self.assertEqual(result["metrics"]["gap_categories"], {expected: 1})
+
     def test_startup_first_frame_completion_inside_update_stays_fail(self):
         for end_t in (.8235, .8235728):
             with self.subTest(end_t=end_t):
@@ -483,7 +505,7 @@ class PerfTests(unittest.TestCase):
                 self.assertEqual(result["metrics"]["gap_categories"], {expected: 1})
 
     def test_startup_first_frame_invalid_precise_completion_cannot_fall_back(self):
-        for end_t in (None, "5.006", True, math.nan, math.inf, 5.004, 5.005, 5.007, 5.008):
+        for end_t in (None, "5.006", True, math.nan, math.inf):
             with self.subTest(end_t=end_t):
                 events = self.startup_overlay_gap()
                 init = next(e for e in events if e.get("kind") == "indexer_manager_new")

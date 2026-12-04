@@ -682,7 +682,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 - 状態: **対応 2026-12-05 (ブランチ fix-1667-startup-gap-precision、未取り込み)** (v4.10.1 の ReleaseChecks で判明。製品の不具合ではなく判定スクリプトの不具合)。
 - 内容: `scripts/release_check_analysis.py` の `startup_first_frame_gap` は、起動時の初期化 (`startup/indexer_manager_new`) の完了が frame 1 の update 終了より 1ms 以上後であることを、既知の起動直後の間隔の条件にしている。perf event の `t` は 1ms 単位に丸められるので、完了が update 終了の直後 (1ms 未満) だと順序を示せず、同じ形の間隔が `unexplained` で FAIL になる。証跡: run `release-checks-20261031-014232-5895a34d/perf-cached` で frame 1→2 が 112ms、update 終了 0.8235728、`indexer_manager_new` の `t`=0.824 (`ms`=3.46)。同じ run の perf-uncached は 120ms で既知と判定された (完了 0.811、update 終了 0.8076)。
-- 直し方: 判定に使う完了時刻を丸めない値で出す (例: `indexer_manager_new` に `end_t` を高精度で載せる) か、初期化が frame 1 の後まで未完了だったことを UI スレッド側の観測 (startup overlay の early return) で直接記録する。margin を広げて通すだけにはしない。
+- 直し方: `indexer_manager_new` に初期化直後の丸めない完了時刻 `end_t` を載せ、`end_t > update終了` で判定する。`end_t` のない旧ログは従来の `t > update終了 + 0.001` を維持する。非数値の `end_t` と `end_t > t + 0.0005` (1ms丸めの上限) の矛盾は既知と判定しないが、`t` は後続で採時するため、worker の中断による出力の遅れは許容する。margin を広げて通すだけにはしない。
 - 関連: [release-check-automation-plan.md](release-check-automation-plan.md)、`scripts/test_release_check_analysis.py`。規模: Small。
 
 ### 1.487 旧二指touchの第二指のMoveが、新しく始めたmouse dragへ混ざる — >>661の統合確認から (2026-10-30)

@@ -696,9 +696,9 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
             init_end = number(init["end_t"])
             if init_end is None:
                 return False
-            delta = abs(init_end - init["t"])
-            # Subtraction can put an exact 1ms discrepancy just below .001.
-            if delta >= .001 or math.isclose(delta, .001, rel_tol=0, abs_tol=1e-12):
+            # Completion is sampled before event t. The worker may be suspended
+            # between them; only completion beyond t's rounding range conflicts.
+            if init_end > init["t"] + .0005:
                 return False
             init_pending = init_end > update["end_t"]
         else:
