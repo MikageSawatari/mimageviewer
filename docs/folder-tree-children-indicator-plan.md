@@ -37,12 +37,14 @@
 
 ## 3. 設計
 
+設計レビュー r1 (§10) の指摘 6 件を反映した版 (r2)。
+
 ### 3.1 状態は既存の node から導く (新しい持ち主を作らない)
 
-子の有無を別の bool や件数として保存しない。閉じた行も **展開時と同じ完全な列挙** を行い、その結果を
-同じ `node.cache` に入れる。行の `has_children_or_unknown` は次で導く (描画のたびに計算、FS 照会なし)。
+子の有無を別の bool・件数・専用 cache として保存しない。行の `has_children_or_unknown` は node の
+`cache` (`Option<CachedListing>`) と `scan` (`NodeScan`) から、描画のたびに導く (FS 照会なし)。
 
-| node の状態 | `has_children_or_unknown` | 矢印 (閉じた行) |
+| node の状態 | `has_children_or_unknown` | 閉じた行の矢印 |
 | --- | --- | --- |
 | node が無い / `cache` が無い | true | ▶ (未確認) |
 | `cache.options` が現在の `listing_options` と違う | true | ▶ (未確認) |
@@ -50,38 +52,67 @@
 | `cache.children` が空でない | true | ▶ |
 | 上のどれでもなく `cache.children` が空 | **false** | 空白 |
 
-- `Queued` / `Running` / `Unverified` でも、同じ設定の `cache` があればその結果を表示する。
-  §1.686 と同じ「旧 cache を描いたまま裏で確かめる」。再確認のたびに矢印が点滅しない。
-- 隠し項目の設定は `children` に既に反映されている。隠しフォルダだけを持つフォルダは、隠しを表示しない設定では
-  「無い」、表示する設定では「ある」。並び順の変更でも `options` が変わるので、一度 ▶ に戻ってから確かめ直す (まれな操作なので許容)。
+- **表は `scan` の `Unverified` / `Queued` / `Running` (取消後を含む) では `cache` だけで決まる。**
+  同じ設定の空の `cache` があれば、再確認中も再確認を取り消した後も空白のまま。`cache` が無ければ ▶。
+  §1.686 と同じ「旧 cache を描いたまま裏で確かめる」で、再確認のたびに矢印が点滅しない。
+- 隠し項目の設定は `children` に反映済み。隠しフォルダだけを持つフォルダは、隠しを表示しない設定では空白、
+  表示する設定では ▶。並び・隠し項目の変更で `options` が変わると一度 ▶ に戻り、確かめ直す (まれな操作なので許容)。
 - 開いた行は今までどおり `expanded` で ▼ を出す (`expanded || has_children_or_unknown`)。空の枝を開いても ▼ が残り、閉じられる。
-- 閉じた行の確認でついでに得た列挙は、その行を開いたときに即座に表示される (開くと従来どおり確認し直す)。
 
-### 3.2 確認の需要 (probe) と表示範囲の報告
+### 3.2 閉じた行の確認 (probe) は早期終了する
+
+閉じた行を調べる走査は、展開時の完全な列挙ではなく **確認専用の走査** にする (`folder-pane-scan` worker、
+`read_dir` + `entry.file_type()` + 既存の `try_classify_dir_entry`、内部 entry の除外は同じ)。
+
+- 隠し項目の設定で **表示される子フォルダを 1 つ見つけた時点で打ち切り**、結果は「子あり」。
+- 最後まで読んで表示される子フォルダが無ければ、結果は **空の完全な列挙** (`CachedListing`、`children` は空、
+  `membership` は隠しを含む実在の子フォルダ)。これは展開時の列挙と同じ型・同じ意味なので、そのまま `cache` に入れる。
+- 読んだ entry が **上限 (20,000 件) を超えたら打ち切り、結果は「分からない」** として扱う (読めないときと同じく ▶)。
+  画像だけのフォルダは葉を証明するのに全 entry を読む必要があり、遅い保存先での 1 件あたりの時間をこの上限で抑える。
+  上限は名前付き定数にする。上限に達した行は同じ表示機会では再確認しない (§3.5)。
+- 取消・部分列挙・分類失敗は成功にしない (§1.686 の完全 scan の規則をそのまま使う)。
+
+採用 (`poll_pending`、UI スレッド) は結果に応じて次だけを行う。どれも children の複製をしない。
+
+| 確認の結果 | `cache` | `scan` |
+| --- | --- | --- |
+| 空の完全な列挙 | 置き換える (従来の採用と同じ。`prune_missing_children` と cursor 修復も従来どおり) | `Settled { options, error: None }` |
+| 子あり | 既存の `cache` の `children` が空なら捨てて `None` にする (空白から ▶ へ)。空でなければそのまま残す (開いたときの即時表示を保つ) | `Settled { options, error: None }` |
+| 分からない (上限超過) / 読めない | 変えない | `Settled { options, error: Some(..) }` |
+
+「子あり」を表す状態は持たない。`cache` が `None` で `Settled` という既存の組み合わせが「確かめたので、
+同じ表示機会では読み直さない」を表し、表示は ▶ になる。保持量は、葉の行の `membership` (隠しフォルダ分) だけ増える。
+
+### 3.3 確認の需要と、現在のツリーへの資格照合
 
 `FolderPaneState` に次を足す。
 
-- `probe_window: Vec<String>` — 直近の描画で `show_rows` が描いた行の key (表示順)。
-  `render_folder_pane_tree` が `show_rows` の `range` から作り、描画の後で `set_probe_window` で渡す。
-  前回と同じなら何もしない (毎フレームの割り当て・照合を避ける)。
-- `probe: HashSet<String>` — 確認の需要。`probe_window` のうち、`demand` に入っておらず開いていない行。
-  `reconcile_probes()` が `probe_window` と現在の `demand` から作り直す。`reconcile_demand` の末尾と
-  `set_probe_window` (変わったとき) から呼ぶ。
-- `reconcile_probes` の遷移:
-  - 新たに `probe` に入った node が無ければ `ensure_node` で placeholder を作る。
-  - `probe` に居て、`scan` が `Unverified`、または `Settled { options }` が現在の設定と違うものを `Queued` にする。
-    `Settled { error: Some }` で同じ設定のものは再投入しない (同じ表示機会での再試行をしない、§1.686 §5)。
-  - `probe` から外れた node (スクロールで画面外へ出た、親が閉じた、`demand` に入った) で `Queued` / `Running` の
-    ものは `Unverified` にする (private Receiver の drop と cancel、既存の `FolderPaneScanPending::drop`)。
-    `demand` に入った node は従来どおり `reconcile_demand` が `Queued` にする。
-  - **`Settled` のまま外れた node は `Settled` のまま残す。** スクロールで出入りするたびに読み直さない (§3.4)。
-- 表示が止まったとき (`suspend_display`)、↻ (`reload_for_active`)、ドライブの選択 (`select_drive`、
-  `selected drive removed`) では `probe_window` と `probe` を空にする。既存の `cancel_pending` が走査を取り消す。
+- `probe_window: Vec<String>` — 直近の描画で `show_rows` が描いた行の key (表示順)。`render_folder_pane_tree` が
+  `show_rows` の `range` から作り、描画の後に `set_probe_window` で渡す。前回と同じなら何もしない。
+  これは「どの行が画面に映ったか」という報告で、確認してよいかの判定には単独で使わない。
+- `probe: HashSet<String>` — 確認の需要。**`reconcile_probes()` が、現在のツリーと照合して作り直す**:
+  `probe_window` の key のうち、**いまの `visible_rows` (選択ドライブの root から展開をたどって到達できる行) に在り**、
+  閉じていて、`demand` に居ないものだけ。親を閉じた・ドライブが (自動追従も含めて) 変わった・枝が消えた (prune) 後に
+  前回の窓に残っている行は、ここで外れる。
+- `reconcile_probes()` は `reconcile_demand()` の末尾で必ず呼ぶ (sync・採用・prune・ドライブ変更の後は既に
+  `reconcile_demand` を通る)。`set_probe_window` も窓が変わったときに呼ぶ。`reconcile_demand` が既に計算した
+  `visible_rows` の key 集合を渡して再計算を避ける。
+- 遷移:
+  - `probe` に入った node が無ければ `ensure_node` で placeholder を作る。
+  - `probe` に居て `scan` が `Unverified`、または `Settled { options }` が現在の設定と違うものを `Queued` にする。
+    同じ設定の `Settled` は (成功でも失敗でも) 再投入しない。
+  - **`probe` から外れた node のうち、`demand` に居ないもの** で `Queued` / `Running` のものを `Unverified` にする
+    (private Receiver の drop と cancel)。**`demand` に移った node には触れない**。`reconcile_demand` が直前に作った
+    `Queued` (展開の要求) を、確認の取消で消さないため。
+  - `Settled` のまま外れた node は `Settled` のまま残す。スクロールで出入りするたびに読み直さない (§3.5)。
+- `poll_pending` は `demand ∪ probe` に居る node の完了だけを採用する。どちらにも居ない完了は従来どおり捨てる。
+  確認の完了の採用の前に、その node が今も `probe` に居ることを確かめる (旧窓・旧ドライブの結果を採用しない)。
+- `suspend_display`・`select_drive`・`reload_for_active`・選択ドライブの消失では `probe_window` も空にする
+  (既存の `cancel_pending` が走査を取り消す)。自動追従のドライブ変更は上の資格照合で外れる。
+- **`set_probe_window` が新たに `Queued` を作ったら true を返し、描画側は `ctx.request_repaint()` する。**
+  確認の開始は次のパスの `poll_pending` → `start_queued` なので、要求しないと入力が来るまで始まらない。
 
-**`set_probe_window` が新たに `Queued` を作ったら true を返し、描画側は `ctx.request_repaint()` する。**
-確認の開始は次のパスの `poll_pending` → `start_queued` なので、再描画を要求しないと入力が来るまで始まらない。
-
-### 3.3 優先度・同時数・取消
+### 3.4 優先度・同時数
 
 - `start_queued` は従来どおり `demand` の `Queued` を先に開始する (1 パス 4 件、浅い順)。
 - **`demand` に `Queued` / `Running` が 1 件でも残っている間は、確認を開始しない。** 利用者が開いた枝の列挙が先。
@@ -89,41 +120,44 @@
   数え方は「スレッドが終わるまで」とし、取消済みでも `read_dir` の中で止まっているスレッドを数に含める
   (`Arc<AtomicUsize>` を開始時に増やし、worker の終わりで guard が減らす)。遅い NAS で速くスクロールしても、
   取消されたスレッドが積み上がらない。
-- 採用は `poll_pending` で `demand ∪ probe` の `Running` を対象にする (1 パス 4 件の予算は共有)。
-  `probe` にも `demand` にも居ない node の完了は、従来どおり採用せず別スレッドで捨てる。
+- 採用の予算は既存の 1 パス 4 件を共有する。確認の採用は §3.2 の表のとおり小さい。
 - 確認中の行に spinner を出さない。`row.loading` は `demand` に居て `Queued` / `Running` のときだけ。
-  `row.error` (警告色と「!」) も `demand` に居る node だけ。確認の失敗は ▶ を残すだけで、閉じた行に警告を出さない。
-  これまで閉じた行が `Settled` を持つことは無かったので、展開中の行の見た目はこれまでと同じ。
-- ネットワークドライブもローカルと同じ規則で調べる (見えている行・2 本・取消)。ドライブ種別で分けない
-  (§5、決定性を優先する方針とも合う)。
-- 走査の中身 (`scan_complete_listing`) は変えない。子フォルダを 1 つ見つけた時点で打ち切る早期終了はしない (§5)。
+  `row.error` (警告色と「!」) も `demand` に居る node だけ。確認の失敗・上限超過は ▶ を残すだけで、閉じた行に警告を出さない。
+  これまで閉じた行の `scan` が `Settled` になることは無かったので、展開中の行の見た目はこれまでと同じ。
+- **カーソルの追従 (`FollowingRefresh`) は `demand` の走査だけを待つ。** 既存の `has_pending()` は再描画の要否
+  (確認を含む全走査) に使い続け、`render_folder_pane_tree` の `FollowingRefresh` の判定には新しい
+  `has_demand_pending()` を使う。確認の採用は行の集合を変えない (閉じた行の子は表示されない) ので、追従の理由にならない。
+- ネットワークドライブもローカルと同じ規則で調べる。ドライブ種別で分けない (§5)。
 
-### 3.4 鮮度と再確認の入口
+### 3.5 鮮度と再確認の入口
 
 **閉じた行の確認結果は、親の列挙と同じだけ新しい** とみなす。監視はしない (§1.686 §9.5 の見送りを維持)。
 
-- **親の列挙を採用したら、その直下の子のうち `demand` に居ない node の `Settled` を `Unverified` にする。**
-  見えていれば `reconcile_probes` が確認し直す。表示は旧 cache のまま (点滅しない)。
-  親の列挙が走るのは既存の再照合の入口すべて: 親を開き直したとき、ツリーやメイン画面へ戻ったとき
-  (表示の再参加)、ドライブを選び直したとき、一覧が外部の変更を受理したとき (`observe_accepted_folder(親)`)、
+- **親の列挙 (完全な列挙) を採用したら、その直下の子のうち `demand` に居ない node に、既存の `request_recheck`
+  と同じ遷移を掛ける**: `Running` は `FollowUp::Recheck` (旧完了は採用せず、終わったら一度だけ確かめ直す)、
+  `Queued` はそのまま、それ以外は `Unverified`。見えていれば `reconcile_probes` が確かめ直す。表示は旧 cache のまま。
+  これで「子の確認が空を返す → 外で孫が増える → 親の再列挙を採用 → 子の旧確認が遅れて完了」の順序でも、
+  子は確かめ直される (同じ poll で親から処理する場合も同じ)。
+- 親の列挙が走るのは既存の再照合の入口すべて: 親を開き直したとき、ツリーやメイン画面へ戻ったとき (表示の再参加)、
+  ドライブを選び直したとき、一覧が外部の変更を受理したとき (`observe_accepted_folder(親)`)、
   現在地の名前の再クリック (`recheck_displayed`)、並び・隠し項目の変更。
 - 矢印の消えた行そのものの再確認:
-  - その行を開く (クリック → 一覧が受理 → `observe_accepted_folder(その行)` → `request_recheck` で `Unverified`)。
+  - その行を開く (クリック → 一覧が受理 → `observe_accepted_folder(その行)` → `request_recheck`)。
   - ダブルクリックまたは → キーで展開する (従来どおり `demand` に入って列挙する。子があれば ▼ の下に出る)。
   - 親を閉じて開き直す、↻。
-- `request_recheck` で `Unverified` になった閉じた行は、見えていれば確認し直す。見えていなければ次に見えたとき。
 - `demand` から外れた node は従来どおり `Unverified` にする (§1.686 §5.1 の 4)。閉じた直後に見えていれば一度確認が走る
-  (閉じた行 1 件分の列挙。表示は旧 cache のまま)。この挙動を残すほうが、外れたときの遷移を変えずに済む。
+  (早期終了の確認 1 件。表示は旧 cache のまま。子ありなら既存の cache を残す)。外れたときの遷移を変えずに済む。
+- 同じ表示機会では、確認の失敗・上限超過を再試行しない。上の入口 (親の再列挙など) で一度だけ確かめ直す。
 
 これで §1.686 §5.1 の 5「以前 empty と分かった非監視の collapsed leaf は矢印を残す」を、
 「親の列挙と同じ鮮度で確かめた leaf は矢印を消し、親の再照合の入口で確かめ直す」に改める。
 §9.5 の「非監視の expanded empty にも collapse 矢印を残す」は維持する。
 
-### 3.5 失敗と取消
+### 3.6 失敗と取消
 
-- 読み取り失敗 (アクセス拒否など) は `Settled { error }` で終端し、▶ を残す。ログは既存の `folder pane scan failed`。
-  同じ表示機会では再試行しない。親の再照合で一度だけ確かめ直す。**まれな失敗は割り切り (ログ + ▶ を残す)。**
-- 取消・部分列挙は成功にしない (既存の完全 scan の規則)。取消された node は `Unverified` で、▶ を残す。
+- 読み取り失敗 (アクセス拒否など) と上限超過は `Settled { error }` で終端し、▶ を残す。ログは既存の
+  `folder pane scan failed` (上限超過は理由を区別できる文言にする)。**まれな失敗は割り切り (ログ + ▶ を残す)。**
+- 取消・部分列挙は成功にしない。取消は表示を変えない (§3.1 の表のとおり `cache` だけで決まる)。
 - スレッドを作れない失敗も既存どおり `Settled { error }`。
 
 ## 4. lifecycle
@@ -132,12 +166,14 @@
 | --- | --- |
 | ペインの表示 / 再表示 | `suspend_display` で空にした `probe_window` を次の描画で作り直す。root と展開中の親が再列挙され、その採用で見えている子が確かめ直される |
 | スクロール | 画面に入った閉じた行で未確認のものだけ確認する。画面外へ出た `Queued` / `Running` は取消。`Settled` は保持 |
-| 親を開く / 閉じる | 開く: 親が `demand` に参加して列挙 → 採用で子が `Unverified` → 見えていれば確認。閉じる: 子の行が画面から消えるので取消 |
-| 閉じた行を開く (→ / ダブルクリック) | `probe` を離れ `demand` に入って列挙。確認中だったものは取消 |
+| 親を開く | 親が `demand` に参加して列挙 → 採用で子に `request_recheck` 相当 → 見えていれば確認 |
+| 親を閉じる | 子の行が `visible_rows` から消えるので、資格照合で `probe` から外れて取消 (次の描画を待たない) |
+| 閉じた行を開く (→ / ダブルクリック) | `demand` に入って列挙。確認中だった走査は `reconcile_demand` の `Queued` で置き換わり、`reconcile_probes` はそれを消さない |
 | 開いた行を閉じる | `demand` を離れ `Unverified` (従来)。見えていれば一度確認 |
-| 現在地の変更・自動展開 | 既存の `reveal_active` / `reconcile_demand` のまま。`reconcile_probes` は `reconcile_demand` の末尾で追従 |
+| 現在地の変更・自動展開・自動のドライブ変更 | 既存の `reveal_active` / `reconcile_demand` のまま。末尾の `reconcile_probes` が現在のツリーと照合する |
 | 一覧の受理通知 (`observe_accepted_folder`) | 従来の `request_recheck` のまま。親の再列挙の採用で子も確かめ直す |
 | 並び・隠し項目の変更 | `cancel_pending` → 全 `Unverified`。cache の `options` が古いので ▶ に戻り、見えている行から確かめ直す |
+| 枝の消失 (prune) | 消えた node は `nodes` からも `probe` からも外れる (資格照合)。走査は既存の退役で取消 |
 | ドライブ選択 / ↻ / ドライブ消失 | `probe_window` と `probe` を空にする。↻ は node ごと捨てる (従来) |
 | アプリ終了 | 既存の Receiver drop と cancel。UI は join しない |
 
@@ -145,52 +181,58 @@
 
 | 検討した手 | 結論 |
 | --- | --- |
-| 子の有無を別の状態 (bool・件数・専用 cache) で持つ | **採らない。** 同じ意味を 2 か所に書くと食い違う。既存の `node.cache` を唯一の持ち主にし、表示は導出する |
-| 子を 1 つ見つけたら打ち切る軽い確認 | **採らない。** 結果が「ある」しか言えない別の型になり、上の 2 か所問題に戻る。葉 (子なし) を確かめるには全 entry を読む必要があり、打ち切りが効くのは子がある場合だけ。展開時の即時表示にも使えない |
+| 子の有無を別の状態 (bool・件数・専用 cache) で持つ | **採らない。** 同じ意味を 2 か所に書くと食い違う。`node.cache` を唯一の持ち主にし、表示は導出する |
+| 閉じた行も展開時と同じ完全な列挙をする (r1 の案) | **採らない (r1 レビュー)。** 子フォルダが多い行を確認するたびに子の一覧を全部読み、UI スレッドで複製・保持することになり、スクロールだけで保持量が積み上がる |
+| 早期終了の結果「子あり」を新しい状態として持つ | **採らない。** 「`cache` なし + `Settled`」の既存の組み合わせで「確かめた・▶」を表せる。空の完全な列挙だけを `cache` に入れる |
 | `FindExSearchLimitToDirectories` で directory だけ列挙 | **採らない。** 対応しないファイルシステムでは黙って無視されるため、directory 以外が混ざらない保証にならず、結局は全 entry の分類が要る |
 | フォルダの監視で鮮度を保つ | **採らない。** §1.686 §9.5 と同じ理由。親の再照合の入口に乗せる |
 | スクロールで画面に入るたびに確かめ直す | **採らない。** 遅い保存先でスクロールのたびに I/O が出る。鮮度は親の列挙に揃える |
-| ネットワークドライブだけ確認しない | **採らない。** 要望者の保存先を問わず効くほうがよく、負荷は「見えている行・2 本・取消・展開優先」で抑える。実行時のドライブ種別で動作を変えない |
-| 未確認の ▶ を薄くする | **採らない (既定案)。** ローカルでは確認がすぐ終わり、薄い ▶ が濃い ▶ / 空白へ毎回変わってちらつく。未確認は今と同じ ▶ のまま。表示の形を利用者が変えたい場合はここだけ差し替えられる |
+| ネットワークドライブだけ確認しない | **採らない (既定案)。** 要望者の保存先を問わず効くほうがよく、負荷は「見えている行・早期終了・2 本・entry 上限・取消・展開優先」で抑える。実行時のドライブ種別で動作を変えない |
+| 未確認の ▶ を薄くする | **採らない (既定案)。** ローカルでは確認がすぐ終わり、薄い ▶ が濃い ▶ / 空白へ毎回変わってちらつく。未確認は今と同じ ▶ のまま |
 | 確認中はペインをモーダルにする | 対象外。確認は表示だけの受動処理で、利用者の操作と食い違う状態を持たない |
 
 ## 6. UI 応答性 (ui-responsiveness §4)
 
-- UI スレッドが新たに行うのは、描画範囲の key の作成 (行の path を正規化、表示行数ぶん)、集合の照合、
-  node 状態からの矢印の導出だけ。FS 照会・`read_dir`・`metadata`・`is_dir` は無い。
-  key の作成は前回の `probe_window` と同じなら照合を省く。`visible_rows_indexed` の既存の正規化 key を使えるなら再利用する。
-- 走査は既存の `folder-pane-scan` スレッド。確認は同時 2 本まで。完了の採用は既存の 1 パス 4 件の予算に含める。
+- UI スレッドが新たに行うのは、描画範囲の key の作成 (表示行数ぶん)、現在の行集合との照合、node 状態からの矢印の導出、
+  確認の採用 (§3.2 の表、children の複製なし) だけ。FS 照会・`read_dir`・`metadata`・`is_dir` は無い。
+  key は `visible_rows_indexed` が既に作った正規化 key を再利用し、窓が前回と同じなら照合を省く。
+- 走査は既存の `folder-pane-scan` スレッド。確認は早期終了・entry 上限付きで、同時 2 本。採用は既存の 1 パス 4 件の予算に含める。
 - `has_pending()` は確認中も true になるので、既存の `request_repaint_after(80ms)` が続く。確認が終われば止まる。
-- perf: 確認の開始・採用を `folder_pane` の `probe_enqueue` / `probe_settled` (path・成功・子の有無) として記録する。
-  列挙そのものは既存の `scan_subfolders` (ms・件数・cancel) に出る。
+  カーソル追従は `has_demand_pending()` だけを見る (§3.4)。
+- perf: 確認の開始・採用を `folder_pane` の `probe_enqueue` / `probe_settled` (path・結果の種類・ms・読んだ entry 数) として記録する。
 
 ## 7. テスト計画
 
-state 単体 (`src/folder_pane/refresh_tests.rs` か新しい test module) では fake の scan backend を使い、
-ホストのドライブを読まない。App / UI のテストでは既存の `test_scan_subtree` か tmp の木を使う。
+state 単体 (`src/folder_pane/refresh_tests.rs` か新しい test module) では fake の scan / probe backend を使い、
+ホストのドライブを読まない。App / UI のテストでは既存の `test_scan_subtree` か tmp の木を使う。順序は held backend や
+channel で決め、sleep に頼らない。
 
-1. **導出の表**: §3.1 の 5 行それぞれで `has_children_or_unknown` が期待どおり。error・設定違い・cache 無しが ▶。
-2. **確認の対象**: `probe_window` に 開いた行・閉じた行・root・未作成の子 を混ぜ、閉じた行だけが `Queued` になる。
-   画面外の行は確認しない。
-3. **展開優先と同時数**: `demand` に `Queued` / `Running` がある間は確認が始まらない。確認の worker は 2 本まで。
-   取消済みでスレッドが残っている間は 3 本目を始めない (held backend で確かめる)。
-4. **取消**: `Running` の行が `probe_window` から外れると取消され、その結果は採用されない。
-5. **スクロールの出入り**: `Settled` の行が画面外へ出て戻っても再列挙しない (backend の呼び出し回数)。
-6. **親の採用で子を確かめ直す**: 親の列挙を採用すると、`demand` に居ない子の `Settled` が `Unverified` になり、
-   見えていれば再確認される。表示は旧 cache のまま (再確認中も空白のまま)。
-7. **外部追加で再び開ける**: 葉の行 (空白) について、外で子フォルダを作った後、(a) その行の `observe_accepted_folder`、
+1. **導出の表**: `cache` なし / 空 / 非空 / 設定違い と、`scan` の `Unverified` / `Queued` / `Running` / 取消後 /
+   `Settled` 成功 / `Settled` 失敗 を交差させ、§3.1 のとおりになる (空の cache は再確認中・取消後も空白、失敗は ▶)。
+2. **確認の走査**: 実 tmp の木で、表示される子が 1 つ → 子あり (打ち切り)、隠しだけ → 隠し非表示で空の完全な列挙・表示で子あり、
+   ファイルだけ → 空の完全な列挙、entry 上限超過 → 分からない、取消 → 成功にならない。
+3. **採用**: §3.2 の表の 3 行。子ありは、既存の空の cache を捨てて ▶、非空の cache は残す (開いたとき即時に子が出る)。
+4. **資格照合**: `probe_window` に 開いた行・閉じた行・root・未作成の子 を混ぜ、閉じた行だけが `Queued` になる。
+   親を閉じた後・自動追従でドライブが変わった後・prune の後、旧窓に残る行は確認されず、走行中の確認は取り消されて採用されない。
+5. **展開優先と移行**: `demand` に `Queued` / `Running` がある間は確認が始まらない。確認中の行を → で開くと、
+   追加の sync なしに `demand` の走査が開始できる (`reconcile_probes` が `demand` の `Queued` を消さない)。
+6. **同時数**: 確認の worker は 2 本まで。取消済みでスレッドが残っている間は 3 本目を始めない (held backend)。
+7. **スクロールの出入り**: `Settled` の行が画面外へ出て戻っても再走査しない (backend の呼び出し回数)。
+8. **親の採用で子を確かめ直す**: 子が `Settled` / `Queued` / `Running` のそれぞれで親の列挙を採用し、`Running` の旧完了は採用されず
+   一度だけ確かめ直す。親と子の完了が同じ poll で届く場合と、親が先・子が先の両方の順序で、外部で増えた孫が反映される。
+9. **外部追加で再び開ける**: 葉の行 (空白) について、外で子フォルダを作った後、(a) その行の `observe_accepted_folder`、
    (b) 親を閉じて開き直す、(c) → キー、(d) ダブルクリック、のそれぞれで子が見つかり ▶ / ▼ になる。
-   既存 `actual_folder_pane_empty_branch_can_collapse_and_mouse_reexpand_after_external_add` はこの新しい不変条件に書き換える
-   (閉じた後に空白になること、外部追加後に上の入口で見つかること)。
-8. **失敗と取消は「無い」にならない**: error・取消の行は ▶ のまま。同じ表示機会で再投入しない。
-9. **隠し項目**: 隠しフォルダだけを持つフォルダが、隠し非表示では空白、表示では ▶。設定変更直後は ▶ に戻る。
-10. **spinner と警告**: 確認中・確認失敗の閉じた行に spinner / 「!」が出ない。開いた行は従来どおり。
-11. **表示の停止**: `suspend_display`・`select_drive`・`reload_for_active` で確認が取り消され、`probe` が空になる。
-12. **再描画**: `set_probe_window` が新しい確認を積んだら、描画側が再描画を要求する (handler-level)。
-13. **既存テスト**: `label_double_click_scenario` の「empty branches retain the arrow too」など、空の枝に ▶ を前提にした
-    assert を新しい表に合わせる。前提が変わるだけで、ダブルクリックの開閉・移動の判定は変えない。
-14. **UI スナップショット**: ▶ の行・空白の行・▼ の空の行を並べた `folder_pane_children_{light,dark}` を追加し、
-    目で確かめる。既存の行を使うスナップショットは `has_children_or_unknown: true` のままなので変わらない想定。
+   既存 `actual_folder_pane_empty_branch_can_collapse_and_mouse_reexpand_after_external_add` はこの新しい不変条件に書き換える。
+10. **失敗は「無い」にならない**: cache の無い行の失敗・上限超過・取消は ▶ のまま。同じ表示機会で再投入しない。
+11. **spinner と警告**: 確認中・確認失敗の閉じた行に spinner / 「!」が出ない。開いた行は従来どおり。
+12. **カーソル追従**: 確認だけが残っている状態で `FollowingRefresh` に入らない (または `demand` の完了で抜ける)。
+    確認の採用で行集合が変わらず、再び中央寄せされない。
+13. **表示の停止と再描画**: `suspend_display`・`select_drive`・`reload_for_active` で確認が取り消され、`probe` が空になる。
+    `set_probe_window` が新しい確認を積んだら、描画側が再描画を要求する (handler-level)。
+14. **既存テスト**: `label_double_click_scenario` の「empty branches retain the arrow too」など、空の枝に ▶ を前提にした
+    assert を新しい表に合わせる。前提が変わるだけで、ダブルクリックの開閉・移動の判定は変えない。期待値を緩めて通さない。
+15. **UI スナップショット**: `draw_folder_pane_refresh_snapshot_fixture` の「空フォルダ（折りたたみ後）」を空白に変え、
+    「未確認・子あり（折りたたみ）」の ▶ の行を足す。`folder_pane_refresh_{light,dark}` を更新し、目で確かめる。
 
 ## 8. 変更範囲と担当
 
@@ -208,11 +250,22 @@ state 単体 (`src/folder_pane/refresh_tests.rs` か新しい test module) で�
 
 - **表示の形**: 既定案は「確かめた葉は矢印なし、未確認・読めない行は今と同じ ▶」(エクスプローラーと同じ考え方)。
   利用者が別の形 (未確認を薄くする等) を望めば §3.1 の描画だけ差し替える。
-- **ネットワークドライブ**: 既定案はローカルと同じ規則で確かめる。NAS で負荷が気になると分かれば、
+- **ネットワークドライブ**: 既定案はローカルと同じ規則 (早期終了・entry 上限・2 本) で確かめる。NAS で負荷が気になると分かれば、
   ドライブ単位で確かめない選択肢を後から足せる (このときも未確認は ▶)。
 - サブ PC での確認候補: 子あり・子なし・隠しだけ・読めないフォルダ、外での追加・削除後の各入口、
   大量のフォルダ (数千) を開いてスクロール、遅い保存先 (あれば NAS)。
 
 ## 10. 設計レビュー・実装・検証記録
 
-(独立レビューと実装の結果を追記する)
+### 設計レビュー r1 (2026-12-04、GPT-6.1 Sol / xhigh、read-only、`1a907a277`) — REVISE
+
+指摘 6 件。設計担当がコードで確かめ、すべて採用して r2 (本書 §3〜§7) に反映した。
+
+| 指摘 | 判断 | r2 の対応 |
+| --- | --- | --- |
+| P2 前回の描画範囲だけでは、親を閉じた後・自動のドライブ追従 (`resolve_follow_position`)・prune の後の旧行を確認・採用し得る | 正しい。描画より前に sync / poll が走る | §3.3 で `probe` を現在の `visible_rows` と照合して作り直し、採用前にも `probe` 在籍を確かめる。§7-4 |
+| P2 親の採用で `Settled` だけを未確認にすると、走行中の子の旧完了が採用され、外で増えた孫を取りこぼす | 正しい | §3.5 で子に `request_recheck` と同じ遷移 (`Running` は `FollowUp::Recheck`)。§7-8 で両順序 |
+| P2 `reconcile_demand` の末尾で確認の取消をすると、直前に作った展開の `Queued` を消す | 正しい (`reconcile_demand` は需要集合の更新前に `Queued` を作る) | §3.3 で取消は `demand` に居ない node だけ。§7-5 |
+| P2 2 本の制限だけでは巨大フォルダの処理量・保持量を抑えられず、採用で children を UI スレッドで複製する | 正しい | §3.2 を早期終了 + entry 上限に変更。「子あり」は新しい状態を作らず `cache` なし + `Settled` で表す |
+| P2 `has_pending()` が `FollowingRefresh` の判定にも使われ、確認だけで追従が続く | 正しい (`ui_folder_pane.rs` の `FollowingRefresh` の判定) | §3.4 で `has_demand_pending()` を分ける。§7-12 |
+| P3 取消時の表示規則とテストの期待が食い違う | 正しい | §3.1 に「Unverified / Queued / Running / 取消後は cache だけで決まる」と明記。§3.6・§7-1・§7-10 を揃えた |
