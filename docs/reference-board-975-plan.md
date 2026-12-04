@@ -519,10 +519,10 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - board の通知窓の時間は `feedback::resolve_timing(notification_duration, Warning, text, FeedbackTiming::Text).seconds` を使う。
   App が起動時・環境設定の適用時・poll 時に service へ設定値を渡し、driver が通知を出す時点で秒数を解決して native へ渡す。
   新しい通知は本文と期限を置き換える。フェードや hover 延長は加えず、App 側 toast の時間は変えない。
-  通知はクリック透過させない。左/右/中の押下を集合へ加え、空から増えたときだけ WH_MOUSE_LL を入れる。
-  所有するボタンの UP だけを捨て、最初の UP の post で隠す。集合が空になったら post 側で hook を外す。
-  hook 登録中だけ 250ms の物理押下照合を行い、取りこぼした UP の所有を外す。同じボタンの再 DOWN も所有を外して通す。
-  期限切れでも集合が空になるまで hook を残す。前面でない窓の capture は窓外の解放を守れないため使わない。前面・フォーカスを変えない (§14.12)。
+  通知はクリック透過させず、窓が受けた左/右/中/X の DOWN は記録だけし、UP は記録の有無によらず消去する。いずれも DefWindowProc へ渡さず、X は TRUE を返す。
+  入力を捨てる hook と capture は使わない。期限後も記録したボタンが押されていれば 100ms 後に見直し、どれも押されていなければ消去する。
+  物理の押下状態は SM_SWAPBUTTON に従い論理へ変換する。新通知への置換で記録を保ち、消去時に空にする。
+  期限前の WM_TIMER は残り時間 (ms 切上げ・最低 1ms) で置き直す。通知外での解放は下の窓へ届き得る制限を受け入れ、前面・フォーカスを変えない (§14.12)。
 
 ## 11. 複数モニター・DPI
 
@@ -1484,9 +1484,10 @@ P2b-2 のマウス/キー/項目別メニュー、P2b-3 の drop target/clipboar
   Board の操作はメインが奥に隠れていても必ず board 窓へ出す。App はログを残し、board に出す通知を toast にも出すことはしない。
   メニュー/直接キーの案内には board の成功した登録だけを使い、無効/登録失敗時はツール・トレイ・環境設定を案内する。
 - 通知 HWND は TOOLWINDOW / NOACTIVATE / TOPMOST / LAYERED、全体 alpha=255、SW_SHOWNOACTIVATE。
-  TRANSPARENT は §14.12 で外した。押したボタンを WH_MOUSE_LL で追い、その UP だけを捨てる。最初の UP の post で消去、最後の UP の post で hook 解除。
-  SetCapture / ReleaseCapture / WM_CAPTURECHANGED は通知には使わず、前面・フォーカスを変えない。
-  新通知が本文と共通 Warning/Text 方式のタイマー期限を置き換える。古い queued WM_TIMER は新しい期限より前には消さない。
+  TRANSPARENT は §14.12 で外した。窓が受けた左/右/中/X の DOWN は記録、UP は消去。DefWindowProc へ流さない (X は TRUE)。
+  第 5 回で通知の hook を完全に撤去し、入力を一切捨てない。capture も使わず、前面・フォーカスを変えない。
+  新通知は本文と共通 Warning/Text 方式の期限を置き換え、ボタン記録は維持する。消去時は記録を空にする。
+  古い queued WM_TIMER や期限前の WM_TIMER は残り時間で再設定し、期限後も記録したボタンが押されていれば 100ms 後に見直す。
   見えている間は全付箋より上を保ち、付箋の WM_WINDOWPOSCHANGED (SWP_NOZORDER 無し) だけをきっかけに置き直す (§5.3 / §14.12)。
 
 設計担当の実行用 filter (実装担当は未実行):
@@ -1509,7 +1510,7 @@ P2b-2 への申し送りと実機だけで確認する項目:
 3. 実機では初回復元 ViewOnly の click-through、Movable 復帰、透明な穴の入力、生成/再表示で前面を奪わないこと、
    通常/常に手前の z 順と引き寄せ後の付け直し、混在 DPI の同期通知/最終矩形、DComp の surface 更新、
    画像の向き/alpha/crop/拡大時の補間、preview、DirectWrite の表示と読みやすさを確認する。
-4. GDI 通知の非アクティブ・クリック消去と別プロセスへ押下/解放を漏らさないこと (§14.12 で透過を廃止)・DPI/作業領域内の位置・置換/消去・登録失敗時の案内、
+4. GDI 通知の非アクティブ・通知内での解放による消去と通知外解放の既知の制限 (§14.12 案 B')・DPI/作業領域内の位置・置換/消去・登録失敗時の案内、
    メイン/トレイ状態での通知先、実デバイス上限/大きい窓と VRAM、デバイス喪失時の再生成は未確認。
 
 `cargo fmt` は成功。この単位ではビルド・テスト・UI 文字検査・実機起動・検証バイナリ作成・PNG 作成・コミット・htdocs の変更を行っていない。
@@ -2141,10 +2142,58 @@ Command / Event の分類が全 variant を列挙していることも照合し�
 
 ### 14.12 修正 3: 通知の重なり順・表示時間・クリック消去 (2026-12-04)
 
-指示書: `docs/brief-fusen-975-fix3.md` §1〜§3 と第 2 回。
+指示書: `docs/brief-fusen-975-fix3.md` §1〜§3 と第 2〜5 回。現行の通知入力は以下の第 5 回 (案 B') を正本とする。
 混在 drop 後の付箋追加だけでなく OS の有効化でも通知が全付箋より上になるようにし、通知時間を共通方式へそろえ、クリックを非透過とする。
 
-#### 第 2 回への対応 (R2-1 / R2-2 / R2-3)
+#### 第 5 回: 案 B' (利用者決定、2026-12-04)
+
+p5 (7e7fb861d) で、通知の UP だけを WH_MOUSE_LL で捨てた後に GetAsyncKeyState が押下のままになり、デスクトップ全体のクリックが効かなくなった。
+入力を捨てると非同期のキー状態にも反映されないため、DOWN を通して UP だけを捨てる設計を撤去する。
+第 4 回案 A を取りやめた理由は、指示書に記された Sol の設計レビューの REJECT 5 件:
+同じボタンの DOWN の重なり、10 秒の上限が通常の長押しで対を崩す、hook 時間切れで対を保証できない、
+矩形だけの判定が他アプリの最上位窓/メニューのクリックを奪う、通知の出し直しと消す指示の非同期の順序。
+利用者の選択で **hook をやめ、入力を一切捨てない** 案 B' とする。専用スレッドや合成入力は作らない。
+
+`notice_native.rs` の MouseHook / HookError、登録/解除・TLS Weak、照合タイマー、post と私用メッセージ、解除口の差替えをすべて削除した。
+`notice_input.rs` の BeforeRelease / AfterRelease、Hook / Reconcile / Stop、swallow / install / uninstall と旧 hook の全テストも撤去。
+状態は board スレッドの既存 WindowState にあるボタン記録 (左/右/中/X1/X2) だけ。raw state の単一所有と空文字列 DrawTextW の防護は維持する。
+
+| 純粋な関数 / 入力 | 判断と native の処理 |
+| --- | --- |
+| `button_message` / 窓の DOWN | 記録へ追加。消さない。窓手続きで完結し DefWindowProc へ流さない (X は TRUE) |
+| `button_message` / 窓の UP | 記録の有無によらず消す。消去時は記録を全て空にし、表示タイマーを止める。DefWindowProc へ流さないので右 UP から WM_CONTEXTMENU を作らない |
+| `timer_action` / now < expires | `Rearm(残り ms)`。`timer_millis` で ms 切上げ・最低 1ms。最初の lifetime をもう一周期待たない |
+| `timer_action` / 期限後・記録したボタンのどれかが押下中 | `Recheck(100ms)`。消さず、同じ表示タイマーで見直す |
+| `timer_action` / 期限後・記録したボタンが全て非押下 | `Hide`。消去して記録を空にし、タイマー停止 |
+| `logical_buttons_from_physical` | GetAsyncKeyState の high bit を SM_SWAPBUTTON で論理の左右に変換。中/X1/X2 は不変 |
+
+新通知は本文と expires を更新し、ボタンの記録は空にしない。古い通知の queued WM_TIMER が届いても新しい期限の残り時間へ再設定する。
+期限前の WM_TIMER を無視して繰返し lifetime 全体を待っていたことが、約 2 倍 (p5 の 5,852ms) まで残った原因であり、残り ms の再設定で直す。
+通知の期限だけに HIDE_TIMER を使い、常時の照合タイマーは持たない。失敗は製品 logger に残す。SetTimer 失敗は従来どおり隠して終了し、再試行しない。
+WM_MOUSEACTIVATE は MA_NOACTIVATE、WS_EX_TRANSPARENT なし、capture なし。通知の Z 置き直しと共通 Warning/Text の寿命・App からの設定配送は変えない。
+
+残る制限 (利用者が受け入れた範囲): 通知の上で押したまま外へ動かして離すと、前面でない窓は外の UP を受け取れず、その場所の窓へ UP だけが届く。
+右ボタンなら下の窓の右クリックメニューが開くことがある。通知は、表示期限後に記録したボタンが離れていれば消える。
+第 2 回の「押す操作が配送される前の順序」と、同期処理表の hook 遅れを防ぐという前提は **該当しなくなった**。
+board の同期処理を修正 4 で worker へ出す / perf::event で見えるようにする予定は、応答性改善としてそのまま残す。
+
+追加テスト (実装担当は未実行):
+
+- `ref_board::notice_input::tests::notice_buttons_record_down_and_dismiss_on_immediate_up`
+- `ref_board::notice_input::tests::notice_timer_rearms_remaining_time_and_preserves_replacement_deadline`
+- `ref_board::notice_input::tests::notice_timer_rechecks_recorded_held_buttons_and_hides_after_release`
+- `ref_board::notice_input::tests::notice_timer_converts_swapped_buttons_and_preserves_middle_and_x`
+- `ref_board::notice_native::tests::notice_window_buttons_record_down_and_hide_on_up_without_activation`
+
+前の notice_input の hook 向けテスト全 11 件と、native の hook 向けテスト 3 件を撤去した (下の当時の記録を参照)。
+SendMessageW はゼロ面積の実 HWND へ同期送信し、左/右/中/X1/X2 の DOWN では可視、直後の UP で消去、記録無し UP、X の TRUE と MA_NOACTIVATE を確認する。
+実 hook / 実入力 / 前面操作は使わない。既存の空文字列描画・寿命・設定配送・製品ログ経路・Z 変更のテストは残す。
+今回の変更は `notice_input.rs`・`notice_native.rs`・`notices.rs` と本計画書。cargo は引数なし fmt のみで、ビルド・テスト・実機は設計担当へ引き継ぐ。
+未確認: 押したまま期限を迎えた実時間、通知外での解放と他プロセスのメニュー、左右入れ替え/X ボタン/タッチの実入力。指示の前提との食い違いは見つかっていない。
+
+#### 第 2〜3 回への対応 (廃止した通知 hook 方式の記録)
+
+以下は当時の設計・実装の履歴であり、通知入力については第 5 回で上記の案 B' へ置き換えた。Z 変更の WM_WINDOWPOSCHANGED 経路は現行でも維持する。
 
 束の外の OS 有効化も同じ入口で扱うため、`changes_z` と `run_ops`、束の最後の置き直しを撤去した。
 `item_host::item_proc` の **WM_WINDOWPOSCHANGED かつ SWP_NOZORDER 無し** の一か所から、
@@ -2252,13 +2301,10 @@ WH_MOUSE_LL の実登録・解除・OS 時間切れの挙動。実 hook / SendIn
 
 **設計担当の記録 (2026-12-04): 押す操作が配送される前の順序 (既知の制限、統括の判断)**
 
-独立レビュー 2 回目の P2 (2 件目): hook は通知の窓が押す操作を処理した時点で入る。board スレッドが別の処理中で押す操作の処理が遅れ、その間に利用者が通知の外へ動かして離すと、
-離す操作は hook が入る前に下の窓へ届き得る。レビュー担当の案「通知が出ている間ずっと hook を入れ、押す操作を配送の前に見る」は取らない。
-hook が入った後に別のボタンを押した場合も、そのボタンの DOWN を通知窓が処理して所有集合へ加えるまでは同じ制限がある。
-その案では、通知が出ている数秒の間、デスクトップ全体のマウス入力が毎回 board スレッドを通り、board が詰まるとマウス全体が遅れるため (それでも board が詰まれば Windows の時間切れで漏れる)。
-この制限がまれで済む前提は **board スレッドは長い処理をしない** こと。止まるならそちらを直す対象とし、hook を広げない。
+第 2 回に記録した hook 登録前 / 別ボタンの DOWN 処理前の配送順序の制限は、第 5 回で通知 hook を撤去したため該当しなくなった。
+現行の制限は上記 B' の通知外 UP の配送であり、入力を捨てて防ぐ方式は使わない。
 
-board スレッドの同期処理 (2026-12-04、設計担当のコード確認。時間は測っていない):
+board スレッドの同期処理 (2026-12-04、設計担当のコード確認。時間は測っていない。第 5 回で hook 遅れの前提は該当しなくなったが、修正 4 の応答性改善予定は維持):
 
 | 処理 | 場所 | 扱い |
 | --- | --- | --- |
@@ -2276,7 +2322,7 @@ board スレッドの同期処理 (2026-12-04、設計担当のコード確認�
 store・準備・デコードは worker で、board スレッドでファイル I/O・DB 処理を行わず、worker の完了を待たない (外部の COM 呼び出しは表のとおり)。
 
 **ログ経路の統一 (2026-12-04)**: ref_board の log:: マクロ 42 か所 (debug を含む) を、`[RefBoard]` で始まる `crate::logger::log` に統一した。
-ProductDiagnostics は依存ライブラリ向けのままで filter を変更しない。hook 内は従来どおり判定・post だけで、ログは通常の窓処理で非同期の製品 sink へ送る。
+ProductDiagnostics は依存ライブラリ向けのままで filter を変更しない。第 5 回で通知 hook 自体を撤去した。ログは非同期の製品 sink へ送る。
 `ref_board::logging_tests::production_board_diagnostics_use_product_logger_instead_of_log_macros` はソースを読み、テスト専用ファイル・cfg(test) の項目を除いてマクロの再導入を検査する。
 既存の log:: 出力を直接検査する ref_board テストは見つかっていない。追加テストは未実行で、実装担当の cargo 実行は fmt のみ。
 
