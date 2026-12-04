@@ -363,3 +363,23 @@ r5 の §3.5 は「その行を開く → 一覧が受理 → `observe_accepted_
 - 関連テスト: `cargo nextest run -p mimageviewer --lib -E 'test(/folder_pane/)'` 320 件成功、
   `ui_snapshot::folder_pane_refresh` 2 件成功 (共有 runner)。本体 lib の全件はブランチでは流していない (master 取り込み後に統括)。
 - 実機の確認は未実施 (サブ PC への依頼キットを統括へ渡す)。
+
+### サブ PC での確認 (2026-12-05、観測者はサブ PC の Claude、版 712b978e6、exe ハッシュ一致)
+
+- 手順 2〜8 は期待どおりと報告された: 初期表示 (子あり ▶・空・ファイルだけ・隠しだけ・後で足す行は空白)、
+  隠しを表示する設定で隠しだけの行が ▶ → 外すと空白、確定した葉へ移動すると外部で足した子で ▶ (開かない)、
+  空白の行のダブルクリックで開いて新しい子が出る、外部で子を消した行が親の開き直しで空白、300 行のスクロールで偶数 ▶・奇数空白。
+  写真・ログは `C:\home\mimageviewer-subpc\tree941\results\`。
+- 手順 8 (→ キー) は、→ を押す前に対象行へ ▶ が出ていた。確定した葉へ移動して現在地にした後に外部で子を足したので、
+  一覧の現在フォルダの監視 (既存) が外部変更を受理し、`app.rs` の `poll_external_rescan` → `observe_accepted_folder(現在地)` →
+  `request_recheck` → 確認走査で ▶ になった。§3.5 の入口「一覧が外部の変更を受理したとき」どおりで、依頼文の期待
+  (→ の前は空白のまま) が、現在地には一覧の監視が働くことを見落としていた。→ キーでの確かめ直しは実機では切り分けられていない。
+  テストでは `folder_pane_confirmed_leaf_finds_external_child_from_each_recheck_entry` の `right` (確定した葉にカーソルを置いて →
+  で展開し、外部で足した子が出る) が押さえている (同じテストの `accepted` が今回の実機の経路)。
+- ログは `folder pane scan failed: C:\Recovery: アクセスが拒否されました。 (os error 5)` の 1 行だけ、panic なし。
+  隠しを表示したときに増えた読めない行の確認走査が失敗した分。失敗は `NodeScan::Settled { error: Some(_) }` として採用され
+  (ログはこの採用の 1 回)、行は ▶ のまま (`has_children_or_unknown` は error を「未確認」に数える)。閉じた行には警告を出さない
+  (error は demand に居る行だけ)。確認走査は `Unverified` か、表示条件 (隠しの設定など) の異なる `Settled` だけを積むので、
+  同じ条件のまま毎フレーム・スクロールで出入りしても再試行しない
+  (`probe_failures_limits_disconnect_and_cancel_never_claim_empty_or_retry_each_frame`、
+  `probe_settled_row_is_not_rescanned_when_scrolling_out_and_back`)。再び試すのは設定変更・親の再列挙の採用・移動などの入口だけ。
