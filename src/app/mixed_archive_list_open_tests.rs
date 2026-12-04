@@ -48,6 +48,23 @@ fn assert_no_detached(app: &App) {
     assert!(app.fullscreen_idx.is_none());
 }
 
+fn queue_contents(queue: &NotifyQueue) -> Vec<(usize, PathBuf, u64, u64)> {
+    queue
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            (
+                request.idx,
+                request.path.clone(),
+                request.input_seq,
+                request.items_gen,
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn section1938_multiwindow_zip_list_adopts_navigation_for_mixed_dirs_and_wrapper() {
     for ring in [false, true] {
@@ -337,16 +354,30 @@ fn section1938_main_list_open_preserves_ready_and_preparing_sibling() {
                 .placement,
             app.detached_window_manager.runtime(window).unwrap().linked,
         );
+        let queue_marker_root = app.tmp.path().join("queue-markers");
         let before = app
             .with_viewer_context(sibling, |viewer| {
-                viewer.reload_queue = Some(Arc::new((
-                    std::sync::Mutex::new(Vec::new()),
-                    std::sync::Condvar::new(),
-                )));
-                viewer.heavy_io_queue = Some(Arc::new((
-                    std::sync::Mutex::new(Vec::new()),
-                    std::sync::Condvar::new(),
-                )));
+                // Workers retain the old queue Arcs. These replacement queues are
+                // never attached to workers, so both marker requests remain inert.
+                let items_gen = viewer.items_generation;
+                let marker_queue = |lane: &str| -> Arc<NotifyQueue> {
+                    Arc::new((
+                        std::sync::Mutex::new(
+                            (0..2)
+                                .map(|idx| LoadRequest {
+                                    idx,
+                                    path: queue_marker_root.join(format!("{lane}-{idx}.png")),
+                                    input_seq: 1938 + idx as u64,
+                                    items_gen,
+                                    ..Default::default()
+                                })
+                                .collect(),
+                        ),
+                        std::sync::Condvar::new(),
+                    ))
+                };
+                viewer.reload_queue = Some(marker_queue("reload"));
+                viewer.heavy_io_queue = Some(marker_queue("heavy"));
                 (
                     viewer.items.clone(),
                     viewer.items_generation,
@@ -360,6 +391,8 @@ fn section1938_main_list_open_preserves_ready_and_preparing_sibling() {
                     viewer.fs_pending.len(),
                     viewer.fs_upload_backlog.len(),
                     viewer.cancel_token.load(Ordering::Relaxed),
+                    queue_contents(viewer.reload_queue.as_ref().unwrap()),
+                    queue_contents(viewer.heavy_io_queue.as_ref().unwrap()),
                 )
             })
             .unwrap();
@@ -416,6 +449,14 @@ fn section1938_main_list_open_preserves_ready_and_preparing_sibling() {
                 (before.7, before.8)
             );
             assert_eq!(viewer.cancel_token.load(Ordering::Relaxed), before.9);
+            assert_eq!(
+                queue_contents(viewer.reload_queue.as_ref().unwrap()),
+                before.10
+            );
+            assert_eq!(
+                queue_contents(viewer.heavy_io_queue.as_ref().unwrap()),
+                before.11
+            );
         })
         .unwrap();
     }
