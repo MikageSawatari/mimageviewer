@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "command(regex:git (show|log|diff|grep|blame|status|ls-files|ls-tree|rev-parse|cat-file)( .*)?)"
+    ],
+    "deny": [
+      "write_file(*)",
+      "command(regex:git .*(--output|--open-files-in-pager|-O|--ext-diff|--textconv).*)",
+      "command(regex:cargo( .*)?)",
+      "read_url(*)",
+      "execute_url(*)",
+      "mcp(*)"
+    ]
+  }
+}

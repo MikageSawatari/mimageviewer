@@ -77,6 +77,7 @@ Codexへの実装委任とレビュー依頼は別の担当・会話で扱い、
 | UI / ダイアログ / パネル / IME / スクロール / 配色 / 並行処理 / UI スレッドの I/O / UI 文言のグリフ / 外部ツールへ渡すテキスト | [docs/coding-conventions.md](docs/coding-conventions.md) |
 | vendor/ の復旧、PDFium・ONNX Runtime・Susie・FFmpeg・LibRaw・VST3 bridge の更新やビルド | [docs/native-dependencies.md](docs/native-dependencies.md) |
 | Codex への実装委任・レビュー依頼 | [docs/codex-cli-usage.md](docs/codex-cli-usage.md) |
+| Antigravity CLI (agy) を呼ぶ、AGENTS.md を編集する (24,000 バイト上限) | [docs/agy-cli-usage.md](docs/agy-cli-usage.md) |
 | Windows ネイティブ挙動の実機確認を頼む、検証用バイナリを作る | [docs/development-build-and-test-native.md](docs/development-build-and-test-native.md) |
 | コミット・ブランチ・worktree の作成や撤去・整形 | [docs/git-workflow.md](docs/git-workflow.md) |
 | マニュアル・製品ページ・公開文書を書く、機能追加に伴う文書更新 | [docs/public-wording-policies.md](docs/public-wording-policies.md) |
