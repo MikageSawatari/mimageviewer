@@ -2174,6 +2174,7 @@ WM_MOUSEACTIVATE は MA_NOACTIVATE、WS_EX_TRANSPARENT なし、capture なし�
 
 残る制限 (利用者が受け入れた範囲): 通知の上で押したまま外へ動かして離すと、前面でない窓は外の UP を受け取れず、その場所の窓へ UP だけが届く。
 右ボタンなら下の窓の右クリックメニューが開くことがある。通知は、表示期限後に記録したボタンが離れていれば消える。
+また、通知の上で左右を両方押して左だけ離すと、その UP で通知が消えるため、その後の右 UP はポインターを動かさなくても下の窓へ届き、右クリックメニューが開くことがある。
 第 2 回の「押す操作が配送される前の順序」と、同期処理表の hook 遅れを防ぐという前提は **該当しなくなった**。
 board の同期処理を修正 4 で worker へ出す / perf::event で見えるようにする予定は、応答性改善としてそのまま残す。
 
@@ -2189,7 +2190,19 @@ board の同期処理を修正 4 で worker へ出す / perf::event で見える
 SendMessageW はゼロ面積の実 HWND へ同期送信し、左/右/中/X1/X2 の DOWN では可視、直後の UP で消去、記録無し UP、X の TRUE と MA_NOACTIVATE を確認する。
 実 hook / 実入力 / 前面操作は使わない。既存の空文字列描画・寿命・設定配送・製品ログ経路・Z 変更のテストは残す。
 今回の変更は `notice_input.rs`・`notice_native.rs`・`notices.rs` と本計画書。cargo は引数なし fmt のみで、ビルド・テスト・実機は設計担当へ引き継ぐ。
-未確認: 押したまま期限を迎えた実時間、通知外での解放と他プロセスのメニュー、左右入れ替え/X ボタン/タッチの実入力。指示の前提との食い違いは見つかっていない。
+未確認: 押したまま期限を迎えた実時間、通知外での解放と他プロセスのメニュー、複数ボタンを押して片方だけ離す実入力、左右入れ替え/X ボタン/タッチの実入力。指示の前提との食い違いは見つかっていない。
+
+Sol レビュー 6 回目: ACCEPT WITH CHANGES (P3 2 件)、本対応。複数ボタンの残る制限を追記し、WM_TIMER の効果実行を `handle_hide_timer` へ切り出した。
+時刻・押下状態・SetTimer・hide・製品 logger の送り口を差し替えて、WndProc と同じ関数を検査する。native は既存の hide を渡し、記録クリア・KillTimer・ShowWindow の処理を重複させない。
+追加テスト (実装担当は未実行):
+
+- `ref_board::notice_native::tests::hide_timer_rearms_latest_deadline_without_hiding`
+- `ref_board::notice_native::tests::hide_timer_rechecks_held_buttons_without_clearing_record`
+- `ref_board::notice_native::tests::hide_timer_hides_clears_record_and_stops_timer_after_release`
+- `ref_board::notice_native::tests::hide_timer_set_timer_failure_logs_and_hides`
+
+実入力・待機なしで最新期限の残り ms / 100ms の再設定と非消去、解放後の消去・記録クリア・既存 hide によるタイマー停止、失敗時のログ→消去を検査する。
+消去系のテストはゼロ面積の実 HWND と登録したタイマーを使い、hide 後の KillTimer が失敗することから停止済みを確認する (経過時間は測らない)。
 
 #### 第 2〜3 回への対応 (廃止した通知 hook 方式の記録)
 

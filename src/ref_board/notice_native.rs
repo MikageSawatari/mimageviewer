@@ -327,6 +327,30 @@ fn current_logical_buttons() -> u8 {
     )
 }
 
+/// Execute the timer decision through the same boundary in WndProc and tests.
+/// Values are snapshots: no WindowState reference crosses a native call.
+fn handle_hide_timer(
+    expires: Instant,
+    recorded: u8,
+    now: impl FnOnce() -> Instant,
+    buttons: impl FnOnce() -> u8,
+    set_timer: impl FnOnce(u32) -> Result<(), String>,
+    hide_notice: impl FnOnce(),
+    log: impl FnOnce(String),
+) {
+    let now = now();
+    let down = if now >= expires { buttons() } else { 0 };
+    match notice_input::timer_action(now, expires, recorded, down) {
+        TimerAction::Hide => hide_notice(),
+        TimerAction::Rearm(millis) | TimerAction::Recheck(millis) => {
+            if let Err(error) = set_timer(millis) {
+                log(format!("[RefBoard] {error}"));
+                hide_notice();
+            }
+        }
+    }
+}
+
 unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
@@ -412,6 +436,143 @@ mod tests {
     }
     fn send(window: &NoticeWindow, message: u32, value: usize) -> LRESULT {
         unsafe { SendMessageW(window.hwnd, message, Some(WPARAM(value)), Some(LPARAM(0))) }
+    }
+
+    fn timer_window(recorded: u8, expires: Instant) -> NoticeWindow {
+        let window = NoticeWindow::new(Rc::new(|| {})).unwrap();
+        unsafe {
+            (*window.state.0).recorded = recorded;
+            (*window.state.0).expires = expires;
+            // Register a real timer only to verify existing hide() removes it.
+            // No message pump, waiting, desktop input, or timing assertion.
+            assert_ne!(SetTimer(Some(window.hwnd), HIDE_TIMER, 60_000, None), 0);
+        }
+        show_zero_area(&window);
+        window
+    }
+
+    #[test]
+    fn hide_timer_rearms_latest_deadline_without_hiding() {
+        let start = Instant::now();
+        let old_deadline = start + Duration::from_millis(2900);
+        let window = timer_window(notice_input::LEFT, old_deadline);
+        // New notice replaces the deadline before the old queued WM_TIMER runs.
+        unsafe {
+            (*window.state.0).expires = start + Duration::from_secs(5);
+        }
+        let millis = Cell::new(0);
+        handle_hide_timer(
+            unsafe { (*window.state.0).expires },
+            unsafe { (*window.state.0).recorded },
+            || old_deadline,
+            || panic!("before deadline must not query physical input"),
+            |value| {
+                millis.set(value);
+                Ok(())
+            },
+            || panic!("Rearm must not hide"),
+            |_| panic!("successful timer must not log an error"),
+        );
+        assert_eq!(millis.get(), 2100);
+        assert!(unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        assert_eq!(unsafe { (*window.state.0).recorded }, notice_input::LEFT);
+    }
+
+    #[test]
+    fn hide_timer_rechecks_held_buttons_without_clearing_record() {
+        let expires = Instant::now();
+        let recorded = notice_input::LEFT | notice_input::RIGHT;
+        let window = timer_window(recorded, expires);
+        let millis = Cell::new(0);
+        let reads = Cell::new(0);
+        handle_hide_timer(
+            unsafe { (*window.state.0).expires },
+            unsafe { (*window.state.0).recorded },
+            || expires + Duration::from_millis(1),
+            || {
+                reads.set(reads.get() + 1);
+                notice_input::RIGHT
+            },
+            |value| {
+                millis.set(value);
+                Ok(())
+            },
+            || panic!("Recheck must not hide"),
+            |_| panic!("successful timer must not log an error"),
+        );
+        assert_eq!(millis.get(), 100);
+        assert_eq!(reads.get(), 1);
+        assert!(unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        assert_eq!(unsafe { (*window.state.0).recorded }, recorded);
+    }
+
+    #[test]
+    fn hide_timer_hides_clears_record_and_stops_timer_after_release() {
+        let expires = Instant::now();
+        let window = timer_window(notice_input::LEFT, expires);
+        let hides = Cell::new(0);
+        handle_hide_timer(
+            unsafe { (*window.state.0).expires },
+            unsafe { (*window.state.0).recorded },
+            || expires,
+            || 0,
+            |_| panic!("released buttons must not rearm the timer"),
+            || {
+                hides.set(hides.get() + 1);
+                unsafe {
+                    hide(window.hwnd);
+                }
+            },
+            |_| panic!("hide must not log a timer error"),
+        );
+        assert_eq!(hides.get(), 1);
+        assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        assert_eq!(unsafe { (*window.state.0).recorded }, 0);
+        // KillTimer succeeds only if the timer still exists. This also cleans
+        // up if a regression forgets to stop it; no elapsed-time test is needed.
+        assert!(unsafe { KillTimer(Some(window.hwnd), HIDE_TIMER) }.is_err());
+    }
+
+    #[test]
+    fn hide_timer_set_timer_failure_logs_and_hides() {
+        use std::cell::RefCell;
+        let expires = Instant::now();
+        // Both rearming paths use the same failure handling.
+        for (now, down, expected_ms) in [
+            (expires - Duration::from_millis(1), 0, 1),
+            (expires, notice_input::LEFT, 100),
+        ] {
+            let window = timer_window(notice_input::LEFT, expires);
+            let events = RefCell::new(Vec::new());
+            handle_hide_timer(
+                unsafe { (*window.state.0).expires },
+                unsafe { (*window.state.0).recorded },
+                || now,
+                || down,
+                |millis| {
+                    events.borrow_mut().push(format!("set:{millis}"));
+                    Err("SetTimer notice: injected failure".into())
+                },
+                || {
+                    events.borrow_mut().push("hide".into());
+                    unsafe {
+                        hide(window.hwnd);
+                    }
+                },
+                |message| events.borrow_mut().push(message),
+            );
+            assert_eq!(
+                *events.borrow(),
+                vec![
+                    format!("set:{expected_ms}"),
+                    "[RefBoard] SetTimer notice: injected failure".into(),
+                    "hide".into(),
+                ]
+            );
+            assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+            assert_eq!(unsafe { (*window.state.0).recorded }, 0);
+            assert!(unsafe { KillTimer(Some(window.hwnd), HIDE_TIMER) }.is_err());
+        }
     }
 
     #[test]
@@ -568,26 +729,21 @@ unsafe extern "system" fn window_proc(
                 })
             }
             WM_TIMER if wparam.0 == HIDE_TIMER => {
-                let now = Instant::now();
-                let expires = (*state).expires;
-                let recorded = (*state).recorded;
-                let down = if now >= expires {
-                    current_logical_buttons()
-                } else {
-                    0
-                };
-                match notice_input::timer_action(now, expires, recorded, down) {
-                    TimerAction::Hide => hide(hwnd),
-                    TimerAction::Rearm(millis) | TimerAction::Recheck(millis) => {
+                handle_hide_timer(
+                    (*state).expires,
+                    (*state).recorded,
+                    Instant::now,
+                    current_logical_buttons,
+                    |millis| {
                         if SetTimer(Some(hwnd), HIDE_TIMER, millis, None) == 0 {
-                            crate::logger::log(format!(
-                                "[RefBoard] {}",
-                                win32_error("SetTimer notice")
-                            ));
-                            hide(hwnd);
+                            Err(win32_error("SetTimer notice"))
+                        } else {
+                            Ok(())
                         }
-                    }
-                }
+                    },
+                    || hide(hwnd),
+                    |message| crate::logger::log(message),
+                );
                 LRESULT(0)
             }
             WM_CLOSE => {
