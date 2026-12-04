@@ -1,0 +1,157 @@
+# §1.938 直下に画像とフォルダが混ざる書庫の中へ一覧から届くようにする — 設計
+
+- 状態: 設計 r1 (2026-12-04、設計担当 ClaudeCode Opus 5.5)。独立設計レビュー前。v5.14.0 に収録予定 (利用者決定 2026-12-04)。
+- 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.938
+- 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§1.936、自動 1 ページ目フルスクリーン)、
+  [archive-root-list-fallback-936-plan.md](archive-root-list-fallback-936-plan.md) §7、
+  [keymap-spec.md](keymap-spec.md) (`GridOpenSelectedAsPage` / `GridOpenSelectedAsList`)
+
+## 1. 症状と観測の出どころ
+
+- サブ PC の Claude (公開済み v5.9.0 ポータブル、2026-11-29、記録は `C:\home\mimageviewer-subpc\zipmulti\results\notes.md`):
+  直下に `cover.png` と `A/` `B/` がある ZIP (04) を、複数ウィンドウモード (M1) で一覧から開くと、別窓に
+  `cover.png` だけが 1/1 で開く。A・B の中は見ていない。フル機能 + ページを表示 (M2) でも全画面で 1/1 で開き、
+  Esc で親フォルダへ戻った。
+- 以下はコードから (2026-12-04 の調べ。実行時の観測ではない)。
+
+| モード | A・B へ届く手段 |
+| --- | --- |
+| M1 複数ウィンドウ | **無い**。右クリック等の「一覧を開く」は `explicit_grid_container_open_disabled_reason` (src/app.rs:65462) でトーストだけ。別窓の Ctrl+↓ は `detached_physical_folder_nav_available()` の分岐 (src/ui_fullscreen.rs:47651) が書庫内 DFS (同 47763) より先で、物理フォルダ順に次へ進む。スライドショーの次のフォルダも別窓では先頭へ戻るだけ (同 46461)。最後のページの次で次の本へ進む機能は無い |
+| M2 フル機能 + ページを表示 | ある。全画面の Backspace → 書庫の中の一覧、全画面の Ctrl+↓ → 書庫内 DFS (src/app.rs:43874)、右クリック「一覧を開く」 |
+| M3 フル機能 + ページ一覧 | ある。書庫の中の一覧で開く |
+
+書庫の中の階層 (ZipDir) が「直下ページ + 子フォルダ」の場合も、M1 では §1.675 S3 で本として別窓に開き、main は
+その親の階層のままなので、子へ届かない。ZipDir には「一覧を開く」の項目が無い (src/context_menu_model.rs:1060)。
+
+## 2. 決まった仕様 (利用者決定 2026-12-04、案 A)
+
+1. **分類の規則と、通常の開き方は変えない。** 直下にページがある階層は、今までどおり本として開く
+   (Enter・ダブルクリック・パッド決定・F12・履歴・ブックマーク・Ctrl+↑↓・起動引数・受け渡し・§1.936)。
+2. **「一覧を開く」を複数ウィンドウモードでも使えるようにする。** 対象は ZIP・PDF・対応アーカイブ (直読み・変換) の行。
+   結果はフル機能ウィンドウで同じ操作をしたときと同じで、メインの一覧がその書庫の中 (collapse 後の root) になる
+   (M1 の起動引数の経路 M1-S-01、§1.936 の ListInMain と同じ結果)。そこから子のフォルダを選べば、今までどおり
+   §1.675 S3 で別窓に本が開く。
+3. **書庫の中のフォルダ (ZipDir) にも「一覧を開く」を出す (両モード)。** 選ぶと、本の候補かどうかに関係なく
+   メインの一覧がその階層になる (§1.675 S3 の「子本だけの分岐」と同じ一覧移動)。
+4. **「ページを開く」は今までどおり** (複数ウィンドウではトーストだけ。ZipDir には出さない)。
+5. **混在書庫を開いたときの通知は出さない。** マニュアルに書く。
+
+採用しなかった案と理由は、統括への報告 (案 B: 別窓の Ctrl+↓ を書庫内 DFS にする、案 C: 直下の画像を 1 つの本の
+セルとして一覧に並べる、案 D: 枚数のしきい値) に記録。B は「本文 + おまけ」の書庫で Ctrl+↓ が 1 回増える退行、
+C は「本文 + おまけ」の書庫を開くたびに 1 手増える退行と新しい項目の種類 (★固定・続きから・Remote IPC への波及)、
+D は境目が予測しにくい。
+
+## 3. 守るもの (変えない挙動)
+
+- 直下ページの有無による分類、通常の開き方、別窓を作る時点、§1.936 の行き先。
+- フル機能ウィンドウでの ZIP・PDF・対応アーカイブの「ページを開く」「一覧を開く」の結果。
+- 続きから・本棚・閲覧履歴の鍵、★固定、Ctrl+↑↓ の本またぎ、Remote の IPC。新しい `KeyAction`・ini 名・設定は足さない。
+- 開いている別窓 (兄弟の detached context) の items・session・queue。
+- 「ページを開く」の複数ウィンドウでの no-op (副作用なしのトースト) と、その既存テスト。
+
+## 4. 設計
+
+### 4.1 無効化の判定を操作ごとにする
+
+`explicit_grid_container_open_disabled_reason()` を、開き方 (`GridContainerOpenMode`) を受け取る形にする。
+複数ウィンドウで無効なのは `PageFullscreen` だけ。`PageList` は無効にしない。
+
+- 呼び出し元は 2 つ: `open_grid_container_with_mode` (キー・右クリック・リング・マウスジェスチャ・パッドの共通入口、
+  src/app.rs:65475) と、ショートカット一覧の絞り込み (src/ui_dialogs/context_shortcuts.rs:515)。後者は
+  `GridOpenSelectedAsPage` だけを隠す。
+- 判定を 2 か所に書かない (one owner per spelling)。モードから理由を返す 1 つの関数にする。
+
+### 4.2 書庫の行の「一覧を開く」(M1)
+
+`open_grid_container_with_mode` の `ZipFile` / `PdfFile` の枝は、今は開き方に関係なく先に
+`open_grid_container_in_detached_book_context_with_auto_fullscreen` を呼ぶ (フル機能ウィンドウでは中で即 false)。
+**`auto_fs` が偽 (`PageList`) のときは、この detached の入口を呼ばない**。その後は今のフル機能ウィンドウと
+同じ main の経路 (`begin_smart_grid_container_navigation` → `grid_physical_navigation` /
+`load_folder_or_convert_archive_with_auto_fullscreen_owned`、意図は `StartupListIntent::container_open(false)`)
+をそのまま通る。これは §1.936 の `consume_root_grid_list_terminal` が M1 で使っている経路と同じで、新しい経路を作らない。
+
+- `park_active_detached_context_for_new_grid_open` は今も `auto_fs` のときだけなので変わらない。
+  M1 の main が一覧を移動しても、開いている別窓には触れない (M1 の通常のフォルダ移動と同じ)。
+- `ConvertibleArchive` の枝は今も detached の入口を呼ばないので変わらない (main が変換・キャッシュを持つ)。
+- PDF / EPUB も同じ扱いにする (メインの一覧が PDF のページ一覧になる)。M1 の起動引数で PDF を開いたときと
+  同じ状態のはず。**実装担当は、M1 の main で PDF のページ一覧からページを開いたときに既存の経路
+  (別窓で開く) が働くことをコードとテストで確かめる**。働かない場合は、PDF を対象から外す前に設計担当へ返す。
+- コレクション・スマートフォルダの中の書庫の行も、フル機能ウィンドウと同じ結果になる (同じ関数を通るため)。
+  既存のフル機能ウィンドウ向けテスト (src/app/collection_grid.rs:11440、src/app/smart_folder.rs:10755 付近) と
+  同じ期待を M1 で 1 件ずつ確かめる。
+
+### 4.3 書庫の中のフォルダ (ZipDir) の「一覧を開く」(両モード)
+
+- 右クリックメニュー: `ContextMenuItemKind::ZipDir` では「一覧を開く」だけを出す (書庫の行は今までどおり 2 つ)。
+- 実行: `open_grid_container_with_mode` で、`GridItem::ZipDir` かつ `PageList` のとき、
+  `activate_main_zipdir_with_admission` へ「一覧として開く」要求を渡す。`ZipDir` かつ `PageFullscreen` は
+  今のまま (「ZIP/PDF/EPUB/対応アーカイブを選択してください」の警告)。
+- `activate_main_zipdir_with_admission` に開き方の引数 (例 `ZipDirOpenRequest::{Activation, ExplicitList}`) を足し、
+  `ExplicitList` では `book_candidate` を偽にする。それ以外 (main context・rating view・入力可否・同じ木・
+  1 段下の階層の照合・★固定中の `zip_nav_enter`・`choose_current_list` による Chosen の記録・
+  `capture_main_list_restore_cursor`・`maybe_suppress_rating_filter_for_opened_zip_book`・
+  `accept_zip_level_navigation`・`zip_nav_show_current_level(ExplicitList)`) は、今の「子本だけの分岐」と同じ処理を通す。
+  新しい関数で並べ直さない。
+- M1 では `ArchiveLevelOpenIntent::List` なので detached の分岐 (src/app/archive_inner_book.rs:212) に入らない。
+- Chosen の記録は今の分岐と同じなので、M2 でその階層から本を開いて Esc で閉じると、その階層の一覧へ戻る
+  (§1.676 S1 の既存の帰り道)。
+- 拒否されたとき (`Refused` / `NotApplicable`) の扱いは、ダブルクリックで同じ行を拒否されたときと揃える。
+
+### 4.4 状態の組み合わせを減らす検討 (CLAUDE.md「設計の簡素化」)
+
+- 新しい状態・要求・世代・非同期の配送を足さない。どの入口も既存の main の一覧移動 (書庫の root は
+  フル機能ウィンドウの「一覧を開く」と同じ経路、ZipDir は §1.675 S3 の子本だけの分岐と同じ経路) に乗せる。
+- 別窓の側は一切変えない (§1.936 のような context の外への配送は要らない)。判定は main の入口 1 か所だけ。
+- 「ページを開く」は M1 で今のまま無効にし、M1 で増える組み合わせを「一覧を開く」1 つに絞る。
+
+### 4.5 まれな失敗
+
+まれな失敗は割り切り (ログ + 通知)。既存の main の経路の失敗処理 (列挙・変換・パスワードの失敗) をそのまま使い、
+追加の回復処理は作らない。
+
+## 5. 凍結ルール (detached リワーク) との関係
+
+- 変えるのは main の入口だけ: `open_grid_container_with_mode` で、`PageList` のときに detached の入口を
+  **呼ばない**ようにする (呼ぶ条件を狭めるだけ)。detached の述語・viewport の生成と配送・窓の寿命・
+  placement・HWND・context の取り付け・bundle の構造・別窓の入力処理は変えない。
+- 主張: これは detached の経路への症状パッチではなく、main の一覧移動の入口を複数ウィンドウでも開ける機能の変更で、
+  detached の述語 / viewport 経路に触れない。**独立設計レビューで「detached の経路に触れていない」ことの確認を取る**。
+  触れると判断された場合は、CLAUDE.md の手順 (§2 憲法を読む、双方の合意、detached-rework-plan.md §11 への記録) に従う。
+
+## 6. テスト
+
+- handler-level (M1、`detached_viewer_open_images_in_window = true`):
+  - 混在 ZIP (root に画像 1 枚 + `A/` `B/`) の行で「一覧を開く」→ detached の session / runtime / shell を作らず、
+    main の一覧が root (`ZipImage` 1 件 + `ZipDir` 2 件)。`pending_auto_fs_open` は偽。
+  - 直下が `ZipDir` だけの ZIP・単一フォルダの ZIP の「一覧を開く」も main の一覧になる。
+  - 変換対象の RAR (変換キャッシュあり) の「一覧を開く」→ main の変換経路で一覧。
+  - PDF の「一覧を開く」→ main が PDF のページ一覧 (4.2 の確認つき)。
+  - 「ページを開く」は今までどおりトーストだけで副作用なし (既存の
+    `multi_window_explicit_container_open_is_toast_only_without_side_effects` から `PageList` の組を外し、
+    `PageFullscreen` だけを確かめる形に直す。`PageList` は上の新しいテストへ)。
+  - 別の別窓が開いている状態で「一覧を開く」→ その別窓の items・session・window state・queue が変わらない。
+  - コレクションの中の書庫の行で「一覧を開く」→ フル機能ウィンドウと同じ帰り道。
+- ZipDir (両モード):
+  - M1: 混在の階層と画像だけの階層の ZipDir で「一覧を開く」→ detached を作らず main の一覧がその階層、
+    出発階層が Chosen。
+  - M2: 混在の ZipDir で「一覧を開く」→ 全画面を開かず一覧 (通常のダブルクリックは今までどおり本)。
+  - ★固定中・rating view・別 context が投影中の拒否はダブルクリックと同じ。
+  - `PageFullscreen` を ZipDir に向けたときは今の警告のまま。
+- 右クリックメニューの model: ZipDir は「一覧を開く」だけ、書庫の行は 2 つ。
+- ショートカット一覧: M1 で `GridOpenSelectedAsList` が出て、`GridOpenSelectedAsPage` は出ない。
+- 既存の通常の open (Enter・ダブルクリック・パッド) と §1.936 のテストが変わらないこと。
+
+## 7. 文書の更新
+
+- [virtual-folders.md](virtual-folders.md): 複数ウィンドウの明示コマンドの段落 (「ページを開く」/「一覧を開く」は利用しない) を、
+  「一覧を開く」は使える、ZipDir にも出す、に直す。§1.675 の段落に ZipDir の「一覧を開く」を足す。
+- [keymap-spec.md](keymap-spec.md) の `GridOpenSelectedAsPage` / `GridOpenSelectedAsList` の行、src/keymap.rs の説明文
+  (`GridOpenSelectedAsList` の「（フル機能ウィンドウ）」を外す)、`docs/keymap.ini.default` の該当行。
+- マニュアル: settings.html (ビューワモードの行、操作カスタマイズの段落)、shortcuts.html の該当行、
+  本の開き方の説明に「直下に画像とフォルダが混ざる書庫は、直下の画像を本として開く。中のフォルダは右クリックの
+  『一覧を開く』で見られる」(実装用語なし)。
+- バックログ §1.938 の状態。
+
+## 8. レビュー記録
+
+(独立設計レビューの後に記入)
