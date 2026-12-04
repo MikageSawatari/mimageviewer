@@ -249,7 +249,7 @@ fn assert_preferences_remote_commit_is_refused(phase: RemoteControlPhase) {
         RemoteControlPhase::AcquiringRemote
     );
 
-    ctx.run_pass(Default::default(), |ctx| {
+    let mut output = ctx.run_pass(Default::default(), |ctx| {
         if phase == RemoteControlPhase::RemoteActive {
             // Match logic's acquire completion followed by UI's OK in this same
             // pass, before Remote's modal has ever been drawn.
@@ -258,6 +258,8 @@ fn assert_preferences_remote_commit_is_refused(phase: RemoteControlPhase) {
         assert_eq!(session.snapshot().phase, phase);
         app.apply_preferences_dialog(ctx);
     });
+    // This headless pass is never painted; discard its font atlas upload.
+    output.textures_delta.clear();
 
     assert!(!app.settings.auto_view_trim_default_enabled);
     assert!(!Settings::load().auto_view_trim_default_enabled);
