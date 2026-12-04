@@ -2573,6 +2573,75 @@ fn clipboard_read_permit_survives_cancel_and_rejects_new_starts_without_spawning
 }
 
 #[test]
+fn clipboard_spawn_failure_drops_the_body_and_uses_the_production_terminal_path() {
+    let fixture = Fixture::new();
+    let job = delayed_read(&fixture);
+    let id = job.completion.request.id;
+    let source = job.completion.source;
+    job.spawn_with(|body| {
+        assert!(fixture.driver.clipboard_reads.acquire().is_none());
+        drop(body); // Do not start a real thread or touch the native clipboard.
+        let permit = fixture
+            .driver
+            .clipboard_reads
+            .acquire()
+            .expect("failed spawn dropped its permit");
+        drop(permit);
+        Err(std::io::Error::other("injected thread creation failure"))
+    });
+    let permit = fixture
+        .driver
+        .clipboard_reads
+        .acquire()
+        .expect("permit is reusable");
+    drop(permit);
+    assert_eq!(
+        paste_request(&fixture),
+        Some(id),
+        "spawn failure only enqueues completion"
+    );
+    let input = fixture.driver.receiver.borrow_mut().try_recv().unwrap();
+    fixture.driver.service.input_received();
+    assert_eq!(NoticeSource::input(&input), source);
+    let Input::ClipboardRead(read) = input.unsourced() else {
+        panic!("missing spawn failure completion")
+    };
+    assert_eq!(read.request.id, id);
+    assert!(
+        matches!(&read.result, Err(error) if error.contains("injected thread creation failure"))
+    );
+    fixture.driver.service.enqueue(input);
+    fixture.driver.drive();
+    assert_eq!(paste_request(&fixture), None);
+    assert!(
+        fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .is_none()
+    );
+    assert_eq!(
+        fixture
+            .driver
+            .service
+            .drain_notifications()
+            .iter()
+            .filter(|notice| matches!(notice, RefBoardNotification::PreparationFailed(_)))
+            .count(),
+        1
+    );
+    // Reading (not just Bytes) must have been released too: begin_clipboard
+    // asserts that no earlier resource exists when this next request starts.
+    let next = delayed_read(&fixture);
+    assert_ne!(next.completion.request.id, id);
+    next.finish(Err("test cleanup".into()));
+    fixture.driver.drive();
+    assert_eq!(paste_request(&fixture), None);
+}
+
+#[test]
 fn clipboard_read_retired_failure_is_silent_before_paste_finished_is_adopted() {
     let fixture = Fixture::new();
     let job = delayed_read(&fixture);

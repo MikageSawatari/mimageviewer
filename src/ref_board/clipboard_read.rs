@@ -94,22 +94,29 @@ impl ReadJob {
         self.finish(result);
     }
     pub fn spawn(self) {
+        self.spawn_with(|body| {
+            std::thread::Builder::new()
+                .name("ref-board-clipboard".into())
+                .spawn(body)
+                .map(|_detached| ())
+        });
+    }
+    /// Replace only thread creation in tests. On failure the spawner drops the
+    /// body (and its permit); this common branch still sends the terminal input.
+    pub fn spawn_with(self, spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>) {
         let failure = self.completion.clone();
-        if let Err(error) = std::thread::Builder::new()
-            .name("ref-board-clipboard".into())
-            .spawn(move || {
-                self.run(|| {
-                    #[cfg(windows)]
-                    {
-                        crate::clipboard_capture::read_board_image_once()
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        Err("clipboard reading requires Windows".into())
-                    }
-                });
-            })
-        {
+        if let Err(error) = spawn(Box::new(move || {
+            self.run(|| {
+                #[cfg(windows)]
+                {
+                    crate::clipboard_capture::read_board_image_once()
+                }
+                #[cfg(not(windows))]
+                {
+                    Err("clipboard reading requires Windows".into())
+                }
+            });
+        })) {
             failure.finish(Err(format!("clipboard reader startup: {error}")));
         }
     }

@@ -2632,7 +2632,7 @@ ref_board::board_state::tests::hover_clears_for_modes_lifecycle_render_stop_and_
 [指示書](brief-fusen-975-fix4-board-thread-work.md) と [設計レビュー原文](brief-fusen-975-fix4-sol-design-review.md) を全文読み、§7 を優先して実装した。
 §3 の「PasteState で物理読み取りも 1 本に制限できる」「見るだけで取消」は §7 の訂正どおり扱う。
 実要求名 `DecodeDisplay` も §7 と一致。新たな前提矛盾なし。detached / App の取り込み動作は変更していない。
-今回の実装の独立レビュー・ビルド・テスト・実機計測は未実施。
+初回実装時点では独立レビュー・ビルド・テスト・実機計測は未実施。受領したレビューへの対応は本節末尾。
 
 | §7 | 実装と所有境界 |
 | --- | --- |
@@ -2642,7 +2642,7 @@ ref_board::board_state::tests::hover_clears_for_modes_lifecycle_render_stop_and_
 | 4. 完了と現在性 | `Input::ClipboardRead` → Engine の Action → 本番 Driver。起動失敗・読み取り失敗・panic・store_clipboard の None も同じ FIFO。成功は既存 Weak material のみを返す。token と paste ID を照合し、失効済み結果は通知しない。最終 Place の stale ID は modal / ChangesStopped の受付より前に無通知で捨てる。request / origin / 位置 / 通知元を維持 |
 | 5. 見るだけ | SetMode は既存どおり gesture だけ取消。読み取り中の PasteState は残し、見るだけの結果は最終受付で拒否、Movable に戻っていれば継続 |
 | 6. 表示専用型 | 新設 `display_pixels.rs::DisplayPixels`。DecodeDisplay が縮小後に BGRA premultiply。元の metadata / hash と実寸法を別に返す。upload は hash・寸法・長さ・pitch・device 上限を検査して CreateBitmap するだけ。DecodedImage / CopyItem の RGBA、display の単一要求・世代・予算は変更なし |
-| 7. perf | 新設 `board_perf.rs`。低頻度は個別、高頻度は board 共通 TLS の 1 秒窓。制御窓の WM_TIMER (perf 有効時だけ SetTimer) で出力、通常終了の Session drop で端数を出す。Span は collector の借用を持たず API 後に加算。無効時は is_enabled の先で clock / extras 構築を行わない。数値による抑制なし |
+| 7. perf | 新設 `board_perf.rs`。低頻度は個別、高頻度は board 共通 TLS の 1 秒窓。記録時に終了時刻で窓を進め、制御窓の WM_TIMER (perf 有効時だけ SetTimer) は入力がない場合の flush、通常終了の Session drop は端数の flush を担当。Span は collector の借用を持たず API 後に加算。無効時は is_enabled の先で clock / extras 構築を行わない。数値による抑制なし |
 | 8. テスト | fake Platform が ReadJob を保持し任意の順で completion を送り、本番 drive / execute と既存の実 prepare / store worker へ戻す。新規の競合検査は実入力・sleep・実時間の判定を使わない。perf の時計・出力は thread-local の test scope に注入 |
 
 変更ファイル:
@@ -2672,7 +2672,12 @@ perf はカテゴリ `ref_board`。個別 kind 一覧 (すべて ms、0 ms も�
 
 高頻度の kind は `board_window` 1 つ。`stages` の各段に count / sum_ms / max_ms を記録し、`final` は通常終了時の端数を示す。
 段の名前は `surface`、`begin_draw` (DComp / D2D 両方)、`d2d_end_draw`、`dcomp_end_draw`、`commit`、`notice_paint`、`hint_measure`、`hint_paint`。
-描画や paint のたび、drive の終了のたびには出力しない。段のない空窓は記録しない。API が長く timer 配送が遅れたときは戻ってから集計・出力し、待機や追加の retry はしない。
+各 paint / drive を区切りとする出力はしない。段のない空窓は記録しない。API が長く timer 配送が遅れた場合も、記録時に終了時刻で窓を進めて分離し、待機や追加の retry はしない。
+
+計上規則: Runtime 作成時を T0 とする固定の半開区間 `[T0 + n秒, T0 + (n+1)秒)`。
+境界をまたぐ処理は count・全所要時間を終了時刻の区間へ計上し、分割しない。境界ちょうどの終了は次の区間に属する。
+記録時は旧窓を取り出して次の該当窓へ進めてから加算する。空窓を飛ばしても T0 からの 1 秒の格子はずらさない。
+timer は完了した窓を flush し、終了時は完了窓を `final=false`、残る端数を `final=true` で flush する。出力は collector の借用を解放してから行う。
 
 追加 / 移動したテストの完全名 (未実行):
 
@@ -2705,7 +2710,33 @@ ref_board::board_perf::tests::individual_kinds_emit_without_a_duration_threshold
 統括用 nextest filter: `test(/ref_board::/) | test(/clipboard_capture::/)`。
 実装担当の cargo は引数なし fmt のみ。型・関数・trait の可視性、cfg、enum の追加、旧 API / 型の参照、WM_TIMER 等の定数の import をコードで照合した。
 起動失敗 / 占有 / panic のエラー文字列は既存の PreparationFailed で表示する。`python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。
-未確認: コンパイル・テスト、遅延描画を行う他アプリからの実読み取り、実 GPU の表示 / alpha、実 perf ログの時間と負荷。独立レビュー結果は未受領。
+未確認: コンパイル・テスト、遅延描画を行う他アプリからの実読み取り、実 GPU の表示 / alpha、実 perf ログの時間と負荷。
+
+#### 独立レビュー第1回への対応 (a86ad7d96)
+
+Sol / xhigh の P2 1 件・P3 1 件をコードで確認し、両方に対応した。本対応の再レビュー結果は未受領。
+
+- P2: `board_perf.rs` の Span は終了時刻と所要時間を同じ時計標本から取り、record に渡す。
+  record / timer / 終了のすべてが同じ Window::advance を使い、借用を解放してから旧窓を出力する。
+  上記の終了側への全量計上規則をコードの module コメントにも記載した。
+  偽時計で timer を遅らせ、0.2秒 / 1.2秒の標本、境界をまたぐ処理、境界ちょうど、複数の空窓、元の 1 秒格子を検査する。
+  record の境界更新と timer flush の両方で、出力先から再入しても collector を借用できることを検査する。
+- P3: `clipboard_read.rs` に spawn_with を設け、スレッド生成の呼出しだけを差し替える。
+  本番の Builder::spawn も同じ失敗分岐を通す。テストは渡された closure を実行せず破棄して Err を返し、
+  permit の再取得、Input::ClipboardRead の失敗・通知元、本番 Driver による通知 / PasteFinished / 資源解放と次の受付を検査する。
+  既存の fake が直接 finish(Err) を呼ぶテストは共通終端の検査として維持する。
+
+追加テストの完全名 (未実行):
+
+```text
+ref_board::board_perf::tests::delayed_tick_separates_end_time_windows_and_charges_crossing_span_to_its_end
+ref_board::board_perf::tests::exact_boundary_and_skipped_empty_windows_preserve_the_original_second_grid
+ref_board::board_perf::tests::rollover_and_timer_output_release_the_collector_before_reentrant_samples
+ref_board::board_thread::driver::contracts::clipboard_spawn_failure_drops_the_body_and_uses_the_production_terminal_path
+```
+
+filter: `test(/ref_board::board_perf::/) | test(/ref_board::board_thread::driver::contracts::(clipboard_|board_perf_)/)`。
+実装担当の cargo は引数なし fmt のみ。ビルド・テスト・コミットは行わない。今回 UI 文言・Win32 定数 / import の変更なし。
 
 ## 15. 実装前のスパイク (未確認事項)
 

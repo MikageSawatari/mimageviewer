@@ -1,5 +1,11 @@
 //! Board-thread-wide fixed windows, including callbacks outside Driver::drive.
 //! A span owns no collector borrow while USER32/COM may reenter this thread.
+//! Windows are half-open one-second intervals anchored at runtime creation.
+//! Record advances them using the sample's end time, independently of timer
+//! delivery. A span crossing a boundary contributes its entire count/duration
+//! to the interval containing its end (an exact boundary belongs to the next
+//! interval). Empty intervals are skipped; the timer flushes completed windows
+//! without input, and shutdown flushes the remaining partial window.
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -82,6 +88,17 @@ struct Window {
     deadline: Duration,
     samples: BTreeMap<Kind, Sample>,
 }
+impl Window {
+    fn advance(&mut self, ended: Duration) -> Option<BTreeMap<Kind, Sample>> {
+        if ended < self.deadline {
+            return None;
+        }
+        // Keep the original one-second grid even after a long timer delay.
+        let periods = (ended - self.deadline).as_secs() + 1;
+        self.deadline += Duration::from_secs(periods);
+        Some(std::mem::take(&mut self.samples))
+    }
+}
 struct Runtime {
     now: Box<dyn Fn() -> Duration>,
     output: Box<dyn Fn(Report)>,
@@ -129,13 +146,20 @@ impl Runtime {
             }),
         }
     }
-    fn record(&self, kind: Kind, elapsed: Duration, extras: Extras) {
+    fn record(&self, kind: Kind, ended: Duration, elapsed: Duration, extras: Extras) {
         if kind.aggregated() {
-            let mut window = self.window.borrow_mut();
-            let sample = window.samples.entry(kind).or_default();
-            sample.count += 1;
-            sample.sum += elapsed;
-            sample.max = sample.max.max(elapsed);
+            let completed = {
+                let mut window = self.window.borrow_mut();
+                let completed = window.advance(ended);
+                let sample = window.samples.entry(kind).or_default();
+                sample.count += 1;
+                sample.sum += elapsed;
+                sample.max = sample.max.max(elapsed);
+                completed
+            };
+            if let Some(samples) = completed {
+                self.emit_window(samples, false);
+            }
         } else {
             let mut fields = vec![("ms", Value::from(elapsed.as_secs_f64() * 1000.0))];
             fields.extend(extras);
@@ -147,17 +171,21 @@ impl Runtime {
     }
     fn flush(&self, final_window: bool) {
         let now = (self.now)();
-        let samples = {
+        let (completed, partial) = {
             let mut window = self.window.borrow_mut();
-            if !final_window && now < window.deadline {
-                return;
-            }
-            if now >= window.deadline {
-                let elapsed = now - window.deadline;
-                window.deadline += Duration::from_secs(elapsed.as_secs() + 1);
-            }
-            std::mem::take(&mut window.samples)
+            let completed = window.advance(now);
+            let partial = final_window.then(|| std::mem::take(&mut window.samples));
+            (completed, partial)
         };
+        if let Some(samples) = completed {
+            self.emit_window(samples, false);
+        }
+        if let Some(samples) = partial {
+            self.emit_window(samples, true);
+        }
+    }
+    fn emit_window(&self, samples: BTreeMap<Kind, Sample>, final_window: bool) {
+        // Output may reenter: no window/collector borrow reaches this boundary.
         if samples.is_empty() {
             return;
         }
@@ -187,22 +215,16 @@ impl Span {
     }
     pub fn finish(mut self, extras: impl FnOnce() -> Extras) {
         if let Some(runtime) = self.runtime.take() {
-            runtime.record(
-                self.kind,
-                (runtime.now)().saturating_sub(self.start),
-                extras(),
-            );
+            let ended = (runtime.now)();
+            runtime.record(self.kind, ended, ended.saturating_sub(self.start), extras());
         }
     }
 }
 impl Drop for Span {
     fn drop(&mut self) {
         if let Some(runtime) = self.runtime.take() {
-            runtime.record(
-                self.kind,
-                (runtime.now)().saturating_sub(self.start),
-                vec![],
-            );
+            let ended = (runtime.now)();
+            runtime.record(self.kind, ended, ended.saturating_sub(self.start), vec![]);
         }
     }
 }
@@ -296,6 +318,110 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     #[test]
+    fn delayed_tick_separates_end_time_windows_and_charges_crossing_span_to_its_end() {
+        let mut session = TestSession::new();
+        let first = Span::new(Kind::BeginDraw);
+        session.clock.set(Duration::from_millis(200));
+        drop(first);
+        session.clock.set(Duration::from_millis(800));
+        let crossing = Span::new(Kind::BeginDraw);
+        session.clock.set(Duration::from_millis(1200));
+        crossing.finish(Vec::new);
+        let events = session.events();
+        assert_eq!(
+            events.len(),
+            1,
+            "record closes the old window before a delayed timer"
+        );
+        assert_eq!(events[0].0, "board_window");
+        assert_eq!(events[0].1["final"], false);
+        assert_eq!(events[0].1["stages"]["begin_draw"]["count"], 1);
+        assert_eq!(events[0].1["stages"]["begin_draw"]["sum_ms"], 200.0);
+        session.clock.set(Duration::from_millis(1500));
+        tick();
+        assert_eq!(session.events().len(), 1, "the next window is still open");
+        session.clock.set(Duration::from_secs(2));
+        tick();
+        let events = session.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].1["stages"]["begin_draw"]["count"], 1);
+        assert_eq!(events[1].1["stages"]["begin_draw"]["sum_ms"], 400.0);
+        assert_eq!(events[1].1["stages"]["begin_draw"]["max_ms"], 400.0);
+        session.finish();
+        assert_eq!(session.events().len(), 2);
+    }
+
+    #[test]
+    fn exact_boundary_and_skipped_empty_windows_preserve_the_original_second_grid() {
+        let session = TestSession::new();
+        session.clock.set(Duration::from_millis(900));
+        let boundary = Span::new(Kind::NoticePaint);
+        session.clock.set(Duration::from_secs(1));
+        drop(boundary);
+        session.clock.set(Duration::from_millis(1500));
+        tick();
+        assert!(session.events().is_empty(), "end at 1s belongs to [1s, 2s)");
+        session.clock.set(Duration::from_millis(4200));
+        let later = Span::new(Kind::HintPaint);
+        session.clock.set(Duration::from_millis(4300));
+        drop(later);
+        let events = session.events();
+        assert_eq!(events.len(), 1, "empty windows do not emit");
+        assert_eq!(events[0].1["stages"]["notice_paint"]["sum_ms"], 100.0);
+        assert!(events[0].1["stages"].get("hint_paint").is_none());
+        session.clock.set(Duration::from_millis(4900));
+        measure(Kind::HintPaint, || ());
+        session.clock.set(Duration::from_secs(5));
+        tick();
+        let events = session.events();
+        assert_eq!(events.len(), 2, "the new deadline is 5s, not 5.3s");
+        assert_eq!(events[1].1["stages"]["hint_paint"]["count"], 2);
+        assert_eq!(events[1].1["stages"]["hint_paint"]["sum_ms"], 100.0);
+        assert!(events[1].1["stages"].get("notice_paint").is_none());
+    }
+
+    #[test]
+    fn rollover_and_timer_output_release_the_collector_before_reentrant_samples() {
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        let now = clock.clone();
+        let output_clock = clock.clone();
+        let owner = Rc::new(RefCell::new(None::<std::rc::Weak<Runtime>>));
+        let reenter = owner.clone();
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let sink = reports.clone();
+        let runtime = Rc::new(Runtime::new(
+            Box::new(move || now.get()),
+            Box::new(move |report| {
+                let runtime = reenter.borrow().as_ref().unwrap().upgrade().unwrap();
+                runtime.record(Kind::Commit, output_clock.get(), Duration::ZERO, vec![]);
+                sink.borrow_mut().push(report);
+            }),
+        ));
+        *owner.borrow_mut() = Some(Rc::downgrade(&runtime));
+        clock.set(Duration::from_millis(200));
+        runtime.record(
+            Kind::BeginDraw,
+            clock.get(),
+            Duration::from_millis(100),
+            vec![],
+        );
+        clock.set(Duration::from_millis(1200));
+        runtime.record(
+            Kind::BeginDraw,
+            clock.get(),
+            Duration::from_millis(100),
+            vec![],
+        );
+        assert_eq!(reports.borrow().len(), 1);
+        clock.set(Duration::from_millis(2500));
+        runtime.flush(false);
+        let reports = reports.borrow();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[1].extras[1].1["begin_draw"]["count"], 1);
+        assert_eq!(reports[1].extras[1].1["commit"]["count"], 1);
+    }
+
+    #[test]
     fn fixed_window_combines_drives_and_external_paint_and_flushes_the_final_partial_window() {
         let clock = Rc::new(Cell::new(Duration::ZERO));
         let output = Rc::new(RefCell::new(Vec::new()));
@@ -382,7 +508,7 @@ mod tests {
             Kind::DropPaths,
             Kind::NoticeShow,
         ] {
-            runtime.record(kind, Duration::ZERO, vec![]);
+            runtime.record(kind, Duration::ZERO, Duration::ZERO, vec![]);
         }
         assert_eq!(reports.borrow().len(), 10);
         assert_eq!(reports.borrow()[0].kind, "clipboard_read");
