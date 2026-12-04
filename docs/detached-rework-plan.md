@@ -1484,6 +1484,20 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 viewport の生成・placement・linked 判定・入力資格・一時 mount の動作は変更しない。cache worker として resource 監査へ明示的に加える。
 実装・未確認のテストは [操作スクリプト計画 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) を参照。
 
+### 2026-12-03: 起動時のアイコン色と窓のピン留め情報 (§1.970)
+
+対象は `vendor/eframe/src/native_window_input.rs` 冒頭の契約文、`src/lib.rs` の listener 登録と
+新規 `src/app_icon.rs` の install/retire。契約文を native allocation に結び付く入力・シェルの property に広げ、
+backend の実装は変更しない。起動時に固定した情報を全 viewport の native allocation と同じ寿命で持たせる。
+install は key_input→app_icon、retire は逆順。key_input の失敗時も app_icon の lease をその場で retire し、
+入力の Err と既存の報告経路は維持する。property の部分的な設定失敗でも retire は全4項目を外す。
+
+症状パッチではなく、既存の窓の割り当ての所有境界へ資源を追加する構造的変更である。
+detached 専用の状態、探索、待機、再試行、追加 repaint は増やさない。窓の位置・表示・作り直しの契機は変えない。
+設計段階の双方の合意と理由は [設計 §6](app-icon-color-970-plan.md#6-detached-viewer-リワークとの関係) を参照。
+2026-12-04: 実装の独立レビュー I1 (GPT-6.1 Sol / xhigh、実装者とは別のセッション) も「症状パッチではなく構造的な変更」に同意した (property の寿命を既存の native allocation の lease に結び付け、作り直し・閉じる・終了で共通の retire を使う。detached 専用の状態・HWND の探索・待機・再試行・追加 repaint は増えていない)。関連の自動テストは通過、本体 lib 全件の失敗 3 件は無関係の既知 1 件とテストの画面外 2 件 (テストを直して再実行で通過) (記録は設計 §12)。実機確認は未実施で、子の窓の表示後に property が付く期間の採用条件 (同設計 §4.5) はサブ PC の依頼 B で確かめる。
+2026-12-04 (続き): サブ PC2 の依頼 B (観測者 = サブ PC2 の Claude と利用者) で同設計 §4.5 の採用条件 (1)〜(3) を満たしたので、子の窓を表示しない状態で作る構造への切り替えはしない。同日、利用者の決定で AppUserModelID を色ごとに分けた (property に入れる ID の値が起動時の色で変わるだけ)。実装の独立レビュー I2 (GPT-6.1 Sol / xhigh、新しいセッション) は、listener・lease・retire と窓の作成・表示・作り直しの経路が変わらず、I1 の合意の範囲に収まることに同意した (設計 §12)。
+
 ### 2026-12-02: viewer context の大きな Option 状態を Box に移す（§1.967 U4）
 
 対象は `folder_pane_open_pending`、`global_search_subfolder_restore`、`external_rescan_pending`、

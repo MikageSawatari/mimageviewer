@@ -84,6 +84,15 @@ pub fn draw_notification_duration_snapshot_fixture(
     pages::draw_notification_duration_setting(ui, &mut value);
 }
 
+#[doc(hidden)]
+pub fn draw_app_icon_color_settings_snapshot_fixture(
+    ui: &mut egui::Ui,
+    mut selected: crate::settings::AppIconColor,
+    running: crate::settings::AppIconColor,
+) {
+    pages::draw_app_icon_color_setting(ui, &mut selected, running);
+}
+
 pub fn draw_preferences_restore_position_snapshot_fixture(ui: &mut egui::Ui, enabled: bool) {
     let mut settings = Settings::default();
     settings.preferences_restore_position = enabled;
@@ -11221,6 +11230,12 @@ mod tests {
                 .state_mut()
                 .open_preferences_page(PreferencesPage::General);
             harness.run();
+            // General settings can extend below the right pane's clip rect.
+            // Scroll before sending the pointer click, including after reopening.
+            harness
+                .get_by_label("環境設定を開き直したときに前回の位置を復元する")
+                .scroll_to_me();
+            harness.run();
             harness
                 .get_by_label("環境設定を開き直したときに前回の位置を復元する")
                 .click();
@@ -11256,6 +11271,10 @@ mod tests {
             harness
                 .state_mut()
                 .open_preferences_page(PreferencesPage::General);
+            harness.run();
+            harness
+                .get_by_label("環境設定を開き直したときに前回の位置を復元する")
+                .scroll_to_me();
             harness.run();
             harness
                 .get_by_label("環境設定を開き直したときに前回の位置を復元する")
@@ -11716,6 +11735,9 @@ mod tests {
             .open_preferences_page(PreferencesPage::General);
         harness.run();
         let label = "環境設定を開き直したときに前回の位置を復元する";
+        // Keep exercising pointer input even when preceding settings grow.
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
         harness.get_by_label(label).click();
         harness.run();
         assert!(
@@ -11734,6 +11756,8 @@ mod tests {
         assert!(harness.state().settings.preferences_restore_position);
         harness.state_mut().show_preferences = true;
         harness.run();
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
         harness.get_by_label(label).click();
         harness.run();
         harness.get_by_label("  OK  ").click();
@@ -11741,6 +11765,8 @@ mod tests {
         assert!(!harness.state().settings.preferences_restore_position);
         assert_eq!(harness.state().preferences_view_position.scroll_y, 0.0);
         harness.state_mut().show_preferences = true;
+        harness.run();
+        harness.get_by_label(label).scroll_to_me();
         harness.run();
         harness.get_by_label(label).click();
         harness.run();

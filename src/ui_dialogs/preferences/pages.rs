@@ -19,7 +19,7 @@ use crate::ring_shortcut::{
     format_mouse_gesture_pattern, mouse_gesture_direction_from_delta,
 };
 use crate::settings::{
-    self, AiFeatureMode, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
+    self, AiFeatureMode, AppIconColor, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
     FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenNScrollOrder,
     FullscreenPageStartPosition, FullscreenSeekDirection, FullscreenUpDownKeyAction,
     FullscreenWheelAction, FullscreenWheelZoomStep, GridItemDisplayKind, Parallelism,
@@ -79,6 +79,153 @@ fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
     }
 }
 
+fn app_icon_sample_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("preferences_app_icon_samples");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let started = crate::perf::is_enabled().then(std::time::Instant::now);
+    // Embedded, bounded samples: decode once per egui Context and upload a single
+    // 224 x 32 atlas. Keeping the handle avoids work on subsequent UI frames.
+    let size = 32;
+    let mut atlas = image::RgbaImage::new(size * AppIconColor::ALL.len() as u32, size);
+    for (index, color) in AppIconColor::ALL.into_iter().enumerate() {
+        let sample = image::load_from_memory(color.png_bytes())
+            .expect("embedded application icon PNG")
+            .resize_exact(size, size, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        image::imageops::replace(&mut atlas, &sample, index as i64 * i64::from(size), 0);
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [atlas.width() as usize, atlas.height() as usize],
+        atlas.as_raw(),
+    );
+    let texture = ctx.load_texture(
+        "preferences_app_icon_samples",
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    if let Some(started) = started {
+        crate::perf::emit_ms("ui", "app_icon_samples", 0, started);
+    }
+    texture
+}
+
+pub(super) fn draw_app_icon_color_setting(
+    ui: &mut egui::Ui,
+    selected: &mut AppIconColor,
+    running: AppIconColor,
+) {
+    ui.label(egui::RichText::new("アプリのアイコンの色").strong());
+    let texture = app_icon_sample_texture(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        for (index, color) in AppIconColor::ALL.into_iter().enumerate() {
+            let count = AppIconColor::ALL.len() as f32;
+            let uv = egui::Rect::from_min_max(
+                egui::pos2(index as f32 / count, 0.0),
+                egui::pos2((index + 1) as f32 / count, 1.0),
+            );
+            let sample = egui::Image::new((texture.id(), egui::vec2(32.0, 32.0))).uv(uv);
+            if ui
+                .add(
+                    egui::Button::image_and_text(sample, color.display_name())
+                        .selected(*selected == color),
+                )
+                .clicked()
+            {
+                *selected = color;
+            }
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "mIV の窓・タスクバー・通知領域のアイコンの色を選びます。次回の起動から変わります。",
+        )
+        .weak(),
+    );
+    ui.label(
+        egui::RichText::new(
+            "色を変えて mIV を再起動すると、タスクバーでは前の色のピン留めとは別のボタンになります。前の色のピン留めを外し、起動中のボタンを右クリックしてピン留めし直してください。",
+        )
+        .weak(),
+    );
+    ui.label(
+        egui::RichText::new(
+            "スタートメニュー・デスクトップのショートカットと、エクスプローラーで見える mimageviewer.exe のアイコンは変わりません。",
+        )
+        .weak(),
+    );
+    if *selected != running {
+        ui.label(
+            egui::RichText::new(format!(
+                "今の窓は起動したときの色 ({}) です",
+                running.display_name()
+            ))
+            .weak(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod app_icon_color_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn app_icon_color_samples_keep_one_small_texture_per_context() {
+        let ctx = egui::Context::default();
+        let first = app_icon_sample_texture(&ctx);
+        assert_eq!(first.size(), [32 * AppIconColor::ALL.len(), 32]);
+        for _ in 0..3 {
+            assert_eq!(app_icon_sample_texture(&ctx).id(), first.id());
+        }
+    }
+
+    #[test]
+    fn app_icon_color_buttons_select_all_colors_and_keep_running_color() {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            for width in [320.0, 560.0] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(width, 700.0))
+                    .build_ui_state(
+                        move |root_ui, settings| {
+                            crate::os_theme::apply_resolved(root_ui.ctx(), theme);
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_app_icon_color_setting(
+                                    ui,
+                                    &mut settings.app_icon_color,
+                                    AppIconColor::Pink,
+                                );
+                            });
+                        },
+                        Settings::default(),
+                    );
+                harness.run();
+                for color in AppIconColor::ALL {
+                    let button = harness.get_by_label(color.display_name());
+                    assert!(harness.ctx.content_rect().contains_rect(button.rect()));
+                    button.click();
+                    harness.run();
+                    assert_eq!(harness.state().app_icon_color, color);
+                    if color != AppIconColor::Pink {
+                        let note = format!(
+                            "今の窓は起動したときの色 ({}) です",
+                            AppIconColor::Pink.display_name()
+                        );
+                        let response = harness.get_by_label(&note);
+                        assert!(harness.ctx.content_rect().contains_rect(response.rect()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if state.transfer_feedback.is_some() {
         super::transfer::render_transfer_feedback(ui, state.transfer_feedback.as_ref());
@@ -128,6 +275,14 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 "メイン画面、メニュー、ダイアログ、フルスクリーンの文字をまとめて切り替えます。",
             )
             .weak(),
+        );
+    });
+    ui.add_space(12.0);
+    anchored(ui, state, "general/app-icon-color", |ui, state| {
+        draw_app_icon_color_setting(
+            ui,
+            &mut state.settings.app_icon_color,
+            crate::app_icon::process_color(),
         );
     });
     ui.add_space(12.0);

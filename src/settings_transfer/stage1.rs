@@ -664,6 +664,16 @@ impl Stage1Value for TextContrast {
         ])
     }
 }
+impl Stage1Value for AppIconColor {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::ALL
+                .into_iter()
+                .map(|color| (color, color.display_name().into()))
+                .collect(),
+        )
+    }
+}
 impl Stage1Value for UiTheme {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -1145,9 +1155,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 183); // §1.873 adds folder_thumb_layout to exports.
+        assert_eq!(export.len(), 184); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 242); // §1.873 adds the exported layout row, without a marked anchor.
+        assert_eq!(rows.len(), 243); // §1.873 adds the exported layout row, without a marked anchor; §1.970 adds the icon color row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

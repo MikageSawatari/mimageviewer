@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "src/app_icon_palette.rs"]
+mod app_icon_palette;
 #[path = "crates/launcher/src/build_output_paths.rs"]
 mod build_output_paths;
 #[path = "config/miv-sound.rs"]
@@ -6,6 +9,17 @@ mod miv_sound_config;
 mod still_image_shaders;
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/app_icon_palette.rs");
+    println!("cargo:rerun-if-changed=tools/make_icon.py");
+    for icon in app_icon_palette::APP_ICON_PALETTE {
+        println!("cargo:rerun-if-changed={}", icon.ico_path);
+        println!(
+            "cargo:rerun-if-changed={}",
+            std::path::Path::new(icon.ico_path)
+                .with_extension("png")
+                .display()
+        );
+    }
     println!("cargo:rerun-if-changed=crates/launcher/src/build_output_paths.rs");
     println!("cargo:rerun-if-changed=config/miv-sound.rs");
     println!("cargo:rerun-if-env-changed=MIV_SOUND_CANDIDATE");
@@ -179,9 +193,14 @@ fn main() {
         // PE リソースのファイル名識別なので core 側はそれに合わせる。
         res.set("OriginalFilename", "mimageviewer-core.exe");
 
-        // アイコンファイルが存在する場合のみ埋め込む
-        if std::path::Path::new("assets/icon.ico").exists() {
-            res.set_icon("assets/icon.ico");
+        // Keep the existing pink icon first and at ID 1, so Explorer's default
+        // icon stays unchanged. Additional IDs are permanent pin references.
+        let [primary, additional @ ..] = &app_icon_palette::APP_ICON_PALETTE;
+        assert_eq!(primary.resource_id, 1);
+        res.set_icon(primary.ico_path);
+        for icon in additional {
+            assert!(icon.resource_id > primary.resource_id);
+            res.set_icon_with_id(icon.ico_path, &icon.resource_id.to_string());
         }
 
         if let Err(e) = res.compile() {

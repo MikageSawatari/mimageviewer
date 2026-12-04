@@ -1,3 +1,5 @@
+pub use crate::app_icon::AppIconColor;
+
 /// Adopted default (section 1.677, 2026-11-01).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -6361,6 +6363,10 @@ pub struct Settings {
     #[serde(default)]
     pub ui_theme: UiTheme,
 
+    /// 窓・タスクバー・通知領域のアイコンの色。次回起動から反映する。
+    #[serde(default)]
+    pub app_icon_color: AppIconColor,
+
     /// 環境設定を開き直したときに、プロセス内で覚えたページとスクロール位置を復元する。
     #[serde(default = "default_true")]
     pub preferences_restore_position: bool,
@@ -8959,6 +8965,7 @@ impl Default for Settings {
             auto_fullscreen_image_folders: false,
             margin_fit_enabled: false,
             ui_theme: UiTheme::default(),
+            app_icon_color: AppIconColor::default(),
             preferences_restore_position: true,
             agent_level: AgentLevel::default(),
             agent_show_thumbnails: false,
@@ -12175,6 +12182,34 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn app_icon_color_settings_default_missing_unknown_and_roundtrip() {
+        use super::{AppIconColor, Settings};
+        use serde_json::json;
+
+        assert_eq!(Settings::default().app_icon_color, AppIconColor::Pink);
+        let missing: Settings = serde_json::from_value(json!({"show_hidden_files": true})).unwrap();
+        assert_eq!(missing.app_icon_color, AppIconColor::Pink);
+        assert!(missing.show_hidden_files);
+        let unknown: Settings = serde_json::from_value(json!({
+            "app_icon_color": "future_color",
+            "show_hidden_files": true
+        }))
+        .unwrap();
+        assert_eq!(unknown.app_icon_color, AppIconColor::Pink);
+        assert!(unknown.show_hidden_files);
+        for color in AppIconColor::ALL {
+            let original = Settings {
+                app_icon_color: color,
+                ..Settings::default()
+            };
+            let raw = serde_json::to_value(&original).unwrap();
+            assert_eq!(raw["app_icon_color"], color.key());
+            let loaded: Settings = serde_json::from_value(raw).unwrap();
+            assert_eq!(loaded.app_icon_color, color);
+        }
+    }
+
     #[test]
     fn category_filter_settings_defaults_json_sqlite_and_runtime_copy() {
         for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
