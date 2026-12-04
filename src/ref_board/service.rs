@@ -353,11 +353,11 @@ impl RefBoardService {
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
-                        log::error!("[RefBoard] board stopped: {error}");
+                        crate::logger::log(format!("[RefBoard] board stopped: {error}"));
                         service.unavailable();
                     }
                     Err(_) => {
-                        log::error!("[RefBoard] board thread panicked");
+                        crate::logger::log("[RefBoard] board thread panicked");
                         service.unavailable();
                     }
                 }
@@ -366,7 +366,7 @@ impl RefBoardService {
         match spawn {
             Ok(thread) => admission.board = Some(thread),
             Err(error) => {
-                log::error!("[RefBoard] cannot start board: {error}");
+                crate::logger::log(format!("[RefBoard] cannot start board: {error}"));
                 admission.lifecycle = Lifecycle::Unavailable;
                 self.mark_unavailable();
             }
@@ -1045,7 +1045,7 @@ impl RefBoardProcessOwner {
                 }
             }
             Err(error) => {
-                log::error!("[RefBoard] cannot start store: {error}");
+                crate::logger::log(format!("[RefBoard] cannot start store: {error}"));
                 let service = RefBoardService::inert();
                 service.set_notification_duration(notification_duration);
                 service.unavailable();

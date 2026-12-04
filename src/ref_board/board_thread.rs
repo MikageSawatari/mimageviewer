@@ -526,7 +526,7 @@ impl Engine {
                 {
                     self.event_from(source, Event::PasteFinished(placement.request.id));
                 }
-                log::error!("[RefBoard] {kind:?}: {error}");
+                crate::logger::log(format!("[RefBoard] {kind:?}: {error}"));
                 if matches!(kind, StoreReply::Copied)
                     && !matches!(error, WorkerError::Unavailable | WorkerError::Stopped)
                 {

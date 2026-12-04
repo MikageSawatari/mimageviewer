@@ -64,7 +64,10 @@ impl MouseHook {
                     if unsafe { SetTimer(Some(self.hwnd.get()), HOOK_TIMER, HOOK_POLL_MS, None) }
                         == 0
                     {
-                        log::error!("[RefBoard] {}", win32_error("SetTimer notice hook"));
+                        crate::logger::log(format!(
+                            "[RefBoard] {}",
+                            win32_error("SetTimer notice hook")
+                        ));
                         // Without the bounded reconciliation lifetime, do not
                         // leave an input hook running. No retry/fallback hook.
                         self.stop();
@@ -73,10 +76,10 @@ impl MouseHook {
                 }
             }
             Err(error) => {
-                log::error!(
+                crate::logger::log(format!(
                     "[RefBoard] {}",
                     api_error("SetWindowsHookExW notice", error)
-                );
+                ));
                 self.stop();
             }
         }
@@ -110,17 +113,19 @@ impl MouseHook {
         let decision = notice_input::transition(self.presses.get(), Input::Reconcile { down });
         self.presses.set(decision.presses);
         if decision.uninstall && self.remove_if_idle() {
-            log::info!("[RefBoard] notice mouse hook removed after button-state reconciliation");
+            crate::logger::log(
+                "[RefBoard] notice mouse hook removed after button-state reconciliation",
+            );
         }
     }
     fn report_callback_error(&self) {
         // Logging is only on the normal message/teardown path, never in WH_MOUSE_LL.
         match self.callback_error.take() {
-            Some(HookError::Post(code)) => log::error!(
+            Some(HookError::Post(code)) => crate::logger::log(format!(
                 "[RefBoard] PostMessageW notice release: HRESULT=0x{:08x}",
                 code as u32
-            ),
-            Some(HookError::Panic) => log::error!("[RefBoard] notice mouse hook panicked"),
+            )),
+            Some(HookError::Panic) => crate::logger::log("[RefBoard] notice mouse hook panicked"),
             None => {}
         }
     }
@@ -141,10 +146,10 @@ impl MouseHook {
             match (self.unhook)(handle) {
                 Ok(()) => true,
                 Err(error) => {
-                    log::error!(
+                    crate::logger::log(format!(
                         "[RefBoard] {}",
                         api_error("UnhookWindowsHookEx notice", error)
-                    );
+                    ));
                     false
                 }
             }
@@ -468,10 +473,10 @@ impl NoticeWindow {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             ) {
-                log::error!(
+                crate::logger::log(format!(
                     "[RefBoard] {}",
                     api_error("SetWindowPos notice keep_on_top", error)
-                );
+                ));
             }
         }
     }
@@ -488,7 +493,10 @@ impl Drop for NoticeWindow {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
         if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
-            log::error!("[RefBoard] {}", api_error("DestroyWindow notice", error));
+            crate::logger::log(format!(
+                "[RefBoard] {}",
+                api_error("DestroyWindow notice", error)
+            ));
         }
     }
 }
@@ -505,7 +513,7 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
         if dc.0.is_null() {
-            log::error!("[RefBoard] {}", win32_error("BeginPaint notice"));
+            crate::logger::log(format!("[RefBoard] {}", win32_error("BeginPaint notice")));
             return;
         }
         let mut client = RECT::default();
@@ -552,7 +560,7 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
         })();
         let _ = EndPaint(hwnd, &ps);
         if let Err(error) = result {
-            log::error!("[RefBoard] {error}");
+            crate::logger::log(format!("[RefBoard] {error}"));
         }
     }
 }
@@ -817,7 +825,7 @@ unsafe extern "system" fn window_proc(
     match outcome {
         Ok(result) => result,
         Err(_) => {
-            log::error!("[RefBoard] notice window callback panicked");
+            crate::logger::log("[RefBoard] notice window callback panicked");
             // Drop the raw-state access before invoking the driver's terminal route;
             // it may synchronously destroy this HWND and its state.
             let callback = unsafe {

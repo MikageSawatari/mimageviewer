@@ -62,15 +62,17 @@ impl Registrations {
                         self.attempted.push(id);
                         let result = registrar.register(id, modifiers, vk);
                         if let Err(error) = result {
-                            log::error!(
+                            crate::logger::log(format!(
                                 "[RefBoard] RegisterHotKey {action:?} {key}: GetLastError={error}"
-                            );
+                            ));
                             notices.push(RefBoardNotification::HotkeyFailed { action, key });
                         }
                         Some(result.is_ok())
                     }
                     Err(error) => {
-                        log::error!("[RefBoard] invalid hotkey {action:?}: {error:?}");
+                        crate::logger::log(format!(
+                            "[RefBoard] invalid hotkey {action:?}: {error:?}"
+                        ));
                         notices.push(RefBoardNotification::HotkeyFailed { action, key });
                         Some(false)
                     }
@@ -267,7 +269,7 @@ pub(super) fn run_hotkey_menu(
                 dispatch(Event::Command(command));
             }
         }
-        Err(error) => log::error!("[RefBoard] menu: {error}"),
+        Err(error) => crate::logger::log(format!("[RefBoard] menu: {error}")),
     }
     dispatch(Event::MenuClosed(MenuOwner::Hotkey));
 }

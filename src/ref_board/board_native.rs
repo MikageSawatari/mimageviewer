@@ -74,7 +74,7 @@ impl MenuMessageFilter {
 impl Drop for MenuMessageFilter {
     fn drop(&mut self) {
         if let Err(error) = unsafe { UnhookWindowsHookEx(self.0) } {
-            log::error!("[RefBoard] UnhookWindowsHookEx: {error:?}");
+            crate::logger::log(format!("[RefBoard] UnhookWindowsHookEx: {error:?}"));
         }
     }
 }

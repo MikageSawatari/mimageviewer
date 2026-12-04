@@ -62,7 +62,7 @@ impl Drop for ItemWindow {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
         if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
-            log::error!("[RefBoard] DestroyWindow: {error:?}");
+            crate::logger::log(format!("[RefBoard] DestroyWindow: {error:?}"));
         }
     }
 }
@@ -232,7 +232,9 @@ impl NativeItemHost {
             WindowOp::Focus(item) => {
                 if let Some(native) = self.windows.get(&item) {
                     if !unsafe { SetForegroundWindow(native.window.hwnd) }.as_bool() {
-                        log::warn!("[RefBoard] SetForegroundWindow item {item:?} failed");
+                        crate::logger::log(format!(
+                            "[RefBoard] SetForegroundWindow item {item:?} failed"
+                        ));
                     }
                 }
             }
@@ -508,7 +510,7 @@ unsafe extern "system" fn item_proc(
             let point = match point {
                 Ok(point) => point,
                 Err(error) => {
-                    log::error!("[RefBoard] ClientToScreen: {error:?}");
+                    crate::logger::log(format!("[RefBoard] ClientToScreen: {error:?}"));
                     if let Some(driver) = driver {
                         driver.report_placement_failure(
                             crate::ref_board::notices::NoticeSource::Item(data.item),
@@ -627,7 +629,7 @@ unsafe extern "system" fn item_proc(
                             },
                         ),
                         Err(error) => {
-                            log::error!("[RefBoard] GetCursorPos: {error:?}");
+                            crate::logger::log(format!("[RefBoard] GetCursorPos: {error:?}"));
                             CursorKind::Arrow
                         }
                     }
@@ -647,13 +649,13 @@ unsafe extern "system" fn item_proc(
                     Ok(cursor) => {
                         SetCursor(Some(cursor));
                     }
-                    Err(error) => log::error!("[RefBoard] LoadCursorW: {error:?}"),
+                    Err(error) => crate::logger::log(format!("[RefBoard] LoadCursorW: {error:?}")),
                 }
                 LRESULT(1)
             }
             WM_PAINT => {
                 if !ValidateRect(Some(hwnd), None).as_bool() {
-                    log::error!("[RefBoard] ValidateRect: {:?}", GetLastError());
+                    crate::logger::log(format!("[RefBoard] ValidateRect: {:?}", GetLastError()));
                 }
                 LRESULT(0)
             }

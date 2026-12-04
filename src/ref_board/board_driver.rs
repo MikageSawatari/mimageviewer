@@ -221,7 +221,7 @@ impl Driver {
     }
 
     pub fn report_placement_failure(&self, source: NoticeSource, error: &str) {
-        log::error!("[RefBoard] window monitor: {error}");
+        crate::logger::log(format!("[RefBoard] window monitor: {error}"));
         self.service
             .notify_from(RefBoardNotification::PlacementFailed, source);
     }
@@ -300,10 +300,10 @@ impl Driver {
                         &plan.text,
                     ),
                 ) {
-                    log::error!("[RefBoard] notice: {error}");
+                    crate::logger::log(format!("[RefBoard] notice: {error}"));
                 }
             }
-            Err(error) => log::error!("[RefBoard] notice position: {error}"),
+            Err(error) => crate::logger::log(format!("[RefBoard] notice position: {error}")),
         }
     }
 
@@ -454,11 +454,10 @@ impl Driver {
         let guard = Executing(&self.executing);
         self.execute_inner(action, source);
         if let Some(failure) = self.host.borrow_mut().take_failure() {
-            log::error!(
+            crate::logger::log(format!(
                 "[RefBoard] {}: HRESULT/Win32=0x{:08X}",
-                failure.operation,
-                failure.code as u32
-            );
+                failure.operation, failure.code as u32
+            ));
             self.effect_results
                 .borrow_mut()
                 .push_back(Event::RenderingFailed(failure.kind));
@@ -521,7 +520,10 @@ impl Driver {
                 let image = match result {
                     Ok(Response::DisplayImage(image)) => image,
                     other => {
-                        log::error!("[RefBoard] display image {}: {other:?}", key.hash);
+                        crate::logger::log(format!(
+                            "[RefBoard] display image {}: {other:?}",
+                            key.hash
+                        ));
                         None
                     }
                 };
@@ -632,7 +634,7 @@ impl Driver {
                             },
                         )),
                         Err(error) => {
-                            log::error!("[RefBoard] collect placement: {error}");
+                            crate::logger::log(format!("[RefBoard] collect placement: {error}"));
                             self.service
                                 .notify_from(RefBoardNotification::PlacementFailed, source);
                         }
@@ -652,7 +654,9 @@ impl Driver {
                     .and_then(BoardState::paste_request)
                     != Some(request)
                 {
-                    log::debug!("[RefBoard] stale clipboard read skipped: {request:?}");
+                    crate::logger::log(format!(
+                        "[RefBoard] stale clipboard read skipped: {request:?}"
+                    ));
                     return;
                 }
                 let service = self.service.clone();
@@ -689,7 +693,7 @@ impl Driver {
                         }
                     }
                     Err(error) => {
-                        log::error!("[RefBoard] read clipboard: {error}");
+                        crate::logger::log(format!("[RefBoard] read clipboard: {error}"));
                         self.service
                             .notify_from(RefBoardNotification::PreparationFailed(error), source);
                         self.effect_results
@@ -720,7 +724,7 @@ impl Driver {
                         },
                     )),
                     Err(error) => {
-                        log::error!("[RefBoard] clipboard position: {error}");
+                        crate::logger::log(format!("[RefBoard] clipboard position: {error}"));
                         self.service
                             .notify_from(RefBoardNotification::PlacementFailed, source);
                     }
@@ -738,7 +742,7 @@ impl Driver {
                         .borrow_mut()
                         .push_back(Event::Command(command)),
                     Err(error) => {
-                        log::error!("[RefBoard] collect windows: {error}");
+                        crate::logger::log(format!("[RefBoard] collect windows: {error}"));
                         self.service
                             .notify_from(RefBoardNotification::PlacementFailed, source);
                     }
@@ -872,7 +876,9 @@ impl Driver {
         for window in windows {
             match screens.monitor_for(window.window) {
                 Ok(monitor) => monitors.push((window.item, monitor)),
-                Err(error) => log::error!("[RefBoard] current item monitor: {error}"),
+                Err(error) => {
+                    crate::logger::log(format!("[RefBoard] current item monitor: {error}"))
+                }
             }
         }
         self.effect_results
@@ -888,7 +894,7 @@ impl Driver {
                     .borrow_mut()
                     .refresh_windows(&windows, &monitors, notify, &self.service)
             }
-            Err(error) => log::error!("[RefBoard] survey windows: {error}"),
+            Err(error) => crate::logger::log(format!("[RefBoard] survey windows: {error}")),
         }
     }
 
@@ -924,7 +930,7 @@ impl Driver {
                     ));
                 }
             }
-            Err(error) => log::error!("[RefBoard] menu: {error}"),
+            Err(error) => crate::logger::log(format!("[RefBoard] menu: {error}")),
         }
         self.accept(Input::Event(Event::MenuClosed(owner)));
     }

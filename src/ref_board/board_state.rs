@@ -986,7 +986,7 @@ impl BoardState {
                 )
             )
         {
-            log::debug!("[RefBoard] paste ignored: another paste is in flight");
+            crate::logger::log("[RefBoard] paste ignored: another paste is in flight");
             return;
         }
         if let Event::Added { placement, .. } = &event

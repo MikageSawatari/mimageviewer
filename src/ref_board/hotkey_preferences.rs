@@ -35,10 +35,10 @@ impl<'de> Deserialize<'de> for StoredHotkey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Self(serde_json::Value::deserialize(deserializer)?);
         if let Err(error) = value.parse() {
-            log::warn!(
-                "Invalid ref-board hotkey {:?}: {error:?}; using none, retaining stored value",
+            crate::logger::log(format!(
+                "[RefBoard] Invalid hotkey {:?}: {error:?}; using none, retaining stored value",
                 value.0
-            );
+            ));
         }
         Ok(value)
     }

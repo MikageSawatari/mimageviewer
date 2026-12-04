@@ -2252,6 +2252,7 @@ WH_MOUSE_LL の実登録・解除・OS 時間切れの挙動。実 hook / SendIn
 
 独立レビュー 2 回目の P2 (2 件目): hook は通知の窓が押す操作を処理した時点で入る。board スレッドが別の処理中で押す操作の処理が遅れ、その間に利用者が通知の外へ動かして離すと、
 離す操作は hook が入る前に下の窓へ届き得る。レビュー担当の案「通知が出ている間ずっと hook を入れ、押す操作を配送の前に見る」は取らない。
+hook が入った後に別のボタンを押した場合も、そのボタンの DOWN を通知窓が処理して所有集合へ加えるまでは同じ制限がある。
 その案では、通知が出ている数秒の間、デスクトップ全体のマウス入力が毎回 board スレッドを通り、board が詰まるとマウス全体が遅れるため (それでも board が詰まれば Windows の時間切れで漏れる)。
 この制限がまれで済む前提は **board スレッドは長い処理をしない** こと。止まるならそちらを直す対象とし、hook を広げない。
 
@@ -2261,10 +2262,21 @@ board スレッドの同期処理 (2026-12-04、設計担当のコード確認�
 | --- | --- | --- |
 | 1. Ctrl+V の貼り付けでクリップボードを読む (OpenClipboard・GetClipboardData。コピー元の遅れた描画を待つことがある) | `board_native.rs` の `read_clipboard` → `clipboard_capture::read_image_once` | **修正 4 で worker へ出す** |
 | 2. 表示用の画素の premultiply (全画素) と D2D の CreateBitmap | `item_render.rs` の `upload` | **修正 4 で premultiply を store worker へ出す**。転送 (CreateBitmap) は D2D の device context を持つ board スレッドに残る |
-| 3. ドロップの IDataObject::GetData | `item_drop.rs` | 残す。OLE の取り決めでドロップ先のスレッドで呼ぶ。ドロップの最中で、通知のクリックとは重ならない |
+| 3. ドロップの IDataObject::GetData | `item_drop.rs` | 残す (OLE の取り決め)。修正 4 で perf::event を置いて時間を見えるようにする |
 | 4. 描画 (D2D の EndDraw・DirectComposition の Commit) | `item_render.rs` | 残す。窓の描画は窓を持つスレッドで行う。通常は短い。修正 4 で 1・2 とともに perf::event を置いて時間を見えるようにする |
+| 5. Device::new (D3D / D2D / DComp / DWrite の初期化) | `item_host.rs` → `item_render.rs::Device::new` | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
+| 6. サーフェスの作成・作り直し | `item_render.rs::new_surface`・描画時の resize | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
+| 7. DComp / D2D の BeginDraw | `item_render.rs` の描画 | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
+| 8. CreateWindows 等で複数窓を続けて作成・描画する束の合計 (各呼出しが短くても総時間を見る) | `item_window.rs` → `item_host.rs::run` | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
+| 9. ドロップの QueryGetData・ReleaseStgMedium・パス一覧の取り出し | `item_drop.rs` | 残す (OLE の取り決め)。修正 4 で perf::event を置いて時間を見えるようにする |
+| 10. 通知のフォント作成・DrawText による計測と描画 | `notice_native.rs::show`・`paint` | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
 
-store・準備・デコードは worker で、board スレッドでファイル I/O・DB・他スレッドの応答待ちはしない (待つのは受信の待機だけ)。
+store・準備・デコードは worker で、board スレッドでファイル I/O・DB 処理を行わず、worker の完了を待たない (外部の COM 呼び出しは表のとおり)。
+
+**ログ経路の統一 (2026-12-04)**: ref_board の log:: マクロ 42 か所 (debug を含む) を、`[RefBoard]` で始まる `crate::logger::log` に統一した。
+ProductDiagnostics は依存ライブラリ向けのままで filter を変更しない。hook 内は従来どおり判定・post だけで、ログは通常の窓処理で非同期の製品 sink へ送る。
+`ref_board::logging_tests::production_board_diagnostics_use_product_logger_instead_of_log_macros` はソースを読み、テスト専用ファイル・cfg(test) の項目を除いてマクロの再導入を検査する。
+既存の log:: 出力を直接検査する ref_board テストは見つかっていない。追加テストは未実行で、実装担当の cargo 実行は fmt のみ。
 
 ## 15. 実装前のスパイク (未確認事項)
 

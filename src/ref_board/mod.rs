@@ -34,3 +34,6 @@ pub(crate) mod window_order;
 
 /// Shared admission and display budget; each source image is counted once.
 pub(crate) const DISPLAY_BUDGET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[cfg(test)]
+mod logging_tests;
