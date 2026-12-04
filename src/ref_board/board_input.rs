@@ -447,6 +447,9 @@ impl BoardState {
             // gesture. Later editor presses share activation/Raise admission too.
             self.command(Command::Raise(item), effects);
             self.command(Command::BeginCrop(edit), effects);
+            // The menu may have restored another item (right down/up can land
+            // on different HWNDs). Focus the accepted editor explicitly.
+            effects.push(Effect::FocusItem(item));
         }
     }
     pub(super) fn key(

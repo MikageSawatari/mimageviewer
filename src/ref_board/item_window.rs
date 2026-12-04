@@ -34,6 +34,7 @@ pub(crate) enum WindowOp {
         style: WindowStyle,
     },
     Show(ItemId),
+    Focus(ItemId),
     Destroy(ItemId),
     Position {
         item: ItemId,
@@ -276,6 +277,13 @@ impl WindowModel {
             }
             Effect::ReapplyTopmost => self.reassert(),
             Effect::ApplyZOrder(item) => self.front(*item).into_iter().collect(),
+            Effect::FocusItem(item) => {
+                if self.items.contains_key(item) {
+                    vec![WindowOp::Focus(*item)]
+                } else {
+                    vec![]
+                }
+            }
             Effect::SetWindow { item, window } => {
                 if let Some(current) = self.items.get_mut(item) {
                     current.shown.window = *window;
@@ -339,6 +347,33 @@ mod tests {
         host.loaded(&[row(1), row(2)]);
         host.order(&[ItemId(1), ItemId(2)]);
         host
+    }
+    #[test]
+    fn crop_focus_effect_maps_to_existing_window_without_changing_presentation() {
+        let mut host = host();
+        let item = ItemId(2);
+        assert!(host.effect(&Effect::FocusItem(item)).is_empty());
+        host.effect(&Effect::CreateWindows {
+            workspace: WorkspaceId(1),
+            items: vec![ItemId(1), item],
+            mode: OperationMode::Movable,
+            topmost: false,
+        });
+        host.effect(&Effect::BeginCropPreview {
+            item,
+            crop: NormRect::default(),
+        });
+        let windows = host.current_windows();
+        let shown = host.item(item).unwrap().shown.clone();
+        assert_eq!(
+            host.effect(&Effect::FocusItem(item)),
+            vec![WindowOp::Focus(item)]
+        );
+        assert_eq!(host.current_windows(), windows);
+        assert_eq!(host.item(item).unwrap().shown, shown);
+        assert_eq!(host.item(item).unwrap().preview, Some(NormRect::default()));
+        host.effect(&Effect::CloseItem(item));
+        assert!(host.effect(&Effect::FocusItem(item)).is_empty());
     }
     #[test]
     fn normal_create_positions_top_to_bottom_before_showing_each_item() {

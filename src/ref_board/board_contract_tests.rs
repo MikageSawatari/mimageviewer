@@ -781,6 +781,159 @@ fn right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise()
 }
 
 #[test]
+fn crop_entry_focuses_target_from_cross_item_right_menu_and_key() {
+    use crate::ref_board::item_input::{InputState, Message, RIGHT_DOWN, RIGHT_UP};
+    for via_menu in [true, false] {
+        let fixture = Fixture::new();
+        fixture.command(Command::Duplicate(fixture.item));
+        fixture.settle();
+        let target = fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .iter()
+            .find(|shown| shown.id != fixture.item)
+            .unwrap()
+            .id;
+        let before = fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst);
+        fixture.trace.effects.borrow_mut().clear();
+        if via_menu {
+            let mut input = InputState::default();
+            for command in input
+                .commands(
+                    fixture.item,
+                    Message {
+                        id: RIGHT_DOWN,
+                        wparam: 0,
+                        point: Point { x: 140.0, y: 120.0 },
+                        modifiers: Modifiers::default(),
+                    },
+                )
+                .unwrap()
+            {
+                fixture.command(command);
+            }
+            assert_eq!(fixture.gesture(), Gesture::Idle);
+            assert!(
+                !fixture.trace.effects.borrow().iter().any(|effect| matches!(
+                    effect,
+                    Effect::AcquireCapture { .. } | Effect::FocusItem(_)
+                ))
+            );
+            let trace = fixture.trace.clone();
+            *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+                assert_eq!(menu_command(entries, 1), Some(Command::StartCrop(target)));
+                assert!(
+                    matches!(driver.engine.borrow().state.as_ref().unwrap().modal(),
+                    ModalState::Open { owner: MenuOwner::Item { item, .. }, .. } if *item == target)
+                );
+                assert!(
+                    !trace
+                        .effects
+                        .borrow()
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::FocusItem(_))),
+                    "focus must wait for menu return and selection adoption"
+                );
+                1
+            }));
+            // Right down activates A but does not capture. The release can be
+            // delivered to B, whose menu must explicitly focus B at crop entry.
+            for command in input
+                .commands(
+                    target,
+                    Message {
+                        id: RIGHT_UP,
+                        wparam: 0,
+                        point: Point { x: 170.0, y: 145.0 },
+                        modifiers: Modifiers::default(),
+                    },
+                )
+                .unwrap()
+            {
+                fixture.command(command);
+            }
+            assert!(
+                matches!(fixture.trace.menu_owners.borrow().last(), Some(MenuOwner::Item { item, .. }) if *item == target)
+            );
+        } else {
+            fixture.command(Command::Key {
+                item: target,
+                key: ItemKey::C,
+                modifiers: Modifiers::default(),
+            });
+        }
+        fixture.settle();
+        assert_eq!(
+            fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst)
+                - before,
+            if via_menu { 2 } else { 1 }
+        );
+        assert!(
+            matches!(fixture.gesture(), Gesture::Cropping { edit, drag: None } if edit.item == target)
+        );
+        assert!(matches!(
+            fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .modal(),
+            ModalState::None
+        ));
+        assert_eq!(
+            fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .z_order()
+                .last(),
+            Some(&target)
+        );
+        let effects = fixture.trace.effects.borrow();
+        let crop_start: Vec<_> = effects
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    Effect::BeginCropPreview { .. }
+                        | Effect::SetWindow { .. }
+                        | Effect::FocusItem(_)
+                )
+            })
+            .cloned()
+            .collect();
+        assert!(
+            matches!(crop_start.as_slice(), [Effect::BeginCropPreview { item: preview, .. },
+            Effect::SetWindow { item: window, .. }, Effect::FocusItem(focus)]
+            if *preview == target && *window == target && *focus == target)
+        );
+        drop(effects);
+        fixture.command(Command::Key {
+            item: target,
+            key: ItemKey::Escape,
+            modifiers: Modifiers::default(),
+        });
+        assert_eq!(fixture.gesture(), Gesture::Idle);
+    }
+}
+
+#[test]
 fn translated_other_item_right_click_during_crop_preserves_editor_and_keeps_menu_closed() {
     use crate::ref_board::item_input::{InputState, Message, RIGHT_DOWN, RIGHT_UP};
     for drag in [false, true] {

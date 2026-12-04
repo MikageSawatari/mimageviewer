@@ -526,6 +526,8 @@ pub(crate) enum Effect {
         item: ItemId,
     },
     ApplyZOrder(ItemId),
+    /// Crop entry explicitly transfers keyboard focus to its editing window.
+    FocusItem(ItemId),
     CopyImage {
         image_hash: ImageHash,
         view: ItemView,

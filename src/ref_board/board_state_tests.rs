@@ -183,6 +183,15 @@ fn press_activation_table_matches_raise_admission_including_crop_editor() {
             started
                 .effects
                 .iter()
+                .filter(|effect| matches!(effect, Effect::FocusItem(id) if *id == item))
+                .count(),
+            usize::from(starts_crop),
+            "only accepted crop entry transfers focus"
+        );
+        assert_eq!(
+            started
+                .effects
+                .iter()
                 .filter(|effect| matches!(effect, Effect::BeginCropPreview { .. }))
                 .count(),
             usize::from(starts_crop),
@@ -301,7 +310,8 @@ fn start_crop_raises_while_idle_before_preview_from_key_and_menu() {
         };
         assert!(
             matches!(started.effects.as_slice(), [Effect::RaiseItem { origin, item: ITEM },
-            Effect::BeginCropPreview { item: ITEM, .. }, Effect::SetWindow { item: ITEM, .. }] if *origin == before)
+            Effect::BeginCropPreview { item: ITEM, .. }, Effect::SetWindow { item: ITEM, .. },
+            Effect::FocusItem(ITEM)] if *origin == before)
         );
         assert!(
             matches!(started.state.gesture(), Gesture::Cropping { edit, .. } if edit.item == ITEM)

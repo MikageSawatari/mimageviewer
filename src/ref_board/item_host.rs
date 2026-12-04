@@ -229,6 +229,13 @@ impl NativeItemHost {
                     }?;
                 }
             }
+            WindowOp::Focus(item) => {
+                if let Some(native) = self.windows.get(&item) {
+                    if !unsafe { SetForegroundWindow(native.window.hwnd) }.as_bool() {
+                        log::warn!("[RefBoard] SetForegroundWindow item {item:?} failed");
+                    }
+                }
+            }
             WindowOp::NormalBand(item) => {
                 if let Some(item) = self.windows.get(&item) {
                     unsafe {

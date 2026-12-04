@@ -175,6 +175,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   すでに最上段なら store は同じ z を返す。他の付箋・X ボタンは不可。
   Driver の同期問い合わせが借用不可/効果実行中の場合も MA_NOACTIVATE とする。ペン・タッチ等の押し以外のメッセージは既定処理を維持する。
   右のメニューは release 時に開き、別のメニュー用 HWND が foreground / TrackPopupMenu を所有する。通常の選択終了で復帰条件を満たすと、右押しで有効化した付箋へ戻る。
+  切り抜き開始を選んだ場合は、復帰先に依存せず開始効果で編集対象を明示的に有効化する (§7)。
 
 #### 起動・起床・終了の契約
 
@@ -330,6 +331,9 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   正規化座標 (回転・反転の前の元画像基準) で持つ。「切り抜きを戻す」でいつでも全体に戻せる。
 - 切り抜きの操作 (動かせる状態だけ):
   1. 右クリックメニューの「切り抜く」または <kbd>C</kbd> で、その付箋が切り抜きの編集に入る (`Gesture::Cropping`)。
+     **編集対象の付箋がキーボードフォーカスを持つ**ことを開始時に直接満たすため、reducer は Raise → BeginCrop の後に FocusItem を出す。
+     native は対象 HWND を SetForegroundWindow で有効化する。メニュー終了時の前面窓への復帰より後に実行し、失敗はログのみ (再試行・遅延なし)。
+     右 down と up が異なる付箋に届く場合もあるため、押しやメニューの入口で対象が有効化済みと仮定しない。
      窓は一時的に元画像の全体を同じ倍率で表示し、今の範囲を枠で示す (全体が作業領域からはみ出すなら、作業領域に収まるまで一時的に縮める)。
      この一時的な表示の位置・大きさは保存しない (§11 の「保存する配置」と「今の窓の矩形」の区別)。
   2. 枠の中のドラッグで移動、辺・角のドラッグで大きさを変える。枠の外のドラッグで新しい範囲を作る。
@@ -1945,6 +1949,39 @@ cargo nextest run -p mimageviewer --lib -E 'test(/crop_/) | test(/press_activati
 
 関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。
 実機の有効化・foreground 復帰・Enter/Esc 配送、非同期追加後や capture 中の native Z 順は未確認。
+
+#### 修正 1 第4回: 切り抜き開始時に編集対象へフォーカスを渡す
+
+指示書末尾の第4回と HEAD c50bb3bf9 のコードを確認した。前提との食い違いはなかった。
+右 down=A / up=B では右押しの capture がなく、ItemMenu(B) の終了で A へ戻り得る。
+入口ごとの有効化制限では閉じなかったため、§7 に編集対象のキーボードフォーカスの不変条件を明記し、開始効果で直接実現する。
+第3回の別付箋 ItemMenu 拒否は維持し、同回の「明示の有効化は追加しない」は今回の決定で変更する。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/board_state.rs` / `board_input.rs` | Effect::FocusItem(ItemId) を追加。受理した start_crop の Raise → BeginCrop の後に一件発行する。拒否経路は発行しない |
+| `src/ref_board/item_window.rs` | WindowModel::effect が存在する窓の FocusItem を WindowOp::Focus(ItemId) へ変換。未作成/破棄済みは op なし |
+| `src/ref_board/item_host.rs` | WindowOp::Focus を対象 HWND の SetForegroundWindow で実行。偽は warn ログだけ、描画障害扱いや再試行はしない |
+| `src/ref_board/board_state_tests.rs` / `board_contract_tests.rs` | C/メニューの受理・拒否と効果順、別付箋への右 release の回帰検査 |
+
+実行順は source で確認した。NativeMenu::show は TrackPopupMenu 後、previous への復帰とメニュー窓の hide を終えてから return する。
+Driver::open_menu はその return 後に選択を Command として渡し、MenuClosed で遅延された StartCrop を採用する。
+FocusItem は既存の Action::Effect / ItemWindowHost::execute 経路を使い、previous への復帰より後に実行される。逆順の開始経路は見つからなかった。
+
+追加・更新テスト (未実行):
+
+- `ref_board::board_thread::driver::contracts::crop_entry_focuses_target_from_cross_item_right_menu_and_key`:
+  入力変換から右 down=A / up=B を通し、B のメニュー選択後に本番 driver/store で Raise、BeginCropPreview → SetWindow → FocusItem(B) を確認。
+  メニュー中は FocusItem なし、C からも同じ効果、B の Cropping と確定 Z の最上段、および B 宛て Esc による取消を検査する。
+- `ref_board::item_window::tests::crop_focus_effect_maps_to_existing_window_without_changing_presentation`:
+  作成済み窓だけ Focus op へ変換し、preview・view・窓矩形を変えず、破棄後は op が出ないことを検査する。
+- 既存 `press_activation_table_matches_raise_admission_including_crop_editor` は start_crop の受理時だけ FocusItem が一件出ることも検査。
+  `start_crop_raises_while_idle_before_preview_from_key_and_menu` は FocusItem を含む開始効果の順序へ期待値を更新した。
+
+テストが使う Command / Effect / WindowOp / 既存 helper・メソッドは定義と照合した。新しい名前は本変更で定義した FocusItem / Focus だけで、SetCrop は追加していない。
+確認用 nextest filter: `test(/crop_entry_focuses/) | test(/crop_focus_effect/) | test(/press_activation/) | test(/start_crop_raises/)`。
+関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` と `git diff --check` は成功。ビルド・テスト・製品起動・コミットは行っていない。
+実機で未確認: SetForegroundWindow の成立、右 down/up が別付箋の場合のメニュー終了後の有効化・Enter/Esc 配送、混在 DPI / topmost の Z 順。
 
 ## 15. 実装前のスパイク (未確認事項)
 
