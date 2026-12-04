@@ -1983,6 +1983,9 @@ FocusItem は既存の Action::Effect / ItemWindowHost::execute 経路を使い�
 関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` と `git diff --check` は成功。ビルド・テスト・製品起動・コミットは行っていない。
 実機で未確認: SetForegroundWindow の成立、右 down/up が別付箋の場合のメニュー終了後の有効化・Enter/Esc 配送、混在 DPI / topmost の Z 順。
 
+
+**設計担当の記録 (2026-12-04)**: 関連テスト (`ref_board::` ほか filter、計 870 件) は c698d62a9 で全件成功。修正前の create (下から順) に戻すと Z 順のテスト 2 件が落ちることを確認した。独立レビュー (Codex xhigh) は 1〜3 回目が ACCEPT WITH CHANGES (右押しを有効化しない案で切り抜きにキーが届かない → 有効化を reducer の前面化の受付にそろえる → 切り抜き中の別の付箋のメニューを拒否・編集対象も Raise → 右 down/up が別の付箋のときのフォーカス → 明示の FocusItem)、4 回目 (c698d62a9) で ACCEPT。実機確認はサブ PC の fusen975-p3 で行う。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
