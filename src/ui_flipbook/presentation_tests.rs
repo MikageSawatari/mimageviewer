@@ -1102,7 +1102,7 @@ fn flipbook_user_close_before_any_frame_is_presented_does_not_choose_an_unseen_i
         .map(|index| crate::grid_item::GridItem::Image(format!("frame_{index}.png").into()))
         .collect();
     app.items_generation = 1;
-    app.selected = Some(2);
+    app.move_grid_cursor(Some(2), GridCursorIntent::Automatic);
     let ctx = egui::Context::default();
     let now = Instant::now();
     let mut state = ready_session_for_test(&ctx, 3, now);

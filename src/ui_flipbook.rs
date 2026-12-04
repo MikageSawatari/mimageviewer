@@ -1,5 +1,5 @@
 //! Grid-owned, application-modal flipbook. No filesystem or credential I/O here.
-use crate::app::{App, HistoryTrigger};
+use crate::app::{App, GridCursorIntent, GridCursorMove, HistoryTrigger};
 use crate::books::CompositeSource;
 use crate::flipbook::{
     model::*,
@@ -485,7 +485,10 @@ impl App {
         if let Some(idx) = target {
             match reason {
                 FlipbookCloseReason::UserClose => {
-                    self.selected = Some(idx);
+                    self.move_grid_cursor(
+                        Some(idx),
+                        GridCursorIntent::Explicit(GridCursorMove::Move),
+                    );
                     self.grid_scroll.set_reveal_requested(true);
                 }
                 FlipbookCloseReason::OpenInViewer => {
