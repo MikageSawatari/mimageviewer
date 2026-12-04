@@ -12,6 +12,23 @@
 
 ---
 
+## v5.13.0 (2026-12-04)
+
+- **対象**: §1.978/§1.979/§1.990 (AI タグ付け・説明文のフォルダ再帰と速さ)・§1.944 (見開きの魚眼と傾け)・§1.873 (フォルダのサムネイルに最大 4 枚)・§1.970 (アイコンの色)・§1.985/§1.986 (余白色の分離、シークバー横のページ数の位置)・§1.957 (MCP で動画・画像のメタ情報)・§1.945 (`s.container.rating`)・§1.951/§1.952 (AI のモデルの重さと GPU の表示、読み込んだままにする数)・§1.980/§1.981/§1.982・§1.984 (動画アップスケールのセグメント計画不一致)・§1.994 (サブ展開とスマートフォルダの走査が操作中に止まる)。基盤は §1.983 (配布ビルド中もインストール版を使える)・§1.972・§1.973。更新履歴は利用者承認済み (2026-12-04「更新履歴はこの内容で大丈夫です」)。CHANGELOG の節は約 7.8 KB で、そのまま Release の本文にする。
+- **配布ビルドの入力**: master `c651f3293` (版上げ `2990f2f24` とサイトマップ)。
+- **依存**: 今回も上げない (egui 0.38・PDFium 8193・Rust 1.100.1・mIV Sound の元 EffeTune v0.20.0・通常のクレートの小さな更新 20 件。v5.12.0 と同じ候補)。FFmpeg・LibRaw・ONNX Runtime 1.24.4・VST3 SDK・tantivy は最新。v5.12.0 から Cargo.lock は workspace の版番号だけ、vendor は `vendor/eframe/src/native_window_input.rs` の 3 行だけ。VST3 host・Susie worker の変更なし (`-SkipVst3Bridge`)。検索の索引と照会の処理 (`src/search_*`・`global_search.rs` など) は変わっておらず、bench は対象外。
+- **panic.log**: 54 件 17 種すべて disposition あり (`check-panic-log.ps1` exit 0)。
+- **整形**: `cargo fmt --all --check` は `c651f3293` で通過。viewer context 監査は test-full の冒頭で通過。
+- **自動テスト**: test-script 版の lib 全件は `c651f3293` で 23,430 件成功・117 件対象外 (1,110 秒)。配布ビルドの test-full は `c651f3293` で 25,554 件成功・124 件対象外 (ほか vendor の crate など 6 組もすべて成功)。master の lib 全件は `7c8bb0f06` で 23,246 件成功。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-12-04「サブPCで流してOK」)**: キット `relcheck-c651f3293-20261204-091122` (manifest `ab997f68…94c9`)、run `release-checks-20261204-091444-c0ee234b`。PASS_WITH_WARNINGS (exit 0)。サブ PC の画面は今回から 1920×1200 (RDP、96 DPI)。idle 5 ケースすべて PASS (CPU 1 コア比 0.002〜0.005)。perf cached / uncached は、起動の最初の描画の既知の間 (159 / 181 ms、上限 500 ms) と、16 ms 未満の描画の割合が目標の 97% を下回ったこと (WARN のみ、p95 32 ms、RDP) だけ。pre_grid p95 0.22 ms。`Receive-ReleaseCheckResult` で照合した。
+- **§1.983 の初回の実地**: 最初の build-dist は、利用者が起動していた repo 内の dev-runtime の mIV (8 プロセス) を開始時の検査で見つけ、何も消さずに止まった (期待どおり)。閉じてもらった後の build-dist は、インストール版 v5.12.0 (AI アプリが MCP 用に起動した 4 つ) を動かしたまま最後まで通り、終了後もそれらは動いていた。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-04 19:45 完了): 単体exe・setup.exe・portable の exe の署名は有効 (Open Source Developer Taku Sano、タイムスタンプあり)。SHA-256: `mimageviewer.exe` `bd73ceca9e775d0e34dde2b02f85126fa99bb9e5923a0e6cc7d80b93fa6e838b` (631,455,832 bytes)、`mImageViewer_setup.exe` `79c1bbcd1f8460cfa3d6fe8b3dabd29e9f86b0beeed6a2541f0c3f0ad4a04062` (277,565,056)、`mImageViewer_portable_v5.13.0.zip` `19e0ac729ab483eb74b14110630065d00d22423b2d04e4bd3501c979c270eae8` (330,799,395)、`mImageViewer_installer_v5.13.0.zip` `a8063da2b6615677a94f83d0aa94ac5e95e40ff80eadb08dcf7f96579d85c7d0` (277,137,912)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.12.0 から変更なし (再署名のみ)。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-04)。MCP で動画のメタ情報が取れることも利用者が確認 (「MCPで動画メタデータをとれることも確認できました」)。
+- **Microsoft Store**: 今回は出さない (利用者判断 2026-12-04、前回の v5.12.0 がまだ審査中のため)。
+
+---
+
 ## v5.12.0 (2026-12-03)
 
 - **対象**: §1.977 (白黒漫画モデルの濃淡の自動補正)・§1.969 (白黒漫画モデルのサイズ上限)・§1.976 (内容の区分のプルダウン)・§1.965 (AI のタグの日本語名。公開前に crescent 系 3 語の直し漏れも直した)・§1.978a (本でないフォルダが区分で隠れない)・§1.953/§1.956 (「メタデータを整理…」でフォルダごと無くなった行)・§1.955 (補正パネルのボタンの位置)・§1.958 (本のページの標準)・§1.974 (全画像を揃える の Undo)・§1.960 (閲覧履歴の閲覧位置)・§1.962 (リングピッカー)。基盤は §1.967 (App の大きな状態を Box へ)・§1.963 (サブ PC で全件テスト)。更新履歴は利用者承認済み (2026-12-03「この案で OK」)。CHANGELOG の節は約 4.4 KB で、そのまま Release の本文にする。当初 12-04 公開の予定を、利用者の判断で 12-03 夜に前倒しした (「可能なら前倒しで今晩リリースできれば」)。
