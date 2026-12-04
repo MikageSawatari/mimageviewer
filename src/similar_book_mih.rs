@@ -5,7 +5,6 @@
 //! while the exact same base `Arc` remains mounted. Derived delta postings are
 //! replaced as one unpublished generation.
 
-use std::convert::Infallible;
 use std::fmt;
 use std::sync::{
     Arc,
@@ -18,6 +17,8 @@ const BLOCK_COUNT: usize = 16;
 const BUCKET_COUNT: usize = 1 << 16;
 const SLOT_COUNT: usize = BLOCK_COUNT * BUCKET_COUNT;
 const CANCEL_INTERVAL: usize = 1 << 10;
+// Tune in one place when comparing the book-query benchmark on the target CPU.
+const PREFETCH_DISTANCE: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MihHit {
@@ -200,45 +201,6 @@ impl MihCacheState {
     }
 }
 
-#[derive(Debug, Default)]
-struct QueryScratch {
-    base_marks: Vec<u32>,
-    delta_marks: Vec<u32>,
-    generation: u32,
-}
-
-impl QueryScratch {
-    fn discard_all(&mut self) {
-        *self = Self::default();
-    }
-
-    fn discard_delta(&mut self) {
-        self.delta_marks = Vec::new();
-    }
-
-    fn begin_query(
-        &mut self,
-        base_rows: usize,
-        delta_rows: usize,
-        cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<u32, MihQueryError<Infallible>> {
-        self.base_marks.resize(base_rows, 0);
-        self.delta_marks.resize(delta_rows, 0);
-
-        if self.generation == u32::MAX {
-            clear_marks_checked(&mut self.base_marks, cancelled)?;
-            clear_marks_checked(&mut self.delta_marks, cancelled)?;
-            if cancelled() {
-                return Err(MihQueryError::Cancelled);
-            }
-            self.generation = 1;
-        } else {
-            self.generation += 1;
-        }
-        Ok(self.generation)
-    }
-}
-
 /// One worker's single-generation exact MIH cache.
 ///
 /// `clear` is the explicit store-change/shutdown boundary. Origin and scope
@@ -246,7 +208,6 @@ impl QueryScratch {
 #[derive(Debug, Default)]
 pub(crate) struct BookMihRuntime {
     cache: MihCacheState,
-    scratch: QueryScratch,
     #[cfg(test)]
     phase_probe: Option<Arc<crate::similar_book_query_test_probe::BookQueryTestPhaseProbe>>,
 }
@@ -258,7 +219,6 @@ impl BookMihRuntime {
 
     pub(crate) fn clear(&mut self) {
         self.cache = MihCacheState::Empty;
-        self.scratch.discard_all();
     }
 
     #[cfg(test)]
@@ -329,14 +289,12 @@ impl BookMihRuntime {
             MihCacheState::Ready { base, derived } if Arc::ptr_eq(&base.array, &snapshot.base) => {
                 // Release snapshot-specific memory before allocating the replacement.
                 drop(derived);
-                self.scratch.discard_delta();
                 base
             }
             previous => {
                 // A row index is meaningful only for the exact BaseArray allocation.
                 // Drop the old cache before evaluating the new build's allocations.
                 drop(previous);
-                self.scratch.discard_all();
                 let postings = MihPostings::build(
                     snapshot.base.records.len(),
                     |row| {
@@ -385,7 +343,7 @@ impl BookMihRuntime {
     }
 
     pub(crate) fn visit_within<E>(
-        &mut self,
+        &self,
         signature: &[u8; 32],
         radius: u32,
         cancel: &AtomicBool,
@@ -400,11 +358,43 @@ impl BookMihRuntime {
     }
 
     fn visit_within_checked<E>(
-        &mut self,
+        &self,
         signature: &[u8; 32],
         radius: u32,
         cancelled: &mut impl FnMut() -> bool,
         visitor: &mut impl FnMut(MihHit) -> Result<MihVisitControl, E>,
+    ) -> Result<MihVisitCompletion, MihQueryError<E>> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if std::is_x86_feature_detected!("popcnt") {
+            // SAFETY: dispatch is once per query, only on a CPU with POPCNT.
+            return unsafe { self.visit_within_popcnt(signature, radius, cancelled, visitor) };
+        }
+        self.visit_within_kernel(signature, radius, cancelled, visitor, hamming256)
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "popcnt")]
+    unsafe fn visit_within_popcnt<E>(
+        &self,
+        signature: &[u8; 32],
+        radius: u32,
+        cancelled: &mut impl FnMut() -> bool,
+        visitor: &mut impl FnMut(MihHit) -> Result<MihVisitControl, E>,
+    ) -> Result<MihVisitCompletion, MihQueryError<E>> {
+        self.visit_within_kernel(signature, radius, cancelled, visitor, |left, right| {
+            // SAFETY: this whole scan is entered only after CPU feature detection.
+            unsafe { hamming256_popcnt(left, right) }
+        })
+    }
+
+    #[inline(always)]
+    fn visit_within_kernel<E>(
+        &self,
+        signature: &[u8; 32],
+        radius: u32,
+        cancelled: &mut impl FnMut() -> bool,
+        visitor: &mut impl FnMut(MihHit) -> Result<MihVisitControl, E>,
+        distance_of: impl Fn(&[u8; 32], &[u8; 32]) -> u32 + Copy,
     ) -> Result<MihVisitCompletion, MihQueryError<E>> {
         if radius > 32 {
             return Err(MihQueryError::RadiusOutOfRange(radius));
@@ -416,31 +406,16 @@ impl BookMihRuntime {
             return Err(MihQueryError::CorruptIndex);
         }
 
-        let generation = self
-            .scratch
-            .begin_query(
-                base.array.records.len(),
-                derived.snapshot.delta.len(),
-                cancelled,
-            )
-            .map_err(map_infallible_query_error)?;
-
         let base_completion = visit_postings(
             &base.postings,
-            &mut self.scratch.base_marks,
-            generation,
             signature,
             radius,
             cancelled,
             #[cfg(test)]
             self.phase_probe.as_deref(),
-            |row| {
-                if derived.snapshot.base_record_is_superseded(row) {
-                    None
-                } else {
-                    base.array.records.get(row).copied()
-                }
-            },
+            |row| base.array.records.get(row),
+            |row| !derived.snapshot.base_record_is_superseded(row),
+            distance_of,
             visitor,
         )?;
         if base_completion == MihVisitCompletion::Stopped {
@@ -449,8 +424,6 @@ impl BookMihRuntime {
 
         visit_postings(
             &derived.delta_postings,
-            &mut self.scratch.delta_marks,
-            generation,
             signature,
             radius,
             cancelled,
@@ -461,9 +434,11 @@ impl BookMihRuntime {
                     .snapshot
                     .delta
                     .get(row)
-                    .and_then(|entry| entry.record)
+                    .and_then(|entry| entry.record.as_ref())
                     .filter(|record| record.quality > 0)
             },
+            |_| true,
+            distance_of,
             visitor,
         )
     }
@@ -478,17 +453,18 @@ impl BookMihRuntime {
     }
 }
 
-fn visit_postings<E>(
+#[inline(always)]
+fn visit_postings<'a, E>(
     postings: &MihPostings,
-    marks: &mut [u32],
-    generation: u32,
     query: &[u8; 32],
     radius: u32,
     cancelled: &mut impl FnMut() -> bool,
     #[cfg(test)] phase_probe: Option<
         &crate::similar_book_query_test_probe::BookQueryTestPhaseProbe,
     >,
-    mut record_at: impl FnMut(usize) -> Option<SearchRecord>,
+    record_at: impl Fn(usize) -> Option<&'a SearchRecord>,
+    row_is_live: impl Fn(usize) -> bool,
+    distance_of: impl Fn(&[u8; 32], &[u8; 32]) -> u32,
     visitor: &mut impl FnMut(MihHit) -> Result<MihVisitControl, E>,
 ) -> Result<MihVisitCompletion, MihQueryError<E>> {
     let mut visited_postings = 0usize;
@@ -505,7 +481,7 @@ fn visit_postings<E>(
             let rows = postings
                 .range(block, neighbor)
                 .ok_or(MihQueryError::CorruptIndex)?;
-            for &row in rows {
+            for (position, &row) in rows.iter().enumerate() {
                 visited_postings += 1;
                 if visited_postings % CANCEL_INTERVAL == 0 {
                     #[cfg(test)]
@@ -518,17 +494,18 @@ fn visit_postings<E>(
                         return Err(MihQueryError::Cancelled);
                     }
                 }
+                if let Some(&future_row) = rows.get(position + PREFETCH_DISTANCE) {
+                    if let Some(record) = record_at(future_row as usize) {
+                        prefetch_signature(&record.signature);
+                    }
+                }
                 let row = row as usize;
-                let mark = marks.get_mut(row).ok_or(MihQueryError::CorruptIndex)?;
-                if *mark == generation {
+                let record = record_at(row).ok_or(MihQueryError::CorruptIndex)?;
+                let distance = distance_of(query, &record.signature);
+                if distance > radius {
                     continue;
                 }
-                *mark = generation;
-                let Some(record) = record_at(row) else {
-                    continue;
-                };
-                let distance = hamming256(query, &record.signature);
-                if distance > radius {
+                if !row_is_live(row) || !first_matching_block(query, &record.signature, block) {
                     continue;
                 }
                 let hit = MihHit {
@@ -585,11 +562,54 @@ fn block_value(signature: &[u8; 32], block: usize) -> u16 {
     u16::from_le_bytes([signature[block * 2], signature[block * 2 + 1]])
 }
 
-fn hamming256(left: &[u8; 32], right: &[u8; 32]) -> u32 {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| (left ^ right).count_ones())
-        .sum()
+fn first_matching_block(query: &[u8; 32], signature: &[u8; 32], block: usize) -> bool {
+    // A row occurs in exactly one bucket per block. Earlier blocks therefore
+    // determine its first visit, independently for base and delta, in O(1) space.
+    // Hit sets/arrays cost memory and time on common pages with many hits.
+    (0..block).all(|earlier| {
+        let distance = (block_value(query, earlier) ^ block_value(signature, earlier)).count_ones();
+        distance > if earlier == 0 { 2 } else { 1 }
+    })
+}
+
+#[inline(always)]
+pub(crate) fn hamming256(left: &[u8; 32], right: &[u8; 32]) -> u32 {
+    let word = |bytes: &[u8; 32], offset| {
+        u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+    };
+    (word(left, 0) ^ word(right, 0)).count_ones()
+        + (word(left, 8) ^ word(right, 8)).count_ones()
+        + (word(left, 16) ^ word(right, 16)).count_ones()
+        + (word(left, 24) ^ word(right, 24)).count_ones()
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "popcnt")]
+unsafe fn hamming256_popcnt(left: &[u8; 32], right: &[u8; 32]) -> u32 {
+    hamming256(left, right)
+}
+
+#[inline]
+fn prefetch_signature(signature: &[u8; 32]) {
+    #[cfg(all(target_arch = "x86", target_feature = "sse"))]
+    use std::arch::x86::{_MM_HINT_T0, _mm_prefetch};
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "x86", target_feature = "sse")
+    ))]
+    // SAFETY: the pointer comes from a checked row lookup into the immutable
+    // snapshot, which outlives this scan. The cfg guarantees baseline SSE.
+    unsafe {
+        _mm_prefetch(signature.as_ptr().cast(), _MM_HINT_T0);
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "x86", target_feature = "sse")
+    )))]
+    let _ = signature;
 }
 
 fn check_cancelled_at(
@@ -603,31 +623,10 @@ fn check_cancelled_at(
     }
 }
 
-fn clear_marks_checked<E>(
-    marks: &mut [u32],
-    cancelled: &mut impl FnMut() -> bool,
-) -> Result<(), MihQueryError<E>> {
-    for (index, mark) in marks.iter_mut().enumerate() {
-        if index % CANCEL_INTERVAL == 0 && cancelled() {
-            return Err(MihQueryError::Cancelled);
-        }
-        *mark = 0;
-    }
-    Ok(())
-}
-
-fn map_infallible_query_error<E>(error: MihQueryError<Infallible>) -> MihQueryError<E> {
-    match error {
-        MihQueryError::Cancelled => MihQueryError::Cancelled,
-        MihQueryError::RadiusOutOfRange(radius) => MihQueryError::RadiusOutOfRange(radius),
-        MihQueryError::CorruptIndex => MihQueryError::CorruptIndex,
-        MihQueryError::Visitor(value) => match value {},
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::convert::Infallible;
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
@@ -689,6 +688,253 @@ mod tests {
         assert_eq!(completion, MihVisitCompletion::Exhausted);
         hits.sort_by_key(|hit| hit.item_id);
         Ok(hits)
+    }
+
+    fn bytewise_hamming_reference(left: &[u8; 32], right: &[u8; 32]) -> u32 {
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| (left ^ right).count_ones())
+            .sum()
+    }
+
+    // The pre-Stage-B algorithm: mark every posting before looking up the
+    // record (including the superseded check), then compute bytewise distance.
+    fn book_mih_marks_reference(
+        runtime: &BookMihRuntime,
+        query: &[u8; 32],
+        radius: u32,
+        stop_after: Option<usize>,
+    ) -> (Vec<MihHit>, MihVisitCompletion) {
+        let MihCacheState::Ready { base, derived } = &runtime.cache else {
+            panic!("reference requires ready postings");
+        };
+        let mut hits = Vec::new();
+        for (postings, row_count, is_base) in [
+            (&base.postings, base.array.records.len(), true),
+            (&derived.delta_postings, derived.snapshot.delta.len(), false),
+        ] {
+            let mut marks = vec![false; row_count];
+            for block in 0..BLOCK_COUNT {
+                let stopped = visit_neighbors(block_value(query, block), block == 0, |neighbor| {
+                    for &row in postings.range(block, neighbor).unwrap() {
+                        let row = row as usize;
+                        if marks[row] {
+                            continue;
+                        }
+                        marks[row] = true;
+                        let record = if is_base {
+                            if derived.snapshot.base_record_is_superseded(row) {
+                                None
+                            } else {
+                                base.array.records.get(row).copied()
+                            }
+                        } else {
+                            derived.snapshot.delta[row]
+                                .record
+                                .filter(|record| record.quality > 0)
+                        };
+                        let Some(record) = record else { continue };
+                        let distance = bytewise_hamming_reference(query, &record.signature);
+                        if distance <= radius {
+                            hits.push(MihHit {
+                                item_id: record.item_id,
+                                revision: record.revision,
+                                signature: record.signature,
+                                distance,
+                            });
+                            if stop_after == Some(hits.len()) {
+                                return Err(());
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+                if stopped.is_err() {
+                    return (hits, MihVisitCompletion::Stopped);
+                }
+            }
+        }
+        (hits, MihVisitCompletion::Exhausted)
+    }
+
+    fn random_u64(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    fn random_signature(state: &mut u64) -> [u8; 32] {
+        let mut signature = [0; 32];
+        for chunk in signature.chunks_exact_mut(8) {
+            chunk.copy_from_slice(&random_u64(state).to_le_bytes());
+        }
+        signature
+    }
+
+    fn randomly_flipped(signature: [u8; 32], count: usize, state: &mut u64) -> [u8; 32] {
+        let mut bits = (0..256).collect::<Vec<_>>();
+        let mut result = signature;
+        for index in 0..count {
+            let chosen = index + random_u64(state) as usize % (256 - index);
+            bits.swap(index, chosen);
+            let bit = bits[index];
+            result[bit / 8] ^= 1 << (bit % 8);
+        }
+        result
+    }
+
+    #[test]
+    fn book_mih_order_and_stop_match_marks_reference_with_random_base_delta() {
+        let mut state = 0x0123_4567_89ab_cdef;
+        let queries = std::iter::once([0; 32])
+            .chain((0..4).map(|_| random_signature(&mut state)))
+            .collect::<Vec<_>>();
+        let mut records = Vec::new();
+        let mut delta = Vec::new();
+        let mut superseded_rows = Vec::new();
+        for query in &queries {
+            for index in 0..160 {
+                let distance = match index % 8 {
+                    0 | 1 => 0, // repeated signatures are separate rows
+                    2 => 32,
+                    3 => 33,
+                    _ => (random_u64(&mut state) % 41) as usize,
+                };
+                let signature = randomly_flipped(*query, distance, &mut state);
+                let row = records.len();
+                let item_id = row as u64 + 1;
+                records.push(record(item_id, signature, u8::from(index % 13 != 0)));
+                if index % 11 == 0 {
+                    superseded_rows.push(row);
+                    let replacement = (index % 22 != 0)
+                        .then(|| record(item_id, signature, u8::from(index % 33 != 0)));
+                    delta.push(DeltaEntry {
+                        item_id,
+                        seq: delta.len() as u64 + 1,
+                        record: replacement,
+                    });
+                }
+                // Additional delta-only live, quality-zero and deleted rows.
+                if index % 5 == 0 {
+                    let item_id = 10_000 + delta.len() as u64;
+                    delta.push(DeltaEntry {
+                        item_id,
+                        seq: delta.len() as u64 + 1,
+                        record: (index % 15 != 0)
+                            .then(|| record(item_id, signature, u8::from(index % 10 != 0))),
+                    });
+                }
+            }
+        }
+        // Force each possible first block at the radius-32 boundary: block 0
+        // is distance 3, all later blocks distance 2 except one at distance 1.
+        for rescue in 1..BLOCK_COUNT {
+            let bits = [0, 1, 2]
+                .into_iter()
+                .chain((1..BLOCK_COUNT).flat_map(|block| {
+                    [
+                        Some(block * 16),
+                        (block != rescue).then_some(block * 16 + 1),
+                    ]
+                    .into_iter()
+                    .flatten()
+                }))
+                .collect::<Vec<_>>();
+            records.push(record(
+                20_000 + rescue as u64,
+                signature_with_bits(&bits),
+                1,
+            ));
+        }
+        let base = base(records, 0);
+        for with_delta in [false, true] {
+            let snapshot = snapshot(
+                Arc::clone(&base),
+                if with_delta {
+                    delta.clone()
+                } else {
+                    Vec::new()
+                },
+                &superseded_rows,
+            );
+            let mut runtime = BookMihRuntime::new();
+            runtime.prepare(snapshot, &AtomicBool::new(false)).unwrap();
+            for query in &queries {
+                for radius in [0, 1, 2, 15, 31, 32] {
+                    let full = book_mih_marks_reference(&runtime, query, radius, None);
+                    for stop_after in [
+                        None,
+                        Some(1),
+                        Some(2),
+                        Some(9),
+                        Some(full.0.len()),
+                        Some(full.0.len() + 1),
+                    ] {
+                        let expected =
+                            book_mih_marks_reference(&runtime, query, radius, stop_after);
+                        // Exercise generic scan even on POPCNT machines, as well
+                        // as the production dispatch (POPCNT when available).
+                        for generic in [true, false] {
+                            let mut hits = Vec::new();
+                            let mut visitor = |hit| {
+                                hits.push(hit);
+                                Ok::<_, Infallible>(if stop_after == Some(hits.len()) {
+                                    MihVisitControl::Stop
+                                } else {
+                                    MihVisitControl::Continue
+                                })
+                            };
+                            let completion = if generic {
+                                runtime.visit_within_kernel(
+                                    query,
+                                    radius,
+                                    &mut || false,
+                                    &mut visitor,
+                                    hamming256,
+                                )
+                            } else {
+                                runtime.visit_within_checked(
+                                    query,
+                                    radius,
+                                    &mut || false,
+                                    &mut visitor,
+                                )
+                            }
+                            .unwrap();
+                            assert_eq!(
+                                (hits, completion),
+                                expected,
+                                "delta={with_delta}, radius={radius}, stop={stop_after:?}, generic={generic}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn book_mih_hamming_generic_and_popcnt_match_bytewise_random_and_boundaries() {
+        let mut state = 0xfedc_ba98_7654_3210;
+        for pair in 0..8192 {
+            let left = random_signature(&mut state);
+            let right = if pair < 4096 {
+                random_signature(&mut state)
+            } else {
+                randomly_flipped(left, [0, 32, 33, 256][pair % 4], &mut state)
+            };
+            let expected = bytewise_hamming_reference(&left, &right);
+            if pair >= 4096 {
+                assert_eq!(expected, [0, 32, 33, 256][pair % 4] as u32);
+            }
+            assert_eq!(hamming256(&left, &right), expected);
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if std::is_x86_feature_detected!("popcnt") {
+                // SAFETY: the test also checks CPU support before calling.
+                assert_eq!(unsafe { hamming256_popcnt(&left, &right) }, expected);
+            }
+        }
     }
 
     #[test]
@@ -961,29 +1207,42 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_generation_wrap_clear_is_retried_before_marks_are_reused() {
+    fn book_mih_cancelled_scan_retries_without_missing_or_duplicate_base_delta_hits() {
         let records = (0..3000)
             .map(|index| record(index + 1, [0; 32], 1))
             .collect();
-        let snapshot = snapshot(base(records, 0), Vec::new(), &[]);
+        let delta = (3000..5500)
+            .map(|index| DeltaEntry {
+                item_id: index + 1,
+                seq: index + 1,
+                record: Some(record(index + 1, [0; 32], 1)),
+            })
+            .collect();
+        let snapshot = snapshot(base(records, 0), delta, &[]);
         let mut runtime = BookMihRuntime::new();
         runtime.prepare(snapshot, &AtomicBool::new(false)).unwrap();
-        runtime.scratch.base_marks.resize(3000, 1);
-        runtime.scratch.generation = u32::MAX;
+        for cancel_after in [0, 1, 1024, 3000, 4024] {
+            let emitted = std::cell::Cell::new(0);
+            let mut partial = Vec::new();
+            let cancelled = runtime.visit_within_checked(
+                &[0; 32],
+                0,
+                &mut || emitted.get() >= cancel_after,
+                &mut |hit| {
+                    partial.push(hit.item_id);
+                    emitted.set(emitted.get() + 1);
+                    Ok::<_, Infallible>(MihVisitControl::Continue)
+                },
+            );
+            assert_eq!(cancelled, Err(MihQueryError::Cancelled));
+            assert_eq!(partial, (1..=partial.len() as u64).collect::<Vec<_>>());
 
-        let checks = AtomicUsize::new(0);
-        let cancelled = runtime.visit_within_checked(
-            &[0; 32],
-            0,
-            &mut || checks.fetch_add(1, Ordering::Relaxed) >= 2,
-            &mut |_| Ok::<_, Infallible>(MihVisitControl::Continue),
-        );
-        assert_eq!(cancelled, Err(MihQueryError::Cancelled));
-        assert_eq!(runtime.scratch.generation, u32::MAX);
-
-        let hits = query_all(&mut runtime, &[0; 32], 0).unwrap();
-        assert_eq!(hits.len(), 3000);
-        assert_eq!(runtime.scratch.generation, 1);
+            let hits = query_all(&mut runtime, &[0; 32], 0).unwrap();
+            assert_eq!(
+                hits.iter().map(|hit| hit.item_id).collect::<Vec<_>>(),
+                (1..=5500).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

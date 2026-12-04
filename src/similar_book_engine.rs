@@ -19,6 +19,7 @@ use crate::dupe::book::{
 };
 use crate::similar_book_mih::{
     BookMihRuntime, MihBuildError, MihHit, MihQueryError, MihVisitCompletion, MihVisitControl,
+    hamming256,
 };
 use crate::similar_db::{
     BookHitEligibility, BookHitResolution, BookPageOrderResolver, BookReadError, BookReadMetadata,
@@ -971,13 +972,6 @@ impl ReenumeratedBookEdges for DirectBookEdges<'_> {
             Ok(EdgeVisitCompletion::Exhausted)
         }
     }
-}
-
-fn hamming256(left: &[u8; 32], right: &[u8; 32]) -> u32 {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| (left ^ right).count_ones())
-        .sum()
 }
 
 fn check_cancelled(cancel: &AtomicBool) -> Result<(), EngineError> {

@@ -333,7 +333,9 @@ PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket�
 - PDQ record 全体を別コピーせず、base の共有 owner へ MIH の `OnceLock` 等を加えない。
 - quality>0 の base を索引化し、superseded mask は quality0・削除を含む全置換へ適用する。
   delta は最終 Live かつ quality>0 だけを索引化する。
-- seen marks と scratch は worker 専有。待機 client・UI は snapshot や巨大配列を保持しない。
+- 2026-12 に marks を廃止。半径内の row だけ、署名から前の block の探索半径
+  （block 0 は2、他は1）に入っていなかったことを確認し、最初の訪問だけを報告する。
+  base / delta は別々に扱い、hit の列・順序を維持する。待機 client・UI は snapshot や巨大配列を保持しない。
 - cache は派生検索1世代。旧 MIH を drop してから新世代を構築し、他機構が保持する base Arc も peak RAM に数える。
 - 同 store で `base_seq <= snapshot_seq <= TX_seq` の候補から `(base_seq, snapshot_seq)` 降順で選び、
   tie は既存 MIH を再利用する。base の Arc identity も照合する。
@@ -348,13 +350,17 @@ PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket�
 独立UIレビューで試作と現SearchSnapshotを再照合した。実装前にSolが具体型/APIを提示し、次の条件を維持する。
 同一BaseArrayのArc identityなら完成base postingsを保持し、新snapshot/mask/delta postingsへ更新する。
 同じseqでも異なるArcのrow index互換を仮定しない。世代順位はsnapshot_for_book_readへ委譲する。
-queryは全candidate Vec→全hit Vecを必須にせず、row重複排除後に全256bit距離を検証してvisitor/bounded chunkへ渡す。
+queryは全candidate Vec→全hit Vecを必須にせず、全256bit距離→superseded確認→署名による初回訪問判定の後にvisitor/bounded chunkへ渡す。
+2026-12 の marks 廃止後も16bit×16とbucketの訪問順は維持する。距離は4個のu64のXOR/count_onesを共有し、
+MIHは照会ごとにCPUのPOPCNTを判定して専用走査へ分岐する。未対応CPUは汎用走査を使い、全体のCPU要件は変えない。
+bucket内の8件先の署名をchecked lookup経由でprefetchする（距離は1定数、性能効果は設計担当のベンチで確認）。
 完走、用途上の途中終了、取消/失敗を区別する。commonは同TXで有効な異なる9冊を確認した後だけ途中終了できる。
 候補発見の本別count3飽和は他候補の走査を打ち切る理由にならず、alignment列挙には流用しない。
-取消点はbucket計数/prefix sum/postings充填/巨大bucket/seen世代wrapのclear内部にも置く。
-wrap clear途中で取消されても、次queryで未消去の古いmarkと世代が一致してhitを欠落させない。
+取消点はbucket計数/prefix sum/postings充填/巨大bucket内部と各query bucketに置く。
+2026-12 に marks と scratch および世代wrap clearを廃止したため、query取消で次queryに持ち越す訪問状態はない。
+取消後の次queryでもbase/deltaのhitに欠落・重複がないことを回帰対象とする。
 未完成indexは公開せず破棄し、同baseの完成postingsは保持する。別baseなら旧cacheをbuild右辺評価前にdropする。
-旧delta/新delta、counts/cursors、marks、他ownerの旧base Arc、新snapshotをpeakへ含める。
+旧delta/新delta、counts/cursors、他ownerの旧base Arc、新snapshotをpeakへ含める（marksは2026-12に廃止）。
 row indexとposting offsetの範囲はcheckedで扱う。この境界監査は製品kernelの実装・測定完了を意味しない。
 具体型は新similar_book_mih.rsのworker-local BookMihRuntimeとする。base/derivedの2Option案は、
 derived-only不正状態を許すため撤回し、MihCacheState::{Empty,BaseOnly,Ready{base,derived}}へ統合した。
