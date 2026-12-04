@@ -62375,6 +62375,279 @@ mod pipeline_cache_refactor_tests {
     }
 
     #[test]
+    fn pdf_spread_partner_rerender_fit_preserves_zoom_pending_for_both_pages() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+        let probe = PdfRerenderRequestProbe::start();
+        app.maybe_rerender_pdf(2.0);
+        assert_eq!(probe.take_requests().len(), 2);
+        for idx in pages {
+            let fit = app
+                .pdf_display_render_long_edge_for_idx(
+                    idx,
+                    Some(crate::pdf_loader::PdfPageContentType::Vector),
+                    None,
+                )
+                .unwrap();
+            let Some(FsCacheEntry::Static { pixels, .. }) = app.fs_cache.get(&idx) else {
+                panic!("static PDF fixture");
+            };
+            assert!((pixels.size[0].max(pixels.size[1]) as f32) < fit as f32 * 0.9);
+            let pending = app.fs_pending.get(&idx).unwrap();
+            assert_eq!(pending.pdf_rerender.as_ref().unwrap().target_px, fit * 2);
+            let cancel = Arc::clone(&pending.cancel);
+
+            app.ensure_pdf_display_resolution(idx, None);
+
+            assert!(probe.take_requests().is_empty(), "idx={idx}");
+            assert!(!cancel.load(Ordering::Relaxed), "idx={idx}");
+            assert!(Arc::ptr_eq(
+                &cancel,
+                &app.fs_pending.get(&idx).unwrap().cancel
+            ));
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_fit_requests_without_covering_pending() {
+        for smaller_pending in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = setup_app();
+            let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+            let fits = pages.map(|idx| {
+                app.pdf_display_render_long_edge_for_idx(
+                    idx,
+                    Some(crate::pdf_loader::PdfPageContentType::Vector),
+                    None,
+                )
+                .unwrap()
+            });
+            let probe = PdfRerenderRequestProbe::start();
+            let old_cancels = if smaller_pending {
+                for (idx, fit) in pages.into_iter().zip(fits) {
+                    app.request_pdf_rerender_at_target(idx, fit / 2, true);
+                }
+                assert_eq!(probe.take_requests().len(), 2);
+                pages
+                    .map(|idx| Arc::clone(&app.fs_pending.get(&idx).unwrap().cancel))
+                    .to_vec()
+            } else {
+                Vec::new()
+            };
+
+            for idx in pages {
+                app.ensure_pdf_display_resolution(idx, None);
+            }
+
+            assert_eq!(
+                probe.take_requests(),
+                pages.into_iter().zip(fits).collect::<Vec<_>>()
+            );
+            for cancel in old_cancels {
+                assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+            }
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_fit_replaces_cancelled_or_other_source_pending() {
+        use std::sync::atomic::Ordering;
+
+        for cancelled in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = setup_app();
+            let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+            let probe = PdfRerenderRequestProbe::start();
+            app.maybe_rerender_pdf(2.0);
+            assert_eq!(probe.take_requests().len(), 2);
+            for idx in pages {
+                let pending = app.fs_pending.get(&idx).unwrap();
+                let cancel = Arc::clone(&pending.cancel);
+                if cancelled {
+                    pending.cancel();
+                } else if let GridItem::PdfPage { page_num, .. } = &mut app.items[idx] {
+                    *page_num += 2;
+                }
+
+                app.ensure_pdf_display_resolution(idx, None);
+
+                assert!(cancel.load(Ordering::Relaxed));
+                let replacement = app.fs_pending.get(&idx).unwrap();
+                assert!(!Arc::ptr_eq(&cancel, &replacement.cancel));
+                assert!(!replacement.cancel.load(Ordering::Relaxed));
+                assert_eq!(
+                    replacement.pdf_rerender.as_ref().unwrap().source,
+                    app.metadata_cache_key(idx).unwrap()
+                );
+            }
+            assert_eq!(probe.take_requests().len(), 2);
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_zoom_out_replaces_larger_pending() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+        let probe = PdfRerenderRequestProbe::start();
+        app.maybe_rerender_pdf(2.0);
+        let zoomed = probe.take_requests();
+        assert_eq!(zoomed.len(), 2);
+        let cancels = pages.map(|idx| Arc::clone(&app.fs_pending.get(&idx).unwrap().cancel));
+
+        app.maybe_rerender_pdf(1.0);
+
+        let fits = probe.take_requests();
+        assert_eq!(fits.len(), 2);
+        for (((idx, larger), (fit_idx, fit)), cancel) in zoomed.into_iter().zip(fits).zip(cancels) {
+            assert_eq!(idx, fit_idx);
+            assert_eq!(larger, fit * 2);
+            assert!(cancel.load(Ordering::Relaxed));
+            assert!(!Arc::ptr_eq(
+                &cancel,
+                &app.fs_pending.get(&idx).unwrap().cancel
+            ));
+        }
+    }
+
+    // Equivalent to PlaneView's extracted_permission_spread, without a GPU viewer.
+    fn seed_pdf_rerender_permission_spread(
+        app: &mut App,
+        ctx: &egui::Context,
+        current_slot: usize,
+    ) -> (
+        tempfile::TempDir,
+        crate::book_composition::BookCompositionProcessOwner,
+        [usize; 2],
+        Vec<crate::book_composition::PresentationOccurrence>,
+    ) {
+        let pages = seed_pdf_rerender_spread(app, ctx);
+        app.projection_recipe = crate::app::book_materialization::ProjectionRecipe::ExtractedResult(
+            crate::app::book_materialization::ExtractedSurface::Rating,
+        );
+        app.settings.default_reading_direction = crate::settings::ReadingDirection::Ltr;
+        app.begin_extracted_result_view();
+        app.spread_mode = crate::settings::SpreadMode::Ltr;
+        app.reading_flow = crate::settings::ReadingFlow::Paged;
+        app.fullscreen_idx = Some(pages[current_slot]);
+        app.viewer_navigation_caches.invalidate();
+        let data = tempfile::tempdir().unwrap();
+        let (service, owner) = crate::book_composition::BookCompositionService::spawn_at(
+            data.path().to_path_buf(),
+            None,
+        )
+        .unwrap();
+        app.install_book_composition_runtime(service);
+        let demand = app.book_target_presentation_demand(pages[current_slot]);
+        assert_eq!(demand.len(), 2);
+        app.install_allowed_presentation_for_test(&demand);
+        (data, owner, pages, demand)
+    }
+
+    fn pdf_rerender_permission_demand_snapshot(
+        app: &App,
+    ) -> Vec<crate::book_composition::PresentationOccurrence> {
+        let mut demand = app.book_presentation_demand_snapshot();
+        demand.sort_by_key(|occurrence| format!("{occurrence:?}"));
+        demand
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_permission_hidden_partner_is_not_displayed() {
+        for hidden_slot in [None, Some(0), Some(1)] {
+            let ctx = egui::Context::default();
+            let mut app = setup_app();
+            let current_slot = hidden_slot.map_or(0, |hidden| 1 - hidden);
+            let (_data, owner, pages, demand) =
+                seed_pdf_rerender_permission_spread(&mut app, &ctx, current_slot);
+            let current = pages[current_slot];
+            let partner = pages[1 - current_slot];
+            if let Some(hidden) = hidden_slot {
+                app.install_hidden_presentation_for_test(&demand[hidden..hidden + 1]);
+            }
+            // A projected Single must use the permission fallback, not raw topology.
+            app.fullscreen_page_layout
+                .begin(crate::displayed_image_transform::FullscreenPageLayoutKind::Single);
+            let before = pdf_rerender_permission_demand_snapshot(&app);
+            let decision = app.book_presentation_allowed(&demand);
+            let pending = app.pending_book_target_demand_for_test();
+            let builds = crate::ui_fullscreen::spread_display_units_build_count_for_test();
+            let expected_partner = hidden_slot.is_none().then_some(partner);
+            for _ in 0..3 {
+                assert_eq!(app.displayed_spread_partner(current), expected_partner);
+                assert_eq!(app.page_is_displayed_now(partner), hidden_slot.is_none());
+            }
+            let probe = PdfRerenderRequestProbe::start();
+            app.maybe_rerender_pdf(2.0);
+            let requested = probe
+                .take_requests()
+                .into_iter()
+                .map(|(idx, _)| idx)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                requested,
+                if hidden_slot.is_none() {
+                    vec![current, partner]
+                } else {
+                    vec![current]
+                }
+            );
+            assert_eq!(
+                pdf_rerender_permission_demand_snapshot(&app),
+                before,
+                "on-screen queries must not acquire, retain, poll or prune permission demand"
+            );
+            assert_eq!(app.book_presentation_allowed(&demand), decision);
+            assert_eq!(app.pending_book_target_demand_for_test(), pending);
+            assert_eq!(
+                crate::ui_fullscreen::spread_display_units_build_count_for_test(),
+                builds,
+                "repeated partner queries must reuse the cached spread units"
+            );
+            owner.shutdown_and_join();
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_permission_unavailable_query_is_read_only() {
+        for checking in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = setup_app();
+            let (_data, owner, pages, demand) =
+                seed_pdf_rerender_permission_spread(&mut app, &ctx, 0);
+            let requests = if checking {
+                app.install_checking_presentation_for_test(&demand)
+            } else {
+                app.install_hidden_presentation_for_test(&demand);
+                Vec::new()
+            };
+            let before = pdf_rerender_permission_demand_snapshot(&app);
+            let pending = app.pending_book_target_demand_for_test();
+            let correlations =
+                checking.then(|| app.checking_presentation_correlations_for_test(&demand));
+            for _ in 0..3 {
+                assert_eq!(app.displayed_spread_partner(pages[0]), None);
+                assert!(!app.page_is_displayed_now(pages[1]));
+            }
+            assert_eq!(pdf_rerender_permission_demand_snapshot(&app), before);
+            assert_eq!(app.pending_book_target_demand_for_test(), pending);
+            if let Some(correlations) = correlations {
+                assert_eq!(
+                    app.checking_presentation_correlations_for_test(&demand),
+                    correlations
+                );
+            }
+            drop(requests);
+            owner.shutdown_and_join();
+        }
+    }
+
+    #[test]
     fn pdf_spread_partner_rerender_single_display_requests_current_only() {
         let ctx = egui::Context::default();
         let mut app = setup_app();

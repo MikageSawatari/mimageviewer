@@ -1,6 +1,6 @@
 # §1.991 PDF の見開きを拡大したとき、相方のページも描き直す — 設計
 
-- 状態: 実装済み (未レビュー) (2026-12-04、設計担当 ClaudeCode Opus 5.5)。実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の GPT-6.1 Sol / xhigh。
+- 状態: 実装済み (レビュー指摘 2 件を修正、再レビュー前) (2026-12-04、設計担当 ClaudeCode Opus 5.5)。実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の GPT-6.1 Sol / xhigh。
 - バックログ: [next-release-backlog.md](next-release-backlog.md) §1.991。v5.14.0 の範囲 (利用者決定 2026-12-04)。
 
 ## 1. 観測と原因
@@ -28,7 +28,12 @@ PDF ページ** (= `fullscreen_idx` と `displayed_spread_partner(fullscreen_idx
   今の左ページの扱いと同じ式になる (各ページの基準長辺 `pdf_display_render_long_edge_for_idx` ×
   倍率、8192 と raster native で上限)。新しい倍率の算出はしない。
 - 相方の判定は既存の `displayed_spread_partner` (= `page_is_displayed_now` と同じ正本) を使い、
-  別の「相方」の綴りを作らない。
+  別の「相方」の綴りを作らない。記録済みの見開きを優先し、fallback は
+  `current_permitted_paged_composition` の権限投影後の組を使う。片側 Hidden は単ページ、
+  Checking / 全 Hidden は相方なし。提示要求の取得・保持・poll はしない。
+- 毎フレームの fit 要求は最低解像度の需要として扱う。`ensure_pdf_display_resolution` は
+  同じ source の生きた pending PDF 再レンダが fit 以上なら発行しない (左右とも)。共有入口の
+  合流・置換規則は変えず、明示的な縮小ズームは大きな pending を置き換えられる。
 - 新しい状態・要求表・世代は足さない。要求の合流・取り消し・失敗記録・完了の採用・GPU アップロード
   (`fs_upload_backlog` の 1 フレーム 1 枚) は、すべて既存の `request_pdf_rerender_at_target` と
   `fs_pending` (idx ごと) の仕組みに乗る。相方の要求は `page_is_displayed_now` により scheduler でも
@@ -54,7 +59,8 @@ PDF ページ** (= `fullscreen_idx` と `displayed_spread_partner(fullscreen_idx
 | 経路 | 今回の扱い |
 | --- | --- |
 | 作る側: `maybe_rerender_pdf` の全呼び出し元 (ホイール、キー、ピンチ終了、ゲームパッド、ナビゲーター、ドラッグ拡大の終了、平面ビューの出入り、リセット、Depth 解除後の再開、単ページ描画の `note_legacy`) | 全部が同じ関数を通るので、関数の中で一度だけ広げる。呼び出し元ごとに足さない |
-| 作る側: `ensure_pdf_display_resolution` (current / partner、毎フレーム) | 変更しない。等倍の不足だけを補い、拡大後の大きい画を縮めない (`cached < 0.9 × fit` のときだけ要求) |
+| 作る側: `ensure_pdf_display_resolution` (current / partner、毎フレーム) | 等倍不足でも、同じ source・取消前・target ≥ fit の pending があれば発行しない。満たさなければ既存の fit 要求を発行 |
+| 表示中判定: `displayed_spread_partner` / `page_is_displayed_now` | 記録済み見開き優先、fallback は権限投影後の組。`resolve_visible_spread_pair` とその出力等の消費側は変更しない |
 | 使う側: `fs_pending[idx]` の合流 (同じ source・同じ長辺は取り消さない) | 変更しない。左右は別 idx なので互いに取り消さない |
 | 完了・失敗: `poll` → `fs_upload_backlog` → `fs_cache`、失敗は `pdf_rerender_failures` | 変更しない。相方も同じ入口で採用・失敗記録される |
 | 切り替え (ページ送り)・閉じる・items 差し替え・世代破棄 | 既存の pending 取り消し・先読み窓の整理がそのまま相方の要求にも効く (左ページの拡大描き直しと同じ扱い) |
@@ -82,6 +88,13 @@ PDF ページ** (= `fullscreen_idx` と `displayed_spread_partner(fullscreen_idx
 4. 分析モード・指定倍率フィットでは相方に要求が出ない。
 5. 相方が PDF でない見開き (画像 + PDF) では PDF のほうだけ。
 6. 相方の要求の scheduler 優先度が High。
+7. 平面ビューへの移行でも左右に要求が出る。
+8. 小さい cached raster で拡大要求後に fit を照合しても、左右の pending / cancel token を維持。
+   pending なし・小さい pending・取消済み・異なる source では fit を発行し、明示的な縮小は大きい pending を置換。
+9. 抽出結果の片側 Hidden は相方なし・可視側だけ要求、両 Allowed は左右要求。
+   Checking / 全 Hidden も相方なし。繰り返し照会で提示需要・判断・Checking の相関を変えない。
+   GPU を使わない同等 fixture を `src/app/tests.rs` に置き、全 §1.991 テストは
+   `test(/pdf_spread_partner_rerender/)` で選べる。
 
 ## 7. 簡素化の検討 (CLAUDE.md「状態の組み合わせを減らす」)
 

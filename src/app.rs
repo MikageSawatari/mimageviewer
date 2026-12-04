@@ -86528,6 +86528,18 @@ impl App {
         if (cached_long as f32) < (target_px as f32 * 0.9)
             && !self.pdf_raster_matches_target(idx, cached_long, target_px)
         {
+            // Fit is a minimum demand: a live larger rerender of this source
+            // already covers it. Keep zoom-out replacement in the shared entry.
+            if let Some(source) = self.metadata_cache_key(idx)
+                && self.fs_pending.get(&idx).is_some_and(|pending| {
+                    !pending.ticket.cancel_token().load(Ordering::Relaxed)
+                        && pending.pdf_rerender.as_ref().is_some_and(|identity| {
+                            identity.source == source && identity.target_px >= target_px
+                        })
+                })
+            {
+                return;
+            }
             self.request_pdf_rerender_at_target(idx, target_px, true);
         }
     }
@@ -94280,10 +94292,18 @@ impl App {
 
     /// `current` と一緒に画面へ出ている相方。単ページなら `None`。
     pub(crate) fn displayed_spread_partner(&mut self, current: usize) -> Option<usize> {
-        match self.resolve_visible_spread_pair(current) {
-            crate::ui_fullscreen::SpreadPair::Double { left, right } => {
-                Some(if left == current { right } else { left })
-            }
+        if self.spread_mode.is_spread()
+            && let Some((left, right)) = self.fullscreen_page_layout.spread_pair()
+            && (left == current || right == current)
+        {
+            return Some(if left == current { right } else { left });
+        }
+        // The topology alone can still include a permission-hidden companion.
+        // Read its permitted projection without acquiring/retaining/polling demand.
+        let composition = self.current_permitted_paged_composition(current)?;
+        match composition.pages_in_reading_order() {
+            [left, right] if left.idx == current => Some(right.idx),
+            [left, right] if right.idx == current => Some(left.idx),
             _ => None,
         }
     }
