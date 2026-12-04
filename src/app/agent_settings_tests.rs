@@ -4,6 +4,7 @@ use super::*;
 use crate::agent_ipc::changes::{ChangeRowOutcome, ChangeRowResult};
 use crate::agent_ipc::open::{OpenController, UiOpenOutcome, UiRequestKind};
 use crate::app::tests::phase_c_support::{AppTestEnv, setup_app};
+use crate::remote_ipc::session::{RemoteControlPhase, SessionHandle};
 use crate::settings::{
     FavoriteViewState, FullscreenWheelAction, ReadingFlow, Settings, SpreadMode,
 };
@@ -228,6 +229,131 @@ fn acquire_remote(session: &crate::remote_ipc::session::SessionHandle) {
             device_name: None,
         },
     });
+}
+
+fn assert_preferences_remote_commit_is_refused(phase: RemoteControlPhase) {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.auto_view_trim_default_enabled = false;
+    assert!(app.settings.save_checked());
+    let mut candidate = app.settings.preferences_snapshot();
+    candidate.auto_view_trim_default_enabled = true;
+    app.install_headless_preferences_state(candidate);
+    app.show_preferences = true;
+    let draft_pointer = std::ptr::from_ref(app.pref_state.as_ref().unwrap().as_ref());
+    let session = SessionHandle::new();
+    app.set_remote_session_handle(session.clone());
+    acquire_remote(&session);
+    assert_eq!(
+        session.snapshot().phase,
+        RemoteControlPhase::AcquiringRemote
+    );
+
+    ctx.run_pass(Default::default(), |ctx| {
+        if phase == RemoteControlPhase::RemoteActive {
+            // Match logic's acquire completion followed by UI's OK in this same
+            // pass, before Remote's modal has ever been drawn.
+            app.service_remote_session(ctx);
+        }
+        assert_eq!(session.snapshot().phase, phase);
+        app.apply_preferences_dialog(ctx);
+    });
+
+    assert!(!app.settings.auto_view_trim_default_enabled);
+    assert!(!Settings::load().auto_view_trim_default_enabled);
+    let draft = app
+        .pref_state
+        .as_ref()
+        .expect("refused OK must keep its draft");
+    assert_eq!(std::ptr::from_ref(draft.as_ref()), draft_pointer);
+    assert!(draft.settings.auto_view_trim_default_enabled);
+    assert!(app.show_preferences);
+    assert_eq!(session.snapshot().phase, phase);
+    assert_eq!(
+        app.fs_feedback_toast.as_ref().unwrap().0,
+        "mIV Remote の使用中は設定を変更できません"
+    );
+    assert_no_publication(&app);
+}
+
+#[test]
+fn preferences_ok_after_same_frame_remote_acquire_keeps_settings_and_draft() {
+    assert_preferences_remote_commit_is_refused(RemoteControlPhase::RemoteActive);
+}
+
+#[test]
+fn preferences_ok_during_remote_acquire_keeps_settings_and_draft() {
+    assert_preferences_remote_commit_is_refused(RemoteControlPhase::AcquiringRemote);
+}
+
+#[test]
+fn preferences_ok_in_local_commits_before_remote_acquire_with_or_without_handle() {
+    for with_handle in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let session = SessionHandle::new();
+        if with_handle {
+            app.set_remote_session_handle(session.clone());
+        }
+        app.settings.auto_view_trim_default_enabled = false;
+        assert!(app.settings.save_checked());
+        let mut candidate = app.settings.preferences_snapshot();
+        candidate.auto_view_trim_default_enabled = true;
+        app.install_headless_preferences_state(candidate);
+        app.show_preferences = true;
+
+        assert_eq!(session.snapshot().phase, RemoteControlPhase::Local);
+        app.apply_preferences_dialog(&ctx);
+        assert!(app.settings.auto_view_trim_default_enabled);
+        assert!(Settings::load().auto_view_trim_default_enabled);
+        assert!(app.pref_state.is_none());
+        assert!(!app.show_preferences);
+
+        if !with_handle {
+            app.set_remote_session_handle(session.clone());
+        }
+        acquire_remote(&session);
+        app.service_remote_session(&ctx);
+        assert_eq!(session.snapshot().phase, RemoteControlPhase::RemoteActive);
+        assert!(app.settings.auto_view_trim_default_enabled);
+        assert!(Settings::load().auto_view_trim_default_enabled);
+        assert_no_publication(&app);
+    }
+}
+
+#[test]
+fn agent_settings_admitted_commit_during_remote_acquire_consumes_draft() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.auto_view_trim_default_enabled = false;
+    assert!(app.settings.save_checked());
+    let session = SessionHandle::new();
+    app.set_remote_session_handle(session.clone());
+
+    app.admit_agent_settings_write().unwrap();
+    let mut candidate = app.settings.preferences_snapshot();
+    candidate.auto_view_trim_default_enabled = true;
+    app.install_headless_preferences_state(candidate);
+    // BeginAcquire can arrive from IPC after MCP's admission. Do not service
+    // FinishAcquire until the synchronous, already-admitted commit completes.
+    acquire_remote(&session);
+    assert_eq!(
+        session.snapshot().phase,
+        RemoteControlPhase::AcquiringRemote
+    );
+    app.commit_preferences_dialog(&ctx);
+
+    assert!(app.settings.auto_view_trim_default_enabled);
+    assert!(Settings::load().auto_view_trim_default_enabled);
+    assert!(app.pref_state.is_none());
+    assert!(!app.show_preferences);
+    assert_eq!(
+        session.snapshot().phase,
+        RemoteControlPhase::AcquiringRemote
+    );
+    app.service_remote_session(&ctx);
+    assert_eq!(session.snapshot().phase, RemoteControlPhase::RemoteActive);
+    assert_no_publication(&app);
 }
 
 #[test]
