@@ -1414,7 +1414,6 @@ mod tests {
             assert_eq!(
                 db.load_base_search_rows(crate::similar_db::current_hash_version())
                     .unwrap()
-                    .records
                     .len(),
                 if phase == OwnerPhase::BeforeRead {
                     2

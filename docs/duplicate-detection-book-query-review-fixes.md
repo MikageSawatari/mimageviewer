@@ -331,6 +331,14 @@ PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket�
 
 - `DerivedBookSearch` 相当が不変 `SearchSnapshot` と base / delta の row index postings を所有する。
 - PDQ record 全体を別コピーせず、base の共有 owner へ MIH の `OnceLock` 等を加えない。
+- 2026-12 に BaseArray 自身を署名32byte配列と item_id/revision/quality の16byte配列へ分離した。
+  定常の行データは合計48byteのまま（配列ごとのBox headerは1個増える）。MIHは署名を複製せず、
+  距離計算・prefetch・初回訪問判定は署名配列のみを読み、visitorへ渡す直前だけmetadataを読む。
+  deltaの形とsimilar.baseのv1/48byteレコード・header・checksumは変更しない。
+  ファイル読込・compaction・SQLite読込はすべて直接SoAを構築する。BaseSearchRowsはBaseArrayの
+  公開名を共有し、COUNTで確保したBuilderへSQL行を直接詰め、snapshotへ所有権を移す。
+  全件AoS Vecとの一時併存はなく、同TX private baseも同じ経路を使う。SQLの行順・watermarkと
+  行ごと/終端の取消確認を維持する。Rust APIの旧recordsフィールドはlen/record/iterへ置き換える。
 - quality>0 の base を索引化し、superseded mask は quality0・削除を含む全置換へ適用する。
   delta は最終 Live かつ quality>0 だけを索引化する。
 - 2026-12 に marks を廃止。半径内の row だけ、署名から前の block の探索半径

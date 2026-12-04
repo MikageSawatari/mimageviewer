@@ -11,7 +11,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::similar_search_array::{BaseArray, SearchRecord, SearchSnapshot};
+use crate::similar_search_array::{BaseArray, SearchSnapshot};
 
 const BLOCK_COUNT: usize = 16;
 const BUCKET_COUNT: usize = 1 << 16;
@@ -246,7 +246,7 @@ impl BookMihRuntime {
             MihCacheState::Ready { derived, .. } => Some(Arc::clone(&derived.snapshot)),
             MihCacheState::BaseOnly(base) => Some(Arc::new(SearchSnapshot {
                 delta: Arc::from([]),
-                superseded: vec![0; base.array.records.len().div_ceil(64)].into(),
+                superseded: vec![0; base.array.len().div_ceil(64)].into(),
                 applied_seq: base.array.applied_seq,
                 base: Arc::clone(&base.array),
             })),
@@ -296,14 +296,13 @@ impl BookMihRuntime {
                 // Drop the old cache before evaluating the new build's allocations.
                 drop(previous);
                 let postings = MihPostings::build(
-                    snapshot.base.records.len(),
+                    snapshot.base.len(),
                     |row| {
                         snapshot
                             .base
-                            .records
-                            .get(row)
-                            .filter(|record| record.quality > 0)
-                            .map(|record| record.signature)
+                            .meta(row)
+                            .filter(|meta| meta.quality > 0)
+                            .and_then(|_| snapshot.base.signature(row).copied())
                     },
                     cancelled,
                 )?;
@@ -413,7 +412,12 @@ impl BookMihRuntime {
             cancelled,
             #[cfg(test)]
             self.phase_probe.as_deref(),
-            |row| base.array.records.get(row),
+            |row| base.array.signature(row),
+            |row| {
+                base.array
+                    .meta(row)
+                    .map(|meta| (meta.item_id, meta.revision))
+            },
             |row| !derived.snapshot.base_record_is_superseded(row),
             distance_of,
             visitor,
@@ -435,7 +439,15 @@ impl BookMihRuntime {
                     .delta
                     .get(row)
                     .and_then(|entry| entry.record.as_ref())
-                    .filter(|record| record.quality > 0)
+                    .map(|record| &record.signature)
+            },
+            |row| {
+                derived
+                    .snapshot
+                    .delta
+                    .get(row)
+                    .and_then(|entry| entry.record.as_ref())
+                    .map(|record| (record.item_id, record.revision))
             },
             |_| true,
             distance_of,
@@ -462,7 +474,8 @@ fn visit_postings<'a, E>(
     #[cfg(test)] phase_probe: Option<
         &crate::similar_book_query_test_probe::BookQueryTestPhaseProbe,
     >,
-    record_at: impl Fn(usize) -> Option<&'a SearchRecord>,
+    signature_at: impl Fn(usize) -> Option<&'a [u8; 32]>,
+    identity_at: impl Fn(usize) -> Option<(u64, u32)>,
     row_is_live: impl Fn(usize) -> bool,
     distance_of: impl Fn(&[u8; 32], &[u8; 32]) -> u32,
     visitor: &mut impl FnMut(MihHit) -> Result<MihVisitControl, E>,
@@ -495,23 +508,25 @@ fn visit_postings<'a, E>(
                     }
                 }
                 if let Some(&future_row) = rows.get(position + PREFETCH_DISTANCE) {
-                    if let Some(record) = record_at(future_row as usize) {
-                        prefetch_signature(&record.signature);
+                    if let Some(signature) = signature_at(future_row as usize) {
+                        prefetch_signature(signature);
                     }
                 }
                 let row = row as usize;
-                let record = record_at(row).ok_or(MihQueryError::CorruptIndex)?;
-                let distance = distance_of(query, &record.signature);
+                let signature = signature_at(row).ok_or(MihQueryError::CorruptIndex)?;
+                let distance = distance_of(query, signature);
                 if distance > radius {
                     continue;
                 }
-                if !row_is_live(row) || !first_matching_block(query, &record.signature, block) {
+                if !row_is_live(row) || !first_matching_block(query, signature, block) {
                     continue;
                 }
+                // Metadata is cold until this row will actually reach the visitor.
+                let (item_id, revision) = identity_at(row).ok_or(MihQueryError::CorruptIndex)?;
                 let hit = MihHit {
-                    item_id: record.item_id,
-                    revision: record.revision,
-                    signature: record.signature,
+                    item_id,
+                    revision,
+                    signature: *signature,
                     distance,
                 };
                 match visitor(hit).map_err(MihQueryError::Visitor)? {
@@ -630,7 +645,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use crate::similar_search_array::DeltaEntry;
+    use crate::similar_search_array::{DeltaEntry, SearchRecord};
 
     fn record(item_id: u64, signature: [u8; 32], quality: u8) -> SearchRecord {
         SearchRecord {
@@ -646,7 +661,7 @@ mod tests {
         delta: Vec<DeltaEntry>,
         superseded_rows: &[usize],
     ) -> Arc<SearchSnapshot> {
-        let mut superseded = vec![0u64; base.records.len().div_ceil(64)];
+        let mut superseded = vec![0u64; base.len().div_ceil(64)];
         for &row in superseded_rows {
             superseded[row / 64] |= 1u64 << (row % 64);
         }
@@ -659,11 +674,7 @@ mod tests {
     }
 
     fn base(records: Vec<SearchRecord>, seq: u64) -> Arc<BaseArray> {
-        Arc::new(BaseArray {
-            records: records.into_boxed_slice(),
-            store_id: [7; 16],
-            applied_seq: seq,
-        })
+        Arc::new(BaseArray::from_records(records, [7; 16], seq))
     }
 
     fn signature_with_bits(bits: &[usize]) -> [u8; 32] {
@@ -710,7 +721,7 @@ mod tests {
         };
         let mut hits = Vec::new();
         for (postings, row_count, is_base) in [
-            (&base.postings, base.array.records.len(), true),
+            (&base.postings, base.array.len(), true),
             (&derived.delta_postings, derived.snapshot.delta.len(), false),
         ] {
             let mut marks = vec![false; row_count];
@@ -726,7 +737,7 @@ mod tests {
                             if derived.snapshot.base_record_is_superseded(row) {
                                 None
                             } else {
-                                base.array.records.get(row).copied()
+                                base.array.record(row)
                             }
                         } else {
                             derived.snapshot.delta[row]
@@ -938,6 +949,62 @@ mod tests {
     }
 
     #[test]
+    fn book_mih_soa_metadata_is_read_only_for_emitted_hits() {
+        let records = vec![
+            record(1, [0; 32], 1),
+            record(2, signature_with_bits(&(0..33).collect::<Vec<_>>()), 1),
+            record(3, [0; 32], 1), // superseded
+            record(4, [0; 32], 0), // not indexed
+            record(5, [0; 32], 1), // same signature, different row
+        ];
+        let snapshot = snapshot(base(records, 0), Vec::new(), &[2]);
+        let mut runtime = BookMihRuntime::new();
+        runtime.prepare(snapshot, &AtomicBool::new(false)).unwrap();
+        let MihCacheState::Ready { base, derived } = &runtime.cache else {
+            panic!("expected ready postings");
+        };
+        for stop in [false, true] {
+            let metadata_reads = std::cell::Cell::new(0);
+            let mut hits = Vec::new();
+            let completion = visit_postings(
+                &base.postings,
+                &[0; 32],
+                32,
+                &mut || false,
+                None,
+                |row| base.array.signature(row),
+                |row| {
+                    metadata_reads.set(metadata_reads.get() + 1);
+                    base.array
+                        .meta(row)
+                        .map(|meta| (meta.item_id, meta.revision))
+                },
+                |row| !derived.snapshot.base_record_is_superseded(row),
+                hamming256,
+                &mut |hit| {
+                    hits.push(hit.item_id);
+                    Ok::<_, Infallible>(if stop {
+                        MihVisitControl::Stop
+                    } else {
+                        MihVisitControl::Continue
+                    })
+                },
+            )
+            .unwrap();
+            assert_eq!(metadata_reads.get(), hits.len());
+            assert_eq!(hits, if stop { vec![1] } else { vec![1, 5] });
+            assert_eq!(
+                completion,
+                if stop {
+                    MihVisitCompletion::Stopped
+                } else {
+                    MihVisitCompletion::Exhausted
+                }
+            );
+        }
+    }
+
+    #[test]
     fn exact_radius32_matches_brute_force_and_excludes_distance33() {
         let mut records = Vec::new();
         for item_id in 1..=192u64 {
@@ -1000,13 +1067,12 @@ mod tests {
 
         for query in [
             [0u8; 32],
-            snapshot.base.records[17].signature,
-            snapshot.base.records[91].signature,
+            *snapshot.base.signature(17).unwrap(),
+            *snapshot.base.signature(91).unwrap(),
         ] {
             let actual = query_all(&mut runtime, &query, 32).unwrap();
             let expected = snapshot
                 .base
-                .records
                 .iter()
                 .filter(|record| hamming256(&query, &record.signature) <= 32)
                 .map(|record| record.item_id)
@@ -1018,7 +1084,6 @@ mod tests {
             for hit in &actual {
                 let record = snapshot
                     .base
-                    .records
                     .iter()
                     .find(|record| record.item_id == hit.item_id)
                     .expect("each MIH hit must retain its source record");
@@ -1157,7 +1222,7 @@ mod tests {
         assert!(Arc::ptr_eq(&candidate.base, &base));
         assert!(candidate.delta.is_empty());
         assert_eq!(candidate.applied_seq, base.applied_seq);
-        assert_eq!(candidate.superseded.len(), base.records.len().div_ceil(64));
+        assert_eq!(candidate.superseded.len(), base.len().div_ceil(64));
         runtime.prepare(candidate, &AtomicBool::new(false)).unwrap();
         let reused_ptr = match &runtime.cache {
             MihCacheState::Ready { base, .. } => base.postings.rows.as_ptr(),
@@ -1275,7 +1340,7 @@ mod tests {
             .unwrap();
 
         for radius in [0, 1, 2, 15, 31, 32] {
-            for query in snapshot.base.records.iter().step_by(7) {
+            for query in snapshot.base.iter().step_by(7) {
                 let hits = query_all(&mut runtime, &query.signature, radius).unwrap();
                 let actual = hits
                     .iter()
@@ -1283,7 +1348,6 @@ mod tests {
                     .collect::<BTreeMap<_, _>>();
                 let expected = snapshot
                     .base
-                    .records
                     .iter()
                     .filter_map(|candidate| {
                         let distance = hamming256(&query.signature, &candidate.signature);

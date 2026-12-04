@@ -728,11 +728,7 @@ impl SimilarIndexManager {
         self.array
             .install_for_test(ArrayObservation::Published(PublishedArray {
                 snapshot: Arc::new(SearchSnapshot::from_base(
-                    crate::similar_search_array::BaseArray {
-                        records: Box::new([]),
-                        store_id: [1; 16],
-                        applied_seq: 0,
-                    },
+                    crate::similar_search_array::BaseArray::from_records([], [1; 16], 0),
                 )),
                 revision: 1,
             }));
@@ -3777,9 +3773,9 @@ fn query_item_ready(db: &SimilarDb, snapshot: &SearchSnapshot, item_key: &str) -
             });
         }
     };
-    for (index, record) in snapshot.base.records.iter().enumerate() {
+    for (index, record) in snapshot.base.iter().enumerate() {
         if !snapshot.base_record_is_superseded(index) {
-            consider(record);
+            consider(&record);
         }
     }
     for entry in snapshot.delta.iter() {
@@ -4355,17 +4351,21 @@ fn scan_snapshot_for_pages(snapshot: &SearchSnapshot, signatures: &[[u8; 32]]) -
         }
     };
 
-    let records = &snapshot.base.records;
+    let base_signatures = snapshot.base.signatures();
     let scan = || {
-        records
+        base_signatures
             .par_chunks(BOOK_SCAN_CHUNK)
             .enumerate()
             .map(|(chunk, slice)| {
                 let mut local = vec![Vec::new(); signatures.len()];
                 let start = chunk * BOOK_SCAN_CHUNK;
-                for (offset, record) in slice.iter().enumerate() {
+                for offset in 0..slice.len() {
                     if !snapshot.base_record_is_superseded(start + offset) {
-                        consider(record, &mut local);
+                        let record = snapshot
+                            .base
+                            .record(start + offset)
+                            .expect("signature and metadata rows have the same length");
+                        consider(&record, &mut local);
                     }
                 }
                 local
@@ -8138,20 +8138,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn book_query_soa_scan_preserves_chunks_masks_quality_and_delta_order() {
+        use crate::similar_search_array::{BaseArray, DeltaEntry};
+
+        let mut records = (1..=(BOOK_SCAN_CHUNK + 3) as u64)
+            .map(|item_id| SearchRecord {
+                item_id,
+                signature: [0x55; 32],
+                quality: 1,
+                revision: 1,
+            })
+            .collect::<Vec<_>>();
+        records[0].signature = [0; 32];
+        records[1].signature = [255; 32];
+        records[BOOK_SCAN_CHUNK].signature = [0; 32];
+        records[BOOK_SCAN_CHUNK + 1].signature = [255; 32];
+        records[BOOK_SCAN_CHUNK + 1].quality = 0;
+        records[BOOK_SCAN_CHUNK + 2].signature = [0; 32];
+        let mut snapshot = SearchSnapshot::from_base(BaseArray::from_records(records, [1; 16], 0));
+        let mut mask = snapshot.superseded.to_vec();
+        let superseded_row = BOOK_SCAN_CHUNK + 2;
+        mask[superseded_row / 64] |= 1u64 << (superseded_row % 64);
+        snapshot.superseded = mask.into();
+        let delta_id = BOOK_SCAN_CHUNK as u64 + 10;
+        snapshot.delta = vec![
+            DeltaEntry {
+                item_id: delta_id,
+                seq: 1,
+                record: Some(SearchRecord {
+                    item_id: delta_id,
+                    signature: [255; 32],
+                    quality: 1,
+                    revision: 1,
+                }),
+            },
+            DeltaEntry {
+                item_id: delta_id + 1,
+                seq: 2,
+                record: Some(SearchRecord {
+                    item_id: delta_id + 1,
+                    signature: [0; 32],
+                    quality: 0,
+                    revision: 1,
+                }),
+            },
+            DeltaEntry {
+                item_id: delta_id + 2,
+                seq: 3,
+                record: None,
+            },
+        ]
+        .into();
+        snapshot.applied_seq = 3;
+        assert_eq!(
+            scan_snapshot_for_pages(&snapshot, &[[0; 32], [255; 32]]),
+            vec![vec![1, BOOK_SCAN_CHUNK as u64 + 1], vec![2, delta_id]],
+        );
+        assert!(scan_snapshot_for_pages(&snapshot, &[]).is_empty());
+    }
+
     fn snapshot_from_rows(rows: &[SearchRow]) -> SearchSnapshot {
-        SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: rows
-                .iter()
-                .map(|row| SearchRecord {
-                    item_id: row.item_id,
-                    signature: row.item.pdq256,
-                    quality: row.item.quality,
-                    revision: row.revision,
-                })
-                .collect(),
-            store_id: [1; 16],
-            applied_seq: 0,
-        })
+        SearchSnapshot::from_base(crate::similar_search_array::BaseArray::from_records(
+            rows.iter().map(|row| SearchRecord {
+                item_id: row.item_id,
+                signature: row.item.pdq256,
+                quality: row.item.quality,
+                revision: row.revision,
+            }),
+            [1; 16],
+            0,
+        ))
     }
 
     fn query_test_rows(rows: &[SearchRow], item_key: &str) -> ItemQuery {
@@ -8160,11 +8217,7 @@ mod tests {
             db.upsert_loose_item(&row.item).unwrap();
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         query_item_ready(&db, &snapshot, item_key)
     }
 
@@ -8567,11 +8620,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let db = SimilarDb::open_at(&SimilarDb::db_path_at(temp.path())).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         let manager = SimilarIndexManager::new(temp.path().to_path_buf());
         manager.install_snapshot_for_test(Arc::new(snapshot));
         manager.query_scope.lock().unwrap().roots = Arc::new(vec!["c:/library".to_owned()]);
@@ -8866,11 +8915,7 @@ mod tests {
         let near = row(1, "near", [0; 32], 1).item;
         db.upsert_loose_item(&near).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         let mut origin_signature = [0u8; 32];
         origin_signature[0] = 1;
         db.upsert_loose_item(&row(2, "new-origin", origin_signature, 1).item)
@@ -8896,13 +8941,7 @@ mod tests {
         db.upsert_loose_item(&origin).unwrap();
         db.upsert_loose_item(&near).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let index = Arc::new(SearchSnapshot::from_base(
-            crate::similar_search_array::BaseArray {
-                records: base.records.into_boxed_slice(),
-                store_id: base.store_id,
-                applied_seq: base.applied_seq,
-            },
-        ));
+        let index = Arc::new(SearchSnapshot::from_base(base));
 
         let manager = SimilarIndexManager::new(temp.path().to_path_buf());
         manager.install_snapshot_for_test(index);
@@ -8939,13 +8978,7 @@ mod tests {
             db.upsert_loose_item(item).unwrap();
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let index = Arc::new(SearchSnapshot::from_base(
-            crate::similar_search_array::BaseArray {
-                records: base.records.into_boxed_slice(),
-                store_id: base.store_id,
-                applied_seq: base.applied_seq,
-            },
-        ));
+        let index = Arc::new(SearchSnapshot::from_base(base));
         let manager = SimilarIndexManager::new(temp.path().to_path_buf());
         manager.install_snapshot_for_test(index);
         manager.query_scope.lock().unwrap().roots = Arc::new(vec!["c:/library".to_owned()]);
@@ -8997,11 +9030,7 @@ mod tests {
             db.upsert_loose_item(item).unwrap();
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         let mut changed = stale.clone();
         changed.file_size += 1;
         changed.pdq256 = [0xff; 32];
@@ -9091,7 +9120,7 @@ mod tests {
             let current = manager.snapshot_for_test();
             if current.applied_seq == latest_seq {
                 assert!(!Arc::ptr_eq(&old_base, &current.base));
-                assert_eq!(current.base.records.len(), 3);
+                assert_eq!(current.base.len(), 3);
                 return;
             }
             assert!(Arc::ptr_eq(&old_base, &current.base));
@@ -9743,11 +9772,7 @@ mod tests {
             publish_book(&db, container, &pages);
         }
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
 
         let origin_pages = db
             .load_book_pages("book-a", current_hash_version())
@@ -9901,11 +9926,7 @@ mod tests {
         loose.page_index = None;
         db.upsert_loose_item(&loose).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         assert_eq!(
             query_book_ready(&db, &snapshot, "c:/loose"),
             BookQuery::NotBook
@@ -9925,11 +9946,7 @@ mod tests {
             .collect::<Vec<_>>();
         publish_book(&db, "blank", &pages);
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: base.records.into_boxed_slice(),
-            store_id: base.store_id,
-            applied_seq: base.applied_seq,
-        });
+        let snapshot = SearchSnapshot::from_base(base);
         assert_eq!(
             query_book_ready(&db, &snapshot, "blank"),
             BookQuery::Featureless
@@ -11963,11 +11980,9 @@ mod tests {
 
     #[test]
     fn incremental_reconcile_array_ack_requires_store_and_change_sequence() {
-        let snapshot = SearchSnapshot::from_base(crate::similar_search_array::BaseArray {
-            records: Vec::new().into_boxed_slice(),
-            store_id: [3; 16],
-            applied_seq: 8,
-        });
+        let snapshot = SearchSnapshot::from_base(
+            crate::similar_search_array::BaseArray::from_records(Vec::new(), [3; 16], 8),
+        );
         let published = PublishedArray {
             snapshot: Arc::new(snapshot),
             revision: 1,

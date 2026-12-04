@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
+use crate::similar_search_array::BaseArrayBuilder;
+
 pub(crate) const SCHEMA_VERSION: i64 = 5;
 pub const HASH_ALGORITHM_VERSION: u32 = 1;
 
@@ -124,12 +126,9 @@ pub struct SearchRow {
     pub item: StoredItem,
 }
 
-#[derive(Debug)]
-pub struct BaseSearchRows {
-    pub store_id: [u8; 16],
-    pub applied_seq: u64,
-    pub records: Vec<BaseSearchRow>,
-}
+// SQLite builds the immutable SoA directly. Consumers move this owner into a
+// snapshot instead of allocating and copying a second full set of records.
+pub use crate::similar_search_array::BaseArray as BaseSearchRows;
 
 /// Immutable-array publication target captured after a reconcile's final write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -948,11 +947,8 @@ impl BookReadSnapshot<'_> {
         &self,
         hash_version: i64,
     ) -> rusqlite::Result<BaseSearchRows> {
-        Ok(BaseSearchRows {
-            store_id: self.metadata.store_id,
-            applied_seq: self.metadata.read_seq,
-            records: load_base_search_records(self.conn, hash_version, Some(self.cancel))?,
-        })
+        let records = load_base_search_records(self.conn, hash_version, Some(self.cancel))?;
+        Ok(records.finish(self.metadata.store_id, self.metadata.read_seq))
     }
 
     pub(crate) fn load_item_changes_after(
@@ -1880,11 +1876,7 @@ impl SimilarDb {
         let applied_seq = latest_change_seq(&transaction)?;
         let records = load_base_search_records(&transaction, hash_version, None)?;
         transaction.commit()?;
-        Ok(BaseSearchRows {
-            store_id,
-            applied_seq,
-            records,
-        })
+        Ok(records.finish(store_id, applied_seq))
     }
 
     pub fn search_store_id(&self) -> rusqlite::Result<[u8; 16]> {
@@ -4415,7 +4407,7 @@ fn load_base_search_records(
     conn: &Connection,
     hash_version: i64,
     cancel: Option<&AtomicBool>,
-) -> rusqlite::Result<Vec<BaseSearchRow>> {
+) -> rusqlite::Result<BaseArrayBuilder> {
     check_book_read_cancelled(cancel)?;
     let count_i64 = conn.query_row(
         "SELECT COUNT(*) FROM item i
@@ -4429,7 +4421,7 @@ fn load_base_search_records(
         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, count_i64))?;
     check_book_read_cancelled(cancel)?;
 
-    let mut records = Vec::with_capacity(count);
+    let mut records = BaseArrayBuilder::with_capacity(count);
     let mut statement = conn.prepare(
         "SELECT i.item_id, i.pdq256, i.quality, i.revision
          FROM item i
@@ -5359,7 +5351,10 @@ mod tests {
         assert_eq!(metadata.page_order_version, PAGE_ORDER_VERSION);
         assert_eq!(base.store_id, old_base.store_id);
         assert_eq!(base.applied_seq, old_base.applied_seq);
-        assert_eq!(base.records, old_base.records);
+        assert_eq!(
+            base.iter().collect::<Vec<_>>(),
+            old_base.iter().collect::<Vec<_>>()
+        );
         assert_eq!(changes, old_changes);
         assert_eq!(pages, old_pages);
         assert_eq!(targets, old_pages);
@@ -6066,23 +6061,22 @@ mod tests {
 
         // 再デコードしていたら署名は同じでも「移行できた」ことにならないので、行が残って
         // いること自体を先に確かめる。索引ジョブはこのテストでは一度も走っていない。
-        assert_eq!(base.records.len(), 2);
+        assert_eq!(base.len(), 2);
         let signatures = base
-            .records
             .iter()
             .map(|record| record.signature[0])
             .collect::<Vec<_>>();
         assert_eq!(signatures, vec![0x11, 0x22]);
         assert_eq!(
-            base.records.iter().map(|r| r.quality).collect::<Vec<_>>(),
+            base.iter().map(|r| r.quality).collect::<Vec<_>>(),
             vec![40, 60]
         );
         // item_id は採番され、重複しない。revision は 1 から始まる。
         assert_eq!(
-            base.records.iter().map(|r| r.item_id).collect::<Vec<_>>(),
+            base.iter().map(|r| r.item_id).collect::<Vec<_>>(),
             vec![1, 2]
         );
-        assert!(base.records.iter().all(|record| record.revision == 1));
+        assert!(base.iter().all(|record| record.revision == 1));
         assert_eq!(base.store_id, store_id);
         assert_eq!(base.applied_seq, 0);
 
@@ -6142,10 +6136,9 @@ mod tests {
             .expect("v1 migration opener did not return a terminal result after writer release")
             .unwrap();
 
-        assert_eq!(base.records.len(), 2);
+        assert_eq!(base.len(), 2);
         assert_eq!(
-            base.records
-                .iter()
+            base.iter()
                 .map(|record| record.signature[0])
                 .collect::<Vec<_>>(),
             vec![0x11, 0x22]
@@ -6204,7 +6197,7 @@ mod tests {
             for _ in 0..2 {
                 let db = SimilarDb::open_at(&path).unwrap();
                 let base = db.load_base_search_rows(current_hash_version()).unwrap();
-                assert_eq!(base.records.len(), 2);
+                assert_eq!(base.len(), 2);
                 assert_eq!(base.store_id, expected_store);
                 let summary = db
                     .load_index_summary(current_hash_version())
@@ -6422,7 +6415,7 @@ mod tests {
         println!(
             "migrated {expected_rows} rows in {:.1}s, {} searchable",
             elapsed.as_secs_f64(),
-            base.records.len()
+            base.len()
         );
 
         let migrated = db
@@ -6446,7 +6439,7 @@ mod tests {
 
         let db = SimilarDb::open_at(&path).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        assert!(base.records.is_empty());
+        assert!(base.is_empty());
     }
 
     #[test]
@@ -6466,7 +6459,6 @@ mod tests {
         assert!(
             db.load_base_search_rows(current_hash_version())
                 .unwrap()
-                .records
                 .is_empty()
         );
         assert_eq!(db.count_staged(), 1);
@@ -6798,8 +6790,8 @@ mod tests {
             .unwrap();
         db.complete_container("book", first).unwrap();
         let compact = db.load_base_search_rows(current_hash_version()).unwrap();
-        assert_eq!(compact.records.len(), 1);
-        let old_item_id = compact.records[0].item_id;
+        assert_eq!(compact.len(), 1);
+        let old_item_id = compact.record(0).unwrap().item_id;
         assert_eq!(
             db.load_item_by_id(old_item_id, current_hash_version())
                 .unwrap()

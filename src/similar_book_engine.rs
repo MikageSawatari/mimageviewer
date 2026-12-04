@@ -1116,11 +1116,7 @@ mod tests {
 
     fn snapshot(db: &SimilarDb) -> Arc<SearchSnapshot> {
         let rows = db.load_base_search_rows(current_hash_version()).unwrap();
-        Arc::new(SearchSnapshot::from_base(BaseArray {
-            records: rows.records.into_boxed_slice(),
-            store_id: rows.store_id,
-            applied_seq: rows.applied_seq,
-        }))
+        Arc::new(SearchSnapshot::from_base(rows))
     }
 
     fn query(
@@ -1882,7 +1878,7 @@ mod tests {
         let signatures = [signature(0x03), signature(0x0c), signature(0x30)];
         publish_book(&db, &origin_key, &signatures, current_hash_version());
         let rows = db.load_base_search_rows(current_hash_version()).unwrap();
-        let mut records = rows.records;
+        let mut records = rows.iter().collect::<Vec<_>>();
         records.push(SearchRecord {
             item_id: u64::MAX - 7,
             signature: signatures[0],
@@ -1890,11 +1886,11 @@ mod tests {
             revision: 1,
         });
         records.sort_by_key(|record| record.item_id);
-        let fabricated = Arc::new(SearchSnapshot::from_base(BaseArray {
-            records: records.into_boxed_slice(),
-            store_id: rows.store_id,
-            applied_seq: rows.applied_seq,
-        }));
+        let fabricated = Arc::new(SearchSnapshot::from_base(BaseArray::from_records(
+            records,
+            rows.store_id,
+            rows.applied_seq,
+        )));
         let mut engine = SimilarBookQueryEngine::open_at(&path).unwrap().unwrap();
 
         let observation = query(&mut engine, &origin_key, &[fabricated]);
@@ -2032,17 +2028,17 @@ mod tests {
             .into_iter()
             .map(|row| row.item_id)
             .collect::<HashSet<_>>();
-        let mut records = rows.records;
+        let mut records = rows.iter().collect::<Vec<_>>();
         records
             .iter_mut()
             .find(|record| candidate_ids.contains(&record.item_id))
             .unwrap()
             .signature = alternate_signature;
-        let mismatched = Arc::new(SearchSnapshot::from_base(BaseArray {
-            records: records.into_boxed_slice(),
-            store_id: rows.store_id,
-            applied_seq: rows.applied_seq,
-        }));
+        let mismatched = Arc::new(SearchSnapshot::from_base(BaseArray::from_records(
+            records,
+            rows.store_id,
+            rows.applied_seq,
+        )));
         let mut engine = SimilarBookQueryEngine::open_at(&path).unwrap().unwrap();
 
         let observation = query(&mut engine, &origin_key, &[mismatched]);
