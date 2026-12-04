@@ -1,6 +1,6 @@
 # §1.938 直下に画像とフォルダが混ざる書庫の中へ一覧から届くようにする — 設計
 
-- 状態: 設計 r2 (2026-12-04、設計担当 ClaudeCode Opus 5.5。r1 = 52750f60a への独立設計レビューの指摘を反映)。v5.14.0 に収録予定 (利用者決定 2026-12-04)。
+- 状態: 設計 r3 (2026-12-04、設計担当 ClaudeCode Opus 5.5。r1 = 52750f60a・r2 = cf35d333c への独立設計レビューの指摘を反映)。v5.14.0 に収録予定 (利用者決定 2026-12-04)。
 - 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.938
 - 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§1.936、自動 1 ページ目フルスクリーン)、
   [archive-root-list-fallback-936-plan.md](archive-root-list-fallback-936-plan.md) §7、
@@ -93,8 +93,8 @@ D は境目が予測しにくい。
   `accept_zip_level_navigation`・`zip_nav_show_current_level(ExplicitList)`) は、今の「子本だけの分岐」と同じ処理を通す。
   新しい関数で並べ直さない。
 - M1 では `ArchiveLevelOpenIntent::List` なので detached の分岐 (src/app/archive_inner_book.rs:212) に入らない。
-- Chosen の記録は今の分岐と同じく**遷移元の階層**に付く。M2 で「一覧を開く」で入った階層から子の本を開いて
-  Esc で閉じたときの戻り先は、今の §1.676 S1 の帰り道のまま (新しい規則を作らない)。
+- Chosen の記録は今の分岐と同じく**遷移元の階層**に付く。M2 で「一覧を開く」で入った階層 A から子の本 B を開くと、
+  そのときに A へ Chosen が付くので、Esc で A の一覧へ戻る。今の §1.676 S1 の帰り道のままで、新しい規則を作らない。
 - **評価一覧 (rating view) の ZipDir** (レビュー r1 の P2): 共通入口は `NotApplicable` を返し
   (src/app/archive_inner_book.rs:136)、ダブルクリックは評価一覧専用の `open_rating_view_zipdir` で外側の書庫を開いて
   該当 prefix へ入る (src/ui_main.rs:21033、src/app.rs:43723 `open_rating_view_zipdir_with_admission`)。
@@ -144,8 +144,9 @@ D は境目が予測しにくい。
   - M1: 混在の階層と画像だけの階層の ZipDir で「一覧を開く」→ detached を作らず main の一覧がその階層、
     出発階層が Chosen。
   - M2: 混在の ZipDir で「一覧を開く」→ 全画面を開かず一覧 (通常のダブルクリックは今までどおり本)。
-    その一覧で子の本を開き、Esc で閉じる → 「一覧を開く」で入った階層ではなく、Chosen が付いた**遷移元の階層**へ
-    今の §1.676 S1 どおり戻ることを、実際の帰り道で固定する (レビュー r1 の質問 3)。
+    親 P から「一覧を開く」で A に入り、A の一覧で子の本 B を (ダブルクリックで) 開き、Esc で閉じる → B を開くときに
+    A に Chosen が付くので、最も近い Chosen 祖先の **A の一覧**へ戻る (§1.676 S1 どおり)。A の階層のページを直接開いて
+    閉じた場合とは区別し、両方を実際の帰り道で固定する (レビュー r1 の質問 3、r2 の P2)。
   - 評価一覧の ZipDir で「一覧を開く」→ ダブルクリックと同じ結果 (外側の書庫を開いて該当 prefix の一覧)、
     評価一覧への帰り道も同じ (レビュー r1 の P2)。
   - ★固定中・別 context が投影中の扱いはダブルクリックと同じ。
@@ -176,3 +177,5 @@ D は境目が予測しにくい。
   - 質問 3 (ZipDir の決定箇所): 適切。Chosen は遷移元に付くので、帰り道を実テストで固定 → §4.3・§6 を修正。
   - 質問 4 (detached の凍結ルール): **detached の述語 / viewport 経路を変えず実装でき、症状パッチではないという主張に合意**。
   - 質問 5 (同型の入口): キー・右クリック・リング・ジェスチャ・パッドは共通入口に集約。Remote・MCP の `open_in_viewer` は別経路で変更不要。
+- r2 (cf35d333c) → 同じレビュー担当の再確認: REVISE。P2: 子本 B を開くと A に Chosen が付くので、Esc の帰還先は A
+  (zip_tree.rs:477 は最も近い Chosen 祖先)。テストの期待値を修正 → r3。
