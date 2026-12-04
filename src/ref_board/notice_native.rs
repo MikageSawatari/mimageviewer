@@ -93,16 +93,20 @@ impl MouseHook {
         if self.handle.get().is_none() {
             return;
         }
-        let mut down = 0;
+        let mut physical = 0;
         for (bit, key) in [
             (notice_input::LEFT, VK_LBUTTON),
             (notice_input::RIGHT, VK_RBUTTON),
             (notice_input::MIDDLE, VK_MBUTTON),
         ] {
             if unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0 {
-                down |= bit;
+                physical |= bit;
             }
         }
+        let down = notice_input::logical_buttons_from_physical(
+            physical,
+            unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0,
+        );
         let decision = notice_input::transition(self.presses.get(), Input::Reconcile { down });
         self.presses.set(decision.presses);
         if decision.uninstall && self.remove_if_idle() {

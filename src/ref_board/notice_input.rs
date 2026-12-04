@@ -3,6 +3,15 @@
 pub(crate) const LEFT: u8 = 1;
 pub(crate) const RIGHT: u8 = 2;
 pub(crate) const MIDDLE: u8 = 4;
+
+/// GetAsyncKeyState reports physical buttons; notice messages own logical ones.
+pub(crate) fn logical_buttons_from_physical(physical: u8, swapped: bool) -> u8 {
+    if swapped {
+        (physical & !(LEFT | RIGHT)) | ((physical & LEFT) << 1) | ((physical & RIGHT) >> 1)
+    } else {
+        physical
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Presses {
     #[default]
@@ -34,7 +43,7 @@ impl Presses {
 pub(crate) enum Input {
     NoticeDown(u32),
     Hook(u32),
-    /// High-bit snapshot of GetAsyncKeyState, sampled outside the hook.
+    /// Logical-button high-bit snapshot, sampled and converted outside the hook.
     Reconcile {
         down: u8,
     },
@@ -124,6 +133,56 @@ pub(crate) fn transition(presses: Presses, input: Input) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swapped_button_reconciliation_keeps_held_logical_buttons_and_releases_them() {
+        for (physical, expected_swapped) in [
+            (0, 0),
+            (LEFT, RIGHT),
+            (RIGHT, LEFT),
+            (LEFT | RIGHT, LEFT | RIGHT),
+            (MIDDLE, MIDDLE),
+            (LEFT | MIDDLE, RIGHT | MIDDLE),
+            (RIGHT | MIDDLE, LEFT | MIDDLE),
+            (LEFT | RIGHT | MIDDLE, LEFT | RIGHT | MIDDLE),
+        ] {
+            assert_eq!(logical_buttons_from_physical(physical, false), physical);
+            assert_eq!(
+                logical_buttons_from_physical(physical, true),
+                expected_swapped
+            );
+        }
+        for swapped in [false, true] {
+            for (message, physical) in [
+                (0x0201, if swapped { RIGHT } else { LEFT }),
+                (0x0204, if swapped { LEFT } else { RIGHT }),
+                (0x0207, MIDDLE),
+            ] {
+                let accepted = transition(Presses::Idle, Input::NoticeDown(message)).presses;
+                for state in [accepted, Presses::AfterRelease(accepted.buttons())] {
+                    let held = transition(
+                        state,
+                        Input::Reconcile {
+                            down: logical_buttons_from_physical(physical, swapped),
+                        },
+                    );
+                    assert_eq!(
+                        held.presses, state,
+                        "swapped={swapped}, message={message:#x}"
+                    );
+                    assert!(!held.uninstall && !held.swallow && !held.hide);
+                    let released = transition(
+                        held.presses,
+                        Input::Reconcile {
+                            down: logical_buttons_from_physical(0, swapped),
+                        },
+                    );
+                    assert_eq!(released.presses, Presses::Idle);
+                    assert!(released.uninstall && !released.swallow && !released.hide);
+                }
+            }
+        }
+    }
 
     #[test]
     fn notice_down_installs_once_and_only_owned_releases_are_swallowed() {

@@ -2180,6 +2180,7 @@ WM_MOUSEACTIVATE は MA_NOACTIVATE。SetForegroundWindow / SetFocus / SetActiveW
 再 DOWN・移動・ホイール・他ボタンは CallNextHookEx、キーボードの hook は入れない。
 WH_MOUSE_LL の callback では判定・Cell 更新・post のみを行い、post 失敗/例外のログも callback 外の窓処理へ持ち越す。
 hook 登録成功時だけ独立の HOOK_TIMER (250ms) を入れ、通常の WM_TIMER で GetAsyncKeyState の high bit を照合する。
+照合では `logical_buttons_from_physical` が SM_SWAPBUTTON に従い物理の左右を論理へ変換する (hook 外)。`swapped_button_reconciliation_keeps_held_logical_buttons_and_releases_them` で入れ替え有無の保持・解放と中ボタン不変を検査する。
 通知を隠す HIDE_TIMER とは別で、通知が消えても所有ボタンがある間は続け、hook 解除時に KillTimer する。
 通知の置き直しや再試行のためのタイマーではない。登録失敗はエラーコード付きログを残して退役し、UP が下へ届き得ることはまれな失敗として割り切る。
 照合タイマーの登録失敗もログを残して hook を外し、無期限の入力 hook を残さない。再登録や別方式への切替はしない。
@@ -2246,6 +2247,24 @@ driver の `notices::lifetime` が `feedback::resolve_timing(setting, Warning, t
 指示書の前提との食い違いは見つかっていない。
 未確認: 実 topmost 帯と有効化時の重なり、他プロセスを前面にしたまま通知外/期限切れ後/複数ボタンの UP を漏らさないこと、
 WH_MOUSE_LL の実登録・解除・OS 時間切れの挙動。実 hook / SendInput を使う自動テストは追加しない。
+
+**設計担当の記録 (2026-12-04): 押す操作が配送される前の順序 (既知の制限、統括の判断)**
+
+独立レビュー 2 回目の P2 (2 件目): hook は通知の窓が押す操作を処理した時点で入る。board スレッドが別の処理中で押す操作の処理が遅れ、その間に利用者が通知の外へ動かして離すと、
+離す操作は hook が入る前に下の窓へ届き得る。レビュー担当の案「通知が出ている間ずっと hook を入れ、押す操作を配送の前に見る」は取らない。
+その案では、通知が出ている数秒の間、デスクトップ全体のマウス入力が毎回 board スレッドを通り、board が詰まるとマウス全体が遅れるため (それでも board が詰まれば Windows の時間切れで漏れる)。
+この制限がまれで済む前提は **board スレッドは長い処理をしない** こと。止まるならそちらを直す対象とし、hook を広げない。
+
+board スレッドの同期処理 (2026-12-04、設計担当のコード確認。時間は測っていない):
+
+| 処理 | 場所 | 扱い |
+| --- | --- | --- |
+| 1. Ctrl+V の貼り付けでクリップボードを読む (OpenClipboard・GetClipboardData。コピー元の遅れた描画を待つことがある) | `board_native.rs` の `read_clipboard` → `clipboard_capture::read_image_once` | **修正 4 で worker へ出す** |
+| 2. 表示用の画素の premultiply (全画素) と D2D の CreateBitmap | `item_render.rs` の `upload` | **修正 4 で premultiply を store worker へ出す**。転送 (CreateBitmap) は D2D の device context を持つ board スレッドに残る |
+| 3. ドロップの IDataObject::GetData | `item_drop.rs` | 残す。OLE の取り決めでドロップ先のスレッドで呼ぶ。ドロップの最中で、通知のクリックとは重ならない |
+| 4. 描画 (D2D の EndDraw・DirectComposition の Commit) | `item_render.rs` | 残す。窓の描画は窓を持つスレッドで行う。通常は短い。修正 4 で 1・2 とともに perf::event を置いて時間を見えるようにする |
+
+store・準備・デコードは worker で、board スレッドでファイル I/O・DB・他スレッドの応答待ちはしない (待つのは受信の待機だけ)。
 
 ## 15. 実装前のスパイク (未確認事項)
 
