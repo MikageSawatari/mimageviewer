@@ -137,7 +137,11 @@ fn pixels(
     }
 }
 
-fn assert_resolution_restores_idle_upgrade(to_cached: bool, legacy: bool) {
+fn assert_resolution_restores_idle_upgrade(
+    to_cached: bool,
+    legacy: bool,
+    through_unavailable: bool,
+) {
     let mut app = setup_app_for_test();
     let ctx = egui::Context::default();
     let source = app.tmp.path().join("book.rar");
@@ -191,6 +195,46 @@ fn assert_resolution_restores_idle_upgrade(to_cached: bool, legacy: bool) {
     assert!(app.requested.is_empty());
 
     let (tx, _) = decision_batch(&mut app);
+    if through_unavailable {
+        tx.send(resolved(
+            &source,
+            ConvertedArchiveSourceState::Unavailable {
+                logical_source: Some(source.clone()),
+            },
+        ))
+        .unwrap();
+        app.poll_converted_archive_cache_paths(&ctx);
+        assert!(
+            app.idle_upgrade_cache_bypass_ineligible.contains(&0),
+            "Unavailable cannot build an upgrade request, so preserve the Pending memo"
+        );
+        for _ in 0..3 {
+            app.enqueue_idle_upgrades();
+            assert!(app.idle_upgrade_cache_bypass_ineligible.contains(&0));
+            assert!(app.requested.is_empty());
+            assert!(
+                matches!(&app.thumbnails[0], ThumbnailState::Loaded { tex, .. } if tex.id() == retained)
+            );
+            assert!(
+                app.heavy_io_queue
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                app.reload_queue
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
     let state = if to_cached {
         cached(&source, &read)
     } else {
@@ -227,18 +271,25 @@ fn assert_resolution_restores_idle_upgrade(to_cached: bool, legacy: bool) {
 
 #[test]
 fn converted_sources_direct_resolution_restores_idle_upgrade() {
-    assert_resolution_restores_idle_upgrade(false, false);
+    assert_resolution_restores_idle_upgrade(false, false, false);
 }
 
 #[test]
 fn converted_sources_cached_resolution_restores_idle_upgrade() {
-    assert_resolution_restores_idle_upgrade(true, false);
+    assert_resolution_restores_idle_upgrade(true, false, false);
 }
 
 #[test]
 fn converted_sources_legacy_resolution_restores_idle_upgrade() {
     for to_cached in [false, true] {
-        assert_resolution_restores_idle_upgrade(to_cached, true);
+        assert_resolution_restores_idle_upgrade(to_cached, true, false);
+    }
+}
+
+#[test]
+fn converted_sources_unavailable_preserves_idle_upgrade_memo_until_cached_resolution() {
+    for legacy in [false, true] {
+        assert_resolution_restores_idle_upgrade(true, legacy, true);
     }
 }
 
@@ -283,7 +334,17 @@ fn converted_sources_publication_invalidates_only_dependent_idle_upgrade_memos()
         key(&source),
         ConvertedArchiveSourceState::Direct(source.clone()),
     );
-    app.reconcile_converted_archive_bindings(&HashSet::from([key(&source)]), HashSet::new());
+    app.converted_archive_cache_paths.insert(
+        key(&other),
+        ConvertedArchiveSourceState::Unavailable {
+            logical_source: Some(other.clone()),
+        },
+    );
+    // A mixed publication must only invalidate dependencies on the usable source.
+    app.reconcile_converted_archive_bindings(
+        &HashSet::from([key(&source), key(&other)]),
+        HashSet::new(),
+    );
 
     assert_eq!(
         app.idle_upgrade_cache_bypass_ineligible,

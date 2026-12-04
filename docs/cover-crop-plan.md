@@ -2755,8 +2755,9 @@ cargo nextest run -p mimageviewer --lib -E 'test(=app::search_nav_book_tests::se
   既存の selection proof により選び直される (§29.6 と同じ)。表示中の親の texture の即時の更新はしない。明示のピンは §31.5・§31.6 の対象。
 - **回転・編集の引き継ぎ**: 直接読みと変換済みで viewer のページキーが違い、片方で付けた回転・編集はもう片方に出ない (出荷済み、§28.3)。今回は変えない。
   照合後の素材は今の読み取り元のキーで回転を引くので、タイルと viewer の表示は一致する。
-- **既存の idle upgrade の対象外の印 (§1.820 で対応した、2026-12-05、未取り込み・実行未確認)**: `Pending` の間の `CacheOnly` による対象外判定は、読み取り元表の公開時に失効させる。
+- **既存の idle upgrade の対象外の印 (§1.820 で対応した、2026-12-05、未取り込み・実行未確認)**: `Pending` の間の `CacheOnly` による対象外判定は、読み取り元表で利用可能な読み取り元 (`load_path()` がある状態) を公開したときに失効させる。
   公開 key と項目の書庫 key (`ConvertibleArchive` / `ZipDir`)・素材の binding の `archive_key` のどちらかが一致する印だけを外す。Legacy の binding が無い行も項目で照合し、一致する Loaded の texture は残す。
+  `Unavailable` の公開では印を保つ。要求生成が `None` を返して印を再登録しないため、ここで解除すると idle のたびに同じ評価を繰り返す (独立レビュー r1 P2 に対応)。
 
 ### 31.8 複数の context・detached の扱い
 
@@ -2844,9 +2845,12 @@ cargo nextest run -p mimageviewer --lib -E 'test(=app::search_nav_book_tests::se
   stale判定は待ち行列への受信時ではなく、取り出した画像の採用直前に行う。
   PinRootResolvedでは`entry(...).or_insert(Pending)`だけを使い、既存の確定候補を戻さない。
 - §1.803 時点の制約だった、一致する Loaded に Pending/CacheOnly の idle-upgrade 対象外の印が残る件は、§1.820 で対応した (2026-12-05、`fix-820-idle-upgrade-after-cover`、未取り込み・実行未確認)。
-  最終要求の判定が依存する読み取り元表の公開点 `reconcile_converted_archive_bindings` で、項目または binding が公開 key に依存する印を解除する。既存の 1 回の走査にまとめ、無関係な印と一致する texture は維持する。
+  最終要求の判定が依存する読み取り元表の公開点 `reconcile_converted_archive_bindings` で、項目または binding が利用可能な読み取り元の公開 key に依存する印を解除する。既存の 1 回の走査にまとめ、無関係な印と一致する texture は維持する。
   判定中の毎フレームの再評価・perf event の反復を避けるため、`enqueue_idle_upgrades` の CacheOnly の記憶は残す。一覧の再作成やモーダル化は不要で、表の公開点で判定キャッシュを失効させるだけとした。
   回帰テストは `converted_sources_{direct,cached,legacy}_resolution_restores_idle_upgrade` と `converted_sources_publication_invalidates_only_dependent_idle_upgrade_memos`。修正前は確定後の印の解除で失敗する構成。ビルド・テスト・実機での確認は実施しておらず、設計担当へ引き継ぐ。
+- 追補 (2026-12-05、独立レビュー r1 P2 への対応、未取り込み・実行未確認): `Pending` → `Unavailable` も公開されるが、`make_load_request` は要求を作れず `None` を返すため、対象外の印を外すと再登録されず idle ごとに評価される。
+  解除対象の key は公開集合のうち `load_path()` があるものだけとし、利用不可の間は記憶を保ち、後の `Direct` / `CachedZip` の公開で再評価を可能にする。要求生成側の `None` 全般への記憶や retry は足さない。
+  `converted_sources_unavailable_preserves_idle_upgrade_memo_until_cached_resolution` を先に追加し、binding の有無それぞれで Pending → Unavailable (複数回の idle 評価でも印と同じ texture を保持、要求なし) → CachedZip (印を解除し cache を迂回する要求 1 件) を検査する。実行での確認は設計担当が行う。
 - テスト: `archive_cache.rs`の変更列テスト、`app/converted_source_tests.rs`のhandler/contextテスト、
   `app/converted_source_transition_tests.rs`の双方向の通し、`snapshot_ops.rs`の子一覧→固定一覧→解除、
   `smart_folder.rs`の準備・統合・移譲、`thumb_loader/converted_source_tests.rs`の各画素・置換経路を追加。
