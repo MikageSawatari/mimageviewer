@@ -442,6 +442,8 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - App は main HWND・既存と同じ `PlacementSlot`・Context が揃った後、一つの `MainWindowTarget` として service に登録する。
   board はその値を短い lock で clone して解放し、要求の AtomicBool を立ててから activate、最後に ROOT へ repaint を要求する。
   未登録・前面化の拒否は製品ログのみで、待機・再試行はしない。
+- 新しい明示的なメイン窓の hide は、未消費の管理要求を取り消す。activate 直後にも実 HWND が非表示ならログを残して取り消す。
+  単なる非表示の観測は取消とせず、activate 前の App が先行した間は要求を保つ。タイマー・待機・再試行は加えない。
 - App は要求を peek し、実際の main HWND が可視になってから `swap(false)` で一度消費する。トレイの後処理・外部 ShowWindow 検出の通常復元より先に `PreserveForeground` で復元を同期する。
   既存の管理画面 (Name / Delete を含む) は保持し、ほかの共通 modal / Remote 中は消費して開かず、通知・保留はしない。
   受け付けたらメイン所有の通常全画面だけを既存の終了経路で閉じ、`open_ref_board_manager` を呼ぶ。F12 の状態・寿命には触れない。
@@ -2430,6 +2432,51 @@ ProductDiagnostics は依存ライブラリ向けのままで filter を変更�
 
 設計担当の報告では core の cargo check は成功、lib テストのコンパイルは上記 8 件で失敗。本対応のビルド・テスト・実機確認は未実施で、cargo は fmt のみ。
 前面移譲・トレイ復元と media の実機 Focus は引き続き未確認。本対応に対する再レビュー結果は未受領。
+
+#### Sol 再確認への対応: hide による要求の失効 (2026-12-04)
+
+設計担当から f38126f74 の Sol 再確認 **ACCEPT WITH CHANGES** を受領した。前回の P2 は解消、新しい P2 1 件
+(新たな明示 hide 後にも要求が残り、通常のトレイ復元で管理画面が開く) への対応。
+
+`RefBoardService::cancel_open_manager_request` は同じ要求 1 ビットを取り消す。main HWND の明示 hide を検索し、次の全経路へ接続した。
+
+| メイン窓を隠す経路 | 取消の位置 |
+| --- | --- |
+| `tray_integration.rs::hide_to_tray` (通常 close のトレイ退避、保持済み close の継続、test-script の HideToTray) | SW_HIDE の直後。App が既に非表示と判断している早期 return でも取り消す |
+| `app/native_video.rs::sync_native_video_main_cloak(true)` (native 動画の通常全画面への移行・backdrop) | 実際に cloak へ遷移できた時点。既存 cloak の冪等呼出し・解除・失敗は新しい hide としない |
+| `tray.rs` の `do_quit` (終了用の DWM cloak → SW_SHOWNOACTIVATE → WM_CLOSE) | 終了要求の入口で取り消す |
+| `single_instance.rs::spawn_activation_listener` の shutdown event (インストーラからの終了用 cloak) | shutdown の入口で取り消す。App の登録側から同じ service を渡す |
+
+起動直後の未表示は main HWND の登録前であり、未消費の管理要求は存在しない。
+`reconcile_main_window_visibility(false)` は観測だけなので取り消さない (activate 前の先行 poll を保つ)。
+最小化は IsWindowVisible 上の hide ではない。付箋・通知・clipboard popup・全画面 / detached 子 viewport の hide はメイン窓を隠す経路ではない。
+detached の述語・viewport の寿命管理は変更していない。
+
+board 側の `MainWindowTarget::activate` / `Platform::activate_main` は、共通 activate の直後の IsWindowVisible の標本を返す。
+service はその標本が false なら製品 logger に記録して要求を取り消し、ROOT repaint を要求する。
+公開 → activate → hide の順は維持し、完了時に要求を再公開しない。待機・タイマー・再試行・新しい状態のフィールドは追加しない。
+
+設計担当から lib テストの private 型エラー 2 件を受領した。イベント送信が必要なテストには
+`TrayController::controller_with_events_for_test() -> (Self, Sender<TrayEvent>)` を用意し、`new_for_test` は private に戻した。
+`TrayCommand` / Receiver を crate 外のテストモジュールへ露出させない。新しい入口・既存 constructor は cfg(test) 内で、TrayEvent は既存の public 型を使用する。
+
+追加テスト (未実行):
+
+- `ref_board::service::tests::manager_activation_still_hidden_cancels_request_and_allows_fresh_request`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_explicit_hide_cancels_request_before_normal_tray_restore`
+
+既存テストの更新:
+
+- `ref_board::service::tests::manager_request_publishes_before_activation_consumes_once_and_wakes_root` (可視標本を返す fake)
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_waits_for_native_visibility_during_activation_without_media_focus` (同上・private 型を露出しない controller)
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessing` (同じ controller)
+- その他の管理入口の共通 fixture・本番 Driver の recording Platform も、activate 後の可視標本に対応。
+
+追加テストは要求公開 → 明示 hide → 非表示 poll / 照合 → 通常 TrayEvent 復元で管理画面が開かず、復元も抑止されないこと、
+既に非表示の場合の取消、新しい要求の再受付、activate 後の非表示の取消、hide による取消後に完了側が再公開しないことを検査する。
+型・可視性・全 request_open_manager_with / activate_main / constructor の使用箇所を検索して照合した。
+本対応のビルド・テスト・実機確認は未実施。cargo は fmt のみ。本対応に対する再レビュー結果は未受領。
+実機での native activate / hide・DWM cloak・終了との前後関係とログは未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

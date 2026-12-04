@@ -246,7 +246,7 @@ impl ScreenSource for Screens {
 
 struct MenuPlatform(Rc<Trace>);
 impl Platform for MenuPlatform {
-    fn activate_main(&self, _: &MainWindowTarget, driver: &Rc<Driver>) {
+    fn activate_main(&self, _: &MainWindowTarget, driver: &Rc<Driver>) -> bool {
         assert!(driver.engine.try_borrow_mut().is_ok());
         assert!(driver.host.try_borrow_mut().is_ok());
         assert!(
@@ -254,6 +254,7 @@ impl Platform for MenuPlatform {
             "request must precede activation"
         );
         self.0.menu_finish.borrow_mut().push("activate");
+        true
     }
     fn notices_enabled(&self) -> bool {
         self.0.record_notices.get()

@@ -714,6 +714,7 @@ pub(crate) fn spawn_activation_listener(
     shutdown_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     open_path_tx: std::sync::mpsc::Sender<ActivationOpenPath>,
     remote_session: Option<crate::remote_ipc::session::SessionHandle>,
+    ref_board_service: crate::ref_board::service::RefBoardService,
 ) -> Option<ActivationListener> {
     #[cfg(windows)]
     {
@@ -795,6 +796,7 @@ pub(crate) fn spawn_activation_listener(
                             "single_instance::activate",
                         );
                     } else if r.0 == WAIT_OBJECT_0.0 + 1 && handles.shutdown != 0 {
+                        ref_board_service.cancel_open_manager_request();
                         crate::logger::log(
                             "single_instance: shutdown event signaled — requesting clean exit",
                         );
@@ -870,6 +872,7 @@ pub(crate) fn spawn_activation_listener(
             shutdown_requested,
             open_path_tx,
             remote_session,
+            ref_board_service,
         );
         None
     }

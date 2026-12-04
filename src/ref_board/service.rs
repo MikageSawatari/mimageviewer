@@ -253,13 +253,25 @@ pub(crate) struct MainWindowTarget {
     pub context: egui::Context,
 }
 impl MainWindowTarget {
-    pub(crate) fn activate(&self) {
+    /// Return the actual visibility immediately after the one native activation.
+    pub(crate) fn activate(&self) -> bool {
         crate::window_activation::activate_main_window(
             self.hwnd,
             &self.placement,
             &self.context,
             "[RefBoard] open manager",
         );
+        #[cfg(windows)]
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+                windows::Win32::Foundation::HWND(self.hwnd as *mut _),
+            )
+            .as_bool()
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
     }
 }
 
@@ -480,7 +492,10 @@ impl RefBoardService {
     pub(crate) fn register_main_window(&self, target: MainWindowTarget) {
         *self.0.main_target.lock().unwrap() = Some(target);
     }
-    pub(crate) fn request_open_manager_with(&self, activate: impl FnOnce(&MainWindowTarget)) {
+    pub(crate) fn request_open_manager_with(
+        &self,
+        activate: impl FnOnce(&MainWindowTarget) -> bool,
+    ) {
         let target = self.0.main_target.lock().unwrap().clone();
         let Some(target) = target else {
             crate::logger::log("[RefBoard] cannot open manager: main window not registered");
@@ -488,8 +503,16 @@ impl RefBoardService {
         };
         // Native restoration can wake App. Publish first; hold no mutex across it.
         self.0.open_manager.store(true, Ordering::Release);
-        activate(&target);
+        if !activate(&target) {
+            crate::logger::log(
+                "[RefBoard] open manager: main window still hidden after activation; request cancelled",
+            );
+            self.cancel_open_manager_request();
+        }
         target.context.request_repaint_of(egui::ViewportId::ROOT);
+    }
+    pub(crate) fn cancel_open_manager_request(&self) {
+        self.0.open_manager.store(false, Ordering::Release);
     }
     pub(crate) fn take_open_manager_request(&self) -> bool {
         self.0.open_manager.swap(false, Ordering::AcqRel)
@@ -736,6 +759,7 @@ mod tests {
                     service.request_open_manager_with(|_| {
                         assert!(service.0.open_manager.load(Ordering::Acquire));
                         assert!(service.0.main_target.try_lock().is_ok());
+                        true
                     });
                 }
                 assert!(service.take_open_manager_request());
@@ -746,6 +770,36 @@ mod tests {
             }
         });
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn manager_activation_still_hidden_cancels_request_and_allows_fresh_request() {
+        let service = RefBoardService::inert();
+        service.register_main_window(MainWindowTarget {
+            hwnd: 1,
+            placement: crate::tray::new_placement_slot(),
+            context: egui::Context::default(),
+        });
+        service.request_open_manager_with(|_| {
+            assert!(service.open_manager_requested());
+            false
+        });
+        assert!(!service.open_manager_requested());
+        assert!(!service.take_open_manager_request());
+
+        service.request_open_manager_with(|_| {
+            // A new explicit hide during native activation also wins when
+            // activation's final visibility sample happens to be true.
+            service.cancel_open_manager_request();
+            true
+        });
+        assert!(
+            !service.open_manager_requested(),
+            "completion must not republish"
+        );
+        service.request_open_manager_with(|_| true);
+        assert!(service.take_open_manager_request());
+        assert!(!service.take_open_manager_request());
     }
 
     #[test]

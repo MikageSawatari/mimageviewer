@@ -18,8 +18,8 @@ pub(super) trait Platform {
         driver: &Rc<Driver>,
         resolve: &mut dyn FnMut(u32) -> MenuSelection,
     ) -> Result<MenuSelection, String>;
-    fn activate_main(&self, target: &MainWindowTarget, _: &Rc<Driver>) {
-        target.activate();
+    fn activate_main(&self, target: &MainWindowTarget, _: &Rc<Driver>) -> bool {
+        target.activate()
     }
     fn end_menu(&self);
     fn stop(&self);

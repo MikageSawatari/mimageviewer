@@ -18,7 +18,7 @@ fn queue_manager_request(service: &RefBoardService, ctx: &egui::Context) {
         placement: crate::tray::new_placement_slot(),
         context: ctx.clone(),
     });
-    service.request_open_manager_with(|_| {});
+    service.request_open_manager_with(|_| true);
 }
 
 fn retained_media_modal_app() -> crate::app::AppTestEnvForTest {
@@ -48,7 +48,7 @@ fn ref_board_hotkey_manager_waits_for_native_visibility_during_activation_withou
         ctx.set_embed_viewports(false);
         let mut app = retained_media_modal_app();
         app.window_visible = false;
-        let (controller, _commands, events) = crate::tray::TrayController::new_for_test();
+        let (controller, events) = crate::tray::TrayController::controller_with_events_for_test();
         app.tray_controller = Some(controller);
         let service = app.ref_board_service.clone();
         service.register_main_window(crate::ref_board::service::MainWindowTarget {
@@ -94,6 +94,7 @@ fn ref_board_hotkey_manager_waits_for_native_visibility_during_activation_withou
                 }
                 assert!(app.window_visible);
                 assert!(!service.open_manager_requested());
+                visible.get()
             });
             // The post-activation ROOT wake may poll again; the modal rejection
             // is consumed and must neither reopen nor activate the media.
@@ -111,6 +112,50 @@ fn ref_board_hotkey_manager_waits_for_native_visibility_during_activation_withou
                 .iter()
                 .any(|command| matches!(command, egui::ViewportCommand::Focus))
         }));
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn ref_board_hotkey_manager_explicit_hide_cancels_request_before_normal_tray_restore() {
+    let _guard = crate::key_input::lock_test_input();
+    // An explicit hide must also cancel when App already considers itself hidden.
+    for already_hidden in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        let (controller, events) = crate::tray::TrayController::controller_with_events_for_test();
+        app.tray_controller = Some(controller);
+        app.window_visible = !already_hidden;
+        queue_manager_request(&app.ref_board_service, &ctx);
+        assert!(app.ref_board_service.open_manager_requested());
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.hide_to_tray(ctx);
+            assert!(!app.window_visible);
+            assert!(!app.ref_board_service.open_manager_requested());
+            app.poll_ref_board_manager_request_with_visibility(ctx, false);
+            app.reconcile_main_window_visibility(ctx, false);
+            assert!(!app.ref_board_manager_visible());
+
+            events.send(crate::tray::TrayEvent::OpenRequested).unwrap();
+            app.poll_tray_events(ctx);
+            app.reconcile_main_window_visibility(ctx, true);
+            app.poll_ref_board_manager_request_with_visibility(ctx, true);
+            assert!(
+                app.window_visible,
+                "normal tray restore is no longer suppressed"
+            );
+            assert!(
+                !app.ref_board_manager_visible(),
+                "old request must not reopen manager"
+            );
+
+            queue_manager_request(&app.ref_board_service, ctx);
+            app.poll_ref_board_manager_request_with_visibility(ctx, true);
+            assert!(
+                app.ref_board_manager_visible(),
+                "a fresh request is still accepted"
+            );
+        });
         output.drop_without_applying_deltas();
     }
 }
@@ -215,7 +260,7 @@ fn ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessi
         } else {
             crate::app::setup_app_for_test()
         };
-        let (controller, _commands, events) = crate::tray::TrayController::new_for_test();
+        let (controller, events) = crate::tray::TrayController::controller_with_events_for_test();
         app.tray_controller = Some(controller);
         app.window_visible = false;
         events.send(crate::tray::TrayEvent::OpenRequested).unwrap();

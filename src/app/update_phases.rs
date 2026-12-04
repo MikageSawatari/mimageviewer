@@ -343,6 +343,7 @@ impl App {
                         self.shutdown_requested.clone(),
                         self.activation_open_path_tx.clone(),
                         self.remote_session_handle().cloned(),
+                        self.ref_board_service.clone(),
                     );
                 }
             }

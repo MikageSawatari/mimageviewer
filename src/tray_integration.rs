@@ -301,6 +301,7 @@ impl App {
     /// バイパスできるため、マルチモニタ DPI 環境でも開閉でサイズが変わらない。
     pub(crate) fn hide_to_tray(&mut self, ctx: &egui::Context) {
         if !self.window_visible {
+            self.ref_board_service.cancel_open_manager_request();
             return;
         }
         self.finish_ring_picker_before_persistence();
@@ -346,6 +347,10 @@ impl App {
                 );
             }
         }
+
+        // This explicit hide supersedes a request published during the frame,
+        // including one published while the native hide was in progress.
+        self.ref_board_service.cancel_open_manager_request();
 
         // I/O throttle: 他アプリへの帯域影響を抑える
         if let Some(mgr) = self.indexer_init.as_ref() {

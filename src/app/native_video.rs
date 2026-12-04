@@ -5013,6 +5013,9 @@ impl App {
         match crate::dwm_transitions::set_window_cloaked(hwnd, cloaked) {
             Ok(()) => {
                 self.native_video_main_cloaked = cloaked;
+                if cloaked {
+                    self.ref_board_service.cancel_open_manager_request();
+                }
                 crate::logger::log(format!(
                     "[native-video] main cloak={cloaked} hwnd=0x{hwnd_raw:x}"
                 ));
