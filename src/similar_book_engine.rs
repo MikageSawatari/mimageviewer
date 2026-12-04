@@ -34,6 +34,7 @@ use crate::similar_search_array::{SearchSnapshot, snapshot_for_book_read};
 const BOOK_ORIGIN: u32 = 1;
 const BOOK_CANDIDATE: u32 = 2;
 const HIT_RESOLVE_CHUNK: usize = 64;
+const HIT_FACT_MEMO_LIMIT: usize = 65_536;
 const DIRECT_EDGE_CANCEL_INTERVAL: usize = 1 << 10;
 
 pub(crate) struct SimilarBookQueryEngine {
@@ -77,7 +78,7 @@ pub(crate) struct BookQueryStats {
     pub(crate) retained_candidate_page_count: u64,
     /// Origin-side `resolve_signature_neighborhood` calls; memo hits are excluded.
     pub(crate) origin_neighborhood_lookup_count: u64,
-    /// Candidate-side `resolve_signature_neighborhood` calls; memo hits are excluded.
+    /// Candidate-side common-neighborhood searches; origin and cross-candidate memo hits are excluded.
     pub(crate) candidate_neighborhood_lookup_count: u64,
     /// Origin load, MIH preparation, discovery, and candidate filtering time when enabled.
     pub(crate) origin_discovery_elapsed: Option<Duration>,
@@ -161,6 +162,7 @@ impl std::error::Error for EngineError {
     }
 }
 
+#[derive(Debug)]
 enum BodyError {
     Database(rusqlite::Error),
     Engine(EngineError),
@@ -361,9 +363,9 @@ fn query_snapshot(
     }
 
     let origin_stage = StageTimer::new(measure_stage_elapsed, &mut stats.origin_discovery_elapsed);
-    let origin_pages = read
-        .page_order_resolver(compare_book_pages)
-        .load_book_pages(container_key, current_hash_version())?;
+    // One bounded resolver for origin reads, hit facts, and candidate reads in this transaction.
+    let mut hit_page_order = read.page_order_resolver(compare_book_pages);
+    let origin_pages = hit_page_order.load_book_pages(container_key, current_hash_version())?;
     stats.origin_page_count = u64::try_from(origin_pages.len()).unwrap_or(u64::MAX);
     if stats.origin_page_count > limits.max_pages_per_book {
         return Ok(BookQuery::TooLarge);
@@ -387,9 +389,9 @@ fn query_snapshot(
     drop(snapshot_candidates);
     mih.prepare(Arc::clone(&snapshot), cancel)
         .map_err(map_mih_build_error)?;
-    // Raw MIH identities are filtered before consulting this resolver. Its completed stale-ZIP
-    // maps are shared across signatures, but the resolver itself has a fixed ordinal budget.
-    let mut hit_page_order = read.page_order_resolver(compare_book_pages);
+    // Only raw-hit resolutions seed this transaction-local memo, never loaded book rows.
+    // Identity and distance are checked on every hit, including memo hits.
+    let mut hit_facts = HitFactMemo::new(HIT_FACT_MEMO_LIMIT);
 
     let params = crate::dupe::book::Params {
         radius: BOOK_RADIUS,
@@ -424,6 +426,7 @@ fn query_snapshot(
                 read,
                 mih,
                 &mut hit_page_order,
+                &mut hit_facts,
                 &signature,
                 immutable_roots,
                 cancel,
@@ -519,6 +522,9 @@ fn query_snapshot(
     let origin = Arc::new(build_origin(&origin_pages, &origin_common_items));
     let origin_page_slots = book_origin_page_slots(&origin_pages);
 
+    // Candidate-only bools are shared across the request. Their count is at most the total
+    // retained candidate pages (bounded by candidate_page_budget); origin keeps discovery counts.
+    let mut candidate_common_memo = HashMap::<[u8; 32], bool>::new();
     let mut hits = Vec::with_capacity(discoveries.len());
     for (candidate_key, discovery) in discoveries {
         check_cancelled(cancel)?;
@@ -549,10 +555,6 @@ fn query_snapshot(
             .collect::<Vec<_>>();
         candidate_indexed_rows.sort_by_key(|row| row.item.page_index);
 
-        // Candidate-only signatures live for this candidate only. Origin signatures reuse the
-        // request-wide memo, bounding retained memo state to O(origin unique + largest candidate
-        // unique) rather than the sum across every candidate.
-        let mut candidate_local_memo = HashMap::<[u8; 32], SignatureNeighborhood>::new();
         let mut candidate_common_items = HashSet::new();
         for row in &candidate_indexed_rows {
             check_cancelled(cancel)?;
@@ -562,26 +564,23 @@ fn query_snapshot(
             let signature = row.item.pdq256;
             let common = if let Some(neighborhood) = origin_memo.get(&signature) {
                 matches!(neighborhood, SignatureNeighborhood::Common)
+            } else if let Some(common) = candidate_common_memo.get(&signature) {
+                *common
             } else {
-                if !candidate_local_memo.contains_key(&signature) {
-                    stats.candidate_neighborhood_lookup_count =
-                        stats.candidate_neighborhood_lookup_count.saturating_add(1);
-                    let neighborhood = resolve_signature_neighborhood(
-                        read,
-                        mih,
-                        &mut hit_page_order,
-                        &signature,
-                        immutable_roots,
-                        cancel,
-                    )?;
-                    candidate_local_memo.insert(signature, neighborhood);
-                }
-                matches!(
-                    candidate_local_memo
-                        .get(&signature)
-                        .expect("candidate signature memo was inserted"),
-                    SignatureNeighborhood::Common
-                )
+                stats.candidate_neighborhood_lookup_count =
+                    stats.candidate_neighborhood_lookup_count.saturating_add(1);
+                // Candidate verification needs only the boolean, not a boxed Rare result.
+                let (common, _) = resolve_signature_books(
+                    read,
+                    mih,
+                    &mut hit_page_order,
+                    &mut hit_facts,
+                    &signature,
+                    immutable_roots,
+                    cancel,
+                )?;
+                candidate_common_memo.insert(signature, common);
+                common
             };
             if common {
                 candidate_common_items.insert(row.item_id);
@@ -596,7 +595,7 @@ fn query_snapshot(
         .map_err(EngineError::Analyze)?;
         let mut edge_source = DirectBookEdges {
             origin: prepared_origin.pages(),
-            candidate: prepared_candidate.pages(),
+            candidate: &prepared_candidate,
             radius: BOOK_RADIUS,
             cancel,
             #[cfg(test)]
@@ -668,6 +667,7 @@ fn resolve_signature_neighborhood<Compare>(
     read: &BookReadSnapshot<'_>,
     mih: &mut BookMihRuntime,
     page_order: &mut BookPageOrderResolver<'_, '_, Compare>,
+    hit_facts: &mut HitFactMemo,
     signature: &[u8; 32],
     immutable_roots: &[String],
     cancel: &AtomicBool,
@@ -675,23 +675,62 @@ fn resolve_signature_neighborhood<Compare>(
 where
     Compare: Fn(&str, &str) -> std::cmp::Ordering,
 {
+    let (common, per_book) = resolve_signature_books(
+        read,
+        mih,
+        page_order,
+        hit_facts,
+        signature,
+        immutable_roots,
+        cancel,
+    )?;
+    if common {
+        Ok(SignatureNeighborhood::Common)
+    } else {
+        Ok(SignatureNeighborhood::Rare(
+            per_book.into_iter().collect::<Vec<_>>().into_boxed_slice(),
+        ))
+    }
+}
+
+fn resolve_signature_books<Compare>(
+    read: &BookReadSnapshot<'_>,
+    mih: &mut BookMihRuntime,
+    page_order: &mut BookPageOrderResolver<'_, '_, Compare>,
+    hit_facts: &mut HitFactMemo,
+    signature: &[u8; 32],
+    immutable_roots: &[String],
+    cancel: &AtomicBool,
+) -> BodyResult<(bool, BTreeMap<String, u8>)>
+where
+    Compare: Fn(&str, &str) -> std::cmp::Ordering,
+{
     let mut per_book = BTreeMap::<String, u8>::new();
     let mut chunk = Vec::with_capacity(HIT_RESOLVE_CHUNK);
     let mut common = false;
+    // Nine raw hits are the first possible ninth valid book. Grow the batch geometrically
+    // when repeats/ineligible hits prevent that conclusion, then retain the old 64-hit bound.
+    let mut resolve_at = BOOK_MAX_BOOKS_PER_PAGE as usize + 1;
     let completion = mih.visit_within(signature, BOOK_RADIUS, cancel, |hit| {
+        #[cfg(test)]
+        {
+            hit_facts.mih_hit_visit_count += 1;
+        }
         chunk.push(hit);
-        if chunk.len() < HIT_RESOLVE_CHUNK {
+        if chunk.len() < resolve_at {
             return Ok(MihVisitControl::Continue);
         }
         common = resolve_hit_chunk(
             read,
             page_order,
+            hit_facts,
             signature,
             &mut chunk,
             &mut per_book,
             immutable_roots,
             cancel,
         )?;
+        resolve_at = (resolve_at * 2).min(HIT_RESOLVE_CHUNK);
         Ok(if common {
             MihVisitControl::Stop
         } else {
@@ -716,6 +755,7 @@ where
                 common = resolve_hit_chunk(
                     read,
                     page_order,
+                    hit_facts,
                     signature,
                     &mut chunk,
                     &mut per_book,
@@ -732,18 +772,45 @@ where
         }
         MihVisitCompletion::Stopped => {}
     }
-    if common {
-        Ok(SignatureNeighborhood::Common)
-    } else {
-        Ok(SignatureNeighborhood::Rare(
-            per_book.into_iter().collect::<Vec<_>>().into_boxed_slice(),
-        ))
+    Ok((common, per_book))
+}
+
+/// Owned by query_snapshot: facts never survive their SQLite read transaction. At capacity,
+/// new items simply bypass the memo; no eviction or loaded-book seeding changes semantics.
+#[derive(Clone)]
+enum HitFact {
+    // A whole chunk is read before consuming hits. Keep even its unused tail when common
+    // stops consumption, without applying page order before that hit's identity is checked.
+    Raw(BookHitResolution),
+    Resolved(BookHitResolution),
+}
+
+struct HitFactMemo {
+    facts: HashMap<u64, HitFact>,
+    limit: usize,
+    #[cfg(test)]
+    sqlite_item_lookup_count: usize,
+    #[cfg(test)]
+    mih_hit_visit_count: usize,
+}
+
+impl HitFactMemo {
+    fn new(limit: usize) -> Self {
+        Self {
+            facts: HashMap::new(),
+            limit,
+            #[cfg(test)]
+            sqlite_item_lookup_count: 0,
+            #[cfg(test)]
+            mih_hit_visit_count: 0,
+        }
     }
 }
 
 fn resolve_hit_chunk<Compare>(
     read: &BookReadSnapshot<'_>,
     page_order: &mut BookPageOrderResolver<'_, '_, Compare>,
+    hit_facts: &mut HitFactMemo,
     query_signature: &[u8; 32],
     chunk: &mut Vec<MihHit>,
     per_book: &mut BTreeMap<String, u8>,
@@ -754,16 +821,49 @@ where
     Compare: Fn(&str, &str) -> std::cmp::Ordering,
 {
     check_cancelled(cancel)?;
-    let item_ids = chunk.iter().map(|hit| hit.item_id).collect::<Vec<_>>();
-    let resolved = read.resolve_book_hits_raw(&item_ids, current_hash_version())?;
-    if resolved.len() != chunk.len() {
+    let mut missing_ids = Vec::new();
+    let mut seen = HashSet::new();
+    for hit in chunk.iter() {
+        if !hit_facts.facts.contains_key(&hit.item_id) && seen.insert(hit.item_id) {
+            missing_ids.push(hit.item_id);
+        }
+    }
+    #[cfg(test)]
+    {
+        hit_facts.sqlite_item_lookup_count += missing_ids.len();
+    }
+    let resolved = if missing_ids.is_empty() {
+        Vec::new()
+    } else {
+        read.resolve_book_hits_raw(&missing_ids, current_hash_version())?
+    };
+    if resolved.len() != missing_ids.len() {
         return Err(EngineError::Invariant(
             "raw hit resolver did not preserve MIH input cardinality".to_owned(),
         )
         .into());
     }
-    for (hit, resolution) in chunk.iter().copied().zip(resolved) {
+    let mut uncached = HashMap::new();
+    for (item_id, resolution) in missing_ids.into_iter().zip(resolved) {
+        let fact = HitFact::Raw(resolution);
+        if hit_facts.facts.len() < hit_facts.limit {
+            hit_facts.facts.insert(item_id, fact);
+        } else {
+            uncached.insert(item_id, fact);
+        }
+    }
+    for hit in chunk.iter().copied() {
         check_cancelled(cancel)?;
+        let fact = hit_facts
+            .facts
+            .get(&hit.item_id)
+            .or_else(|| uncached.get(&hit.item_id))
+            .expect("each hit was memoized or resolved")
+            .clone();
+        let (resolution, already_resolved) = match fact {
+            HitFact::Raw(resolution) => (resolution, false),
+            HitFact::Resolved(resolution) => (resolution, true),
+        };
         let BookHitResolution::Present {
             mut row,
             eligibility,
@@ -775,9 +875,7 @@ where
             ))
             .into());
         };
-        if row.item_id != hit.item_id
-            || row.revision != hit.revision
-            || row.item.pdq256 != hit.signature
+        if row.item_id != hit.item_id || row.revision != hit.revision || row.pdq256 != hit.signature
         {
             return Err(EngineError::Invariant(format!(
                 "MIH identity for item {} differed from the same SQLite snapshot",
@@ -785,7 +883,7 @@ where
             ))
             .into());
         }
-        let distance = hamming256(query_signature, &row.item.pdq256);
+        let distance = hamming256(query_signature, &row.pdq256);
         if distance != hit.distance || distance > BOOK_RADIUS {
             return Err(EngineError::Invariant(format!(
                 "MIH distance for item {} was not reproducible",
@@ -793,19 +891,29 @@ where
             ))
             .into());
         }
-        if eligibility != BookHitEligibility::Eligible || row.item.quality < BOOK_MIN_QUALITY {
+        let eligible_in_scope = eligibility == BookHitEligibility::Eligible
+            && row.quality >= BOOK_MIN_QUALITY
+            && row
+                .container_key
+                .as_deref()
+                .is_some_and(|key| key_is_under_any(key, immutable_roots));
+        if !already_resolved {
+            if eligible_in_scope {
+                page_order.apply_eligible_book_hit_order(&mut row)?;
+            }
+            if let Some(fact) = hit_facts.facts.get_mut(&hit.item_id) {
+                *fact = HitFact::Resolved(BookHitResolution::Present {
+                    row: row.clone(),
+                    eligibility,
+                });
+            }
+        }
+        if !eligible_in_scope || row.page_index.is_none() {
             continue;
         }
-        let Some(container_key) = row.item.container_key.clone() else {
-            continue;
-        };
-        if !key_is_under_any(&container_key, immutable_roots) {
-            continue;
-        }
-        page_order.apply_eligible_book_hit_order(&mut row)?;
-        if row.item.page_index.is_none() {
-            continue;
-        }
+        let container_key = row
+            .container_key
+            .expect("eligible book hit has a container");
         let count = per_book.entry(container_key).or_default();
         *count = count.saturating_add(1).min(BOOK_MIN_MATCHED_PAGES as u8);
         if per_book.len() > BOOK_MAX_BOOKS_PER_PAGE as usize {
@@ -819,7 +927,7 @@ where
 
 struct DirectBookEdges<'a> {
     origin: &'a [VerifiedBookPage],
-    candidate: &'a [VerifiedBookPage],
+    candidate: &'a PreparedBookSide,
     radius: u32,
     cancel: &'a AtomicBool,
     #[cfg(test)]
@@ -837,18 +945,17 @@ impl ReenumeratedBookEdges for DirectBookEdges<'_> {
         let Some(origin) = self.origin.get(a_slot) else {
             return Err(DirectEdgeError::InvalidOriginSlot(a_slot));
         };
-        for (candidate_slot, candidate) in self.candidate.iter().enumerate() {
+        for (visited, &candidate_slot) in self.candidate.distinctive_slots().iter().enumerate() {
+            let candidate = &self.candidate.pages()[candidate_slot];
             #[cfg(test)]
-            if candidate_slot > 0 && candidate_slot % DIRECT_EDGE_CANCEL_INTERVAL == 0 {
+            if visited > 0 && visited % DIRECT_EDGE_CANCEL_INTERVAL == 0 {
                 if let Some(probe) = self.phase_probe.as_ref() {
                     probe.checkpoint(
                         crate::similar_book_query_test_probe::BookQueryTestPhase::DirectCandidateSlot,
                     );
                 }
             }
-            if candidate_slot % DIRECT_EDGE_CANCEL_INTERVAL == 0
-                && self.cancel.load(Ordering::Acquire)
-            {
+            if visited % DIRECT_EDGE_CANCEL_INTERVAL == 0 && self.cancel.load(Ordering::Acquire) {
                 return Err(DirectEdgeError::Cancelled);
             }
             let distance = hamming256(&origin.signature, &candidate.signature);
@@ -1177,6 +1284,415 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn similar_book_hit_fact_memo_matches_uncached_at_and_above_capacity() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("similar.db");
+        let db = SimilarDb::open_at(&path).unwrap();
+        let book = format!("{ROOT}/book");
+        let first = [0; 32];
+        let mut second = first;
+        second[0] = 1;
+        publish_book(&db, &book, &[first, second], current_hash_version());
+        let shared = snapshot(&db);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut reader = SimilarBookReader::open_at(&path).unwrap().unwrap();
+        reader
+            .with_snapshot(Arc::clone(&cancel), |read| {
+                let mut mih = BookMihRuntime::new();
+                mih.prepare(shared, &cancel).unwrap();
+                let mut reference = None;
+                // Two distinct query signatures hit both items. Limit 2 is exact capacity;
+                // limit 1 exceeds it; zero disables registration without changing the resolver.
+                for (limit, expected_reads) in [(0, 4), (1, 3), (2, 2)] {
+                    let mut facts = HitFactMemo::new(limit);
+                    let mut order = read.page_order_resolver(compare_book_pages);
+                    let mut results = Vec::new();
+                    for signature in [first, second] {
+                        results.push(
+                            resolve_signature_books(
+                                read,
+                                &mut mih,
+                                &mut order,
+                                &mut facts,
+                                &signature,
+                                &[ROOT.to_owned()],
+                                &cancel,
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    assert_eq!(facts.facts.len(), limit.min(2));
+                    assert_eq!(facts.sqlite_item_lookup_count, expected_reads);
+                    assert_eq!(results[0], (false, BTreeMap::from([(book.clone(), 2)])));
+                    if let Some(reference) = reference.as_ref() {
+                        assert_eq!(&results, reference);
+                    } else {
+                        reference = Some(results);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn similar_book_hit_fact_memo_keeps_prefetched_tail_after_common_stop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("similar.db");
+        let db = SimilarDb::open_at(&path).unwrap();
+        let keys = (0..10)
+            .map(|book| format!("{ROOT}/book-{book}"))
+            .collect::<Vec<_>>();
+        for key in &keys {
+            publish_book(&db, key, &[[0; 32]], current_hash_version());
+        }
+        let hits = keys[8..]
+            .iter()
+            .map(|key| {
+                let row = db
+                    .load_book_pages(key, current_hash_version())
+                    .unwrap()
+                    .remove(0);
+                MihHit {
+                    item_id: row.item_id,
+                    revision: row.revision,
+                    signature: row.item.pdq256,
+                    distance: 0,
+                }
+            })
+            .collect::<Vec<_>>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut reader = SimilarBookReader::open_at(&path).unwrap().unwrap();
+        reader
+            .with_snapshot(Arc::clone(&cancel), |read| {
+                let mut order = read.page_order_resolver(compare_book_pages);
+                let mut facts = HitFactMemo::new(2);
+                let mut per_book = keys[..8].iter().cloned().map(|key| (key, 1)).collect();
+                assert!(
+                    resolve_hit_chunk(
+                        read,
+                        &mut order,
+                        &mut facts,
+                        &[0; 32],
+                        &mut hits.clone(),
+                        &mut per_book,
+                        &[ROOT.to_owned()],
+                        &cancel,
+                    )
+                    .unwrap()
+                );
+                assert!(matches!(
+                    facts.facts.get(&hits[1].item_id),
+                    Some(HitFact::Raw(_))
+                ));
+                let mut second_hit = hits[1];
+                second_hit.distance = 32;
+                let mut second_books = BTreeMap::new();
+                assert!(
+                    !resolve_hit_chunk(
+                        read,
+                        &mut order,
+                        &mut facts,
+                        &[1; 32],
+                        &mut vec![second_hit],
+                        &mut second_books,
+                        &[ROOT.to_owned()],
+                        &cancel,
+                    )
+                    .unwrap()
+                );
+                assert_eq!(facts.sqlite_item_lookup_count, 2);
+                assert_eq!(second_books, BTreeMap::from([(keys[9].clone(), 1)]));
+                assert!(matches!(
+                    facts.facts.get(&hits[1].item_id),
+                    Some(HitFact::Resolved(_))
+                ));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn similar_book_cached_hit_rechecks_identity_and_distance() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("similar.db");
+        let db = SimilarDb::open_at(&path).unwrap();
+        let book = format!("{ROOT}/book");
+        publish_book(&db, &book, &[[0; 32]], current_hash_version());
+        let row = db
+            .load_book_pages(&book, current_hash_version())
+            .unwrap()
+            .remove(0);
+        let hit = MihHit {
+            item_id: row.item_id,
+            revision: row.revision,
+            signature: row.item.pdq256,
+            distance: 0,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut reader = SimilarBookReader::open_at(&path).unwrap().unwrap();
+        reader
+            .with_snapshot(Arc::clone(&cancel), |read| {
+                let mut order = read.page_order_resolver(compare_book_pages);
+                let mut facts = HitFactMemo::new(1);
+                resolve_hit_chunk(
+                    read,
+                    &mut order,
+                    &mut facts,
+                    &[0; 32],
+                    &mut vec![hit],
+                    &mut BTreeMap::new(),
+                    &[ROOT.to_owned()],
+                    &cancel,
+                )
+                .unwrap();
+                let mut changed_revision = hit;
+                changed_revision.revision += 1;
+                let mut changed_signature = hit;
+                changed_signature.signature[0] = 1;
+                let mut changed_distance = hit;
+                changed_distance.distance = 1;
+                for changed in [changed_revision, changed_signature, changed_distance] {
+                    let result = resolve_hit_chunk(
+                        read,
+                        &mut order,
+                        &mut facts,
+                        &[0; 32],
+                        &mut vec![changed],
+                        &mut BTreeMap::new(),
+                        &[ROOT.to_owned()],
+                        &cancel,
+                    );
+                    assert!(matches!(
+                        result,
+                        Err(BodyError::Engine(EngineError::Invariant(_)))
+                    ));
+                }
+                assert_eq!(facts.sqlite_item_lookup_count, 1);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn similar_book_direct_distinctive_scan_matches_full_scan_edge_sequence() {
+        let cancel = AtomicBool::new(false);
+        let page = |index, quality, common, signature| VerifiedBookPage {
+            index,
+            quality,
+            common,
+            signature,
+        };
+        let origin = PreparedBookSide::new(
+            BOOK_ORIGIN,
+            vec![page(0, BOOK_MIN_QUALITY, false, [0; 32])],
+            params(),
+        )
+        .unwrap();
+        let candidate = PreparedBookSide::new(
+            BOOK_CANDIDATE,
+            vec![
+                page(0, 0, false, [0; 32]),
+                page(2, BOOK_MIN_QUALITY, false, [0; 32]),
+                page(3, BOOK_MIN_QUALITY, true, [0; 32]),
+                page(7, BOOK_MIN_QUALITY, false, [0xff; 32]),
+                page(9, BOOK_MIN_QUALITY, false, [1; 32]),
+            ],
+            params(),
+        )
+        .unwrap();
+        let expected = candidate
+            .pages()
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, page)| {
+                let distance = hamming256(&origin.pages()[0].signature, &page.signature);
+                (distance <= params().radius
+                    && page.quality >= params().min_quality
+                    && !page.common)
+                    .then_some((slot, distance))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected, [(1, 0), (4, 32)]);
+        let mut source = DirectBookEdges {
+            origin: origin.pages(),
+            candidate: &candidate,
+            radius: BOOK_RADIUS,
+            cancel: &cancel,
+            phase_probe: None,
+        };
+        let mut actual = Vec::new();
+        assert_eq!(
+            source
+                .visit_a(0, &mut |slot, distance| {
+                    actual.push((slot, distance));
+                    EdgeVisitControl::Continue
+                })
+                .unwrap(),
+            EdgeVisitCompletion::Exhausted
+        );
+        assert_eq!(actual, expected);
+        let mut prefix = Vec::new();
+        assert_eq!(
+            source
+                .visit_a(0, &mut |slot, distance| {
+                    prefix.push((slot, distance));
+                    EdgeVisitControl::Stop
+                })
+                .unwrap(),
+            EdgeVisitCompletion::Stopped
+        );
+        assert_eq!(prefix, expected[..1]);
+    }
+
+    #[test]
+    fn similar_book_candidate_common_memo_is_shared_and_matches_dense_query() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("similar.db");
+        let db = SimilarDb::open_at(&path).unwrap();
+        let origin_key = format!("{ROOT}/origin");
+        publish_book(&db, &origin_key, &[[0; 32]; 3], current_hash_version());
+        let candidate_keys = [format!("{ROOT}/candidate-a"), format!("{ROOT}/candidate-b")];
+        for key in &candidate_keys {
+            publish_book(
+                &db,
+                key,
+                &[[0; 32], [0; 32], [0; 32], [0xff; 32]],
+                current_hash_version(),
+            );
+        }
+        let origin_rows = db
+            .load_book_pages(&origin_key, current_hash_version())
+            .unwrap();
+        let mut expected_hits = Vec::new();
+        for key in &candidate_keys {
+            let rows = db.load_book_pages(key, current_hash_version()).unwrap();
+            let mut pages = dense_pages(BOOK_ORIGIN, &origin_rows);
+            pages.extend(dense_pages(BOOK_CANDIDATE, &rows));
+            let pair =
+                dupe::book::classify_pair(&pages, params(), BOOK_ORIGIN, BOOK_CANDIDATE).unwrap();
+            let overrides = brute_strip_overrides(&origin_rows, &rows, &pair);
+            expected_hits.push(
+                BookRelationHit::new(
+                    key.clone(),
+                    rows.len() as u32,
+                    pair,
+                    overrides,
+                    origin_rows.len(),
+                )
+                .unwrap(),
+            );
+        }
+        let expected = BookQuery::Ready(BookRelations {
+            origin: Arc::new(BookOrigin {
+                pages: origin_rows
+                    .iter()
+                    .map(|row| BookOriginPage {
+                        item_key: row.item.item_key.clone(),
+                        baseline: BookPageBaseline::Unmatched,
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            }),
+            hits: expected_hits,
+        });
+        let shared = snapshot(&db);
+        let mut engine = SimilarBookQueryEngine::open_at(&path).unwrap().unwrap();
+        for _ in 0..2 {
+            let observation = query(&mut engine, &origin_key, &[Arc::clone(&shared)]);
+            assert_eq!(observation.outcome.unwrap(), expected);
+            assert_eq!(observation.stats.origin_neighborhood_lookup_count, 1);
+            // The second candidate shares a signature absent from origin: only one real search.
+            assert_eq!(observation.stats.candidate_neighborhood_lookup_count, 1);
+        }
+    }
+
+    #[test]
+    fn similar_book_common_stops_after_nine_valid_books_before_exhaustion() {
+        for book_count in [8, 9, 12, 63] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let path = tmp.path().join("similar.db");
+            let db = SimilarDb::open_at(&path).unwrap();
+            for book in 0..book_count {
+                publish_book(
+                    &db,
+                    &format!("{ROOT}/book-{book}"),
+                    &[[0; 32]],
+                    current_hash_version(),
+                );
+            }
+            let shared = snapshot(&db);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut reader = SimilarBookReader::open_at(&path).unwrap().unwrap();
+            reader
+                .with_snapshot(Arc::clone(&cancel), |read| {
+                    let mut mih = BookMihRuntime::new();
+                    mih.prepare(shared, &cancel).unwrap();
+                    let mut order = read.page_order_resolver(compare_book_pages);
+                    let mut facts = HitFactMemo::new(HIT_FACT_MEMO_LIMIT);
+                    let (common, books) = resolve_signature_books(
+                        read,
+                        &mut mih,
+                        &mut order,
+                        &mut facts,
+                        &[0; 32],
+                        &[ROOT.to_owned()],
+                        &cancel,
+                    )
+                    .unwrap();
+                    assert_eq!(common, book_count >= 9);
+                    assert_eq!(books.len(), book_count.min(9));
+                    assert_eq!(facts.mih_hit_visit_count, book_count.min(9));
+                    assert_eq!(facts.sqlite_item_lookup_count, book_count.min(9));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn similar_book_stale_zip_origin_matches_repaired_query() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("similar.db");
+        let db = SimilarDb::open_at(&path).unwrap();
+        let origin_key = format!("{ROOT}/origin.zip");
+        let candidate_key = format!("{ROOT}/candidate");
+        let signatures = [signature(0x03), signature(0x0c), signature(0x30)];
+        publish_zip_book(
+            &db,
+            &origin_key,
+            &[
+                ("003.jpg", signatures[2]),
+                ("001.jpg", signatures[0]),
+                ("002.jpg", signatures[1]),
+            ],
+        );
+        publish_book(&db, &candidate_key, &signatures, current_hash_version());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE search_content_state SET page_order_version = 0 WHERE singleton = 1",
+                [],
+            )
+            .unwrap();
+        let mut engine = SimilarBookQueryEngine::open_at(&path).unwrap().unwrap();
+        let before = query(&mut engine, &origin_key, &[snapshot(&db)])
+            .outcome
+            .unwrap();
+        let BookQuery::Ready(relations) = &before else {
+            panic!("expected ready relations")
+        };
+        assert_eq!(relations.hits[0].pair.alignment, [(0, 0), (1, 1), (2, 2)]);
+        assert_eq!(db.page_order_version().unwrap(), 0);
+        db.renumber_container_pages(crate::similar_db::PAGE_ORDER_VERSION, compare_book_pages)
+            .unwrap();
+        let after = query(&mut engine, &origin_key, &[snapshot(&db)])
+            .outcome
+            .unwrap();
+        assert_eq!(before, after);
     }
 
     #[test]
