@@ -11,16 +11,17 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, E_POINTER, POINTL, S_OK},
+        Foundation::{E_FAIL, E_POINTER, HGLOBAL, POINTL, S_OK},
         System::{
             Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
+            Memory::GlobalSize,
             Ole::{
                 CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget,
                 IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
             },
             SystemServices::MODIFIERKEYS_FLAGS,
         },
-        UI::Shell::{DragQueryFileW, HDROP},
+        UI::Shell::{DROPFILES, DragQueryFileW, HDROP},
     },
     core::{Ref, Result as WinResult, implement},
 };
@@ -76,7 +77,17 @@ fn paths(data: &IDataObject) -> WinResult<Vec<PathBuf>> {
     if medium.0.tymed != TYMED_HGLOBAL.0 as u32 {
         return Err(E_FAIL.into());
     }
-    let hdrop = HDROP(unsafe { medium.0.u.hGlobal }.0);
+    paths_from_global(unsafe { medium.0.u.hGlobal })
+}
+
+fn paths_from_global(global: HGLOBAL) -> WinResult<Vec<PathBuf>> {
+    // An external IDataObject can advertise CF_HDROP yet return an empty or
+    // truncated HGLOBAL. DragQueryFileW requires a DROPFILES structure; reject
+    // absent storage before handing that handle to Shell, as clipboard reads do.
+    if unsafe { GlobalSize(global) } < std::mem::size_of::<DROPFILES>() {
+        return Err(E_FAIL.into());
+    }
+    let hdrop = HDROP(global.0);
     let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
     let mut paths = Vec::new();
     for index in 0..count {
@@ -93,6 +104,45 @@ fn paths(data: &IDataObject) -> WinResult<Vec<PathBuf>> {
         )));
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        Foundation::GlobalFree,
+        System::Memory::{GMEM_MOVEABLE, GlobalAlloc},
+    };
+
+    struct Global(HGLOBAL);
+    impl Drop for Global {
+        fn drop(&mut self) {
+            let _ = unsafe { GlobalFree(Some(self.0)) };
+        }
+    }
+
+    #[test]
+    fn empty_drop_hglobal_is_rejected_before_shell_queries() {
+        assert!(paths_from_global(HGLOBAL::default()).is_err());
+        // A zero-byte movable allocation is a real discarded HGLOBAL, not an
+        // invalid pointer. Never put it on the clipboard or enter an OLE loop.
+        let global = Global(unsafe { GlobalAlloc(GMEM_MOVEABLE, 0) }.unwrap());
+        assert_eq!(unsafe { GlobalSize(global.0) }, 0);
+        assert!(paths_from_global(global.0).is_err());
+    }
+
+    #[test]
+    fn short_drop_hglobal_is_rejected_before_shell_queries() {
+        let global = Global(unsafe { GlobalAlloc(GMEM_MOVEABLE, 4) }.unwrap());
+        let size = unsafe { GlobalSize(global.0) };
+        // GlobalAlloc may round the allocation. Verify the actual native size,
+        // rather than assuming that the requested four bytes were retained.
+        assert!(
+            size > 0 && size < std::mem::size_of::<DROPFILES>(),
+            "unexpected allocation size: {size}"
+        );
+        assert!(paths_from_global(global.0).is_err());
+    }
 }
 
 #[implement(IDropTarget, Agile = false)]

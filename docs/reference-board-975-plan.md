@@ -1750,6 +1750,71 @@ cargo nextest run -p mimageviewer --lib -E 'test(/paste_/) | test(/ref_board::pr
 `on_invalidated` がロック外で channel への投入だけをすること、Weak 化の妥当性、Edited / File の経路の維持を確認)。
 残る一時的な重複は「実行中の decoder が取得済みの旧ペイロード + 新しい 1 件」まで。実機での確認は未実施。
 
+### 14.9 起動時のクラッシュ (通知窓の空文字列の DrawTextW)
+
+2026-12-04、設計担当が隔離 data-dir / cdb で起動直後の AV を確認 (サブ PC も 2/2)。
+未表示の NoticeWindow に WM_PAINT が届き、初期値 `Vec<u16>::new()` のポインター `0x2` を
+DrawTextW が参照した。Rust の catch_unwind で捕まる panic ではない。
+
+- `notice_native.rs`: `draw_text(HDC, &mut [u16], &mut RECT, DRAW_TEXT_FORMAT)` を唯一の DrawTextW 境界にした。
+  空なら API を呼ばず高さ 0 を返し、paint / show の計測が共用する。空の描画は背景だけで、
+  計測後の margin / max(1)、非空文字列の戻り値 0 だけをエラーにする規則は維持。生成時期・所有者は変更しない。
+- `item_drop.rs`: 監査で、外部 IDataObject の HGLOBAL をサイズ未確認で DragQueryFileW に渡す箇所を確認した。
+  `paths_from_global` で DROPFILES ヘッダーより小さいブロック (0 / null を含む) を Shell 呼出前に拒否し、
+  既存の drop 失敗経路へ返す。通常のパス取得・受付の判断は変更しない。
+- Win32 回帰テスト (未実行):
+  `ref_board::notice_native::tests::hidden_notice_window_paints_empty_text_synchronously` は実 NoticeWindow をテストスレッドで
+  非表示生成し、SendMessageW(WM_PAINT) で同期配送する。描画 helper を通過した回数、戻り値、on_panic 未呼出、非表示継続を確認して破棄する。
+  `ref_board::notice_native::tests::draw_text_empty_and_nonempty_buffers_on_memory_dc` は CreateCompatibleDC(None) を使い、
+  空文字列の通常 / DT_CALCRECT、高さが正の非空計測を検査する。DC は RAII で DeleteDC する。
+  `ref_board::board_thread::native::item_host::item_drop::tests::empty_drop_hglobal_is_rejected_before_shell_queries` は null と実 GlobalAlloc(0) を検査・解放する。
+  いずれも表示・focus・sleep・実 clipboard / OLE ループ・D3D デバイスを使わず並列実行できる。
+
+空 / 0 の監査: ref_board 全体、master から変更した clipboard_capture の data/mod/native、drop/copy の委譲先を確認した。
+追加の不正な空データ境界は上記 CF_HDROP の HGLOBAL。パス出力は長さ検査 + 終端分の確保、clipboard は GlobalSize の 0/上限検査と null lock の拒否、
+メニュー/窓タイトルは NUL 付き、DComp/D2D の面と画素は正寸法の入口検査、D2D の文字は非空リテラルで守られている。
+既存 clipboard popup の文字は全 variant が非空、既存 WIC は正寸法/stride を検査してから CopyPixels、既存 clipboard writer は非空 DIB と固定 nonce を渡す。
+契約参照: [DrawTextW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawtextw)、
+[CF_HDROP](https://learn.microsoft.com/en-us/windows/win32/shell/clipboard#cf_hdrop)、
+[DragQueryFileW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-dragqueryfilew)、
+[GlobalLock](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globallock)。
+対象内に SetWindowTextW / UpdateLayeredWindow / CreateDIBSection / GDI CreateBitmap / D2D CopyFromMemory / WIC の直接呼出はない。
+clipboard の PNG / DIB 復号は既存 CPU デコーダを共有。既存委譲先は変更していない。
+任意の壊れた DROPFILES の offset / 終端全体の検証を追加したものではない。
+
+設計担当の確認用 filter (実装担当未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::notice_native::tests::/) | test(/ref_board::board_thread::native::item_host::item_drop::tests::/)'
+```
+
+`cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。Cargo feature の追加はない。
+
+#### 独立レビュー 1 回目への対応
+
+- `notice_native.rs` / `item_host.rs`: 登録前に `Box::into_raw` で取り出したポインターを、それぞれ
+  `WindowStateOwner` / `WindowDataOwner` が単独で RAII 所有する形にした。登録中は Box を保持・再借用せず、
+  show・capture・テストの読み取りも同じ raw pointer を使う。WndProc は GWLP_USERDATA に登録した値だけを参照する。
+  通知窓は userdata 切離し→DestroyWindow→所有フィールドの Drop で Box::from_raw を一回、付箋窓はその前に OLE 登録を解除する。
+  作成失敗も所有ガードで回収し、DestroyWindow 失敗時も先に userdata を切り離す既存の扱いを維持した。
+  非表示 WM_PAINT テストには登録値の一致と、破棄後に callback の Rc 参照が残らない検査を加えた。
+- `item_drop.rs`: `short_drop_hglobal_is_rejected_before_shell_queries` を追加。
+  GlobalAlloc(4) の実 GlobalSize が `0 < size < size_of::<DROPFILES>()` であることを確認してから拒否を検査し、RAII で解放する。
+  drop テストの完全修飾名 / filter も実際の module 階層へ訂正した。`draw_text` の空文字列条件は変更していない。
+- この対応の cargo コマンドは `cargo fmt` のみ実行し成功。ビルド・テスト・製品起動・コミットは行っていない。
+
+#### 設計担当の記録 (2026-12-04)
+
+- 再現: 設計担当がメイン PC で、隔離 data-dir と cdb で同じビルドを 1 回起動し、4 秒で同じ形で落ちることを確認した
+  (スレッド "ref-board"、user32!DrawTextW+0xf62、rdi=0x2)。サブ PC の 2 回 (統括経由の報告、+0x246b2) と同じ命令。
+- 回帰テストの有効性: 空文字列の判定を一時的に外した状態で、notice の 2 件が 0xc0000005 で ABORT し、
+  判定を戻すと通ることを設計担当が 1 回だけ確認した (一時的な切り替えはコミットに含まない)。
+- 関連テスト (ref_board / ui_dialogs::ref_board / context_menu / clipboard / keymap の filter): 1 回目の修正後 848 件、
+  レビュー 1 回目への対応後 849 件、すべて成功。
+- 独立レビュー: 1 回目 ACCEPT WITH CHANGES (P2: WndProc 用データの Box の aliasing、P3: 短い HGLOBAL のテスト)、
+  2 回目 ACCEPT (追加の指摘なし)。
+- 修正後のビルドの起動は、まだ実機で確認していない。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

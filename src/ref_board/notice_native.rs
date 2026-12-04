@@ -25,6 +25,8 @@ struct WindowState {
     dpi: u32,
     expires: Instant,
     on_panic: Rc<dyn Fn()>,
+    #[cfg(test)]
+    paint_calls: usize,
 }
 
 impl Drop for WindowState {
@@ -37,8 +39,20 @@ impl Drop for WindowState {
 
 pub(crate) struct NoticeWindow {
     hwnd: HWND,
-    // Stable address from WM_NCCREATE through DestroyWindow/WM_NCDESTROY.
-    state: Box<WindowState>,
+    state: WindowStateOwner,
+}
+
+/// Own the allocation without reborrowing/moving a Box after registering its
+/// pointer with USER32. NoticeWindow detaches and destroys the HWND first.
+struct WindowStateOwner(*mut WindowState);
+impl Drop for WindowStateOwner {
+    fn drop(&mut self) {
+        // This is the sole Box reconstruction, also covering creation failure
+        // before a NoticeWindow takes ownership of this guard.
+        unsafe {
+            drop(Box::from_raw(self.0));
+        }
+    }
 }
 
 fn win32_error(operation: &str) -> String {
@@ -54,6 +68,15 @@ fn api_error(operation: &str, error: windows::core::Error) -> String {
 
 fn scaled(value: i32, dpi: u32) -> i32 {
     (f64::from(value) * f64::from(dpi.max(96)) / 96.0).round() as i32
+}
+
+/// USER32 must never receive an empty slice's dangling pointer, even with a
+/// zero character count. Share the boundary for measurement and painting.
+unsafe fn draw_text(dc: HDC, text: &mut [u16], rect: &mut RECT, format: DRAW_TEXT_FORMAT) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
+    unsafe { DrawTextW(dc, text, rect, format) }
 }
 
 fn register_class() -> Result<(), String> {
@@ -79,13 +102,15 @@ fn register_class() -> Result<(), String> {
 impl NoticeWindow {
     pub(crate) fn new(on_panic: Rc<dyn Fn()>) -> Result<Self, String> {
         register_class()?;
-        let mut state = Box::new(WindowState {
+        let state = WindowStateOwner(Box::into_raw(Box::new(WindowState {
             text: Vec::new(),
             font: HFONT::default(),
             dpi: 96,
             expires: Instant::now(),
             on_panic,
-        });
+            #[cfg(test)]
+            paint_calls: 0,
+        })));
         let hwnd = unsafe {
             let module = GetModuleHandleW(None)
                 .map_err(|error| api_error("GetModuleHandleW notice", error))?;
@@ -101,7 +126,7 @@ impl NoticeWindow {
                 None,
                 None,
                 Some(module.into()),
-                Some((&mut *state as *mut WindowState).cast()),
+                Some(state.0.cast()),
             )
             .map_err(|error| api_error("CreateWindowExW notice", error))?
         };
@@ -126,6 +151,7 @@ impl NoticeWindow {
             return Err("invalid notice monitor geometry".into());
         }
         unsafe {
+            let state = self.state.0;
             let font = CreateFontW(
                 -scaled(14, dpi),
                 0,
@@ -145,12 +171,12 @@ impl NoticeWindow {
             if font.0.is_null() {
                 return Err(win32_error("CreateFontW notice"));
             }
-            if !self.state.font.0.is_null() {
-                let _ = DeleteObject(self.state.font.into());
+            if !(*state).font.0.is_null() {
+                let _ = DeleteObject((*state).font.into());
             }
-            self.state.font = font;
-            self.state.dpi = dpi.max(96);
-            self.state.text = text.encode_utf16().collect();
+            (*state).font = font;
+            (*state).dpi = dpi.max(96);
+            (*state).text = text.encode_utf16().collect();
             let margin = scaled(16, dpi);
             let width = scaled(480, dpi).min(work_area.width.floor() as i32).max(1);
             let dc = GetDC(Some(self.hwnd));
@@ -164,13 +190,13 @@ impl NoticeWindow {
                 right: (width - 2 * margin).max(1),
                 bottom: 0,
             };
-            let measured_height = DrawTextW(
+            let measured_height = draw_text(
                 dc,
-                &mut self.state.text,
+                &mut (*state).text,
                 &mut measured,
                 DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
             );
-            let measure_error = (measured_height == 0 && !self.state.text.is_empty())
+            let measure_error = (measured_height == 0 && !(*state).text.is_empty())
                 .then(|| win32_error("DrawTextW measure notice"));
             SelectObject(dc, old);
             ReleaseDC(Some(self.hwnd), dc);
@@ -206,7 +232,7 @@ impl NoticeWindow {
             }
             // Replacing an existing timer resets its lifetime for the latest text.
             // An already queued WM_TIMER from the previous notice cannot hide it.
-            self.state.expires = Instant::now() + Duration::from_millis(u64::from(LIFETIME_MS));
+            (*state).expires = Instant::now() + Duration::from_millis(u64::from(LIFETIME_MS));
             if SetTimer(Some(self.hwnd), HIDE_TIMER, LIFETIME_MS, None) == 0 {
                 let error = win32_error("SetTimer notice");
                 self.hide();
@@ -225,8 +251,9 @@ impl NoticeWindow {
 
 impl Drop for NoticeWindow {
     fn drop(&mut self) {
-        // Detach borrowed window data before releasing its Box, including the rare
-        // DestroyWindow failure. Teardown messages then use DefWindowProc only.
+        // Detach before destroying, including the rare DestroyWindow failure.
+        // Teardown messages then use DefWindowProc only; state is freed by its
+        // owner field after this method, once no callback can see the pointer.
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
@@ -275,12 +302,16 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
                 right: client.right - margin,
                 bottom: client.bottom - margin,
             };
-            let drawn = DrawTextW(
+            let drawn = draw_text(
                 dc,
                 &mut (*state).text,
                 &mut rect,
                 DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
+            #[cfg(test)]
+            {
+                (*state).paint_calls += 1;
+            }
             let draw_error =
                 (drawn == 0 && !(*state).text.is_empty()).then(|| win32_error("DrawTextW notice"));
             SelectObject(dc, old);
@@ -293,6 +324,82 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
         if let Err(error) = result {
             log::error!("[RefBoard] {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn hidden_notice_window_paints_empty_text_synchronously() {
+        let panicked = Rc::new(Cell::new(false));
+        let callback = panicked.clone();
+        let window = NoticeWindow::new(Rc::new(move || callback.set(true))).unwrap();
+        let state = window.state.0;
+        assert!(unsafe { (*state).text.is_empty() });
+        assert_eq!(
+            unsafe { GetWindowLongPtrW(window.hwnd, GWLP_USERDATA) } as *mut WindowState,
+            state
+        );
+        assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        let before = unsafe { (*state).paint_calls };
+        // A hidden HWND need not have an update region. SendMessageW directly
+        // enters its real WM_PAINT handler on this owning test thread, without
+        // a message loop, window visibility, focus changes, or timing waits.
+        let result =
+            unsafe { SendMessageW(window.hwnd, WM_PAINT, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(result, LRESULT(0));
+        assert_eq!(unsafe { (*state).paint_calls }, before + 1);
+        assert!(!panicked.get());
+        assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        drop(window);
+        assert!(!panicked.get());
+        assert_eq!(
+            Rc::strong_count(&panicked),
+            1,
+            "the state and its callback were freed exactly once"
+        );
+    }
+
+    struct MemoryDc(HDC);
+    impl Drop for MemoryDc {
+        fn drop(&mut self) {
+            let _ = unsafe { DeleteDC(self.0) };
+        }
+    }
+
+    #[test]
+    fn draw_text_empty_and_nonempty_buffers_on_memory_dc() {
+        let dc = unsafe { CreateCompatibleDC(None) };
+        assert!(!dc.0.is_null());
+        let dc = MemoryDc(dc);
+        for format in [DT_NOPREFIX, DT_NOPREFIX | DT_CALCRECT] {
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 200,
+                bottom: 100,
+            };
+            let original = rect;
+            assert_eq!(unsafe { draw_text(dc.0, &mut [], &mut rect, format) }, 0);
+            assert_eq!(
+                rect, original,
+                "empty text does not reach USER32 or change the rectangle"
+            );
+        }
+        // Measure only: the compatible DC's default 1x1 bitmap suffices and
+        // neither test needs any screen or offscreen drawing bitmap allocation.
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 0,
+        };
+        let mut text: Vec<u16> = "Notice".encode_utf16().collect();
+        assert!(unsafe { draw_text(dc.0, &mut text, &mut rect, DT_NOPREFIX | DT_CALCRECT) } > 0);
+        assert!(rect.bottom > rect.top);
     }
 }
 

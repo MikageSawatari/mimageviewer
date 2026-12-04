@@ -34,9 +34,21 @@ struct WindowData {
     capture: Cell<Option<CaptureToken>>,
     input: Cell<InputState>,
 }
+/// USER32 keeps this raw pointer for the registration period. Only this guard
+/// reconstructs the Box, after ItemWindow detaches and destroys its HWND.
+struct WindowDataOwner(*mut WindowData);
+impl Drop for WindowDataOwner {
+    fn drop(&mut self) {
+        // Also frees the allocation when CreateWindowExW fails before the
+        // guard is transferred into an ItemWindow.
+        unsafe {
+            drop(Box::from_raw(self.0));
+        }
+    }
+}
 struct ItemWindow {
     hwnd: HWND,
-    data: Box<WindowData>,
+    data: WindowDataOwner,
     drop_target: Option<item_drop::Registration>,
 }
 impl Drop for ItemWindow {
@@ -44,7 +56,8 @@ impl Drop for ItemWindow {
         // OLE releases its reference while HWND and its callback data are live.
         drop(self.drop_target.take());
         // A failed DestroyWindow must never leave a live HWND with a dangling
-        // pointer to the Box that is about to be dropped.
+        // pointer. The data owner frees it only after detaching and this destroy
+        // attempt, so teardown messages cannot observe released data.
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
@@ -135,12 +148,12 @@ impl NativeItemHost {
                 let driver = driver.ok_or(E_UNEXPECTED)?;
                 let applied = physical(window);
                 let module = unsafe { GetModuleHandleW(None) }?;
-                let data = Box::new(WindowData {
+                let data = WindowDataOwner(Box::into_raw(Box::new(WindowData {
                     item,
                     driver: Rc::downgrade(driver),
                     capture: Cell::new(None),
                     input: Cell::new(InputState::default()),
-                });
+                })));
                 let hwnd = unsafe {
                     CreateWindowExW(
                         WINDOW_EX_STYLE(style.extended_bits()),
@@ -154,7 +167,7 @@ impl NativeItemHost {
                         None,
                         None,
                         Some(module.into()),
-                        Some((&*data as *const WindowData).cast()),
+                        Some(data.0.cast()),
                     )
                 }?;
                 let mut window = ItemWindow {
@@ -266,7 +279,9 @@ impl NativeItemHost {
             }
             WindowOp::AcquireCapture { item, token } => {
                 if let Some(native) = self.windows.get(&item) {
-                    native.window.data.capture.set(Some(token));
+                    unsafe {
+                        (*native.window.data.0).capture.set(Some(token));
+                    }
                     self.capture = Some(item);
                     unsafe {
                         SetCapture(native.window.hwnd);
@@ -278,12 +293,14 @@ impl NativeItemHost {
                     if let Some(item) = self.windows.get(&item) {
                         // An unexpected WM_CAPTURECHANGED already ended ownership.
                         // Do not release a sibling/foreign window's capture.
-                        if item.window.data.capture.get().is_some()
+                        if unsafe { (*item.window.data.0).capture.get() }.is_some()
                             && unsafe { GetCapture() } == item.window.hwnd
                         {
                             unsafe { ReleaseCapture() }?;
                         }
-                        item.window.data.capture.set(None);
+                        unsafe {
+                            (*item.window.data.0).capture.set(None);
+                        }
                     }
                 }
             }
