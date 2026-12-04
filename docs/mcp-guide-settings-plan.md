@@ -426,7 +426,7 @@ RemoteActive への取得完了も同じスレッドだけで行う。受付後�
 §1.630 の headless 回帰 `agent_settings_admitted_commit_during_remote_acquire_consumes_draft` は、
 受付 → BeginAcquire → 確定本体の順序と下書きの消費を直接検査する。`agent_set_settings` 内の受付後から
 確定呼び出し前までは、メモリ上の検査・応答サイズの計算・下書き作成だけで、途中を観測できる既存の
-callback / observer はない。キューの observer は UI 受付前、repaint の通知は確定処理の中か後なので、
+callback / observer はない。キューの observer は enqueue 後の通知で UI の受付の完了を観測するものではなく、repaint の通知は確定処理の中か後なので、
 本体経由で同じ順序を決定的に作る手段にはならない。製品コードへ test hook は追加せず、この回帰は本体の
 呼び出し先が `apply_preferences_dialog` へ戻る変更までは検出しない、という検証上の限界を残す。
 
