@@ -4551,6 +4551,9 @@ fn dpi_crop_cancel_applies_only_final_window_with_chained_monitor_notifications(
     );
     let preview = fixture.shown().window;
     assert!(fixture.trace.dpi_transitions.borrow().is_empty());
+    // Drain crop-entry/press Raise replies before recording the DPI cancel.
+    // Its exact effect suffix must not depend on the store actor's timing.
+    fixture.settle();
     fixture.trace.effects.borrow_mut().clear();
     // Stage the platform moving the full preview across monitors. Execute this
     // initial window effect through the real driver too; the fake host emits
@@ -4653,6 +4656,9 @@ fn normal_crop_cancels_still_restore_original_window() {
             view.crop
         );
         assert_ne!(fixture.shown().window, original);
+        // StartCrop and the frame press both request Raise. Finish those store
+        // replies before the cancellation-only trace, keeping its strict check.
+        fixture.settle();
         fixture.trace.effects.borrow_mut().clear();
         if escape {
             fixture.key(ItemKey::Escape, false);
