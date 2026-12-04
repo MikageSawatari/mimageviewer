@@ -36062,15 +36062,26 @@ impl App {
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
                 let is_visible_now = unsafe { IsWindowVisible(HWND(hwnd_raw as *mut _)).as_bool() };
-                if is_visible_now && !self.window_visible {
-                    crate::logger::log(
-                        "tray: detected external ShowWindow — running sync_after_restore",
-                    );
-                    self.sync_after_restore(ctx);
-                } else if !is_visible_now && self.window_visible {
-                    self.window_visible = false;
-                    let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
-                    crate::set_ui_heartbeat_suspended(
+                self.reconcile_main_window_visibility(ctx, is_visible_now);
+            }
+        }
+    }
+
+    pub(crate) fn reconcile_main_window_visibility(
+        &mut self,
+        ctx: &egui::Context,
+        is_visible_now: bool,
+    ) {
+        // Activation may have completed since the earlier frame poll.
+        // Consume using this exact sample before ordinary restore synchronization.
+        self.poll_ref_board_manager_request_with_visibility(ctx, is_visible_now);
+        if is_visible_now && !self.window_visible {
+            crate::logger::log("tray: detected external ShowWindow — running sync_after_restore");
+            self.sync_after_restore(ctx);
+        } else if !is_visible_now && self.window_visible {
+            self.window_visible = false;
+            let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
+            crate::set_ui_heartbeat_suspended(
                         !keep_heartbeat_alive,
                         if keep_heartbeat_alive {
                             "App::update heartbeat kept alive for active viewer session after external window hide"
@@ -36079,8 +36090,6 @@ impl App {
                         }
                         .to_string(),
                     );
-                }
-            }
         }
     }
 
@@ -107961,7 +107970,6 @@ impl eframe::App for App {
         let first_update_trace = first_update
             .then(|| miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::FirstUpdate));
         self.edit_preview_repaint_ctx = Some(ctx.clone());
-        self.poll_ref_board_manager_request(ctx);
         self.reconcile_startup_visibility(ctx, frame);
         self.sync_startup_present_watch(ctx, false);
         self.poll_startup_owner(ctx);

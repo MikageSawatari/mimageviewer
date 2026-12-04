@@ -383,6 +383,11 @@ impl App {
     /// トレイスレッドの OpenRequested 経路と、外部 ShowWindow 検出経路 (アクティベーション
     /// リスナー等) の両方から呼ばれる。
     pub(crate) fn sync_after_restore(&mut self, ctx: &egui::Context) {
+        // A board request was published before native restore. Its visible-HWND
+        // poll owns PreserveForeground synchronization, including a racing tray event.
+        if self.ref_board_service.open_manager_requested() {
+            return;
+        }
         self.sync_after_restore_with_policy(
             ctx,
             crate::window_activation::MainRestorePolicy::Activate,

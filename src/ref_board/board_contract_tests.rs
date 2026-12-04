@@ -250,7 +250,7 @@ impl Platform for MenuPlatform {
         assert!(driver.engine.try_borrow_mut().is_ok());
         assert!(driver.host.try_borrow_mut().is_ok());
         assert!(
-            driver.service.open_manager_requested_for_test(),
+            driver.service.open_manager_requested(),
             "request must precede activation"
         );
         self.0.menu_finish.borrow_mut().push("activate");
@@ -781,7 +781,10 @@ fn bring_to_front_uses_same_non_saving_driver_path_from_service_and_hotkey_menu(
         if via_menu {
             let trace = fixture.trace.clone();
             *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
-                assert_eq!(menu_command(entries, 5), Some(Command::BringToFront));
+                assert_eq!(
+                    menu_selection(entries, 5),
+                    MenuSelection::Board(Command::BringToFront)
+                );
                 assert!(!trace.effects.borrow().contains(&Effect::BringToFront));
                 5
             }));
@@ -816,7 +819,10 @@ fn bring_to_front_uses_same_non_saving_driver_path_from_service_and_hotkey_menu(
             fixture.trace.effects.borrow_mut().clear();
             let workspace = fixture.workspace;
             *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
-                assert_eq!(menu_command(entries, 5), Some(Command::BringToFront));
+                assert_eq!(
+                    menu_selection(entries, 5),
+                    MenuSelection::Board(Command::BringToFront)
+                );
                 driver.dispatch_event(Event::Command(Command::SetTopmost {
                     workspace,
                     topmost: true,
@@ -1201,7 +1207,10 @@ fn right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise()
             !driver.press_activates(item, PointerButton::Right),
             "modal menu blocks activation"
         );
-        assert_eq!(menu_command(entries, 1), Some(Command::StartCrop(item)));
+        assert_eq!(
+            menu_selection(entries, 1),
+            MenuSelection::Board(Command::StartCrop(item))
+        );
         1
     }));
     for command in input
@@ -1342,7 +1351,10 @@ fn crop_entry_focuses_target_from_cross_item_right_menu_and_key() {
             );
             let trace = fixture.trace.clone();
             *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
-                assert_eq!(menu_command(entries, 1), Some(Command::StartCrop(target)));
+                assert_eq!(
+                    menu_selection(entries, 1),
+                    MenuSelection::Board(Command::StartCrop(target))
+                );
                 assert!(
                     matches!(driver.engine.borrow().state.as_ref().unwrap().modal(),
                     ModalState::Open { owner: MenuOwner::Item { item, .. }, .. } if *item == target)
@@ -3496,7 +3508,7 @@ fn item_menu_reset_crop_and_opacity_preserve_rotation_deferred_before_selection(
                 Command::SetOpacity { item, opacity: 0.5 }
             };
             let id = if reset { 2 } else { 103 };
-            assert_eq!(menu_command(entries, id), Some(expected));
+            assert_eq!(menu_selection(entries, id), MenuSelection::Board(expected));
             driver.dispatch_event(Event::Command(Command::Key {
                 item,
                 key: ItemKey::Two,
@@ -3632,8 +3644,8 @@ fn item_menu_topmost_toggle_uses_state_after_deferred_changes() {
     let item = fixture.item;
     *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
         assert_eq!(
-            menu_command(entries, 10),
-            Some(Command::ToggleItemTopmost(item))
+            menu_selection(entries, 10),
+            MenuSelection::Board(Command::ToggleItemTopmost(item))
         );
         driver.dispatch_event(Event::Command(Command::SetTopmost {
             workspace,
@@ -3696,7 +3708,10 @@ fn item_menu_filtered_hotkey_ends_the_common_loop_before_replaying_selection() {
     let item = fixture.item;
     let trace = fixture.trace.clone();
     *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
-        assert_eq!(menu_command(entries, 2), Some(Command::ResetCrop(item)));
+        assert_eq!(
+            menu_selection(entries, 2),
+            MenuSelection::Board(Command::ResetCrop(item))
+        );
         let action = menu_hotkey_input(MENU_MESSAGE_CONTEXT, 42, 42, HOTKEY_MESSAGE, 3).unwrap();
         driver.dispatch_hotkey(action);
         assert_eq!(trace.menu_ends.get(), 1);
@@ -3743,7 +3758,10 @@ fn item_menu_copy_reserves_latest_deferred_view_at_adoption() {
     let fixture = Fixture::new();
     let item = fixture.item;
     *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
-        assert_eq!(menu_command(entries, 8), Some(Command::CopyItem(item)));
+        assert_eq!(
+            menu_selection(entries, 8),
+            MenuSelection::Board(Command::CopyItem(item))
+        );
         driver.dispatch_event(Event::Command(Command::Key {
             item,
             key: ItemKey::Two,

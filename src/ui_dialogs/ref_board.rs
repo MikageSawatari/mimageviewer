@@ -218,7 +218,29 @@ impl crate::app::App {
     }
 
     pub(crate) fn poll_ref_board_manager_request(&mut self, ctx: &egui::Context) {
-        if !self.ref_board_service.take_open_manager_request() {
+        if !self.ref_board_service.open_manager_requested() {
+            return;
+        }
+        #[cfg(windows)]
+        let visible = self.main_hwnd.is_some_and(|hwnd| unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+                windows::Win32::Foundation::HWND(hwnd as *mut _),
+            )
+            .as_bool()
+        });
+        #[cfg(not(windows))]
+        let visible = self.window_visible;
+        self.poll_ref_board_manager_request_with_visibility(ctx, visible);
+    }
+
+    /// The same sampled native visibility is used by external ShowWindow reconciliation.
+    /// Publication precedes native activation; do not acknowledge restoration early.
+    pub(crate) fn poll_ref_board_manager_request_with_visibility(
+        &mut self,
+        ctx: &egui::Context,
+        visible: bool,
+    ) {
+        if !visible || !self.ref_board_service.take_open_manager_request() {
             return;
         }
         self.sync_after_restore_with_policy(

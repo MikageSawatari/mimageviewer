@@ -442,7 +442,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - App は main HWND・既存と同じ `PlacementSlot`・Context が揃った後、一つの `MainWindowTarget` として service に登録する。
   board はその値を短い lock で clone して解放し、要求の AtomicBool を立ててから activate、最後に ROOT へ repaint を要求する。
   未登録・前面化の拒否は製品ログのみで、待機・再試行はしない。
-- App は要求を `swap(false)` で一度消費し、トレイの後処理・外部 ShowWindow 検出より先に `PreserveForeground` で復元を同期する。
+- App は要求を peek し、実際の main HWND が可視になってから `swap(false)` で一度消費する。トレイの後処理・外部 ShowWindow 検出の通常復元より先に `PreserveForeground` で復元を同期する。
   既存の管理画面 (Name / Delete を含む) は保持し、ほかの共通 modal / Remote 中は消費して開かず、通知・保留はしない。
   受け付けたらメイン所有の通常全画面だけを既存の終了経路で閉じ、`open_ref_board_manager` を呼ぶ。F12 の状態・寿命には触れない。
 
@@ -2402,6 +2402,34 @@ ProductDiagnostics は依存ライブラリ向けのままで filter を変更�
 `python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。
 実機で要確認: 0 件 / 通常 / 書き込み停止中のメニュー、ゲーム等から管理へ前面を渡すこと、トレイ・最小化からの復元、
 通常全画面の終了、F12 の保持、既存 modal / Remote 中の動作、前面化を OS が拒否した場合のログと非再試行。
+
+#### Sol 実装レビューへの対応 (2026-12-04)
+
+設計担当から c12c23da2 の Sol 実装レビュー **ACCEPT WITH CHANGES (P2 1 件)** を受領した。
+公開直後・activate 前の App が要求を消費して復元済みとし、非表示の照合で戻された後、通常復元が保持中 media に Focus を出せる指摘への対応。
+
+- `service.rs` の要求 peek を本番へ公開し、`ui_dialogs/ref_board.rs` は実 HWND が可視になるまで要求を残す。
+  要求がある場合だけ IsWindowVisible を 1 回呼ぶ。従来の ui 冒頭の重複 poll は外し、service フェーズで TrayEvent より先に poll する。
+- `app.rs` の既存 IsWindowVisible の結果は `reconcile_main_window_visibility` へ渡す。同じ可視サンプルで要求を先に採用するため、
+  service poll 後に可視化された場合も通常復元へ漏れない。`tray_integration.rs::sync_after_restore` は要求が残る間は通常同期をせず、
+  可視確認後の PreserveForeground 同期へ任せる。公開 → activate → hide と復元後の ROOT repaint は変更せず、タイマー・再試行・待機は追加しない。
+- 追加テスト `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_waits_for_native_visibility_during_activation_without_media_focus` は
+  activate 差替え中に App の先行 poll → 非表示の実ハンドラー照合 → TrayEvent → 可視化 → 再 poll / 照合を通す。
+  他 modal・disconnected media の保持、要求の未消費 / 消費、Focus と通知が出ないことを検査する。
+  既存の管理入口 4 テストは可視状態差替え口へ合わせ、トレイ併用テストのソース順検査も共通照合の先行採用を検査する形へ更新した。
+- `board_contract_tests.rs` の未解決 menu_command 8 か所は `menu_selection` と `MenuSelection::Board` の完全一致検査へ更新した。
+  対象の完全名 (prefix は `ref_board::board_thread::driver::contracts::`):
+  `bring_to_front_uses_same_non_saving_driver_path_from_service_and_hotkey_menu`、
+  `right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise`、
+  `crop_entry_focuses_target_from_cross_item_right_menu_and_key`、
+  `item_menu_reset_crop_and_opacity_preserve_rotation_deferred_before_selection`、
+  `item_menu_topmost_toggle_uses_state_after_deferred_changes`、
+  `item_menu_filtered_hotkey_ends_the_common_loop_before_replaying_selection`、
+  `item_menu_copy_reserves_latest_deferred_view_at_adoption`。
+  ref_board の全テストモジュールを検索し、残る menu_command の使用にはローカル import / 定義があることを確認した。
+
+設計担当の報告では core の cargo check は成功、lib テストのコンパイルは上記 8 件で失敗。本対応のビルド・テスト・実機確認は未実施で、cargo は fmt のみ。
+前面移譲・トレイ復元と media の実機 Focus は引き続き未確認。本対応に対する再レビュー結果は未受領。
 
 ## 15. 実装前のスパイク (未確認事項)
 

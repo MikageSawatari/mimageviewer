@@ -494,8 +494,7 @@ impl RefBoardService {
     pub(crate) fn take_open_manager_request(&self) -> bool {
         self.0.open_manager.swap(false, Ordering::AcqRel)
     }
-    #[cfg(test)]
-    pub(crate) fn open_manager_requested_for_test(&self) -> bool {
+    pub(crate) fn open_manager_requested(&self) -> bool {
         self.0.open_manager.load(Ordering::Acquire)
     }
     pub fn drain_notices(&self) -> Vec<SourcedNotice> {
