@@ -498,7 +498,7 @@ unsafe extern "system" fn item_proc(
                     | WM_RBUTTONDOWN
                     | WM_RBUTTONDBLCLK
                     | WM_MOUSEMOVE
-                    | WM_MOUSELEAVE
+                    | item_input::MOUSE_LEAVE
                     | WM_LBUTTONUP
                     | WM_RBUTTONUP
                     | WM_MOUSEWHEEL

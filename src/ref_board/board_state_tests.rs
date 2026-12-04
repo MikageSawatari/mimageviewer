@@ -117,7 +117,9 @@ fn hover_clears_for_modes_lifecycle_render_stop_and_c_editor_but_tracks_drag_own
     assert!(ignored.effects.is_empty());
     assert!(matches!(ignored.state.modal(),ModalState::Open {deferred,..} if deferred.is_empty()));
     let closed = ignored.state.reduce(Event::MenuClosed(MenuOwner::Hotkey));
-    assert!(closed.effects.contains(&Effect::CollectPointer));
+    assert!(matches!(closed.effects.as_slice(),
+        [Effect::DispatchDeferred(events)] if events.back() == Some(&Event::ReconcilePointer)
+    ));
 }
 
 #[test]

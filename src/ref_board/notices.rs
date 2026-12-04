@@ -157,6 +157,7 @@ impl NoticeSource {
             Event::Added { placement, .. } => Self::placement(&placement.request),
             Event::DpiChanged { item, .. } => Self::Item(*item),
             Event::PasteFinished(_)
+            | Event::ReconcilePointer
             | Event::PointerObserved(_)
             | Event::RenderingFailed(_)
             | Event::MonitorsResolved { .. }

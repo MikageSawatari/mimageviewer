@@ -2521,7 +2521,7 @@ service はその標本が false なら製品 logger に記録して要求を取
 ### 14.14 Ctrl+端ドラッグの切り抜き・端のヒント・hover 枠 (2026-12-05)
 
 [指示書](brief-fusen-975-ctrl-crop-hover.md) 全文を読み、§7 の 1〜9 を優先して実装した。新たな前提矛盾は見つかっていない。
-detached の述語・viewport・寿命管理には変更なし。実装の独立レビュー・ビルド・テスト・実機確認は未実施。
+detached の述語・viewport・寿命管理には変更なし。初回実装時点では独立レビュー・ビルド・テスト・実機確認は未実施 (受領後の対応は本節末尾)。
 
 - `src/ref_board/board_state.rs`・`board_input.rs`: `Gesture::Resizing(Drag, ResizeKind)`。
   切り抜きの種類だけ original / baseline crop を持ち、DPI で baseline のみ再基準化する。
@@ -2590,6 +2590,41 @@ ref_board::board_thread::driver::contracts::normal_crop_cancels_still_restore_or
 新しい Win32 API はローカル windows 0.61.3 の生成済み binding の定義とも照合した。
 未確認: 別プロセスへの hint のクリック透過、混在 DPI の crop / 枠 / hint、capture の実際の受渡しと mouse leave、
 白黒・透明・低不透明度画像の二重線、GDI の font / 計測 / 表示位置、hint → notice の実 OS Z 順とフォーカス維持。
+
+#### 独立レビュー第1回への対応 (c1cb0ed19)
+
+Sol / xhigh の指摘 P2 3 件を該当コードで照合し、いずれも確認して修正した。本対応の再レビュー結果は未受領。
+
+- DPI 再基準化後の Ctrl 切り抜き: `geometry.rs` の `source_point_unclamped` で画像外も逆変換し、
+  移動量を保持したまま `drag_crop` で最終 crop を制限する。C 編集用 `source_point` の入力位置の clamp は従来のまま。
+  軸の逆変換 (`source_axes`) と crop 更新は共有する。既存の本番 Driver DPI テストへ次 Move の crop 変化量・反対辺・倍率の検査を追加した。
+- メニュー終了: `board_state.rs` の `MenuClosed` は deferred 列の末尾へ `Event::ReconcilePointer` を追加する。
+  Driver が各操作の効果・同期結果を処理してから、末尾のイベントが `CollectPointer` を発行する。追加の pending フラグ・待機・再試行はない。
+  `notices.rs` ではこの内部継続を Background に分類する。本番 Driver テストは「切り抜きを戻す」とその同期 DPI 結果の後の recording host の窓矩形で照合する。
+- ヒント: reducer の `EdgeHint` は point のみとし、`board_driver.rs` の効果実行時にその point を `ScreenSource::monitor_for` へ渡す。
+  取得した作業領域・DPI を `board_native.rs` → `hint_native.rs` に渡す。native 表示時には screen / engine / host の借用を保持しない。
+  付箋の runtime monitor・窓・保存配置は変更しない。本番 Driver テストで 2 画面をまたぐ同じ付箋の両端 (96 / 144 DPI) と配置を検査する。
+- `board_contract_tests.rs` の fake Platform は照合時のホスト矩形とヒント用 monitor を観測できるようにし、
+  `board_state_tests.rs` はメニュー終了の再照合が deferred 列の末尾にあることを検査する。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::geometry::tests::ctrl_edge_crop_uses_unclamped_delta_while_editor_positions_stay_clamped
+ref_board::board_thread::driver::contracts::menu_hover_reconciliation_follows_reset_crop_and_its_synchronous_window_results
+ref_board::board_thread::driver::contracts::spanning_item_hint_uses_each_pointer_monitor_and_dpi_without_changing_placement
+```
+
+検査を追加・更新した既存テスト:
+
+```text
+ref_board::board_thread::driver::contracts::ctrl_edge_synchronous_dpi_rebases_crop_then_saves_final_state_or_cancels
+ref_board::board_state::tests::hover_clears_for_modes_lifecycle_render_stop_and_c_editor_but_tracks_drag_owner
+```
+
+統括用 nextest filter は `test(/ref_board::/)`。実装担当は引数なし `cargo fmt` のみ実行し、ビルド・テスト・コミットはしない。
+新しい型・関数・trait の可視性、cfg と全呼出しを grep / コード読みで照合した。今回 UI 文言の変更はない。
+実際の混在 DPI とヒントのクリック透過・Z 順は引き続き実機未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

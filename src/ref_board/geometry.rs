@@ -178,8 +178,21 @@ pub(crate) fn resize_from(
 
 /// Invert the full-image preview transform; crop bounds stay in source axes.
 pub(crate) fn source_point(editor: WindowGeometry, view: &ItemView, point: Point) -> Point {
+    // C editing selects a position inside the source, rather than a delta.
     let x = ((point.x - editor.rect.x) / editor.rect.width).clamp(0.0, 1.0);
     let y = ((point.y - editor.rect.y) / editor.rect.height).clamp(0.0, 1.0);
+    source_axes(view, x, y)
+}
+
+/// Preserve displacement outside the image too (e.g. an anchor rebased by DPI).
+/// Ctrl edge resizing clamps the resulting crop, not these inverse coordinates.
+fn source_point_unclamped(editor: WindowGeometry, view: &ItemView, point: Point) -> Point {
+    let x = (point.x - editor.rect.x) / editor.rect.width;
+    let y = (point.y - editor.rect.y) / editor.rect.height;
+    source_axes(view, x, y)
+}
+
+fn source_axes(view: &ItemView, x: f64, y: f64) -> Point {
     let (mut x, mut y) = match view.rotation {
         Rotation90::Deg0 => (x, y),
         Rotation90::Deg90 => (y, 1.0 - x),
@@ -318,8 +331,8 @@ pub(crate) fn edge_crop_from(
     let full = reset_crop(size, view, window)?;
     let crop = drag_crop(
         view.crop,
-        source_point(full, view, anchor),
-        source_point(full, view, point),
+        source_point_unclamped(full, view, anchor),
+        source_point_unclamped(full, view, point),
         source_hit(view, hit),
         Point {
             x: (1.0 / f64::from(size.width))
@@ -778,6 +791,106 @@ pub(crate) fn dpi_changed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ctrl_edge_crop_uses_unclamped_delta_while_editor_positions_stay_clamped() {
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                let view = ItemView {
+                    rotation,
+                    flip_h,
+                    flip_v,
+                    crop: NormRect {
+                        left: 0.2,
+                        top: 0.2,
+                        right: 0.8,
+                        bottom: 0.8,
+                    },
+                    ..Default::default()
+                };
+                let window = window_geometry(
+                    size(),
+                    &view,
+                    Point {
+                        x: 1300.0,
+                        y: -300.0,
+                    },
+                    0.5,
+                )
+                .unwrap();
+                let full = reset_crop(size(), &view, window).unwrap();
+                let hit = Hit::Edge {
+                    left: true,
+                    top: true,
+                    right: false,
+                    bottom: false,
+                };
+                let delta = Point { x: -8.0, y: -4.0 };
+                let local = Point {
+                    x: window.rect.x,
+                    y: window.rect.y,
+                };
+                let expected = edge_crop_from(
+                    size(),
+                    &view,
+                    window,
+                    local,
+                    Point {
+                        x: local.x + delta.x,
+                        y: local.y + delta.y,
+                    },
+                    hit,
+                )
+                .unwrap();
+                assert_ne!(expected.0, view.crop);
+                for x in [full.rect.x - 100.0, full.rect.x + full.rect.width + 100.0] {
+                    for y in [full.rect.y - 100.0, full.rect.y + full.rect.height + 100.0] {
+                        let anchor = Point { x, y };
+                        let next = Point {
+                            x: x + delta.x,
+                            y: y + delta.y,
+                        };
+                        // C editor continues to clamp positions outside the full
+                        // preview; both samples select its same source corner.
+                        assert_eq!(
+                            source_point(full, &view, anchor),
+                            source_point(full, &view, next)
+                        );
+                        let corner = source_point(full, &view, anchor);
+                        assert!([0.0, 1.0].contains(&corner.x) && [0.0, 1.0].contains(&corner.y));
+                        let (crop, actual) =
+                            edge_crop_from(size(), &view, window, anchor, next, hit).unwrap();
+                        for (a, b) in [
+                            (crop.left, expected.0.left),
+                            (crop.top, expected.0.top),
+                            (crop.right, expected.0.right),
+                            (crop.bottom, expected.0.bottom),
+                            (actual.rect.x, expected.1.rect.x),
+                            (actual.rect.y, expected.1.rect.y),
+                            (actual.rect.width, expected.1.rect.width),
+                            (actual.rect.height, expected.1.rect.height),
+                        ] {
+                            near(a, b);
+                        }
+                        near(
+                            actual.rect.x + actual.rect.width,
+                            window.rect.x + window.rect.width,
+                        );
+                        near(
+                            actual.rect.y + actual.rect.height,
+                            window.rect.y + window.rect.height,
+                        );
+                        assert_eq!(actual.scale, window.scale);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn ctrl_edge_crop_preserves_source_origin_for_all_edges_rotations_and_flips() {
         let size = ImageSize {

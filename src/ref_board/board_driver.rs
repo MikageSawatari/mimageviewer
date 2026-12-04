@@ -18,7 +18,9 @@ pub(super) trait Platform {
             point: super::super::geometry::Point { x: 0.0, y: 0.0 },
         })
     }
-    fn edge_hint(&self, _hint: Option<&EdgeHint>) {}
+    /// The monitor is resolved from the hint point at effect execution, never
+    /// from the item's runtime/saved placement or a later cursor sample.
+    fn edge_hint(&self, _hint: Option<(&EdgeHint, &Monitor)>) {}
     fn show_menu(
         &self,
         entries: &[MenuEntry],
@@ -506,7 +508,31 @@ impl Driver {
                     .push_back(Event::PointerObserved(pointer)),
                 Err(error) => crate::logger::log(format!("[RefBoard] pointer survey: {error}")),
             },
-            Action::Effect(Effect::SetEdgeHint(hint)) => self.platform.edge_hint(hint.as_ref()),
+            Action::Effect(Effect::SetEdgeHint(hint)) => {
+                if let Some(hint) = hint {
+                    let monitor = self.screens.borrow_mut().monitor_for(
+                        super::super::geometry::WindowGeometry {
+                            rect: super::super::geometry::Rect {
+                                x: hint.point.x,
+                                y: hint.point.y,
+                                width: 1.0,
+                                height: 1.0,
+                            },
+                            scale: 1.0,
+                        },
+                    );
+                    // No ScreenSource/engine/host borrow spans native display.
+                    match monitor {
+                        Ok(monitor) => self.platform.edge_hint(Some((&hint, &monitor))),
+                        Err(error) => {
+                            crate::logger::log(format!("[RefBoard] hint monitor: {error}"));
+                            self.platform.edge_hint(None);
+                        }
+                    }
+                } else {
+                    self.platform.edge_hint(None);
+                }
+            }
             Action::WithNoticeSource(..) => unreachable!(),
             Action::DropPathsReady(batch) => {
                 if batch.skipped {

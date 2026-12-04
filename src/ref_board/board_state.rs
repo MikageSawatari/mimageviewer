@@ -202,7 +202,6 @@ pub(crate) struct PointerObservation {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EdgeHint {
     pub point: Point,
-    pub monitor: Monitor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -439,6 +438,7 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
+    ReconcilePointer,
     PointerObserved(PointerObservation),
     WithNoticeSource {
         source: super::notices::NoticeSource,
@@ -979,7 +979,6 @@ impl BoardState {
                     Some(shown.id),
                     matches!(hit, geometry::Hit::Edge { .. }).then(|| EdgeHint {
                         point: self.pointer.point,
-                        monitor: shown.monitor.clone(),
                     }),
                 )
             }
@@ -1236,16 +1235,16 @@ impl BoardState {
                 return;
             }
             let old = std::mem::take(&mut self.modal);
-            let deferred = match old {
+            let mut deferred = match old {
                 ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } => {
                     deferred
                 }
                 ModalState::None => unreachable!(),
             };
-            if !deferred.is_empty() {
-                effects.push(Effect::DispatchDeferred(deferred));
-            }
-            effects.push(Effect::CollectPointer);
+            // Actions run before pending events. Put the survey in that same
+            // replay queue, after the selection's effects and synchronous results.
+            deferred.push_back(Event::ReconcilePointer);
+            effects.push(Effect::DispatchDeferred(deferred));
             return;
         }
         if !matches!(self.modal, ModalState::None) {
@@ -1275,6 +1274,7 @@ impl BoardState {
             return;
         }
         match event {
+            Event::ReconcilePointer => effects.push(Effect::CollectPointer),
             Event::PointerObserved(_) => unreachable!(),
             Event::WithNoticeSource { .. } => unreachable!(),
             Event::PasteFinished(_) => unreachable!(),

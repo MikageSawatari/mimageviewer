@@ -242,6 +242,23 @@ fn ctrl_edge_synchronous_dpi_rebases_crop_then_saves_final_state_or_cancels() {
             },
             false,
         );
+        let moved = fixture.shown();
+        assert_ne!(moved.view.crop, rebased.view.crop);
+        assert_close(
+            moved.view.crop.left - rebased.view.crop.left,
+            10.0 / (f64::from(moved.image_size.width) * rebased.window.scale),
+        );
+        assert_eq!(moved.view.crop.top, rebased.view.crop.top);
+        assert_eq!(moved.view.crop.right, rebased.view.crop.right);
+        assert_eq!(moved.view.crop.bottom, rebased.view.crop.bottom);
+        assert_close(moved.window.rect.x - rebased.window.rect.x, 10.0);
+        assert_close(
+            moved.window.rect.x + moved.window.rect.width,
+            rebased.window.rect.x + rebased.window.rect.width,
+        );
+        assert_eq!(moved.window.rect.y, rebased.window.rect.y);
+        assert_eq!(moved.window.rect.height, rebased.window.rect.height);
+        assert_eq!(moved.window.scale, rebased.window.scale);
         if cancel {
             fixture.key(ItemKey::Escape, false);
             assert_eq!(fixture.shown().view, original.view);
@@ -324,6 +341,172 @@ fn hover_driver_reconciles_stationary_pointer_after_menu_capture_end_and_cancel(
     assert_eq!(fixture.trace.materials.borrow().len(), materials);
     assert_eq!(fixture.trace.decode_requests.borrow().len(), requests);
 }
+
+#[test]
+fn menu_hover_reconciliation_follows_reset_crop_and_its_synchronous_window_results() {
+    for synchronous_dpi in [false, true] {
+        let fixture = Fixture::new();
+        fixture.command(Command::SetView {
+            item: fixture.item,
+            view: ItemView {
+                crop: NormRect {
+                    left: 0.5,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        });
+        fixture.settle();
+        let before = fixture.shown();
+        let mut expected =
+            geometry::reset_crop(before.image_size, &before.view, before.window).unwrap();
+        if synchronous_dpi {
+            expected = geometry::WindowGeometry {
+                rect: Rect {
+                    x: 300.0,
+                    y: 100.0,
+                    width: 120.0,
+                    height: 60.0,
+                },
+                scale: 1.5,
+            };
+            let item = fixture.item;
+            fixture.inject(Trigger::Window, move |driver| {
+                driver.window_event(Event::DpiChanged {
+                    item,
+                    suggested: expected.rect,
+                    monitor: primary(),
+                });
+            });
+        }
+        let point = Point {
+            x: if synchronous_dpi { 320.0 } else { 80.0 },
+            y: 120.0,
+        };
+        assert_eq!(
+            geometry::hit_test(before.window.rect, point, 96),
+            geometry::Hit::Outside,
+        );
+        let samples = Rc::new(RefCell::new(Vec::new()));
+        let recorded = samples.clone();
+        *fixture.trace.pointer_probe.borrow_mut() = Some(Box::new(move |driver| {
+            let windows = driver.host.borrow().current_windows();
+            let item = windows.iter().find_map(|window| {
+                (geometry::hit_test(window.window.rect, point, 96) != geometry::Hit::Outside)
+                    .then_some(window.item)
+            });
+            recorded.borrow_mut().push(windows);
+            PointerObservation { item, point }
+        }));
+        let item = fixture.item;
+        *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
+            assert_eq!(
+                menu_selection(entries, 2),
+                MenuSelection::Board(Command::ResetCrop(item))
+            );
+            2
+        }));
+        let surveys = fixture.trace.pointer_surveys.get();
+        fixture.command(Command::ItemMenu {
+            item,
+            point: Point { x: 120.0, y: 120.0 },
+        });
+        assert_eq!(fixture.trace.pointer_surveys.get(), surveys + 1);
+        assert_eq!(
+            samples.borrow().as_slice(),
+            &[vec![ItemWindowGeometry {
+                item,
+                window: expected
+            }]]
+        );
+        assert_eq!(fixture.shown().window, expected);
+        assert_eq!(fixture.shown().view.crop, NormRect::default());
+        assert_eq!(
+            fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .pointer_presentation()
+                .0,
+            Some(item),
+        );
+        assert!(!fixture.driver.has_panicked());
+    }
+}
+
+#[test]
+fn spanning_item_hint_uses_each_pointer_monitor_and_dpi_without_changing_placement() {
+    use crate::ref_board::{item_input::MOUSE_MOVE, pointer_feedback::hint_rect};
+    let fixture = Fixture::with_placement_and_screens(
+        Placement {
+            x: 1180,
+            y: 100,
+            scale: 1.0,
+            monitor_device: primary().device,
+            monitor_work_rect: primary().work_rect,
+            dpi: 96,
+        },
+        Box::new(Screens),
+    );
+    let original = fixture.shown();
+    let saved = fixture.saved();
+    assert_eq!(
+        original.monitor,
+        secondary(),
+        "most of the item is on the second monitor"
+    );
+    for (point, monitor) in [
+        (
+            Point {
+                x: 1180.0,
+                y: 120.0,
+            },
+            primary(),
+        ),
+        (
+            Point {
+                x: 1259.0,
+                y: 120.0,
+            },
+            secondary(),
+        ),
+    ] {
+        // Screens.cursor_position is always on secondary. Use the effect's
+        // point instead, even for the primary-side edge of this same item.
+        translated_pointer(&fixture, MOUSE_MOVE, point, false);
+        assert_eq!(
+            fixture.trace.hints.borrow().last(),
+            Some(&Some(EdgeHint { point }))
+        );
+        assert_eq!(
+            fixture.trace.hint_monitors.borrow().last(),
+            Some(&Some(monitor.clone()))
+        );
+        let width = (200 * monitor.dpi / 96) as i32;
+        let height = (24 * monitor.dpi / 96) as i32;
+        let rect = hint_rect(point, monitor.work_area(), width, height, monitor.dpi);
+        let work = monitor.work_area();
+        assert_eq!(rect.width, f64::from(width));
+        assert_eq!(rect.height, f64::from(height));
+        assert!(rect.x >= work.x && rect.y >= work.y);
+        assert!(rect.x + rect.width <= work.x + work.width);
+        assert!(rect.y + rect.height <= work.y + work.height);
+        assert_close(rect.y - point.y, 16.0 * f64::from(monitor.dpi) / 96.0);
+        assert_eq!(fixture.shown().monitor, original.monitor);
+        assert_eq!(fixture.shown().placement, original.placement);
+        assert_eq!(fixture.shown().window, original.window);
+    }
+    assert_eq!(
+        fixture.saved(),
+        saved,
+        "hover must not change any saved columns"
+    );
+}
+
+type PointerProbe = Box<dyn Fn(&Driver) -> PointerObservation>;
 type MenuCallback = Box<dyn FnOnce(&[MenuEntry], &Rc<Driver>) -> u32>;
 type ClipboardCallback = Box<
     dyn FnOnce(&Rc<Driver>) -> Result<crate::clipboard_capture::data::RawClipboardData, String>,
@@ -352,6 +535,8 @@ impl Trigger {
 struct Trace {
     borders: RefCell<Vec<(ItemId, bool)>>,
     hints: RefCell<Vec<Option<EdgeHint>>>,
+    hint_monitors: RefCell<Vec<Option<Monitor>>>,
+    pointer_probe: RefCell<Option<PointerProbe>>,
     pointer_observation: RefCell<Option<PointerObservation>>,
     pointer_surveys: Cell<usize>,
     record_notices: Cell<bool>,
@@ -562,8 +747,11 @@ impl ScreenSource for Screens {
 
 struct MenuPlatform(Rc<Trace>);
 impl Platform for MenuPlatform {
-    fn observe_pointer(&self, _: &Driver) -> Result<PointerObservation, String> {
+    fn observe_pointer(&self, driver: &Driver) -> Result<PointerObservation, String> {
         self.0.pointer_surveys.set(self.0.pointer_surveys.get() + 1);
+        if let Some(probe) = self.0.pointer_probe.borrow().as_ref() {
+            return Ok(probe(driver));
+        }
         Ok(self
             .0
             .pointer_observation
@@ -573,8 +761,15 @@ impl Platform for MenuPlatform {
                 point: Point { x: 0.0, y: 0.0 },
             }))
     }
-    fn edge_hint(&self, hint: Option<&EdgeHint>) {
-        self.0.hints.borrow_mut().push(hint.cloned());
+    fn edge_hint(&self, hint: Option<(&EdgeHint, &Monitor)>) {
+        self.0
+            .hints
+            .borrow_mut()
+            .push(hint.map(|(hint, _)| hint.clone()));
+        self.0
+            .hint_monitors
+            .borrow_mut()
+            .push(hint.map(|(_, monitor)| monitor.clone()));
     }
     fn activate_main(&self, _: &MainWindowTarget, driver: &Rc<Driver>) -> bool {
         assert!(driver.engine.try_borrow_mut().is_ok());

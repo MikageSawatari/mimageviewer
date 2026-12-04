@@ -326,9 +326,9 @@ impl Platform for NativePlatform {
             },
         })
     }
-    fn edge_hint(&self, hint: Option<&EdgeHint>) {
-        if let Some(hint) = hint {
-            if let Err(error) = self.hint.borrow_mut().show(hint) {
+    fn edge_hint(&self, hint: Option<(&EdgeHint, &Monitor)>) {
+        if let Some((hint, monitor)) = hint {
+            if let Err(error) = self.hint.borrow_mut().show(hint, monitor) {
                 crate::logger::log(format!("[RefBoard] edge hint: {error}"));
             }
         } else {

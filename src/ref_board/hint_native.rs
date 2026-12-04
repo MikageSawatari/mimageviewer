@@ -1,5 +1,8 @@
 //! One board-thread GDI hint. No timers, capture, notice lifetime or input state.
-use super::{board_state::EdgeHint, pointer_feedback};
+use super::{
+    board_state::{EdgeHint, Monitor},
+    pointer_feedback,
+};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::OnceLock,
@@ -120,16 +123,14 @@ impl HintWindow {
             }
         }
     }
-    pub(crate) fn show(&mut self, hint: &EdgeHint) -> Result<()> {
-        if !hint.monitor.work_area().is_valid()
-            || !hint.point.x.is_finite()
-            || !hint.point.y.is_finite()
+    pub(crate) fn show(&mut self, hint: &EdgeHint, monitor: &Monitor) -> Result<()> {
+        if !monitor.work_area().is_valid() || !hint.point.x.is_finite() || !hint.point.y.is_finite()
         {
             return Err(windows::Win32::Foundation::E_INVALIDARG.into());
         }
         unsafe {
             let state = self.state.0;
-            let dpi = hint.monitor.dpi.max(1);
+            let dpi = monitor.dpi.max(1);
             // Fixed text/font/measurement is cached until DPI actually changes.
             if (*state).dpi != dpi {
                 let font = CreateFontW(
@@ -181,7 +182,7 @@ impl HintWindow {
             }
             let rect = pointer_feedback::hint_rect(
                 hint.point,
-                hint.monitor.work_area(),
+                monitor.work_area(),
                 (*state).width,
                 (*state).height,
                 dpi,
