@@ -1,6 +1,6 @@
 # パラパラ再生 設計 (§1.995)
 
-- 状態: **設計中 (第 1 版、2026-12-04)**。設計担当 ClaudeCode Opus 5.5。独立レビュー中。利用者への質問は §18 (回答済み)。
+- 状態: **設計中 (第 2 版、2026-12-04)**。設計担当 ClaudeCode Opus 5.5。独立レビュー 1 回目 REVISE への対応済み、2 回目待ち (§19)。利用者への質問は §18 (回答済み)。
 - バックログ: [next-release-backlog.md §1.995](next-release-backlog.md)。v5.14.0 で進める (利用者 2026-12-04)。
 
 ## 1. 何を作るか
@@ -41,12 +41,16 @@
 | 選択 | `grid_selection_indices` (ui_fullscreen.rs): チェック (`App::checked`) か、無ければカーソル。index で並べるので一覧の並び順 | 初期の順 |
 | 対象 | `grid_batch_export_targets_for_indices` (ui_fullscreen.rs): 画像・ZIP 内画像・PDF ページ、スタックはメンバーへ展開 | そのまま使う。`ExportBatchTarget::{Item { idx, .. }, StackMember(path)}` |
 | 対象の数え上げ | `image_combine_target_count` (ui_dialogs/image_combine.rs): 並べ替えやパスを作らずに数えるだけ。上限を超えたら打ち切る | 同じ形の関数を作る (上限 1000、超えたら 1001) |
-| 読み込み元 | `source_for_target` (ui_dialogs/image_combine.rs) → `CombineSourceRef` | 同じ規則で `books::CompositeSource` を作る (PDF は `App::pdf_open_password` の値を付ける。メモリ上の表から引く) |
-| 読み込み | `books::decode_composite_source_for_materialization` (画像・ZIP 内画像・PDF ページ・RAW、取消付き、EXIF の向きは適用済み) | worker で使う |
+| 読み込み元 | `source_for_target` (ui_dialogs/image_combine.rs) → `CombineSourceRef` | 同じ規則で読み込み元を作る。PDF のパスワードは UI では解かない (下の行) |
+| PDF のパスワード | `App::pdf_open_password` → `pdf_passwords::pdf_open_password`。今開いている PDF のセッション値以外は、保存値を Base64 から戻して **Windows DPAPI で同期に復号する** (メモリ参照だけではない、第 1 回レビュー P2-6) | UI は復号に要る入力 (対象に含まれる PDF ごとの保存済みの暗号文と、今の PDF のパス・セッション値) だけを写して worker へ渡す。worker が **PDF ごとに 1 回だけ**解く |
+| 読み込み | `books::decode_composite_source_for_materialization` (画像・ZIP 内画像・PDF ページ・RAW、取消付き、EXIF の向きは適用済み)。PDF は `JobPriority::Critical / Unscoped / AbortOnCancel` 固定で送る (books.rs 1966 付近) | worker で使う。PDF の優先度を引数で選べる版を足し、パラパラ再生は **`HighNormal`** で送る (Critical は lane の上限を受けず、ビューアの表示待ちのために 1 本を空けている枠まで使ってしまう、第 1 回レビュー P2-7)。既存の呼び出し元は Critical のまま |
 | 保存した回転 | `App::rotation_for_page_key` / `rotation_key_for_idx` (メモリ上の表、DB を読まない) | 開くときに対象ごとに取り、worker で縮小後に回す |
 | 縮小 | `fast_resize` | 1 コマの上限の寸法へ |
 | 余白色・透明の下地 | `Settings::fullscreen_image_margin_color`、`fs_transparent_bg_mode` | 全画面の静止画と同じ見た目にする |
-| モーダルの登録 | `common_modal_dialog_open`・`document_open_modal_admission_blocked` (画像の結合が両方に登録している) | パラパラ再生も両方に登録する |
+| モーダルの登録 | `common_modal_dialog_open`・`document_open_modal_admission_blocked` (画像の結合が両方に登録している)。`common_modal_dialog_open` は ROOT だけでなく別窓のキー入力・全画面のキー・別窓のクリックにも効く (app.rs 24663 付近) | パラパラ再生も両方に登録する。**アプリ全体のモーダル**になる (§14) |
+| GPU の上限 | `Settings::gpu_memory_percent` (mIV 全体の GPU 使用量の上限、既定 50%)、`vram_budget::VramPoolBudget` (一覧 / 全画面のモードで 80 / 20 に配分)、`App::vram_accounting_snapshot` (全 texture の会計) | パラパラ再生の予算をこの上限から決め、会計に `VramSubsystem::Flipbook` を足す (§6.1) |
+| Remote の操作権 | `service_remote_session_requests` (remote_ipc/ui.rs) が取得時に `pause_local_progress_for_remote_session` でローカルの再生を止め、ビューア・構成 editor を閉じる | 取得時にパラパラ再生を閉じる。Remote がローカル操作を止めている間は開かない (§14) |
+| キーの消費 | `keyboard_input.rs` の `popup_owns_keyboard`・`claim_local_key` (egui と native の両方の配送から同じ押下を消費する) | 受け取ったキーを両方の経路で消費する (§9) |
 | 入口のキー | `KeyAction::GridCombineSelection` (Grid、既定のキーなし) | 同じ形で `GridFlipbook` を足す |
 
 既存のスライドショー (`slideshow_interval_secs`、0.5〜30 秒) と全画面のページ送りは使わない。
@@ -64,17 +68,26 @@
 | ツールメニュー | 同じ項目 | 常に出し、使えないときは理由を添えて押せない項目にする |
 | キー | `KeyAction::GridFlipbook` (context Grid、**既定のキーなし**、`ini_name` は `grid_flipbook`) | 操作カスタマイズで割り当てられる。`docs/keymap.ini.default` に空で載せる |
 
-- 押せない理由: 「2 枚以上選んでください」「パラパラ再生できるのは 1000 枚までです (N 枚選択中)」「一覧の準備中です」(`grid_item_input_allowed` が false)。
+- 押せない理由: 「2 枚以上選んでください」「パラパラ再生できるのは 1000 枚までです (N 枚選択中)」「一覧の準備中です」(`grid_item_input_allowed` が false)、
+  「リモート接続中は使えません」(Remote がローカル操作を止めている間、§14)。
 - 一覧の文脈 (Grid) だけ。ビューアを開いている間は出ない。
+- メニューの判定は、画像の結合と同じく、メニューを開いた持ち主 (選択の位置・一覧の文脈・`items_generation`) ごとに 1 回だけ数えて覚える
+  (`combine_tools_menu_disabled_reason` の `tools_menu_owner` と同じ形)。毎フレーム数え直さない。
 
 ## 5. 対象と並び
 
-- 対象: `grid_batch_export_targets_for_indices(grid_selection_indices())` (右クリックで選択が無いときは右クリックした項目)。
-  画像・ZIP 内画像・PDF ページ・スタックのメンバー。動画・音声・フォルダ・ZIP・PDF そのものは数えない。
+- 対象: 画像・ZIP 内画像・PDF ページ・スタックのメンバー。動画・音声・フォルダ・ZIP・PDF そのものは数えない。
+- **UI の走査量を抑える** (第 1 回レビュー P2-10): 数え上げも開くときの対象の作成も、`grid_selection_indices` (チェック全件を集めて並べ替える) を
+  使わない。チェック (`App::checked`) を 1 回だけ回り、種類の判定 (`items.get(i)` の match と、スタックはメンバー数の参照) で
+  対象になる index だけを集める。対象が 1000 を超えた時点で打ち切る (数え上げは 1001 を返し、開く操作は理由を出して開かない)。
+  並べ替えは集めた 1000 件以下にだけ行い、その index 列を `grid_batch_export_targets_for_indices` へ渡す。
+  対象外の項目 (動画など) が大量にチェックされていても、1 件あたり数十 ns の判定を 1 回ずつするだけで、並べ替え・パスの複製はしない。
+  `flipbook/admission` の perf イベントに走査した件数・対象数・ms を記録する。
+  右クリックで選択が無いときは右クリックした項目だけ。
 - 並び: 一覧の並び順 (index 順)。選んだ順 (クリックの順) は今の選択の持ち方 (`HashSet`) に無いので使わない。
   逆向きに見たいときは「逆順」を使う。
 - 開いた時点で対象ごとに次を固定する (`FlipbookFrameSpec`):
-  - 読み込み元 (`CompositeSource`、PDF はパスワード付き)
+  - 読み込み元 (`CompositeSource`。PDF のパスワードはここでは解かず、worker が PDF ごとに 1 回解く、§3)
   - 保存した回転 (`Rotation`)
   - 表示名 (ファイル名、PDF は「名前 p3」)
   - 一覧の位置 (`ExportBatchTarget::Item` なら `(idx, items_generation)`。スタックのメンバーは無し)
@@ -87,25 +100,42 @@
 
 ### 6.1 1 コマの大きさ (GPU の予算)
 
-全コマの texture を GPU に置いたまま再生する。合計の上限を固定の値で決める (空きメモリで変えない)。
+全コマの texture を GPU に置いたまま再生する。合計の上限は、mIV 全体の GPU 使用量の上限 (`gpu_memory_percent`) と
+今の会計から、開いた時点で 1 回だけ決める (空きメモリ・空き VRAM の実測では変えない。第 1 回レビュー P2-4)。
 
-- 予算: **合計 256Mi texel (RGBA8 で 1 GiB)**。定数 `FLIPBOOK_TEXEL_BUDGET`。
+- 予算: `budget = max(64 MiB, min(1 GiB, 全画面側の取り分 − 開いた時点で会計済みの一覧以外の texture))`。
+  - 全画面側の取り分は `VramPoolBudget::from_percent(gpu_memory_percent, Grid).fullscreen_bytes` (一覧のモードの 20%)。
+    パラパラ再生は一覧から開き、開いている間はビューアを開けないので、全画面側の取り分を使う。一覧のサムネイル (80% の側) は
+    追い出さない。
+  - 「会計済みの一覧以外の texture」は `vram_accounting_snapshot` の合計から、サムネイル系 (`Thumbnails`・`ThumbTextures`・`ThumbAdjustTex`
+    など一覧側の subsystem) を引いたもの (閉じたビューア・別窓が残している texture を二重に使わない)。
+  - 上限が 0% (無制限) のときは 1 GiB。下限の 64 MiB は、上限をごく小さく設定した環境でも再生できるようにする床で、
+    その場合は会計の上限をわずかに超え得る (割り切り)。
+  - 予算は texel に直して `FLIPBOOK_*` の純粋な関数 `flipbook_texel_budget(pool, accounted_non_thumb)` で計算する。
+- 会計: 準備・再生中のコマの texture を `vram_accounting_snapshot` に `VramSubsystem::Flipbook` として足す (`TextureId` で重複排除する既存の会計)。
+  閉じたら消える。
 - 表示面: 開いた時点のメイン窓があるモニターの物理画素 (`monitor_size × native_pixels_per_point`)。取れないときはメイン窓の中の大きさ × ppp。
   窓を後で大きくしても粗くならないよう、窓ではなくモニターの大きさに合わせる。
-- 1 コマの上限: `cap = min(表示面の画素数, floor(予算 / N))`。
+- 1 コマの上限: `cap = min(表示面の画素数, floor(予算 / N))` (texel)。
 - 1 コマの寸法: 元の寸法 (回転前) を、表示面に収まる大きさまで縮小する (拡大はしない)。それでも `w × h > cap` なら
   `sqrt(cap / (w × h))` 倍に縮小する。各辺は 8192 以下 (wgpu の上限)、1 以上。縦横比は保つ。回転は縮小の後に掛ける
   (90°・270° では表示面との比較に回転後の縦横を使う)。純粋な関数 `flipbook_frame_dims(src, rotation, surface, n)` にする。
 - PDF は `decode_composite_source_for_materialization` の長辺に `min(4096, 表示面の長い辺)` を渡し、その後で同じ規則で縮小する。
-- 目安: 1920×1080 のモニターで 100 枚なら各コマは表示面いっぱい (約 2.1MP)、500 枚なら約 0.54MP (約 980×550)。
+- 目安 (予算 1 GiB のとき。例: VRAM 24 GB・上限 50% なら取り分は約 2.4 GB で 1 GiB に届く。VRAM 8 GB・50% なら約 800 MB):
+  1920×1080 のモニターで 100 枚なら各コマは表示面いっぱい (約 2.1MP)、500 枚なら約 0.54MP (約 980×550)。
   4K のモニターで 30 枚まで表示面いっぱい。
 
 ### 6.2 worker
 
 - 開くたびに専用の worker を 1 組起こす (`flipbook` スレッド)。読み込みは最大 4 本 (`min(4, available_parallelism)`) の
-  スレッドが次の番号を `AtomicUsize` で取り合って並行に読む。PDF は既存の PDF ワーカーへ要求が流れる。
-- 1 コマごとに `decode_composite_source_for_materialization` → `fast_resize` (§6.1 の寸法) → 回転 → `FrameReady { index, image }` を送る。
+  スレッドが次の番号を `AtomicUsize` で取り合って並行に読む。
+- PDF: 既存の PDF ワーカーのプールへ **`HighNormal`** で送る (§3)。同時に出す PDF の要求は読み込みスレッドの数 (最大 4) まで。
+  プールの lane の上限 (Critical 用に 1 本を空ける、Normal 用に 1 本を空ける) は既存のまま効く。一覧のサムネイル (Normal) より先に進み、
+  ビューア・別窓の表示待ち (Critical) は妨げない。パスワードは PDF ごとに最初の 1 回だけ worker が解き、同じ worker の中で使い回す。
+- 1 コマごとに読み込み → `fast_resize` (§6.1 の寸法) → 回転 → `FrameReady { index, image }` を送る。
   失敗は `FrameFailed { index, message }`。
+- **送るたびに ROOT を起こす** (`ctx.request_repaint_of(ViewportId::ROOT)`、画像の結合の worker と同じ。第 1 回レビュー P2-9)。
+  channel が空で UI が休んでいる間に読み込みが終わっても、入力なしで受け取りが進む。
 - 結果の channel は容量 8 の `sync_channel`。UI が受け取るまで worker は待つので、CPU 側に持つ画は最大でも
   8 + 読み込みスレッドの数。
 - 取消: `Arc<AtomicBool>`。閉じる・準備中の Esc で立て、`decode_composite_source_for_materialization` の取消と、
@@ -113,15 +143,20 @@
 
 ### 6.3 GPU へのアップロード (UI)
 
-- UI は毎フレーム、channel から受け取った画を `ctx.load_texture` で上げる。1 フレームの上限は **合計 32 MiB または 8 枚**
-  (先に達した方)。少なくとも 1 枚は上げる。残りがあれば `request_repaint()`。
+- UI は channel から受け取った画を `ctx.load_texture` で上げる。上限は **出力フレーム 1 つにつき合計 32 MiB または 8 枚** (先に達した方)。
+  egui は 1 つの出力フレームで UI を複数回 (pass) 走らせ、texture の delta を出力フレームの分だけためるので (第 1 回レビュー P2-5)、
+  予算は pass ごとではなく `ctx.cumulative_frame_nr()` が同じ間で積算する (同じ出力フレームの 2 回目の pass は残りの予算だけ使う)。
+- その出力フレームでまだ 1 枚も上げていなければ、32 MiB を超える 1 枚でも上げる。1 枚の大きさは §6.1 で表示面 (モニター) 以下に
+  抑えてあるので、4K のモニターで約 33 MiB、8K のモニターで約 127 MiB が最大 (8K は割り切り)。残りがあれば `request_repaint()`。
 - texture の設定はアニメーション画像のコマと同じ (線形、mipmap なし)。全画面の静止画の mipmap 付き upload の対象には入れない
   (ui-responsiveness §3 の mipmap は `fs_upload_backlog` の下に置く規則)。
-- アップロード済みのコマは `Vec<Option<FlipbookFrame { texture, size }>>` に番号の位置で入る。CPU 側の画は上げた直後に捨てる。
+- アップロード済みのコマは `Vec<Option<FlipbookFrame { texture, size }>>` に番号の位置で入る。パラパラ再生は CPU 側の画を持たない
+  (`load_texture` に渡した画は、egui が描画の backend へ渡すまで delta の中に残り、その後に消える)。
 
 ### 6.4 準備中の画面
 
 - 「準備中 120 / 500」と進み具合のバー、「キャンセル」。先頭のコマ (番号 0) が上がったらその絵を出す。
+- `flipbook/upload` の perf イベントは出力フレームごとに 1 件 (枚数・bytes・`load_texture` の ms)。
 - 全コマの結果 (成功か失敗) がそろったら自動で再生を始める。
 - 失敗したコマは外して続ける。外した数を通知する (「3 枚を読み込めなかったので外しました」)。
   残りが 2 枚未満なら再生せずに閉じ、「読み込める画像が 2 枚未満です」を通知する。
@@ -160,9 +195,22 @@
 
 ### 7.3 止めたときの 1 枚 (ルーレットの用途)
 
-- **止めたときに画面に出ていた 1 枚で止まる。** 描画のたびに、実際に描いたコマを `presented: Option<(position, cycle, frame_index)>` に記録する。
-  一時停止の入力は、そのフレームで時刻から位置を計算し直さず、`presented` の位置で `Paused` にする。入力の処理が描画より前に
-  走るフレームでも、時刻が進んで次のコマへ切り替わってから止まることはない (状態遷移テストで確かめる、§15)。
+- **止めたときに画面に出ていた 1 枚で止まる。** 「画面に出ていた」は、直前に**確定した出力フレーム**で描いたコマ (`presented`) とする。
+  egui は 1 つの出力フレームで UI を複数回 (pass) 走らせることがあり、採用されるのは最後の pass の描画だけなので
+  (第 1 回レビュー P2-1)、描画命令を作った時点では「出した」ことにしない。
+- 1 つの pass の中の順番を次のとおり固定する (`ui_flipbook` の 1 つの関数が持つ):
+  1. 入力をすべて処理する: キー (§9)、絵の上のクリック (絵の矩形ではなく、操作バーを除いた窓の中の全体を先に `interact` する)、
+     操作バーのボタン・スライダー・コンボボックス。操作バーは絵より上の層 (`Order`) に置くが、**widget を作って入力を受けるのは絵を描く前**にする
+     (egui の重なりの順は層で決まり、作る順ではない)。
+  2. 一時停止の系統の入力 (Space・クリック・一時停止ボタン・Enter・コマ送りなど位置を動かす操作の先の一時停止) は、
+     時刻から位置を計算し直さず、`presented` で `Paused` にする。`presented` がまだ無い (1 枚も確定していない) なら先頭で止める。
+  3. 入力の後で、このフレームに描くコマ `plan` を決める (再生中は時刻から、一時停止中は止めた位置)。同じ出力フレームの 2 回目以降の pass は、
+     1 回目の pass で決めた `plan` を使う (`ctx.cumulative_frame_nr()` が同じ間は計算し直さない)。
+  4. `plan` を描く。
+  5. pass の最後に、その pass が捨てられないとき (`!ctx.will_discard()`) だけ `pending_present = plan` とし、次の出力フレームの最初の pass の
+     最初で `presented = pending_present` に進める。
+- これで、入力を処理する時点の `presented` は常に「今、画面に出ている絵」で、止めた後の絵 (`plan`) も同じコマになる。
+  時刻が進んで次のコマへ切り替わってから止まることも、止めた瞬間に 1 フレームだけ別のコマが出ることもない (§15 で実際の UI の関数と複数 pass で確かめる)。
 - 止めたら、ファイル名と「12 / 40」(一覧の順での番号) を 2 秒出して消す。絵の上には何も重ねない (操作バーもマウスを動かしたときだけ)。
 - 止めた後に勝手に別の画像へ動かない。再開は止めた位置から前へ進む (往復でも前向き)。
 
@@ -218,8 +266,15 @@
 | Enter | 止めている画像をビューアで開く (§10)。再生中なら、今出ている画像で止めてから開く |
 | Esc | 閉じる (準備中ならキャンセル) |
 
-- Enter・Esc は IME-safe な `dialog_enter_pressed` / `dialog_escape_pressed` を使う (テキスト入力は無いが規則に合わせる)。
-- 受け取ったキーは消費し、背面の一覧のショートカットへ漏らさない。
+- **入力の持ち主** (第 1 回レビュー P2-8): 操作バーのコンボボックス・メニューが開いている間 (`keyboard_input::popup_owns_keyboard`) と、
+  widget がキーボードのフォーカスを持っている間 (スライダーなど) は、上の表のキーを処理しない (その部品に任せる)。Esc も、開いている
+  ポップアップがあればポップアップを閉じるだけにする (`app_escape_allowed` が false の間は閉じない)。ホイールは絵の領域の上だけで、
+  操作バー・ポップアップの上では処理しない。
+- **消費**: 処理したキーは、egui の配送と native の配送 (`key_input`) の両方から同じ押下を消費する (`keyboard_input::claim_local_key` と同じ扱い。
+  外から使えるよう helper を公開する)。`dialog_enter_pressed` / `dialog_escape_pressed` は検出だけで消費しないので、判定に使っても消費は別に行う。
+  処理しなかったキー (修飾付きなど) も、モーダルの間は背面へ届かない (`common_modal_dialog_open` による既存の遮断)。
+- Enter で閉じてビューアを開く出力フレームでも、その Enter が一覧の Enter (項目を開く) に二重に届かないこと、Esc で閉じたフレームで
+  その Esc が一覧の Esc に届かないことを §15 で確かめる。
 
 ## 10. 閉じる・ビューアで開く
 
@@ -228,7 +283,11 @@
   スタックのメンバーや一覧が変わった後は動かさない。
 - Enter: 同じ条件のとき、閉じてその項目をビューアで開く (一覧で Enter を押したときと同じ経路)。条件を満たさないときは閉じずに
   「この画像は一覧から開けません」を 2 秒出す。
-- 閉じるとすべての texture と worker を捨てる (取消フラグを立て、channel を落とす)。
+- 閉じるとすべての texture と worker を捨てる (取消フラグを立て、channel を落とす。worker の終わりは待たない)。
+  GPU の解放は egui の次の texture delta の配送で起きる。
+- 閉じる入口は 1 つの関数 `close_flipbook(reason)` にまとめる: Esc・× (`UserClose`)、Enter (`OpenInViewer`)、準備の失敗 (`PrepareFailed`)、
+  Remote の操作権の取得 (`RemoteAcquired`)、アプリの終了 (`AppExit`)。どれも設定の値 (§11) を `Settings` へ戻し、worker を取り消して捨てる。
+  カーソルの移動は `UserClose` だけ、ビューアを開くのは `OpenInViewer` だけ。
 
 ## 11. 設定の保存
 
@@ -252,6 +311,8 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
 - **採用: 位置は時刻から計算する**。フレームごとに進める数え方と、遅れたときの追いつき処理を持たない。
 - **採用: 開いた時点の対象を固定する**。一覧が変わっても追いかけない。閉じるときにだけ世代を照合する。
 - **採用: 中の操作は固定入力**。新しい KeyContext と操作カスタマイズの画面の追加をしない。
+- **採用: モーダルの範囲はアプリ全体** (§14)。ROOT だけを止める入力の持ち主の分岐を detached の経路に足さない。
+- **採用: 閉じる入口を 1 つの関数にまとめる** (§10)。利用者の操作・Enter・準備の失敗・Remote・終了が同じ後始末を通る。
 - **採用しない: 全画面の専用の窓** (§8.1、§18 Q1)。
 
 まれな失敗は割り切り (ログ + 通知): 読み込みの失敗はそのコマを外して通知 (§6.4)、GPU のメモリ不足などの texture の作成の失敗は
@@ -261,22 +322,29 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
 
 | 処理 | 場所 |
 | --- | --- |
-| 対象の数え上げ・対象の作成・読み込み元・回転・パスワードの取得 | UI。メモリ上の表だけ (ファイル・DB を読まない)。1000 件で数 ms 以内の見込み。実装時に perf で確かめる |
+| 対象の数え上げ・対象の作成・読み込み元・回転 | UI。メモリ上の表だけ (ファイル・DB を読まない)。チェックを 1 回走査し、対象 1000 件で打ち切る (§5)。`flipbook/admission` で確かめる |
+| PDF のパスワードの復号 (DPAPI) | worker、PDF ごとに 1 回 (§3)。UI は暗号文の写しを渡すだけ |
+| GPU の予算の計算 | UI、開くときに 1 回 (`vram_accounting_snapshot` の走査。既存のビューアの開始と同じ程度の費用) |
 | ファイル・ZIP・PDF の読み込み、デコード、縮小、回転 | worker |
-| texture のアップロード | UI、1 フレーム 32 MiB / 8 枚まで (§6.3) |
+| texture のアップロード | UI、出力フレーム 1 つにつき 32 MiB / 8 枚まで (§6.3) |
 | 位置の計算・描画 | UI (純粋な計算と texture 1 枚の描画) |
 | 設定の保存 | 閉じるときに既存の保存経路 |
 
 - perf イベント: `flipbook/open` (対象数、表示面、1 コマの上限)、`flipbook/decode` (番号、ms、元と出力の寸法、成否)、
   `flipbook/upload` (そのフレームの枚数・bytes・ms)、`flipbook/ready` (全体の ms、失敗数)、`flipbook/close`。
-- GPU のメモリ: 最大 1 GiB をパラパラ再生の間だけ使う。閉じると解放する。
+- GPU のメモリ: §6.1 の予算 (最大 1 GiB、mIV 全体の上限から決める) をパラパラ再生の間だけ使う。閉じると解放する。
 
 ## 14. ほかの機能との関係
 
-- 複数窓: メイン窓 (ROOT) の一覧からだけ開き、メイン窓の中だけに描く。別窓のビューア (F12) の状態・入力には触れない。
-  モーダルの登録は画像の結合と同じ範囲にする (§3)。detached viewer の述語・viewport の経路には触れない。
-- mIV Remote: Remote の表示状態・IPC には触れない (本体のローカルな表示だけ)。Remote から一覧の操作が来たときの扱いは、
-  画像の結合のモーダルと同じ (結合の登録に合わせる)。
+- 複数窓: メイン窓 (ROOT) の一覧からだけ開き、メイン窓の中だけに描く。
+  **モーダルの範囲はアプリ全体** (第 1 回レビュー P2-3): `common_modal_dialog_open` は別窓のキー入力・全画面のキー・別窓のクリックにも効くので、
+  パラパラ再生を開いている間は、別窓のビューア (F12) も操作できない (画像の結合・一括エクスポートと同じ)。ROOT だけを止める形にすると、
+  detached viewer の入力の持ち主の経路に新しい分岐が要り、リワーク中の凍結の対象に触れる。パラパラ再生は開いて見て閉じる短い操作なので、
+  アプリ全体のモーダルで足りると判断した (設計担当)。別窓の状態 (表示中の画像・texture・再生) は変えない。detached viewer の述語・viewport の経路には触れない。
+- mIV Remote: Remote の表示状態・IPC には触れない。**Remote が操作権を取ったら閉じる** (第 1 回レビュー P2-2): `service_remote_session_requests` の
+  取得の分岐 (`acquisition_changed`) で、ローカルの再生を止める処理と並べて `close_flipbook(RemoteAcquired)` を呼ぶ。Remote がローカル操作を
+  止めている間 (`blocks_local_control`) は入口を押せない項目にする (§4)。
+- アプリの終了: 終了の経路 (設定を保存する前) で `close_flipbook(AppExit)` を呼ぶ。worker は取り消すだけで待たない。
 - スライドショー・3D スライドショー: 関係しない (ビューアの機能)。
 - 一覧のサムネイル・先読み: パラパラ再生の間も既存の worker は止めない (モーダルの間の一覧の描画の扱いは結合と同じ)。
 
@@ -288,14 +356,31 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
   - 速さを変えても位置が飛ばない (anchor の付け替え)。再開の `anchor_step` から再開直後に同じコマが出る。
   - `flipbook_frame_dims`: 表示面より小さい (拡大しない)、大きい (収める)、予算で縮む (n が大きい)、90°・270°、8192 の上限、極端な縦横比で 1 以上。
   - 速さの段の上げ下げ (端で止まる)、範囲外の設定値の正規化。
-- **止めたときの 1 枚**: コマ k を描いた後、時刻を次のコマの時刻より後へ進めてから一時停止の入力を処理しても、k で止まる (時刻を注入する)。
+- **止めたときの 1 枚** (実際の UI の関数 `ui_flipbook` を egui_kittest などで回し、時刻を注入する):
+  - コマ k を確定した出力フレームの後、時刻を次のコマの時刻より後へ進めてから、Space・絵のクリック・一時停止ボタン・Enter のそれぞれで止めると、
+    k で止まり、その出力フレームで描くのも k (k+1 が 1 フレームも出ない)。
+  - 同じ出力フレームで pass が 2 回走る場合 (`request_discard` で起こす): `presented` は捨てた pass では進まず、2 回目の pass の `plan` は 1 回目と同じ。
+  - 1 枚も確定していない間に止めると先頭で止まる。
 - **入口**: 右クリック・ツールメニューの出す条件 (0 件・1 件・2 件・1001 件以上・対象外だけ・スタックの展開)。`KeyAction::GridFlipbook` が
   既定のキーなしで keymap の一覧・ini に載る (既存の inventory テスト)。
 - **モーダル**: 開いている間 `common_modal_dialog_open` と `document_open_modal_admission_blocked` が true。閉じると false。
-  背面へキーが漏れない (Space・矢印・Enter・Esc が一覧のショートカットに届かない)。
+  背面へキーが漏れない (Space・矢印・Enter・Esc が egui と native の両方の経路で一覧のショートカットに届かない)。Enter で閉じてビューアを開く
+  フレーム、Esc で閉じるフレームでも漏れない。
+- **入力の持ち主**: コンボボックスを開いている間の ↑↓・Enter・Esc はコンボボックスへ行き、再生の操作にならない (Enter でビューアが開かない)。
+  スライダーにフォーカスがある間の ←→ はスライダーへ行く。ホイールは操作バーの上では位置を動かさない。
+- **Remote・終了**: Remote の操作権の取得で閉じる (texture・worker が残らない、設定の値が戻る)。`blocks_local_control` の間は入口が押せない。
+  終了の経路で閉じる。
+- **GPU の予算**: `flipbook_texel_budget` が上限 0% (無制限) で 1 GiB、上限ありで全画面側の取り分から会計済みの一覧以外を引いた値、下限 64 MiB。
+  一覧のサムネイルを持ったまま開いても、サムネイルの texture を追い出さない (会計で一覧側を数えない)。開いている間の会計に `Flipbook` が出て、閉じると消える。
+- **PDF**: パラパラ再生の PDF の要求が `HighNormal` で送られ、既存の呼び出し元は Critical のまま。同じ PDF のページが多数あっても、
+  パスワードの復号は 1 回 (注入した復号関数で数える)。UI の関数が復号を呼ばない。
+- **走査量**: 対象外の項目を大量 (例 10 万件) にチェックし、画像を数件混ぜた選択で、開く・数える操作が `grid_selection_indices` を呼ばず、
+  並べ替えを対象の件数だけで行う (作業量の数え上げで確かめる)。1001 件目で打ち切る。
+- **起こす**: 入力を一切送らずに時間だけ進めても、worker の結果が届いて準備が終わり、再生が始まる (ROOT の repaint の要求を確かめる)。
+- **アップロードの予算**: 同じ出力フレームの 2 回の pass を合わせても 32 MiB / 8 枚を超えない。最初の 1 枚は 32 MiB を超えても上げる。
 - **worker**: 結果の順番が入れ替わっても番号の位置に入る。失敗したコマを外して通知、残り 2 枚未満で閉じて通知。取消 (閉じる・Esc) で
   worker が次のコマへ進まない (注入した読み込み関数で数える)。CPU 側に持つ画が channel の容量 + スレッド数を超えない。
-- **アップロード**: 1 フレームの上限 (32 MiB / 8 枚、最低 1 枚) を守る。全部上がると再生が始まる。
+- **アップロード**: 全部上がると再生が始まる。
 - **閉じる・開く**: Esc でカーソルが最後のコマの項目へ移る (チェックは変わらない)。`items_generation` が変わっていれば動かない。
   Enter でビューアが開く。スタックのメンバーでは Enter が閉じずに案内を出す。閉じると texture が残らない。
 - **設定**: 閉じたときに保存、次に開くと前回の値。serde の既定 (欄の無い設定ファイル)。環境設定の持ち運びの分類テスト。
@@ -330,4 +415,17 @@ App への登録 (状態 1 つ `flipbook: Option<FlipbookSession>`、モーダ�
 
 ## 19. 独立レビューの記録
 
-(未実施)
+### 1 回目 (2026-12-04、対象 61df290bd、GPT-6.1 Sol / xhigh、read-only): REVISE (P2 10 件)
+
+| 指摘 | 対応 |
+| --- | --- |
+| P2-1 `presented` の更新の境界 (egui の複数 pass、描いた後に処理する停止の入力) | §7.3 に pass の中の順番 (入力 → 停止 → plan → 描画 → 捨てられない pass だけ確定) を定めた。§15 に実際の UI の関数と複数 pass のテスト |
+| P2-2 Remote の操作権の取得で止まらない | §14・§10: 取得時に `close_flipbook(RemoteAcquired)`、`blocks_local_control` の間は入口を押せない。終了の経路も同じ関数 |
+| P2-3 「別窓に触れない」と共通のモーダルの登録が矛盾 | §14: アプリ全体のモーダルと決め、理由を記録 (画像の結合と同じ。ROOT だけにすると detached の入力の経路に分岐が要る) |
+| P2-4 固定 1 GiB が mIV 全体の GPU の上限を迂回 | §6.1: 全画面側の取り分から会計済みの一覧以外を引いた値 (最大 1 GiB、下限 64 MiB)。会計に `Flipbook` を足す |
+| P2-5 アップロードの予算を pass 単位に置けない、CPU の画の会計 | §6.3: 出力フレーム (`cumulative_frame_nr`) ごとに積算。最初の 1 枚の例外は表示面の大きさで抑える。CPU の画は delta に残る旨を書き直した |
+| P2-6 PDF のパスワードは DPAPI の同期復号 | §3・§5・§13: UI は暗号文を写すだけ、worker が PDF ごとに 1 回解く |
+| P2-7 PDF が Critical で送られる | §3・§6.2: 優先度を引数で選べる版を足し、`HighNormal` で送る |
+| P2-8 操作バーの中の入力の持ち主と native 側の消費 | §9: ポップアップ・フォーカス中の widget を優先、egui と native の両方で消費、Enter / Esc で閉じるフレームの漏れを §15 で確かめる |
+| P2-9 worker の結果で ROOT を起こさない | §6.2: 送るたびに ROOT を起こす。§15 に入力なしで準備が終わるテスト |
+| P2-10 1000 件の上限が UI の走査量を抑えない | §5: `grid_selection_indices` を使わず、チェックを 1 回走査して対象 1000 件で打ち切り、並べ替えは対象だけ。メニューの判定は持ち主ごとに 1 回 |
