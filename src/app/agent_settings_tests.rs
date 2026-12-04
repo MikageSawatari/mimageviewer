@@ -325,6 +325,11 @@ fn preferences_ok_in_local_commits_before_remote_acquire_with_or_without_handle(
 
 #[test]
 fn agent_settings_admitted_commit_during_remote_acquire_consumes_draft() {
+    // This covers the post-admission commit contract, not agent_set_settings's
+    // choice of entry point. Its synchronous in-memory admission-to-commit path
+    // has no existing callback/observer boundary for injecting BeginAcquire.
+    // Queue observers precede UI admission; repaint happens inside/after commit.
+    // Keep this ordering deterministic without adding a production test hook.
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);
     app.settings.auto_view_trim_default_enabled = false;
