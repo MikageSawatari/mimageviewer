@@ -437,10 +437,6 @@ struct StoredRecord {
 }
 
 impl ContentIdentityDb {
-    fn open() -> Result<Self, String> {
-        Self::open_at(&crate::data_dir::get().join("content_identity.db"))
-    }
-
     fn open_at(path: &Path) -> Result<Self, String> {
         Ok(Self {
             conn: open_ledger_connection_at(path)?,
@@ -2108,6 +2104,7 @@ fn filetime_ticks_to_ledger_ns(ticks: u64) -> i64 {
     ns.clamp(-(i64::MAX as i128), i64::MAX as i128) as i64
 }
 
+#[cfg(test)]
 fn record_observation_with_hasher(
     db: &ContentIdentityDb,
     source: &ContentIdentitySource,

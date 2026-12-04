@@ -37,12 +37,12 @@ pub(crate) struct GamepadPhysicalInput {
 }
 
 impl GamepadPhysicalInput {
-    #[cfg(any(test, feature = "test-script"))]
+    #[cfg(feature = "test-script")]
     pub(crate) fn script_runtime(&mut self) -> &mut GamepadRuntime {
         &mut self.runtime
     }
 
-    #[cfg(any(test, feature = "test-script"))]
+    #[cfg(feature = "test-script")]
     pub(crate) fn script_snapshot(&self, enabled: bool) -> crate::gamepad::ScriptPadSnapshot {
         self.runtime.script_snapshot(enabled)
     }

@@ -272,7 +272,7 @@ fn draw_transcript_delete_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn transcript_delete_all_phases_are_modal_and_block_creation() {

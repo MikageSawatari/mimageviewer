@@ -75,15 +75,6 @@ pub(crate) struct Connection {
 
 impl Connection {
     /// Transfer progress ownership without recreating snapshots or spawning a thread.
-    pub fn write(
-        &self,
-        spec: RenderSpec,
-        directory: PathBuf,
-        name: String,
-    ) -> Result<ExportPending, String> {
-        self.write_with_target(spec, directory, name, None, crate::data_dir::get())
-    }
-
     pub fn write_with_target(
         &self,
         spec: RenderSpec,

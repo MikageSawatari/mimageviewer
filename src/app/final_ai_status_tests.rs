@@ -796,7 +796,7 @@ fn first_request_950_retained_display_hit_does_not_start_or_wait_for_trt() {
     assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
 
     for _ in 0..2 {
-        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        let _texture_181 = app.ensure_final_composite_texture(&ctx, 0).unwrap();
         assert!(app.exact_complete_final_composite_entry(0).is_some());
         assert!(Arc::ptr_eq(&app.final_ai_cache[&key].pixels, &pixels));
         assert!(app.final_ai_pending.is_empty());
@@ -884,7 +884,7 @@ fn final_ai_failed_runtime_admission_keeps_ordinary_fallback_complete_and_stable
         app.ai_runtime_init =
             crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("known initialization failure");
         for _ in 0..2 {
-            app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            let _texture_182 = app.ensure_final_composite_texture(&ctx, 0).unwrap();
             let (_, entry) = app.exact_complete_final_composite_entry(0).unwrap();
             assert!(entry.ai_applied.is_none());
             assert!(app.final_ai_pending.is_empty());
@@ -896,7 +896,7 @@ fn final_ai_failed_runtime_admission_keeps_ordinary_fallback_complete_and_stable
             .1
             .texture
             .id();
-        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        let _texture_183 = app.ensure_final_composite_texture(&ctx, 0).unwrap();
         assert_eq!(
             app.exact_complete_final_composite_entry(0)
                 .unwrap()
@@ -920,7 +920,7 @@ fn mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note() {
         "no runtime is needed for the unavailable overlay note",
     );
     let key = ai_key(&app);
-    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    let _texture_184 = app.ensure_final_composite_texture(&ctx, 0).unwrap();
     assert!(app.final_ai_pending.contains_key(&key));
     let terminal = app
         .final_ai_rx
@@ -937,7 +937,7 @@ fn mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note() {
     assert!(app.final_ai_pending.is_empty());
     assert!(!app.final_ai_failed.contains(&key));
     assert!(app.final_ai_cache[&key].info.note().is_some());
-    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    let _texture_185 = app.ensure_final_composite_texture(&ctx, 0).unwrap();
     assert!(
         app.exact_complete_final_composite_entry(0)
             .unwrap()
@@ -1195,14 +1195,14 @@ fn manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch()
         assert_job(&app, FinalAiJobState::Ready, true);
         assert!(app.final_ai_cache[&key].info.upscale_size_limited);
         assert!(!app.ai_will_apply_to(0));
-        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        let _texture_186 = app.ensure_final_composite_texture(&ctx, 0).unwrap();
         assert_eq!(
             app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final),
             DisplayedFinalAiState::NotApplied(NotAppliedReason::SizeLimit)
         );
         for _ in 0..2 {
             assert!(app.is_idx_final_ai_done_or_skipped(0));
-            app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            let _texture_187 = app.ensure_final_composite_texture(&ctx, 0).unwrap();
             assert!(app.final_ai_pending.is_empty());
             assert!(app.ai_job_queue.is_none());
         }
@@ -1418,7 +1418,8 @@ fn manga_size_limit_shared_keys_invalidate_sibling_ready_pending_failed_and_reta
                 ..Default::default()
             },
         );
-    });
+    })
+    .expect("test viewer context must remain mounted");
     let unrelated = app
         .with_viewer_context(sibling, |owner| ai_key(owner))
         .unwrap();
@@ -1441,7 +1442,8 @@ fn manga_size_limit_shared_keys_invalidate_sibling_ready_pending_failed_and_reta
             .get_mut(&0)
             .unwrap()
             .denoise_model = Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
-    });
+    })
+    .expect("test viewer context must remain mounted");
     let before_denoise = app
         .with_viewer_context(sibling, |owner| ai_key(owner))
         .unwrap();

@@ -557,6 +557,7 @@ impl DspBridge {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn new_for_miv_sound(directory: std::path::PathBuf) -> Arc<Self> {
         Self::new_for_miv_sound_with_startup_gate(
             directory,
@@ -3347,16 +3348,6 @@ pub(crate) struct HudRaiseForegroundDecision {
     pub(crate) allowed: bool,
     pub(crate) foreground_hwnd: u64,
     pub(crate) classification: &'static str,
-}
-
-#[cfg(windows)]
-pub(crate) fn foreground_allows_hud_raise(
-    presenter_hwnd: u64,
-    hud_hwnd: u64,
-    main_hwnd: u64,
-    editor_hwnds: &std::collections::HashSet<u64>,
-) -> bool {
-    hud_raise_foreground_decision(presenter_hwnd, hud_hwnd, main_hwnd, editor_hwnds).allowed
 }
 
 #[cfg(windows)]

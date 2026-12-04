@@ -333,10 +333,6 @@ impl SimilarBookQueryEngine {
         })
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.mih.clear();
-    }
-
     #[cfg(feature = "dev-tools")]
     pub(crate) fn benchmark_cached_snapshot(&self) -> Option<Arc<SearchSnapshot>> {
         self.mih.cached_snapshot_candidate()

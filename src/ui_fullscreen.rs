@@ -3178,6 +3178,7 @@ impl FsNavigatorTextureSources {
         }
     }
 
+    #[cfg(test)]
     fn spread(
         left_idx: usize,
         left: Option<FullscreenPaintResource>,
@@ -3263,6 +3264,7 @@ impl FsNavigatorTextureSources {
             .collect();
     }
 
+    #[cfg(test)]
     fn texture_for_page<'a>(
         &'a self,
         page_idx: usize,
@@ -5088,33 +5090,39 @@ fn fs_loupe_suppressed_by_edit_mode(
 #[derive(Debug, Clone, Copy)]
 struct LoupeSampleMapping {
     uv_rect: egui::Rect,
+    #[cfg(test)]
     image_rect: egui::Rect,
 }
 
 fn loupe_sample_mapping(
     uv_center: egui::Vec2,
     half_uv: egui::Vec2,
-    loupe_rect: egui::Rect,
+    _loupe_rect: egui::Rect,
 ) -> LoupeSampleMapping {
     debug_assert!(half_uv.x > 0.0 && half_uv.y > 0.0);
     let desired_min = uv_center - half_uv;
     let desired_max = uv_center + half_uv;
     let uv_min = egui::pos2(desired_min.x.clamp(0.0, 1.0), desired_min.y.clamp(0.0, 1.0));
     let uv_max = egui::pos2(desired_max.x.clamp(0.0, 1.0), desired_max.y.clamp(0.0, 1.0));
-    let desired_size = desired_max - desired_min;
-    let image_min_fraction = egui::vec2(
-        (uv_min.x - desired_min.x) / desired_size.x,
-        (uv_min.y - desired_min.y) / desired_size.y,
-    );
-    let image_max_fraction = egui::vec2(
-        (uv_max.x - desired_min.x) / desired_size.x,
-        (uv_max.y - desired_min.y) / desired_size.y,
-    );
-    let image_min = loupe_rect.min + image_min_fraction * loupe_rect.size();
-    let image_max = loupe_rect.min + image_max_fraction * loupe_rect.size();
+    #[cfg(test)]
+    let image_rect = {
+        let desired_size = desired_max - desired_min;
+        let image_min_fraction = egui::vec2(
+            (uv_min.x - desired_min.x) / desired_size.x,
+            (uv_min.y - desired_min.y) / desired_size.y,
+        );
+        let image_max_fraction = egui::vec2(
+            (uv_max.x - desired_min.x) / desired_size.x,
+            (uv_max.y - desired_min.y) / desired_size.y,
+        );
+        let image_min = _loupe_rect.min + image_min_fraction * _loupe_rect.size();
+        let image_max = _loupe_rect.min + image_max_fraction * _loupe_rect.size();
+        egui::Rect::from_min_max(image_min, image_max)
+    };
     LoupeSampleMapping {
         uv_rect: egui::Rect::from_min_max(uv_min, uv_max),
-        image_rect: egui::Rect::from_min_max(image_min, image_max),
+        #[cfg(test)]
+        image_rect,
     }
 }
 
@@ -6710,6 +6718,7 @@ pub(crate) fn metadata_panel_rect_with_seek_height(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn metadata_panel_rect(full_rect: egui::Rect) -> egui::Rect {
     metadata_panel_rect_with_seek_height(full_rect, StillSeekGeometry::bar_only().total_height)
 }
@@ -7621,6 +7630,7 @@ fn touch_panel_handle_rect(
     )
 }
 
+#[cfg(test)]
 fn still_touch_panel_handle_rect(
     full_rect: egui::Rect,
     edge: crate::ui_helpers::PanelEdge,
@@ -7646,6 +7656,7 @@ fn still_touch_panel_handle_rect_with_seek_height(
     )
 }
 
+#[cfg(test)]
 fn still_touch_panel_handle_rects(full_rect: egui::Rect) -> [egui::Rect; 2] {
     still_touch_panel_handle_rects_with_seek_height(
         full_rect,
@@ -7724,6 +7735,7 @@ fn visible_touch_panel_handle_rects(
     ]
 }
 
+#[cfg(test)]
 fn extend_touch_excluded_with_panel_handles(
     excluded: &mut Vec<egui::Rect>,
     full_rect: egui::Rect,
@@ -8517,6 +8529,7 @@ impl FullscreenSidePanelClickChrome {
     }
 }
 
+#[cfg(test)]
 fn fullscreen_side_panel_rects(
     full_rect: egui::Rect,
     chrome_enabled: bool,
@@ -8570,6 +8583,7 @@ fn fullscreen_side_panel_rects_with_seek_height(
     }
 }
 
+#[cfg(test)]
 fn fullscreen_side_panel_contains_pointer(
     full_rect: egui::Rect,
     pos: egui::Pos2,
@@ -8867,6 +8881,7 @@ pub(crate) fn metadata_panel_hover_activation_rect(full_rect: egui::Rect) -> egu
 /// 開くときは右端トリガ、開いた後は実描画矩形 + sustain margin を使う。
 /// The primary call site now runs before navigator-consumed image input returns; panel drawing
 /// repeats the same idempotent update only for modal paths that bypass the general input handler.
+#[cfg(test)]
 pub(crate) fn metadata_panel_hover_active_at(
     full_rect: egui::Rect,
     pointer_pos: Option<egui::Pos2>,
@@ -8901,6 +8916,7 @@ pub(crate) fn metadata_panel_hover_active_at_with_seek_height(
 /// 画像用左パネルの端ホバーラッチを現在座標から更新する。
 /// 新規表示は左端の細いトリガだけ、表示後は実描画矩形の周囲にヒステリシス余白を持たせる。
 /// タブへ斜めに移動する途中でトリガを抜けても、余白内なら閉じない。
+#[cfg(test)]
 fn adjustment_panel_hover_active_at(
     full_rect: egui::Rect,
     pointer_pos: Option<egui::Pos2>,
@@ -10472,6 +10488,7 @@ impl VerticalReadingPage {
         self.occurrence.idx
     }
 
+    #[cfg(test)]
     fn navigation_anchor_idx(self) -> usize {
         self.occurrence.navigation_anchor_idx
     }
@@ -10700,10 +10717,6 @@ impl ContinuousReadingPageSize {
         }
     }
 
-    fn idx(&self) -> usize {
-        self.occurrence.idx
-    }
-
     /// 寸法計算に使う**表示空間**の部分矩形。
     fn bbox(&self) -> egui::Rect {
         self.content_bbox
@@ -10750,11 +10763,6 @@ impl ContinuousReadingPageSize {
             max,
         );
         (lo / ppp, hi / ppp)
-    }
-
-    fn drawn_visible_len(&self, axis: ContinuousAxis, pixels_per_point: f32) -> f32 {
-        let (lo, hi) = self.drawn_band(axis, pixels_per_point);
-        (hi - lo).max(1.0 / pixels_per_point.max(1.0))
     }
 }
 
@@ -13212,6 +13220,7 @@ impl App {
         target_pages.unwrap_or_else(|| self.fs_display_unit_page_indices(fs_idx))
     }
 
+    #[cfg(test)]
     fn rebind_fs_navigation_sequence_to_pages(
         &mut self,
         anchor_idx: usize,
@@ -13255,17 +13264,6 @@ impl App {
         // to the common all-page readiness gate while the same previous unit remains held.
         target.phase = FsNavigationTargetPhase::Awaiting { demand };
         true
-    }
-
-    fn reconcile_fs_navigation_sequence_to_spread_pair(
-        &mut self,
-        anchor_idx: usize,
-        spread_pair: SpreadPair,
-    ) -> bool {
-        self.rebind_fs_navigation_sequence_to_pages(
-            anchor_idx,
-            fs_display_pages_for_spread_pair(anchor_idx, spread_pair),
-        )
     }
 
     fn reconcile_fs_navigation_sequence_to_display_composition(
@@ -15425,7 +15423,8 @@ impl App {
         if matches!(finish, crate::app::FsNavigationSequenceFinish::ViewerExited) {
             self.similar_panel.clear_book_history();
         }
-        if had_navigation_owner && viewer_ended {
+        // A loader may release its lock before reporting failure; a reader without a page has still ended.
+        if viewer_ended && (had_navigation_owner || self.fullscreen_idx.is_none()) {
             self.fs_info_panel.on_fullscreen_exit();
         }
     }
@@ -15983,6 +15982,7 @@ impl App {
     /// ZipPla 風全画面ズームモードの描画。照準中はページ全体フィット + 枠、ズーム中は cover に
     /// `fs_zoom_factor` を掛けた範囲をカーソル位置でパンして描く。既存 `draw_fs_image` を
     /// ページ全体フィット指定で再利用する (新描画パスは足さない)。単ページ画像専用。
+    #[cfg(test)]
     fn draw_fs_zoom_mode(
         &mut self,
         ui: &mut egui::Ui,
@@ -17148,6 +17148,7 @@ fn adjustment_panel_rect(full_rect: egui::Rect) -> egui::Rect {
     adjustment_panel_rect_with_seek_height(full_rect, StillSeekGeometry::bar_only().total_height)
 }
 
+#[cfg(test)]
 fn fullscreen_seek_panel_rect(full_rect: egui::Rect) -> egui::Rect {
     StillSeekGeometry::bar_only().panel_rect(full_rect)
 }
@@ -17316,6 +17317,7 @@ fn fullscreen_rect_excluding_fixed_bars_with_seek_height(
     egui::Rect::from_min_max(egui::pos2(full_rect.left(), top), egui::pos2(right, bottom))
 }
 
+#[cfg(test)]
 fn fullscreen_rect_excluding_fixed_bars(
     full_rect: egui::Rect,
     top_locked: bool,
@@ -18144,6 +18146,7 @@ impl FinalUnitPosition {
 /// The unit ordinal, never an image index or physical direction, advances.
 /// Composition owns blank/vacant paper and cover supplements; only real page
 /// occurrences become pixel demand. No source lookup or preparation occurs.
+#[cfg(test)]
 fn next_final_unit_demand(
     units: &[SpreadDisplayUnit],
     current: usize,
@@ -18191,6 +18194,7 @@ impl SpreadPageOccurrence {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn final_cover_supplement(idx: usize, navigation_anchor_idx: usize) -> Self {
         Self {
             idx,
@@ -18267,29 +18271,6 @@ impl SpreadDisplayComposition {
         Some(result)
     }
 
-    fn navigation_projection(
-        &self,
-        mode: SpreadMode,
-        nav: &[usize],
-        anchor: usize,
-    ) -> Option<Self> {
-        let current_in_facet = nav.contains(&anchor);
-        self.permitted_projection(
-            mode,
-            &self
-                .pages_in_screen_order(mode)
-                .iter()
-                .map(|page| {
-                    if current_in_facet {
-                        nav.contains(&page.idx)
-                    } else {
-                        page.idx == anchor && page.role == SpreadPageRole::Navigation
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )
-    }
-
     fn from_navigation_pages(navigation_anchor_idx: usize, pages: &[usize]) -> Option<Self> {
         if pages.is_empty() || !pages.contains(&navigation_anchor_idx) {
             return None;
@@ -18339,6 +18320,7 @@ impl SpreadDisplayComposition {
         &self.pages
     }
 
+    #[cfg(test)]
     pub(crate) fn navigation_pages(&self) -> Vec<usize> {
         self.pages
             .iter()
@@ -18999,26 +18981,6 @@ impl SpreadDisplayUnitsCache {
             .map(|_| Arc::clone(&self.units))
     }
 
-    fn get(
-        &self,
-        nav: &[usize],
-        items_generation: u64,
-        spread_mode: SpreadMode,
-        shift_anchor_idx: Option<usize>,
-        exact_start: Option<usize>,
-        page_alone: crate::settings::PageAloneSettings,
-    ) -> Option<Arc<Vec<SpreadDisplayUnit>>> {
-        self.get_with_source(
-            nav,
-            items_generation,
-            spread_mode,
-            shift_anchor_idx,
-            exact_start,
-            page_alone,
-            None,
-        )
-    }
-
     fn get_with_source(
         &self,
         nav: &[usize],
@@ -19256,6 +19218,7 @@ impl SpreadDisplayUnit {
         self.pages.contains(&idx)
     }
 
+    #[cfg(test)]
     fn screen_pages(&self, spread_mode: SpreadMode) -> Vec<usize> {
         SpreadDisplayComposition::from_navigation_pages(self.anchor_idx(), &self.pages)
             .expect("spread display unit has an anchor")
@@ -27288,6 +27251,7 @@ impl App {
         self.fullscreen_page_number_label_for_info(fs_idx, &info, continuous_reading)
     }
 
+    #[cfg(test)]
     fn draw_fullscreen_page_number_overlay(
         &mut self,
         ui: &mut egui::Ui,
@@ -33931,6 +33895,7 @@ impl App {
     }
 
     /// フルスクリーン描画に必要な状態を事前計算する。
+    #[cfg(test)]
     fn prepare_fullscreen_state(
         &mut self,
         ctx: &egui::Context,
@@ -34210,9 +34175,11 @@ impl App {
     }
 
     /// Stable source provenance, independent of the texture currently sampled.
+    #[cfg(test)]
     fn reconcile_specified_pdf_demand(&mut self, ctx: &egui::Context) {
         self.reconcile_specified_pdf_demand_with_single(ctx, None);
     }
+    #[cfg(test)]
     fn reconcile_specified_pdf_demand_with_single(
         &mut self,
         ctx: &egui::Context,
@@ -35572,6 +35539,7 @@ impl App {
     /// Freeze effective Automatic spread topology at Preparing admission, even
     /// when the current viewing projection is Single or LandscapeSplit. This
     /// reads accepted rules/dimensions only: no settings, cache or shift writes.
+    #[cfg(test)]
     pub(crate) fn capture_effective_automatic_compositions(
         &self,
         nav: &[usize],
@@ -41483,36 +41451,6 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// ヘッダの閉じるボタン。保持中のときだけ置く。
-    ///
-    /// 修飾キーで一時的に出ている間は消す対象が無いので、押せる見た目のまま
-    /// 何も起きないボタンにはしない。
-    fn fs_navigator_close_button_clicked(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        header_rect: egui::Rect,
-        id_prefix: &str,
-    ) -> bool {
-        if !self.settings.fullscreen_navigator_visible {
-            return false;
-        }
-        if !ui
-            .interact(
-                fs_navigator_close_button_rect(header_rect),
-                egui::Id::unique("fs_navigator_close").with(id_prefix),
-                egui::Sense::click(),
-            )
-            .on_hover_text("ナビゲータを閉じる")
-            .clicked()
-        {
-            return false;
-        }
-        self.set_fullscreen_navigator_visible(false);
-        ctx.request_repaint();
-        true
-    }
-
     /// いまタップをページ送りとして解釈してよいか。
     ///
     /// **同じ面の認識器を回す呼び出しが 1 フレームに複数ある**。接触が始まった
@@ -42958,6 +42896,7 @@ impl App {
         true
     }
 
+    #[cfg(test)]
     fn handle_fs_wheel_and_click(
         &mut self,
         ui: &mut egui::Ui,
@@ -42986,6 +42925,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn handle_fs_wheel_and_click_with_geometry(
         &mut self,
         ui: &mut egui::Ui,
@@ -43014,6 +42954,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn handle_fs_wheel_and_click_with_geometry_and_operation(
         &mut self,
         ui: &mut egui::Ui,
@@ -46830,19 +46771,6 @@ impl App {
         }
     }
 
-    fn admit_book_page_navigation(&mut self, ctx: &egui::Context, target: usize) -> Option<usize> {
-        self.admit_book_page_navigation_with_purpose(ctx, target, None)
-    }
-
-    fn admit_book_page_navigation_with_purpose(
-        &mut self,
-        ctx: &egui::Context,
-        target: usize,
-        purpose: Option<crate::app::book_composition_permission::BookTargetPurpose>,
-    ) -> Option<usize> {
-        self.admit_book_page_navigation_with_purpose_and_landing(ctx, target, purpose, None)
-    }
-
     fn admit_book_page_navigation_with_purpose_and_landing(
         &mut self,
         ctx: &egui::Context,
@@ -46884,19 +46812,6 @@ impl App {
             ctx.request_repaint();
         }
         (!deferred).then_some(target)
-    }
-
-    pub(crate) fn complete_book_navigation_target(
-        &mut self,
-        ctx: &egui::Context,
-        target: usize,
-        history: crate::app::HistoryTrigger,
-        contract: crate::fs_page_load_scheduler::FsPageLoadContract,
-        purpose: crate::app::book_composition_permission::BookTargetPurpose,
-    ) {
-        self.complete_book_navigation_target_with_landing(
-            ctx, target, history, contract, purpose, None,
-        );
     }
 
     pub(crate) fn complete_book_navigation_target_with_landing(
@@ -49154,6 +49069,7 @@ impl App {
     /// 新ホストを覆う前) にこれが透けて「別ウィンドウに違うサイズの絵が一瞬出る」チラつきに
     /// なっていた (実機 2026-07-01)。動画は native presenter が実フレームを描くので、それまでは
     /// 黒 (CentralPanel) のままにする。
+    #[cfg(test)]
     pub(crate) fn fs_display_texture_choice<'a>(
         is_video: bool,
         tex: Option<&'a egui::TextureHandle>,
@@ -49224,6 +49140,7 @@ impl App {
 
     /// 静止画 / アニメーション / サムネイル / プレースホルダーだけを扱う。
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     fn draw_fs_image(
         &mut self,
         ui: &mut egui::Ui,
@@ -51618,6 +51535,7 @@ impl App {
         size
     }
 
+    #[cfg(test)]
     fn prepare_continuous_specified_reference(
         &mut self,
         units: &[ContinuousReadingUnitSpec],
@@ -52368,6 +52286,7 @@ impl App {
         pages
     }
 
+    #[cfg(test)]
     fn update_continuous_reading_prefetch_window(
         &mut self,
         units: &[ContinuousReadingUnitSpec],
@@ -56635,7 +56554,6 @@ impl App {
                         }) {
                             prepared_pages = proposed_pages;
                             spread_rects = proposed_rects;
-                            zoom_pan = proposed_zoom_pan;
                             bounded_pan = Some(proposed_pan);
                         } else if select_initial_material {
                             // Only the existing entry-position path reflows after
@@ -74219,7 +74137,7 @@ mod tests {
                         let (front, _) = app.capture_fs_front_pointer_input(&ctx, rect);
                         let response = ui.interact(
                             rect,
-                            egui::Id::new("zoom-reset-canvas"),
+                            egui::Id::unique("zoom-reset-canvas"),
                             egui::Sense::click_and_drag(),
                         );
                         app.fs_front_pointer
@@ -99836,7 +99754,7 @@ mod tests {
                 },
             );
             if complete {
-                app.ensure_final_composite_texture(&ctx, 0).unwrap();
+                let _texture = app.ensure_final_composite_texture(&ctx, 0).unwrap();
             }
             let baseline = app.displayed_final_ai_state(0, app.fs_display_stage(0, false));
             assert_eq!(matches!(baseline, D::Applied { .. }), complete);
@@ -104806,7 +104724,7 @@ pub(crate) mod page_turn_submission_tests {
         let _ = draw_current(app, ui, ctx);
     }
 
-    pub(crate) fn draw_current(
+    pub(super) fn draw_current(
         app: &mut App,
         ui: &mut egui::Ui,
         ctx: &egui::Context,

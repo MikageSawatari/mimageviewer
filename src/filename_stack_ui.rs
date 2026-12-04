@@ -57,6 +57,7 @@ use crate::settings::SortOrder;
 pub(crate) enum StackSelectionTarget {
     /// A media member, or a physical passthrough row (folder/archive/document).
     MemberPath(PathBuf),
+    #[cfg(test)]
     GroupKey(String),
     /// An explicit deselection, distinct from no pending selection request.
     Clear,
@@ -903,6 +904,7 @@ impl crate::app::App {
     /// `stack_rules.rhai` (無ければ内蔵既定)、false なら内蔵 `DEFAULT_SCRIPT` を使う。
     /// **ソースの読み込み (ファイル I/O) はワーカースレッド内で行う** (= UI スレッドに
     /// `read_to_string` を乗せない)。
+    #[cfg(test)]
     pub(crate) fn spawn_stack_script_worker(
         &mut self,
         folder: PathBuf,
@@ -1534,6 +1536,7 @@ impl crate::app::App {
                         })
                     })
                     .map(StackSelection::Select),
+                #[cfg(test)]
                 StackSelectionTarget::GroupKey(key) => view
                     .aggregated_index_for_group_key(&key)
                     .map(StackSelection::Select),

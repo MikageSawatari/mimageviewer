@@ -1508,6 +1508,7 @@ pub(crate) fn resolve_read_after_cache_miss(
             .as_ref()
             .map(|cached| CachedChildSelection {
                 container: cached.row_container.clone(),
+                #[cfg(test)]
                 source_path: cached.source_path.clone(),
                 pin: cached.selected_pin.clone(),
             }),
@@ -2885,6 +2886,7 @@ fn apply_cover_crop(
 }
 
 // The original raster has one handoff boundary before representative-only changes.
+#[cfg(test)]
 fn prepare_cover_thumbnail_raster<T>(
     image: image::DynamicImage,
     source_dims: Option<(u32, u32)>,
@@ -5621,6 +5623,7 @@ pub(crate) struct CachedChildSelection {
     /// Original child tile, before an automatic row's proof is flattened to
     /// its leaf source. Its own selection preserves further child pins.
     pub(crate) container: std::path::PathBuf,
+    #[cfg(test)]
     pub(crate) source_path: std::path::PathBuf,
     pub(crate) pin: Option<SelectedChildPin>,
 }
@@ -6092,6 +6095,7 @@ fn load_cached_pinned_folder_thumb(
 /// folder_thumb_pin が設定されていないか」を確認する。設定されていれば cascade
 /// 解決して leaf 画像があればそれを採用する (= 親 grid に対して**自分の pin を
 /// 連鎖的に伝える**動作)。`None` のときは従来の純粋 auto-pick になる。
+#[cfg(test)]
 fn resolve_folder_thumb_image(
     folder: &Path,
     sort: crate::settings::SortOrder,
@@ -6121,6 +6125,7 @@ pub(crate) fn parent_cached_selection_for_test(folder: &Path, cache_dir: &Path) 
     }
 }
 
+#[cfg(test)]
 fn resolve_folder_thumb_image_with_cache_dir(
     folder: &Path,
     sort: crate::settings::SortOrder,
@@ -6132,6 +6137,7 @@ fn resolve_folder_thumb_image_with_cache_dir(
         .0
 }
 
+#[cfg(test)]
 fn select_folder_thumb_image_with_cache_dir(
     folder: &Path,
     sort: crate::settings::SortOrder,

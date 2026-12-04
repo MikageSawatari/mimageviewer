@@ -510,7 +510,7 @@ mod tests {
                                         ui.label("Short message");
                                     },
                                 );
-                                ui.button("Close");
+                                assert!(!ui.button("Close").clicked());
                             })
                             .unwrap();
                         *height = Some(response.response.rect.height());

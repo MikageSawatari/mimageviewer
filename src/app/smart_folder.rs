@@ -550,11 +550,6 @@ impl SmartFolderOpenOrigin {
             Self::Direct(prior) | Self::ReturnReprepare { prior, .. } => prior,
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn legacy_path(&self) -> Option<PathBuf> {
-        self.prior().legacy_path()
-    }
 }
 
 impl SmartFolderSession {
@@ -869,7 +864,7 @@ enum SmartFolderSourceIdentity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SmartFolderSourceLease {
+pub(crate) struct SmartFolderSourceLease {
     context_id: super::viewer_context_registry::ViewerContextId,
     /// Stable for a single top-level owner even when its rows/revision finish loading.
     surface_generation: u64,
@@ -972,6 +967,13 @@ pub(crate) enum SmartHistoryDirection {
     Forward,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Status vocabulary for retained request/adoption identity verification; runtime currently uses direct owner checks"
+    )
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SmartFolderRequestStatus {
     Pending,
@@ -1863,6 +1865,13 @@ impl App {
         true
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain request/adoption identity verification in production rather than hiding its current test-only caller set"
+        )
+    )]
     pub(crate) fn smart_folder_request_status(
         &self,
         definition_id: uuid::Uuid,
@@ -2434,6 +2443,7 @@ impl App {
 
     /// Stage one resident Smart physical navigation without taking its current grid, workers,
     /// or pending PDF/ZIP verification. A ready pre-scan is transferred rather than repeated.
+    #[cfg(test)]
     pub(crate) fn begin_smart_physical_navigation(
         &mut self,
         path: PathBuf,
@@ -3247,6 +3257,7 @@ impl App {
     }
 
     /// Replay adapters retain the committed source, route, and native surface lease.
+    #[cfg(test)]
     pub(crate) fn begin_smart_history_navigation(
         &mut self,
         state: super::top_level_grid_view::SmartFolderViewState,
@@ -4042,7 +4053,6 @@ impl App {
             }
         }
         let authority = super::VisibleInstallAuthority::SmartPhysical {
-            request_id,
             definition_id,
             logical_source: &source.logical_source,
             load_path: &source.load_path,
@@ -6072,6 +6082,7 @@ struct SmartEntrySortKey {
     rating: Option<crate::rating_sort::RatingSortKey>,
 }
 
+#[cfg(test)]
 fn build_smart_entry_sort_keys(
     entries: &[SmartFolderEntry],
     included: &[usize],
@@ -8583,6 +8594,13 @@ impl App {
         grid
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the guarded Smart session restore lifecycle; current typed restore paths use explicit adopted root payloads"
+        )
+    )]
     fn restore_prepared_smart_folder_session(
         &mut self,
         definition_id: uuid::Uuid,
@@ -8924,29 +8942,6 @@ impl App {
                 ))
             }
         }
-    }
-
-    pub(crate) fn restore_smart_folder_view_state(
-        &mut self,
-        state: super::top_level_grid_view::SmartFolderViewState,
-    ) {
-        let _ = self.restore_smart_folder_view_state_with_history(state, &mut None);
-    }
-
-    pub(crate) fn restore_smart_folder_view_state_with_history(
-        &mut self,
-        state: super::top_level_grid_view::SmartFolderViewState,
-        navigation: &mut Option<super::MainListNavigation>,
-    ) -> bool {
-        let navigation = navigation.take();
-        let intent = if navigation.as_ref().is_some_and(|navigation| {
-            matches!(navigation.history, super::MainHistoryOperation::Replay(_))
-        }) {
-            SmartTransitionIntent::History
-        } else {
-            SmartTransitionIntent::Return { anchor: None }
-        };
-        self.begin_staged_smart_target_navigation(state, intent, navigation)
     }
 
     pub(crate) fn update_smart_folder_scoped_address(&mut self) {

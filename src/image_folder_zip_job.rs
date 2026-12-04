@@ -46,16 +46,9 @@ pub(crate) enum Command {
 }
 pub(crate) enum Event {
     Confirm(Summary),
-    Progress {
-        images: usize,
-        bytes: u64,
-    },
+    Progress { images: usize, bytes: u64 },
     Committing,
-    Finished {
-        result: Result<Success, String>,
-        source: PathBuf,
-        destination: PathBuf,
-    },
+    Finished { result: Result<Success, String> },
 }
 pub(crate) struct Worker {
     pub commands: mpsc::Sender<Command>,
@@ -74,7 +67,6 @@ pub(crate) fn spawn(
     let retained = Arc::clone(&resources);
     let data_dir = input.data_dir.clone();
     let source = input.manifest.source.clone();
-    let destination = input.manifest.destination.clone();
     #[cfg(test)]
     let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     std::thread::Builder::new()
@@ -103,11 +95,7 @@ pub(crate) fn spawn(
                 }
             }
             drop(resources);
-            notify(Event::Finished {
-                result,
-                source,
-                destination,
-            });
+            notify(Event::Finished { result });
         })
         .map_err(|e| e.to_string())?;
     Ok(Worker {

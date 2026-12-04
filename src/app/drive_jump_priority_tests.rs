@@ -65,7 +65,7 @@ fn drive_jump_key_candidate_wins_over_same_frame_folder_pane_open() {
 
 #[test]
 fn drive_jump_toolbar_candidate_wins_over_same_frame_folder_pane_open() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
 
     let app = Rc::new(RefCell::new(setup_app_for_test()));

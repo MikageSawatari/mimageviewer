@@ -366,7 +366,7 @@ impl App {
                 consumed += 1;
             }
             let terminal = match event {
-                Ok(TranscriptWorkerEvent::Started(_)) => None,
+                Ok(TranscriptWorkerEvent::Started { .. }) => None,
                 Ok(TranscriptWorkerEvent::Progress {
                     processed_ms,
                     duration_ms,
@@ -515,7 +515,7 @@ fn draw_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn job() -> (
         TranscriptJob,

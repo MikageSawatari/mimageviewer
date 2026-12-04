@@ -9,9 +9,10 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::dupe::{self, Algo, Sig};
+#[cfg(test)]
+use crate::similar_array_owner::PublishedArray;
 use crate::similar_array_owner::{
-    ArrayAck, ArrayDemand, ArrayObservation, OwnerTerminal, PublishedArray, SimilarArrayHandle,
-    SimilarArrayOwner,
+    ArrayAck, ArrayDemand, ArrayObservation, OwnerTerminal, SimilarArrayHandle, SimilarArrayOwner,
 };
 use crate::similar_book_engine::{
     BookQueryLimits, BookQueryStats, EngineError as BookEngineError, SimilarBookQueryEngine,
@@ -27,7 +28,9 @@ use crate::similar_db::{
 use crate::similar_image::{
     PDF_RENDER_LONG_EDGE, ProxySource, SimilarImageFormat, proxy_from_source,
 };
-use crate::similar_search_array::{self, SearchRecord, SearchSnapshot};
+#[cfg(test)]
+use crate::similar_search_array;
+use crate::similar_search_array::{SearchRecord, SearchSnapshot};
 use image::GenericImageView;
 use uuid::Uuid;
 
@@ -642,6 +645,7 @@ impl SimilarIndexManager {
         self.notifier().set_skip_offline_change_scan(skip);
     }
 
+    #[cfg(test)]
     pub(crate) fn request_full_all(&self) {
         self.notifier().request_full_all();
     }
@@ -3905,11 +3909,13 @@ fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
+#[cfg(test)]
 fn query_book_ready(db: &SimilarDb, snapshot: &SearchSnapshot, container_key: &str) -> BookQuery {
     query_book_ready_inner(db, snapshot, container_key, false)
 }
 
 /// `scan_candidate_pages` は計測専用。製品経路は常に `false` で呼ぶ。
+#[cfg(test)]
 fn query_book_ready_inner(
     db: &SimilarDb,
     snapshot: &SearchSnapshot,
@@ -4054,7 +4060,9 @@ fn query_book_ready_inner(
     BookQuery::Ready(BookRelations { origin, hits })
 }
 
+#[cfg(test)]
 const BOOK_ORIGIN: u32 = 1;
+#[cfg(test)]
 const BOOK_CANDIDATE: u32 = 2;
 
 /// `dupe::book` に渡す corpus を組む。
@@ -4062,6 +4070,7 @@ const BOOK_CANDIDATE: u32 = 2;
 /// 「よくあるページ」の判定は corpus の中だけで行われるため、比べる 2 冊のページに加えて
 /// 「その周辺に何冊いるか」を数えられるだけの文脈ページを入れる必要がある。冊数が上限を
 /// 超えたと分かればよいので、近傍の全ページは展開しない。
+#[cfg(test)]
 struct BookCorpusBuilder<'a> {
     origin_key: &'a str,
     candidate_key: &'a str,
@@ -4071,6 +4080,7 @@ struct BookCorpusBuilder<'a> {
     next_context_book: u32,
 }
 
+#[cfg(test)]
 impl<'a> BookCorpusBuilder<'a> {
     fn new(origin_key: &'a str, candidate_key: &'a str) -> Self {
         Self {
@@ -4127,6 +4137,7 @@ impl<'a> BookCorpusBuilder<'a> {
     }
 }
 
+#[cfg(test)]
 fn build_book_origin(
     origin_pages: &[crate::similar_db::SearchRow],
     origin_matches: &BookMatchSet,
@@ -4213,11 +4224,13 @@ pub(crate) fn build_page_strip_overrides(
 }
 
 /// 1 ページぶんの一致。`origin_is_common` は「相手の本が多すぎて候補作りに使えない」印。
+#[cfg(test)]
 struct BookPageMatches {
     origin_is_common: bool,
     matched: Vec<ResolvedPage>,
 }
 
+#[cfg(test)]
 struct ResolvedPage {
     container_key: String,
     page_index: u32,
@@ -4225,6 +4238,7 @@ struct ResolvedPage {
     signature: [u8; 32],
 }
 
+#[cfg(test)]
 struct BookMatchSet {
     pages: Vec<BookPageMatches>,
 }
@@ -4233,9 +4247,11 @@ struct BookMatchSet {
 ///
 /// これを超えるページは、どの数え方でも distinctive ではない。上限に達したページは
 /// 候補作りから外すが、集めた分は文脈として残す。
+#[cfg(test)]
 const BOOK_PAGE_MATCH_LIMIT: usize = 256;
 
 /// 走査を分割する単位。小さすぎると合流の費用が勝ち、大きすぎると尻尾で遊ぶ。
+#[cfg(test)]
 const BOOK_SCAN_CHUNK: usize = 32_768;
 
 /// 本単位の走査に使う専用プール。
@@ -4246,6 +4262,7 @@ const BOOK_SCAN_CHUNK: usize = 32_768;
 ///
 /// スレッド数を絞ったうえで、優先度も下げる。数を絞るだけでは、詰まっているときに走査が
 /// 前面のスレッドと同じ土俵で競ってしまう。
+#[cfg(test)]
 fn book_scan_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
@@ -4333,6 +4350,7 @@ fn current_thread_cpu_100ns() -> Option<u64> {
 /// 本ごとに走査すると、比較回数が同じでも配列 (222 MB) を本の数だけ読み直すことになる。
 /// 実測では候補 7 冊で 10.4 分かかっていた。署名は総ページ数 × 32 byte しかないので、
 /// 記録側を 1 回流して内側で全ページと比べ、chunk ごとに並列化する。
+#[cfg(test)]
 fn scan_snapshot_for_pages(snapshot: &SearchSnapshot, signatures: &[[u8; 32]]) -> Vec<Vec<u64>> {
     use rayon::prelude::*;
 
@@ -4398,6 +4416,7 @@ fn scan_snapshot_for_pages(snapshot: &SearchSnapshot, signatures: &[[u8; 32]]) -
 ///
 /// `pages` は 1 冊ぶん。候補の本をまとめて調べるときは [`collect_book_page_matches_for`] を
 /// 使って走査を 1 回にまとめる。
+#[cfg(test)]
 fn collect_book_page_matches(
     db: &SimilarDb,
     snapshot: &SearchSnapshot,
@@ -4409,6 +4428,7 @@ fn collect_book_page_matches(
 }
 
 /// 何冊ぶんかを 1 回の走査で照合する。返り値は入力と同じ並び。
+#[cfg(test)]
 fn collect_book_page_matches_for(
     db: &SimilarDb,
     snapshot: &SearchSnapshot,
@@ -4504,6 +4524,7 @@ fn hamming256(left: &[u8; 32], right: &[u8; 32]) -> u32 {
 /// 本単位の照会は 1 ページごとに全署名を見るので、比較回数が「ページ数 × 全行数」になる。
 /// 無関係な 2 枚は 256 bit のうち 128 bit 前後が違うため、多くは最初の 64 bit で超える。
 /// 半径内のときだけ距離を返す。
+#[cfg(test)]
 fn hamming256_within(left: &[u8; 32], right: &[u8; 32], radius: u32) -> Option<u32> {
     let mut distance = 0u32;
     for offset in (0..32).step_by(8) {
@@ -4735,6 +4756,7 @@ struct ScanAggregate<'a> {
 }
 
 impl<'a> ScanAggregate<'a> {
+    #[cfg(test)]
     fn new(progress: &'a Arc<Mutex<IndexProgress>>) -> Self {
         Self::with_telemetry(progress, None)
     }

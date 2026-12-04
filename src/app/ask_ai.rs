@@ -129,7 +129,7 @@ fn fixed_scope<R>(
     draw: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     ui.scope_builder(
-        egui::UiBuilder::new().scope_id(egui::Id::new(("help_ask_ai", key))),
+        egui::UiBuilder::new().scope_id(egui::Id::unique(("help_ask_ai", key))),
         draw,
     )
     .inner

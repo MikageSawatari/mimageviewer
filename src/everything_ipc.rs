@@ -173,6 +173,7 @@ impl CancelHandle {
         self.inner.flag.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
     pub fn cancel_flag(&self) -> &AtomicBool {
         &self.inner.flag
     }

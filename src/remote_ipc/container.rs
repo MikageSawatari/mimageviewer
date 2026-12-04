@@ -3380,6 +3380,7 @@ impl ContainerEngine {
         response
     }
 
+    #[cfg(test)]
     pub(super) fn validate_write_request(
         &self,
         request: &mut RemoteWriteRequest,
@@ -4906,6 +4907,7 @@ impl ContainerEngine {
         response
     }
 
+    #[cfg(test)]
     pub(super) fn page_with_job_cancel(
         &self,
         request: PageRequest,
@@ -5129,7 +5131,6 @@ impl ContainerEngine {
             }
             Some(pins)
         } else {
-            priority = effective_priority();
             None
         };
         priority = effective_priority();

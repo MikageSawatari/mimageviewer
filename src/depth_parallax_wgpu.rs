@@ -372,6 +372,7 @@ fn texture(
         view_formats: &[],
     })
 }
+#[cfg(test)]
 pub(crate) fn color_byte_size(width: u32, height: u32) -> u64 {
     let mut size = 0;
     for level in 0..egui_wgpu::mip_level_count(width, height) {
@@ -392,7 +393,7 @@ pub(crate) fn guide_size(width: u32, height: u32) -> [u32; 2] {
 }
 pub(crate) use crate::gpu_color_copy::MipColor as DepthColor;
 pub(crate) struct DepthTexture {
-    pub texture: wgpu::Texture,
+    pub _texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub median: f32,
     pub width: u32,
@@ -441,7 +442,7 @@ impl DepthTexture {
         );
         let view = texture.create_view(&Default::default());
         Ok(Self {
-            texture,
+            _texture: texture,
             view,
             median: map.median,
             width: map.width,
@@ -516,7 +517,7 @@ enum MapStatus {
     Failed(String),
 }
 struct ReadbackImage {
-    texture: wgpu::Texture,
+    _texture: wgpu::Texture,
     buffer: wgpu::Buffer,
     size: [u32; 2],
     stride: u32,
@@ -566,7 +567,7 @@ impl ReadbackImage {
             texture.size(),
         );
         Self {
-            texture,
+            _texture: texture,
             buffer,
             size,
             stride,

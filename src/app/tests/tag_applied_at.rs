@@ -380,6 +380,10 @@ fn tag_applied_at_snapshot_retires_search_request_columns_and_return_origin() {
 /// §1.476 reproduction: the tag bar searches on every edit, so an unfinished IME word
 /// is adopted as a result list while the viewer is open.
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn section1476_tag_bar_ime_composition_keeps_viewer_of_final_result() {
     let _input = crate::key_input::lock_test_input();
     let mut app = phase_c_support::setup_app();

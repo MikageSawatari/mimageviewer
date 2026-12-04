@@ -398,7 +398,7 @@ impl App {
                 page.anime_source_limit,
             );
             let plan = match query {
-                NativePrewarmQuery::Hit(_) | NativePrewarmQuery::NotNeeded => continue,
+                NativePrewarmQuery::Hit { .. } | NativePrewarmQuery::NotNeeded => continue,
                 NativePrewarmQuery::Unavailable(reason) => {
                     self.record_native_prepare_gpu_deferred(
                         unit.destination,
@@ -751,7 +751,7 @@ impl App {
                 page.smoothing_percent,
                 page.anime_source_limit,
             ) {
-                NativePrewarmQuery::Hit(_) | NativePrewarmQuery::NotNeeded => {}
+                NativePrewarmQuery::Hit { .. } | NativePrewarmQuery::NotNeeded => {}
                 NativePrewarmQuery::Miss(_) => return NextPreparationState::Pending("native_miss"),
                 NativePrewarmQuery::Unavailable(NativePrewarmUnavailable::MissingBacking) => {
                     return NextPreparationState::Pending("missing_backing");

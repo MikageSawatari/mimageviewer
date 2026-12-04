@@ -275,6 +275,7 @@ impl App {
     }
 
     /// Pending is not the same as a confirmed missing inference record.
+    #[cfg(test)]
     pub(crate) fn passes_content_category_filter(&self, idx: usize) -> bool {
         self.passes_content_category_filter_with(idx, &OnceCell::new())
     }

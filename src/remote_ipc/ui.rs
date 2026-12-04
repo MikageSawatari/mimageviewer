@@ -1076,6 +1076,7 @@ impl crate::app::App {
 
     /// Old 0.33.3 coordinator. Keep both display checkpoints at the former
     /// direct reload positions; stage 3 connects service and display separately.
+    #[cfg(test)]
     pub(crate) fn poll_remote_session(&mut self, ctx: &egui::Context) {
         let poll = self.service_remote_session_begin(ctx);
         self.continue_remote_local_display();

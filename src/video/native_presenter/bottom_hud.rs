@@ -230,7 +230,6 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let output = ctx.run_ui(Default::default(), |root_ui| {
-            let ctx = root_ui.ctx();
             egui::CentralPanel::default().show(root_ui, |ui| {
                 let metrics = Metrics::measure(
                     ui.painter(),
@@ -305,7 +304,6 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let output = ctx.run_ui(Default::default(), |root_ui| {
-            let ctx = root_ui.ctx();
             egui::CentralPanel::default().show(root_ui, |ui| {
                 for time in ["0:05 / 0:30", "100:59:59 / 999:59:59"] {
                     for strip in [false, true] {

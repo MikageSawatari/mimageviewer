@@ -54,7 +54,9 @@ pub(crate) struct CoverAutoAnalysis {
     /// only the ratio enters the detector (not the display raster's rounding).
     pub native_dims: (u32, u32),
     pub shot_exif: bool,
+    #[cfg(test)]
     pub orientation: u16,
+    #[cfg(test)]
     pub dct_scale_num: Option<u32>,
 }
 
@@ -125,7 +127,9 @@ pub(crate) fn decode_cover_auto_analysis_image(
                         decoder: crate::stats::DecodeSource::Native,
                         native_dims,
                         shot_exif: metadata.shot_exif,
+                        #[cfg(test)]
                         orientation,
+                        #[cfg(test)]
                         dct_scale_num: Some(stats.scale_num),
                     });
                 }
@@ -175,7 +179,9 @@ pub(crate) fn decode_cover_auto_analysis_image(
         shot_exif: metadata.shot_exif,
         image,
         decoder,
+        #[cfg(test)]
         orientation,
+        #[cfg(test)]
         dct_scale_num: None,
     })
 }
@@ -226,7 +232,9 @@ fn decode_native_metadata_path(
         shot_exif: metadata.shot_exif,
         image,
         decoder,
+        #[cfg(test)]
         orientation: metadata.orientation,
+        #[cfg(test)]
         dct_scale_num: None,
     })
 }
@@ -293,7 +301,9 @@ pub(crate) fn decode_cover_auto_analysis_pdf(
         decoder: crate::stats::DecodeSource::Native,
         native_dims,
         shot_exif: false,
+        #[cfg(test)]
         orientation: 1,
+        #[cfg(test)]
         dct_scale_num: None,
     })
 }

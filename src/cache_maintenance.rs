@@ -136,6 +136,10 @@ pub(crate) enum CacheMaintResult {
 pub(crate) struct CacheMaintPending {
     pub task: CacheMaintTask,
     pub rx: mpsc::Receiver<CacheMaintResult>,
+    #[expect(
+        dead_code,
+        reason = "A cancellation writer appears to be missing; retain the worker cancellation owner while that separate lifecycle issue is investigated"
+    )]
     pub cancel: Arc<AtomicBool>,
 }
 

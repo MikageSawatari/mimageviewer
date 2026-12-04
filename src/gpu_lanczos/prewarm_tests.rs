@@ -185,7 +185,8 @@ fn prewarm_exact_hit_does_not_touch_recency_or_require_source_backing() {
         },
     );
     cache.use_clock = 456;
-    let NativePrewarmQuery::Hit(key) = query(&cache, None, &original, 0.5, PostFilter::None) else {
+    let NativePrewarmQuery::Hit { key } = query(&cache, None, &original, 0.5, PostFilter::None)
+    else {
         panic!("exact cache hit does not need the source backing");
     };
     assert_eq!(cache.use_clock, 456);
@@ -213,7 +214,7 @@ fn prewarm_exact_hit_does_not_touch_recency_or_require_source_backing() {
     // the cache's most recently used setting differs, as in ordinary resolve.
     assert!(matches!(
         query(&cache, None, &native, 0.5, PostFilter::None),
-        NativePrewarmQuery::Hit(_)
+        NativePrewarmQuery::Hit { .. }
     ));
 }
 
@@ -317,7 +318,8 @@ fn prewarm_delivery_claim_cache_hit_and_output_lease_use_normal_ownership() {
     assert_eq!(claims, 1);
     assert_eq!(stats.target_size, [4, 6]);
     assert_eq!(stats.regeneration_count, 1);
-    let NativePrewarmQuery::Hit(hit_key) = query(&cache, Some(&rs), &source, 0.5, PostFilter::None)
+    let NativePrewarmQuery::Hit { key: hit_key } =
+        query(&cache, Some(&rs), &source, 0.5, PostFilter::None)
     else {
         panic!("normal cache must contain prewarm")
     };

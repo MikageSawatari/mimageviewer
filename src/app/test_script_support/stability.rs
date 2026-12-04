@@ -329,7 +329,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::app::{
         ContextResidence, FsCacheEntry, GridItem, StartupListIntent, ZipEnumeratePending,
     };

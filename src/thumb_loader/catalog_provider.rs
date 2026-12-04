@@ -236,9 +236,11 @@ impl ThumbnailCatalogProvider {
             lazy: Arc::default(),
         }
     }
+    #[cfg(test)]
     pub(crate) fn collection() -> Self {
         Self::fixed(None)
     }
+    #[cfg(test)]
     pub(super) fn uses_collection_source_parents(&self, req: &LoadRequest) -> bool {
         matches!(
             req.catalog_target,

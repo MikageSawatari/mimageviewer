@@ -30,7 +30,7 @@ pub(crate) struct Request {
     pub(crate) rows: Vec<Row>,
     pub(crate) identity: Identity,
     pub(crate) cache: Option<(CacheMap, Arc<CatalogDb>)>,
-    pub(crate) scope: CurrentViewRefresh,
+    pub(super) scope: CurrentViewRefresh,
 }
 
 impl Default for Request {

@@ -259,6 +259,7 @@ macro_rules! preferences_policy {
                 Some(Stage1Change {key:key.clone(),label:old.label.clone(),before:old.value.clone(),after:new.value.clone(),lines})
             }).collect()
         }
+        #[cfg(test)]
         pub(crate) const STAGE1_MARKED_ANCHORS: &[(&str, &str)] = &[
             $( (stringify!($marked_field), $export_anchor), )*
             $( $( (stringify!($excluded), $anchor), )? )*

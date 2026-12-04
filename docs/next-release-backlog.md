@@ -42,11 +42,13 @@
 
 ### 1.996 Rust の warning を整理する (must_use の無視・未使用コード・clippy の書き方の指摘) — v5.13.0 の push の出力から、利用者判断 (2026-12-04)
 
-- 状態: **起票のみ、未着手、v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
+- 状態: **段1・段2 はブランチ `warnings-996` で完了 (ac17e5d08・e32eb78a2・44a7347bc、独立レビューはどちらも ACCEPT、本体 lib 全件は e32eb78a2 で 23,246 件成功、残る 2 件は nextest の gpu グループの追従漏れで 44a7347bc で解消)。master への取り込みは統括。段3と再発防止の検査は未着手。v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
+- 段 2 の結果 (2026-12-05): `-p mimageviewer` の `--lib --bins`・`--all-targets`・`--features test-script`・`portable`・`manual-e2e` でエラー 0。残る警告は detached 凍結の 54 件 (一覧は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録) の §1.996 段1 の記録) と vendor (tantivy・egui-winit) だけ。`--features dev-tools` の bin 4 本 (gpu_lanczos_spike・normalize_scan_test・normalize_scan_bench・gen_bucket_figures) は master の時点でコンパイルできない (段 2 とは無関係、未対応)。別に調べる疑い: `CacheMaintPending.cancel` を立てる側が無い、旧 AudioTap の lifecycle が片側だけ使われている (どちらも `expect` の reason に記録)。
 - 経緯: v5.13.0 の `git push` (pre-push の clippy と build、`dda5b660b`) の出力に warning が大量に出ていると利用者が気づいた。件数は統括がその出力を集計したもの。
   - clippy: 本体 lib 2,520 件、lib のテスト 3,804 件 (うち 2,191 件は重複)、`local-adjust-core` 177 件、`comic-core` と `musicvideo-core` が 19 件ずつ、ほかの crate は数件ずつ。
   - 通常のビルドの警告: 本体 lib 426 件。
 - 段 1 (優先、挙動に関わり得る): `src/app/snapshot_ops.rs` の 2678 行と 2687 行 (`snapshot_load_grid_with_scan`) で、must_use の戻り値が捨てられている。印の説明は「folder open outcomes must be handled before committing navigation state」。捨てると何が起きるか (開けなかったときに履歴や移動の状態が確定してしまわないか) をコードで追い、必要なら結果を扱う。テストのコードにも同じ無視が数か所ある (`src/app/tests.rs`・`final_ai_status_tests.rs` など)。
+  - 2026-12-04 の設計担当判断で、`Loaded` だけ既存の読書 open へ進め、その他は snapshot の読書を終了する範囲に限定。close の順序は維持し、拒否後は一覧に戻る。一般の分類／変換は一覧として継続し、非メイン EPUB の target・スライドショー再開を運ぶ拡張は対象外（既知の制限、別項目化は統括判断）。結果の返却・各 caller の終了処理・grid の bool・テストの assertion を修正。実装記録は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録)。コンパイル・テストは共有 runner へ引き継ぐ。
 - 段 2 (通常のビルドの警告、約 430 件): 使っていない関数・メソッド・フィールド・型が約 400 件。ほかに egui の非推奨 API (`Id` の作り方) 22 件、未使用の import 10 件、型の公開範囲の食い違い (`more private than the item`) 24 件。消すのは、本当に使っていないコードだけにする。テスト専用や将来用のコードは `#[cfg(test)]` へ移すか、理由を書いて残す。
 - 段 3 (clippy の書き方の指摘、約 6,000 件): 多い順に collapsible_if 708 件、too_many_arguments 437 件、field_reassign_with_default 409 件、let_unit_value 352 件、needless_borrow 233 件、large_enum_variant 140 件。一括で書き換えると、並行するブランチと大量に衝突する。合わない規則は workspace の lint 設定で止め、残りは機械的に直せるもの (`cargo clippy --fix`) から少しずつ進める。進め方 (いつ・どの範囲で) は着手時に決める。
 - 再発防止: 段 1・段 2 が片付いたら、新しい warning を増やさない検査を足す。たとえば pre-push や CI で、件数が基準を超えたら止める。今の pre-push は clippy を流すだけで、warning では止まらない。

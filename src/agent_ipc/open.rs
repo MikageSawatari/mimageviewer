@@ -155,6 +155,7 @@ impl OpenController {
         *self.validation_hook.lock().unwrap() = Some(hook);
     }
 
+    #[cfg(test)]
     pub(crate) fn execute(
         self: &Arc<Self>,
         path: String,

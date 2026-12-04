@@ -38,7 +38,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,

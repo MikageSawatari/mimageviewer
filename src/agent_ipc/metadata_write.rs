@@ -117,7 +117,7 @@ std::thread_local! {
     static TARGET_PREPARATION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) fn prepare(
+pub(super) fn prepare(
     command: Command,
     ctx: &super::ReadContext,
     client_name: String,

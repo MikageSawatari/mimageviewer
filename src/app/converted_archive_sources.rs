@@ -42,6 +42,7 @@ impl ConvertedArchiveSources {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn synced_revision(&self) -> u64 {
         self.synced_rev
     }

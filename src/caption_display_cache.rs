@@ -309,6 +309,7 @@ impl CaptionDisplayCache {
     /// An existing value stays visible until its refresh result arrives.
     /// Reader startup/send failures return an error for the caller's feedback
     /// and cache an empty terminal value, avoiding another attempt every frame.
+    #[cfg(test)]
     pub fn request(
         &mut self,
         ctx: &egui::Context,

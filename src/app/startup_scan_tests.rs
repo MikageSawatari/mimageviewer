@@ -476,7 +476,7 @@ fn obsolete_scan_result(app: &App, target: &Path) -> StartupOpenPathResolveResul
 fn section1853_policy_rescan_spawn_failure_is_terminal_without_synchronous_retry() {
     let (mut app, origin) = fixture();
     let target = app.tmp.path().join("rescan");
-    let (mut request, tx) = pending(
+    let (request, tx) = pending(
         StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
         &target,
     );

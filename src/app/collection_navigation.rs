@@ -440,7 +440,13 @@ pub(crate) enum PhysicalHistoryPreflightPayload {
     PdfPages(crate::pdf_loader::PdfEnumerateResult),
     PdfPasswordRequired,
     PdfOpenFailure(super::PdfOpenFailure),
-    ConvertibleArchive(crate::archive_converter::ArchiveImageSummary),
+    ConvertibleArchive(
+        #[expect(
+            dead_code,
+            reason = "Conversion lifecycle retains the preflight scan result; adoption currently matches only the outcome, pending separate handoff validation review"
+        )]
+        crate::archive_converter::ArchiveImageSummary,
+    ),
     ConvertiblePasswordRequired,
     RarOpen,
 }
@@ -505,7 +511,9 @@ impl Drop for PhysicalHistoryPreflight {
     }
 }
 
+#[cfg(test)]
 pub(crate) type CollectionHistoryChildPreflightPoll = PhysicalHistoryPreflightPoll;
+#[cfg(test)]
 pub(crate) type CollectionHistoryChildPreflightPayload = PhysicalHistoryPreflightPayload;
 
 fn physical_history_file_kind(extension: &str) -> Option<CollectionResolvedKind> {
@@ -768,6 +776,7 @@ impl CollectionNavigationPending {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn accumulate_manual(
         &mut self,
         delta: i32,
@@ -1912,19 +1921,6 @@ impl App {
             false,
             wrap,
             page_landing,
-        )
-    }
-
-    pub(crate) fn start_collection_manual_display_unit_navigation(
-        &mut self,
-        ctx: &egui::Context,
-        fs_idx: usize,
-        delta: i32,
-        landing: ManualMediaNavigationLanding,
-        wrap: bool,
-    ) -> bool {
-        self.start_collection_manual_display_unit_navigation_with_landing(
-            ctx, fs_idx, delta, landing, wrap, None,
         )
     }
 

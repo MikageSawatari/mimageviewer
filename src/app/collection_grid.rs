@@ -1194,6 +1194,7 @@ impl App {
     /// Resolves a context-menu cell/checked selection through the currently installed immutable
     /// binding. A stale generation or a child physical view yields no target rather than mapping
     /// indices through another surface's items.
+    #[cfg(test)]
     pub(crate) fn collection_grid_remove_target(
         &self,
         item_index: Option<usize>,
@@ -1336,6 +1337,7 @@ impl App {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn collection_grid_parent_nav(&self) -> Option<crate::ui_main::AddressBarNav> {
         self.collection_grid_parent_navigation().map(|(nav, _)| nav)
     }
@@ -2714,43 +2716,6 @@ impl App {
         } else {
             CollectionGridLoadState::Ready(presentation)
         };
-    }
-
-    /// Test convenience: production producers carry the source proof captured before work.
-    #[cfg(test)]
-    pub(crate) fn adopt_collection_history_child(
-        &mut self,
-        target: &CollectionHistoryChildTarget,
-        prepared: CollectionGridPreparedInstall,
-        payload: super::collection_navigation::PhysicalHistoryPreflightPayload,
-        return_to: Option<TopLevelGridRestore>,
-    ) -> bool {
-        let destination = self.main_list_destination_entry(
-            super::FolderNavHistoryTarget::CollectionPhysical(CollectionGridPhysicalRestore {
-                root: target.root.clone(),
-                root_source_path: target.root_source_path.clone(),
-                visible_path: target.visible_path.clone(),
-            }),
-            self.folder_nav_current_entry().as_ref(),
-            None,
-        );
-        let navigation = self.capture_main_list_navigation(
-            super::MainHistoryOperation::Restore {
-                route: Some(destination.route),
-            },
-            super::MainListSourceProof::Row,
-        );
-        let return_to = return_to.map(|restore| TopLevelGridOrigin {
-            restore,
-            route: navigation
-                .source_location
-                .as_ref()
-                .map(|source| source.route.clone())
-                .unwrap_or_default(),
-        });
-        self.adopt_collection_history_child_with_backing(
-            target, prepared, payload, return_to, None, None, navigation,
-        )
     }
 
     /// The enumerated backing is an implementation alias. All native admission and EPUB

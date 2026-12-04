@@ -170,7 +170,7 @@ pub(super) fn draw_app_icon_color_setting(
 #[cfg(test)]
 mod app_icon_color_tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn app_icon_color_samples_keep_one_small_texture_per_context() {
@@ -13647,7 +13647,7 @@ mod ai_model_info_tests {
     use crate::ai::runtime::directml::{
         AdapterDisplay, AdapterDisplayState, AdapterKind, RegistrationRoute,
     };
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn backend_page_uses_injected_starter_and_defaults_to_no_probe_in_ui_tests() {

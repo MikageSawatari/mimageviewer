@@ -159,6 +159,7 @@ impl CompositionEditorState {
 
 enum ResumeSeed {
     Page(PageIdentity),
+    #[cfg(test)]
     Existing(mpsc::Receiver<crate::book_resume_db::PositionReadReply>),
 }
 enum ResumeWriteIntent {
@@ -1350,6 +1351,7 @@ fn resolve_editor_resume(
     }
     let seed = match seed {
         ResumeSeed::Page(identity) => Some(identity.clone()),
+        #[cfg(test)]
         ResumeSeed::Existing(receiver) => {
             let reply = receiver
                 .recv()

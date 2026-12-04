@@ -1,5 +1,4 @@
 #[cfg(windows)]
-use super::book_preferred_rating::{BookPreferredRatingTarget, ContainerRatingToast};
 use super::*;
 
 #[cfg(windows)]
@@ -5830,6 +5829,7 @@ impl App {
         }
     }
 
+    #[cfg(all(windows, any(test, not(feature = "test-script"))))]
     pub(super) fn handle_native_video_output_event(
         &mut self,
         ctx: &egui::Context,

@@ -342,6 +342,7 @@ mod windows {
             .to_string()
     }
 
+    #[cfg(test)]
     fn extract(handle: &Handle<'_>, index: u32) -> Result<(ffi::MivRawBuffer, Vec<u8>), RawError> {
         extract_bounded(handle, index, MAX_PREVIEW_BYTES as u64)
     }

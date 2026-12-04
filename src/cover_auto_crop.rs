@@ -45,6 +45,7 @@ impl AutoCropIdentity {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn suffix(self) -> &'static str {
         self.suffix_for_key("")
     }
@@ -245,6 +246,7 @@ impl AutoCropSuccess {
 /// EXIF-upright source, so changing the saved angle never invalidates material.
 /// The caller supplies the shared fixed-size analysis decode, not a display
 /// thumbnail. In particular, rotate before reducing to the 256-row raster.
+#[cfg(test)]
 pub(crate) fn detect_cover_crops(
     image: &DynamicImage,
     original_dims: (u32, u32),
@@ -254,6 +256,7 @@ pub(crate) fn detect_cover_crops(
     detect_cover_crops_with_report(image, original_dims, page_aspect, binding, |_, _| {})
 }
 
+#[cfg(test)]
 pub(crate) fn detect_cover_crops_with_report(
     image: &DynamicImage,
     original_dims: (u32, u32),
@@ -266,6 +269,7 @@ pub(crate) fn detect_cover_crops_with_report(
 
 /// Worker, range dialog, and evaluation share the same metadata gates and all
 /// four saved-angle decisions. Shooting metadata comes from the existing decode.
+#[cfg(test)]
 pub(crate) fn detect_cover_crops_with_photo_report(
     image: &DynamicImage,
     original_dims: (u32, u32),
@@ -284,6 +288,7 @@ pub(crate) fn detect_cover_crops_with_photo_report(
     )
 }
 
+#[cfg(test)]
 fn detect_cover_crops_with_photo(
     image: &DynamicImage,
     original_dims: (u32, u32),

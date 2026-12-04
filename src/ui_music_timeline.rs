@@ -3412,7 +3412,7 @@ mod tests {
                         ..TimelineAnalysis::default()
                     });
                     let mut track = TimelineBassTrack::new(duration_secs * 48_000, 48_000);
-                    let mut bass = None;
+                    let mut bass;
                     let mut snapshots = Vec::new();
                     let ctx = egui::Context::default();
                     let mut cache = TimelineTextureCache::default();

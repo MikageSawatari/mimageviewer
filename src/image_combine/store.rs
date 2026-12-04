@@ -43,6 +43,7 @@ fn connection(path: &Path, create: bool) -> Result<Connection, String> {
 }
 
 /// No migrations: this store has not shipped before recipe v1.
+#[cfg(test)]
 pub(crate) fn initialize_database_at(path: &Path) -> Result<(), String> {
     connection(path, true)?
         .execute_batch(SCHEMA)

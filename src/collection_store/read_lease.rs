@@ -153,6 +153,7 @@ impl CollectionReadLease {
     }
 
     /// Make a template for a user-visible operation distinct from this lease.
+    #[cfg(test)]
     pub(crate) fn fresh_dormant(&self) -> Self {
         let inner = self
             .inner
@@ -377,6 +378,7 @@ impl CollectionReadLease {
         };
     }
 
+    #[cfg(test)]
     pub(crate) fn active_elapsed(&self, now: Instant) -> Duration {
         let inner = self
             .inner
@@ -385,6 +387,7 @@ impl CollectionReadLease {
         active_elapsed(&inner.state, now)
     }
 
+    #[cfg(test)]
     pub(crate) fn wall_elapsed(&self, now: Instant) -> Duration {
         let inner = self
             .inner

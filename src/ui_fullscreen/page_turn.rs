@@ -479,6 +479,7 @@ impl SubmittedUnitReceipt {
     pub(super) fn pages(&self) -> &[(SpreadPageOccurrence, egui::TextureId, egui::TextureId, f32)] {
         self.pages.as_slice()
     }
+    #[cfg(test)]
     pub(super) fn accepted_ledger(&self) -> Option<Arc<AtomicBool>> {
         match &self.accepted {
             AcceptanceEvidence::Immediate => None,
@@ -558,6 +559,7 @@ impl SubmissionTracker {
             }),
         }
     }
+    #[cfg(test)]
     fn status(&self) -> SubmissionStatus {
         self.ledger.lock().unwrap_or_else(|p| p.into_inner()).status
     }
@@ -1121,6 +1123,7 @@ impl PageTurnLeaseInventory {
             sources.account(accountant);
         }
     }
+    #[cfg(test)]
     fn reserved_bytes(&self) -> u64 {
         let mut accountant = crate::vram_budget::VramAccountant::default();
         self.account_reserved(&mut accountant);
@@ -2027,6 +2030,7 @@ impl App {
     }
 
     /// Called only after ordinary navigation accepted this operation.
+    #[cfg(test)]
     pub(super) fn page_turn_excluded_navigation(
         &mut self,
         ctx: &egui::Context,
@@ -2356,6 +2360,7 @@ impl App {
 
     /// Frozen geometry is value-only; it does not reacquire a source texture
     /// merely to recover fit/aspect metadata after ordinary cache eviction.
+    #[cfg(test)]
     pub(super) fn page_turn_held_transform(&self, idx: usize) -> Option<DisplayedImageTransform> {
         self.page_turn_held_resource(idx)?;
         match &self.page_turn_presentation.state {
@@ -2478,6 +2483,7 @@ impl App {
     }
 
     /// Called only at accepted Sequential navigation, before opening/mutating the target.
+    #[cfg(test)]
     pub(super) fn offer_page_turn(&mut self, ctx: &egui::Context, target: usize, forward: bool) {
         self.offer_page_turn_with_operation(ctx, target, forward, None);
     }

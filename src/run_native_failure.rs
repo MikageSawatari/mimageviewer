@@ -177,6 +177,7 @@ enum MainExitDisposition {
 }
 
 impl PreparedRunExit {
+    #[cfg(any(test, all(windows, not(feature = "portable"))))]
     pub(crate) fn from_result(result: eframe::Result) -> Self {
         Self {
             result,

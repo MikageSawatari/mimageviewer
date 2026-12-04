@@ -959,7 +959,7 @@ pub struct NativeVideoOutputConfig {
     /// VST editor container HWND/PID の snapshot。App が `dsp_bridge.editor_ui_snapshot()` を
     /// 渡す。`None` のとき HUD HWND を作っても raise 判定で常に false (= raise 起動しない)
     /// になるが、`SetWindowRgn` 経由の click-through は機能する。
-    pub editor_ui_snapshot: Option<dsp::SharedEditorUiSnapshot>,
+    pub(crate) editor_ui_snapshot: Option<dsp::SharedEditorUiSnapshot>,
     /// CP7: `foreground_allows_hud_raise` 判定用の main HWND (mIV メインウィンドウ)。
     /// 0 だと「mIV 既知 HWND」判定で main HWND が許可されなくなる (= presenter / HUD のみ
     /// 許可)。App が `self.main_hwnd` を渡す。
@@ -7703,9 +7703,7 @@ fn run_native_video_output(
         }
         if !native_events.is_empty() {
             #[cfg(feature = "test-script")]
-            let mut ui_smoke_render_succeeded = false;
-            #[cfg(feature = "test-script")]
-            let mut ui_smoke_geometry_version = None;
+            let ui_smoke_geometry_version;
             presenter.update_overlay_video_state(
                 source.clock.now_secs(),
                 f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
@@ -7722,7 +7720,6 @@ fn run_native_video_output(
                 Ok(mut outcome) => {
                     #[cfg(feature = "test-script")]
                     {
-                        ui_smoke_render_succeeded = true;
                         ui_smoke_geometry_version = publish_ui_smoke_inventory(
                             &ui_smoke_render_publisher,
                             &presenter,
@@ -8580,7 +8577,7 @@ fn run_native_video_output(
                 }
             }
             #[cfg(feature = "test-script")]
-            if ui_smoke_render_succeeded {
+            {
                 let geometry = presenter.ui_smoke_canvas_geometry();
                 let geometry_version = ui_smoke_geometry_version.ok_or_else(|| {
                     "native mouse render completed without a committed UI observation".to_string()
@@ -11810,6 +11807,13 @@ impl VideoPlayer {
     /// mIV Remote の seek request は応答した generation と実際の decoder seek を
     /// 1 対 1 に対応させる。通常 UI の連打 coalescing を通すと、進行中 seek の後で
     /// serial が遅れて進み、HTTP に返した generation が即 stale になり得るため使わない。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the realtime Remote seek/generation contract with its lifecycle; current Remote uses a separate clockless generation"
+        )
+    )]
     pub(crate) fn seek_for_remote_streaming(&self, target_secs: f64) {
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
@@ -12380,6 +12384,7 @@ impl VideoPlayer {
         self.clock.normalize_gain_table().get(stream_index)
     }
 
+    #[cfg(test)]
     pub(crate) fn normalize_gain_for_stream(&self, stream_index: usize) -> Option<f64> {
         self.clock.normalize_gain_for_stream(stream_index)
     }

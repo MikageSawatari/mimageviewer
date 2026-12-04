@@ -1260,7 +1260,7 @@ mod v4_reader_fixture {
         Ok(rows)
     }
 
-    pub fn create_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
+    pub(crate) fn create_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
         let name = normalize_book_name(name);
         let path = book_folder(root, &name);
         if path.exists() {

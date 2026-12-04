@@ -186,6 +186,7 @@ impl PageKeyOrder {
         (start != end).then(|| std::str::from_utf8(&self.bytes[start..end]).expect("UTF-8 key"))
     }
 
+    #[cfg(test)]
     pub(crate) fn retained_bytes(&self) -> usize {
         self.bytes.capacity() + self.offsets.capacity() * std::mem::size_of::<u32>()
     }

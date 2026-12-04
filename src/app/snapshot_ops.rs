@@ -153,6 +153,8 @@ enum SnapshotArchiveCacheDestination {
 /// The producer states who owns completion; callers must not infer it from pending fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnapshotEntryOpen {
+    /// No snapshot reader was opened or handed off. A general classification/conversion
+    /// may still load a grid; callers finish the reader's navigation failure in either case.
     Refused,
     OpenedHere,
     HandedOff,
@@ -248,7 +250,7 @@ impl App {
             super::MainListRequestStage::Admission,
         );
         if admission == super::FolderOpenScanAdmission::Refused {
-            self.release_fs_nav_lock();
+            // The entry caller finishes refused reader navigation; a grid request owns no lock.
             if resume_slideshow {
                 self.schedule_next_slideshow_from_now();
             }
@@ -294,7 +296,7 @@ impl App {
             .kind
             .is_playable_leaf()
             .then_some(call.source.target);
-        match call.move_kind {
+        let opened = match call.move_kind {
             SnapshotEntryMove::Fullscreen {
                 request_id,
                 resume_slideshow,
@@ -309,21 +311,33 @@ impl App {
                     history_trigger,
                     Some(scan),
                     navigation,
-                );
+                )
             }
-            SnapshotEntryMove::GridToLeaf { history_trigger } => {
-                self.snapshot_load_and_open_with_scan(
+            SnapshotEntryMove::GridToLeaf { history_trigger } => self
+                .snapshot_load_and_open_with_scan(
                     path,
                     false,
                     target,
                     history_trigger,
                     Some(scan),
                     navigation,
-                );
-            }
+                ),
             SnapshotEntryMove::GridOnly => {
-                self.snapshot_load_grid_with_scan(path, Some(scan), navigation)
+                // Grid-only completion owns no reader/sequence; the loader reports refusal.
+                match self.snapshot_load_grid_with_scan(path, Some(scan), navigation) {
+                    super::FolderOpenOutcome::Loaded
+                    | super::FolderOpenOutcome::Classifying
+                    | super::FolderOpenOutcome::ConversionDialogOpened
+                    | super::FolderOpenOutcome::Ignored
+                    | super::FolderOpenOutcome::Refused(_) => {}
+                }
+                return;
             }
+        };
+        match opened {
+            SnapshotEntryOpen::Refused => self.finish_required_fullscreen_folder_scan_failure(),
+            // Successful open/enumeration keeps its existing display-readiness completion.
+            SnapshotEntryOpen::OpenedHere | SnapshotEntryOpen::HandedOff => {}
         }
     }
 
@@ -2190,14 +2204,25 @@ impl App {
     ///   - `load_folder(container_path)` で中身を items に展開
     ///   - 完了後に **最初の playable item を fullscreen で開く** (= 設計 §4.6)
     ///   - スライドショー継続の場合は `resume_slideshow` で起動
+    ///
+    /// 戻り値は snapshot の読書要求の受理。一般の分類/変換へ渡った場合は
+    /// 一覧読み込みが続いていても false を返し、snapshot の読書は終了する。
     pub(crate) fn snapshot_open_entry(
         &mut self,
         entry_idx: usize,
         resume_slideshow: bool,
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
-        self.snapshot_open_entry_with_navigation(entry_idx, resume_slideshow, history_trigger, None)
-            .accepted()
+        let opened = self.snapshot_open_entry_with_navigation(
+            entry_idx,
+            resume_slideshow,
+            history_trigger,
+            None,
+        );
+        if opened == SnapshotEntryOpen::Refused {
+            self.finish_required_fullscreen_folder_scan_failure();
+        }
+        opened.accepted()
     }
 
     fn begin_snapshot_archive_cache_open(
@@ -2294,10 +2319,23 @@ impl App {
                 history_trigger,
             } => {
                 self.accept_snapshot_navigation(Some(ctx), true);
-                self.snapshot_load_and_open(cached, resume_slideshow, None, history_trigger);
+                match self.snapshot_load_and_open(cached, resume_slideshow, None, history_trigger) {
+                    SnapshotEntryOpen::Refused => {
+                        self.finish_required_fullscreen_folder_scan_failure()
+                    }
+                    // Successful open/enumeration keeps its existing display-readiness completion.
+                    SnapshotEntryOpen::OpenedHere | SnapshotEntryOpen::HandedOff => {}
+                }
             }
             SnapshotArchiveCacheDestination::Grid => {
-                self.snapshot_load_grid_with_scan(cached, None, None);
+                // Cache grid completion owns no reader/sequence; the loader reports refusal.
+                match self.snapshot_load_grid_with_scan(cached, None, None) {
+                    super::FolderOpenOutcome::Loaded
+                    | super::FolderOpenOutcome::Classifying
+                    | super::FolderOpenOutcome::ConversionDialogOpened
+                    | super::FolderOpenOutcome::Ignored
+                    | super::FolderOpenOutcome::Refused(_) => {}
+                }
             }
         }
     }
@@ -2672,15 +2710,15 @@ impl App {
         folder_path: PathBuf,
         pre_scan: Option<super::ScannedDir>,
         navigation: Option<super::MainListNavigation>,
-    ) {
+    ) -> super::FolderOpenOutcome {
         self.snapshot_internal_nav = true;
-        if let Some(scan) = pre_scan {
+        let outcome = if let Some(scan) = pre_scan {
             self.load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
                 folder_path, false, super::OpenRequestOwner::Navigation,
                 Some(super::OpenPathKind::Directory), Some(scan),
                 super::StartupListIntent::ExplicitList, navigation,
                 super::MainListRequestStage::Continuation, DirectoryScanRoute::MainWorker,
-            );
+            )
         } else {
             // Preserve the original dispatcher (including path classification) for ZIP/PDF
             // and non-main contexts. A fixed PDF page supplies its native source proof.
@@ -2692,12 +2730,13 @@ impl App {
                 super::MainListRequestStage::Admission,
                 DirectoryScanRoute::MainWorker,
                 navigation,
-            );
-        }
+            )
+        };
         self.snapshot_internal_nav = false;
         if self.rating_filter_suppressed_at.is_some() {
             self.rebuild_visible_indices();
         }
+        outcome
     }
 
     fn snapshot_load_and_open_with_scan(
@@ -2715,7 +2754,17 @@ impl App {
             self.close_fullscreen_content();
         }
         // guard bypass
-        self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation);
+        match self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation) {
+            super::FolderOpenOutcome::Loaded => {}
+            super::FolderOpenOutcome::Ignored | super::FolderOpenOutcome::Refused(_) => {
+                return SnapshotEntryOpen::Refused;
+            }
+            super::FolderOpenOutcome::Classifying
+            | super::FolderOpenOutcome::ConversionDialogOpened => {
+                // General grid continuation cannot reopen this reader; callers finish RequestFailed after teardown.
+                return SnapshotEntryOpen::Refused;
+            }
+        }
         // ★一時解除中の自動発動は `maybe_restore_rating_filter_if_out_of_scope`
         // (= load_folder 末尾で呼ばれる) が現在 folder の★を見て自動再評価するので、
         // ここで明示的に呼ぶ必要はない (= 旧版で必要だった理由が消えた)。
@@ -2839,8 +2888,8 @@ impl App {
         self.fs_nav_after_pdf_enumerate = None;
     }
 
-    /// A failed exact-folder scan returns to an existing page when one still exists. When a PDF
-    /// password gap has no page to return to, the same failure is the real end of the viewer.
+    /// A refused reader continuation keeps an existing page when one still exists. After
+    /// snapshot teardown or a PDF password gap, no page remains and the viewer really ends.
     pub(crate) fn finish_required_fullscreen_folder_scan_failure(&mut self) {
         let finish = if self.fullscreen_idx.is_some() {
             crate::app::FsNavigationSequenceFinish::Superseded
@@ -3235,8 +3284,8 @@ impl App {
         }
     }
 
-    /// Only an immediate open may bind the display target here. An accepted worker/load
-    /// owns its lock until completion or refusal; pending flags are not an ownership proof.
+    /// Only an immediate open may bind the display target here. A snapshot reading handoff
+    /// owns its lock until completion or refusal; general grid classification does not.
     fn snapshot_open_entry_release_lock_if_direct(
         &mut self,
         entry_idx: usize,
@@ -3256,7 +3305,7 @@ impl App {
                     self.release_fs_nav_lock();
                 }
             }
-            SnapshotEntryOpen::Refused => self.release_fs_nav_lock(),
+            SnapshotEntryOpen::Refused => self.finish_required_fullscreen_folder_scan_failure(),
             SnapshotEntryOpen::HandedOff => {}
         }
         opened.accepted()
@@ -3362,7 +3411,7 @@ impl App {
     /// - 次 entry が image-like なら直接 open_fullscreen (= 自然な「次へ」)
     ///
     /// fullscreen 中の snapshot_navigate と semantics 完全一致。
-    /// 戻り値: `true` = navigation した、`false` = 末尾 / inactive。末尾は toast。
+    /// 戻り値: `true` = navigation を受理した、`false` = 拒否 / 末尾 / inactive。末尾は toast。
     pub(crate) fn snapshot_navigate_grid(&mut self, forward: bool) -> bool {
         self.snapshot_navigate_grid_inner(forward, /*page_only=*/ false)
     }
@@ -3445,8 +3494,12 @@ impl App {
                     super::HistoryTrigger::UserChosen,
                 );
             }
-            self.snapshot_load_grid_with_scan(target_path, None, None);
-            true
+            match self.snapshot_load_grid_with_scan(target_path, None, None) {
+                super::FolderOpenOutcome::Loaded
+                | super::FolderOpenOutcome::Classifying
+                | super::FolderOpenOutcome::ConversionDialogOpened => true,
+                super::FolderOpenOutcome::Ignored | super::FolderOpenOutcome::Refused(_) => false,
+            }
         }
     }
 

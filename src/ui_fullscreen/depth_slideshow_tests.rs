@@ -512,6 +512,8 @@ mod gpu_tests {
                 ..Default::default()
             },
             |ui| {
+                let mut specified_scale_max_tenths =
+                    crate::settings::FULLSCREEN_SPECIFIED_SCALE_MAX_DEFAULT_TENTHS;
                 App::draw_fs_hover_bar(
                     ui,
                     &ctx,
@@ -555,7 +557,7 @@ mod gpu_tests {
                     false,
                     &mut false,
                     &mut crate::settings::FullscreenSpecifiedScale::default(),
-                    &mut crate::settings::FULLSCREEN_SPECIFIED_SCALE_MAX_DEFAULT_TENTHS,
+                    &mut specified_scale_max_tenths,
                     false,
                     &mut false,
                     &mut None,

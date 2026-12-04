@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 
+use super::ShiftCountReply;
 use crate::book_scope::BookScopeKey;
 use crate::content_identity::{
     ContentIdentityProducer, ContentIdentityRecorder, ContentIdentityTrigger,
 };
 
 use super::{
-    ShiftClearAllReply, ShiftCountReply, ShiftOperation, ShiftReadReply, ShiftWatermarks,
-    ShiftWriteKind, ShiftWriteReply, SpreadShiftPageRef, store,
+    ShiftClearAllReply, ShiftOperation, ShiftReadReply, ShiftWatermarks, ShiftWriteKind,
+    ShiftWriteReply, SpreadShiftPageRef, store,
 };
 
 #[derive(Clone)]
@@ -228,7 +229,21 @@ enum Command {
         mutation: Mutation,
     },
     Read(ReadRequest),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     Count(CountRequest),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     ClearAll {
         sequence: u64,
     },
@@ -388,6 +403,13 @@ impl SpreadShiftService {
         self.shared.admission.lock().unwrap().watermarks
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     pub(crate) fn maintenance_epoch(&self) -> u64 {
         self.shared.admission.lock().unwrap().maintenance_epoch
     }
@@ -464,6 +486,13 @@ impl SpreadShiftService {
         rx
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     pub(crate) fn count_after(&self, cutoff: u64) -> mpsc::Receiver<ShiftCountReply> {
         let (reply, rx) = mpsc::channel();
         let request = CountRequest { cutoff, reply };
@@ -504,6 +533,13 @@ impl SpreadShiftService {
         rx
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     pub(crate) fn clear_all(&self) -> Result<u64, String> {
         let mut admission = self.shared.admission.lock().unwrap();
         require_write_admission(&admission)?;
@@ -580,6 +616,13 @@ impl SpreadShiftService {
 
     /// Reports admission only; the worker closes its connection before applying
     /// the mapping and publishes terminal errors through drain_errors().
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     pub(crate) fn migrate_page_paths(
         &self,
         mappings: Vec<(PathBuf, PathBuf)>,

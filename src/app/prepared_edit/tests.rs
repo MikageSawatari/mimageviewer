@@ -807,7 +807,7 @@ fn font_requirements_include_name_plate_and_recheck_when_loaded_keys_change() {
 
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
-    app.ensure_final_composite_texture(&ctx, 1).unwrap();
+    let _texture_180 = app.ensure_final_composite_texture(&ctx, 1).unwrap();
     app.comic_pages.insert(1);
     app.comic_fonts
         .seed_for_test(fonts.clone(), Default::default());

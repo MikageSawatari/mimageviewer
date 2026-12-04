@@ -367,6 +367,7 @@ pub(crate) struct RemoteReadingSettings {
 }
 
 impl RemoteReadingSettings {
+    #[cfg(test)]
     pub(crate) fn from_settings(settings: &Settings) -> Self {
         Self {
             browser_view_output_dir: settings.browser_view_output_dir.clone(),

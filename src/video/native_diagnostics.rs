@@ -474,6 +474,7 @@ impl<C: DiagnosticClock, S: DiagnosticSink> NativeDiagnostics<C, S> {
         self.flush_if_due(self.clock.at_us(now));
     }
 
+    #[cfg(test)]
     pub(crate) fn boundary(&self) {
         if !self.is_enabled() {
             return;

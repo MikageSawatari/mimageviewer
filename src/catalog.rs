@@ -518,6 +518,7 @@ impl CatalogWork {
         (&self.cache_dir, self.admission)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_existing(&self, folder: &Path) -> rusqlite::Result<Option<CatalogDb>> {
         CatalogDb::open_existing_read_only_admitted(&self.cache_dir, folder, self.admission)
     }
@@ -3725,7 +3726,6 @@ fn collect_db_files(cache_dir: &Path, cb: &mut impl FnMut(std::fs::Metadata)) {
 mod tests {
     use super::*;
     use rusqlite::Connection;
-    use std::sync::Mutex;
 
     /// テスト用: in-memory SQLite で CatalogDb を作成する。
     fn open_in_memory() -> CatalogDb {

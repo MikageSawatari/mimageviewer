@@ -245,6 +245,10 @@ impl PageVisibility {
 pub(crate) struct VisibilityReceipt {
     pub incoming: Vec<PageVisibility>,
     pub outgoing_front_area: f32,
+    #[expect(
+        dead_code,
+        reason = "Retain outgoing canonical area in the visibility receipt; production admission currently consumes only outgoing_front_area, pending separate receipt validation review"
+    )]
     pub outgoing_front_canonical_area: f32,
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -265,6 +269,13 @@ pub(crate) struct ProjectionCost {
 pub(crate) struct TurnProjection {
     pub meshes: Vec<ProjectedMesh>,
     pub visibility: VisibilityReceipt,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the projection completion result with its lifecycle; runtime completion currently uses the owned progress state directly"
+        )
+    )]
     pub finished: bool,
     pub cost: ProjectionCost,
     pub angle_degrees: f32,

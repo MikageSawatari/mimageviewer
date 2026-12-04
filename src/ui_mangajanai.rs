@@ -240,7 +240,7 @@ mod tests {
             EstimateRange, FootprintKey, ModelFootprint, ProcessingTime, lookup,
             with_test_footprint,
         };
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         let kind = crate::ai::ModelKind::UpscaleRealEsrganX4Plus;
         let entry = ModelFootprint {
             gpu_memory_mib: Some(EstimateRange::single(73728.0)),
@@ -278,7 +278,7 @@ mod tests {
             EstimateRange, FootprintKey, ModelFootprint, ProcessingTime, lookup,
             with_test_footprint,
         };
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         for (scale, label, kind) in [
             (
                 MangaScale::Auto,
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn model_footprint_manga_auto_tooltip_fits_small_viewport() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         let size = egui::vec2(546.5, 307.0);
         let mut harness = crate::test_ui::builder()
             .with_context_setup(|ctx| {

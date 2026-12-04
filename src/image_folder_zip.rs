@@ -391,6 +391,7 @@ impl PreparedZip {
             );
         }
         Ok(PublishedZip {
+            #[cfg(any(test, not(windows)))]
             path: self.destination.clone(),
             file,
         })
@@ -398,11 +399,13 @@ impl PreparedZip {
 }
 
 pub(crate) struct PublishedZip {
+    #[cfg(any(test, not(windows)))]
     path: PathBuf,
     file: File,
 }
 
 impl PublishedZip {
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }

@@ -83,7 +83,7 @@ pub struct BookTransferSummary {
 }
 
 #[derive(Debug)]
-pub enum BookOpResult {
+pub(crate) enum BookOpResult {
     ShelfList(crate::book_order::BookShelfSnapshot),
     ShelfOrderSaved(
         Result<crate::book_order::BookOrderToken, crate::book_order::BookOrderWriteError>,
@@ -105,6 +105,7 @@ pub enum BookOpResult {
     },
     UndoAppend(crate::book_append_undo::BookAppendUndoResult),
     Transfer(BookTransferSummary),
+    #[cfg(test)]
     List(Vec<BookInfo>),
     Created {
         name: String,
@@ -259,14 +260,14 @@ impl Drop for PreparedBookmarkMigration {
 
 pub struct BookOpPending {
     pub(crate) shelf_scope: Option<crate::app::book_shelf::ShelfScope>,
-    pub rx: std::sync::mpsc::Receiver<Result<BookOpResult, String>>,
-    pub intent: BookOpIntent,
+    pub(crate) rx: std::sync::mpsc::Receiver<Result<BookOpResult, String>>,
+    pub(crate) intent: BookOpIntent,
 }
 
 /// The physical operation owned by a pending book worker. A delete retains its
 /// exact requested root until the success result supplies the removed path.
 #[derive(Clone)]
-pub enum BookOpIntent {
+pub(crate) enum BookOpIntent {
     ShelfOrder,
     Unrelated,
     /// A manager refresh can also carry one read-only, cancelable grid-navigation request.
@@ -896,7 +897,7 @@ pub(crate) fn apply_append_to_cached_shelf(
     Ok(())
 }
 
-pub fn create_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
+pub(crate) fn create_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
     let before = crate::book_order::read_snapshot(root);
     let result = create_book_unordered(root, name)?;
     let mutation = match &result {
@@ -920,7 +921,11 @@ fn create_book_unordered(root: &Path, name: &str) -> Result<BookOpResult, String
     Ok(BookOpResult::Created { name, path })
 }
 
-pub fn rename_book(root: &Path, old_name: &str, new_name: &str) -> Result<BookOpResult, String> {
+pub(crate) fn rename_book(
+    root: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<BookOpResult, String> {
     let before = crate::book_order::read_snapshot(root);
     let result = rename_book_at(&crate::data_dir::get(), root, old_name, new_name)?;
     let mutation = match &result {
@@ -1010,7 +1015,7 @@ pub(crate) fn rename_book_at(
     })
 }
 
-pub fn delete_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
+pub(crate) fn delete_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
     let before = crate::book_order::read_snapshot(root);
     let result = delete_book_at(&crate::data_dir::get(), root, name)?;
     let mutation = crate::book_order::BookShelfMutation::Deleted(normalize_book_name(name));
@@ -1045,7 +1050,8 @@ pub(crate) fn delete_book_at(
     })
 }
 
-pub fn append_pages(
+#[cfg(test)]
+fn append_pages(
     root: PathBuf,
     book_name: String,
     sources: Vec<BookPageSource>,
@@ -1106,6 +1112,7 @@ fn with_shelf_completion(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn append_pages_at(
     data_dir: PathBuf,
     root: PathBuf,
@@ -1288,7 +1295,10 @@ fn append_pages_at_with_raw_observed(
     Ok(BookOpResult::Append(summary))
 }
 
-pub fn flush_reorder(folder: PathBuf, ordered_paths: Vec<PathBuf>) -> Result<BookOpResult, String> {
+pub(crate) fn flush_reorder(
+    folder: PathBuf,
+    ordered_paths: Vec<PathBuf>,
+) -> Result<BookOpResult, String> {
     flush_reorder_at(&crate::data_dir::get(), folder, ordered_paths)
 }
 
@@ -1318,7 +1328,7 @@ fn flush_reorder_at(
     })
 }
 
-pub fn transfer_pages_between_books(
+pub(crate) fn transfer_pages_between_books(
     root: PathBuf,
     source_folder: PathBuf,
     current_order_paths: Vec<PathBuf>,

@@ -388,6 +388,7 @@ fn aspect_from_slots(
     aspect_consensus(slots.into_iter().skip(skip).flatten())
 }
 
+#[cfg(test)]
 pub(crate) fn page_aspect_from_sizes(sizes: &[(f32, f32)], leaf: usize) -> Option<f64> {
     page_aspect_from_sizes_report(sizes, leaf).ok()
 }
@@ -417,6 +418,7 @@ pub(crate) fn page_aspect_from_sizes_with_rotations_report(
 }
 
 /// Compatibility helper for callers which only need a best-effort ratio.
+#[cfg(test)]
 pub(crate) fn sample_zip_page_aspect(
     path: &Path,
     leaf_entry: &str,
@@ -425,6 +427,7 @@ pub(crate) fn sample_zip_page_aspect(
     sample_zip_page_aspect_report(path, leaf_entry, prefix).ok()
 }
 
+#[cfg(test)]
 pub(crate) fn sample_zip_page_aspect_report(
     path: &Path,
     leaf_entry: &str,
@@ -433,6 +436,7 @@ pub(crate) fn sample_zip_page_aspect_report(
     sample_zip_pages(path, leaf_entry, prefix)
 }
 
+#[cfg(test)]
 pub(crate) fn sample_zip_pages(
     path: &Path,
     leaf_entry: &str,
@@ -443,6 +447,7 @@ pub(crate) fn sample_zip_pages(
 
 /// Keep physical reads on `path` while looking up saved rotations using the
 /// viewer's container identity. This also covers evaluation copies of a ZIP.
+#[cfg(test)]
 pub(crate) fn sample_zip_pages_with_rotations(
     path: &Path,
     leaf_entry: &str,
@@ -566,6 +571,7 @@ fn read_folder_prefix(path: &Path) -> Option<Vec<u8>> {
 /// order. Do not enumerate or sort again: this is the representative worker's
 /// same direct-child snapshot, and only eight bounded reads are allowed. On the
 /// worker only, a missing rexif orientation may query WIC once per sampled file.
+#[cfg(test)]
 pub(crate) fn sample_folder_pages(
     paths: &[PathBuf],
     cover: &Path,
@@ -573,6 +579,7 @@ pub(crate) fn sample_folder_pages(
     sample_folder_pages_with_rotations(paths, cover, |_| Rotation::None)
 }
 
+#[cfg(test)]
 pub(crate) fn sample_folder_pages_with_rotations(
     paths: &[PathBuf],
     cover: &Path,
@@ -606,6 +613,7 @@ fn sample_folder_pages_with_wic(
     sample_folder_pages_with_rotations_and_wic(paths, cover, |_| Rotation::None, wic_orientation)
 }
 
+#[cfg(test)]
 fn sample_folder_pages_with_rotations_and_wic(
     paths: &[PathBuf],
     cover: &Path,

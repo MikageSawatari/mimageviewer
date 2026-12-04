@@ -215,7 +215,7 @@ pub fn container_icon_only(item: &GridItem, kinds: ContainerIconKinds) -> bool {
 }
 
 /// A presentation projection only: never completes an outstanding thumbnail request.
-pub fn effective_thumbnail_state<'a>(
+pub(crate) fn effective_thumbnail_state<'a>(
     item: &GridItem,
     thumbnail: &'a ThumbnailState,
     kinds: ContainerIconKinds,
@@ -621,7 +621,7 @@ pub fn pdf_page_cache_key(page_num: u32) -> String {
 /// 同一パスのサムネを使い回してテクスチャ再アップロードによるちらつきを防ぐため。
 /// `egui::TextureHandle` は内部 Arc なのでクローンは refcount inc だけ。
 #[derive(Clone)]
-pub enum ThumbnailState {
+pub(crate) enum ThumbnailState {
     /// まだロードされていない
     Pending,
     /// 読み込み済みで GPU テクスチャとして保持中
@@ -807,6 +807,7 @@ impl ThumbnailState {
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Loaded { .. } | Self::NoArt | Self::Failed)
     }
+    #[cfg(test)]
     pub fn has_pixels(&self) -> bool {
         matches!(self, Self::Loaded { .. })
     }

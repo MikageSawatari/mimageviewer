@@ -3220,8 +3220,8 @@ mod tests {
     #[test]
     fn label_click_widget_activation_ownership_is_local_and_pass_scoped() {
         let mut state = FolderPaneState::default();
-        let arrow = egui::Id::new("arrow");
-        let label = egui::Id::new("label");
+        let arrow = egui::Id::unique("arrow");
+        let label = egui::Id::unique("label");
         state.begin_label_input(1);
         state.record_label_pointer_activation(arrow);
         assert!(state.label_pointer_activation_owned(arrow));

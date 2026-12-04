@@ -968,34 +968,6 @@ impl SidecarRestoreState {
         self.common.target_context == context && self.common.items_generation == generation
     }
 
-    pub(crate) fn defer_fullscreen(
-        &mut self,
-        context: ViewerContextId,
-        generation: u64,
-        idx: usize,
-        trigger: HistoryTrigger,
-        item_key: String,
-        requested_materialization: FsOpenMaterialization,
-        load_contract: FsPageLoadContract,
-        metadata_boundary: FsMetadataBoundary,
-        resume_notice: Option<BookResumeNotice>,
-        viewer_adoption: super::ViewerOpenAdoption,
-    ) -> bool {
-        self.defer_fullscreen_with_landing(
-            context,
-            generation,
-            idx,
-            trigger,
-            item_key,
-            requested_materialization,
-            load_contract,
-            metadata_boundary,
-            resume_notice,
-            viewer_adoption,
-            None,
-        )
-    }
-
     pub(crate) fn defer_fullscreen_with_landing(
         &mut self,
         context: ViewerContextId,
@@ -1418,7 +1390,7 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_live_sidecar_first_display_for_test(
+    pub(super) fn set_live_sidecar_first_display_for_test(
         &mut self,
         first_display: FirstDisplayAction,
         navigation: Option<MainListAfterHydration>,
@@ -1581,10 +1553,6 @@ impl App {
             || self.shutdown_requested.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn sidecar_restore_blocks_root_tray_hide(&self) -> bool {
-        self.sidecar_restore_active() && !self.sidecar_restore_root_lifecycle_close_requested()
-    }
-
     /// Resolve App-owned recovery state before the existing process-exit persistence boundary.
     ///
     /// During `Checking`, the worker owns immutable snapshots while their live cache owners
@@ -1638,6 +1606,7 @@ impl App {
         ));
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_sidecar_restore_fullscreen(
         &mut self,
         idx: usize,
@@ -1655,6 +1624,7 @@ impl App {
     }
 
     /// The continuation retains the policy of the accepted open, including across hydration.
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_metadata_boundary(
         &mut self,
         idx: usize,
@@ -1673,6 +1643,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_notice(
         &mut self,
         idx: usize,
@@ -1693,6 +1664,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_adoption(
         &mut self,
         idx: usize,
@@ -1715,6 +1687,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_sidecar_restore_fullscreen_with_adoption_and_landing(
         &mut self,
         idx: usize,

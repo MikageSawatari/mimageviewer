@@ -1,12 +1,15 @@
 //! Display-only GPU probes. ASR keeps its existing selection/eligibility rule.
+#[cfg(all(windows, not(test)))]
+use super::asr_worker;
 #[cfg(windows)]
-use super::asr_worker::{self, GpuDetection};
+use super::asr_worker::GpuDetection;
 use super::display_probe::DisplayProbe;
 use crate::gpu_info::GpuVendor;
 
 static VENDOR: DisplayProbe<Option<GpuVendor>> = DisplayProbe::new();
 static ASR: DisplayProbe<String> = DisplayProbe::new();
 
+#[cfg(not(test))]
 pub(crate) fn request(ctx: &egui::Context) {
     VENDOR.request("ai-vendor-display", ctx, || {
         Ok(crate::gpu_info::query_primary_gpu_vendor())
@@ -21,14 +24,14 @@ pub(crate) fn asr() -> Option<&'static Result<String, String>> {
     ASR.get()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn detect_asr() -> Result<String, String> {
     asr_worker::detect_gpu()
         .map(asr_label)
         .map_err(|e| e.to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(test)))]
 fn detect_asr() -> Result<String, String> {
     Err("文字起こしは Windows で利用できます".into())
 }

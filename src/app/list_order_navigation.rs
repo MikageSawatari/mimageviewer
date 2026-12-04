@@ -340,6 +340,7 @@ impl From<&str> for AfterLoadSelection {
         Self::Name(name.into())
     }
 }
+#[cfg(test)]
 impl AfterLoadSelection {
     pub(crate) fn name(&self) -> Option<&str> {
         match self {

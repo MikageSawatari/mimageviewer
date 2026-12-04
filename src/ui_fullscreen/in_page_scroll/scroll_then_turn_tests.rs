@@ -398,8 +398,7 @@ fn terminal_raw_failure_without_failed_fs_cache_is_still_navigable() {
     let request = app
         .raw_pages
         .begin_preview(0, "failed-raw-scroll".to_owned());
-    app.raw_pages
-        .source_failed(0, request, crate::raw::RawError::OutOfMemory);
+    app.raw_pages.source_failed(0, request);
     assert!(!matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Failed)));
     frame(&ctx, vec![], |_, ctx| {
         assert_eq!(

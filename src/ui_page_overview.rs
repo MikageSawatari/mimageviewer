@@ -758,7 +758,7 @@ mod tests {
                     ctx.add_plugin(crate::app::CvdSimIndicatorPlugin);
                     ctx.data_mut(|data| {
                         data.insert_temp(
-                            egui::Id::new("miv_cvd_sim_state"),
+                            egui::Id::unique("miv_cvd_sim_state"),
                             (true, crate::cvd_sim::CvdSimKind::Deutan, 50_u8),
                         );
                     });
