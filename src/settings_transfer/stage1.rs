@@ -560,6 +560,26 @@ impl Stage1Value for SlideshowEndAction {
         ])
     }
 }
+impl Stage1Value for crate::flipbook::model::FlipbookMode {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::ALL
+                .into_iter()
+                .map(|value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
+impl Stage1Value for crate::flipbook::model::FlipbookOrder {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::ALL
+                .into_iter()
+                .map(|value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
 impl Stage1Value for FolderThumbLayout {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(
@@ -1155,9 +1175,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 184); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color.
+        assert_eq!(export.len(), 187); // §1.995 adds three flipbook display preferences.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 243); // §1.873 adds the exported layout row, without a marked anchor; §1.970 adds the icon color row.
+        assert_eq!(rows.len(), 246); // Flipbook settings live in its own modal, not Preferences.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1179,6 +1199,20 @@ mod tests {
             assert!(keys.contains(key), "{key}");
             assert!(index.contains(&format!("\"{anchor}\"")), "{key}: {anchor}");
         }
+        // Marked anchors name real Preferences widgets/search entries. The
+        // flipbook modal has no such widgets; its manual section lives in Grid.
+        for key in ["flipbook_fps", "flipbook_mode", "flipbook_order"] {
+            assert!(export.contains_key(key), "{key}");
+            assert!(keys.contains(key), "{key}");
+            assert!(
+                !STAGE1_MARKED_ANCHORS
+                    .iter()
+                    .any(|(marked, _)| *marked == key)
+            );
+        }
+        assert!(
+            include_str!("../../htdocs/mimageviewer/manual/grid.html").contains("id=\"flipbook\"")
+        );
     }
     #[test]
     fn stage1_margin_color_edits_keep_the_other_color_independent() {

@@ -1,0 +1,691 @@
+use super::*;
+use egui_kittest::{Harness, kittest::Queryable};
+
+struct Fixture {
+    session: Option<Session>,
+    now: Instant,
+    close: Option<FlipbookCloseReason>,
+    discard: bool,
+    pass_observations: Vec<(
+        FlipbookFrameAt,
+        Option<FlipbookFrameAt>,
+        Option<FlipbookFrameAt>,
+        bool,
+    )>,
+}
+
+fn harness() -> Harness<'static, Fixture> {
+    harness_with_size(egui::vec2(1093.0, 614.0))
+}
+
+fn harness_with_size(size: egui::Vec2) -> Harness<'static, Fixture> {
+    let now = Instant::now();
+    let mut harness = crate::test_ui::builder()
+        .with_size(size)
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .build_ui_state(
+            |ui, fixture: &mut Fixture| {
+                let ctx = ui.ctx();
+                let session = fixture
+                    .session
+                    .get_or_insert_with(|| ready_session_for_test(ctx, 10, fixture.now));
+                let pass = fixture.pass_observations.len();
+                if fixture.discard && pass == 0 {
+                    ctx.request_discard("flipbook presentation regression");
+                }
+                let now = fixture.now
+                    + if fixture.discard {
+                        Duration::from_millis(pass as u64 * 400)
+                    } else {
+                        Duration::ZERO
+                    };
+                fixture.close = ui_flipbook(ctx, session, now, [0; 3], 0, 1);
+                fixture.pass_observations.push((
+                    session.presentation.plan.unwrap(),
+                    session.presentation.presented,
+                    session.presentation.pending_present,
+                    ctx.will_discard(),
+                ));
+            },
+            Fixture {
+                session: None,
+                now,
+                close: None,
+                discard: false,
+                pass_observations: Vec::new(),
+            },
+        );
+    harness.run_steps(4);
+    harness
+}
+
+fn play_at_two(h: &mut Harness<'_, Fixture>) {
+    let now = h.state().now;
+    h.state_mut().session.as_mut().unwrap().playback = FlipbookPlayback::Playing {
+        anchor_step: 2,
+        anchor_time: now,
+    };
+    h.run_steps(2);
+    assert_eq!(
+        h.state()
+            .session
+            .as_ref()
+            .unwrap()
+            .presentation
+            .presented
+            .unwrap()
+            .frame_index,
+        2
+    );
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn click_events(position: egui::Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(position),
+        egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+fn assert_paused_on_two(h: &Harness<'_, Fixture>) {
+    let state = h.state().session.as_ref().unwrap();
+    assert!(matches!(
+        state.playback,
+        FlipbookPlayback::Paused {
+            position: 2,
+            cycle: 0
+        }
+    ));
+    assert_eq!(state.presentation.plan.unwrap().frame_index, 2);
+    assert_eq!(state.presentation.pending_present.unwrap().frame_index, 2);
+    // Check the actual paint command as well as the playback model.
+    let expected = state.frames[2].as_ref().unwrap().texture.id();
+    assert!(h.output().shapes.iter().any(
+        |shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == expected)
+    ));
+    for (index, frame) in state.frames.iter().enumerate() {
+        if index != 2 {
+            let texture = frame.as_ref().unwrap().texture.id();
+            assert!(!h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture)));
+        }
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_stops_presented_frame_for_space_click_button_and_enter() {
+    for input in ["space", "image", "button", "enter"] {
+        let mut h = harness();
+        play_at_two(&mut h);
+        let pointer = if input == "button" {
+            h.get_by_label("一時停止").rect().center()
+        } else {
+            egui::pos2(500.0, 200.0)
+        };
+        // Establish the hit-test layer without advancing playback time.
+        h.hover_at(pointer);
+        h.run_steps(2);
+        let now = h.state().now;
+        h.state_mut().now = now + Duration::from_millis(550);
+        h.input_mut().events = match input {
+            "space" => vec![key(egui::Key::Space)],
+            "enter" => vec![key(egui::Key::Enter)],
+            _ => click_events(pointer),
+        };
+        h.step();
+        assert_paused_on_two(&h);
+        assert_eq!(
+            h.state().close,
+            (input == "enter").then_some(FlipbookCloseReason::OpenInViewer)
+        );
+        h.run_steps(3);
+        assert_paused_on_two(&h);
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_stops_at_first_frame_before_any_output_is_presented() {
+    let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
+    let now = Instant::now();
+    let mut state = ready_session_for_test(&ctx, 10, now);
+    state.playback = FlipbookPlayback::Playing {
+        anchor_step: 7,
+        anchor_time: now,
+    };
+    let output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![key(egui::Key::Space)],
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1093.0, 614.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            ui_flipbook(
+                ui.ctx(),
+                &mut state,
+                now + Duration::from_secs(1),
+                [0; 3],
+                0,
+                1,
+            );
+        },
+    );
+    output.drop_without_applying_deltas();
+    assert!(matches!(
+        state.playback,
+        FlipbookPlayback::Paused {
+            position: 0,
+            cycle: 0
+        }
+    ));
+    assert_eq!(state.presentation.plan.unwrap().frame_index, 0);
+}
+
+#[test]
+fn flipbook_actual_ui_discarded_pass_does_not_present_or_recompute_plan() {
+    let mut h = harness();
+    play_at_two(&mut h);
+    let now = h.state().now;
+    h.state_mut().now = now + Duration::from_millis(100);
+    h.state_mut().discard = true;
+    h.state_mut().pass_observations.clear();
+    h.step();
+    let observations = &h.state().pass_observations;
+    assert_eq!(observations.len(), 2);
+    assert!(observations[0].3);
+    assert!(!observations[1].3);
+    assert_eq!(observations[0].0, observations[1].0);
+    assert_eq!(observations[0].1.unwrap().frame_index, 2);
+    assert_eq!(observations[1].1.unwrap().frame_index, 2);
+    assert!(observations[0].2.is_none());
+    assert_eq!(observations[1].2, Some(observations[0].0));
+    let expected_presented = observations.last().unwrap().2;
+    h.state_mut().discard = false;
+    h.step();
+    assert_eq!(
+        h.state().session.as_ref().unwrap().presentation.presented,
+        expected_presented
+    );
+}
+
+#[test]
+fn flipbook_actual_ui_popup_owns_arrows_enter_and_escape() {
+    let mut h = harness();
+    let combo = h
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "速さ")
+        .rect()
+        .center();
+    h.hover_at(combo);
+    h.run_steps(2);
+    h.input_mut().events = click_events(combo);
+    h.step();
+    assert!(crate::keyboard_input::popup_owns_keyboard(&h.ctx));
+    for pressed in [
+        egui::Key::ArrowDown,
+        egui::Key::ArrowUp,
+        egui::Key::Enter,
+        egui::Key::Escape,
+    ] {
+        if !crate::keyboard_input::popup_owns_keyboard(&h.ctx) {
+            h.input_mut().events = click_events(combo);
+            h.step();
+        }
+        let position = match h.state().session.as_ref().unwrap().playback {
+            FlipbookPlayback::Paused { position, .. } => position,
+            _ => panic!("fixture paused"),
+        };
+        h.input_mut().events = vec![key(pressed)];
+        h.step();
+        assert!(h.state().close.is_none());
+        assert!(
+            matches!(h.state().session.as_ref().unwrap().playback, FlipbookPlayback::Paused { position: current, .. } if current == position)
+        );
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_slider_focus_and_bar_wheel_keep_local_ownership() {
+    let mut h = harness();
+    let slider = h.get_by_role_and_label(egui::accesskit::Role::Slider, "位置");
+    let slider_center = slider.rect().center();
+    slider.focus();
+    h.step();
+    h.input_mut().events = vec![key(egui::Key::ArrowRight)];
+    h.step();
+    // The slider advances once; a leaked fixed arrow would advance twice.
+    assert!(matches!(
+        h.state().session.as_ref().unwrap().playback,
+        FlipbookPlayback::Paused { position: 1, .. }
+    ));
+    h.hover_at(slider_center);
+    h.run_steps(2);
+    h.input_mut().events = vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -30.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    }];
+    h.step();
+    assert!(matches!(
+        h.state().session.as_ref().unwrap().playback,
+        FlipbookPlayback::Paused { position: 1, .. }
+    ));
+    // Pointer control of the image remains usable after focusing a slider.
+    let image = egui::pos2(500.0, 200.0);
+    h.hover_at(image);
+    h.run_steps(2);
+    h.input_mut().events = click_events(image);
+    h.step();
+    assert!(matches!(
+        h.state().session.as_ref().unwrap().playback,
+        FlipbookPlayback::Playing { .. }
+    ));
+}
+
+#[test]
+fn flipbook_actual_ui_wheel_uses_remaining_events_and_consumes_the_scroll_tail() {
+    for unit in [
+        egui::MouseWheelUnit::Point,
+        egui::MouseWheelUnit::Line,
+        egui::MouseWheelUnit::Page,
+    ] {
+        for (delta, expected) in [(1.0, 4), (-1.0, 6)] {
+            let mut h = harness();
+            h.state_mut().session.as_mut().unwrap().playback = FlipbookPlayback::Paused {
+                position: 5,
+                cycle: 0,
+            };
+            h.hover_at(egui::pos2(500.0, 200.0));
+            h.run_steps(2);
+            for phase in [
+                egui::TouchPhase::Start,
+                egui::TouchPhase::Move,
+                egui::TouchPhase::End,
+            ] {
+                h.input_mut().events = vec![egui::Event::MouseWheel {
+                    unit,
+                    delta: egui::vec2(0.0, delta),
+                    modifiers: egui::Modifiers::NONE,
+                    phase,
+                    source: egui::MouseWheelSource::Unknown,
+                }];
+                h.step();
+                let position = if phase == egui::TouchPhase::Start {
+                    5
+                } else {
+                    expected
+                };
+                assert!(matches!(h.state().session.as_ref().unwrap().playback,
+                    FlipbookPlayback::Paused { position: actual, .. } if actual == position));
+                if phase == egui::TouchPhase::Move {
+                    assert!(h.ctx.input(|input| {
+                        input.smooth_scroll_delta == egui::Vec2::ZERO
+                            && !input
+                                .events
+                                .iter()
+                                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                    }));
+                }
+            }
+            h.run_steps(3);
+            assert!(matches!(h.state().session.as_ref().unwrap().playback,
+                FlipbookPlayback::Paused { position, .. } if position == expected));
+        }
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_small_screen_close_is_visible() {
+    let h = harness();
+    for label in ["再生", "コマ戻し", "コマ送り", "×"] {
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label(label).rect()),
+            "{label}"
+        );
+    }
+    for label in ["速さ", "モード", "順番"] {
+        let combo = h
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .rect();
+        let name = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, label)
+            .rect();
+        assert!(h.ctx.content_rect().contains_rect(combo));
+        assert!(h.ctx.content_rect().contains_rect(name));
+        assert!(
+            name.right() < combo.left(),
+            "{label} must precede its ComboBox"
+        );
+        assert!(
+            name.top() < combo.bottom() && combo.top() < name.bottom(),
+            "{label} must share a row with its ComboBox"
+        );
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_hidden_controls_return_on_pointer_movement_and_pause_info_expires() {
+    let mut h = harness();
+    let now = h.state().now;
+    h.state_mut().now = now + Duration::from_secs(3);
+    h.step();
+    assert!(h.query_by_label("再生").is_none());
+    assert!(!h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("frame_0.png"))));
+    h.hover_at(egui::pos2(400.0, 200.0));
+    h.step();
+    h.get_by_label("再生");
+    assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("frame_0.png"))));
+}
+
+#[test]
+fn flipbook_actual_ui_first_output_is_opaque_and_paints_the_frame_before_presenting_it() {
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    let mut state = ready_session_for_test(&ctx, 3, now);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
+    let texture = state.frames[0].as_ref().unwrap().texture.id();
+    for frame in 0..2 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(frame as f64 / 60.0),
+                ..Default::default()
+            },
+            |ui| {
+                ui_flipbook(ui.ctx(), &mut state, now, [0; 3], 0, 1);
+            },
+        );
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect == screen && rect.fill == egui::Color32::BLACK)));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture && mesh.vertices.iter().all(|vertex| vertex.color == egui::Color32::WHITE))));
+        assert_eq!(state.presentation.pending_present.unwrap().frame_index, 0);
+        if frame == 0 {
+            assert!(state.presentation.presented.is_none());
+        } else {
+            assert_eq!(state.presentation.presented.unwrap().frame_index, 0);
+        }
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_canvas_click_keeps_controls_and_popup_above_the_image() {
+    let mut h = harness();
+    let image = egui::pos2(500.0, 200.0);
+    h.hover_at(image);
+    h.run_steps(2);
+    h.input_mut().events = click_events(image);
+    h.run_steps(2);
+    let close = h.get_by_label("×").rect().center();
+    assert_eq!(
+        h.ctx.layer_id_at(close),
+        Some(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("flipbook_controls")
+        ))
+    );
+    let combo = h
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "速さ")
+        .rect()
+        .center();
+    h.hover_at(combo);
+    h.run_steps(2);
+    h.input_mut().events = click_events(combo);
+    h.run_steps(2);
+    let choice_rect = h.get_by_label("12 枚/秒").rect();
+    let popup = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+    assert!(
+        egui::AreaState::load(&h.ctx, popup)
+            .unwrap()
+            .rect()
+            .contains_rect(choice_rect),
+        "12 枚/秒 must be fully visible inside the popup"
+    );
+    let choice = choice_rect.center();
+    let layer = h.ctx.layer_id_at(choice).unwrap();
+    assert_eq!(layer.order, egui::Order::Foreground);
+    assert_ne!(layer, canvas_layer());
+    assert_ne!(layer.id, egui::Id::new("flipbook_controls"));
+    assert_eq!(
+        Some(layer.id),
+        egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT)
+    );
+    // Check paint order too: the non-interactive canvas is deliberately
+    // excluded from hit-testing, but must still paint behind the controls.
+    let texture = h.state().session.as_ref().unwrap().frames[0]
+        .as_ref()
+        .unwrap()
+        .texture
+        .id();
+    let image_shape = h
+        .output()
+        .shapes
+        .iter()
+        .position(
+            |shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture),
+        )
+        .unwrap();
+    let close_shape = h
+        .output()
+        .shapes
+        .iter()
+        .position(
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "×"),
+        )
+        .unwrap();
+    assert!(image_shape < close_shape);
+}
+
+#[test]
+fn flipbook_actual_ui_all_control_popups_stay_above_controls_and_accept_repeated_selections() {
+    for (label, choices) in [
+        ("速さ", ["10 枚/秒", "12 枚/秒"]),
+        ("モード", ["往復", "1 回"]),
+        ("順番", ["逆順", "シャッフル"]),
+    ] {
+        let mut h = harness();
+        for choice_label in choices {
+            let combo = h
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+                .rect()
+                .center();
+            h.hover_at(combo);
+            h.run_steps(2);
+            h.input_mut().events = click_events(combo);
+            h.run_steps(2);
+            let popup = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT)
+                .expect("clicking the ComboBox must open its popup");
+            let choice_rect = h.get_by_label(choice_label).rect();
+            assert!(
+                egui::AreaState::load(&h.ctx, popup)
+                    .unwrap()
+                    .rect()
+                    .contains_rect(choice_rect),
+                "{label}: {choice_label} must be fully visible inside the popup"
+            );
+            let choice = choice_rect.center();
+            assert_eq!(
+                h.ctx.layer_id_at(choice),
+                Some(egui::LayerId::new(egui::Order::Foreground, popup)),
+                "{label}: {choice_label} must receive pointer input above the controls"
+            );
+            h.hover_at(choice);
+            h.run_steps(2);
+            h.input_mut().events = click_events(choice);
+            h.run_steps(2);
+            assert!(
+                egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_none(),
+                "selecting {choice_label} must close its popup"
+            );
+            let state = h.state().session.as_ref().unwrap();
+            match label {
+                "速さ" => assert_eq!(format!("{} 枚/秒", state.fps), choice_label),
+                "モード" => assert_eq!(state.mode.label(), choice_label),
+                "順番" => assert_eq!(state.order.label(), choice_label),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_small_screen_speed_popup_shows_all_sixteen_choices_without_scrolling() {
+    let mut h = harness();
+    let area_size_before = h.ctx.style_of(h.ctx.theme()).spacing.default_area_size;
+    let combo = h
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "速さ")
+        .rect();
+    h.hover_at(combo.center());
+    h.run_steps(2);
+    h.input_mut().events = click_events(combo.center());
+    h.run_steps(2);
+    let popup = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+    let area = egui::AreaState::load(&h.ctx, popup).unwrap();
+    let rect = area.rect();
+    assert!(area.interactable);
+    assert!(h.ctx.content_rect().contains_rect(rect));
+    assert!(
+        rect.bottom() <= combo.top(),
+        "popup must open above the controls"
+    );
+    assert_eq!(
+        h.ctx.style_of(h.ctx.theme()).spacing.default_area_size,
+        area_size_before,
+        "the popup sizing override must not leak to other Areas"
+    );
+    assert_eq!(FLIPBOOK_SPEEDS.len(), 16);
+    for speed in FLIPBOOK_SPEEDS {
+        let label = format!("{speed} 枚/秒");
+        let choice = h.get_by_label(&label).rect();
+        assert!(
+            rect.contains_rect(choice),
+            "{label}: {choice:?} outside {rect:?}"
+        );
+        assert_eq!(
+            h.ctx.layer_id_at(choice.center()),
+            Some(egui::LayerId::new(egui::Order::Foreground, popup)),
+            "{label} must be reachable without scrolling"
+        );
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_speed_popup_is_limited_to_available_height_on_a_short_screen() {
+    let mut h = harness_with_size(egui::vec2(1093.0, 360.0));
+    let combo = h
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "速さ")
+        .rect();
+    h.hover_at(combo.center());
+    h.run_steps(2);
+    h.input_mut().events = click_events(combo.center());
+    h.run_steps(2);
+    let popup = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+    let area = egui::AreaState::load(&h.ctx, popup).unwrap();
+    assert!(area.interactable);
+    assert!(h.ctx.content_rect().contains_rect(area.rect()));
+    assert!(area.rect().bottom() <= combo.top());
+}
+
+#[test]
+fn flipbook_user_close_before_any_frame_is_presented_does_not_choose_an_unseen_item() {
+    let mut app = crate::app::setup_app_for_test();
+    app.items = (0..3)
+        .map(|index| crate::grid_item::GridItem::Image(format!("frame_{index}.png").into()))
+        .collect();
+    app.items_generation = 1;
+    app.selected = Some(2);
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    let mut state = ready_session_for_test(&ctx, 3, now);
+    state.frames = (0..3).map(|_| None).collect();
+    state.presentation.plan = Some(state.at(0));
+    app.flipbook = Some(FlipbookSession(Box::new(state)));
+    app.close_flipbook(FlipbookCloseReason::UserClose);
+    assert_eq!(app.selected, Some(2));
+    assert!(app.flipbook.is_none());
+}
+
+#[test]
+fn flipbook_actual_ui_enter_for_stack_or_stale_item_stays_paused_with_notice() {
+    for position in [None, Some((2, 2))] {
+        let mut h = harness();
+        play_at_two(&mut h);
+        let now = h.state().now;
+        Arc::make_mut(&mut h.state_mut().session.as_mut().unwrap().specs)[2].grid_position =
+            position;
+        h.state_mut().now = now + Duration::from_millis(550);
+        h.input_mut().events = vec![key(egui::Key::Enter)];
+        h.step();
+        assert_paused_on_two(&h);
+        assert!(h.state().close.is_none());
+        let notice = h.state().session.as_ref().unwrap().notice.unwrap();
+        assert_eq!(notice.0, "この画像は一覧から開けません");
+        assert_eq!(notice.1, h.state().now + Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_preparing_paints_source_zero_even_with_reverse_or_shuffle() {
+    for order in [FlipbookOrder::Reverse, FlipbookOrder::Shuffle] {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut state = ready_session_for_test(&ctx, 3, now);
+        state.order = order;
+        state.frames[1] = None;
+        state.frames[2] = None;
+        let (_tx, rx) = std::sync::mpsc::sync_channel(8);
+        state.preparation = Preparation::Loading {
+            worker: worker::Connection {
+                rx,
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+            completed: 1,
+            failed: 0,
+        };
+        let texture = state.frames[0].as_ref().unwrap().texture.id();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1093.0, 614.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui_flipbook(ui.ctx(), &mut state, now, [0; 3], 0, 1);
+            },
+        );
+        assert_eq!(state.presentation.plan.unwrap().frame_index, 0);
+        assert!(output.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture)
+        ));
+        output.drop_without_applying_deltas();
+    }
+}

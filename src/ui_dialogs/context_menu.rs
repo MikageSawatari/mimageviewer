@@ -91,6 +91,8 @@ pub(crate) struct GridContextMenuOwner {
     pub(crate) items_generation: u64,
     /// Count-only admission snapshot for this menu open, capped at 101.
     pub(crate) combine_target_count: usize,
+    /// Static-image frame admission snapshot for this menu open, capped at 1001.
+    pub(crate) flipbook_target_count: usize,
 }
 
 // Derived menu snapshots do not change the existing owner identity.
@@ -1081,6 +1083,8 @@ impl crate::app::App {
                 (index != usize::MAX).then_some(index),
                 index == usize::MAX,
             ),
+            flipbook_target_count: self
+                .flipbook_target_count((index != usize::MAX).then_some(index), index == usize::MAX),
         }
     }
 
@@ -1676,6 +1680,19 @@ impl crate::app::App {
         } else {
             0
         };
+        let flipbook_target_count = if target.surface == ContextMenuSurface::Grid {
+            self.context_menu_idx
+                .filter(|owner| {
+                    owner.index == target.item_index.unwrap_or(usize::MAX)
+                        && self.grid_context_menu_owner_is_current(*owner)
+                })
+                .map_or_else(
+                    || self.flipbook_target_count(target.item_index, target.is_folder_context),
+                    |owner| owner.flipbook_target_count,
+                )
+        } else {
+            0
+        };
         let input = ContextMenuInput {
             search_by_name,
             kind: ContextMenuItemKind::from_grid_item(&target.item),
@@ -1694,6 +1711,10 @@ impl crate::app::App {
             checked_file_operation_selection: target.checked_file_operation_selection,
             can_use_folder_commands: target.folder_command_target.is_some(),
             combine_target_count,
+            flipbook_target_count,
+            flipbook_disabled_reason: if target.surface == ContextMenuSurface::Grid {
+                self.flipbook_disabled_reason_for_count(flipbook_target_count)
+            } else { None },
             combine_disabled_reason: if target.surface == ContextMenuSurface::Grid {
                 self.combine_disabled_reason_for_count(combine_target_count)
             } else {None},
@@ -1776,6 +1797,7 @@ impl crate::app::App {
                 };
                 crate::context_menu_model::ContextMenuShortcutLabels {
                     combine: self.keymap.first_chord_label(crate::keymap::KeyAction::GridCombineSelection),
+                    flipbook: self.keymap.first_chord_label(crate::keymap::KeyAction::GridFlipbook),
                     combine_reopen: self.keymap.first_chord_label(crate::keymap::KeyAction::GridCombineReopen),
                     cut: cut.and_then(|action| self.keymap.first_chord_label(action)),
                     copy: copy.and_then(|action| self.keymap.first_chord_label(action)),
@@ -2108,6 +2130,14 @@ impl crate::app::App {
                         target.item_index,
                         target.is_folder_context,
                     );
+                }
+                None
+            }
+            MenuCommand::Flipbook => {
+                if target.surface == ContextMenuSurface::Grid {
+                    // End this menu's modal owner before admitting the session.
+                    self.context_menu_idx = None;
+                    self.open_flipbook(ctx, target.item_index, target.is_folder_context);
                 }
                 None
             }

@@ -1175,6 +1175,7 @@ impl crate::app::App {
             #[cfg(windows)]
             self.dsp_processing.revoke();
             self.remote_session_ui.last_acquisition_sequence = snapshot.acquisition_sequence;
+            self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::RemoteAcquired);
             let (media, slideshow, animations, continuous) =
                 self.pause_local_progress_for_remote_session();
             crate::logger::log(format!(

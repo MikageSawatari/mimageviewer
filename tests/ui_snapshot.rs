@@ -28,6 +28,30 @@
 use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
+#[test]
+fn flipbook_paused_controls_small_screen() {
+    flipbook_snapshot("flipbook_paused_controls_small_screen", false);
+}
+
+#[test]
+fn flipbook_preparing_small_screen() {
+    flipbook_snapshot("flipbook_preparing_small_screen", true);
+}
+
+fn flipbook_snapshot(name: &str, preparing: bool) {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(move |ui| mimageviewer::draw_flipbook_snapshot_fixture(ui.ctx(), preparing));
+    harness.run_steps(6);
+    let close = harness.get_by_label(if preparing { "キャンセル" } else { "×" });
+    assert!(harness.ctx.content_rect().contains_rect(close.rect()));
+    harness.snapshot(name);
+}
+
 #[path = "manual_figures/mod.rs"]
 mod manual_figures;
 

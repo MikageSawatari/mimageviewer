@@ -17891,6 +17891,7 @@ pub struct App {
         Option<Box<crate::ui_dialogs::export_batch::ExportBatchDialogState>>,
     /// Grid image-combine state stays off the App stack, including menu snapshots.
     pub(crate) image_combine: Box<crate::ui_dialogs::image_combine::ImageCombineState>,
+    pub(crate) flipbook: Option<crate::ui_flipbook::FlipbookSession>,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -21981,6 +21982,7 @@ impl App {
             export_dialog: None,
             export_batch_dialog: None,
             image_combine: Default::default(),
+            flipbook: None,
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,
@@ -25064,6 +25066,7 @@ impl App {
             self.depth_export_dialog_open() => "depth_export",
             self.export_batch_dialog.is_some() => "export_batch_dialog",
             self.combine_dialog_modal() => "image_combine",
+            self.flipbook.is_some() => "flipbook",
             self.export_pending.is_some() => "export_pending",
             self.mask_detect_dialog_visible() => "mask_detect",
             self.local_adjust_add_layer_dialog_open => "local_adjust_add_layer",
@@ -45735,6 +45738,7 @@ impl App {
             return true;
         }
         self.combine_dialog_modal()
+            || self.flipbook.is_some()
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
@@ -81893,7 +81897,7 @@ impl App {
         rotations
     }
 
-    fn rotation_key_for_idx(&self, idx: usize) -> Option<String> {
+    pub(crate) fn rotation_key_for_idx(&self, idx: usize) -> Option<String> {
         match self.items.get(idx)? {
             GridItem::Image(_) | GridItem::ZipImage { .. } | GridItem::PdfPage { .. } => {
                 self.page_path_key(idx)
@@ -108079,6 +108083,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();

@@ -777,6 +777,22 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+パラパラ再生 (§1.995) の UI は既存の一覧・選択・回転・保存済みパスワードの暗号文を捕捉するだけで、
+ファイル・DB の読取りや DPAPI 復号を行わない。数え上げと対象作成は同じ選択走査を使い、
+スマートフォルダの離脱行を除き、対象が 1000 件を超えたら打ち切る。対象外を含むチェック全件の
+並べ替えはせず、対象の index だけを並べる。メニューの可否は選択の持ち主ごとに一度だけ数える。
+開くときだけ既存の VRAM 会計から予算を計算し、一覧のサムネイルを追い出さず全コマを保持する。
+ファイル・ZIP・PDF の読取り、PDF ごとに一度のパスワード復号、デコード・縮小・回転は最大 4 本の専用 worker に置く。
+PDF は既存 pool の `HighNormal` を使う。結果 channel は容量 8 とし、送信ごとに ROOT の repaint を要求する。
+UI は非 blocking で受信し、texture の登録は `cumulative_frame_nr` が同じ出力フレーム全体で
+32 MiB / 8 枚まで (最初の 1 枚だけ bytes の上限を超えても登録する)、mipmap なしとする。
+全コマの準備後は時刻による位置計算と texture 1 枚の描画だけで再生する。
+閉じると取消を通知して channel・texture を捨て、worker を待たない。設定は既存の保存経路を使う。
+`flipbook/admission`・`open`・`decode`・`upload`・`ready`・`close` に件数・寸法・成否・時間を記録する。
+`upload` は出力フレーム番号も記録する。`load_texture` は GPU 配送の前の delta 登録なので、
+準備中の出力フレームの所要時間と照合して upload の実行費用を判断する。
+詳細は [設計 §6・§13](flipbook-995-plan.md#6-準備-読み込みと-gpu-へのアップロード)。
+
 §1.951 段2の GPU 表示は `DisplayProbe` の OnceLock::get と AtomicBool の要求受付だけを UI に置く。
 DXGI 列挙・D3D12 device の生成／UMA 照会・ASR の child inventory は短命 worker で行い、
 完了後の repaint で表示する。モデルの目安は固定表の書式化だけで、計測やファイル I/O はしない。

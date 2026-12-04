@@ -263,8 +263,12 @@ pub mod filename_sort;
 pub mod filename_stack;
 pub mod filename_stack_script;
 mod final_composite;
+pub(crate) mod flipbook;
 pub mod folder_cell_background;
 pub mod image_combine;
+mod ui_flipbook;
+#[doc(hidden)]
+pub use ui_flipbook::draw_flipbook_snapshot_fixture;
 mod image_folder_zip;
 mod image_folder_zip_job;
 mod image_folder_zip_metadata;

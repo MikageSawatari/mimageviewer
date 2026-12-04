@@ -621,6 +621,15 @@ libの`previous_run_notice_{small_light,small_200_dark,observations_small_light}
 明暗・小/大画面・100%/200%で折り畳み中の全文コピー、展開後の操作可視性、末尾到達後の操作行固定を検査する。
 日時fixtureはUTC+09:00の数値オフセットを注入し、OSのタイムゾーンや現在日時に依存させない。
 
+§1.995 パラパラ再生は、製品と同じ `ui_flipbook` renderer の fixture を使う
+`tests/ui_snapshot.rs` の `flipbook_paused_controls_small_screen` と
+`flipbook_preparing_small_screen` の 2 面を追加する。
+1093×614 で一時停止中の操作バー・情報、準備中の進捗とキャンセル、閉じる操作の到達性を検査する。
+fixture は App・ファイル読み込み・worker を起動せず、生成 texture の寿命は Context が所有する。
+PNG の生成・目視・通常比較は設計担当の共有 runner で行う。実装担当はテスト定義のみ追加し、PNG は未生成。
+入口追加により既存 `ui_tools_menu::tests::tools_menu_snapshot_dark_and_light` の
+`tools_menu_dark` / `tools_menu_light` も更新対象になる。
+
 ## ディレクトリ構成
 
 §1.341の両端配置は環境設定`preferences_singleton_spread_placement_setting*`と本別HUDの

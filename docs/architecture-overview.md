@@ -1052,6 +1052,20 @@ detachedは既存の共通パネルを使い、述語・viewport・bundleの交�
 
 ### UI オーバーレイ / ダイアログ
 
+パラパラ再生 (§1.995) は `flipbook/model.rs` の時刻・並び・寸法・GPU 予算の純粋な計算と、
+`flipbook/worker.rs` の専用読み込み worker、`ui_flipbook.rs` の ROOT 内オーバーレイに分ける。
+App の `flipbook: Option<FlipbookSession>` が準備・再生・texture・取消を一つの寿命で所有する。
+対象は開いた時点で固定し、元画像と保存回転だけを読み、既存の `fs_cache` や先読みは使わない。
+最大 4 本の worker と容量 8 の channel で全コマを準備し、PDF の要求は `HighNormal`、
+パスワードの復号は PDF ごとに worker で 1 回だけ行う。結果を送るたびに ROOT の repaint を要求する。
+UI の texture 登録は出力フレームごとに 32 MiB / 8 枚まで (最初の 1 枚は例外) とし、mipmap は作らない。
+共有 GPU pool の一覧モードの全画面側から既存の一覧以外の会計を引き、最大 1 GiB・下限 64 MiB の予算を決め、
+準備・再生中の texture は `VramSubsystem::Flipbook` に計上する。閉じると専用 texture を解放する。
+アプリ全体の共通モーダルと document-open admission に登録し、別窓も入力を受け付けない。
+`close_flipbook(reason)` が利用者の閉鎖・ビューアを開く操作・準備失敗・Remote 取得・終了の後始末を集約する。
+停止は直前の確定した出力フレームのコマを保持し、一覧へのカーソル復帰とビューアを開く操作は一覧世代を照合する。
+詳細は [パラパラ再生の設計](flipbook-995-plan.md)。
+
 画像の結合 (§1.904) は `image_combine/` の options / layout / label / render / worker / store と、
 `ui_dialogs/image_combine.rs` (設定欄・プリセット・やり直しは子モジュール) を使う。
 App は `image_combine: Box<ImageCombineState>` の1ポインタを持ち、session・要求番号・索引・Tools メニューの判定用 snapshot

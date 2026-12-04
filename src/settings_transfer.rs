@@ -440,6 +440,9 @@ preferences_policy! {
         skip_recycle_bin_delete_confirmation: bool => ("ごみ箱への削除確認を省略", |_, _| true, plain, plain);
         rating_sort_unrated_position: crate::rating_sort::RatingSortUnratedPosition => ("未評価項目の位置", |_, _| true, plain, plain);
         slideshow_interval_secs: f32 => ("スライドショーの間隔", |v, _raw| (0.5..=30.0).contains(v) && raw_range(_raw, 0.5, 30.0), plain, plain);
+        flipbook_fps: u32 => ("パラパラ再生の速さ", |v, _raw| crate::flipbook::model::normalize_flipbook_fps(*v) == *v, plain, plain);
+        flipbook_mode: crate::flipbook::model::FlipbookMode => ("パラパラ再生のモード", |_, _raw| true, plain, plain);
+        flipbook_order: crate::flipbook::model::FlipbookOrder => ("パラパラ再生の順", |_, _raw| true, plain, plain);
         slideshow_continuous_wait_secs: f32 => ("連結スライドショーの待機時間", |v, _raw| (0.1..=30.0).contains(v) && raw_range(_raw, 0.1, 30.0), plain, plain);
         slideshow_continuous_scroll_secs: f32 => ("連結スライドショーの移動時間", |v, _raw| (0.0..=5.0).contains(v) && raw_range(_raw, 0.0, 5.0), plain, plain);
         slideshow_continuous_scroll_percent: u32 => ("連結スライドショーの移動量", |v, _raw| (1..=100).contains(v), plain, plain);
@@ -1698,6 +1701,9 @@ mod tests {
         } else {
             30.0
         };
+        settings.flipbook_fps = 24;
+        settings.flipbook_mode = crate::flipbook::model::FlipbookMode::PingPong;
+        settings.flipbook_order = crate::flipbook::model::FlipbookOrder::Shuffle;
         settings.slideshow_continuous_wait_secs = if settings.slideshow_continuous_wait_secs == 30.0
         {
             0.1
@@ -3135,13 +3141,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 546); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color.
+        assert_eq!(entries.len(), 549); // §1.995 adds three flipbook display preferences.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            186 // Includes the video margin color, seek page label position and application icon color; §1.873 adds folder_thumb_layout.
+            189 // §1.995 adds three flipbook display preferences.
         );
         assert_eq!(
             entries
@@ -3216,7 +3222,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 184); // §1.873 adds the folder thumbnail layout export; §1.970 adds the application icon color.
+        assert_eq!(wire.len(), 187); // §1.995 adds three flipbook display preferences.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -3353,6 +3359,93 @@ mod tests {
             serde_json::to_value(&destination.mask_detect).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn flipbook_stage1_enum_candidates_validate_and_report_readable_changes() {
+        use crate::flipbook::model::{FlipbookMode, FlipbookOrder};
+        let before = Settings::default();
+        let rows = capture_stage1(&before, false, false);
+        for (key, expected, before_label) in [
+            (
+                "flipbook_mode",
+                FlipbookMode::ALL.map(|value| (json!(value), value.label())),
+                before.flipbook_mode.label(),
+            ),
+            (
+                "flipbook_order",
+                FlipbookOrder::ALL.map(|value| (json!(value), value.label())),
+                before.flipbook_order.label(),
+            ),
+        ] {
+            let row = rows.iter().find(|row| row.key == key).unwrap();
+            let choices = row.choices.as_ref().expect("flipbook enum choices");
+            assert_eq!(choices.len(), expected.len());
+            for (choice, (value, label)) in choices.iter().zip(expected) {
+                assert_eq!(choice.value, value);
+                assert_eq!(choice.label, label);
+                let changes = json!({key: value});
+                let after = stage1_validate(&before, changes.as_object().unwrap()).unwrap();
+                assert_eq!(serde_json::to_value(&after).unwrap()[key], choice.value);
+                let report = stage1_changes(&before, &after, &[key.to_owned()]);
+                assert_eq!(report.len(), 1);
+                assert_eq!(
+                    report[0].lines,
+                    vec![(String::new(), before_label.to_owned(), label.to_owned())]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flipbook_display_preferences_transfer_and_preferences_commit() {
+        use crate::flipbook::model::{FlipbookMode, FlipbookOrder};
+        let keys = ["flipbook_fps", "flipbook_mode", "flipbook_order"];
+        for key in keys {
+            assert!(classifications().contains(&(key, None)));
+            assert!(wire_keys().contains(&key));
+        }
+        let source = Settings {
+            flipbook_fps: 24,
+            flipbook_mode: FlipbookMode::Once,
+            flipbook_order: FlipbookOrder::Reverse,
+            ..Default::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let mut draft = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut draft);
+        assert!(report.issues.is_empty());
+        let mut live = Settings::default();
+        crate::ui_dialogs::preferences::prepare_preferences_settings_for_commit(
+            &mut draft, &mut live,
+        );
+        assert_eq!(draft.flipbook_fps, 24);
+        assert_eq!(draft.flipbook_mode, FlipbookMode::Once);
+        assert_eq!(draft.flipbook_order, FlipbookOrder::Reverse);
+        let report = parse_preferences(&document(json!({})))
+            .unwrap()
+            .apply_to(&mut draft);
+        assert_eq!(report.accepted_count, 0);
+        assert_eq!(draft.flipbook_fps, 24);
+        assert_eq!(draft.flipbook_mode, FlipbookMode::Once);
+        assert_eq!(draft.flipbook_order, FlipbookOrder::Reverse);
+        for (key, value) in [
+            ("flipbook_fps", json!(0)),
+            ("flipbook_fps", json!(7)),
+            ("flipbook_fps", json!(61)),
+            ("flipbook_mode", json!("FutureMode")),
+            ("flipbook_order", json!("FutureOrder")),
+        ] {
+            let report = parse_preferences(&document(json!({key:value})))
+                .unwrap()
+                .apply_to(&mut draft);
+            assert_eq!(report.issues.len(), 1, "{key}");
+            assert_eq!(draft.flipbook_fps, 24);
+            assert_eq!(draft.flipbook_mode, FlipbookMode::Once);
+            assert_eq!(draft.flipbook_order, FlipbookOrder::Reverse);
+        }
     }
 
     #[test]
