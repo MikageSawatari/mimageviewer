@@ -1,0 +1,240 @@
+# Antigravity CLI (agy) の使い方 (補助の担当)
+
+Google の Antigravity CLI (`agy`、Gemini 4 Neon など) を、Codex と並ぶ補助の担当として呼ぶときの手順。
+2026-12-04 に、統括 (ClaudeCode Opus 5.5) の依頼で準備した。
+
+- **役割はまだ決まっていない。** 利用者が決めるまで、正式な担当は [AGENTS.md の Model Roles And Coordination](../AGENTS.md#model-roles-and-coordination)
+  と CLAUDE.md「開発・公開担当とレビューの既定」のとおり (Gemini は入っていない)。この文書の
+  [役割分担の案](#役割分担の案-未決定) は案であり、決定事項ではない。
+- 独立レビュー (GPT-6.1 Sol / xhigh) の代わりに agy のレビューを使わない。
+- オプションは agy 1.5.23 の `agy --help` / `agy help <サブコマンド>` と公式文書
+  (https://antigravity.google/docs/) で確かめた。版が変わったら `agy --help` で確かめ直す。
+
+## 1. 環境
+
+- 本体: `C:\Users\mikag\AppData\Local\agy\bin\agy.exe` (PATH に入っている)。
+- 認証: 利用者の Google AI Pro で OAuth (`~/.gemini/settings.json` の `oauth-personal`)。
+  認証情報のファイル (`~/.gemini/google_accounts.json` など) は開かない・送らない。
+- モデル: `agy models` で一覧。`gemini-4-neon-{low,medium,high,xhigh}`、`gemini-4-carbon-*`、
+  `gemini-4-hydrogen-*`、Claude Opus / Sonnet 5.5 などが出る (2026-12-04)。
+- MCP: `agy mcp list` は「No MCP servers configured」(2026-12-04)。Codex と同じく、利用者の
+  普段の mIV ライブラリへつなぐ `mimageviewer` MCP を agy に登録しない。
+
+## 2. agy が読む指示ファイルと AGENTS.md の大きさ
+
+- agy が自動で読むのは、ワークスペースの `AGENTS.md`・`GEMINI.md`・`.agents/rules/*.md` と
+  `~/.gemini/` の全体ルールだけ。**`CLAUDE.md` は読まない** (https://antigravity.google/docs/rules.md)。
+  必要な CLAUDE.md の節や設計文書は、プロンプトで名指しして読ませる (Codex と同じ扱い)。
+- 1 ファイル 24,000 バイトの上限があり、超えた分は切り捨てられる。全体ルールと常時ルールの合計にも
+  20,000 トークンの枠がある (同文書「Size limits and token budgets」)。
+- 2026-12-04 の時点で AGENTS.md は作業ツリー上 26,158 バイト (CRLF) あり、agy には
+  `<truncated 2161 bytes>` として末尾の「Documentation And Release Notes」「Git」の節が届いていなかった。
+
+### 決めたこと: AGENTS.md を縮める (案 a)
+
+| 案 | 長所 | 短所 |
+| --- | --- | --- |
+| (a) AGENTS.md を 24,000 バイト未満に縮め、詳細は既存の文書への参照に置き換える | agy にも Codex にも同じ規則が全部届く。指示の正本が 1 つのまま | Codex の入口を書き換えるので、内容を落とさない確認が要る |
+| (b) agy 用の短いルールを `.agents/rules/` に置く | AGENTS.md に触らない | AGENTS.md の切れは残る (agy は AGENTS.md も読むので、切れた末尾は届かないまま)。同じ規則を 2 か所に書くことになり、片方だけ更新されてずれる |
+
+(a) を選んだ。(b) では問題 (AGENTS.md の末尾が届かない) が解消せず、規則の二重管理も生む。
+(a) は文言を詰めただけで、規則は削っていない。長い手順の節 (「Verification Build Handoff」
+「Verification Builds (Windows native features)」) は、要点を残して詳細を
+[development-build-and-test-native.md](development-build-and-test-native.md)・
+[interactive-release-verification.md](interactive-release-verification.md)・
+[release-checklist.md](release-checklist.md) への参照にした (どれも既に同じ内容を持つ)。
+CLAUDE.md の消えた節を指していた参照 (文書の同時更新、ネイティブ依存物、リリース手順、git の手順) は、
+移動先の文書へ直接つないだ。
+
+- 縮めた後の大きさ: 22,278 バイト (CRLF の作業ツリー換算。LF で 21,942 バイト)。縮めた版は、別のエージェントに
+  旧版と箇条ごとに照合させ、意味が変わった 6 か所 (「可能な範囲で」「明示的に必要な場合だけ」など) を元に戻した。
+- 確かめ方: agy に AGENTS.md の最後の `## ` 見出しを答えさせ、`## Git` と最後の箇条書きの冒頭、
+  切り捨ての印が無いことを確かめた (2026-12-04、gemini-4-neon-medium)。
+- 今後: AGENTS.md の冒頭に「作業ツリー上 23,000 バイト未満に保つ」(agy の上限より 1,000 バイト手前)と書いた。大きさは CRLF で数える
+  (リポジトリの中身は LF だが、`core.autocrlf=true` で作業ツリーは CRLF になり、agy はそれを読む)。
+  PowerShell なら `(Get-Item AGENTS.md).Length`。
+
+## 3. 読み取り専用で呼ぶ (レビュー・調査)
+
+### 3.1 大事な前提: `--mode plan` は読み取り専用を強制しない
+
+- `--mode plan` はプロンプトの先頭に `/plan` を付けるだけで、ファイル変更を止める仕組みではない
+  (https://antigravity.google/docs/cli/modes.md)。会話一覧の題名も `/plan ...` になる。
+- `-p` (headless) では、許可を求める操作は自動で拒否される (soft-deny)。**実行は続き、exit 0 で終わり**、
+  stderr に拒否された操作が出る。JSON 出力では `denied_actions` に入る。最後の操作が拒否されると
+  `response` が空のまま終わることがある (下の試行記録)。
+- `--mode` を付けない `-p` は、使える環境では `auto` になり、ワークスペースの編集を自動で行う
+  (https://antigravity.google/docs/cli/headless.md)。**読み取り専用で呼ぶときは必ず許可の設定を渡す。**
+
+### 3.2 許可の設定: `scripts/agy/readonly-settings.json`
+
+`--settings <JSON またはファイル>` で、その回だけの設定を渡せる (`agy --help`。保存されない)。
+リポジトリに読み取り専用の設定を置いた:
+
+- 許可: 読み取りの git サブコマンド (`show`・`log`・`diff`・`grep`・`blame`・`status`・`ls-files`・
+  `ls-tree`・`rev-parse`・`cat-file`) だけ。
+- 拒否 (拒否は許可より優先): ファイルの書き込み全部 (`write_file(*)`)、ファイルを書く・外部の
+  プログラムを起動する git のオプション (`--output`・`--open-files-in-pager`/`-O`・`--ext-diff`・
+  `--textconv`)、cargo、ネットワーク (`read_url`・`execute_url`)、MCP。
+- Windows のシェル (agy は PowerShell で実行する) では、コマンドの許可は 1 行全体の一致になるので、
+  `command(regex:...)` で書いている (https://antigravity.google/docs/permissions.md)。
+  パイプでつないだ別のコマンド (`| Select-String` など) は許可されず拒否される。ワークスペース内の
+  ファイルは agy 自身の読み取り・検索の道具で読める。
+- ワークスペース外の読み取りは既定で「確認」なので、headless では拒否される。利用者の私的なファイルを
+  読ませないため、許可を広げない。
+
+### 3.3 `--sandbox` と worktree
+
+- `--sandbox` はコマンドを OS の制限付き環境で動かす (Windows 11 24H2 以降の 2026 年 8 月の更新以降が要る。
+  https://antigravity.google/docs/sandbox.md)。このメイン PC では有効に働いている (2026-12-04 の試行で、
+  sandbox の有無で結果が変わった)。
+- **worktree では sandbox の中から git が動かない。** worktree の `.git` が指す親リポジトリの
+  `.git` (`C:\home\mimageviewer\.git`) がワークスペースの外にあるため、
+  `fatal: not a git repository: C:/home/mimageviewer/.git/worktrees/<名前>` で止まる。
+  `read_file(<git-common-dir>)` を許可に足すと、そこが読み取り専用で見えるようになり動く。
+  下の呼び方はこれを自動で足している。
+
+### 3.4 呼び方 (Bash ツールから)
+
+```bash
+# リポジトリ (または worktree) のルートで実行する。
+S=<scratchpad>   # 出力の置き場。/tmp は他のセッションと共有なので使わない
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir)
+python - "$S/agy-settings.json" "$COMMON" <<'EOF'
+import json, sys
+s = json.load(open("scripts/agy/readonly-settings.json", encoding="utf-8"))
+s["permissions"]["allow"].append(f"read_file({sys.argv[2]})")
+json.dump(s, open(sys.argv[1], "w", encoding="utf-8"), indent=2)
+EOF
+agy -p "$(cat "$S/prompt.txt")" \
+  --model gemini-4-neon-high --mode plan --sandbox \
+  --settings "$S/agy-settings.json" \
+  --output-format json --print-timeout 900s \
+  < /dev/null > "$S/agy-out.json" 2> "$S/agy-out.err"
+git status --short   # 何も変わっていないことを確かめる
+```
+
+- **stdin は必ず閉じる** (`< /dev/null`)。`--input-format stream-json` を使うとき以外、stdin から
+  読ませない。プロンプトはファイルに書いてから `"$(cat ...)"` で渡す (バッククォートや `$` を含むため)。
+- `--print-timeout`: 既定は 0 (終わるまで待つ)。レビューは 5 分を超えることがある (下の試行記録) ので、
+  900s 程度にする。Bash ツール側のタイムアウトもそれより長くする。
+- `--effort low|medium|high|xhigh|max` もあるが、モデル名に `-high` などが付いているので通常は使わない。
+- プロンプトに書くこと: 読み取り専用であること、ファイルを変えないこと、cargo・ビルド・テスト・
+  git の読み取り以外のコマンドを実行しないこと、パイプを使わないこと、作業ツリーが対象のコミットより
+  古いなら `git show <コミット>:<パス>` で読むこと、出力の形式 (重大度・`file:line`・失敗の筋道・確信度・
+  最後に `VERDICT:` の 1 行)。読ませたい CLAUDE.md の節や設計文書は名前で指定する。
+
+### 3.5 出力の受け取り方
+
+- `--output-format json` で、最後に 1 つの JSON が出る: `conversation_id`・`status`・`response`
+  (最終回答の本文)・`duration_seconds`・`num_turns`・`usage` (`input_tokens`・`output_tokens`・
+  `thinking_tokens`・`cache_read_tokens`・`total_tokens`)・拒否があれば `denied_actions`。
+- 本文は UTF-8 で読む。日本語の Windows の Python で `print` すると cp932 で落ちるので、
+  `PYTHONIOENCODING=utf-8` を付けるか、ファイルに書き出してから読む。
+  ```bash
+  PYTHONIOENCODING=utf-8 python -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); print(d['response'])" "$S/agy-out.json"
+  ```
+- `response` が空で `denied_actions` があれば、許可外の操作で止まっている。stderr に拒否された
+  操作が出る。続きは 4 節のとおり同じ会話で「コマンドを実行せずに結論を書いて」と頼む。
+- `tail` などで切らずに全文を読む。指摘は Codex のときと同じく該当コードを読んで真偽を判断する。
+
+## 4. 会話の続け方と使用量
+
+- `-p` は毎回新しい会話になる。続けるときは `--conversation <conversation_id>` (`-r`・`--resume` も同じ)。
+  `-c` / `--continue` は「直近の会話」なので、他のセッションも agy を使っていると別の会話に
+  つながり得る。**ID を指定する。**
+- 毎回新しく呼ぶと、最初の回はプロンプトのキャッシュが効かず、使用量が多くなる。GitHub issue
+  [google-antigravity/antigravity-cli#1411](https://github.com/google-antigravity/antigravity-cli/issues/1411)
+  (2026-11-04、未解決) で、`-p` の 1 回あたりの消費が対話より 2.5〜7.2 倍という報告があり、
+  担当者 (2026-11-06) は、キャッシュの読み取りは重みが軽いこと、新しい会話は冷えたキャッシュから
+  始まること、別プロセスでの `--conversation` 継続にも起動の負担があることを説明し、
+  1 つのプロセスを開いたまま `--input-format stream-json --output-format stream-json` で続けるか、
+  `--conversation` で続けることを勧めている。
+- mIV での使い方: 同じタスクの同じ段階 (指摘への質問、修正後の再確認) は `--conversation` で続ける。
+  関係のない別のタスクは新しい会話にする。stream-json の常駐は、人が見ていない連続実行に
+  なりやすいので使わない。
+- 古い会話は `agy conversations list` で見られる (`clean`・`compact` もある)。
+
+### 使用量の見方
+
+- `agy usage` (`--json` もある) で、「Gemini Models」と「Claude and GPT models」それぞれの
+  5 時間枠・週の枠の残りと、戻る時刻 (UTC) が出る。
+- 大きな依頼の前後に `agy usage` を記録し、減り方を報告に書く。5 時間枠が少ないときは、
+  急がない依頼を見送る。
+
+## 5. 規約と私的なデータ
+
+- 第三者の記事によると、2026-12-01 の規約改定で、改変していない agy を他のツールから headless
+  (`agy -p`) で呼ぶことは認められた。#1411 の担当者の回答 (2026-11-06) も、個人の 1 アカウントでの
+  `agy -p` を正式に支える立場。規約の原文はまだ確かめていない。
+- 禁止されている (と同じ記事が伝える) こと: 認証情報を agy の外で使う、複数人で共有する、
+  1 台で複数のアカウントを同時に使う、**人のいない高頻度の自動実行**。
+  - mIV では、agy の呼び出しは統括または利用者が依頼ごとに 1 回ずつ行う。ループ・スケジュール
+    (`/loop`・cron・夜間の自動試験など) から agy を呼ばない。
+- 個人向けプランで送ったコードが学習に使われるかは確かめていない (未確認)。
+- **利用者の私的なファイルを送らない。** プロンプトに入れない・読ませないもの: `%APPDATA%\mimageviewer`
+  の設定・DB・ログ (perf ログ・remote ログを含む。パスやファイル名に私的な情報が入る)、利用者の画像・
+  動画・本、5ch などの報告者とのやり取りの個人情報、`~/.gemini` の認証情報。性能の調査で数値が要るときは、
+  統括が集計した数値だけを渡す。
+- agy に cargo・ビルド・テストを実行させない (重い処理は `run-heavy.ps1` 経由で統括が回す決まりがあり、
+  読み取り専用の設定でも拒否している)。製品の exe を起動させない (AGENTS.md の規則が agy にも届く)。
+
+## 6. 試行記録 (2026-12-04)
+
+| 試し | モデル | 時間 | 結果 |
+| --- | --- | --- | --- |
+| 接続の確認 (統括) | neon-medium | 18 秒 | 成功。5 時間枠・週の枠とも約 1% |
+| AGENTS.md の最後の見出し (縮めた後) | neon-medium | 16 秒 | `## Git` まで届き、切り捨ての印なし |
+| `dc776208e` (§1.990) のレビュー 1 回目 | neon-high | 319 秒 | git の読み取りを多数行った後、パイプ付きのコマンド (`git ls-tree ... \| Select-String ...`) が拒否され、`response` が空のまま exit 0 |
+| 同じ会話の続き (`--conversation`) | neon-high | 83 秒 | 拒否されたコマンドを答え、コマンドなしで最終レビューを出した |
+| 許可の確認 | neon-low | 各 15〜20 秒 | `git diff --output=...` は拒否、`git log` は許可。worktree では sandbox の中で git が止まり、`read_file(<git-common-dir>)` で解消 |
+
+- 使用量: レビュー 1 回目で「Gemini Models」の 5 時間枠が 99% → 95%、週の枠が 99% → 98%。
+  続きの回は表示上変わらず (95%・98%)。1 回目は `cache_read_tokens` 129 万・`input_tokens` 14 万、
+  続きの回の増分は `input_tokens` 約 2,900・`cache_read_tokens` 約 14 万で、続きはほぼキャッシュから読まれた。
+  この日の試行全体 (上の表の全部) で、5 時間枠は 100% → 93%、週の枠は 100% → 98%。
+- 読み取りだけで終わったか: 作業ツリーに変更は出なかった (`git status --short` で確認)。
+  ファイルの書き込みは許可の設定で拒否している。
+- 指摘の質: 3 件 (P2 2 件・P3 1 件)、判定 CHANGES_REQUESTED。統括側 (この文書の作成者) で次をコードと文書で確かめた。
+  - P2: `walk_snapshot_roots` を使う前面の処理のうち、サブ展開 (`src/app/subfolder_expansion.rs:628`)
+    とスマートフォルダ (`src/app/smart_folder.rs:5627`) は今も `Some(activity_gate)` を渡している。
+    サブ展開の設計書 `docs/subfolder-expansion-view-plan.md` (§1.990 時点の 547〜548 行) は
+    「`ActivityGate` は付けない」と書いており、コードと食い違っている。これはコミットが新しく入れた
+    不具合ではなく、元からの同型の経路。§1.990 の独立レビュー (ACCEPT) の記録には出ていない指摘。
+    利用者に効く遅れかは未確認 (実行時の観測はない)。
+  - P3: 数えるのに 1 秒を超えるとき、索引の処理が再開して I/O を取り合う。コミット前からある状態で、
+    agy 自身も退行ではないとしている。
+  - 回帰テストの評価 (旧コードで 60 秒のゲートにより 10 秒の期限を超えて落ちる) は妥当な読み。
+
+## 役割分担の案 (未決定)
+
+利用者の意向 (2026-12-04): まずは補助的なところと、Neon が得意とする最適化の周りを試したい。
+今の役割 (AGENTS.md) と重ならないように、次の形を案とする。**決めるのは利用者。**
+
+| 用途 | 案 | 今の担当との関係 |
+| --- | --- | --- |
+| 第 3 の意見のレビュー | 独立レビュー (Sol / xhigh) の後、または並行して、**読み取り専用で広く見る観点**を頼む。特に「同型の経路・呼び出し元を全部挙げる」「設計書とコードの食い違いを探す」。結果は統括が真偽を確かめてから扱う | Sol の独立レビューの代わりにしない。Astra (見解相違・難しい構造設計の追加確認) とは、頼む問いが違う: Astra は 1 つの絞った論点の判断、agy は広い洗い出し |
+| 補助のタスク | 読み取りの調査 (呼び出し元の洗い出し、関係する文書の特定、変更範囲の見積もり)、文書の下書きの確認 | 実装・設計の決定はしない |
+| 速度面のコーディング (最適化) | 下の段階で試す | 実装の担当は今の Sol のまま。agy の変更も Sol の独立レビューを通す |
+
+### 最適化を試すときの進め方 (案)
+
+利用者の質問「機能の箇所を絞って高速化を指示してみるのがよいか」への案: **よい。ただし最初は
+読み取り専用の「調査と提案」から始め、絞り方を次のようにする。**
+
+1. **対象を 1 つの処理に絞る** (例: 特定のフォルダの読み込み、サムネイルの生成の 1 段、検索の 1 経路)。
+   「mIV を速くして」のような広い依頼はしない。
+2. **測れる目標を先に決める。** 既存の perf の区間 (`perf::event`) や計測テストで、どこに何ミリ秒
+   かかっているかを統括が先に示す (利用者の perf ログそのものは渡さず、集計した数値だけを渡す)。
+3. **1 段目は提案だけ** (読み取り専用)。agy が改善案と根拠 (どの区間がどれだけ縮む見込みか、守るべき
+   不変条件) を出し、統括が採否を決める。
+4. **2 段目で実装を任せるなら**、専用の worktree で `--mode accept-edits` と、書き込みを
+   その worktree に限った許可の設定を用意する (この準備ではまだ作っていない)。ビルド・テストは
+   agy にさせず、統括が `run-heavy.ps1` 経由で回す。変更は Sol / xhigh の独立レビューを通す。
+5. 性能の改善でも、AGENTS.md の規則 (UI スレッドに同期 I/O を足さない、既存の挙動を削らない) と
+   [ui-responsiveness.md](ui-responsiveness.md) §4 のチェックリストは同じ。空きメモリなど実行時の状態で
+   挙動を変える最適化は、利用者の方針 (設定で挙動が決まることを優先) に反するので、提案の段階で外すよう
+   指示に書く。結果の比較は同じ条件の計測で行う。
+
+任せない領域 (案): リリース作業、detached viewer のリワーク、永続データのスキーマ変更、
+人のいない繰り返し実行。
