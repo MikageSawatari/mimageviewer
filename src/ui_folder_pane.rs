@@ -1409,12 +1409,10 @@ impl App {
         let mut output = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
             // Only the viewport range owns probe demand. Extra AccessKit/focus
             // rows below may be drawn while outside that range.
-            let mut drawn_keys: Vec<_> = row_indices
-                .iter()
-                .filter(|(_, index)| range.contains(*index))
+            probe_window = range
+                .clone()
+                .map(|index| crate::path_key::normalize_keep_drive(&rows[index].path))
                 .collect();
-            drawn_keys.sort_unstable_by_key(|(_, index)| **index);
-            probe_window = drawn_keys.into_iter().map(|(key, _)| key.clone()).collect();
             let mut cursor_revealed = false;
             ui.set_width(ui.available_width());
             let content_origin = ui.max_rect().top() - range.start as f32 * pitch;
