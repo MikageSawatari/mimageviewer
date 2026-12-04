@@ -544,6 +544,243 @@ fn translated_left_press_sends_exactly_one_raise_request_before_hit_test_returns
 }
 
 #[test]
+fn translated_right_and_middle_presses_raise_once_and_activation_follows_reducer() {
+    use crate::ref_board::item_input::{
+        InputState, MIDDLE_DOUBLE_CLICK, MIDDLE_DOWN, Message, RIGHT_DOUBLE_CLICK, RIGHT_DOWN,
+    };
+    for (message, button) in [
+        (RIGHT_DOWN, PointerButton::Right),
+        (RIGHT_DOUBLE_CLICK, PointerButton::Right),
+        (MIDDLE_DOWN, PointerButton::Middle),
+        (MIDDLE_DOUBLE_CLICK, PointerButton::Middle),
+    ] {
+        let fixture = Fixture::new();
+        assert!(fixture.driver.press_activates(fixture.item, button));
+        let before = fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst);
+        for command in InputState::default()
+            .commands(
+                fixture.item,
+                Message {
+                    id: message,
+                    wparam: 0,
+                    point: Point { x: 140.0, y: 120.0 },
+                    modifiers: Modifiers::default(),
+                },
+            )
+            .unwrap()
+        {
+            fixture.command(command);
+        }
+        fixture.settle();
+        assert_eq!(
+            fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst)
+                - before,
+            1
+        );
+        assert_eq!(
+            fixture
+                .trace
+                .effects
+                .borrow()
+                .iter()
+                .filter(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+                .count(),
+            1
+        );
+        assert!(
+            fixture.trace.menu_owners.borrow().is_empty(),
+            "right down must not open a menu"
+        );
+    }
+}
+
+#[test]
+fn activation_query_is_read_only_and_fails_closed_during_effects_and_borrows() {
+    let fixture = Fixture::new();
+    for button in [
+        PointerButton::Left,
+        PointerButton::Right,
+        PointerButton::Middle,
+    ] {
+        assert!(fixture.driver.press_activates(fixture.item, button));
+    }
+    assert!(
+        !fixture
+            .driver
+            .press_activates(fixture.item, PointerButton::X)
+    );
+    {
+        let _borrow = fixture.driver.engine.borrow_mut();
+        assert!(
+            !fixture
+                .driver
+                .press_activates(fixture.item, PointerButton::Left)
+        );
+    }
+    let item = fixture.item;
+    fixture.inject(Trigger::Window, move |driver| {
+        assert!(!driver.press_activates(item, PointerButton::Right));
+    });
+    let window = fixture.shown().window;
+    fixture.command(Command::CommitPlacement {
+        item,
+        window,
+        monitor: primary(),
+    });
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst),
+        0
+    );
+    assert!(fixture.driver.press_activates(item, PointerButton::Left));
+}
+
+#[test]
+fn right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise() {
+    use crate::ref_board::item_input::{InputState, LEFT_DOWN, Message, RIGHT_DOWN, RIGHT_UP};
+    let fixture = Fixture::new();
+    fixture.command(Command::Duplicate(fixture.item));
+    fixture.settle();
+    let other = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .shown_items()
+        .iter()
+        .find(|shown| shown.id != fixture.item)
+        .unwrap()
+        .id;
+    let item = fixture.item;
+    let before = fixture
+        .trace
+        .store_raise_requests
+        .load(AtomicOrdering::SeqCst);
+    let mut input = InputState::default();
+    assert!(fixture.driver.press_activates(item, PointerButton::Right));
+    for command in input
+        .commands(
+            item,
+            Message {
+                id: RIGHT_DOWN,
+                wparam: 0,
+                point: Point { x: 140.0, y: 120.0 },
+                modifiers: Modifiers::default(),
+            },
+        )
+        .unwrap()
+    {
+        fixture.command(command);
+    }
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+        assert!(
+            !driver.press_activates(item, PointerButton::Right),
+            "modal menu blocks activation"
+        );
+        assert_eq!(menu_command(entries, 1), Some(Command::StartCrop(item)));
+        1
+    }));
+    for command in input
+        .commands(
+            item,
+            Message {
+                id: RIGHT_UP,
+                wparam: 0,
+                point: Point { x: 140.0, y: 120.0 },
+                modifiers: Modifiers::default(),
+            },
+        )
+        .unwrap()
+    {
+        fixture.command(command);
+    }
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst)
+            - before,
+        2,
+        "right press plus crop entry"
+    );
+    assert!(matches!(fixture.gesture(), Gesture::Cropping { edit, .. } if edit.item == item));
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .z_order()
+            .last(),
+        Some(&item)
+    );
+    assert!(fixture.driver.press_activates(item, PointerButton::Left));
+    assert!(!fixture.driver.press_activates(other, PointerButton::Left));
+    let before = fixture
+        .trace
+        .store_raise_requests
+        .load(AtomicOrdering::SeqCst);
+    let order = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .z_order();
+    for command in input
+        .commands(
+            other,
+            Message {
+                id: LEFT_DOWN,
+                wparam: 0,
+                point: Point { x: 140.0, y: 120.0 },
+                modifiers: Modifiers::default(),
+            },
+        )
+        .unwrap()
+    {
+        fixture.command(command);
+    }
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst),
+        before
+    );
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .z_order(),
+        order
+    );
+    assert!(matches!(fixture.gesture(), Gesture::Cropping { edit, .. } if edit.item == item));
+    fixture.key(ItemKey::Escape, false);
+    assert_eq!(fixture.gesture(), Gesture::Idle);
+}
+
+#[test]
 fn translated_cropping_left_presses_keep_existing_raise_gate_for_frame_handles_and_confirm() {
     use crate::ref_board::item_input::{LEFT_DOUBLE_CLICK, LEFT_DOWN};
     for message in [LEFT_DOWN, LEFT_DOUBLE_CLICK] {
@@ -592,8 +829,8 @@ fn translated_cropping_left_presses_keep_existing_raise_gate_for_frame_handles_a
                 .load(AtomicOrdering::SeqCst);
             translated_left_press(&fixture, message, point);
             fixture.settle();
-            // The old native Raise was refused by can_edit while Cropping.
-            // Preserve that zero, including the double-click that ends editing.
+            // Entry already raised the editor. Cropping presses add no store
+            // Raise, including the double-click that ends editing.
             assert_eq!(
                 fixture
                     .trace

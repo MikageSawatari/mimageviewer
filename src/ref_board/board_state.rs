@@ -817,12 +817,15 @@ impl BoardState {
         )
     }
 
-    fn can_edit(&self) -> bool {
+    fn edits_available(&self) -> bool {
         self.changes == ChangeState::Writable
             && self.rendering != RenderRecovery::Disabled
             && self.ready()
             && self.mode == OperationMode::Movable
-            && self.gesture == Gesture::Idle
+    }
+
+    fn can_edit(&self) -> bool {
+        self.edits_available() && self.gesture == Gesture::Idle
     }
 
     fn cancel_gesture(&mut self, effects: &mut Vec<Effect>) {
@@ -1375,10 +1378,7 @@ impl BoardState {
                 modifiers,
             } => self.key(item, key, modifiers, effects),
             Command::Raise(item) => {
-                if self.can_edit()
-                    && self.item(item).is_some()
-                    && let Some(origin) = self.origin()
-                {
+                if let Some(origin) = self.raise_origin(item) {
                     effects.push(Effect::RaiseItem { origin, item });
                 }
             }

@@ -345,6 +345,21 @@ impl Driver {
             })
             .unwrap_or_default()
     }
+    pub fn press_activates(&self, item: ItemId, button: PointerButton) -> bool {
+        if self.panicked.get() || self.executing.get() {
+            return false;
+        }
+        self.engine
+            .try_borrow()
+            .ok()
+            .and_then(|engine| {
+                engine
+                    .state
+                    .as_ref()
+                    .map(|state| state.press_activates(item, button))
+            })
+            .unwrap_or(false)
+    }
     pub fn accepts_external_input(&self, kind: ExternalInputKind) -> Option<Origin> {
         if self.panicked.get()
             || self.executing.get()

@@ -169,9 +169,11 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 - 通常のボードの表示では、全 HWND を作ってから Z の高い順に配置する。最上段を HWND_TOP、以下はすでに置いた直上 HWND の直下とし、
   それぞれ位置を決めてから SW_SHOWNOACTIVATE で見せる。常に手前の再適用は下から HWND_TOPMOST、解除は下から HWND_NOTOPMOST を維持する。
   どちらも帯の先頭へ順に挿入するため、最後に置く高い Z の付箋が手前になる。表示時にはフォーカスを移さない。
-- **マウスの右・中・X ボタンの down / ダブルクリックだけ**、WM_MOUSEACTIVATE に MA_NOACTIVATE を返し、付箋を有効化せず Z 順も変えない。
-  左押し・左ダブルクリックは既定の有効化と reducer の Raise を通す。ペン・タッチ (WM_POINTERDOWN 等) とその他のメッセージも DefWindowProc の既定処理を維持する。
-  項目メニューの foreground / TrackPopupMenu は別のボードのメニュー用 HWND が所有する。
+- **マウスの有効化 (= OS の前面化) は reducer の Raise と共通の受付判断に従う**。左・右・中の down / ダブルクリックは、
+  対象が存在し、表示準備済み・動かせる・書込み可・描画可・Idle・非 modal のとき有効化と Raise を許す。
+  切り抜き中は開始時に Raise を要求済みの編集対象だけ有効化でき、押下では再 Raise しない。他の付箋・X ボタンは不可。
+  Driver の同期問い合わせが借用不可/効果実行中の場合も MA_NOACTIVATE とする。ペン・タッチ等の押し以外のメッセージは既定処理を維持する。
+  右のメニューは release 時に開き、別のメニュー用 HWND が foreground / TrackPopupMenu を所有する。通常の選択終了で復帰条件を満たすと、右押しで有効化した付箋へ戻る。
 
 #### 起動・起床・終了の契約
 
@@ -347,7 +349,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 | | 動かせる状態 | 見るだけ |
 | --- | --- | --- |
 | マウス | 移動・拡大縮小・右クリックメニュー・切り抜き | **クリックは下の窓へ通り抜ける** (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) |
-| 前面化 | 左押しした付箋が前面になり、キーを受ける。右・中・X ボタンは有効化しない | 前面にならない (`WS_EX_NOACTIVATE`)。ゲームなどのフォーカスを奪わない |
+| 前面化 | 左・右・中押しで reducer が Raise を受け付ける付箋が有効化され、キーを受ける。切り抜き中は編集対象だけ、X は不可 | 前面にならない (`WS_EX_NOACTIVATE`)。ゲームなどのフォーカスを奪わない |
 | ドロップ | 受け付ける | 受け付けない |
 | 戻す入口 | — | 付箋ボードのホットキーのメニュー (§9.3)、直接のホットキー (割り当てた場合)、メインのメニュー、トレイのメニュー (トレイ常駐時) |
 
@@ -372,7 +374,7 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 | 辺・角のドラッグ | 縦横比を保って拡大縮小 |
 | ホイール | カーソル位置を中心に拡大縮小 (1 ノッチ約 10%) |
 | <kbd>Ctrl</kbd>+ホイール | 不透明度 (5% 刻み) |
-| 中クリック | 表示倍率 100% (画像の 1 px = 画面の 1 物理 px)・不透明度 100% に戻す |
+| 中クリック | 有効化・前面化して、表示倍率 100% (画像の 1 px = 画面の 1 物理 px)・不透明度 100% に戻す |
 | 矢印 / <kbd>Shift</kbd>+矢印 | 1 px / 10 px 移動 |
 | <kbd>1</kbd> / <kbd>2</kbd> | 左 / 右へ 90 度回転 |
 | <kbd>3</kbd> / <kbd>4</kbd> | 左右反転 / 上下反転 |
@@ -380,9 +382,11 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> | 見えている範囲の画像をクリップボードへコピー |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | クリップボードの画像を新しい付箋として置く |
 | <kbd>Delete</kbd> | この付箋をボードから外す (確認なし。どのボードからも使われなくなった画像は DB からも消える) |
-| 右クリック | メニュー (切り抜く・切り抜きを戻す・回転・反転・不透明度・複製・コピー・外す・常に手前・見るだけにする・ボードの切り替え・付箋ボードを隠す) |
+| 右クリック | 押したときに有効化・前面化し、離したときにメニュー (切り抜く・切り抜きを戻す・回転・反転・不透明度・複製・コピー・外す・常に手前・見るだけにする・ボードの切り替え・付箋ボードを隠す) |
 
 - 右クリックとダブルクリックには「閉じる」を割り当てない (§2.3)。
+- 有効化と Raise は §5.3 の同じ読み取り専用判断を使い、拒否時は MA_NOACTIVATE で入力自体は捨てない。
+  C / メニューからの切り抜き開始は、Idle のうちに Raise を出してから Cropping に遷移する。
 - **付箋の中の操作は、付箋ボード専用の固定入力** とし、`KeyAction` に入れない。
   付箋は egui の窓ではなく、本体の keymap の配送経路 (egui の入力・native video の VK 判定) を通らない。
   音楽ビデオエディタ (別 exe) と同じく、付箋の固定入力として [keymap-spec.md](keymap-spec.md) に理由とともに記録する。
@@ -1832,14 +1836,15 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::notice_native::test
 | ファイル | 変更・crate 内 API |
 | --- | --- |
 | `src/ref_board/item_window.rs` | 通常の create は全 HWND 作成後、上から Position → Show。reassert / NormalBand の下からの順は維持し、理由をコメント化 |
-| `src/ref_board/item_input.rs` / `item_host.rs` | 純粋な mouse_press_skips_activation(lParam) が HIWORD の右・中・X の down / ダブルだけを拒否し MA_NOACTIVATE。左・ペン/タッチ・その他は DefWindowProc。mode/topmost の別状態は持たない |
+| `src/ref_board/item_input.rs` / `item_host.rs` | 第2回では mouse_press_button(lParam) が HIWORD をボタンへ変換し、Driver::press_activates から reducer へ同期問い合わせする。偽なら MA_NOACTIVATE。右・中の down / ダブルも PointerDown を一件送る |
 | `src/ref_board/geometry.rs` | reset_crop(size, view, window) は transformed_bounds の原点を現在倍率で引き、全体の window_geometry を作る。倍率維持、fit/clamp なし |
 | `src/ref_board/board_state.rs` | ResetCrop は最新 ShownItem を採用し、SetWindow / ApplyView / CollectPlacement(Crop)。can_edit gate を維持、crop が既定なら何もしない |
 | `board_state_tests.rs` / `board_contract_tests.rs` | 新しい保存契約・full crop の no-op・各 gate、本番 Driver と store の配置保存、メニュー中の遅延回転との両立を検査 |
 
 右クリックメニューは NativePlatform::show_menu が常に `self.menu` を owner にし、NativeMenu がその HWND を foreground にしてから
-TrackPopupMenu を呼ぶことを確認した。付箋 HWND の有効化には依存しない。見るだけは layered/transparent/NOACTIVATE、topmost は独立の帯指定であり、
-押下判定はどちらも同じでよい。右・中・X の Raise を追加して reducer の Z を変える方法は採らない。
+TrackPopupMenu を呼ぶことを確認した。メニュー HWND の有効化は付箋に依存しないが、第2回では右押し時に付箋を有効化して、
+終了後の foreground の戻し先も対象の付箋にする。見るだけは layered/transparent/NOACTIVATE、topmost は独立の帯指定である。
+初回の「右・中・X を一律に有効化しない」は第2回の決定で撤回し、共通の受付判断による左・右・中の Raise を採用した。
 
 追加テスト (いずれも未実行):
 
@@ -1847,7 +1852,8 @@ TrackPopupMenu を呼ぶことを確認した。付箋 HWND の有効化には�
   normal_create_z_ops_raise_all_items_above_foreign_window_from_arbitrary_orders、
   single_item_create_keeps_its_confirmed_insert_after_and_other_bands_keep_ascending_order。
   Z 模擬は他アプリ F を途中に挟む等の 6 初期順と production の op 列だけを受け取り、Top / 直上 HWND への挿入を再現する。
-- `item_input::tests::mouse_activate_skips_only_right_middle_and_x_presses`: 右・中・X の押下/ダブルだけを抑止。左・up・移動・WM_POINTERDOWN (0x0246)・0 は既定側、HIWORD / hit-test の分離を検査。
+- `item_input::tests::mouse_activate_decodes_buttons_and_leaves_pointer_and_other_messages_default`: 左・右・中・X の押下/ダブルをボタンへ変換。
+  up・移動・WM_POINTERDOWN (0x0246)・0 は未分類の既定側、HIWORD / hit-test の分離を検査する (第2回で旧抑止テストを置換)。
 - `geometry::tests`: reset_crop_preserves_visible_screen_rect_for_all_rotations_and_flips、
   reset_crop_rejects_invalid_geometry_and_full_view_preserves_window。4 回転 × 左右/上下反転 × 3 倍率で同じ画面矩形を検査する。
 - `board_state::tests`: reset_crop_noops_for_full_view_and_keeps_edit_gates_for_cropped_views、
@@ -1864,7 +1870,42 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_window::tests:
 
 関連全体は `test(/ref_board::/)`。`cargo fmt` は成功。ビルド・テスト・製品起動・コミットは行っていない。Cargo feature の追加はない。
 実機で未確認: 通常ボードの隠す→出すで全枚が他アプリより上へそろうことと表示時のちらつき、最上位/通常の往復、
-右・中・X で有効化/Z が変わらず右メニューが閉じること、見るだけの透過、解除後の見える範囲と再起動後の保存配置。
+左・右・中の有効化と確定 Z の一致、切り抜き中の他付箋/X の有効化抑止、右メニュー後の Enter/Esc、見るだけの透過、解除後の見える範囲と再起動後の保存配置。
+
+#### 修正 1 第2回: 有効化と Raise の受付をそろえる
+
+指示書末尾の第2回を確認し、HEAD 021acb2db と Monitor::placement の pub(super) 化を確認した。前提との食い違いはなかった。
+
+- `board_input.rs` / `board_state.rs`: 読み取り専用の press_admission を一つ置き、拒否 / Raise(origin) / 編集対象を返す。
+  BoardState::press_activates と Command::Raise が同じ判断を使う。既存 can_edit の gesture 以外の条件は edits_available に抽出して共用する。
+  編集対象の例外は「有効化可、追加の Raise なし」とし、Raise は Idle のまま受け付ける。切り抜き開始は session を作れたときだけ
+  Raise → BeginCrop の順で出す。左・右・中押しは同じ受付を通り、右は移動/実寸化をせず、release 時にメニューを出す。
+- `board_driver.rs` / `item_host.rs` / `item_input.rs`: Driver::press_activates は cursor_for と同じ読み取り専用 seam。
+  未初期化・panic・効果実行中・engine 借用不可は偽。WndProc は分類できた押しだけ問い合わせ、偽なら MA_NOACTIVATE、真なら DefWindowProc。
+  X は reducer が拒否し、ペン/タッチ等は分類せず既定処理へ通す。中ダブルは実寸化へ送り、切り抜きのダブル確定は左だけにする。
+- `board_native.rs` は変更せず経路を確認した。OS の右押し有効化 → PointerDown/Raise → 右 up の項目メニュー →
+  GetForegroundWindow が付箋を記憶 → メニュー用 HWND の foreground / TrackPopupMenu → 付箋へ戻してから StartCrop を採用する順である。
+  source 上は Enter/Esc の対象が付箋になる。実際の focus / キー配送は実機で未確認。
+- `docs/keymap-spec.md` の固定入力の行も、左・右・中の共通の有効化/前面化へ更新した。
+
+追加・置換テスト (未実行、すべて ref_board 配下):
+
+- `board_state::tests::press_activation_table_matches_raise_admission_with_crop_editor_exception`: 左・右・中・X と通常/通常帯/編集対象/別付箋/
+  見るだけ/Loading/Hidden/変更停止/描画停止/終了/modal/移動・拡大中を照合。Idle の有効化と Raise の一致、編集対象の例外を検査。
+- `board_state::tests::start_crop_raises_while_idle_before_preview_from_key_and_menu`: C とメニュー遅延採用が Raise → preview → SetWindow の順になること。
+- `item_input::tests::right_and_middle_presses_send_one_intent_and_only_right_up_opens_menu`: down/double は PointerDown 一件、右 up だけ ItemMenu。
+- `board_thread::driver::contracts::translated_right_and_middle_presses_raise_once_and_activation_follows_reducer`: 本番 driver/store の RaiseItem と ApplyZOrder が一件。
+- 同 `activation_query_is_read_only_and_fails_closed_during_effects_and_borrows`: 読み取りだけでは store 要求なし、借用中/効果中は拒否。
+- 同 `right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise`: 右押しと crop 開始で計二件、編集対象が確定 Z の最上段、
+  他付箋の左押しは有効化不可・Raise なし、Esc で編集終了。既存の左押し・crop 中の追加 Raise なしのテストも維持した。
+
+設計担当の確認用 filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_input::tests::/) | test(/press_activation/) | test(/start_crop_raises/) | test(/activation_query/) | test(/right_menu_crop/) | test(/translated_/)'
+```
+
+関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。
 
 ## 15. 実装前のスパイク (未確認事項)
 
@@ -1903,7 +1944,7 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_window::tests:
 | 利用者の手でのドラッグ: layered は「少しぎこちない」、dcomp は「layered より少し良く、必ずドラッグできた。ときどき引っかかる」。位置の更新の間隔は layered が中央値 14 ms・最大 346 ms、dcomp が中央値 13 ms・最大 285 ms で、どちらも 100 ms を超える空きが 8〜9 回 | 両方式で同じ程度の空きがあり、リモートデスクトップの入力によるものか描画によるものかは区別できていない (未確認)。**DComp の採用は変えず、スパイクではこれ以上追わない**。P2b の実装後、利用者のローカルの画面での実機確認 (通常の検証用ビルド) でドラッグの追従を見る項目に入れ、引っかかる場合はその時点の perf の計測で原因を分ける |
 
 修正 1 (§14.10、サブ PC 再試験 dcf32e6a0 の指摘): 通常ボードの再表示は「上から位置を決めてから見せる」に変更した。
-常に手前の HWND_TOPMOST 再適用は従来どおり下から行う。右・中・X 押下の有効化抑止と切り抜きを戻す位置も同時に修正した。
+常に手前の HWND_TOPMOST 再適用は従来どおり下から行う。切り抜きを戻す位置も修正し、第2回では押下の有効化を reducer の Raise 受付と統一した。
 ここまでのスパイクの観測記録はそのまま残す。今回の修正版の実機確認は未実施。
 
 ## 16. 検証計画 (実装時)

@@ -11,7 +11,17 @@ pub(crate) struct Modifiers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PointerButton {
     Left,
+    Right,
     Middle,
+    X,
+}
+
+/// One read-only admission for both native activation and store-backed Raise.
+/// The crop editor was raised at entry; its presses need no new store mutation.
+enum PressAdmission {
+    Rejected,
+    Raise(Origin),
+    CropEditor,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ItemKey {
@@ -88,6 +98,33 @@ impl BoardState {
             })
         } else {
             None
+        }
+    }
+    fn press_admission(&self, item: ItemId, button: PointerButton) -> PressAdmission {
+        if button == PointerButton::X
+            || self.run != RunState::Running
+            || self.modal != ModalState::None
+            || !self.edits_available()
+            || self.item(item).is_none()
+        {
+            return PressAdmission::Rejected;
+        }
+        let Some(origin) = self.origin() else {
+            return PressAdmission::Rejected;
+        };
+        match &self.gesture {
+            Gesture::Idle => PressAdmission::Raise(origin),
+            Gesture::Cropping { edit, .. } if edit.item == item => PressAdmission::CropEditor,
+            _ => PressAdmission::Rejected,
+        }
+    }
+    pub fn press_activates(&self, item: ItemId, button: PointerButton) -> bool {
+        !matches!(self.press_admission(item, button), PressAdmission::Rejected)
+    }
+    pub(super) fn raise_origin(&self, item: ItemId) -> Option<Origin> {
+        match self.press_admission(item, PointerButton::Left) {
+            PressAdmission::Raise(origin) => Some(origin),
+            PressAdmission::Rejected | PressAdmission::CropEditor => None,
         }
     }
     pub fn accepts_external_input(&self, kind: ExternalInputKind) -> Option<Origin> {
@@ -171,18 +208,24 @@ impl BoardState {
         double_click: bool,
         effects: &mut Vec<Effect>,
     ) {
-        // Previously the native adapter sent Raise before PointerDown. Keep
-        // that admission point before every hit/gesture early return, but make
-        // the reducer its sole owner. Command::Raise retains its own gates.
-        if button == PointerButton::Left {
+        // Match activation admission before hit-test/gesture early returns.
+        // X never activates or mutates; right only raises (menu opens on up).
+        if button == PointerButton::X {
+            return;
+        }
+        if self.press_activates(item, button) {
             self.command(Command::Raise(item), effects);
+        }
+        if button == PointerButton::Right {
+            return;
         }
         if let Gesture::Cropping { edit, drag } = &self.gesture {
             if edit.item != item || drag.is_some() {
                 return;
             }
             let frame = geometry::crop_frame(&edit.session, edit.crop);
-            if double_click
+            if button == PointerButton::Left
+                && double_click
                 && frame.is_some_and(|frame| {
                     geometry::hit_test(frame, point, edit.monitor.dpi) != geometry::Hit::Outside
                 })
@@ -386,6 +429,9 @@ impl BoardState {
         }
     }
     pub(super) fn start_crop(&mut self, item: ItemId, effects: &mut Vec<Effect>) {
+        if self.raise_origin(item).is_none() {
+            return;
+        }
         let Some(shown) = self.item(item) else { return };
         if let Some(session) = geometry::enter_crop(
             shown.image_size,
@@ -393,15 +439,16 @@ impl BoardState {
             shown.window,
             shown.monitor.work_area(),
         ) {
-            self.command(
-                Command::BeginCrop(CropEdit {
-                    item,
-                    session,
-                    crop: shown.view.crop,
-                    monitor: shown.monitor.clone(),
-                }),
-                effects,
-            );
+            let edit = CropEdit {
+                item,
+                session,
+                crop: shown.view.crop,
+                monitor: shown.monitor.clone(),
+            };
+            // Raise must be admitted while still Idle, before BeginCrop changes
+            // the gesture. A crop-editor activation then cannot reorder another item.
+            self.command(Command::Raise(item), effects);
+            self.command(Command::BeginCrop(edit), effects);
         }
     }
     pub(super) fn key(

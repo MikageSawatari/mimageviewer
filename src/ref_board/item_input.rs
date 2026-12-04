@@ -13,8 +13,11 @@ pub(crate) const MOUSE_MOVE: u32 = 0x0200;
 pub(crate) const LEFT_DOWN: u32 = 0x0201;
 pub(crate) const LEFT_UP: u32 = 0x0202;
 pub(crate) const LEFT_DOUBLE_CLICK: u32 = 0x0203;
+pub(crate) const RIGHT_DOWN: u32 = 0x0204;
 pub(crate) const RIGHT_UP: u32 = 0x0205;
+pub(crate) const RIGHT_DOUBLE_CLICK: u32 = 0x0206;
 pub(crate) const MIDDLE_DOWN: u32 = 0x0207;
+pub(crate) const MIDDLE_DOUBLE_CLICK: u32 = 0x0209;
 pub(crate) const MOUSE_WHEEL: u32 = 0x020a;
 
 #[derive(Clone, Copy, Debug)]
@@ -36,7 +39,15 @@ pub(crate) struct InputState {
 pub(crate) fn client_coordinates(message: u32) -> bool {
     matches!(
         message,
-        MOUSE_MOVE | LEFT_DOWN | LEFT_UP | LEFT_DOUBLE_CLICK | RIGHT_UP | MIDDLE_DOWN
+        MOUSE_MOVE
+            | LEFT_DOWN
+            | LEFT_UP
+            | LEFT_DOUBLE_CLICK
+            | RIGHT_DOWN
+            | RIGHT_UP
+            | RIGHT_DOUBLE_CLICK
+            | MIDDLE_DOWN
+            | MIDDLE_DOUBLE_CLICK
     )
 }
 
@@ -52,13 +63,16 @@ pub(crate) fn mouse_modifiers(wparam: usize) -> Modifiers {
 }
 
 /// WM_MOUSEACTIVATE carries the originating mouse message in HIWORD(lParam).
-/// Suppress only right/middle/X presses that could raise an HWND behind the
-/// reducer's back. Keep default activation for left, pen/touch and other input.
-pub(crate) fn mouse_press_skips_activation(lparam: isize) -> bool {
-    matches!(
-        ((lparam as usize >> 16) & 0xffff) as u32,
-        0x0204 | 0x0206 | MIDDLE_DOWN | 0x0209 | 0x020b | 0x020d
-    )
+/// Decode only; BoardState decides whether a recognized button may activate.
+/// None leaves pen/touch and other messages on their default native path.
+pub(crate) fn mouse_press_button(lparam: isize) -> Option<PointerButton> {
+    match ((lparam as usize >> 16) & 0xffff) as u32 {
+        LEFT_DOWN | LEFT_DOUBLE_CLICK => Some(PointerButton::Left),
+        RIGHT_DOWN | RIGHT_DOUBLE_CLICK => Some(PointerButton::Right),
+        MIDDLE_DOWN | MIDDLE_DOUBLE_CLICK => Some(PointerButton::Middle),
+        0x020b | 0x020d => Some(PointerButton::X),
+        _ => None,
+    }
 }
 
 impl InputState {
@@ -104,6 +118,17 @@ impl InputState {
                 button: PointerButton::Middle,
                 modifiers,
                 double_click: false,
+            }],
+            MIDDLE_DOUBLE_CLICK | RIGHT_DOWN | RIGHT_DOUBLE_CLICK => vec![Command::PointerDown {
+                item,
+                point,
+                button: if id == MIDDLE_DOUBLE_CLICK {
+                    PointerButton::Middle
+                } else {
+                    PointerButton::Right
+                },
+                modifiers,
+                double_click: id == MIDDLE_DOUBLE_CLICK || id == RIGHT_DOUBLE_CLICK,
             }],
             MOUSE_MOVE => vec![Command::PointerMove { point }],
             LEFT_UP => vec![Command::PointerUp],
@@ -174,33 +199,66 @@ mod tests {
     }
 
     #[test]
-    fn mouse_activate_skips_only_right_middle_and_x_presses() {
-        for (message, skips) in [
-            (LEFT_DOWN, false),
-            (LEFT_DOUBLE_CLICK, false),
-            (0x0204, true),
-            (0x0206, true), // right down/double
-            (MIDDLE_DOWN, true),
-            (0x0209, true), // middle down/double
-            (0x020b, true),
-            (0x020d, true), // X down/double
-            (LEFT_UP, false),
-            (RIGHT_UP, false),
-            (0x0208, false), // middle up
-            (0x020c, false), // X up
-            (MOUSE_MOVE, false),
-            (0x0246, false), // WM_POINTERDOWN: pen/touch keeps default activation
-            (0, false),
+    fn mouse_activate_decodes_buttons_and_leaves_pointer_and_other_messages_default() {
+        for (message, button) in [
+            (LEFT_DOWN, Some(PointerButton::Left)),
+            (LEFT_DOUBLE_CLICK, Some(PointerButton::Left)),
+            (RIGHT_DOWN, Some(PointerButton::Right)),
+            (RIGHT_DOUBLE_CLICK, Some(PointerButton::Right)),
+            (MIDDLE_DOWN, Some(PointerButton::Middle)),
+            (MIDDLE_DOUBLE_CLICK, Some(PointerButton::Middle)),
+            (0x020b, Some(PointerButton::X)),
+            (0x020d, Some(PointerButton::X)),
+            (LEFT_UP, None),
+            (RIGHT_UP, None),
+            (0x0208, None),
+            (0x020c, None),
+            (MOUSE_MOVE, None),
+            (0x0246, None),
+            (0, None),
         ] {
             for hit in [0, 1, 2, 0xffff] {
                 let lparam = ((message as isize) << 16) | hit;
                 assert_eq!(
-                    mouse_press_skips_activation(lparam),
-                    skips,
+                    mouse_press_button(lparam),
+                    button,
                     "message={message:x}, hit={hit:x}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn right_and_middle_presses_send_one_intent_and_only_right_up_opens_menu() {
+        let mut state = InputState::default();
+        let item = ItemId(7);
+        for (id, button, double_click) in [
+            (RIGHT_DOWN, PointerButton::Right, false),
+            (RIGHT_DOUBLE_CLICK, PointerButton::Right, true),
+            (MIDDLE_DOWN, PointerButton::Middle, false),
+            (MIDDLE_DOUBLE_CLICK, PointerButton::Middle, true),
+        ] {
+            let input = message(id, 0);
+            assert!(client_coordinates(id));
+            assert_eq!(
+                state.commands(item, input),
+                Some(vec![Command::PointerDown {
+                    item,
+                    point: input.point,
+                    button,
+                    modifiers: input.modifiers,
+                    double_click
+                }])
+            );
+        }
+        let input = message(RIGHT_UP, 0);
+        assert_eq!(
+            state.commands(item, input),
+            Some(vec![Command::ItemMenu {
+                item,
+                point: input.point
+            }])
+        );
     }
 
     #[test]

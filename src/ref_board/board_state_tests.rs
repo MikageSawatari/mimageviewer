@@ -68,12 +68,175 @@ fn left_press_raise_admission_precedes_outside_returns_but_keeps_existing_state_
             double_click: false,
         },
     );
-    assert!(
-        !middle
+    assert_eq!(
+        middle
             .effects
             .iter()
-            .any(|effect| matches!(effect, Effect::RaiseItem { .. }))
+            .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
+            .count(),
+        1
     );
+}
+
+#[test]
+fn press_activation_table_matches_raise_admission_with_crop_editor_exception() {
+    let mut normal = ready();
+    let other = ItemId(11);
+    normal.shown.push(ShownItem::from_row(&row(other)).unwrap());
+    let mut non_topmost = normal.clone();
+    non_topmost.topmost.insert(A, false);
+    let editor = cmd(normal.clone(), Command::StartCrop(ITEM)).state;
+    let disabled = normal
+        .clone()
+        .reduce_checked(Event::RenderingFailed(RenderFailure::Unavailable))
+        .state;
+    for (state, item, activates, raises) in [
+        (normal.clone(), ITEM, true, true),
+        (non_topmost, ITEM, true, true),
+        (normal.clone(), other, true, true),
+        (normal.clone(), ItemId(999), false, false),
+        (
+            cmd(editor.clone(), Command::BeginCropDrag).state,
+            ITEM,
+            true,
+            false,
+        ),
+        (editor.clone(), ITEM, true, false),
+        (editor, other, false, false),
+        (
+            cmd(normal.clone(), Command::SetMode(OperationMode::ViewOnly)).state,
+            ITEM,
+            false,
+            false,
+        ),
+        (
+            cmd(normal.clone(), Command::BeginMove(drag())).state,
+            ITEM,
+            false,
+            false,
+        ),
+        (
+            cmd(normal.clone(), Command::BeginResize(drag())).state,
+            ITEM,
+            false,
+            false,
+        ),
+        (
+            normal.clone().reduce_checked(Event::ChangesStopped).state,
+            ITEM,
+            false,
+            false,
+        ),
+        (
+            cmd(normal.clone(), Command::MenuKey).state,
+            ITEM,
+            false,
+            false,
+        ),
+        (
+            cmd(normal.clone(), Command::Shutdown).state,
+            ITEM,
+            false,
+            false,
+        ),
+        (disabled, ITEM, false, false),
+        (hidden(), ITEM, false, false),
+        (cmd(hidden(), Command::Show).state, ITEM, false, false),
+    ] {
+        for button in [
+            PointerButton::Left,
+            PointerButton::Right,
+            PointerButton::Middle,
+            PointerButton::X,
+        ] {
+            let allowed = activates && button != PointerButton::X;
+            assert_eq!(state.press_activates(item, button), allowed);
+            let effects = cmd(
+                state.clone(),
+                Command::PointerDown {
+                    item,
+                    button,
+                    point: Point { x: 500.0, y: 300.0 },
+                    modifiers: Modifiers::default(),
+                    double_click: false,
+                },
+            )
+            .effects;
+            assert_eq!(
+                effects
+                    .iter()
+                    .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
+                    .count(),
+                usize::from(raises && button != PointerButton::X)
+            );
+        }
+        assert_eq!(
+            cmd(state.clone(), Command::Raise(item))
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
+                .count(),
+            usize::from(raises)
+        );
+        let started = cmd(state, Command::StartCrop(item));
+        assert_eq!(
+            started
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::BeginCropPreview { .. }))
+                .count(),
+            usize::from(raises),
+            "crop entry must share Raise admission"
+        );
+    }
+}
+
+#[test]
+fn start_crop_raises_while_idle_before_preview_from_key_and_menu() {
+    for via_menu in [false, true] {
+        let state = ready();
+        let before = state.origin().unwrap();
+        let started = if via_menu {
+            let open = cmd(
+                state,
+                Command::ItemMenu {
+                    item: ITEM,
+                    point: Point { x: 350.0, y: 250.0 },
+                },
+            )
+            .state;
+            let deferred = cmd(open, Command::StartCrop(ITEM));
+            assert!(deferred.effects.is_empty());
+            deliver(
+                deferred.state,
+                Event::MenuClosed(MenuOwner::Item {
+                    item: ITEM,
+                    point: Point { x: 350.0, y: 250.0 },
+                }),
+            )
+        } else {
+            cmd(
+                state,
+                Command::Key {
+                    item: ITEM,
+                    key: ItemKey::C,
+                    modifiers: Modifiers::default(),
+                },
+            )
+        };
+        assert!(
+            matches!(started.effects.as_slice(), [Effect::RaiseItem { origin, item: ITEM },
+            Effect::BeginCropPreview { item: ITEM, .. }, Effect::SetWindow { item: ITEM, .. }] if *origin == before)
+        );
+        assert!(
+            matches!(started.state.gesture(), Gesture::Cropping { edit, .. } if edit.item == ITEM)
+        );
+        assert!(started.state.press_activates(ITEM, PointerButton::Left));
+        assert!(
+            cmd(started.state, Command::Raise(ITEM)).effects.is_empty(),
+            "Raise after entering crop would be too late"
+        );
+    }
 }
 
 #[test]

@@ -442,6 +442,9 @@ unsafe extern "system" fn item_proc(
                 WM_LBUTTONDOWN
                     | WM_LBUTTONDBLCLK
                     | WM_MBUTTONDOWN
+                    | WM_MBUTTONDBLCLK
+                    | WM_RBUTTONDOWN
+                    | WM_RBUTTONDBLCLK
                     | WM_MOUSEMOVE
                     | WM_LBUTTONUP
                     | WM_RBUTTONUP
@@ -499,10 +502,19 @@ unsafe extern "system" fn item_proc(
             }
         }
         match message {
-            WM_MOUSEACTIVATE if item_input::mouse_press_skips_activation(lparam.0) => {
-                // Keep right/middle/X activation from changing native z without
-                // a reducer Raise. All other input retains DefWindowProc below.
-                LRESULT(MA_NOACTIVATE as isize)
+            WM_MOUSEACTIVATE => {
+                if let Some(button) = item_input::mouse_press_button(lparam.0)
+                    && !data
+                        .and_then(|data| {
+                            data.driver
+                                .upgrade()
+                                .map(|driver| driver.press_activates(data.item, button))
+                        })
+                        .unwrap_or(false)
+                {
+                    return LRESULT(MA_NOACTIVATE as isize);
+                }
+                DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_DPICHANGED => {
                 if let Some(data) = data
