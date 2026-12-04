@@ -1422,9 +1422,11 @@ pub(crate) fn discover_aggregate_video_sidecars_while(
     keep_running().then_some(result)
 }
 
+#[cfg(test)]
+use super::book_materialization::materialize_local_folder_listing_with_order_and_duration;
+
 pub(crate) use super::book_materialization::{
     materialize_local_folder_listing, materialize_local_folder_listing_with_order,
-    materialize_local_folder_listing_with_order_and_duration,
     materialize_local_folder_listing_with_order_and_metadata,
 };
 
@@ -1978,6 +1980,7 @@ where
 
 #[derive(Debug, Default)]
 pub(crate) struct VideoImageDuplicateFilterResult {
+    #[cfg(test)]
     pub(crate) sidecars: Vec<(PathBuf, PathBuf)>,
     pub(crate) omitted: Vec<OmittedEntry>,
 }
@@ -2058,7 +2061,13 @@ pub(crate) fn filter_video_image_duplicates(
         }
         keep
     });
-    VideoImageDuplicateFilterResult { sidecars, omitted }
+    #[cfg(not(test))]
+    let _ = sidecars;
+    VideoImageDuplicateFilterResult {
+        #[cfg(test)]
+        sidecars,
+        omitted,
+    }
 }
 
 /// ZIP/PDF/対応アーカイブと同名の実フォルダがあれば、実フォルダを一覧の正本にする。

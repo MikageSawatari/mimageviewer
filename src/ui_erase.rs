@@ -2602,7 +2602,7 @@ impl App {
                 crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if self.erase_input_blocked() { ui.disable(); }
                 #[cfg(test)]
-                ctx.data_mut(|data| data.insert_temp(egui::Id::new("mask_detect_erase_panel_enabled"), ui.is_enabled()));
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("mask_detect_erase_panel_enabled"), ui.is_enabled()));
                 // 1. クリック吸収 sink を widget より先に登録 (= egui の hit test
                 //    "同じ rect の Response は後勝ち" ルールで widget の click を
                 //    優先しつつ、widget 外の隙間/Frame 外周は sink が拾う)。
@@ -2673,7 +2673,7 @@ impl App {
                                         egui::Sense::click_and_drag(),
                                     );
                                     #[cfg(test)]
-                                    ctx.data_mut(|data| data.insert_temp(egui::Id::new("mask_detect_erase_eye_rect"), eye_rect));
+                                    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("mask_detect_erase_eye_rect"), eye_rect));
                                     let eye_bg = if eye_resp.is_pointer_button_down_on() {
                                         egui::Color32::from_rgb(60, 120, 200)
                                     } else if eye_resp.hovered() {

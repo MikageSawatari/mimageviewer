@@ -617,7 +617,7 @@ fn main_drop_hit_test_requires_exact_presented_geometry_and_current_size_dpi() {
 fn main_drop_geometry_ring_preserves_shown_pass_across_skipped_and_discarded_passes() {
     let shared = Rc::new(RefCell::new(MainDropShared::default()));
     let ctx = egui::Context::default();
-    let shown_key = egui::Id::new(("egui_wgpu::last_presented_pass", egui::ViewportId::ROOT));
+    let shown_key = egui::Id::unique(("egui_wgpu::last_presented_pass", egui::ViewportId::ROOT));
     let first = ctx.run_ui(Default::default(), |ui| {
         publish_geometry(&shared, ui.ctx(), geometry("shown", 1.0))
     });

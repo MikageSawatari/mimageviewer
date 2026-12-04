@@ -416,7 +416,7 @@ fn draw_dialog(
     let screen = ctx.content_rect();
     let margin = 16.0;
     egui::Window::new("AI タグ付けの追加モデル")
-        .id(egui::Id::new("tagger_model_dialog"))
+        .id(egui::Id::unique("tagger_model_dialog"))
         .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)
@@ -500,7 +500,7 @@ pub(super) fn draw_preferences(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn preparing() -> crate::app::AppTestEnvForTest {
         let mut app = crate::app::setup_app_for_test();

@@ -1461,6 +1461,7 @@ pub(crate) fn build_launch_request_for_preview(
         .ok_or_else(|| "外部ツールの起動要求を組み立てられませんでした".to_string())
 }
 
+#[cfg(test)]
 pub(crate) fn build_launch_request(
     tool: &ExternalTool,
     target: &LaunchTarget,
@@ -1728,6 +1729,7 @@ fn build_request_for_files_with_list(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn build_launch_operation(
     tool: &ExternalTool,
     targets: &[LaunchTarget],

@@ -123,6 +123,13 @@ pub(crate) struct RestoreReceipt {
 }
 
 impl RestoreReceipt {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     pub(crate) fn capture(
         open_id: u64,
         context_id: ViewerContextId,
@@ -275,17 +282,54 @@ pub(crate) enum PreparedLayoutRecipe<C> {
         retained_state: SpreadShiftState,
         maintenance_epoch: u64,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 composition classification consumer is not integrated; retain the tested recipe input contract"
+        )
+    )]
     Composed(C),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 composition classification consumer is not integrated; retain unreadable recipe input"
+        )
+    )]
     Unreadable(String),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 composition classification consumer is not integrated; retain extracted-result recipe input"
+        )
+    )]
     ExtractedResult,
 }
 pub(crate) enum BookLayoutSource<C> {
     Automatic {
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+            )
+        )]
         rules: ResolvedAutomaticRules,
         shift: ResolveShiftReply,
     },
     Composed(C),
-    Unreadable(String),
+    Unreadable(
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "Section 1.364 G3 consumer is not integrated; preserve unreadable layout propagation"
+            )
+        )]
+        String,
+    ),
     ExtractedResult,
 }
 
@@ -381,6 +425,13 @@ fn resolve_state(
 
 impl ResolveShiftReply {
     /// The consuming continuation takes the reply once; unrelated/superseded contexts fail.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     pub(crate) fn matches_adoption(
         &self,
         receipt: &RestoreReceipt,
@@ -395,6 +446,13 @@ impl ResolveShiftReply {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+    )
+)]
 pub(crate) struct EffectiveLayoutSnapshot<T> {
     pub(crate) scope: BookScopeKey,
     pub(crate) context_id: ViewerContextId,
@@ -407,9 +465,23 @@ pub(crate) struct EffectiveLayoutSnapshot<T> {
     pub(crate) layout_token: T,
 }
 /// Borrowed accepted owner state, captured in one short Preparing admission boundary.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+    )
+)]
 pub(crate) struct AutomaticContextToken<'a, T> {
     pub(crate) effective: &'a EffectiveLayoutSnapshot<T>,
 }
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+    )
+)]
 pub(crate) fn capture_effective_automatic_layout<T: Clone>(
     context_token: AutomaticContextToken<'_, T>,
 ) -> EffectiveLayoutSnapshot<T> {
@@ -424,6 +496,13 @@ pub(crate) struct PairingContextToken<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PairingAction {
     Nudge,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     ClearShift,
     SetMemoryPolicy,
 }
@@ -503,6 +582,13 @@ enum RestoreReadAdoption {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct CompletedRestoreReads {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Section 1.364 G3 is not integrated; retain the production layout/adoption contract and its correctness checks"
+        )
+    )]
     pub(crate) receipt: RestoreReceipt,
     pub(crate) shift: CompletedShiftRead,
     pub(crate) resume: Option<ReadingPosition>,
@@ -1062,7 +1148,7 @@ mod tests {
                 request.clone()
             )
             .unwrap(),
-            BookLayoutSource::Unreadable(_)
+            BookLayoutSource::Unreadable(error) if error == "broken"
         ));
         assert!(matches!(
             resolve_book_layout_source::<()>(PreparedLayoutRecipe::ExtractedResult, request)

@@ -201,7 +201,7 @@ fn browser870_final_cover_remote_explicit_ltr_cover_respects_directory_default_a
                     final_cover_spread_enabled: global,
                     ..Default::default()
                 });
-                let mut db = crate::spread_db::SpreadDb::open_at(Path::new(":memory:")).unwrap();
+                let db = crate::spread_db::SpreadDb::open_at(Path::new(":memory:")).unwrap();
                 db.set_final_cover_spread_preference(&folder, None, preference)
                     .unwrap();
                 *engine.spread_db.state.lock().unwrap() = Ok(Some(db));

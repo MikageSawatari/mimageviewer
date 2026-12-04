@@ -139,6 +139,13 @@ impl App {
 
     /// Non-drawing entry for lifecycle regression and the later logic-only connection.
     /// Live display/adoption polls are deliberately absent.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the nondrawing root lifecycle service entry; production uses phase-specific checkpoints and regressions exercise this combined path"
+        )
+    )]
     pub(crate) fn service_root_lifecycle(&mut self, ctx: &egui::Context) {
         let snapshot = self.accept_root_lifecycle_before_frame(ctx);
         self.service_root_lifecycle_tray_checkpoint(ctx, snapshot);
@@ -153,7 +160,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     fn run_headless(
         ctx: &egui::Context,

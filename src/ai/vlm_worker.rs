@@ -501,11 +501,12 @@ fn select_gpu(inventory: &Value) -> Result<GpuDecision, VlmError> {
     })
 }
 
+#[cfg(test)]
 fn detect_gpu_at(executable: &Path, timeout: Duration) -> Result<GpuDecision, VlmError> {
     select_gpu(&super::worker_gpu::probe_inventory(executable, timeout)?)
 }
 #[cfg(test)]
-use super::worker_gpu::{system_vulkan_loader_available, system_vulkan_loader_path};
+use super::worker_gpu::system_vulkan_loader_path;
 
 #[cfg(test)]
 pub(super) fn fake_worker_for_test() -> &'static Path {

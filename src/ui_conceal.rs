@@ -2433,7 +2433,7 @@ impl App {
                 crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if self.conceal_input_blocked() { ui.disable(); }
                 #[cfg(test)]
-                ctx.data_mut(|data| data.insert_temp(egui::Id::new("mask_detect_conceal_panel_enabled"), ui.is_enabled()));
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("mask_detect_conceal_panel_enabled"), ui.is_enabled()));
                 // 1. sink を widget より前に登録 (egui の hit test 後勝ちルール対策)
                 ui.interact(
                     sink_rect,

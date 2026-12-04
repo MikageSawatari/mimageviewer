@@ -213,10 +213,6 @@ impl LogFile {
         self.bytes_written.saturating_add(incoming as u64) > self.retention.max_bytes
     }
     #[cfg(test)]
-    pub(crate) fn test_limit(&mut self, bytes: u64) {
-        self.retention.max_bytes = bytes;
-    }
-    #[cfg(test)]
     pub(crate) fn set_test_retention(&mut self, bytes: u64, generations: usize) {
         self.retention.max_bytes = bytes;
         self.retention.rotated_generations = generations;

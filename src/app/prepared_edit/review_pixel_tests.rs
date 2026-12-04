@@ -746,7 +746,7 @@ fn ordinary_sync_and_worker_annotation_producers_preserve_actual_texture_options
             let mut app = app(&ctx);
             patterned_source(&mut app, &ctx);
             let options = set_sampler(&mut app, nearest);
-            app.ensure_final_composite_texture(&ctx, 1).unwrap();
+            let _texture_179 = app.ensure_final_composite_texture(&ctx, 1).unwrap();
             annotation(&mut app, bubble());
             app.text_mode = synchronous;
             app.settings.text_preview_scale = 1;

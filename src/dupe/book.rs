@@ -267,6 +267,7 @@ impl PreparedBookSide {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn book(&self) -> u32 {
         self.book
     }
@@ -275,10 +276,12 @@ impl PreparedBookSide {
         &self.pages
     }
 
+    #[cfg(test)]
     pub(crate) fn distinctive_slots(&self) -> &[usize] {
         &self.distinctive_slots
     }
 
+    #[cfg(test)]
     pub(crate) fn stats(&self) -> &BookStats {
         &self.stats
     }

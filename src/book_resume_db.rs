@@ -116,12 +116,26 @@ pub(crate) struct ResumeWatermarks {
 /// An external transaction may only certify a read which began after completion
 /// and saw no admission/completion change through the end of that transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Production uses read_after/position_snapshot; preserve the transaction watermark proof API while its correctness integration is decided separately"
+    )
+)]
 pub(crate) struct ResumeReadProof {
     pub cutoff: u64,
     pub completed_through: u64,
 }
 
 impl ResumeReadProof {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Production uses read_after/position_snapshot; preserve the transaction watermark proof API while its correctness integration is decided separately"
+        )
+    )]
     pub(crate) fn for_transaction(
         cutoff: u64,
         before: ResumeWatermarks,
@@ -172,13 +186,34 @@ struct WriterState {
 /// Cloneable, I/O-free observations for row-preparation workers. Capture before
 /// BEGIN/first SELECT and after the read transaction ends, then validate proof.
 #[derive(Clone)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Production uses read_after/position_snapshot; preserve the transaction watermark proof API while its correctness integration is decided separately"
+    )
+)]
 pub(crate) struct ResumeWatermarkReader(Arc<Mutex<WriterState>>);
 
 impl ResumeWatermarkReader {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Production uses read_after/position_snapshot; preserve the transaction watermark proof API while its correctness integration is decided separately"
+        )
+    )]
     pub(crate) fn watermarks(&self) -> ResumeWatermarks {
         self.0.lock().unwrap().watermarks
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Production uses read_after/position_snapshot; preserve the transaction watermark proof API while its correctness integration is decided separately"
+        )
+    )]
     fn observation(&self) -> Option<(ResumeWatermarks, Result<(), String>)> {
         let state = self.0.lock().unwrap();
         Some((state.watermarks, state.snapshot.as_ref()?.status.clone()))
@@ -306,6 +341,13 @@ impl BookResumeDb {
     /// could not be certified; enqueue ReadPositionAfter instead. This method
     /// owns BEGIN/end so the before/after observations bracket the actual read.
     /// Call only on a worker: opening/reading the DB is never UI work.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Production uses read_after/position_snapshot; preserve the transaction watermark proof API while its correctness integration is decided separately"
+        )
+    )]
     pub(crate) fn read_position_proven(
         &self,
         resume_key: &str,
@@ -468,6 +510,7 @@ impl BookResumeDb {
         tx.commit()
     }
 
+    #[cfg(test)]
     fn set_meter(
         &self,
         path: &Path,
@@ -835,6 +878,13 @@ impl BookResumeWriter {
         self.state.lock().unwrap().watermarks
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Production uses read_after/position_snapshot; preserve the transaction watermark proof API while its correctness integration is decided separately"
+        )
+    )]
     pub(crate) fn watermark_reader(&self) -> ResumeWatermarkReader {
         ResumeWatermarkReader(Arc::clone(&self.state))
     }

@@ -41,7 +41,7 @@ impl App {
             .unwrap_or_default();
         #[cfg(not(windows))]
         let activity = crate::transcript_display::TranscriptActivity::None;
-        let visit_id = egui::Id::new((
+        let visit_id = egui::Id::unique((
             "transcript_display_visit",
             self.virtual_list_context_id(),
             ctx.viewport_id(),

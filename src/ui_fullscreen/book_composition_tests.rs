@@ -5,15 +5,6 @@ use crate::book_composition::ReadingDirection as CompositionDirection;
 use crate::book_composition::*;
 use crate::settings::{PageAloneSettings, ReadingDirection, SingletonSpreadEndpointSettings};
 
-fn resolved(book: &BookComposition, count: u32) -> ResolvedComposition {
-    resolve_composition(
-        book,
-        &PageDomain::Document,
-        &fixtures::document_manifest(count),
-    )
-    .unwrap()
-}
-
 pub(super) fn composed_app(book: &BookComposition) -> crate::app::AppTestEnvForTest {
     let scope = crate::book_scope::BookScopeKey::document("c:/g3-display.pdf").unwrap();
     let count = 4;
@@ -2441,7 +2432,7 @@ fn temporary_viewing_ignore_does_not_bypass_selected_output_visibility() {
     app.install_book_composition_runtime(service);
     app.book_composition = crate::app::book_composition_runtime::ViewerBookComposition::Ignored {
         scope,
-        source: crate::app::book_composition_runtime::BookCompositionSource::Unavailable,
+        _source: crate::app::book_composition_runtime::BookCompositionSource::Unavailable,
         generation: app.items_generation,
     };
     assert!(app.presentation_candidate(1).is_none());

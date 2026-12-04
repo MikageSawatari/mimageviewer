@@ -10,12 +10,14 @@ pub(super) fn same_location(left: &Path, right: &Path) -> Result<bool, String> {
     equal_component(resolved(left)?.as_os_str(), resolved(right)?.as_os_str())
 }
 
+#[cfg(any(test, feature = "test-script"))]
 pub(super) fn overlapping_locations(left: &Path, right: &Path) -> Result<bool, String> {
     let left = resolved(left)?;
     let right = resolved(right)?;
     Ok(is_prefix(&left, &right)? || is_prefix(&right, &left)?)
 }
 
+#[cfg(any(test, feature = "test-script"))]
 fn is_prefix(parent: &Path, child: &Path) -> Result<bool, String> {
     let mut child = child.components();
     for parent in parent.components() {

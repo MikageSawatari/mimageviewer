@@ -34,7 +34,6 @@ pub(crate) enum CaptureDestination {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FetchedImage {
-    pub index: usize,
     pub width: u32,
     pub height: u32,
     pub thumbnail: egui::ColorImage,
@@ -50,7 +49,6 @@ impl FetchedImage {
     /// Display-only fixture: it owns no session/file and cannot be saved.
     pub(crate) fn snapshot_preview() -> Self {
         Self {
-            index: 0,
             width: 1200,
             height: 900,
             thumbnail: egui::ColorImage::filled([160, 120], egui::Color32::from_rgb(92, 142, 168)),
@@ -684,7 +682,6 @@ fn fetch_image(
             .thumbnail(192, 192)
             .to_rgba8();
         Ok(FetchedImage {
-            index,
             width,
             height,
             thumbnail: egui::ColorImage::from_rgba_unmultiplied(

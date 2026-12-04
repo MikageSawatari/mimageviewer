@@ -580,6 +580,7 @@ impl StackView {
             .unwrap_or(usize::MAX)
     }
 
+    #[cfg(test)]
     pub(crate) fn group_key_at_aggregated_index(&self, index: usize) -> Option<&str> {
         let group = self
             .aggregated_group_by_index
@@ -589,11 +590,13 @@ impl StackView {
         self.groups.get(group).map(|group| group.key.as_str())
     }
 
+    #[cfg(test)]
     pub(crate) fn group_key_at_flat_index(&self, index: usize) -> Option<&str> {
         let group = self.group_of_flat_index(index)?;
         self.groups.get(group).map(|group| group.key.as_str())
     }
 
+    #[cfg(test)]
     pub(crate) fn aggregated_index_for_group_key(&self, key: &str) -> Option<usize> {
         let group = self.group_index_by_key(key)?;
         Some(self.aggregated_index_of_group(group))

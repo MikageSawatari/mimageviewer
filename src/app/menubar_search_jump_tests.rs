@@ -5,7 +5,7 @@ use super::tests::phase_c_support::AppTestEnv;
 use super::*;
 use crate::keymap::{MenuCommandId, TopMenuId};
 use crate::ui_main::LocationJumpTarget;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use std::cell::RefCell;
 use std::rc::Rc;
 

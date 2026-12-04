@@ -3019,6 +3019,7 @@ fn read_prefix_by_name<R: Read + Seek>(
 /// Dimension-sampling input for auto covers. Inspect only this outer ZIP's
 /// central directory and read bounded prefixes through the same open handle.
 /// Compatibility projection. Saving callers use the typed sampler below.
+#[cfg(test)]
 pub(crate) fn read_cover_auto_page_prefixes(
     zip_path: &Path,
     leaf_entry: &str,

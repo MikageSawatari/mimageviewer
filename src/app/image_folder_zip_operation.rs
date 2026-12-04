@@ -2230,8 +2230,6 @@ mod tests {
         let (tx, events) = mpsc::channel();
         let (commands, _requests) = mpsc::channel();
         tx.send(job::Event::Finished {
-            source,
-            destination: target.clone(),
             result: Ok(job::Success {
                 favorites: vec![favorite.clone()],
                 favorite_params: vec![(favorite.id, params.clone())],

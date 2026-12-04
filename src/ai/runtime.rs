@@ -19,7 +19,7 @@
 //! `%APPDATA%/mimageviewer/tensorrt/` にダウンロードする必要がある
 //! (`tensorrt_pack` モジュール参照)。pack 不在/破損時は DirectML に自動フォールバック。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};

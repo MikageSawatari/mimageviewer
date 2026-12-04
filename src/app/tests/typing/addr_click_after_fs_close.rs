@@ -78,7 +78,6 @@ fn raw_input(
 
 #[derive(Debug)]
 struct RootSample {
-    pass: u64,
     repaint: Duration,
     input_events: Vec<egui::Event>,
     prev_frame_causes: Vec<egui::RepaintCause>,
@@ -87,7 +86,6 @@ struct RootSample {
     focused: Option<egui::Id>,
     fields: Vec<probe::Field>,
     widget: Option<egui::WidgetRect>,
-    gates: Vec<probe::ChromeGate>,
 }
 
 #[derive(Debug)]
@@ -292,7 +290,6 @@ impl Frames {
                 .copied()
         });
         self.samples.push(RootSample {
-            pass: before,
             repaint,
             input_events,
             // This is the same witness printed by App's tail_repaint event.
@@ -305,7 +302,6 @@ impl Frames {
                 .filter(|field| field.id == address_id())
                 .collect(),
             widget,
-            gates: probe::gates(),
         });
         assert_eq!(
             self.ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),

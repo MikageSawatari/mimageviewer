@@ -10,10 +10,12 @@ use std::sync::atomic::Ordering;
 
 use eframe::egui;
 
+#[cfg(test)]
+use crate::app::GridScrollIntent;
 use crate::app::{
     App, FacetField, GridClickPairingState, GridClickSelectionAnchor, GridCursorMove,
-    GridScrollIntent, LazyColumnState, QuickFolderSlotId, QuickFolderSwitchTarget,
-    apply_grid_cursor_move, grid_selection_anchor,
+    LazyColumnState, QuickFolderSlotId, QuickFolderSwitchTarget, apply_grid_cursor_move,
+    grid_selection_anchor,
 };
 use crate::grid_item::{GridItem, ThumbnailState};
 use crate::keymap::{KeyAction, Keymap, MenuCommandId, TopMenuId, resolve_menu_layout};
@@ -483,7 +485,7 @@ fn draw_book_manager_contents(ui: &mut egui::Ui, view: BookManagerView<'_>) -> B
                 let row_id = ui.scope_id().with(("book_manager_row", &row.name));
                 // Explicit child identity also stabilizes auto-ID buttons when
                 // a book moves to a different virtual slot (egui 0.37).
-                ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
                     let _allocation = ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), row_height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -854,6 +856,7 @@ pub(crate) enum AddressBarNav {
     AddressInput(LocationJumpTarget),
     /// Physical target submitted through the address field Enter action.
     AddressEnterPhysical(PathBuf),
+    #[cfg(test)]
     Favorite(PathBuf),
     /// Favorite selected by the worker-enabled input producers.
     WorkerFavorite(PathBuf),
@@ -864,11 +867,6 @@ pub(crate) enum AddressBarNav {
     /// A grid folder activation carries its admission effects until visible adoption.
     GridFolder(crate::app::GridVirtualOpenIntent),
     GridVirtual(crate::app::GridVirtualOpenIntent),
-    RatingSource {
-        path: PathBuf,
-        owner: crate::app::RatingPhysicalLoadOwner,
-        restore_intent: crate::app::StartupListIntent,
-    },
     CollectionSource {
         path: PathBuf,
         owner: crate::app::top_level_grid_view::CollectionGridPhysicalLoadOwner,
@@ -881,7 +879,6 @@ pub(crate) enum AddressBarNav {
     RatingViewBack,
     /// Return through the accepted Search owner, without a filesystem destination or IPC.
     EverythingResults,
-    BooksRoot,
     HistoryBack,
     HistoryForward,
     /// Explicit collection open; only the winning navigation candidate records history.
@@ -1619,6 +1616,7 @@ fn grid_touch_scroll_state_for_viewport(
         })
 }
 
+#[cfg(test)]
 pub(crate) fn grid_touch_scroll_remainder(
     ctx: &egui::Context,
     context: crate::app::ViewerContextId,
@@ -1854,7 +1852,6 @@ pub(crate) struct GridScrollRenderWitness {
     pub(crate) content_top: f32,
     pub(crate) inner_rect: egui::Rect,
     pub(crate) state: egui::scroll_area::State,
-    pub(crate) id: egui::Id,
     pub(crate) pinch_owns_scroll: bool,
     pub(crate) touch_owns_native_y: bool,
     pub(crate) surface_rect: egui::Rect,
@@ -2395,42 +2392,6 @@ fn facet_choice_body_height(ui: &egui::Ui, choice_count: usize) -> f32 {
     row_h * rows + gaps + spacing.item_spacing.y * 2.0 + 4.0
 }
 
-fn show_scrollable_facet_choices<R>(
-    ui: &mut egui::Ui,
-    width: f32,
-    choice_count: usize,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    if choice_count <= FACET_CHOICE_MENU_VISIBLE_ROWS {
-        return ui
-            .scope(|ui| {
-                ui.set_width(width);
-                add_contents(ui)
-            })
-            .inner;
-    }
-
-    let body_height = facet_choice_body_height(ui, choice_count);
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, body_height),
-        egui::Layout::top_down(egui::Align::LEFT),
-        |ui| {
-            ui.set_min_height(body_height);
-            ui.set_width(width);
-            egui::ScrollArea::vertical()
-                .scroll_source(egui::scroll_area::ScrollSource {
-                    drag: egui::scroll_area::DragScroll::Always,
-                    ..Default::default()
-                })
-                .max_height(body_height)
-                .auto_shrink([false, false])
-                .show(ui, add_contents)
-                .inner
-        },
-    )
-    .inner
-}
-
 fn show_virtualized_facet_choice_rows(
     ui: &mut egui::Ui,
     width: f32,
@@ -2920,7 +2881,7 @@ fn draw_tag_view_choice_grid(
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(
-                egui::Id::new(("tag_view_choice_cells", section)),
+                egui::Id::unique(("tag_view_choice_cells", section)),
                 measured_cells,
             )
         });
@@ -3045,7 +3006,7 @@ mod auto_tag_menu_tests {
                     // first pass, before any later frame can mask a layout defect.
                     if capture_first_cells.borrow().is_none() {
                         *capture_first_cells.borrow_mut() = Some(ui.ctx().data(|data| {
-                            data.get_temp::<Vec<egui::Rect>>(egui::Id::new((
+                            data.get_temp::<Vec<egui::Rect>>(egui::Id::unique((
                                 "tag_view_choice_cells",
                                 "数が多いタグ",
                             )))
@@ -3271,7 +3232,7 @@ mod auto_tag_menu_tests {
                 .build_ui_state(
                     |root_ui, measured| {
                         let ctx = root_ui.ctx().clone();
-                        egui::Area::new(egui::Id::new("menu_height_budget"))
+                        egui::Area::new(egui::Id::unique("menu_height_budget"))
                             .fixed_pos(egui::pos2(20.0, 20.0))
                             .movable(false)
                             .show(&ctx, |ui| {
@@ -6927,6 +6888,7 @@ fn adjusted_book_reorder_group_insert_index(
     insert_index.saturating_sub(removed_before)
 }
 
+#[cfg(test)]
 fn book_reorder_group_move_changes_order(
     state: &crate::app::BookReorderState,
     insert_index: usize,
@@ -6949,6 +6911,7 @@ fn book_reorder_keys_move_changes_order(
             != first
 }
 
+#[cfg(test)]
 fn move_selected_book_reorder_group(
     state: &mut crate::app::BookReorderState,
     insert_index: usize,
@@ -18840,8 +18803,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     .to_string()
                             } else {
                                 match parent_nav_target.as_ref() {
+                                    #[cfg(test)]
+                                    Some(AddressBarNav::Favorite(_)) => {
+                                        "親フォルダへ [BS]".to_string()
+                                    }
                                     Some(AddressBarNav::Direct(p, _))
-                                    | Some(AddressBarNav::RatingSource { path: p, .. })
                                     | Some(AddressBarNav::CollectionSource { path: p, .. }) => {
                                         format!("親フォルダへ [BS]\n{}", p.to_string_lossy())
                                     }
@@ -18875,7 +18841,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             "レーティング一覧へ戻る [BS]".to_string()
                                         }
                                     }
-                                    Some(AddressBarNav::BooksRoot) => "本棚フォルダへ".to_string(),
                                     Some(AddressBarNav::Collection(_)) => {
                                         "コレクションへ戻る [BS]".to_string()
                                     }
@@ -18891,7 +18856,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         | AddressBarNav::DriveJump(_)
                                         | AddressBarNav::AddressInput(_)
                                         | AddressBarNav::AddressEnterPhysical(_)
-                                        | AddressBarNav::Favorite(_)
                                         | AddressBarNav::WorkerFavorite(_)
                                         | AddressBarNav::RecentFolder(_)
                                         | AddressBarNav::SavedGroupReady(_),
@@ -21123,12 +21087,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         } else {
             false
         }
-    }
-
-    /// 現在表示中の場所に対する空白右クリックメニューを開く。
-    fn open_current_folder_context_menu(&mut self, ctx: &egui::Context) {
-        let pos = ctx.input(|i| i.pointer.interact_pos().unwrap_or_default());
-        self.open_current_folder_context_menu_at(ctx, pos);
     }
 
     fn open_current_folder_context_menu_at(&mut self, ctx: &egui::Context, pos: egui::Pos2) {
@@ -24701,7 +24659,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             viewport_y, content_top,
                             inner_rect: scroll_output.inner_rect,
                             state: scroll_output.state,
-                            id: scroll_output.id,
                             pinch_owns_scroll,
                             touch_owns_native_y,
                             surface_rect: grid_surface_rect,
@@ -25181,16 +25138,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             "selection-info bar must reserve height before the grid viewport: before={available_before:?}, after={available_after:?}, panel={:?}",
             panel.response.rect
         );
-    }
-
-    fn selection_info_bar_contains_pointer(&self, ctx: &egui::Context) -> bool {
-        let pos = ctx.input(|input| {
-            input
-                .pointer
-                .interact_pos()
-                .or_else(|| input.pointer.latest_pos())
-        });
-        selection_info_bar_contains_pos(self.selection_info_bar_rect, pos)
     }
 
     /// 選択情報ツールチップを描かない条件。
@@ -28140,7 +28087,6 @@ mod rating_filter_op_tests {
 
 #[cfg(test)]
 mod book_append_target_tests {
-    use super::*;
 
     fn install_receipt(app: &mut crate::app::AppTestEnvForTest) {
         let root = app.tmp.path().join("target-select-books");
@@ -38271,7 +38217,7 @@ mod toolbar_wrap_tests {
                                                 ui.selectable_label(false, format!("Row {row}"));
                                         }
                                         // A different Area opened from the contents reads the original default.
-                                        egui::Area::new(egui::Id::new("unrelated-area"))
+                                        egui::Area::new(egui::Id::unique("unrelated-area"))
                                             .order(egui::Order::Tooltip)
                                             .sizing_pass(true)
                                             .show(ctx, |other| {
@@ -41331,7 +41277,7 @@ mod grid_edge_button_placement_tests {
 
 #[cfg(test)]
 mod agent_integration_menu_tests {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
 
     #[test]

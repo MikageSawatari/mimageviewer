@@ -94,6 +94,7 @@ impl RemoteRawFlightPolicy {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn s2b() -> Self {
         Self {
             submit_priority: RawPriority::High,
@@ -578,12 +579,6 @@ impl RemoteRawFlights {
         )
     }
 
-    pub(super) fn clear_cache(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.cache.clear();
-        state.cached_bytes = 0;
-    }
-
     /// Terminal service stop. The current server's workers and AI threads may
     /// still hold this Arc; a new service starts with a new flight owner.
     pub(super) fn stop(&self) {
@@ -718,6 +713,7 @@ impl RemoteRawFlights {
 
     /// The same flight owner accepts a later, lower-priority S2c prefetch
     /// without creating another cache or outstanding-work accounting domain.
+    #[cfg(test)]
     pub(super) fn develop_with_priority<F>(
         self: &Arc<Self>,
         identity: RemoteRawIdentity,

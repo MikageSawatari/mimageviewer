@@ -97,6 +97,7 @@ pub(crate) enum RatingNeighborDecision {
 
 /// Resolves neighbors without an available full canonical/Details order.
 /// New entrants use the removed anchor's old ordinal, clamped to the new end.
+#[cfg(test)]
 pub(crate) fn reconcile_rating_neighbor(
     old_order: &[String],
     anchor: Option<&str>,

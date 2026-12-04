@@ -1971,10 +1971,6 @@ mod tests {
         };
         // AccessKit clips partly visible labels. Use the real allocation rectangles,
         // including the portion above the viewport, for the path anchor assertion.
-        let viewport = h
-            .ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("folder_pane_test_viewport")))
-            .unwrap();
         let anchor = app
             .borrow()
             .folder_pane

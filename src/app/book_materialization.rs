@@ -303,18 +303,6 @@ pub(crate) fn project_document_composition(
     )
 }
 
-/// Only a preparation worker may wait here. The UI receives one completed result.
-pub(crate) fn read_composition_worker(
-    service: &crate::book_composition::BookCompositionService,
-    scope: crate::book_scope::BookScopeKey,
-    domain: crate::book_composition::PageDomain,
-) -> Result<crate::book_composition::CompositionPrepareReply, String> {
-    service
-        .prepare(scope, domain)
-        .recv()
-        .map_err(|error| error.to_string())
-}
-
 /// `None` preserves the legacy child-first order (Remote normal list and rating history).
 /// Other surfaces retain their existing configured category placement.
 pub(crate) fn materialize_archive_level(

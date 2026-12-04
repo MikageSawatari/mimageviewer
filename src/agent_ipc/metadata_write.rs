@@ -55,7 +55,7 @@ fn bad_request(message: &str) -> AgentError {
     super::error(ErrorCode::BadRequest, message)
 }
 
-pub(crate) fn prepare(
+pub(super) fn prepare(
     command: Command,
     ctx: &super::ReadContext,
     client_name: String,

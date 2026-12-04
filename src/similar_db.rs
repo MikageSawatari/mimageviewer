@@ -955,6 +955,7 @@ impl BookReadSnapshot<'_> {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn load_item(
         &self,
         item_key: &str,
@@ -982,6 +983,7 @@ impl BookReadSnapshot<'_> {
         count_book_pages_connection(self.conn, container_key, hash_version, Some(self.cancel))
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_pages_by_item_id(
         &self,
         item_ids: &[u64],
@@ -1055,6 +1057,7 @@ where
         Ok(pages)
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_pages_by_item_id(
         &mut self,
         item_ids: &[u64],
@@ -1080,6 +1083,7 @@ where
         Ok(rows)
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_book_hits_raw(
         &mut self,
         item_ids: &[u64],
@@ -1349,6 +1353,13 @@ impl SimilarDb {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the clear side of the similarity scanned-once marker lifecycle; production invalidation integration is reviewed separately"
+        )
+    )]
     pub(crate) fn clear_scanned_once(&self) -> rusqlite::Result<()> {
         self.conn
             .lock()
@@ -2750,6 +2761,7 @@ impl SimilarDb {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn finalize_full_reconcile_if(
         &self,
         seen_items: &HashSet<String>,
@@ -3823,6 +3835,7 @@ fn prune_except_seen_transaction(
     Ok(removed)
 }
 
+#[cfg(test)]
 fn prune_scopes_transaction(
     transaction: &Transaction<'_>,
     directory_contents: &[String],
@@ -3880,6 +3893,7 @@ fn prune_scopes_transaction(
     Ok(removed)
 }
 
+#[cfg(test)]
 fn refresh_index_summary_count_transaction(
     transaction: &Transaction<'_>,
     hash_version: i64,

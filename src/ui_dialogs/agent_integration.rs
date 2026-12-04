@@ -859,7 +859,7 @@ fn draw_window(
     let mut close = false;
     let screen = ctx.content_rect();
     egui::Window::new("AI 連携")
-        .id(egui::Id::new("agent_integration_dialog"))
+        .id(egui::Id::unique("agent_integration_dialog"))
         .drag_area(egui::WindowDrag::Anywhere)
         .default_pos(screen.min + egui::vec2(60.0, 40.0))
         .default_width(860.0)
@@ -918,7 +918,7 @@ fn draw_registration_dialog(
     let backdrop_layer = backdrop.area.layer();
     let confirmation_layer = egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new("agent_registration_confirmation"),
+        egui::Id::unique("agent_registration_confirmation"),
     );
     // Unlike successive move_to_top calls, a sublayer guarantees adjacency
     // even when the Window already existed before this modal was opened.
@@ -938,7 +938,7 @@ fn draw_registration_dialog(
     let mut measured_scroll = None;
     let screen = ctx.content_rect();
     egui::Window::new("AI アプリへの登録の確認")
-        .id(egui::Id::new("agent_registration_confirmation"))
+        .id(egui::Id::unique("agent_registration_confirmation"))
         .order(egui::Order::Foreground)
         .default_pos(screen.min + egui::vec2(24.0, 24.0))
         .default_width((screen.width() - 80.0).clamp(160.0, 540.0))

@@ -800,7 +800,7 @@ fn parked_previous(
     let key = app
         .with_active_viewer_context(|owner| {
             owner.fullscreen_idx = Some(2);
-            owner.ensure_final_composite_texture(ctx, 2).unwrap();
+            let _texture_170 = owner.ensure_final_composite_texture(ctx, 2).unwrap();
             frame(ctx, |ui, ctx| draw_current_without_sources(owner, ui, ctx));
             let _ = owner.page_turn_prefetch_targets(2, 2, 2);
             owner.prepare_final_demand_topologies();
@@ -1145,7 +1145,7 @@ fn back_root_next_pending_cancels_previous_computing_without_releasing_real_perm
             app.rotation_cache
                 .insert(idx, crate::rotation_db::Rotation::None);
         }
-        app.ensure_final_composite_texture(&ctx, 2).unwrap();
+        let _texture_171 = app.ensure_final_composite_texture(&ctx, 2).unwrap();
         frame(&ctx, |ui, ctx| {
             draw_current_without_sources(&mut app, ui, ctx)
         });

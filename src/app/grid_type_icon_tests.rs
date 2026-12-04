@@ -1,5 +1,5 @@
 use super::*;
-use crate::thumb_overlay_layout::{BadgeKind, ThumbnailNameStyle};
+use crate::thumb_overlay_layout::ThumbnailNameStyle;
 
 fn items() -> Vec<(&'static str, GridItem)> {
     use crate::archive_converter::ArchiveFormat;

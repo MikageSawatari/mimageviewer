@@ -807,6 +807,13 @@ impl App {
             permission.map(|state| &state.occurrences),
         )
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the presentation permission query in production; current runtime calls book_presentation_allowed directly"
+        )
+    )]
     pub(crate) fn book_presentation_current(
         &self,
         demand: &[PresentationOccurrence],
@@ -1363,6 +1370,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_fullscreen_open(
         &mut self,
         idx: usize,
@@ -1381,6 +1389,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_fullscreen_open_with_metadata_boundary(
         &mut self,
         idx: usize,
@@ -1401,6 +1410,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_book_composition_fullscreen_open_with_notice(
         &mut self,
         idx: usize,
@@ -1423,6 +1433,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_book_composition_fullscreen_open_with_adoption(
         &mut self,
         idx: usize,
@@ -1447,6 +1458,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_book_composition_fullscreen_open_with_adoption_and_landing(
         &mut self,
         idx: usize,
@@ -1500,6 +1512,7 @@ impl App {
             landing,
         )
     }
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_navigation_open(
         &mut self,
         idx: usize,
@@ -1566,6 +1579,7 @@ impl App {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_wrapped_navigation(
         &mut self,
         idx: usize,

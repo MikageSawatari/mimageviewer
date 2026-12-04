@@ -182,6 +182,10 @@ pub(crate) enum ArchiveCacheChange {
 pub(crate) struct ConvertedArchiveSnapshot {
     pub(crate) source_path: PathBuf,
     pub(crate) cached_zip_path: PathBuf,
+    #[expect(
+        dead_code,
+        reason = "SQLite converted_archives snapshot retains the origin_manifest_version column read by conversion visibility and schema compatibility checks"
+    )]
     pub(crate) origin_manifest_version: i64,
     source_mtime: i64,
     source_size: i64,

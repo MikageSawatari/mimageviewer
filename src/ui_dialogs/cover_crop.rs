@@ -880,7 +880,7 @@ fn draw_window(
     let size = egui::vec2(safe.width().min(900.0 + scroll_width), safe.height());
     let mut action = if escape { Action::Cancel } else { Action::None };
     let mut window = egui::Window::new("代表サムネの範囲")
-        .id(egui::Id::new("cover-crop-window"))
+        .id(egui::Id::unique("cover-crop-window"))
         .open(open)
         .default_pos(safe.min)
         .default_size(size)
@@ -986,7 +986,7 @@ fn draw_window(
             });
             #[cfg(test)]
             ctx.data_mut(|data| {
-                let id=egui::Id::new("cover-crop-canvas-geometry");
+                let id=egui::Id::unique("cover-crop-canvas-geometry");
                 if let Some(rect)=canvas_rect { data.insert_temp(id,(rect,_body.inner_rect)); }
                 else { data.remove::<(egui::Rect,egui::Rect)>(id); }
             });
@@ -1188,7 +1188,10 @@ fn draw_cover_crop_snapshot(ui: &mut egui::Ui, auto_enabled: bool) {
         egui::TextureOptions::LINEAR,
     );
     ui.ctx().data_mut(|data| {
-        data.insert_temp(egui::Id::new("cover-crop-fixture-texture"), texture.clone())
+        data.insert_temp(
+            egui::Id::unique("cover-crop-fixture-texture"),
+            texture.clone(),
+        )
     });
     let mut phase = Phase::Ready(CropDraft {
         source: FolderPinSource::ZipEntry {
@@ -2091,7 +2094,7 @@ mod tests {
             let (canvas, body) = h
                 .ctx
                 .data(|data| {
-                    data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::new(
+                    data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique(
                         "cover-crop-canvas-geometry",
                     ))
                 })
@@ -2314,7 +2317,7 @@ mod tests {
                         let action=draw_window(ctx,&mut state.open,phase,false,false,&mut WindowPlacement::UserManaged);
                         if action!=Action::None {state.action=action;}
                         state.responses=state.watched.iter().filter_map(|id|ctx.read_response(*id)).collect();
-                        state.canvas=ctx.data(|data|data.get_temp(egui::Id::new("cover-crop-canvas-geometry")));
+                        state.canvas=ctx.data(|data|data.get_temp(egui::Id::unique("cover-crop-canvas-geometry")));
                     },PureWindowState {phase:None,kind,open:true,action:Action::None,watched:vec![],responses:vec![],canvas:None});
                     h.run_steps(6);
                     let viewport = h.ctx.content_rect();
@@ -2461,7 +2464,7 @@ mod tests {
                                     .filter_map(|id| ctx.read_response(*id))
                                     .collect();
                                 state.canvas = ctx.data(|data| {
-                                    data.get_temp(egui::Id::new("cover-crop-canvas-geometry"))
+                                    data.get_temp(egui::Id::unique("cover-crop-canvas-geometry"))
                                 });
                             },
                             PureWindowState {
@@ -2475,7 +2478,7 @@ mod tests {
                             },
                         );
                     h.run_steps(8);
-                    let window_id = egui::Id::new("cover-crop-window");
+                    let window_id = egui::Id::unique("cover-crop-window");
                     let before = h.ctx.memory(|memory| memory.area_rect(window_id)).unwrap();
                     // Exercise the actual resize edge, dragging past the 240 pt
                     // minimum so Window's own constraint decides the final width.
@@ -2565,7 +2568,7 @@ mod tests {
             h.state_mut().cover_crop_dialog = dialog;
             tx.send((7, Ok(fake_prepared(Some(crop))))).unwrap();
             h.run_steps(8);
-            let sibling_id = egui::Id::new("cover-crop-unrelated-window-test");
+            let sibling_id = egui::Id::unique("cover-crop-unrelated-window-test");
             let sibling_rect =
                 egui::Rect::from_min_size(egui::pos2(500.0, 100.0), egui::vec2(200.0, 150.0));
             h.ctx.memory_mut(|memory| {
@@ -2645,7 +2648,7 @@ mod tests {
             });
             h.run_steps(8);
         }
-        let id = egui::Id::new("cover-crop-window");
+        let id = egui::Id::unique("cover-crop-window");
         for scale in [1.0, 2.0] {
             let (mut app, tx, _root, crop) = fake_loading_app();
             let dialog = app.cover_crop_dialog.take();
@@ -2711,7 +2714,7 @@ mod tests {
             h.run_steps(8);
             h
         }
-        let window_id = egui::Id::new("cover-crop-window");
+        let window_id = egui::Id::unique("cover-crop-window");
         let mut failures = Vec::new();
         for scale in [1.0, 2.0] {
             let large_size = egui::vec2(1920.0, 1080.0);
@@ -2797,7 +2800,7 @@ mod tests {
             let (canvas, body) = h
                 .ctx
                 .data(|data| {
-                    data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::new(
+                    data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique(
                         "cover-crop-canvas-geometry",
                     ))
                 })
@@ -2826,7 +2829,7 @@ mod tests {
             // partial selection painted by this snapshot fixture.
             let window = h
                 .ctx
-                .memory(|memory| memory.area_rect(egui::Id::new("cover-crop-window")))
+                .memory(|memory| memory.area_rect(egui::Id::unique("cover-crop-window")))
                 .unwrap();
             let resize = h
                 .ctx
@@ -2864,7 +2867,7 @@ mod tests {
                 let (canvas, body) = h
                     .ctx
                     .data(|data| {
-                        data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::new(
+                        data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique(
                             "cover-crop-canvas-geometry",
                         ))
                     })
@@ -2872,7 +2875,7 @@ mod tests {
                 let frame = canvas.shrink2(CANVAS_PADDING);
                 let window = h
                     .ctx
-                    .memory(|memory| memory.area_rect(egui::Id::new("cover-crop-window")))
+                    .memory(|memory| memory.area_rect(egui::Id::unique("cover-crop-window")))
                     .unwrap();
                 let viewport = h.ctx.content_rect();
                 let margin = window_margin(viewport);
@@ -2929,7 +2932,7 @@ mod tests {
                 h.run_steps(2);
                 let after = h
                     .ctx
-                    .memory(|memory| memory.area_rect(egui::Id::new("cover-crop-window")))
+                    .memory(|memory| memory.area_rect(egui::Id::unique("cover-crop-window")))
                     .unwrap();
                 assert!(
                     (after.min - window.min).length() <= 1.0

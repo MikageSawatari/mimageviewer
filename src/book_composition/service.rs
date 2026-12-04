@@ -51,6 +51,7 @@ impl CompositionSnapshot {
         }
     }
 
+    #[cfg(test)]
     fn token_for_key(&self, key: &str) -> CompositionToken {
         CompositionToken {
             service_epoch: self.epoch,
@@ -63,6 +64,7 @@ impl CompositionSnapshot {
 pub(crate) struct CompositionPrepareReply {
     pub(crate) trace: super::CompositionTrace,
     pub(crate) scope: BookScopeKey,
+    #[cfg(test)]
     pub(crate) domain: PageDomain,
     pub(crate) token: CompositionToken,
     pub(crate) status: Result<Option<StoredComposition>, String>,
@@ -70,8 +72,9 @@ pub(crate) struct CompositionPrepareReply {
 
 #[derive(Debug)]
 pub(crate) struct CompositionWriteReply {
-    pub(crate) scope: BookScopeKey,
+    #[cfg(test)]
     pub(crate) changed: bool,
+    #[cfg(test)]
     pub(crate) token: CompositionToken,
     pub(crate) status: Result<(), String>,
 }
@@ -363,6 +366,7 @@ impl BookCompositionService {
                 trace,
                 token: admission.snapshot.token_for(&scope),
                 scope,
+                #[cfg(test)]
                 domain,
                 status: Err("composition service is closing".into()),
             });
@@ -650,8 +654,9 @@ impl BookCompositionService {
         }
         if !sent {
             let _ = reply.send(CompositionWriteReply {
+                #[cfg(test)]
                 token: admission.snapshot.token_for(&scope),
-                scope,
+                #[cfg(test)]
                 changed: false,
                 status: Err("composition writes unavailable during maintenance or exit".into()),
             });
@@ -1047,6 +1052,7 @@ fn run_worker(
                     trace,
                     token: state.token_for(&scope),
                     scope,
+                    #[cfg(test)]
                     domain,
                     status,
                 });
@@ -1134,7 +1140,7 @@ fn run_worker(
                     transaction.commit().map_err(|error| error.to_string())?;
                     Ok(changed)
                 })();
-                let (changed, status) = match result {
+                let (_changed, status) = match result {
                     Ok(false) => (false, Ok(())),
                     Ok(true) => {
                         if matches!(mutation, Mutation::Save(_))
@@ -1164,8 +1170,9 @@ fn run_worker(
                 };
                 finish_mutation(&shared);
                 let _ = reply.send(CompositionWriteReply {
-                    scope,
-                    changed,
+                    #[cfg(test)]
+                    changed: _changed,
+                    #[cfg(test)]
                     token: state.token_for_key(&key),
                     status,
                 });

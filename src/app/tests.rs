@@ -31128,7 +31128,7 @@ mod phase_c_folder_nav_history_tests {
 
     #[test]
     fn section1339_address_bar_zip_enter_keeps_copied_path_across_row_refresh() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         use std::{
             cell::{Cell, RefCell},
             rc::Rc,
@@ -48365,7 +48365,6 @@ mod favorite_adjustment_defaults_tests {
 
     #[test]
     fn convertible_archive_with_cache_builds_zip_first_thumb_request() {
-        use crate::folder_thumb_pins::FolderPinSource;
         use crate::grid_item::GridItem;
         use crate::thumb_loader::ResolveStrategy;
 
@@ -53773,7 +53772,8 @@ mod favorite_adjustment_defaults_tests {
                 "他方の窓の open owner が漏れている"
             );
             assert!(!mounted.fs_info_panel.hover_active);
-        });
+        })
+        .expect("test viewer context must remain mounted");
 
         // 戻っても、こちらの窓の状態はそのまま。
         assert_eq!(

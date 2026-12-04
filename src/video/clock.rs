@@ -246,6 +246,13 @@ pub struct AvClock {
     /// Remote streaming 中だけローカル出力を 0 にする lease owner。0 は未接続。
     /// 通常の user mute と分離し、session 終了時に元の UI 状態を復元不要で維持する。
     remote_local_mute_owner: AtomicU64,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Preserves the acquisition and Drop release sides of the legacy realtime remote local-output mute lease; current Remote uses a separate clockless generation and does not acquire this lease"
+        )
+    )]
     next_remote_local_mute_owner: AtomicU64,
     /// safety limiter が最終出力 ceiling 超過を検出した回数。
     /// audio-pump thread が増やし、UI thread / native overlay が差分を一時表示する。
@@ -1319,6 +1326,13 @@ impl AvClock {
 
     /// Remote streaming session 単位のローカル出力 mute lease を取得する。
     /// 新 owner が取得済みなら古い lease の Drop は新 owner を解除しない。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Preserves the acquisition and Drop release sides of the legacy realtime remote local-output mute lease; current Remote uses a separate clockless generation and does not acquire this lease"
+        )
+    )]
     pub(crate) fn acquire_remote_local_output_mute(self: &Arc<Self>) -> RemoteLocalOutputMuteLease {
         let owner_id = self
             .next_remote_local_mute_owner
@@ -1384,6 +1398,13 @@ impl AvClock {
 }
 
 /// Remote streaming が所有するローカル出力 mute。audio device と PCM queue は止めない。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Preserves the acquisition and Drop release sides of the legacy realtime remote local-output mute lease; current Remote uses a separate clockless generation and does not acquire this lease"
+    )
+)]
 pub(crate) struct RemoteLocalOutputMuteLease {
     clock: Arc<AvClock>,
     owner_id: u64,

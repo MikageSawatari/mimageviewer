@@ -1,7 +1,7 @@
 use super::*;
 use crate::grid_item::GridItem;
 use crate::settings::Settings;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 fn folder(path: impl Into<PathBuf>) -> CaptionTarget {
     CaptionTarget::Book {

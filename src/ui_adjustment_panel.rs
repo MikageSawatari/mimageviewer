@@ -11348,8 +11348,10 @@ mod creative_lut_ui_tests {
                 .into_iter()
                 .max_by(|a, b| a.area().total_cmp(&b.area()));
             probe.indicator = crate::cvd_sim::painted_indicator_rect(ctx);
-            let layer =
-                egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("miv_cvd_sim_indicator"));
+            let layer = egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::unique("miv_cvd_sim_indicator"),
+            );
             probe.label_rows = ctx.graphics(|graphics| {
                 graphics
                     .get(layer)
@@ -11400,7 +11402,7 @@ mod creative_lut_ui_tests {
                         )));
                         ctx.data_mut(|data| {
                             data.insert_temp(
-                                egui::Id::new("miv_cvd_sim_state"),
+                                egui::Id::unique("miv_cvd_sim_state"),
                                 (true, crate::cvd_sim::CvdSimKind::Deutan, 50_u8),
                             )
                         });
@@ -16092,7 +16094,7 @@ impl App {
                 #[cfg(test)]
                 ctx.data_mut(|data| {
                     data.insert_temp(
-                        egui::Id::new("mask_detect_local_left_panel_enabled"),
+                        egui::Id::unique("mask_detect_local_left_panel_enabled"),
                         ui.is_enabled(),
                     )
                 });
@@ -16281,7 +16283,7 @@ impl App {
                 #[cfg(test)]
                 ctx.data_mut(|data| {
                     data.insert_temp(
-                        egui::Id::new("mask_detect_local_right_panel_enabled"),
+                        egui::Id::unique("mask_detect_local_right_panel_enabled"),
                         ui.is_enabled(),
                     )
                 });

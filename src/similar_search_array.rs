@@ -250,8 +250,8 @@ pub(crate) fn retire_legacy_sidecar(data_dir: &Path) -> Result<bool, String> {
     }
 }
 
-/// Disposable fixture / standalone benchmark only; product callers must use the store owner.
-#[cfg(any(test, feature = "dev-tools"))]
+/// Disposable test fixtures only; product callers must use the store owner.
+#[cfg(test)]
 pub(crate) fn load_or_rebuild(db: &SimilarDb, path: &Path) -> Result<LoadedSnapshot, String> {
     let loaded = load_for_owner(&crate::similar_array_owner::BaseAccess::fixture(), db, path)?;
     if let BasePersistence::Written(cutoff) = loaded.persistence {
@@ -297,7 +297,7 @@ pub(crate) fn load_for_owner(
     }
 }
 
-#[cfg(any(test, feature = "dev-tools"))]
+#[cfg(test)]
 pub(crate) fn rebuild_from_sqlite(db: &SimilarDb, path: &Path) -> Result<SearchSnapshot, String> {
     rebuild_for_owner(&crate::similar_array_owner::BaseAccess::fixture(), db, path)
 }
@@ -528,7 +528,7 @@ pub(crate) fn compacted_base(snapshot: &SearchSnapshot) -> BaseArray {
     }
 }
 
-#[cfg(any(test, feature = "dev-tools"))]
+#[cfg(test)]
 pub(crate) fn write_compacted_base(path: &Path, base: &BaseArray) -> Result<(), String> {
     write_compacted_for_owner(
         &crate::similar_array_owner::BaseAccess::fixture(),

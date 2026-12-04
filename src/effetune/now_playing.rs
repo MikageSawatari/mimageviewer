@@ -64,6 +64,7 @@ pub(crate) enum NowPlayingOwner {
 
 #[derive(Clone)]
 pub(crate) enum NowPlayingArtworkSource {
+    #[cfg(test)]
     None,
     Audio {
         sidecar: Option<PathBuf>,
@@ -136,6 +137,7 @@ fn same_source_settings(a: &crate::settings::Settings, b: &crate::settings::Sett
 impl NowPlayingArtworkSource {
     fn same(&self, rhs: &Self) -> bool {
         match (self, rhs) {
+            #[cfg(test)]
             (Self::None, Self::None) => true,
             (
                 Self::Audio {
@@ -604,6 +606,7 @@ impl NowPlaying {
                 settings: old_settings,
                 ..
             } => old.as_deref() == sidecar && same_source_settings(old_settings, settings),
+            #[cfg(test)]
             NowPlayingArtworkSource::None => sidecar.is_none(),
         }
     }

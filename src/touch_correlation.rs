@@ -274,6 +274,7 @@ impl TouchFrame {
 
     /// Positive evidence that the current edge is an ordinary pointer event,
     /// even if a previous touch edge occupied the same position in this frame.
+    #[cfg(test)]
     pub(crate) fn is_mouse_primary(&self, pos: Pos2, pressed: bool) -> bool {
         self.primary_event(pos, pressed)
             .is_some_and(|event| event.ownership == PrimaryOwnership::Mouse)
@@ -286,6 +287,7 @@ impl TouchFrame {
             .find(|event| event.pos == Some(pos) && event.phase == PrimaryPhase::Button(pressed))
     }
 
+    #[cfg(test)]
     pub(crate) fn accepts_grid_tap_release(&self, pos: Pos2) -> bool {
         self.primary_event(pos, false)
             .is_some_and(|event| event.accepted_grid_tap)
@@ -293,6 +295,7 @@ impl TouchFrame {
 
     /// Returns true only after the primary event has first been correlated to
     /// an exact touch signature and the recognizer then requested suppression.
+    #[cfg(test)]
     pub(crate) fn should_suppress_primary(&self, pos: Pos2, pressed: bool) -> bool {
         self.primary_event(pos, pressed).is_some_and(|event| {
             event.should_suppress || event.ownership == PrimaryOwnership::Retired

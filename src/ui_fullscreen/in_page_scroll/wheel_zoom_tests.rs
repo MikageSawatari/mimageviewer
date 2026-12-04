@@ -8,14 +8,8 @@ use crate::settings::{FullscreenWheelAction, FullscreenWheelZoomStep};
 
 fn section1856_zoom(wheel_y: f32, step: FullscreenWheelZoomStep) -> f32 {
     let mut zoom = 1.0;
-    App::apply_wheel_zoom(
-        &mut zoom,
-        &mut Vec2::ZERO,
-        wheel_y,
-        step,
-        None,
-        egui::Pos2::ZERO,
-    );
+    let mut pan = Vec2::ZERO;
+    App::apply_wheel_zoom(&mut zoom, &mut pan, wheel_y, step, None, egui::Pos2::ZERO);
     zoom
 }
 
@@ -78,27 +72,15 @@ fn section1856_zoom_is_symmetric_fractional_and_unquantized() {
             let down = section1856_zoom(-delta, step);
             assert!((up * down - 1.0).abs() < 1e-6, "{step:?}, {delta}");
             let mut zoom = up;
-            App::apply_wheel_zoom(
-                &mut zoom,
-                &mut Vec2::ZERO,
-                -delta,
-                step,
-                None,
-                egui::Pos2::ZERO,
-            );
+            let mut pan = Vec2::ZERO;
+            App::apply_wheel_zoom(&mut zoom, &mut pan, -delta, step, None, egui::Pos2::ZERO);
             assert!((zoom - 1.0).abs() < 1e-6, "{step:?}, {delta}");
         }
         let combined = section1856_zoom(10.0 + 20.0 + 50.0, step);
         let mut separate = 1.0;
         for delta in [10.0, 20.0, 50.0] {
-            App::apply_wheel_zoom(
-                &mut separate,
-                &mut Vec2::ZERO,
-                delta,
-                step,
-                None,
-                egui::Pos2::ZERO,
-            );
+            let mut pan = Vec2::ZERO;
+            App::apply_wheel_zoom(&mut separate, &mut pan, delta, step, None, egui::Pos2::ZERO);
         }
         assert!((combined - separate).abs() < 2e-6, "{step:?}");
     }

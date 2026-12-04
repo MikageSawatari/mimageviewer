@@ -235,7 +235,7 @@ fn permission_free_target_only_resolves_missing_occurrences() {
     );
     env.book_composition = ViewerBookComposition::Ignored {
         scope,
-        source: BookCompositionSource::Unavailable,
+        _source: BookCompositionSource::Unavailable,
         generation: env.items_generation,
     };
     assert!(env.presentation_candidate(2).is_none());

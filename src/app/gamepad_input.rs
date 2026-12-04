@@ -3331,6 +3331,7 @@ impl App {
         request_ring_overlay_repaint_after(ctx, mouse_flick_guide_delay());
     }
 
+    #[cfg(test)]
     pub(crate) fn update_mouse_ring_flick(
         &mut self,
         ctx: &egui::Context,
@@ -3582,6 +3583,7 @@ impl App {
         request_ring_overlay_repaint_after(ctx, mouse_flick_guide_delay());
     }
 
+    #[cfg(test)]
     pub(crate) fn update_mouse_gesture(
         &mut self,
         ctx: &egui::Context,
@@ -4872,6 +4874,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn dispatch_gamepad_button_with_operation(
         &mut self,
         ctx: &egui::Context,
@@ -7805,6 +7808,13 @@ impl App {
             .find(|receipt| receipt.key == key)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the picker undo commit lifecycle entry; production commits through commit_live_picker_undo_with_origin using its captured origin"
+        )
+    )]
     pub(crate) fn commit_live_picker_undo(
         &mut self,
         item_changes: Vec<RatingChange>,
@@ -8308,6 +8318,7 @@ impl App {
         self.trigger_gamepad_ring_action(ctx, direction)
     }
 
+    #[cfg(test)]
     pub(crate) fn trigger_ring_shortcut_action(
         &mut self,
         ctx: &egui::Context,
@@ -8343,16 +8354,6 @@ impl App {
 
     pub(crate) fn current_ring_shortcut_context(&self) -> RingShortcutContext {
         self.ring_shortcut_context_for_surface(self.current_input_surface())
-    }
-
-    pub(crate) fn apply_mouse_back_forward_button(
-        &mut self,
-        ctx: &egui::Context,
-        forward: bool,
-        surface: crate::app::ActionSurface,
-        source: &'static str,
-    ) -> Option<AddressBarNav> {
-        self.apply_mouse_back_forward_button_with_repeat(ctx, forward, surface, source, false)
     }
 
     pub(crate) fn apply_mouse_back_forward_button_with_repeat(
@@ -8876,6 +8877,7 @@ impl App {
         self.apply_ring_action_in_phase(ctx, context, action, source, RingScriptPhase::DrawOwned)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_ring_action_before_fullscreen_render(
         &mut self,
         ctx: &egui::Context,
@@ -13113,8 +13115,8 @@ mod tests {
     }
     use super::{
         GamepadFrameBatch, Instant, MouseMiddleInputSample, POST_FILTER_GROUPS, PadDir,
-        RingPickerRatingTarget, RingPickerRowId, continuous_reading_stick_axis, cycle_rating,
-        cycle_video_playback_speed, gamepad_grid_nav_target_pos, gamepad_text_input_active,
+        RingPickerRowId, continuous_reading_stick_axis, cycle_rating, cycle_video_playback_speed,
+        gamepad_grid_nav_target_pos, gamepad_text_input_active,
         initial_gamepad_favorite_picker_tab, mark_picker_dirty,
         mouse_button_action_blocked_by_edit_mode, mouse_flick_direction, picker_rows_for_context,
         post_filter_group_index, post_filter_item_index_in_group, rating_label,
@@ -13990,7 +13992,7 @@ mod tests {
     }
 
     use crate::app::ActionSurface;
-    use crate::gamepad::{GamepadInputState, PadButton, PadEvent, foreground_app_hwnd};
+    use crate::gamepad::{GamepadInputState, PadButton, PadEvent};
     use crate::ring_shortcut::{
         GamepadFavoritePickerState, GamepadFavoritePickerTab, GamepadListCursor,
         MOUSE_FLICK_MOVE_THRESHOLD_PX, MOUSE_FLICK_NEUTRAL_RADIUS_PX, MouseFlickState,

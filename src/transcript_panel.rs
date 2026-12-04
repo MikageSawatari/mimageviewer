@@ -322,7 +322,7 @@ pub(crate) fn draw_transcript_panel_body(
                     );
                     let response = ui.interact(
                         row_rect,
-                        ui.id().with(("transcript_row", row)),
+                        ui.scope_id().with(("transcript_row", row)),
                         egui::Sense::click(),
                     );
                     let painter = ui
@@ -350,7 +350,7 @@ pub(crate) fn draw_transcript_panel_body(
                     }
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
+                            egui::Role::Button,
                             true,
                             format!(
                                 "{} {}",
@@ -420,7 +420,7 @@ pub(crate) fn draw_transcript_panel_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     #[test]
     fn transcript_row_heights_update_and_prefix_lookup() {
         let mut rows = RowHeights::new(5000, 20.0);
@@ -680,7 +680,7 @@ mod tests {
                         );
                     });
                     if let Some(rect) = input.cover {
-                        egui::Area::new(egui::Id::new("transcript_input_cover"))
+                        egui::Area::new(egui::Id::unique("transcript_input_cover"))
                             .order(egui::Order::Foreground)
                             .fixed_pos(rect.min)
                             .constrain(false)

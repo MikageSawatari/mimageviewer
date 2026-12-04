@@ -3587,7 +3587,7 @@ pub struct RingPickerState {
     /// リングを開いたまま前面の窓が変わったときに **操作していない別ウィンドウのページ**へ
     /// 保存し、表示エフェクトはその窓の変更前値まで失う (v3.5.0 レビュー S01)。
     /// 保存先を識別子で持つのは評価行 ([`RingPickerContainerTarget`]) と同じ理由。
-    pub owner: crate::app::ViewerContextId,
+    pub(crate) owner: crate::app::ViewerContextId,
     pub anchor: RingPickerAnchor,
     pub(crate) grid_sort_target: RingPickerGridSortTarget,
     pub original: RingPickerOriginalState,

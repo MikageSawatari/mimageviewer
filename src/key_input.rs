@@ -572,13 +572,11 @@ pub(crate) struct SyntheticPointerShowTail {
 #[cfg(all(windows, any(test, feature = "test-script")))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SyntheticPointerFailure {
-    Busy,
     NotHeld,
     WrongStep,
     ContradictoryReceipt,
     MissingHandlerProof,
     PointerLevelMismatch,
-    Cancelled,
     TargetLostDuringCleanup,
     CleanupDidNotRelease,
     MissingShowTail,
@@ -588,13 +586,11 @@ enum SyntheticPointerFailure {
 impl SyntheticPointerFailure {
     fn describe(&self) -> &'static str {
         match self {
-            Self::Busy => "a synthetic pointer transaction is already active",
             Self::NotHeld => "synthetic pointer is not held",
             Self::WrongStep => "synthetic pointer step did not match the transaction phase",
             Self::ContradictoryReceipt => "synthetic pointer handler proof was contradictory",
             Self::MissingHandlerProof => "synthetic pointer reached no supported widget",
             Self::PointerLevelMismatch => "synthetic pointer primary level did not match the step",
-            Self::Cancelled => "synthetic pointer input was cancelled",
             Self::TargetLostDuringCleanup => {
                 "synthetic pointer target was lost before cleanup completed"
             }
@@ -715,7 +711,6 @@ enum SyntheticPointerTransaction {
     Cancelling(SyntheticPointerCancelPhase),
     TerminalFailure {
         handle: SyntheticPointerCancelHandle,
-        failure: SyntheticPointerFailure,
     },
 }
 
@@ -884,7 +879,6 @@ impl SyntheticPointerTransaction {
         }
         *self = Self::TerminalFailure {
             handle: handle.clone(),
-            failure: SyntheticPointerFailure::PointerLevelMismatch,
         };
         Some(handle)
     }
@@ -927,7 +921,6 @@ impl SyntheticPointerTransaction {
         }
         *self = Self::TerminalFailure {
             handle: handle.clone(),
-            failure: SyntheticPointerFailure::TargetLostDuringCleanup,
         };
         Some(handle)
     }
@@ -1021,12 +1014,7 @@ impl SyntheticPointerTransaction {
         }
     }
 
-    fn fail_delivered(
-        &mut self,
-        expected: &SyntheticPointerCancelHandle,
-        failure: SyntheticPointerFailure,
-        detail: String,
-    ) -> bool {
+    fn fail_delivered(&mut self, expected: &SyntheticPointerCancelHandle, detail: String) -> bool {
         if self.is_terminal_failure(expected) {
             return true;
         }
@@ -1042,7 +1030,6 @@ impl SyntheticPointerTransaction {
         step.complete(Err(detail));
         *self = Self::TerminalFailure {
             handle: expected.clone(),
-            failure,
         };
         true
     }
@@ -1170,7 +1157,6 @@ impl SyntheticPointerTransaction {
                     let detail = failure.describe().to_string();
                     *self = Self::TerminalFailure {
                         handle: step.cancel_handle(),
-                        failure,
                     };
                     Err(detail)
                 } else {
@@ -1261,7 +1247,6 @@ impl SyntheticPointerTransaction {
         }
         *self = Self::TerminalFailure {
             handle: expected.cancel_handle(),
-            failure: SyntheticPointerFailure::MissingShowTail,
         };
         true
     }
@@ -1279,7 +1264,6 @@ impl SyntheticPointerTransaction {
                 } else {
                     *self = Self::TerminalFailure {
                         handle: step.cancel_handle(),
-                        failure: SyntheticPointerFailure::TargetLostDuringCleanup,
                     };
                 }
                 true
@@ -1289,7 +1273,6 @@ impl SyntheticPointerTransaction {
             {
                 *self = Self::TerminalFailure {
                     handle: step.cancel_handle(),
-                    failure: SyntheticPointerFailure::TargetLostDuringCleanup,
                 };
                 true
             }
@@ -1695,7 +1678,7 @@ fn observe_normalized_pointer_input(
         match input {
             NormalizedPointerInput::Pressed(_) if *gesture == NativeDetachedGesture::Idle => {
                 let operation =
-                    egui::Id::new(("detached-client-input-operation", native_input_sequence()));
+                    egui::Id::unique(("detached-client-input-operation", native_input_sequence()));
                 marker = Some(operation);
                 kinds.push(native_client_input(
                     operation,
@@ -2399,6 +2382,13 @@ impl ViewportReturnKeyStates {
         self.entries.retain(|entry| entry.viewport != viewport);
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain whole-owner Return-key state cleanup; production focus transitions currently clear individual viewports, while fixtures reset the entire owner"
+        )
+    )]
     fn clear(&mut self) {
         self.entries.clear();
     }
@@ -3208,6 +3198,7 @@ impl KeyInputState {
         terminations
     }
 
+    #[cfg(all(windows, any(test, feature = "test-script")))]
     fn relinquish_synthetic_pointer(&mut self, viewport: egui::ViewportId) {
         for gesture in &mut self.synthetic_logical_gestures {
             if let SyntheticLogicalGesture::Held {
@@ -3553,16 +3544,17 @@ enum SyntheticLogicalInput {
         key: egui::Key,
         physical_key: Option<egui::Key>,
     },
-    Primary {
-        owner: egui::Id,
-    },
+    #[cfg(all(windows, any(test, feature = "test-script")))]
+    Primary { owner: egui::Id },
 }
 
 impl SyntheticLogicalInput {
     fn same_slot(self, other: Self) -> bool {
         match (self, other) {
             (Self::Key { key: left, .. }, Self::Key { key: right, .. }) => left == right,
+            #[cfg(all(windows, any(test, feature = "test-script")))]
             (Self::Primary { .. }, Self::Primary { .. }) => true,
+            #[cfg(all(windows, any(test, feature = "test-script")))]
             _ => false,
         }
     }
@@ -3949,7 +3941,7 @@ impl SyntheticInputPlugin {
             })
             .unwrap_or_default();
         let mut releases = Vec::new();
-        for (registration, termination) in terminations {
+        for (_registration, termination) in terminations {
             match termination {
                 SyntheticLogicalInput::Key { key, physical_key } => {
                     releases.push(egui::Event::Key {
@@ -3960,9 +3952,10 @@ impl SyntheticInputPlugin {
                         modifiers,
                     })
                 }
+                #[cfg(all(windows, any(test, feature = "test-script")))]
                 SyntheticLogicalInput::Primary { owner } => {
                     ctx.cancel_pointer_button_for(
-                        registration,
+                        _registration,
                         egui::PointerButton::Primary,
                         owner,
                     );
@@ -4719,13 +4712,7 @@ pub(crate) fn fail_synthetic_pointer_delivered(
 ) -> bool {
     state()
         .lock()
-        .map(|mut guard| {
-            guard.synthetic.pointer.fail_delivered(
-                expected,
-                SyntheticPointerFailure::TargetLostDuringCleanup,
-                detail,
-            )
-        })
+        .map(|mut guard| guard.synthetic.pointer.fail_delivered(expected, detail))
         .unwrap_or(false)
 }
 
@@ -4778,10 +4765,7 @@ pub(crate) fn prepared_synthetic_pointer_step_for_test(
 pub(crate) fn install_synthetic_pointer_terminal_for_test(handle: SyntheticPointerCancelHandle) {
     let mut guard = state().lock().expect("key input state poisoned");
     guard.synthetic.armed = true;
-    guard.synthetic.pointer = SyntheticPointerTransaction::TerminalFailure {
-        handle,
-        failure: SyntheticPointerFailure::CleanupDidNotRelease,
-    };
+    guard.synthetic.pointer = SyntheticPointerTransaction::TerminalFailure { handle };
 }
 
 #[cfg(all(windows, test))]
@@ -5919,7 +5903,7 @@ pub(crate) fn begin_native_media_touch(
         let mut kind = None;
         if *gesture == NativeDetachedGesture::Idle {
             *gesture = NativeDetachedGesture::NativeMediaTouch {
-                operation: egui::Id::new(("native-media-touch", native_input_sequence())),
+                operation: egui::Id::unique(("native-media-touch", native_input_sequence())),
                 contacts: Vec::new(),
                 phase: if target.availability == NativeTargetAvailability::Blocked {
                     NativeMediaTouchPhase::Cancelled(NativeInputCancelReason::ModalOwned)
@@ -10328,6 +10312,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn native_recreation_releases_delivered_synthetic_keys_and_primary_only() {
         let _serial = lock_test_input();
         let ctx = egui::Context::default();
@@ -10888,6 +10876,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn synthetic_key_physical_takeover_survives_repeat_up_and_native_recreation() {
         let _serial = lock_test_input();
         let _cleanup = ClearSyntheticInput;
@@ -12095,11 +12087,7 @@ mod tests {
         let mut wrong = handle.clone();
         wrong.transaction_id += 1;
         assert!(!timeline.acknowledge_terminal_failure(&wrong));
-        assert!(timeline.fail_delivered(
-            &handle,
-            super::SyntheticPointerFailure::CleanupDidNotRelease,
-            error,
-        ));
+        assert!(timeline.fail_delivered(&handle, error,));
         assert!(timeline.acknowledge_terminal_failure(&handle));
         assert!(timeline.is_idle());
     }

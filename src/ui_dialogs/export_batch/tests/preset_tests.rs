@@ -194,6 +194,10 @@ fn batch_export_presets_same_frame_name_click_and_enter_never_exports() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn batch_export_presets_name_ime_and_invalid_enter_never_export() {
     let mut h = window_harness(egui::vec2(1093.0, 900.0), 1.0, false);
     h.run_steps(12);

@@ -1214,13 +1214,9 @@ fn companion_card(
 }
 
 #[cfg(test)]
-#[path = "../tests/support/scroll_layout.rs"]
-mod scroll_layout;
-
-#[cfg(test)]
 mod row_tests {
-    use super::scroll_layout::{HeightExpectation, ScrollLayout};
     use super::*;
+    use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
 
     fn fixture(count: usize) -> EditorView {
         EditorView {
@@ -1884,7 +1880,7 @@ mod row_tests {
                 .find(|node| {
                     let id = unsafe {
                         egui::Id::from_high_entropy_bits(
-                            ((u128::from(node.accesskit_node().id()) >> 64) as u64),
+                            (u128::from(node.accesskit_node().id()) >> 64) as u64,
                         )
                     };
                     h.ctx

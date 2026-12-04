@@ -834,7 +834,8 @@ mod tests {
             assert_eq!(folder_scan::caller_scan_count_for_test(), scans + 1);
             assert_eq!(sibling.current_folder.as_ref(), Some(&b));
             assert!(sibling.folder_pane_open_pending.is_none());
-        });
+        })
+        .expect("test viewer context must remain mounted");
         assert_eq!(request_id(&app), id);
         assert!(!token.load(Ordering::Relaxed));
     }

@@ -422,6 +422,7 @@ impl From<TimeGridReason> for StripAxisResolutionReason {
 #[derive(Clone, Debug)]
 pub(crate) struct StripThumbnailSnapshot {
     pub(crate) axis: StripAxisResolution,
+    #[cfg(feature = "dev-tools")]
     pub(crate) axis_diagnostics: Option<StripAxisDiagnostics>,
     pub(crate) cells: BTreeMap<StripCellId, StripThumbnailOutcome>,
     retry_cells: BTreeMap<StripCellId, StripThumbnailRetry>,
@@ -1194,6 +1195,7 @@ impl SharedState {
     fn snapshot(&self) -> StripThumbnailSnapshot {
         StripThumbnailSnapshot {
             axis: self.axis.clone(),
+            #[cfg(feature = "dev-tools")]
             axis_diagnostics: self.axis_diagnostics.clone(),
             cells: self.cells.clone(),
             retry_cells: self.retry_cells.clone(),
@@ -4170,6 +4172,7 @@ mod tests {
         ] {
             let snapshot = StripThumbnailSnapshot {
                 axis: StripAxisResolution::Ready(resolved_axis),
+                #[cfg(feature = "dev-tools")]
                 axis_diagnostics: None,
                 cells: BTreeMap::new(),
                 retry_cells: BTreeMap::new(),

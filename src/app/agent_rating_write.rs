@@ -24,7 +24,6 @@ pub(crate) enum RatingTargetStatus {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RatingTargetOutcome {
-    pub(crate) key: String,
     pub(crate) before: Option<u8>,
     pub(crate) after: Option<u8>,
     pub(crate) status: RatingTargetStatus,
@@ -173,7 +172,6 @@ impl App {
                 Err(error) => {
                     self.report_rating_write_error(&error);
                     outcomes.push(RatingTargetOutcome {
-                        key: target.key.clone(),
                         before: None,
                         after: None,
                         status: RatingTargetStatus::Skipped,
@@ -223,7 +221,6 @@ impl App {
                 );
             }
             outcomes.push(RatingTargetOutcome {
-                key: target.key.clone(),
                 before: Some(write.before),
                 after: Some(stars),
                 status: if write.changed {

@@ -414,6 +414,7 @@ impl DepthViewState {
         self.wait_reason = reason;
         self.clear_slot();
     }
+    #[cfg(test)]
     pub(crate) fn select_source(
         &mut self,
         device: &wgpu::Device,

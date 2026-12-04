@@ -1431,7 +1431,7 @@ pub(crate) struct PreferencesState {
     pub(crate) browser_integration_view: crate::browser_integration::View,
     pub(crate) browser_integration_action: Option<crate::browser_integration::Action>,
     pub clipboard_capture_default_output_dir: Option<PathBuf>,
-    pub clipboard_capture_folder_task:
+    clipboard_capture_folder_task:
         Option<mpsc::Receiver<Result<ClipboardCaptureFolderResult, String>>>,
     pub clipboard_capture_folder_message: Option<String>,
     pub clipboard_capture_startup_failed: bool,

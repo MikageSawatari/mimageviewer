@@ -818,6 +818,13 @@ fn estimate_processed_frequency_hz(samples: &[f32], sample_rate: u32) -> Option<
 }
 
 #[derive(Clone)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The legacy realtime audio tap still owns the production controller, pump channel and detach lease; current Remote uses clockless processing, and retiring the complete old tap lifecycle is a separate pending design decision"
+    )
+)]
 pub(crate) struct AudioTapController {
     command_tx: Sender<AudioTapCommand>,
     next_owner_id: Arc<AtomicU64>,
@@ -833,6 +840,13 @@ pub(crate) struct AudioTapLease {
 }
 
 enum AudioTapCommand {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "The legacy realtime audio tap still owns the production controller, pump channel and detach lease; current Remote uses clockless processing, and retiring the complete old tap lifecycle is a separate pending design decision"
+        )
+    )]
     Attach(ActiveAudioTap),
     Detach(u64),
 }
@@ -844,6 +858,13 @@ struct ActiveAudioTap {
 }
 
 impl AudioTapController {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "The legacy realtime audio tap still owns the production controller, pump channel and detach lease; current Remote uses clockless processing, and retiring the complete old tap lifecycle is a separate pending design decision"
+        )
+    )]
     pub(crate) fn attach(
         &self,
         capacity: usize,

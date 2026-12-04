@@ -922,6 +922,10 @@ fn activate_confirmation_with_enter(
     assert_confirming(harness);
 }
 
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn begin_composition(harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>) {
     harness.event(egui::Event::Ime(egui::ImeEvent::Enabled));
     harness.event(egui::Event::Ime(egui::ImeEvent::Preedit {
@@ -1161,7 +1165,7 @@ fn agent_registration_modal_layer_backdrop_and_window_opacity_survive_writing_an
         harness.run_steps(20);
         let background = egui::LayerId::new(
             egui::Order::Middle,
-            egui::Id::new("agent_integration_dialog"),
+            egui::Id::unique("agent_integration_dialog"),
         );
         let backdrop = egui::LayerId::new(
             egui::Order::Foreground,
@@ -1169,7 +1173,7 @@ fn agent_registration_modal_layer_backdrop_and_window_opacity_survive_writing_an
         );
         let confirmation = egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("agent_registration_confirmation"),
+            egui::Id::unique("agent_registration_confirmation"),
         );
         let fill = egui::Frame::window(&harness.ctx.style_of(match theme {
             crate::os_theme::ResolvedTheme::Light => egui::Theme::Light,
@@ -1530,7 +1534,7 @@ fn agent_registration_modal_rejects_a_checkbox_release_captured_before_opening()
 
 #[test]
 fn agent_registration_modal_stops_window_move_and_resize_captured_before_opening() {
-    let window_id = egui::Id::new("agent_integration_dialog");
+    let window_id = egui::Id::unique("agent_integration_dialog");
     for resize in [false, true] {
         let mut harness = app_harness_at_size(egui::vec2(1600.0, 1600.0));
         harness.run_steps(8);
@@ -1630,7 +1634,7 @@ fn agent_registration_modal_tab_space_enter_cannot_activate_background_controls(
         harness.run_steps(5);
         let foreground = egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("agent_registration_confirmation"),
+            egui::Id::unique("agent_registration_confirmation"),
         );
         harness.key_press(egui::Key::Tab);
         harness.run_steps(2);
@@ -1692,7 +1696,7 @@ fn agent_registration_confirmation_and_writing_block_backdrop_settings_and_x() {
         .unwrap()
         .confirm(AppTarget::ClaudeDesktop, Action::Register, 0);
     harness.run_steps(3);
-    let modal_id = egui::Id::new("agent_registration_confirmation");
+    let modal_id = egui::Id::unique("agent_registration_confirmation");
     let modal = harness
         .ctx
         .memory(|memory| memory.area_rect(modal_id))
@@ -1724,7 +1728,7 @@ fn agent_registration_confirmation_and_writing_block_backdrop_settings_and_x() {
         harness.run_steps(2);
         let background = egui::LayerId::new(
             egui::Order::Middle,
-            egui::Id::new("agent_integration_dialog"),
+            egui::Id::unique("agent_integration_dialog"),
         );
         assert!(
             !harness
@@ -1878,7 +1882,7 @@ fn agent_integration_footer_close_stays_visible_after_scroll_and_preserves_saved
             let footer = harness.get_by_label("閉じる").rect();
             let window = harness
                 .ctx
-                .memory(|memory| memory.area_rect(egui::Id::new("agent_integration_dialog")))
+                .memory(|memory| memory.area_rect(egui::Id::unique("agent_integration_dialog")))
                 .unwrap();
             assert!(viewport.contains_rect(footer) && window.contains_rect(footer));
             assert!(
@@ -1922,6 +1926,10 @@ fn agent_integration_footer_close_stays_visible_after_scroll_and_preserves_saved
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn agent_registration_confirmation_ime_enter_escape_and_cancel_return() {
     for key in [egui::Key::Enter, egui::Key::Escape] {
         let mut harness = app_harness();
@@ -1982,7 +1990,7 @@ fn acceptance_b_registration_geometry_is_stable_across_frames() {
         let close = harness.get_by_label("Close window").rect();
         let window = harness
             .ctx
-            .memory(|memory| memory.area_rect(egui::Id::new("agent_registration_confirmation")))
+            .memory(|memory| memory.area_rect(egui::Id::unique("agent_registration_confirmation")))
             .expect("confirmation window");
         if scale == 1.0 {
             let scroll = harness.state().dialog_scroll.unwrap();
@@ -1999,9 +2007,10 @@ fn acceptance_b_registration_geometry_is_stable_across_frames() {
         for frame in 0..40 {
             harness.run_steps(1);
             assert_eq!(
-                harness.ctx.memory(
-                    |memory| memory.area_rect(egui::Id::new("agent_registration_confirmation"))
-                ),
+                harness
+                    .ctx
+                    .memory(|memory| memory
+                        .area_rect(egui::Id::unique("agent_registration_confirmation"))),
                 Some(window)
             );
             assert_eq!(
@@ -2107,7 +2116,9 @@ fn agent_registration_long_confirmation_vertical_resize_stays_shrunk() {
         let window_rect = |harness: &egui_kittest::Harness<'_, AgentIntegrationState>| {
             harness
                 .ctx
-                .memory(|memory| memory.area_rect(egui::Id::new("agent_registration_confirmation")))
+                .memory(|memory| {
+                    memory.area_rect(egui::Id::unique("agent_registration_confirmation"))
+                })
                 .unwrap()
         };
         let original = window_rect(&harness);
@@ -2411,7 +2422,7 @@ fn agent_changes_max_rows_long_text_small_200_percent_reaches_last_copy() {
                         });
                     root.ctx().data_mut(|data| {
                         data.insert_temp(
-                            egui::Id::new("changes_scroll"),
+                            egui::Id::unique("changes_scroll"),
                             ScrollLayout::from_output(&output),
                         )
                     });
@@ -2421,7 +2432,7 @@ fn agent_changes_max_rows_long_text_small_200_percent_reaches_last_copy() {
         harness.run_steps(8);
         let read = |harness: &egui_kittest::Harness<'_, AgentIntegrationState>| {
             harness.ctx.data(|data| {
-                data.get_temp::<ScrollLayout>(egui::Id::new("changes_scroll"))
+                data.get_temp::<ScrollLayout>(egui::Id::unique("changes_scroll"))
                     .unwrap()
             })
         };

@@ -55,7 +55,7 @@ fn harness(size: egui::Vec2) -> Harness<'static, State> {
         .build_ui_state(
             move |ui, state: &mut State| {
                 let ctx = ui.ctx();
-                egui::Area::new(egui::Id::new("export_test_canvas"))
+                egui::Area::new(egui::Id::unique("export_test_canvas"))
                     .order(egui::Order::Middle)
                     .fixed_pos(egui::Pos2::ZERO)
                     .movable(false)

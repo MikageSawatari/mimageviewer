@@ -1442,6 +1442,7 @@ pub fn foreground_hwnd() -> u64 {
 
 /// Snapshot the strict process-owned foreground target once for physical input.
 /// Unknown/null ownership suppresses gamepad actions, as at the old ingress.
+#[cfg(not(test))]
 pub(crate) fn foreground_process_hwnd() -> Option<u64> {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -2091,7 +2092,7 @@ fn send_touch_event(
                     output_cancel,
                 } => crate::key_input::begin_native_media_touch(
                     allocation,
-                    egui::Id::new((
+                    egui::Id::unique((
                         "native-canvas-contact",
                         sink.epoch,
                         source == NativeVideoWindowSource::Presenter,

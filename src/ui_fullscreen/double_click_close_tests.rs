@@ -125,7 +125,7 @@ impl Canvas {
             },
             |ui| {
                 if let Some(hud) = options.hud {
-                    egui::Area::new(egui::Id::new("close-mode-test-hud"))
+                    egui::Area::new(egui::Id::unique("close-mode-test-hud"))
                         .order(egui::Order::Foreground)
                         .fixed_pos(hud.min)
                         .default_size(hud.size())
@@ -137,7 +137,7 @@ impl Canvas {
                 let (front, _) = self.app.capture_fs_front_pointer_input(&ctx, viewport());
                 let response = ui.interact(
                     viewport(),
-                    egui::Id::new("double-click-close-canvas"),
+                    egui::Id::unique("double-click-close-canvas"),
                     egui::Sense::click_and_drag(),
                 );
                 self.app.fs_front_pointer.accept_backing_click(
@@ -266,7 +266,7 @@ impl Canvas {
         );
         ctx.run_ui(input, |ui| {
             if let Some(hud) = hud {
-                egui::Area::new(egui::Id::new("restore-close-test-hud"))
+                egui::Area::new(egui::Id::unique("restore-close-test-hud"))
                     .order(egui::Order::Foreground)
                     .fixed_pos(hud.min)
                     .default_size(hud.size())
@@ -841,7 +841,7 @@ fn close_mode_capture_and_planner_exclude_each_hud_layer_release_in_a_mixed_pass
     }
     let hud_layer = egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new("close-mode-test-hud"),
+        egui::Id::unique("close-mode-test-hud"),
     );
     assert_eq!(canvas.ctx.layer_id_at(hud_pos), Some(hud_layer));
     assert_ne!(canvas.ctx.layer_id_at(blank_pos), Some(hud_layer));
@@ -1334,7 +1334,7 @@ fn fold_frame(
             let front = owner.capture(ctx, false, front_rects);
             let response = ui.interact(
                 viewport(),
-                egui::Id::new("close-fold-canvas"),
+                egui::Id::unique("close-fold-canvas"),
                 egui::Sense::click_and_drag(),
             );
             facts = owner.accept_close_mode_clicks(
@@ -1442,7 +1442,7 @@ fn close_mode_navigator_release_retires_the_previous_close_candidate() {
             assert_eq!(accepted, Some((canvas_pos(), 1)));
             let _ = ui.interact(
                 viewport(),
-                egui::Id::new("close-fold-canvas"),
+                egui::Id::unique("close-fold-canvas"),
                 egui::Sense::click_and_drag(),
             );
         },

@@ -81,9 +81,6 @@ pub(crate) enum FacetScope {
         id: String,
         position: String,
     },
-    Search {
-        identity: String,
-    },
 }
 
 impl FacetScope {
@@ -177,6 +174,7 @@ impl FacetNavigationState {
         self.frames.iter().any(|frame| frame.filter.is_active())
     }
 
+    #[cfg(test)]
     pub(crate) fn saved_frame_count(&self) -> usize {
         self.frames
             .iter()

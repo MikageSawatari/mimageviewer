@@ -126,6 +126,7 @@ impl<R, D> CollectionReadSlot<R, D> {
         matches!(self, Self::RequestNeeded { .. } | Self::InFlight { .. })
     }
 
+    #[cfg(test)]
     fn is_none(&self) -> bool {
         !self.is_some()
     }
@@ -825,6 +826,7 @@ impl CollectionUiState {
                 .is_none_or(|state| !state.phase.is_busy())
     }
 
+    #[cfg(test)]
     fn install_runtime(&mut self, runtime: CollectionStoreRuntime) {
         self.shutdown_for_exit();
         self.client = Some(runtime.client());
@@ -1364,6 +1366,7 @@ fn selected_collection_reorder_indices(state: &CollectionReorderState) -> Vec<us
         .collect()
 }
 
+#[cfg(test)]
 fn move_selected_collection_reorder_group(
     state: &mut CollectionReorderState,
     insert_index: usize,
@@ -1916,19 +1919,6 @@ impl App {
         self.collection_ui.reorder.is_some()
     }
 
-    pub(crate) fn collection_definition(
-        &self,
-        collection_id: CollectionId,
-    ) -> Option<crate::collection_store::CollectionDefinition> {
-        self.collection_ui
-            .catalog
-            .as_ref()?
-            .definitions
-            .iter()
-            .find(|definition| definition.id == collection_id)
-            .cloned()
-    }
-
     pub(crate) fn collection_catalog_revision(&self, collection_id: CollectionId) -> Option<u64> {
         self.collection_ui
             .catalog
@@ -2034,6 +2024,7 @@ impl App {
         self.settings.save();
     }
 
+    #[cfg(test)]
     pub(crate) fn install_collection_runtime(&mut self, runtime: CollectionStoreRuntime) {
         self.collection_ui.install_runtime(runtime);
     }
@@ -2560,6 +2551,7 @@ impl App {
         self.collection_store_client_for_read()
     }
 
+    #[cfg(test)]
     pub(crate) fn select_collection_management_target(&mut self, id: CollectionId) {
         if !self.collection_ui.operation.is_idle() {
             return;
@@ -3798,6 +3790,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn start_collection_export_snapshot_request(
         &mut self,
         collection_id: CollectionId,
@@ -4226,6 +4219,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn start_collection_import_read(
         &mut self,
         collection_id: CollectionId,
@@ -4331,6 +4325,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn start_collection_classification(
         &mut self,
         paths: Vec<PathBuf>,

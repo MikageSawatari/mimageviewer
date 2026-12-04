@@ -1337,8 +1337,6 @@ mod tests {
         let tx = hold(&mut app, &receipt);
         app.invalidate_book_append_undo();
         let scan = scan(&receipt.files.folder);
-        let request =
-            app.book_append_refresh_request(receipt.operation(), receipt.files.folder.clone());
         tx.send(Ok(BookOpResult::AppendRefreshPrepared {
             summary,
             scan,

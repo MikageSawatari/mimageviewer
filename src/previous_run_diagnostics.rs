@@ -191,6 +191,7 @@ impl GuiRunDiagnostics {
         self.admit_resolving(move || Ok(directory), identity);
     }
 
+    #[cfg(test)]
     fn admit_resolving(
         &mut self,
         resolve: impl FnOnce() -> io::Result<PathBuf> + Send + 'static,
@@ -460,6 +461,7 @@ fn read_reference(directory: &Path) -> Option<Reference> {
         && value.previous.is_none_or(RunIdentity::valid))
     .then_some(value)
 }
+#[cfg(test)]
 fn previous_report(directory: &Path, reference: &Reference) -> Option<PreviousRunReport> {
     previous_report_with_native(directory, reference, None)
 }
@@ -727,6 +729,7 @@ fn report_summary(
     summary
 }
 
+#[cfg(test)]
 fn format_report(record: &Record) -> PreviousRunReport {
     format_report_with_observations(record, &[], &[], &[])
 }
@@ -966,6 +969,7 @@ fn append_panic_interval(body: &mut String, label: &str, sample: Stamp, panic: S
     }
 }
 
+#[cfg(test)]
 fn writer(directory: &Path, identity: RunIdentity, shared: &Shared) -> io::Result<()> {
     let mut sampler = DiagnosticSampler::new();
     writer_sampling(directory, identity, shared, |adapter| {
@@ -983,6 +987,7 @@ fn capture_checkpoint(
     snapshot.complete(&shared.checkpoint, memory, cpu_stamp, gpu_stamp)
 }
 
+#[cfg(test)]
 fn writer_sampling(
     directory: &Path,
     identity: RunIdentity,

@@ -914,6 +914,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render_page_overview_surface(
         &mut self,
         ui: &mut egui::Ui,

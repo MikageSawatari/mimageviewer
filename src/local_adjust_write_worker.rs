@@ -29,7 +29,7 @@
 //! ## 止まった worker を黙って無視しない
 //!
 //! spawn 失敗と worker の panic はどちらも「以後すべての保存が消える」に直結する。
-//! [`LocalAdjustWriteHandle::submit`] は worker が生きていないと分かれば
+//! [`LocalAdjustWriteHandle::submit_with_origin`] は worker が生きていないと分かれば
 //! [`EditStoreOutcome::Failed`] を**その場で**返すので、呼び出し側の R-26 判定
 //! (失敗ならミラーを書かずトーストを出す) がそのまま働く。
 //!
@@ -167,6 +167,7 @@ impl LocalAdjustWriteHandle {
     ///
     /// `Ok(generation)` は「worker が受け取った」。`Err(outcome)` は**その場で確定した
     /// 失敗**で、呼び出し側は他の失敗と同じに扱う (ミラーを書かず、利用者へ伝える)。
+    #[cfg(test)]
     pub(crate) fn submit(
         &self,
         key: String,
@@ -282,6 +283,13 @@ impl LocalAdjustWriteHandle {
     /// ACK が返った時点で「フェンスより前に積んだ保存」はすべて書き終えて結果も
     /// 送り終えている。worker が panic した場合は [`WorkerGuard`] がフェンスを落とすので、
     /// `recv` は `Disconnected` で戻る (待ち続けない)。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Production uses enqueue_fence/shutdown_and_collect; retain the strict drain fence API and its worker panic/disconnection lifecycle contract"
+        )
+    )]
     pub(crate) fn drain_blocking(&self) -> Vec<LocalAdjustWriteCompletion> {
         let (ack_tx, ack_rx) = crossbeam_channel::bounded::<()>(1);
         {

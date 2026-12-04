@@ -198,10 +198,7 @@ impl VideoStreamEngine {
                         ));
                     }
                     Err(error) => {
-                        return VideoStreamResult::Error(resource_error(
-                            error,
-                            StreamResourceKind::State,
-                        ));
+                        return VideoStreamResult::Error(resource_error(error));
                     }
                 };
                 let playback = stream.playback.snapshot();
@@ -269,7 +266,7 @@ impl VideoStreamEngine {
                 VideoStreamErrorCode::Internal,
                 "プレイリスト応答の型が一致しません",
             )),
-            Err(error) => VideoStreamResult::Error(resource_error(error, kind)),
+            Err(error) => VideoStreamResult::Error(resource_error(error)),
         }
     }
 
@@ -326,7 +323,7 @@ impl VideoStreamEngine {
                 VideoStreamErrorCode::Internal,
                 "セグメント応答の型が一致しません",
             )),
-            Err(error) => VideoStreamResult::Error(resource_error(error, kind)),
+            Err(error) => VideoStreamResult::Error(resource_error(error)),
         }
     }
 
@@ -369,7 +366,7 @@ impl VideoStreamEngine {
                 ));
             }
             Err(error) => {
-                return VideoStreamResult::Error(resource_error(error, StreamResourceKind::State));
+                return VideoStreamResult::Error(resource_error(error));
             }
         };
         VideoStreamResult::Success(state_payload(stream, ready, metrics))
@@ -413,11 +410,8 @@ fn wait_for_start_playlist_with(
                     "プレイリスト応答の型が一致しません",
                 ));
             }
-            Err(StreamResourceError::Timeout) => {
-                return Err(budget.timeout_error(VideoStreamStartStage::Playlist));
-            }
             Err(error) => {
-                return Err(resource_error(error, StreamResourceKind::MasterPlaylist));
+                return Err(resource_error(error));
             }
         }
         std::thread::sleep(budget.remaining().min(Duration::from_millis(50)));
@@ -496,7 +490,7 @@ fn audio_processing_payload(
     }
 }
 
-fn resource_error(error: StreamResourceError, kind: StreamResourceKind) -> VideoStreamError {
+fn resource_error(error: StreamResourceError) -> VideoStreamError {
     match error {
         StreamResourceError::GenerationMismatch => video_error(
             VideoStreamErrorCode::GenerationMismatch,
@@ -511,19 +505,6 @@ fn resource_error(error: StreamResourceError, kind: StreamResourceKind) -> Video
             VideoStreamErrorCode::Failed,
             "動画ストリーミングが停止しました",
         ),
-        StreamResourceError::Timeout => {
-            let waiting_for = match kind {
-                StreamResourceKind::MasterPlaylist => "master playlist",
-                StreamResourceKind::MediaPlaylist => "media playlist",
-                StreamResourceKind::InitSegment => "初期化セグメント",
-                StreamResourceKind::MediaSegment(_) => "media segment",
-                StreamResourceKind::State => "stream state",
-            };
-            video_error(
-                VideoStreamErrorCode::ResourceTimeout,
-                format!("generation worker から {waiting_for} の応答を待つ内部期限を超えました"),
-            )
-        }
     }
 }
 
@@ -538,31 +519,17 @@ mod tests {
     #[test]
     fn resource_generation_mismatch_stays_typed_for_http_409() {
         assert_eq!(
-            resource_error(
-                StreamResourceError::GenerationMismatch,
-                StreamResourceKind::MasterPlaylist
-            )
-            .code,
+            resource_error(StreamResourceError::GenerationMismatch).code,
             VideoStreamErrorCode::GenerationMismatch
         );
     }
 
     #[test]
-    fn readiness_and_timeout_never_become_empty_successes() {
+    fn readiness_never_becomes_an_empty_success() {
         assert_eq!(
-            resource_error(
-                StreamResourceError::NotReady,
-                StreamResourceKind::MediaPlaylist
-            )
-            .code,
+            resource_error(StreamResourceError::NotReady).code,
             VideoStreamErrorCode::NotReady
         );
-        let timeout = resource_error(
-            StreamResourceError::Timeout,
-            StreamResourceKind::MediaSegment(42),
-        );
-        assert_eq!(timeout.code, VideoStreamErrorCode::ResourceTimeout);
-        assert!(timeout.message.contains("media segment"));
     }
 
     #[test]

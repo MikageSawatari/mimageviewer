@@ -1259,17 +1259,6 @@ impl RemoteIpcServer {
             unreachable!("remote IPC server is Windows-only")
         }
     }
-
-    pub(crate) fn settings_reader_control(&self) -> RemoteSettingsReaderControl {
-        #[cfg(windows)]
-        {
-            self._guard.settings_reader_control()
-        }
-        #[cfg(not(windows))]
-        {
-            unreachable!("remote IPC server is Windows-only")
-        }
-    }
 }
 
 /// Snapshot presentation once per adopted listing; thumbnail generation is unaffected.

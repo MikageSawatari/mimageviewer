@@ -512,6 +512,7 @@ impl NativeUiSmokeCanvasGeometry {
         Ok(POINT { x, y })
     }
 
+    #[cfg(test)]
     fn contains_client_point(self, point: [i32; 2]) -> bool {
         if !self.valid() {
             return false;
@@ -4873,7 +4874,7 @@ mod tests {
                     "layer" => {
                         control.layer_id = egui::LayerId::new(
                             egui::Order::Foreground,
-                            egui::Id::new("replacement"),
+                            egui::Id::unique("replacement"),
                         )
                     }
                     "clip" => control.clip_rect.max.x -= 1.0,

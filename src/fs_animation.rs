@@ -96,7 +96,7 @@ pub enum StaticAnimationState {
     PromotionFailed(crate::canonical_image_loader::CanonicalAnimatedFormat),
 }
 
-pub enum FsCacheEntry {
+pub(crate) enum FsCacheEntry {
     RawPreview {
         preview: Option<RawPreviewTexture>,
         developed_dims: [usize; 2],
@@ -209,16 +209,6 @@ impl FsCacheEntry {
             },
         };
         true
-    }
-
-    pub fn animation_is_playing(&self) -> bool {
-        matches!(
-            self,
-            FsCacheEntry::Animated {
-                playback: AnimationPlayback::Playing { .. },
-                ..
-            }
-        )
     }
 
     /// perf 相関用。Static / Animated / Video なら load_seq、Failed は 0。

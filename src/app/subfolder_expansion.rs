@@ -359,15 +359,6 @@ pub(crate) struct SubfolderExpansionSnapshot {
     pub(crate) stack_order_request: crate::rating_sort::ListingOrderRequest,
 }
 
-/// 現在 materialize 済みのサブ展開 items と、走査時に確定した size availability を
-/// path で再結合する。スタック表示を後から有効化する経路専用で、filesystem I/O は行わない。
-pub(crate) fn listing_sort_metas_for_items(
-    snapshot: &SubfolderExpansionSnapshot,
-    items: &[GridItem],
-) -> Vec<crate::settings::ListingSortMetadata> {
-    listing_sort_metas_for_entries(&snapshot.entries, items)
-}
-
 pub(crate) fn listing_sort_metas_for_entries(
     entries: &[SubfolderExpansionEntry],
     items: &[GridItem],
@@ -1116,6 +1107,7 @@ fn merge_subfolder_sort_runs(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn sorted_entry_indices_for_view(
     entries: &[SubfolderExpansionEntry],
     sort: crate::settings::SortOrder,
@@ -2178,21 +2170,6 @@ impl App {
         }
     }
 
-    #[cfg(test)]
-    fn apply_subfolder_expansion_result(
-        &mut self,
-        result: SubfolderExpansionResult,
-        ctx: &egui::Context,
-    ) {
-        let navigation = self.capture_subfolder_expansion_adoption(
-            MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-            SubfolderInstallPurpose::New,
-            HashSet::new(),
-            MainListSourceProof::Row,
-        );
-        self.apply_subfolder_expansion_result_owned(result, ctx, navigation);
-    }
-
     fn apply_subfolder_expansion_result_owned(
         &mut self,
         result: SubfolderExpansionResult,
@@ -2222,24 +2199,6 @@ impl App {
             ),
         };
         self.queue_or_install_subfolder_expansion_snapshot_owned(snapshot, true, ctx, navigation);
-    }
-
-    #[cfg(test)]
-    fn queue_or_install_subfolder_expansion_snapshot(
-        &mut self,
-        snapshot: SubfolderExpansionSnapshot,
-        show_toast: bool,
-        ctx: &egui::Context,
-    ) {
-        let navigation = self.capture_subfolder_expansion_adoption(
-            MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
-            SubfolderInstallPurpose::New,
-            HashSet::new(),
-            MainListSourceProof::Row,
-        );
-        self.queue_or_install_subfolder_expansion_snapshot_owned(
-            snapshot, show_toast, ctx, navigation,
-        );
     }
 
     fn queue_or_install_subfolder_expansion_snapshot_owned(
