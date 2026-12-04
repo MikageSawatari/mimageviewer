@@ -26,6 +26,7 @@
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.12.0 から変更なし (再署名のみ)。
 - **確認**: 利用者がインストーラ版で確認 (2026-12-04)。MCP で動画のメタ情報が取れることも利用者が確認 (「MCPで動画メタデータをとれることも確認できました」)。
 - **Microsoft Store**: 今回は出さない (利用者判断 2026-12-04、前回の v5.12.0 がまだ審査中のため)。
+- **公開** (2026-12-04): タグ `v5.13.0` = `dda5b660b` (この記録の commit)。`git push origin v5.13.0 master:main` (pre-push の fmt・clippy 通過)。GitHub Release を latest で作成、本文は CHANGELOG の節 (7,754 bytes)、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200 でサイズ一致。mikage.to は `deploy-site.ps1 -Apply` で 23 ファイル (サーバ側の SHA-256 一致)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。Vector は利用者が申請。
 
 ---
 
