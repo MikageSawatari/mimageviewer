@@ -478,6 +478,10 @@ App への登録 (状態 1 つ `flipbook: Option<FlipbookSession>`、モーダ�
 
 P2 は解消。通常のドラッグ・クリック・フォーカス時の矢印の値の扱いは変わらず、追加テストは修正前なら失敗する形。更新したスナップショットにも問題なし。
 
+### 実装レビュー 5 回目 (2026-12-05、対象 84bad32d4、同じ Sol のセッション): ACCEPT
+
+master 取り込み後の lib 全件で、閉じたときのカーソル移動が一覧のカーソルの持ち主を通らず `self.selected` へ直接書いていたこと (`grid_cursor_live_selection_writes_are_owned_not_input_helpers`) が見つかった。`move_grid_cursor(Some(idx), Explicit(GridCursorMove::Move))` に置き換えた。閉じる操作の結果として最後のコマを新しいカーソル位置にするので、評価の一覧の復帰権限の取り消しと選択の起点の更新を伴う Explicit が意味に合う (レビューも同意)。環境設定の右クリックメニューのスナップショット 3 枚は「パラパラ再生...」の行が増えた分だけ撮り直した。
+
 ## 20. 実装で決まった細部 (2026-12-05)
 
 - **egui の層**: 絵は入力を持たない描画だけの層 (`flipbook_canvas`、`Order::Foreground`、`interactable: false`) に描き、
