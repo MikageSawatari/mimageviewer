@@ -86504,6 +86504,27 @@ impl App {
         )
     }
 
+    fn pdf_fit_refinement_should_defer(&self, idx: usize, target_px: u32) -> bool {
+        // Fit is a per-frame minimum refinement. A live same-source Critical
+        // rerender at least this large covers it; Normal still needs promotion.
+        // Backlog entries have no source identity: let any queued result for this
+        // idx be adopted/rejected first, then recheck the adopted raster next frame.
+        if self.fs_upload_backlog_contains(idx) {
+            return true;
+        }
+        let Some(source) = self.metadata_cache_key(idx) else {
+            return false;
+        };
+        self.fs_pending.get(&idx).is_some_and(|pending| {
+            !pending.ticket.cancel_token().load(Ordering::Relaxed)
+                && pending.pdf_rerender.as_ref().is_some_and(|identity| {
+                    identity.source == source
+                        && identity.priority
+                        && identity.target_px >= target_px
+                })
+        })
+    }
+
     pub(crate) fn ensure_pdf_display_resolution(
         &mut self,
         idx: usize,
@@ -86527,6 +86548,7 @@ impl App {
         };
         if (cached_long as f32) < (target_px as f32 * 0.9)
             && !self.pdf_raster_matches_target(idx, cached_long, target_px)
+            && !self.pdf_fit_refinement_should_defer(idx, target_px)
         {
             self.request_pdf_rerender_at_target(idx, target_px, true);
         }
@@ -86692,7 +86714,7 @@ impl App {
             idx,
             scheduler_priority,
             FsPageLoadContract::Sequential,
-            perf_key,
+            perf_key.clone(),
             perf_seq,
         );
         let cancel = ticket.cancel_token();
@@ -86746,6 +86768,21 @@ impl App {
             } else {
                 crate::pdf_loader::JobPriority::Normal
             };
+            if crate::perf::is_enabled() {
+                crate::perf::event(
+                    "pdf",
+                    "rerender_request",
+                    perf_key.as_deref(),
+                    perf_seq,
+                    &[
+                        ("target_px", serde_json::Value::from(target_px)),
+                        (
+                            "priority",
+                            serde_json::Value::from(format!("{job_priority:?}")),
+                        ),
+                    ],
+                );
+            }
             match crate::pdf_loader::render_page(
                 &pdf_path,
                 page_num,
@@ -86766,6 +86803,19 @@ impl App {
                 }) => {
                     if cancel.load(Ordering::Relaxed) {
                         return;
+                    }
+                    if crate::perf::is_enabled() {
+                        crate::perf::event(
+                            "pdf",
+                            "rerender_done",
+                            perf_key.as_deref(),
+                            perf_seq,
+                            &[
+                                ("target_px", serde_json::Value::from(target_px)),
+                                ("w", serde_json::Value::from(img.width())),
+                                ("h", serde_json::Value::from(img.height())),
+                            ],
+                        );
                     }
                     crate::logger::log(format!(
                         "  pdf rerender done: page={} target_px={target_px} {}x{}",
@@ -94252,10 +94302,18 @@ impl App {
 
     /// `current` と一緒に画面へ出ている相方。単ページなら `None`。
     pub(crate) fn displayed_spread_partner(&mut self, current: usize) -> Option<usize> {
-        match self.resolve_visible_spread_pair(current) {
-            crate::ui_fullscreen::SpreadPair::Double { left, right } => {
-                Some(if left == current { right } else { left })
-            }
+        if self.spread_mode.is_spread()
+            && let Some((left, right)) = self.fullscreen_page_layout.spread_pair()
+            && (left == current || right == current)
+        {
+            return Some(if left == current { right } else { left });
+        }
+        // The topology alone can still include a permission-hidden companion.
+        // Read its permitted projection without acquiring/retaining/polling demand.
+        let composition = self.current_permitted_paged_composition(current)?;
+        match composition.pages_in_reading_order() {
+            [left, right] if left.idx == current => Some(right.idx),
+            [left, right] if right.idx == current => Some(left.idx),
             _ => None,
         }
     }

@@ -1602,6 +1602,11 @@ source (`metadata_cache_key`)・要求長辺・PDF pool の priority lane を所
 一度取り消して置き換え、異なる source/長辺も置き換える。取消済み ticket には合流しない。
 完了・取消・close・世代破棄で pending が消えれば identity も消える。別の要求表は持たない。
 `fs_pdf_rerender_demand` は完了後も zoom/指定倍率の需要を記憶するため維持する。
+等倍不足を補う `ensure_pdf_display_resolution` は、同じ source の取消前の Critical pending が fit 以上なら
+発行せず、進行中の拡大を等倍要求で取り消さない。同じ idx の upload backlog がある場合も、
+source の一致は仮定せず採用／棄却まで保留し、次フレームに採用済み raster で再判定する。
+明示的な縮小ズームの置換規則は変えない (§1.991)。
+`displayed_spread_partner` は記録済み見開きを優先し、fallback では提示権限を投影して Hidden の相方を除く。
 
 2026-10-22 追補: 再レンダの失敗は、pending を回収する境界で、そのページの既存
 `FsCacheEntry::Static.pdf_rerender_failures` へ要求 identity（source / target / lane）を移す。
@@ -3070,8 +3075,9 @@ clamp する。`adjust_fs_zoom_factor` は広めに `[0.05, 16]` で受け、描
 見せない)。`content_center_offset` (トリム中央寄せ) は確定ズーム中も維持する。トリムが無ければ
 `fit_w = combined_w` で従来と一致。**PDF** (単ページ) は
 `maybe_rerender_pdf(zoom)` でズーム倍率に応じ高解像度へ再レンダ ((idx, zoom) が変わったときだけ要求し、
-in-flight キャンセルの無限ループを避ける)。**既知の制限**: PDF を見開きでズームしても再レンダせず
-fit 解像度のまま (画像見開きは問題なし。PDF 見開きズームは niche のため後続)。**表示トリム** 中は
+in-flight キャンセルの無限ループを避ける)。通常の 2D ズームと平面ビュー (魚眼) では、PDF の見開きの
+左右とも同じ `fs_zoom` で再レンダする (§1.991)。分析モードと指定サイズfitは相方への旧方式要求を出さない。
+**既知の制限**: 既存 4 方式の PDF 見開き Z ズームは再レンダせず fit 解像度のまま。**表示トリム** 中は
 ズーム対象をトリム後 bbox に絞り (上記コンテンツ領域 `content_min`/`content_size`)、確定ズームは余白を
 クリップ、照準オーバービューも `draw_fs_image` へ `content_bbox` を渡してトリム後コンテンツを表示する
 (= ズームのどの段でも切り落とした余白を見せない)。`zip_aim_frame_rect` はそのコンテンツ contain 表示
