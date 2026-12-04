@@ -1,6 +1,7 @@
 //! Per-item OLE registration. IDataObject and STGMEDIUM never leave the board
 //! STA; only owned paths and the origin captured at Drop entry are submitted.
 use super::{Driver, HWND};
+use crate::ref_board::board_perf::{Kind, measure};
 use crate::ref_board::{board_state::ExternalInputKind, drop_input, geometry::Point};
 use std::{
     cell::Cell,
@@ -68,12 +69,16 @@ fn format() -> FORMATETC {
 struct Medium(STGMEDIUM);
 impl Drop for Medium {
     fn drop(&mut self) {
-        unsafe { ReleaseStgMedium(&mut self.0) };
+        measure(Kind::DropReleaseMedium, || unsafe {
+            ReleaseStgMedium(&mut self.0)
+        });
     }
 }
 
 fn paths(data: &IDataObject) -> WinResult<Vec<PathBuf>> {
-    let medium = Medium(unsafe { data.GetData(&format()) }?);
+    let medium = Medium(measure(Kind::DropGetData, || unsafe {
+        data.GetData(&format())
+    })?);
     if medium.0.tymed != TYMED_HGLOBAL.0 as u32 {
         return Err(E_FAIL.into());
     }
@@ -81,6 +86,7 @@ fn paths(data: &IDataObject) -> WinResult<Vec<PathBuf>> {
 }
 
 fn paths_from_global(global: HGLOBAL) -> WinResult<Vec<PathBuf>> {
+    let _timing = crate::ref_board::board_perf::Span::new(Kind::DropPaths);
     // An external IDataObject can advertise CF_HDROP yet return an empty or
     // truncated HGLOBAL. DragQueryFileW requires a DROPFILES structure; reject
     // absent storage before handing that handle to Shell, as clipboard reads do.
@@ -202,10 +208,11 @@ impl IDropTarget_Impl for Target_Impl {
             // QueryGetData may pump messages. No engine/host borrow spans it;
             // ask the reducer only after the call has returned.
             self.has_files.set(false);
-            self.has_files.set(
-                data.as_ref()
-                    .is_some_and(|data| unsafe { data.QueryGetData(&format()) } == S_OK),
-            );
+            self.has_files.set(data.as_ref().is_some_and(|data| {
+                measure(Kind::DropQueryData, || unsafe {
+                    data.QueryGetData(&format())
+                }) == S_OK
+            }));
             self.effect(output)
         })
     }

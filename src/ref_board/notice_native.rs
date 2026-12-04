@@ -155,6 +155,7 @@ impl NoticeWindow {
         dpi: u32,
         lifetime: Duration,
     ) -> Result<(), String> {
+        let _timing = super::board_perf::Span::new(super::board_perf::Kind::NoticeShow);
         if !work_area.is_valid() || !anchor.x.is_finite() || !anchor.y.is_finite() {
             return Err("invalid notice monitor geometry".into());
         }
@@ -355,6 +356,7 @@ fn handle_hide_timer(
 }
 
 unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
+    let _timing = super::board_perf::Span::new(super::board_perf::Kind::NoticePaint);
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);

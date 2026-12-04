@@ -533,6 +533,10 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    clipboard_start_error: RefCell<Option<String>>,
+    perf_draw: Cell<bool>,
+    deferred_clipboard: Cell<bool>,
+    clipboard_jobs: RefCell<Vec<crate::ref_board::clipboard_read::ReadJob>>,
     borders: RefCell<Vec<(ItemId, bool)>>,
     hints: RefCell<Vec<Option<EdgeHint>>>,
     hint_monitors: RefCell<Vec<Option<Monitor>>>,
@@ -580,7 +584,7 @@ impl ItemWindowHost for Host {
         &mut self,
         hash: ImageHash,
         status: MaterialStatus,
-        _: Option<crate::ref_board::store_worker::DecodedImage>,
+        _: Option<crate::ref_board::display_pixels::DisplayPixels>,
     ) {
         self.0.materials.borrow_mut().push((hash, status));
     }
@@ -664,6 +668,12 @@ impl ItemWindowHost for Host {
     }
     fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
         self.effect(effect);
+        if self.0.perf_draw.get() && matches!(effect, Effect::SetWindow { .. }) {
+            crate::ref_board::board_perf::measure(
+                crate::ref_board::board_perf::Kind::BeginDraw,
+                || (),
+            );
+        }
         if self.0.cross_monitor_dpi.get()
             && let Effect::SetWindow { item, window } = effect
         {
@@ -805,18 +815,28 @@ impl Platform for MenuPlatform {
         self.0.notice_visible.set(true);
         Ok(())
     }
-    fn read_clipboard(
+    fn start_clipboard_read(
         &self,
-        request: &PlaceRequest,
+        job: crate::ref_board::clipboard_read::ReadJob,
         driver: &Rc<Driver>,
-    ) -> Result<crate::clipboard_capture::data::RawClipboardData, String> {
+    ) {
+        let request = &job.completion.request;
         self.0.clipboard_reads.set(self.0.clipboard_reads.get() + 1);
         self.0.clipboard_contexts.borrow_mut().push(request.clone());
+        if let Some(error) = self.0.clipboard_start_error.borrow_mut().take() {
+            job.finish(Err(error));
+            return;
+        }
+        if self.0.deferred_clipboard.get() {
+            self.0.clipboard_jobs.borrow_mut().push(job);
+            return;
+        }
         let read = self.0.clipboard.borrow_mut().take();
-        read.map_or_else(
+        let result = read.map_or_else(
             || Err("クリップボードに画像がありません".into()),
             |read| read(driver),
-        )
+        );
+        job.finish(result);
     }
     fn show_menu(
         &self,
@@ -2464,6 +2484,330 @@ fn paste_request(fixture: &Fixture) -> Option<RequestId> {
         .as_ref()
         .unwrap()
         .paste_request()
+}
+
+fn delayed_read(fixture: &Fixture) -> crate::ref_board::clipboard_read::ReadJob {
+    fixture.trace.deferred_clipboard.set(true);
+    paste_key(fixture);
+    fixture.trace.clipboard_jobs.borrow_mut().pop().unwrap()
+}
+
+#[test]
+fn clipboard_read_completion_is_async_and_preserves_request_position_origin_and_source() {
+    let fixture = Fixture::new();
+    let preparation = ExternalPreparation::install(&fixture);
+    let origin = fixture
+        .driver
+        .accepts_external_input(ExternalInputKind::Paste)
+        .unwrap();
+    let job = delayed_read(&fixture);
+    assert_eq!(job.completion.source, NoticeSource::Item(fixture.item));
+    assert_eq!(job.completion.request.origin, Some(origin));
+    let expected = job.completion.request.clone();
+    paste_key(&fixture);
+    assert_eq!(fixture.trace.clipboard_reads.get(), 1);
+    assert_eq!(fixture.trace.windows.borrow().len(), 1);
+    assert!(preparation.delivered.try_recv().is_err());
+    job.finish(Ok(clipboard_dib()));
+    assert_eq!(
+        fixture.trace.windows.borrow().len(),
+        1,
+        "completion only enqueues"
+    );
+    fixture.driver.drive();
+    let accepted = preparation.wait(&fixture);
+    assert_eq!(accepted.request, expected);
+    assert_eq!(fixture.trace.windows.borrow().len(), 2);
+    assert_eq!(paste_request(&fixture), None);
+}
+
+#[test]
+fn clipboard_read_permit_survives_cancel_and_rejects_new_starts_without_spawning() {
+    let fixture = Fixture::new();
+    let old = delayed_read(&fixture);
+    fixture.command(Command::Hide);
+    fixture.command(Command::Show);
+    fixture.settle();
+    assert_eq!(paste_request(&fixture), None);
+    paste_key(&fixture);
+    assert_eq!(
+        fixture.trace.clipboard_reads.get(),
+        1,
+        "old physical read still owns permit"
+    );
+    assert_eq!(paste_request(&fixture), None);
+    assert!(
+        fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .is_none()
+    );
+    let notices = fixture.driver.service.drain_notifications();
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| matches!(n, RefBoardNotification::PreparationFailed(_)))
+            .count(),
+        1
+    );
+    old.finish(Ok(clipboard_dib()));
+    fixture.driver.drive();
+    assert!(fixture.driver.service.drain_notifications().is_empty());
+    assert_eq!(fixture.trace.windows.borrow().len(), 1);
+    fixture.trace.deferred_clipboard.set(false);
+    *fixture.trace.clipboard_start_error.borrow_mut() = Some("fake startup failure".into());
+    paste_key(&fixture);
+    assert_eq!(fixture.trace.clipboard_reads.get(), 2);
+    assert_eq!(paste_request(&fixture), None);
+    assert!(
+        fixture
+            .driver
+            .service
+            .drain_notifications()
+            .iter()
+            .any(|n| matches!(n, RefBoardNotification::PreparationFailed(_)))
+    );
+}
+
+#[test]
+fn clipboard_read_retired_failure_is_silent_before_paste_finished_is_adopted() {
+    let fixture = Fixture::new();
+    let job = delayed_read(&fixture);
+    let id = job.completion.request.id;
+    fixture.driver.service.retire();
+    // Hold the already-enqueued invalidation callback to model the gap after
+    // epoch retirement but before PasteFinished delivery. No wall-clock race.
+    let terminal = fixture.driver.receiver.borrow_mut().try_recv().unwrap();
+    fixture.driver.service.input_received();
+    assert!(
+        matches!(terminal.unsourced(), Input::Event(event) if matches!(event.unsourced(), Event::PasteFinished(request) if *request == id))
+    );
+    job.finish(Err("late read failure".into()));
+    assert_eq!(
+        paste_request(&fixture),
+        Some(id),
+        "terminal callback is still in FIFO"
+    );
+    fixture.driver.drive();
+    assert_eq!(paste_request(&fixture), None);
+    fixture.driver.service.enqueue(terminal);
+    fixture.driver.drive();
+    assert!(fixture.driver.service.drain_notifications().is_empty());
+    assert!(
+        fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .is_none()
+    );
+}
+
+#[test]
+fn clipboard_success_then_switch_then_final_place_is_silent_and_does_not_add_items() {
+    let fixture = Fixture::new();
+    let preparation = ExternalPreparation::install(&fixture);
+    let job = delayed_read(&fixture);
+    job.finish(Ok(clipboard_dib()));
+    fixture
+        .driver
+        .service
+        .enqueue(Input::Event(Event::Command(Command::Switch(fixture.other))));
+    fixture.settle();
+    assert!(preparation.delivered.try_recv().is_err());
+    assert!(fixture.driver.service.drain_notifications().is_empty());
+    assert!(
+        fixture
+            .driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .is_none()
+    );
+    assert!(fixture.trace.windows.borrow().is_empty());
+    assert!(fixture.driver.engine.borrow().materials.is_empty());
+}
+
+#[test]
+fn stale_clipboard_success_and_failure_preserve_new_id_bytes_and_paste_state() {
+    let fixture = Fixture::new();
+    let job = delayed_read(&fixture);
+    let old = job.completion.clone();
+    fixture.command(Command::Hide);
+    job.finish(Err("cancelled read".into()));
+    fixture.driver.drive();
+    fixture.command(Command::Show);
+    fixture.settle();
+    let new = delayed_read(&fixture);
+    let id = new.completion.request.id;
+    assert_ne!(id, old.request.id);
+    let control = fixture.driver.service.0.preparation.clone();
+    assert!(control.store_clipboard(id, clipboard_dib()).is_some());
+    let (_, bytes) = control.clipboard_bytes_for_test().unwrap();
+    for result in [Ok(clipboard_dib()), Err("obsolete read".into())] {
+        old.finish(result);
+        fixture.driver.drive();
+        assert_eq!(paste_request(&fixture), Some(id));
+        assert_eq!(control.clipboard_bytes_for_test().unwrap().0, id);
+        assert!(bytes.upgrade().is_some());
+        assert!(fixture.driver.service.drain_notifications().is_empty());
+    }
+    fixture.command(Command::Hide);
+    new.finish(Err("cancelled new read".into()));
+    fixture.driver.drive();
+    assert!(bytes.upgrade().is_none());
+}
+
+#[test]
+fn clipboard_completion_during_menu_uses_the_common_deferred_placement_path() {
+    let fixture = Fixture::new();
+    let preparation = ExternalPreparation::install(&fixture);
+    let job = delayed_read(&fixture);
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |_, driver| {
+        job.finish(Ok(clipboard_dib()));
+        driver.drive();
+        assert!(
+            matches!(driver.engine.borrow().state.as_ref().unwrap().modal(), ModalState::Open { deferred, .. } if deferred.iter().any(|event| matches!(event.unsourced(), Event::Command(Command::Place(_)))))
+        );
+        0
+    }));
+    fixture.command(Command::MenuKey);
+    preparation.wait(&fixture);
+    assert_eq!(fixture.trace.windows.borrow().len(), 2);
+}
+
+#[test]
+fn clipboard_read_view_only_result_rejects_but_return_to_movable_continues() {
+    for restore in [false, true] {
+        let fixture = Fixture::new();
+        let preparation = ExternalPreparation::install(&fixture);
+        let job = delayed_read(&fixture);
+        let id = job.completion.request.id;
+        fixture.command(Command::SetMode(OperationMode::ViewOnly));
+        assert_eq!(paste_request(&fixture), Some(id));
+        if restore {
+            fixture.command(Command::SetMode(OperationMode::Movable));
+        }
+        job.finish(Ok(clipboard_dib()));
+        if restore {
+            fixture.driver.drive();
+            preparation.wait(&fixture);
+            assert_eq!(fixture.trace.windows.borrow().len(), 2);
+        } else {
+            fixture.driver.drive();
+            assert_eq!(paste_request(&fixture), None);
+            assert!(
+                fixture
+                    .driver
+                    .service
+                    .drain_notifications()
+                    .contains(&RefBoardNotification::Board(Notification::InputRejected))
+            );
+            assert!(preparation.delivered.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
+fn detached_clipboard_read_does_not_keep_shared_alive_and_releases_bytes_without_receiver() {
+    let fixture = Fixture::new();
+    let job = delayed_read(&fixture);
+    // Disconnected receiver while Shared still exists is a different send
+    // failure from Weak::upgrade returning None; both release the owned bytes.
+    let (orphan, receiver) = crate::ref_board::service::test_channel(fixture.worker.client());
+    let control = orphan.0.preparation.clone();
+    let request = job.completion.request.clone();
+    assert!(control.begin_clipboard(request.id, |_| ()));
+    let completion = crate::ref_board::clipboard_read::Completion {
+        request,
+        token: control.token(),
+        control: control.clone(),
+        reply: orphan.reply(),
+        source: NoticeSource::Board,
+    };
+    drop(receiver);
+    completion.finish(Ok(clipboard_dib()));
+    assert!(control.clipboard_bytes_for_test().is_none());
+    let shared = Arc::downgrade(&fixture.driver.service.0);
+    let control = fixture.driver.service.0.preparation.clone();
+    drop(fixture);
+    assert!(
+        shared.upgrade().is_none(),
+        "worker only owns a Weak reply and preparation resources"
+    );
+    job.finish(Ok(clipboard_dib()));
+    assert!(control.clipboard_bytes_for_test().is_none());
+}
+
+#[test]
+fn board_perf_window_spans_multiple_production_drives_and_external_paint_then_flushes_on_exit() {
+    use crate::ref_board::board_perf::{self, Kind, TestSession};
+    let fixture = Fixture::new();
+    let mut perf = TestSession::new();
+    fixture.trace.perf_draw.set(true);
+    fixture.key(ItemKey::Right, false);
+    fixture.key(ItemKey::Right, false);
+    board_perf::measure(Kind::NoticePaint, || ());
+    assert!(perf.events().is_empty());
+    perf.clock.set(Duration::from_secs(1));
+    board_perf::tick();
+    let events = perf.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "board_window");
+    assert_eq!(events[0].1["stages"]["begin_draw"]["count"], 2);
+    assert_eq!(events[0].1["stages"]["notice_paint"]["count"], 1);
+    board_perf::measure(Kind::HintPaint, || ());
+    perf.finish();
+    assert_eq!(perf.events().len(), 2);
+    assert_eq!(perf.events()[1].1["final"], true);
+    assert_eq!(perf.events()[1].1["stages"]["hint_paint"]["count"], 1);
+}
+
+#[test]
+fn clipboard_worker_panic_uses_the_same_terminal_completion_and_releases_the_permit() {
+    let fixture = Fixture::new();
+    let job = delayed_read(&fixture);
+    job.run(|| panic!("fake native read panic"));
+    assert!(paste_request(&fixture).is_some(), "worker only sends");
+    fixture.driver.drive();
+    assert_eq!(paste_request(&fixture), None);
+    assert!(
+        fixture
+            .driver
+            .service
+            .drain_notifications()
+            .iter()
+            .any(|n| matches!(n, RefBoardNotification::PreparationFailed(_)))
+    );
+    let next = delayed_read(&fixture);
+    next.finish(Err("fake startup failure".into()));
+    fixture.driver.drive();
+    assert_eq!(paste_request(&fixture), None);
+}
+
+#[test]
+fn clipboard_read_without_owned_resource_finishes_silently_and_accepts_next_read() {
+    let fixture = Fixture::new();
+    let job = delayed_read(&fixture);
+    fixture
+        .driver
+        .service
+        .0
+        .preparation
+        .release_clipboard(job.completion.request.id);
+    job.finish(Ok(clipboard_dib()));
+    fixture.driver.drive();
+    assert_eq!(paste_request(&fixture), None);
+    assert!(fixture.driver.service.drain_notifications().is_empty());
+    let next = delayed_read(&fixture);
+    next.finish(Err("fake read failure".into()));
+    fixture.driver.drive();
+    assert_eq!(paste_request(&fixture), None);
 }
 fn clipboard_held_bytes(bytes: &crate::clipboard_capture::data::RawClipboardData) -> usize {
     [

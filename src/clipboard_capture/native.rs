@@ -337,6 +337,13 @@ pub(crate) fn read_image_once() -> Result<data::RawClipboardData, String> {
     read_image_once_with(|| read_clipboard(ClipboardReadIntent::Manual(data::ClipboardKind::Image)))
 }
 
+/// Board worker only: preserve the one-shot read and release all native guards
+/// in the same STA. Never use read_manual's retry/sleep path here.
+pub(crate) fn read_board_image_once() -> Result<data::RawClipboardData, String> {
+    let _sta = Sta::new()?;
+    read_image_once()
+}
+
 fn observation_raw(observation: Observation) -> Result<data::RawClipboardData, String> {
     match observation.data? {
         ObservedContent::Read(_, raw) => Ok(raw),

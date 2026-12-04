@@ -65,6 +65,7 @@ impl NoticeSource {
             Input::Service(_) => Self::MainWindow,
             Input::Event(event) => Self::event(event),
             Input::Prepared(result) => Self::placement(&result.placement.request),
+            Input::ClipboardRead(result) => Self::placement(&result.request),
             Input::Store(super::board_thread::StoreReply::Added(placement), _) => {
                 Self::placement(&placement.request)
             }

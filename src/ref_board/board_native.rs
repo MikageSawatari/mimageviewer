@@ -28,6 +28,14 @@ use windows::{
 };
 
 const WAKE: u32 = WM_APP + 197;
+const PERF_TIMER: usize = 9754;
+
+struct PerfTimer(HWND);
+impl Drop for PerfTimer {
+    fn drop(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.0), PERF_TIMER) };
+    }
+}
 
 #[path = "item_host.rs"]
 mod item_host;
@@ -138,6 +146,10 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == PERF_TIMER => {
+            super::super::board_perf::tick();
+            LRESULT(0)
+        }
         WM_DISPLAYCHANGE => {
             // HWND_MESSAGE does not receive broadcasts. The top-level menu
             // owner remains alive even while hidden and receives this event.
@@ -199,6 +211,7 @@ impl Drop for Menu {
 }
 
 pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> Result<(), String> {
+    let _perf = super::super::board_perf::Session::start();
     unsafe {
         if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
             .0
@@ -230,6 +243,16 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
         }
         .map_err(|e| e.to_string())?,
     );
+    let _perf_timer = if super::super::board_perf::enabled() {
+        if unsafe { SetTimer(Some(control.0), PERF_TIMER, 1000, None) } == 0 {
+            crate::logger::log("[RefBoard] perf SetTimer failed");
+            None
+        } else {
+            Some(PerfTimer(control.0))
+        }
+    } else {
+        None
+    };
     let menu = Window(
         unsafe {
             CreateWindowExW(
@@ -312,6 +335,9 @@ struct NativePlatform {
     notice: RefCell<super::super::notice_native::NoticeWindow>,
 }
 impl Platform for NativePlatform {
+    fn start_clipboard_read(&self, job: super::super::clipboard_read::ReadJob, _: &Rc<Driver>) {
+        job.spawn();
+    }
     fn observe_pointer(&self, driver: &Driver) -> Result<PointerObservation, String> {
         let mut point = POINT::default();
         unsafe { GetCursorPos(&mut point) }.map_err(|error| error.to_string())?;
@@ -335,13 +361,6 @@ impl Platform for NativePlatform {
             self.hint.borrow().hide();
         }
         self.keep_notice_on_top();
-    }
-    fn read_clipboard(
-        &self,
-        _: &PlaceRequest,
-        _: &Rc<Driver>,
-    ) -> Result<crate::clipboard_capture::data::RawClipboardData, String> {
-        crate::clipboard_capture::read_image_once()
     }
     fn notices_enabled(&self) -> bool {
         true

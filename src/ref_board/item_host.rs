@@ -3,11 +3,11 @@
 use super::*;
 use crate::ref_board::{
     display_materials::MaterialStatus,
+    display_pixels::DisplayPixels,
     geometry::{ItemWindowGeometry, Point, Rect, WindowGeometry},
     item_input::{self, InputState, Message},
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
     item_window::{WindowModel, WindowOp, WindowStyle},
-    store_worker::DecodedImage,
     window_order::InsertAfter,
 };
 use std::{cell::Cell, collections::HashMap, rc::Weak};
@@ -104,11 +104,27 @@ impl NativeItemHost {
         }
     }
     fn run(&mut self, ops: Vec<WindowOp>, driver: Option<&Rc<Driver>>) {
+        let timing = if crate::ref_board::board_perf::enabled()
+            && ops.iter().any(|op| matches!(op, WindowOp::Create { .. }))
+        {
+            Some(crate::ref_board::board_perf::Span::new(
+                crate::ref_board::board_perf::Kind::WindowCreateBatch,
+            ))
+        } else {
+            None
+        };
+        let mut creates = 0_usize;
         for op in ops {
+            if timing.is_some() && matches!(&op, WindowOp::Create { .. }) {
+                creates += 1;
+            }
             if let Err(error) = self.apply(op, driver) {
                 self.record("item window/render operation", error);
                 break;
             }
+        }
+        if let Some(timing) = timing {
+            timing.finish(|| vec![("windows", creates.into())]);
         }
     }
     fn draw(&mut self, item: ItemId) -> WinResult<()> {
@@ -354,7 +370,7 @@ impl ItemWindowHost for NativeItemHost {
             .map(Device::maximum_bitmap_size)
             .unwrap_or(8192)
     }
-    fn material(&mut self, hash: ImageHash, status: MaterialStatus, image: Option<DecodedImage>) {
+    fn material(&mut self, hash: ImageHash, status: MaterialStatus, image: Option<DisplayPixels>) {
         if let Some(image) = image
             && let Some(device) = &mut self.device
         {

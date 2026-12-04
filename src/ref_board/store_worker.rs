@@ -100,7 +100,7 @@ pub(crate) enum Response {
     Items(Vec<ItemRow>),
     Image(Option<StoredImage>),
     DecodedImage(Option<DecodedImage>),
-    DisplayImage(Option<DecodedImage>),
+    DisplayImage(Option<super::display_pixels::DisplayPixels>),
     Workspace(Workspace),
     Added(AddItemResult),
     Duplicated(Option<ItemRow>),
@@ -364,7 +364,7 @@ fn execute(
                     image.rgba,
                     max_long_edge.min(image_codec::MAX_LONG_EDGE),
                 );
-                image
+                super::display_pixels::DisplayPixels::from_decoded(image)
             });
             Response::DisplayImage(image)
         }
@@ -887,6 +887,85 @@ mod tests {
     }
 
     #[test]
+    fn display_worker_returns_validated_premultiplied_bgra_and_keeps_copy_rgba_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let (send, written) = mpsc::channel();
+        let mut worker = StoreWorker::start_with_clipboard_write(
+            move || Store::open_at(&path),
+            move |rgba, _| {
+                send.send(rgba).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        let client = worker.client();
+        let ws = created(receive(submit(
+            &client,
+            Request::CreateWorkspace("pixels".into()),
+        )));
+        let source =
+            RgbaImage::from_raw(3, 1, vec![255, 100, 40, 128, 9, 8, 7, 0, 3, 2, 1, 255]).unwrap();
+        let hash = image_codec::image_hash(3, 1, source.as_raw());
+        receive(submit(
+            &client,
+            Request::AddItem {
+                workspace: ws,
+                image: source.clone(),
+                source_label: "pixels".into(),
+                item: NewItem::default(),
+                budget_bytes: 12,
+            },
+        ))
+        .unwrap();
+        let Response::DisplayImage(Some(mut display)) = receive(submit(
+            &client,
+            Request::DecodeDisplay {
+                hash,
+                max_long_edge: 8192,
+            },
+        ))
+        .unwrap() else {
+            panic!("missing display")
+        };
+        assert_eq!((display.width, display.height), (3, 1));
+        assert_eq!(display.meta.hash, hash);
+        assert_eq!(display.validated_pitch(), Some(12));
+        assert_eq!(
+            display.bgra_premultiplied,
+            [20, 50, 128, 128, 0, 0, 0, 0, 1, 2, 3, 255]
+        );
+        display.bgra_premultiplied.pop();
+        assert_eq!(display.validated_pitch(), None);
+        display.width = u32::MAX;
+        assert_eq!(display.validated_pitch(), None);
+        display.width = 0;
+        assert_eq!(display.validated_pitch(), None);
+        let Response::DecodedImage(Some(decoded)) =
+            receive(submit(&client, Request::DecodeImage(hash))).unwrap()
+        else {
+            panic!("missing rgba")
+        };
+        assert_eq!(decoded.rgba, source);
+        receive(submit(
+            &client,
+            Request::CopyItem {
+                image_hash: hash,
+                view: ItemView::default(),
+                seq: 1,
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            written
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap(),
+            source
+        );
+        worker.shutdown_and_join();
+    }
+
+    #[test]
     fn display_decode_downscales_only_pixels_and_failures_do_not_stop_writes() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(DB_NAME);
@@ -909,7 +988,8 @@ mod tests {
         let Response::DisplayImage(Some(decoded)) = response else {
             panic!()
         };
-        assert_eq!(decoded.rgba.dimensions(), (3, 2));
+        assert_eq!((decoded.width, decoded.height), (3, 2));
+        assert_eq!(decoded.validated_pitch(), Some(12));
         assert_eq!((decoded.meta.width, decoded.meta.height), (8, 4));
         assert_eq!(decoded.meta.hash, row.image_hash);
         assert!(matches!(

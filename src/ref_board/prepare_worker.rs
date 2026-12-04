@@ -182,7 +182,7 @@ impl PreparationControl {
         }
     }
 
-    fn token(&self) -> PreparationToken {
+    pub(super) fn token(&self) -> PreparationToken {
         let epoch = self.0.lock().unwrap();
         PreparationToken {
             control: self.clone(),

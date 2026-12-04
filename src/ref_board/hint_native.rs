@@ -133,6 +133,7 @@ impl HintWindow {
             let dpi = monitor.dpi.max(1);
             // Fixed text/font/measurement is cached until DPI actually changes.
             if (*state).dpi != dpi {
+                let _timing = super::board_perf::Span::new(super::board_perf::Kind::HintMeasure);
                 let font = CreateFontW(
                     -(14.0 * f64::from(dpi) / 96.0).round().max(1.0) as i32,
                     0,
@@ -234,6 +235,7 @@ unsafe extern "system" fn window_proc(
         let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
         match message {
             WM_PAINT if !state.is_null() => {
+                let _timing = super::board_perf::Span::new(super::board_perf::Kind::HintPaint);
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
                 if !dc.0.is_null() {

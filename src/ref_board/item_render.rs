@@ -1,5 +1,6 @@
 //! Board-thread-only D2D/DComp resources. Errors retain their HRESULT for the
 //! host's single rebuild/terminal-failure policy; this layer never retries.
+use super::board_perf::{Kind, measure};
 use std::collections::HashMap;
 
 use windows::{
@@ -22,13 +23,13 @@ use windows_numerics::Matrix3x2;
 
 use super::{
     display_materials::MaterialStatus,
+    display_pixels::DisplayPixels,
     geometry::{Point, Rect},
     model::{ImageHash, ItemView, NormRect},
     render_plan::{
         CropOverlayInk, CropOverlayOp, RenderPlan, SurfacePlan, SurfaceSetupOp, Transform,
         placeholder_text, render_plan,
     },
-    store_worker::DecodedImage,
 };
 
 pub(crate) struct RenderScene<'a> {
@@ -79,6 +80,7 @@ pub(crate) fn is_device_lost(error: &windows::core::Error) -> bool {
 impl Device {
     /// Called lazily by the host on the board thread at its first show.
     pub fn new() -> Result<Self> {
+        let _timing = super::board_perf::Span::new(super::board_perf::Kind::DeviceNew);
         unsafe {
             let mut d3d = None;
             D3D11CreateDevice(
@@ -184,6 +186,7 @@ impl Device {
     }
 
     fn new_surface(&self, plan: SurfacePlan) -> Result<IDCompositionSurface> {
+        let _timing = super::board_perf::Span::new(super::board_perf::Kind::Surface);
         unsafe {
             self.composition.CreateSurface(
                 plan.width,
@@ -194,26 +197,25 @@ impl Device {
         }
     }
 
-    /// The decoded pixels are consumed, converted in place, and dropped as soon
+    /// Display-only premultiplied pixels are consumed and dropped as soon
     /// as CreateBitmap returns. Only one device bitmap remains for each hash.
-    pub fn upload(&mut self, hash: ImageHash, image: DecodedImage) -> Result<()> {
-        if hash != image.meta.hash || image.rgba.width() == 0 || image.rgba.height() == 0 {
+    pub fn upload(&mut self, hash: ImageHash, image: DisplayPixels) -> Result<()> {
+        let _timing = super::board_perf::Span::new(super::board_perf::Kind::BitmapUpload);
+        let pitch = image.validated_pitch().ok_or(E_INVALIDARG)?;
+        if hash != image.meta.hash {
             return Err(E_INVALIDARG.into());
         }
         if self.bitmaps.contains_key(&hash) {
             return Ok(());
         }
-        let (width, height) = image.rgba.dimensions();
+        let (width, height) = (image.width, image.height);
         if width.max(height) > self.maximum_bitmap_size() {
             return Err(E_INVALIDARG.into());
         }
-        let pitch = width.checked_mul(4).ok_or(E_INVALIDARG)?;
-        let mut pixels = image.rgba.into_raw();
-        premultiply_bgra(&mut pixels);
         let bitmap = unsafe {
             self.context.CreateBitmap(
                 D2D_SIZE_U { width, height },
-                Some(pixels.as_ptr().cast()),
+                Some(image.bgra_premultiplied.as_ptr().cast()),
                 pitch,
                 &bitmap_properties(D2D1_BITMAP_OPTIONS_NONE),
             )?
@@ -250,7 +252,9 @@ impl Device {
         }
         unsafe {
             let mut offset = POINT::default();
-            let dxgi: IDXGISurface = item.surface.BeginDraw(None, &mut offset)?;
+            let dxgi: IDXGISurface = measure(Kind::BeginDraw, || {
+                item.surface.BeginDraw(None, &mut offset)
+            })?;
             // Pair DComp BeginDraw even when wrapping the atlas surface fails.
             let drawn = (|| -> Result<()> {
                 let target = self.context.CreateBitmapFromDxgiSurface(
@@ -260,7 +264,7 @@ impl Device {
                     )),
                 )?;
                 self.context.SetTarget(&target);
-                self.context.BeginDraw();
+                measure(Kind::BeginDraw, || self.context.BeginDraw());
                 self.draw_commands(
                     bitmap,
                     &plan,
@@ -272,11 +276,11 @@ impl Device {
                     surface_plan,
                     offset,
                 );
-                let result = self.context.EndDraw(None, None);
+                let result = measure(Kind::D2dEndDraw, || self.context.EndDraw(None, None));
                 self.context.SetTarget(None::<&ID2D1Image>);
                 result
             })();
-            let ended = item.surface.EndDraw();
+            let ended = measure(Kind::DcompEndDraw, || item.surface.EndDraw());
             drawn?;
             ended?;
             item.visual.SetContent(&item.surface)?;
@@ -287,7 +291,7 @@ impl Device {
             // One opacity covers the composed image, editor and placeholder.
             // Applying it separately to overlapping primitives changes alpha.
             item.opacity.SetOpacity2(plan.opacity)?;
-            self.composition.Commit()
+            measure(Kind::Commit, || self.composition.Commit())
         }
     }
 
@@ -458,14 +462,6 @@ fn native_rect(rect: Rect) -> D2D_RECT_F {
     }
 }
 
-fn premultiply_bgra(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
-        let premultiply = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
-        pixel.copy_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,13 +489,6 @@ mod tests {
         assert_eq!(visual.M22, 4.0);
         assert_eq!(visual.M31, 0.0);
         assert_eq!(visual.M32, 0.0);
-    }
-
-    #[test]
-    fn upload_conversion_premultiplies_alpha_and_swaps_only_color_axes() {
-        let mut pixels = [255, 100, 40, 128, 9, 8, 7, 0, 3, 2, 1, 255];
-        premultiply_bgra(&mut pixels);
-        assert_eq!(pixels, [20, 50, 128, 128, 0, 0, 0, 0, 1, 2, 3, 255]);
     }
 
     #[test]

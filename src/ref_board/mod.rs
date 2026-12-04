@@ -7,9 +7,12 @@
 // P2b-2/3 input contracts and non-Windows adapters are intentionally reusable.
 #![allow(dead_code)]
 
+mod board_perf;
 pub(crate) mod board_state;
 pub(crate) mod board_thread;
+mod clipboard_read;
 pub(crate) mod display_materials;
+pub(crate) mod display_pixels;
 pub(crate) mod drop_input;
 pub(crate) mod geometry;
 #[cfg(windows)]

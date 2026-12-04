@@ -2350,20 +2350,21 @@ WH_MOUSE_LL の実登録・解除・OS 時間切れの挙動。実 hook / SendIn
 第 2 回に記録した hook 登録前 / 別ボタンの DOWN 処理前の配送順序の制限は、第 5 回で通知 hook を撤去したため該当しなくなった。
 現行の制限は上記 B' の通知外 UP の配送であり、入力を捨てて防ぐ方式は使わない。
 
-board スレッドの同期処理 (2026-12-04、設計担当のコード確認。時間は測っていない。第 5 回で hook 遅れの前提は該当しなくなったが、修正 4 の応答性改善予定は維持):
+board スレッドの同期処理 (修正 4 実装後、2026-12-05。実機の時間計測・ビルド・テストは未実施。第 5 回で hook 遅れの前提は該当しなくなり、応答性改善として実装。詳細・kind 一覧は §14.15):
 
 | 処理 | 場所 | 扱い |
 | --- | --- | --- |
-| 1. Ctrl+V の貼り付けでクリップボードを読む (OpenClipboard・GetClipboardData。コピー元の遅れた描画を待つことがある) | `board_native.rs` の `read_clipboard` → `clipboard_capture::read_image_once` | **修正 4 で worker へ出す** |
-| 2. 表示用の画素の premultiply (全画素) と D2D の CreateBitmap | `item_render.rs` の `upload` | **修正 4 で premultiply を store worker へ出す**。転送 (CreateBitmap) は D2D の device context を持つ board スレッドに残る |
-| 3. ドロップの IDataObject::GetData | `item_drop.rs` | 残す (OLE の取り決め)。修正 4 で perf::event を置いて時間を見えるようにする |
-| 4. 描画 (D2D の EndDraw・DirectComposition の Commit) | `item_render.rs` | 残す。窓の描画は窓を持つスレッドで行う。通常は短い。修正 4 で 1・2 とともに perf::event を置いて時間を見えるようにする |
-| 5. Device::new (D3D / D2D / DComp / DWrite の初期化) | `item_host.rs` → `item_render.rs::Device::new` | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
-| 6. サーフェスの作成・作り直し | `item_render.rs::new_surface`・描画時の resize | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
-| 7. DComp / D2D の BeginDraw | `item_render.rs` の描画 | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
-| 8. CreateWindows 等で複数窓を続けて作成・描画する束の合計 (各呼出しが短くても総時間を見る) | `item_window.rs` → `item_host.rs::run` | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
-| 9. ドロップの QueryGetData・ReleaseStgMedium・パス一覧の取り出し | `item_drop.rs` | 残す (OLE の取り決め)。修正 4 で perf::event を置いて時間を見えるようにする |
-| 10. 通知のフォント作成・DrawText による計測と描画 | `notice_native.rs::show`・`paint` | 残す。修正 4 で perf::event を置いて時間を見えるようにする |
+| 1. Ctrl+V のクリップボード読み取り | `clipboard_read.rs` → `clipboard_capture::read_board_image_once` | **短命 STA worker へ移した**。prepare FIFO と独立。取消では解放しない単一 permit。`clipboard_read` を個別計測 |
+| 2. 表示用の premultiply と CreateBitmap | `store_worker.rs::DecodeDisplay` → `display_pixels.rs` / `item_render.rs::upload` | **premultiply は縮小後の store worker へ移した** (`display_premultiply`)。転送は D2D context を持つ board に残す (`bitmap_upload`) |
+| 3. ドロップの IDataObject::GetData | `item_drop.rs` | OLE の取り決めで board に残す。`drop_get_data` を個別計測 |
+| 4. D2D / DComp の EndDraw・Commit | `item_render.rs` | 窓を持つスレッドの描画として残す。`d2d_end_draw` / `dcomp_end_draw` / `commit` を 1 秒窓へ集計 |
+| 5. Device::new (D3D / D2D / DComp / DWrite) | `item_render.rs::Device::new` | board 所有の GPU / 描画資源の初期化として残す。`device_new` を個別計測 |
+| 6. サーフェスの作成・作り直し | `item_render.rs::new_surface` | board 所有の DComp 資源として残す。`surface` を 1 秒窓へ集計 |
+| 7. DComp / D2D の BeginDraw | `item_render.rs` | board 所有の描画として残す。両 API を `begin_draw` へ加算し 1 秒窓へ集計 |
+| 8. CreateWindows 等の窓作成・初回描画の束 | `item_host.rs::run` | HWND と描画を所有する board に残す。`window_create_batch` に合計 ms と作成試行数を個別記録 |
+| 9. ドロップの QueryGetData・ReleaseStgMedium・パス取り出し | `item_drop.rs` | OLE の取り決めで board に残す。`drop_query_data` / `drop_release_medium` / `drop_paths` を個別計測 |
+| 10. 通知のフォント・DrawText の計測 / paint | `notice_native.rs::show` / `paint` | GDI 窓所有の board に残す。show は `notice_show`、paint は `notice_paint` の 1 秒集計 |
+| 11. ヒント窓のフォント計測・paint | `hint_native.rs` | GDI 窓所有の board に残す。DPI ごとの計測を `hint_measure`、描画を `hint_paint` の 1 秒窓へ集計 |
 
 store・準備・デコードは worker で、board スレッドでファイル I/O・DB 処理を行わず、worker の完了を待たない (外部の COM 呼び出しは表のとおり)。
 
@@ -2625,6 +2626,86 @@ ref_board::board_state::tests::hover_clears_for_modes_lifecycle_render_stop_and_
 統括用 nextest filter は `test(/ref_board::/)`。実装担当は引数なし `cargo fmt` のみ実行し、ビルド・テスト・コミットはしない。
 新しい型・関数・trait の可視性、cfg と全呼出しを grep / コード読みで照合した。今回 UI 文言の変更はない。
 実際の混在 DPI とヒントのクリック透過・Z 順は引き続き実機未確認。
+
+### 14.15 修正 4: board の同期処理の削減と perf (2026-12-05)
+
+[指示書](brief-fusen-975-fix4-board-thread-work.md) と [設計レビュー原文](brief-fusen-975-fix4-sol-design-review.md) を全文読み、§7 を優先して実装した。
+§3 の「PasteState で物理読み取りも 1 本に制限できる」「見るだけで取消」は §7 の訂正どおり扱う。
+実要求名 `DecodeDisplay` も §7 と一致。新たな前提矛盾なし。detached / App の取り込み動作は変更していない。
+今回の実装の独立レビュー・ビルド・テスト・実機計測は未実施。
+
+| §7 | 実装と所有境界 |
+| --- | --- |
+| 1. prepare と独立の単一読み取り | 新設 `clipboard_read.rs` の ReadGate / ReadPermit。Driver が permit を取得し、短命 worker が実読み取りの終了まで所有。取消は permit を外さない。占有時は保留せず、通常の失敗完了で通知 + PasteFinished。join / retry / 他スレッドからの CloseClipboard は追加しない |
+| 2. worker は送信だけ | `service.rs` の BoardReply は Weak<Shared>。worker が持つのは要求・PreparationControl / token・Weak の返信口・permit。invalidated callback も Weak にし、Shared / egui Context を保持する循環を作らない。送信不能なら ID 一致の資源だけ解放 |
+| 3. STA | `clipboard_capture/native.rs::read_board_image_once` の中で STA → 既存の bounded read_image_once 1 回 → STA 解放。read_manual の retry / sleep は使わない。ファイル優先・形式優先・サイズ cap・native guard の解放は既存の読み取りのまま |
+| 4. 完了と現在性 | `Input::ClipboardRead` → Engine の Action → 本番 Driver。起動失敗・読み取り失敗・panic・store_clipboard の None も同じ FIFO。成功は既存 Weak material のみを返す。token と paste ID を照合し、失効済み結果は通知しない。最終 Place の stale ID は modal / ChangesStopped の受付より前に無通知で捨てる。request / origin / 位置 / 通知元を維持 |
+| 5. 見るだけ | SetMode は既存どおり gesture だけ取消。読み取り中の PasteState は残し、見るだけの結果は最終受付で拒否、Movable に戻っていれば継続 |
+| 6. 表示専用型 | 新設 `display_pixels.rs::DisplayPixels`。DecodeDisplay が縮小後に BGRA premultiply。元の metadata / hash と実寸法を別に返す。upload は hash・寸法・長さ・pitch・device 上限を検査して CreateBitmap するだけ。DecodedImage / CopyItem の RGBA、display の単一要求・世代・予算は変更なし |
+| 7. perf | 新設 `board_perf.rs`。低頻度は個別、高頻度は board 共通 TLS の 1 秒窓。制御窓の WM_TIMER (perf 有効時だけ SetTimer) で出力、通常終了の Session drop で端数を出す。Span は collector の借用を持たず API 後に加算。無効時は is_enabled の先で clock / extras 構築を行わない。数値による抑制なし |
+| 8. テスト | fake Platform が ReadJob を保持し任意の順で completion を送り、本番 drive / execute と既存の実 prepare / store worker へ戻す。新規の競合検査は実入力・sleep・実時間の判定を使わない。perf の時計・出力は thread-local の test scope に注入 |
+
+変更ファイル:
+
+- 新設 `src/ref_board/clipboard_read.rs`、`display_pixels.rs`、`board_perf.rs`。
+- `board_driver.rs`、`board_thread.rs`、`board_state.rs`、`service.rs`、`prepare_worker.rs`、`notices.rs`、`mod.rs`: 非同期開始・返信・現在性と資源の所有。
+- `store_worker.rs`、`item_render.rs`、`item_host.rs`: 表示専用 pixels の受渡しと変換の移動、GPU / 窓作成の計測。
+- `board_native.rs`、`item_drop.rs`、`notice_native.rs`、`hint_native.rs`: timer と API 計測。
+- `src/clipboard_capture/native.rs` / `mod.rs`: board worker 用 STA 入口のみ追加。既存 App の取り込み・read_manual の処理は変更しない。
+- `board_contract_tests.rs`、`board_state_tests.rs`、`board_thread_tests.rs`: fake の開始 / 完了経路・追加終端・新しい型に合わせた既存検査。
+- 本計画書 §14.12 の同期処理表を上記の実施結果に更新。Cargo feature の追加なし。
+
+perf はカテゴリ `ref_board`。個別 kind 一覧 (すべて ms、0 ms も記録):
+
+| kind | 場所 / 追加欄 |
+| --- | --- |
+| `clipboard_read` | 短命 worker (STA を含む)。`result`: ok / error / panic |
+| `display_premultiply` | store worker。`pixels`: 実画素数 |
+| `bitmap_upload` | CreateBitmap を含む upload |
+| `device_new` | D3D / D2D / DComp / DWrite の初期化 |
+| `window_create_batch` | 初回描画・後続の表示 / Z 操作を含む窓作成の束全体。`windows`: 作成の試行数 |
+| `drop_get_data` | IDataObject::GetData |
+| `drop_query_data` | IDataObject::QueryGetData |
+| `drop_release_medium` | ReleaseStgMedium |
+| `drop_paths` | HGLOBAL の検証・DragQueryFileW・パス一覧の取り出し |
+| `notice_show` | フォント・計測・配置・表示の合計 |
+
+高頻度の kind は `board_window` 1 つ。`stages` の各段に count / sum_ms / max_ms を記録し、`final` は通常終了時の端数を示す。
+段の名前は `surface`、`begin_draw` (DComp / D2D 両方)、`d2d_end_draw`、`dcomp_end_draw`、`commit`、`notice_paint`、`hint_measure`、`hint_paint`。
+描画や paint のたび、drive の終了のたびには出力しない。段のない空窓は記録しない。API が長く timer 配送が遅れたときは戻ってから集計・出力し、待機や追加の retry はしない。
+
+追加 / 移動したテストの完全名 (未実行):
+
+```text
+ref_board::board_thread::driver::contracts::clipboard_read_completion_is_async_and_preserves_request_position_origin_and_source
+ref_board::board_thread::driver::contracts::clipboard_read_permit_survives_cancel_and_rejects_new_starts_without_spawning
+ref_board::board_thread::driver::contracts::clipboard_read_retired_failure_is_silent_before_paste_finished_is_adopted
+ref_board::board_thread::driver::contracts::clipboard_success_then_switch_then_final_place_is_silent_and_does_not_add_items
+ref_board::board_thread::driver::contracts::stale_clipboard_success_and_failure_preserve_new_id_bytes_and_paste_state
+ref_board::board_thread::driver::contracts::clipboard_completion_during_menu_uses_the_common_deferred_placement_path
+ref_board::board_thread::driver::contracts::clipboard_read_view_only_result_rejects_but_return_to_movable_continues
+ref_board::board_thread::driver::contracts::detached_clipboard_read_does_not_keep_shared_alive_and_releases_bytes_without_receiver
+ref_board::board_thread::driver::contracts::board_perf_window_spans_multiple_production_drives_and_external_paint_then_flushes_on_exit
+ref_board::board_thread::driver::contracts::clipboard_worker_panic_uses_the_same_terminal_completion_and_releases_the_permit
+ref_board::board_thread::driver::contracts::clipboard_read_without_owned_resource_finishes_silently_and_accepts_next_read
+ref_board::board_state::tests::stale_paste_place_is_silent_before_menu_deferral_and_change_stop_admission
+ref_board::store_worker::tests::display_worker_returns_validated_premultiplied_bgra_and_keeps_copy_rgba_unchanged
+ref_board::display_pixels::tests::upload_conversion_premultiplies_alpha_and_swaps_only_color_axes
+ref_board::display_pixels::tests::native_upload_only_consumes_validated_display_bytes_without_converting_them
+ref_board::board_perf::tests::fixed_window_combines_drives_and_external_paint_and_flushes_the_final_partial_window
+ref_board::board_perf::tests::disabled_spans_do_not_read_a_clock_or_construct_extras
+ref_board::board_perf::tests::individual_kinds_emit_without_a_duration_threshold
+```
+
+旧 `item_render::tests::upload_conversion_premultiplies_alpha_and_swaps_only_color_axes` は変換の所有先 display_pixels へ移動。
+既存の `paste_final_place_requires_busy_identity_and_rechecks_edit_and_origin` は終了済み ID の無通知破棄を検査する。
+`one_gesture_and_crop_blocks_other_items_mutations_paste_and_drop` / `view_only_rejects_paste_drop_and_item_operations_but_main_can_place` は、有効な paste ID を受付済みの状態を経て、最終受付の拒否と資源の解放を検査する。
+`display_decode_downscales_only_pixels_and_failures_do_not_stop_writes` は専用型の実寸法・pitch と元の metadata を検査する。
+
+統括用 nextest filter: `test(/ref_board::/) | test(/clipboard_capture::/)`。
+実装担当の cargo は引数なし fmt のみ。型・関数・trait の可視性、cfg、enum の追加、旧 API / 型の参照、WM_TIMER 等の定数の import をコードで照合した。
+起動失敗 / 占有 / panic のエラー文字列は既存の PreparationFailed で表示する。`python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。
+未確認: コンパイル・テスト、遅延描画を行う他アプリからの実読み取り、実 GPU の表示 / alpha、実 perf ログの時間と負荷。独立レビュー結果は未受領。
 
 ## 15. 実装前のスパイク (未確認事項)
 

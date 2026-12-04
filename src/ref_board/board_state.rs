@@ -1094,6 +1094,14 @@ impl BoardState {
         source: super::notices::NoticeSource,
         effects: &mut Vec<Effect>,
     ) {
+        // A completed/cancelled paste is not a new rejected user operation,
+        // including while a menu is open or changes have since stopped.
+        if let Event::Command(Command::Place(request)) = &event
+            && request.source == PlaceSource::Paste
+            && self.paste_request() != Some(request.id)
+        {
+            return;
+        }
         if let Event::PointerObserved(observation) = event {
             if self.modal == ModalState::None && self.gesture == Gesture::Idle {
                 self.pointer = observation;
@@ -1987,12 +1995,11 @@ impl BoardState {
     }
 
     fn place(&mut self, mut request: PlaceRequest, effects: &mut Vec<Effect>) {
+        if request.source == PlaceSource::Paste && self.paste_request() != Some(request.id) {
+            return;
+        }
         if request.source != PlaceSource::Main
-            && (request.origin != self.origin()
-                || request.origin.is_none()
-                || !self.can_edit()
-                || (request.source == PlaceSource::Paste
-                    && self.paste_request() != Some(request.id)))
+            && (request.origin != self.origin() || request.origin.is_none() || !self.can_edit())
         {
             if request.source == PlaceSource::Paste {
                 self.finish_paste(request.id, effects);

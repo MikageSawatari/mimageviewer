@@ -1805,9 +1805,9 @@ fn paste_final_place_requires_busy_identity_and_rechecks_edit_and_origin() {
     for state in [ready(), paste_in_flight(2)] {
         let busy = state.paste_request();
         let rejected = cmd(state, Command::Place(request(1, PlaceSource::Paste)));
-        assert_eq!(
-            rejected.effects,
-            [Effect::Notify(Notification::InputRejected)]
+        assert!(
+            rejected.effects.is_empty(),
+            "finished/different ID is not an input rejection"
         );
         assert_eq!(rejected.state.paste_request(), busy);
     }
@@ -1854,6 +1854,25 @@ fn paste_final_place_requires_busy_identity_and_rechecks_edit_and_origin() {
             read_paste(reset, 2).state.paste_request(),
             Some(RequestId(2))
         );
+    }
+}
+
+#[test]
+fn stale_paste_place_is_silent_before_menu_deferral_and_change_stop_admission() {
+    let new = paste_in_flight(2);
+    for state in [
+        ready(),
+        new.clone(),
+        cmd(new.clone(), Command::MenuKey).state,
+        new.reduce_checked(Event::ChangesStopped).state,
+    ] {
+        let before = state.clone();
+        let stale = state.reduce_checked(Event::Command(Command::Place(request(
+            1,
+            PlaceSource::Paste,
+        ))));
+        assert_eq!(stale.state, before);
+        assert!(stale.effects.is_empty());
     }
 }
 
@@ -2378,9 +2397,18 @@ fn one_gesture_and_crop_blocks_other_items_mutations_paste_and_drop() {
         assert!(rejected.effects.is_empty());
     }
     for source in [PlaceSource::Paste, PlaceSource::Drop] {
+        let state = if source == PlaceSource::Paste {
+            cmd(paste_in_flight(1), Command::BeginCrop(crop_edit())).state
+        } else {
+            state.clone()
+        };
+        let mut expected = vec![Effect::Notify(Notification::InputRejected)];
+        if source == PlaceSource::Paste {
+            expected.insert(0, Effect::ReleaseClipboard(RequestId(1)));
+        }
         assert_eq!(
-            cmd(state.clone(), Command::Place(request(1, source))).effects,
-            vec![Effect::Notify(Notification::InputRejected)]
+            cmd(state, Command::Place(request(1, source))).effects,
+            expected
         );
     }
 }
@@ -2389,9 +2417,22 @@ fn one_gesture_and_crop_blocks_other_items_mutations_paste_and_drop() {
 fn view_only_rejects_paste_drop_and_item_operations_but_main_can_place() {
     let state = cmd(ready(), Command::SetMode(OperationMode::ViewOnly)).state;
     for source in [PlaceSource::Paste, PlaceSource::Drop] {
+        let state = if source == PlaceSource::Paste {
+            cmd(
+                paste_in_flight(1),
+                Command::SetMode(OperationMode::ViewOnly),
+            )
+            .state
+        } else {
+            state.clone()
+        };
+        let mut expected = vec![Effect::Notify(Notification::InputRejected)];
+        if source == PlaceSource::Paste {
+            expected.insert(0, Effect::ReleaseClipboard(RequestId(1)));
+        }
         assert_eq!(
-            cmd(state.clone(), Command::Place(request(1, source))).effects,
-            vec![Effect::Notify(Notification::InputRejected)]
+            cmd(state, Command::Place(request(1, source))).effects,
+            expected
         );
     }
     for command in [

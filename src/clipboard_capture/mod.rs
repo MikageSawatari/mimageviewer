@@ -8,7 +8,7 @@ pub(crate) mod html;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
-pub(crate) use native::read_image_once;
+pub(crate) use native::read_board_image_once;
 #[cfg(windows)]
 mod popup;
 

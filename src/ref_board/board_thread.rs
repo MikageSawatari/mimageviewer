@@ -68,7 +68,7 @@ pub(crate) trait ItemWindowHost {
         &mut self,
         _hash: ImageHash,
         _status: super::display_materials::MaterialStatus,
-        _image: Option<super::store_worker::DecodedImage>,
+        _image: Option<super::display_pixels::DisplayPixels>,
     ) {
     }
 }
@@ -202,6 +202,7 @@ impl ItemWindowHost for RecordingItemWindowHost {
 }
 
 pub(super) enum Action {
+    ClipboardRead(super::clipboard_read::ClipboardRead),
     WithNoticeSource(NoticeSource, Box<Action>),
     Notice(SourcedNotice),
     Effect(Effect),
@@ -425,6 +426,9 @@ impl Engine {
         match input {
             Input::WithNoticeSource { .. } => unreachable!(),
             Input::Notice(notice) => self.actions.push_back(Action::Notice(notice)),
+            Input::ClipboardRead(result) => self
+                .actions
+                .push_back(Action::ClipboardRead(result).with_notice_source(source)),
             #[cfg(test)]
             Input::Barrier(reply) => {
                 let _ = reply.send(());
@@ -500,6 +504,15 @@ impl Engine {
                 material,
                 budget_bytes,
             } => {
+                if request.source == PlaceSource::Paste
+                    && self.state.as_ref().and_then(BoardState::paste_request) != Some(request.id)
+                {
+                    crate::logger::log(format!(
+                        "[RefBoard] stale paste placement skipped: {:?}",
+                        request.id
+                    ));
+                    return;
+                }
                 if !material.is_image() {
                     if request.source == PlaceSource::Paste {
                         self.event_from(source, Event::PasteFinished(request.id));

@@ -1,0 +1,390 @@
+//! Board-thread-wide fixed windows, including callbacks outside Driver::drive.
+//! A span owns no collector borrow while USER32/COM may reenter this thread.
+use serde_json::Value;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Kind {
+    ClipboardRead,
+    DisplayPremultiply,
+    BitmapUpload,
+    DeviceNew,
+    WindowCreateBatch,
+    DropGetData,
+    DropQueryData,
+    DropReleaseMedium,
+    DropPaths,
+    NoticeShow,
+    Surface,
+    BeginDraw,
+    D2dEndDraw,
+    DcompEndDraw,
+    Commit,
+    NoticePaint,
+    HintMeasure,
+    HintPaint,
+}
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ClipboardRead => "clipboard_read",
+            Self::DisplayPremultiply => "display_premultiply",
+            Self::BitmapUpload => "bitmap_upload",
+            Self::DeviceNew => "device_new",
+            Self::WindowCreateBatch => "window_create_batch",
+            Self::DropGetData => "drop_get_data",
+            Self::DropQueryData => "drop_query_data",
+            Self::DropReleaseMedium => "drop_release_medium",
+            Self::DropPaths => "drop_paths",
+            Self::NoticeShow => "notice_show",
+            Self::Surface => "surface",
+            Self::BeginDraw => "begin_draw",
+            Self::D2dEndDraw => "d2d_end_draw",
+            Self::DcompEndDraw => "dcomp_end_draw",
+            Self::Commit => "commit",
+            Self::NoticePaint => "notice_paint",
+            Self::HintMeasure => "hint_measure",
+            Self::HintPaint => "hint_paint",
+        }
+    }
+    fn aggregated(self) -> bool {
+        matches!(
+            self,
+            Self::Surface
+                | Self::BeginDraw
+                | Self::D2dEndDraw
+                | Self::DcompEndDraw
+                | Self::Commit
+                | Self::NoticePaint
+                | Self::HintMeasure
+                | Self::HintPaint
+        )
+    }
+}
+type Extras = Vec<(&'static str, Value)>;
+#[derive(Debug)]
+struct Report {
+    kind: &'static str,
+    extras: Extras,
+}
+#[derive(Default)]
+struct Sample {
+    count: u64,
+    sum: Duration,
+    max: Duration,
+}
+struct Window {
+    deadline: Duration,
+    samples: BTreeMap<Kind, Sample>,
+}
+struct Runtime {
+    now: Box<dyn Fn() -> Duration>,
+    output: Box<dyn Fn(Report)>,
+    window: RefCell<Window>,
+}
+thread_local! {
+    static RUNTIME: RefCell<Option<Rc<Runtime>>> = const { RefCell::new(None) };
+    #[cfg(test)]
+    static ENABLED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+pub(super) fn enabled() -> bool {
+    #[cfg(test)]
+    if let Some(enabled) = ENABLED.with(|value| value.get()) {
+        return enabled;
+    }
+    crate::perf::is_enabled()
+}
+fn runtime() -> Option<Rc<Runtime>> {
+    if !enabled() {
+        return None;
+    }
+    Some(RUNTIME.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| {
+                let start = Instant::now();
+                Rc::new(Runtime::new(
+                    Box::new(move || start.elapsed()),
+                    Box::new(|report| {
+                        crate::perf::event("ref_board", report.kind, None, 0, &report.extras);
+                    }),
+                ))
+            })
+            .clone()
+    }))
+}
+impl Runtime {
+    fn new(now: Box<dyn Fn() -> Duration>, output: Box<dyn Fn(Report)>) -> Self {
+        let deadline = now() + Duration::from_secs(1);
+        Self {
+            now,
+            output,
+            window: RefCell::new(Window {
+                deadline,
+                samples: BTreeMap::new(),
+            }),
+        }
+    }
+    fn record(&self, kind: Kind, elapsed: Duration, extras: Extras) {
+        if kind.aggregated() {
+            let mut window = self.window.borrow_mut();
+            let sample = window.samples.entry(kind).or_default();
+            sample.count += 1;
+            sample.sum += elapsed;
+            sample.max = sample.max.max(elapsed);
+        } else {
+            let mut fields = vec![("ms", Value::from(elapsed.as_secs_f64() * 1000.0))];
+            fields.extend(extras);
+            (self.output)(Report {
+                kind: kind.name(),
+                extras: fields,
+            });
+        }
+    }
+    fn flush(&self, final_window: bool) {
+        let now = (self.now)();
+        let samples = {
+            let mut window = self.window.borrow_mut();
+            if !final_window && now < window.deadline {
+                return;
+            }
+            if now >= window.deadline {
+                let elapsed = now - window.deadline;
+                window.deadline += Duration::from_secs(elapsed.as_secs() + 1);
+            }
+            std::mem::take(&mut window.samples)
+        };
+        if samples.is_empty() {
+            return;
+        }
+        let stages = samples.into_iter().map(|(kind, s)| (kind.name().to_owned(), serde_json::json!({
+            "count":s.count, "sum_ms":s.sum.as_secs_f64()*1000.0, "max_ms":s.max.as_secs_f64()*1000.0
+        }))).collect::<serde_json::Map<_, _>>();
+        (self.output)(Report {
+            kind: "board_window",
+            extras: vec![("final", final_window.into()), ("stages", stages.into())],
+        });
+    }
+}
+pub(super) struct Span {
+    runtime: Option<Rc<Runtime>>,
+    start: Duration,
+    kind: Kind,
+}
+impl Span {
+    pub fn new(kind: Kind) -> Self {
+        let runtime = runtime();
+        let start = runtime.as_ref().map(|r| (r.now)()).unwrap_or_default();
+        Self {
+            runtime,
+            start,
+            kind,
+        }
+    }
+    pub fn finish(mut self, extras: impl FnOnce() -> Extras) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.record(
+                self.kind,
+                (runtime.now)().saturating_sub(self.start),
+                extras(),
+            );
+        }
+    }
+}
+impl Drop for Span {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.record(
+                self.kind,
+                (runtime.now)().saturating_sub(self.start),
+                vec![],
+            );
+        }
+    }
+}
+pub(super) fn measure<T>(kind: Kind, work: impl FnOnce() -> T) -> T {
+    let _span = Span::new(kind);
+    work()
+}
+pub(super) fn tick() {
+    if let Some(runtime) = runtime() {
+        runtime.flush(false);
+    }
+}
+pub(super) struct Session;
+impl Session {
+    pub fn start() -> Self {
+        let _ = runtime();
+        Self
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        let runtime = RUNTIME.with(|slot| slot.borrow_mut().take());
+        if let Some(runtime) = runtime {
+            runtime.flush(true);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) struct TestSession {
+    pub clock: Rc<std::cell::Cell<Duration>>,
+    output: Rc<RefCell<Vec<Report>>>,
+    session: Option<Session>,
+    previous: Option<Rc<Runtime>>,
+    previous_enabled: Option<bool>,
+}
+#[cfg(test)]
+impl TestSession {
+    pub fn new() -> Self {
+        let clock = Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let output = Rc::new(RefCell::new(Vec::new()));
+        let now = clock.clone();
+        let sink = output.clone();
+        let previous = RUNTIME.with(|slot| {
+            slot.replace(Some(Rc::new(Runtime::new(
+                Box::new(move || now.get()),
+                Box::new(move |r| sink.borrow_mut().push(r)),
+            ))))
+        });
+        let previous_enabled = ENABLED.with(|e| e.replace(Some(true)));
+        Self {
+            clock,
+            output,
+            session: Some(Session::start()),
+            previous,
+            previous_enabled,
+        }
+    }
+    pub fn events(&self) -> Vec<(&'static str, Value)> {
+        self.output
+            .borrow()
+            .iter()
+            .map(|r| {
+                (
+                    r.kind,
+                    Value::Object(
+                        r.extras
+                            .iter()
+                            .map(|(key, value)| (key.to_string(), value.clone()))
+                            .collect(),
+                    ),
+                )
+            })
+            .collect()
+    }
+    pub fn finish(&mut self) {
+        drop(self.session.take());
+    }
+}
+#[cfg(test)]
+impl Drop for TestSession {
+    fn drop(&mut self) {
+        self.finish();
+        RUNTIME.with(|slot| *slot.borrow_mut() = self.previous.take());
+        ENABLED.with(|e| e.set(self.previous_enabled));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn fixed_window_combines_drives_and_external_paint_and_flushes_the_final_partial_window() {
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        let output = Rc::new(RefCell::new(Vec::new()));
+        let now = clock.clone();
+        let sink = output.clone();
+        RUNTIME.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::new(Runtime::new(
+                Box::new(move || now.get()),
+                Box::new(move |r| sink.borrow_mut().push(r)),
+            )))
+        });
+        ENABLED.with(|e| e.set(Some(true)));
+        let session = Session::start();
+        // Driver dispatches do not own or flush the window.
+        for kind in [
+            Kind::BeginDraw,
+            Kind::BeginDraw,
+            Kind::NoticePaint,
+            Kind::HintPaint,
+            Kind::HintMeasure,
+        ] {
+            let span = Span::new(kind);
+            clock.set(clock.get() + Duration::from_millis(10));
+            drop(span);
+        }
+        measure(Kind::Surface, || measure(Kind::HintPaint, || ()));
+        tick();
+        assert!(output.borrow().is_empty());
+        clock.set(Duration::from_secs(1));
+        tick();
+        let report = output.borrow();
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].kind, "board_window");
+        let stages = &report[0].extras[1].1;
+        assert_eq!(stages["begin_draw"]["count"], 2);
+        assert_eq!(stages["begin_draw"]["sum_ms"], 20.0);
+        assert_eq!(stages["notice_paint"]["max_ms"], 10.0);
+        assert_eq!(stages["surface"]["count"], 1);
+        assert_eq!(stages["hint_paint"]["count"], 2);
+        drop(report);
+        drop(Span::new(Kind::Commit));
+        drop(session);
+        assert_eq!(output.borrow().len(), 2);
+        assert_eq!(output.borrow()[1].extras[0].1, true);
+        ENABLED.with(|e| e.set(None));
+    }
+    #[test]
+    fn disabled_spans_do_not_read_a_clock_or_construct_extras() {
+        let calls = Rc::new(Cell::new(0));
+        let now = calls.clone();
+        let runtime = Rc::new(Runtime::new(
+            Box::new(move || {
+                now.set(now.get() + 1);
+                Duration::ZERO
+            }),
+            Box::new(|_| panic!("disabled output")),
+        ));
+        let previous = RUNTIME.with(|slot| slot.replace(Some(runtime)));
+        let previous_enabled = ENABLED.with(|e| e.replace(Some(false)));
+        calls.set(0);
+        Span::new(Kind::ClipboardRead).finish(|| panic!("disabled extras"));
+        tick();
+        assert_eq!(calls.get(), 0);
+        RUNTIME.with(|slot| slot.replace(previous));
+        ENABLED.with(|e| e.set(previous_enabled));
+    }
+    #[test]
+    fn individual_kinds_emit_without_a_duration_threshold() {
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let sink = reports.clone();
+        let runtime = Runtime::new(
+            Box::new(|| Duration::ZERO),
+            Box::new(move |r| sink.borrow_mut().push(r)),
+        );
+        for kind in [
+            Kind::ClipboardRead,
+            Kind::DisplayPremultiply,
+            Kind::BitmapUpload,
+            Kind::DeviceNew,
+            Kind::WindowCreateBatch,
+            Kind::DropGetData,
+            Kind::DropQueryData,
+            Kind::DropReleaseMedium,
+            Kind::DropPaths,
+            Kind::NoticeShow,
+        ] {
+            runtime.record(kind, Duration::ZERO, vec![]);
+        }
+        assert_eq!(reports.borrow().len(), 10);
+        assert_eq!(reports.borrow()[0].kind, "clipboard_read");
+    }
+}

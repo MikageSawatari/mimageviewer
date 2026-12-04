@@ -36,13 +36,9 @@ pub(super) trait Platform {
         false
     }
     fn keep_notice_on_top(&self) {}
-    /// One bounded read; may pump messages, so the caller holds no state/host borrow.
-    fn read_clipboard(
-        &self,
-        _request: &PlaceRequest,
-        _driver: &Rc<Driver>,
-    ) -> Result<crate::clipboard_capture::data::RawClipboardData, String> {
-        Err("クリップボードに画像がありません".into())
+    /// Starts only. The worker receives neither Driver nor platform ownership.
+    fn start_clipboard_read(&self, job: super::super::clipboard_read::ReadJob, _: &Rc<Driver>) {
+        job.finish(Err("クリップボードに画像がありません".into()));
     }
     fn notice(
         &self,
@@ -85,6 +81,7 @@ pub(super) trait Platform {
 }
 
 pub(crate) struct Driver {
+    clipboard_reads: super::super::clipboard_read::ReadGate,
     pub engine: RefCell<Engine>,
     receiver: RefCell<mpsc::Receiver<Input>>,
     host: RefCell<Box<dyn ItemWindowHost>>,
@@ -109,6 +106,7 @@ impl Driver {
         platform: Box<dyn Platform>,
     ) -> Rc<Self> {
         Rc::new(Self {
+            clipboard_reads: Default::default(),
             engine: RefCell::new(Engine::new()),
             receiver: RefCell::new(receiver),
             host: RefCell::new(host),
@@ -199,13 +197,25 @@ impl Driver {
         request: PlaceRequest,
         material: super::super::prepare_worker::PlacementMaterial,
     ) {
+        let source = NoticeSource::placement(&request);
+        self.place_material_from(request, material, source);
+    }
+    fn place_material_from(
+        self: &Rc<Self>,
+        request: PlaceRequest,
+        material: super::super::prepare_worker::PlacementMaterial,
+        source: NoticeSource,
+    ) {
         // Normal FIFO, not an effect result: input pumped by GetData or a
         // clipboard read must precede the final reducer acceptance.
-        self.service.enqueue(Input::Service(ServiceCommand::Place {
-            request,
-            material,
-            budget_bytes: super::super::DISPLAY_BUDGET_BYTES,
-        }));
+        self.service.enqueue(
+            Input::Service(ServiceCommand::Place {
+                request,
+                material,
+                budget_bytes: super::super::DISPLAY_BUDGET_BYTES,
+            })
+            .with_notice_source(source),
+        );
         self.drive();
     }
     pub fn report_drop_files_skipped(&self, point: super::super::geometry::Point) {
@@ -501,6 +511,42 @@ impl Driver {
 
     fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
+            Action::ClipboardRead(read) => {
+                let id = read.request.id;
+                let current = self
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .and_then(BoardState::paste_request);
+                if current != Some(id) || read.token.ensure_current().is_err() {
+                    crate::logger::log(format!(
+                        "[RefBoard] stale clipboard completion skipped: {id:?}"
+                    ));
+                    self.service.0.preparation.release_clipboard(id);
+                    if current == Some(id) {
+                        self.effect_results
+                            .borrow_mut()
+                            .push_back(Event::PasteFinished(id));
+                    }
+                    return;
+                }
+                match read.result {
+                    Ok(Some(material)) => self.place_material_from(read.request, material, source),
+                    Ok(None) => self
+                        .effect_results
+                        .borrow_mut()
+                        .push_back(Event::PasteFinished(id)),
+                    Err(error) => {
+                        crate::logger::log(format!("[RefBoard] read clipboard: {error}"));
+                        self.service
+                            .notify_from(RefBoardNotification::PreparationFailed(error), source);
+                        self.effect_results
+                            .borrow_mut()
+                            .push_back(Event::PasteFinished(id));
+                    }
+                }
+            }
             Action::Effect(Effect::CollectPointer) => match self.platform.observe_pointer(self) {
                 Ok(pointer) => self
                     .effect_results
@@ -712,12 +758,14 @@ impl Driver {
                     ));
                     return;
                 }
-                let service = self.service.clone();
+                let reply = self.service.reply();
                 if !self
                     .service
                     .0
                     .preparation
-                    .begin_clipboard(request, move |id| service.paste_finished(id))
+                    .begin_clipboard(request, move |id| {
+                        reply.enqueue(Input::Event(Event::PasteFinished(id)));
+                    })
                 {
                     self.effect_results
                         .borrow_mut()
@@ -730,29 +778,20 @@ impl Driver {
                     position,
                     origin: Some(origin),
                 };
-                match self.platform.read_clipboard(&request, self) {
-                    Ok(bytes) => {
-                        if let Some(material) = self
-                            .service
-                            .0
-                            .preparation
-                            .store_clipboard(request.id, bytes)
-                        {
-                            self.place_material(request, material);
-                        } else {
-                            self.effect_results
-                                .borrow_mut()
-                                .push_back(Event::PasteFinished(request.id));
-                        }
-                    }
-                    Err(error) => {
-                        crate::logger::log(format!("[RefBoard] read clipboard: {error}"));
-                        self.service
-                            .notify_from(RefBoardNotification::PreparationFailed(error), source);
-                        self.effect_results
-                            .borrow_mut()
-                            .push_back(Event::PasteFinished(request.id));
-                    }
+                let completion = super::super::clipboard_read::Completion {
+                    request,
+                    token: self.service.0.preparation.token(),
+                    control: self.service.0.preparation.clone(),
+                    reply: self.service.reply(),
+                    source,
+                };
+                if let Some(permit) = self.clipboard_reads.acquire() {
+                    self.platform.start_clipboard_read(
+                        super::super::clipboard_read::ReadJob::new(completion, permit),
+                        self,
+                    );
+                } else {
+                    completion.finish(Err("clipboard reader is still occupied".into()));
                 }
             }
             Action::Effect(Effect::CopyImage { .. }) => {

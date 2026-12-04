@@ -10,7 +10,7 @@ use super::{
 use crate::settings::NotificationDuration;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
@@ -196,6 +196,7 @@ pub(super) enum Input {
         result: WorkerResult,
     },
     Prepared(PreparedPlacement),
+    ClipboardRead(super::clipboard_read::ClipboardRead),
     DropPathsReady(DropPathsReady),
     RefreshWindows {
         notify: bool,
@@ -309,7 +310,27 @@ enum StartMode {
 #[derive(Clone)]
 pub(crate) struct RefBoardService(pub(super) Arc<Shared>);
 
+/// A delayed external reader must not retain Shared (including App's Context).
+#[derive(Clone)]
+pub(super) struct BoardReply(Weak<Shared>);
+impl BoardReply {
+    pub fn enqueue(&self, input: Input) -> bool {
+        let Some(shared) = self.0.upgrade() else {
+            return false;
+        };
+        let service = RefBoardService(shared);
+        let sent = service.send_input(input);
+        if sent {
+            service.wake();
+        }
+        sent
+    }
+}
+
 impl RefBoardService {
+    pub(super) fn reply(&self) -> BoardReply {
+        BoardReply(Arc::downgrade(&self.0))
+    }
     fn new(
         store: Option<StoreClient>,
         hotkeys: Hotkeys,
