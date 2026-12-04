@@ -5916,6 +5916,14 @@ pub struct Settings {
     #[serde(default)]
     pub slideshow_end_action: SlideshowEndAction,
 
+    // パラパラ再生は未リリースの追加項目。旧設定は serde の既定値で補う。
+    #[serde(default = "default_flipbook_fps")]
+    pub flipbook_fps: u32,
+    #[serde(default)]
+    pub(crate) flipbook_mode: crate::flipbook::model::FlipbookMode,
+    #[serde(default)]
+    pub(crate) flipbook_order: crate::flipbook::model::FlipbookOrder,
+
     // ── クリップボード取り込み ──────────────────────────────────
     /// 起動中の画像コピーを自動保存する。既定 OFF。
     #[serde(default)]
@@ -8503,6 +8511,10 @@ pub(crate) fn normalize_image_ext_priority(priority: &mut Vec<String>) -> bool {
 fn default_raw_develop_parallelism() -> u8 {
     3
 }
+fn default_flipbook_fps() -> u32 {
+    crate::flipbook::model::DEFAULT_FLIPBOOK_FPS
+}
+
 fn default_slideshow_interval() -> f32 {
     3.0
 }
@@ -8859,6 +8871,9 @@ impl Default for Settings {
             file_type_visibility: crate::file_type_visibility::FileTypeVisibility::default(),
             image_ext_priority: default_image_ext_priority(),
             slideshow_interval_secs: default_slideshow_interval(),
+            flipbook_fps: default_flipbook_fps(),
+            flipbook_mode: crate::flipbook::model::FlipbookMode::default(),
+            flipbook_order: crate::flipbook::model::FlipbookOrder::default(),
             slideshow_continuous_wait_secs: default_slideshow_continuous_wait_secs(),
             slideshow_continuous_scroll_secs: default_slideshow_continuous_scroll_secs(),
             slideshow_continuous_scroll_percent: default_slideshow_continuous_scroll_percent(),
@@ -11462,6 +11477,7 @@ impl Settings {
             self.video_adjustments.creative_lut.id = None;
         }
         self.ring_shortcuts.sanitize();
+        self.flipbook_fps = crate::flipbook::model::normalize_flipbook_fps(self.flipbook_fps);
         self.slideshow_interval_secs = if self.slideshow_interval_secs.is_finite() {
             self.slideshow_interval_secs.clamp(0.5, 30.0)
         } else {
@@ -23310,6 +23326,38 @@ mod tests {
                 "diag log should mention boot path, got:\n{content}"
             );
             let _ = env;
+        }
+    }
+
+    #[test]
+    fn flipbook_settings_default_roundtrip_and_sanitize() {
+        use crate::flipbook::model::{FlipbookMode, FlipbookOrder};
+        for settings in [
+            super::Settings::default(),
+            serde_json::from_str("{}").unwrap(),
+        ] {
+            assert_eq!(settings.flipbook_fps, 12);
+            assert_eq!(settings.flipbook_mode, FlipbookMode::Loop);
+            assert_eq!(settings.flipbook_order, FlipbookOrder::List);
+        }
+        let configured = super::Settings {
+            flipbook_fps: 24,
+            flipbook_mode: FlipbookMode::PingPong,
+            flipbook_order: FlipbookOrder::Shuffle,
+            ..Default::default()
+        };
+        let restored: super::Settings =
+            serde_json::from_value(serde_json::to_value(&configured).unwrap()).unwrap();
+        assert_eq!(restored.flipbook_fps, configured.flipbook_fps);
+        assert_eq!(restored.flipbook_mode, configured.flipbook_mode);
+        assert_eq!(restored.flipbook_order, configured.flipbook_order);
+        for (input, expected) in [(0, 1), (7, 6), (13, 12), (u32::MAX, 60)] {
+            let mut settings = super::Settings {
+                flipbook_fps: input,
+                ..Default::default()
+            };
+            settings.sanitize();
+            assert_eq!(settings.flipbook_fps, expected);
         }
     }
 

@@ -227,9 +227,9 @@ pub(crate) fn popup_escape_pressed(ctx: &egui::Context) -> bool {
     false
 }
 
-/// A local history/menu action claims the same delivery in both input systems.
+/// A local modal/history/menu action claims the same delivery in both input systems.
 /// History accepts plain chords; egui context-menu dismissal accepts any Esc.
-fn claim_local_key(ctx: &egui::Context, key: egui::Key, plain_only: bool) {
+pub(crate) fn claim_local_key(ctx: &egui::Context, key: egui::Key, plain_only: bool) {
     ctx.input_mut(|input| {
         input.events.retain(|event| {
             !matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. }
@@ -238,13 +238,10 @@ fn claim_local_key(ctx: &egui::Context, key: egui::Key, plain_only: bool) {
     });
     #[cfg(windows)]
     {
-        let virtual_key = match key {
-            egui::Key::ArrowDown => 0x28,
-            egui::Key::ArrowUp => 0x26,
-            egui::Key::Enter => 0x0D,
-            egui::Key::Escape => 0x1B,
-            _ => unreachable!("local claims only handle history keys and popup Escape"),
+        let Some(key_name) = crate::keymap::KeyName::from_egui(key) else {
+            return;
         };
+        let virtual_key = key_name.to_vk();
         crate::key_input::consume_key_edges(ctx.viewport_id(), |edge| {
             edge.virtual_key == virtual_key
                 && (!plain_only || (!edge.ctrl && !edge.shift && !edge.alt))
@@ -1294,6 +1291,128 @@ mod tests {
 #[cfg(test)]
 mod input_projection_tests {
     use super::*;
+
+    fn local_key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[cfg(windows)]
+    fn local_key_edge(
+        viewport: egui::ViewportId,
+        key: egui::Key,
+        ctrl: bool,
+        extended: bool,
+    ) -> crate::key_input::KeyEdge {
+        crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 0,
+            source_viewport: viewport,
+            virtual_key: crate::keymap::KeyName::from_egui(key).unwrap().to_vk(),
+            scan_code: 0,
+            extended,
+            pressed: true,
+            repeat: false,
+            ctrl,
+            shift: false,
+            alt: false,
+        }
+    }
+
+    #[test]
+    fn flipbook_local_key_claim_consumes_all_nine_keys_in_both_deliveries() {
+        let _input = crate::key_input::lock_test_input();
+        for key in [
+            egui::Key::Space,
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::Home,
+            egui::Key::End,
+            egui::Key::Enter,
+            egui::Key::Escape,
+        ] {
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                events: vec![
+                    local_key_event(key, egui::Modifiers::NONE),
+                    local_key_event(egui::Key::A, egui::Modifiers::NONE),
+                ],
+                ..Default::default()
+            });
+            #[cfg(windows)]
+            let sibling = egui::ViewportId::from_hash_of("local-claim-sibling");
+            #[cfg(windows)]
+            crate::key_input::set_test_routed_frame(vec![
+                local_key_edge(egui::ViewportId::ROOT, key, false, false),
+                // Enter keeps the existing behavior of claiming main and numpad twins.
+                local_key_edge(egui::ViewportId::ROOT, key, false, true),
+                local_key_edge(egui::ViewportId::ROOT, egui::Key::A, false, false),
+                local_key_edge(sibling, key, false, false),
+            ]);
+            claim_local_key(&ctx, key, true);
+            assert!(!ctx.input(|input| input.key_pressed(key)), "{key:?}");
+            assert!(ctx.input(|input| input.key_pressed(egui::Key::A)));
+            #[cfg(windows)]
+            {
+                let vk = crate::keymap::KeyName::from_egui(key).unwrap().to_vk();
+                assert!(
+                    !crate::key_input::pressed_key_down(egui::ViewportId::ROOT, |edge| edge
+                        .virtual_key
+                        == vk),
+                    "{key:?}"
+                );
+                assert!(crate::key_input::pressed_key_down(
+                    egui::ViewportId::ROOT,
+                    |edge| edge.virtual_key == 0x41
+                ));
+                assert!(crate::key_input::pressed_key_down(sibling, |edge| edge
+                    .virtual_key
+                    == vk));
+            }
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
+    }
+
+    #[test]
+    fn local_key_claim_preserves_history_modifiers_and_popup_escape_policy() {
+        let _input = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput {
+            events: vec![
+                local_key_event(egui::Key::ArrowDown, egui::Modifiers::CTRL),
+                local_key_event(egui::Key::Escape, egui::Modifiers::CTRL),
+            ],
+            ..Default::default()
+        });
+        #[cfg(windows)]
+        crate::key_input::set_test_frame(vec![
+            local_key_edge(egui::ViewportId::ROOT, egui::Key::ArrowDown, true, false),
+            local_key_edge(egui::ViewportId::ROOT, egui::Key::Escape, true, false),
+        ]);
+        claim_history_key(&ctx, egui::Key::ArrowDown);
+        assert!(ctx.input(|input| input.key_pressed(egui::Key::ArrowDown)));
+        claim_popup_escape(&ctx);
+        assert!(!ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+        #[cfg(windows)]
+        {
+            assert!(crate::key_input::pressed_key_down(
+                egui::ViewportId::ROOT,
+                |edge| edge.virtual_key == 0x28
+            ));
+            assert!(!crate::key_input::pressed_key_down(
+                egui::ViewportId::ROOT,
+                |edge| edge.virtual_key == 0x1B
+            ));
+        }
+        let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+    }
 
     #[test]
     fn section1708_text_submit_claim_is_viewport_local_and_preserves_other_keys() {

@@ -4,6 +4,13 @@
 ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
 ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。
 
+§1.995: `GridFlipbook` (ini: `grid_flipbook`) を Grid / Press・既定キーなしで追加する。
+操作カスタマイズの一覧・キーからの候補・ヘルプ・既定 ini は既存の action inventory に載せる。
+再生モーダル内の Space・クリック・矢印・Home / End・ホイール・Enter / Escape は固定入力とし、
+局所操作のため新しい KeyContext は設けない。ポップアップとフォーカス中 widget を優先し、
+処理したキーは egui / native の両経路で消費する。詳細は [キー仕様](keymap-spec.md#パラパラ再生-1995) と
+[パラパラ再生の設計](flipbook-995-plan.md) §9。
+
 §1.978: `ToolsShowAutoTagProgress`（「AI のタグ付けの作成状況」）を
 `ToolsCreateAutoTags` の直後に置く。メニューだけの操作（`action: None`）で、
 KeyAction・既定キーは追加しない。表示・非表示・順序の編集は既存メニューと同じ。

@@ -1937,6 +1937,73 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
     raw: Option<&crate::raw::RawDecodeContext>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
 ) -> Result<egui::ColorImage, String> {
+    decode_composite_source_for_materialization_with_priority_and_target(
+        source,
+        pdf_long_edge,
+        cancel,
+        raw,
+        epub_read,
+        crate::pdf_loader::JobPriority::Critical,
+    )
+}
+
+/// Foreground preparation can use HighNormal while existing materialization
+/// callers keep Critical. PDF validity and cancellation policy are unchanged.
+pub(crate) fn decode_composite_source_for_materialization_with_priority(
+    source: &CompositeSource,
+    pdf_long_edge: u32,
+    cancel: Arc<AtomicBool>,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    priority: crate::pdf_loader::JobPriority,
+) -> Result<egui::ColorImage, String> {
+    decode_composite_source_for_materialization_with_priority_and_target(
+        source,
+        pdf_long_edge,
+        cancel,
+        raw,
+        None,
+        priority,
+    )
+}
+
+#[cfg(test)]
+type MaterializationPdfRendererForTest =
+    Box<dyn FnMut(crate::pdf_loader::JobPriority) -> Result<egui::ColorImage, String>>;
+
+#[cfg(test)]
+thread_local! {
+    static MATERIALIZATION_PDF_RENDERER_FOR_TEST: std::cell::RefCell<Option<MaterializationPdfRendererForTest>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Replace only the PDF pool submission on this test thread. Callers still run
+/// their production routing, including the worker's priority choice.
+#[cfg(test)]
+pub(crate) fn with_materialization_pdf_renderer_for_test<T>(
+    renderer: impl FnMut(crate::pdf_loader::JobPriority) -> Result<egui::ColorImage, String> + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<MaterializationPdfRendererForTest>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MATERIALIZATION_PDF_RENDERER_FOR_TEST.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+    let previous =
+        MATERIALIZATION_PDF_RENDERER_FOR_TEST.with(|slot| slot.replace(Some(Box::new(renderer))));
+    let _restore = Restore(previous);
+    run()
+}
+
+fn decode_composite_source_for_materialization_with_priority_and_target(
+    source: &CompositeSource,
+    pdf_long_edge: u32,
+    cancel: Arc<AtomicBool>,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    epub_read: Option<&crate::pdf_loader::ReadTarget>,
+    priority: crate::pdf_loader::JobPriority,
+) -> Result<egui::ColorImage, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     match source {
         CompositeSource::File { path } => {
@@ -1960,6 +2027,12 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
             page_num,
             password,
         } => {
+            #[cfg(test)]
+            if let Some(result) = MATERIALIZATION_PDF_RENDERER_FOR_TEST
+                .with(|slot| slot.borrow_mut().as_mut().map(|render| render(priority)))
+            {
+                return result;
+            }
             let result = if let Some(read) = epub_read {
                 crate::pdf_loader::render_page_with_read_target(
                     pdf_path,
@@ -1968,7 +2041,7 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
                     pdf_long_edge,
                     password.as_deref(),
                     Some(Arc::clone(&cancel)),
-                    crate::pdf_loader::JobPriority::Critical,
+                    priority,
                     crate::pdf_loader::PdfRenderValidity::Unscoped,
                     crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
                 )
@@ -1979,7 +2052,7 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
                     pdf_long_edge,
                     password.as_deref(),
                     Some(Arc::clone(&cancel)),
-                    crate::pdf_loader::JobPriority::Critical,
+                    priority,
                     crate::pdf_loader::PdfRenderValidity::Unscoped,
                     crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
                 )
@@ -4044,6 +4117,41 @@ mod tests {
         assert_eq!(scaled[0].max_x, scaled[1].min_x);
         assert_eq!(scaled[1].max_x, scaled[2].min_x);
         assert_eq!(scaled[2].max_x, 1664.0);
+    }
+
+    #[test]
+    fn materialization_existing_pdf_wrappers_keep_critical_priority() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        with_materialization_pdf_renderer_for_test(
+            move |priority| {
+                assert_eq!(priority, crate::pdf_loader::JobPriority::Critical);
+                observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]))
+            },
+            || {
+                let source = CompositeSource::PdfPage {
+                    pdf_path: PathBuf::from("missing-priority-fixture.pdf"),
+                    page_num: 0,
+                    password: None,
+                };
+                let cancel = Arc::new(AtomicBool::new(false));
+                decode_composite_source_for_materialization(&source, 2048, cancel.clone(), None)
+                    .unwrap();
+                decode_composite_source_for_materialization_with_bytes(
+                    &source,
+                    2048,
+                    cancel.clone(),
+                    None,
+                )
+                .unwrap();
+                decode_composite_source_for_materialization_with_target(
+                    &source, 2048, cancel, None, None,
+                )
+                .unwrap();
+            },
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     #[test]

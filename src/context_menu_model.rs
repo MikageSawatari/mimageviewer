@@ -52,6 +52,7 @@ pub enum ContextMenuItemId {
     CopyFiles,
     OrganizeFiles,
     CombineSelection,
+    Flipbook,
     CombineReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
@@ -101,6 +102,7 @@ impl ContextMenuItemId {
         Self::CopyFiles,
         Self::OrganizeFiles,
         Self::CombineSelection,
+        Self::Flipbook,
         Self::CombineReopen,
         Self::CreateAiCaptions,
         Self::DeleteAiCaptions,
@@ -150,6 +152,7 @@ impl ContextMenuItemId {
             Self::CopyFiles => "CopyFiles",
             Self::OrganizeFiles => "OrganizeFiles",
             Self::CombineSelection => "CombineSelection",
+            Self::Flipbook => "Flipbook",
             Self::CombineReopen => "CombineReopen",
             Self::CreateAiCaptions => "CreateAiCaptions",
             Self::DeleteAiCaptions => "DeleteAiCaptions",
@@ -217,6 +220,7 @@ impl ContextMenuItemId {
             Self::CopyFiles => "コピー",
             Self::OrganizeFiles => "ファイル整理先…",
             Self::CombineSelection => "画像を結合...",
+            Self::Flipbook => "パラパラ再生...",
             Self::CombineReopen => "結合をやり直す...",
             Self::CreateAiCaptions => "AI 説明文を作る",
             Self::DeleteAiCaptions => "AI 説明文を削除",
@@ -270,6 +274,7 @@ impl ContextMenuItemId {
             MenuCommand::CopyFiles => Self::CopyFiles,
             MenuCommand::OrganizeFiles => Self::OrganizeFiles,
             MenuCommand::CombineSelection => Self::CombineSelection,
+            MenuCommand::Flipbook => Self::Flipbook,
             MenuCommand::CombineReopen => Self::CombineReopen,
             MenuCommand::CreateAiCaptions => Self::CreateAiCaptions,
             MenuCommand::DeleteAiCaptions => Self::DeleteAiCaptions,
@@ -602,6 +607,18 @@ impl ContextMenuPreviewScenario {
             } else {
                 0
             },
+            flipbook_target_count: if matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+                    | ContextMenuItemKind::Stack
+            ) {
+                if has_checked { 2 } else { 1 }
+            } else {
+                0
+            },
+            flipbook_disabled_reason: (!has_checked).then(|| "2 枚以上選んでください".into()),
             combine_disabled_reason: (!matches!(
                 kind,
                 ContextMenuItemKind::Image
@@ -940,6 +957,7 @@ pub enum MenuCommand {
     CopyFiles,
     OrganizeFiles,
     CombineSelection,
+    Flipbook,
     CombineReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
@@ -1133,6 +1151,9 @@ pub struct ContextMenuInput {
     pub combine_target_count: usize,
     /// Computed from the same effective selection/direct-folder targets as admission.
     pub combine_disabled_reason: Option<String>,
+    /// Static-image frames after stack expansion, capped at 1001 (>1000).
+    pub flipbook_target_count: usize,
+    pub flipbook_disabled_reason: Option<String>,
     /// Single output image with a recipe in the index (or index not loaded yet).
     pub combine_reopen_visible: bool,
     pub combine_reopen_disabled_reason: Option<String>,
@@ -1240,6 +1261,7 @@ pub struct ContextMenuShortcutLabels {
     pub copy: Option<String>,
     pub organize: Option<String>,
     pub combine: Option<String>,
+    pub flipbook: Option<String>,
     pub combine_reopen: Option<String>,
     pub rotate_left: Option<String>,
     pub rotate_right: Option<String>,
@@ -1720,6 +1742,15 @@ fn combine_node(input: &ContextMenuInput) -> MenuNode {
     }
 }
 
+fn flipbook_node(input: &ContextMenuInput) -> MenuNode {
+    MenuNode::Item {
+        command: MenuCommand::Flipbook,
+        label: with_key("パラパラ再生...", input.shortcuts.flipbook.as_ref()),
+        enabled: input.flipbook_disabled_reason.is_none(),
+        disabled_reason: input.flipbook_disabled_reason.clone(),
+    }
+}
+
 fn combine_reopen_node(input: &ContextMenuInput) -> MenuNode {
     MenuNode::Item {
         command: MenuCommand::CombineReopen,
@@ -1766,6 +1797,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             )];
             if input.combine_target_count > 0 {
                 organize_group.push(combine_node(input));
+            }
+            if input.flipbook_target_count > 0 {
+                organize_group.push(flipbook_node(input));
             }
             if input.combine_reopen_visible {
                 organize_group.push(combine_reopen_node(input));
@@ -1906,6 +1940,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         )];
         if input.combine_target_count > 0 {
             organize_group.push(combine_node(input));
+        }
+        if input.flipbook_target_count > 0 {
+            organize_group.push(flipbook_node(input));
         }
         if input.combine_reopen_visible {
             organize_group.push(combine_reopen_node(input));
@@ -2281,7 +2318,8 @@ mod tests {
                                 .iter()
                                 .position(|item| *item == ContextMenuItemId::CombineSelection)
                                 .unwrap();
-                            assert_eq!(ids[combine + 1], id);
+                            assert_eq!(ids[combine + 1], ContextMenuItemId::Flipbook);
+                            assert_eq!(ids[combine + 2], id);
                         } else {
                             assert!(state.is_none());
                         }
@@ -2301,7 +2339,7 @@ mod tests {
         let id = ContextMenuItemId::CombineReopen;
         let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
         let slot = canonical.iter().position(|item| *item == id).unwrap();
-        assert_eq!(canonical[slot - 1], ContextMenuItemId::CombineSelection);
+        assert_eq!(canonical[slot - 1], ContextMenuItemId::Flipbook);
         assert_eq!(canonical[slot + 1], ContextMenuItemId::CreateAiCaptions);
         let mut old = canonical
             .iter()
@@ -2334,6 +2372,93 @@ mod tests {
         );
         case.layout.set_visible(id, false);
         assert!(command_state(&build_context_menu(&case), MenuCommand::CombineReopen).is_none());
+    }
+
+    #[test]
+    fn flipbook_context_entry_uses_shared_count_reason_and_shortcut() {
+        for (count, reason) in [
+            (0, Some("2 枚以上選んでください")),
+            (1, Some("2 枚以上選んでください")),
+            (2, None),
+            (1000, None),
+            (1001, Some("1000 枚まで")),
+        ] {
+            for checked in [false, true] {
+                for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+                    let mut case = input(ContextMenuItemKind::Image, surface);
+                    case.has_checked = checked;
+                    case.checked_count = usize::from(checked) * count;
+                    case.flipbook_target_count = count;
+                    case.flipbook_disabled_reason = reason.map(str::to_owned);
+                    case.shortcuts.flipbook = Some("Alt+F".into());
+                    let shown = build_context_menu(&case);
+                    let state = command_state(&shown, MenuCommand::Flipbook);
+                    if surface == ContextMenuSurface::Fullscreen || count == 0 {
+                        assert!(state.is_none());
+                    } else {
+                        let (label, enabled, actual) = state.unwrap();
+                        assert_eq!(label, "パラパラ再生... (Alt+F)");
+                        assert_eq!(enabled, reason.is_none());
+                        assert_eq!(actual.as_deref(), reason);
+                        let ids = root_layout_ids(&shown);
+                        let combine = ids
+                            .iter()
+                            .position(|id| *id == ContextMenuItemId::CombineSelection)
+                            .unwrap();
+                        assert_eq!(ids[combine + 1], ContextMenuItemId::Flipbook);
+                    }
+                    case.is_folder_context = true;
+                    assert!(
+                        command_state(&build_context_menu(&case), MenuCommand::Flipbook).is_none()
+                    );
+                }
+            }
+        }
+        // Checked images can make a menu eligible even if the clicked item is a video.
+        let mut mixed = input(ContextMenuItemKind::Video, ContextMenuSurface::Grid);
+        mixed.has_checked = true;
+        mixed.checked_count = 3;
+        mixed.flipbook_target_count = 2;
+        mixed.flipbook_disabled_reason = None;
+        assert!(
+            command_state(&build_context_menu(&mixed), MenuCommand::Flipbook)
+                .unwrap()
+                .1
+        );
+        mixed.flipbook_target_count = 0;
+        assert!(command_state(&build_context_menu(&mixed), MenuCommand::Flipbook).is_none());
+    }
+
+    #[test]
+    fn flipbook_context_entry_keeps_canonical_slot_and_obeys_layout() {
+        let id = ContextMenuItemId::Flipbook;
+        assert_eq!(ContextMenuItemId::parse_stable_name("Flipbook"), Some(id));
+        assert_eq!(id.label(), "パラパラ再生...");
+        let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
+        let slot = canonical
+            .iter()
+            .position(|candidate| *candidate == id)
+            .unwrap();
+        assert_eq!(canonical[slot - 1], ContextMenuItemId::CombineSelection);
+        assert_eq!(canonical[slot + 1], ContextMenuItemId::CombineReopen);
+        let saved: Vec<_> = canonical
+            .iter()
+            .copied()
+            .filter(|candidate| *candidate != id)
+            .collect();
+        let mut case = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
+        case.layout.set_order(ContextMenuParentId::Root, &saved);
+        assert_eq!(
+            case.layout.resolved_order(ContextMenuParentId::Root)[slot],
+            id
+        );
+        let mut custom = canonical;
+        custom.remove(slot);
+        custom.insert(0, id);
+        case.layout.set_order(ContextMenuParentId::Root, &custom);
+        assert_eq!(root_layout_ids(&build_context_menu(&case))[0], id);
+        case.layout.set_visible(id, false);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::Flipbook).is_none());
     }
 
     #[test]
@@ -2425,7 +2550,7 @@ mod tests {
         let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
         let slot = canonical.iter().position(|item| *item == id).unwrap();
         assert_eq!(canonical[slot - 1], ContextMenuItemId::OrganizeFiles);
-        assert_eq!(canonical[slot + 1], ContextMenuItemId::CombineReopen);
+        assert_eq!(canonical[slot + 1], ContextMenuItemId::Flipbook);
         let old: Vec<_> = canonical
             .iter()
             .copied()
@@ -2494,7 +2619,7 @@ mod tests {
                 .position(|item| *item == ContextMenuItemId::OrganizeFiles)
                 .unwrap();
             assert_eq!(ids[organize + 1], id);
-            let caption_offset = if case.combine_reopen_visible { 3 } else { 2 };
+            let caption_offset = if case.combine_reopen_visible { 4 } else { 3 };
             assert_eq!(
                 ids[organize + caption_offset],
                 ContextMenuItemId::CreateAiCaptions
@@ -2731,6 +2856,14 @@ mod tests {
                     | ContextMenuItemKind::PdfPage
                     | ContextMenuItemKind::Stack
             )),
+            flipbook_target_count: usize::from(matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+                    | ContextMenuItemKind::Stack
+            )),
+            flipbook_disabled_reason: Some("2 枚以上選んでください".into()),
             combine_disabled_reason: (!matches!(
                 kind,
                 ContextMenuItemKind::Image
@@ -2802,6 +2935,7 @@ mod tests {
                 cut: (surface == ContextMenuSurface::Grid).then(|| "Ctrl+X".to_string()),
                 copy: (surface == ContextMenuSurface::Grid).then(|| "Ctrl+C".to_string()),
                 combine: None,
+                flipbook: None,
                 combine_reopen: None,
                 organize: None,
                 rotate_left: Some("L".to_string()),
@@ -3361,6 +3495,7 @@ mod tests {
             cut: Some("Alt+X".to_string()),
             copy: Some("Alt+C".to_string()),
             combine: None,
+            flipbook: None,
             combine_reopen: None,
             organize: None,
             rotate_left: Some("Shift+F1".to_string()),
@@ -3437,6 +3572,7 @@ mod tests {
                     "コピー (Ctrl+C)",
                     "ファイル整理先…",
                     "画像を結合...",
+                    "パラパラ再生...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
                     "AI でタグを付ける",
@@ -3593,6 +3729,7 @@ mod tests {
                 &[
                     "ファイル整理先…",
                     "画像を結合...",
+                    "パラパラ再生...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
                     "AI でタグを付ける",
@@ -3617,6 +3754,7 @@ mod tests {
                 &[
                     "ファイル整理先…",
                     "画像を結合...",
+                    "パラパラ再生...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
                     "AI でタグを付ける",
@@ -3640,6 +3778,7 @@ mod tests {
                 &[
                     "ファイル整理先…",
                     "画像を結合...",
+                    "パラパラ再生...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
                     "AI でタグを付ける",
@@ -3800,6 +3939,7 @@ mod tests {
                 "コピー [5件] (Ctrl+C)",
                 "ファイル整理先…",
                 "画像を結合...",
+                "パラパラ再生...",
                 "AI 説明文を作る",
                 "AI 説明文を削除",
                 "AI でタグを付ける",
@@ -4217,6 +4357,7 @@ mod tests {
                 "|",
                 "OrganizeFiles",
                 "CombineSelection",
+                "Flipbook",
                 "|",
                 "CreateAiCaptions",
                 "DeleteAiCaptions",
@@ -4268,6 +4409,7 @@ mod tests {
                 "|",
                 "OrganizeFiles",
                 "CombineSelection",
+                "Flipbook",
                 "|",
                 "CreateAiCaptions",
                 "DeleteAiCaptions",
@@ -4857,7 +4999,8 @@ mod tests {
             .position(|candidate| *candidate == ContextMenuItemId::OrganizeFiles)
             .unwrap();
         assert_eq!(ids[organize_slot + 1], ContextMenuItemId::CombineSelection);
-        assert_eq!(ids[organize_slot + 2], id);
+        assert_eq!(ids[organize_slot + 2], ContextMenuItemId::Flipbook);
+        assert_eq!(ids[organize_slot + 3], id);
 
         let mut custom = canonical;
         custom.remove(slot);

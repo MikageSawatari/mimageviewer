@@ -4,6 +4,25 @@ use super::*;
 use crate::ui_dialogs::context_menu::DeleteTarget;
 
 impl App {
+    pub(crate) fn refresh_keyboard_owner_for_flipbook_test(
+        &self,
+        ctx: &egui::Context,
+    ) -> crate::keyboard_input::KeyboardOwner {
+        let owner =
+            crate::keyboard_input::decide_keyboard_owner(self.keyboard_ownership_snapshot(ctx));
+        crate::keyboard_input::cache_keyboard_owner(ctx, owner);
+        owner
+    }
+
+    /// Exercise the real grid shortcut and fixed-key handlers after a local modal.
+    pub(crate) fn dispatch_grid_keyboard_for_flipbook_test(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<crate::ui_main::AddressBarNav> {
+        self.input_main_grid_shortcuts(ctx, false)
+            .or_else(|| self.handle_keyboard(ctx))
+    }
+
     pub(crate) fn finish_startup_open_path_resolve_for_test(&mut self) {
         let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);

@@ -10229,6 +10229,9 @@ mod page_edit_item_change_tests;
 mod close_focus_tests;
 
 #[cfg(test)]
+pub(crate) use tests::install_rating_rule_test_root;
+
+#[cfg(test)]
 mod tests {
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
@@ -11240,7 +11243,7 @@ mod tests {
         }
     }
 
-    fn install_rating_rule_test_root(
+    pub(crate) fn install_rating_rule_test_root(
         app: &mut crate::app::App,
         root: PathBuf,
         entries: &[(&str, SmartFolderEntryKind, u8)],

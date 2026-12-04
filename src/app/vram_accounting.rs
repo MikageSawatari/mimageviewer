@@ -467,6 +467,9 @@ impl App {
         #[cfg(windows)]
         self.add_other_viewer_textures(&mut accountant);
         self.add_thumbnail_textures(&mut accountant, None);
+        for texture in self.flipbook_textures() {
+            accountant.add_texture(VramSubsystem::Flipbook, texture, false);
+        }
         // Weak inventory includes context-local resting units and submitted
         // batches after cache eviction. Existing stores keep attribution first;
         // the common TextureId accountant deduplicates shared sources/outputs.

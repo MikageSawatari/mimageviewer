@@ -65,6 +65,7 @@ fn menu_repaints(app: &mut App, rows: usize, stack_lookups: usize) {
         .set(CombineEligibilityWork::default());
     app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
     assert_eq!(app.context_menu_idx.unwrap().combine_target_count, 101);
+    assert_eq!(app.context_menu_idx.unwrap().flipbook_target_count, 1001);
     for _ in 0..5 {
         let nodes = app.context_menu_nodes(&ctx, &target, false);
         let combine = nodes
@@ -81,6 +82,21 @@ fn menu_repaints(app: &mut App, rows: usize, stack_lookups: usize) {
             .unwrap();
         assert!(
             matches!(combine, MenuNode::Item { enabled: false, disabled_reason: Some(reason), .. } if reason.contains("101 枚以上"))
+        );
+        let flipbook = nodes
+            .iter()
+            .find(|node| {
+                matches!(
+                    node,
+                    MenuNode::Item {
+                        command: MenuCommand::Flipbook,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(
+            matches!(flipbook, MenuNode::Item { enabled: false, disabled_reason: Some(reason), .. } if reason.contains("1000 枚まで"))
         );
     }
     assert_eq!(
@@ -114,6 +130,64 @@ fn image_combine_large_stack_production_menu_uses_indexed_bounded_counts() {
 #[test]
 fn image_combine_one_large_stack_production_menu_reads_one_cached_member_count() {
     menu_repaints(&mut stacks(1, 20_000), 1, 1);
+}
+
+#[test]
+fn flipbook_context_dispatch_retires_menu_owner_and_opens_checked_images() {
+    let mut app = crate::app::setup_app_for_test();
+    app.items = vec![
+        GridItem::Image(app.tmp.path().join("unselected.png")),
+        GridItem::Image(app.tmp.path().join("first.png")),
+        GridItem::Video(app.tmp.path().join("clicked.mp4")),
+        GridItem::Image(app.tmp.path().join("second.png")),
+    ];
+    app.visible_indices = (0..app.items.len()).collect();
+    app.checked = [3, 1].into_iter().collect();
+    app.move_grid_cursor(Some(0), crate::app::GridCursorIntent::Automatic);
+    app.items_generation = 7;
+    let target = app.context_menu_target(
+        2,
+        app.items[2].clone(),
+        false,
+        true,
+        None,
+        ContextMenuSurface::Grid,
+        None,
+    );
+    app.context_menu_idx = Some(app.capture_grid_context_menu_owner(2));
+    assert_eq!(app.context_menu_idx.unwrap().flipbook_target_count, 2);
+    assert!(app.common_modal_dialog_open());
+    let checked = app.checked.clone();
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        )),
+        ..Default::default()
+    });
+
+    let result = app.dispatch_native_grid_context_command(&ctx, MenuCommand::Flipbook, &target);
+
+    assert!(result.is_none());
+    assert!(app.context_menu_idx.is_none());
+    assert_eq!(
+        app.flipbook
+            .as_ref()
+            .expect("menu command must admit flipbook")
+            .grid_positions_for_test(),
+        [Some((1, 7)), Some((3, 7))],
+    );
+    assert!(app.common_modal_dialog_open());
+    assert!(app.document_open_modal_admission_blocked());
+    assert_eq!(app.selected, Some(0));
+    assert_eq!(app.checked, checked);
+
+    app.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
+    assert!(app.flipbook.is_none());
+    assert!(!app.common_modal_dialog_open());
+    assert_eq!(app.checked, checked);
+    let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
 }
 
 #[test]
@@ -250,6 +324,7 @@ fn image_combine_tools_production_menu_reuses_snapshot_and_recounts_after_close(
                 crate::ui_tools_menu::ToolsMenuState {
                     convert_enabled: false,
                     combine_disabled_reason: reason.as_deref(),
+                    flipbook_disabled_reason: None,
                     combine_reopen_disabled_reason: None,
                     caption_disabled_reason: None,
                     auto_tag_disabled_reason: None,

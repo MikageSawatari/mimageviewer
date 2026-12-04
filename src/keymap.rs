@@ -1757,6 +1757,7 @@ pub enum KeyAction {
     GridAddToCollectionTarget,
     GridExportSelection,
     GridCombineSelection,
+    GridFlipbook,
     GridCombineReopen,
     GridColumnCount1,
     GridColumnCount2,
@@ -2478,6 +2479,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridAddToCollectionTarget,
     KeyAction::GridExportSelection,
     KeyAction::GridCombineSelection,
+    KeyAction::GridFlipbook,
     KeyAction::GridCombineReopen,
     KeyAction::GridColumnCount1,
     KeyAction::GridColumnCount2,
@@ -3004,6 +3006,7 @@ pub enum MenuCommandId {
     TagsTagView,
     ConvertToZip,
     ToolsCombineImages,
+    ToolsFlipbook,
     ToolsCombineReopen,
     ToolsCreateAiCaptions,
     ToolsShowCaptionProgress,
@@ -3072,6 +3075,7 @@ impl MenuCommandId {
         Self::TagsTagView,
         Self::ConvertToZip,
         Self::ToolsCombineImages,
+        Self::ToolsFlipbook,
         Self::ToolsCombineReopen,
         Self::ToolsCreateAiCaptions,
         Self::ToolsShowCaptionProgress,
@@ -3138,6 +3142,7 @@ impl MenuCommandId {
             MenuCommandId::CollectionsManage => "CollectionsManage",
             MenuCommandId::ConvertToZip => "ConvertToZip",
             MenuCommandId::ToolsCombineImages => "ToolsCombineImages",
+            MenuCommandId::ToolsFlipbook => "ToolsFlipbook",
             MenuCommandId::ToolsCombineReopen => "ToolsCombineReopen",
             MenuCommandId::ToolsCreateAiCaptions => "ToolsCreateAiCaptions",
             MenuCommandId::ToolsShowCaptionProgress => "ToolsShowCaptionProgress",
@@ -3416,6 +3421,12 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         parent: TopMenuId::Tools,
         label: "画像を結合...",
         action: Some(KeyAction::GridCombineSelection),
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::ToolsFlipbook,
+        parent: TopMenuId::Tools,
+        label: "パラパラ再生...",
+        action: Some(KeyAction::GridFlipbook),
     },
     MenuCommandSpec {
         id: MenuCommandId::ToolsCombineReopen,
@@ -4896,6 +4907,7 @@ impl KeyAction {
             GridAddToCollectionTarget => "GridAddToCollectionTarget",
             GridExportSelection => "GridExportSelection",
             GridCombineSelection => "grid_combine_selection",
+            GridFlipbook => "grid_flipbook",
             GridCombineReopen => "grid_combine_reopen",
             GridColumnCount1 => "GridColumnCount1",
             GridColumnCount2 => "GridColumnCount2",
@@ -5780,6 +5792,7 @@ impl KeyAction {
             }
             GridExportSelection => "選択中またはチェック済みの画像をまとめて書き出す",
             GridCombineSelection => "画像を結合...",
+            GridFlipbook => "パラパラ再生...",
             GridCombineReopen => "結合をやり直す...",
             GridColumnCount1 => "サムネイル列数を1列にする",
             GridColumnCount2 => "サムネイル列数を2列にする",
@@ -6453,6 +6466,7 @@ impl KeyAction {
             | GridAddToCollectionTarget
             | GridExportSelection
             | GridCombineSelection
+            | GridFlipbook
             | GridCombineReopen
             | GridColumnCount1
             | GridColumnCount2
@@ -7116,6 +7130,7 @@ impl KeyAction {
             | GridAddToCollectionTarget
             | GridExportSelection
             | GridCombineSelection
+            | GridFlipbook
             | GridCombineReopen
             | GridColumnCount1
             | GridColumnCount2
@@ -7809,7 +7824,7 @@ impl KeyAction {
             // 一方へまとめると、利用者が保存済みの上書き (action 名がキー) の意味が
             // 黙って変わる。
             GridExportSelection => ChordList::one(Chord::ctrl(E)),
-            GridCombineSelection | GridCombineReopen => ChordList::EMPTY,
+            GridCombineSelection | GridFlipbook | GridCombineReopen => ChordList::EMPTY,
             GridColumnCount1 => alt_digit_pair(Num1, Numpad1),
             GridColumnCount2 => alt_digit_pair(Num2, Numpad2),
             GridColumnCount3 => alt_digit_pair(Num3, Numpad3),
@@ -13113,12 +13128,17 @@ mod tests {
     }
 
     #[test]
-    fn image_combine_is_unbound_grid_press_and_in_both_catalogs() {
+    fn image_combine_and_flipbook_are_unbound_grid_press_actions_in_both_catalogs() {
         for (action, ini_name, command_id) in [
             (
                 KeyAction::GridCombineSelection,
                 "grid_combine_selection",
                 MenuCommandId::ToolsCombineImages,
+            ),
+            (
+                KeyAction::GridFlipbook,
+                "grid_flipbook",
+                MenuCommandId::ToolsFlipbook,
             ),
             (
                 KeyAction::GridCombineReopen,
@@ -13994,6 +14014,7 @@ mod tests {
             vec![
                 MenuCommandId::ConvertToZip,
                 MenuCommandId::ToolsCombineImages,
+                MenuCommandId::ToolsFlipbook,
                 MenuCommandId::ToolsCombineReopen,
                 MenuCommandId::ToolsCreateAiCaptions,
                 MenuCommandId::ToolsShowCaptionProgress,

@@ -722,6 +722,7 @@ impl App {
                 context_id,
                 items_generation: self.items_generation,
                 combine_target_count: self.image_combine_target_count(self.selected, false),
+                flipbook_target_count: self.flipbook_target_count(self.selected, false),
             });
         }
         self.combine_disabled_reason_for_count(
