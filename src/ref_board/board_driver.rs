@@ -196,7 +196,8 @@ impl Driver {
             NoticeSource::Placement(point),
         );
     }
-    /// Called only after an item-window operation batch, outside all decisions.
+    /// Native Z-order fact. Must not borrow the host or reducer: USER32 may
+    /// call it during an effect, or before any asynchronous Raised response.
     pub fn keep_notice_on_top(&self) {
         self.platform.keep_notice_on_top();
     }

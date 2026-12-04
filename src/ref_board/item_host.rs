@@ -6,7 +6,7 @@ use crate::ref_board::{
     geometry::{ItemWindowGeometry, Point, Rect, WindowGeometry},
     item_input::{self, InputState, Message},
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
-    item_window::{WindowModel, WindowOp, WindowStyle, run_ops},
+    item_window::{WindowModel, WindowOp, WindowStyle},
     store_worker::DecodedImage,
     window_order::InsertAfter,
 };
@@ -103,16 +103,11 @@ impl NativeItemHost {
         }
     }
     fn run(&mut self, ops: Vec<WindowOp>, driver: Option<&Rc<Driver>>) {
-        if let Err(error) = run_ops(
-            ops,
-            |op| self.apply(op, driver),
-            || {
-                if let Some(driver) = driver {
-                    driver.keep_notice_on_top();
-                }
-            },
-        ) {
-            self.record("item window/render operation", error);
+        for op in ops {
+            if let Err(error) = self.apply(op, driver) {
+                self.record("item window/render operation", error);
+                break;
+            }
         }
     }
     fn draw(&mut self, item: ItemId) -> WinResult<()> {
@@ -431,6 +426,42 @@ fn register_item_class() -> WinResult<()> {
         })
         .clone()
 }
+
+/// A hidden real item WndProc, without renderer/OLE/foreground operations.
+#[cfg(test)]
+pub(super) fn with_test_item_window(driver: &Rc<Driver>, item: ItemId, run: impl FnOnce(HWND)) {
+    register_item_class().unwrap();
+    let data = WindowDataOwner(Box::into_raw(Box::new(WindowData {
+        item,
+        driver: Rc::downgrade(driver),
+        capture: Cell::new(None),
+        input: Cell::new(InputState::default()),
+    })));
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("mImageViewer.RefBoard.Item"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(GetModuleHandleW(None).unwrap().into()),
+            Some(data.0.cast()),
+        )
+        .unwrap()
+    };
+    let window = ItemWindow {
+        hwnd,
+        data,
+        drop_target: None,
+    };
+    run(window.hwnd);
+}
+
 unsafe extern "system" fn item_proc(
     hwnd: HWND,
     message: u32,
@@ -517,6 +548,19 @@ unsafe extern "system" fn item_proc(
             }
         }
         match message {
+            WM_WINDOWPOSCHANGED => {
+                if lparam.0 != 0 && (*(lparam.0 as *const WINDOWPOS)).flags.0 & SWP_NOZORDER.0 == 0
+                {
+                    // An OS Z-order fact, including activation outside our op
+                    // batches. Never borrow the host/engine while executing it.
+                    let driver = data.and_then(|data| data.driver.upgrade());
+                    if let Some(driver) = driver {
+                        driver.keep_notice_on_top();
+                    }
+                }
+                // Preserve USER32's normal WM_SIZE/WM_MOVE processing.
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
             WM_MOUSEACTIVATE => {
                 if let Some(button) = item_input::mouse_press_button(lparam.0)
                     && !data

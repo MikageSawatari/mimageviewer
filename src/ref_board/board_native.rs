@@ -30,6 +30,10 @@ const WAKE: u32 = WM_APP + 197;
 
 #[path = "item_host.rs"]
 mod item_host;
+#[cfg(test)]
+pub(super) fn with_test_item_window(driver: &Rc<Driver>, item: ItemId, run: impl FnOnce(HWND)) {
+    item_host::with_test_item_window(driver, item, run);
+}
 #[path = "board_screens.rs"]
 mod screens;
 

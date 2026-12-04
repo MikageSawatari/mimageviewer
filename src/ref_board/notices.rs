@@ -9,8 +9,8 @@ use super::{
     service::{HotkeyAction, Input, RefBoardNotification, RefBoardSnapshot, ServiceCommand},
 };
 
-/// Nonactivating, clickable notice. A press captures input until release, so
-/// dismissing it never forwards the release to the item/application underneath.
+/// Nonactivating, clickable notice. A temporary low-level hook consumes the
+/// releases of buttons pressed here, including outside the notice/after expiry.
 pub(crate) const NOTICE_EXTENDED_STYLE: u32 = 0x00000080 // WS_EX_TOOLWINDOW
     | 0x08000000 // WS_EX_NOACTIVATE
     | 0x00000008 // WS_EX_TOPMOST

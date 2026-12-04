@@ -171,9 +171,9 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   どちらも帯の先頭へ順に挿入するため、最後に置く高い Z の付箋が手前になる。表示時にはフォーカスを移さない。
   常に手前でないボードは、mIV が前面でないと Windows の制限により前面の窓のすぐ下に出る。
   手前へ並べたいときは「付箋を手前に出す」(§8) を選ぶか「常に手前」を使う。一時的な topmost の付け外しはしない。
-- **見えている通知は、付箋ボードの窓の中で一番上**。`item_window::changes_z` が重なり順を変えうる op の束を判定し、
-  `NativeItemHost::run` が共用する `run_ops` の束の適用後に一回だけ通知を置き直す。作成・表示・前面化・Focus・帯/スタイル変更を同じ境界で扱う。
-  `NoticeWindow::keep_on_top` は可視時だけ HWND_TOPMOST / NOMOVE / NOSIZE / NOACTIVATE を適用する。通常帯でも同じ経路を使う (§14.12)。
+- **見えている通知は、付箋ボードの窓の中で一番上**。付箋の WM_WINDOWPOSCHANGED で SWP_NOZORDER が無いときだけ、
+  Driver → Platform → NoticeWindow::keep_on_top へ直接届ける。OS の有効化と効果による Z 変更のきっかけをここへ一本化し、Raised 応答を待たない。
+  host / engine は借用しない。通知は可視時だけ HWND_TOPMOST / NOMOVE / NOSIZE / NOACTIVATE を適用する (§14.12)。
 - **マウスの有効化 (= OS の前面化) は reducer の Raise と共通の受付判断に従う**。左・右・中の down / ダブルクリックは、
   対象が存在し、表示準備済み・動かせる・書込み可・描画可・Idle・非 modal のとき有効化と Raise を許す。
   切り抜き中は編集対象だけ有効化と Raise を許す。開始後に非同期の追加で別の付箋が上に来る場合もあるため、編集対象への押下でも Raise を要求する。
@@ -519,8 +519,9 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - board の通知窓の時間は `feedback::resolve_timing(notification_duration, Warning, text, FeedbackTiming::Text).seconds` を使う。
   App が起動時・環境設定の適用時・poll 時に service へ設定値を渡し、driver が通知を出す時点で秒数を解決して native へ渡す。
   新しい通知は本文と期限を置き換える。フェードや hover 延長は加えず、App 側 toast の時間は変えない。
-  通知はクリック透過させず、左/右/中の押下で capture を取り、どのボタンでも離したら隠して自分の capture だけを放す。
-  capture 喪失でも隠す。押下中の期限切れは隠すだけで、離すまで capture を保つ。前面・フォーカスを変えない (§14.12)。
+  通知はクリック透過させない。左/右/中の押下を集合へ加え、空から増えたときだけ WH_MOUSE_LL を入れる。
+  所有するボタンの UP だけを捨て、最初の UP の post で隠す。集合が空になったら post 側で hook を外す。
+  期限切れでも集合が空になるまで hook を残す。前面でない窓の capture は窓外の解放を守れないため使わない。前面・フォーカスを変えない (§14.12)。
 
 ## 11. 複数モニター・DPI
 
@@ -1482,9 +1483,10 @@ P2b-2 のマウス/キー/項目別メニュー、P2b-3 の drop target/clipboar
   Board の操作はメインが奥に隠れていても必ず board 窓へ出す。App はログを残し、board に出す通知を toast にも出すことはしない。
   メニュー/直接キーの案内には board の成功した登録だけを使い、無効/登録失敗時はツール・トレイ・環境設定を案内する。
 - 通知 HWND は TOOLWINDOW / NOACTIVATE / TOPMOST / LAYERED、全体 alpha=255、SW_SHOWNOACTIVATE。
-  TRANSPARENT は §14.12 で外し、押下で capture、離したら消去・自分の capture 解放、capture 喪失でも消去とする。前面・フォーカスを変えない。
+  TRANSPARENT は §14.12 で外した。押したボタンを WH_MOUSE_LL で追い、その UP だけを捨てる。最初の UP の post で消去、最後の UP の post で hook 解除。
+  SetCapture / ReleaseCapture / WM_CAPTURECHANGED は通知には使わず、前面・フォーカスを変えない。
   新通知が本文と共通 Warning/Text 方式のタイマー期限を置き換える。古い queued WM_TIMER は新しい期限より前には消さない。
-  見えている間は全付箋より上を保ち、Z 順を変えうる op の束の適用後に一回だけ `run_ops` から置き直す (§5.3 / §14.12)。
+  見えている間は全付箋より上を保ち、付箋の WM_WINDOWPOSCHANGED (SWP_NOZORDER 無し) だけをきっかけに置き直す (§5.3 / §14.12)。
 
 設計担当の実行用 filter (実装担当は未実行):
 
@@ -2138,80 +2140,77 @@ Command / Event の分類が全 variant を列挙していることも照合し�
 
 ### 14.12 修正 3: 通知の重なり順・表示時間・クリック消去 (2026-12-04)
 
-指示書: `docs/brief-fusen-975-fix3.md` §1〜§3。
-混在 drop の除外通知を先に出した後、追加付箋の topmost 再適用が通知を覆う経路を修正する。
-通知の時間は mIV の共通方式にそろえ、下のアプリへの誤操作を防ぐため通知のクリック透過を廃止する。
+指示書: `docs/brief-fusen-975-fix3.md` §1〜§3 と第 2 回。
+混在 drop 後の付箋追加だけでなく OS の有効化でも通知が全付箋より上になるようにし、通知時間を共通方式へそろえ、クリックを非透過とする。
 
-| ファイル | 変更 / crate 内 API |
+#### 第 2 回への対応 (R2-1 / R2-2 / R2-3)
+
+束の外の OS 有効化も同じ入口で扱うため、`changes_z` と `run_ops`、束の最後の置き直しを撤去した。
+`item_host::item_proc` の **WM_WINDOWPOSCHANGED かつ SWP_NOZORDER 無し** の一か所から、
+WindowData の Weak<Driver> を upgrade → Driver::keep_notice_on_top → Platform → NativePlatform → NoticeWindow と運ぶ。
+host / engine を借用せず、効果中の同期通知・store の Raised が未着の間も即時に置き直す。
+DefWindowProcW による通常の WM_SIZE / WM_MOVE は維持する。通知自身の SetWindowPos は付箋の通知を発生させないので循環しない。
+keep_on_top は可視時だけ HWND_TOPMOST / NOMOVE / NOSIZE / NOACTIVATE。失敗はログだけ。
+
+前面でない窓の SetCapture は通知外や期限切れ後の UP を守れず、複数ボタンも最初の解放で漏れるため、通知の capture 処理を撤去した。
+純粋な `notice_input::transition` は「未押下 / 最初の解放前の集合 / 最初の解放後の集合」と入力から以下を返す。
+
+| 入力 | 集合・指示 |
 | --- | --- |
-| `src/ref_board/item_window.rs` | 全 WindowOp を列挙する純粋な `changes_z`、native/記録 host 共用の `run_ops`。束の後に一回だけ通知を置き直す |
-| `src/ref_board/item_host.rs` | `NativeItemHost::run` を共用 batch executor に接続。失敗打切り時も置き直してから既存の失敗記録へ渡す |
-| `src/ref_board/board_driver.rs` / `board_native.rs` | `Driver::keep_notice_on_top` → Platform → NativePlatform の NoticeWindow。`Platform::notice` に解決済み Duration を渡す |
-| `src/ref_board/notices.rs` | `lifetime` が共通 `feedback::resolve_timing` を直接呼ぶ。通知 style から TRANSPARENT を外す |
-| `src/ref_board/notice_native.rs` | `keep_on_top`、Duration 指定の show、押下/解放/capture 喪失。固定 8 秒を削除。既存の空文字列 DrawTextW helper・raw state の所有は維持 |
-| `src/ref_board/service.rs` / `src/lib.rs` | owner の start に初期 NotificationDuration を追加。起動 callback より前に service の設定 snapshot へ格納 |
-| `src/ui_dialogs/preferences.rs` / `ref_board.rs` | 環境設定の適用直後 (ホットキー送信前) と App の poll で設定値を service に配送 |
-| `src/ref_board/board_contract_tests.rs` | 本番 driver + 共用 run_ops + 記録 Z 順、実 App 環境設定適用から通知までの検査 |
-| `docs/notification-duration-policy.md` | 共通時間方式の適用対象に board 通知を明記 |
+| 通知の左/右/中 DOWN | 集合へ追加。空から増えたときだけ install |
+| 集合にあるボタンの UP | swallow、集合から除去。最初の UP だけ hide、空になれば uninstall |
+| 移動・ホイール・集合に無いボタン・その他 | 変更せず通す |
 
-`changes_z` の全 variant の表 (新 variant は production/test 両方の exhaustive match の更新が必要):
+WindowState の単一 `Rc<MouseHook>` が集合と HHOOK を所有する。board thread の TLS は発見用の Weak だけを持ち、第二の状態を持たない。
+WndProc の DOWN は純粋な遷移後に SetWindowsHookExW(WH_MOUSE_LL, ..., None, 0)。最終 UP 後の解除メッセージ待ちに新たな DOWN が来ても二重登録しない。
+hook は TLS の短い borrow を終えて Rc を取得し、Cell の集合をコピーして純粋関数で更新、必要時だけ通知 HWND へ MOUSE_RELEASED を post する。
+集合にある UP は戻り値 1、他は CallNextHookEx。通知窓・WindowState・host・engine の借用や描画・hide・Unhook は hook 内で行わない。
+post 側で最初の UP の hide、集合が今も空なら UnhookWindowsHookEx。古い解除 post は新しい押下の hook を外さない。
+USER32 呼出しをまたいで RefCell / &mut state は保持しない。hook 登録中に解放/破棄が再入した場合も、戻った HHOOK を空状態なら解除する。
+通知の破棄・board 終了は hook と集合を退役させてから userdata 切離し・DestroyWindow・raw state 解放。
+期限切れ/置換は集合を退役させない。登録/解除/post の失敗はログのみで、再試行・回復状態は足さない。
+WM_MOUSEACTIVATE は MA_NOACTIVATE。SetForegroundWindow / SetFocus / SetActiveWindow は通知から呼ばない。
 
-| WindowOp | 置き直す束の対象 | 理由 |
-| --- | --- | --- |
-| Create / Show | はい | 作成・表示が通知の上へ出る可能性 |
-| Position / NormalBand | はい | 帯・重なり順の変更 |
-| Focus | はい | SetForegroundWindow が帯の先頭へ動かす |
-| Style | はい | topmost を含み得るので全 Style を保守的に対象とする |
-| SetWindow | いいえ | SWP_NOZORDER で矩形のみ変更 |
-| Redraw | いいえ | 描画だけ |
-| ReleaseMaterial / ClearMaterials | いいえ | 素材解放だけ |
-| Destroy | いいえ | 通知を覆う窓を増やさない |
-| AcquireCapture / ReleaseCapture | いいえ | capture だけ |
+| ファイル | 第 2 回の変更 / API |
+| --- | --- |
+| `src/ref_board/item_host.rs` / `board_native.rs` | item_proc の Z 変更通知と、テスト用の hidden item HWND seam |
+| `src/ref_board/board_driver.rs` | keep_notice_on_top の呼出し契約を native 事実へ更新 |
+| `src/ref_board/item_window.rs` | changes_z / run_ops と旧 op 表テストを削除 |
+| `src/ref_board/notice_input.rs` / `mod.rs` | 新設の純粋な押下集合の遷移 |
+| `src/ref_board/notice_native.rs` | Rc<Cell> の hook owner、TLS Weak、hook callback と post 処理。capture と旧テストを撤去 |
+| `src/ref_board/notices.rs` | 通知 style のコメントを hook に更新 (style は 0x08080088 を維持) |
+| `src/ref_board/board_contract_tests.rs` | 旧 batch / 模擬 Z 検査を実 item WndProc + 本番 driver に置換。Raise store 応答を gate で保留 |
 
-置き直しの判断/呼出しは `run_ops` の一か所。CreateItemWindow / CreateWindows / ApplyZOrder / FocusItem /
-ApplyTopmost / BringToFront が作る op を同じ経路で適用する。描画・解放だけの driver 無しの経路は Z 順を変更しない。
-束が途中で失敗しても、予定された束が対象なら一回呼ぶ簡単な判断にした (最初の op の失敗でも可視通知の置き直しは無害)。
-host と NativePlatform の単一 NoticeWindow はどちらも `board_native::run` が作る board スレッドの所有物。
-keep_on_top は IsWindowVisible が偽なら何もせず、真なら HWND_TOPMOST / NOMOVE / NOSIZE / NOACTIVATE。
-失敗はログだけで、再試行・遅延・タイマーによる置き直しはない。
+時間の配送 (初回実装から維持): `src/lib.rs` の saved.notification_duration → owner::start → service の Mutex snapshot。
+`src/ui_dialogs/preferences.rs::install_preferences_settings` と `ref_board.rs::poll_ref_board_notifications` が確定した App の値を更新する。
+driver の `notices::lifetime` が `feedback::resolve_timing(setting, Warning, text, Text).seconds` を解決し、native は Duration の期限・タイマーだけを扱う。
+固定 8 秒・フェード・hover 延長はない。App toast の方式も変更しない。共通の適用対象は `docs/notification-duration-policy.md` に記載。
 
-設定値は `saved.notification_duration` → owner::start → service の短い Mutex snapshot を初期値とし、
-`install_preferences_settings` と `poll_ref_board_notifications` が確定した App の値を更新する。
-driver が通知を発行する時点で `notices::lifetime` → `feedback::resolve_timing(setting, Warning, text, Text).seconds` を解決する。
-native は Duration を期限と USER32 タイマーへ変換するだけ (ms の端数のみ切上げ)。設定を直接読まない。
-通知本文と期限の置換・古い WM_TIMER の期限検査は維持。フェード・hover 延長・App toast の変更はない。
+追加したテスト (実装担当は未実行):
 
-通知の style は `0x08080088`。左/右/中 DOWN で SetCapture、UP (どのボタンでも) で hide → 自分が owner なら ReleaseCapture。
-WM_CAPTURECHANGED は hide のみで新 owner を解放しない。期限切れも hide のみで押下中の capture を明示解放せず、UP を受けて解放する。
-新しい押下状態 bool は持たず OS の capture owner を使う。WM_MOUSEACTIVATE は MA_NOACTIVATE、
-SetForegroundWindow / SetFocus / SetActiveWindow は呼ばない。ホイール・キー・ダブルクリック用の操作は加えない。
+- `ref_board::board_thread::driver::contracts::native_z_fact_reasserts_notice_during_effect_before_raised_reply`
+  — store の Raise を保留し、本番 driver の SetWindow 実行中、host / engine を借用したまま hidden item HWND へ WM_WINDOWPOSCHANGED を同期送信。
+  NOZORDER ありは不呼出し、無しだけ即時置き直し。OS 有効化相当の事実に Raised の到着を要しない。
+- `ref_board::notice_input::tests::notice_down_installs_once_and_only_owned_releases_are_swallowed`
+  — 左/右/中、install、対象外の UP / 移動 / ホイールの通過、最終 UP の uninstall。
+- `ref_board::notice_input::tests::first_release_hides_but_other_held_buttons_survive_expiry_and_outside_release`
+  — 右 DOWN → 左 DOWN → 左 UP は hide するが右は残り、右 UP も捨ててから uninstall。二度目の hide は出さない。
+- `ref_board::notice_native::tests::notice_release_post_hides_and_expiry_preserves_owned_buttons_without_capture`
+  — 実 hook 無し、ゼロ面積の実 HWND へ私用メッセージと期限切れを同期配送。MA_NOACTIVATE、最初の解放で hide、期限切れ後の集合維持、
+  古い解除メッセージ前の新押下の保護、破棄時の退役。hook adapter の post seam で再入しても更新を上書きしない。
 
-追加/更新したテスト (実装担当は未実行):
+外したテスト:
 
-- `ref_board::item_window::tests::z_changing_window_op_table_and_batch_completion_reassert_notice_once`
-  — 全 variant、非対象、束の一回呼出し、途中失敗でも通知を最後に置く順序。
-- `ref_board::board_thread::driver::contracts::visible_notice_is_reasserted_after_create_raise_focus_topmost_and_bring_batches`
-  — 本番 driver、付箋追加前後の模擬 N/付箋 Z 順、前面化/Focus/topmost/BringToFront、Redraw のみ・非表示通知。
-  置き直し直前は付箋が N より上、直後は N が一番上となる検査。
-- `ref_board::notices::tests::notice_lifetime_matches_shared_warning_text_timing_for_every_duration`
-  — 短文/上限に達する長文 × Short/Standard/Long を共通関数と照合。
-- `ref_board::service::tests::initial_notice_duration_reaches_dormant_and_started_board`
-  — 初期設定値を未起動/起動後に維持。
-- `ref_board::board_thread::driver::contracts::notice_after_preferences_change_uses_applied_duration_through_production_driver`
-  — 実 App の環境設定適用 → 次の driver 通知の寿命。
-- `ref_board::notices::tests::notice_style_is_clickable_layered_and_fully_opaque_without_activation` (既存テスト更新)。
-- `ref_board::notice_native::tests::notice_buttons_dismiss_on_release_capture_loss_and_expiry_keeps_held_capture`
-  — 実 HWND へ SendMessageW、左/右/中 DOWN × 全 UP、MA_NOACTIVATE、期限切れ中の capture 維持、別 HWND への capture 喪失。
-  WS_VISIBLE のゼロ面積窓を使い、描画画素・実入力・前面の切替なしで検査する。
+- `z_changing_window_op_table_and_batch_completion_reassert_notice_once`
+- `visible_notice_is_reasserted_after_create_raise_focus_topmost_and_bring_batches`
+- `notice_buttons_dismiss_on_release_capture_loss_and_expiry_keeps_held_capture`
 
-設計担当の実行用 nextest filter: `test(/ref_board::/) or test(/ui_dialogs::ref_board::tests::/)`。
-追加テストで使う型・Command / Effect・trait method・Win32 API は定義/既存の呼出しと照合した。
-実装担当が行う cargo は引数なし `cargo fmt` のみ。ビルド・テスト・コミット・実機操作は行わない。
-指示書の前提と現コードの食い違いは見つかっていない。
-
-未確認: 実 topmost 帯で混在 drop 後も通知全文が読めること、他アプリとの重なり、前面/フォーカスを変えないこと、
-物理マウスで押下→期限切れ→解放が下の付箋/他プロセスへ漏れないこと、表示時間と置換の実時間。
-同期 Win32 テストを含む追加テストの成功は設計担当の実行待ち。実機での ShowWindow(SW_HIDE) 後の capture 維持もその確認対象とする。
+共通時間・初期設定配送・環境設定適用後の driver 通知・style の既存テストは維持する。
+設計担当用 nextest filter: `test(/ref_board::/) or test(/ui_dialogs::ref_board::tests::/)`。
+追加テストの Command / Effect / 型 / Win32 API は定義と照合した。実装担当は引数なし cargo fmt と差分チェックのみ実施し、ビルド・テスト・コミット・実入力は行っていない。
+指示書の前提との食い違いは見つかっていない。
+未確認: 実 topmost 帯と有効化時の重なり、他プロセスを前面にしたまま通知外/期限切れ後/複数ボタンの UP を漏らさないこと、
+WH_MOUSE_LL の実登録・解除・OS 時間切れの挙動。実 hook / SendInput を使う自動テストは追加しない。
 
 ## 15. 実装前のスパイク (未確認事項)
 
