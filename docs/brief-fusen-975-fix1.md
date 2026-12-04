@@ -142,3 +142,27 @@ OS だけが上げた順は reducer が知らないので、`reassert()` など�
    - A の切り抜き中に、非同期の Added で B が A より上に来た後、A を左押し → 有効化が許され、Raise(A) の効果が出る。
    - 切り抜き中に編集対象の Raised が届いても、Cropping の状態 (session・crop・drag) が変わらない。
 4. 計画書 §5.3 / §7 / §14.10 を合わせて直す。
+
+## 第 4 回 (独立レビュー 3 回目 ACCEPT WITH CHANGES への対応、設計担当の決定)
+
+レビュー指摘 (d4f6f2dfd):
+- P2-f: Idle で A の上で右 down し、押したまま隣の B へ動かして離すと、右押しは capture しないので右 up は B に届き、ItemMenu(B) が開く。
+  B は有効化されていないので、メニュー終了時の復帰先は A。そこで「切り抜く」を選ぶと、B の切り抜き中に Enter / Esc が B へ届かない。
+- P2-g: テストが存在しない `Command::SetCrop` を使っていた → 3fd… (HEAD の test コミット) で `BeginCropDrag → CropTo` に直し済み。
+
+第 2・3 回は「メニューを開く押しは有効化された押し」という前提を入口ごとに塞いできたが、入口が残り続ける。守るべき不変条件は
+「**切り抜きの編集中は、編集対象の付箋がキーボードフォーカスを持つ**」なので、それを直接満たす。第 3 回の「書かない」とした明示の有効化を足す。
+
+1. `start_crop` を受理したとき (Raise → BeginCrop の後)、reducer から対象の付箋にフォーカスを渡す効果を出す (例: `Effect::FocusItem(item)`)。
+   - native 側は、その付箋の HWND を `SetForegroundWindow` で前面・有効にする (Z 順は同じ start_crop の Raise と一致する)。
+     メニューから選んだ場合は、メニュー終了時に mIV の窓が前面に戻った直後なので、mIV のプロセスが前面の権利を持っている想定。
+     失敗したら (戻り値が偽) ログに残すだけ (まれな失敗の割り切り)。再試行・遅延はしない。
+   - キー C で入る経路 (すでにその付箋がフォーカスを持つ) でも同じ効果を出してよい (結果は変わらない)。
+   - WindowModel / NativeItemHost の既存の op の形に合わせる (WindowOp を 1 つ足す)。効果の実行順で、メニューの終了処理
+     (`board_native.rs` の previous への復帰) より後に実行されることをコードで確かめる。前になる経路があれば報告する。
+2. 第 3 回の「切り抜き中は編集対象以外の ItemMenu を受け付けない」は残す (切り抜き中の別の付箋への操作を受け付けない §7-5 の一部として正しい)。
+3. テスト:
+   - down が A・up が B の右クリック (Idle) → ItemMenu(B) → 「切り抜く」→ Raise(B)・BeginCrop(B)・FocusItem(B) が出る (本番 driver 経由の契約テスト)。
+   - キー C の start_crop でも FocusItem が出ること。start_crop が拒否されたときは出ないこと。
+   - WindowModel が FocusItem を対応する WindowOp に変えること。
+4. 計画書 §7・§14.10 に、フォーカスの不変条件と、明示の有効化を足した理由 (入口ごとの対処では閉じなかった) を書く。
