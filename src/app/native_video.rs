@@ -5000,22 +5000,34 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn sync_native_video_main_cloak(&mut self, cloaked: bool) {
+        self.sync_native_video_main_cloak_with(cloaked, self.main_hwnd, |hwnd_raw, cloaked| {
+            let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut _);
+            crate::dwm_transitions::set_window_cloaked(hwnd, cloaked)
+        });
+    }
+
+    /// Rendering/presenter preparation only, not an explicit user hide. Pending
+    /// board-manager requests survive; tray hide and quit own their cancellation.
+    /// Substitute only the HWND source and DWM call for headless handler tests.
+    #[cfg(windows)]
+    pub(crate) fn sync_native_video_main_cloak_with(
+        &mut self,
+        cloaked: bool,
+        hwnd_raw: Option<isize>,
+        set_cloaked: impl FnOnce(isize, bool) -> windows::core::Result<()>,
+    ) {
         if cloaked == self.native_video_main_cloaked {
             return;
         }
-        let Some(hwnd_raw) = self.main_hwnd else {
+        let Some(hwnd_raw) = hwnd_raw else {
             crate::logger::log(format!(
                 "[native-video] main cloak skipped cloaked={cloaked} hwnd=<none>"
             ));
             return;
         };
-        let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut _);
-        match crate::dwm_transitions::set_window_cloaked(hwnd, cloaked) {
+        match set_cloaked(hwnd_raw, cloaked) {
             Ok(()) => {
                 self.native_video_main_cloaked = cloaked;
-                if cloaked {
-                    self.ref_board_service.cancel_open_manager_request();
-                }
                 crate::logger::log(format!(
                     "[native-video] main cloak={cloaked} hwnd=0x{hwnd_raw:x}"
                 ));

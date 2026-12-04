@@ -160,6 +160,36 @@ fn ref_board_hotkey_manager_explicit_hide_cancels_request_before_normal_tray_res
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn ref_board_hotkey_manager_technical_video_cloak_preserves_request_and_opens_manager() {
+    let _guard = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = unprepared_spread_app();
+    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+    queue_manager_request(&app.ref_board_service, &ctx);
+    assert!(app.ref_board_service.open_manager_requested());
+    let calls = std::cell::Cell::new(0);
+    // Drive the production cloak success path without changing a real HWND.
+    app.sync_native_video_main_cloak_with(true, Some(1), |hwnd, cloaked| {
+        assert_eq!(hwnd, 1);
+        assert!(cloaked);
+        calls.set(calls.get() + 1);
+        Ok(())
+    });
+    assert_eq!(calls.get(), 1);
+    assert!(app.ref_board_service.open_manager_requested());
+    assert!(!app.ref_board_manager_visible());
+    assert_eq!(app.fullscreen_idx, Some(0));
+    app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+    assert!(app.ref_board_manager_visible());
+    assert_eq!(
+        app.fullscreen_idx, None,
+        "existing fullscreen close path ran"
+    );
+    assert!(!app.ref_board_service.open_manager_requested());
+}
+
 #[test]
 fn ref_board_hotkey_manager_consumes_requests_and_preserves_name_and_delete() {
     let ctx = egui::Context::default();

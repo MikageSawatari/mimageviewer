@@ -2443,14 +2443,17 @@ ProductDiagnostics は依存ライブラリ向けのままで filter を変更�
 | メイン窓を隠す経路 | 取消の位置 |
 | --- | --- |
 | `tray_integration.rs::hide_to_tray` (通常 close のトレイ退避、保持済み close の継続、test-script の HideToTray) | SW_HIDE の直後。App が既に非表示と判断している早期 return でも取り消す |
-| `app/native_video.rs::sync_native_video_main_cloak(true)` (native 動画の通常全画面への移行・backdrop) | 実際に cloak へ遷移できた時点。既存 cloak の冪等呼出し・解除・失敗は新しい hide としない |
 | `tray.rs` の `do_quit` (終了用の DWM cloak → SW_SHOWNOACTIVATE → WM_CLOSE) | 終了要求の入口で取り消す |
 | `single_instance.rs::spawn_activation_listener` の shutdown event (インストーラからの終了用 cloak) | shutdown の入口で取り消す。App の登録側から同じ service を渡す |
 
-起動直後の未表示は main HWND の登録前であり、未消費の管理要求は存在しない。
+main HWND・PlacementSlot・Context の service 登録は最初の App フレームで行い、eframe の初回表示完了より先になり得る。
+そのため登録済み・初期表示前にも管理要求が存在し得る。初期の非表示そのものは利用者の明示 hide ではなく、App の poll は可視になるまで要求を残す。
+ただし board の activate 直後にも実 HWND が非表示なら、上記の完了処理でログとともに破棄する。
 `reconcile_main_window_visibility(false)` は観測だけなので取り消さない (activate 前の先行 poll を保つ)。
 最小化は IsWindowVisible 上の hide ではない。付箋・通知・clipboard popup・全画面 / detached 子 viewport の hide はメイン窓を隠す経路ではない。
 detached の述語・viewport の寿命管理は変更していない。
+
+動画 presenter / backdrop の準備中に行う技術的な cloak は明示 hide ではないため、取消対象に含めない (c48bacd6b の取消追加は後述の Sol 確認への対応で撤去)。
 
 board 側の `MainWindowTarget::activate` / `Platform::activate_main` は、共通 activate の直後の IsWindowVisible の標本を返す。
 service はその標本が false なら製品 logger に記録して要求を取り消し、ROOT repaint を要求する。
@@ -2477,6 +2480,24 @@ service はその標本が false なら製品 logger に記録して要求を取
 型・可視性・全 request_open_manager_with / activate_main / constructor の使用箇所を検索して照合した。
 本対応のビルド・テスト・実機確認は未実施。cargo は fmt のみ。本対応に対する再レビュー結果は未受領。
 実機での native activate / hide・DWM cloak・終了との前後関係とログは未確認。
+
+#### Sol 確認への対応: 技術的 cloak と初期非表示の区別 (2026-12-04)
+
+設計担当から c48bacd6b の Sol 確認 **ACCEPT WITH CHANGES (P2 1 件・P3 1 件)** を受領した。前回の P2 は解消。
+今回の P2 は描画準備の技術的 cloak による正当な管理要求の取消、P3 は service 登録時点についての誤記。
+
+- `src/app/native_video.rs`: 技術的な `sync_native_video_main_cloak` から要求取消を外した。
+  有効化の呼出し元は `app.rs` の native 動画移行と main backdrop の presenter 待ちの 2 系統で、利用者が明示的に隠す操作ではない。
+  この区別をコメントへ記録し、明示的な `hide_to_tray`・トレイ終了・single-instance の終了での取消は維持した。
+  `sync_native_video_main_cloak_with` は本番の処理を共用し、テストでは HWND の入力と DWM 呼出しだけを差し替える。
+- 上の表・初期表示の記述を訂正した。登録済み・初期表示前にも要求は存在し得る。
+  単なる初期非表示・非表示の観測と、新たな明示 hide を区別する。activate 直後の非表示の完了処理は変更しない。
+- 追加テスト: `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_technical_video_cloak_preserves_request_and_opens_manager`。
+  要求公開 → 本番 cloak 成功処理 (DWM のみ fake) → 要求保持 → poll → 通常全画面の既存終了経路 → 管理画面表示を検査する。
+  テストは cfg(windows) で、実 HWND / DWM / 製品 exe は操作しない。
+
+型・可視性・cfg(windows) と新旧 cloak 呼出し元を検索・定義読みで照合した。ビルド・テスト・実機確認は未実施、cargo は fmt のみ。
+初期表示と要求公開の実際の前後関係、presenter 準備中の DWM cloak と管理画面の表示は実機未確認。本対応の再レビュー結果は未受領。
 
 ## 15. 実装前のスパイク (未確認事項)
 
