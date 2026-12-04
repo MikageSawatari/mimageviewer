@@ -1458,6 +1458,14 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
+
+- 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。
+- 触れた範囲: 連動 F12 と共有する `handle_fs_key_input_with_operation` の入場条件、補正パネルと各ツールの入口、非同期完了 (`complete_conceal_mode_entry`、補正レイヤー描画後の `EnterConceal` の両経路、`resume_original_material_entry`) の排他判定を共通化した。
+- 変えないもの: detached の述語、viewport の生成・配送・寿命、context 交換。既存モードフィールドの所有も変えない (`local_adjust_mode` だけ bundle と交換し、他の 5 モードは foreground 所有)。
+- 判断理由: モードを作る境界で他ツールとの排他を守り、同じ pass の複数入力と非同期完了に同じ判断を適用する構造的修正。待ち時間・retry・症状を隠す guard は足していない。同じツールでの見開きページ切替は許可する。
+- 合意: 独立レビュー (Sol / xhigh、r1、対象 `4e47c1c78`) は「症状パッチではなく構造的修正」と判断し、設計担当 ClaudeCode も同意している (本追記の依頼で共有された結果)。
+
 ### 2026-12-04: 複数ウィンドウの「一覧を開く」を main の一覧移動へ通す (§1.938、ブランチ mixed-archive-938)
 
 - 正本: [設計 r3 と記録](mixed-archive-list-open-938-plan.md)。直下に画像とフォルダが混ざる書庫は、複数ウィンドウでは別窓で直下の画像だけの本になり、中のフォルダへ一覧から届かなかった (観測者: サブ PC の Claude、公開済み v5.9.0)。利用者決定 (2026-12-04) は、開き方を変えず「一覧を開く」を複数ウィンドウでも使えるようにすること。

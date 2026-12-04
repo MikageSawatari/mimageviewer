@@ -35,8 +35,9 @@ Raster → RasterVector 変換、未作成の追加 / 削除マスクの準備�
 ## 編集ツールの入場排他（§1.915、2026-12-05）
 
 同じ pass の Ctrl+G と Ctrl+M / Ctrl+T によるモードの重なりに対応した。
-既存の context 所有フラグから `active_page_edit_tool() -> Option<PageEditTool>` を読み、
+既存のモードフィールドから `active_page_edit_tool() -> Option<PageEditTool>` を読み、
 `page_edit_tool_entry_allowed` で「他ツールが有効なら拒否」をキー・補正パネル・各 `enter_*` で共有する。
+bundle と交換されるのは `local_adjust_mode` だけで、他の 5 モードは foreground 所有の App 状態である。
 隠蔽加工の完了、補正レイヤー描画後の `EnterConceal` の両経路、元画像準備後の再開でも同じ判断を行う。
 見開きのページ切替は同じツールのまま再入場するため許可する。待つ worker 自体はモードを予約しない。
 簡素化の検討: フラグ自体の enum 化は context bundle の交換へ広がるため行わず、判断だけを 1 箇所へ集約した。

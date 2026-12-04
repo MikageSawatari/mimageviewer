@@ -62,7 +62,7 @@ fn conceal_panel_outer_height(full_rect: egui::Rect, panel_pos: egui::Pos2) -> f
 }
 
 impl App {
-    /// Read the mounted context's current tool at the point of admission, not once per pass.
+    /// Read the existing mode fields at the point of admission, not once per pass.
     pub(crate) fn active_page_edit_tool(&self) -> Option<PageEditTool> {
         if self.erase_mode {
             Some(PageEditTool::Erase)

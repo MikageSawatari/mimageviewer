@@ -9547,7 +9547,7 @@ pub(crate) enum OriginalMaterialEntry {
     },
 }
 
-/// Identity for page-edit admission, projected from the existing context-owned mode fields.
+/// Identity for page-edit admission, projected from the existing mode fields.
 /// This is not another stored mode: entry and asynchronous completion share this decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PageEditTool {
