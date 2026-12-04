@@ -137,6 +137,172 @@ fn pixels(
     }
 }
 
+fn assert_resolution_restores_idle_upgrade(to_cached: bool, legacy: bool) {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let source = app.tmp.path().join("book.rar");
+    let read = if to_cached {
+        app.tmp.path().join("book.zip")
+    } else {
+        source.clone()
+    };
+    install_rows(&mut app, vec![candidate_item(&source)]);
+    app.converted_archive_cache_paths
+        .insert(key(&source), ConvertedArchiveSourceState::Pending);
+    app.image_metas[0] = Some((10, 20));
+    app.thumbnails[0] = loaded(
+        &ctx,
+        "pending-cache",
+        (!legacy).then(|| binding(&source, &read)),
+    );
+    let retained = match &mut app.thumbnails[0] {
+        ThumbnailState::Loaded { tex, origin, .. } => {
+            *origin = ThumbLoadOrigin::UpgradeableCache;
+            tex.id()
+        }
+        _ => unreachable!(),
+    };
+    app.keep_range = (0, 1);
+    app.keep_start_shared.store(0, Ordering::Relaxed);
+    app.keep_end_shared.store(1, Ordering::Relaxed);
+    app.reload_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+    app.heavy_io_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+    app.settings.thumb_idle_upgrade = true;
+    app.last_scroll_change_time = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    app.last_input_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+    app.display_px_shared.store(1024, Ordering::Relaxed);
+
+    // Pending overrides SourceOnly with CacheOnly, so memoize the final decision.
+    app.enqueue_idle_upgrades();
+    assert!(app.idle_upgrade_cache_bypass_ineligible.contains(&0));
+    assert!(app.requested.is_empty());
+    assert!(
+        app.heavy_io_queue
+            .as_ref()
+            .unwrap()
+            .0
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    app.poll_converted_archive_cache_paths(&ctx);
+    app.enqueue_idle_upgrades();
+    assert!(app.idle_upgrade_cache_bypass_ineligible.contains(&0));
+    assert!(app.requested.is_empty());
+
+    let (tx, _) = decision_batch(&mut app);
+    let state = if to_cached {
+        cached(&source, &read)
+    } else {
+        ConvertedArchiveSourceState::Direct(read.clone())
+    };
+    tx.send(resolved(&source, state)).unwrap();
+    app.poll_converted_archive_cache_paths(&ctx);
+
+    assert!(
+        matches!(&app.thumbnails[0], ThumbnailState::Loaded { tex, .. } if tex.id() == retained),
+        "matching cached pixels must stay displayed during source publication"
+    );
+    assert!(
+        !app.idle_upgrade_cache_bypass_ineligible.contains(&0),
+        "publication must invalidate the Pending cache-bypass decision, including Legacy rows"
+    );
+    app.enqueue_idle_upgrades();
+    assert_eq!(app.requested.get(&0), Some(&true));
+    let queue = app.heavy_io_queue.as_ref().unwrap().0.lock().unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].idx, 0);
+    assert_eq!(queue[0].path, read);
+    assert!(queue[0].source_policy.bypasses_cache());
+    assert!(
+        app.reload_queue
+            .as_ref()
+            .unwrap()
+            .0
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn converted_sources_direct_resolution_restores_idle_upgrade() {
+    assert_resolution_restores_idle_upgrade(false, false);
+}
+
+#[test]
+fn converted_sources_cached_resolution_restores_idle_upgrade() {
+    assert_resolution_restores_idle_upgrade(true, false);
+}
+
+#[test]
+fn converted_sources_legacy_resolution_restores_idle_upgrade() {
+    for to_cached in [false, true] {
+        assert_resolution_restores_idle_upgrade(to_cached, true);
+    }
+}
+
+#[test]
+fn converted_sources_publication_invalidates_only_dependent_idle_upgrade_memos() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let source = app.tmp.path().join("book.rar");
+    let other = app.tmp.path().join("other.rar");
+    let folder = app.tmp.path().join("pin");
+    install_rows(
+        &mut app,
+        vec![
+            candidate_item(&source),
+            GridItem::ZipDir {
+                zip_path: source.clone(),
+                dir_prefix: "chapter/".into(),
+                is_archive: false,
+                representative: Some("chapter/cover.png".into()),
+            },
+            GridItem::Folder(folder.clone()),
+            candidate_item(&other),
+            GridItem::Folder(folder),
+        ],
+    );
+    // Item and pixel dependencies are independent: a pin can read another book,
+    // while Legacy pixels carry no binding at all (including a sibling ZipDir).
+    app.thumbnails = [
+        Some(binding(&other, &other)),
+        None,
+        Some(binding(&source, &source)),
+        Some(binding(&other, &other)),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(idx, bound)| loaded(&ctx, &format!("memo-{idx}"), bound))
+    .collect();
+    let retained = app.thumbnails.clone();
+    app.idle_upgrade_cache_bypass_ineligible = (0..app.items.len()).collect();
+    app.converted_archive_cache_paths.insert(
+        key(&source),
+        ConvertedArchiveSourceState::Direct(source.clone()),
+    );
+    app.reconcile_converted_archive_bindings(&HashSet::from([key(&source)]), HashSet::new());
+
+    assert_eq!(
+        app.idle_upgrade_cache_bypass_ineligible,
+        HashSet::from([3, 4])
+    );
+    for (thumbnail, original) in app.thumbnails.iter().zip(&retained) {
+        assert!(matches!((thumbnail, original),
+            (ThumbnailState::Loaded { tex, .. }, ThumbnailState::Loaded { tex: old, .. })
+                if tex.id() == old.id()));
+    }
+    // A later drain with no publication must leave even a newly evaluated memo alone.
+    app.idle_upgrade_cache_bypass_ineligible.insert(0);
+    app.reconcile_converted_archive_bindings(&HashSet::new(), HashSet::new());
+    assert_eq!(
+        app.idle_upgrade_cache_bypass_ineligible,
+        HashSet::from([0, 3, 4])
+    );
+}
+
 #[test]
 fn converted_sources_resolution_batch_traverses_thumbnails_once() {
     let mut app = setup_app_for_test();

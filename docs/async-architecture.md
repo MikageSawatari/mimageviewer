@@ -1602,7 +1602,10 @@ Smartの表の統合では両方を同一snapshotへ進め、準備も通常一�
 AtRest / Retiring / Smart退避への通知配布は撤去し、表とbatchはcontextとともに移動する。
 snapshotの元一覧・固定一覧も素材と表を対で戻す。復帰・swapは共有ストアへ変異を発行しない。
 素材はworkerが実際に読んだ書庫のbindingを運び、CPU画像待ちの後の採用直前・判定確定・
-保持一覧復元で確定sourceと照合する。詳細は[表紙計画§31](cover-crop-plan.md)。
+保持一覧復元で確定sourceと照合する。§1.820 では同じ表の公開点で、公開 key に項目の書庫 key
+または素材の binding が依存する idle upgrade 対象外の記憶も解除する。Legacy の binding が無い行を
+項目で拾い、一致する Loaded の texture と無関係な印は保つ。Pending 中の毎フレームの再評価は足さない。
+詳細は[表紙計画§31](cover-crop-plan.md)。
 
 pin root の cascade 結果は `converted_archive_pin_root_states` に root 単位で保持する。root が batch
 候補になるのは、同 generation / 同 `folder_thumb_depth` で未走査か、記録済み archive key にまだ

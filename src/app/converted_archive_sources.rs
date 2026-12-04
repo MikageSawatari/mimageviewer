@@ -1,5 +1,5 @@
 //! A source table and its DB observation move as one context-owned value.
-use super::{App, ConvertedArchiveSourceState, ThumbnailState};
+use super::{App, ConvertedArchiveSourceState, GridItem, ThumbnailState};
 use crate::archive_cache::{ArchiveCacheChange, ArchiveCacheDb};
 use crate::thumb_loader::ConvertedSourceBinding;
 use std::collections::{HashMap, HashSet};
@@ -165,11 +165,24 @@ impl App {
             for (idx, thumbnail) in self.thumbnails.iter().enumerate() {
                 #[cfg(test)]
                 observe_thumbnail_visit();
-                if matches!(thumbnail, ThumbnailState::Loaded {
+                let bound_to_publication = matches!(thumbnail, ThumbnailState::Loaded {
                     converted_source_binding: Some(binding), ..
-                } if published_keys.contains(&binding.archive_key))
-                    && self.converted_thumbnail_is_stale(thumbnail)
+                } if published_keys.contains(&binding.archive_key));
+                // The final cache-bypass decision depends on the source table, even
+                // when matching pixels stay Loaded. Legacy pixels have no binding,
+                // so also check the item's own archive dependency (including ZipDir).
+                if self.idle_upgrade_cache_bypass_ineligible.contains(&idx)
+                    && (bound_to_publication
+                        || self.items.get(idx).is_some_and(|item| match item {
+                            GridItem::ConvertibleArchive { path, .. }
+                            | GridItem::ZipDir { zip_path: path, .. } => published_keys
+                                .contains(&crate::path_key::normalize_keep_drive(path)),
+                            _ => false,
+                        }))
                 {
+                    self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+                }
+                if bound_to_publication && self.converted_thumbnail_is_stale(thumbnail) {
                     reload_indices.insert(idx);
                 }
             }

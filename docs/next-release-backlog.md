@@ -344,7 +344,10 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 
 ### 1.820 表紙の判定中に保存済みの行から出したタイルが、読み取り元が決まった後も高画質での作り直しの対象から外れたまま — §1.803 の調査から (2026-11-19)
 
-- 状態: **未着手・コード読みのみ・未確認** (実機での観測は無い)。§1.803 の実装担当が調査中に見つけた既存の不具合 (担当の報告、番号は 2026-11-19 に統括が付けた)。
+- 状態: **対応した (2026-12-05、未取り込み・実行未確認)**。以前の状態: **未着手・コード読みのみ・未確認** (実機での観測は無い)。§1.803 の実装担当が調査中に見つけた既存の不具合 (担当の報告、番号は 2026-11-19 に統括が付けた)。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-820-idle-upgrade-after-cover、未取り込み): `make_load_request` の Pending → CacheOnly を `enqueue_idle_upgrades` が対象外と記憶し、一致する Loaded を残す確定経路では失効しなかった。
+  `src/app/converted_archive_sources.rs::reconcile_converted_archive_bindings` で、公開 key に項目の書庫 key または素材の binding が依存する印だけを解除し、texture を残して次の idle 判定へ戻す。
+  テスト: `converted_sources_direct_resolution_restores_idle_upgrade`、`converted_sources_cached_resolution_restores_idle_upgrade`、`converted_sources_legacy_resolution_restores_idle_upgrade`、`converted_sources_publication_invalidates_only_dependent_idle_upgrade_memos`。実行での確認は設計担当が行う。
 - 内容: 直接読む RAR などで表紙の読み取り元を判定している間に、保存済みの行から出したタイルは、読み取り元が決まった後も idle upgrade (高画質での作り直し) の対象に戻らない。目に見える影響は「そのタイルが粗いまま残る」ことと推定 (未確認)。
 - 着手時: `docs/cover-crop-plan.md` §31 と §1.803 の変更 (66a462628) を読む。
 
