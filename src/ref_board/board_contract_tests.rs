@@ -781,7 +781,236 @@ fn right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise()
 }
 
 #[test]
-fn translated_cropping_left_presses_keep_existing_raise_gate_for_frame_handles_and_confirm() {
+fn translated_other_item_right_click_during_crop_preserves_editor_and_keeps_menu_closed() {
+    use crate::ref_board::item_input::{InputState, Message, RIGHT_DOWN, RIGHT_UP};
+    for drag in [false, true] {
+        let fixture = Fixture::new();
+        fixture.command(Command::Duplicate(fixture.item));
+        fixture.settle();
+        let other = fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .iter()
+            .find(|shown| shown.id != fixture.item)
+            .unwrap()
+            .id;
+        fixture.key(ItemKey::C, false);
+        if drag {
+            fixture.command(Command::BeginCropDrag);
+        }
+        fixture.settle();
+        let gesture = fixture.gesture();
+        let menus = fixture.trace.menu_owners.borrow().len();
+        let before = fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst);
+        fixture.trace.effects.borrow_mut().clear();
+        fixture.driver.service.drain_notifications();
+        assert!(!fixture.driver.press_activates(other, PointerButton::Right));
+        let mut input = InputState::default();
+        for id in [RIGHT_DOWN, RIGHT_UP] {
+            for command in input
+                .commands(
+                    other,
+                    Message {
+                        id,
+                        wparam: 0,
+                        point: Point { x: 140.0, y: 120.0 },
+                        modifiers: Modifiers::default(),
+                    },
+                )
+                .unwrap()
+            {
+                fixture.command(command);
+            }
+        }
+        fixture.settle();
+        assert_eq!(fixture.gesture(), gesture);
+        assert!(matches!(
+            fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .modal(),
+            ModalState::None
+        ));
+        assert_eq!(fixture.trace.menu_owners.borrow().len(), menus);
+        assert_eq!(
+            fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst),
+            before
+        );
+        assert!(fixture.trace.effects.borrow().is_empty());
+        assert!(fixture.driver.service.drain_notifications().is_empty());
+        // Menu admission intentionally remains broader than press admission:
+        // after writes stop, a non-activating menu can still offer read-only Copy.
+        fixture.driver.dispatch_event(Event::ChangesStopped);
+        *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.command() == Some(&Command::CopyItem(other)))
+            );
+            0
+        }));
+        fixture.command(Command::ItemMenu {
+            item: other,
+            point: Point { x: 140.0, y: 120.0 },
+        });
+        assert_eq!(fixture.trace.menu_owners.borrow().len(), menus + 1);
+    }
+}
+
+#[test]
+fn crop_editor_press_after_async_added_raises_and_preserves_drag() {
+    use crate::ref_board::item_input::LEFT_DOWN;
+    let fixture = Fixture::new();
+    // Capture the destination of a previously accepted drop before crop starts.
+    let origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    let placement = AcceptedPlacement {
+        workspace: fixture.workspace,
+        request: PlaceRequest {
+            id: fixture.driver.service.next_request_id(),
+            source: PlaceSource::Drop,
+            position: PlacePosition::CursorMonitor(primary()),
+            origin: Some(origin),
+        },
+    };
+    fixture.key(ItemKey::C, false);
+    let crop = NormRect {
+        left: 0.2,
+        top: 0.2,
+        right: 0.8,
+        bottom: 0.8,
+    };
+    fixture.command(Command::SetCrop(crop));
+    fixture.settle();
+    let original_gesture = fixture.gesture();
+    // Use the real store actor's asynchronous Added reply and production driver
+    // adoption, rather than changing z/items directly in the test.
+    submit(
+        &fixture.driver.service,
+        Request::AddItem {
+            workspace: fixture.workspace,
+            image: image::RgbaImage::from_pixel(2, 2, image::Rgba([30, 40, 50, 255])),
+            source_label: "accepted drop completed during crop".into(),
+            item: NewItem::default(),
+            budget_bytes: 1_000_000,
+        },
+        StoreReply::Added(placement),
+        None,
+    );
+    fixture.settle();
+    assert_eq!(fixture.gesture(), original_gesture);
+    let order = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .z_order();
+    assert_eq!(order.len(), 2);
+    assert_ne!(order.last(), Some(&fixture.item));
+    let Gesture::Cropping { edit, .. } = fixture.gesture() else {
+        panic!("crop ended");
+    };
+    let frame = geometry::crop_frame(&edit.session, edit.crop).unwrap();
+    let point = Point {
+        x: frame.x + frame.width / 2.0,
+        y: frame.y + frame.height / 2.0,
+    };
+    assert!(
+        fixture
+            .driver
+            .press_activates(fixture.item, PointerButton::Left)
+    );
+    let before = fixture
+        .trace
+        .store_raise_requests
+        .load(AtomicOrdering::SeqCst);
+    fixture.trace.effects.borrow_mut().clear();
+    translated_left_press(&fixture, LEFT_DOWN, point);
+    let pending = fixture.gesture();
+    assert!(matches!(&pending, Gesture::Cropping { edit, drag: Some(_), .. } if edit.crop == crop));
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst)
+            - before,
+        1
+    );
+    assert_eq!(
+        fixture.gesture(),
+        pending,
+        "Raised/ApplyZOrder must preserve session, crop and drag"
+    );
+    assert_eq!(
+        fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .z_order()
+            .last(),
+        Some(&fixture.item)
+    );
+    assert_eq!(
+        fixture
+            .trace
+            .effects
+            .borrow()
+            .iter()
+            .filter(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+            .count(),
+        1
+    );
+    let z = fixture.saved().z;
+    // Repeat while already topmost and dragging: the request is still sent,
+    // the actor returns the same z, and the editor/drag remains unchanged.
+    let before = fixture
+        .trace
+        .store_raise_requests
+        .load(AtomicOrdering::SeqCst);
+    translated_left_press(&fixture, LEFT_DOWN, point);
+    fixture.settle();
+    assert_eq!(
+        fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst)
+            - before,
+        1
+    );
+    assert_eq!(fixture.saved().z, z);
+    assert_eq!(fixture.gesture(), pending);
+}
+
+#[test]
+fn translated_cropping_left_presses_raise_once_before_frame_handles_and_confirm() {
     use crate::ref_board::item_input::{LEFT_DOUBLE_CLICK, LEFT_DOWN};
     for message in [LEFT_DOWN, LEFT_DOUBLE_CLICK] {
         for target in [0, 1, 2, 3] {
@@ -829,23 +1058,25 @@ fn translated_cropping_left_presses_keep_existing_raise_gate_for_frame_handles_a
                 .load(AtomicOrdering::SeqCst);
             translated_left_press(&fixture, message, point);
             fixture.settle();
-            // Entry already raised the editor. Cropping presses add no store
-            // Raise, including the double-click that ends editing.
+            // Every accepted activation submits Raise, including frame/handle
+            // presses and the double-click that ends editing.
             assert_eq!(
                 fixture
                     .trace
                     .store_raise_requests
                     .load(AtomicOrdering::SeqCst)
                     - before,
-                0
+                1
             );
-            assert!(
-                !fixture
+            assert_eq!(
+                fixture
                     .trace
                     .effects
                     .borrow()
                     .iter()
-                    .any(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+                    .filter(|effect| matches!(effect, Effect::ApplyZOrder(_)))
+                    .count(),
+                1
             );
             if message == LEFT_DOUBLE_CLICK && target < 2 {
                 assert_eq!(fixture.gesture(), Gesture::Idle);

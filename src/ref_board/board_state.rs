@@ -1530,9 +1530,13 @@ impl BoardState {
             }
             Command::MenuKey => self.open_menu(MenuOwner::Hotkey, effects),
             Command::ItemMenu { item, point } => {
+                // Reject the same other-item crop interaction as activation,
+                // before open_menu can cancel the editor. Do not reuse full
+                // press admission: read-only Copy must survive ChangesStopped.
                 if self.ready()
                     && self.mode == OperationMode::Movable
                     && self.item(item).is_some()
+                    && !matches!(&self.gesture, Gesture::Cropping { edit, .. } if edit.item != item)
                     && point.x.is_finite()
                     && point.y.is_finite()
                 {

@@ -17,11 +17,9 @@ pub(crate) enum PointerButton {
 }
 
 /// One read-only admission for both native activation and store-backed Raise.
-/// The crop editor was raised at entry; its presses need no new store mutation.
 enum PressAdmission {
     Rejected,
     Raise(Origin),
-    CropEditor,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ItemKey {
@@ -114,7 +112,7 @@ impl BoardState {
         };
         match &self.gesture {
             Gesture::Idle => PressAdmission::Raise(origin),
-            Gesture::Cropping { edit, .. } if edit.item == item => PressAdmission::CropEditor,
+            Gesture::Cropping { edit, .. } if edit.item == item => PressAdmission::Raise(origin),
             _ => PressAdmission::Rejected,
         }
     }
@@ -124,7 +122,7 @@ impl BoardState {
     pub(super) fn raise_origin(&self, item: ItemId) -> Option<Origin> {
         match self.press_admission(item, PointerButton::Left) {
             PressAdmission::Raise(origin) => Some(origin),
-            PressAdmission::Rejected | PressAdmission::CropEditor => None,
+            PressAdmission::Rejected => None,
         }
     }
     pub fn accepts_external_input(&self, kind: ExternalInputKind) -> Option<Origin> {
@@ -429,7 +427,7 @@ impl BoardState {
         }
     }
     pub(super) fn start_crop(&mut self, item: ItemId, effects: &mut Vec<Effect>) {
-        if self.raise_origin(item).is_none() {
+        if !self.can_edit() || self.raise_origin(item).is_none() {
             return;
         }
         let Some(shown) = self.item(item) else { return };
@@ -445,8 +443,8 @@ impl BoardState {
                 crop: shown.view.crop,
                 monitor: shown.monitor.clone(),
             };
-            // Raise must be admitted while still Idle, before BeginCrop changes
-            // the gesture. A crop-editor activation then cannot reorder another item.
+            // Raise at entry while still Idle, before BeginCrop changes the
+            // gesture. Later editor presses share activation/Raise admission too.
             self.command(Command::Raise(item), effects);
             self.command(Command::BeginCrop(edit), effects);
         }

@@ -171,7 +171,8 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   どちらも帯の先頭へ順に挿入するため、最後に置く高い Z の付箋が手前になる。表示時にはフォーカスを移さない。
 - **マウスの有効化 (= OS の前面化) は reducer の Raise と共通の受付判断に従う**。左・右・中の down / ダブルクリックは、
   対象が存在し、表示準備済み・動かせる・書込み可・描画可・Idle・非 modal のとき有効化と Raise を許す。
-  切り抜き中は開始時に Raise を要求済みの編集対象だけ有効化でき、押下では再 Raise しない。他の付箋・X ボタンは不可。
+  切り抜き中は編集対象だけ有効化と Raise を許す。開始後に非同期の追加で別の付箋が上に来る場合もあるため、編集対象への押下でも Raise を要求する。
+  すでに最上段なら store は同じ z を返す。他の付箋・X ボタンは不可。
   Driver の同期問い合わせが借用不可/効果実行中の場合も MA_NOACTIVATE とする。ペン・タッチ等の押し以外のメッセージは既定処理を維持する。
   右のメニューは release 時に開き、別のメニュー用 HWND が foreground / TrackPopupMenu を所有する。通常の選択終了で復帰条件を満たすと、右押しで有効化した付箋へ戻る。
 
@@ -337,6 +338,8 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
   4. <kbd>Esc</kbd> で取消。入る前の窓の矩形に戻す。§5.2-6 の「まず取り消す」場面 (隠す・切り替え・見るだけへの切り替え・削除・終了・DPI の変更) でも取消になる。
      予期しない capture の喪失は、枠のドラッグだけを戻し、切り抜きの編集は続く (§5.2-6)。
   5. 切り抜きの編集中は、その窓でも他の窓でも移動・回転・削除・貼り付け・ドロップを受け付けない (§5.2-6)。
+     編集対象以外の付箋の項目メニューも、他の局所的な編集操作と同じく無通知で拒否し、編集中の状態を保つ。
+     編集対象の項目メニューは従来どおり受け付け、開く前に編集を取り消す。変更停止後のコピー用メニューの受付は維持する。
 - 同じ画像から別の範囲を切り抜いた付箋を複数作れる (「複製」してから切り抜く)。画像は重複保存しない。
 - 「切り抜きを戻す」は、**直前に見えていた範囲を画面上の同じ位置に残し、表示倍率も保つ**。
   回転・反転後の crop 原点 × 現在倍率だけ全体窓の原点を戻し、work area へ収め直さない。
@@ -1878,7 +1881,7 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_window::tests:
 
 - `board_input.rs` / `board_state.rs`: 読み取り専用の press_admission を一つ置き、拒否 / Raise(origin) / 編集対象を返す。
   BoardState::press_activates と Command::Raise が同じ判断を使う。既存 can_edit の gesture 以外の条件は edits_available に抽出して共用する。
-  編集対象の例外は「有効化可、追加の Raise なし」とし、Raise は Idle のまま受け付ける。切り抜き開始は session を作れたときだけ
+  この回では編集対象の例外を「有効化可、追加の Raise なし」とした (第3回で撤回、下記参照)。切り抜き開始は session を作れたときだけ
   Raise → BeginCrop の順で出す。左・右・中押しは同じ受付を通り、右は移動/実寸化をせず、release 時にメニューを出す。
 - `board_driver.rs` / `item_host.rs` / `item_input.rs`: Driver::press_activates は cursor_for と同じ読み取り専用 seam。
   未初期化・panic・効果実行中・engine 借用不可は偽。WndProc は分類できた押しだけ問い合わせ、偽なら MA_NOACTIVATE、真なら DefWindowProc。
@@ -1890,14 +1893,14 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_window::tests:
 
 追加・置換テスト (未実行、すべて ref_board 配下):
 
-- `board_state::tests::press_activation_table_matches_raise_admission_with_crop_editor_exception`: 左・右・中・X と通常/通常帯/編集対象/別付箋/
+- `board_state::tests::press_activation_table_matches_raise_admission_with_crop_editor_exception` (第3回で改名・契約更新): 左・右・中・X と通常/通常帯/編集対象/別付箋/
   見るだけ/Loading/Hidden/変更停止/描画停止/終了/modal/移動・拡大中を照合。Idle の有効化と Raise の一致、編集対象の例外を検査。
 - `board_state::tests::start_crop_raises_while_idle_before_preview_from_key_and_menu`: C とメニュー遅延採用が Raise → preview → SetWindow の順になること。
 - `item_input::tests::right_and_middle_presses_send_one_intent_and_only_right_up_opens_menu`: down/double は PointerDown 一件、右 up だけ ItemMenu。
 - `board_thread::driver::contracts::translated_right_and_middle_presses_raise_once_and_activation_follows_reducer`: 本番 driver/store の RaiseItem と ApplyZOrder が一件。
 - 同 `activation_query_is_read_only_and_fails_closed_during_effects_and_borrows`: 読み取りだけでは store 要求なし、借用中/効果中は拒否。
 - 同 `right_menu_crop_raises_editor_and_blocks_another_items_activation_and_raise`: 右押しと crop 開始で計二件、編集対象が確定 Z の最上段、
-  他付箋の左押しは有効化不可・Raise なし、Esc で編集終了。既存の左押し・crop 中の追加 Raise なしのテストも維持した。
+  他付箋の左押しは有効化不可・Raise なし、Esc で編集終了。この回で維持した crop 中の追加 Raise なしの期待値は第3回で更新した。
 
 設計担当の確認用 filter:
 
@@ -1906,6 +1909,42 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_input::tests::
 ```
 
 関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。
+
+#### 修正 1 第3回: 編集中の別付箋のメニュー拒否・編集対象の Raise
+
+指示書末尾の第3回と HEAD 794bdf5c7 の実装を確認した。前提との食い違いはなかった。
+
+- `src/ref_board/board_state.rs`: ItemMenu は Cropping 中の編集対象以外を、open_menu による編集取消より前に無通知で拒否する。
+  他の局所編集の拒否も無通知であることを確認した。編集対象のメニューは従来どおり。press_admission 全体は流用せず、変更停止後のコピーを残す理由をコメント化した。
+- `src/ref_board/board_input.rs`: PressAdmission::CropEditor を削除し、編集中の対象も Raise(origin) を返す。
+  有効化と Raise は例外なしに同じ受付判断を使い、左・右・中押しで Raise を一件要求する。start_crop は引き続き Idle を必要とし、Raise → BeginCrop の順を保つ。
+- store の raise_item は最上段なら同じ z を返すこと、Event::Raised は z と ApplyZOrder だけを扱い、Gesture・view・配置に触れないことを確認した。
+  native 側の効果・明示の有効化は追加していない。§5.3 / §7-5 と keymap の固定入力説明を現在の契約に合わせた。
+
+追加テスト (未実行):
+
+- `ref_board::board_state::tests::crop_other_item_menu_is_silently_rejected_but_editor_and_stopped_menus_remain`:
+  別付箋メニューの無通知拒否、編集対象メニュー、変更停止後のメニュー受付。
+- 同 `crop_raised_reply_preserves_session_crop_and_drag`: 同じ z・新しい z・z なしの応答で編集状態を保つ。
+- `ref_board::board_thread::driver::contracts::translated_other_item_right_click_during_crop_preserves_editor_and_keeps_menu_closed`:
+  右 down → up を入力変換と本番 driver へ通し、編集中/枠ドラッグ中とも有効化不可・Raise なし・メニューなし・編集維持を検査する。変更停止後はコピー用メニューを開ける。
+- 同 `crop_editor_press_after_async_added_raises_and_preserves_drag`:
+  実 store の非同期 Added で別付箋が上に来た後、対象の左押しで RaiseItem 一件と ApplyZOrder 一件を確認し、対象を最上段へ戻す。
+  応答後も session・crop・drag を維持し、最上段での再押下では保存 z が増えないことを検査する。
+
+既存テストも契約更新・改名: `press_activation_table_matches_raise_admission_including_crop_editor`、
+`cropping_left_presses_raise_editor_before_frame_handle_and_confirm_returns`、
+`translated_cropping_left_presses_raise_once_before_frame_handles_and_confirm`。
+`start_crop_raises_while_idle_before_preview_from_key_and_menu` は編集中の明示 Raise も検査する。
+
+設計担当の確認用 filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/crop_/) | test(/press_activation/) | test(/start_crop_raises/) | test(/right_menu_crop/)'
+```
+
+関連全体は `test(/ref_board::/)`。引数なしの `cargo fmt` 成功。ビルド・テスト・製品起動・コミットは行っていない。
+実機の有効化・foreground 復帰・Enter/Esc 配送、非同期追加後や capture 中の native Z 順は未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

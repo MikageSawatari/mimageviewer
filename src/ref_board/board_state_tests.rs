@@ -79,7 +79,7 @@ fn left_press_raise_admission_precedes_outside_returns_but_keeps_existing_state_
 }
 
 #[test]
-fn press_activation_table_matches_raise_admission_with_crop_editor_exception() {
+fn press_activation_table_matches_raise_admission_including_crop_editor() {
     let mut normal = ready();
     let other = ItemId(11);
     normal.shown.push(ShownItem::from_row(&row(other)).unwrap());
@@ -90,7 +90,7 @@ fn press_activation_table_matches_raise_admission_with_crop_editor_exception() {
         .clone()
         .reduce_checked(Event::RenderingFailed(RenderFailure::Unavailable))
         .state;
-    for (state, item, activates, raises) in [
+    for (state, item, activates, starts_crop) in [
         (normal.clone(), ITEM, true, true),
         (non_topmost, ITEM, true, true),
         (normal.clone(), other, true, true),
@@ -167,7 +167,7 @@ fn press_activation_table_matches_raise_admission_with_crop_editor_exception() {
                     .iter()
                     .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
                     .count(),
-                usize::from(raises && button != PointerButton::X)
+                usize::from(allowed)
             );
         }
         assert_eq!(
@@ -176,7 +176,7 @@ fn press_activation_table_matches_raise_admission_with_crop_editor_exception() {
                 .iter()
                 .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
                 .count(),
-            usize::from(raises)
+            usize::from(activates)
         );
         let started = cmd(state, Command::StartCrop(item));
         assert_eq!(
@@ -185,8 +185,83 @@ fn press_activation_table_matches_raise_admission_with_crop_editor_exception() {
                 .iter()
                 .filter(|effect| matches!(effect, Effect::BeginCropPreview { .. }))
                 .count(),
-            usize::from(raises),
-            "crop entry must share Raise admission"
+            usize::from(starts_crop),
+            "crop entry additionally requires Idle"
+        );
+    }
+}
+
+#[test]
+fn crop_other_item_menu_is_silently_rejected_but_editor_and_stopped_menus_remain() {
+    let mut state = cropping();
+    let other = ItemId(11);
+    state.shown.push(ShownItem::from_row(&row(other)).unwrap());
+    let state = cmd(state, Command::BeginCropDrag).state;
+    let point = Point { x: 500.0, y: 300.0 };
+    let refused = cmd(state.clone(), Command::ItemMenu { item: other, point });
+    assert_eq!(refused.state, state);
+    assert!(
+        refused.effects.is_empty(),
+        "local crop refusals do not notify"
+    );
+    assert!(!state.press_activates(other, PointerButton::Right));
+    let editor_menu = cmd(state.clone(), Command::ItemMenu { item: ITEM, point });
+    assert_eq!(editor_menu.state.gesture(), &Gesture::Idle);
+    assert!(matches!(
+        editor_menu.state.modal(),
+        ModalState::Open {
+            owner: MenuOwner::Item { item: ITEM, .. },
+            ..
+        }
+    ));
+    assert!(
+        editor_menu
+            .effects
+            .contains(&Effect::OpenMenu(MenuOwner::Item { item: ITEM, point }))
+    );
+    let stopped = state.reduce_checked(Event::ChangesStopped).state;
+    assert!(!stopped.press_activates(other, PointerButton::Right));
+    let menu = cmd(stopped, Command::ItemMenu { item: other, point });
+    assert!(
+        matches!(menu.state.modal(), ModalState::Open { owner: MenuOwner::Item { item, .. }, .. } if *item == other)
+    );
+    assert!(
+        menu.effects
+            .contains(&Effect::OpenMenu(MenuOwner::Item { item: other, point }))
+    );
+}
+
+#[test]
+fn crop_raised_reply_preserves_session_crop_and_drag() {
+    let crop = NormRect {
+        left: 0.2,
+        top: 0.3,
+        right: 0.8,
+        bottom: 0.9,
+    };
+    let state = cmd(cropping(), Command::SetCrop(crop)).state;
+    let state = cmd(state, Command::BeginCropDrag).state;
+    let gesture = state.gesture().clone();
+    assert!(matches!(&gesture, Gesture::Cropping { edit, drag: Some(_), .. } if edit.crop == crop));
+    let shown = state.shown_items()[0].clone();
+    let origin = state.origin().unwrap();
+    for z in [Some(shown.z), Some(shown.z + 1), None] {
+        let raised = state.clone().reduce_checked(Event::Raised {
+            origin,
+            item: ITEM,
+            z,
+        });
+        assert_eq!(raised.state.gesture(), &gesture);
+        assert_eq!(raised.state.shown_items()[0].window, shown.window);
+        assert_eq!(raised.state.shown_items()[0].view, shown.view);
+        assert_eq!(raised.state.shown_items()[0].placement, shown.placement);
+        assert_eq!(
+            raised.effects,
+            if z.is_some() {
+                vec![Effect::ApplyZOrder(ITEM)]
+            } else {
+                vec![]
+            }
         );
     }
 }
@@ -232,10 +307,16 @@ fn start_crop_raises_while_idle_before_preview_from_key_and_menu() {
             matches!(started.state.gesture(), Gesture::Cropping { edit, .. } if edit.item == ITEM)
         );
         assert!(started.state.press_activates(ITEM, PointerButton::Left));
-        assert!(
-            cmd(started.state, Command::Raise(ITEM)).effects.is_empty(),
-            "Raise after entering crop would be too late"
+        let gesture = started.state.gesture().clone();
+        let raised = cmd(started.state, Command::Raise(ITEM));
+        assert_eq!(
+            raised.effects,
+            [Effect::RaiseItem {
+                origin: before,
+                item: ITEM
+            }]
         );
+        assert_eq!(raised.state.gesture(), &gesture);
     }
 }
 
@@ -273,7 +354,7 @@ fn menu_defers_left_press_raise_and_rechecks_admission_when_replayed() {
 }
 
 #[test]
-fn cropping_left_press_raise_gate_is_preserved_before_every_early_return() {
+fn cropping_left_presses_raise_editor_before_frame_handle_and_confirm_returns() {
     let mut edit = crop_edit();
     edit.crop = NormRect {
         left: 0.25,
@@ -331,21 +412,25 @@ fn cropping_left_press_raise_gate_is_preserved_before_every_early_return() {
     ] {
         for double_click in [false, true] {
             let pressed = cmd(state.clone(), down(item, point, double_click));
-            assert!(
-                !pressed
+            assert_eq!(
+                pressed
                     .effects
                     .iter()
-                    .any(|effect| matches!(effect, Effect::RaiseItem { .. }))
+                    .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
+                    .count(),
+                usize::from(item == ITEM)
             );
         }
     }
     let confirmed = cmd(crop, down(ITEM, inside, true));
     assert_eq!(confirmed.state.gesture(), &Gesture::Idle);
-    assert!(
-        !confirmed
+    assert_eq!(
+        confirmed
             .effects
             .iter()
-            .any(|effect| matches!(effect, Effect::RaiseItem { .. }))
+            .filter(|effect| matches!(effect, Effect::RaiseItem { .. }))
+            .count(),
+        1
     );
 }
 
