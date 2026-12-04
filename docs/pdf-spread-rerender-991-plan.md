@@ -1,6 +1,6 @@
 # §1.991 PDF の見開きを拡大したとき、相方のページも描き直す — 設計
 
-- 状態: 実装済み (再レビュー指摘を修正、再々レビュー前) (2026-12-04、設計担当 ClaudeCode Opus 5.5)。実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の GPT-6.1 Sol / xhigh。
+- 状態: 実装済み、独立レビュー ACCEPT (`fe91e5f7b`、別の GPT-6.1 Sol / xhigh、指摘 P2 3 件と試験で見つかった優先度の昇格の 1 件を修正後)。関連テスト 1,576 件成功 (同コミット)。サブ PC での実機確認は未実施 (2026-12-04、設計担当 ClaudeCode Opus 5.5)。実装 = Codex GPT-6.1 Sol / high。
 - バックログ: [next-release-backlog.md](next-release-backlog.md) §1.991。v5.14.0 の範囲 (利用者決定 2026-12-04)。
 
 ## 1. 観測と原因
