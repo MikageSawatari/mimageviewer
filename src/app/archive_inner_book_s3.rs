@@ -1176,6 +1176,7 @@ fn section1675_multiwindow_scope_stale_lease() {
             "remote" => {
                 let handle = crate::remote_ipc::session::SessionHandle::new();
                 app.set_remote_session_handle(handle.clone());
+                crate::app::tests::wait_startup_book_io_settled_for_test(&app);
                 handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                     client_id: "s3-test".into(),
                     peer: mimageviewer_ipc::SessionPeerInfo {
