@@ -2193,6 +2193,8 @@ hook 登録成功時だけ独立の HOOK_TIMER (250ms) を入れ、通常の WM_
 | 4. 所有ボタンの DOWN が再度来る | Hook(所有 DOWN) → そのボタンを除去・DOWN は通す、空なら uninstall | hook から post、通常の窓処理で解除。新しい DOWN の受付後なら古い解除 post で新しい所有を消さない |
 
 経路 3/4 は所有の取り消しだけを行い、通知の消去指示は実際に受けた最初の所有 UP に限定する。
+第 3 回 (p5 の即時クリック): 通知窓の WM_L/R/MBUTTONUP を NoticeUp として hook の UP と同じ transition へ通し、重複 UP / Idle の UP は何もしない。
+経路 3 の扱いは第 3 回で変更し、BeforeRelease の非押下を検出した場合だけ hide して AfterRelease / Idle へ進む。純粋な遷移の 4 テストと、実 hook 無しの SendMessageW による通知窓 UP のテストを追加 (未実行)。
 空集合を処理する post が失敗しても、登録中のタイマーが空集合を回収する。待ち・ロック・ログの書き出しは callback 内で行わない。
 UnhookWindowsHookEx の口を差し替えられる小さな seam を追加し、実 hook を入れず破棄時の解除回数を検査する。
 

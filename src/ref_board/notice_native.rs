@@ -91,6 +91,20 @@ impl MouseHook {
             false
         }
     }
+    fn finish_release(&self, hide_notice: bool, remove_hook: bool) -> bool {
+        self.report_callback_error();
+        if hide_notice {
+            unsafe {
+                hide(self.hwnd.get());
+            }
+        }
+        remove_hook && self.remove_if_idle()
+    }
+    fn notice_up(&self, message: u32) {
+        let decision = notice_input::transition(self.presses.get(), Input::NoticeUp(message));
+        self.presses.set(decision.presses);
+        self.finish_release(decision.hide, decision.uninstall);
+    }
     fn reconcile(&self) {
         self.report_callback_error();
         if self.handle.get().is_none() {
@@ -112,7 +126,7 @@ impl MouseHook {
         );
         let decision = notice_input::transition(self.presses.get(), Input::Reconcile { down });
         self.presses.set(decision.presses);
-        if decision.uninstall && self.remove_if_idle() {
+        if self.finish_release(decision.hide, decision.uninstall) {
             crate::logger::log(
                 "[RefBoard] notice mouse hook removed after button-state reconciliation",
             );
@@ -596,6 +610,52 @@ mod tests {
     }
 
     #[test]
+    fn notice_window_button_up_hides_and_unhooks_without_hook_delivery() {
+        let panicked = Rc::new(Cell::new(false));
+        for (down, up) in [
+            (WM_LBUTTONDOWN, WM_LBUTTONUP),
+            (WM_RBUTTONDOWN, WM_RBUTTONUP),
+            (WM_MBUTTONDOWN, WM_MBUTTONUP),
+        ] {
+            let unhooks = Rc::new(Cell::new(0));
+            let count = unhooks.clone();
+            let callback = panicked.clone();
+            let window = NoticeWindow::new_with_unhook(
+                Rc::new(move || callback.set(true)),
+                Box::new(move |_| {
+                    count.set(count.get() + 1);
+                    Ok(())
+                }),
+            )
+            .unwrap();
+            let mouse = unsafe { (*window.state.0).mouse.clone() };
+            // Prime accepted DOWN without installing a real global hook. Deliver
+            // UP to the real WndProc, as queued input preceding hook installation.
+            mouse
+                .presses
+                .set(notice_input::transition(Presses::Idle, Input::NoticeDown(down)).presses);
+            mouse.handle.set(Some(HHOOK(1 as *mut _)));
+            show_zero_area(&window);
+            assert_eq!(send(&window, up, 0), LRESULT(0));
+            assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+            assert_eq!(mouse.presses.get(), Presses::Idle);
+            assert!(mouse.handle.get().is_none());
+            assert_eq!(unhooks.get(), 1);
+            // A duplicate queued UP after dismissal cannot affect a new notice.
+            show_zero_area(&window);
+            assert_eq!(send(&window, up, 0), LRESULT(0));
+            assert!(unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+            assert!(!hook_message(&mouse, up, |_| panic!(
+                "duplicate UP must not post"
+            )));
+            assert_eq!(unhooks.get(), 1);
+            drop(window);
+            assert_eq!(unhooks.get(), 1);
+        }
+        assert!(!panicked.get());
+    }
+
+    #[test]
     fn notice_destroy_unhooks_once_through_substituted_api() {
         let unhooks = Rc::new(Cell::new(0));
         let count = unhooks.clone();
@@ -786,15 +846,14 @@ unsafe extern "system" fn window_proc(
                 mouse.notice_down(message);
                 LRESULT(0)
             }
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+                let mouse = (*state).mouse.clone();
+                mouse.notice_up(message);
+                LRESULT(0)
+            }
             MOUSE_RELEASED => {
                 let mouse = (*state).mouse.clone();
-                mouse.report_callback_error();
-                if wparam.0 & HIDE_NOTICE != 0 {
-                    hide(hwnd);
-                }
-                if wparam.0 & REMOVE_HOOK != 0 {
-                    mouse.remove_if_idle();
-                }
+                mouse.finish_release(wparam.0 & HIDE_NOTICE != 0, wparam.0 & REMOVE_HOOK != 0);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == HIDE_TIMER => {

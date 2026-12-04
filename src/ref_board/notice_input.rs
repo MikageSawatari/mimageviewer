@@ -42,6 +42,7 @@ impl Presses {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Input {
     NoticeDown(u32),
+    NoticeUp(u32),
     Hook(u32),
     /// Logical-button high-bit snapshot, sampled and converted outside the hook.
     Reconcile {
@@ -84,14 +85,15 @@ pub(crate) fn transition(presses: Presses, input: Input) -> Decision {
                 Presses::AfterRelease(bits) => Presses::AfterRelease(bits | bit),
             };
         }
-        Input::Hook(message) => {
+        Input::Hook(message) | Input::NoticeUp(message) => {
             let (bit, up) = match message {
                 0x0202 => (LEFT, true),   // WM_LBUTTONUP
                 0x0205 => (RIGHT, true),  // WM_RBUTTONUP
                 0x0208 => (MIDDLE, true), // WM_MBUTTONUP
-                0x0201 => (LEFT, false),  // Repeated DOWN proves a missing UP.
-                0x0204 => (RIGHT, false),
-                0x0207 => (MIDDLE, false),
+                // Only the hook sees repeated DOWN as proof of a missing UP.
+                0x0201 if matches!(input, Input::Hook(_)) => (LEFT, false),
+                0x0204 if matches!(input, Input::Hook(_)) => (RIGHT, false),
+                0x0207 if matches!(input, Input::Hook(_)) => (MIDDLE, false),
                 _ => return result,
             };
             let (bits, first) = match presses {
@@ -117,7 +119,12 @@ pub(crate) fn transition(presses: Presses, input: Input) -> Decision {
         }
         Input::Reconcile { down } => {
             let bits = presses.buttons();
-            result.presses = presses.retain(bits & down);
+            result.hide = matches!(presses, Presses::BeforeRelease(_)) && bits & !down != 0;
+            result.presses = if result.hide && bits & down != 0 {
+                Presses::AfterRelease(bits & down)
+            } else {
+                presses.retain(bits & down)
+            };
             // Includes an empty set still awaiting a failed/delayed cleanup post.
             result.uninstall = bits & down == 0;
         }
@@ -133,6 +140,85 @@ pub(crate) fn transition(presses: Presses, input: Input) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_up_hides_and_unhooks_each_owned_button() {
+        for (down, up) in [(0x0201, 0x0202), (0x0204, 0x0205), (0x0207, 0x0208)] {
+            let pressed = transition(Presses::Idle, Input::NoticeDown(down)).presses;
+            let released = transition(pressed, Input::NoticeUp(up));
+            assert_eq!(released, transition(pressed, Input::Hook(up)));
+            assert_eq!(released.presses, Presses::Idle);
+            assert!(released.hide && released.uninstall && released.swallow);
+            assert!(!released.install);
+        }
+    }
+
+    #[test]
+    fn duplicate_notice_and_hook_releases_and_idle_releases_are_noops() {
+        fn assert_noop(state: Presses, input: Input) {
+            assert_eq!(
+                transition(state, input),
+                Decision {
+                    presses: state,
+                    swallow: false,
+                    hide: false,
+                    install: false,
+                    uninstall: false,
+                }
+            );
+        }
+        for (down, up) in [(0x0201, 0x0202), (0x0204, 0x0205), (0x0207, 0x0208)] {
+            for (first, duplicate) in [
+                (Input::NoticeUp(up), Input::Hook(up)),
+                (Input::Hook(up), Input::NoticeUp(up)),
+            ] {
+                let pressed = transition(Presses::Idle, Input::NoticeDown(down)).presses;
+                for state in [pressed, Presses::BeforeRelease(LEFT | RIGHT | MIDDLE)] {
+                    let released = transition(state, first);
+                    assert!(released.hide);
+                    assert_noop(released.presses, duplicate);
+                    assert_noop(released.presses, first);
+                }
+            }
+            assert_noop(Presses::Idle, Input::NoticeUp(up));
+            assert_noop(Presses::Idle, Input::Hook(up));
+        }
+    }
+
+    #[test]
+    fn reconciliation_hides_only_first_missing_release() {
+        let pressed = transition(Presses::Idle, Input::NoticeDown(0x0201)).presses;
+        let released = transition(pressed, Input::Reconcile { down: 0 });
+        assert_eq!(released.presses, Presses::Idle);
+        assert!(released.hide && released.uninstall && !released.swallow);
+        assert!(!transition(Presses::Idle, Input::Reconcile { down: 0 }).hide);
+
+        let both = Presses::BeforeRelease(LEFT | RIGHT);
+        let held = transition(both, Input::Reconcile { down: LEFT | RIGHT });
+        assert_eq!(held.presses, both);
+        assert!(!held.hide && !held.uninstall);
+        let first = transition(both, Input::Reconcile { down: RIGHT });
+        assert_eq!(first.presses, Presses::AfterRelease(RIGHT));
+        assert!(first.hide && !first.uninstall);
+        let still_held = transition(first.presses, Input::Reconcile { down: RIGHT });
+        assert_eq!(still_held.presses, first.presses);
+        assert!(!still_held.hide);
+        let last = transition(still_held.presses, Input::Reconcile { down: 0 });
+        assert_eq!(last.presses, Presses::Idle);
+        assert!(last.uninstall && !last.hide);
+    }
+
+    #[test]
+    fn notice_up_hides_once_and_preserves_other_owned_buttons() {
+        let right = transition(Presses::Idle, Input::NoticeDown(0x0204)).presses;
+        let both = transition(right, Input::NoticeDown(0x0201)).presses;
+        let first = transition(both, Input::NoticeUp(0x0202));
+        assert!(first.hide && !first.uninstall);
+        assert_eq!(first.presses, Presses::AfterRelease(RIGHT));
+        let last = transition(first.presses, Input::NoticeUp(0x0205));
+        assert!(!last.hide && last.uninstall);
+        assert_eq!(last.presses, Presses::Idle);
+    }
 
     #[test]
     fn swapped_button_reconciliation_keeps_held_logical_buttons_and_releases_them() {
@@ -178,7 +264,8 @@ mod tests {
                         },
                     );
                     assert_eq!(released.presses, Presses::Idle);
-                    assert!(released.uninstall && !released.swallow && !released.hide);
+                    assert!(released.uninstall && !released.swallow);
+                    assert_eq!(released.hide, matches!(state, Presses::BeforeRelease(_)));
                 }
             }
         }
@@ -267,7 +354,8 @@ mod tests {
             assert!(!unchanged.uninstall);
             let one = transition(state, Input::Reconcile { down: RIGHT });
             assert_eq!(one.presses.buttons(), RIGHT);
-            assert!(!one.uninstall && !one.swallow && !one.hide);
+            assert!(!one.uninstall && !one.swallow);
+            assert_eq!(one.hide, matches!(state, Presses::BeforeRelease(_)));
             let empty = transition(one.presses, Input::Reconcile { down: 0 });
             assert_eq!(empty.presses, Presses::Idle);
             assert!(empty.uninstall && !empty.hide && !empty.swallow);
