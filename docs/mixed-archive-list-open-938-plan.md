@@ -1,6 +1,6 @@
 # §1.938 直下に画像とフォルダが混ざる書庫の中へ一覧から届くようにする — 設計
 
-- 状態: 設計 r1 (2026-12-04、設計担当 ClaudeCode Opus 5.5)。独立設計レビュー前。v5.14.0 に収録予定 (利用者決定 2026-12-04)。
+- 状態: 設計 r2 (2026-12-04、設計担当 ClaudeCode Opus 5.5。r1 = 52750f60a への独立設計レビューの指摘を反映)。v5.14.0 に収録予定 (利用者決定 2026-12-04)。
 - 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.938
 - 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§1.936、自動 1 ページ目フルスクリーン)、
   [archive-root-list-fallback-936-plan.md](archive-root-list-fallback-936-plan.md) §7、
@@ -93,9 +93,13 @@ D は境目が予測しにくい。
   `accept_zip_level_navigation`・`zip_nav_show_current_level(ExplicitList)`) は、今の「子本だけの分岐」と同じ処理を通す。
   新しい関数で並べ直さない。
 - M1 では `ArchiveLevelOpenIntent::List` なので detached の分岐 (src/app/archive_inner_book.rs:212) に入らない。
-- Chosen の記録は今の分岐と同じなので、M2 でその階層から本を開いて Esc で閉じると、その階層の一覧へ戻る
-  (§1.676 S1 の既存の帰り道)。
-- 拒否されたとき (`Refused` / `NotApplicable`) の扱いは、ダブルクリックで同じ行を拒否されたときと揃える。
+- Chosen の記録は今の分岐と同じく**遷移元の階層**に付く。M2 で「一覧を開く」で入った階層から子の本を開いて
+  Esc で閉じたときの戻り先は、今の §1.676 S1 の帰り道のまま (新しい規則を作らない)。
+- **評価一覧 (rating view) の ZipDir** (レビュー r1 の P2): 共通入口は `NotApplicable` を返し
+  (src/app/archive_inner_book.rs:136)、ダブルクリックは評価一覧専用の `open_rating_view_zipdir` で外側の書庫を開いて
+  該当 prefix へ入る (src/ui_main.rs:21033、src/app.rs:43723 `open_rating_view_zipdir_with_admission`)。
+  「一覧を開く」も評価一覧ではこの既存の経路を通す (ダブルクリックと同じ結果・同じ評価一覧への帰り道)。
+- それ以外で拒否されたとき (`Refused` / `NotApplicable`) の扱いは、ダブルクリックで同じ行を拒否されたときと揃える。
 
 ### 4.4 状態の組み合わせを減らす検討 (CLAUDE.md「設計の簡素化」)
 
@@ -126,16 +130,25 @@ D は境目が予測しにくい。
   - 直下が `ZipDir` だけの ZIP・単一フォルダの ZIP の「一覧を開く」も main の一覧になる。
   - 変換対象の RAR (変換キャッシュあり) の「一覧を開く」→ main の変換経路で一覧。
   - PDF の「一覧を開く」→ main が PDF のページ一覧 (4.2 の確認つき)。
-  - 「ページを開く」は今までどおりトーストだけで副作用なし (既存の
-    `multi_window_explicit_container_open_is_toast_only_without_side_effects` から `PageList` の組を外し、
-    `PageFullscreen` だけを確かめる形に直す。`PageList` は上の新しいテストへ)。
-  - 別の別窓が開いている状態で「一覧を開く」→ その別窓の items・session・window state・queue が変わらない。
+  - PDF の「一覧を開く」の後、先頭以外のページを選んで開く → 別窓がそのページで開き、main の一覧はページ一覧のまま
+    (レビュー r1 の質問 2。`PdfPage` は選んだページを指定した detached descriptor、src/app.rs:68123)。
+  - 「ページを開く」は今までどおりトーストだけで副作用なし。既存の
+    `multi_window_explicit_container_open_is_toast_only_without_side_effects` と
+    `multi_window_ring_container_open_uses_the_common_noop_guard` (src/app/tests.rs:97467) から `PageList` の組を外し、
+    `PageFullscreen` だけを確かめる形に直す。`PageList` は、返された navigation を採用するところまで新しいテストで確かめる
+    (レビュー r1 の P3)。
+  - 別の別窓が開いている状態 (表示中と Preparing の両方) で「一覧を開く」→ main は一覧を採用し、その別窓の
+    items・session・window state・queue が変わらない (レビュー r1 の質問 1)。
   - コレクションの中の書庫の行で「一覧を開く」→ フル機能ウィンドウと同じ帰り道。
 - ZipDir (両モード):
   - M1: 混在の階層と画像だけの階層の ZipDir で「一覧を開く」→ detached を作らず main の一覧がその階層、
     出発階層が Chosen。
   - M2: 混在の ZipDir で「一覧を開く」→ 全画面を開かず一覧 (通常のダブルクリックは今までどおり本)。
-  - ★固定中・rating view・別 context が投影中の拒否はダブルクリックと同じ。
+    その一覧で子の本を開き、Esc で閉じる → 「一覧を開く」で入った階層ではなく、Chosen が付いた**遷移元の階層**へ
+    今の §1.676 S1 どおり戻ることを、実際の帰り道で固定する (レビュー r1 の質問 3)。
+  - 評価一覧の ZipDir で「一覧を開く」→ ダブルクリックと同じ結果 (外側の書庫を開いて該当 prefix の一覧)、
+    評価一覧への帰り道も同じ (レビュー r1 の P2)。
+  - ★固定中・別 context が投影中の扱いはダブルクリックと同じ。
   - `PageFullscreen` を ZipDir に向けたときは今の警告のまま。
 - 右クリックメニューの model: ZipDir は「一覧を開く」だけ、書庫の行は 2 つ。
 - ショートカット一覧: M1 で `GridOpenSelectedAsList` が出て、`GridOpenSelectedAsPage` は出ない。
@@ -154,4 +167,12 @@ D は境目が予測しにくい。
 
 ## 8. レビュー記録
 
-(独立設計レビューの後に記入)
+- r1 (52750f60a) → 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only、2026-12-04): REVISE。
+  - P2: 評価一覧の ZipDir は共通入口で `NotApplicable` になり、ダブルクリックは専用経路を通る → §4.3 に評価一覧の分岐を追加。
+  - P3: `multi_window_ring_container_open_uses_the_common_noop_guard` も更新対象 → §6 に追加。
+  - 質問 1 (M1 で main が書庫の一覧を開く状態は既存で支えられているか): はい (§1.936 の consumer が同じ経路)。
+    別窓が表示中・Preparing のまま一覧を採用するテストを明示 → §6 に追加。
+  - 質問 2 (PDF を含めるか): 含めてよい。先頭以外のページを開くテストを追加。
+  - 質問 3 (ZipDir の決定箇所): 適切。Chosen は遷移元に付くので、帰り道を実テストで固定 → §4.3・§6 を修正。
+  - 質問 4 (detached の凍結ルール): **detached の述語 / viewport 経路を変えず実装でき、症状パッチではないという主張に合意**。
+  - 質問 5 (同型の入口): キー・右クリック・リング・ジェスチャ・パッドは共通入口に集約。Remote・MCP の `open_in_viewer` は別経路で変更不要。
