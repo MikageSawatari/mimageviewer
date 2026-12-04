@@ -353,7 +353,9 @@ impl App {
     }
 
     pub(crate) fn enter_erase_mode(&mut self, fs_idx: usize) {
-        if !self.fullscreen_edit_mode_entry_allowed(fs_idx) {
+        if !self.page_edit_tool_entry_allowed(crate::app::PageEditTool::Erase)
+            || !self.fullscreen_edit_mode_entry_allowed(fs_idx)
+        {
             return;
         }
         // 見開きから入った場合は読む順の最初のページへピボット。Single 起動 / 片側のみのページ

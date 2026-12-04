@@ -204,8 +204,12 @@
 
 ### 1.915 同じ入力のまとまりに Ctrl+G と Ctrl+M が入ると、補正レイヤーと隠蔽加工のモードが両方立ち得る — §1.914 の設計から (2026-11-26)
 
-- 状態: **未着手・未確認 (コード読み、実機では未観測)、収録版未定**。出典: §1.914 の設計担当の報告 (独立設計レビュー R4 の指摘)。
-- 中身: `ui_fullscreen.rs` の隠蔽加工の開始条件に `!local_adjust_mode` が無いため、同じフレームの入力に Ctrl+G (補正レイヤー) と Ctrl+M (隠蔽加工) が両方あると、両方のモードが立ち得る。直すなら、編集モードを 1 つの状態で持つ形 (相互排他を型で表す) を先に検討する (CLAUDE.md「バグ修正の一般原則」)。
+- 状態: **対応済み・未取り込み、ビルド・テスト未実行、実機では未観測、収録版未定**。出典: §1.914 の設計担当の報告 (独立設計レビュー R4 の指摘)。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-915-edit-mode-exclusion、未取り込み): `handle_fs_key_input_with_operation` の Ctrl+M / Ctrl+T の開始条件と `complete_conceal_mode_entry` / `EnterConceal` の継続に他ツールの排他が無かった。
+  既存フラグを読む `active_page_edit_tool` / `page_edit_tool_entry_allowed` に判断を集約し、キー・補正パネル・各ツールの入口・非同期完了 (`resume_original_material_entry` を含む) で自分以外を拒否する。同じツールでの見開きページ切替は許可し、保存する状態・detached の述語・viewport 経路は変えない。
+  回帰テスト: `section1915_same_pass_local_adjust_and_conceal_are_exclusive`、`section1915_same_pass_local_adjust_and_text_are_exclusive`、`section1915_conceal_completion_rejects_another_active_tool`。
+  関連テスト: `section1915_all_edit_entries_reject_a_different_active_tool`、`section1915_local_materialize_continuations_recheck_conceal_admission`、`section1915_original_material_resume_rechecks_tool_and_allows_same_tool`、`section1915_same_tool_spread_page_switch_still_reenters`。実行での確認は設計担当が行う。
+- 中身 (修正前): `ui_fullscreen.rs` の隠蔽加工の開始条件に `!local_adjust_mode` が無いため、同じフレームの入力に Ctrl+G (補正レイヤー) と Ctrl+M (隠蔽加工) が両方あると、両方のモードが立ち得た。編集モード自体の enum 化も検討し、今回は context bundle の交換を保って判断だけを共通化した (上記の対応と `local-adjustment-layer-v1.1.0-plan.md` を参照)。
 
 ### 1.901 VST の編集画面を出している間は、全画面のクリックがすべてフォーカス復帰の扱いになり、従来のクリック送りが効かない可能性 — §1.899 の設計から (2026-11-25)
 
