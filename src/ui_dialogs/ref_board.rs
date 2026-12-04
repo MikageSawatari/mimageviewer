@@ -217,6 +217,38 @@ impl crate::app::App {
         }
     }
 
+    pub(crate) fn poll_ref_board_manager_request(&mut self, ctx: &egui::Context) {
+        if !self.ref_board_service.take_open_manager_request() {
+            return;
+        }
+        self.sync_after_restore_with_policy(
+            ctx,
+            crate::window_activation::MainRestorePolicy::PreserveForeground,
+        );
+        // Keep Name/Delete intact; other modals and Remote consume without deferral.
+        if self.ref_board_manager_visible()
+            || self.common_modal_dialog_open()
+            || self.remote_session_blocks_local_control()
+        {
+            return;
+        }
+        // Read the existing ownership predicate only. No detached transition,
+        // viewport lifetime, or detached predicate is changed by this entry.
+        if self.fullscreen_idx.is_some() && !self.current_viewer_session_is_detached_or_switching()
+        {
+            #[cfg(windows)]
+            if let Err(error) = self.close_fullscreen_to_completion(ctx) {
+                crate::logger::log(format!(
+                    "[RefBoard] close main fullscreen for manager: {error:?}"
+                ));
+                return;
+            }
+            #[cfg(not(windows))]
+            self.close_fullscreen();
+        }
+        self.open_ref_board_manager();
+    }
+
     pub(crate) fn ref_board_manager_visible(&self) -> bool {
         !matches!(self.ref_board_manager, ManagerState::Closed)
     }

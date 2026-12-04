@@ -1,7 +1,8 @@
 //! The production drive/execute path, with only OS effects substituted in tests.
 //! In particular, no engine or menu borrow spans the native modal loop.
 use super::super::hotkey_runtime::{
-    HotkeyRegistrar, MenuEntry, MenuLoop, Registrations, apply_hotkeys, menu_command, menu_entries,
+    HotkeyRegistrar, MenuEntry, MenuLoop, MenuSelection, Registrations, apply_hotkeys,
+    menu_entries, menu_selection,
 };
 use super::*;
 use std::{
@@ -11,7 +12,15 @@ use std::{
 };
 
 pub(super) trait Platform {
-    fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String>;
+    fn show_menu(
+        &self,
+        entries: &[MenuEntry],
+        driver: &Rc<Driver>,
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String>;
+    fn activate_main(&self, target: &MainWindowTarget, _: &Rc<Driver>) {
+        target.activate();
+    }
     fn end_menu(&self);
     fn stop(&self);
     fn notices_enabled(&self) -> bool {
@@ -915,7 +924,8 @@ impl Driver {
             self.accept(Input::Event(Event::MenuClosed(owner)));
             return;
         }
-        let result = DriverMenu(self, NoticeSource::menu(owner)).show(&entries);
+        let result = DriverMenu(self, NoticeSource::menu(owner))
+            .show(&entries, &mut |id| menu_selection(&entries, id));
         // Pumped input and channel replies precede the menu's selection, even
         // if the last wake was still queued when the native loop returned.
         self.drive();
@@ -923,16 +933,20 @@ impl Driver {
             return;
         }
         match result {
-            Ok(id) => {
-                if let Some(command) = menu_command(&entries, id) {
-                    self.accept(Input::Event(
-                        Event::Command(command).with_notice_source(NoticeSource::menu(owner)),
-                    ));
-                }
+            Ok(MenuSelection::Board(command)) => {
+                self.accept(Input::Event(
+                    Event::Command(command).with_notice_source(NoticeSource::menu(owner)),
+                ));
             }
+            Ok(MenuSelection::OpenManager | MenuSelection::None) => {}
             Err(error) => crate::logger::log(format!("[RefBoard] menu: {error}")),
         }
         self.accept(Input::Event(Event::MenuClosed(owner)));
+    }
+
+    pub fn request_open_manager(self: &Rc<Self>) {
+        self.service
+            .request_open_manager_with(|target| self.platform.activate_main(target, self));
     }
 
     pub fn cleanup(&self) {
@@ -954,8 +968,12 @@ impl Driver {
 
 struct DriverMenu<'a>(&'a Rc<Driver>, NoticeSource);
 impl MenuLoop for DriverMenu<'_> {
-    fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String> {
-        let result = self.0.platform.show_menu(entries, self.0);
+    fn show(
+        &mut self,
+        entries: &[MenuEntry],
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String> {
+        let result = self.0.platform.show_menu(entries, self.0, resolve);
         if result.is_err() {
             self.0
                 .service
@@ -969,8 +987,13 @@ impl MenuLoop for DriverMenu<'_> {
 pub(super) struct HeadlessPlatform;
 #[cfg(any(test, not(windows)))]
 impl Platform for HeadlessPlatform {
-    fn show_menu(&self, _: &[MenuEntry], _: &Rc<Driver>) -> Result<u32, String> {
-        Ok(0)
+    fn show_menu(
+        &self,
+        _: &[MenuEntry],
+        _: &Rc<Driver>,
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String> {
+        Ok(resolve(0))
     }
     fn end_menu(&self) {}
     fn stop(&self) {}

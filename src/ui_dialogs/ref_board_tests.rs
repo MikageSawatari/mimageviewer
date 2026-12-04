@@ -12,6 +12,174 @@ use std::{
     sync::{Arc, atomic::AtomicBool, mpsc},
 };
 
+fn queue_manager_request(service: &RefBoardService, ctx: &egui::Context) {
+    service.register_main_window(crate::ref_board::service::MainWindowTarget {
+        hwnd: 1,
+        placement: crate::tray::new_placement_slot(),
+        context: ctx.clone(),
+    });
+    service.request_open_manager_with(|_| {});
+}
+
+#[test]
+fn ref_board_hotkey_manager_consumes_requests_and_preserves_name_and_delete() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    queue_manager_request(&app.ref_board_service, &ctx);
+    app.poll_ref_board_manager_request(&ctx);
+    assert!(matches!(app.ref_board_manager, ManagerState::List));
+    assert!(!app.ref_board_service.take_open_manager_request());
+    app.ref_board_manager = ManagerState::Name {
+        workspace: Some(WorkspaceId(7)),
+        text: "editing".into(),
+        focus: false,
+    };
+    queue_manager_request(&app.ref_board_service, &ctx);
+    app.poll_ref_board_manager_request(&ctx);
+    assert!(
+        matches!(&app.ref_board_manager, ManagerState::Name { text, focus: false, .. } if text == "editing")
+    );
+    app.ref_board_manager = ManagerState::Delete(WorkspaceId(7));
+    queue_manager_request(&app.ref_board_service, &ctx);
+    app.poll_ref_board_manager_request(&ctx);
+    assert!(matches!(
+        app.ref_board_manager,
+        ManagerState::Delete(WorkspaceId(7))
+    ));
+}
+
+#[test]
+fn ref_board_hotkey_manager_discards_requests_during_other_modal_or_remote() {
+    let _guard = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    for remote in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        if remote {
+            let handle = crate::remote_ipc::session::SessionHandle::new();
+            app.set_remote_session_handle(handle.clone());
+            handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                client_id: "ref-board-manager-test".into(),
+                peer: mimageviewer_ipc::SessionPeerInfo {
+                    connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                    device_name: None,
+                },
+            });
+            assert!(app.remote_session_blocks_local_control());
+        } else {
+            app.show_preferences = true;
+            assert!(app.common_modal_dialog_open());
+        }
+        queue_manager_request(&app.ref_board_service, &ctx);
+        app.poll_ref_board_manager_request(&ctx);
+        assert!(!app.ref_board_manager_visible());
+        assert!(!app.ref_board_service.take_open_manager_request());
+        assert!(app.ref_board_service.drain_notices().is_empty());
+        app.show_preferences = false;
+        app.poll_ref_board_manager_request(&ctx);
+        assert!(
+            !app.ref_board_manager_visible(),
+            "request must not be deferred"
+        );
+    }
+}
+
+#[test]
+fn ref_board_hotkey_manager_closes_main_fullscreen_and_preserves_f12() {
+    let _guard = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    for presentation in [
+        crate::app::ViewerPresentation::MainWindow,
+        crate::app::ViewerPresentation::Fullscreen,
+        crate::app::ViewerPresentation::DetachedWindow,
+    ] {
+        let mut app = unprepared_spread_app();
+        let detached = presentation == crate::app::ViewerPresentation::DetachedWindow;
+        app.viewer_presentation = presentation;
+        queue_manager_request(&app.ref_board_service, &ctx);
+        app.poll_ref_board_manager_request(&ctx);
+        assert!(app.ref_board_manager_visible());
+        assert_eq!(app.fullscreen_idx, if detached { Some(0) } else { None });
+        if detached {
+            assert_eq!(
+                app.viewer_presentation,
+                crate::app::ViewerPresentation::DetachedWindow
+            );
+        }
+    }
+}
+
+#[test]
+fn ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessing() {
+    let _guard = crate::key_input::lock_test_input();
+    for retained_media_modal in [false, true] {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut app = crate::app::setup_app_for_test();
+        if retained_media_modal {
+            // A modal keeps the fullscreen media alive. An Activate restore
+            // would focus this viewport before rejecting the manager request.
+            let path = app.tmp.path().join("retained.mp4");
+            app.items.push(GridItem::Video(path.clone()));
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+            app.fs_viewport_shown = true;
+            app.fs_cache.insert(
+                0,
+                crate::fs_animation::FsCacheEntry::Video {
+                    player: Box::new(crate::video::VideoPlayer::disconnected_for_test(path, 12.0)),
+                    load_seq: 0,
+                },
+            );
+            app.show_preferences = true;
+        }
+        let (controller, _commands, events) = crate::tray::TrayController::new_for_test();
+        app.tray_controller = Some(controller);
+        app.window_visible = false;
+        events.send(crate::tray::TrayEvent::OpenRequested).unwrap();
+        queue_manager_request(&app.ref_board_service, &ctx);
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            if retained_media_modal {
+                ctx.show_viewport_deferred(
+                    app.fullscreen_viewport_id(),
+                    egui::ViewportBuilder::default(),
+                    |_, _| {},
+                );
+            }
+            app.poll_ref_board_manager_request(ctx);
+            app.poll_tray_events(ctx);
+        });
+        assert!(app.window_visible);
+        assert_eq!(app.ref_board_manager_visible(), !retained_media_modal);
+        if retained_media_modal {
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(app.fs_cache.contains_key(&0));
+        }
+        assert!(output.viewport_output.values().all(|viewport| {
+            !viewport
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Focus))
+        }));
+        output.drop_without_applying_deltas();
+    }
+    let source = include_str!("../app/logic_service.rs");
+    assert!(
+        source
+            .find("self.poll_ref_board_manager_request(ctx)")
+            .unwrap()
+            < source.find("self.service_tray_requests(ctx)").unwrap()
+    );
+    let source = include_str!("../app.rs");
+    assert!(
+        source
+            .find("self.poll_ref_board_manager_request(ctx);")
+            .unwrap()
+            < source
+                .find("self.reconcile_startup_visibility(ctx, frame);")
+                .unwrap()
+    );
+}
+
 fn edited_material(
     material: crate::ref_board::prepare_worker::PlacementMaterial,
 ) -> crate::ref_board::prepare_worker::EditedPlacementMaterial {

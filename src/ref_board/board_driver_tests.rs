@@ -168,10 +168,15 @@ struct TestPlatform {
     workspace: WorkspaceId,
 }
 impl Platform for TestPlatform {
-    fn show_menu(&self, _: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String> {
+    fn show_menu(
+        &self,
+        _: &[MenuEntry],
+        driver: &Rc<Driver>,
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String> {
         self.trace.opens.set(self.trace.opens.get() + 1);
         let Some(interrupt) = self.interrupt.take() else {
-            return Ok(0);
+            return Ok(resolve(0));
         };
         if matches!(interrupt, Interrupt::MenuFailure) {
             return Err("injected menu/hook setup failure".into());
@@ -292,7 +297,7 @@ impl Platform for TestPlatform {
             driver.engine.borrow().state.as_ref().unwrap().mode(),
             OperationMode::Movable
         );
-        Ok(0) // returning from the OS loop delivers the real MenuClosed path
+        Ok(resolve(0)) // returning from the OS loop delivers the real MenuClosed path
     }
     fn end_menu(&self) {
         self.trace.ends.set(self.trace.ends.get() + 1);

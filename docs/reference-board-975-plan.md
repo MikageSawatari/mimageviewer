@@ -425,7 +425,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 
 | 種類 | 既定 | 押したときの動作 |
 | --- | --- | --- |
-| **付箋ボードのメニュー** | **<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>** (利用者決定 2026-12-03、Q14。修飾キーを全部押し、キーボードの端の Z なので位置で覚えられる。調べた範囲で重なりが見つからなかった) | マウスの位置に小さなメニューを出す: 付箋を隠す / 出す (<kbd>H</kbd>)、見るだけにする / 動かせるようにする (<kbd>M</kbd>)、ボードの一覧 (<kbd>1</kbd>〜<kbd>9</kbd> で選ぶ)、画面外の付箋があるときの「画面外の付箋を引き寄せる (N 枚)」(<kbd>G</kbd>)、「すべての付箋をこの画面に集める」(<kbd>A</kbd>) (§11.1)。1 文字キーで選べるので、慣れれば「ホットキー → H」の 2 打で操作できる |
+| **付箋ボードのメニュー** | **<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>** (利用者決定 2026-12-03、Q14。修飾キーを全部押し、キーボードの端の Z なので位置で覚えられる。調べた範囲で重なりが見つからなかった) | マウスの位置に小さなメニューを出す: 画面外の付箋があるときの「画面外の付箋を引き寄せる (N 枚)」(<kbd>G</kbd>)、「すべての付箋をこの画面に集める」(<kbd>A</kbd>)、「付箋を手前に出す」(<kbd>F</kbd>) (各表示条件は §11.1)、付箋を隠す / 出す (<kbd>H</kbd>)、見るだけにする / 動かせるようにする (<kbd>M</kbd>)、区切り線、ボードの一覧 (<kbd>1</kbd>〜<kbd>9</kbd> で選ぶ。0 件なら「ボードがありません」)、区切り線、「ボードの管理…」(<kbd>B</kbd>、0 件でも表示)。1 文字キーで選べるので、慣れれば「ホットキー → H」の 2 打で操作できる |
 | **直接のホットキー** | **割り当てなし** | 付箋を出す / 隠す、見るだけ / 動かせるを切り替える、次のボード、前のボード。メニューを出さずにすぐ実行する。**前面のアプリからフォーカスを奪わない** |
 
 #### メニューの窓と前面
@@ -434,8 +434,17 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - board スレッドは、制御窓 (message-only。前面にできない) とは別に、**前面化できるメニュー用の top-level 窓** (`WS_POPUP`、`WS_EX_TOOLWINDOW`、
   見えない大きさ) を 1 つ持つ。`WM_HOTKEY` を受けたら、そのときの前面の窓を覚え、メニュー用の窓を `SetForegroundWindow` してから `TrackPopupMenu` を出す
   (ホットキーの処理の中では前面化が許される)。`Empty` / `Hidden` / 見るだけの間も同じ窓を使う。
-- メニューを閉じた後、**メニュー用の窓がまだ前面で、覚えた窓がまだ有効なときだけ** 1 回だけ前面を戻す。外側のクリックや Alt+Tab で利用者が別の窓を選んで
+- 通常の項目・キャンセル・付箋の右クリックメニューでは、メニューを閉じた後、**メニュー用の窓がまだ前面で、覚えた窓がまだ有効なときだけ** 1 回だけ前面を戻す。外側のクリックや Alt+Tab で利用者が別の窓を選んで
   閉じた場合は、その選択を取り消さない。戻せなくても再試行しない。
+- 「ボードの管理…」だけは前の窓へ戻さず、メニュー用の窓を隠す前に共通の `activate_main_window` へ前面を渡す。
+  `TrackPopupMenu` の戻り値は復帰・hide の前に `MenuSelection::Board(Command) / OpenManager / None` へ解決する。
+  本番入口は `Driver::open_menu`。App 向け操作を board の Command にしないため、書き込み停止中も管理画面への入口は残る。
+- App は main HWND・既存と同じ `PlacementSlot`・Context が揃った後、一つの `MainWindowTarget` として service に登録する。
+  board はその値を短い lock で clone して解放し、要求の AtomicBool を立ててから activate、最後に ROOT へ repaint を要求する。
+  未登録・前面化の拒否は製品ログのみで、待機・再試行はしない。
+- App は要求を `swap(false)` で一度消費し、トレイの後処理・外部 ShowWindow 検出より先に `PreserveForeground` で復元を同期する。
+  既存の管理画面 (Name / Delete を含む) は保持し、ほかの共通 modal / Remote 中は消費して開かず、通知・保留はしない。
+  受け付けたらメイン所有の通常全画面だけを既存の終了経路で閉じ、`open_ref_board_manager` を呼ぶ。F12 の状態・寿命には触れない。
 
 #### メニューと手の操作の所有
 - 付箋ボードの native modal loop (ホットキーのメニュー・付箋の右クリックメニュー) は**同時に 1 つだけ**。開く前に進行中の手の操作 (`Gesture`) を取り消して capture を放す。
@@ -2352,6 +2361,47 @@ ProductDiagnostics は依存ライブラリ向けのままで filter を変更�
 ビルドで `dangerous_implicit_autorefs` が 1 件出たので、設計担当が明示の参照に直した (7e7fb861d)。
 関連テスト (`ref_board::`・`ui_dialogs::ref_board::tests::`・`context_menu::`・`clipboard`・`keymap::`・`tray::`・`feedback::` の filter、計 908 件) は 7e7fb861d で全件成功。build-dev 済み。
 実機確認はサブ PC の fusen975-p5 (7e7fb861d) で行う。実際の hook・他プロセスへの入力の配送・重なり順は実機で未確認。
+
+### 14.13 ホットキーメニューからボードの管理を開く (2026-12-04)
+
+指示書 [brief-fusen-975-hotkey-manager.md](brief-fusen-975-hotkey-manager.md) 全文を読み、§7 の確定事項を適用した。
+メニューの M と一覧の間、一覧と「ボードの管理… (&B)」の間に区切り線を置く。B は H/M/G/A/F/1〜9 と重複せず、0 件でも管理を表示する。
+
+- `src/ref_board/hotkey_runtime.rs`・`board_driver.rs`・`board_native.rs`: 共通の `MenuSelection` と終了操作 `finish_menu_selection`。
+  本番 Driver → NativeMenu は TrackPopupMenu 後、復帰・hide 前に選択を解決する。OpenManager だけ前の窓へ戻さず activate → hide。
+  Board / None は条件付き復帰 → hide。native の MF_GRAYED 判定も OpenManager を有効とする。未使用の `run_hotkey_menu` は削除した。
+- `src/ref_board/service.rs`・`src/app/update_phases.rs`: App は HWND・同じ PlacementSlot・Context を一値で登録。
+  lock / engine / host の借用を保持せず、要求 1 ビット公開 → 共通 activate → `request_repaint_of(ROOT)` の順に渡す。
+  消費は swap(false)。未登録・前面化失敗はログのみ、再試行・queue・世代を追加しない。
+- `src/app.rs`・`src/app/logic_service.rs`・`src/ui_dialogs/ref_board.rs`: 外部復元検出・TrayEvent より先に要求を poll する。
+  PreserveForeground で同期してから一か所で受付し、Name / Delete は保持、他 modal / Remote は消費して拒否 (通知なし)。
+  通常全画面は既存 `close_fullscreen_to_completion` (非 Windows は close_fullscreen) で閉じてから管理を開く。
+  既存の detached 所有判定を読むだけで、述語・viewport・context の寿命管理は変更していない。
+- テスト: `src/ref_board/board_contract_tests.rs`・`board_driver_tests.rs`・`src/ui_dialogs/ref_board_tests.rs`。
+  `src/tray.rs` の既存 cfg(test) constructor を crate 内へ公開し、実際の OpenRequested 後処理との重複を検査する。
+  保持中の media と他 modal がある復元も、disconnected player を使い、Focus を出さず media を保つことを検査する。
+  §9.3 と `docs/keymap-spec.md` にメニューの並び・固定アクセスキーを記録した。Cargo.toml の変更なし。
+
+追加したテスト (完全名、未実行):
+
+- `ref_board::hotkey_runtime::tests::manager_menu_separators_zero_boards_and_access_keys_are_unambiguous`
+- `ref_board::service::tests::manager_request_publishes_before_activation_consumes_once_and_wakes_root`
+- `ref_board::board_thread::driver::contracts::manager_hotkey_menu_activates_before_hide_without_restoring_even_when_changes_stop`
+- `ref_board::board_thread::driver::contracts::board_item_and_cancelled_menus_restore_before_hide_without_manager_request`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_consumes_requests_and_preserves_name_and_delete`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_discards_requests_during_other_modal_or_remote`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_closes_main_fullscreen_and_preserves_f12`
+- `ui_dialogs::ref_board::tests::ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessing`
+
+既存 `ref_board::hotkey_runtime::tests::menu_models_cover_visibility_modes_zero_one_nine_and_ten_boards` は新しい並びへ更新し、
+`board_driver_tests.rs` の fake MenuLoop は新しい選択解決境界に対応した。
+統括用 nextest filter: `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/) | test(/tray::/) | test(/tray_integration::/) | test(/window_activation::/)`。
+
+前提の食い違い: §1〜§6 の未使用 run_hotkey_menu / 全画面案は §7 で訂正済みであり、その確定経路を使用。新たな矛盾は見つかっていない。
+ビルド・テスト・実機確認・独立レビューは未実施。cargo は引数なし fmt のみ。
+`python scripts/check_ui_glyphs.py` は成功 (危険な UI グリフ 0 件)。
+実機で要確認: 0 件 / 通常 / 書き込み停止中のメニュー、ゲーム等から管理へ前面を渡すこと、トレイ・最小化からの復元、
+通常全画面の終了、F12 の保持、既存 modal / Remote 中の動作、前面化を OS が拒否した場合のログと非再試行。
 
 ## 15. 実装前のスパイク (未確認事項)
 

@@ -1,5 +1,6 @@
 use super::super::hotkey_runtime::{
-    HotkeyRegistrar, MenuAction, MenuEntry, MenuLoop, menu_hotkey_input,
+    HotkeyRegistrar, MenuAction, MenuEntry, MenuLoop, MenuSelection, finish_menu_selection,
+    menu_hotkey_input,
 };
 use super::driver::{Driver, Platform};
 use super::*;
@@ -332,7 +333,12 @@ impl Platform for NativePlatform {
             .borrow_mut()
             .show(text, point, work, dpi, lifetime)
     }
-    fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String> {
+    fn show_menu(
+        &self,
+        entries: &[MenuEntry],
+        driver: &Rc<Driver>,
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String> {
         let anchor = match driver.menu_owner() {
             Some(MenuOwner::Item { point, .. }) => Some(point),
             _ => None,
@@ -340,8 +346,9 @@ impl Platform for NativePlatform {
         NativeMenu {
             owner: self.menu,
             anchor,
+            driver,
         }
-        .show(entries)
+        .show(entries, resolve)
     }
     fn end_menu(&self) {
         let _ = unsafe { EndMenu() };
@@ -353,7 +360,8 @@ impl Platform for NativePlatform {
     }
 }
 
-struct NativeMenu {
+struct NativeMenu<'a> {
+    driver: &'a Rc<Driver>,
     owner: HWND,
     anchor: Option<super::super::geometry::Point>,
 }
@@ -389,7 +397,10 @@ fn create_menu(entries: &[MenuEntry]) -> Result<Menu, String> {
             std::mem::forget(child);
         } else {
             let flags = flags
-                | if entry.command().is_none() {
+                | if !matches!(
+                    &entry.action,
+                    MenuAction::Command(_) | MenuAction::OpenManager
+                ) {
                     MF_GRAYED
                 } else {
                     MF_ENABLED
@@ -401,8 +412,12 @@ fn create_menu(entries: &[MenuEntry]) -> Result<Menu, String> {
     Ok(menu)
 }
 
-impl MenuLoop for NativeMenu {
-    fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String> {
+impl MenuLoop for NativeMenu<'_> {
+    fn show(
+        &mut self,
+        entries: &[MenuEntry],
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String> {
         let owner = self.owner;
         let menu = create_menu(entries)?;
         // Failure to install aborts this menu; never silently use a different
@@ -421,7 +436,9 @@ impl MenuLoop for NativeMenu {
         }
         unsafe {
             let _ = ShowWindow(owner, SW_SHOWNOACTIVATE);
-            let _ = SetForegroundWindow(owner);
+            if !SetForegroundWindow(owner).as_bool() {
+                crate::logger::log("[RefBoard] SetForegroundWindow menu failed");
+            }
         }
         // No engine/host/registrations borrow spans this native modal loop.
         let selected = unsafe {
@@ -437,12 +454,21 @@ impl MenuLoop for NativeMenu {
         }
         .0 as u32;
         drop(filter);
-        unsafe {
-            if GetForegroundWindow() == owner && IsWindow(Some(previous)).as_bool() {
-                let _ = SetForegroundWindow(previous);
-            }
-            let _ = ShowWindow(owner, SW_HIDE);
-        }
-        Ok(selected)
+        let selection = resolve(selected);
+        finish_menu_selection(
+            &selection,
+            || unsafe {
+                if GetForegroundWindow() == owner && IsWindow(Some(previous)).as_bool() {
+                    if !SetForegroundWindow(previous).as_bool() {
+                        crate::logger::log("[RefBoard] restore menu foreground failed");
+                    }
+                }
+            },
+            || self.driver.request_open_manager(),
+            || unsafe {
+                let _ = ShowWindow(owner, SW_HIDE);
+            },
+        );
+        Ok(selection)
     }
 }

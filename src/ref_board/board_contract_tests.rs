@@ -62,6 +62,7 @@ struct Trace {
     menu: RefCell<Option<MenuCallback>>,
     menu_owners: RefCell<Vec<MenuOwner>>,
     menu_ends: Cell<usize>,
+    menu_finish: RefCell<Vec<&'static str>>,
     copies: RefCell<Vec<(ImageHash, ItemView, u64)>>,
     deferred_decodes: Cell<bool>,
     decode_requests: RefCell<Vec<(DisplayKey, u32)>>,
@@ -245,6 +246,15 @@ impl ScreenSource for Screens {
 
 struct MenuPlatform(Rc<Trace>);
 impl Platform for MenuPlatform {
+    fn activate_main(&self, _: &MainWindowTarget, driver: &Rc<Driver>) {
+        assert!(driver.engine.try_borrow_mut().is_ok());
+        assert!(driver.host.try_borrow_mut().is_ok());
+        assert!(
+            driver.service.open_manager_requested_for_test(),
+            "request must precede activation"
+        );
+        self.0.menu_finish.borrow_mut().push("activate");
+    }
     fn notices_enabled(&self) -> bool {
         self.0.record_notices.get()
     }
@@ -282,7 +292,12 @@ impl Platform for MenuPlatform {
             |read| read(driver),
         )
     }
-    fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String> {
+    fn show_menu(
+        &self,
+        entries: &[MenuEntry],
+        driver: &Rc<Driver>,
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String> {
         assert!(driver.engine.try_borrow_mut().is_ok());
         assert!(driver.host.try_borrow_mut().is_ok());
         let owner = match driver.engine.borrow().state.as_ref().unwrap().modal() {
@@ -291,9 +306,18 @@ impl Platform for MenuPlatform {
         };
         self.0.menu_owners.borrow_mut().push(owner);
         let callback = self.0.menu.borrow_mut().take();
-        Ok(callback
-            .map(|callback| callback(entries, driver))
-            .unwrap_or(0))
+        let selected = resolve(
+            callback
+                .map(|callback| callback(entries, driver))
+                .unwrap_or(0),
+        );
+        crate::ref_board::hotkey_runtime::finish_menu_selection(
+            &selected,
+            || self.0.menu_finish.borrow_mut().push("restore"),
+            || driver.request_open_manager(),
+            || self.0.menu_finish.borrow_mut().push("hide"),
+        );
+        Ok(selected)
     }
     fn end_menu(&self) {
         self.0.menu_ends.set(self.0.menu_ends.get() + 1);
@@ -552,6 +576,77 @@ fn take_notice_for_delivery(fixture: &Fixture) -> SourcedNotice {
     let mut notices = fixture.driver.service.drain_notices();
     assert_eq!(notices.len(), 1, "one publication per notification");
     notices.pop().unwrap()
+}
+
+#[test]
+fn manager_hotkey_menu_activates_before_hide_without_restoring_even_when_changes_stop() {
+    let fixture = Fixture::new();
+    fixture
+        .driver
+        .service
+        .register_main_window(MainWindowTarget {
+            hwnd: 1,
+            placement: crate::tray::new_placement_slot(),
+            context: egui::Context::default(),
+        });
+    fixture.driver.dispatch_event(Event::ChangesStopped);
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(|entries, _| {
+        entries
+            .iter()
+            .find(|entry| {
+                matches!(
+                    entry.action,
+                    crate::ref_board::hotkey_runtime::MenuAction::OpenManager
+                )
+            })
+            .unwrap()
+            .id
+    }));
+    fixture.command(Command::MenuKey);
+    assert_eq!(*fixture.trace.menu_finish.borrow(), ["activate", "hide"]);
+    assert!(fixture.driver.service.take_open_manager_request());
+    assert!(!fixture.driver.service.take_open_manager_request());
+    assert!(!fixture.driver.has_panicked());
+}
+
+#[test]
+fn board_item_and_cancelled_menus_restore_before_hide_without_manager_request() {
+    for (item_menu, selected) in [(false, 0), (false, 2), (true, 0), (true, 11)] {
+        let fixture = Fixture::new();
+        *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
+            if item_menu {
+                assert!(!entries.iter().any(|entry| matches!(
+                    entry.action,
+                    crate::ref_board::hotkey_runtime::MenuAction::OpenManager
+                )));
+            }
+            selected
+        }));
+        if item_menu {
+            fixture.command(Command::ItemMenu {
+                item: fixture.item,
+                point: Point { x: 120.0, y: 120.0 },
+            });
+        } else {
+            fixture.command(Command::MenuKey);
+        }
+        assert_eq!(*fixture.trace.menu_finish.borrow(), ["restore", "hide"]);
+        assert!(!fixture.driver.service.take_open_manager_request());
+        if selected != 0 {
+            assert_eq!(
+                fixture
+                    .driver
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .mode(),
+                OperationMode::ViewOnly
+            );
+        }
+        assert!(!fixture.driver.has_panicked());
+    }
 }
 
 #[cfg(windows)]

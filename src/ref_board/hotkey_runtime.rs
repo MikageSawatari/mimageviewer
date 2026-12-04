@@ -114,6 +114,7 @@ pub(super) struct MenuEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum MenuAction {
     Command(Command),
+    OpenManager,
     Disabled,
     Submenu(Vec<MenuEntry>),
     Separator,
@@ -219,6 +220,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
             action: MenuAction::Command(Command::ToggleMode),
         },
     ]);
+    entries.push(MenuEntry::separator());
     if snapshot.workspaces.is_empty() {
         entries.push(MenuEntry {
             id: 6,
@@ -241,37 +243,74 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
             });
         }
     }
+    entries.push(MenuEntry::separator());
+    entries.push(MenuEntry {
+        id: 6 + snapshot.workspaces.len().max(1) as u32,
+        label: "ボードの管理… (&B)".into(),
+        checked: false,
+        action: MenuAction::OpenManager,
+    });
     entries
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum MenuSelection {
+    Board(Command),
+    OpenManager,
+    None,
+}
+
+pub(super) fn menu_selection(entries: &[MenuEntry], id: u32) -> MenuSelection {
+    if id == 0 {
+        return MenuSelection::None;
+    }
+    for entry in entries {
+        match &entry.action {
+            MenuAction::Command(command) if entry.id == id => {
+                return MenuSelection::Board(command.clone());
+            }
+            MenuAction::OpenManager if entry.id == id => return MenuSelection::OpenManager,
+            MenuAction::Submenu(children) => {
+                let selected = menu_selection(children, id);
+                if selected != MenuSelection::None {
+                    return selected;
+                }
+            }
+            _ => {}
+        }
+    }
+    MenuSelection::None
+}
+
 pub(super) fn menu_command(entries: &[MenuEntry], id: u32) -> Option<Command> {
-    entries.iter().find_map(|entry| match &entry.action {
-        MenuAction::Command(command) if entry.id == id => Some(command.clone()),
-        MenuAction::Submenu(children) => menu_command(children, id),
+    match menu_selection(entries, id) {
+        MenuSelection::Board(command) => Some(command),
         _ => None,
-    })
+    }
+}
+
+/// Run after selection resolution, while the menu owner still has foreground rights.
+pub(super) fn finish_menu_selection(
+    selection: &MenuSelection,
+    restore: impl FnOnce(),
+    open_manager: impl FnOnce(),
+    hide: impl FnOnce(),
+) {
+    if matches!(selection, MenuSelection::OpenManager) {
+        open_manager();
+    } else {
+        restore();
+    }
+    hide();
 }
 
 pub(super) trait MenuLoop {
-    /// May reenter the board owner. The caller must hold no state borrow.
-    fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String>;
-}
-
-pub(super) fn run_hotkey_menu(
-    menu: &mut dyn MenuLoop,
-    entries: &[MenuEntry],
-    mut dispatch: impl FnMut(super::board_state::Event),
-) {
-    use super::board_state::{Event, MenuOwner};
-    match menu.show(entries) {
-        Ok(id) => {
-            if let Some(command) = menu_command(entries, id) {
-                dispatch(Event::Command(command));
-            }
-        }
-        Err(error) => crate::logger::log(format!("[RefBoard] menu: {error}")),
-    }
-    dispatch(Event::MenuClosed(MenuOwner::Hotkey));
+    /// Resolve after TrackPopupMenu, BEFORE restoring foreground or hiding.
+    fn show(
+        &mut self,
+        entries: &[MenuEntry],
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+    ) -> Result<MenuSelection, String>;
 }
 
 #[cfg(test)]
@@ -281,6 +320,59 @@ mod tests {
         model::{Workspace, WorkspaceId},
     };
     use super::*;
+
+    #[test]
+    fn manager_menu_separators_zero_boards_and_access_keys_are_unambiguous() {
+        for count in [0, 1, 9, 12] {
+            let snapshot = RefBoardSnapshot {
+                display: Some(RuntimeDisplayState::Shown {
+                    workspace: WorkspaceId(1),
+                    phase: ShownPhase::Ready,
+                }),
+                shown_item_count: 1,
+                offscreen_item_count: 1,
+                workspaces: (0..count)
+                    .map(|id| Workspace {
+                        id: WorkspaceId(id),
+                        name: format!("board & {id}"),
+                        sort_order: id,
+                        topmost: false,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let entries = menu_entries(&snapshot);
+            let mode = entries.iter().position(|entry| entry.id == 2).unwrap();
+            assert!(matches!(entries[mode + 1].action, MenuAction::Separator));
+            assert!(matches!(
+                entries[entries.len() - 2].action,
+                MenuAction::Separator
+            ));
+            let manager = entries.last().unwrap();
+            assert_eq!(manager.label, "ボードの管理… (&B)");
+            assert_eq!(
+                menu_selection(&entries, manager.id),
+                MenuSelection::OpenManager
+            );
+            assert_eq!(menu_command(&entries, manager.id), None);
+            let mut keys = std::collections::HashSet::new();
+            for entry in &entries {
+                let mut chars = entry.label.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    if ch == '&' {
+                        let key = chars.next().unwrap();
+                        if key != '&' {
+                            assert!(
+                                keys.insert(key.to_ascii_uppercase()),
+                                "duplicate access key {key}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(keys.contains(&'B'));
+        }
+    }
 
     #[test]
     fn menu_filter_routes_only_board_hotkeys_in_menu_context() {
@@ -536,7 +628,16 @@ mod tests {
                         ..RefBoardSnapshot::default()
                     };
                     let entries = menu_entries(&snapshot);
-                    assert_eq!(entries.len(), 2 + (count as usize).max(1));
+                    assert_eq!(entries.len(), 5 + (count as usize).max(1));
+                    assert!(matches!(entries[2].action, MenuAction::Separator));
+                    assert!(matches!(
+                        entries[entries.len() - 2].action,
+                        MenuAction::Separator
+                    ));
+                    assert_eq!(
+                        menu_selection(&entries, entries.last().unwrap().id),
+                        MenuSelection::OpenManager
+                    );
                     assert!(entries[0].label.ends_with("(&H)"));
                     assert_eq!(entries[0].label.contains("隠す"), shown);
                     assert!(entries[1].label.ends_with("(&M)"));
@@ -549,10 +650,10 @@ mod tests {
                     assert_eq!(menu_command(&entries, 0), None);
                     if count == 0 {
                         assert_eq!(menu_command(&entries, 5), None);
-                        assert_eq!(entries[2].label, "ボードがありません");
+                        assert_eq!(entries[3].label, "ボードがありません");
                     } else {
-                        assert!(entries[2].checked);
-                        for (index, entry) in entries[2..].iter().enumerate() {
+                        assert!(entries[3].checked);
+                        for (index, entry) in entries[3..3 + count as usize].iter().enumerate() {
                             assert!(entry.label.contains("&&"));
                             if index < 9 {
                                 assert!(entry.label.ends_with(&format!("(&{})", index + 1)));

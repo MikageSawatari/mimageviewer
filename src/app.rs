@@ -107961,6 +107961,7 @@ impl eframe::App for App {
         let first_update_trace = first_update
             .then(|| miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::FirstUpdate));
         self.edit_preview_repaint_ctx = Some(ctx.clone());
+        self.poll_ref_board_manager_request(ctx);
         self.reconcile_startup_visibility(ctx, frame);
         self.sync_startup_present_watch(ctx, false);
         self.poll_startup_owner(ctx);

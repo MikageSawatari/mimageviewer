@@ -327,6 +327,13 @@ impl App {
                         self.placement_slot = Some(crate::tray::new_placement_slot());
                     }
                     let slot = self.placement_slot.clone().unwrap();
+                    self.ref_board_service.register_main_window(
+                        crate::ref_board::service::MainWindowTarget {
+                            hwnd: hwnd_raw,
+                            placement: slot.clone(),
+                            context: ctx.clone(),
+                        },
+                    );
                     // 2 重起動時に既存インスタンスを復帰させるリスナーを起動。
                     // placement_slot もトレイ Open と同じ経路で SetWindowPlacement するため共有。
                     self.activation_listener = crate::single_instance::spawn_activation_listener(

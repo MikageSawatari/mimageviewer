@@ -244,6 +244,25 @@ struct Admission {
     board: Option<JoinHandle<()>>,
 }
 
+/// Registered atomically only after App has all three parts. The slot is the
+/// same owner used by tray/second-instance restoration, never a copied placement.
+#[derive(Clone)]
+pub(crate) struct MainWindowTarget {
+    pub hwnd: isize,
+    pub placement: crate::tray::PlacementSlot,
+    pub context: egui::Context,
+}
+impl MainWindowTarget {
+    pub(crate) fn activate(&self) {
+        crate::window_activation::activate_main_window(
+            self.hwnd,
+            &self.placement,
+            &self.context,
+            "[RefBoard] open manager",
+        );
+    }
+}
+
 pub(super) struct Shared {
     admission: Mutex<Admission>,
     sender: mpsc::Sender<Input>,
@@ -254,6 +273,8 @@ pub(super) struct Shared {
     notices: mpsc::Sender<SourcedNotice>,
     receiver: Mutex<mpsc::Receiver<SourcedNotice>>,
     repaint: Mutex<Option<egui::Context>>,
+    main_target: Mutex<Option<MainWindowTarget>>,
+    open_manager: AtomicBool,
     pub store: Option<StoreClient>,
     pub preparation: PreparationControl,
     prepare_worker: Mutex<Option<PrepareWorker>>,
@@ -299,6 +320,8 @@ impl RefBoardService {
             notices,
             receiver: Mutex::new(receiver),
             repaint: Mutex::new(None),
+            main_target: Mutex::new(None),
+            open_manager: AtomicBool::new(false),
             store,
             preparation: PreparationControl::default(),
             prepare_worker: Mutex::new(None),
@@ -453,6 +476,27 @@ impl RefBoardService {
     }
     pub fn set_repaint_context(&self, context: egui::Context) {
         *self.0.repaint.lock().unwrap() = Some(context);
+    }
+    pub(crate) fn register_main_window(&self, target: MainWindowTarget) {
+        *self.0.main_target.lock().unwrap() = Some(target);
+    }
+    pub(crate) fn request_open_manager_with(&self, activate: impl FnOnce(&MainWindowTarget)) {
+        let target = self.0.main_target.lock().unwrap().clone();
+        let Some(target) = target else {
+            crate::logger::log("[RefBoard] cannot open manager: main window not registered");
+            return;
+        };
+        // Native restoration can wake App. Publish first; hold no mutex across it.
+        self.0.open_manager.store(true, Ordering::Release);
+        activate(&target);
+        target.context.request_repaint_of(egui::ViewportId::ROOT);
+    }
+    pub(crate) fn take_open_manager_request(&self) -> bool {
+        self.0.open_manager.swap(false, Ordering::AcqRel)
+    }
+    #[cfg(test)]
+    pub(crate) fn open_manager_requested_for_test(&self) -> bool {
+        self.0.open_manager.load(Ordering::Acquire)
     }
     pub fn drain_notices(&self) -> Vec<SourcedNotice> {
         self.0.receiver.lock().unwrap().try_iter().collect()
@@ -670,6 +714,40 @@ mod tests {
     use super::super::store::{DB_NAME, Store};
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn manager_request_publishes_before_activation_consumes_once_and_wakes_root() {
+        let service = RefBoardService::inert();
+        let context = egui::Context::default();
+        let wakes = Arc::new(Mutex::new(Vec::new()));
+        let seen = wakes.clone();
+        context.set_repaint_observer(move |event| seen.lock().unwrap().push(event.viewport_id));
+        service.register_main_window(MainWindowTarget {
+            hwnd: 1,
+            placement: crate::tray::new_placement_slot(),
+            context: context.clone(),
+        });
+        let mut input = egui::RawInput::default();
+        input.viewport_id = egui::ViewportId::from_hash_of("manager-request-non-root");
+        input.viewports.entry(input.viewport_id).or_default();
+        let output = context.run_pass(input, |_| {
+            for _ in 0..2 {
+                wakes.lock().unwrap().clear();
+                for _ in 0..2 {
+                    service.request_open_manager_with(|_| {
+                        assert!(service.0.open_manager.load(Ordering::Acquire));
+                        assert!(service.0.main_target.try_lock().is_ok());
+                    });
+                }
+                assert!(service.take_open_manager_request());
+                assert!(!service.take_open_manager_request());
+                let wakes = wakes.lock().unwrap();
+                assert!(!wakes.is_empty());
+                assert!(wakes.iter().all(|id| *id == egui::ViewportId::ROOT));
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn notice_transport_publishes_once_per_surface_and_visibility_is_shared() {

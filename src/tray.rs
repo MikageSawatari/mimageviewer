@@ -358,7 +358,7 @@ impl TrayController {
     /// 返り値の `Sender<TrayEvent>` は test 側で `_event_tx` として束縛しておくこと
     /// (drop すると `event_rx` 側が disconnected になるが、テスト本体はチャネル受信を
     /// しないので影響は無い。leak 回避目的で明示的に持つ)。
-    fn new_for_test() -> (Self, Receiver<TrayCommand>, Sender<TrayEvent>) {
+    pub(crate) fn new_for_test() -> (Self, Receiver<TrayCommand>, Sender<TrayEvent>) {
         let (event_tx, event_rx) = bounded::<TrayEvent>(16);
         let (cmd_tx, cmd_rx) = bounded::<TrayCommand>(16);
         let ctrl = Self {
