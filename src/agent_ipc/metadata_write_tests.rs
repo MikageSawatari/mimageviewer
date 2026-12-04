@@ -68,6 +68,130 @@ fn cp932_zip(placeholder: &str, actual: &str, content: &[u8]) -> (Vec<u8>, Strin
 }
 
 #[test]
+fn metadata_write_invalid_tag_whitespace_names_normalize_and_suggest() {
+    let error = validate_tags(vec!["  #artist:Ａlpha\t \nBand  ".into()]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::BadRequest);
+    assert!(error.message.contains("1 番目「artist:Alpha   Band」"));
+    assert!(
+        error
+            .message
+            .contains("空白は使えません。空白は `_` などに置き換えてください")
+    );
+    assert!(error.message.contains("例: 「artist:Alpha_Band」"));
+    assert!(!error.message.chars().any(char::is_control));
+}
+
+#[test]
+fn metadata_write_invalid_tags_report_all_positions_in_ten_tag_batch() {
+    let tags = vec![
+        "valid-first".into(),
+        "artist:Alpha Band".into(),
+        "##".into(),
+        "猫".repeat(65),
+        "valid-middle".into(),
+        "tab\tname".into(),
+        "line\nname".into(),
+        "two　words".into(),
+        " ".into(),
+        "valid-last".into(),
+    ];
+    let error = validate_tags(tags).unwrap_err();
+    for index in [2, 3, 4, 6, 7, 8, 9] {
+        assert!(
+            error.message.contains(&format!("{index} 番目「")),
+            "{index}"
+        );
+    }
+    assert_eq!(error.message.matches(" 番目「").count(), 7);
+    for valid in ["valid-first", "valid-middle", "valid-last"] {
+        assert!(!error.message.contains(valid));
+    }
+}
+
+#[test]
+fn metadata_write_invalid_tag_empty_and_unicode_length_are_bounded() {
+    for empty in ["", " \t\n", "##", "＃"] {
+        let error = validate_tags(vec![empty.into()]).unwrap_err();
+        assert!(error.message.contains("空のタグ名は指定できません"));
+    }
+    let error = validate_tags(vec!["猫".repeat(65)]).unwrap_err();
+    assert_eq!(
+        error.message,
+        format!(
+            "1 番目「{}…」: タグ名は 64 文字以内にしてください",
+            "猫".repeat(64)
+        )
+    );
+    assert!(validate_tags(vec!["猫".repeat(64)]).is_ok());
+
+    let error = validate_tags(vec![format!("{} bad", "猫".repeat(65)); 10]).unwrap_err();
+    assert_eq!(error.message.matches(" 番目「").count(), 10);
+    assert!(
+        !error.message.contains("例:"),
+        "invalid replacement must not be suggested"
+    );
+    assert!(error.message.chars().count() <= 2_000);
+    assert!(error.message.chars().count() < mimageviewer_agent_ipc::MAX_MCP_RESPONSE_CHARS);
+    assert!(serde_json::to_vec(&error).unwrap().len() < mimageviewer_agent_ipc::MAX_FRAME_BYTES);
+
+    // A long whitespace run can shrink into a valid example, still bounded.
+    let error = validate_tags(vec![format!("a{}b", " ".repeat(10_000)); 10]).unwrap_err();
+    assert_eq!(error.message.matches("例: 「a_b」").count(), 10);
+    assert!(error.message.chars().count() <= 2_000);
+}
+
+#[test]
+fn metadata_write_invalid_tags_add_remove_reject_before_target_preparation() {
+    let fixture = Fixture::new();
+    let ctx = context(&fixture);
+    let items = vec![ItemRef {
+        path: "relative/invalid".into(),
+        subresource: None,
+    }];
+    let tags = vec!["valid".into(), "artist:Alpha Band".into(), "##".into()];
+    TARGET_PREPARATION_CALLS.with(|calls| calls.set(0));
+    let mut messages = Vec::new();
+    for command in [
+        Command::AddTags {
+            items: items.clone(),
+            tags: tags.clone(),
+        },
+        Command::RemoveTags { items, tags },
+    ] {
+        let error = prepare(command, &ctx, "client".into()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        messages.push(error.message);
+        TARGET_PREPARATION_CALLS.with(|calls| assert_eq!(calls.get(), 0));
+    }
+    assert_eq!(messages[0], messages[1]);
+    assert!(messages[0].contains("2 番目「artist:Alpha Band」"));
+    assert!(messages[0].contains("3 番目「」"));
+    // prepare returns no mutation for UI admission; no target, path, settings
+    // read or metadata write can be reached after this validation failure.
+
+    // Positive control: an accepted tag list reaches target/path inspection.
+    let PreparedWrite::Tags(prepared) = prepare(
+        Command::AddTags {
+            items: vec![ItemRef {
+                path: "relative/invalid".into(),
+                subresource: None,
+            }],
+            tags: vec!["valid".into()],
+        },
+        &ctx,
+        "client".into(),
+    )
+    .unwrap() else {
+        panic!("tags expected")
+    };
+    assert!(matches!(
+        prepared.items[0].target,
+        Err(MetadataSkipReason::InvalidPath)
+    ));
+    TARGET_PREPARATION_CALLS.with(|calls| assert_eq!(calls.get(), 1));
+}
+
+#[test]
 fn metadata_write_prevalidates_tag_names_and_all_call_bounds() {
     let fixture = Fixture::new();
     let ctx = context(&fixture);

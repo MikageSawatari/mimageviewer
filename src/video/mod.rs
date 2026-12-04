@@ -16685,6 +16685,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert!(player.clock.seek_was_interrupted(aborted_serial));
+        // Demux must execute the failed seek, but only this test may consume
+        // the next request. Cancellation would also change the worker lifecycle.
+        player.clock.own_seek_requests_for_test();
+        assert!((player.configuration_seek_base_secs() - 4.0).abs() < 1e-9);
         assert_eq!(player.select_audio_track(1).outcome, Outcome::Requested);
         assert!((player.clock.take_seek_request().unwrap().target_secs - 4.0).abs() < 1e-9);
     }

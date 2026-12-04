@@ -3498,7 +3498,11 @@ fn run_decoder(
         }
 
         // シーク要求を確認
-        if let Some(req) = clock.take_seek_request() {
+        #[cfg(test)]
+        let seek_request = clock.take_demux_seek_request_for_test();
+        #[cfg(not(test))]
+        let seek_request = clock.take_seek_request();
+        if let Some(req) = seek_request {
             let super::clock::SeekRequest {
                 target_secs,
                 serial,

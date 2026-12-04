@@ -55,6 +55,68 @@ fn bad_request(message: &str) -> AgentError {
     super::error(ErrorCode::BadRequest, message)
 }
 
+fn invalid_tag_message(index: usize, tag: &str) -> String {
+    // Match is_valid_tag_display_name's normalization, including a leading '#'
+    // produced by NFKC. Keep diagnostics bounded independently of input length.
+    let checked = crate::tags_db::normalize_tag_display_name(tag);
+    let visible = |name: &str| {
+        let mut chars = name.chars();
+        let mut display: String = chars
+            .by_ref()
+            .take(64)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if chars.next().is_some() {
+            display.push('…');
+        }
+        display
+    };
+    let mut reasons = Vec::new();
+    if checked.is_empty() {
+        reasons.push("空のタグ名は指定できません".to_owned());
+    }
+    if checked.chars().count() > 64 {
+        reasons.push("タグ名は 64 文字以内にしてください".to_owned());
+    }
+    if crate::tags_db::tag_display_name_has_whitespace(&checked) {
+        let mut reason = "空白は使えません。空白は `_` などに置き換えてください".to_owned();
+        let example = checked.split_whitespace().collect::<Vec<_>>().join("_");
+        if crate::tags_db::is_valid_tag_display_name(&example) {
+            reason.push_str(&format!(" (例: 「{}」)", visible(&example)));
+        }
+        reasons.push(reason);
+    }
+    format!("{index} 番目「{}」: {}", visible(tag), reasons.join("。"))
+}
+
+fn validate_tags(tags: Vec<String>) -> Result<Vec<String>, AgentError> {
+    if tags.is_empty() || tags.len() > 10 {
+        return Err(bad_request("タグは 1～10 個で指定してください"));
+    }
+    let tags: Vec<_> = tags
+        .into_iter()
+        .map(|tag| crate::tags_db::normalize_tag_display_name(&tag))
+        .collect();
+    let invalid: Vec<_> = tags
+        .iter()
+        .enumerate()
+        .filter(|(_, tag)| !crate::tags_db::is_valid_tag_display_name(tag))
+        .map(|(index, tag)| invalid_tag_message(index + 1, tag))
+        .collect();
+    if invalid.is_empty() {
+        Ok(tags)
+    } else {
+        Err(bad_request(&invalid.join("; ")))
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    // Every settings read and target/path inspection below is dominated by
+    // this boundary. Rejected tag lists must never reach it.
+    static TARGET_PREPARATION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn prepare(
     command: Command,
     ctx: &super::ReadContext,
@@ -72,26 +134,10 @@ pub(crate) fn prepare(
         return Err(bad_request("項目は 1～500 件で指定してください"));
     }
     // Validate the complete tag list before any path is inspected or queued.
-    let tags = tags
-        .map(|tags| {
-            if tags.is_empty() || tags.len() > 10 {
-                return Err(bad_request("タグは 1～10 個で指定してください"));
-            }
-            tags.into_iter()
-                .map(|tag| {
-                    let tag = crate::tags_db::normalize_tag_display_name(&tag);
-                    if crate::tags_db::is_valid_tag_display_name(&tag) {
-                        Ok(tag)
-                    } else {
-                        Err(bad_request(
-                            "タグ名は空白を含まない 1～64 文字で指定してください",
-                        ))
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
+    let tags = tags.map(validate_tags).transpose()?;
     checkpoint(ctx)?;
+    #[cfg(test)]
+    TARGET_PREPARATION_CALLS.with(|calls| calls.set(calls.get() + 1));
     // Use the already-open settings owner, rather than the startup recovery
     // loader. Its OS default Pictures lookup belongs on this worker as well.
     let settings = crate::settings_db::with_db_result(|db| db.load_into_settings())
