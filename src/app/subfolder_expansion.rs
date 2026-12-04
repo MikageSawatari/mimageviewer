@@ -559,7 +559,6 @@ pub(crate) fn spawn_subfolder_expansion_worker(
     options: SubfolderExpansionOptions,
     max_depth: u32,
     io_sem: Arc<crate::io_semaphore::GlobalIoSemaphore>,
-    activity_gate: Arc<crate::activity_gate::ActivityGate>,
 ) -> Result<SubfolderExpansionPending, String> {
     let roots = normalize_expansion_roots(&root, roots);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -577,7 +576,6 @@ pub(crate) fn spawn_subfolder_expansion_worker(
                 max_depth,
                 Arc::clone(&cancel_w),
                 &io_sem,
-                &activity_gate,
                 &tx,
             ) {
                 Some(_result) if cancel_w.load(Ordering::Relaxed) => {
@@ -606,7 +604,6 @@ fn scan_subfolder_expansion(
     max_depth: u32,
     cancel: Arc<AtomicBool>,
     io_sem: &crate::io_semaphore::GlobalIoSemaphore,
-    activity_gate: &crate::activity_gate::ActivityGate,
     tx: &mpsc::Sender<SubfolderExpansionEvent>,
 ) -> Option<SubfolderExpansionResult> {
     let roots = normalize_expansion_roots(&root, roots);
@@ -625,12 +622,12 @@ fn scan_subfolder_expansion(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
         .unwrap_or(0);
+    // This foreground scan must not wait for background-indexer idle.
     let walk_diag = super::recursive_snapshot_scan::walk_snapshot_roots(
         &roots,
         max_depth,
         &cancel,
         Some(io_sem),
-        Some(activity_gate),
         |_, dir, entries, cancel| {
             let mut subdirs = Vec::new();
             scan_one_directory(
@@ -1947,14 +1944,7 @@ impl App {
             self.settings.subfolder_expansion_max_depth,
         )
         .max_depth();
-        match spawn_subfolder_expansion_worker(
-            root.clone(),
-            roots,
-            options,
-            max_depth,
-            io_sem,
-            Arc::clone(&self.activity_gate),
-        ) {
+        match spawn_subfolder_expansion_worker(root.clone(), roots, options, max_depth, io_sem) {
             Ok(mut pending) => {
                 pending.navigation = navigation;
                 self.subfolder_expansion_pending = Some(Box::new(pending));
@@ -3178,6 +3168,71 @@ fn remove_paths_from_snapshot(
 mod tests {
     use super::*;
 
+    fn assert_subfolder_expansion_finishes_with_activity_gate(paused: bool) {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("activity-gate-subfolder");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let image = root.join("one.png");
+        let nested_image = child.join("two.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(&nested_image, b"image").unwrap();
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.subfolder_expansion_max_depth = 1;
+        app.current_folder = Some(root.clone());
+        let quiet_threshold_ms = if paused { 0 } else { 60_000 };
+        app.activity_gate = Arc::new(crate::activity_gate::ActivityGate::new(quiet_threshold_ms));
+        if paused {
+            app.activity_gate.set_paused(true);
+        } else {
+            app.activity_gate.bump();
+        }
+        assert!(!app.activity_gate.is_idle());
+
+        app.start_subfolder_expansion_scan_roots(root.clone(), vec![root.clone()]);
+        let pending = app
+            .subfolder_expansion_pending
+            .as_ref()
+            .expect("normal App entry must start the scan");
+        // Receive the real worker's terminal event without sleeps or frame polling.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match pending
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("foreground subfolder scan must finish while the activity gate is blocked")
+            {
+                SubfolderExpansionEvent::Progress(_) => {}
+                SubfolderExpansionEvent::Done(result) => {
+                    assert_eq!(result.root, root);
+                    assert_eq!(result.diag.dirs_scanned, 2);
+                    assert_eq!(result.entries.len(), 2);
+                    assert!(result.entries.iter().any(|entry| entry.path == image));
+                    assert!(
+                        result
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path == nested_image)
+                    );
+                    break;
+                }
+                SubfolderExpansionEvent::Cancelled => panic!("subfolder scan was cancelled"),
+            }
+        }
+        assert!(!app.activity_gate.is_idle());
+        assert_eq!(app.activity_gate.is_paused(), paused);
+    }
+
+    #[test]
+    fn subfolder_expansion_finishes_while_activity_gate_is_busy() {
+        assert_subfolder_expansion_finishes_with_activity_gate(false);
+    }
+
+    #[test]
+    fn subfolder_expansion_finishes_while_activity_gate_is_paused() {
+        assert_subfolder_expansion_finishes_with_activity_gate(true);
+    }
+
     #[test]
     fn folder_order_expansion_exit_keeps_installed_owner_until_read_adoption() {
         use crate::folder_order::{FolderOrderSave, physical_item_key};
@@ -3780,7 +3835,6 @@ mod tests {
             max_depth,
             Arc::new(AtomicBool::new(false)),
             &crate::io_semaphore::GlobalIoSemaphore::new(1),
-            &crate::activity_gate::ActivityGate::new(0),
             &tx,
         )
         .expect("scan should finish")
@@ -4215,7 +4269,6 @@ mod tests {
         std::fs::write(c.join("c.jpg"), b"c").unwrap();
         let (tx, _rx) = mpsc::channel();
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
 
         let result = scan_subfolder_expansion(
             root.clone(),
@@ -4237,7 +4290,6 @@ mod tests {
             SubfolderExpansionDepthChoice::Unlimited.max_depth(),
             Arc::new(AtomicBool::new(false)),
             &io_sem,
-            &activity_gate,
             &tx,
         )
         .expect("scan should finish");

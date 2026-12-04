@@ -122,13 +122,12 @@ fn count_targets(
         }
     }
     let last_progress = std::cell::Cell::new(Instant::now());
+    // This modal foreground request must not wait for background-indexer idle.
     let diag = super::recursive_snapshot_scan::walk_snapshot_roots(
         &roots,
         crate::settings::SUBFOLDER_EXPANSION_MAX_DEPTH_DEFAULT,
         cancel,
         io_sem,
-        // This modal foreground request must not wait for background-indexer idle.
-        None,
         |_, dir, entries, cancel| {
             let classified = classify_snapshot_directory(dir, entries, &options, 0, cancel);
             if crate::books::is_direct_book_folder(books_root, dir)
