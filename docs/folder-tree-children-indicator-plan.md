@@ -160,7 +160,11 @@
   ドライブを選び直したとき、一覧が外部の変更を受理したとき (`observe_accepted_folder(親)`)、
   現在地の名前の再クリック (`recheck_displayed`)、並び・隠し項目の変更。
 - 矢印の消えた行そのものの再確認:
-  - その行を開く (クリック → 一覧が受理 → `observe_accepted_folder(その行)` → `request_recheck`)。
+  - **その行へ移動する (現在地になる)。** `sync_to_active` で現在地が変わったとき (`changed`)、現在地の node に `request_recheck` を掛ける
+    (node があるときだけ。node を新しく作らない)。通常の移動では `observe_accepted_folder` は呼ばれない (呼ぶのは一覧の外部変更の
+    再走査の受理と §1.464 の転送完了だけ) ので、移動そのものを入口にする。費用は移動 1 回につき確認 1 件 (見えていれば)。
+  - **現在地の名前の再クリック** (`recheck_displayed`、§1.828) は、表示中の `demand` に加えて現在地の node も確かめ直す。
+  - 一覧が外部の変更を受理したとき (`observe_accepted_folder(その行)`)。
   - ダブルクリックまたは → キーで展開する (従来どおり `demand` に入って列挙する。子があれば ▼ の下に出る)。
   - 親を閉じて開き直す、↻。
 - `demand` から外れた node は従来どおり `Unverified` にする (§1.686 §5.1 の 4)。閉じた直後に見えていれば一度確認が走る
@@ -188,7 +192,7 @@
 | 親を閉じる | 子の行が `visible_rows` から消えるので、資格照合で `probe` から外れて取消 (次の描画を待たない) |
 | 閉じた行を開く (→ / ダブルクリック) | `demand` に入って列挙。確認中だった走査は `reconcile_demand` の `Queued` で置き換わり、`reconcile_probes` はそれを消さない |
 | 開いた行を閉じる | `demand` を離れ `Unverified` (従来)。見えていれば一度確認 |
-| 現在地の変更・自動展開・自動のドライブ変更 | 既存の `reveal_active` / `reconcile_demand` のまま。末尾の `reconcile_probes` が現在のツリーと照合する |
+| 現在地の変更・自動展開・自動のドライブ変更 | 既存の `reveal_active` / `reconcile_demand` のまま。現在地が変わったら現在地の node に `request_recheck` (§3.5)。末尾の `reconcile_probes` が現在のツリーと照合する |
 | 一覧の受理通知 (`observe_accepted_folder`) | 従来の `request_recheck` のまま。親の再列挙の採用で子も確かめ直す |
 | 並び・隠し項目の変更 | `cancel_pending` → 全 `Unverified`。cache の `options` が古いので ▶ に戻り、見えている行から確かめ直す |
 | 枝の消失 (prune) | 消えた node は `nodes` からも `probe` からも外れる (資格照合)。走査は既存の退役で取消 |
@@ -249,7 +253,8 @@ channel で決め、sleep に頼らない。
 7. **スクロールの出入り**: `Settled` の行が画面外へ出て戻っても再走査しない (backend の呼び出し回数)。
 8. **親の採用で子を確かめ直す**: 子が `Settled` / `Queued` / `Running` のそれぞれで親の列挙を採用し、`Running` の旧完了は採用されず
    一度だけ確かめ直す。親と子の完了が同じ poll で届く場合と、親が先・子が先の両方の順序で、外部で増えた孫が反映される。
-9. **外部追加で再び開ける**: 葉の行 (空白) について、外で子フォルダを作った後、(a) その行の `observe_accepted_folder`、
+9. **外部追加で再び開ける**: 葉の行 (空白) について、外で子フォルダを作った後、(a) その行へ移動する (現在地の変更)、
+   (a') 現在地の名前の再クリック (`recheck_displayed`)、(a'') その行の `observe_accepted_folder`、
    (b) 親を閉じて開き直す、(c) → キー、(d) ダブルクリック、のそれぞれで子が見つかり ▶ / ▼ になる。
    既存 `actual_folder_pane_empty_branch_can_collapse_and_mouse_reexpand_after_external_add` はこの新しい不変条件に書き換える。
 10. **失敗は「無い」にならない**: cache の無い行の失敗・上限超過・取消は ▶ のまま。同じ表示機会で再投入しない。
@@ -331,3 +336,11 @@ r3 の指摘は閉じたと確認された。
 ### 設計レビュー r5 (同じセッション、`a1893df0b`) — ACCEPT
 
 r4 の 2 件は閉じ、新たな指摘なし。回帰テストと採用時間の実測は実装時の検証事項とされた。設計担当は r5 を実装の正本とする。
+
+### 実装前の前提照合での追補 (2026-12-04、設計担当)
+
+r5 の §3.5 は「その行を開く → 一覧が受理 → `observe_accepted_folder`」を再確認の入口に挙げていたが、コードを確かめると
+`observe_accepted_folder` は `poll_external_rescan` の受理 (`app.rs`) と §1.464 の転送完了 (`ui_dialogs/file_organize.rs`) だけから
+呼ばれ、通常の移動では呼ばれない。§3.5 に「現在地が変わったら現在地の node を `request_recheck`」と「名前の再クリックで現在地も
+確かめ直す」を足し、§4・§7-9 を合わせた。実装のレビューでこの追補も確認対象にする。
+

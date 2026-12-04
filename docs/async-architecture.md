@@ -1169,6 +1169,7 @@ nodeは成功cacheと排他的な走査状態を持ち、private Receiverの寿�
 | ワーカー | 所有・通信 | 責務 |
 | --- | --- | --- |
 | `folder-pane-scan` | pane nodeごとのprivate mpsc/cancel、1 pump開始4件・採用4件まで | 実directory直下列挙・分類・hidden投影・6sort・membershipをworkerで確定。Queued残存中もUIは各passで短いrepaintを要求。需要離脱/options/reload/表示中断/Dropで取消し、UIはjoinしない。失敗は旧cache+row警告+logで終端し、同表示機会のretryをしない |
+| `folder-pane-scan` (子の有無の確認、§1.941) | 同じnode所有・private mpsc/cancel。描画範囲の閉じた行だけ、demandの走査が無いときに表示順で開始し、生存thread数で同時2本まで | 表示される子を1つ見つけたら打ち切り「子あり」、無ければ空の完全な列挙、entry上限超過は不明。採用はnode 1つの書き換え (空の完全な列挙だけ従来のprune・cursor修復)。描画範囲・現在のツリーから外れたら取消。鮮度は親の列挙の採用で確かめ直す。詳細は[子の有無の設計](folder-tree-children-indicator-plan.md) |
 
 ### 一覧の遅延catalogと検索pool（§1.668、§1.741）
 
