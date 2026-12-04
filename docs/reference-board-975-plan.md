@@ -2204,6 +2204,9 @@ Sol レビュー 6 回目: ACCEPT WITH CHANGES (P3 2 件)、本対応。複数�
 実入力・待機なしで最新期限の残り ms / 100ms の再設定と非消去、解放後の消去・記録クリア・既存 hide によるタイマー停止、失敗時のログ→消去を検査する。
 消去系のテストはゼロ面積の実 HWND と登録したタイマーを使い、hide 後の KillTimer が失敗することから停止済みを確認する (経過時間は測らない)。
 
+Sol の確認 (83f4af201): **ACCEPT**、P1〜P3 の新規指摘なし。WndProc と 4 テストが同じ `handle_hide_timer` を通り、期限前は押下状態を読まない・SetTimer 失敗時はログ→消去の順が切り出し前と同じことを確認。
+設計担当の検証 (83f4af201): 関連テスト (ref_board::・ui_dialogs::ref_board・context_menu・clipboard・keymap・tray・feedback) 908 件成功、build-dev 成功 (いずれも run-heavy)。実機の確認はサブ PC のキット p6 で行う。
+
 #### 第 2〜3 回への対応 (廃止した通知 hook 方式の記録)
 
 以下は当時の設計・実装の履歴であり、通知入力については第 5 回で上記の案 B' へ置き換えた。Z 変更の WM_WINDOWPOSCHANGED 経路は現行でも維持する。
