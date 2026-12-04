@@ -15,6 +15,9 @@ const WAIT: Duration = Duration::from_secs(30);
 #[path = "archive_root_list_fallback_tests.rs"]
 mod root_list_fallback;
 
+#[path = "mixed_archive_list_open_tests.rs"]
+mod mixed_archive_list_open;
+
 fn png() -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(8, 12)

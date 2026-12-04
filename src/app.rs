@@ -778,11 +778,11 @@ mod ai_terminal_service;
 mod archive_inner_book;
 pub(crate) mod archive_root_list_fallback;
 mod close_return;
-pub(crate) use archive_inner_book::ZipDirActivationOutcome;
 pub(crate) use archive_inner_book::{
     ArchiveBookEntry, ArchiveBookOpenOutcome, ArchiveBookTarget, DetachedZipTarget,
     ZipListReturnRequest,
 };
+pub(crate) use archive_inner_book::{ZipDirActivationOutcome, ZipDirOpenRequest};
 pub(crate) mod ask_ai;
 #[cfg(all(test, windows))]
 mod context_state_tests;
@@ -2927,7 +2927,8 @@ impl App {
             if !self.guard_reading_history_open(idx) {
                 return result(Break(None), Rejected);
             }
-            let (zipdir_outcome, admission) = self.activate_main_zipdir_with_admission(idx, ctx);
+            let (zipdir_outcome, admission) =
+                self.activate_main_zipdir_with_admission(idx, ctx, ZipDirOpenRequest::Activation);
             if zipdir_outcome != ZipDirActivationOutcome::NotApplicable {
                 return result(Break(None), admission);
             }
@@ -32641,19 +32642,18 @@ impl App {
                 };
             }
         }
-        if auto_fullscreen
-            && classified_kind != Some(OpenPathKind::Directory)
-            && (classified_kind.is_some() || crate::folder_tree::navigation_path_is_file(&path))
-            && crate::folder_tree::is_virtual_folder(&path)
-        {
-            self.pending_auto_fs_open = true;
-        } else if auto_fullscreen
-            && (classified_kind == Some(OpenPathKind::Directory)
-                || (classified_kind.is_none() && crate::folder_tree::navigation_path_is_dir(&path)))
-            && self.settings.auto_fullscreen_image_folders_enabled()
-        {
-            self.pending_auto_fs_open = true;
-        }
+        // This accepted request owns the one-shot passed to the format dispatcher.
+        // Replace an older reservation even for an explicit list open: otherwise ZIP
+        // preflight or PDF enumeration turns that stale reservation into a new page open.
+        self.pending_auto_fs_open = auto_fullscreen
+            && ((classified_kind != Some(OpenPathKind::Directory)
+                && (classified_kind.is_some()
+                    || crate::folder_tree::navigation_path_is_file(&path))
+                && crate::folder_tree::is_virtual_folder(&path))
+                || ((classified_kind == Some(OpenPathKind::Directory)
+                    || (classified_kind.is_none()
+                        && crate::folder_tree::navigation_path_is_dir(&path)))
+                    && self.settings.auto_fullscreen_image_folders_enabled()));
         self.load_folder_with_scan_claimed_at_scan_route(
             path,
             pre_scan,
@@ -65456,13 +65456,15 @@ impl App {
         self.open_grid_container_with_mode(ctx, idx, mode, source)
     }
 
-    /// 明示的な「ページを開く / 一覧を開く」は、メイン一覧をそのページ一覧へ
-    /// 遷移させるフル機能ウィンドウ用コマンド。複数ウィンドウモードでは本を
-    /// independent viewer に直開きする契約なので、入口で副作用なしに無効化する。
-    pub(crate) fn explicit_grid_container_open_disabled_reason(&self) -> Option<&'static str> {
-        self.settings
-            .detached_viewer_open_images_in_window
-            .then_some("「ページを開く」「一覧を開く」はフル機能ウィンドウで利用できます")
+    /// 複数ウィンドウでも明示的な一覧移動は main で行う。ページの直接表示だけを
+    /// 共通入口で副作用なしに無効化する。
+    pub(crate) fn explicit_grid_container_open_disabled_reason(
+        &self,
+        mode: GridContainerOpenMode,
+    ) -> Option<&'static str> {
+        (self.settings.detached_viewer_open_images_in_window
+            && mode == GridContainerOpenMode::PageFullscreen)
+            .then_some("「ページを開く」はフル機能ウィンドウで利用できます")
     }
 
     pub(crate) fn open_grid_container_with_mode(
@@ -65472,7 +65474,7 @@ impl App {
         mode: GridContainerOpenMode,
         source: &'static str,
     ) -> Option<crate::ui_main::AddressBarNav> {
-        if let Some(reason) = self.explicit_grid_container_open_disabled_reason() {
+        if let Some(reason) = self.explicit_grid_container_open_disabled_reason(mode) {
             crate::logger::log(format!(
                 "[input-nav] source={source} ignored explicit container open mode={mode:?} in multi-window mode"
             ));
@@ -65483,6 +65485,24 @@ impl App {
             self.show_feedback_warning("ZIP/PDF/EPUB/対応アーカイブを選択してください".into());
             return None;
         };
+        if let GridItem::ZipDir {
+            zip_path,
+            dir_prefix,
+            ..
+        } = &item
+            && mode == GridContainerOpenMode::PageList
+        {
+            if self.items_are_rating_view {
+                self.open_rating_view_zipdir(zip_path.clone(), dir_prefix.clone());
+            } else {
+                let _ = self.activate_main_zipdir_with_admission(
+                    idx,
+                    ctx,
+                    ZipDirOpenRequest::ExplicitList,
+                );
+            }
+            return None;
+        }
         if !matches!(
             item,
             GridItem::ZipFile(_) | GridItem::PdfFile(_) | GridItem::ConvertibleArchive { .. }
@@ -65499,9 +65519,11 @@ impl App {
         match item {
             GridItem::ZipFile(p) | GridItem::PdfFile(p) => {
                 #[cfg(windows)]
-                if self.open_grid_container_in_detached_book_context_with_auto_fullscreen(
-                    ctx, idx, auto_fs,
-                ) {
+                if auto_fs
+                    && self.open_grid_container_in_detached_book_context_with_auto_fullscreen(
+                        ctx, idx, auto_fs,
+                    )
+                {
                     return None;
                 }
                 #[cfg(windows)]

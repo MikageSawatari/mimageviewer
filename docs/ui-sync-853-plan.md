@@ -1110,6 +1110,11 @@ main の context で同期走査に届く入口 (今回の対象):
    実装担当がコードで確かめ、採用時に App の値を読まない (§5.4 の追補で起動の既定先に同じ問題があった)。
    `FolderOpenScanPurpose::DirectNavigation` をこの continuation を持つ形 (`DirectNavigation(Box<DirectNavigationContinuation>)`)
    に変える。
+   追補（2026-12-04、[§1.938](mixed-archive-list-open-938-plan.md)）: dispatcher の本番呼び出し9か所と予約の
+   producer を照合し、flag を前置きして `auto_fullscreen=false` で dispatch する入口は無いことを確認した。
+   効果を持たない入口のための「古い App 予約を引き取る受け皿」は撤去し、受理した要求の引数で予約を置き換える。
+   古い予約を別要求へ移すと、明示的な一覧指定でもページ表示になるためである。`std::mem::take` 自体は
+   今回の要求の値を worker continuation へ移すために残す。再走査が同じ要求の値・token・開始時刻を保つ契約は変えない。
 3. **完了**: 既存の pane pending の poll → 通常 nav 裁定 (`post_render_main_navigation`、より優先の nav が同じフレームに
    あれば負ける) → `main_list_navigation_is_current` の照合 (規則 3) はそのまま。owner が `CollectionGridPhysical` なら
    `collection_grid_physical_load_owner_is_current` も照合し、古ければ捨てる (`GridFolderCandidate` と同じ)。

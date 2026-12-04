@@ -105,6 +105,422 @@ fn consume_close(app: &mut App) {
     assert!(app.take_pending_return_to_parent_nav().is_none());
 }
 
+fn explicit_zipdir_list(app: &mut App, ctx: &egui::Context, prefix: &str) {
+    app.selected = Some(child(app, prefix));
+    assert!(
+        app.open_selected_grid_container_with_mode(
+            ctx,
+            GridContainerOpenMode::PageList,
+            "section1938",
+        )
+        .is_none()
+    );
+    settle(app, ctx);
+}
+
+#[test]
+fn section1938_shortcut_help_keeps_list_but_hides_page_in_multiwindow() {
+    let mut app = setup_app_for_test();
+    app.keymap = crate::keymap::Keymap::from_ini_str(
+        "[Grid]\nGridOpenSelectedAsPage = F13\nGridOpenSelectedAsList = F14\n",
+    );
+    for multi_window in [false, true] {
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        let rows = app
+            .keymap
+            .command_display_rows_for_actions(
+                &[
+                    KeyAction::GridOpenSelectedAsPage,
+                    KeyAction::GridOpenSelectedAsList,
+                ],
+                false,
+            )
+            .into_iter()
+            .filter(|row| app.grid_container_shortcut_available(row.spec.action))
+            .collect::<Vec<_>>();
+        assert!(
+            rows.iter()
+                .any(|row| row.spec.action == KeyAction::GridOpenSelectedAsList)
+        );
+        assert_eq!(
+            rows.iter()
+                .any(|row| row.spec.action == KeyAction::GridOpenSelectedAsPage),
+            !multi_window
+        );
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn section1938_collection_archive_explicit_list_preserves_return_owner() {
+    use crate::collection_store::{
+        CollectionRegistration, CollectionResolvedKind, CollectionStoreRuntime,
+    };
+    for multi_window in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.indexer_init = IndexerInit::Unavailable;
+        app.active_quick_folder_slot = None;
+        let book = app.tmp.path().join("collection.zip");
+        write_pages(&book, &["cover.png", "A/001.png", "B/001.png"]);
+        let runtime =
+            CollectionStoreRuntime::start_at(app.tmp.path().join("collection.db")).unwrap();
+        let client = runtime.client();
+        app.install_collection_runtime(runtime);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !matches!(app.collection_store_client_for_read(), Ok(Some(_))) {
+            app.poll_collection_ui(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let created = client
+            .create_collection("Explicit list".into())
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        let snapshot = client
+            .add_batch(
+                created.collection_id(),
+                created.revision(),
+                vec![
+                    CollectionRegistration::from_trusted_path(&book, CollectionResolvedKind::Zip)
+                        .unwrap(),
+                ],
+            )
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .unwrap()
+            .snapshot;
+        let id = snapshot.collection_id();
+        app.open_collection_grid_from_navigation(id);
+        settle_collection_root(&mut app, &ctx, id);
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        app.selected = Some(0);
+        let nav = app
+            .open_selected_grid_container_with_mode(
+                &ctx,
+                GridContainerOpenMode::PageList,
+                "section1938",
+            )
+            .expect("collection grid navigation");
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        settle(&mut app, &ctx);
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        assert_eq!(app.items.len(), 3);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.active_detached_session.is_none());
+        let nav = app
+            .handle_grid_parent_folder_action()
+            .expect("Collection return");
+        assert!(matches!(&nav, AddressBarNav::Collection(_)));
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        settle_collection_root(&mut app, &ctx, id);
+        assert_eq!(app.selected, Some(0));
+        assert!(matches!(&app.items[0], GridItem::ZipFile(path) if path == &book));
+        app.shutdown_collection_runtime_for_exit();
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn section1938_smart_archive_explicit_list_preserves_return_owner() {
+    for multi_window in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.indexer_init = IndexerInit::Unavailable;
+        app.active_quick_folder_slot = None;
+        let shelf = app.tmp.path().join("smart");
+        std::fs::create_dir(&shelf).unwrap();
+        let book = shelf.join("mixed.zip");
+        write_pages(&book, &["cover.png", "A/001.png", "B/001.png"]);
+        let mut definition = crate::settings::SmartFolderDefinition::new("Explicit list");
+        definition.rules.push(crate::settings::SmartFolderRule::new(
+            shelf,
+            true,
+            Default::default(),
+        ));
+        let id = definition.id;
+        app.settings.smart_folders = vec![definition];
+        app.open_smart_folder(id, false);
+        settle_smart(&mut app, &ctx);
+        app.finish_page_identity_preparation_for_test();
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        app.selected = Some(0);
+        assert!(
+            app.open_selected_grid_container_with_mode(
+                &ctx,
+                GridContainerOpenMode::PageList,
+                "section1938"
+            )
+            .is_none()
+        );
+        app.settle_open_path_classification_for_test();
+        settle_smart(&mut app, &ctx);
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        assert_eq!(app.items.len(), 3);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.active_detached_session.is_none());
+        let nav = app
+            .handle_grid_parent_folder_action()
+            .expect("Smart root return");
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        settle_smart(&mut app, &ctx);
+        assert!(app.items_are_smart_folder_view);
+        assert_eq!(app.current_smart_folder_id, Some(id));
+        assert!(
+            matches!(&app.items[app.selected.unwrap()], GridItem::ZipFile(path) if path == &book)
+        );
+    }
+}
+
+#[test]
+fn section1938_zipdir_explicit_list_keeps_mixed_and_image_levels_in_main() {
+    for multi_window in [false, true] {
+        for mixed in [false, true] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let book = app.tmp.path().join("mixed.zip");
+            write_pages(
+                &book,
+                if mixed {
+                    &["A/cover.png", "A/B/001.png", "other/001.png"]
+                } else {
+                    &["A/001.png", "A/002.png", "other/001.png"]
+                },
+            );
+            open_list(&mut app, &ctx, &book);
+            app.settings.auto_fullscreen_zip_pdf = true;
+            app.settings.detached_viewer_open_images_in_window = multi_window;
+            explicit_zipdir_list(&mut app, &ctx, "A/");
+            assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["A"]);
+            assert_eq!(app.items.len(), 2);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(!app.pending_auto_fs_open);
+            assert!(
+                app.zip_nav
+                    .as_ref()
+                    .unwrap()
+                    .chosen_list_return_plan()
+                    .is_some()
+            );
+            #[cfg(windows)]
+            {
+                assert!(app.active_detached_session.is_none());
+                assert!(app.detached_window_manager.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn section1938_explicit_zipdir_child_book_close_returns_to_a_but_direct_page_to_parent() {
+    for child_book in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let book = app.tmp.path().join("return.zip");
+        write_pages(&book, &["A/cover.png", "A/B/001.png", "other/001.png"]);
+        open_list(&mut app, &ctx, &book);
+        app.settings.auto_fullscreen_zip_pdf = true;
+        explicit_zipdir_list(&mut app, &ctx, "A/");
+        if child_book {
+            activate(&mut app, &ctx, "A/B/", true);
+        } else {
+            let page = app
+                .items
+                .iter()
+                .position(|item| matches!(item, GridItem::ZipImage { .. }))
+                .unwrap();
+            app.selected = Some(page);
+            app.open_fullscreen(page, HistoryTrigger::UserChosen);
+        }
+        assert!(app.fullscreen_idx.is_some());
+        app.handle_fullscreen_close_request();
+        consume_close(&mut app);
+        settle(&mut app, &ctx);
+        if child_book {
+            assert_returned(&app, &["A"], "A/B/");
+        } else {
+            assert_returned(&app, &[], "A/");
+        }
+    }
+}
+
+#[test]
+fn section1938_zipdir_page_fullscreen_keeps_existing_warning() {
+    for multi_window in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let book = app.tmp.path().join("warning.zip");
+        write_pages(&book, &["A/001.png", "B/001.png"]);
+        open_list(&mut app, &ctx, &book);
+        app.settings.detached_viewer_open_images_in_window = multi_window;
+        app.selected = Some(child(&app, "A/"));
+        let before = app.items.clone();
+        assert!(
+            app.open_selected_grid_container_with_mode(
+                &ctx,
+                GridContainerOpenMode::PageFullscreen,
+                "section1938"
+            )
+            .is_none()
+        );
+        assert_eq!(app.items, before);
+        assert!(app.zip_nav.as_ref().unwrap().at_root());
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains(if multi_window {
+                    "フル機能ウィンドウで利用できます"
+                } else {
+                    "ZIP/PDF/EPUB/対応アーカイブを選択してください"
+                })
+        );
+    }
+}
+
+#[test]
+fn section1938_zipdir_explicit_list_refusal_matches_activation() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let book = app.tmp.path().join("owner.zip");
+    write_pages(&book, &["A/001.png", "B/001.png"]);
+    open_list(&mut app, &ctx, &book);
+    let index = child(&app, "A/");
+    if let GridItem::ZipDir { zip_path, .. } = &mut app.items[index] {
+        *zip_path = book.with_file_name("other.zip");
+    }
+    app.selected = Some(index);
+    let before = (
+        app.items.clone(),
+        app.items_generation,
+        app.current_folder.clone(),
+    );
+    assert_eq!(
+        app.activate_main_zipdir(index, &ctx),
+        ZipDirActivationOutcome::Refused
+    );
+    assert!(
+        app.open_selected_grid_container_with_mode(
+            &ctx,
+            GridContainerOpenMode::PageList,
+            "section1938"
+        )
+        .is_none()
+    );
+    assert_eq!(
+        (
+            app.items.clone(),
+            app.items_generation,
+            app.current_folder.clone()
+        ),
+        before
+    );
+    assert!(app.zip_nav.as_ref().unwrap().at_root());
+    assert!(
+        app.zip_nav
+            .as_ref()
+            .unwrap()
+            .chosen_list_return_plan()
+            .is_none()
+    );
+}
+
+#[test]
+fn section1938_snapshot_zipdir_explicit_list_matches_activation() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let shelf = app.tmp.path().join("shelf");
+    std::fs::create_dir(&shelf).unwrap();
+    let book = shelf.join("fixed.zip");
+    write_pages(&book, &["A/001.png", "A/002.png", "B/001.png"]);
+    app.indexer_init = IndexerInit::Unavailable;
+    app.load_folder_and_finish_for_test(shelf);
+    settle(&mut app, &ctx);
+    app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+    settle(&mut app, &ctx);
+    open_list(&mut app, &ctx, &book);
+    app.settings.auto_fullscreen_zip_pdf = true;
+    explicit_zipdir_list(&mut app, &ctx, "A/");
+    assert!(app.is_snapshot_active());
+    assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["A"]);
+    assert!(app.fullscreen_idx.is_none());
+    assert!(
+        app.zip_nav
+            .as_ref()
+            .unwrap()
+            .chosen_list_return_plan()
+            .is_none()
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn section1938_rating_zipdir_explicit_list_matches_activation_and_returns_to_rating() {
+    for explicit in [false, true] {
+        for multi_window in [false, true] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let book = app.tmp.path().join("rated.zip");
+            write_pages(&book, &["A/cover.png", "A/B/001.png", "other/001.png"]);
+            app.indexer_init = IndexerInit::Unavailable;
+            app.active_quick_folder_slot = None;
+            app.settings.detached_viewer_open_images_in_window = multi_window;
+            app.settings.auto_fullscreen_zip_pdf = true;
+            let mut meta =
+                crate::rating_db::RatingMeta::new(crate::rating_db::RatingItemKind::ZipDir)
+                    .with_source_path(&book);
+            meta.dir_prefix = Some("A/".into());
+            meta.zipdir_is_archive = Some(false);
+            meta.zipdir_representative = Some("A/cover.png".into());
+            app.rating_db
+                .as_ref()
+                .unwrap()
+                .set_user_rating(
+                    &crate::adjustment_db::normalize_path(&book.join("A")),
+                    3,
+                    Some(&meta),
+                )
+                .unwrap();
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.enter_rating_view(3);
+            settle_rating(&mut app, &ctx);
+            assert!(app.items_are_rating_view);
+            assert!(app.zip_nav.is_none());
+            app.selected = Some(child(&app, "A/"));
+            if explicit {
+                explicit_zipdir_list(&mut app, &ctx, "A/");
+            } else {
+                app.open_rating_view_zipdir(book.clone(), "A/".into());
+                settle(&mut app, &ctx);
+            }
+            assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["A"]);
+            assert_eq!(app.items.len(), 2);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.active_detached_session.is_none());
+            assert_eq!(app.rating_view_nav_stack, vec![book.clone()]);
+            // Rating parent navigation first leaves the internal ZIP level. Only the
+            // next parent input at the ZIP root consumes the RatingRoot return owner.
+            assert!(app.handle_grid_parent_folder_action().is_none());
+            settle_rating(&mut app, &ctx);
+            assert!(!app.items_are_rating_view);
+            assert!(app.zip_nav.as_ref().unwrap().at_root());
+            assert_eq!(app.rating_view_nav_stack, vec![book.clone()]);
+            assert_eq!(app.selected, Some(child(&app, "A/")));
+            assert!(app.handle_grid_parent_folder_action().is_none());
+            settle_rating(&mut app, &ctx);
+            assert!(app.items_are_rating_view);
+            assert!(app.rating_view_nav_stack.is_empty());
+            assert!(
+                matches!(&app.items[app.selected.unwrap()], GridItem::ZipDir { dir_prefix, .. } if dir_prefix == "A/")
+            );
+        }
+    }
+}
+
 #[test]
 fn section1853_close_focus_zip_list_return_keeps_same_frame_and_child_target() {
     for child_viewport in [false, true] {

@@ -5749,9 +5749,7 @@ impl KeyAction {
             GridOpenSelectedAsPage => {
                 "選択中の ZIP/PDF/対応アーカイブをページで開く（フル機能ウィンドウ）"
             }
-            GridOpenSelectedAsList => {
-                "選択中の ZIP/PDF/対応アーカイブを一覧で開く（フル機能ウィンドウ）"
-            }
+            GridOpenSelectedAsList => "選択中の ZIP/PDF/対応アーカイブを一覧で開く",
             GridOpenExternalPlayer => "選択中の動画を外部プレイヤーで開く",
             GridParentFolder => "親フォルダへ移動する",
             GridPhysicalParentFolder => "実際の親フォルダへ移動する",
