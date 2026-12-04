@@ -499,6 +499,11 @@ unsafe extern "system" fn item_proc(
             }
         }
         match message {
+            WM_MOUSEACTIVATE if item_input::mouse_press_skips_activation(lparam.0) => {
+                // Keep right/middle/X activation from changing native z without
+                // a reducer Raise. All other input retains DefWindowProc below.
+                LRESULT(MA_NOACTIVATE as isize)
+            }
             WM_DPICHANGED => {
                 if let Some(data) = data
                     && let Some(driver) = data.driver.upgrade()

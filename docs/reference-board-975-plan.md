@@ -166,6 +166,12 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 - board スレッドは App の状態 (ViewerContext、items、Settings) を読まない。必要な値はコマンドに入れて渡す。
 - 付箋は **owner なしの top-level 窓** (`WS_POPUP`)。メインの最小化・トレイ格納・全画面・detached に連動しない。
   タスクバーには出さない (`WS_EX_TOOLWINDOW`)。窓が多いボードでタスクバーが埋まるのを避ける。
+- 通常のボードの表示では、全 HWND を作ってから Z の高い順に配置する。最上段を HWND_TOP、以下はすでに置いた直上 HWND の直下とし、
+  それぞれ位置を決めてから SW_SHOWNOACTIVATE で見せる。常に手前の再適用は下から HWND_TOPMOST、解除は下から HWND_NOTOPMOST を維持する。
+  どちらも帯の先頭へ順に挿入するため、最後に置く高い Z の付箋が手前になる。表示時にはフォーカスを移さない。
+- **マウスの右・中・X ボタンの down / ダブルクリックだけ**、WM_MOUSEACTIVATE に MA_NOACTIVATE を返し、付箋を有効化せず Z 順も変えない。
+  左押し・左ダブルクリックは既定の有効化と reducer の Raise を通す。ペン・タッチ (WM_POINTERDOWN 等) とその他のメッセージも DefWindowProc の既定処理を維持する。
+  項目メニューの foreground / TrackPopupMenu は別のボードのメニュー用 HWND が所有する。
 
 #### 起動・起床・終了の契約
 
@@ -330,6 +336,9 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
      予期しない capture の喪失は、枠のドラッグだけを戻し、切り抜きの編集は続く (§5.2-6)。
   5. 切り抜きの編集中は、その窓でも他の窓でも移動・回転・削除・貼り付け・ドロップを受け付けない (§5.2-6)。
 - 同じ画像から別の範囲を切り抜いた付箋を複数作れる (「複製」してから切り抜く)。画像は重複保存しない。
+- 「切り抜きを戻す」は、**直前に見えていた範囲を画面上の同じ位置に残し、表示倍率も保つ**。
+  回転・反転後の crop 原点 × 現在倍率だけ全体窓の原点を戻し、work area へ収め直さない。
+  SetWindow の後の CollectPlacement(Crop) で、crop と位置を一緒に保存する。全体表示中なら何もしない。
 - 回転は 90 度単位 (左右)、反転は左右・上下。自由角度の回転は B1 では行わない (窓が矩形のまま、角の透明な余白を作らないため)。
 - 不透明度は窓ごとの値 (10〜100%、Ctrl+ホイールで 5% 刻み)。見るだけの間も同じ値で表示する。
 
@@ -338,7 +347,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 | | 動かせる状態 | 見るだけ |
 | --- | --- | --- |
 | マウス | 移動・拡大縮小・右クリックメニュー・切り抜き | **クリックは下の窓へ通り抜ける** (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) |
-| 前面化 | クリックした付箋が前面になり、キーを受ける | 前面にならない (`WS_EX_NOACTIVATE`)。ゲームなどのフォーカスを奪わない |
+| 前面化 | 左押しした付箋が前面になり、キーを受ける。右・中・X ボタンは有効化しない | 前面にならない (`WS_EX_NOACTIVATE`)。ゲームなどのフォーカスを奪わない |
 | ドロップ | 受け付ける | 受け付けない |
 | 戻す入口 | — | 付箋ボードのホットキーのメニュー (§9.3)、直接のホットキー (割り当てた場合)、メインのメニュー、トレイのメニュー (トレイ常駐時) |
 
@@ -1539,8 +1548,9 @@ P2b-3 の Ctrl+V / drop target / clipboard 読み取りは接続していない�
 view を載せると遅延した回転などを上書きするため停止・報告した。設計担当の追加指示を受け、次を reducer に追加した。
 
 - `Command::ResetCrop(item)`・`SetOpacity { item, opacity }`: 採用時の最新 ShownItem.view から対象の値だけを変え、
-  既存 SetView と同じ can_edit / ChangesStopped の境界で ApplyView / SaveView を出す。
-  ResetCrop の寸法変更は window_geometry に従う SetWindow を出し、左上・倍率を保つ。配置列は保存しない。
+  既存 SetView と同じ can_edit / ChangesStopped の境界で扱う。不透明度は ApplyView / SaveView を出す。
+  ResetCrop は当初左上を固定して配置列を保存しなかったが、修正 1 (§14.10) で見えていた範囲の画面位置と倍率を保つ形へ変更した。
+  SetWindow / ApplyView の後、CollectPlacement(Crop) で最新の crop と位置を一緒に保存する。
 - 全項目を採用時の意図にする指示に合わせ、`ToggleItemTopmost(item)` も追加した。
   最新の表示項目が属する現在のボードとその topmost から切り替える。メニューに反転済み bool を保持しない。
   回転/反転は Key の意図、複製/コピー/外すは既存の意図、見るだけ/隠すは明示 SetMode(ViewOnly) / Hide、
@@ -1815,6 +1825,47 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::notice_native::test
   2 回目 ACCEPT (追加の指摘なし)。
 - 修正後のビルドの起動は、まだ実機で確認していない。
 
+### 14.10 修正 1: 通常ボードの再表示・押下による有効化・切り抜きを戻す位置 (2026-12-04)
+
+指示書 `docs/brief-fusen-975-fix1.md` を読み、指摘の前提を現行コードで確認した。前提との食い違いはなかった。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/item_window.rs` | 通常の create は全 HWND 作成後、上から Position → Show。reassert / NormalBand の下からの順は維持し、理由をコメント化 |
+| `src/ref_board/item_input.rs` / `item_host.rs` | 純粋な mouse_press_skips_activation(lParam) が HIWORD の右・中・X の down / ダブルだけを拒否し MA_NOACTIVATE。左・ペン/タッチ・その他は DefWindowProc。mode/topmost の別状態は持たない |
+| `src/ref_board/geometry.rs` | reset_crop(size, view, window) は transformed_bounds の原点を現在倍率で引き、全体の window_geometry を作る。倍率維持、fit/clamp なし |
+| `src/ref_board/board_state.rs` | ResetCrop は最新 ShownItem を採用し、SetWindow / ApplyView / CollectPlacement(Crop)。can_edit gate を維持、crop が既定なら何もしない |
+| `board_state_tests.rs` / `board_contract_tests.rs` | 新しい保存契約・full crop の no-op・各 gate、本番 Driver と store の配置保存、メニュー中の遅延回転との両立を検査 |
+
+右クリックメニューは NativePlatform::show_menu が常に `self.menu` を owner にし、NativeMenu がその HWND を foreground にしてから
+TrackPopupMenu を呼ぶことを確認した。付箋 HWND の有効化には依存しない。見るだけは layered/transparent/NOACTIVATE、topmost は独立の帯指定であり、
+押下判定はどちらも同じでよい。右・中・X の Raise を追加して reducer の Z を変える方法は採らない。
+
+追加テスト (いずれも未実行):
+
+- `item_window::tests`: normal_create_positions_top_to_bottom_before_showing_each_item、
+  normal_create_z_ops_raise_all_items_above_foreign_window_from_arbitrary_orders、
+  single_item_create_keeps_its_confirmed_insert_after_and_other_bands_keep_ascending_order。
+  Z 模擬は他アプリ F を途中に挟む等の 6 初期順と production の op 列だけを受け取り、Top / 直上 HWND への挿入を再現する。
+- `item_input::tests::mouse_activate_skips_only_right_middle_and_x_presses`: 右・中・X の押下/ダブルだけを抑止。左・up・移動・WM_POINTERDOWN (0x0246)・0 は既定側、HIWORD / hit-test の分離を検査。
+- `geometry::tests`: reset_crop_preserves_visible_screen_rect_for_all_rotations_and_flips、
+  reset_crop_rejects_invalid_geometry_and_full_view_preserves_window。4 回転 × 左右/上下反転 × 3 倍率で同じ画面矩形を検査する。
+- `board_state::tests`: reset_crop_noops_for_full_view_and_keeps_edit_gates_for_cropped_views、
+  reset_crop_placement_continuation_saves_crop_and_new_position_together。
+  既存テストを reset_crop_preserves_visible_region_and_opacity_only_saves_view に改名して契約を更新した。
+- `board_thread::driver::contracts::reset_crop_driver_saves_expanded_window_and_preserves_visible_region_without_fitting`:
+  実 store を使い、画面外へ広がる解除後も元の範囲・倍率を保ち crop/位置を保存する。本番 driver の既存のメニュー遅延回転テストも更新した。
+
+設計担当の確認用 filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::item_window::tests::/) | test(/ref_board::item_input::tests::/) | test(/reset_crop/) | test(/item_menu_view_intents/)'
+```
+
+関連全体は `test(/ref_board::/)`。`cargo fmt` は成功。ビルド・テスト・製品起動・コミットは行っていない。Cargo feature の追加はない。
+実機で未確認: 通常ボードの隠す→出すで全枚が他アプリより上へそろうことと表示時のちらつき、最上位/通常の往復、
+右・中・X で有効化/Z が変わらず右メニューが閉じること、見るだけの透過、解除後の見える範囲と再起動後の保存配置。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
@@ -1850,6 +1901,10 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ref_board::notice_native::test
 | --- | --- |
 | 「Z で隠す → C」を dcomp + メモ帳 5 回・dcomp + エクスプローラー 6 回・layered + メモ帳 3 回・layered + エクスプローラー 4 回・dcomp + メモ帳 + `--show-topmost` 5 回。**見えない回は 0 回**で、Z 順のログでも付箋は常に前面の窓より手前・topmost だった。付け直し (`--show-topmost`) の 18 回はすべて成功 | S1 の 1 回は再現せず、原因は未確認のまま。**§15.1 の判断 (付箋を出すときに `HWND_TOPMOST` を付け直す手順を入れる) は変えない** (副作用が無く、手順は 1 回の `SetWindowPos`)。定期的な出し直しは作らない。起きた場合の戻し方 (付箋をクリック / 隠して出す) をマニュアルに書く |
 | 利用者の手でのドラッグ: layered は「少しぎこちない」、dcomp は「layered より少し良く、必ずドラッグできた。ときどき引っかかる」。位置の更新の間隔は layered が中央値 14 ms・最大 346 ms、dcomp が中央値 13 ms・最大 285 ms で、どちらも 100 ms を超える空きが 8〜9 回 | 両方式で同じ程度の空きがあり、リモートデスクトップの入力によるものか描画によるものかは区別できていない (未確認)。**DComp の採用は変えず、スパイクではこれ以上追わない**。P2b の実装後、利用者のローカルの画面での実機確認 (通常の検証用ビルド) でドラッグの追従を見る項目に入れ、引っかかる場合はその時点の perf の計測で原因を分ける |
+
+修正 1 (§14.10、サブ PC 再試験 dcf32e6a0 の指摘): 通常ボードの再表示は「上から位置を決めてから見せる」に変更した。
+常に手前の HWND_TOPMOST 再適用は従来どおり下から行う。右・中・X 押下の有効化抑止と切り抜きを戻す位置も同時に修正した。
+ここまでのスパイクの観測記録はそのまま残す。今回の修正版の実機確認は未実施。
 
 ## 16. 検証計画 (実装時)
 

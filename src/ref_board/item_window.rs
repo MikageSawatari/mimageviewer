@@ -104,6 +104,8 @@ impl WindowModel {
             .map(|after| WindowOp::Position { item, after })
     }
     fn reassert(&self) -> Vec<WindowOp> {
+        // Each HWND_TOPMOST inserts at the front of its band. Applying bottom
+        // first leaves the last (highest) item in front, preserving reducer z.
         window_order::reapply_topmost(&self.order)
             .filter(|id| self.items.contains_key(id))
             .map(|item| WindowOp::Position {
@@ -143,14 +145,19 @@ impl WindowModel {
             }
         }
         // All HWNDs exist before any insert-after references the next higher HWND.
-        for item in created {
-            ops.push(WindowOp::Show(item));
-            if !topmost && let Some(op) = self.front(item) {
-                ops.push(op);
-            }
-        }
         if topmost {
+            ops.extend(created.into_iter().map(WindowOp::Show));
             ops.extend(self.reassert());
+        } else {
+            // Anchor the highest HWND at Top, then insert each lower HWND
+            // behind its already-positioned neighbour. Position hidden windows
+            // before showing them, so they do not first appear behind another app.
+            for item in created.into_iter().rev() {
+                if let Some(op) = self.front(item) {
+                    ops.push(op);
+                }
+                ops.push(WindowOp::Show(item));
+            }
         }
         ops
     }
@@ -256,6 +263,8 @@ impl WindowModel {
                 if *topmost {
                     ops.extend(self.reassert());
                 } else {
+                    // HWND_NOTOPMOST puts each item at the front of the normal
+                    // band; bottom-to-top preserves z just like reassert().
                     ops.extend(
                         self.order
                             .iter()
@@ -330,6 +339,135 @@ mod tests {
         host.loaded(&[row(1), row(2)]);
         host.order(&[ItemId(1), ItemId(2)]);
         host
+    }
+    #[test]
+    fn normal_create_positions_top_to_bottom_before_showing_each_item() {
+        let mut host = host();
+        host.loaded(&[row(3)]);
+        host.order(&[ItemId(1), ItemId(2), ItemId(3)]);
+        let ops = host.effect(&Effect::CreateWindows {
+            workspace: WorkspaceId(1),
+            items: vec![ItemId(1), ItemId(2), ItemId(3)],
+            mode: OperationMode::Movable,
+            topmost: false,
+        });
+        assert!(
+            ops[..3]
+                .iter()
+                .all(|op| matches!(op, WindowOp::Create { .. }))
+        );
+        assert_eq!(
+            &ops[3..],
+            &[
+                WindowOp::Position {
+                    item: ItemId(3),
+                    after: InsertAfter::Top
+                },
+                WindowOp::Show(ItemId(3)),
+                WindowOp::Position {
+                    item: ItemId(2),
+                    after: InsertAfter::Item(ItemId(3))
+                },
+                WindowOp::Show(ItemId(2)),
+                WindowOp::Position {
+                    item: ItemId(1),
+                    after: InsertAfter::Item(ItemId(2))
+                },
+                WindowOp::Show(ItemId(1)),
+            ]
+        );
+    }
+
+    // Native Z order is top-to-bottom here. Model only the operations emitted
+    // by production create(); never look at WindowModel's order to repair it.
+    fn apply_normal_z_ops(mut native: Vec<ItemId>, ops: &[WindowOp]) -> Vec<ItemId> {
+        for op in ops {
+            if let WindowOp::Position { item, after } = op {
+                native.retain(|id| id != item);
+                let index = match after {
+                    InsertAfter::Top => 0,
+                    InsertAfter::Item(above) => {
+                        native.iter().position(|id| id == above).unwrap() + 1
+                    }
+                    InsertAfter::Topmost => panic!("normal board must stay in its band"),
+                };
+                native.insert(index, *item);
+            }
+        }
+        native
+    }
+
+    #[test]
+    fn normal_create_z_ops_raise_all_items_above_foreign_window_from_arbitrary_orders() {
+        let mut host = host();
+        host.loaded(&[row(3)]);
+        host.order(&[ItemId(1), ItemId(2), ItemId(3)]);
+        let ops = host.effect(&Effect::CreateWindows {
+            workspace: WorkspaceId(1),
+            items: vec![ItemId(1), ItemId(2), ItemId(3)],
+            mode: OperationMode::Movable,
+            topmost: false,
+        });
+        let foreign = 99;
+        for initial in [
+            [foreign, 1, 2, 3],
+            [1, foreign, 2, 3],
+            [3, 2, foreign, 1],
+            [1, 2, 3, foreign],
+            [3, 2, 1, foreign],
+            [2, foreign, 3, 1],
+        ] {
+            assert_eq!(
+                apply_normal_z_ops(initial.map(ItemId).to_vec(), &ops),
+                vec![ItemId(3), ItemId(2), ItemId(1), ItemId(foreign)],
+                "initial={initial:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_item_create_keeps_its_confirmed_insert_after_and_other_bands_keep_ascending_order() {
+        let mut host = host();
+        for (item, after) in [
+            (ItemId(2), InsertAfter::Top),
+            (ItemId(1), InsertAfter::Item(ItemId(2))),
+        ] {
+            let ops = host.effect(&Effect::CreateItemWindow {
+                workspace: WorkspaceId(1),
+                item,
+                mode: OperationMode::Movable,
+                topmost: false,
+            });
+            assert!(matches!(ops[0], WindowOp::Create { item: id, .. } if id == item));
+            assert_eq!(
+                &ops[1..],
+                &[WindowOp::Position { item, after }, WindowOp::Show(item)]
+            );
+        }
+        let expected = [ItemId(1), ItemId(2)];
+        for effect in [Effect::ApplyTopmost(true), Effect::ReapplyTopmost] {
+            let positioned: Vec<_> = host
+                .effect(&effect)
+                .into_iter()
+                .filter_map(|op| match op {
+                    WindowOp::Position {
+                        item,
+                        after: InsertAfter::Topmost,
+                    } => Some(item),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(positioned, expected);
+        }
+        let normal: Vec<_> = host
+            .effect(&Effect::ApplyTopmost(false))
+            .into_iter()
+            .filter_map(|op| match op {
+                WindowOp::NormalBand(item) => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(normal, expected);
     }
     #[test]
     fn generation_styles_and_reassert_are_ordered_after_every_window_exists() {

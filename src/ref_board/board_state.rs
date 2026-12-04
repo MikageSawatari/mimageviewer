@@ -1406,12 +1406,24 @@ impl BoardState {
             Command::ResetCrop(item) => {
                 if self.can_edit()
                     && let Some(shown) = self.item(item)
+                    && shown.view.crop != NormRect::default()
+                    && let Some(window) =
+                        geometry::reset_crop(shown.image_size, &shown.view, shown.window)
                 {
                     let view = ItemView {
                         crop: NormRect::default(),
                         ..shown.view.clone()
                     };
-                    self.command(Command::SetView { item, view }, effects);
+                    self.set_window(item, window);
+                    self.item_mut(item).unwrap().view = view.clone();
+                    effects.extend([
+                        Effect::SetWindow { item, window },
+                        Effect::ApplyView { item, view },
+                        Effect::CollectPlacement {
+                            item,
+                            kind: PlacementSave::Crop,
+                        },
+                    ]);
                 }
             }
             Command::SetOpacity { item, opacity } => {

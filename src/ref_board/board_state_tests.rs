@@ -187,7 +187,7 @@ fn cropping_left_press_raise_gate_is_preserved_before_every_early_return() {
 }
 
 #[test]
-fn reset_crop_and_set_opacity_merge_latest_view_and_do_not_save_placement() {
+fn reset_crop_preserves_visible_region_and_opacity_only_saves_view() {
     let view = ItemView {
         crop: NormRect {
             left: 0.25,
@@ -217,11 +217,12 @@ fn reset_crop_and_set_opacity_merge_latest_view_and_do_not_save_placement() {
     let shown = &reset.state.shown_items()[0];
     assert_eq!(shown.view, expected);
     assert_eq!(shown.placement, before.placement);
+    let bounds = geometry::transformed_bounds(before.image_size, &before.view).unwrap();
     assert_eq!(
         (shown.window.rect.x, shown.window.rect.y, shown.window.scale),
         (
-            before.window.rect.x,
-            before.window.rect.y,
+            before.window.rect.x - bounds.x * before.window.scale,
+            before.window.rect.y - bounds.y * before.window.scale,
             before.window.scale
         )
     );
@@ -236,9 +237,9 @@ fn reset_crop_and_set_opacity_merge_latest_view_and_do_not_save_placement() {
                 item: ITEM,
                 view: expected.clone()
             },
-            Effect::SaveView {
+            Effect::CollectPlacement {
                 item: ITEM,
-                view: expected.clone()
+                kind: PlacementSave::Crop,
             },
         ]
     );
@@ -279,6 +280,93 @@ fn reset_crop_and_set_opacity_merge_latest_view_and_do_not_save_placement() {
         assert_eq!(invalid.state, opacity.state);
         assert!(invalid.effects.is_empty());
     }
+}
+
+#[test]
+fn reset_crop_noops_for_full_view_and_keeps_edit_gates_for_cropped_views() {
+    let full = ready();
+    let reset = cmd(full.clone(), Command::ResetCrop(ITEM));
+    assert_eq!(reset.state, full);
+    assert!(reset.effects.is_empty());
+    let cropped = cmd(
+        ready(),
+        Command::SetView {
+            item: ITEM,
+            view: ItemView {
+                crop: NormRect {
+                    left: 0.1,
+                    top: 0.2,
+                    right: 0.7,
+                    bottom: 0.9,
+                },
+                ..ItemView::default()
+            },
+        },
+    )
+    .state;
+    for state in [
+        cmd(cropped.clone(), Command::SetMode(OperationMode::ViewOnly)).state,
+        cmd(cropped.clone(), Command::StartCrop(ITEM)).state,
+        cmd(cropped.clone(), Command::BeginMove(drag())).state,
+        cmd(cropped.clone(), Command::BeginResize(drag())).state,
+        cropped.reduce_checked(Event::ChangesStopped).state,
+    ] {
+        let reset = cmd(state.clone(), Command::ResetCrop(ITEM));
+        assert_eq!(reset.state, state);
+        assert!(
+            reset.effects.is_empty()
+                || reset.effects == [Effect::Notify(Notification::ChangesStopped)]
+        );
+    }
+}
+
+#[test]
+fn reset_crop_placement_continuation_saves_crop_and_new_position_together() {
+    let cropped = cmd(
+        ready(),
+        Command::SetView {
+            item: ITEM,
+            view: ItemView {
+                crop: NormRect {
+                    left: 0.25,
+                    top: 0.25,
+                    right: 0.75,
+                    bottom: 0.75,
+                },
+                ..ItemView::default()
+            },
+        },
+    )
+    .state;
+    let reset = cmd(cropped, Command::ResetCrop(ITEM));
+    let shown = reset.state.shown_items()[0].clone();
+    assert_eq!(
+        reset.effects.last(),
+        Some(&Effect::CollectPlacement {
+            item: ITEM,
+            kind: PlacementSave::Crop
+        })
+    );
+    let saved = cmd(
+        reset.state,
+        Command::SaveCurrentPlacement {
+            item: ITEM,
+            monitor: monitor(),
+            kind: PlacementSave::Crop,
+        },
+    );
+    assert_eq!(
+        saved.effects,
+        [Effect::SaveCrop {
+            item: ITEM,
+            view: shown.view,
+            placement: monitor().placement(shown.window),
+        }]
+    );
+    assert_eq!(
+        saved.state.shown_items()[0].placement,
+        monitor().placement(shown.window)
+    );
 }
 
 #[test]
@@ -388,6 +476,20 @@ fn item_menu_view_intents_merge_after_deferred_rotation_at_adoption() {
             effect,
             Effect::SavePlacement { .. } | Effect::SaveCrop { .. }
         )));
+        assert_eq!(
+            closed
+                .effects
+                .iter()
+                .filter(|effect| matches!(
+                    effect,
+                    Effect::CollectPlacement {
+                        kind: PlacementSave::Crop,
+                        ..
+                    }
+                ))
+                .count(),
+            usize::from(reset)
+        );
     }
 }
 

@@ -558,6 +558,33 @@ pub(crate) fn commit_crop(session: &CropSession, crop: NormRect) -> Option<Windo
     )
 }
 
+/// Undo the crop at the current scale, keeping its previously visible region
+/// at the same screen position inside the full image. Unlike enter_crop this
+/// is a committed view edit: do not fit or clamp it into a monitor work area.
+pub(crate) fn reset_crop(
+    size: ImageSize,
+    view: &ItemView,
+    window: WindowGeometry,
+) -> Option<WindowGeometry> {
+    if !window.is_valid() {
+        return None;
+    }
+    let bounds = transformed_bounds(size, view)?;
+    let full_view = ItemView {
+        crop: NormRect::default(),
+        ..view.clone()
+    };
+    window_geometry(
+        size,
+        &full_view,
+        Point {
+            x: window.rect.x - bounds.x * window.scale,
+            y: window.rect.y - bounds.y * window.scale,
+        },
+        window.scale,
+    )
+}
+
 pub(crate) fn cancel_crop(session: &CropSession) -> WindowGeometry {
     session.original
 }
@@ -739,6 +766,107 @@ mod tests {
             0.5,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn reset_crop_preserves_visible_screen_rect_for_all_rotations_and_flips() {
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for flip_h in [false, true] {
+                for flip_v in [false, true] {
+                    for scale in [0.35, 1.0, 2.25] {
+                        let view = ItemView {
+                            crop: NormRect {
+                                left: 0.125,
+                                top: 0.2,
+                                right: 0.7,
+                                bottom: 0.85,
+                            },
+                            rotation,
+                            flip_h,
+                            flip_v,
+                            opacity: 0.6,
+                        };
+                        let before =
+                            window_geometry(size(), &view, Point { x: -80.0, y: 30.0 }, scale)
+                                .unwrap();
+                        let after = reset_crop(size(), &view, before).unwrap();
+                        let bounds = transformed_bounds(size(), &view).unwrap();
+                        near(after.rect.x + bounds.x * after.scale, before.rect.x);
+                        near(after.rect.y + bounds.y * after.scale, before.rect.y);
+                        near(bounds.width * after.scale, before.rect.width);
+                        near(bounds.height * after.scale, before.rect.height);
+                        assert_eq!(after.scale, before.scale);
+                        let full = ItemView {
+                            crop: NormRect::default(),
+                            ..view
+                        };
+                        assert_eq!(
+                            Some(after),
+                            window_geometry(
+                                size(),
+                                &full,
+                                Point {
+                                    x: after.rect.x,
+                                    y: after.rect.y
+                                },
+                                scale
+                            )
+                        );
+                        // Deliberately keep the expanded image offscreen.
+                        assert!(after.rect.x < before.rect.x && after.rect.y < before.rect.y);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reset_crop_rejects_invalid_geometry_and_full_view_preserves_window() {
+        assert_eq!(
+            reset_crop(size(), &ItemView::default(), window()),
+            Some(window())
+        );
+        assert!(
+            reset_crop(
+                size(),
+                &ItemView::default(),
+                WindowGeometry {
+                    scale: 0.0,
+                    ..window()
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            reset_crop(
+                ImageSize {
+                    width: 0,
+                    height: 1
+                },
+                &ItemView::default(),
+                window()
+            )
+            .is_none()
+        );
+        assert!(
+            reset_crop(
+                size(),
+                &ItemView {
+                    crop: NormRect {
+                        right: 0.0,
+                        ..NormRect::default()
+                    },
+                    ..ItemView::default()
+                },
+                window()
+            )
+            .is_none()
+        );
     }
 
     #[test]

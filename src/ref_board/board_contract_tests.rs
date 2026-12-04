@@ -2391,23 +2391,99 @@ fn item_menu_reset_crop_and_opacity_preserve_rotation_deferred_before_selection(
         };
         assert_eq!(fixture.shown().view, expected);
         assert_eq!(fixture.saved().view, expected);
-        assert_eq!(fixture.saved().placement, saved.placement);
-        assert_eq!(fixture.shown().placement, saved.placement);
-        assert_eq!(
-            fixture.shown().window,
-            geometry::window_geometry(
-                original.image_size,
-                &expected,
-                Point {
-                    x: original.window.rect.x,
-                    y: original.window.rect.y
-                },
-                original.window.scale
-            )
-            .unwrap()
-        );
+        let rotated = ItemView {
+            rotation: Rotation90::Deg90,
+            ..original.view.clone()
+        };
+        let rotated_window = geometry::window_geometry(
+            original.image_size,
+            &rotated,
+            Point {
+                x: original.window.rect.x,
+                y: original.window.rect.y,
+            },
+            original.window.scale,
+        )
+        .unwrap();
+        let window = if reset {
+            geometry::reset_crop(original.image_size, &rotated, rotated_window).unwrap()
+        } else {
+            rotated_window
+        };
+        let placement = if reset {
+            Screens.monitor_for(window).unwrap().placement(window)
+        } else {
+            saved.placement
+        };
+        assert_eq!(fixture.shown().window, window);
+        assert_eq!(fixture.saved().placement, placement);
+        assert_eq!(fixture.shown().placement, placement);
         assert_eq!(fixture.trace.menu_owners.borrow().len(), 1);
     }
+}
+
+#[test]
+fn reset_crop_driver_saves_expanded_window_and_preserves_visible_region_without_fitting() {
+    let fixture = Fixture::new();
+    fixture.command(Command::SetView {
+        item: fixture.item,
+        view: ItemView {
+            crop: NormRect {
+                left: 0.25,
+                top: 0.25,
+                right: 0.75,
+                bottom: 0.75,
+            },
+            rotation: Rotation90::Deg270,
+            flip_h: true,
+            flip_v: true,
+            opacity: 0.7,
+        },
+    });
+    let shown = fixture.shown();
+    let window = geometry::window_geometry(
+        shown.image_size,
+        &shown.view,
+        Point { x: -15.0, y: 5.0 },
+        20.0,
+    )
+    .unwrap();
+    fixture.command(Command::CommitPlacement {
+        item: fixture.item,
+        window,
+        monitor: primary(),
+    });
+    fixture.settle();
+    let before = fixture.shown();
+    fixture.command(Command::ResetCrop(fixture.item));
+    let saved = fixture.saved();
+    let after = fixture.shown();
+    let bounds = geometry::transformed_bounds(before.image_size, &before.view).unwrap();
+    assert_eq!(
+        after.view,
+        ItemView {
+            crop: NormRect::default(),
+            ..before.view
+        }
+    );
+    assert_eq!(after.window.scale, before.window.scale);
+    assert_eq!(
+        Rect {
+            x: after.window.rect.x + bounds.x * after.window.scale,
+            y: after.window.rect.y + bounds.y * after.window.scale,
+            width: bounds.width * after.window.scale,
+            height: bounds.height * after.window.scale,
+        },
+        before.window.rect
+    );
+    assert!(after.window.rect.height > primary().work_area().height);
+    assert!(after.window.rect.x < 0.0 && after.window.rect.y < 0.0);
+    assert_eq!(saved.placement, primary().placement(after.window));
+    assert_eq!(saved.placement, after.placement);
+    assert_eq!(saved.view, after.view);
+    fixture.trace.effects.borrow_mut().clear();
+    fixture.command(Command::ResetCrop(fixture.item));
+    assert!(fixture.trace.effects.borrow().is_empty());
 }
 
 #[test]

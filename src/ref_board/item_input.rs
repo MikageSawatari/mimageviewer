@@ -51,6 +51,16 @@ pub(crate) fn mouse_modifiers(wparam: usize) -> Modifiers {
     }
 }
 
+/// WM_MOUSEACTIVATE carries the originating mouse message in HIWORD(lParam).
+/// Suppress only right/middle/X presses that could raise an HWND behind the
+/// reducer's back. Keep default activation for left, pen/touch and other input.
+pub(crate) fn mouse_press_skips_activation(lparam: isize) -> bool {
+    matches!(
+        ((lparam as usize >> 16) & 0xffff) as u32,
+        0x0204 | 0x0206 | MIDDLE_DOWN | 0x0209 | 0x020b | 0x020d
+    )
+}
+
 impl InputState {
     /// Native Ctrl+V is a discrete paste request. Consume Windows key repeats
     /// without producing another command or notice; other input keeps its
@@ -160,6 +170,36 @@ mod tests {
                 ctrl: false,
                 shift: true,
             },
+        }
+    }
+
+    #[test]
+    fn mouse_activate_skips_only_right_middle_and_x_presses() {
+        for (message, skips) in [
+            (LEFT_DOWN, false),
+            (LEFT_DOUBLE_CLICK, false),
+            (0x0204, true),
+            (0x0206, true), // right down/double
+            (MIDDLE_DOWN, true),
+            (0x0209, true), // middle down/double
+            (0x020b, true),
+            (0x020d, true), // X down/double
+            (LEFT_UP, false),
+            (RIGHT_UP, false),
+            (0x0208, false), // middle up
+            (0x020c, false), // X up
+            (MOUSE_MOVE, false),
+            (0x0246, false), // WM_POINTERDOWN: pen/touch keeps default activation
+            (0, false),
+        ] {
+            for hit in [0, 1, 2, 0xffff] {
+                let lparam = ((message as isize) << 16) | hit;
+                assert_eq!(
+                    mouse_press_skips_activation(lparam),
+                    skips,
+                    "message={message:x}, hit={hit:x}"
+                );
+            }
         }
     }
 
