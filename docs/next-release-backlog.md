@@ -305,6 +305,7 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 ### 1.848 タグ・レーティングの一覧の並べ替えでも、待ちの間のキーが前の順で効く — §1.838 の設計レビューから (2026-11-22)
 
 - 状態: **未着手、収録版未定 (軽微)**。原因 (コードから、§1.838 の設計レビューで確認、実機未確認): §1.838 と同じ形の既存の問題。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。§1.838 (61a224e47・c05bef37b) は既存の待ち (folder_pane_open_pending の目的) から入力の止めを導いたが、タグの一覧 (`execute_tag_view` → tag_view_pending) と★一覧 (`start_rating_build` の Reorder) は `grid_item_input_block()` に入っていない。同じ直し方はそのままでは使えない: TagViewPending は目的を持たず入力途中の検索・自動更新・戻るでも使い、★一覧の Reorder も作り直し・やり直しで使うので、待ちに「並べ替えの要求か」を型で持たせてから止める必要がある。直すと並べ替えの待ちの間は項目のクリック・キーを受け付けなくなる (§1.838 の案 a と同じ種類の変化)。今は選んだ項目が新しい並びでもそのまま残る (コードから)。相談。
   - タグの一覧は、前の items を残したまま `tag_view_pending` を作る。
   - レーティングの Reorder は、`navigation: None` の待ちを作る。
   - どちらの待ちも、項目の入力の共有ゲート (`grid_item_input_block()`) の対象外。
@@ -325,6 +326,7 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 ### 1.845 ドラッグ元のログ「SHDoDragDrop done effect=」が、移動の回も何も起きなかった回も 1 になる — §1.836 のサブPC確認から (2026-11-21)
 
 - 状態: **未着手、収録版未定 (軽微、以前から)**。観測 (サブPC担当、v5.5.0 + 833e7c7b5): 移動が成立した回も、落とせない場所で離した回も、ログの effect が 1 だった。推論 (tree-dnd-464、未確認): `src/file_drag.rs` は「0 以外ならドロップ成立」と見ているので、この判定は当てになっていない見込み。成立の判定に依存している処理があるかを先に洗う。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (c)。`src/file_drag.rs` は `SHDoDragDrop(..., DROPEFFECT_COPY)` の Ok(effect) をログに出す。windows crate のラッパーは HRESULT の成功コード (DROP / CANCEL) を Ok にまとめる。mIV 内の移動は受け側が自分で移動して COPY を返す設計なので、移動の回の 1 は設計どおり。空白で離した回は受け側が NONE を返すのに 1 になる理由は、リポジトリ内の材料では決められない。この値から作る `DragOutcome.dropped` はどこからも読まれておらず、製品の動作への影響はない (設計書 `file-drag-drop-design.md` §12.1・§12.5 も「effect はログだけ」)。確かめるなら、生の HRESULT と effect を記録する版で 4 通り (外部へのコピー・内部の移動・空白で離す・Esc) を実機で集める。
 
 ### 1.841 「スクロール＋ページ送り」で速く回し続けると、途中の端で止まらずに送られる — v5.5.0 のサブPC確認から (2026-11-21)
 
@@ -337,6 +339,7 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 ### 1.831 本の構成の確認で保留された Split / slice 付きの Wrap が、再開すると slice を失う — §1.823〜1.826 の作業から (2026-11-20)
 
 - 状態: **未着手・原因未確認、収録版未定**。scroll-823 (§1.823〜1.826) の作業中に、範囲外の既存の問題として報告された。通常のページ送りでも同じ形で起きるとのこと (scroll-823 の報告、コードからの見立てで実機未確認)。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。同期の Split / Wrap (`ui_fullscreen.rs` の FsPageNav::Split・Wrap の処理) は着地の後に slice を設定するが、確認待ちの保持者 (`book_composition_permission.rs` の OpenIntent と BookTargetRoute::FullscreenNavigation) は slice を持たず、再開 (`complete_book_navigation_target_with_landing`) も slice を設定しない。open の受理が Full に戻し、`reconcile_fullscreen_page_slice` が先頭の側を選ぶので、前のページの後半へ戻る送りが前半に入る (推論、設計書 `fullscreen-scroll-page-turn-plan.md` §4.4.1 の 7 と一致)。Slideshow とページめくりのバリアは slice を保持している。直し方は FullscreenNavigation に slice を持たせ、着地後の slice の確定を 1 か所にまとめる形。確認待ちを挟んだ送りの入る側が変わる (待たない送りと同じになる) ので相談。テストの骨子は `src/app/tests/manual_nav_wrap_book.rs` の helper で作れる。
 - 内容: 本の構成の表示許可の確認 (book composition permission) で保留になった送りのうち、Split (ページの分割) や slice 付きの Wrap (端で次の本 / ページへ回り込む送り) は、許可が下りて再開するときに slice (表示中のページの片側) の情報を落とす。
 - 経路 (scroll-823 がブランチ scroll-823-826 の 4645c54fb のコードを読んで確かめたもの、実機未確認): 別画像への `FsPageNav::Split(step)` は、`src/ui_fullscreen.rs` の `handle_fs_navigation_with_render_perf` で `land_still_page_navigation_target[_with_landing]` によって `step.source_idx` へ入る。左右の側は、入場の直後に `if self.fullscreen_idx == Some(step.source_idx) { self.set_fullscreen_page_slice_for_display_unit(step.slice) }` で決める (master も同じ形)。
 - 本の構成の確認 (`src/app/book_composition_permission.rs`) で入場が保留されると、その場では `fullscreen_idx` が変わらないので側は設定されない。保留の保持者 `OpenIntent` は idx・世代・開き方などを持つが slice を持たないので、再開 (`resume_qualified_book_target`) は idx だけで開き、側を失う (例: 前のページの後半へ戻る送りが前半に入る)。slice 付きの `FsPageNav::Wrap` も同じ。
@@ -464,6 +467,7 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 ### 1.788 ページ一覧などの raw click の判定が、1 frame の中の別の操作の位置を使い得る — 独立レビューの指摘 (2026-11-15、§1.767 第 2 段)
 
 - 状態: 未着手。§1.767 第 2 段の 3 回目の独立レビュー (Sol xhigh) で見つかった既存の問題。実機では未観測で、ソースの照合による。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) detached 凍結。「この frame にクリックがあったか」(`button_clicked`、frame 全体の bool) と frame の最後の `interact_pos` を組み合わせる形なので、同じ batch に Up(H) → Move(T) が入ると H のクリックが T に当たり、逆にクリックが落ちる。§1.767 (81406ab92) は egui にクリックの解放点の API を足してシークバーだけ直した。残る箇所: `ui_page_overview.rs` の `primary_click_in_drawn_rect` (戻る・列数・↑↓・セル選択・溝のスクロール)、ページ一覧の ×、補正パネルのブックマーク行、フォルダペインの右クリック貼り付けメニュー (外側のクリックで閉じる判定も同型)。ページ一覧は detached 窓 (active / passive) でも同じ描画関数を通るので、直すには凍結の決まりの手続きが要る。直し方はクリックの解放点ごとに判定する helper を共用する形で、通常のクリックの見え方は変わらない。
 - 内容: frame 全体の `button_clicked` / `primary_clicked` / `any_click` と、frame の最後の `interact_pos` での hit-test を組み合わせている箇所がある。`src/ui_page_overview.rs` の `primary_click_in_drawn_rect` (ページ選択・戻る・列数)、`src/ui_fullscreen/page_overview.rs` の `draw_page_overview_window_close` (×)、vendor egui の `Response::clicked_elsewhere`・`container_clicked`・`container_secondary_clicked`。1 つの入力 batch の中で、H を離す → 別の位置で押す → 窓の外で離す → T へ戻る、が起きると、H のクリックの資格が T のページ選択や × に流用される。位置ありの release でも同じ形 (同じ batch の中で Up(H) → Down → Up(Y)) になる。
 - 起き得る条件: UI スレッドが長く止まり、その間の入力が 1 batch にまとまったとき。
 - 直し方の方向: クリックの資格と、そのクリック自身の解放点での hit-test を結び付ける。batch 全体の取消にはしない。実 `egui_winit::State` から通す回帰を足す。詳細はブランチ `feat-767-stage2` の docs/positionless-release-consumer-audit.md 「既知の残り」。
@@ -472,6 +476,7 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 ### 1.743 検索の合成 catalog で、ZIP 内画像・PDF ページの行が書庫をまたいで再利用され得る (2026-11-09)
 
 - 状態: **未着手・未確認 (コード読みだけ)**。§1.741 の独立設計レビュー (r2 指摘 5・r3 指摘 6) で判明。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (b) 今のコードでは起きない。ZIP 内画像・PDF ページのキーは書庫を含まないが、行はキー + mtime + size が一致したときだけ使われる。検索で (0,0) 署名の ZipImage を作る唯一の経路 `build_drilled_zip_items_with_recipe` (`global_search_ui.rs`) は ZIP 内 entry のヒットからしか作られず、ingest は zip_entry を書かない (`ingest_worker.rs`、設計書 `search-container-item-redesign.md` も到達しないと記載)。INDEX_VERSION 12 より古い索引は作り直すので、旧索引の経路も無い。将来 ZIP 内 entry を索引に入れるときは、`use_full_path_keys` のとき書庫を含むキーにする。別件の候補 (推測): ブックマーク一覧の署名の mtime は作成時刻なので、同じ size で書庫を差し替えると古いサムネイルが残り得る。
 - 疑い: 検索の一覧の `ZipImage` (entry 名)・`PdfPage` (ページ番号)・`ZipDir` (prefix) の要求キーは書庫を含まず (`src/app.rs` の `make_load_request_with_visibility`)、検索の ZIP 内の行は署名が `(0,0)` のことがある (`src/global_search_ui.rs` 1535 行付近)。別の書庫の同名 `cover.png` が同じキー・同じ署名になり、`__search_results__` の行を取り違え得る。今の通常の索引には ZIP 内のヒットが無い (同 1292 行付近) ので、旧索引・古い索引の経路に限られる見込み。§1.741 の実装で Ctrl+G / Ctrl+R の行がいつも `__search_results__` に入るようになると、開始元ごとに分かれていた行が 1 つの DB で再利用され得る。
 - 次の一手: 今の索引・旧索引で ZIP 内のヒットが出る経路を棚卸しし、出るならキーに書庫の identity を含める (§1.741 とは別の変更)。規模 / 優先度: 調査次第 / P3。
 
@@ -531,6 +536,7 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 ### 1.723 Undo を Shift+Esc に割り当てると、固定の Esc と Undo が同じ押下を二重に使う (2026-11-07)
 
 - 状態: **未着手**。§1.681 の独立レビューで判明 (コード読み。実機では未確認)。既定のキー割り当てでは起きない。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。固定 Esc は `consume_fullscreen_raw_key` → egui の `consume_key` (論理一致で Shift / Alt を無視) で egui のイベントだけを消費し、Win32 KeySlot の押下は残る。後段の `handle_meta_undo_keys` → `consume_owned_chord` が native の押下を完全一致で照合して Undo が成立し、その後 esc で閉じる (推論)。キー割り当ての衝突検査 (`keymap.rs`) は完全一致なので Shift+Esc を警告しない。FsBackToList など、固定 Esc より後で消費する Action も同型。案 A (今の挙動を保つ): egui 側を消費したら同じ viewport の native の押下も同じ論理条件で claim し、直接 `consume_key(NONE, Escape)` している箇所をまとめ、衝突の警告を論理一致に広げる (入力の部品は detached の viewport と共有、キー設定の警告表示が増える)。案 B (完全一致): Shift+Esc / Alt+Esc で閉じる出荷済みの挙動が無くなる。相談。
 - 原因 (コード、親 `edfc660f7` でも成立): フルスクリーンの固定 Esc は `consume_key(NONE, Escape)` の論理一致で Shift+Esc の egui イベントも消費するが、
   native の KeySlot は残す。同じ handler の後段でメタ Undo が残った native 押下を取り、その後に閉じる操作も適用されるため、1 回の押下で Undo と閉じるが両方動く。
   フォーカスの無い ApplicationShortcut で旧来から起きる。§1.681 で非テキスト FocusedUi にも Undo を通したため、その範囲にも広がった。
@@ -682,6 +688,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 ### 1.481 ゲームパッドの本openとEnter/ダブルクリックで、parkと拡張子付き実フォルダの受付が異なる — §1.480 の着手前調査で開発側が確認 (2026-10-29)
 
 - 状態: **未着手・§1.480から分離（設計担当決定 2026-10-29）**。報告者が観測した不具合ではなく、コード・履歴から確認した出荷済みの入口差。今回の修正ではゲームパッドをhelperへ移さず、両差を維持する。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 一部解消。「拡張子付き実フォルダの受付」の差は 5f0ab660f (§1.853、2026-11-26) で消えている: ゲームパッドも Enter・ダブルクリックと同じ `grid_physical_navigation` を通る (`gamepad_input.rs` の `handle_gamepad_grid_accept`)。park の差 (`park_active_detached_context_for_new_grid_open` を呼ばない) は残る。
 - park: `handle_gamepad_grid_accept` のFolder/ZIP/PDFには、Enter/double-clickがauto時に呼ぶ `park_active_detached_context_for_new_grid_open` がない。ゲームパッドの初期追加 `07eb006ce` からこの差があり、park導入 `5ba4d5373` もゲームパッドを変更していない。現在はmain前面ならrootの一覧へ配送されるため、active contextが有っても「常にviewerへ配送されるのでpark不要」とは説明できない。一方、下位ZIPには別のpreserve/promote処理もあるため、呼出しを足すだけで直ると断定しない。
 - 実フォルダの判別: double-clickは `GridItem::Folder` の型で履歴記録・評価解除・自動表示予約を行うが、ゲームパッドは `!is_virtual_folder(path)` という拡張子判定を使う。実directoryの名前が `A.zip` / `A.pdf` 等の場合、ゲームパッドだけこの副作用を実行しない。差は `77f9a346d` で入り、v4.9.0にも存在する。
 - 修正時: main/activeの配送と下位ZIPの退避・昇格を含めて所有境界を調査し、どの入力でどの本と窓を保持するか先に決める。[CLAUDE.md「Detached viewer リワーク中のルール」](../CLAUDE.md#detached-viewer-リワーク中のルール) と [detached計画 §2](detached-rework-plan.md#2-憲法-全ステージ共通の不変条件禁止事項-️-最重要) に従い、構造的修正の合意と§11の記録を行う。症状guardや新しいpendingで吸収しない。
@@ -875,6 +882,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 ### 1.418 名前に拡張子を含む実フォルダを、本の分類が書庫 / 文書として扱う — §1.417 のコードレビューで発見 (2026-10-23)
 
 - 状態: **未着手**。コード調査 (Codex 独立レビュー、§1.417 第 1 回コードレビュー P2)。実行時の観測は未確認。
+- 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。`ProjectionRecipe::for_physical` (`book_materialization.rs`) と `physical_page_order_locked` (app.rs) は拡張子だけで判定し、ディレクトリかどうかを見ない。§1.849 の 77773f47a で走査済みのディレクトリを分けたが、bb8fbfe2d で「§1.418 の先送りを維持」として取り消され、`book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo` が今の挙動を固定している。直し方は採用時の走査済みの種類 (`folder_signature.is_some()`) を型で渡す形 (新しいファイル照会は不要)。直すと実フォルダ `x.zip` 等の見開きの既定・並べ替え・本を優先する評価・Remote の判定が変わるので相談。
 - 現状 (コード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子
