@@ -1,8 +1,9 @@
 //! 仮想スナップショットビュー共通の複数ルート再帰 walker。
 //!
-//! サブフォルダ展開とスマートフォルダで、cancel・深さ制限・reparse point loop 防止・
-//! `GlobalIoSemaphore` / `ActivityGate` の規約を共有する。各ビュー固有の「1 ディレクトリを
-//! 何として取り込むか」だけを callback に委ねる。
+//! サブフォルダ展開・スマートフォルダ・AI 対象件数の前面走査で、cancel・深さ制限・
+//! reparse point loop 防止・`GlobalIoSemaphore` Normal priority の規約を共有する。
+//! 利用者が開いて待つため `ActivityGate` は受け取らない。各処理固有の
+//! 「1 ディレクトリを何として取り込むか」だけを callback に委ねる。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -30,7 +31,6 @@ pub(crate) fn walk_snapshot_roots<F, P>(
     max_depth: u32,
     cancel: &AtomicBool,
     io_sem: Option<&crate::io_semaphore::GlobalIoSemaphore>,
-    activity_gate: Option<&crate::activity_gate::ActivityGate>,
     mut scan_directory: F,
     mut progress: P,
 ) -> RecursiveSnapshotWalkDiag
@@ -59,7 +59,7 @@ where
             diag.visited_skips += 1;
             continue;
         }
-        if crate::activity_gate::wait_and_check_cancel(activity_gate, cancel) {
+        if cancel.load(Ordering::Relaxed) {
             break;
         }
         let permit = match io_sem {
@@ -204,7 +204,6 @@ mod tests {
             40,
             &cancel,
             None,
-            None,
             |root_index, dir, entries, _| {
                 seen.push((root_index, dir.to_path_buf()));
                 entries
@@ -233,7 +232,6 @@ mod tests {
             &[temp.path().to_path_buf()],
             40,
             &cancel,
-            None,
             None,
             |_, _, _, _| panic!("cancelled walk must not scan"),
             |_, _| {},

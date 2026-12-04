@@ -26,6 +26,8 @@ keyboard、ring/gamepad、native video、ページ一覧、stack-refresh の既�
 
 ## 実装された所有境界
 
+root 走査は利用者が開いて進捗を見ながら待つ前面処理なので `ActivityGate` を付けず、操作直後やインデックス作成の一時停止中も進める。`GlobalIoSemaphore` の Normal 優先度で可視サムネイルの High I/O には譲る (§1.994、2026-12-04)。
+
 `SmartFolderTransition` は新しいナビゲーション要求を一つだけ所有する。source lease は viewer context、top-level surface generation、A/B slot と意味上の source identity を照合する。可視 PDF placeholder の通常検証で進む `items_generation` は lease の失効条件にしない。新しい独立ナビゲーションは入力開始時に transition を退役させるが、可視表示の refresh と detached sibling の操作は main の transition を奪わない。
 
 root は scan→件数/確認→prepare→Ready、物理子は Folder scan、PDF warm/cold enumerate、ZIP enumerate、変換 alias の preflight→Ready を **旧可視表示の外側** で進める。Collection、検索、Folder、Smart root/Child の items・session・選択・scroll・AutoAspect・worker・既存 PDF/ZIP receiver・favorite・履歴は採用まで残る。no-resident 履歴復帰でも root を中間表示せず、offscreen `PreparedSmartFolder` を子 Ready まで保持する。PDF warm placeholder は既存の page-row 構築と列挙 handle を一度だけ使い、採用後もその handle が検証を続ける。ZIP key migration は従来どおり worker の Ready 送信前、pin batch lookup は可視採用直前に論理元 source で従来の一回を行う（既存 cascade 読取は別）。

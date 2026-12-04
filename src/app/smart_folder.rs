@@ -2294,7 +2294,6 @@ impl App {
             tombstones,
             SmartFolderScanOptions::from(&*self.settings),
             io_sem,
-            Arc::clone(&self.activity_gate),
         )?;
         if self.smart_pdf_password_dialog_path().is_some() {
             self.clear_smart_pdf_dialog_if_unclaimed();
@@ -4259,7 +4258,6 @@ impl App {
             tombstones,
             SmartFolderScanOptions::from(&*self.settings),
             io_sem,
-            Arc::clone(&self.activity_gate),
         )
     }
 
@@ -5613,7 +5611,6 @@ fn scan_smart_folder(
     options: SmartFolderScanOptions,
     cancel: &AtomicBool,
     io_sem: &crate::io_semaphore::GlobalIoSemaphore,
-    activity_gate: &crate::activity_gate::ActivityGate,
     tx: &mpsc::Sender<SmartFolderScanEvent>,
 ) -> Option<SmartFolderScanResult> {
     let rules = active_rules(&definition);
@@ -5624,12 +5621,12 @@ fn scan_smart_folder(
     let root_scanned = std::cell::RefCell::new(vec![false; roots.len()]);
     let containers_found = std::cell::Cell::new(0usize);
     let last_progress = std::cell::Cell::new(Instant::now());
+    // This foreground scan must not wait for background-indexer idle.
     let walk_diag = super::recursive_snapshot_scan::walk_snapshot_roots(
         &roots,
         SMART_FOLDER_MAX_DEPTH,
         cancel,
         Some(io_sem),
-        Some(activity_gate),
         |root_index, dir, read_dir, cancel| {
             if crate::folder_tree::path_eq(dir, &roots[root_index]) {
                 root_scanned.borrow_mut()[root_index] = true;
@@ -5717,7 +5714,6 @@ fn spawn_smart_folder_scan(
     tombstones_at_start: HashSet<String>,
     options: SmartFolderScanOptions,
     io_sem: Arc<crate::io_semaphore::GlobalIoSemaphore>,
-    activity_gate: Arc<crate::activity_gate::ActivityGate>,
 ) -> Result<SmartFolderPending, String> {
     let definition_id = definition.id;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -5727,14 +5723,7 @@ fn spawn_smart_folder_scan(
         .name("smart-folder-scan".into())
         .spawn(move || {
             let started = Instant::now();
-            let event = match scan_smart_folder(
-                definition,
-                options,
-                &cancel_worker,
-                &io_sem,
-                &activity_gate,
-                &tx,
-            ) {
+            let event = match scan_smart_folder(definition, options, &cancel_worker, &io_sem, &tx) {
                 Some(result) if !cancel_worker.load(Ordering::Relaxed) => {
                     SmartFolderScanEvent::Done(result)
                 }
@@ -7640,14 +7629,12 @@ pub(crate) fn build_remote_smart_folder_entries(
     let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(
         settings.indexer_speed_profile.io_permits().max(1),
     );
-    let activity_gate = crate::activity_gate::ActivityGate::new(0);
     let (scan_tx, _scan_rx) = mpsc::channel();
     let scanned = scan_smart_folder(
         definition,
         SmartFolderScanOptions::from(settings),
         &cancel,
         &io_sem,
-        &activity_gate,
         &scan_tx,
     )
     .ok_or_else(|| "スマートフォルダの走査が中断されました".to_owned())?;
@@ -10251,6 +10238,87 @@ mod tests {
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    fn assert_smart_folder_finishes_with_activity_gate(paused: bool) {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("activity-gate-smart-folder");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let image = root.join("one.png");
+        let nested_image = child.join("two.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(&nested_image, b"image").unwrap();
+        let mut definition = crate::settings::SmartFolderDefinition::new("activity gate");
+        let mut filter = crate::settings::SmartFolderFilter::default();
+        filter.kinds.insert(crate::settings::FacetItemKind::Image);
+        definition
+            .rules
+            .push(crate::settings::SmartFolderRule::new(root, true, filter));
+        let id = definition.id;
+        app.settings.smart_folders.push(definition);
+        let quiet_threshold_ms = if paused { 0 } else { 60_000 };
+        app.activity_gate = Arc::new(crate::activity_gate::ActivityGate::new(quiet_threshold_ms));
+        if paused {
+            app.activity_gate.set_paused(true);
+        } else {
+            app.activity_gate.bump();
+        }
+        assert!(!app.activity_gate.is_idle());
+
+        app.open_smart_folder(id, false);
+        let transition = app
+            .smart_folder_transition
+            .as_ref()
+            .expect("normal App entry must start the transition");
+        let SmartFolderTransitionPhase::RootScan(pending) = &transition.phase else {
+            panic!("smart folder transition must start scanning");
+        };
+        // Receive the real worker's terminal event without sleeps or frame polling.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match pending
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect(
+                    "foreground smart folder scan must finish while the activity gate is blocked",
+                ) {
+                SmartFolderScanEvent::Progress(_) => {}
+                SmartFolderScanEvent::Done(result) => {
+                    assert_eq!(result.snapshot.definition.id, id);
+                    assert_eq!(result.snapshot.diag.dirs_scanned, 2);
+                    assert_eq!(result.snapshot.entries.len(), 2);
+                    assert!(
+                        result
+                            .snapshot
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path == image)
+                    );
+                    assert!(
+                        result
+                            .snapshot
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path == nested_image)
+                    );
+                    break;
+                }
+                SmartFolderScanEvent::Cancelled => panic!("smart folder scan was cancelled"),
+            }
+        }
+        assert!(!app.activity_gate.is_idle());
+        assert_eq!(app.activity_gate.is_paused(), paused);
+    }
+
+    #[test]
+    fn smart_folder_finishes_while_activity_gate_is_busy() {
+        assert_smart_folder_finishes_with_activity_gate(false);
+    }
+
+    #[test]
+    fn smart_folder_finishes_while_activity_gate_is_paused() {
+        assert_smart_folder_finishes_with_activity_gate(true);
+    }
 
     #[test]
     fn folder_order_removed_smart_definition_keeps_owner_until_physical_adoption() {
@@ -13875,9 +13943,8 @@ mod tests {
     ) -> SmartFolderScanResult {
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        scan_smart_folder(definition, options, &cancel, &io_sem, &activity_gate, &tx).unwrap()
+        scan_smart_folder(definition, options, &cancel, &io_sem, &tx).unwrap()
     }
 
     #[test]
@@ -14089,17 +14156,10 @@ mod tests {
         ));
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         let names: HashSet<_> = result
             .snapshot
             .entries
@@ -14535,17 +14595,10 @@ mod tests {
         ));
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         let names: HashSet<_> = result
             .snapshot
             .entries
@@ -14582,17 +14635,10 @@ mod tests {
         ];
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         assert_eq!(result.snapshot.diag.source_failures, 1);
         assert_eq!(result.snapshot.diag.source_failure_details.len(), 1);
         assert!(
@@ -14625,17 +14671,10 @@ mod tests {
         ];
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         let image = result
             .snapshot
             .entries

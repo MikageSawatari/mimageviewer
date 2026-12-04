@@ -42,11 +42,11 @@
 
 ### 1.994 サブフォルダ展開とスマートフォルダの走査が、操作中とインデックス作成の一時停止中に止まる (ActivityGate を通る) — agy の試しのレビューから (2026-12-04)
 
-- 状態: **着手 (Codex で修正)、v5.13.0 に間に合えば入れる** (2026-12-04)。リリース済みの既存の挙動。
+- 状態: **実装済み (ブランチ `claude/activity-gate-994-21f67b`)、独立レビュー待ち** (2026-12-04)。リリース済みの既存の挙動。ビルド・テストは未実行で、設計担当の共有ランナーで検証予定。
 - 指摘: agy (Gemini 4 Neon) の試しのレビュー (dc776208e、§1.990) が、同型の経路として挙げた。実行時の観測はまだ無い (コード読みのみ)。
-- 原因 (コード): `src/app/subfolder_expansion.rs` (633 行付近) と `src/app/smart_folder.rs` (5632 行付近) が `walk_snapshot_roots` へ `Some(activity_gate)` を渡す。走査はフォルダごとに `ActivityGate::wait_until_idle` を通り、最後の操作から 1 秒経つまで、またタスクトレイの「インデックス作成の一時停止」(`src/tray.rs` 568 行付近の `set_paused`) の間は再開まで止まる。
-- 設計との食い違い: `docs/subfolder-expansion-view-plan.md` (547〜548 行) は「利用者が明示的に始めた処理なので ActivityGate は付けない」と定める。スマートフォルダの設計書には記述が無いが、同じく利用者が開いて待つ処理。§1.990 でフォルダの件数を数える処理から外したのと同じ理由。
-- 修正の案: 2 か所で `None` を渡す。`GlobalIoSemaphore` の Normal 優先度は維持する (可視サムネイルの High I/O には譲る)。一時停止中・操作直後でも走査が終わることを確かめるテストを足す。
+- 原因 (修正前のコード): `src/app/subfolder_expansion.rs` (633 行付近) と `src/app/smart_folder.rs` (5632 行付近) が `walk_snapshot_roots` へ `Some(activity_gate)` を渡す。走査はフォルダごとに `ActivityGate::wait_until_idle` を通り、最後の操作から 1 秒経つまで、またタスクトレイの「インデックス作成の一時停止」(`src/tray.rs` 568 行付近の `set_paused`) の間は再開まで止まる。
+- 設計との食い違い: `docs/subfolder-expansion-view-plan.md` (547〜548 行) は「利用者が明示的に始めた処理なので ActivityGate は付けない」と定める。スマートフォルダの設計書には修正前は記述が無かったが、同じく利用者が開いて待つ処理。§1.990 でフォルダの件数を数える処理から外したのと同じ理由。
+- 実装: 2 経路の scan / spawn と共通 `walk_snapshot_roots` から gate 引数を削除した。全呼び出し元 (AI のフォルダ対象件数を含む) が利用者の待つ前面走査であり、gate を再び渡せない型に揃える。`GlobalIoSemaphore` の Normal 優先度は維持する (可視サムネイルの High I/O には譲る)。App の通常入口から busy / paused の各状態で走査の `Done` と件数を期限付き受信する回帰テストを追加した (未実行)。
 
 ### 1.993 「画像をコピー」が透明を失う (クリップボードへ 24 bit の CF_DIB だけを書く) — §1.975 のサブ PC 確認から (2026-12-04)
 
