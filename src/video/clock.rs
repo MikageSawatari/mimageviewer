@@ -144,6 +144,9 @@ pub struct AvClock {
     /// take/request の両方が Mutex を取り、整合性のある (target, serial)
     /// ペアを観測できるようにする。
     seek_request: Mutex<Option<SeekRequest>>,
+    /// Test-only consumer handoff, synchronized by seek_request's mutex.
+    #[cfg(test)]
+    seek_requests_owned_by_test: AtomicBool,
     #[cfg(test)]
     demux_packet_gate: Mutex<
         Option<(
@@ -336,6 +339,8 @@ impl AvClock {
             master_clock,
             playing: AtomicBool::new(false),
             seek_request: Mutex::new(None),
+            #[cfg(test)]
+            seek_requests_owned_by_test: AtomicBool::new(false),
             #[cfg(test)]
             demux_packet_gate: Mutex::new(None),
             #[cfg(test)]
@@ -1114,6 +1119,26 @@ impl AvClock {
         self.seek_request.lock().unwrap().take()
     }
 
+    /// Hand off future requests without cancelling workers or changing playback,
+    /// selection, or seek state. Sharing the request mutex closes the interval
+    /// between demux's ownership check and its destructive take.
+    #[cfg(test)]
+    pub(super) fn own_seek_requests_for_test(&self) {
+        let _request = self.seek_request.lock().unwrap();
+        self.seek_requests_owned_by_test
+            .store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_demux_seek_request_for_test(&self) -> Option<SeekRequest> {
+        let mut request = self.seek_request.lock().unwrap();
+        if self.seek_requests_owned_by_test.load(Ordering::Relaxed) {
+            None
+        } else {
+            request.take()
+        }
+    }
+
     /// 現在のシーク世代を返す。音声 RT コールバックが「自分のバッファが post-seek
     /// な世代に追いついているか」を判定するために使う。
     pub fn current_seek_serial(&self) -> u64 {
@@ -1434,6 +1459,28 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn seek_request_test_ownership_blocks_only_demux_consumption() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.request_seek(5.0);
+        let failed = clock.take_demux_seek_request_for_test().unwrap();
+        assert_eq!(failed.target_secs, 5.0);
+        clock.mark_seek_interrupted(failed.serial);
+        clock.clear_seek_target_override(failed.serial);
+        clock.own_seek_requests_for_test();
+        assert_eq!(clock.current_seek_serial(), failed.serial);
+        assert!(clock.seek_was_interrupted(failed.serial));
+        assert!(!clock.is_seeking());
+        clock.request_seek(4.0);
+        assert!(clock.peek_seek_request_pending());
+        assert!(clock.take_demux_seek_request_for_test().is_none());
+        assert!(clock.peek_seek_request_pending());
+        let next = clock.take_seek_request().unwrap();
+        assert_eq!(next.target_secs, 4.0);
+        assert_eq!(next.serial, failed.serial + 1);
+        assert!(!clock.peek_seek_request_pending());
+    }
 
     #[test]
     fn video_eos_requires_decode_and_consumption_in_the_current_seek_epoch() {
