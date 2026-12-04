@@ -109,4 +109,43 @@ board スレッド側 (`Driver`):
 
 ## 7. 設計レビュー後の確定事項
 
-(設計担当が Sol の設計レビュー後に書く)
+Sol の設計レビュー (2026-12-05、xhigh) は ACCEPT WITH CHANGES (P2 4 件、P1 なし)。設計担当がコードで確かめ、4 件とも採用した。
+**§3・§4 と食い違う箇所は、ここを優先する。**
+
+1. **読み取りは PrepareWorker と分ける。** 短命スレッドに加え、実際の読み取りを持つ **単一の RAII permit** を設ける
+   (P2: `PasteState::InFlight` は取消で Idle に戻るが、実行中の GetClipboardData は止まらないので、本数を限れない)。
+   permit は取消では解放せず、読み取りスレッドが終わったときだけ解放する。
+   permit が占有中の開始要求は保留しない。既存の失敗通知 (`PreparationFailed`) と `PasteFinished` で閉じる。
+   detach は可。終了時も読み取りを join しない。強制停止や、他スレッドからの CloseClipboard はしない。
+2. **worker は結果を送るだけ。** `Rc<Driver>`・HWND の所有者・platform を渡さない。返信口は Weak か送信専用の型にし、
+   取り消された読み取りが Shared 全体や egui Context を持ち続けないようにする。
+3. **STA の前提は今のまま。** worker の中に「STA 初期化 → `read_image_once` を 1 回 → STA 解放」の専用の入口を置く。
+   `read_manual` は再試行と sleep を持つので流用しない。ClipboardGuard・GlobalLock の解放は worker の中で終え、返すのは所有済みの bytes だけ。
+4. **完了は `Input::ClipboardRead` 1 本にまとめる。** 成功のデータは `PreparationControl` だけが強参照を持ち、キューには既存の Weak material を渡す。
+   request・origin・受付位置・通知元を保つ。起動失敗・読み取り失敗・panic も同じ終端経路へ送る。
+   native の読み取り中に epoch / admission のロックを持たない。
+   **現在性** (P2: retire は資源を失効させてから、ロックの外の callback で PasteFinished を送る。その間 reducer には古い ID が残る):
+   完了には既存の generation / 取消 token を付け、Driver でも現在性を確かめる。失効済みなら通知しない。
+   さらに最終の `Place` で「Paste の ID がすでに終わっている」場合は、通知せずに先に捨てる。
+   今の要求に対する正当な配置拒否 (InputRejected) とは分ける。古い ID の終了処理で新しい要求の資源を解放しない規則は保つ。
+5. **見るだけは取消の入口ではない** (P2)。`SetMode(ViewOnly)` が取り消すのは gesture だけ。
+   見るだけのまま結果が届けば既存の最終受付で拒否し、Movable に戻っていれば続ける。§4 の取消テストから「見るだけ」を外す。仕様は変えない。
+6. **premultiply 専用の型。** 実際の要求名は `Request::DecodeDisplay`。縮小の後に BGRA premultiply し、実寸法・hash・専用 pixels を返す。
+   `DecodedImage` / コピー用 RGBA の意味は変えない。新しい型では `width × height × 4` の長さと pitch を検査し、upload は変換せずに CreateBitmap する。
+   既存の単一 display 要求・generation・元画像寸法による予算は保つ。
+7. **perf は低頻度と固定時間窓の集計に分ける** (P2: 通常は Move ごとの dispatch で drive が終わるので、束ごとでも毎 Move になる。
+   通知の WM_PAINT は Driver の外でも走る)。
+   - 個別に計測: worker の読み取り、premultiply、bitmap upload、device の生成、窓作成の束、ドロップの各 COM 操作、通知の show。
+   - board スレッド共通の **1 秒の固定時間窓** で集計 (段ごとの回数・合計・最大): 描画 (BeginDraw・EndDraw・Commit)、サーフェスの作り直し、通知の paint、
+     **ヒント窓のフォント計測と paint** (表に追加)。perf が有効なときだけタイマーで出力し、通常終了時に端数を出す。計測値で出力を抑えない。
+     COM / USER32 の呼び出し中は集計用の借用を持たず、戻ってから加算する。
+   - perf が無効なら、時計の取得・extras の組み立ての前に終える。
+8. **テストは順序を明示して制御する。** fake は completion を保存して任意の時点で返せるようにし、本番 Driver を通す。実入力・sleep・実時間に頼らない。
+   §4 に加えて:
+   - 取消後も古い読み取りを止めたまま、新しい要求でスレッドが増えない (permit 占有 → 失敗通知 + PasteFinished)。
+   - retire で資源が失効し、PasteFinished がまだ処理されていない間に届く失敗で、通知が出ない。
+   - 成功の完了 → 切り替え → 最終 Place の順でも、付箋・通知が増えない。
+   - 古い成功 / 古い失敗が、新しい ID の bytes や PasteState を消さない。
+   - メニュー中の完了、起動失敗、受信先が消えた後の資源の解放。
+   - 実 store の応答で半透明の画素が今の変換と同じ値になり、コピー用 RGBA は変わらない。
+   - 複数回の drive と Driver 外の paint が同じ集計窓に入り、終了時に端数が出る (時計と出力先は注入して検査する)。
