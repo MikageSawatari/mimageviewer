@@ -410,6 +410,7 @@ fn ref_board_menu_event_handler(
     service: RefBoardService,
     toggle_display_id: tray_icon::menu::MenuId,
     movable_id: tray_icon::menu::MenuId,
+    bring_id: tray_icon::menu::MenuId,
 ) -> impl Fn(&tray_icon::menu::MenuEvent) -> bool + Send + Sync + 'static {
     move |event| {
         let command = if event.id == toggle_display_id {
@@ -418,6 +419,8 @@ fn ref_board_menu_event_handler(
             crate::ref_board::service::ServiceCommand::SetMode(
                 crate::ref_board::model::OperationMode::Movable,
             )
+        } else if event.id == bring_id {
+            crate::ref_board::service::ServiceCommand::BringToFront
         } else {
             return false;
         };
@@ -425,6 +428,20 @@ fn ref_board_menu_event_handler(
             crate::logger::log("tray: ref board command was not accepted");
         }
         true
+    }
+}
+
+#[cfg(windows)]
+fn sync_ref_board_bring_menu(
+    menu: &tray_icon::menu::Menu,
+    item: &tray_icon::menu::MenuItem,
+    snapshot: &crate::ref_board::service::RefBoardSnapshot,
+) -> tray_icon::menu::Result<()> {
+    let present = menu.items().iter().any(|entry| entry.id() == item.id());
+    match (snapshot.can_bring_to_front(), present) {
+        (true, false) => menu.insert(item, 4),
+        (false, true) => menu.remove(item),
+        _ => Ok(()),
     }
 }
 
@@ -476,6 +493,7 @@ fn run_tray_thread(
     let item_pause = CheckMenuItem::new("常駐時のスキャンを一時停止", true, false, None);
     let item_ref_board_toggle = MenuItem::new("付箋ボードを表示 / 隠す", true, None);
     let item_ref_board_movable = MenuItem::new("動かせるようにする", true, None);
+    let mut item_ref_board_bring = Some(MenuItem::new("付箋を手前に出す (&F)", true, None));
     let item_sep = PredefinedMenuItem::separator();
     let item_quit = MenuItem::new("終了", true, None);
     for (r, name) in [
@@ -495,9 +513,10 @@ fn run_tray_thread(
     let pause_id: MenuId = item_pause.id().clone();
     let quit_id: MenuId = item_quit.id().clone();
     let handle_ref_board_event = ref_board_menu_event_handler(
-        ref_board_service,
+        ref_board_service.clone(),
         item_ref_board_toggle.id().clone(),
         item_ref_board_movable.id().clone(),
+        item_ref_board_bring.as_ref().unwrap().id().clone(),
     );
 
     // CheckMenuItem (Rc<...> を含み !Send) は MenuEvent 用の 'static + Send closure に
@@ -647,7 +666,7 @@ fn run_tray_thread(
 
     // 左クリックでメニューは出さない (直接ウィンドウ復帰)。右クリックだけメニュー表示。
     let tray = match TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu.clone()))
         .with_menu_on_left_click(false)
         .with_tooltip("mImageViewer")
         .with_icon(icon)
@@ -672,6 +691,18 @@ fn run_tray_thread(
     let mut resident_media_wake_post_failed = false;
     while !shutdown.load(Ordering::Relaxed) {
         iter = iter.wrapping_add(1);
+
+        // Share the existing tray-thread cadence; do not depend on App updates.
+        // The menu owns its inserted item; no second visibility flag is cached.
+        if let Some(item) = &item_ref_board_bring {
+            if let Err(error) =
+                sync_ref_board_bring_menu(&menu, item, &ref_board_service.snapshot())
+            {
+                crate::logger::log(format!("tray: bring menu update failed: {error}"));
+                // A rare native menu failure is logged once, never retried.
+                item_ref_board_bring = None;
+            }
+        }
 
         // Win32 メッセージポンプ (メニュー表示・クリック処理のために必須)。
         unsafe {
@@ -768,10 +799,12 @@ mod tests {
         let service = RefBoardService::inert();
         let toggle_display_id = MenuId::new("ref_board_toggle");
         let movable_id = MenuId::new("ref_board_movable");
+        let bring_id = MenuId::new("ref_board_bring");
         let handler = ref_board_menu_event_handler(
             service.clone(),
             toggle_display_id.clone(),
             movable_id.clone(),
+            bring_id.clone(),
         );
 
         // No App update, native menu, or window is needed to deliver either action.
@@ -779,12 +812,14 @@ mod tests {
             id: toggle_display_id,
         }));
         assert!(handler(&MenuEvent { id: movable_id }));
+        assert!(handler(&MenuEvent { id: bring_id }));
         let commands = service.take_commands_for_test();
         assert!(matches!(
             commands.as_slice(),
             [
                 ServiceCommand::ToggleDisplay,
-                ServiceCommand::SetMode(OperationMode::Movable)
+                ServiceCommand::SetMode(OperationMode::Movable),
+                ServiceCommand::BringToFront
             ]
         ));
         assert!(!service.started_for_test());

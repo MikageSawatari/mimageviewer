@@ -528,6 +528,101 @@ fn take_notice_for_delivery(fixture: &Fixture) -> SourcedNotice {
 }
 
 #[test]
+fn bring_to_front_uses_same_non_saving_driver_path_from_service_and_hotkey_menu() {
+    for via_menu in [false, true] {
+        let fixture = Fixture::new();
+        fixture.command(Command::Duplicate(fixture.item));
+        fixture.command(Command::SetTopmost {
+            workspace: fixture.workspace,
+            topmost: false,
+        });
+        // Menu projection follows reducer topmost immediately, before requiring
+        // the asynchronous store metadata refresh to finish.
+        assert!(fixture.driver.service.snapshot().can_bring_to_front());
+        fixture.settle();
+        let before = fixture.saved();
+        let shown = fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .to_vec();
+        let order = fixture
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .z_order();
+        let raises = fixture
+            .trace
+            .store_raise_requests
+            .load(AtomicOrdering::SeqCst);
+        fixture.trace.effects.borrow_mut().clear();
+        if via_menu {
+            let trace = fixture.trace.clone();
+            *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
+                assert_eq!(menu_command(entries, 5), Some(Command::BringToFront));
+                assert!(!trace.effects.borrow().contains(&Effect::BringToFront));
+                5
+            }));
+            fixture.command(Command::MenuKey);
+        } else {
+            assert!(fixture.driver.service.send(ServiceCommand::BringToFront));
+            fixture.driver.drive();
+        }
+        fixture.settle();
+        assert_eq!(*fixture.trace.effects.borrow(), vec![Effect::BringToFront]);
+        assert_eq!(fixture.trace.orders.borrow().last(), Some(&order));
+        assert_eq!(
+            fixture
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .shown_items(),
+            shown.as_slice()
+        );
+        assert_eq!(
+            fixture
+                .trace
+                .store_raise_requests
+                .load(AtomicOrdering::SeqCst),
+            raises
+        );
+        assert_eq!(fixture.saved(), before);
+        if via_menu {
+            fixture.trace.effects.borrow_mut().clear();
+            let workspace = fixture.workspace;
+            *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+                assert_eq!(menu_command(entries, 5), Some(Command::BringToFront));
+                driver.dispatch_event(Event::Command(Command::SetTopmost {
+                    workspace,
+                    topmost: true,
+                }));
+                5
+            }));
+            fixture.command(Command::MenuKey);
+            fixture.settle();
+            assert!(
+                !fixture
+                    .trace
+                    .effects
+                    .borrow()
+                    .contains(&Effect::BringToFront),
+                "selection rechecks latest topmost after deferred input"
+            );
+        }
+    }
+}
+
+#[test]
 fn board_drop_paste_and_rejected_item_notifications_stay_on_board_when_main_visible() {
     use crate::ref_board::{notices, service::DropPathsReady};
     let fixture = Fixture::new();

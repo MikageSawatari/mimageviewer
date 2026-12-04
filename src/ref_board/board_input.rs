@@ -88,6 +88,15 @@ impl BoardState {
         items.sort_by_key(|item| (item.z, item.id.0));
         items.into_iter().map(|item| item.id).collect()
     }
+    pub fn can_bring_to_front(&self) -> bool {
+        self.run == RunState::Running
+            && self.rendering != RenderRecovery::Disabled
+            && bring_to_front_available(
+                Some(self.display),
+                self.display.selected().map(|ws| self.is_topmost(ws)),
+                self.shown.len(),
+            )
+    }
     pub fn origin(&self) -> Option<Origin> {
         if self.ready() {
             Some(Origin {
@@ -173,7 +182,7 @@ impl BoardState {
             item.window = window;
         }
     }
-    pub(super) fn is_topmost(&self, workspace: WorkspaceId) -> bool {
+    pub(crate) fn is_topmost(&self, workspace: WorkspaceId) -> bool {
         self.topmost.get(&workspace).copied().unwrap_or(true)
     }
     pub fn set_workspace_properties(&mut self, workspaces: &[super::super::model::Workspace]) {

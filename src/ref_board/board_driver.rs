@@ -755,6 +755,7 @@ impl Driver {
                         | Effect::ApplyZOrder(_)
                         | Effect::ApplyTopmost(_)
                         | Effect::ReapplyTopmost
+                        | Effect::BringToFront
                 ) {
                     let order = self
                         .engine

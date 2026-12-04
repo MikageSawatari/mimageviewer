@@ -185,6 +185,14 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
             action: MenuAction::Command(Command::GatherAll),
         });
     }
+    if snapshot.can_bring_to_front() {
+        entries.push(MenuEntry::leaf(
+            5,
+            "付箋を手前に出す (&F)",
+            false,
+            Some(Command::BringToFront),
+        ));
+    }
     entries.extend([
         MenuEntry {
             id: 1,
@@ -211,7 +219,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
     ]);
     if snapshot.workspaces.is_empty() {
         entries.push(MenuEntry {
-            id: 5,
+            id: 6,
             label: "ボードがありません".into(),
             checked: false,
             action: MenuAction::Disabled,
@@ -220,7 +228,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
         for (index, ws) in snapshot.workspaces.iter().enumerate() {
             let name = ws.name.replace('&', "&&");
             entries.push(MenuEntry {
-                id: index as u32 + 5,
+                id: index as u32 + 6,
                 label: if index < 9 {
                     format!("{name} (&{})", index + 1)
                 } else {
@@ -365,7 +373,7 @@ mod tests {
                 assert_eq!(menu_command(&entries, 1), Some(Command::ToggleDisplay));
                 assert_eq!(menu_command(&entries, 2), Some(Command::ToggleMode));
                 assert_eq!(
-                    menu_command(&entries, 5),
+                    menu_command(&entries, 6),
                     Some(Command::Switch(WorkspaceId(1)))
                 );
             }

@@ -123,6 +123,7 @@ impl NoticeSource {
                 | Command::ToggleMode
                 | Command::RecallOffscreen
                 | Command::GatherAll
+                | Command::BringToFront
                 | Command::ArrangeItems { .. }
                 | Command::RejectInput
                 | Command::CreateWorkspace(_)

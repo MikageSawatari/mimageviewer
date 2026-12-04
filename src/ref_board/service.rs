@@ -30,6 +30,7 @@ pub(crate) enum ServiceCommand {
     ToggleMode,
     RecallOffscreen,
     GatherAll,
+    BringToFront,
     CreateWorkspace(String),
     RenameWorkspace {
         workspace: WorkspaceId,
@@ -131,6 +132,22 @@ impl Default for RefBoardSnapshot {
             shown_item_count: 0,
             offscreen_item_count: 0,
         }
+    }
+}
+
+impl RefBoardSnapshot {
+    pub fn can_bring_to_front(&self) -> bool {
+        matches!(
+            self.availability,
+            Availability::Available | Availability::ChangesStopped
+        ) && board_state::bring_to_front_available(
+            self.display,
+            self.display
+                .and_then(|display| display.selected())
+                .and_then(|id| self.workspaces.iter().find(|ws| ws.id == id))
+                .map(|ws| ws.topmost),
+            self.shown_item_count,
+        )
     }
 }
 

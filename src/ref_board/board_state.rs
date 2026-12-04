@@ -354,6 +354,7 @@ pub(crate) enum Command {
     ToggleMode,
     RecallOffscreen,
     GatherAll,
+    BringToFront,
     /// Internal continuation: collect only AFTER cancellation's SetWindow and
     /// ReleaseCapture effects. No new pending state or asynchronous worker.
     ArrangeItems {
@@ -557,6 +558,8 @@ pub(crate) enum Effect {
     ApplyZOrder(ItemId),
     /// Crop entry explicitly transfers keyboard focus to its editing window.
     FocusItem(ItemId),
+    /// Reapply confirmed normal-band order, focusing its top window first.
+    BringToFront,
     CopyImage {
         image_hash: ImageHash,
         view: ItemView,
@@ -676,6 +679,22 @@ pub(crate) struct BoardState {
     capture_serial: u64,
     pointer: Point,
     paste: PasteState,
+}
+
+/// Shared by reducer adoption and every menu's snapshot projection.
+pub(crate) fn bring_to_front_available(
+    display: Option<RuntimeDisplayState>,
+    topmost: Option<bool>,
+    shown_item_count: usize,
+) -> bool {
+    matches!(
+        display,
+        Some(RuntimeDisplayState::Shown {
+            phase: ShownPhase::Ready,
+            ..
+        })
+    ) && topmost == Some(false)
+        && shown_item_count > 0
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1047,6 +1066,7 @@ impl BoardState {
                     | Command::Show
                     | Command::Hide
                     | Command::ToggleDisplay
+                    | Command::BringToFront
                     | Command::Switch(_)
                     | Command::NextBoard
                     | Command::PreviousBoard
@@ -1331,6 +1351,15 @@ impl BoardState {
                 }),
                 effects,
             ),
+            Command::BringToFront => {
+                if !self.can_bring_to_front() {
+                    return;
+                }
+                // Like GatherAll: restore any temporary gesture geometry first.
+                // Reapplying presentation order is a non-saving display action.
+                self.cancel_gesture(effects);
+                effects.push(Effect::BringToFront);
+            }
             Command::RecallOffscreen | Command::GatherAll => {
                 if !self.ready() {
                     return;

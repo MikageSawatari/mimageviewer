@@ -6,6 +6,90 @@ const C: WorkspaceId = WorkspaceId(3);
 const ITEM: ItemId = ItemId(10);
 
 #[test]
+fn bring_to_front_admission_matches_snapshot_menu_and_never_saves() {
+    use crate::ref_board::{
+        hotkey_runtime::{menu_command, menu_entries},
+        service::{Availability, RefBoardSnapshot},
+    };
+    for count in [0, 1, 3] {
+        for topmost in [true, false] {
+            for crop in [false, true] {
+                let mut state = ready();
+                state.topmost.insert(A, topmost);
+                state.shown = (0..count)
+                    .map(|index| ShownItem::from_row(&row(ItemId(10 + index))).unwrap())
+                    .collect();
+                if crop && count > 0 {
+                    state = cmd(state, Command::StartCrop(ITEM)).state;
+                }
+                for phase in [0, 1, 2] {
+                    let state = match phase {
+                        1 => cmd(state.clone(), Command::Hide).state,
+                        2 => cmd(cmd(state.clone(), Command::Hide).state, Command::Show).state,
+                        _ => state.clone(),
+                    };
+                    let expected = phase == 0 && !topmost && count > 0;
+                    let snapshot = RefBoardSnapshot {
+                        display: Some(state.display()),
+                        shown_item_count: state.shown.len(),
+                        workspaces: vec![crate::ref_board::model::Workspace {
+                            id: A,
+                            name: "test".into(),
+                            sort_order: 0,
+                            topmost,
+                        }],
+                        availability: Availability::Available,
+                        ..Default::default()
+                    };
+                    assert_eq!(state.can_bring_to_front(), expected);
+                    assert_eq!(snapshot.can_bring_to_front(), expected);
+                    assert_eq!(
+                        menu_command(&menu_entries(&snapshot), 5),
+                        expected.then_some(Command::BringToFront)
+                    );
+                    let before = state.clone();
+                    let brought = cmd(state, Command::BringToFront);
+                    assert_eq!(
+                        brought
+                            .effects
+                            .iter()
+                            .filter(|effect| matches!(effect, Effect::BringToFront))
+                            .count(),
+                        usize::from(expected)
+                    );
+                    assert!(brought.effects.iter().all(|effect| matches!(
+                        effect,
+                        Effect::BringToFront
+                            | Effect::SetWindow { .. }
+                            | Effect::EndCropPreview { .. }
+                            | Effect::ReleaseCapture
+                            | Effect::CollectItemMonitors(_)
+                    )));
+                    assert_eq!(brought.state.z_order(), before.z_order());
+                    if expected {
+                        assert_eq!(brought.state.gesture(), &Gesture::Idle);
+                    } else {
+                        assert_eq!(brought.state, before);
+                        assert!(brought.effects.is_empty());
+                    }
+                }
+            }
+        }
+    }
+    let mut normal = ready();
+    normal.topmost.insert(A, false);
+    for state in [
+        cmd(normal.clone(), Command::SetMode(OperationMode::ViewOnly)).state,
+        normal.reduce_checked(Event::ChangesStopped).state,
+    ] {
+        assert_eq!(
+            cmd(state, Command::BringToFront).effects,
+            vec![Effect::BringToFront]
+        );
+    }
+}
+
+#[test]
 fn left_press_raise_admission_precedes_outside_returns_but_keeps_existing_state_gates() {
     let inside = Point { x: 500.0, y: 300.0 };
     let outside = Point { x: 299.0, y: 250.0 };

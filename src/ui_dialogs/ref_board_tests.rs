@@ -589,6 +589,58 @@ fn ref_board_tools_submenu_starts_only_on_open_and_loading_has_no_operations() {
 }
 
 #[test]
+fn ref_board_bring_to_front_tools_entry_matches_snapshot_and_sends_service_intent() {
+    for mode in [OperationMode::Movable, OperationMode::ViewOnly] {
+        for (shown, topmost, count, ready) in [
+            (true, false, 1, true),
+            (true, false, 3, true),
+            (false, false, 3, true),
+            (true, true, 3, true),
+            (true, false, 0, true),
+            (true, false, 3, false),
+        ] {
+            let mut state = snapshot();
+            state.mode = mode;
+            state.workspaces[0].topmost = topmost;
+            state.shown_item_count = count;
+            state.display = Some(if shown {
+                RuntimeDisplayState::Shown {
+                    workspace: WorkspaceId(7),
+                    phase: if ready {
+                        ShownPhase::Ready
+                    } else {
+                        ShownPhase::Loading(crate::ref_board::board_state::Ticket(1))
+                    },
+                }
+            } else {
+                RuntimeDisplayState::Hidden(WorkspaceId(7))
+            });
+            let expected = state.can_bring_to_front();
+            assert_eq!(expected, shown && !topmost && count > 0 && ready);
+            let commands = Rc::new(RefCell::new(Vec::new()));
+            let recorded = commands.clone();
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui(move |ui| {
+                    draw_board_menu(ui, &state, |command| recorded.borrow_mut().push(command));
+                });
+            harness.run_steps(2);
+            if expected {
+                harness.get_by_label("付箋を手前に出す").click();
+                harness.run();
+                assert!(matches!(
+                    commands.borrow().as_slice(),
+                    [ServiceCommand::BringToFront]
+                ));
+            } else {
+                assert!(harness.query_by_label("付箋を手前に出す").is_none());
+                assert!(commands.borrow().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn ref_board_menu_commands_and_counts_are_derived_from_snapshot() {
     for (mode, shown) in [
         (OperationMode::Movable, false),

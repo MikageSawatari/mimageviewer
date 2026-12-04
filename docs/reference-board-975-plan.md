@@ -169,6 +169,8 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 - 通常のボードの表示では、全 HWND を作ってから Z の高い順に配置する。最上段を HWND_TOP、以下はすでに置いた直上 HWND の直下とし、
   それぞれ位置を決めてから SW_SHOWNOACTIVATE で見せる。常に手前の再適用は下から HWND_TOPMOST、解除は下から HWND_NOTOPMOST を維持する。
   どちらも帯の先頭へ順に挿入するため、最後に置く高い Z の付箋が手前になる。表示時にはフォーカスを移さない。
+  常に手前でないボードは、mIV が前面でないと Windows の制限により前面の窓のすぐ下に出る。
+  手前へ並べたいときは「付箋を手前に出す」(§8) を選ぶか「常に手前」を使う。一時的な topmost の付け外しはしない。
 - **マウスの有効化 (= OS の前面化) は reducer の Raise と共通の受付判断に従う**。左・右・中の down / ダブルクリックは、
   対象が存在し、表示準備済み・動かせる・書込み可・描画可・Idle・非 modal のとき有効化と Raise を許す。
   切り抜き中は編集対象だけ有効化と Raise を許す。開始後に非同期の追加で別の付箋が上に来る場合もあるため、編集対象への押下でも Raise を要求する。
@@ -356,12 +358,17 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 | | 動かせる状態 | 見るだけ |
 | --- | --- | --- |
 | マウス | 移動・拡大縮小・右クリックメニュー・切り抜き | **クリックは下の窓へ通り抜ける** (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) |
-| 前面化 | 左・右・中押しで reducer が Raise を受け付ける付箋が有効化され、キーを受ける。切り抜き中は編集対象だけ、X は不可 | 前面にならない (`WS_EX_NOACTIVATE`)。ゲームなどのフォーカスを奪わない |
+| 前面化 | 左・右・中押しで reducer が Raise を受け付ける付箋が有効化され、キーを受ける。切り抜き中は編集対象だけ、X は不可 | クリックでは前面にならない (`WS_EX_NOACTIVATE`)。「付箋を手前に出す」を明示した場合は最上段を有効化する |
 | ドロップ | 受け付ける | 受け付けない |
 | 戻す入口 | — | 付箋ボードのホットキーのメニュー (§9.3)、直接のホットキー (割り当てた場合)、メインのメニュー、トレイのメニュー (トレイ常駐時) |
 
 - 付箋を出す・動かす (表示のオン・切り替え・起動時の復元・画面外の付箋の引き寄せ・集める) ときは、どちらのモードでも前面化しない
-  (`SW_SHOWNOACTIVATE`、位置の変更は `SWP_NOACTIVATE`)。ゲームなど、今前面にあるアプリのフォーカスを付箋ボードの操作で奪わない。
+  (`SW_SHOWNOACTIVATE`、位置の変更は `SWP_NOACTIVATE`)。これらの表示・配置操作で、今前面にあるアプリのフォーカスを奪わない。
+- ホットキーのメニュー・メインのツールの付箋ボード・トレイに **「付箋を手前に出す」** を置く。
+  表示準備済み・通常帯 (常に手前 OFF)・付箋 1 枚以上のときだけ表示し、他のときは灰色ではなく非表示にする。
+  明示の前面化操作なので、最上段を SetForegroundWindow で有効にした後、残りを確定 Z の高い順に直上 HWND の直下へ置く。
+  動かせる/見るだけの両方、変更停止中でも使える保存しない表示操作とする。gesture は「集める」と同じく先に取り消す。
+  Z・位置・倍率・常に手前・表示状態は保存しない。項目メニューや直接のホットキーには追加しない。
 - 「動かせる」→「見るだけ」の切り替えでは、先に進行中の操作を取り消す (§5.2-6)。
 
 「見るだけ」は「ゲーム中に資料を見るだけ」の状態。付箋を誤ってクリックしてゲームのフォーカスが外れるのを防ぐ。
@@ -496,9 +503,9 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - メインをトレイに格納しても付箋はそのまま (owner なしの窓なので)。
 - メインの窓を閉じたときにプロセスが終わる設定 (トレイ常駐 OFF) では、付箋も消える。
   付箋が出ている間はメインを閉じてもトレイへ格納する案があるが、既存の「閉じる」の挙動を変えるので Q4 で決める。
-- トレイのメニュー (トレイ常駐時) に「付箋ボードを表示 / 隠す」「動かせるようにする」を加える。トレイのスレッドは App を経由せず、
+- トレイのメニュー (トレイ常駐時) に「付箋ボードを表示 / 隠す」「動かせるようにする」と、条件に合うときだけ「付箋を手前に出す」を置く。トレイのスレッドは App を経由せず、
   `RefBoardService::send_from(..., NoticeSource::Board)` (clone) から board へ直接送る (メインが隠れている間も遅れない。board が未起動ならここで起動が始まる。§5.3)。
-  ボードの一覧はトレイに出さない (トレイのメニューは今は固定の 3 項目で、動的な一覧を作る仕組みがない)。
+  ボードの一覧はトレイに出さない。「手前に出す」だけ、トレイの既存のループで最新の snapshot に応じて insert/remove する。
 - **通知先は操作を行った場所で決める**。メイン内の「付箋にする」・ツール・管理・環境設定は MainWindow、付箋の入力・drop/paste・項目メニュー・
   board のホットキーメニュー・トレイ・直接キーは Board。起動・描画復旧・セッション停止など操作に依存しないものは Background とする。
   MainWindow / Background の通常通知はメインが表示中かつ非最小化なら toast、それ以外は board の非アクティブ通知窓。
@@ -1994,9 +2001,11 @@ FocusItem は既存の Action::Effect / ItemWindowHost::execute 経路を使い�
 
 **設計担当の記録 (2026-12-04)**: 関連テスト (`ref_board::` ほか filter、計 870 件) は c698d62a9 で全件成功。修正前の create (下から順) に戻すと Z 順のテスト 2 件が落ちることを確認した。独立レビュー (Codex xhigh) は 1〜3 回目が ACCEPT WITH CHANGES (右押しを有効化しない案で切り抜きにキーが届かない → 有効化を reducer の前面化の受付にそろえる → 切り抜き中の別の付箋のメニューを拒否・編集対象も Raise → 右 down/up が別の付箋のときのフォーカス → 明示の FocusItem)、4 回目 (c698d62a9) で ACCEPT。実機確認はサブ PC の fusen975-p3 で行う。
 
-### 14.11 修正 2 §1: 通知先を操作した場所で決める
+### 14.11 修正 2: 通知先と「付箋を手前に出す」
 
-指示書 `docs/brief-fusen-975-fix2.md` を全文読み、§2 は予約のまま変更していない。
+#### §1 通知先を操作した場所で決める
+
+指示書 `docs/brief-fusen-975-fix2.md` を全文読み、この §1 の実装時点では §2 は予約のまま変更していない (後の §2 実装は下記)。
 観測された問題は、付箋への混在 drop の DropFilesSkipped が、他アプリの奥にある非最小化のメインの toast に送られたこと。
 main_visible は「表示中・非最小化」であり、他アプリに覆われているかは分からない。指示の前提とコードの食い違いはなかった。
 
@@ -2056,6 +2065,54 @@ Main 内の入口は `ui_dialogs/ref_board.rs` の一覧/ビューアの取り�
 Command / Event の分類が全 variant を列挙していることも照合した。引数なしの `cargo fmt` と `git diff --check` は成功。
 新しい UI 文言・Cargo feature の追加はない。ビルド・テスト・製品起動・コミットは行っていない。独立レビューの結果は記録していない。
 実機で未確認: メインが他アプリの奥の場合の混在 drop / Ctrl+V の board 通知、複数モニターの item/drop 位置、メニュー/トレイ/直接キーの通知位置と非アクティブ動作。
+
+#### §2 「付箋を手前に出す」(案 A)
+
+指示書 §2 と、メニュー・確定 Z・WindowOp の実装を確認した。前提との食い違いはなかった。
+通常の表示を繰り返す代わりに、利用者が明示して選ぶ操作を追加する。
+メニューの「集める」は非表示時に隠れていたため、新項目も無効表示ではなく非表示を採用した。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/board_state.rs` / `board_input.rs` | Command / Effect の BringToFront、共通の bring_to_front_available。準備済み・通常帯・1枚以上で受理し、gesture の取消後に効果を出す。不受理は無通知の no-op。snapshot の読み取り用に is_topmost を crate 内へ公開 |
+| `src/ref_board/service.rs` / `board_thread.rs` | ServiceCommand::BringToFront、snapshot.can_bring_to_front。snapshot の topmost は保存応答待ちの DB メタデータではなく現在の reducer の値を写す。初期プロパティ採用後にも snapshot を同期する |
+| `src/ref_board/board_driver.rs` / `item_window.rs` | BringToFront 実行前に最新の確定 order を host へ渡す。WindowModel は Focus(最上段) → Position(残りを上から、InsertAfter::Item(直上))。create と同じ front / insert_after を共用する |
+| `src/ref_board/hotkey_runtime.rs` | 条件に合うときだけ「付箋を手前に出す (&F)」。新しい command ID は5、ボード選択 ID は6から。F は既存 G/A/H/M/数字と重ならない |
+| `src/ui_dialogs/ref_board.rs` | ツールメニューは同じ snapshot 判断から表示し、ServiceCommand を送る |
+| `src/tray.rs` | 同じ snapshot 判断で一項目を insert/remove、イベントは Board source で service へ直接送る。App の更新を待たず既存ループで反映。native menu 更新の失敗は一度ログに残し、更新を再試行しない |
+| `src/ref_board/notices.rs` | 新 Command の出どころ分類を Board 命令に追加。メインの service は MainWindow、トレイ/ホットキーメニューは Board を継承。新たな通知は作らない |
+| `board_state_tests.rs` / `board_contract_tests.rs` / `item_window.rs` tests / `ui_dialogs/ref_board_tests.rs` / tray tests | 共通受付・保存なし・順序・同じ命令への配送と既存IDの期待値を検査 |
+
+実行順は、NativeMenu::show が previous への復帰と hide を終えて return → Driver::open_menu が選択と MenuClosed を投入 →
+遅延命令の採用 → BringToFront 効果、であることを確認した。Focus は既存の WindowOp::Focus / SetForegroundWindow を使い、
+失敗は既存どおりログだけ。その後の Position は NOMOVE / NOSIZE / NOACTIVATE。topmost 化・RaiseItem・保存要求は出さない。
+
+判断の補足: 書き込み停止後も使える「表示操作」として扱い、ChangesStopped の表示/モード/メニュー用 gate に加えた。
+指示の受付条件には mode 制限がないため、見るだけでも明示操作として受理する。切り抜き中は GatherAll と同じ取消、メニューからなら open_menu 時の取消を使う。
+前面を推測した待ち・再試行、別の直接ホットキー、項目メニュー、htdocs は追加/変更していない。
+
+追加テスト (未実行):
+
+- `ref_board::board_state::tests::bring_to_front_admission_matches_snapshot_menu_and_never_saves`:
+  Ready/Hidden/Loading × 通常/常に手前 × 0/1/3枚 × 切り抜き有無を共通判断とメニューに照合。取消の後に効果、確定 Z 維持・保存効果なし、見るだけ/変更停止も検査。
+- `ref_board::item_window::tests::bring_to_front_focuses_before_positioning_siblings_above_foreign_window`:
+  Focus → 直上 HWND の順を production の op から再現。F が一番上・付箋が奥でばらばらの3初期順から全枚が確定順で F より上へ来る。
+  Position を先・Focus を最後に入れ替えると期待順にならないこと、0枚/1枚の op と窓矩形維持も検査する。
+- `ref_board::board_thread::driver::contracts::bring_to_front_uses_same_non_saving_driver_path_from_service_and_hotkey_menu`:
+  本番 Driver と実 store で service / メニューの選択が同じ効果になる。メニュー中の効果なし・最新 order の適用・保存行と Raise 件数の不変、
+  topmost 変更をメニュー中に遅延させた場合の再判定も検査する。
+- `ui_dialogs::ref_board::tests::ref_board_bring_to_front_tools_entry_matches_snapshot_and_sends_service_intent`:
+  モード両方と表示/通常帯/枚数/Loading の条件、非表示、クリック時の ServiceCommand を検査。
+- 既存 `tray::tests::ref_board_tray_menu_handler_sends_directly_to_service` に第三の command を追加。
+
+設計担当の nextest filter: `test(/bring_to_front/) | test(/ref_board_tray_menu_handler/)`。
+関連全体は `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/) | test(/tray::tests::/)`。
+追加4テストと更新したトレイテストの名前・使用する型/variant/helper は定義と静的照合した。
+トレイの Menu::items/insert/remove、Clone、Result と復帰処理は Cargo.lock に一致する tray-icon 0.20.1 / muda 0.16.1 のローカル source で確認した。
+トレイ側に previous への明示の復帰処理はなく、board のホットキーメニューは previous 復帰後に効果を実行する。
+引数なしの `cargo fmt`・`git diff --check`、新 UI 文字列の `python scripts/check_ui_glyphs.py` は成功。
+ビルド・テスト・製品起動・コミットは行っていない。独立レビューの結果は記録していない。
+実機で未確認: メニュー復帰後の foreground 権限・全枚の順序、見るだけでの明示有効化、トレイの条件付き項目、他アプリをクリックした後の通常窓としての重なり。
 
 ## 15. 実装前のスパイク (未確認事項)
 

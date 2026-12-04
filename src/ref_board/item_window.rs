@@ -284,6 +284,22 @@ impl WindowModel {
                     vec![]
                 }
             }
+            Effect::BringToFront => {
+                let mut items = self
+                    .order
+                    .iter()
+                    .rev()
+                    .copied()
+                    .filter(|item| self.items.contains_key(item));
+                let Some(top) = items.next() else {
+                    return vec![];
+                };
+                // Foreground rights must be obtained BEFORE positioning siblings.
+                // front() shares create()'s immediately-above HWND direction.
+                let mut ops = vec![WindowOp::Focus(top)];
+                ops.extend(items.filter_map(|item| self.front(item)));
+                ops
+            }
             Effect::SetWindow { item, window } => {
                 if let Some(current) = self.items.get_mut(item) {
                     current.shown.window = *window;
@@ -414,9 +430,14 @@ mod tests {
     }
 
     // Native Z order is top-to-bottom here. Model only the operations emitted
-    // by production create(); never look at WindowModel's order to repair it.
+    // by production create()/BringToFront; Focus lifts only its own window.
+    // Never look at WindowModel's order to repair the resulting stack.
     fn apply_normal_z_ops(mut native: Vec<ItemId>, ops: &[WindowOp]) -> Vec<ItemId> {
         for op in ops {
+            if let WindowOp::Focus(item) = op {
+                native.retain(|id| id != item);
+                native.insert(0, *item);
+            }
             if let WindowOp::Position { item, after } = op {
                 native.retain(|id| id != item);
                 let index = match after {
@@ -430,6 +451,55 @@ mod tests {
             }
         }
         native
+    }
+
+    #[test]
+    fn bring_to_front_focuses_before_positioning_siblings_above_foreign_window() {
+        let mut host = host();
+        assert!(host.effect(&Effect::BringToFront).is_empty());
+        host.loaded(&[row(3)]);
+        host.order(&[ItemId(1), ItemId(2), ItemId(3)]);
+        host.effect(&Effect::CreateWindows {
+            workspace: WorkspaceId(1),
+            items: vec![ItemId(1), ItemId(2), ItemId(3)],
+            mode: OperationMode::Movable,
+            topmost: false,
+        });
+        let windows = host.current_windows();
+        let ops = host.effect(&Effect::BringToFront);
+        assert_eq!(
+            ops,
+            vec![
+                WindowOp::Focus(ItemId(3)),
+                WindowOp::Position {
+                    item: ItemId(2),
+                    after: InsertAfter::Item(ItemId(3))
+                },
+                WindowOp::Position {
+                    item: ItemId(1),
+                    after: InsertAfter::Item(ItemId(2))
+                }
+            ]
+        );
+        assert_eq!(host.current_windows(), windows);
+        let expected = vec![ItemId(3), ItemId(2), ItemId(1), ItemId(99)];
+        for initial in [[99, 1, 3, 2], [99, 3, 2, 1], [99, 2, 1, 3]] {
+            let native = initial.map(ItemId).to_vec();
+            assert_eq!(apply_normal_z_ops(native.clone(), &ops), expected);
+            let mut reversed = ops[1..].to_vec();
+            reversed.push(ops[0].clone());
+            assert_ne!(
+                apply_normal_z_ops(native, &reversed),
+                expected,
+                "positioning below F then focusing only the top cannot lift siblings"
+            );
+        }
+        host.effect(&Effect::CloseItem(ItemId(1)));
+        host.effect(&Effect::CloseItem(ItemId(2)));
+        assert_eq!(
+            host.effect(&Effect::BringToFront),
+            vec![WindowOp::Focus(ItemId(3))]
+        );
     }
 
     #[test]

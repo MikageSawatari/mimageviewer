@@ -332,6 +332,10 @@ impl Engine {
                 .workspaces()
                 .iter()
                 .filter_map(|id| self.workspaces.get(id).cloned())
+                .map(|mut workspace| {
+                    workspace.topmost = state.is_topmost(workspace.id);
+                    workspace
+                })
                 .collect();
             if state.run_state() != RunState::Running
                 || !matches!(
@@ -466,6 +470,7 @@ impl Engine {
             ServiceCommand::ToggleMode => Command::ToggleMode,
             ServiceCommand::RecallOffscreen => Command::RecallOffscreen,
             ServiceCommand::GatherAll => Command::GatherAll,
+            ServiceCommand::BringToFront => Command::BringToFront,
             ServiceCommand::CreateWorkspace(name) => Command::CreateWorkspace(name),
             ServiceCommand::DeleteWorkspace(ws) => Command::DeleteWorkspace(ws),
             ServiceCommand::ApplyHotkeys(keys) => {
@@ -569,6 +574,7 @@ impl Engine {
                     .as_mut()
                     .unwrap()
                     .set_workspace_properties(&properties);
+                self.sync_snapshot();
             }
             (StoreReply::Properties, Response::Summary(summary)) => {
                 // Read-only metadata refresh must never choose display/mode or

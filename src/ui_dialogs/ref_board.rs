@@ -98,6 +98,10 @@ fn draw_board_menu(
         dispatch(ServiceCommand::GatherAll);
         ui.close();
     }
+    if snapshot.can_bring_to_front() && ui.button("付箋を手前に出す").clicked() {
+        dispatch(ServiceCommand::BringToFront);
+        ui.close();
+    }
     if shown && snapshot.shown_item_count > 0 {
         ui.separator();
     }
