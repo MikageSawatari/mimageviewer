@@ -3702,9 +3702,16 @@ fn clipboard_copy_reserves_the_common_generation_and_keeps_the_accepted_snapshot
         .borrow()
         .actions
         .iter()
-        .find_map(|action| match action {
-            Action::CopyImage { seq, .. } => Some(*seq),
-            _ => None,
+        .find_map(|mut action| {
+            // Inspect the queued reservation without executing, consuming or
+            // changing the action's source/snapshot before the later main copy.
+            while let Action::WithNoticeSource(_, inner) = action {
+                action = inner.as_ref();
+            }
+            match action {
+                Action::CopyImage { seq, .. } => Some(*seq),
+                _ => None,
+            }
         })
         .unwrap();
     // The main-body copy arrives after acceptance but before execution of the

@@ -546,10 +546,16 @@ fn persistent_write_failure_notifies_once_and_unavailable_stops_session() {
         engine
             .actions
             .iter()
-            .filter(|action| matches!(
-                action,
-                Action::Effect(Effect::Notify(Notification::ChangesStopped))
-            ))
+            .filter(|action| {
+                let mut action = *action;
+                while let Action::WithNoticeSource(_, inner) = action {
+                    action = inner.as_ref();
+                }
+                matches!(
+                    action,
+                    Action::Effect(Effect::Notify(Notification::ChangesStopped))
+                )
+            })
             .count(),
         1
     );
