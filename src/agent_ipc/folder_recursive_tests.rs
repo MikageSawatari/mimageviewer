@@ -260,6 +260,7 @@ fn recursive_folder_overlay_resets_between_siblings_and_returns_to_ancestor() {
 #[test]
 fn new_filters_validate_normalize_and_combine_without_matching_virtual_tags() {
     let mut row = FolderItem {
+        media: None,
         path: "C:/a".into(),
         subresource: None,
         name: "日本語Ä.PnG".into(),
@@ -604,6 +605,7 @@ fn summary_zip_pdf_and_virtual_tag_filters_match_their_listings() {
 #[test]
 fn summary_counts_original_oversized_rows_and_truncates_folders_by_char_budget() {
     let item = FolderItem {
+        media: None,
         path: format!("C:/{}", "long".repeat(5000)),
         subresource: None,
         name: "original.png".into(),

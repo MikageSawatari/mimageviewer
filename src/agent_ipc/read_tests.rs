@@ -225,6 +225,7 @@ fn set_snapshot(snapshot: PermissionSnapshot) {
         settings.agent_level = snapshot.level;
         settings.agent_show_thumbnails = snapshot.thumbnails;
         settings.agent_show_gps = snapshot.gps;
+        settings.agent_show_sidecars = snapshot.sidecars;
         settings.agent_show_ai_captions = snapshot.ai_captions;
         settings.agent_show_auto_tags = snapshot.auto_tags;
         settings.agent_show_transcripts = snapshot.transcripts;
@@ -246,6 +247,7 @@ fn revoke_or_cycle(which: usize, original: PermissionSnapshot) {
         }),
         2 => {
             set_snapshot(PermissionSnapshot {
+                sidecars: false,
                 auto_tags: false,
                 current_view: false,
                 settings: false,
@@ -270,6 +272,10 @@ fn revoke_or_cycle(which: usize, original: PermissionSnapshot) {
             auto_tags: false,
             ..original
         }),
+        6 => set_snapshot(PermissionSnapshot {
+            sidecars: false,
+            ..original
+        }),
         _ => unreachable!(),
     }
 }
@@ -277,10 +283,11 @@ fn revoke_or_cycle(which: usize, original: PermissionSnapshot) {
 #[test]
 fn real_read_results_recheck_whole_snapshot_during_work_and_at_wire_boundary() {
     for change_before_worker_finishes in [true, false] {
-        for field in 0..6 {
+        for field in 0..7 {
             let mut f = Fixture::new();
             let base = Instant::now();
             let original = PermissionSnapshot {
+                sidecars: true,
                 auto_tags: true,
                 current_view: false,
                 settings: false,

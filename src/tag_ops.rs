@@ -373,7 +373,11 @@ impl App {
         self.tag_write_completion
             .rejected_auto_names
             .extend(rejected_names);
-        if tags.len() == 1 {
+        let name_key = crate::tags_db::normalize_tag_key(&tags[0].1);
+        if tags
+            .iter()
+            .all(|(_, name)| crate::tags_db::normalize_tag_key(name) == name_key)
+        {
             self.tag_write_completion
                 .record_specific(&crate::tags_db::format_display_tag(&tags[0].1), true);
         } else {
@@ -388,24 +392,30 @@ impl App {
         });
     }
 
-    pub(crate) fn request_hide_auto_tag(&mut self, target: TagTarget, tag: String) {
-        self.request_auto_tag_visibility(target, tag, true);
+    pub(crate) fn request_hide_auto_tag(&mut self, target: TagTarget, tags: Vec<String>) {
+        self.request_auto_tag_visibility(target, tags, true);
     }
 
-    pub(crate) fn request_restore_auto_tag(&mut self, target: TagTarget, tag: String) {
-        self.request_auto_tag_visibility(target, tag, false);
+    pub(crate) fn request_restore_auto_tag(&mut self, target: TagTarget, tags: Vec<String>) {
+        self.request_auto_tag_visibility(target, tags, false);
     }
 
-    fn request_auto_tag_visibility(&mut self, target: TagTarget, tag: String, hidden: bool) {
-        if tag.is_empty() || !self.precheck_tag_write_available("auto-visibility") {
+    fn request_auto_tag_visibility(
+        &mut self,
+        target: TagTarget,
+        mut tags: Vec<String>,
+        hidden: bool,
+    ) {
+        tags.retain(|tag| !tag.is_empty());
+        if tags.is_empty() || !self.precheck_tag_write_available("auto-visibility") {
             return;
         }
         // No hand-tag completion label, optimistic cache edit, or pending Undo.
         self.submit_tag_jobs(&[target], "auto-visibility", 0, |_, _| {
             if hidden {
-                TagJobKind::HideAuto { tag: tag.clone() }
+                TagJobKind::HideAuto { tags: tags.clone() }
             } else {
-                TagJobKind::RestoreAuto { tag: tag.clone() }
+                TagJobKind::RestoreAuto { tags: tags.clone() }
             }
         });
     }
@@ -2104,14 +2114,16 @@ mod tests {
                 path: path.clone(),
                 tag_sidecar: crate::tag_write_worker::sidecar_target_for_real_file(&path),
             },
-            "long_hair".into(),
+            vec!["long_hair".into(), "blue_eyes".into(), String::new()],
         );
         assert!(
             app.rename_migration_writers_busy(),
             "automatic jobs participate in the shared writer fence"
         );
         let job = driver.recv_job();
-        assert!(matches!(job.kind, TagJobKind::HideAuto { .. }));
+        assert!(
+            matches!(job.kind, TagJobKind::HideAuto { tags } if tags == vec!["long_hair", "blue_eyes"])
+        );
         assert_eq!(job.tx_id, 0);
         driver.publish_auto_result(AutoTagWriteResult {
             changed_keys: vec![key.clone()],
@@ -2140,6 +2152,207 @@ mod tests {
             0
         );
         assert!(!app.tag_writer_has_unpublished_jobs());
+    }
+
+    #[test]
+    fn auto_tag_copy_completion_uses_one_normalized_name_or_generic_for_distinct_names() {
+        for (names, specific) in [
+            (["三日月", "三日月"], true),
+            (["ABC", "abc"], true),
+            (["ABC", "別名"], false),
+        ] {
+            let mut env = crate::app::setup_app_for_test();
+            let path = env.tmp.path().join("copy.png");
+            let app: &mut crate::app::App = &mut env;
+            let (handle, driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+            app.tag_write_handle = Some(handle);
+            let tags = vec![
+                ("first".into(), names[0].into()),
+                ("second".into(), names[1].into()),
+            ];
+            app.request_copy_auto_tags(
+                super::TagTarget {
+                    path,
+                    tag_sidecar: None,
+                },
+                tags.clone(),
+                crate::app::ActionSurface::MainWindow,
+            );
+            let job = driver.recv_job();
+            assert!(
+                matches!(job.kind, TagJobKind::CopyAutoToManual { tags: requested } if requested == tags)
+            );
+            if specific {
+                let label = crate::tags_db::format_display_tag(names[0]);
+                assert_eq!(
+                    app.tag_write_completion.label,
+                    specific_label(&label, TagCompletionKind::Add)
+                );
+                assert_eq!(
+                    format_completion_toast(&app.tag_write_completion.label, 1, 0, 0, 0, 0),
+                    format!("1 件に {label} を付与")
+                );
+            } else {
+                assert_eq!(app.tag_write_completion.label, TagCompletionLabel::Generic);
+            }
+        }
+    }
+
+    #[test]
+    fn auto_tag_copy_all_cross_category_request_matches_worker_storage_and_completion() {
+        use crate::auto_tag_panel::{AutoTagPanelAction, draw_auto_tag_section};
+        use crate::auto_tags::{AutoTagReadContext, AutoTagReadPolicy};
+        use egui_kittest::kittest::Queryable;
+
+        for (first_name, second_name) in [("ABC", "abc"), ("abc", "ABC")] {
+            for hidden in [None, Some("long_hair"), Some("blue_eyes")] {
+                let mut env = crate::app::setup_app_for_test();
+                let path = env.tmp.path().join("copy-all.png");
+                let key = crate::tags_db::item_key_for_path(&path);
+                let mut db = crate::tags_db::TagsDb::open().unwrap();
+                db.connection().execute(
+                    "INSERT INTO auto_tag_items
+                     (item_key, run_id, model_id, vocab_version, score_floor,
+                      rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+                     VALUES (?1, 1, 'test', 'test', 0.2, 1.0, 0.0, 0.0, 0.0, 1)",
+                    [&key],
+                ).unwrap();
+                for (tag, category, score) in [
+                    ("long_hair", "general", 0.95),
+                    ("blue_eyes", "character", 0.9),
+                ] {
+                    db.connection()
+                        .execute(
+                            "INSERT INTO auto_item_tags VALUES (?1, ?2, ?3, ?4)",
+                            rusqlite::params![key, tag, category, score],
+                        )
+                        .unwrap();
+                }
+                let dictionary_json = serde_json::json!({"format": 1, "vocab": "test", "entries": {
+                    "long_hair": {"ja": first_name}, "blue_eyes": {"ja": second_name}
+                }});
+                let dictionary = std::sync::Arc::new(
+                    crate::tag_dictionary::TagDictionary::from_json(
+                        &serde_json::to_vec(&dictionary_json).unwrap(),
+                        None,
+                        0,
+                    )
+                    .unwrap(),
+                );
+                let context =
+                    AutoTagReadContext::new(AutoTagReadPolicy::default(), dictionary.clone());
+                let value = crate::auto_tag_display_cache::AutoTagDisplayValue {
+                    item: crate::auto_tags::read_item(db.connection(), &key, &context).unwrap(),
+                    ..Default::default()
+                };
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(eframe::egui::vec2(700.0, 550.0))
+                    .build_ui_state(
+                        move |ui, actions: &mut Vec<AutoTagPanelAction>| {
+                            actions.extend(draw_auto_tag_section(
+                                ui,
+                                &value,
+                                &dictionary,
+                                crate::settings::AutoTagNameMode::Both,
+                                false,
+                            ));
+                        },
+                        Vec::new(),
+                    );
+                // The character row is drawn first, but the general group has the higher score.
+                harness.get_by_label("AI ABC");
+                harness.get_by_label("AI abc");
+                harness.get_by_label("すべて手のタグとしてコピー").click();
+                harness.run();
+                assert_eq!(harness.state().len(), 1);
+                let AutoTagPanelAction::Copy(tags) = harness.state_mut().pop().unwrap() else {
+                    panic!("copy-all must capture a copy request")
+                };
+                assert_eq!(
+                    tags,
+                    vec![
+                        ("long_hair".into(), first_name.into()),
+                        ("blue_eyes".into(), first_name.into())
+                    ]
+                );
+                // A preceding visibility write lands after click-time capture and before execution.
+                if let Some(tag) = hidden {
+                    assert!(db.set_auto_tags_hidden(&key, &[tag.into()], true).unwrap());
+                }
+                let app: &mut crate::app::App = &mut env;
+                app.request_copy_auto_tags(
+                    super::TagTarget {
+                        path,
+                        tag_sidecar: None,
+                    },
+                    tags,
+                    crate::app::ActionSurface::MainWindow,
+                );
+                let label = crate::tags_db::format_display_tag(first_name);
+                assert_eq!(
+                    app.tag_write_completion.label,
+                    specific_label(&label, TagCompletionKind::Add)
+                );
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while app.tag_write_handle.as_ref().unwrap().is_busy() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "copy-all worker did not finish"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                app.poll_tag_write_results();
+                assert_eq!(db.display_tags_for_item(&key), [label.clone()]);
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().unwrap().0,
+                    format!("1 件に {label} を付与")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn auto_tag_multi_visibility_drops_empty_terms_and_empty_requests_do_not_enqueue() {
+        let mut env = crate::app::setup_app_for_test();
+        let target = super::TagTarget {
+            path: env.tmp.path().join("image.png"),
+            tag_sidecar: None,
+        };
+        let (handle, driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+        env.tag_write_handle = Some(handle);
+        for tags in [vec![], vec![String::new()]] {
+            env.request_hide_auto_tag(target.clone(), tags.clone());
+            env.request_restore_auto_tag(target.clone(), tags);
+        }
+        assert_eq!(
+            env.tag_write_handle
+                .as_ref()
+                .unwrap()
+                .total
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        env.request_restore_auto_tag(
+            target.clone(),
+            vec![
+                String::new(),
+                "first".into(),
+                "second".into(),
+                String::new(),
+            ],
+        );
+        let job = driver.recv_job();
+        assert_eq!(job.path, target.path);
+        assert_eq!(job.tx_id, 0);
+        assert!(
+            matches!(job.kind, TagJobKind::RestoreAuto { tags } if tags == ["first", "second"])
+        );
+        assert!(env.pending_tag_undos.is_empty());
+        assert_eq!(
+            env.tag_write_completion.label,
+            TagCompletionLabel::Uninitialized
+        );
     }
 
     #[test]

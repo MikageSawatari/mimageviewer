@@ -895,6 +895,7 @@ fn mangajanai_actual_result_notes_and_toast_follow_completed_result() {
     let info = AiResultInfo {
         upscale_model: None,
         manga_unavailable: Some(crate::ai::upscale_selection::MangaUnavailable::NotInstalled),
+        ..Default::default()
     };
     let state = crate::app::DisplayedFinalAiState::Applied {
         width: 10,

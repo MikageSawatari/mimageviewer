@@ -7,6 +7,8 @@
 # (see CLAUDE.md "feedback_release_stale_core_cache"). Dependencies stay cached,
 # so the clean only costs the app recompile (~4 min core), not a full rebuild.
 #
+# Process preflight uses the shared build targets, including the workspace-version
+# APPDATA runtime. Installed mIV of a different version may keep running.
 # Steps:
 #   1. complete Rust test gate (scripts\test-full.ps1)
 #   2. idle-health analyzer regression tests
@@ -110,17 +112,6 @@ if ($sign) {
 # starts, and name the processes rather than leaving a bare access-denied to interpret.
 # Not stopped automatically from here: this script also runs the test gate, and a viewer
 # holding unsaved state is the user's to close.
-$runningNames = @(
-    'mimageviewer',
-    'mimageviewer-mcp',
-    'mimageviewer-browser-host',
-    'mimageviewer-core',
-    'mimageviewer-remote',
-    'mimageviewer-epub-pdf',
-    'mimageviewer-vst3-host',
-    'mimageviewer-susie32'
-)
-$exactBuildProcessNames = @('mimageviewer', 'mimageviewer-mcp', 'mimageviewer-browser-host')
 $exactBuildOutputPaths = @(
     (Join-Path $releaseDir 'mimageviewer.exe'),
     (Join-Path $releaseDir 'mimageviewer-mcp.exe'),
@@ -129,26 +120,21 @@ $exactBuildOutputPaths = @(
     (Join-Path $portableTargetDir 'release\mimageviewer-browser-host.exe')
 )
 # The portable package is replaced too. Read the version before process selection.
-$cargoToml = Get-Content -LiteralPath (Join-Path $repoRoot 'Cargo.toml')
-$version = $null
-foreach ($line in $cargoToml) {
-    if ($line -match '^version\s*=\s*"([^"]+)"') { $version = $Matches[1]; break }
-}
-if (-not $version) { throw '[build-dist] could not parse version from Cargo.toml' }
+$version = Get-MivWorkspaceVersion -RepoRoot $repoRoot
 $portableDir = Join-Path $repoRoot "dist\mImageViewer_portable_v$version"
 $exactBuildOutputPaths += (Join-Path $portableDir 'mimageviewer.exe')
 $exactBuildOutputPaths += (Join-Path $portableDir 'mimageviewer-mcp.exe')
 $exactBuildOutputPaths += (Join-Path $portableDir 'mimageviewer-browser-host.exe')
-$running = @(Get-Process -ErrorAction SilentlyContinue |
-    Where-Object {
-        ($runningNames -contains $_.Name) -and
-        (($exactBuildProcessNames -notcontains $_.Name) -or
-            (Test-MivExactBuildProcess -Process $_ -OutputPaths $exactBuildOutputPaths))
-    })
+$appDataRoot = Join-Path $env:APPDATA 'mimageviewer'
+$runtimeDir = Join-Path $appDataRoot "runtime\$version"
+$processSelection = Select-MivBuildProcesses -Snapshot @(Get-MivProcessSnapshot) -RepoRoot $repoRoot `
+    -OutputPaths $exactBuildOutputPaths -RuntimeDir $runtimeDir -AppDataRoot $appDataRoot
+$running = @($processSelection.Target) + @($processSelection.Undecidable)
 if ($running.Count -gt 0) {
-    $list = ($running | ForEach-Object { "{0}({1})" -f $_.Name, $_.Id }) -join ', '
-    $message = "[build-dist] mImageViewer is running: $list. Close it (including the tray icon)"
-    $message += " before a distribution build - cargo clean cannot delete an exe that is open."
+    $list = ($running | ForEach-Object { "{0}({1}): {2}" -f $_.Name, $_.ProcessId, $_.Reason }) -join ', '
+    $message = "[build-dist] Build-related or undecidable mImageViewer processes are running: $list."
+    $message += " Close these processes (including tray instances) and retry before tests/clean."
+    $message += " Installed mIV of a different version may keep running."
     throw $message
 }
 
@@ -266,6 +252,11 @@ Assert-MivEffetuneStage -RepoRoot $repoRoot -SourceRoot (Join-Path $repoRoot 'ta
 & (Join-Path $scripts 'check-vcrt-pe-dependencies.ps1') `
     -InputPaths $setupExe `
     -ReportPath 'target\vcrt-pe-reports\dist-installer.json'
+& (Join-Path $scripts 'check-app-icon-resources.ps1') -InputPaths @(
+    (Join-Path $releaseDir 'mimageviewer-core.exe'),
+    (Join-Path $releaseDir 'mimageviewer.exe'),
+    (Join-Path $portableDir 'mimageviewer.exe')
+)
 
 # --- Summary ---
 Write-Host ""

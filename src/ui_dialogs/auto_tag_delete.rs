@@ -24,10 +24,24 @@ pub(crate) enum AutoTagRemovalPhase {
     Deleting,
 }
 
+#[cfg(test)]
 fn count_at(path: &std::path::Path, keys: Vec<String>) -> Result<AutoTagRemovalCandidates, String> {
+    count_folders_at(path, keys, Vec::new())
+}
+
+fn count_folders_at(
+    path: &std::path::Path,
+    mut keys: Vec<String>,
+    folders: Vec<String>,
+) -> Result<AutoTagRemovalCandidates, String> {
     let count = if path.exists() {
         TagsDb::open_readonly(path)
-            .and_then(|db| db.count_auto_tag_items(&keys))
+            .and_then(|db| {
+                if !folders.is_empty() {
+                    keys = db.expand_auto_tag_folder_keys(&keys, &folders)?;
+                }
+                db.count_auto_tag_items(&keys)
+            })
             .map_err(|error| error.to_string())?
     } else {
         0
@@ -84,12 +98,7 @@ impl App {
             self.show_feedback_result(reason.into(), FeedbackKind::Info);
             return;
         }
-        let keys = self
-            .auto_tag_targets(background)
-            .paths
-            .iter()
-            .map(|target| crate::tags_db::item_key_for_path(target.path()))
-            .collect();
+        let targets = self.auto_tag_targets(background);
         let path = TagsDb::db_path();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
@@ -97,7 +106,23 @@ impl App {
             .name("auto-tag-delete-count".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
-                let _ = tx.send(count_at(&path, keys));
+                let keys = targets
+                    .paths
+                    .iter()
+                    .map(|target| crate::tags_db::item_key_for_path(target.path()))
+                    .collect();
+                let folders = targets
+                    .paths
+                    .iter()
+                    .filter_map(|target| match target {
+                        crate::ai::caption_job_worker::CaptionTarget::Book {
+                            path,
+                            kind: crate::app::book_cover::BookKind::Folder,
+                        } => Some(crate::tags_db::item_key_for_path(path)),
+                        _ => None,
+                    })
+                    .collect();
+                let _ = tx.send(count_folders_at(&path, keys, folders));
                 crate::perf::event(
                     "auto_tag",
                     "delete_count",
@@ -288,6 +313,33 @@ mod tests {
     use super::*;
     use crate::app::{AppTestEnvForTest, setup_app_for_test};
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn auto_tag_removal_folder_count_returns_actual_child_keys_for_fifo() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tags.db");
+        let db = TagsDb::open_at(&path).unwrap();
+        for key in ["c:/a/one.png", "c:/a/sub/two.png", "c:/ab/keep.png"] {
+            db.connection().execute("INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor, rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at) VALUES (?1, 1, 'model', 'vocab', 0.2, 0.9, 0.1, 0, 0, 1)", [key]).unwrap();
+        }
+        let candidates = count_folders_at(
+            &path,
+            vec!["c:/a".into(), "c:/a/one.png".into()],
+            vec!["c:/a".into()],
+        )
+        .unwrap();
+        assert_eq!(candidates.count, 2);
+        assert_eq!(
+            candidates
+                .keys
+                .iter()
+                .filter(|key| key.as_str() == "c:/a/one.png")
+                .count(),
+            1
+        );
+        assert!(candidates.keys.iter().any(|key| key == "c:/a/sub/two.png"));
+        assert!(!candidates.keys.iter().any(|key| key == "c:/ab/keep.png"));
+    }
 
     #[test]
     fn auto_tag_removal_count_includes_rating_only_and_deduplicates_keys() {

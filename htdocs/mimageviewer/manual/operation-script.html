@@ -159,9 +159,10 @@ fn rate3_next(s) {
       <tr><td><code>item.name</code> / <code>item.ext</code> / <code>item.path</code></td><td>文字列</td><td>一覧の選択項目または表示中の項目。ext は小文字の拡張子（点なし）。ZIP 内はその中の名前、PDF のページはページ名</td></tr>
       <tr><td><code>item.kind</code></td><td>文字列</td><td><code>image</code> / <code>video</code> / <code>audio</code> / <code>pdf_page</code> / <code>folder</code> / <code>archive</code> / <code>pdf</code> / <code>stack</code> / <code>search_container</code> / <code>unavailable</code></td></tr>
       <tr><td><code>item.width</code> / <code>item.height</code></td><td>整数 / ()</td><td>分かっている画像の幅・高さ</td></tr>
-      <tr><td><code>item.rating</code></td><td>整数 / ()</td><td>取得済みのレーティング（0〜5）</td></tr>
+      <tr><td><code>item.rating</code></td><td>整数 / ()</td><td>表示中のページ・一覧の選択項目のレーティング（0〜5）。取得済みの場合だけ</td></tr>
       <tr><td><code>item.pinned_tags</code></td><td>配列 / ()</td><td>付いているピン留めタグの番号（1〜20）。取得済みの場合だけ</td></tr>
       <tr><td><code>book.path</code> / <code>book.kind</code></td><td>文字列 / ()</td><td>画像・動画表示では項目の入っているフォルダ・ZIP・PDF・EPUB。一覧では一覧の場所。kind は <code>folder</code> / <code>zip</code> / <code>pdf</code> / <code>epub</code></td></tr>
+      <tr><td><code>container.rating</code></td><td>整数 / ()</td><td>今のフォルダ・ZIP・PDF などの入れ物全体のレーティング（0〜5）。入れ物の評価の操作（<code>RatingContainer*</code>）と同じ対象。検索結果などの一覧や、まだ読み込んでいないときは ()。0 は未評価</td></tr>
       <tr><td><code>page.index</code> / <code>page.count</code></td><td>整数 / ()</td><td>現在位置（先頭が 0）と総数。一覧では選択位置と件数</td></tr>
       <tr><td><code>page.is_first</code> / <code>page.is_last</code></td><td>真偽値 / ()</td><td>先頭・末尾か。見開き・分割では表示するページのまとまりで判断。未確定なら ()</td></tr>
       <tr><td><code>view.spread</code></td><td>文字列</td><td><code>single</code> / <code>ltr</code> / <code>ltr_cover</code> / <code>rtl</code> / <code>rtl_cover</code> / <code>vertical</code> / <code>split_ltr</code> / <code>split_rtl</code></td></tr>
@@ -207,6 +208,8 @@ fn rate3_next(s) {
     <code>RatingItem</code> は項目、<code>RatingContainer</code> は現在のフォルダ・書庫など、<code>RatingBookPreferred</code> は本を優先するレーティングです。
     <code>Clear</code> は解除、<code>StepUp/Down</code> は星を 1 つ増減します。
     操作は通常のキーと同じ条件で働きます。各機能の説明は<a href="shortcuts.html">キーボードショートカット</a>も参照してください。</p>
+    <p><code>s.item.rating</code> は表示中のページ・選択項目、<code>s.container.rating</code> は入れ物を読み、変更にはそれぞれ <code>RatingItem*</code>・<code>RatingContainer*</code> を使います。
+    <code>RatingBookPreferred*</code> は通常のフォルダを本として扱わずに見るときは表示中の項目を評価するため、入れ物の評価を読む条件には <code>RatingContainer*</code> を組み合わせてください。</p>
     <p>音楽表示（音声ファイルと動画の音声モード）では <code>VideoCapture</code> と <code>VideoSeekStripToggle</code> は使えません。
     パス・名前・画像のコピーは一覧と画像表示だけです。動画表示からのコピーはできません。</p>
 
@@ -425,7 +428,16 @@ fn unrated(s) {
     if s.context != &quot;fs_image&quot; || s.item.rating == () { return []; }
     if s.item.rating == 0 { [&quot;RatingItem3&quot;] } else { [&quot;FsPageNext&quot;] }
 }</code></pre>
-    <h3 id="example-depth-slideshow">13. 3D 写真とスライドショーを一緒に始める・止める</h3>
+    <h3 id="example-container-unrated">13. 入れ物が未評価なら★3、それ以外なら 1 段上げる</h3>
+    <p>表示中のページの評価とは別に、今のフォルダ・ZIP・PDF などの入れ物全体を評価します。まだ評価を読み込んでいないときは何もしません。</p>
+    <p>割り当て：スロット 1（画像表示）</p>
+    <pre><code data-operation-example="container-unrated">fn slots() { [#{slot:1, label:&quot;入れ物が未評価なら★3、それ以外なら 1 段上げる&quot;, run:&quot;container_unrated&quot;}] }
+fn container_unrated(s) {
+    if s.context != &quot;fs_image&quot; || s.container.rating == () { return []; }
+    if s.container.rating == 0 { [&quot;RatingContainer3&quot;] } else { [&quot;RatingContainerStepUp&quot;] }
+}</code></pre>
+
+    <h3 id="example-depth-slideshow">14. 3D 写真とスライドショーを一緒に始める・止める</h3>
     <p>両方が動いていれば両方を止め、片方だけ動いているときは足りない方を始めます。</p>
     <p>割り当て：スロット 1（画像表示）</p>
     <pre><code data-operation-example="depth-slideshow">fn slots() { [#{slot:1, label:&quot;3D 写真とスライドショーを一緒に始める・止める&quot;, run:&quot;depth_slideshow&quot;}] }
@@ -438,7 +450,7 @@ fn depth_slideshow(s) {
     ops
 }</code></pre>
     <p>初回は 3D 写真の準備の確認が入るため、1 回の入力で両方が始まらないことがあります。準備が済んでから、もう一度呼び出してください。</p>
-    <h3 id="example-stop-rate">14. スライドショーを止めて ★ を付ける</h3>
+    <h3 id="example-stop-rate">15. スライドショーを止めて ★ を付ける</h3>
     <p>スライドショーが動いていれば止めてから、表示中の画像に ★3 を付けます。</p>
     <p>割り当て：スロット 1（画像表示）</p>
     <pre><code data-operation-example="stop-rate">fn slots() { [#{slot:1, label:&quot;スライドショーを止めて ★ を付ける&quot;, run:&quot;stop_rate&quot;}] }
@@ -446,7 +458,7 @@ fn stop_rate(s) {
     if s.context != &quot;fs_image&quot; || s.view.slideshow == () { return []; }
     if s.view.slideshow { [&quot;FsSlideshow&quot;, &quot;RatingItem3&quot;] } else { [&quot;RatingItem3&quot;] }
 }</code></pre>
-    <h3 id="example-unmute-up">15. ミュートを解除して音量を上げる</h3>
+    <h3 id="example-unmute-up">16. ミュートを解除して音量を上げる</h3>
     <p>ミュート中なら解除してから、動画・音声の音量を 1 段上げます。</p>
     <p>割り当て：スロット 1（動画・音声表示）</p>
     <pre><code data-operation-example="unmute-up">fn slots() { [#{slot:1, label:&quot;ミュートを解除して音量を上げる&quot;, run:&quot;unmute_up&quot;}] }
@@ -454,7 +466,7 @@ fn unmute_up(s) {
     if s.context != &quot;fs_video&quot; || s.video.muted == () { return []; }
     if s.video.muted { [&quot;VideoMute&quot;, &quot;VideoVolumeUp&quot;] } else { [&quot;VideoVolumeUp&quot;] }
 }</code></pre>
-    <h3 id="example-volume-zero">16. 0 dB を超えた音量を下げる</h3>
+    <h3 id="example-volume-zero">17. 0 dB を超えた音量を下げる</h3>
     <p>0 dB より大きい音量を、1 回の入力で 0 dB 付近まで下げます。</p>
     <p>割り当て：スロット 1（動画・音声表示）</p>
     <pre><code data-operation-example="volume-zero">fn slots() { [#{slot:1, label:&quot;0 dB を超えた音量を下げる&quot;, run:&quot;volume_zero&quot;}] }
@@ -467,7 +479,7 @@ fn volume_zero(s) {
     }
     ops
 }</code></pre>
-    <h3 id="example-toggle-columns">17. 一覧の列数を 4 ⇔ 8 で切り替える</h3>
+    <h3 id="example-toggle-columns">18. 一覧の列数を 4 ⇔ 8 で切り替える</h3>
     <p>4 列のサムネイル表示なら 8 列に、それ以外は 4 列のサムネイル表示にします。</p>
     <p>割り当て：スロット 1（一覧）</p>
     <pre><code data-operation-example="toggle-columns">fn slots() { [#{slot:1, label:&quot;一覧の列数を 4 ⇔ 8 で切り替える&quot;, run:&quot;toggle_columns&quot;}] }

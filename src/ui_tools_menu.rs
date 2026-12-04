@@ -12,6 +12,7 @@ pub(crate) struct ToolsMenuState<'a> {
     pub caption_disabled_reason: Option<&'a str>,
     pub auto_tag_disabled_reason: Option<&'a str>,
     pub caption_progress_available: bool,
+    pub auto_tag_progress_available: bool,
     pub transcript_disabled_reason: Option<&'a str>,
     pub transcript_progress_available: bool,
     pub video_selected: bool,
@@ -24,6 +25,7 @@ fn group(command: MenuCommandId) -> Option<u8> {
         ToolsCreateAiCaptions
         | ToolsShowCaptionProgress
         | ToolsCreateAutoTags
+        | ToolsShowAutoTagProgress
         | ToolsCreateTranscripts
         | ToolsShowTranscriptProgress => Some(1),
         VideoRegisterUpscale | VideoDeleteUpscale | VideoShowUpscaleTasks => Some(2),
@@ -84,6 +86,9 @@ pub(crate) fn draw_with_ref_board(
             MenuCommandId::ToolsCombineReopen => state.combine_reopen_disabled_reason,
             MenuCommandId::ToolsCreateAiCaptions => state.caption_disabled_reason,
             MenuCommandId::ToolsCreateAutoTags => state.auto_tag_disabled_reason,
+            MenuCommandId::ToolsShowAutoTagProgress => {
+                (!state.auto_tag_progress_available).then_some("作成中の AI のタグはありません")
+            }
             MenuCommandId::ToolsShowCaptionProgress => {
                 (!state.caption_progress_available).then_some("作成中の AI 説明文はありません")
             }
@@ -134,6 +139,7 @@ mod tests {
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
                     caption_progress_available: false,
+                    auto_tag_progress_available: false,
                     transcript_disabled_reason: None,
                     transcript_progress_available: false,
                     video_selected: false,
@@ -162,6 +168,7 @@ mod tests {
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
                     caption_progress_available: false,
+                    auto_tag_progress_available: false,
                     transcript_disabled_reason: None,
                     transcript_progress_available: false,
                     video_selected: false,
@@ -209,6 +216,7 @@ mod tests {
                 ToolsCreateAiCaptions,
                 ToolsShowCaptionProgress,
                 ToolsCreateAutoTags,
+                ToolsShowAutoTagProgress,
                 ToolsCreateTranscripts,
                 ToolsShowTranscriptProgress,
                 VideoRegisterUpscale,
@@ -223,6 +231,7 @@ mod tests {
                 Some(0),
                 Some(0),
                 Some(0),
+                Some(1),
                 Some(1),
                 Some(1),
                 Some(1),
@@ -289,6 +298,7 @@ mod tests {
                     caption_disabled_reason: (!caption)
                         .then_some(crate::context_menu_model::CAPTION_NO_TARGET_REASON),
                     caption_progress_available: progress,
+                    auto_tag_progress_available: progress,
                     transcript_disabled_reason: (!caption)
                         .then_some(crate::context_menu_model::TRANSCRIPT_NO_TARGET_REASON),
                     transcript_progress_available: progress,
@@ -309,7 +319,8 @@ mod tests {
                     | MenuCommandId::ToolsCreateAutoTags => true,
                     MenuCommandId::ToolsCreateAiCaptions
                     | MenuCommandId::ToolsCreateTranscripts => caption,
-                    MenuCommandId::ToolsShowCaptionProgress
+                    MenuCommandId::ToolsShowAutoTagProgress
+                    | MenuCommandId::ToolsShowCaptionProgress
                     | MenuCommandId::ToolsShowTranscriptProgress => progress,
                     MenuCommandId::VideoRegisterUpscale | MenuCommandId::VideoDeleteUpscale => {
                         video
@@ -344,6 +355,7 @@ mod tests {
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: None,
                     caption_progress_available: true,
+                    auto_tag_progress_available: true,
                     transcript_disabled_reason: None,
                     transcript_progress_available: true,
                     video_selected: false,
@@ -372,6 +384,7 @@ mod tests {
                     auto_tag_disabled_reason: (!enabled).then_some("AI のタグを処理中です"),
                     caption_disabled_reason: enabled.then_some("説明文の対象なし"),
                     caption_progress_available: !enabled,
+                    auto_tag_progress_available: !enabled,
                     transcript_disabled_reason: enabled.then_some("文字起こしの対象なし"),
                     transcript_progress_available: !enabled,
                     video_selected: false,
@@ -401,6 +414,7 @@ mod tests {
                     auto_tag_disabled_reason: None,
                     caption_disabled_reason: transcript.then_some("説明文の対象なし"),
                     caption_progress_available: !transcript,
+                    auto_tag_progress_available: !transcript,
                     transcript_disabled_reason: (!transcript).then_some("文字起こしの対象なし"),
                     transcript_progress_available: transcript,
                     video_selected: false,
@@ -421,6 +435,40 @@ mod tests {
                         .accesskit_node()
                         .is_disabled(),
                     !enabled
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tools_menu_auto_tag_progress_availability_is_independent_of_caption_and_transcript() {
+        for available in [false, true] {
+            let mut harness = harness(
+                ToolsMenuState {
+                    convert_enabled: false,
+                    combine_disabled_reason: None,
+                    combine_reopen_disabled_reason: None,
+                    caption_disabled_reason: None,
+                    auto_tag_disabled_reason: None,
+                    caption_progress_available: !available,
+                    auto_tag_progress_available: available,
+                    transcript_disabled_reason: None,
+                    transcript_progress_available: !available,
+                    video_selected: false,
+                },
+                true,
+            );
+            harness.run_steps(4);
+            let row = harness.get_by_label("AI のタグ付けの作成状況");
+            assert_eq!(row.accesskit_node().is_disabled(), !available);
+            if !available {
+                row.hover();
+                harness.run();
+                assert!(
+                    harness
+                        .get_by_label("作成中の AI のタグはありません")
+                        .rect()
+                        .is_positive()
                 );
             }
         }

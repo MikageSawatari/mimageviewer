@@ -392,6 +392,10 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_singleton_spread_placement_in_parked_contexts (& mut self , first_changed : bool , last_changed : bool ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_page_alone_in_parked_contexts (& mut self , after_cover_changed : bool , last_changed : bool ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_auto_view_trim_display_in_parked_contexts (& mut self)",
+    // 1.969 (34152037d): an AI size-limit change retires only the final AI/composite/effect
+    // resources each at-rest or retiring bundle owns; no mount, swap or window ownership change.
+    // Recorded in docs/detached-rework-plan.md "§1.969"; independent implementation review ACCEPT.
+    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn invalidate_ai_size_limit_in_parked_contexts (& mut self)",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn with_viewer_context_ref < R > (& self , id : ViewerContextId , f : impl FnOnce (ContextRef < '_ >) -> R ,) -> Option < R >",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn bind_window (& mut self , id : ViewerContextId , window_id : u64 ,) -> Result < () , BindError >",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn unbind_window (& mut self , window_id : u64) -> Option < ViewerContextId >",

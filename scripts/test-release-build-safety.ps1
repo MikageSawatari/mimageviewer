@@ -115,17 +115,22 @@ $portableResidentGuards = @($buildPortableAst.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.IfStatementAst] -and
         $node.Clauses[0].Item1.Extent.Text -eq '$KeepRunning' -and
-        $node.Extent.Text.Contains('Stop-Process -Id $_.Id')
+        $node.Extent.Text.Contains('Stop-Process -Id $entry.ProcessId')
 }, $true))
 Assert-True ($portableResidentGuards.Count -eq 1) 'build-portable preserve-runtime resident guard is missing or ambiguous'
 $portableGuard = $portableResidentGuards[0]
-Assert-True ($portableGuard.Clauses.Count -eq 3) 'build-portable process policy clauses are missing'
-Assert-True ($portableGuard.Clauses[1].Item1.Extent.Text -eq '$PreserveRuntime') 'build-portable preserve-runtime clause condition changed'
-Assert-True ($portableGuard.Clauses[2].Item1.Extent.Text -eq '-not $SmokeTestScript -and -not $DebugAssertions') 'build-portable default process-stop clause condition changed'
+Assert-True ($portableGuard.Clauses.Count -eq 2) 'build-portable process policy clauses are missing'
+Assert-True ($portableGuard.Clauses[1].Item1.Extent.Text -eq '$PreserveRuntime -or (-not $SmokeTestScript -and -not $DebugAssertions)') 'portable query/no-stop condition changed'
 $portableKeepRunningBody = $portableGuard.Clauses[0].Item2.Extent.Text
-$portablePreserveBody = $portableGuard.Clauses[1].Item2.Extent.Text
-$portableDefaultBody = $portableGuard.Clauses[2].Item2.Extent.Text
 Assert-True (-not $portableKeepRunningBody.Contains('Stop-Process')) 'build-portable keep-running branch can stop a process'
+$portablePreserveGuards = @($portableGuard.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.IfStatementAst] -and
+        $node.Clauses[0].Item1.Extent.Text -eq '$PreserveRuntime'
+}, $true))
+Assert-True ($portablePreserveGuards.Count -eq 1) 'portable preserve decision missing'
+$portablePreserveBody = $portablePreserveGuards[0].Clauses[0].Item2.Extent.Text
+$portableDefaultBody = $portablePreserveGuards[0].ElseClause.Extent.Text
 Assert-True ($portablePreserveBody.Contains('throw') -and -not $portablePreserveBody.Contains('Stop-Process')) 'build-portable preserve-runtime branch can stop a process'
 Assert-True ($portableDefaultBody.Contains('Stop-Process')) 'build-portable default process-stop branch was removed'
 Assert-True ($buildPortable.Contains('if ($KeepRunning -and $PreserveRuntime)')) 'build-portable does not reject conflicting process policies'
@@ -161,7 +166,7 @@ Assert-OrderedText $buildRelease @(
     'if ($Sign)',
     'Assert-MivSignReady',
     'if ($PreserveRuntime -and $toKill.Count -gt 0)',
-    'Stop-Process -Id $p.Id -Force -ErrorAction Stop',
+    'Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop',
     '& cmake -S $vst3SourceDir',
     '& cmake --build $vst3BuildDir',
     'Invoke-MivSign -Files $vendorEmbedTargets',
@@ -183,7 +188,6 @@ Assert-OrderedText $buildPortable @(
     'if ($Sign)',
     'Assert-MivSignReady',
     'if ($KeepRunning)',
-    'Stop-Process -Id $_.Id -Force -ErrorAction Stop',
     '& cargo build --release --bin mimageviewer-core',
     '& cargo build --release -p mimageviewer-remote --bin mimageviewer-remote',
     '& cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf',
@@ -195,8 +199,40 @@ Assert-OrderedText $buildPortable @(
     "Compress-Archive -Path (Join-Path `$pkgDir '*')"
 ) 'build-portable process/build/package/sign flow'
 
-foreach ($script in @($buildDist, $buildRelease, $buildPortable)) {
-    Assert-True ($script.Contains("'mimageviewer-epub-pdf'")) 'EPUB worker is absent from a process-stop list'
+# Item 13: callers use one selector and one canonical list of eight exact names.
+$policyPath = Join-Path $PSScriptRoot 'build-process-policy.ps1'
+$policyAst = Get-ScriptAst $policyPath
+$nameDefinitions = @($policyAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-MivBuildProcessNames'
+}, $true))
+Assert-True ($nameDefinitions.Count -eq 1) 'shared process-name list missing or ambiguous'
+. ([scriptblock]::Create($nameDefinitions[0].Extent.Text))
+$names = @(Get-MivBuildProcessNames)
+$expectedNames = @('mimageviewer', 'mimageviewer-mcp', 'mimageviewer-browser-host', 'mimageviewer-core',
+    'mimageviewer-remote', 'mimageviewer-epub-pdf', 'mimageviewer-vst3-host', 'mimageviewer-susie32')
+Assert-True ($names.Count -eq 8 -and @($expectedNames | Where-Object { $_ -cnotin $names }).Count -eq 0) 'shared list must contain all eight exact names'
+foreach ($ast in @($buildDistAst, $buildReleaseAst, $buildPortableAst)) {
+    $calls = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Select-MivBuildProcesses'
+    }, $true))
+    Assert-True ($calls.Count -eq 1) 'build script must call the shared selector once'
+}
+$shell = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.sh') -Raw -Encoding UTF8
+Assert-True ($shell.Contains('Select-MivBuildProcesses') -and $shell -notmatch 'taskkill\s+//IM') 'shell must use shared selection and PID-only stopping'
+$portableStops = @($buildPortableAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Stop-Process'
+}, $true))
+Assert-True ($portableStops.Count -gt 0) 'portable process stop missing'
+foreach ($stop in $portableStops) {
+    foreach ($build in @($buildPortableAst.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'cargo'
+    }, $true))) {
+        Assert-True ($stop.Extent.EndOffset -lt $build.Extent.StartOffset) 'portable stop must precede every cargo build'
+    }
 }
 Assert-True ($buildDist.Contains('-p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp -p musicvideo-editor -p mimageviewer-browser-host -p mimageviewer-launcher')) 'workspace clean omits MCP'
 Assert-True ($buildDist.Contains('--target-dir $portableTargetDir -p mimageviewer -p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp')) 'portable clean omits MCP'
@@ -205,9 +241,6 @@ Assert-True ($buildRelease.Contains('$releaseEpubWorkerExe') -and
     $buildRelease.Contains('Invoke-MivSign -Files $launcherEmbedExecutables')) 'EPUB worker is not signed before embedding'
 Assert-True ($buildPortable.Contains("@{ src = `$epubWorkerExe; dst = 'mimageviewer-epub-pdf.exe' }")) 'portable copy omits EPUB worker'
 Assert-True ($buildPortable.Contains("'mimageviewer-epub-pdf.exe'")) 'portable signing list omits EPUB worker'
-foreach ($script in @($buildDist, $buildRelease, $buildPortable)) {
-    Assert-True ($script.Contains("'mimageviewer-mcp'")) 'MCP is absent from a process list'
-}
 Assert-True ($buildDist.Contains("(Join-Path `$releaseDir 'mimageviewer-mcp.exe')")) 'final PE list omits MCP'
 Assert-True ($buildRelease.Contains('$releaseMcpExe')) 'release PE/signing list omits MCP'
 Assert-True ($buildPortable.Contains("@{ src = `$mcpExe; dst = 'mimageviewer-mcp.exe' }")) 'portable copy omits MCP'
@@ -232,8 +265,6 @@ foreach ($call in $portableBuildCalls) {
     Assert-True ($call.Extent.Text.Contains('--target-dir $portableTargetDir')) 'portable companion escaped its isolated target'
 }
 
-& (Join-Path $PSScriptRoot 'test-build-process-policy.ps1') -PowerShellOnly:$PowerShellOnly
-
 Assert-True ($buildDist.Contains('& cargo clean --release --target-dir $portableTargetDir -p mimageviewer -p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp -p musicvideo-editor')) 'portable clean omits MCP or editor'
 $cleanCalls = @($buildDistAst.FindAll({
     param($node)
@@ -249,9 +280,6 @@ Assert-True ($buildRelease.Contains('$releaseMusicvideoExe')) 'release editor pa
 Assert-True ($buildPortable.Contains("@{ src = `$musicvideoExe; dst = 'mimageviewer-musicvideo.exe' }")) 'portable copy omits editor'
 
 # browser818_bundle: all packaging routes must retain the sixth companion.
-foreach ($script in @($buildDist, $buildRelease, $buildPortable)) {
-    Assert-True ($script.Contains("'mimageviewer-browser-host'")) 'browser818_bundle: process policy omits browser host'
-}
 foreach ($clean in $cleanCalls) {
     Assert-True ($clean.Extent.Text.Contains('-p mimageviewer-browser-host')) 'browser818_bundle: clean omits browser host'
 }
@@ -526,6 +554,9 @@ exit $gateExit
         Remove-Item -LiteralPath $resolvedTestRoot -Recurse -Force
     }
 }
+
+Write-Host '[release-build-safety-test] caller/ordering/stub checks PASS'
+& (Join-Path $PSScriptRoot 'test-build-process-policy.ps1') -PowerShellOnly:$PowerShellOnly
 
 Write-Host '[release-build-safety-test] PASS'
 $global:LASTEXITCODE = 0

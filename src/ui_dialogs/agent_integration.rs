@@ -64,6 +64,7 @@ struct PermissionSelection {
     level: AgentLevel,
     thumbnails: bool,
     gps: bool,
+    sidecars: bool,
     ai_captions: bool,
     auto_tags: bool,
     transcripts: bool,
@@ -77,6 +78,7 @@ impl From<&Settings> for PermissionSelection {
             level: s.agent_level,
             thumbnails: s.agent_show_thumbnails,
             gps: s.agent_show_gps,
+            sidecars: s.agent_show_sidecars,
             ai_captions: s.agent_show_ai_captions,
             auto_tags: s.agent_show_auto_tags,
             transcripts: s.agent_show_transcripts,
@@ -286,6 +288,18 @@ fn level_label(level: AgentLevel) -> &'static str {
 fn draw_images(ui: &mut egui::Ui, settings: &mut PermissionSelection) {
     ui.checkbox(&mut settings.thumbnails, "縮小画像を AI に見せる");
     ui.checkbox(&mut settings.gps, "撮影位置 (GPS) を AI に見せる");
+    ui.checkbox(
+        &mut settings.sidecars,
+        "画像の横のファイル (JSON・TXT) の中身を AI に見せる",
+    );
+    ui.scope(|ui| {
+        ui.spacing_mut().indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        ui.indent("sidecar_description", |ui| {
+            ui.add(egui::Label::new(
+                "撮影位置などを含むことがあります。撮影位置 (GPS) の設定とは別に、この設定で中身を渡すかどうかを決めます。",
+            ).wrap());
+        });
+    });
     ui.checkbox(&mut settings.ai_captions, "AI 説明文を AI に見せる");
     ui.scope(|ui| {
         // Match the checkbox's icon + text gap, including custom UI spacing.
@@ -355,6 +369,8 @@ fn exposure(draft: PermissionSelection) -> Exposure {
         "mIV の状態 (許可の設定・検索の対象の場所など)",
         "AI 連携の許可の状態は渡しますが、AI からは変えられません",
         "撮影日時・機種などの EXIF、AI 生成画像の生成情報 (PNG tEXt チャンク・EXIF UserComment)",
+        "動画・音声に埋め込まれたタイトル・アーティスト・アルバム・説明文・元の URL・長さなど (作成日時は撮影時刻とは限りません)",
+        "画像・動画に埋め込まれた投稿の情報 (投稿者・投稿日時・本文・URL など)",
     ]);
     if draft.thumbnails {
         result.shown.push("縮小画像 (長辺 1568 まで。小さな文字も読める大きさになる。補正・編集は反映しない。隠す編集をした画像は渡さない。動画・書庫の代表は渡さない)");
@@ -365,6 +381,13 @@ fn exposure(draft: PermissionSelection) -> Exposure {
         result.shown.push("撮影位置 (GPS)");
     } else {
         result.hidden.push("撮影位置 (GPS)");
+    }
+    if draft.sidecars {
+        result
+            .shown
+            .push("画像の横のファイル (JSON・TXT) の中身 (撮影位置などを含むことがあります)");
+    } else {
+        result.hidden.push("画像の横のファイル (JSON・TXT) の中身");
     }
     if draft.ai_captions {
         result.shown.push("AI 説明文 (説明文・画像内の文字・検索語。表紙に固定した本文のページや ZIP の中の画像から読み取った文字も含む)");
@@ -767,6 +790,7 @@ impl App {
         candidate.agent_level = permission.level;
         candidate.agent_show_thumbnails = permission.thumbnails;
         candidate.agent_show_gps = permission.gps;
+        candidate.agent_show_sidecars = permission.sidecars;
         candidate.agent_show_ai_captions = permission.ai_captions;
         candidate.agent_show_auto_tags = permission.auto_tags;
         candidate.agent_show_transcripts = permission.transcripts;
@@ -1056,6 +1080,7 @@ pub fn draw_agent_auto_tag_manual_fixture(ui: &mut egui::Ui) -> egui::Rect {
         level: AgentLevel::ReadOnly,
         thumbnails: false,
         gps: false,
+        sidecars: false,
         ai_captions: false,
         auto_tags: false,
         transcripts: false,
@@ -1080,6 +1105,7 @@ pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
         level: AgentLevel::Disabled,
         thumbnails: false,
         gps: false,
+        sidecars: false,
         ai_captions: false,
         transcripts: false,
     };
@@ -1091,6 +1117,7 @@ pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
     };
     settings.thumbnails = level >= 2;
     settings.gps = level >= 2;
+    settings.sidecars = level >= 2;
     settings.ai_captions = level >= 2;
     settings.auto_tags = level >= 2;
     settings.transcripts = level >= 2;

@@ -390,6 +390,7 @@ macro_rules! preferences_policy {
 preferences_policy! {
     export {
         ui_theme: UiTheme => ("テーマ", |v, _raw| matches!(v, UiTheme::System | UiTheme::Light | UiTheme::Dark), plain, plain);
+        app_icon_color: AppIconColor => ("アプリのアイコンの色", |_, _raw| true, plain, plain);
         notification_duration: NotificationDuration => ("通知の表示時間", |v, _raw| !matches!(v, NotificationDuration::Unknown), plain, plain);
         preferences_restore_position: bool => ("環境設定の前回位置を復元", |_, _| true, plain, plain);
         text_contrast: TextContrast => ("文字コントラスト", |v, _raw| matches!(v, TextContrast::Standard | TextContrast::Strong), plain, plain);
@@ -454,6 +455,7 @@ preferences_policy! {
         show_hidden_files: bool => ("隠しファイルを表示", |_, _| true, plain, plain);
         file_type_visibility: crate::file_type_visibility::FileTypeVisibility => ("表示するファイル種類", |_, _| true, plain, plain);
         folder_thumb_sort: SortOrder => ("フォルダ代表画像の選定順", |v, _raw| matches!(v, SortOrder::FileName | SortOrder::Numeric | SortOrder::DateAsc | SortOrder::DateDesc), plain, plain);
+        folder_thumb_layout: FolderThumbLayout => ("フォルダサムネイルの表示枚数", |_, _| true, plain, plain);
         folder_thumb_depth: u32 => ("フォルダ代表画像の探索深さ", |v, _raw| (0..=10).contains(v), plain, plain);
         thumb_cover_auto_crop: bool => ("つながった表紙の自動切り出し", |_, _| true, plain, plain);
         thumb_cover_auto_crop_binding: ReadingDirection => ("表紙の自動切り出しの綴じ方向", |_, _| true, plain, plain);
@@ -494,7 +496,8 @@ preferences_policy! {
         last_page_alone_enabled: bool => ("最終ページを単独表示", |_, _| true, plain, plain);
         spread_page_gap_px: u32 => ("見開きページ間隔", |v, _raw| (0..=200).contains(v), plain, plain);
         continuous_reading_gap_px: u32 => ("連結読書のページ間隔", |v, _raw| (0..=200).contains(v), plain, plain);
-        fullscreen_image_margin_color: [u8; 3] => ("閲覧表示の余白色", |_, _| true, plain, plain);
+        fullscreen_image_margin_color: [u8; 3] => ("画像の余白色", |_, _| true, plain, plain);
+        fullscreen_video_margin_color: [u8; 3] => ("動画の余白色", |_, _| true, plain, plain);
         fullscreen_fit_mode: FullscreenFitMode => ("閲覧表示のフィット方法", |v, _raw| FullscreenFitMode::all().contains(v), plain, fit_mode);
         fullscreen_page_start_position: FullscreenPageStartPosition => ("ページ切替後の表示位置", |v, _raw| FullscreenPageStartPosition::all().contains(v), plain, plain);
         fullscreen_specified_scale: FullscreenSpecifiedScale => ("指定サイズの幅・高さ", |v, _| v.is_valid(), specified_scale, specified_scale);
@@ -512,6 +515,7 @@ preferences_policy! {
         fullscreen_top_bar_locked: bool => ("静止画の上部バー固定", |_, _| true, plain, plain);
         fullscreen_fixed_bar_gap_px: u32 => ("固定バーと画像の間隔", |v, _raw| (0..=FULLSCREEN_FIXED_BAR_GAP_MAX_PX).contains(v), plain, plain);
         fullscreen_seek_direction: FullscreenSeekDirection => ("静止画のシーク方向", |v, _raw| !matches!(v, FullscreenSeekDirection::Unknown), plain, plain);
+        fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition => ("シークバー横のページ数の位置", |v, _raw| FullscreenSeekPageLabelPosition::all().contains(v), plain, plain);
         fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection => ("閲覧表示の横カーソル方向", |v, _raw| !matches!(v, FullscreenHorizontalCursorDirection::Unknown), plain, plain);
         fullscreen_up_down_key_action: FullscreenUpDownKeyAction => ("閲覧表示の上下キー操作", |v, _raw| FullscreenUpDownKeyAction::all().contains(v), plain, plain);
         fullscreen_wheel_action: FullscreenWheelAction => ("閲覧表示の通常ホイール操作", |v, _raw| FullscreenWheelAction::all().contains(v), plain, plain);
@@ -704,6 +708,7 @@ preferences_policy! {
         thumb_prev_pages => @prefs("サムネイルの後方先読みページ数", "prefetch/thumbnail", |v, _| *v <= THUMB_PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         thumb_next_pages => @prefs("サムネイルの前方先読みページ数", "prefetch/thumbnail", |v, _| *v <= THUMB_PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         gpu_memory_percent => @prefs("GPU メモリの上限 (%)", "gpu-memory/limit", |v, _| *v <= GPU_MEMORY_PERCENT_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
+        ai_upscale_resident_limit => @prefs("AI の拡大モデルを読み込んだままにする数", "gpu-memory/ai-upscale-resident-limit", |v, _| (1..=5).contains(v), plain, plain) "AI モデルのメモリ保持数";
         thumb_idle_upgrade => @prefs("アイドル時にキャッシュ由来のサムネイルを高画質化する", "thumbnail/idle-upgrade", |_, _| true, plain, plain) "同上";
         tags => "利用データ・登録先・履歴・検索対象";
         show_toolbar_drives => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -859,6 +864,7 @@ preferences_policy! {
         ai_denoise_skip_px => "同上";
         ai_upscale_size_limit => @prefs("AI アップスケールの入力サイズ上限", "prefetch/ai-size-limit", valid_ai_limit, plain, plain) "同上";
         ai_denoise_size_limit => @prefs("AI ノイズ除去の入力サイズ上限", "prefetch/ai-size-limit", valid_ai_limit, plain, plain) "同上";
+        manga_upscale_size_limit => @prefs("白黒漫画モデルの入力サイズ上限", "prefetch/ai-size-limit", valid_manga_ai_limit, plain, plain) "同上";
         ai_backend => @prefs("AI 推論バックエンド", "ai-backend/backend", valid_ai_backend, plain, plain) "同上";
         erase_inpaint_mono_tolerance => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         global_preset => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -878,6 +884,7 @@ preferences_policy! {
         agent_level => "AI 連携の許可は移行先を維持";
         agent_show_thumbnails => "AI 連携の縮小画像送出の許可は移行先を維持";
         agent_show_gps => "AI 連携の撮影位置送出の許可は移行先を維持";
+        agent_show_sidecars => "AI 連携の横のファイル送出の許可は移行先を維持";
         agent_show_ai_captions => "AI 連携の AI 説明文の許可は移行先を維持";
         agent_show_auto_tags => "AI 連携の AI が付けたタグの許可は移行先を維持";
         agent_show_transcripts => "AI 連携の文字起こしの許可は移行先を維持";
@@ -1036,7 +1043,11 @@ pub fn parse_preferences(json: &str) -> Result<ParsedPreferences, String> {
         .get("preferences")
         .and_then(Value::as_object)
         .ok_or("設定項目の形式が正しくありません")?;
-    Ok(parse_items(preferences))
+    // Only files use the legacy shared-color interpretation. Current field edits
+    // (Stage1/AI) share validation, but must keep image and video independent.
+    let mut preferences = preferences.clone();
+    canonicalize_video_margin_color(&mut preferences);
+    Ok(parse_items(&preferences))
 }
 
 pub fn read_preferences(path: &Path) -> Result<ParsedPreferences, String> {
@@ -1151,6 +1162,80 @@ mod tests {
                 assert_eq!(rejected_export.issues.len(), 1);
                 let rejected: Value = serde_json::from_str(&rejected_export.json).unwrap();
                 assert!(rejected["preferences"].get("ref_board_hotkeys").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn video_margin_transfer_legacy_new_precedence_missing_invalid_and_export() {
+        for (items, image, video, issues) in [
+            (json!({}), [1, 2, 3], [4, 5, 6], 0),
+            (
+                json!({"fullscreen_image_margin_color": [17, 34, 51]}),
+                [17, 34, 51],
+                [17, 34, 51],
+                0,
+            ),
+            (
+                json!({"fullscreen_image_margin_color": [17, 34, 51], "fullscreen_video_margin_color": [90, 80, 70]}),
+                [17, 34, 51],
+                [90, 80, 70],
+                0,
+            ),
+            (
+                json!({"fullscreen_video_margin_color": [90, 80, 70]}),
+                [1, 2, 3],
+                [90, 80, 70],
+                0,
+            ),
+            (
+                json!({"fullscreen_image_margin_color": [17, 34, 51], "fullscreen_video_margin_color": null}),
+                [17, 34, 51],
+                [4, 5, 6],
+                1,
+            ),
+        ] {
+            let mut destination = Settings {
+                fullscreen_image_margin_color: [1, 2, 3],
+                fullscreen_video_margin_color: [4, 5, 6],
+                ..Settings::default()
+            };
+            let report = parse_preferences(&document(items))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.issues.len(), issues);
+            assert_eq!(report.unknown_count, 0);
+            assert_eq!(destination.fullscreen_image_margin_color, image);
+            assert_eq!(destination.fullscreen_video_margin_color, video);
+            let (map, export_issues) = project(capture_export(&destination));
+            assert!(export_issues.is_empty());
+            assert_eq!(map["fullscreen_image_margin_color"], json!(image));
+            assert_eq!(map["fullscreen_video_margin_color"], json!(video));
+        }
+    }
+
+    #[test]
+    fn seek_page_label_position_transfer_roundtrip_missing_and_invalid() {
+        for &position in FullscreenSeekPageLabelPosition::all() {
+            let source = Settings {
+                fullscreen_seek_page_label_position: position,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            let mut destination = Settings::default();
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.fullscreen_seek_page_label_position, position);
+            for items in [
+                json!({}),
+                json!({"fullscreen_seek_page_label_position": "FuturePosition"}),
+            ] {
+                parse_preferences(&document(items))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(destination.fullscreen_seek_page_label_position, position);
             }
         }
     }
@@ -1271,6 +1356,70 @@ mod tests {
 
     fn document(items: Value) -> String {
         json!({"format": FORMAT, "format_version": 1, "preferences": items}).to_string()
+    }
+
+    #[test]
+    fn app_icon_color_transfer_roundtrip_missing_invalid_and_stage1_choices() {
+        for color in AppIconColor::ALL {
+            let source = Settings {
+                app_icon_color: color,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            assert!(exported.issues.is_empty(), "{:?}", exported.issues);
+            let raw: Value = serde_json::from_str(&exported.json).unwrap();
+            assert_eq!(raw["preferences"]["app_icon_color"], color.key());
+            let mut destination = Settings {
+                app_icon_color: different_enum(&color, &AppIconColor::ALL),
+                ..Settings::default()
+            };
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert!(
+                report
+                    .changed_fields
+                    .iter()
+                    .any(|label| label == "アプリのアイコンの色")
+            );
+            assert_eq!(destination.app_icon_color, color);
+            parse_preferences(&document(json!({})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.app_icon_color, color);
+            for invalid in [
+                json!("future_color"),
+                json!("Pink"),
+                json!(true),
+                Value::Null,
+            ] {
+                let changes = json!({"app_icon_color": invalid});
+                let report = parse_preferences(&document(changes.clone()))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(report.accepted_count, 0);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(destination.app_icon_color, color);
+                assert!(stage1_validate(&destination, changes.as_object().unwrap()).is_err());
+            }
+        }
+
+        let settings = Settings::default();
+        let rows = capture_stage1(&settings, false, false);
+        let row = rows.iter().find(|row| row.key == "app_icon_color").unwrap();
+        let choices = row
+            .choices
+            .as_ref()
+            .expect("application icon color choices");
+        assert_eq!(choices.len(), AppIconColor::ALL.len());
+        for (choice, color) in choices.iter().zip(AppIconColor::ALL) {
+            assert_eq!(choice.value, color.key());
+            assert_eq!(choice.label, color.display_name());
+            let changes = json!({"app_icon_color": choice.value});
+            let changed = stage1_validate(&settings, changes.as_object().unwrap()).unwrap();
+            assert_eq!(changed.app_icon_color, color);
+        }
     }
 
     fn auto_tag_values(settings: &Settings) -> Value {
@@ -1516,6 +1665,7 @@ mod tests {
             &settings.text_contrast,
             &[TextContrast::Standard, TextContrast::Strong],
         );
+        settings.app_icon_color = different_enum(&settings.app_icon_color, &AppIconColor::ALL);
         settings.ai_feature_mode = different_enum(
             &settings.ai_feature_mode,
             &[
@@ -1737,6 +1887,8 @@ mod tests {
         } else {
             10
         };
+        settings.folder_thumb_layout =
+            different_enum(&settings.folder_thumb_layout, FolderThumbLayout::all());
         settings.folder_skip_limit = if settings.folder_skip_limit == 30 {
             1
         } else {
@@ -1810,6 +1962,8 @@ mod tests {
             200
         };
         settings.fullscreen_image_margin_color = [23, 49, 91];
+        settings.fullscreen_video_margin_color = [91, 49, 23];
+        settings.fullscreen_seek_page_label_position = FullscreenSeekPageLabelPosition::Right;
         settings.fullscreen_fit_mode = different_enum(
             &settings.fullscreen_fit_mode,
             &[
@@ -2610,6 +2764,36 @@ mod tests {
     }
 
     #[test]
+    fn folder_thumb_layout_transfer_roundtrip_missing_invalid() {
+        for &layout in FolderThumbLayout::all() {
+            let source = Settings {
+                folder_thumb_layout: layout,
+                ..Settings::default()
+            };
+            let mut destination = Settings {
+                folder_thumb_layout: different_enum(&layout, FolderThumbLayout::all()),
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.folder_thumb_layout, layout);
+            parse_preferences(&document(json!({})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.folder_thumb_layout, layout);
+            for invalid in [json!("grid4"), json!(true), json!(4), Value::Null] {
+                let report = parse_preferences(&document(json!({"folder_thumb_layout": invalid})))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(destination.folder_thumb_layout, layout);
+            }
+        }
+    }
+
+    #[test]
     fn thumb_cover_auto_crop_binding_transfer_roundtrip_missing_invalid() {
         for binding in [ReadingDirection::Rtl, ReadingDirection::Ltr] {
             let source = Settings {
@@ -3033,20 +3217,20 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 540);
+        assert_eq!(entries.len(), 547); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color; §1.975 adds the board hotkeys.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            183 // Includes the board hotkey preferences.
+            187 // Includes the video margin color, seek page label position, application icon color and board hotkeys; §1.873 adds folder_thumb_layout.
         );
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            357 // AT1d keeps content_category_filter at the destination.
+            360 // Includes the environment-specific AI upscale resident limit and the AI sidecar permission.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -3080,6 +3264,12 @@ mod tests {
         assert!(
             entries
                 .iter()
+                .any(|(field, reason)| *field == "folder_thumb_layout" && reason.is_none())
+        );
+        assert!(wire.contains(&"folder_thumb_layout"));
+        assert!(
+            entries
+                .iter()
                 .any(|(field, reason)| *field == "export_batch_options" && reason.is_some())
         );
         assert!(!wire.contains(&"export_batch_options"));
@@ -3090,6 +3280,7 @@ mod tests {
         );
         assert!(!wire.contains(&"export_batch_presets"));
         for key in [
+            "agent_show_sidecars",
             "agent_show_auto_tags",
             "agent_show_current_view",
             "agent_allow_settings",
@@ -3107,7 +3298,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 181);
+        assert_eq!(wire.len(), 185); // §1.873 adds the folder thumbnail layout export; §1.970 adds the application icon color; §1.975 adds the board hotkeys.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -4197,6 +4388,7 @@ mod tests {
         source.agent_level = crate::settings::AgentLevel::ReadOnly;
         source.agent_show_thumbnails = true;
         source.agent_show_gps = true;
+        source.agent_show_sidecars = true;
         source.agent_show_ai_captions = true;
         source.agent_show_auto_tags = true;
         source.agent_show_transcripts = true;
@@ -4211,6 +4403,7 @@ mod tests {
         assert!(!preferences.contains_key("agent_level"));
         assert!(!preferences.contains_key("agent_show_thumbnails"));
         assert!(!preferences.contains_key("agent_show_gps"));
+        assert!(!preferences.contains_key("agent_show_sidecars"));
         assert!(!preferences.contains_key("agent_show_ai_captions"));
         assert!(!preferences.contains_key("agent_show_auto_tags"));
         assert!(!preferences.contains_key("agent_show_transcripts"));
@@ -4222,7 +4415,7 @@ mod tests {
         destination.remote_video_streaming_enabled = false;
         destination.update_check_enabled = false;
         let parsed = parse_preferences(
-            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"remote_service_enabled":true,"remote_video_streaming_enabled":true,"update_check_enabled":true,"agent_level":"read_and_open","agent_show_thumbnails":true,"agent_show_gps":true,"agent_show_ai_captions":true,"agent_show_auto_tags":true,"agent_show_transcripts":true,"agent_show_current_view":true,"agent_allow_settings":true}}"#,
+            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"remote_service_enabled":true,"remote_video_streaming_enabled":true,"update_check_enabled":true,"agent_level":"read_and_open","agent_show_thumbnails":true,"agent_show_gps":true,"agent_show_sidecars":true,"agent_show_ai_captions":true,"agent_show_auto_tags":true,"agent_show_transcripts":true,"agent_show_current_view":true,"agent_allow_settings":true}}"#,
         )
         .unwrap();
         parsed.apply_to(&mut destination);
@@ -4235,6 +4428,7 @@ mod tests {
         );
         assert!(!destination.agent_show_thumbnails);
         assert!(!destination.agent_show_gps);
+        assert!(!destination.agent_show_sidecars);
         assert!(!destination.agent_show_ai_captions);
         assert!(!destination.agent_show_auto_tags);
         assert!(!destination.agent_show_transcripts);
@@ -4242,13 +4436,14 @@ mod tests {
         destination.agent_level = crate::settings::AgentLevel::ReadAndOpen;
         destination.agent_show_thumbnails = true;
         destination.agent_show_gps = true;
+        destination.agent_show_sidecars = true;
         destination.agent_show_ai_captions = true;
         destination.agent_show_auto_tags = true;
         destination.agent_show_transcripts = true;
         destination.agent_show_current_view = true;
         destination.agent_allow_settings = true;
         let parsed = parse_preferences(
-            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"agent_level":"disabled","agent_show_thumbnails":false,"agent_show_gps":false,"agent_show_ai_captions":false,"agent_show_auto_tags":false,"agent_show_transcripts":false,"agent_show_current_view":false,"agent_allow_settings":false}}"#,
+            r#"{"format":"mimageviewer.preferences","format_version":1,"preferences":{"agent_level":"disabled","agent_show_thumbnails":false,"agent_show_gps":false,"agent_show_sidecars":false,"agent_show_ai_captions":false,"agent_show_auto_tags":false,"agent_show_transcripts":false,"agent_show_current_view":false,"agent_allow_settings":false}}"#,
         ).unwrap();
         parsed.apply_to(&mut destination);
         assert_eq!(
@@ -4257,6 +4452,7 @@ mod tests {
         );
         assert!(destination.agent_show_thumbnails);
         assert!(destination.agent_show_gps);
+        assert!(destination.agent_show_sidecars);
         assert!(destination.agent_show_ai_captions);
         assert!(destination.agent_show_auto_tags);
         assert!(destination.agent_show_transcripts);
@@ -4309,6 +4505,15 @@ mod tests {
             ("slideshow_interval_secs", json!("2.0")),
             ("fullscreen_image_margin_color", json!([0, 0, 0, 0])),
             ("fullscreen_image_margin_color", json!([0, 0, 256])),
+            ("fullscreen_video_margin_color", json!([0, 0])),
+            ("fullscreen_video_margin_color", json!([0, 0, 0, 0])),
+            ("fullscreen_video_margin_color", json!([0, 0, 256])),
+            ("fullscreen_video_margin_color", json!([-1, 0, 0])),
+            ("fullscreen_video_margin_color", json!([0, 0, 1.5])),
+            (
+                "fullscreen_seek_page_label_position",
+                json!("FuturePosition"),
+            ),
             ("archive_file_handling", json!("Legacy")),
             (
                 "image_ext_priority",

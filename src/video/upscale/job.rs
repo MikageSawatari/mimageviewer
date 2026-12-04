@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 use crate::ai::{ModelKind, model_manager::ModelManager, runtime::AiRuntime};
 
 use super::manifest::{
-    JobManifest, ManifestOptions, ManifestOutput, ManifestSource, PlannedSegment, SegmentEntry,
-    SegmentPlan, SegmentPlanState, SegmentPlanStrategy, SegmentState, TimeBase, save_json_atomic,
+    DecodeCompatibility, JobManifest, ManifestOptions, ManifestOutput, ManifestSource,
+    SegmentEntry, SegmentPlan, SegmentPlanState, SegmentPlanStrategy, SegmentState, TimeBase,
+    save_json_atomic,
 };
 use super::paths::{
     MANIFEST_FILE_NAME, final_part_path_for, manifest_path_for, segment_file_name,
-    segment_part_file_name, segment_part_path, segment_path, segments_dir_for, work_dir_for,
-    worker_segment_part_path,
+    segment_part_path, segment_path, segments_dir_for, work_dir_for,
 };
 use super::sidecar::{
     EncodeInfo, OutputInfo, UpscaleInfo, VideoUpscaleSidecar, derived_sidecar_path_for,
@@ -27,8 +27,9 @@ use super::sidecar::{
 
 const FFMPEG_EAGAIN: i32 = 11;
 const SEGMENT_TARGET_SECONDS: f64 = 5.0;
-const SEGMENT_MIN_SECONDS: f64 = 1.0;
-const SEGMENT_MAX_SECONDS: f64 = 10.0;
+#[path = "sequential.rs"]
+mod sequential;
+use sequential::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -269,10 +270,6 @@ pub struct VideoUpscaleJob {
 }
 
 impl VideoUpscaleJob {
-    fn current_parallel_segments(&self) -> usize {
-        1
-    }
-
     fn pause_requested(&self) -> bool {
         self.pause.load(Ordering::Relaxed)
     }
@@ -282,6 +279,7 @@ impl VideoUpscaleJob {
 pub enum VideoUpscaleMessage {
     PreflightDone(Result<VideoUpscalePreflight, String>),
     Finished(Result<PathBuf, String>),
+    Notice(String),
 }
 
 pub fn preflight(source_path: &Path) -> Result<VideoUpscalePreflight, String> {
@@ -302,6 +300,7 @@ pub fn run_job(
     model_manager: Arc<ModelManager>,
     cancel: Arc<AtomicBool>,
     progress: Arc<VideoUpscaleProgressShared>,
+    notify: impl Fn(String),
 ) -> Result<PathBuf, String> {
     crate::video::ffmpeg_loader::init()?;
     ffmpeg::init().map_err(|e| format!("FFmpeg init failed: {e}"))?;
@@ -310,7 +309,9 @@ pub fn run_job(
     // した場合の orphan state を掃除してから先に進む。残しておくと直後の
     // `output_path.exists() && !overwrite` ガードに引っかかって retry が
     // dead-end する。
-    recover_interrupted_publish(&job);
+    let mut source = SequentialVideoInput::open(&job.source_path)?;
+    let compatibility = source.compatibility(ffmpeg_fingerprint(&cancel)?);
+    recover_interrupted_publish(&job, &compatibility);
 
     // T05: クラッシュが publish 完了 (step 3 commit 済み) と queue の mark_done の
     // 間で起きると、pair は healthy なまま task state は Running → 再起動時に
@@ -391,10 +392,23 @@ pub fn run_job(
     let result = run_segmented_video_only(
         &job,
         &part_path,
-        runtime.clone(),
-        &model_path,
+        &mut source,
+        compatibility,
+        &|image, cancel| {
+            let prepared = crate::ai::upscale::PreparedModel::prepare(
+                runtime.as_ref(),
+                model_kind,
+                model_path.clone(),
+                cancel,
+            )
+            .map_err(|e| format!("AIモデルの読み込みに失敗しました: {e}"))?;
+            crate::ai::upscale::upscale(runtime.as_ref(), prepared, image, cancel)
+                .map_err(|e| format!("AIアップスケールに失敗しました: {e}"))
+        },
+        segment_frames_for_fps(job.info.fps_num, job.info.fps_den),
         &cancel,
-        progress.clone(),
+        progress.as_ref(),
+        &notify,
     );
     if result.is_err() || cancel.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&part_path);
@@ -509,49 +523,24 @@ fn cleanup_work_dir_after_completion(job: &VideoUpscaleJob) {
     }
 }
 
-/// T05: `work_dir` が「現 `job` と一致する manifest を持ち、計画上の **全** segment が
-/// 実ファイル付きで Done 状態である」かを判定する。`recover_interrupted_publish` が
-/// orphan video を削除して良いかの安全条件 (Codex round 6 反映で強化)。
-///
-/// interrupted publish は必ず「全 segment 完了 → final concat/mux → step 2 video rename」
-/// の後に発生する。つまり orphan video が観測されるなら計画上の全 segment が必ず
-/// reusable 状態のはず。1 segment だけ Done な partial 状態の work_dir + どこかから
-/// 紛れ込んだ無関係 .miv.mkv (例: ユーザーが手動配置) を「interrupted publish」と
-/// 誤認して削除しないように、強い条件を要求する。
-///
-/// 四重チェック:
-/// 1. manifest が読めて schema 一致
-/// 2. manifest が現 job と意味的に一致 (`validate_manifest_matches_job` と同じ)
-/// 3. plan が complete (= 全 segment が確定済み)
-/// 4. **計画上の全 segment** が `segment_done_and_reusable` を通過 (= state が Done で
-///    実ファイルサイズが manifest 記録と一致)
-fn work_dir_has_reusable_segments_for(job: &VideoUpscaleJob) -> bool {
+/// Interrupted publishing may remove an orphan only if the current decode
+/// conditions and the shared completion check prove we can recreate it.
+fn work_dir_has_reusable_segments_for(job: &VideoUpscaleJob, decode: &DecodeCompatibility) -> bool {
     let work_dir = work_dir_for(&job.source_path);
-    if !work_dir.exists() {
-        return false;
-    }
-    let manifest_path = work_dir.join(MANIFEST_FILE_NAME);
-    let Ok(manifest) = JobManifest::load(&manifest_path) else {
+    let Ok(manifest) = JobManifest::load(&work_dir.join(MANIFEST_FILE_NAME)) else {
         return false;
     };
-    if !manifest.is_supported_schema() {
-        return false;
-    }
-    if validate_manifest_matches_job(&manifest, job).is_err() {
-        return false;
-    }
-    if !manifest.plan_is_complete() {
-        return false;
-    }
-    let Some(plan) = manifest.plan.as_ref() else {
-        return false;
-    };
-    if plan.segments.is_empty() {
-        return false;
-    }
-    plan.segments
-        .iter()
-        .all(|planned| segment_done_and_reusable(&manifest, &work_dir, planned.index))
+    manifest.is_supported_schema()
+        && validate_manifest_matches_job(&manifest, job).is_ok()
+        && manifest.plan.as_ref().is_some_and(|plan| {
+            sequential_plan_matches(
+                plan,
+                job,
+                decode,
+                segment_frames_for_fps(job.info.fps_num, job.info.fps_den),
+            )
+        })
+        && manifest.plan_is_complete(&work_dir)
 }
 
 /// T05: 前回 run がクラッシュした際の orphan state を掃除する。3-phase publish の
@@ -567,7 +556,7 @@ fn work_dir_has_reusable_segments_for(job: &VideoUpscaleJob) -> bool {
 /// 削除して clean state にする。`work_dir` が既にない場合 (ユーザーが手動掃除した
 /// 等) は触らない — そのケースで本編を消すと数時間分の作業が消えるため、ユーザー
 /// 判断に委ねる。
-fn recover_interrupted_publish(job: &VideoUpscaleJob) {
+fn recover_interrupted_publish(job: &VideoUpscaleJob, decode: &DecodeCompatibility) {
     // .json.staged は常に orphan (publish 中の中間ファイルで、最終配置先ではない)
     let staged = job.sidecar_path.with_extension("json.staged");
     if staged.exists() {
@@ -590,7 +579,7 @@ fn recover_interrupted_publish(job: &VideoUpscaleJob) {
     // ユーザー判断に委ねる。
     if job.output_path.exists()
         && !job.sidecar_path.exists()
-        && work_dir_has_reusable_segments_for(job)
+        && work_dir_has_reusable_segments_for(job, decode)
     {
         match fs::remove_file(&job.output_path) {
             Ok(_) => crate::logger::log(format!(
@@ -745,83 +734,8 @@ fn probe_video_info(path: &Path) -> Result<VideoInfo, String> {
     })
 }
 
-struct SegmentEncodeResult {
-    frame_count: u64,
-    total_pts_ticks: i64,
-    output_time_base: TimeBase,
-    source_start_pts: i64,
-    source_last_pts: i64,
-}
-
 struct FinalizeResult {
     audio_sidecar_value: &'static str,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct KeyframePoint {
-    frame: u64,
-    pts: i64,
-}
-
-#[derive(Clone)]
-enum SegmentProgressMode {
-    Sequential {
-        prior_done_frames: u64,
-    },
-    Parallel {
-        committed_frames: Arc<AtomicU64>,
-        in_flight_frames: Arc<Vec<AtomicU64>>,
-        started: Instant,
-        slot: usize,
-    },
-}
-
-impl SegmentProgressMode {
-    fn base_frames(&self) -> u64 {
-        match self {
-            Self::Sequential { prior_done_frames } => *prior_done_frames,
-            Self::Parallel {
-                committed_frames, ..
-            } => committed_frames.load(Ordering::Relaxed),
-        }
-    }
-
-    fn update(&self, progress: &VideoUpscaleProgressShared, segment_frames: u64) {
-        match self {
-            Self::Sequential { prior_done_frames } => {
-                progress.frames_done.store(
-                    prior_done_frames.saturating_add(segment_frames),
-                    Ordering::Relaxed,
-                );
-            }
-            Self::Parallel {
-                committed_frames,
-                in_flight_frames,
-                started,
-                slot,
-            } => {
-                if let Some(current) = in_flight_frames.get(*slot) {
-                    current.store(segment_frames, Ordering::Relaxed);
-                }
-                progress.frames_done.store(
-                    committed_frames
-                        .load(Ordering::Relaxed)
-                        .saturating_add(sum_atomic_u64(in_flight_frames.as_slice())),
-                    Ordering::Relaxed,
-                );
-                progress
-                    .elapsed_ms
-                    .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-            }
-        }
-    }
-}
-
-fn sum_atomic_u64(values: &[AtomicU64]) -> u64 {
-    values
-        .iter()
-        .map(|value| value.load(Ordering::Relaxed))
-        .sum()
 }
 
 #[derive(Clone, Copy)]
@@ -855,9 +769,9 @@ impl SegmentVideoCursor {
         work_dir: &Path,
         output_stream_index: usize,
         output_time_base: ffmpeg::Rational,
-    ) -> Self {
-        Self {
-            segments: sorted_done_segments(manifest)
+    ) -> Result<Self, String> {
+        Ok(Self {
+            segments: sorted_done_segments(manifest, work_dir)?
                 .into_iter()
                 .cloned()
                 .collect(),
@@ -867,7 +781,7 @@ impl SegmentVideoCursor {
             next_segment: 0,
             current: None,
             cumulative_offset: 0,
-        }
+        })
     }
 
     fn next_packet(&mut self) -> Result<Option<ffmpeg::Packet>, String> {
@@ -920,574 +834,107 @@ impl SegmentVideoCursor {
     }
 }
 
-fn run_segmented_video_only(
-    job: &VideoUpscaleJob,
-    final_part_path: &Path,
-    runtime: Arc<AiRuntime>,
-    model_path: &Path,
-    cancel: &Arc<AtomicBool>,
-    progress: Arc<VideoUpscaleProgressShared>,
-) -> Result<FinalizeResult, String> {
-    let work_dir = work_dir_for(&job.source_path);
-    let segments_dir = segments_dir_for(&work_dir);
-    fs::create_dir_all(&segments_dir)
-        .map_err(|e| format!("segment作業フォルダを作成できません: {e}"))?;
-
-    let manifest_path = manifest_path_for(&job.source_path);
-    let (mut manifest, was_loaded_from_disk) = if manifest_path.exists() {
-        let m = JobManifest::load(&manifest_path)
-            .map_err(|e| format!("failed to load segment manifest: {e}"))?;
-        (m, true)
-    } else {
-        (create_initial_manifest(job)?, false)
-    };
-    if !manifest.is_supported_schema() {
-        return Err("unsupported segment manifest schema".to_owned());
-    }
-    // T04: 既存 manifest を再開する前に、現在の job (source / 出力サイズ / オプション)
-    // と一致しているかを必ず検証する。同名で内容が異なるソースに差し替えた、もしくは
-    // 解像度・品質・モデルを変えて retry した場合に、旧 segment と新 segment を
-    // 無言で concat して破損動画を作るのを防ぐ。新規 manifest (just created from job)
-    // は定義上一致するので validation はスキップして余分な hash 計算を避ける。
-    if was_loaded_from_disk {
-        validate_manifest_matches_job(&manifest, job)?;
-        // T38: クラッシュ / process kill 後に Running 状態で残った segment を Pending
-        // に戻し、`.part.<worker_id>` orphan ファイルも掃除する。再起動した本プロセスの
-        // pid とは別の owner pid を「死亡」とみなす (= pid 再利用は started_ms で
-        // 判別しない簡易判定。後発 process が同じ pid を引いた場合でも自分の管理下に
-        // ない segment は Pending 化して再 spawn する方が安全)。
-        let current_pid = std::process::id();
-        let n_reset = manifest.reset_stale_running_segments(|pid, _started_ms| pid == current_pid);
-        if n_reset > 0 {
-            crate::logger::log(format!(
-                "[VideoUpscale] reset {n_reset} stale Running segment(s) after process restart"
-            ));
-            for seg in manifest
-                .segments
-                .iter()
-                .filter(|s| s.state == SegmentState::Pending)
-            {
-                cleanup_segment_parts(&work_dir, seg.index);
-            }
-            manifest
-                .save_atomic(&manifest_path)
-                .map_err(|e| format!("failed to save segment manifest: {e}"))?;
-        }
-    }
-    ensure_plan(job, &mut manifest, cancel)?;
-    manifest
-        .save_atomic(&manifest_path)
-        .map_err(|e| format!("failed to save segment manifest: {e}"))?;
-
-    let planned_segments = manifest
-        .plan
-        .as_ref()
-        .map(|plan| plan.segments.clone())
-        .unwrap_or_default();
-    if planned_segments.is_empty() {
-        return Err("segment plan is empty".to_owned());
-    }
-
-    let completed_before = manifest
-        .segments
-        .iter()
-        .filter(|segment| segment.state == SegmentState::Done)
-        .map(|segment| segment.output_frame_count)
-        .sum::<u64>();
-    progress
-        .frames_done
-        .store(completed_before, Ordering::Relaxed);
-    progress
-        .rate_base_frames
-        .store(completed_before, Ordering::Relaxed);
-    progress.elapsed_ms.store(0, Ordering::Relaxed);
-
-    if planned_segments.len() > 1 {
-        run_segments_parallel(
-            job,
-            &manifest_path,
-            &mut manifest,
-            &planned_segments,
-            &work_dir,
-            runtime,
-            model_path,
-            cancel,
-            progress.clone(),
-            completed_before,
-        )?;
-        return finalize_segments(job, &manifest, &work_dir, final_part_path, cancel);
-    }
-
-    for planned in &planned_segments {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("canceled".to_owned());
-        }
-        if segment_done_and_reusable(&manifest, &work_dir, planned.index) {
-            continue;
-        }
-
-        let seg_part = segment_part_path(&work_dir, planned.index);
-        let seg_final = segment_path(&work_dir, planned.index);
-        let _ = fs::remove_file(&seg_part);
-        let _ = fs::remove_file(&seg_final);
-
-        let prior_done = manifest
-            .segments
-            .iter()
-            .filter(|segment| segment.state == SegmentState::Done)
-            .map(|segment| segment.output_frame_count)
-            .sum::<u64>();
-        let result = encode_video_segment(
-            job,
-            planned,
-            &seg_part,
-            runtime.as_ref(),
-            model_path,
-            cancel,
-            progress.as_ref(),
-            SegmentProgressMode::Sequential {
-                prior_done_frames: prior_done,
-            },
-        );
-        if result.is_err() {
-            let _ = fs::remove_file(&seg_part);
-        }
-        let encoded = result?;
-        if cancel.load(Ordering::Relaxed) {
-            let _ = fs::remove_file(&seg_part);
-            return Err("キャンセルされました".to_owned());
-        }
-        // T39 (Codex P2 / 2026-05-16): 0 フレームのセグメントは Done として publish しない。
-        // FFmpeg seek 後に対象範囲を超えるなどで encode 0 frame の "header だけ MKV" が
-        // `validate_segment_file` (= len()>0 のみ) を通過し、永久 reuse される事故を防ぐ。
-        if encoded.frame_count == 0 {
-            let _ = fs::remove_file(&seg_part);
-            return Err(format!(
-                "segment {} produced 0 frames (FFmpeg seek likely landed past the segment range)",
-                planned.index
-            ));
-        }
-        validate_segment_file(&seg_part)?;
-
-        let planned_count = planned
-            .target_end_frame_exclusive
-            .saturating_sub(planned.target_start_frame);
-        if planned.target_end_frame_exclusive != u64::MAX && encoded.frame_count != planned_count {
-            return Err(format!(
-                "segment plan drift: planned {} frames, encoded {} frames",
-                planned_count, encoded.frame_count
-            ));
-        }
-
-        fs::rename(&seg_part, &seg_final)
-            .map_err(|e| format!("failed to publish segment file: {e}"))?;
-        let metadata = fs::metadata(&seg_final)
-            .map_err(|e| format!("failed to read segment metadata: {e}"))?;
-        upsert_segment_entry(
-            &mut manifest,
-            SegmentEntry {
-                index: planned.index,
-                path: PathBuf::from(format!(
-                    "segments/{}",
-                    segment_path_file_name(planned.index)
-                )),
-                state: SegmentState::Done,
-                output_frame_start: planned.target_start_frame,
-                output_frame_count: encoded.frame_count,
-                output_total_pts_ticks: encoded.total_pts_ticks,
-                output_time_base: encoded.output_time_base,
-                source_start_pts: encoded.source_start_pts,
-                source_last_pts: encoded.source_last_pts,
-                size: metadata.len(),
-                mtime_unix_ms: file_mtime_unix_ms(&metadata),
-                worker_id: None,
-                worker_pid: None,
-                worker_started_unix_ms: None,
-            },
-        );
-        manifest.progress.completed_frames = manifest
-            .segments
-            .iter()
-            .filter(|segment| segment.state == SegmentState::Done)
-            .map(|segment| segment.output_frame_count)
-            .sum();
-        manifest.progress.next_output_frame_index = manifest.progress.completed_frames;
-        manifest
-            .save_atomic(&manifest_path)
-            .map_err(|e| format!("failed to save segment manifest: {e}"))?;
-    }
-
-    finalize_segments(job, &manifest, &work_dir, final_part_path, cancel)
+#[derive(Debug)]
+enum ManifestMismatch {
+    StaleSource(String),
+    SettingsMismatch(String),
 }
 
-struct ParallelSegmentMessage {
-    slot: usize,
-    planned: PlannedSegment,
-    part_path: PathBuf,
-    result: Result<SegmentEncodeResult, String>,
+impl std::fmt::Display for ManifestMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StaleSource(detail) | Self::SettingsMismatch(detail) => f.write_str(detail),
+        }
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_segments_parallel(
-    job: &VideoUpscaleJob,
-    manifest_path: &Path,
-    manifest: &mut JobManifest,
-    planned_segments: &[PlannedSegment],
-    work_dir: &Path,
-    runtime: Arc<AiRuntime>,
-    model_path: &Path,
-    cancel: &Arc<AtomicBool>,
-    progress: Arc<VideoUpscaleProgressShared>,
-    completed_before: u64,
-) -> Result<(), String> {
-    let mut pending: std::collections::VecDeque<PlannedSegment> = planned_segments
-        .iter()
-        .filter(|planned| !segment_done_and_reusable(manifest, work_dir, planned.index))
-        .cloned()
-        .collect();
-    if pending.is_empty() {
-        return Ok(());
-    }
-
-    let worker_slots = 5_usize.min(pending.len().max(1));
-    let committed_frames = Arc::new(AtomicU64::new(completed_before));
-    let in_flight_frames = Arc::new(
-        (0..worker_slots)
-            .map(|_| AtomicU64::new(0))
-            .collect::<Vec<_>>(),
-    );
-    let (tx, rx) = mpsc::channel::<ParallelSegmentMessage>();
-    let started = Instant::now();
-    let mut active = 0_usize;
-    let mut slot_active = vec![false; worker_slots];
-    let mut first_error: Option<String> = None;
-    job.paused_idle.store(false, Ordering::Relaxed);
-
-    while active > 0 || (!pending.is_empty() && first_error.is_none()) {
-        if active == 0 && job.pause_requested() && first_error.is_none() {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            job.paused_idle.store(true, Ordering::Relaxed);
-            progress
-                .elapsed_ms
-                .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-            thread::sleep(Duration::from_millis(250));
-            continue;
-        }
-        job.paused_idle.store(false, Ordering::Relaxed);
-
-        let desired_workers = if job.pause_requested() {
-            active
-        } else {
-            job.current_parallel_segments()
-                .min(worker_slots)
-                .min(active.saturating_add(pending.len()))
-                .max(1)
-        };
-        while active < desired_workers
-            && first_error.is_none()
-            && !cancel.load(Ordering::Relaxed)
-            && !job.pause_requested()
-            && !pending.is_empty()
-        {
-            let planned = pending.pop_front().expect("pending segment exists");
-            if segment_done_and_reusable(manifest, work_dir, planned.index) {
-                continue;
-            }
-            let Some(slot) = slot_active.iter().position(|active| !*active) else {
-                pending.push_front(planned);
-                break;
-            };
-            slot_active[slot] = true;
-            in_flight_frames[slot].store(0, Ordering::Relaxed);
-
-            let worker_id = format!("{}-{slot}-{}", std::process::id(), planned.index);
-            cleanup_segment_parts(work_dir, planned.index);
-            let _ = fs::remove_file(segment_path(work_dir, planned.index));
-            let part_path = worker_segment_part_path(work_dir, planned.index, &worker_id);
-
-            upsert_segment_entry(
-                manifest,
-                SegmentEntry {
-                    index: planned.index,
-                    path: part_path
-                        .strip_prefix(work_dir)
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|_| part_path.clone()),
-                    state: SegmentState::Running,
-                    output_frame_start: planned.target_start_frame,
-                    output_frame_count: 0,
-                    output_total_pts_ticks: 0,
-                    output_time_base: TimeBase::new(job.info.fps_den, job.info.fps_num),
-                    source_start_pts: planned.target_start_pts,
-                    source_last_pts: planned.target_start_pts,
-                    size: 0,
-                    mtime_unix_ms: 0,
-                    worker_id: Some(worker_id),
-                    worker_pid: Some(std::process::id()),
-                    worker_started_unix_ms: Some(super::manifest::now_unix_ms()),
-                },
-            );
-            manifest
-                .save_atomic(manifest_path)
-                .map_err(|e| format!("failed to save segment manifest: {e}"))?;
-
-            let worker_job = job.clone();
-            let worker_runtime = runtime.clone();
-            let worker_model_path = model_path.to_path_buf();
-            let worker_cancel = cancel.clone();
-            let worker_progress = progress.clone();
-            let worker_committed = committed_frames.clone();
-            let worker_in_flight = in_flight_frames.clone();
-            let worker_tx = tx.clone();
-            let worker_planned = planned.clone();
-            let worker_part = part_path.clone();
-            thread::spawn(move || {
-                let progress_mode = SegmentProgressMode::Parallel {
-                    committed_frames: worker_committed,
-                    in_flight_frames: worker_in_flight,
-                    started,
-                    slot,
-                };
-                let result = encode_video_segment(
-                    &worker_job,
-                    &worker_planned,
-                    &worker_part,
-                    worker_runtime.as_ref(),
-                    &worker_model_path,
-                    &worker_cancel,
-                    worker_progress.as_ref(),
-                    progress_mode,
-                )
-                .and_then(|encoded| {
-                    // T39: 0 フレームは Done に上げない (`validate_segment_file` は
-                    // len()>0 だけ見るので header だけの空 MKV を弾けない)
-                    if encoded.frame_count == 0 {
-                        let _ = fs::remove_file(&worker_part);
-                        return Err(format!(
-                            "segment {} produced 0 frames (FFmpeg seek likely landed past the segment range)",
-                            worker_planned.index
-                        ));
-                    }
-                    let planned_count = worker_planned
-                        .target_end_frame_exclusive
-                        .saturating_sub(worker_planned.target_start_frame);
-                    if worker_planned.target_end_frame_exclusive != u64::MAX
-                        && encoded.frame_count != planned_count
-                    {
-                        return Err(format!(
-                            "segment plan drift: planned {} frames, encoded {} frames",
-                            planned_count, encoded.frame_count
-                        ));
-                    }
-                    validate_segment_file(&worker_part)?;
-                    Ok(encoded)
-                });
-                let _ = worker_tx.send(ParallelSegmentMessage {
-                    slot,
-                    planned: worker_planned,
-                    part_path: worker_part,
-                    result,
-                });
-            });
-            active += 1;
-        }
-
-        if active == 0 {
-            break;
-        }
-
-        let message = match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(message) => message,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                progress
-                    .elapsed_ms
-                    .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-                continue;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("segment worker channel closed".to_owned());
-            }
-        };
-        active = active.saturating_sub(1);
-        if let Some(slot) = slot_active.get_mut(message.slot) {
-            *slot = false;
-        }
-        in_flight_frames[message.slot].store(0, Ordering::Relaxed);
-
-        match message.result {
-            Ok(encoded) if first_error.is_none() && !cancel.load(Ordering::Relaxed) => {
-                let publish_result = (|| -> Result<(), String> {
-                    let final_path = segment_path(work_dir, message.planned.index);
-                    fs::rename(&message.part_path, &final_path)
-                        .map_err(|e| format!("failed to publish segment file: {e}"))?;
-                    let metadata = fs::metadata(&final_path)
-                        .map_err(|e| format!("failed to read segment metadata: {e}"))?;
-                    upsert_segment_entry(
-                        manifest,
-                        SegmentEntry {
-                            index: message.planned.index,
-                            path: PathBuf::from(format!(
-                                "segments/{}",
-                                segment_path_file_name(message.planned.index)
-                            )),
-                            state: SegmentState::Done,
-                            output_frame_start: message.planned.target_start_frame,
-                            output_frame_count: encoded.frame_count,
-                            output_total_pts_ticks: encoded.total_pts_ticks,
-                            output_time_base: encoded.output_time_base,
-                            source_start_pts: encoded.source_start_pts,
-                            source_last_pts: encoded.source_last_pts,
-                            size: metadata.len(),
-                            mtime_unix_ms: file_mtime_unix_ms(&metadata),
-                            worker_id: None,
-                            worker_pid: None,
-                            worker_started_unix_ms: None,
-                        },
-                    );
-                    let committed = committed_frames
-                        .fetch_add(encoded.frame_count, Ordering::Relaxed)
-                        .saturating_add(encoded.frame_count);
-                    progress.frames_done.store(
-                        committed.saturating_add(sum_atomic_u64(in_flight_frames.as_slice())),
-                        Ordering::Relaxed,
-                    );
-                    progress
-                        .elapsed_ms
-                        .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-                    manifest.progress.completed_frames = manifest
-                        .segments
-                        .iter()
-                        .filter(|segment| segment.state == SegmentState::Done)
-                        .map(|segment| segment.output_frame_count)
-                        .sum();
-                    manifest.progress.next_output_frame_index = manifest.progress.completed_frames;
-                    manifest
-                        .save_atomic(manifest_path)
-                        .map_err(|e| format!("failed to save segment manifest: {e}"))?;
-                    Ok(())
-                })();
-                if let Err(err) = publish_result {
-                    let _ = fs::remove_file(&message.part_path);
-                    if first_error.is_none() {
-                        first_error = Some(err);
-                        cancel.store(true, Ordering::Relaxed);
-                    }
-                }
-            }
-            Ok(_) => {
-                let _ = fs::remove_file(&message.part_path);
-            }
-            Err(err) => {
-                let _ = fs::remove_file(&message.part_path);
-                if first_error.is_none() {
-                    first_error = Some(err);
-                    cancel.store(true, Ordering::Relaxed);
-                }
-            }
+impl ManifestMismatch {
+    fn task_detail(self) -> String {
+        match self {
+            Self::SettingsMismatch(detail) => format!(
+                "{detail}\n前回の途中データと設定が違います。『この動画のアップスケールを削除』で途中データを消してから登録し直してください"
+            ),
+            Self::StaleSource(detail) => detail,
         }
     }
-
-    if cancel.load(Ordering::Relaxed) {
-        return Err(first_error.unwrap_or_else(|| "canceled".to_owned()));
-    }
-    if let Some(err) = first_error {
-        return Err(err);
-    }
-    Ok(())
 }
 
-/// T04 (v0.9.0): 既存 manifest を再開する前に、`job` が表す現在の入力/出力/オプションと
-/// 一致しているかを検証する。一致しなければ `Err` を返す。エラー文字列は
-/// `ui_dialogs::video_upscale::failure_reason_from_error_text` が `StaleSource` /
-/// `PlanDrift` に分類できるキーワード (`"stale source"` / `"segment plan drift"`) を含む。
-///
-/// 検証項目:
-/// - **Source identity**: `file_name` / `size` / `head_tail_sha256` / `time_base` を現在の
-///   ファイルと比較。`mtime_unix_ms` はクラウド同期ツールが本体を変えずに書き換える
-///   ことがあるため意図的に**比較しない** (sidecar.rs と同じ方針)。
-/// - **Output dims**: manifest 記録の width × height が現 `job.info.output_size(scale)`
-///   と一致するか。
-/// - **Options**: scale / model / quality_level / container / video_codec / encoder の
-///   すべてを比較。container/video_codec/encoder は現状ハードコードだが、比較するだけ
-///   なので将来の drift にも追従できる。
-///
-/// 失敗時、呼び出し側 (`run_segmented_video_only`) はそのまま `Err` を伝搬し、UI 側で
-/// 失敗タスクとして表示される。ユーザーは Cancel (work_dir 削除) → 再登録で
-/// 進められる。本関数は work_dir を自動削除しない (= false positive で数時間分の
-/// 完了 segment を失う事故を避けるため、ユーザー明示判断を必須にする)。
 fn validate_manifest_matches_job(
     manifest: &JobManifest,
     job: &VideoUpscaleJob,
-) -> Result<(), String> {
-    let current = source_info_for(&job.source_path)
-        .map_err(|e| format!("stale source: failed to read source info: {e}"))?;
+) -> Result<(), ManifestMismatch> {
+    let current = source_info_for(&job.source_path).map_err(|e| {
+        ManifestMismatch::StaleSource(format!("stale source: failed to read source info: {e}"))
+    })?;
     if manifest.source.file_name != current.file_name {
-        return Err(format!(
+        return Err(ManifestMismatch::StaleSource(format!(
             "stale source: file name changed (manifest={}, current={})",
             manifest.source.file_name, current.file_name
-        ));
+        )));
     }
     if manifest.source.size != current.size {
-        return Err(format!(
+        return Err(ManifestMismatch::StaleSource(format!(
             "stale source: size changed (manifest={}B, current={}B)",
             manifest.source.size, current.size
-        ));
+        )));
     }
     if manifest.source.head_tail_sha256 != current.head_tail_sha256 {
-        return Err("stale source: head/tail content hash mismatch".to_owned());
+        return Err(ManifestMismatch::StaleSource(
+            "stale source: head/tail content hash mismatch".to_owned(),
+        ));
     }
     if manifest.source.time_base != job.info.source_time_base {
-        return Err("segment plan drift: source time base changed".to_owned());
+        return Err(ManifestMismatch::SettingsMismatch(
+            "segment plan drift: source time base changed".to_owned(),
+        ));
     }
 
     let (expected_w, expected_h) = job.info.output_size(job.options.scale);
     if manifest.output.width != expected_w || manifest.output.height != expected_h {
-        return Err(format!(
+        return Err(ManifestMismatch::SettingsMismatch(format!(
             "segment plan drift: output dimensions changed (manifest={}x{}, current={}x{})",
             manifest.output.width, manifest.output.height, expected_w, expected_h
-        ));
+        )));
     }
 
     let expected_scale = job.options.scale.factor();
     if manifest.options.scale != expected_scale {
-        return Err(format!(
+        return Err(ManifestMismatch::SettingsMismatch(format!(
             "segment plan drift: scale changed (manifest={}, current={})",
             manifest.options.scale, expected_scale
-        ));
+        )));
     }
     let expected_model = job.options.model.model_kind().as_str();
     if manifest.options.model != expected_model {
-        return Err(format!(
+        return Err(ManifestMismatch::SettingsMismatch(format!(
             "segment plan drift: model changed (manifest={}, current={})",
             manifest.options.model, expected_model
-        ));
+        )));
     }
     let expected_quality = job.options.quality.level();
     if manifest.options.quality_level != expected_quality {
-        return Err(format!(
+        return Err(ManifestMismatch::SettingsMismatch(format!(
             "segment plan drift: quality level changed (manifest={}, current={})",
             manifest.options.quality_level, expected_quality
-        ));
+        )));
     }
     if manifest.options.container != "mkv" {
-        return Err(format!(
+        return Err(ManifestMismatch::SettingsMismatch(format!(
             "segment plan drift: container changed (manifest={}, current=mkv)",
             manifest.options.container
-        ));
+        )));
     }
     if manifest.options.video_codec != "av1" {
-        return Err(format!(
+        return Err(ManifestMismatch::SettingsMismatch(format!(
             "segment plan drift: video codec changed (manifest={}, current=av1)",
             manifest.options.video_codec
-        ));
+        )));
     }
     if manifest.options.encoder != "libsvtav1" {
-        return Err(format!(
+        return Err(ManifestMismatch::SettingsMismatch(format!(
             "segment plan drift: encoder changed (manifest={}, current=libsvtav1)",
             manifest.options.encoder
-        ));
+        )));
     }
 
     Ok(())
@@ -1532,263 +979,6 @@ fn create_initial_manifest(job: &VideoUpscaleJob) -> Result<JobManifest, String>
     ))
 }
 
-fn ensure_plan(
-    job: &VideoUpscaleJob,
-    manifest: &mut JobManifest,
-    cancel: &Arc<AtomicBool>,
-) -> Result<(), String> {
-    if manifest.plan_is_complete() {
-        return Ok(());
-    }
-    if let Some(segments) = build_keyframe_snap_plan(job, cancel)? {
-        manifest.plan = Some(SegmentPlan {
-            strategy: SegmentPlanStrategy::SourceKeyframeSnap,
-            state: SegmentPlanState::Complete,
-            scan_progress_pts: segments.last().map(|segment| segment.target_end_pts),
-            segments,
-        });
-        return Ok(());
-    }
-    let total_frames = job.info.estimated_frames.unwrap_or(0);
-    let frames_per_segment = segment_frames_for_fps(job.info.fps_num, job.info.fps_den);
-    let mut segments = Vec::new();
-    if total_frames == 0 {
-        segments.push(planned_segment_for_frames(job, 0, 0, u64::MAX));
-    } else {
-        let mut start = 0;
-        let mut index = 0;
-        while start < total_frames {
-            let end = (start + frames_per_segment).min(total_frames);
-            segments.push(planned_segment_for_frames(job, index, start, end));
-            start = end;
-            index += 1;
-        }
-    }
-    manifest.plan = Some(SegmentPlan {
-        strategy: SegmentPlanStrategy::TimeBased,
-        state: SegmentPlanState::Complete,
-        scan_progress_pts: None,
-        segments,
-    });
-    Ok(())
-}
-
-fn build_keyframe_snap_plan(
-    job: &VideoUpscaleJob,
-    cancel: &Arc<AtomicBool>,
-) -> Result<Option<Vec<PlannedSegment>>, String> {
-    let scan = match scan_source_keyframes(job, cancel) {
-        Ok(scan) => scan,
-        Err(err) => {
-            crate::logger::log(format!(
-                "[VideoUpscale] keyframe scan failed; using time-based plan: {err}"
-            ));
-            return Ok(None);
-        }
-    };
-    if scan.total_frames == 0 {
-        return Ok(None);
-    }
-    Ok(plan_segments_from_keyframes(
-        job,
-        scan.total_frames,
-        &scan.keyframes,
-    ))
-}
-
-struct KeyframeScan {
-    total_frames: u64,
-    keyframes: Vec<KeyframePoint>,
-}
-
-fn scan_source_keyframes(
-    job: &VideoUpscaleJob,
-    cancel: &Arc<AtomicBool>,
-) -> Result<KeyframeScan, String> {
-    let mut input = ffmpeg::format::input(&job.source_path)
-        .map_err(|e| format!("failed to open source for keyframe scan: {e}"))?;
-    let video_stream_index = input
-        .streams()
-        .best(ffmpeg::media::Type::Video)
-        .ok_or_else(|| "source has no video stream for keyframe scan".to_owned())?
-        .index();
-    let mut frame = 0_u64;
-    let mut keyframes = Vec::new();
-
-    for packet_result in input.packets() {
-        if frame % 1000 == 0 && cancel.load(Ordering::Relaxed) {
-            return Err("canceled".to_owned());
-        }
-        let (stream, packet) =
-            packet_result.map_err(|e| format!("failed to read source packet for plan: {e}"))?;
-        if stream.index() != video_stream_index {
-            continue;
-        }
-        // We only persist keyframe timestamps; for keyframes PTS and DTS are
-        // equivalent for the seek origin we need, while DTS is a useful
-        // fallback for containers with sparse PTS metadata.
-        let pts = packet
-            .pts()
-            .or_else(|| packet.dts())
-            .unwrap_or_else(|| frame_to_pts(job, frame));
-        if packet.is_key() {
-            keyframes.push(KeyframePoint { frame, pts });
-        }
-        frame = frame.saturating_add(1);
-    }
-
-    if keyframes.first().is_none_or(|keyframe| keyframe.frame != 0) {
-        keyframes.insert(
-            0,
-            KeyframePoint {
-                frame: 0,
-                pts: frame_to_pts(job, 0),
-            },
-        );
-    }
-    keyframes.sort_by_key(|keyframe| keyframe.frame);
-    keyframes.dedup_by_key(|keyframe| keyframe.frame);
-
-    Ok(KeyframeScan {
-        total_frames: frame,
-        keyframes,
-    })
-}
-
-fn plan_segments_from_keyframes(
-    job: &VideoUpscaleJob,
-    total_frames: u64,
-    keyframes: &[KeyframePoint],
-) -> Option<Vec<PlannedSegment>> {
-    if total_frames == 0 || keyframes.len() < 2 {
-        return None;
-    }
-    let target_frames = segment_frames_for_fps(job.info.fps_num, job.info.fps_den).max(1);
-    let min_frames =
-        segment_frames_for_seconds(job.info.fps_num, job.info.fps_den, SEGMENT_MIN_SECONDS);
-    let max_frames =
-        segment_frames_for_seconds(job.info.fps_num, job.info.fps_den, SEGMENT_MAX_SECONDS);
-
-    let mut boundaries = Vec::new();
-    boundaries.push(boundary_for_frame(job, 0, keyframes));
-    let mut start = 0_u64;
-    while start.saturating_add(target_frames) < total_frames {
-        let ideal = start.saturating_add(target_frames);
-        let min_end = start.saturating_add(min_frames).min(total_frames);
-        let max_end = start.saturating_add(max_frames).min(total_frames);
-        let Some(next) = nearest_keyframe_in_range(keyframes, ideal, min_end, max_end) else {
-            return None;
-        };
-        if next.frame <= start || next.frame >= total_frames {
-            return None;
-        }
-        if total_frames.saturating_sub(next.frame) < min_frames {
-            break;
-        }
-        boundaries.push(SegmentBoundary {
-            frame: next.frame,
-            pts: next.pts,
-            seek_frame: next.frame,
-            seek_pts: next.pts,
-        });
-        start = next.frame;
-    }
-    boundaries.push(boundary_for_frame(job, total_frames, keyframes));
-
-    boundaries.dedup_by_key(|boundary| boundary.frame);
-    if boundaries.len() < 2 {
-        return None;
-    }
-
-    Some(
-        boundaries
-            .windows(2)
-            .enumerate()
-            .map(|(index, pair)| PlannedSegment {
-                index: index as u32,
-                target_start_frame: pair[0].frame,
-                target_end_frame_exclusive: pair[1].frame,
-                target_start_pts: pair[0].pts,
-                target_end_pts: pair[1].pts,
-                seek_start_frame: pair[0].seek_frame,
-                seek_start_pts: pair[0].seek_pts,
-            })
-            .collect(),
-    )
-}
-
-#[derive(Clone, Copy)]
-struct SegmentBoundary {
-    frame: u64,
-    pts: i64,
-    seek_frame: u64,
-    seek_pts: i64,
-}
-
-fn boundary_for_frame(
-    job: &VideoUpscaleJob,
-    frame: u64,
-    keyframes: &[KeyframePoint],
-) -> SegmentBoundary {
-    let seek = previous_keyframe(keyframes, frame).unwrap_or(KeyframePoint {
-        frame: 0,
-        pts: frame_to_pts(job, 0),
-    });
-    let pts = keyframes
-        .iter()
-        .find(|keyframe| keyframe.frame == frame)
-        .map(|keyframe| keyframe.pts)
-        .unwrap_or_else(|| frame_to_pts(job, frame));
-    SegmentBoundary {
-        frame,
-        pts,
-        seek_frame: seek.frame,
-        seek_pts: seek.pts,
-    }
-}
-
-fn nearest_keyframe_in_range(
-    keyframes: &[KeyframePoint],
-    ideal: u64,
-    min_frame: u64,
-    max_frame: u64,
-) -> Option<KeyframePoint> {
-    keyframes
-        .iter()
-        .copied()
-        .filter(|keyframe| keyframe.frame >= min_frame && keyframe.frame <= max_frame)
-        .min_by_key(|keyframe| keyframe.frame.abs_diff(ideal))
-}
-
-fn previous_keyframe(keyframes: &[KeyframePoint], frame: u64) -> Option<KeyframePoint> {
-    keyframes
-        .iter()
-        .copied()
-        .take_while(|keyframe| keyframe.frame <= frame)
-        .last()
-}
-
-fn planned_segment_for_frames(
-    job: &VideoUpscaleJob,
-    index: u32,
-    start_frame: u64,
-    end_frame: u64,
-) -> PlannedSegment {
-    PlannedSegment {
-        index,
-        target_start_frame: start_frame,
-        target_end_frame_exclusive: end_frame,
-        target_start_pts: frame_to_pts(job, start_frame),
-        target_end_pts: if end_frame == u64::MAX {
-            i64::MAX
-        } else {
-            frame_to_pts(job, end_frame)
-        },
-        seek_start_frame: 0,
-        seek_start_pts: 0,
-    }
-}
-
 fn segment_frames_for_fps(fps_num: i32, fps_den: i32) -> u64 {
     segment_frames_for_seconds(fps_num, fps_den, SEGMENT_TARGET_SECONDS)
 }
@@ -1799,46 +989,7 @@ fn segment_frames_for_seconds(fps_num: i32, fps_den: i32, seconds: f64) -> u64 {
     }
     ((fps_num as f64 / fps_den as f64) * seconds)
         .round()
-        .clamp(1.0, 1200.0) as u64
-}
-
-fn frame_to_pts(job: &VideoUpscaleJob, frame: u64) -> i64 {
-    if job.info.fps_num <= 0 || job.info.fps_den <= 0 {
-        return frame as i64;
-    }
-    let seconds = frame as f64 * job.info.fps_den as f64 / job.info.fps_num as f64;
-    (seconds * job.info.source_time_base.den as f64 / job.info.source_time_base.num as f64).round()
-        as i64
-}
-
-fn segment_done_and_reusable(manifest: &JobManifest, work_dir: &Path, index: u32) -> bool {
-    let Some(segment) = manifest
-        .segments
-        .iter()
-        .find(|segment| segment.index == index && segment.state == SegmentState::Done)
-    else {
-        return false;
-    };
-    let path = segment_path(work_dir, index);
-    path.metadata()
-        .is_ok_and(|metadata| metadata.len() == segment.size && segment.size > 0)
-}
-
-fn cleanup_segment_parts(work_dir: &Path, index: u32) {
-    let segments_dir = segments_dir_for(work_dir);
-    let prefix = format!("{}.part", segment_file_name(index));
-    let Ok(entries) = fs::read_dir(&segments_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if name == segment_part_file_name(index) || name.starts_with(&prefix) {
-            let _ = fs::remove_file(path);
-        }
-    }
+        .max(1.0) as u64
 }
 
 fn validate_segment_file(path: &Path) -> Result<(), String> {
@@ -1866,10 +1017,6 @@ fn upsert_segment_entry(manifest: &mut JobManifest, entry: SegmentEntry) {
     }
 }
 
-fn segment_path_file_name(index: u32) -> String {
-    segment_file_name(index)
-}
-
 fn file_mtime_unix_ms(metadata: &fs::Metadata) -> u64 {
     metadata
         .modified()
@@ -1892,32 +1039,6 @@ fn rescale_ticks(value: i64, source: TimeBase, destination: TimeBase) -> i64 {
     (num / den) as i64
 }
 
-fn source_pts_to_av_time_base(pts: i64, source: TimeBase) -> i64 {
-    rescale_ticks(pts, source, TimeBase::new(1, 1_000_000))
-}
-
-fn seek_input_to_source_pts(
-    input: &mut ffmpeg::format::context::Input,
-    video_stream_index: usize,
-    source_time_base: TimeBase,
-    source_pts: i64,
-) -> Result<(), ffmpeg::Error> {
-    let ret = unsafe {
-        ffmpeg::ffi::av_seek_frame(
-            input.as_mut_ptr(),
-            video_stream_index as i32,
-            source_pts,
-            ffmpeg::ffi::AVSEEK_FLAG_BACKWARD as i32,
-        )
-    };
-    if ret >= 0 {
-        Ok(())
-    } else {
-        let target = source_pts_to_av_time_base(source_pts, source_time_base);
-        input.seek(target, target..)
-    }
-}
-
 fn reset_codec_tag(mut stream: ffmpeg::format::stream::StreamMut<'_>) {
     let mut parameters = stream.parameters_mut();
     unsafe {
@@ -1925,14 +1046,15 @@ fn reset_codec_tag(mut stream: ffmpeg::format::stream::StreamMut<'_>) {
     }
 }
 
-fn sorted_done_segments(manifest: &JobManifest) -> Vec<&SegmentEntry> {
-    let mut done_segments: Vec<_> = manifest
-        .segments
-        .iter()
-        .filter(|segment| segment.state == SegmentState::Done)
-        .collect();
-    done_segments.sort_by_key(|segment| segment.index);
-    done_segments
+fn sorted_done_segments<'a>(
+    manifest: &'a JobManifest,
+    work_dir: &Path,
+) -> Result<Vec<&'a SegmentEntry>, String> {
+    let prefix = manifest.reusable_segments(work_dir)?;
+    if !prefix.complete {
+        return Err("sequential video is not complete".to_owned());
+    }
+    Ok(prefix.segments)
 }
 
 fn finalize_segments(
@@ -1968,7 +1090,7 @@ fn concat_video_segments(
     final_part_path: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let done_segments = sorted_done_segments(manifest);
+    let done_segments = sorted_done_segments(manifest, work_dir)?;
     if done_segments.is_empty() {
         return Err("no completed segments to concatenate".to_owned());
     }
@@ -2074,7 +1196,7 @@ fn mux_segments_with_audio(
     final_part_path: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let done_segments = sorted_done_segments(manifest);
+    let done_segments = sorted_done_segments(manifest, work_dir)?;
     if done_segments.is_empty() {
         return Err("no completed segments to mux".to_owned());
     }
@@ -2180,7 +1302,7 @@ fn write_interleaved_segment_video_and_audio(
         work_dir,
         video_output_index,
         video_output_time_base,
-    );
+    )?;
     let mut next_video = video_cursor.next_packet()?;
     let mut next_audio = next_audio_packet(source_input, audio_maps)?;
     let mut packet_count = 0_u64;
@@ -2258,354 +1380,6 @@ fn packet_sort_key(packet: &ffmpeg::Packet, time_base: ffmpeg::Rational) -> i128
         return ts;
     }
     ts * time_base.numerator() as i128 * 1_000_000_000_i128 / time_base.denominator() as i128
-}
-
-#[allow(clippy::too_many_arguments)]
-fn encode_video_segment(
-    job: &VideoUpscaleJob,
-    planned: &PlannedSegment,
-    part_path: &Path,
-    runtime: &AiRuntime,
-    model_path: &Path,
-    cancel: &Arc<AtomicBool>,
-    progress: &VideoUpscaleProgressShared,
-    progress_mode: SegmentProgressMode,
-) -> Result<SegmentEncodeResult, String> {
-    let mut ictx =
-        ffmpeg::format::input(&job.source_path).map_err(|e| format!("動画を開けません: {e}"))?;
-    let input_stream = ictx
-        .streams()
-        .best(ffmpeg::media::Type::Video)
-        .ok_or_else(|| "動画ストリームが見つかりません".to_owned())?;
-    let video_stream_index = input_stream.index();
-    let input_time_base = input_stream.time_base();
-    let params = input_stream.parameters();
-    let mut decoder = ffmpeg::codec::context::Context::from_parameters(params)
-        .map_err(|e| format!("動画パラメータを読めません: {e}"))?
-        .decoder()
-        .video()
-        .map_err(|e| format!("動画デコーダを開けません: {e}"))?;
-
-    let src_format = decoder.format();
-    let src_w = decoder.width();
-    let src_h = decoder.height();
-    let (out_w, out_h) = job.info.output_size(job.options.scale);
-    let encoder_format = job.options.quality.pixel_format();
-    let mut rgba_scaler = ffmpeg::software::scaling::Context::get(
-        src_format,
-        src_w,
-        src_h,
-        ffmpeg::format::Pixel::RGBA,
-        src_w,
-        src_h,
-        ffmpeg::software::scaling::flag::Flags::BILINEAR,
-    )
-    .map_err(|e| format!("RGBA変換の初期化に失敗しました: {e}"))?;
-    let mut encode_scaler = ffmpeg::software::scaling::Context::get(
-        ffmpeg::format::Pixel::RGBA,
-        out_w,
-        out_h,
-        encoder_format,
-        out_w,
-        out_h,
-        ffmpeg::software::scaling::flag::Flags::BICUBIC,
-    )
-    .map_err(|e| format!("エンコード色変換の初期化に失敗しました: {e}"))?;
-
-    let encoder_codec = ffmpeg::codec::encoder::find_by_name("libsvtav1")
-        .ok_or_else(|| "libsvtav1 encoder が FFmpeg build に見つかりません".to_owned())?;
-    let mut octx = ffmpeg::format::output_as(part_path, "matroska")
-        .map_err(|e| format!("出力を作成できません: {e}"))?;
-    let global_header = octx
-        .format()
-        .flags()
-        .contains(ffmpeg::format::flag::Flags::GLOBAL_HEADER);
-
-    let stream_index;
-    let stream_time_base = (job.info.fps_den, job.info.fps_num);
-    let encoder_time_base = ffmpeg::Rational(job.info.fps_den, job.info.fps_num);
-    let mut encoder = {
-        let mut stream = octx
-            .add_stream(encoder_codec)
-            .map_err(|e| format!("出力ストリームの作成に失敗しました: {e}"))?;
-        stream_index = stream.index();
-        stream.set_time_base(stream_time_base);
-
-        let mut enc = ffmpeg::codec::context::Context::new_with_codec(encoder_codec)
-            .encoder()
-            .video()
-            .map_err(|e| format!("AV1エンコーダの作成に失敗しました: {e}"))?;
-        enc.set_width(out_w);
-        enc.set_height(out_h);
-        enc.set_format(encoder_format);
-        enc.set_time_base(stream_time_base);
-        enc.set_frame_rate(Some((job.info.fps_num, job.info.fps_den)));
-        enc.set_gop(gop_frames_for_fps(job.info.fps_num, job.info.fps_den));
-        if global_header {
-            enc.set_flags(ffmpeg::codec::flag::Flags::GLOBAL_HEADER);
-        }
-        let mut opts = ffmpeg::Dictionary::new();
-        opts.set("crf", &job.options.quality.crf().to_string());
-        opts.set("preset", &job.options.quality.preset().to_string());
-        opts.set("film-grain", "0");
-        let opened = enc
-            .open_as_with(encoder_codec, opts)
-            .map_err(|e| format!("AV1エンコーダを開けません: {e}"))?;
-        stream.copy_parameters_from_context(&opened);
-        opened
-    };
-    octx.write_header()
-        .map_err(|e| format!("出力ヘッダの書き込みに失敗しました: {e}"))?;
-    let mux_stream_time_base = octx
-        .stream(stream_index)
-        .ok_or_else(|| "出力ストリームを取得できません".to_owned())?
-        .time_base();
-
-    let started = Instant::now();
-    if matches!(progress_mode, SegmentProgressMode::Sequential { .. }) {
-        progress
-            .rate_base_frames
-            .store(progress_mode.base_frames(), Ordering::Relaxed);
-        progress.elapsed_ms.store(0, Ordering::Relaxed);
-    }
-    if planned.seek_start_frame > 0 || planned.seek_start_pts > 0 {
-        seek_input_to_source_pts(
-            &mut ictx,
-            video_stream_index,
-            job.info.source_time_base,
-            planned.seek_start_pts,
-        )
-        .map_err(|e| format!("segment seek failed: {e}"))?;
-    }
-    let mut source_frame_index = planned.seek_start_frame;
-    let mut segment_frame_index = 0_i64;
-    let mut last_source_pts = None;
-    let mut reached_segment_end = false;
-    for packet_result in ictx.packets() {
-        let (stream, packet) =
-            packet_result.map_err(|e| format!("動画パケットの読み込みに失敗しました: {e}"))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("キャンセルされました".to_owned());
-        }
-        if stream.index() != video_stream_index {
-            continue;
-        }
-        let mut packet = packet;
-        packet.rescale_ts(input_time_base, decoder.time_base());
-        loop {
-            match decoder.send_packet(&packet) {
-                Ok(()) => break,
-                Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN => {
-                    reached_segment_end = receive_and_encode_frames(
-                        &mut decoder,
-                        &mut rgba_scaler,
-                        &mut encode_scaler,
-                        &mut encoder,
-                        &mut octx,
-                        stream_index,
-                        encoder_time_base,
-                        mux_stream_time_base,
-                        job,
-                        planned,
-                        runtime,
-                        model_path,
-                        cancel,
-                        progress,
-                        started,
-                        &progress_mode,
-                        &mut source_frame_index,
-                        &mut segment_frame_index,
-                        &mut last_source_pts,
-                    )?;
-                    if reached_segment_end {
-                        break;
-                    }
-                }
-                Err(e) => return Err(format!("動画パケットのデコード投入に失敗しました: {e}")),
-            }
-        }
-        if reached_segment_end {
-            break;
-        }
-        reached_segment_end = receive_and_encode_frames(
-            &mut decoder,
-            &mut rgba_scaler,
-            &mut encode_scaler,
-            &mut encoder,
-            &mut octx,
-            stream_index,
-            encoder_time_base,
-            mux_stream_time_base,
-            job,
-            planned,
-            runtime,
-            model_path,
-            cancel,
-            progress,
-            started,
-            &progress_mode,
-            &mut source_frame_index,
-            &mut segment_frame_index,
-            &mut last_source_pts,
-        )?;
-        if reached_segment_end {
-            break;
-        }
-    }
-    if !reached_segment_end {
-        decoder
-            .send_eof()
-            .map_err(|e| format!("デコーダのflushに失敗しました: {e}"))?;
-        receive_and_encode_frames(
-            &mut decoder,
-            &mut rgba_scaler,
-            &mut encode_scaler,
-            &mut encoder,
-            &mut octx,
-            stream_index,
-            encoder_time_base,
-            mux_stream_time_base,
-            job,
-            planned,
-            runtime,
-            model_path,
-            cancel,
-            progress,
-            started,
-            &progress_mode,
-            &mut source_frame_index,
-            &mut segment_frame_index,
-            &mut last_source_pts,
-        )?;
-    }
-
-    encoder
-        .send_eof()
-        .map_err(|e| format!("エンコーダのflushに失敗しました: {e}"))?;
-    drain_encoder(
-        &mut encoder,
-        &mut octx,
-        stream_index,
-        encoder_time_base,
-        mux_stream_time_base,
-    )?;
-    octx.write_trailer()
-        .map_err(|e| format!("出力trailerの書き込みに失敗しました: {e}"))?;
-    Ok(SegmentEncodeResult {
-        frame_count: segment_frame_index as u64,
-        total_pts_ticks: rescale_ticks(
-            segment_frame_index,
-            TimeBase::new(
-                encoder_time_base.numerator(),
-                encoder_time_base.denominator(),
-            ),
-            time_base_from_rational(mux_stream_time_base),
-        ),
-        output_time_base: time_base_from_rational(mux_stream_time_base),
-        source_start_pts: planned.target_start_pts,
-        source_last_pts: last_source_pts
-            .unwrap_or_else(|| planned.target_end_pts.saturating_sub(1)),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn receive_and_encode_frames(
-    decoder: &mut ffmpeg::decoder::Video,
-    rgba_scaler: &mut ffmpeg::software::scaling::Context,
-    encode_scaler: &mut ffmpeg::software::scaling::Context,
-    encoder: &mut ffmpeg::encoder::Video,
-    octx: &mut ffmpeg::format::context::Output,
-    stream_index: usize,
-    encoder_time_base: ffmpeg::Rational,
-    mux_stream_time_base: ffmpeg::Rational,
-    job: &VideoUpscaleJob,
-    planned: &PlannedSegment,
-    runtime: &AiRuntime,
-    model_path: &Path,
-    cancel: &Arc<AtomicBool>,
-    progress: &VideoUpscaleProgressShared,
-    started: Instant,
-    progress_mode: &SegmentProgressMode,
-    source_frame_index: &mut u64,
-    segment_frame_index: &mut i64,
-    last_source_pts: &mut Option<i64>,
-) -> Result<bool, String> {
-    let model_kind = job.options.model.model_kind();
-    loop {
-        let mut decoded = ffmpeg::util::frame::video::Video::empty();
-        match decoder.receive_frame(&mut decoded) {
-            Ok(()) => {}
-            Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN => break,
-            Err(ffmpeg::Error::Eof) => break,
-            Err(e) => return Err(format!("動画フレームのデコードに失敗しました: {e}")),
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err("キャンセルされました".to_owned());
-        }
-        let current_source_frame = *source_frame_index;
-        *source_frame_index = source_frame_index.saturating_add(1);
-        if current_source_frame < planned.target_start_frame {
-            continue;
-        }
-        if current_source_frame >= planned.target_end_frame_exclusive {
-            return Ok(true);
-        }
-        let source_pts = decoded
-            .pts()
-            .unwrap_or_else(|| frame_to_pts(job, current_source_frame));
-        let mut rgba = ffmpeg::util::frame::video::Video::new(
-            ffmpeg::format::Pixel::RGBA,
-            decoded.width(),
-            decoded.height(),
-        );
-        rgba_scaler
-            .run(&decoded, &mut rgba)
-            .map_err(|e| format!("RGBA変換に失敗しました: {e}"))?;
-        let input_image = dynamic_image_from_rgba_frame(&rgba)?;
-        // Each frame owns its route only until its upscale request completes.
-        let prepared = crate::ai::upscale::PreparedModel::prepare(
-            runtime,
-            model_kind,
-            model_path.to_path_buf(),
-            cancel,
-        )
-        .map_err(|e| format!("AIモデルの読み込みに失敗しました: {e}"))?;
-        let upscaled = crate::ai::upscale::upscale(runtime, prepared, &input_image, cancel)
-            .map_err(|e| format!("AIアップスケールに失敗しました: {e}"))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("キャンセルされました".to_owned());
-        }
-        let out_rgba = output_rgba_frame(upscaled, job.options.scale)?;
-        let mut yuv = ffmpeg::util::frame::video::Video::new(
-            job.options.quality.pixel_format(),
-            out_rgba.width(),
-            out_rgba.height(),
-        );
-        encode_scaler
-            .run(&out_rgba, &mut yuv)
-            .map_err(|e| format!("エンコード色変換に失敗しました: {e}"))?;
-        yuv.set_pts(Some(*segment_frame_index));
-        encoder
-            .send_frame(&yuv)
-            .map_err(|e| format!("エンコーダへのフレーム投入に失敗しました: {e}"))?;
-        drain_encoder(
-            encoder,
-            octx,
-            stream_index,
-            encoder_time_base,
-            mux_stream_time_base,
-        )?;
-
-        *last_source_pts = Some(source_pts);
-        *segment_frame_index += 1;
-        progress_mode.update(progress, *segment_frame_index as u64);
-        if matches!(progress_mode, SegmentProgressMode::Sequential { .. }) {
-            progress
-                .elapsed_ms
-                .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-        }
-    }
-    Ok(false)
 }
 
 fn drain_encoder(
@@ -2720,7 +1494,7 @@ fn gop_frames_for_fps(fps_num: i32, fps_den: i32) -> u32 {
 mod tests {
     use super::*;
 
-    fn test_job(estimated_frames: Option<u64>) -> VideoUpscaleJob {
+    pub(super) fn test_job(estimated_frames: Option<u64>) -> VideoUpscaleJob {
         VideoUpscaleJob {
             source_path: PathBuf::from("clip.mp4"),
             output_path: PathBuf::from("clip.miv.mkv"),
@@ -2816,26 +1590,6 @@ mod tests {
     }
 
     #[test]
-    fn job_current_parallel_segments_clamps_atomic_value() {
-        let job = test_job(Some(100));
-        assert_eq!(job.current_parallel_segments(), 1);
-        job.parallel_segments.store(0, Ordering::Relaxed);
-        assert_eq!(job.current_parallel_segments(), 1);
-        job.parallel_segments.store(9, Ordering::Relaxed);
-        assert_eq!(job.current_parallel_segments(), 1);
-        job.parallel_segments.store(3, Ordering::Relaxed);
-        assert_eq!(job.current_parallel_segments(), 1);
-    }
-
-    #[test]
-    fn frame_to_pts_uses_source_time_base() {
-        let job = test_job(Some(240));
-        assert_eq!(frame_to_pts(&job, 0), 0);
-        assert_eq!(frame_to_pts(&job, 24), 24_000);
-        assert_eq!(frame_to_pts(&job, 120), 120_000);
-    }
-
-    #[test]
     fn rescale_ticks_converts_between_time_bases() {
         assert_eq!(
             rescale_ticks(120, TimeBase::new(1, 24), TimeBase::new(1, 1000)),
@@ -2896,153 +1650,6 @@ mod tests {
         cancel.store(true, Ordering::Relaxed);
         assert!(check_finalize_cancel(&cancel, 999).is_ok());
         assert!(check_finalize_cancel(&cancel, 1000).is_err());
-    }
-
-    #[test]
-    fn planned_segment_for_unknown_total_uses_open_ended_pts() {
-        let job = test_job(None);
-        let planned = planned_segment_for_frames(&job, 0, 0, u64::MAX);
-        assert_eq!(planned.target_start_frame, 0);
-        assert_eq!(planned.target_end_frame_exclusive, u64::MAX);
-        assert_eq!(planned.target_start_pts, 0);
-        assert_eq!(planned.target_end_pts, i64::MAX);
-    }
-
-    #[test]
-    fn ensure_plan_creates_single_open_segment_when_total_unknown() {
-        let job = test_job(None);
-        let mut manifest = test_manifest(0);
-        let cancel = Arc::new(AtomicBool::new(false));
-        ensure_plan(&job, &mut manifest, &cancel).unwrap();
-        let plan = manifest.plan.expect("plan");
-        assert_eq!(plan.state, SegmentPlanState::Complete);
-        assert_eq!(plan.segments.len(), 1);
-        assert_eq!(plan.segments[0].target_end_frame_exclusive, u64::MAX);
-    }
-
-    #[test]
-    fn ensure_plan_partitions_total_frames_with_remainder() {
-        let job = test_job(Some(250));
-        let mut manifest = test_manifest(250);
-        let cancel = Arc::new(AtomicBool::new(false));
-        ensure_plan(&job, &mut manifest, &cancel).unwrap();
-        let plan = manifest.plan.expect("plan");
-        let ranges: Vec<_> = plan
-            .segments
-            .iter()
-            .map(|segment| {
-                (
-                    segment.index,
-                    segment.target_start_frame,
-                    segment.target_end_frame_exclusive,
-                )
-            })
-            .collect();
-        assert_eq!(ranges, vec![(0, 0, 120), (1, 120, 240), (2, 240, 250)]);
-    }
-
-    #[test]
-    fn keyframe_plan_snaps_boundaries_and_records_seek_origin() {
-        let job = test_job(Some(260));
-        let keyframes = vec![
-            KeyframePoint { frame: 0, pts: 0 },
-            KeyframePoint {
-                frame: 121,
-                pts: frame_to_pts(&job, 121),
-            },
-            KeyframePoint {
-                frame: 240,
-                pts: frame_to_pts(&job, 240),
-            },
-        ];
-        let plan = plan_segments_from_keyframes(&job, 260, &keyframes).expect("keyframe plan");
-        let ranges: Vec<_> = plan
-            .iter()
-            .map(|segment| {
-                (
-                    segment.target_start_frame,
-                    segment.target_end_frame_exclusive,
-                    segment.seek_start_frame,
-                )
-            })
-            .collect();
-        assert_eq!(ranges, vec![(0, 121, 0), (121, 260, 121)]);
-        assert_eq!(plan[1].seek_start_pts, frame_to_pts(&job, 121));
-    }
-
-    #[test]
-    fn keyframe_plan_returns_none_when_keyframes_are_too_sparse() {
-        let job = test_job(Some(500));
-        let keyframes = vec![
-            KeyframePoint { frame: 0, pts: 0 },
-            KeyframePoint {
-                frame: 400,
-                pts: frame_to_pts(&job, 400),
-            },
-        ];
-        assert!(plan_segments_from_keyframes(&job, 500, &keyframes).is_none());
-    }
-
-    #[test]
-    fn keyframe_plan_returns_none_when_only_first_keyframe_exists() {
-        let job = test_job(Some(500));
-        let keyframes = vec![KeyframePoint { frame: 0, pts: 0 }];
-        assert!(plan_segments_from_keyframes(&job, 500, &keyframes).is_none());
-    }
-
-    #[test]
-    fn ensure_plan_keeps_existing_complete_plan() {
-        let job = test_job(Some(250));
-        let mut manifest = test_manifest(250);
-        manifest.plan = Some(SegmentPlan {
-            strategy: SegmentPlanStrategy::FrameBased,
-            state: SegmentPlanState::Complete,
-            scan_progress_pts: Some(42),
-            segments: vec![planned_segment_for_frames(&job, 9, 0, 10)],
-        });
-        let cancel = Arc::new(AtomicBool::new(false));
-        ensure_plan(&job, &mut manifest, &cancel).unwrap();
-        let plan = manifest.plan.expect("plan");
-        assert_eq!(plan.strategy, SegmentPlanStrategy::FrameBased);
-        assert_eq!(plan.segments.len(), 1);
-        assert_eq!(plan.segments[0].index, 9);
-    }
-
-    #[test]
-    fn segment_done_and_reusable_requires_matching_done_file() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let source = temp.path().join("clip.mp4");
-        let work_dir = work_dir_for(&source);
-        fs::create_dir_all(segments_dir_for(&work_dir)).unwrap();
-        let segment_path = segment_path(&work_dir, 0);
-        fs::write(&segment_path, b"abc").unwrap();
-
-        let mut manifest = test_manifest(120);
-        manifest.segments.push(SegmentEntry {
-            index: 0,
-            path: PathBuf::from("segments/000000.mkv"),
-            state: SegmentState::Done,
-            output_frame_start: 0,
-            output_frame_count: 120,
-            output_total_pts_ticks: 5000,
-            output_time_base: TimeBase::new(1, 1000),
-            source_start_pts: 0,
-            source_last_pts: 119,
-            size: 3,
-            mtime_unix_ms: 0,
-            worker_id: None,
-            worker_pid: None,
-            worker_started_unix_ms: None,
-        });
-
-        assert!(segment_done_and_reusable(&manifest, &work_dir, 0));
-
-        manifest.segments[0].size = 4;
-        assert!(!segment_done_and_reusable(&manifest, &work_dir, 0));
-
-        manifest.segments[0].size = 3;
-        manifest.segments[0].state = SegmentState::Failed;
-        assert!(!segment_done_and_reusable(&manifest, &work_dir, 0));
     }
 
     /// T04: 現 source の `source_info` を読み取り、`test_job` と整合する manifest と
@@ -3112,7 +1719,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.source.size += 1;
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("stale source"), "{err}");
         assert!(err.contains("size changed"), "{err}");
     }
@@ -3123,7 +1732,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, manifest) = matched_job_and_manifest(&temp);
         fs::write(&job.source_path, b"some video XXXXXXX for validate testing").unwrap();
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("stale source"), "{err}");
         assert!(err.contains("hash mismatch"), "{err}");
     }
@@ -3133,7 +1744,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.source.file_name = "renamed.mp4".to_owned();
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("stale source"), "{err}");
         assert!(err.contains("file name changed"), "{err}");
     }
@@ -3143,7 +1756,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.source.time_base = TimeBase::new(1, 30_000);
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("time base"), "{err}");
     }
@@ -3153,7 +1768,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.output.width += 1;
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("dimensions"), "{err}");
     }
@@ -3163,7 +1780,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.options.scale = 4;
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("scale"), "{err}");
     }
@@ -3173,7 +1792,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.options.model = "different_model".to_owned();
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("model"), "{err}");
     }
@@ -3183,7 +1804,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.options.quality_level = 1;
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("quality"), "{err}");
     }
@@ -3193,7 +1816,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.options.encoder = "x265".to_owned();
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("encoder"), "{err}");
     }
@@ -3203,7 +1828,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.options.container = "mp4".to_owned();
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("container"), "{err}");
     }
@@ -3213,7 +1840,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (job, mut manifest) = matched_job_and_manifest(&temp);
         manifest.options.video_codec = "h264".to_owned();
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("segment plan drift"), "{err}");
         assert!(err.contains("video codec"), "{err}");
     }
@@ -3228,14 +1857,38 @@ mod tests {
         let (job, mut manifest) = matched_job_and_manifest(&temp);
 
         manifest.source.size += 1;
-        let stale_err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let stale_err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(stale_err.to_lowercase().contains("stale"));
 
         manifest.source.size -= 1;
         manifest.options.scale = 4;
-        let drift_err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let drift_err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         let lower = drift_err.to_lowercase();
         assert!(lower.contains("plan_drift") || lower.contains("segment plan drift"));
+    }
+
+    #[test]
+    fn validate_settings_mismatch_is_typed_and_only_it_gets_cleanup_guidance() {
+        let temp = tempfile::tempdir().unwrap();
+        let (job, mut manifest) = matched_job_and_manifest(&temp);
+        manifest.options.quality_level = 1;
+        let error = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        assert!(matches!(&error, ManifestMismatch::SettingsMismatch(_)));
+        let detail = error.task_detail();
+        assert!(detail.contains("segment plan drift"));
+        assert!(detail.contains("この動画のアップスケールを削除"));
+
+        // Source validation wins even if settings have also changed.
+        manifest.source.size += 1;
+        let error = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        assert!(matches!(&error, ManifestMismatch::StaleSource(_)));
+        let detail = error.task_detail();
+        assert!(detail.contains("stale source"));
+        assert!(!detail.contains("この動画のアップスケールを削除"));
     }
 
     #[test]
@@ -3243,7 +1896,9 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (mut job, manifest) = matched_job_and_manifest(&temp);
         job.source_path = temp.path().join("does_not_exist.mp4");
-        let err = validate_manifest_matches_job(&manifest, &job).unwrap_err();
+        let err = validate_manifest_matches_job(&manifest, &job)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("stale source"), "{err}");
         assert!(err.contains("failed to read source info"), "{err}");
     }
@@ -3357,7 +2012,7 @@ mod tests {
         fs::write(&staged, b"{\"orphan\":true}").unwrap();
         assert!(staged.exists());
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             !staged.exists(),
             "staged orphan should be removed at run_job start"
@@ -3400,20 +2055,7 @@ mod tests {
             },
             120,
         );
-        manifest.plan = Some(SegmentPlan {
-            strategy: SegmentPlanStrategy::FrameBased,
-            state: SegmentPlanState::Complete,
-            scan_progress_pts: None,
-            segments: vec![PlannedSegment {
-                index: 0,
-                target_start_frame: 0,
-                target_end_frame_exclusive: 120,
-                target_start_pts: 0,
-                target_end_pts: 120,
-                seek_start_frame: 0,
-                seek_start_pts: 0,
-            }],
-        });
+        manifest.plan = Some(test_sequential_plan(job));
         manifest.segments.push(SegmentEntry {
             index: 0,
             path: PathBuf::from("segments/000000.mkv"),
@@ -3429,6 +2071,8 @@ mod tests {
             worker_id: None,
             worker_pid: None,
             worker_started_unix_ms: None,
+            first_frame_sha256: Some("test-frame".to_owned()),
+            eof: Some(true),
         });
         manifest
             .save_atomic(&work_dir.join(MANIFEST_FILE_NAME))
@@ -3443,7 +2087,7 @@ mod tests {
         assert!(!job.sidecar_path.exists());
         populate_work_dir_with_reusable_done_segment(&job);
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             !job.output_path.exists(),
             "orphan video should be removed when manifest matches + reusable Done segment exists"
@@ -3465,21 +2109,10 @@ mod tests {
         populate_work_dir_with_reusable_done_segment(&job);
         let manifest_path = work_dir.join(MANIFEST_FILE_NAME);
         let mut manifest = JobManifest::load(&manifest_path).unwrap();
-        // plan に 2 つ目を追加
-        if let Some(plan) = manifest.plan.as_mut() {
-            plan.segments.push(PlannedSegment {
-                index: 1,
-                target_start_frame: 120,
-                target_end_frame_exclusive: 240,
-                target_start_pts: 120,
-                target_end_pts: 240,
-                seek_start_frame: 120,
-                seek_start_pts: 120,
-            });
-        }
+        manifest.segments[0].eof = Some(false);
         manifest.save_atomic(&manifest_path).unwrap();
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             job.output_path.exists(),
             "orphan must be preserved when not all planned segments are reusable"
@@ -3498,7 +2131,7 @@ mod tests {
         let segment_file = segment_path(&work_dir_for(&job.source_path), 0);
         fs::write(&segment_file, b"truncated").unwrap();
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             job.output_path.exists(),
             "orphan video must be preserved when segment file size diverges from manifest"
@@ -3516,7 +2149,7 @@ mod tests {
         // populate 後に scale を変更 → manifest と job が drift
         job.options.scale = VideoUpscaleScale::X4;
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             job.output_path.exists(),
             "orphan video must be preserved when manifest doesn't match current job"
@@ -3531,7 +2164,7 @@ mod tests {
         let work_dir = work_dir_for(&job.source_path);
         assert!(!work_dir.exists());
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             job.output_path.exists(),
             "orphan video must be preserved when work_dir is missing"
@@ -3549,7 +2182,7 @@ mod tests {
         fs::create_dir_all(&work_dir).unwrap();
         // manifest も segment も無い
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             job.output_path.exists(),
             "orphan video must be preserved when work_dir has no reusable segments"
@@ -3591,12 +2224,14 @@ mod tests {
             worker_id: None,
             worker_pid: None,
             worker_started_unix_ms: None,
+            first_frame_sha256: Some("test-frame".to_owned()),
+            eof: Some(true),
         });
         manifest
             .save_atomic(&work_dir.join(MANIFEST_FILE_NAME))
             .unwrap();
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(
             job.output_path.exists(),
             "orphan video must be preserved when no Done segments exist"
@@ -3610,7 +2245,7 @@ mod tests {
         fs::write(&job.output_path, b"video").unwrap();
         fs::write(&job.sidecar_path, b"{\"healthy\":true}").unwrap();
 
-        recover_interrupted_publish(&job);
+        recover_interrupted_publish(&job, &test_decode_compatibility());
         assert!(job.output_path.exists());
         assert!(job.sidecar_path.exists());
     }

@@ -5,7 +5,7 @@ pub(crate) enum FsExclusiveView {
     None,
     Panorama(crate::panorama::PanoramaState),
     Depth(Box<crate::depth_parallax::DepthViewState>),
-    PlaneView(crate::plane_view::PlaneViewState),
+    PlaneView(Box<crate::plane_view::PlaneViewState>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

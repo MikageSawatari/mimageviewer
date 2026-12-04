@@ -764,6 +764,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | ToolsRefBoard
         | ToolsCreateAiCaptions
         | ToolsCreateAutoTags
+        | ToolsShowAutoTagProgress
         | ToolsShowCaptionProgress
         | ToolsCreateTranscripts
         | ToolsShowTranscriptProgress

@@ -177,21 +177,32 @@ impl GlobalIoSemaphore {
         priority: IoPriority,
         cancel: &AtomicBool,
     ) -> Option<IoPermit> {
+        self.acquire_cancellable_until(priority, cancel, || Duration::MAX)
+    }
+
+    /// A per-item deadline includes queueing. The supplied remaining-time clock
+    /// also allows deterministic agent tests without changing priority ordering.
+    pub(crate) fn acquire_cancellable_until(
+        &self,
+        priority: IoPriority,
+        cancel: &AtomicBool,
+        remaining: impl Fn() -> Duration,
+    ) -> Option<IoPermit> {
         const CANCEL_POLL: Duration = Duration::from_millis(50);
 
         let (mu, cv) = &*self.inner;
         let mut st = mu.lock().unwrap();
         st.waiting[priority as usize] += 1;
         while !st.can_acquire(priority) {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) || remaining().is_zero() {
                 st.waiting[priority as usize] -= 1;
                 cv.notify_all();
                 return None;
             }
-            let (next, _) = cv.wait_timeout(st, CANCEL_POLL).unwrap();
+            let (next, _) = cv.wait_timeout(st, CANCEL_POLL.min(remaining())).unwrap();
             st = next;
         }
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || remaining().is_zero() {
             st.waiting[priority as usize] -= 1;
             cv.notify_all();
             return None;

@@ -111,6 +111,7 @@ fn search_input_history_is_private_in_agent_responses_and_logs() {
             cursor: None,
         },
         Command::ListFolder {
+            media: false,
             path: books.to_string_lossy().into_owned(),
             subresource: None,
             min_stars: None,
@@ -231,6 +232,7 @@ fn polling_logs_permission_changes_errors_and_recovery_once() {
 fn polling_state_is_bounded_to_permission_epoch_and_error_kind() {
     let mut log = LaneLog::default();
     let snapshot = PermissionSnapshot {
+        sidecars: false,
         auto_tags: false,
         current_view: false,
         settings: false,

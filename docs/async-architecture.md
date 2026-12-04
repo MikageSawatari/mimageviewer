@@ -37,6 +37,51 @@ window effect の翻訳は native-free の WindowModel/WindowOp、入力・描�
 単一の文言 owner を使い、board の通知窓は同じ owner thread に置く。実装記録と未確認項目は
 [設計書 §14.6](reference-board-975-plan.md#146-p2b-1-付箋の窓と描画-2026-12-03ビルドテスト独立レビュー未実施) を参照。
 
+## フォルダサムネイルの 4 枚表示（§1.873）
+
+既存の thumbnail heavy-I/O worker が、代表選定で得た同じディレクトリの並べ替え済み先頭最大 4 件を縮小デコードし、EXIF と保存回転を各枠へ反映して透明な 2×2 の 1 枚へ合成・保存する。RAW は埋め込みプレビューだけを使い、追加走査・書庫展開・PDF 描画・UI の同期 I/O は足さない。枠の失敗は空いた位置を保ち、全失敗または取消は保存しない。キャッシュでは既存 proof に加えて各枠・元ディレクトリ・回転・実効の本棚を照合する。回転 snapshot は画素と共に Loaded まで運び、UI はメモリのみで採用直前・保持復元・回転変更を照合し、古い画素を既存の破棄／再要求へ戻す。SourcePixels と Finalized の 2 つの終端、request ID・世代・予約・context の所有は既存経路を維持し、設定変更は一覧の読み直しに乗せる。Remote は要求時点の sort・深さ・layout・本棚設定・種類設定の snapshot を生成と inflight 同一性の両方に用いる。詳細は [設計](folder-grid-preview-873-plan.md)。
+
+## AI 連携のメタ情報の読み取り (§1.957、実装済み・検証待ち)
+
+`get_item_info` と `list_folder(media: true)` は既存 agent 読み取り worker を使う。
+`MediaRequest` が要求開始時の cache dir / admission と単一 `CatalogState` を所有し、接続は同時最大 1 つ。
+FFmpeg open の前に `GlobalIoSemaphore` の Normal を取る。permit 待ちを含む 1 件の予算は、両方とも
+共通の `media::item_read_budget` で 10 秒と要求残り時間 − 1 秒の短い方にする (減算は 0 で飽和)。
+`work::now` と semaphore の deadline callback で同じ期限を使う。
+取消を permit 待ち・FFmpeg interrupt・XMP の候補/チャンク・ファイルの前後へ通し、worker 終端まで既存の同時実行枠を保持する。
+一覧の基本順序確定後に完成行ごとに prefix と進む cursor を publish し、外側の 20 秒の応答期限で最後の prefix を返す。
+完成行があり残り 1 秒になった場合は、新しい読み取りを始めず完成済み prefix を直ちに返す。
+1 行目の前に残り時間が 1 秒以下ならメディアを開かず unavailable で進む。
+保存の前と保存後の source stamp を照合し、変更時は media・動画 post・同じ probe の寸法の採否をまとめて決める。
+キャッシュ削除で admission が退役した後は保存せず応答を継続する。UI へ I/O・FFmpeg・DB open・終了待ちを持ち込まない。
+横のファイルの独立許可も既存 permission snapshot / epoch の受理時・送信直前の再照合に参加する。
+上限・まれな失敗と未実施の検証は [MCP 設計 §44](mcp-integration-plan.md) を参照。
+
+## 入れ物の評価の取得 (§1.945 第2段、検証待ち)
+
+`ContainerRatingState` が表示 context のキー・確定値・読み取り receiver を一つで所有する。
+メインの全画面早期 return 前と、前面の独立 viewer の metadata 回収直後だけで poll し、未取得の1キーを one-shot worker へ渡す。
+worker は既存接続の DB パスを read-only で開き、未登録の0とエラーを区別して送り、ROOT の repaint を要求する。
+snapshot は session → キーの一致する Ready の順で保持値だけを読む。Failed の同じキーは再試行せず、周期的な repaint や join はしない。
+既知値の採用と無効化は receiver ごと状態を置き換え、古い結果を捨てる。swap・park・resume・promote は状態全体を保持する。
+一時 mount では起動せず、fork は Ready のみ複製する。停止・破棄は receiver を捨て、worker の送信失敗は無視する。
+詳細と未確認の検証は [操作スクリプト計画 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) を参照。
+
+## AI の GPU 表示 (§1.951 段2、検証待ち)
+
+`DisplayProbe<T>` はプロセス単位で結果の OnceLock と起動中の AtomicBool を持つ。
+AI バックエンドのページから要求し、CAS に成功した一つの worker だけが取得する。
+ページの起動口は `PreferencesState::gpu_display_starter`。テストの既定は無処理とし、
+UI 回帰では偽の起動器だけを注入するので、描画から本物の D3D12 や ASR 子プロセスを起動しない。
+DirectML は従来の選択 OnceLock を初期化／再利用した後、選んだ LUID の UMA を問い合わせる。
+TensorRT の primary vendor 判定と ASR の `detect_gpu` は別々の probe を使うため、
+ASR の child inventory の待ちで TensorRT の表示・選択が遅れない。
+成功／失敗とも結果を固定してから起動中の印を落とし、要求元 Context に repaint を求める。
+ページ移動・ダイアログの閉鎖では取り消さず、再表示も同じ結果／起動中の印を使う。
+UI は結果取得・終了の待機や join をせず、未取得は「確認中」、失敗は確認不能と表示する。
+再試行や定期照会はなく、`ai/gpu_display_probe` で取得時間と結果を記録する。
+選択・セッション・既存 worker のジョブ寿命は変えない。[計画 §3・§6](ai-model-info-951-plan.md) を参照。
+
 ## tags.db の世代バックアップ（§1.935）
 
 `tags_db` の path 共通 registry が初回 claim・snapshot 固定・短命 `tags.db-backup` worker の
@@ -386,6 +431,23 @@ source 切替・OFF・presentation変更・Dropは receiver/cancel と自分の 
 完了結果は既存LRUへ入れ、同じ送り先・素材key・未取消の要求だけを着地へ引き継ぐ。
 停止・3D終了では枠のDropで取り消し、兄弟contextは変更しない。進行中の既存producerだけを
 待つread-only分類と共通登録予算、所有描画後だけのタイマー評価は [§1.771](depth-slideshow-plan.md) に従う。
+
+## AI タグ付け・AI 説明文のフォルダ対象（§1.978、実装済み）
+
+今回のビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施。[正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) に引き継ぐ。
+
+`app/folder_targets.rs` の `FolderTargetRequest` を App の `Option<Box<...>>` が 1 つだけ所有し、
+`FolderTargetPurpose::AutoTag / Caption` と `FolderTargetState::Counting / Confirm` で入口・文言・渡し先を表す。
+本棚の場所の解決、共通 walker と `classify_snapshot_directory` による走査・本の判定、直接対象との結合・重複除去は worker に置く。
+UI は進捗と凍結済みの対象を poll し、数える間と確認中は共通 modal でほかの要求・移動・設定変更を遮断する。
+キャンセル・終了・owner の Drop では取消を立てて受信口を捨て、UI は join しない。既存の作成ジョブは独立して続ける。
+確認後は既存の受付を再確認して渡し、説明文のモデル準備完了時にも Remote 操作権を確かめる。
+
+削除の集計 worker は、フォルダ自身と区切り付き前方一致に当たる DB の実キーを重複除去して返す。
+その集合を既存の件数集計・確認・削除・変更通知へ渡し、子の削除件数と表示失効を一致させる。
+自動タグの実削除は既存のタグ writer FIFO、説明文は既存の削除 worker・索引通知を使う。
+進捗窓は既存ジョブの表示だけで、閉じても作業を止めず、再表示と10件以降の実測 ETA は永続化しない。
+詳細と未実施の受入条件は [正本 §3〜§5](auto-tag-folder-978-plan.md#3-設計)。
 
 ## AI 説明文の削除（§1.730）
 
@@ -1225,8 +1287,8 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | ワーカー | 実装 | 個数 | 用途 |
 | --- | --- | --- | --- |
 | AI 説明文モデルの管理 (V1-3b) | App の `VlmSetup` → `VlmAddon`、短命 scan/install/remove thread と bounded channel | 同時に1処理 (GPU 検査は別に起動中1回) | 設定／明示要求から lazy scan と GPU 検査。HTTP は新規の小さな VLM 専用 transport。Range 再開、取得量の上限、部分 SHA-256、連結後 SHA-256 を検査し、staging → packs → INSTALL_OK → active.json の順に公開。取消／削除は完了採用まで受付を閉じる。取得窓の寿命と owner を分け、閉じても completion barrier を保持。UI は cached view と非blocking poll のみ、静止時の repaint は追加しない。成功時に凍結した対象を作成ジョブへ一回渡す |
-| AI 説明文の作成ジョブ (V1-3c / V1-4b) | `App::caption_job` → job worker → VLM client、命令／結果channel | App全体で1本、対象は1件ずつ | App が待ち行列と `Running` / `Stopping` の唯一の owner。worker は `Item(CaptionTarget)` / `Finish` を受け、署名確認・本の表紙解決・既存行の判定・decode・回転・縮小・推論・保存を行い、1件ごとの結果と完了を返して `request_repaint` する。進捗窓はmainのみのmodeless。中止・最後の結果で先に受付を閉じ、処理中の1件が無くなってから `Finish`。中止後の結果は保存しない。fatal・切断・時間切れ・DB失敗は停止と通知、再試行なし。詳細は下の §3.2.3 |
-| 自動タグの作成ジョブ (§1.946 AT1a/AT1b) | `App::auto_tag` → `ai::auto_tag_job_worker`、命令／結果channel | App全体で1本、対象は1件ずつ | `PreparingModel` を含む型付き活動の間はメタ情報importと排他。説明文ジョブとは独立。workerは共有 `AiRuntimeInitOwner` と実終了までの `LocalAiActivityLease` を保持し、メタデータを一度読み、1件ごとに外部sessionを借りる。canonical入力とPDF描画は `ai::image_job_input` で共有し、Taggerの合成までalphaを保持。専用tags.db接続の `BEGIN IMMEDIATE` 後に署名を照合し、自動出力だけを入れ替え、hiddenは保持する。中止はflagとFinishで実行中/命令待ちの両方を止め、terminalを回収するまでStoppingを保つ。改名writer待ちには参加せず、UIはjoinしない。作成入口・取得確認・進捗窓はAT1bで接続。Changed通知はパネルと候補を失効し、一覧への接続はAT1d |
+| AI 説明文の作成ジョブ (V1-3c / V1-4b) | `App::caption_job` → job worker → VLM client、命令／結果channel | App全体で1本、対象は1件ずつ | App が待ち行列と `Running` / `Stopping` の唯一の owner。worker は `Item(CaptionTarget)` / `Finish` を受け、署名確認・本の表紙解決・既存行の判定・decode・回転・縮小・推論・保存を行い、1件ごとの結果と完了を返して `request_repaint` する。進捗窓はmainのみのmodeless。App は結果を受け取っていない件を最大32件の窓に持って先に送る (§1.979)。`Finish` は `Running` → `Stopping` で1回 (最後の結果でキューも窓も空、または中止)。中止後に届いた結果も採用し、`Finished` で届かなかった窓の残りは数えない。中止後の結果は保存しない。fatal・切断・時間切れ・DB失敗は停止と通知、再試行なし。詳細は下の §3.2.3 |
+| 自動タグの作成ジョブ (§1.946 AT1a/AT1b) | `App::auto_tag` → `ai::auto_tag_job_worker`、命令／結果channel | App全体で1本、対象は1件ずつ | `PreparingModel` を含む型付き活動の間はメタ情報importと排他。説明文ジョブとは独立。workerは共有 `AiRuntimeInitOwner` と実終了までの `LocalAiActivityLease` を保持し、メタデータを一度読み、1件ごとに外部sessionを借りる。canonical入力とPDF描画は `ai::image_job_input` で共有し、Taggerの合成までalphaを保持。専用tags.db接続の `BEGIN IMMEDIATE` 後に署名を照合し、自動出力だけを入れ替え、hiddenは保持する。App は結果を受け取っていない件を最大32件の窓に持って先に送る (§1.979、1件ごとにUIのフレームを待たない)。中止はflagとFinishで実行中/命令待ちの両方を止め、terminalを回収するまでStoppingを保つ。中止後に届いた結果も採用する。改名writer待ちには参加せず、UIはjoinしない。作成入口・取得確認・進捗窓はAT1bで接続。Changed通知はパネルと候補を失効し、一覧への接続はAT1d |
 | 自動タグの辞書 (§1.946 AT1a/AT1b) | `App::auto_tag_dictionary` → `AutoTagDisplayStartup`、短命workerと結果channel | 起動時と明示的な読み直し | JSON読取・検証・逆引き作成はworker上。読み直し中も既存の不変contextを保持し、結果採用時に共通の表示設定版を1回進める。同時に1件の読み直しは、完了時のしきい値・上限・名前の表示を保ったまま辞書を採用する。警告はroot pollから1回通知。設定変更と辞書更新は共通経路でパネル・候補を失効しタグビューを閉じる。自動の再検索はしない |
 | 自動タグの表示 (§1.946 AT1b) | `App::auto_tag_display` → `AutoTagDisplayCache`、要求／結果channel | App共通lazy worker1本、最大512件 | DB・画像署名・表紙・回転はworkerで読む。元の本のキーと比較用の表紙を区別し、epoch・項目の要求世代・表示設定版を照合し、Changed通知のキーだけを失効する。別項目の保存では読み取りを捨てない。読み取り中の回転も対象キーで失効する。clearは説明文と同じ入口、STORESとChangedも接続。終了時はchannelを閉じ、UIはjoinしない |
 | 自動タグの編集 (§1.946 AT1b) | 既存 `tag_write_worker` のFIFO | 手のタグと同じwriter1本 | HideAuto・RestoreAuto・RemoveAutoRangeはAUTO_TAG_WRITESだけを進め、自動専用channelで変更キーと消去終端を返す。CopyAutoToManualは要求時に手のタグ受付・Undo登録を済ませ、実行時に自動の行とhiddenを再確認しDeltaへ渡す。自動専用結果を手のcache・サイドカー・Undo・件数集計へ流さない。改名は両方の結果を回収するまで待つ |
@@ -1269,8 +1331,8 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | 編集を反映した画像のコピー | `std::thread` (`clipboard-edited-copy`) + mpsc（`edited_clipboard_copy.rs`） | App 全体で pending 1 本 | Ctrl+E と共通の source / 編集 snapshot を専用設定の段まで合成し、見開き結合・matte・CF_DIB 書き込みを行う。新要求は旧 cancel を立てて結果 channel ごと置き換える。worker は終端まで AI activity lease を所有し、成功・失敗・取消の終端で結果送信後に ROOT repaint を要求する。常時 timer は置かない。要求側は writer mutex を待たず、書き込みは OpenClipboard 後・EmptyClipboard 前に mIV 世代と OS 世代を検査する。編集 DB / sidecar には書かない。詳細は [clipboard-edited-copy-plan.md](clipboard-edited-copy-plan.md) |
 | 外部受け渡し準備 / 実体化 | UI の frame cursor + `std::thread` (`external-tool-materialize`) + mpsc | 単一 owner の Preparing → Confirmation → Materializing → Launching。cancel 済み旧 worker は drain 中のみ重なり得る | Preparing は一覧 index / context / items generation / typed source identity を保持し、表示順・Stack・編集 snapshot を 128 entry / 2ms に分割する。所有 context の mutation / close で準備を破棄し、別 context の変更は無関係。具体的 source が確定した後は明示 cancel / supersede の既存契約を維持する。worker は補正 DB read-only、ZIP read、source stat、画像 / PDF / 動画 frame decode、見開き・編集合成、encode、リスト生成、process / Shell Invoke を行う。実体化後は UI の frame tail の launch ACK を待つ。新規メディアとリストは `create_new` の request-owned RAII lease が持ち、起動成功時だけ process 所有へ一緒に移す。画像の cache hit は process-owned 借用、リストは cache key を作らず起動ごとの別名。keep_temp は双方の終了時削除に適用する。孤児回収 / 終了時 cleanup の短命 worker と reparse point 非追従を流用し、worker / 削除 timer を増やさない |
 | 操作カスタマイズ共有 / 世代取り込み | `std::thread` (操作ごとの短命 worker) + mpsc | 「設定の復元」ダイアログ中に最大 1 本 | 過去世代 DB の一時コピーと読み込み、`.mivkeys.json` の読み書き、取り込み前の自動退避を UI スレッド外で行う。UI は native ファイルダイアログでパスを選び、50ms polling で結果を受け取ってから差分表示またはライブ適用する |
-| サブ展開 snapshot | `std::thread` (`subfolder-expansion` / `subfolder-view-prepare`) + mpsc | 最大 1 scan + 1 prepare | 現在地以下の画像 / 動画、ZIP/PDF 本体、設定上の画像フォルダ本を共通 recursive snapshot walker で列挙する。ZIP/PDF 内部は開かない。`GlobalIoSemaphore` Normal priority と `ActivityGate` を通し、`Arc<AtomicBool>` で cancel、generation で stale 結果を破棄する。大量ソート、metadata 構築、コンテナピンの一括照会も worker 側で行う |
-| スマートフォルダ snapshot | `std::thread` (`smart-folder-scan` / `smart-folder-prepare`) + mpsc | 最大 1 scan + 1 prepare | 保存済みの複数ルールを OR 結合し、ルールごとの実検索元 / 再帰指定からフォルダ / 画像 / 動画 / 音声 / ZIP / PDF / 対応アーカイブを列挙する。各 `read_dir` の候補へ通常一覧と同じ同名ファイル規則を物理フォルダ単位で適用してから保存条件を判定し、動画 sidecar は full-path key の snapshot で表示準備へ渡す。★ / タグ / 編集状態と一覧復元用の個別編集状態は prepare worker で exact-key batch 取得し、変換アーカイブ対応表、catalog、固定代表も同 worker で準備する。開始時に snapshot した現在の全体ソート順と定義固有のグループ化単位でフラット一覧を構築し、UI は同期 DB I/O をせず完成 snapshot だけを install する。削除は scan 開始世代以後の tombstone を成功 snapshot へ適用してから破棄し、全 source 失敗では保持する。★ / タグ / 編集状態・定義変更は再 prepare する。通常一覧のソート順・サムネイル / 詳細表示は上書きしない。定義変更・移動・終了時は cancel、generation と定義 snapshot の一致で stale 結果を拒否する。cancel時はreceiver内に到着済みの巨大な`Done`結果と大件数確認待ちsnapshotをpending所有者ごと専用drop workerへ移し、UIスレッドで破棄しない |
+| サブ展開 snapshot | `std::thread` (`subfolder-expansion` / `subfolder-view-prepare`) + mpsc | 最大 1 scan + 1 prepare | 現在地以下の画像 / 動画、ZIP/PDF 本体、設定上の画像フォルダ本を共通 recursive snapshot walker で列挙する。ZIP/PDF 内部は開かない。`GlobalIoSemaphore` Normal priority を通すが、利用者が開いて待つ前面走査なので `ActivityGate` の idle 待ち・一時停止は適用しない (§1.994)。`Arc<AtomicBool>` で cancel、generation で stale 結果を破棄する。大量ソート、metadata 構築、コンテナピンの一括照会も worker 側で行う |
+| スマートフォルダ snapshot | `std::thread` (`smart-folder-scan` / `smart-folder-prepare`) + mpsc | 最大 1 scan + 1 prepare | `GlobalIoSemaphore` Normal priority を通すが、利用者が開いて待つ前面走査なので `ActivityGate` の idle 待ち・一時停止は適用しない (§1.994)。保存済みの複数ルールを OR 結合し、ルールごとの実検索元 / 再帰指定からフォルダ / 画像 / 動画 / 音声 / ZIP / PDF / 対応アーカイブを列挙する。各 `read_dir` の候補へ通常一覧と同じ同名ファイル規則を物理フォルダ単位で適用してから保存条件を判定し、動画 sidecar は full-path key の snapshot で表示準備へ渡す。★ / タグ / 編集状態と一覧復元用の個別編集状態は prepare worker で exact-key batch 取得し、変換アーカイブ対応表、catalog、固定代表も同 worker で準備する。開始時に snapshot した現在の全体ソート順と定義固有のグループ化単位でフラット一覧を構築し、UI は同期 DB I/O をせず完成 snapshot だけを install する。削除は scan 開始世代以後の tombstone を成功 snapshot へ適用してから破棄し、全 source 失敗では保持する。★ / タグ / 編集状態・定義変更は再 prepare する。通常一覧のソート順・サムネイル / 詳細表示は上書きしない。定義変更・移動・終了時は cancel、generation と定義 snapshot の一致で stale 結果を拒否する。cancel時はreceiver内に到着済みの巨大な`Done`結果と大件数確認待ちsnapshotをpending所有者ごと専用drop workerへ移し、UIスレッドで破棄しない |
 | 保存コレクションroot prepare / サムネイル | actor snapshot + `collection-grid-prepare` / `collection-navigation-prepare` worker + viewer bundle thumbnail pool + session専用video worker | viewer contextごとにprepare最大1、通常pool、video最大1 | exact collection revisionを物理sourceへ分類し、複数folderの動画sidecarを最大64 parentまで通常folder規則で列挙し、正規化full-path mapとvideo pinのread-only batchを同じ取消可能prepare結果に含める。worker は Auto 比率の eligible 件数を immutable scalar として確定し、サムネイル source は再利用用 retained `Arc` と今回表示用 live map の両方を worker 上で構築して UI へ move する。warm navigation でも live map の複製は preflight worker が行う。保持上限 64 MiB を超える pin payload は identity だけを残す `Oversized` とし、同revision移動でも全 prepare へ戻す。cancel時は途中mapをpublishしない。root installはbundleのitems generation / channel / cache / queueを更新して通常画像・container workerを再spawnする。video workerだけは`CollectionGridSession`専用cancelを持ち、refresh・surface退出・context dropで停止する。session dropは別synthetic surfaceが再利用するbundle共有pool tokenをcancelしない。watch更新とlatest再生root着地は同じprepare結果を使い、`ThumbMsg.items_gen`一致だけを採用する。Remote read-onlyは同じsidecar探索helperを使うが既存64-parent cap、順序、fallback、wireを変えない。 |
 | 保存コレクション actor | `collection-store` 常駐 thread + bounded command channel | App 全体で 1 本 | `collection.db` の定義・参照・順序を直列更新し、revision watch を配信する。起動時は既存 DB を read-only 検証する。mutation は同じ actor で read-only prepare により NoOp / Reject / Write を確定し、各 session 最初の Write だけ transaction 外で WAL 込み世代 backup を試した後、短い transaction で revision / identity を再検証して適用する。revision 0 かつ空の未編集 DB は空 backup を作らず、最初の成功 Write 後に backup を arm する。通常 backup 失敗はログ後に変更を続けて再試行せず、v1 / unversioned の schema migration 前 backup 失敗は起動を止める。単一 read transaction の全件書き出し snapshot を worker へ渡し、UI thread は DB を直接読まない |
 | 保存コレクション import / export | 短命 worker + mpsc + cancel token | ダイアログの単一操作 owner ごとに最大 1 | import は最大 32 MiB + 1 byte まで読み、非空 50,000 行を超えると全体拒否する。parser worker が immutable preview と accepted / invalid 件数を同時に確定し、UI は各 frame で全行を数え直さない。確認後は候補全件を分類してactorへ渡し、重複・検証・10,000件上限の最終判定はactorが行う。残り枠表示は説明値である。単件・全件書き出しは編集可否とは別のread admissionを使い、UI thread 外で有効順をUTF-8 BOM付きtextへ直列化する。全件は新規フォルダへ各ファイルを作った後、同じsnake_caseのsort wire名を使うBOM付き索引を最後に公開する。取消・close・遅い応答を同じ typed operation が退役させる |
@@ -1787,14 +1849,36 @@ T51 後も取得元の Worker identity を保持するため、同 revision の�
 選択 GPU の登録・初期化失敗時は新しい builder で既定を一度だけ試し、それも失敗なら CPU へ移る。
 CPU 専用セッションはこの選択を呼ばない。
 
-§1.950 R4: `acquire_model` が白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
+§1.950 R4 / §1.952: `acquire_model` が通常拡大・白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
 ローカル変数へ移し、全タイル・合成・仕上げまで保持する。T51 の取得結果も要求側に保持する。
 同じセッション用 mutex の中で LRU と lease 数を管理し、新しいセッションを作る前に未使用のものを外す。
-通常は 2 個まで、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
-従来モデルは数えず、外さない。`load_model` / `load_model_cpu` は白黒漫画モデルをエラーで拒否する。
+`ModelKind → SessionGroup` の共通表で通常拡大 5 種は既定 3 個、白黒漫画は 2 個に分けて数える。
+通常拡大の上限は環境設定 `ai_upscale_resident_limit` (1〜5、既定 3、読み込み時に範囲内へ収める)。
+App は起動時と環境設定の受理時に `AiRuntimeInitOwner::set_upscale_resident_limit` で atomic だけを書き換える。
+同じ `Arc<AtomicU32>` を初期化 owner の lifecycle、本体の `ModelSessions`、稼働中・今後開始する TRT pool が共有する。
+初期化前・初期化中の変更も同じ値へ届き、UI は sessions ロックを取らず、そこで解放しない。次の取得・返却の解放境界で参照する。
+各組の未使用を LRU 順に上限−1 個まで drop してから作成し、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
+ノイズ除去・消しゴム・深度は組に属さず、自動では外さない。
+被写体マスク (`SubjectMatte`) は `run_transient_session` で一回だけ使い、共有の `sessions` に入れない。
+専用の `subject_matte_lock` を worker が取り、取得後・作成前の取消確認 → 作成 → 推論 → 破棄まで同じ区間に保つ。
+viewer context ごとに重なる要求もこの境界で直列化し、取消待機者は作成せず終了する。始めた推論は完了後に破棄する。
+通常の sessions ロックは取らず、拡大・白黒漫画・他のモデルの寿命には触れない。
+`load_model` / `load_model_cpu` / `acquire_model` / 明示 TRT・既存モデル取得の各共有入口は SubjectMatte をエラーで拒否する。
+`refresh_subject_matte_path` はパス・表示用キャッシュの更新だけを行い、モデルの unload や推論用ロック取得はしない。
+取得済みのパスは要求の実終了まで使い、次の要求から更新したパスを使う。被写体と他モデルが同時に動く場合の総 GPU メモリ上限は保証しない。
+`load_model` / `load_model_cpu` は両組をエラーで拒否する。TensorRT ビルダーも `acquire_model` で warmup の終了まで保持する。
+TensorRT worker も同じ表と上限を使い、本体とは別に数える。親の source cache hit にかかわらず Infer ごとに
+実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
+TRT の `LoadModel` は上限も送り、worker はモデルの準備前に自身の atomic へ適用する。親の source cache は最後に送った上限も保持し、
+上限が変わった後は source が同じでも次の要求で `LoadModel` を送る。通常のタイルごとの冗長な LoadModel は増やさない。
+外した際のログは `[AI] session evicted <kind> group=<group> (kept: ...)` に統一する。
 CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
 lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。
 保持結果と Remote のキャッシュのヒットでは取得を追加しない。
+自動タグ worker は受信ループが実際に終わった後、`Finished` を送る前に `release_external_session(path)` で
+タグ付けモデルの canonical path の行だけを外す。完了・チャネル切断・中止・処理失敗・イベント送信失敗を同じ出口へ通す。
+項目間の `recv` 待ちでは外さず、取り消し中の同期推論も戻ってから外す。顔検出など他の外部モデルの行と FIFO 順序は保持する。
+外部モデル全体の FIFO 上限 2 は変更しない。追加実装と未実施の検証は [§1.952](ai-session-limit-952-plan.md#10-実装の記録) を参照。
 ORT の両初期化経路は共通の警告 logger を登録し、環境作成後のレベルを Warning にする。
 callback は文字列を組み立てる前にレベルを除外し、既存の非同期ログへ送るだけで ORT 呼び直し・flush をしない。
 ワーカーでは `trt-worker.log` に残し、本体へ転送しない。今回追加分のコンパイル・テスト・ログ量と実機メモリの実測は未実施。
@@ -1947,9 +2031,12 @@ V1-4b は本の表紙へ対象を広げる（実装・検証中、検収・実�
 
 待ち行列と終了判断は `App::caption_job` の同じ owner で直列に行う。`Running` 中の追加は待ち行列の
 末尾へ足し、既に待っているパスの重複を除く。worker は次の命令を待ち、キューが空かどうかを判断しない。
-最後の結果で待ち行列が空なら、同じフレームで `Stopping` にして受付を閉じ、`Finish` を送る。
-中止操作では現在の推論が終わる前に `Stopping` へ移り、cancel の `AtomicBool` を立て、未開始分を捨てる。
-現在の1件の結果は保存せず、処理中の1件が無くなってから `Finish` を送る。
+App は worker へ送ったが結果を受け取っていない件を最大 32 件の窓 (`in_flight`) に持ち、結果を 1 件受け取るたびに補う
+(§1.979、[設計](auto-tag-wait-979-plan.md))。重複除去は未送信の待ち行列とだけ照らす。
+最後の結果で待ち行列も窓も空なら、同じフレームで `Stopping` にして受付を閉じ、`Finish` を送る。
+中止操作では現在の推論が終わる前に `Stopping` へ移り、cancel の `AtomicBool` を立て、未送信分を捨て、`Finish` を送る
+(窓に残った命令の後ろに並び、worker はそれらを `Cancelled` で返してから抜ける)。`Finish` は `Running` → `Stopping` のとき 1 回だけ。
+処理中の結果は保存しない。中止の後に届いた結果も採用し、`Finished` の時点で届かなかった窓の残りだけを数えない。
 `Stopping` 中は対象を追加せず、完了後に選び直してもらう。次ジョブ用の pending queue は持たない。
 worker の完了通知を poll で採用するまで App の owner とモデル削除の排他を維持する。
 

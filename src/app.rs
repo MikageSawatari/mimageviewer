@@ -651,6 +651,10 @@ enum PriorityThumbnailAdmission {
     InactiveConsumer,
     PrunedOutsideKeep,
 }
+#[cfg(test)]
+mod align_all_undo_perf_tests;
+#[cfg(test)]
+mod align_all_undo_tests;
 mod main_chrome;
 mod page_param_writes;
 #[cfg(test)]
@@ -659,6 +663,7 @@ pub(crate) use facet_navigation::{FacetNavigationState, FacetRoute, FacetScope};
 pub(crate) mod book_cover;
 pub(crate) mod book_materialization;
 pub(crate) mod book_preferred_rating;
+pub(crate) mod container_rating;
 use book_preferred_rating::{ContainerRatingTarget, ContainerRatingToast};
 #[cfg(test)]
 mod book_preferred_rating_tests;
@@ -791,6 +796,8 @@ mod startup_ops;
 pub(crate) use external_open::{
     ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenIntent, ViewerOpenRequest,
 };
+#[cfg(windows)]
+pub(crate) mod folder_targets;
 pub(crate) mod operation_script_grid;
 #[cfg(test)]
 mod operation_script_grid_admission_tests;
@@ -8334,10 +8341,28 @@ fn runtime_hash_with(f: impl FnOnce(&mut std::collections::hash_map::DefaultHash
     hasher.finish()
 }
 
+#[cfg(test)]
+fn test_size_limit_key(
+    params: &crate::adjustment::AdjustParams,
+    mode: crate::settings::AiFeatureMode,
+    snapshot: &crate::mangajanai_addon::Snapshot,
+) -> crate::ai::upscale_selection::AiSizeLimitKey {
+    let settings = crate::settings::Settings::default();
+    crate::ai::upscale_selection::relevant_size_limits(
+        mode,
+        params,
+        settings.ai_upscale_limit(),
+        settings.manga_upscale_size_limit,
+        settings.ai_denoise_limit(),
+        snapshot,
+    )
+}
+
 fn hash_adjust_color_ai_params(
     params: &crate::adjustment::AdjustParams,
     ai_feature_mode: crate::settings::AiFeatureMode,
     manga_snapshot: &crate::mangajanai_addon::Snapshot,
+    size_limits: crate::ai::upscale_selection::AiSizeLimitKey,
 ) -> u64 {
     use std::hash::Hash;
     runtime_hash_with(|h| {
@@ -8353,7 +8378,8 @@ fn hash_adjust_color_ai_params(
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
         ai_feature_mode.hash(h);
-        // Preserve the released hash stream when the overlay is absent/unknown.
+        size_limits.hash(h);
+        // Overlay-independent settings do not consume the addon snapshot.
         if params.manga_overlay().is_some() {
             params.manga_upscale.hash(h);
             if let Some(tolerance) = params.effective_manga_mono_tolerance() {
@@ -8370,10 +8396,11 @@ fn hash_adjust_final_params(
     ai_feature_mode: crate::settings::AiFeatureMode,
     post_filter_bypassed: bool,
     manga_snapshot: &crate::mangajanai_addon::Snapshot,
+    size_limits: crate::ai::upscale_selection::AiSizeLimitKey,
 ) -> u64 {
     use std::hash::Hash;
     runtime_hash_with(|h| {
-        hash_adjust_color_ai_params(params, ai_feature_mode, manga_snapshot).hash(h);
+        hash_adjust_color_ai_params(params, ai_feature_mode, manga_snapshot, size_limits).hash(h);
         post_filter_bypassed.hash(h);
         if !post_filter_bypassed {
             format!("{:?}", params.colorize).hash(h);
@@ -13772,6 +13799,13 @@ pub(crate) enum AdjustmentStandardScope {
     Global,
 }
 
+/// 現在地の標準。本のページの無補正には書き込めない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdjustmentStandard {
+    Writable(AdjustmentStandardScope),
+    BookPageFixed,
+}
+
 /// 標準スコープのスライダードラッグ中に保持するスナップショット。
 ///
 /// ページ個別用の [`AdjustmentDragSession`] と分離し、既存のページ永続化経路を
@@ -13808,6 +13842,46 @@ pub(crate) enum EditStoreOutcome {
     Unavailable,
     /// 正本が拒否した。
     Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AlignAllOutcome {
+    Done { pages: usize },
+    Unreadable,
+    PersistFailed,
+    NothingToDo,
+    Refused,
+}
+
+/// The transaction owns before/after values, including keys absent from the
+/// current runtime projection. This result is consumed by the Undo capture.
+pub(crate) struct AlignAllResult {
+    pub(crate) outcome: AlignAllOutcome,
+    pub(crate) store_changes: crate::undo_ops::AdjustmentStoreChanges,
+    operation: &'static str,
+}
+
+impl crate::undo_ops::AdjustCaptureResult for AlignAllResult {
+    fn take_store_changes(&mut self) -> crate::undo_ops::AdjustmentStoreChanges {
+        std::mem::take(&mut self.store_changes)
+    }
+
+    fn record_capture_perf(&self, started: std::time::Instant) {
+        crate::perf::event(
+            "adjust",
+            "align_all",
+            None,
+            0,
+            &[
+                ("operation", serde_json::json!(self.operation)),
+                ("outcome", serde_json::json!(format!("{:?}", self.outcome))),
+                (
+                    "total_ms",
+                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                ),
+            ],
+        );
+    }
 }
 
 /// キーボードで図形マスクを動かしている間の保留。
@@ -18482,11 +18556,8 @@ pub struct App {
     /// modal import中だけ保持する、path keyから現在context cache indexへの逆引き。
     /// import開始前に1回構築し、streaming refresh batchごとの全items走査を避ける。
     metadata_import_refresh_index: Option<MetadataImportRefreshState>,
-    /// `current_folder` (コンテナ) 自身のレーティングキャッシュ。アドレスバー描画で
-    /// 毎フレーム参照されるので SQLite を叩かない。`None` は未計算を意味する。
-    /// `load_folder` / `set_current_folder_rating` / `set_rating` (コンテナ変更時) で
-    /// `None` に戻して無効化する。
-    pub(crate) current_folder_rating_cache: Option<u8>,
+    /// 入れ物のキー・確定値・非同期読み取りの受信口を context ごとに所有する。
+    pub(crate) container_rating_state: container_rating::ContainerRatingState,
     /// ファイルメニュー / 場所▼ の ★別件数。描画フレームごとの SQLite 集計を避け、
     /// レーティング DB を変更した経路で無効化する。
     pub(crate) rating_counts_cache: Option<[usize; 6]>,
@@ -19238,10 +19309,10 @@ pub struct App {
     /// 参照されない。`open_fullscreen` / spread_mode 切替で明示選択を解除する。
     /// None follows the current spread's reading start; Some is an explicit screen-side choice.
     pub(crate) adjust_spread_target: Option<AdjustSpreadTarget>,
-    /// 補正パネルの標準 / このページ選択。対象 idx が変わったときだけ初期化する。
+    /// 補正パネルの標準 / このページ選択。対象ページの鍵が変わったときだけ初期化する。
     pub(crate) adjust_scope_selection: AdjustScopeSelection,
-    /// `adjust_scope_selection` を初期化済みの編集対象 idx。
-    pub(crate) adjust_scope_selection_idx: Option<usize>,
+    /// `adjust_scope_selection` を初期化済みのページの鍵 (補正の保存と同じ)。
+    pub(crate) adjust_scope_selection_page: Option<String>,
     /// ページ個別の補正パラメータ: item_idx → AdjustParams
     /// ここに登録されていないページは「お気に入り標準 → グローバル (settings.global_preset)」
     /// の順でフォールバックする。解決は [`App::effective_params`] に集約。
@@ -19761,6 +19832,8 @@ pub struct App {
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
     pub(crate) ref_board_manager: crate::ui_dialogs::ref_board::ManagerState,
+    #[cfg(windows)]
+    pub(crate) folder_target_request: Option<Box<folder_targets::FolderTargetRequest>>,
     #[cfg(windows)]
     pub(crate) caption_job: Option<crate::ui_dialogs::caption_job::CaptionJob>,
     #[cfg(windows)]
@@ -20618,11 +20691,14 @@ pub struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.ref_board_service.retire();
+        self.container_rating_state = Default::default();
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();
         #[cfg(windows)]
         self.stop_auto_tag_job_for_exit();
+        #[cfg(windows)]
+        self.cancel_folder_targets();
         self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();
@@ -22158,7 +22234,7 @@ impl App {
             #[cfg(test)]
             rating_publication_count: 0,
             metadata_import_refresh_index: None,
-            current_folder_rating_cache: None,
+            container_rating_state: Default::default(),
             rating_counts_cache: None,
             folder_rating_counts: std::collections::HashMap::new(),
             folder_rating_counts_loaded: false,
@@ -22438,7 +22514,7 @@ impl App {
             sns_split_spread_ctx: None,
             adjust_spread_target: None,
             adjust_scope_selection: AdjustScopeSelection::Standard,
-            adjust_scope_selection_idx: None,
+            adjust_scope_selection_page: None,
             adjustment_page_params: std::collections::HashMap::new(),
             adjusted_page_keys,
             local_adjust_page_keys,
@@ -22632,6 +22708,8 @@ impl App {
                 ref_board_hotkeys_for_service,
             ),
             ref_board_manager: Default::default(),
+            #[cfg(windows)]
+            folder_target_request: None,
             #[cfg(windows)]
             caption_job: None,
             #[cfg(windows)]
@@ -22970,6 +23048,8 @@ impl App {
             .as_deref()
             .and_then(crate::ai::AiBackend::from_str)
             .unwrap_or_default();
+        app.ai_runtime_init
+            .set_upscale_resident_limit(app.settings.ai_upscale_resident_limit);
         app.ai_runtime_init
             .trt_worker_lifecycle()
             .configure_at_app_start(initial_ai_backend);
@@ -23880,7 +23960,7 @@ impl App {
                 let Some((mtime, file_size)) = self.image_metas.get(idx).and_then(|m| *m) else {
                     continue;
                 };
-                let Some(req) = make_load_request_with_crop_scope(
+                let Some(req) = make_load_request_with_layout(
                     item,
                     idx,
                     mtime,
@@ -23898,6 +23978,8 @@ impl App {
                     use_full_path_keys,
                     self.listing_file_type_visibility(),
                     &cover_auto_crop_scope,
+                    self.settings.folder_thumb_layout,
+                    self.items_are_drive_list,
                 ) else {
                     continue;
                 };
@@ -24882,6 +24964,10 @@ impl App {
         #[cfg(windows)]
         if self.transcript_delete_dialog_visible() || self.asr_setup.modal_open() {
             return Some("transcript_modal");
+        }
+        #[cfg(windows)]
+        if self.folder_target_request.is_some() {
+            return Some("folder_targets");
         }
         #[cfg(windows)]
         if self.caption_delete_dialog_visible() {
@@ -30809,7 +30895,7 @@ impl App {
         self.current_folder_last_mtime = None;
         self.current_folder_signature = None;
         self.folder_observation = None;
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.archive_source_override = None;
         self.address.clear();
         self.settings.last_folder = Some(drive_list_last_folder_sentinel());
@@ -34361,35 +34447,18 @@ impl App {
         // 画像ファイル名集合 (カタログ掃除用キー)。pinned 形式 (`{base}#pin:{source_id}`)
         // も含めることで、`delete_missing` がピン由来の cache 行を巻き添えで消さない
         // (Codex Phase B P2 指摘)。pin DB lookup は load_folder 1 回あたり 1 度だけ実行。
-        let pin_map_for_existing: std::collections::HashMap<
-            String,
-            crate::folder_thumb_pins::FolderPin,
-        > = if let Some(db) = self.folder_thumb_pin_db.as_ref() {
-            let containers: Vec<&std::path::Path> = items
-                .iter()
-                .filter_map(|it| match it {
-                    GridItem::Folder(p) | GridItem::ZipFile(p) | GridItem::PdfFile(p) => {
-                        Some(p.as_path())
-                    }
-                    GridItem::ConvertibleArchive { path, .. } => Some(path.as_path()),
-                    _ => None,
-                })
-                .collect();
-            if containers.is_empty() {
-                std::collections::HashMap::new()
-            } else {
-                db.lookup_many(containers)
-            }
-        } else {
-            std::collections::HashMap::new()
-        };
+        let pin_map_for_existing = folder_thumb_retention_pin_map(
+            &items,
+            Some(&path),
+            self.folder_thumb_pin_db.as_deref(),
+        );
         let cover_auto_crop_scope =
             crate::cover_auto_crop::CoverAutoCropScope::from_settings(&self.settings);
         let existing_keys: std::collections::HashSet<String> = items
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -34399,6 +34468,9 @@ impl App {
                     use_full_path_cache_keys,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    Some(&path),
+                    false,
                 )
             })
             .collect();
@@ -37029,7 +37101,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -37039,6 +37111,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -37511,7 +37586,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -37523,6 +37598,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -37945,7 +38023,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -37955,6 +38033,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -41736,6 +41817,7 @@ impl App {
                 pin_db: self.folder_thumb_pin_db.clone(),
                 folder_thumb_sort: self.settings.folder_thumb_sort,
                 folder_thumb_depth: self.settings.folder_thumb_depth,
+                folder_thumb_layout: self.settings.folder_thumb_layout,
                 edits: page_edit_snapshot::PageEditAvailability::for_app(self),
                 tags_db_path: self
                     .tags_db
@@ -41930,7 +42012,7 @@ impl App {
             .iter()
             .zip(image_metas.iter())
             .flat_map(|(it, meta)| {
-                folder_thumb_existing_keys_for_with_auto_crop(
+                folder_thumb_existing_keys_for_with_layout(
                     it,
                     *meta,
                     &pin_map_for_existing,
@@ -41940,6 +42022,9 @@ impl App {
                     true,
                     &self.settings.file_type_visibility,
                     cover_auto_crop_for_item(&cover_auto_crop_scope, it, None, None),
+                    self.settings.folder_thumb_layout,
+                    None,
+                    false,
                 )
             })
             .collect();
@@ -42421,7 +42506,7 @@ impl App {
             .map(Path::to_path_buf)
             .or(self.archive_source_override.take());
         self.current_folder = Some(zip_path.clone());
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.current_folder_last_mtime = None;
         self.current_folder_signature = None;
         self.folder_observation = None;
@@ -43523,7 +43608,7 @@ impl App {
         }
         // ZIP 内の階層ごとに Shift+F のコンテナ★キーが変わるため、アドレスバー★の
         // メモ化値も階層切替ごとに捨てる。
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // 確保しておいた Loaded サムネを新 idx に転送 (invalidate の後 = thumb_pixels が
         // clear された後)。Loaded のままなら upload backlog に乗らず同一フレームで前回の
         // テクスチャが見え続けるのでちらつかない。
@@ -45654,6 +45739,10 @@ impl App {
     }
 
     pub(crate) fn document_open_modal_admission_blocked(&self) -> bool {
+        #[cfg(windows)]
+        if self.folder_target_request.is_some() {
+            return true;
+        }
         self.combine_dialog_modal()
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
@@ -46869,7 +46958,7 @@ impl App {
         let assign_t0 = std::time::Instant::now();
         self.display_epub_source = display_epub_source;
         self.current_folder = Some(source_path.clone());
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         if !detached_physical {
             self.reset_folder_rating_counts();
         }
@@ -49640,28 +49729,15 @@ impl App {
     }
 
     fn should_force_cache_for_drive_list_pin(&self, item: &GridItem) -> bool {
-        let Some(container) = self.current_folder.as_ref() else {
-            return false;
-        };
-        if self.items_are_drive_list || !crate::path_key::is_drive_or_share_root(container) {
-            return false;
-        }
-        let Some(source) = crate::folder_thumb_pins::source_from_grid_item(container, item) else {
-            return false;
-        };
-        if matches!(
-            source,
-            crate::folder_thumb_pins::FolderPinSource::File {
-                kind: crate::folder_thumb_pins::FileKind::Video,
-                ..
-            }
-        ) {
-            return false;
-        }
-        let container_key = crate::path_key::normalize_keep_drive(container);
-        self.folder_pin_map
-            .get(&container_key)
-            .is_some_and(|pinned| pinned.source == source)
+        crate::folder_thumb_layout::is_drive_list_pin_target(
+            self.current_folder.as_deref(),
+            self.items_are_drive_list,
+            self.current_folder.as_ref().and_then(|container| {
+                self.folder_pin_map
+                    .get(&crate::path_key::normalize_keep_drive(container))
+            }),
+            item,
+        )
     }
 
     /// 指定 container の代表サムネピンを `source` に設定 (上書き) し、再ロード予約を立てる。
@@ -52285,7 +52361,7 @@ impl App {
         let matches_key = removed_path_key_matcher(removed);
         self.rating_cache.clear();
         self.clear_rotation_cache_for_reload();
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.retain_tags_cache(|key| !matches_key(key));
         self.folder_pin_map.retain(|key, _| !matches_key(key));
         self.rating_view_rows.retain(|row| !matches_key(&row.key));
@@ -53136,6 +53212,7 @@ impl App {
                 .map(|catalog| Arc::as_ptr(catalog) as usize),
             sort: self.settings.folder_thumb_sort,
             depth: self.settings.folder_thumb_depth,
+            layout: self.settings.folder_thumb_layout,
             full_path: self.use_full_path_cache_keys(),
         }
     }
@@ -53250,7 +53327,10 @@ impl App {
             rating_cache_replaced || tags_cache_replaced || result.page_state.is_some();
         if let Some(ratings) = result.rating_cache.take() {
             self.rating_cache = ratings;
-            self.current_folder_rating_cache = result.current_rating;
+            self.container_rating_state = result.current_rating.take().map_or(
+                container_rating::ContainerRatingState::Empty,
+                |(key, stars)| container_rating::ContainerRatingState::Ready { key, stars },
+            );
             self.rating_session_write_seen_generation = self.rating_session_write_generation;
             if let Some(pending) = self.tag_prewarm_pending.take() {
                 pending.cancel();
@@ -54734,7 +54814,7 @@ impl App {
             self.rehydrate_page_edit_state_for_current_items(&folder);
         }
         self.rating_cache.clear();
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.clear_tags_cache();
     }
 
@@ -59939,6 +60019,13 @@ impl App {
             }
             let pixels = msg.into_pixels().expect("owner queues only image messages");
             // Validate after the CPU-image queue wait, immediately before adoption.
+            if !self.composite_rotation_is_current(pixels.composite_rotation.as_ref()) {
+                self.requested.settle_image(i, request_id);
+                if !matches!(self.thumbnails[i], ThumbnailState::Loaded { .. }) {
+                    self.thumbnails[i] = ThumbnailState::Evicted;
+                }
+                continue;
+            }
             if converted_archive_sources::binding_is_stale(
                 pixels.converted_source_binding.as_ref(),
                 &self.converted_archive_cache_paths,
@@ -59947,6 +60034,7 @@ impl App {
                 continue;
             }
             let crate::thumb_loader::ThumbPixels {
+                composite_rotation,
                 converted_source_binding,
                 cover,
                 auto_material,
@@ -60038,6 +60126,7 @@ impl App {
                 );
                 let cover_cache_stamp = self.automatic_cover_stamp(i, &cover, auto_material);
                 self.thumbnails[i] = ThumbnailState::Loaded {
+                    composite_rotation,
                     converted_source_binding,
                     cover: crate::cover_source_scope::LoadedCoverIdentity::from_material(
                         cover, scope,
@@ -60842,7 +60931,7 @@ impl App {
                 return PriorityThumbnailAdmission::MissingMetadata;
             };
             self.items.get(idx).and_then(|item| {
-                make_load_request_with_crop_scope(
+                make_load_request_with_layout(
                     item,
                     idx,
                     mtime,
@@ -60860,6 +60949,8 @@ impl App {
                     use_full_path_keys,
                     self.listing_file_type_visibility(),
                     cover_auto_crop_scope,
+                    self.settings.folder_thumb_layout,
+                    self.items_are_drive_list,
                 )
             })
         };
@@ -61261,7 +61352,7 @@ impl App {
                     continue;
                 };
                 self.items.get(i).and_then(|item| {
-                    make_load_request_with_crop_scope(
+                    make_load_request_with_layout(
                         item,
                         i,
                         mtime,
@@ -61279,6 +61370,8 @@ impl App {
                         use_full_path_keys,
                         self.listing_file_type_visibility(),
                         &cover_auto_crop_scope,
+                        self.settings.folder_thumb_layout,
+                        self.items_are_drive_list,
                     )
                 })
             };
@@ -61941,7 +62034,7 @@ impl App {
             // T54: Ctrl+S 検索結果は full-path キーで衝突回避 (= idle upgrade も同じく)
             let use_full_path_keys = self.use_full_path_cache_keys();
             let Some(mut req) = self.items.get(i).and_then(|item| {
-                make_load_request_with_crop_scope(
+                make_load_request_with_layout(
                     item,
                     i,
                     mtime,
@@ -61959,6 +62052,8 @@ impl App {
                     use_full_path_keys,
                     self.listing_file_type_visibility(),
                     &cover_auto_crop_scope,
+                    self.settings.folder_thumb_layout,
+                    self.items_are_drive_list,
                 )
             }) else {
                 continue;
@@ -72919,6 +73014,7 @@ impl App {
                 // metadata / tag hydrate は表示 context ごとの cache と pending を持つ。
                 // active bundle を mount している間に回収し、main grid へ結果を混入させない。
                 app.poll_metadata_load();
+                app.poll_container_rating(ctx);
                 app.poll_tag_prewarm_results();
                 // 名前 facet の正規化結果も items と同じ bundle が所有する。active detached
                 // を mount したこの境界で pending を回収し、main の cache へ混入させない。
@@ -79526,6 +79622,7 @@ impl App {
         let mut old_visible_cursor = 0;
         let cover_auto_crop_scope = self.thumbnail_auto_crop_scope();
         let mut result = Vec::with_capacity(n);
+        let content_category_books_root = std::cell::OnceCell::new();
         for i in 0..n {
             if !self.direct_media_basis_allows_index(i) {
                 continue;
@@ -79577,7 +79674,7 @@ impl App {
             {
                 continue;
             }
-            if !self.passes_content_category_filter(i) {
+            if !self.passes_content_category_filter_with(i, &content_category_books_root) {
                 continue;
             }
             if !self.passes_facet_filter(i, None) {
@@ -79746,6 +79843,7 @@ impl App {
             && !self.items_are_rating_view
             && !rating_filter.iter().all(|&b| b);
         let mut out = Vec::new();
+        let content_category_books_root = std::cell::OnceCell::new();
         for i in 0..self.items.len() {
             if !self.direct_media_basis_allows_index(i) {
                 continue;
@@ -79770,7 +79868,9 @@ impl App {
             {
                 continue;
             }
-            if ignore != FacetField::ContentCategory && !self.passes_content_category_filter(i) {
+            if ignore != FacetField::ContentCategory
+                && !self.passes_content_category_filter_with(i, &content_category_books_root)
+            {
                 continue;
             }
             if self.passes_facet_filter(i, Some(ignore)) {
@@ -82414,16 +82514,21 @@ impl App {
             .collect::<Vec<_>>();
         let folder_update = self
             .current_container_rating_key_and_source()
-            .and_then(|(key, _)| self.rating_session_writes.get(&key).copied())
-            .filter(|write| write.generation > seen)
-            .map(|write| write.stars);
+            .and_then(|(key, _)| {
+                self.rating_session_writes
+                    .get(&key)
+                    .filter(|write| write.generation > seen)
+                    .map(|write| (key, write.stars))
+            });
 
         let mut changed = false;
         for (idx, stars) in item_updates {
             changed |= self.rating_cache.insert(idx, stars) != Some(stars);
         }
-        if let Some(stars) = folder_update {
-            changed |= self.current_folder_rating_cache.replace(stars) != Some(stars);
+        if let Some((key, stars)) = folder_update {
+            changed |= self.container_rating_state.ready_for(&key) != Some(stars);
+            self.container_rating_state =
+                container_rating::ContainerRatingState::Ready { key, stars };
         }
         changed
     }
@@ -82987,7 +83092,7 @@ impl App {
         let current = book_container_key_from_segs(root, nav.current());
         if !path_in_subtree_ci(&current, anchor) {
             self.restore_rating_filter_suppression();
-            self.current_folder_rating_cache = None;
+            self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         }
     }
 
@@ -83228,20 +83333,21 @@ impl App {
 
     /// 現在一覧表示中のコンテナ (フォルダ / ZIP / PDF / ネスト ZIP の本) の
     /// レーティングを取得する。
-    /// アドレスバー右端の★表示で毎フレーム呼ばれるため、`current_folder_rating_cache`
-    /// でメモ化して SQLite クエリと path 正規化コストを回避する。
+    /// アドレスバー右端の★表示で毎フレーム呼ばれるため、`container_rating_state`
+    /// の一致するキーを再利用し、SQLite クエリを回避する。
     /// 検索結果ビューなど、実在しない合成パスに対しては 0 を返す。
     /// Ctrl+G 検索中は `current_folder` が検索前のフォルダを指したままなので、
     /// 直前に開いていた実フォルダの★が表示されないように 0 を返す。
     pub(crate) fn current_folder_rating(&mut self) -> u8 {
-        if let Some(v) = self.current_folder_rating_cache {
+        let Some((key, _)) = self.current_container_rating_key_and_source() else {
+            return 0;
+        };
+        if let Some(v) = self.container_rating_state.ready_for(&key) {
             return v;
         }
-        let value = self
-            .current_container_rating_key_and_source()
-            .and_then(|(key, _)| self.rating_db.as_ref().map(|db| db.get(&key)))
-            .unwrap_or(0);
-        self.current_folder_rating_cache = Some(value);
+        let value = self.rating_db.as_ref().map(|db| db.get(&key)).unwrap_or(0);
+        self.container_rating_state =
+            container_rating::ContainerRatingState::Ready { key, stars: value };
         value
     }
 
@@ -83334,7 +83440,7 @@ impl App {
     /// Shared by Step and the writer so their cache/DB choice cannot diverge.
     fn container_rating_before(&self, key: &str) -> u8 {
         self.showing_container_rating_key(key)
-            .then_some(self.current_folder_rating_cache)
+            .then(|| self.container_rating_state.ready_for(key))
             .flatten()
             .or_else(|| self.rating_db.as_ref().map(|db| db.get(key)))
             .unwrap_or(0)
@@ -85402,7 +85508,7 @@ impl App {
                             self.settings.video_scale_filter,
                             self.settings.video_downscale_smoothing_percent,
                             self.settings.video_anime4k_budget,
-                            self.settings.fullscreen_image_margin_color,
+                            self.settings.fullscreen_video_margin_color,
                             self.native_chrome_snapshot(idx),
                             // 動画経路: 常に映像フレームを持つ。
                             false,
@@ -88084,10 +88190,9 @@ impl App {
         }
     }
 
-    /// AI 処理サイズ上限 (`ai_upscale_size_limit` / `ai_denoise_size_limit`) の変更を
-    /// 反映する。キャッシュ key にサイズ上限は含まれないため、明示的に破棄しないと
-    /// 旧判定での結果 (failed 含む) が残り続ける。final AI cache / failed / pending と
-    /// 旧 AI cache の両系統を無効化する。
+    /// 通常・ノイズ除去・白黒漫画の処理サイズ上限の変更を反映する。
+    /// 鍵にも上限を含めるが、暫定表示はページの同一性で合成を採用するため、
+    /// 全 context の final AI / failed / pending / composite と旧 AI cache を失効させる。
     pub(crate) fn apply_ai_size_limit_change(&mut self) {
         for (_, (cancel, _)) in self.ai_upscale_pending.drain() {
             cancel.store(true, Ordering::Relaxed);
@@ -88098,6 +88203,8 @@ impl App {
         // bump_all_ai_generations が clear_all_final_pipeline_caches を内包する
         // (= final_ai_pending cancel + final_ai_cache / failed / composite 破棄)。
         self.bump_all_ai_generations();
+        #[cfg(windows)]
+        self.invalidate_ai_size_limit_in_parked_contexts();
     }
 
     /// AI バックエンド設定変更をホットリロードする (Phase 3、再起動不要)。
@@ -88281,6 +88388,7 @@ impl App {
             policy: crate::books::BookAiPolicy {
                 feature_mode: self.settings.ai_feature_mode,
                 upscale_limit: self.settings.ai_upscale_limit(),
+                manga_upscale_limit: self.settings.manga_upscale_size_limit,
                 denoise_limit: self.settings.ai_denoise_limit(),
                 transparent_bg_mode: self.effective_upscale_bg_mode(),
             },
@@ -89014,6 +89122,9 @@ impl App {
         }
         if let Some((_, entry)) = self.exact_complete_final_composite_entry(idx) {
             if let Some(stages) = entry.ai_applied {
+                if !stages.upscale && !stages.denoise && stages.info.upscale_size_limited {
+                    return D::NotApplied(R::SizeLimit);
+                }
                 let [width, height] = entry.texture.size();
                 return D::Applied {
                     width: width as u32,
@@ -93403,6 +93514,7 @@ impl App {
                 params,
                 self.settings.ai_feature_mode,
                 &self.mangajanai_addon.snapshot(),
+                self.ai_size_limit_key(params),
             ),
             bg,
         })
@@ -95151,6 +95263,7 @@ impl App {
                 self.settings.ai_feature_mode,
                 self.post_filter_bypassed,
                 &self.mangajanai_addon.snapshot(),
+                self.ai_size_limit_key(params),
             ),
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
@@ -95168,7 +95281,23 @@ impl App {
             params,
             source_size,
             self.settings.ai_upscale_limit(),
+            self.settings.manga_upscale_size_limit,
             self.settings.ai_denoise_limit(),
+            &self.mangajanai_addon.snapshot(),
+        )
+    }
+
+    pub(crate) fn ai_size_limit_key(
+        &self,
+        params: &crate::adjustment::AdjustParams,
+    ) -> crate::ai::upscale_selection::AiSizeLimitKey {
+        crate::ai::upscale_selection::relevant_size_limits(
+            self.settings.ai_feature_mode,
+            params,
+            self.settings.ai_upscale_limit(),
+            self.settings.manga_upscale_size_limit,
+            self.settings.ai_denoise_limit(),
+            &self.mangajanai_addon.snapshot(),
         )
     }
 
@@ -95267,6 +95396,7 @@ impl App {
             params: params.clone(),
             mode: self.settings.ai_feature_mode,
             upscale_limit: self.settings.ai_upscale_limit(),
+            manga_upscale_limit: self.settings.manga_upscale_size_limit,
             denoise_limit: self.settings.ai_denoise_limit(),
             snapshot,
         };
@@ -96781,13 +96911,8 @@ impl App {
         // ライセンス表示キャッシュも次回ダイアログ表示時に組み直させる。
         self.editing_pack_about_loaded = false;
         self.editing_pack_about = None;
-        // pack の入れ替え / 削除でモデル実体 (パス) が変わるので、AiRuntime にキャッシュ済みの
-        // SubjectMatte session を破棄して次回生成で新しいパスから読み直させる。
-        // 破棄しないと load_model() が「既にロード済み」で早期 return し、更新後も旧 BiRefNet
-        // session を使い続ける / uninstall 後も VRAM を抱えたままになる (Codex P2)。
-        if let Some(rt) = self.ai_runtime_init.ready_runtime() {
-            rt.unload_model(crate::ai::ModelKind::SubjectMatte);
-        }
+        // 各 worker は取得済みのパスと一回限りのセッションを使い切る。
+        // 次の要求から更新したパスを使う。UI は推論用ロックに触れない。
         crate::logger::log(format!(
             "[editing pack] 被写体マットモデル: {}",
             self.subject_matte_path
@@ -98607,7 +98732,7 @@ impl App {
         }
     }
 
-    fn book_page_default_adjust_params() -> &'static crate::adjustment::AdjustParams {
+    pub(crate) fn book_page_default_adjust_params() -> &'static crate::adjustment::AdjustParams {
         static DEFAULT: std::sync::OnceLock<crate::adjustment::AdjustParams> =
             std::sync::OnceLock::new();
         DEFAULT.get_or_init(crate::adjustment::AdjustParams::default)
@@ -98647,10 +98772,15 @@ impl App {
 
     /// 補正パネルと標準向けショートカットが共有する、現在地の標準書き込み先。
     /// 最寄りのお気に入りが OFF ならそこで行を作らず、外側の ON 標準か共通標準へ透過する。
-    pub(crate) fn adjustment_standard_scope_for_idx(&self, idx: usize) -> AdjustmentStandardScope {
-        self.active_favorite_default_id_for_idx(idx)
-            .map(AdjustmentStandardScope::Favorite)
-            .unwrap_or(AdjustmentStandardScope::Global)
+    pub(crate) fn adjustment_standard_for_idx(&self, idx: usize) -> AdjustmentStandard {
+        if self.idx_is_compiled_book_page(idx) {
+            return AdjustmentStandard::BookPageFixed;
+        }
+        AdjustmentStandard::Writable(
+            self.active_favorite_default_id_for_idx(idx)
+                .map(AdjustmentStandardScope::Favorite)
+                .unwrap_or(AdjustmentStandardScope::Global),
+        )
     }
 
     /// 指定行を取り除いた後に有効になるお気に入り標準を解決する内部版。
@@ -98714,7 +98844,7 @@ impl App {
         }
     }
 
-    fn page_adjustment_indices(&self, target: &PageAdjustmentTarget) -> Vec<usize> {
+    pub(crate) fn page_adjustment_indices(&self, target: &PageAdjustmentTarget) -> Vec<usize> {
         match target.idx_hint {
             PageIndexHint::Absent => Vec::new(),
             PageIndexHint::At(idx) => (self.page_path_key(idx).as_deref()
@@ -98743,10 +98873,13 @@ impl App {
             })
     }
 
-    pub(crate) fn adjustment_standard_scope_for_target(
+    pub(crate) fn adjustment_standard_for_target(
         &self,
         target: &PageAdjustmentTarget,
-    ) -> AdjustmentStandardScope {
+    ) -> AdjustmentStandard {
+        if target.compiled_book {
+            return AdjustmentStandard::BookPageFixed;
+        }
         let favorite = target.location_path.as_deref().and_then(|path| {
             crate::final_composite::active_favorite_default_id_for_path(
                 path,
@@ -98755,26 +98888,18 @@ impl App {
                 |id| self.adjustment_favorite_params.contains_key(&id),
             )
         });
-        favorite
-            .map(AdjustmentStandardScope::Favorite)
-            .unwrap_or(AdjustmentStandardScope::Global)
+        AdjustmentStandard::Writable(
+            favorite
+                .map(AdjustmentStandardScope::Favorite)
+                .unwrap_or(AdjustmentStandardScope::Global),
+        )
     }
 
     pub(crate) fn adjustment_standard_params_for_target(
         &self,
         target: &PageAdjustmentTarget,
     ) -> crate::adjustment::AdjustParams {
-        if target.compiled_book {
-            return Self::book_page_default_adjust_params().clone();
-        }
-        match self.adjustment_standard_scope_for_target(target) {
-            AdjustmentStandardScope::Favorite(id) => self
-                .adjustment_favorite_params
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| self.settings.global_preset.clone()),
-            AdjustmentStandardScope::Global => self.settings.global_preset.clone(),
-        }
+        self.adjustment_standard_params(self.adjustment_standard_for_target(target))
     }
 
     pub(crate) fn effective_params_for_target(
@@ -98789,20 +98914,7 @@ impl App {
         &self,
         target: &PageAdjustmentTarget,
     ) -> String {
-        if target.compiled_book {
-            return "標準（本の無補正）".to_string();
-        }
-        match self.adjustment_standard_scope_for_target(target) {
-            AdjustmentStandardScope::Favorite(id) => {
-                let name = self
-                    .settings
-                    .favorite_by_id(id)
-                    .map(|favorite| crate::ui_helpers::truncate_name(&favorite.name, 7))
-                    .unwrap_or_default();
-                format!("標準（お気に入り「{name}」）")
-            }
-            AdjustmentStandardScope::Global => "標準（共通）".to_string(),
-        }
+        self.adjustment_standard_label(self.adjustment_standard_for_target(target))
     }
 
     /// page key を正本に個別パラメータを書き込む。idx は mounted 表示状態の反映にだけ使う。
@@ -98934,153 +99046,152 @@ impl App {
         (indices, keys)
     }
 
-    /// 画像系グリッドアイテムをサイドカーフォルダでグループ化した (folder, Vec<rel_key>) を返す。
-    /// 一括書き込み系 (apply/clear all) で folder 単位に sidecar を更新するために使う。
-    fn collect_image_sidecar_coords(
-        &self,
-    ) -> std::collections::HashMap<std::path::PathBuf, Vec<String>> {
-        let mut map: std::collections::HashMap<std::path::PathBuf, Vec<String>> =
-            std::collections::HashMap::new();
-        for idx in 0..self.items.len() {
-            if !self.smart_folder_rule_qualifies_index(idx) {
-                continue;
-            }
-            match self.items.get(idx) {
-                Some(GridItem::Image(_))
-                | Some(GridItem::ZipImage { .. })
-                | Some(GridItem::PdfPage { .. }) => {
-                    if let (Some(folder), Some(rel)) =
-                        (self.sidecar_folder(idx), self.sidecar_relative_key(idx))
-                    {
-                        map.entry(folder).or_default().push(rel);
-                    }
-                }
-                _ => {}
-            }
-        }
-        map
-    }
-
     /// 現在の一覧 (フォルダ/ZIP/PDF) の全画像ページに同じパラメータを適用する。
     /// `params` がこの一覧の「ページ個別を除いた有効標準」(お気に入り標準 or global_preset) と
-    /// 等価なら個別設定は削除され、全画像がその標準に戻る。
+    /// 等価なページは個別設定を削除し、違うページには個別設定を書く。
     /// 書換の前後で AI 設定 (upscale/denoise) が変わったページは ai_upscale_cache /
     /// failed / pending もクリアして、次フレームで再実行されるようにする。
-    pub(crate) fn apply_params_to_all_pages(&mut self, params: crate::adjustment::AdjustParams) {
+    pub(crate) fn apply_params_to_all_pages(
+        &mut self,
+        params: crate::adjustment::AdjustParams,
+    ) -> AlignAllResult {
         let (indices, keys) = self.collect_image_page_keys();
-        if keys.is_empty() {
-            return;
-        }
-        if !self.admit_book_append_followup_mutation() {
-            return;
-        }
-        let sidecar_coords = self.collect_image_sidecar_coords();
-        // 書換後の effective params は全画像ページで `params` になる。
-        // 書換前に AI 設定が異なるページを拾っておく。
-        let ai_changed_indices: Vec<usize> = indices
-            .iter()
-            .copied()
-            .filter(|idx| !self.effective_params(*idx).ai_settings_eq(&params))
-            .collect();
-        // 一覧内の画像は同じコンテナに属する = 同じ「お気に入り or global」標準を共有する。
-        // 先頭 idx の標準で代表させて matches_default を判定する。
-        let matches_default = indices
-            .first()
-            .map(|&idx| params == *self.effective_default_for_idx(idx))
-            .unwrap_or_else(|| params == self.settings.global_preset);
-        if matches_default {
-            for idx in &indices {
-                self.adjustment_page_params.remove(idx);
-                self.sync_prepared_page_edit_key_for_idx(*idx);
-            }
-            let written = Self::edit_store_write(
-                self.adjustment_db
-                    .as_mut()
-                    .map(|db| db.remove_page_params_bulk(&keys)),
-            );
-            Self::set_page_keys_presence(&mut self.adjusted_page_keys, &keys, false);
-            if self.edit_store_write_succeeded("補正の一括解除", written) {
-                self.publish_accepted_adjustment_page_edits(
-                    &keys.iter().map(|key| (key.clone(), None)).collect(),
-                );
-                for (folder, rels) in sidecar_coords {
-                    if let Some(sc) = self.sidecar_mut(&folder) {
-                        sc.remove_adjust_bulk(rels);
-                    }
-                }
-            }
-        } else {
-            for idx in &indices {
-                self.adjustment_page_params.insert(*idx, params.clone());
-                self.sync_prepared_page_edit_key_for_idx(*idx);
-            }
-            let written = Self::edit_store_write(
-                self.adjustment_db
-                    .as_mut()
-                    .map(|db| db.set_page_params_bulk(&keys, &params)),
-            );
-            Self::set_page_keys_presence(&mut self.adjusted_page_keys, &keys, true);
-            if self.edit_store_write_succeeded("補正の一括適用", written) {
-                self.publish_accepted_adjustment_page_edits(
-                    &keys
-                        .iter()
-                        .map(|key| (key.clone(), Some(params.clone())))
-                        .collect(),
-                );
-                for (folder, rels) in sidecar_coords {
-                    if let Some(sc) = self.sidecar_mut(&folder) {
-                        sc.set_adjust_bulk(rels, &params);
-                    }
-                }
-            }
-        }
-        self.clear_all_color_caches();
-        self.clear_ai_caches_for_indices(&ai_changed_indices);
-        self.pinned_adjustment_refresh_keys.extend(keys);
-        self.schedule_current_smart_folder_metadata_refresh(
-            smart_folder::SmartFolderMetadataDependency::Edits,
-        );
+        self.align_all_page_params(indices, keys, Some(params), "apply", "補正の一括適用")
     }
 
-    /// 現在の一覧の全画像ページから個別設定を削除する (= 全画像を標準設定に戻す)。
-    /// ここでいう「標準」はこの一覧のコンテナに対応するお気に入り標準 or global_preset。
-    /// 個別解除で AI 設定が標準に戻って変わるページは AI キャッシュもクリアする。
-    pub(crate) fn clear_all_page_params(&mut self) {
+    /// 現在の一覧の全画像ページから個別設定を削除する。
+    pub(crate) fn clear_all_page_params(&mut self) -> AlignAllResult {
         let (indices, keys) = self.collect_image_page_keys();
+        self.align_all_page_params(indices, keys, None, "clear", "補正の全解除")
+    }
+
+    /// Plan keys, commit once, then update runtime. Unreadable originals must
+    /// survive untouched; ordinary write failures keep the memory-only policy.
+    fn align_all_page_params(
+        &mut self,
+        indices: Vec<usize>,
+        keys: Vec<String>,
+        params: Option<crate::adjustment::AdjustParams>,
+        operation: &'static str,
+        what: &'static str,
+    ) -> AlignAllResult {
+        let mut result = AlignAllResult {
+            outcome: AlignAllOutcome::NothingToDo,
+            store_changes: crate::undo_ops::AdjustmentStoreChanges::default(),
+            operation,
+        };
         if keys.is_empty() {
-            return;
+            return result;
         }
         if !self.admit_book_append_followup_mutation() {
-            return;
+            result.outcome = AlignAllOutcome::Refused;
+            return result;
         }
-        let sidecar_coords = self.collect_image_sidecar_coords();
-        let default_params = indices
-            .first()
-            .map(|&idx| self.effective_default_for_idx(idx).clone())
-            .unwrap_or_else(|| self.settings.global_preset.clone());
-        let ai_changed_indices: Vec<usize> = indices
+        // Resolve restore coordinates only for changed values after commit.
+        // Every duplicate index still receives the accepted document below.
+        let mut first_indices = HashMap::new();
+        let mut writes = Vec::new();
+        for (&idx, key) in indices.iter().zip(&keys) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                first_indices.entry(key.clone())
+            {
+                entry.insert(idx);
+                let document = params
+                    .as_ref()
+                    .filter(|params| *params != self.effective_default_for_idx(idx))
+                    .cloned();
+                writes.push((key.clone(), document));
+            }
+        }
+        let ai_changed_indices: Vec<_> = indices
             .iter()
             .copied()
-            .filter(|idx| !self.effective_params(*idx).ai_settings_eq(&default_params))
+            .filter(|idx| {
+                !self.effective_params(*idx).ai_settings_eq(
+                    params
+                        .as_ref()
+                        .unwrap_or_else(|| self.effective_default_for_idx(*idx)),
+                )
+            })
             .collect();
-        for idx in &indices {
-            self.adjustment_page_params.remove(idx);
-            self.sync_prepared_page_edit_key_for_idx(*idx);
-        }
-        let written = Self::edit_store_write(
-            self.adjustment_db
-                .as_mut()
-                .map(|db| db.remove_page_params_bulk(&keys)),
-        );
-        Self::set_page_keys_presence(&mut self.adjusted_page_keys, &keys, false);
-        if self.edit_store_write_succeeded("補正の全解除", written) {
-            self.publish_accepted_adjustment_page_edits(
-                &keys.iter().map(|key| (key.clone(), None)).collect(),
+        let db_started = crate::perf::is_enabled().then(std::time::Instant::now);
+        let attempt = self
+            .adjustment_db
+            .as_mut()
+            .map(|db| db.apply_page_param_writes(&writes, true));
+        if let Some(started) = db_started {
+            crate::perf::event(
+                "adjust",
+                "align_all_db",
+                None,
+                0,
+                &[
+                    ("operation", serde_json::json!(operation)),
+                    ("n", serde_json::json!(writes.len())),
+                    (
+                        "db_ms",
+                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                    ),
+                ],
             );
-            for (folder, rels) in sidecar_coords {
-                if let Some(sc) = self.sidecar_mut(&folder) {
-                    sc.remove_adjust_bulk(rels);
+        }
+        let persisted = match attempt {
+            Some(Ok(changes)) => {
+                let pages = changes
+                    .iter()
+                    .filter(|change| {
+                        // SET counts rows written, DELETE counts rows actually removed.
+                        change.after.is_some() || change.before.is_some()
+                    })
+                    .count();
+                result.outcome = AlignAllOutcome::Done { pages };
+                result.store_changes.changes = changes
+                    .into_iter()
+                    .filter(|change| change.before != change.after)
+                    .map(|change| crate::undo_stack::AdjustmentChange {
+                        scope: crate::undo_stack::AdjustUndoScope::PageKey(
+                            self.page_adjustment_target_for_idx(first_indices[&change.page_key])
+                                .expect("committed image key has an adjustment target"),
+                        ),
+                        before: change.before,
+                        after: change.after,
+                    })
+                    .collect();
+                result.store_changes.keys = first_indices.into_keys().collect();
+                EditStoreOutcome::Committed
+            }
+            Some(Err(error @ crate::adjustment_db::PageParamWriteError::Unreadable { .. })) => {
+                crate::logger::log(format!(
+                    "[adjust align-all] unreadable stored adjustment: {error}"
+                ));
+                self.show_feedback_warning(
+                    "保存されている補正の一部を読めないため、実行しませんでした".to_string(),
+                );
+                result.outcome = AlignAllOutcome::Unreadable;
+                return result;
+            }
+            Some(Err(error)) => EditStoreOutcome::Failed(error.to_string()),
+            None => EditStoreOutcome::Unavailable,
+        };
+        let committed = self.edit_store_write_succeeded(what, persisted);
+        let documents: HashMap<_, _> = writes.into_iter().collect();
+        for (&idx, key) in indices.iter().zip(&keys) {
+            let document = &documents[key];
+            match document {
+                Some(params) => {
+                    self.adjustment_page_params.insert(idx, params.clone());
                 }
+                None => {
+                    self.adjustment_page_params.remove(&idx);
+                }
+            }
+            self.sync_prepared_page_edit_key_for_idx(idx);
+            Self::set_page_key_presence(&mut self.adjusted_page_keys, key, document.is_some());
+            if committed {
+                self.with_sidecar_mut(idx, |sc, rel| match document {
+                    Some(params) => sc.set_adjust(rel, params.clone()),
+                    None => sc.remove_adjust(rel),
+                });
             }
         }
         self.clear_all_color_caches();
@@ -99089,6 +99200,30 @@ impl App {
         self.schedule_current_smart_folder_metadata_refresh(
             smart_folder::SmartFolderMetadataDependency::Edits,
         );
+        if committed {
+            self.publish_accepted_adjustment_page_edits(&documents);
+        }
+        if !committed {
+            result.outcome = AlignAllOutcome::PersistFailed;
+        }
+        result
+    }
+
+    pub(crate) fn show_align_all_completion(&mut self, outcome: AlignAllOutcome, message: &str) {
+        let toast = match outcome {
+            AlignAllOutcome::Done { pages: 0 } if message == "全画像を標準に揃える" => {
+                "個別設定のある画像はありません".to_owned()
+            }
+            AlignAllOutcome::Done { pages } if message == "全画像を標準に揃える" => {
+                format!("全画像を標準に揃えました（{pages} 枚の個別設定を解除）")
+            }
+            AlignAllOutcome::Done { pages } => format!("{message}（{pages} 枚）"),
+            AlignAllOutcome::NothingToDo => "揃える画像がありません".to_owned(),
+            AlignAllOutcome::Refused
+            | AlignAllOutcome::PersistFailed
+            | AlignAllOutcome::Unreadable => return,
+        };
+        self.show_feedback_toast(toast);
     }
 
     /// 個別設定を持たない画像ページと、その変更前の実効標準を記録する。
@@ -101667,6 +101802,44 @@ impl App {
         if !upscale_on && !denoise_on {
             return false;
         }
+        if let Some((_, entry)) = self.exact_complete_final_composite_entry(fs_idx)
+            && let Some(stages) = entry.ai_applied
+        {
+            return stages.upscale || stages.denoise;
+        }
+        let edit_key = self.current_edit_result_key(fs_idx);
+        if let Some((_, entry)) = self.final_ai_cache.iter().find(|(key, entry)| {
+            key.edit_key == edit_key
+                && self.final_ai_key_for_pixels(edit_key, entry.source_size, params) == Some(**key)
+        }) {
+            let stages = self.final_ai_result_stages(
+                params,
+                entry.source_size,
+                entry.used_upscale,
+                entry.info,
+            );
+            return stages.upscale || stages.denoise;
+        }
+        if let Some((key, size)) = self.retained_final_ai_matches_current(fs_idx, params) {
+            let result = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) {
+                self.retained_pdf_page_key_for(fs_idx)
+                    .and_then(|key| self.retained_pdf_page_cache.get(&key))
+                    .and_then(|entry| match &entry.kind {
+                        RetainedPdfPageCacheKind::FinalAi {
+                            used_upscale, info, ..
+                        } => Some((*used_upscale, *info)),
+                        _ => None,
+                    })
+            } else {
+                self.retained_final_ai_key_for(fs_idx, key, size)
+                    .and_then(|key| self.retained_final_ai_cache.get(&key))
+                    .map(|entry| (entry.used_upscale, entry.info))
+            };
+            if let Some((used_upscale, info)) = result {
+                let stages = self.final_ai_result_stages(params, size, used_upscale, info);
+                return stages.upscale || stages.denoise;
+            }
+        }
         // 源解像度を fs_cache から取得 (clamp 前の source_dims 優先)。
         // **fs_cache が evict された / Animated / 未ロード**等で見つからない場合は
         // 他の cache 層 (adjustment_cache / ai_upscale_cache) からも探す (Codex P3 第 5、
@@ -101704,11 +101877,8 @@ impl App {
             // 寸法が確定したら次フレで再評価される。
             return true;
         };
-        let upscale_will_apply = upscale_on
-            && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_upscale_limit());
-        let denoise_will_apply = denoise_on
-            && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_denoise_limit());
-        upscale_will_apply || denoise_will_apply
+        let stages = self.final_ai_stages_in_range(params, [w as usize, h as usize]);
+        stages.upscale || stages.denoise
     }
 
     /// 先読みスケジューラ用: 表示中画像 (`fs_idx`) の AI 処理が「完了」または
@@ -105249,7 +105419,7 @@ impl App {
         #[cfg(windows)]
         let native_text_contrast = self.settings.text_contrast;
         #[cfg(windows)]
-        let native_video_canvas_color = self.settings.fullscreen_image_margin_color;
+        let native_video_canvas_color = self.settings.fullscreen_video_margin_color;
         #[cfg(windows)]
         let native_display_color_transform = self.native_display_color_snapshot();
         #[cfg(windows)]
@@ -107845,6 +108015,8 @@ impl eframe::App for App {
         self.poll_tagger_setup(ctx);
         #[cfg(windows)]
         self.poll_auto_tag_job();
+        #[cfg(windows)]
+        self.poll_folder_targets();
         self.poll_auto_tag_display_state(ctx);
         #[cfg(windows)]
         self.poll_auto_tag_removal();
@@ -107928,6 +108100,8 @@ impl eframe::App for App {
         self.stop_caption_job_for_exit();
         #[cfg(windows)]
         self.stop_auto_tag_job_for_exit();
+        #[cfg(windows)]
+        self.cancel_folder_targets();
         self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();
@@ -108729,6 +108903,33 @@ pub(crate) fn configured_thumbnail_auto_crop(
 }
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn folder_grid_request_for_test(&self, idx: usize) -> Option<LoadRequest> {
+        let item = self.items.get(idx)?;
+        let (mtime, file_size) = self.image_metas.get(idx).copied().flatten()?;
+        make_load_request_with_layout(
+            item,
+            idx,
+            mtime,
+            file_size,
+            false,
+            self.pdf_current_password.as_deref(),
+            Some(self.settings.folder_thumb_sort),
+            self.settings.folder_thumb_depth,
+            &self.folder_pin_map,
+            &self.converted_archive_cache_paths,
+            self.archive_source_override.as_deref(),
+            self.current_folder.as_deref(),
+            self.folder_thumb_pin_db.as_deref(),
+            self.video_pin_db.as_ref(),
+            self.use_full_path_cache_keys(),
+            self.listing_file_type_visibility(),
+            &self.thumbnail_auto_crop_scope(),
+            self.settings.folder_thumb_layout,
+            self.items_are_drive_list,
+        )
+    }
+
     fn thumbnail_auto_crop_scope(&self) -> crate::cover_auto_crop::CoverAutoCropScope {
         if self.items_are_drive_list {
             Default::default()
@@ -108836,6 +109037,76 @@ fn make_load_request_with_crop_scope(
         auto,
     )?;
     request.cover_auto_crop_scope = scope.clone();
+    Some(request)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_load_request_with_layout(
+    item: &GridItem,
+    idx: usize,
+    mtime: i64,
+    file_size: i64,
+    bypass_cache: bool,
+    pdf_password: Option<&str>,
+    folder_thumb_sort: Option<crate::settings::SortOrder>,
+    folder_thumb_depth: u32,
+    pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    converted_archive_cache_paths: &HashMap<String, ConvertedArchiveSourceState>,
+    archive_source_override: Option<&Path>,
+    current_folder: Option<&Path>,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+    video_pin_db: Option<&crate::video_pins::VideoPinDb>,
+    use_full_path_keys: bool,
+    visibility: &crate::file_type_visibility::FileTypeVisibility,
+    scope: &crate::cover_auto_crop::CoverAutoCropScope,
+    configured_layout: crate::settings::FolderThumbLayout,
+    items_are_drive_list: bool,
+) -> Option<LoadRequest> {
+    let auto = cover_auto_crop_for_item(scope, item, archive_source_override, current_folder);
+    let mut request = make_load_request_with_auto_crop(
+        item,
+        idx,
+        mtime,
+        file_size,
+        bypass_cache,
+        pdf_password,
+        folder_thumb_sort,
+        folder_thumb_depth,
+        pin_map,
+        converted_archive_cache_paths,
+        archive_source_override,
+        current_folder,
+        pin_db,
+        video_pin_db,
+        use_full_path_keys,
+        visibility,
+        auto,
+    )?;
+    request.cover_auto_crop_scope = scope.clone();
+    let item_pin_registered = item
+        .container_path()
+        .is_some_and(|path| pin_map.contains_key(&crate::path_key::normalize_keep_drive(path)));
+    let container_pin =
+        current_folder.and_then(|path| pin_map.get(&crate::path_key::normalize_keep_drive(path)));
+    let layout = crate::folder_thumb_layout::folder_thumb_layout_for(
+        &crate::folder_thumb_layout::FolderLayoutInputs {
+            configured: configured_layout,
+            item,
+            item_pin_registered,
+            container: current_folder,
+            container_pin,
+            items_are_drive_list,
+        },
+    );
+    // This is the final boundary: automatic cropping has already been applied,
+    // and the layout setter atomically replaces its key and policy for Grid4.
+    request.set_folder_thumb_layout(layout, use_full_path_keys);
+    request.force_cache |= crate::folder_thumb_layout::is_drive_list_pin_target(
+        current_folder,
+        items_are_drive_list,
+        container_pin,
+        item,
+    );
     Some(request)
 }
 
@@ -109419,6 +109690,79 @@ pub(crate) fn folder_thumb_existing_keys_for(
     )
 }
 
+/// Retention is prepared before the destination becomes App::current_folder.
+/// Include the destination's own pin so a drive-list target keeps its Single row.
+fn folder_thumb_retention_pin_map(
+    items: &[GridItem],
+    container: Option<&Path>,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+) -> HashMap<String, crate::folder_thumb_pins::FolderPin> {
+    let Some(db) = pin_db else {
+        return HashMap::new();
+    };
+    db.lookup_many(
+        items
+            .iter()
+            .filter_map(GridItem::container_path)
+            .chain(container),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn folder_thumb_existing_keys_for_with_layout(
+    item: &GridItem,
+    item_meta: Option<(i64, i64)>,
+    pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+    folder_thumb_sort: Option<crate::settings::SortOrder>,
+    folder_thumb_depth: u32,
+    use_full_path_keys: bool,
+    visibility: &crate::file_type_visibility::FileTypeVisibility,
+    auto: Option<crate::cover_auto_crop::AutoCropIdentity>,
+    configured_layout: crate::settings::FolderThumbLayout,
+    container: Option<&Path>,
+    items_are_drive_list: bool,
+) -> Vec<String> {
+    let item_pin_registered = item
+        .container_path()
+        .is_some_and(|path| pin_map.contains_key(&crate::path_key::normalize_keep_drive(path)));
+    let container_pin =
+        container.and_then(|path| pin_map.get(&crate::path_key::normalize_keep_drive(path)));
+    let layout = crate::folder_thumb_layout::folder_thumb_layout_for(
+        &crate::folder_thumb_layout::FolderLayoutInputs {
+            configured: configured_layout,
+            item,
+            item_pin_registered,
+            container,
+            container_pin,
+            items_are_drive_list,
+        },
+    );
+    if layout == crate::settings::FolderThumbLayout::Grid4
+        && let GridItem::Folder(path) = item
+    {
+        return crate::thumb_loader::folder_thumb_grid_cache_key_for_path(
+            path,
+            use_full_path_keys,
+            folder_thumb_sort.unwrap_or(crate::settings::SortOrder::Numeric),
+            folder_thumb_depth,
+        )
+        .map(|base| representative_existing_keys(&base, visibility, None))
+        .unwrap_or_default();
+    }
+    folder_thumb_existing_keys_for_with_auto_crop(
+        item,
+        item_meta,
+        pin_map,
+        pin_db,
+        folder_thumb_sort,
+        folder_thumb_depth,
+        use_full_path_keys,
+        visibility,
+        auto,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn folder_thumb_existing_keys_for_with_auto_crop(
     item: &GridItem,
@@ -109971,6 +110315,7 @@ fn apply_folder_thumb_pin(
             resolve_override: None,
             folder_thumb_sort: base_req.folder_thumb_sort,
             folder_thumb_depth: base_req.folder_thumb_depth,
+            folder_grid: false,
             folder_thumb_provenance: folder_provenance,
             idx: base_req.idx,
             request_id: base_req.request_id,
@@ -110136,6 +110481,7 @@ fn apply_folder_thumb_pin(
         // base_req から継承するので Folder → Folder の pin で sort/depth が消えない。
         folder_thumb_sort: base_req.folder_thumb_sort,
         folder_thumb_depth: base_req.folder_thumb_depth,
+        folder_grid: false,
         folder_thumb_provenance: folder_provenance,
         idx: base_req.idx,
         request_id: base_req.request_id,
@@ -110669,7 +111015,7 @@ fn native_video_presenter_config(
     scale_filter: crate::settings::VideoScaleFilter,
     downscale_smoothing_percent: u32,
     anime4k_budget: crate::video::anime4k_policy::VideoAnime4kBudgetPreset,
-    fullscreen_image_margin_color: [u8; 3],
+    video_margin_color: [u8; 3],
     // presenter が生まれた瞬間から使う上下バー固定状態。App の毎フレーム sync
     // (`sync_native_video_metadata`) より前に 1 枚目が出るため、ここで渡さないと
     // 固定なしの全域表示が一瞬見えてから縮む。
@@ -110725,7 +111071,7 @@ fn native_video_presenter_config(
         in_main_window,
         audio_only,
         video_canvas_color: native_video_canvas_color_for_item(
-            fullscreen_image_margin_color,
+            video_margin_color,
             audio_only,
             false,
         ),
@@ -110759,6 +111105,8 @@ mod cover_scope_tests;
 mod favorite_cover_auto_crop_tests;
 #[cfg(test)]
 mod favsearch_typing_frame_tests;
+#[cfg(test)]
+mod folder_grid_request_tests;
 #[cfg(test)]
 mod folder_pane_refresh_tests;
 #[cfg(test)]

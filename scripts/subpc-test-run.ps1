@@ -59,6 +59,22 @@ function Get-WorkspaceState([string] $ws) {
     if (Test-Path -LiteralPath (Join-Path $ws $markerName)) { return 'ours' }
     return 'foreign'
 }
+function Get-EnclosingGitTree([string] $ws) {
+    # A .git (folder or file) on an existing ancestor means the workspace would sit inside
+    # someone's git work tree (2026-12-03: the first kit pointed into the sub PC's own clone).
+    $probe = Split-Path -Parent $ws
+    while ($probe) {
+        if (Test-Path -LiteralPath (Join-Path $probe '.git')) { return $probe }
+        $probe = Split-Path -Parent $probe
+    }
+    return $null
+}
+function Test-NightWindow {
+    # The sub PC runs the nightly combination test from 01:00 to 07:00. A run takes about
+    # 25 minutes, so nothing starts from 00:00 until 07:00.
+    $h = (Get-Date).Hour
+    return ($h -lt 7)
+}
 
 if ($Step -eq 'fetch') {
     New-Item -ItemType Directory -Force -Path $Kit | Out-Null
@@ -109,6 +125,9 @@ if ($Step -eq 'check') {
     $state = Get-WorkspaceState $m.workspace_root
     Write-Run "workspace path state: $state"
     if ($state -eq 'foreign') { Write-Run "STOP: $($m.workspace_root) exists and was not made by this script"; $stop = $true }
+    $gitTree = Get-EnclosingGitTree $m.workspace_root
+    if ($gitTree) { Write-Run "STOP: the workspace would be inside the git work tree $gitTree"; $stop = $true }
+    if (Test-NightWindow) { Write-Run 'STOP: 00:00-07:00 is reserved for the nightly test; run after 07:00'; $stop = $true }
     if ($stop) { exit 3 }
     exit 0
 }
@@ -117,6 +136,8 @@ if ($Step -eq 'sync') {
     $m = Read-Manifest
     $ws = $m.workspace_root
     if ((Get-WorkspaceState $ws) -eq 'foreign') { Write-Run "STOP: $ws exists and was not made by this script"; exit 3 }
+    $gitTree = Get-EnclosingGitTree $ws
+    if ($gitTree) { Write-Run "STOP: the workspace would be inside the git work tree $gitTree; nothing was changed"; exit 3 }
     # Creating, deleting and mirroring must stay inside the copy: refuse any junction / symlink on
     # the workspace path, its existing ancestors or anywhere below it (robocopy /MIR follows them
     # otherwise). Checked before the workspace or its marker is created.
@@ -169,6 +190,10 @@ if ($Step -eq 'start') {
     }
     if (@(Get-CimInstance Win32_Process -Filter "Name = 'cargo-nextest.exe'" -ErrorAction SilentlyContinue).Count -gt 0) {
         Write-Run 'STOP: a cargo-nextest run is already in progress'; exit 3
+    }
+    if (Test-NightWindow) { Write-Run 'STOP: 00:00-07:00 is reserved for the nightly test; run after 07:00'; exit 3 }
+    if (@(Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue).Count -gt 0) {
+        Write-Run 'STOP: Windows Sandbox is running (nightly test); run later'; exit 3
     }
     if (Test-Path -LiteralPath $runDir) { Remove-Item -LiteralPath $runDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null

@@ -101,6 +101,7 @@ pub(crate) struct RatingViewPrepareOptions {
     pub(crate) pin_db: Option<Arc<crate::folder_thumb_pins::FolderThumbPinDb>>,
     pub(crate) folder_thumb_sort: crate::settings::SortOrder,
     pub(crate) folder_thumb_depth: u32,
+    pub(crate) folder_thumb_layout: crate::settings::FolderThumbLayout,
     pub(crate) edits: crate::app::page_edit_snapshot::PageEditAvailability,
     pub(crate) tags_db_path: Option<PathBuf>,
     pub(crate) sidecar_settings: crate::settings::Settings,
@@ -358,7 +359,7 @@ fn prepare_rating_view(
         .iter()
         .zip(image_metas.iter())
         .flat_map(|(item, meta)| {
-            crate::app::folder_thumb_existing_keys_for_with_auto_crop(
+            crate::app::folder_thumb_existing_keys_for_with_layout(
                 item,
                 *meta,
                 &pin_map,
@@ -373,6 +374,9 @@ fn prepare_rating_view(
                     None,
                     None,
                 ),
+                options.folder_thumb_layout,
+                None,
+                false,
             )
         })
         .collect();
@@ -855,6 +859,7 @@ mod tests {
             pin_db: None,
             folder_thumb_sort: crate::settings::SortOrder::FileName,
             folder_thumb_depth: 0,
+            folder_thumb_layout: crate::settings::FolderThumbLayout::Single,
             edits: Default::default(),
             tags_db_path: None,
             sidecar_settings: Default::default(),
@@ -1274,6 +1279,7 @@ mod tests {
                 pin_db: None,
                 folder_thumb_sort: crate::settings::SortOrder::FileName,
                 folder_thumb_depth: 0,
+                folder_thumb_layout: crate::settings::FolderThumbLayout::Single,
                 edits: Default::default(),
                 tags_db_path: None,
                 sidecar_settings: crate::settings::Settings::default(),
@@ -1822,6 +1828,7 @@ mod tests {
                     pin_db: None,
                     folder_thumb_sort: settings.folder_thumb_sort,
                     folder_thumb_depth: settings.folder_thumb_depth,
+                    folder_thumb_layout: settings.folder_thumb_layout,
                     edits: Default::default(),
                     tags_db_path: None,
                     sidecar_settings: settings.thumbnail_source_discovery_snapshot(),
@@ -1885,6 +1892,7 @@ mod tests {
                     pin_db: None,
                     folder_thumb_sort: settings.folder_thumb_sort,
                     folder_thumb_depth: settings.folder_thumb_depth,
+                    folder_thumb_layout: settings.folder_thumb_layout,
                     edits: Default::default(),
                     tags_db_path: None,
                     sidecar_settings: settings.thumbnail_source_discovery_snapshot(),

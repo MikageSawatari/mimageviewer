@@ -10,6 +10,7 @@ fn memory_resources(
         catalog_work: work,
         sort: Default::default(),
         depth: 3,
+        layout: Default::default(),
     }
 }
 
@@ -300,6 +301,7 @@ fn section1741_prepare_checks_replaced_owner_and_settings() {
         catalog_work: crate::catalog::CatalogWork::capture(temp.path()),
         sort: Default::default(),
         depth: 3,
+        layout: Default::default(),
     };
     for replaced in [None, Some(Arc::new(AtomicBool::new(false)))] {
         let owner = SearchThumbnailOwner::Prepare {
@@ -322,6 +324,42 @@ fn section1741_prepare_checks_replaced_owner_and_settings() {
             resources: memory_resources(request.catalog_work.clone()),
         }));
     }
+}
+
+#[test]
+fn folder_grid_search_thumbnail_owner_rejects_layout_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = crate::catalog::CatalogWork::capture(temp.path());
+    let request = SearchThumbnailInitRequest {
+        catalog_work: work.clone(),
+        sort: Default::default(),
+        depth: 3,
+        layout: crate::settings::FolderThumbLayout::Single,
+    };
+    let prepared = SearchThumbnailOwner::Prepare {
+        request: request.clone(),
+        replaced: None,
+    };
+    let mut changed = request;
+    changed.layout = crate::settings::FolderThumbLayout::Grid4;
+    assert!(!prepared.is_current(&SearchThumbnailOwner::Prepare {
+        request: changed,
+        replaced: None
+    }));
+
+    let identity = Arc::new(AtomicBool::new(false));
+    let resources = memory_resources(work);
+    let current = SearchThumbnailOwner::Current {
+        identity: Arc::clone(&identity),
+        resources: resources.clone(),
+    };
+    assert!(current.is_current(&current.clone()));
+    let mut changed = resources;
+    changed.layout = crate::settings::FolderThumbLayout::Grid4;
+    assert!(!current.is_current(&SearchThumbnailOwner::Current {
+        identity,
+        resources: changed
+    }));
 }
 
 #[test]
@@ -369,6 +407,7 @@ fn section1741_prepare_loads_search_catalog_instead_of_origin_catalog() {
         catalog_work: crate::catalog::CatalogWork::capture(temp.path()),
         sort: Default::default(),
         depth: 3,
+        layout: Default::default(),
     };
     let search = request
         .catalog_work
@@ -425,6 +464,7 @@ fn section1741_prepare_catalog_failure_notifies_once_and_keeps_memory_owner() {
         catalog_work: crate::catalog::CatalogWork::capture(&cache_dir),
         sort: Default::default(),
         depth: 3,
+        layout: Default::default(),
     };
     let access = request.catalog_work.access();
     assert!(access.take_cache_notice().is_none());
@@ -469,6 +509,7 @@ fn section1741_prepare_catalog_open_failure_preserves_video_pin_seed_in_memory()
             catalog_work: work,
             sort: Default::default(),
             depth: 3,
+            layout: Default::default(),
         },
         replaced: None,
     };

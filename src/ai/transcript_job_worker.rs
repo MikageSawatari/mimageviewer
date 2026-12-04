@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::asr_worker::{self, AsrEvent, AsrInput, AsrOutput, AsrWorkerClient, KillHandle};
+use super::job_item_timing::JobItemTiming;
 use super::{transcript_audio, transcript_postprocess};
 use crate::transcript_db::{
     FileSignature, SaveOutcome, SaveRequest, TranscriptDb, TranscriptResult, TranscriptRow,
@@ -212,6 +213,7 @@ fn run(
     events: &Sender<TranscriptWorkerEvent>,
     repaint: &egui::Context,
 ) -> Result<(), String> {
+    let mut timing = JobItemTiming::new("transcript", "transcript_job", Instant::now());
     if control.cancel.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -255,6 +257,7 @@ fn run(
         match command {
             TranscriptWorkerCommand::Finish => break,
             TranscriptWorkerCommand::Item(target) => {
+                let received_at = timing.received(Instant::now());
                 request_id += 1;
                 let outcome = if control.cancel.load(Ordering::Acquire) {
                     TranscriptItemOutcome::Cancelled
@@ -272,13 +275,17 @@ fn run(
                     )?
                 };
                 // commit後の取消を見てこの通知を捨ててはいけない。
-                if !send(events, repaint, TranscriptWorkerEvent::ItemDone(outcome)) {
+                let sent = send(events, repaint, TranscriptWorkerEvent::ItemDone(outcome));
+                let done_at = Instant::now();
+                timing.done(&format!("{outcome:?}"), received_at, done_at);
+                if !sent {
                     break;
                 }
             }
         }
     }
     // 両pipe endpointのDropがJob Objectを終える。UI threadへjoinは持ち込まない。
+    timing.finish();
     Ok(())
 }
 

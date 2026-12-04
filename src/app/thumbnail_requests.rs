@@ -745,6 +745,7 @@ mod diagnostic_projection_tests {
             items_gen,
             input_seq: 0,
             payload: ThumbMsgPayload::SourcePixels(ThumbPixels {
+                composite_rotation: None,
                 auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 cover: crate::cover_identity::CoverIdentity::Legacy,
                 converted_source_binding: None,

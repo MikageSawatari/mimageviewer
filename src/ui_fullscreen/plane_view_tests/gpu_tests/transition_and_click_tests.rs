@@ -34,7 +34,10 @@ fn plane_key_noop_and_rejection_preserve_pending_initial_placement_and_pan() {
             |app, ctx| {
                 let old_pose = stale.then(|| PlaneViewPose {
                     anchor: PlaneViewAnchor {
-                        slice: crate::page_split::PageSlice::Left,
+                        unit: PlaneUnitIdentity::Single {
+                            item: app.item_id(0),
+                            slice: crate::page_split::PageSlice::Left,
+                        },
                         ..app.plane_view_anchor(0)
                     },
                     strength: 0.25,

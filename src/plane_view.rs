@@ -3,6 +3,11 @@ use std::sync::Arc;
 
 use egui::{Pos2, Rect, Vec2};
 
+pub(crate) mod spread;
+pub(crate) use spread::{PlaneSpreadCoverInput, PlaneSpreadQComposition};
+#[cfg(test)]
+pub(crate) mod spread_reference;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlaneLensKind {
     #[default]
@@ -83,6 +88,14 @@ pub(crate) fn plane_effective_quad(
 }
 
 pub(crate) const PLANE_COVER_MARGIN_PHYSICAL: f32 = 4.;
+/// Before joint alignment each page edge has at most 3.51 physical pixels of geometric error:
+/// layout origin .5 + sampler origin .51 (tie bias) + extent 1 + trim/collapsed-band 1.5. An outer edge
+/// after alignment is a linear combination of three such edges with absolute weights summing
+/// to two; the final spine round adds .5. Thus geometry consumes at most 7.52. The remaining
+/// .48 is the candidate f32 budget; boundary regression covers display aspect <=32 and all
+/// continuous paint/support coordinates <=2^14 physical pixels. Outside that range k_fill
+/// still uses actual drawn Q. Execution/acceptance of that candidate is recorded in the plan.
+pub(crate) const PLANE_SPREAD_COVER_MARGIN_PHYSICAL: f32 = 8.;
 const PLANE_THETA_CAP: f64 = 80. * std::f64::consts::PI / 180.;
 
 fn lens_g(lens: PlaneLensKind, theta: f64) -> f64 {
@@ -228,13 +241,13 @@ pub(crate) fn plane_fill_coefficient(
 /// Frozen material plus this pass's canonical single-page geometry. Prediction and application
 /// carry this value together; neither consults a subsequently rebuilt page layout.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PlaneCoverInput {
+pub(crate) struct PlaneSingleCoverInput {
     pub transform: crate::displayed_image_transform::DisplayedImageTransformInput,
     pub layout_source_size: Option<Vec2>,
     pub material: crate::plane_view_wgpu::PlaneMaterialDescription,
 }
 
-impl PlaneCoverInput {
+impl PlaneSingleCoverInput {
     pub(crate) fn resolve(
         self,
         zoom: f32,
@@ -276,7 +289,62 @@ impl PlaneCoverInput {
             self.layout_source_size,
         )
     }
+}
 
+/// One frozen geometric owner for either display unit. Prediction and deferred application
+/// use this exact value; neither reads a subsequently published layout.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PlaneCoverInput {
+    Single(PlaneSingleCoverInput),
+    Spread(PlaneSpreadCoverInput),
+}
+
+// Existing single-page regression fixtures deliberately manipulate their geometry fields.
+// Keep their assertions unchanged while the production interface remains explicitly typed.
+#[cfg(test)]
+impl std::ops::Deref for PlaneCoverInput {
+    type Target = PlaneSingleCoverInput;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Single(input) => input,
+            Self::Spread(_) => panic!("single-page fixture required"),
+        }
+    }
+}
+#[cfg(test)]
+impl std::ops::DerefMut for PlaneCoverInput {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Single(input) => input,
+            Self::Spread(_) => panic!("single-page fixture required"),
+        }
+    }
+}
+
+impl PlaneCoverInput {
+    pub(crate) fn viewport(self) -> Rect {
+        match self {
+            Self::Single(input) => input.transform.viewport_rect,
+            Self::Spread(input) => input.geometry.viewport,
+        }
+    }
+    pub(crate) fn pixels_per_point(self) -> f32 {
+        match self {
+            Self::Single(input) => input.transform.pixels_per_point,
+            Self::Spread(input) => input.geometry.pixels_per_point,
+        }
+    }
+    pub(crate) fn resolve(
+        self,
+        zoom: f32,
+        pan: Vec2,
+        pixel_fit: crate::displayed_image_transform::RectPixelFit,
+    ) -> Option<crate::displayed_image_transform::DisplayedImageTransform> {
+        match self {
+            Self::Single(input) => input.resolve(zoom, pan, pixel_fit),
+            Self::Spread(_) => None,
+        }
+    }
     fn continuous(
         self,
         zoom: f32,
@@ -288,22 +356,81 @@ impl PlaneCoverInput {
             crate::displayed_image_transform::RectPixelFit::Proportional,
         )
     }
-
-    fn zoom_about_source(self, zoom: f32, pan: Vec2, next_zoom: f32, center: Pos2) -> Option<Vec2> {
-        let source = self
-            .continuous(zoom, pan)?
-            .screen_to_source_normalized(center);
-        let next = self.continuous(next_zoom, pan)?;
-        Some(pan + (center - next.source_normalized_to_screen(source)))
+    pub(crate) fn quad(
+        self,
+        zoom: f32,
+        pan: Vec2,
+        pixel_fit: crate::displayed_image_transform::RectPixelFit,
+    ) -> Option<[Pos2; 4]> {
+        match self {
+            Self::Single(input) => {
+                plane_effective_quad(&input.resolve(zoom, pan, pixel_fit)?, input.material)
+            }
+            Self::Spread(input) => input.quad(zoom, pan, pixel_fit),
+        }
     }
-
+    fn zoom_about_source(self, zoom: f32, pan: Vec2, next_zoom: f32, center: Pos2) -> Option<Vec2> {
+        match self {
+            Self::Single(_) => {
+                let source = self
+                    .continuous(zoom, pan)?
+                    .screen_to_source_normalized(center);
+                let next = self.continuous(next_zoom, pan)?;
+                Some(pan + (center - next.source_normalized_to_screen(source)))
+            }
+            Self::Spread(input) => input.zoom_about(zoom, pan, next_zoom, center),
+        }
+    }
+    fn minimum_overlap_correction(self, zoom: f32, pan: Vec2) -> Option<Vec2> {
+        use crate::displayed_image_transform::RectPixelFit;
+        let correction = |page: crate::displayed_image_transform::DisplayedImageTransform| {
+            crate::ui_fullscreen::pan_correction_for_minimum_overlap(
+                Rect::from_points(&page.paint_quad().positions),
+                self.viewport(),
+            )
+        };
+        match self {
+            Self::Single(_) => Some(correction(self.continuous(zoom, pan)?)),
+            Self::Spread(input) => {
+                let pages = input.resolve(zoom, pan, RectPixelFit::Proportional)?.pages;
+                // Same source-UV AABB as clamp_fullscreen_pan_from_layout. These are already
+                // resolved at the proposed zoom, so its projection ratio is one and its fixed
+                // gap correction is zero. Re-projecting an older snapped layout is unnecessary.
+                let correction =
+                    |page: crate::displayed_image_transform::DisplayedImageTransform| {
+                        let uv = page.uv_rect;
+                        let bounds = Rect::from_points(
+                            &[
+                                uv.left_top(),
+                                uv.right_top(),
+                                uv.right_bottom(),
+                                uv.left_bottom(),
+                            ]
+                            .map(|p| page.source_normalized_to_screen(p)),
+                        );
+                        crate::ui_fullscreen::pan_correction_for_minimum_overlap(
+                            bounds,
+                            self.viewport(),
+                        )
+                    };
+                let left = correction(pages[0]?);
+                let right = correction(pages[1]?);
+                Some(if right.length_sq() < left.length_sq() {
+                    right
+                } else {
+                    left
+                })
+            }
+        }
+    }
     fn cover(self, zoom: f32, pan: Vec2, center: Pos2) -> Option<(f32, Vec2)> {
-        let current = self.continuous(zoom, pan)?;
-        let quad = plane_effective_quad(&current, self.material)?;
-        let target = self
-            .transform
-            .viewport_rect
-            .expand(PLANE_COVER_MARGIN_PHYSICAL / self.transform.pixels_per_point);
+        use crate::displayed_image_transform::RectPixelFit;
+        let quad = self.quad(zoom, pan, RectPixelFit::Proportional)?;
+        let margin = match self {
+            Self::Single(_) => PLANE_COVER_MARGIN_PHYSICAL,
+            Self::Spread(_) => PLANE_SPREAD_COVER_MARGIN_PHYSICAL,
+        };
+        let target = self.viewport().expand(margin / self.pixels_per_point());
         let corners = [
             target.left_top(),
             target.right_top(),
@@ -327,14 +454,23 @@ impl PlaneCoverInput {
         if left >= 0. && top >= 0. && right <= width && bottom <= height {
             return Some((zoom, pan));
         }
-        let cover_zoom = zoom * ((right - left) / width).max((bottom - top) / height);
+        // Q(z) = a*z + b. Only Joined spreads have a constant horizontal term: the
+        // actual fixed-width gap. Single and Only are the b=0 case of the same solve.
+        let fixed_width = match self {
+            Self::Spread(input) if input.composition == PlaneSpreadQComposition::Joined => {
+                let placement = input.resolve(zoom, pan, RectPixelFit::Proportional)?;
+                placement.spine.1 - placement.spine.0
+            }
+            _ => 0.,
+        };
+        let cover_zoom = zoom
+            * (((right - left - fixed_width) / (width - fixed_width)).max((bottom - top) / height));
         let next_zoom = zoom.max(cover_zoom).min(crate::ui_fullscreen::ZOOM_MAX);
         let mut next_pan = self.zoom_about_source(zoom, pan, next_zoom, center)?;
         if cover_zoom > crate::ui_fullscreen::ZOOM_MAX {
             return Some((next_zoom, next_pan));
         }
-        let next_quad =
-            plane_effective_quad(&self.continuous(next_zoom, next_pan)?, self.material)?;
+        let next_quad = self.quad(next_zoom, next_pan, RectPixelFit::Proportional)?;
         let correction = |axis: Vec2, extent: f32| {
             let (lo, hi) = corners
                 .iter()
@@ -342,7 +478,6 @@ impl PlaneCoverInput {
                 .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
                     (lo.min(x), hi.max(x))
                 });
-            // Roundoff at the exact cover scale can invert the otherwise nonempty interval.
             0_f32.max(hi - extent).min(lo.max(hi - extent))
         };
         next_pan += u * correction(u, (next_quad[1] - next_quad[0]).length())
@@ -365,7 +500,7 @@ impl PlaneCoverInput {
         let x = sigma.ln();
         let dx = f64::from(cover_pan.x) - f64::from(pan.x);
         let dy = f64::from(cover_pan.y) - f64::from(pan.y);
-        let size = self.transform.viewport_rect.size();
+        let size = self.viewport().size();
         let max_pan = 0.25 * f64::from(size.x).hypot(f64::from(size.y));
         let pan_cost = dx.hypot(dy) / max_pan * if x == 0. { 1. } else { sigma * x / x.exp_m1() };
         let cost = (x / 1.5_f64.ln()).max(pan_cost);
@@ -590,9 +725,25 @@ impl FsCanvasDrag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlaneViewAnchor {
     pub fs_idx: usize,
-    pub item: crate::item_identity::ItemId,
     pub items_generation: u64,
-    pub slice: crate::page_split::PageSlice,
+    pub unit: PlaneUnitIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaneUnitIdentity {
+    /// Permission is pending/hidden, or its projection has no navigation page to draw.
+    Unavailable,
+    Single {
+        item: crate::item_identity::ItemId,
+        slice: crate::page_split::PageSlice,
+    },
+    Spread([PlaneSpreadSlotIdentity; 2]),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlaneSpreadSlotIdentity {
+    pub idx: usize,
+    pub item: crate::item_identity::ItemId,
+    pub role: crate::ui_fullscreen::SpreadPageRole,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -610,29 +761,42 @@ pub(crate) struct PlaneViewState {
     pub last_drawn: Option<Arc<crate::plane_view_wgpu::PlaneFrameSnapshot>>,
 }
 impl PlaneViewState {
-    pub(crate) fn new(pose: PlaneViewPose) -> Self {
-        Self {
+    /// The two-page identity must not enlarge every inactive App or viewer context.
+    pub(crate) fn new(pose: PlaneViewPose) -> Box<Self> {
+        Box::new(Self {
             pose,
             tilt: PlaneTilt::default(),
             fill_mode: PlaneFillMode::Auto,
             color: PlaneColorPhase::Empty,
             last_drawn: None,
+        })
+    }
+}
+#[derive(Clone)]
+pub(crate) enum PlaneMaterials {
+    Single(Arc<crate::plane_view_wgpu::PlaneMaterial>),
+    Spread([Arc<crate::plane_view_wgpu::PlaneMaterial>; 2]),
+}
+impl PlaneMaterials {
+    pub(crate) fn pages(&self) -> &[Arc<crate::plane_view_wgpu::PlaneMaterial>] {
+        match self {
+            Self::Single(page) => std::slice::from_ref(page),
+            Self::Spread(pages) => pages,
         }
     }
 }
 pub(crate) enum PlaneColorPhase {
     Empty,
-    Pending {
-        previous: Option<Arc<crate::plane_view_wgpu::PlaneMaterial>>,
-    },
-    Ready(Arc<crate::plane_view_wgpu::PlaneMaterial>),
+    Pending { previous: Option<PlaneMaterials> },
+    Ready(PlaneMaterials),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaneViewEntryBlock {
     NotImage,
     Animation,
-    Spread,
+    SpreadNotImage,
+    SpreadAnimation,
     Continuous,
     NoGpu,
     Editing,
@@ -649,7 +813,8 @@ impl PlaneViewEntryBlock {
         match self {
             Self::NotImage => "魚眼は静止画の閲覧中に使えます",
             Self::Animation => "アニメーション画像では魚眼を使えません",
-            Self::Spread => "魚眼は1ページ表示で使えます",
+            Self::SpreadNotImage => "見開きの片側が静止画ではないため魚眼を使えません",
+            Self::SpreadAnimation => "見開きの片側がアニメーション画像のため魚眼を使えません",
             Self::Continuous => "連結読みでは魚眼を使えません",
             Self::NoGpu => "魚眼にはGPU描画が必要です",
             Self::Editing => "編集モードを閉じてから魚眼を使ってください",
@@ -761,16 +926,10 @@ pub(crate) fn plane_view_wheel_transition(input: PlaneViewWheelInput) -> PlaneVi
         };
         pan
     };
-    let Some(final_transform) = cover.continuous(next_zoom, next_pan) else {
+    let Some(correction) = cover.minimum_overlap_correction(next_zoom, next_pan) else {
         return out;
     };
-    // hit_rect is already clipped to the viewport. The minimum-overlap rule needs the
-    // whole painted page, including when it is completely outside that viewport.
-    let painted_bounds = Rect::from_points(&final_transform.paint_quad().positions);
-    next_pan += crate::ui_fullscreen::pan_correction_for_minimum_overlap(
-        painted_bounds,
-        cover.transform.viewport_rect,
-    );
+    next_pan += correction;
     out.zoom = next_zoom;
     out.pan = next_pan;
     out.pose =
@@ -805,6 +964,21 @@ pub(crate) fn camera_point(
     valid.then_some(point)
 }
 
+/// Spread camera uses the same stable equisolid evaluation as its shader slots.
+/// Existing single-page fixtures retain their revision-1/2 exact-identity path.
+#[cfg(test)]
+pub(crate) fn camera_point_for_spread(
+    p: Pos2,
+    canvas: Rect,
+    center: Vec2,
+    k: f32,
+    lens: PlaneLensKind,
+    tilt: PlaneTilt,
+) -> Option<Pos2> {
+    let (point, valid) = camera_sample_with_projection(p, canvas, center, k, lens, tilt, true);
+    valid.then_some(point)
+}
+
 /// Finite shader-like coordinates are retained even when the sample is masked out.
 #[cfg(test)]
 pub(crate) fn camera_sample(
@@ -815,6 +989,21 @@ pub(crate) fn camera_sample(
     lens: PlaneLensKind,
     tilt: PlaneTilt,
 ) -> (Pos2, bool) {
+    camera_sample_with_projection(p, canvas, center, k, lens, tilt, false)
+}
+
+#[cfg(test)]
+fn camera_sample_with_projection(
+    p: Pos2,
+    canvas: Rect,
+    center: Vec2,
+    k: f32,
+    lens: PlaneLensKind,
+    tilt: PlaneTilt,
+    spread: bool,
+) -> (Pos2, bool) {
+    let stable_equisolid =
+        lens == PlaneLensKind::EquisolidAngle && (spread || !tilt.is_exact_identity());
     let r_scale = 0.5 * canvas.size().min_elem();
     if r_scale <= 0. {
         return (p, false);
@@ -826,8 +1015,7 @@ pub(crate) fn camera_sample(
     let mut offset = p - c;
     let mut fish_point = p;
     if k > 1.0e-7 {
-        let (sigma, cosine) = if !tilt.is_exact_identity() && lens == PlaneLensKind::EquisolidAngle
-        {
+        let (sigma, cosine) = if stable_equisolid {
             // g(theta)=2*sin(theta/2): avoid asin followed by sin/cos before a
             // projective division can magnify their independent approximation errors.
             let kr = k * r;
@@ -902,9 +1090,11 @@ mod tests {
     fn anchor() -> PlaneViewAnchor {
         PlaneViewAnchor {
             fs_idx: 0,
-            item: crate::item_identity::ItemId::NONE,
+            unit: PlaneUnitIdentity::Single {
+                item: crate::item_identity::ItemId::NONE,
+                slice: crate::page_split::PageSlice::Full,
+            },
             items_generation: 1,
-            slice: crate::page_split::PageSlice::Full,
         }
     }
     fn canvas() -> Rect {
@@ -974,7 +1164,8 @@ mod tests {
         for block in [
             PlaneViewEntryBlock::NotImage,
             PlaneViewEntryBlock::Animation,
-            PlaneViewEntryBlock::Spread,
+            PlaneViewEntryBlock::SpreadNotImage,
+            PlaneViewEntryBlock::SpreadAnimation,
             PlaneViewEntryBlock::Continuous,
             PlaneViewEntryBlock::NoGpu,
             PlaneViewEntryBlock::Editing,
@@ -1134,3 +1325,6 @@ mod revision3_tests;
 mod revision_tests;
 #[cfg(test)]
 mod tilt_tests;
+
+#[cfg(test)]
+mod spread_tests;

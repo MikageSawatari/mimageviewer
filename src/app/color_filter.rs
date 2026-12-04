@@ -689,6 +689,7 @@ impl App {
             && !self.items_are_reading_history_view
             && !rating_filter.iter().all(|&b| b);
         let mut out = Vec::new();
+        let content_category_books_root = std::cell::OnceCell::new();
         for i in 0..self.items.len() {
             if !self.smart_folder_rule_qualifies_index(i) {
                 continue;
@@ -709,7 +710,7 @@ impl App {
                     continue;
                 }
             }
-            if !self.passes_content_category_filter(i) {
+            if !self.passes_content_category_filter_with(i, &content_category_books_root) {
                 continue;
             }
             if !self.items_are_reading_history_view && !self.passes_facet_filter(i, None) {
@@ -859,7 +860,7 @@ impl App {
         }
         let (mtime, file_size) = self.image_metas.get(idx).copied().flatten()?;
         let empty_pins = std::collections::HashMap::new();
-        let mut req = make_load_request_with_crop_scope(
+        let mut req = make_load_request_with_layout(
             item,
             idx,
             mtime,
@@ -881,6 +882,8 @@ impl App {
             self.use_full_path_cache_keys(),
             self.listing_file_type_visibility(),
             crop_scope,
+            self.settings.folder_thumb_layout,
+            self.items_are_drive_list,
         )?;
         req.relative_page_provenance = self.relative_page_provenance_for_idx(idx);
         self.attach_viewer_thumbnail_context(&mut req);

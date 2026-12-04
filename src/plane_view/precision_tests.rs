@@ -17,7 +17,7 @@ const CANDIDATE_COORDINATE_LIMIT: f32 = 2_097_152.;
 fn cover_input(texture: Vec2, canvas: Vec2, ppp: f32) -> PlaneCoverInput {
     let source_size = [texture.x as usize, texture.y as usize];
     let unit = Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.));
-    PlaneCoverInput {
+    PlaneCoverInput::Single(PlaneSingleCoverInput {
         transform: DisplayedImageTransformInput {
             page_idx: 0,
             viewport_rect: Rect::from_min_size(Pos2::ZERO, canvas),
@@ -47,7 +47,7 @@ fn cover_input(texture: Vec2, canvas: Vec2, ppp: f32) -> PlaneCoverInput {
             ),
             material_kind: crate::gpu_lanczos::FullscreenPageMaterialKind::Complete,
         },
-    }
+    })
 }
 
 fn quad(transform: &DisplayedImageTransform, input: PlaneCoverInput) -> [Pos2; 4] {

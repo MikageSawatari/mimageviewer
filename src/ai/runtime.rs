@@ -8,6 +8,7 @@
 //! セッションは ModelKind ごとに遅延作成・キャッシュする。
 //! バックエンドはプロセス内で 1 つに固定されるため、
 //! セッションキャッシュは ModelKind 単位 (EP 単位ではない) で持つ。
+//! SubjectMatte だけは共有キャッシュを使わず、専用ロックで一回分の作成・推論・破棄を囲む。
 //!
 //! `onnxruntime.dll` と `onnxruntime_providers_shared.dll` は exe に
 //! `include_bytes!` で埋め込まれており、共通 runtime owner の worker が
@@ -22,20 +23,38 @@ use std::collections::{HashMap, VecDeque};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Instant, SystemTime};
 
 use ort::session::Session;
 
 use super::{AiBackend, AiError, ModelKind};
+
+#[cfg(all(test, windows))]
+#[path = "auto_tag_session_tests.rs"]
+mod auto_tag_session_tests;
 use crate::previous_run_diagnostics::checkpoint::{ActivityLease, CheckpointPublisher};
 
 #[path = "directml.rs"]
-mod directml;
+pub mod directml;
+
+/// Developer-only measurement seams; absent from distribution builds.
+#[cfg(feature = "dev-tools")]
+#[path = "footprint_bench.rs"]
+pub mod footprint_bench;
+
+#[cfg(test)]
+#[path = "transient_session_tests.rs"]
+mod transient_session_tests;
 
 #[path = "model_sessions.rs"]
 mod model_sessions;
 use model_sessions::ModelSessions;
+
+pub(super) fn model_requires_lease(kind: ModelKind) -> bool {
+    model_sessions::session_group(kind).is_some()
+}
 
 #[path = "ort_logging.rs"]
 pub(crate) mod ort_logging;
@@ -73,6 +92,11 @@ pub enum AiRuntimeInitWait {
 }
 
 impl AiRuntimeInitOwner {
+    /// Lock-free publication, including before/during runtime initialization.
+    pub(crate) fn set_upscale_resident_limit(&self, limit: u32) {
+        self.trt_worker_lifecycle.set_upscale_resident_limit(limit);
+    }
+
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(AiRuntimeInitState::Dormant),
@@ -288,7 +312,12 @@ impl AiRuntimeInitOwner {
 
     #[cfg(test)]
     pub(crate) fn ready_for_test(runtime: Arc<AiRuntime>) -> Arc<Self> {
-        let owner = Self::new();
+        let owner = Arc::new(Self {
+            state: Mutex::new(AiRuntimeInitState::Dormant),
+            changed: Condvar::new(),
+            trt_worker_lifecycle: runtime.trt_worker_lifecycle.clone(),
+            diagnostic_checkpoint: OnceLock::new(),
+        });
         *owner.state.lock().unwrap() = AiRuntimeInitState::Ready(runtime);
         owner
     }
@@ -622,6 +651,17 @@ impl<T> ExternalModelCache<T> {
         }
     }
 
+    #[cfg(any(test, feature = "dev-tools"))]
+    fn remove_path_for_bench(&mut self, canonical_path: &Path) {
+        self.remove_path(canonical_path);
+    }
+
+    fn remove_path(&mut self, path: &Path) {
+        // Identity changes can leave multiple versions of this path in FIFO.
+        // Keep every other model, including its original load order.
+        self.entries.retain(|(key, _)| key.path != path);
+    }
+
     fn get_or_load<E>(
         &mut self,
         key: ExternalModelKey,
@@ -730,6 +770,8 @@ pub struct AiRuntime {
     /// Session::run() は &mut self なので Mutex が必要。
     sessions: Arc<Mutex<ModelSessions<ModelSession>>>,
     external_sessions: Mutex<ExternalModelCache<Session>>,
+    /// Covers one matte session creation, inference and destruction. Never used by the UI.
+    subject_matte_lock: Mutex<()>,
     /// 現プロセスで実際にロードされたバックエンド情報。
     backend: ActiveBackend,
     /// GUI process で共有する TensorRT child-process lifecycle。pool、retry、notice、
@@ -738,30 +780,105 @@ pub struct AiRuntime {
 }
 
 impl AiRuntime {
+    /// SubjectMatte never enters the shared cache. Worker-only: the private
+    /// matte lock covers creation, inference and destruction, independently of
+    /// ordinary sessions. The callback must return owned data, not session borrows.
+    pub fn run_transient_session<R>(
+        &self,
+        kind: ModelKind,
+        model_path: &Path,
+        cancel: &AtomicBool,
+        infer: impl FnOnce(&mut Session) -> Result<R, AiError>,
+    ) -> Result<R, AiError> {
+        self.run_transient_session_with(
+            kind,
+            cancel,
+            || self.create_model_session(kind, model_path, false),
+            |model| infer(&mut model.session),
+        )
+    }
+
+    fn run_transient_session_with<S, R>(
+        &self,
+        kind: ModelKind,
+        cancel: &AtomicBool,
+        create: impl FnOnce() -> Result<S, AiError>,
+        infer: impl FnOnce(&mut S) -> Result<R, AiError>,
+    ) -> Result<R, AiError> {
+        if kind != ModelKind::SubjectMatte {
+            return Err(AiError::ImageProcessing(
+                "Only SubjectMatte supports transient sessions".into(),
+            ));
+        }
+        let _guard = self
+            .subject_matte_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Cancellation may have arrived while waiting behind another context.
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        let mut session = create()?;
+        let result = infer(&mut session);
+        drop(session); // Must finish destruction before releasing the matte lock.
+        result
+    }
+
+    fn require_shared_model(kind: ModelKind) -> Result<(), AiError> {
+        if kind == ModelKind::SubjectMatte {
+            Err(AiError::ImageProcessing(
+                "SubjectMatte requires run_transient_session".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Changes policy only. Destruction remains on acquire/release worker paths.
+    pub fn set_upscale_resident_limit(&self, limit: u32) {
+        self.trt_worker_lifecycle.set_upscale_resident_limit(limit);
+    }
+
+    pub fn upscale_resident_limit(&self) -> u32 {
+        self.trt_worker_lifecycle.upscale_resident_limit()
+    }
+
     /// Empty test fixture: no ORT environment, DLL, device, or model is loaded.
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
+        Self::empty_with_lifecycle_for_test(
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn empty_with_lifecycle_for_test(
+        trt_worker_lifecycle: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
+    ) -> Self {
         Self {
-            sessions: Arc::new(Mutex::new(ModelSessions::new())),
+            sessions: Arc::new(Mutex::new(ModelSessions::with_upscale_resident_limit(
+                trt_worker_lifecycle.upscale_resident_limit_source(),
+            ))),
             external_sessions: Mutex::new(ExternalModelCache::new()),
+            subject_matte_lock: Mutex::new(()),
             backend: ActiveBackend {
                 requested: AiBackend::DirectMl,
                 effective: AiBackend::DirectMl,
                 dll_path: PathBuf::from("fake-onnxruntime.dll"),
                 fallback_reason: None,
             },
-            trt_worker_lifecycle: super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new(),
+            trt_worker_lifecycle,
         }
     }
 
     /// Attached lifecycle fixture with no ORT environment, GPU, worker process, or model.
     #[cfg(test)]
     pub(crate) fn attached_trt_for_test() -> Self {
-        let mut runtime = Self::empty_for_test();
+        let mut runtime = Self::empty_with_lifecycle_for_test(
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::attached_for_route_test(),
+        );
         runtime.backend.requested = AiBackend::TensorRt;
         runtime.backend.effective = AiBackend::TensorRt;
-        runtime.trt_worker_lifecycle =
-            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::attached_for_route_test();
         runtime
     }
 
@@ -773,24 +890,15 @@ impl AiRuntime {
     ) {
         let (owner, sources) =
             super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::observed_upscale_for_test();
-        let mut runtime = Self::empty_for_test();
+        let mut runtime = Self::empty_with_lifecycle_for_test(owner);
         runtime.backend.requested = AiBackend::TensorRt;
         runtime.backend.effective = AiBackend::TensorRt;
-        runtime.trt_worker_lifecycle = owner;
         (runtime, sources)
     }
 
     #[cfg(test)]
-    pub(crate) fn empty_with_lifecycle_for_test(
-        owner: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
-    ) -> Self {
-        let mut runtime = Self::empty_for_test();
-        runtime.trt_worker_lifecycle = owner;
-        runtime
-    }
-
-    #[cfg(test)]
     pub(crate) fn insert_cpu_session_for_test(&self, kind: ModelKind, session: Session) {
+        Self::require_shared_model(kind).expect("test fixtures must use the correct session owner");
         let mut sessions = self.sessions.lock().unwrap();
         sessions
             .acquire_with(kind, || Ok::<_, AiError>(ModelSession::new(session)))
@@ -853,8 +961,11 @@ impl AiRuntime {
     ) -> Result<Self, AiError> {
         let active = ensure_ort_initialized(backend)?;
         Ok(AiRuntime {
-            sessions: Arc::new(Mutex::new(ModelSessions::new())),
+            sessions: Arc::new(Mutex::new(ModelSessions::with_upscale_resident_limit(
+                trt_worker_lifecycle.upscale_resident_limit_source(),
+            ))),
             external_sessions: Mutex::new(ExternalModelCache::new()),
+            subject_matte_lock: Mutex::new(()),
             backend: active.backend.clone(),
             trt_worker_lifecycle,
         })
@@ -907,7 +1018,7 @@ impl AiRuntime {
     }
 
     /// モデルファイルからセッションをロードしてキャッシュする。
-    /// すでにロード済みの場合は何もしない。白黒漫画モデルは acquire_model を使う。
+    /// すでにロード済みの場合は何もしない。組に属するモデルは acquire_model を使う。
     pub fn load_model(&self, kind: ModelKind, model_path: &Path) -> Result<(), AiError> {
         self.load_model_inner(kind, model_path, false)
     }
@@ -921,6 +1032,7 @@ impl AiRuntime {
         model_path: &Path,
         engine_dir: &Path,
     ) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         if self.backend.effective != AiBackend::TensorRt {
             return Err(AiError::Ort(
                 "Explicit TRT engine directory requires an effective TensorRT backend".into(),
@@ -952,9 +1064,10 @@ impl AiRuntime {
         model_path: &Path,
         force_cpu: bool,
     ) -> Result<(), AiError> {
-        if kind.is_mangajanai() {
+        Self::require_shared_model(kind)?;
+        if model_requires_lease(kind) {
             return Err(AiError::ImageProcessing(
-                "MangaJaNai requires acquire_model and a request-owned lease".into(),
+                "Grouped models require acquire_model and a request-owned lease".into(),
             ));
         }
         let wait = crate::perf::close_nav::Wait::new(
@@ -979,6 +1092,7 @@ impl AiRuntime {
         kind: ModelKind,
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "acquire_model",
@@ -994,9 +1108,10 @@ impl AiRuntime {
         kind: ModelKind,
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         sessions.acquire_with(kind, create)?;
         Ok(ModelLease {
-            sessions: if kind.is_mangajanai() {
+            sessions: if model_requires_lease(kind) {
                 Arc::downgrade(&self.sessions)
             } else {
                 Weak::new()
@@ -1007,6 +1122,7 @@ impl AiRuntime {
 
     /// Worker commands are serialized; pin the loaded session for one infer command.
     pub(crate) fn acquire_loaded_model(&self, kind: ModelKind) -> Result<ModelLease, AiError> {
+        Self::require_shared_model(kind)?;
         let mut sessions = self.sessions.lock().unwrap();
         if !sessions.contains_key(&kind) {
             return Err(AiError::ModelNotFound(kind));
@@ -1106,6 +1222,18 @@ impl AiRuntime {
         F: FnOnce(&mut Session) -> Result<R, AiError>,
     {
         self.with_external_session_traced(path, "unspecified", f)
+    }
+
+    /// Release just this external model after a job has actually ended.
+    /// Worker-only: canonicalization and session destruction may block. The
+    /// independent cache mutex waits for any in-flight inference to return.
+    pub(crate) fn release_external_session(&self, path: &Path) -> Result<(), AiError> {
+        let path = std::fs::canonicalize(path)?;
+        self.external_sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove_path(&path);
+        Ok(())
     }
 
     /// Worker-only external session API with an opaque perf correlation label.
@@ -1226,6 +1354,10 @@ impl AiRuntime {
         let cuda = ort::ep::CUDA::default().build();
         #[cfg(test)]
         crate::test_gpu_group::assert_gpu_test_group();
+        #[cfg(feature = "dev-tools")]
+        if footprint_bench::is_observing() {
+            return footprint_bench::register_providers(builder, trt, cuda);
+        }
         match builder.with_execution_providers([trt, cuda]) {
             Ok(b) => b,
             Err(e) => {
@@ -1277,6 +1409,17 @@ impl AiRuntime {
         sessions.remove(&kind);
     }
 
+    /// Serialized benchmark only: drop this external session, preserving siblings.
+    #[cfg(feature = "dev-tools")]
+    pub fn release_external_session_for_bench(&self, path: &Path) -> Result<(), AiError> {
+        let canonical_path = std::fs::canonicalize(path).map_err(AiError::Io)?;
+        self.external_sessions
+            .lock()
+            .unwrap()
+            .remove_path_for_bench(&canonical_path);
+        Ok(())
+    }
+
     /// The real inference mutex, without constructing an ORT session/GPU device.
     #[cfg(test)]
     pub(crate) fn hold_sessions_for_test(&self, held: impl FnOnce()) {
@@ -1295,20 +1438,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mangajanai_unleased_load_is_rejected_before_session_creation() {
+    fn resident_limit_updates_before_and_during_runtime_initialization() {
+        let owner = AiRuntimeInitOwner::new();
+        owner.set_upscale_resident_limit(1);
+        let lifecycle = owner.trt_worker_lifecycle();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        assert!(owner.start_for_test(move || {
+            let runtime = AiRuntime::empty_with_lifecycle_for_test(lifecycle);
+            assert_eq!(runtime.upscale_resident_limit(), 1);
+            started_tx.send(()).unwrap();
+            resume_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            Ok(runtime)
+        }));
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        owner.set_upscale_resident_limit(5);
+        resume_tx.send(()).unwrap();
+        let AiRuntimeInitWait::Ready(runtime) = owner.wait_terminal_while(|| true) else {
+            panic!("expected ready");
+        };
+        assert_eq!(runtime.upscale_resident_limit(), 5);
+        runtime.hold_sessions_for_test(|| {
+            owner.set_upscale_resident_limit(0);
+            assert_eq!(runtime.upscale_resident_limit(), 1);
+            runtime.set_upscale_resident_limit(6);
+            assert_eq!(runtime.upscale_resident_limit(), 5);
+        });
+    }
+
+    #[test]
+    fn grouped_unleased_load_is_rejected_before_session_creation() {
         let runtime = AiRuntime::empty_for_test();
-        let kind = ModelKind::UpscaleMangaJaNai2x1200p;
         let path = Path::new("must-not-load-unleased.onnx");
-        assert!(matches!(
-            runtime.load_model(kind, path),
-            Err(AiError::ImageProcessing(_))
-        ));
-        assert!(matches!(
-            runtime.load_model_cpu(kind, path),
-            Err(AiError::ImageProcessing(_))
-        ));
-        assert!(!runtime.is_loaded(kind));
-        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        let kinds = [
+            ModelKind::UpscaleRealEsrganX4Plus,
+            ModelKind::UpscaleRealEsrganAnime6B,
+            ModelKind::UpscaleRealEsrGeneralV3,
+            ModelKind::UpscaleRealCugan4x,
+            ModelKind::UpscaleNmkdSiax4x,
+        ]
+        .into_iter()
+        .chain(
+            crate::mangajanai_addon::MODELS
+                .iter()
+                .map(|entry| entry.kind),
+        );
+        for kind in kinds {
+            assert!(matches!(
+                runtime.load_model(kind, path),
+                Err(AiError::ImageProcessing(_))
+            ));
+            assert!(matches!(
+                runtime.load_model_cpu(kind, path),
+                Err(AiError::ImageProcessing(_))
+            ));
+            assert!(!runtime.is_loaded(kind));
+            assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+        }
     }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1428,6 +1618,26 @@ mod tests {
         assert_eq!(cache.entries.len(), 2);
         drop(cache);
         assert_eq!(*dropped.lock().unwrap(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn external_model_bench_release_drops_only_the_requested_path() {
+        let tagger = external_model_key("tagger.onnx", 1, 1);
+        let detector = external_model_key("detector.onnx", 2, 2);
+        let tagger_alive = Arc::new(());
+        let detector_alive = Arc::new(());
+        let mut cache = ExternalModelCache::new();
+        cache
+            .get_or_load(tagger.clone(), || Ok::<_, ()>(tagger_alive.clone()))
+            .unwrap();
+        cache
+            .get_or_load(detector.clone(), || Ok::<_, ()>(detector_alive.clone()))
+            .unwrap();
+        cache.remove_path_for_bench(&tagger.path);
+        assert_eq!(Arc::strong_count(&tagger_alive), 1);
+        assert_eq!(Arc::strong_count(&detector_alive), 2);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.entries[0].0, detector);
     }
 
     #[test]

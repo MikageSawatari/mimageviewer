@@ -238,7 +238,7 @@ fn tool_descriptions_preserve_operation_conditions_without_initialization_instru
                 "present/none/failed/not_permitted",
                 "GPS/captions/transcript summaries require permission",
                 "stale compares source/saved rotation, null if unresolved",
-                "No raw metadata/workflow JSON/UserComment/external sidecars",
+                "No raw metadata/workflow JSON/UserComment",
             ],
         ),
         (
@@ -547,6 +547,7 @@ fn folder_filters_and_library_ceiling_forward_validate_and_default() {
     assert_eq!(
         command,
         Command::ListFolder {
+            media: false,
             recursive: false,
             max_depth: None,
             name_contains: None,
@@ -659,6 +660,7 @@ fn folder_rating_and_tags_output_schema_matches_rows_and_markers() {
         .find(|tool| tool["name"] == "list_folder")
         .unwrap();
     let mut physical = FolderItem {
+        media: None,
         path: "C:/photos/cat.png".into(),
         subresource: None,
         name: "cat.png".into(),
@@ -669,6 +671,7 @@ fn folder_rating_and_tags_output_schema_matches_rows_and_markers() {
         tags: Some(vec!["#cat".into()]),
     };
     let virtual_row = FolderItem {
+        media: None,
         path: "C:/book.zip".into(),
         subresource: Some("cat.png".into()),
         name: "cat.png".into(),
@@ -795,6 +798,7 @@ fn stage1b_argument_contracts_and_schema() {
     assert_eq!(
         folder,
         Command::ListFolder {
+            media: false,
             recursive: false,
             max_depth: None,
             name_contains: None,
@@ -901,6 +905,7 @@ fn stage1b_argument_contracts_and_schema() {
         Ok(Payload::Folder(FolderPage {
             items: vec![
                 FolderItem {
+                    media: None,
                     rating: Some(0),
                     tags: None,
                     path: "C:/book.zip".into(),
@@ -1134,6 +1139,7 @@ fn stage1b_all_protocols_transport_folder_pages_and_webp_blocks() {
                     search_scope_truncated: false,
                     app_version: "fixture".into(),
                     permission: PermissionSnapshot {
+                        sidecars: false,
                         auto_tags: false,
                         current_view: false,
                         settings: false,
@@ -1365,6 +1371,9 @@ impl Backend for Fixture {
 }
 fn fixture_info(item: ItemRef) -> ItemInfo {
     ItemInfo {
+        media: InfoField::NotApplicable,
+        post: PostField::NotApplicable,
+        sidecar: SidecarField::NotPermitted,
         auto_tags: AutoTagsField::None,
         item,
         name: "fixture".into(),
@@ -2400,7 +2409,7 @@ fn tools_list_discovery_budget_does_not_leak_to_other_response_kinds() {
 #[test]
 fn tools_list_discovery_budget_has_its_own_boundary_and_shared_frame_limit() {
     assert_eq!(MAX_MCP_RESPONSE_CHARS, 40_000);
-    assert_eq!(MAX_MCP_DISCOVERY_CHARS, 56_000);
+    assert_eq!(MAX_MCP_DISCOVERY_CHARS, 63_000);
     assert_eq!(MAX_PAGE_CHARS, 38_000);
     let mut response = Envelope::tools_list(json!(1), vec![json!({"description":""})], true);
     let padding = MAX_MCP_DISCOVERY_CHARS - response_non_image_chars(&response.value);
@@ -2461,6 +2470,7 @@ fn tools_list_all_protocols_send_full_discovery_through_the_writer() {
                 search_scope_truncated: false,
                 app_version: "fixture".into(),
                 permission: PermissionSnapshot {
+                    sidecars: false,
                     auto_tags: false,
                     current_view: false,
                     settings: false,
@@ -2505,6 +2515,17 @@ fn tools_list_all_protocols_send_full_discovery_through_the_writer() {
 fn stage2_complete_tool_discovery_fits_final_envelope_budget() {
     // All stage-1 tools are now registered; measure the real discovery envelope.
     assert_eq!(schema::tools().len(), 32);
+    let info = schema::tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "get_item_info")
+        .unwrap();
+    for field in ["media", "post", "sidecar"] {
+        assert!(
+            info["outputSchema"]
+                .to_string()
+                .contains(&format!("\"{field}\""))
+        );
+    }
     assert!(
         schema::tools()
             .iter()
@@ -2535,40 +2556,43 @@ fn stage2_complete_tool_discovery_fits_final_envelope_budget() {
     ] {
         for thumbnails in [false, true] {
             for gps in [false, true] {
-                for ai_captions in [false, true] {
-                    for transcripts in [false, true] {
-                        for version in VERSIONS {
-                            let modern = version == MODERN;
-                            let tools = schema::tools();
-                            for id in [
-                                json!(1),
-                                json!("01234567-89ab-cdef-0123-456789abcdef"),
-                                json!("x".repeat(64)),
-                                json!("\0".repeat(256)),
-                                json!(u64::MAX),
-                            ] {
-                                let response = Envelope::tools_list(id, tools.clone(), modern);
-                                let chars = response_non_image_chars(&response.value);
-                                if chars > largest.0 {
-                                    largest = (
-                                        chars,
-                                        format!(
-                                            "{level:?}/{thumbnails}/{gps}/{ai_captions}/{transcripts}/{version}"
-                                        ),
+                for sidecars in [false, true] {
+                    for ai_captions in [false, true] {
+                        for transcripts in [false, true] {
+                            for version in VERSIONS {
+                                let modern = version == MODERN;
+                                let tools = schema::tools();
+                                for id in [
+                                    json!(1),
+                                    json!("01234567-89ab-cdef-0123-456789abcdef"),
+                                    json!("x".repeat(64)),
+                                    json!("\0".repeat(256)),
+                                    json!(u64::MAX),
+                                ] {
+                                    let response = Envelope::tools_list(id, tools.clone(), modern);
+                                    let chars = response_non_image_chars(&response.value);
+                                    if chars > largest.0 {
+                                        largest = (
+                                            chars,
+                                            format!(
+                                                "{level:?}/{thumbnails}/{gps}/{sidecars}/{ai_captions}/{transcripts}/{version}"
+                                            ),
+                                        );
+                                    }
+                                    assert!(
+                                        chars + 512 <= MAX_MCP_DISCOVERY_CHARS,
+                                        "discovery {level:?}/{thumbnails}/{gps}/{sidecars}/{ai_captions}/{transcripts}/{version}: {chars} chars, needs 512 reserve"
                                     );
+                                    let serialized =
+                                        serialize_response(&response.value, response.kind);
+                                    assert!(
+                                        serde_json::from_str::<Value>(&serialized)
+                                            .unwrap()
+                                            .get("error")
+                                            .is_none()
+                                    );
+                                    assert!(serialized.len() <= MAX_FRAME_BYTES);
                                 }
-                                assert!(
-                                    chars + 512 <= MAX_MCP_DISCOVERY_CHARS,
-                                    "discovery {level:?}/{thumbnails}/{gps}/{ai_captions}/{transcripts}/{version}: {chars} chars, needs 512 reserve"
-                                );
-                                let serialized = serialize_response(&response.value, response.kind);
-                                assert!(
-                                    serde_json::from_str::<Value>(&serialized)
-                                        .unwrap()
-                                        .get("error")
-                                        .is_none()
-                                );
-                                assert!(serialized.len() <= MAX_FRAME_BYTES);
                             }
                         }
                     }
@@ -4314,6 +4338,7 @@ fn caption_status_schema_requires_permission_for_all_snapshots() {
                                 search_scope_truncated: false,
                                 app_version: "fixture".into(),
                                 permission: PermissionSnapshot {
+                                    sidecars: false,
                                     auto_tags: false,
                                     current_view: false,
                                     settings: false,
@@ -4333,6 +4358,7 @@ fn caption_status_schema_requires_permission_for_all_snapshots() {
                         assert_eq!(content["permission"]["ai_captions"], ai_captions);
                         assert_eq!(content["permission"]["transcripts"], transcripts);
                         for field in [
+                            "sidecars",
                             "ai_captions",
                             "auto_tags",
                             "transcripts",

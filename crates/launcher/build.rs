@@ -9,6 +9,9 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
+#[allow(dead_code)]
+#[path = "../../src/app_icon_palette.rs"]
+mod app_icon_palette;
 #[path = "src/build_const_parser.rs"]
 mod build_const_parser;
 #[path = "src/build_output_paths.rs"]
@@ -27,6 +30,21 @@ fn main() {
         .and_then(|p| p.parent())
         .expect("workspace root inferable from CARGO_MANIFEST_DIR")
         .to_path_buf();
+
+    for path in ["src/app_icon_palette.rs", "tools/make_icon.py"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            workspace_root.join(path).display()
+        );
+    }
+    for icon in app_icon_palette::APP_ICON_PALETTE {
+        let path = workspace_root.join(icon.ico_path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            path.with_extension("png").display()
+        );
+    }
 
     let out_dir = std::env::var_os("OUT_DIR")
         .map(PathBuf::from)
@@ -240,9 +258,15 @@ fn main() {
         res.set("LegalCopyright", "Copyright (C) 2026 Mikage Sawatari");
         res.set("OriginalFilename", "mimageviewer.exe");
 
-        let icon = workspace_root.join("assets").join("icon.ico");
-        if icon.exists() {
-            res.set_icon(icon.to_str().unwrap());
+        // The primary pink icon must remain first and at the lowest ID.
+        let [primary, additional @ ..] = &app_icon_palette::APP_ICON_PALETTE;
+        assert_eq!(primary.resource_id, 1);
+        let primary_path = workspace_root.join(primary.ico_path);
+        res.set_icon(primary_path.to_str().unwrap());
+        for icon in additional {
+            assert!(icon.resource_id > primary.resource_id);
+            let path = workspace_root.join(icon.ico_path);
+            res.set_icon_with_id(path.to_str().unwrap(), &icon.resource_id.to_string());
         }
 
         if let Err(e) = res.compile() {

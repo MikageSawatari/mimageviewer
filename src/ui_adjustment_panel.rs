@@ -24,7 +24,7 @@ use rayon::prelude::*;
 
 use crate::adjustment::{AdjustParams, AutoMode, PostFilter, PresetSlot};
 use crate::app::{
-    AdjustScopeSelection, AdjustSpreadTarget, AdjustmentStandardDragSession,
+    AdjustScopeSelection, AdjustSpreadTarget, AdjustmentStandard, AdjustmentStandardDragSession,
     AdjustmentStandardScope, App, FavoriteDefaultClearConfirm, LocalAdjustEdgePreviewCache,
     LocalAdjustEdgePreviewKey, LocalAdjustGeneratedMask, LocalAdjustMaskColorPreset,
     LocalAdjustMaskEditTarget, LocalAdjustMaskShapeDrag, LocalAdjustMaskTool,
@@ -2049,7 +2049,7 @@ mod local_adjust_segmentation_tests {
                         let mut slots = crate::colorize::ColorizePresetSlots {
                             slots: std::array::from_fn(|_| Some(params.clone())),
                         };
-                        super::draw_colorize_preset_slots(ui, &mut params, &mut slots);
+                        super::draw_colorize_preset_slots(ui, &mut params, &mut slots, false);
                     });
                 });
             });
@@ -5693,30 +5693,33 @@ fn resize_local_adjust_mask_bilinear(
     local_adjust_core::resize_mask_bilinear(src, src_w, src_h, dst_w, dst_h)
 }
 
-fn run_local_adjust_subject_segmentation(
+pub(crate) fn run_local_adjust_subject_segmentation(
     runtime: Arc<crate::ai::runtime::AiRuntime>,
     model_path: std::path::PathBuf,
     source: Arc<egui::ColorImage>,
+    cancel: &AtomicBool,
 ) -> Result<local_adjust_core::RasterMask, String> {
     // BiRefNet は 1024² の重いモデルなので DirectML (GPU) でロードする。
     // (CPU では 1024² 推論が数十秒かかり実用にならない。DirectML EP 登録失敗時のみ
     //  register_directml_ep が CPU にフォールバックする。)
-    runtime
-        .load_model(crate::ai::ModelKind::SubjectMatte, &model_path)
-        .map_err(|err| format!("BiRefNet load: {err}"))?;
     let input = build_local_adjust_subject_input(&source)?;
     let input_tensor =
         ort::value::Tensor::from_array(input).map_err(|err| format!("Tensor creation: {err}"))?;
     let (shape, raw) = runtime
-        .with_session(crate::ai::ModelKind::SubjectMatte, |session| {
-            let outputs = session
-                .run(ort::inputs![input_tensor])
-                .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet run: {err}")))?;
-            let (shape, raw) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet extract: {err}")))?;
-            Ok((shape.iter().copied().collect::<Vec<i64>>(), raw.to_vec()))
-        })
+        .run_transient_session(
+            crate::ai::ModelKind::SubjectMatte,
+            &model_path,
+            cancel,
+            |session| {
+                let outputs = session
+                    .run(ort::inputs![input_tensor])
+                    .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet run: {err}")))?;
+                let (shape, raw) = outputs[0]
+                    .try_extract_tensor::<f32>()
+                    .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet extract: {err}")))?;
+                Ok((shape.iter().copied().collect::<Vec<i64>>(), raw.to_vec()))
+            },
+        )
         .map_err(|err| err.to_string())?;
     let (small_w, small_h) = local_adjust_subject_output_size(&shape, raw.len());
     let small_mask = sigmoid_local_adjust_subject_output(&raw, small_w, small_h);
@@ -10037,10 +10040,32 @@ fn draw_colorize_gradient_preview(ui: &mut egui::Ui, params: &crate::colorize::C
     );
 }
 
+const BOOK_PAGE_STANDARD_EXPLANATION: &str =
+    "本のページの標準は無補正で固定です。補正するときは「このページ」を選びます";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdjustmentPanelWriteTarget {
+    Page,
+    Standard(AdjustmentStandardScope),
+    ReadOnlyStandard,
+}
+
+fn adjustment_panel_write_target(
+    selection: AdjustScopeSelection,
+    standard: AdjustmentStandard,
+) -> AdjustmentPanelWriteTarget {
+    match (selection, standard) {
+        (AdjustScopeSelection::Page, _) => AdjustmentPanelWriteTarget::Page,
+        (_, AdjustmentStandard::Writable(scope)) => AdjustmentPanelWriteTarget::Standard(scope),
+        (_, AdjustmentStandard::BookPageFixed) => AdjustmentPanelWriteTarget::ReadOnlyStandard,
+    }
+}
+
 fn draw_colorize_preset_slots(
     ui: &mut egui::Ui,
     params: &mut crate::colorize::ColorizeParams,
     slots: &mut crate::colorize::ColorizePresetSlots,
+    read_only_params: bool,
 ) -> (bool, bool) {
     let mut changed = false;
     let mut settings_changed = false;
@@ -10059,7 +10084,7 @@ fn draw_colorize_preset_slots(
         for slot_index in 0..4 {
             let load = ui
                 .add_enabled(
-                    slots.slots[slot_index].is_some(),
+                    slots.slots[slot_index].is_some() && !read_only_params,
                     egui::Button::new(format!("{}", slot_index + 1))
                         .small()
                         .min_size(egui::vec2(22.0, 22.0)),
@@ -10096,6 +10121,7 @@ fn draw_colorize_settings(
     ui: &mut egui::Ui,
     params: &mut AdjustParams,
     slots: &mut crate::colorize::ColorizePresetSlots,
+    read_only_params: bool,
 ) -> (bool, bool, bool) {
     use crate::colorize::{ColorizeControlPoint, ColorizeMode, ColorizePalette, ToneDensityMethod};
 
@@ -10103,315 +10129,321 @@ fn draw_colorize_settings(
     let mut dragging = false;
     let mut settings_changed = false;
 
-    ui.label(
-        egui::RichText::new("カラー化")
-            .size(SECTION_FONT)
-            .color(ui.visuals().text_color()),
-    );
-    // `ColorizeMode` は「OFF かどうか」と「どの画像に適用するか」を 1 つの enum で兼ねるので、
-    // OFF にした時点で対象の選択が消える。有効な間の値をセッション内に控えておき、ON に戻す
-    // ときに復元する。有効な間は毎フレーム上書きするため、スロット読み込みなど UI 以外の
-    // 書き手が mode を変えても追随し、控えが実態からずれない (= 対象の正本は常に mode)。
-    let restore_mode_id = egui::Id::unique("colorize_last_enabled_mode");
-    if params.colorize.mode != ColorizeMode::Disabled {
-        let mode = params.colorize.mode;
-        ui.data_mut(|data| data.insert_temp(restore_mode_id, mode));
-    }
-    let restore_mode = ui
-        .data(|data| data.get_temp::<ColorizeMode>(restore_mode_id))
-        .filter(|mode| *mode != ColorizeMode::Disabled)
-        .unwrap_or(ColorizeMode::MonochromeOnly);
+    ui.add_enabled_ui(!read_only_params, |ui| {
+        ui.label(
+            egui::RichText::new("カラー化")
+                .size(SECTION_FONT)
+                .color(ui.visuals().text_color()),
+        );
+        // `ColorizeMode` は「OFF かどうか」と「どの画像に適用するか」を 1 つの enum で兼ねるので、
+        // OFF にした時点で対象の選択が消える。有効な間の値をセッション内に控えておき、ON に戻す
+        // ときに復元する。有効な間は毎フレーム上書きするため、スロット読み込みなど UI 以外の
+        // 書き手が mode を変えても追随し、控えが実態からずれない (= 対象の正本は常に mode)。
+        let restore_mode_id = egui::Id::unique("colorize_last_enabled_mode");
+        if params.colorize.mode != ColorizeMode::Disabled {
+            let mode = params.colorize.mode;
+            ui.data_mut(|data| data.insert_temp(restore_mode_id, mode));
+        }
+        let restore_mode = ui
+            .data(|data| data.get_temp::<ColorizeMode>(restore_mode_id))
+            .filter(|mode| *mode != ColorizeMode::Disabled)
+            .unwrap_or(ColorizeMode::MonochromeOnly);
 
-    let mut enabled = params.colorize.is_enabled();
-    if ui
-        .checkbox(&mut enabled, "モノクロ画像を階調カラー化")
-        .changed()
-    {
-        params.colorize.mode = if enabled {
-            restore_mode
-        } else {
-            ColorizeMode::Disabled
-        };
-        changed = true;
-    }
-
-    let controls_enabled = params.colorize.is_enabled();
-    ui.add_enabled_ui(controls_enabled, |ui| {
-        // OFF 中は mode が対象を語れないので、復元される予定の値を映す。そうしないと
-        // 「全画像に適用」で切ったのにチェックが入って見え、ON に戻した瞬間に外れる。
-        let displayed_mode = match params.colorize.mode {
-            ColorizeMode::Disabled => restore_mode,
-            mode => mode,
-        };
-        let mut only_monochrome = displayed_mode != ColorizeMode::AllImages;
+        let mut enabled = params.colorize.is_enabled();
         if ui
-            .checkbox(&mut only_monochrome, "モノクロ系画像だけに適用")
-            .on_hover_text(
-                "純粋なグレースケールだけでなく、黄ばんだ紙や青みのあるスキャンも\n\
-                 一本の色軸に沿う画像として判定します。",
-            )
+            .checkbox(&mut enabled, "モノクロ画像を階調カラー化")
             .changed()
         {
-            params.colorize.mode = if only_monochrome {
-                ColorizeMode::MonochromeOnly
+            params.colorize.mode = if enabled {
+                restore_mode
             } else {
-                ColorizeMode::AllImages
+                ColorizeMode::Disabled
             };
             changed = true;
         }
-        // 表示条件は `mode` ではなく、いま描いたチェックボックスの状態に合わせる。
-        // `mode` は OFF と「全画像に適用」を 1 つの enum で兼ねているため、`MonochromeOnly`
-        // で判定するとカラー化を切った瞬間にこの行だけ消えて、下のパネル内容が動く。
-        // チェックが入って見えている以上、その設定行は出したまま無効化するのが筋。
-        if only_monochrome {
-            let (edited, dragged) =
-                crate::ui_helpers::mono_tolerance_slider(ui, &mut params.colorize.mono_tolerance);
-            changed |= edited;
-            dragging |= dragged;
-        }
 
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label("濃さを整える");
-            if params.colorize.density_normalization_strength != 0
-                && ui
-                    .small_button("↩")
-                    .on_hover_text("補正なし（0%）に戻す")
-                    .clicked()
-            {
-                params.colorize.density_normalization_strength = 0;
-                changed = true;
-            }
-        });
-        let mut density_strength = params.colorize.density_normalization_strength as f32;
-        let response = ui
-            .add(
-                egui::Slider::new(&mut density_strength, 0.0..=100.0)
-                    .text("強度")
-                    .step_by(1.0)
-                    .suffix("%"),
-            )
-            .on_hover_text(
-                "着色前の輝度分布から黒点・白点を自動検出し、画像ごとの濃さと\n\
-                 コントラストを揃えます。0%では補正しません。\n\
-                 「モノクロ系画像だけに適用」がONなら、カラー画像には影響しません。",
-            );
-        if response.changed() {
-            params.colorize.density_normalization_strength = density_strength as u8;
-            changed = true;
-        }
-        dragging |= response.dragged();
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("カラー化プリセット")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        for palette in [
-            ColorizePalette::Legacy4Color,
-            ColorizePalette::LegacySkin,
-            ColorizePalette::Custom,
-        ] {
+        let controls_enabled = params.colorize.is_enabled();
+        ui.add_enabled_ui(controls_enabled, |ui| {
+            // OFF 中は mode が対象を語れないので、復元される予定の値を映す。そうしないと
+            // 「全画像に適用」で切ったのにチェックが入って見え、ON に戻した瞬間に外れる。
+            let displayed_mode = match params.colorize.mode {
+                ColorizeMode::Disabled => restore_mode,
+                mode => mode,
+            };
+            let mut only_monochrome = displayed_mode != ColorizeMode::AllImages;
             if ui
-                .radio_value(&mut params.colorize.palette, palette, palette.label())
-                .changed()
-            {
-                changed = true;
-            }
-        }
-
-        ui.add_space(8.0);
-        draw_colorize_gradient_preview(ui, &params.colorize);
-
-        if params.colorize.palette == ColorizePalette::Custom {
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new("制御点（暗部 → 明部）")
-                    .size(SECTION_FONT)
-                    .color(ui.visuals().text_color()),
-            )
-            .on_hover_text("各色の「強さ」が、その色の担当範囲と隣接色への補間カーブを決めます。");
-            let mut remove_index = None;
-            let mut move_action = None;
-            let point_count = params.colorize.control_points.len();
-            for index in 0..point_count {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}", index + 1));
-                    let point = &mut params.colorize.control_points[index];
-                    if ui.color_edit_button_srgb(&mut point.color).changed() {
-                        changed = true;
-                    }
-                    let strength_label = ui.label("強さ");
-                    let response = ui.add(
-                        egui::DragValue::new(&mut point.strength)
-                            .range(0.0..=10.0)
-                            .speed(0.05),
-                    );
-                    let response = response.labelled_by(strength_label.id);
-                    if response.changed() {
-                        changed = true;
-                    }
-                    dragging |= response.dragged();
-                    if ui
-                        .add_enabled(index > 0, egui::Button::new("↑").small())
-                        .clicked()
-                    {
-                        move_action = Some((index, index - 1));
-                    }
-                    if ui
-                        .add_enabled(index + 1 < point_count, egui::Button::new("↓").small())
-                        .clicked()
-                    {
-                        move_action = Some((index, index + 1));
-                    }
-                    if ui
-                        .add_enabled(point_count > 2, egui::Button::new("×").small())
-                        .on_hover_text("この制御点を削除")
-                        .clicked()
-                    {
-                        remove_index = Some(index);
-                    }
-                });
-            }
-            if let Some((from, to)) = move_action {
-                params.colorize.control_points.swap(from, to);
-                changed = true;
-            } else if let Some(index) = remove_index {
-                params.colorize.control_points.remove(index);
-                changed = true;
-            }
-            if ui
-                .add_enabled(
-                    params.colorize.control_points.len() < 10,
-                    egui::Button::new("＋ 制御点を追加").small(),
+                .checkbox(&mut only_monochrome, "モノクロ系画像だけに適用")
+                .on_hover_text(
+                    "純粋なグレースケールだけでなく、黄ばんだ紙や青みのあるスキャンも\n\
+                 一本の色軸に沿う画像として判定します。",
                 )
-                .clicked()
-            {
-                let color = params
-                    .colorize
-                    .control_points
-                    .last()
-                    .map(|point| point.color)
-                    .unwrap_or([255, 255, 255]);
-                params
-                    .colorize
-                    .control_points
-                    .push(ColorizeControlPoint::new(color, 1.0));
-                changed = true;
-            }
-        }
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label("元画像の明るさを保持");
-            if params.colorize.luminance_weight != 100
-                && ui
-                    .small_button("↩")
-                    .on_hover_text("デフォルトの 100% に戻す")
-                    .clicked()
-            {
-                params.colorize.luminance_weight = 100;
-                changed = true;
-            }
-        });
-        let mut luminance_weight = params.colorize.luminance_weight as f32;
-        let response = ui.add(
-            egui::Slider::new(&mut luminance_weight, 0.0..=100.0)
-                .step_by(1.0)
-                .suffix("%"),
-        );
-        crate::ui_helpers::set_accessibility_label(&response, "元画像の明るさを保持");
-        if response.changed() {
-            params.colorize.luminance_weight = luminance_weight as u8;
-            changed = true;
-        }
-        dragging |= response.dragged();
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("スクリーントーン濃淡変換")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        for method in ToneDensityMethod::ALL {
-            if ui
-                .radio_value(&mut params.colorize.tone_method, *method, method.label())
-                .on_hover_text(method.description())
                 .changed()
             {
+                params.colorize.mode = if only_monochrome {
+                    ColorizeMode::MonochromeOnly
+                } else {
+                    ColorizeMode::AllImages
+                };
                 changed = true;
             }
-        }
-        ui.label(
-            egui::RichText::new(params.colorize.tone_method.description())
-                .size(SECTION_FONT - 1.0)
-                .weak(),
-        );
-        if params.colorize.tone_method != ToneDensityMethod::Off {
+            // 表示条件は `mode` ではなく、いま描いたチェックボックスの状態に合わせる。
+            // `mode` は OFF と「全画像に適用」を 1 つの enum で兼ねているため、`MonochromeOnly`
+            // で判定するとカラー化を切った瞬間にこの行だけ消えて、下のパネル内容が動く。
+            // チェックが入って見えている以上、その設定行は出したまま無効化するのが筋。
+            if only_monochrome {
+                let (edited, dragged) = crate::ui_helpers::mono_tolerance_slider(
+                    ui,
+                    &mut params.colorize.mono_tolerance,
+                );
+                changed |= edited;
+                dragging |= dragged;
+            }
+
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label("検出スケール（長辺比）");
-                if (params.colorize.tone_radius - 1.0).abs() > 0.001
+                ui.label("濃さを整える");
+                if params.colorize.density_normalization_strength != 0
                     && ui
                         .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
+                        .on_hover_text("補正なし（0%）に戻す")
                         .clicked()
                 {
-                    params.colorize.tone_radius = 1.0;
+                    params.colorize.density_normalization_strength = 0;
                     changed = true;
                 }
             });
+            let mut density_strength = params.colorize.density_normalization_strength as f32;
             let response = ui
                 .add(
-                    egui::Slider::new(&mut params.colorize.tone_radius, 0.1..=4.0)
-                        .step_by(0.1)
-                        .fixed_decimals(1),
+                    egui::Slider::new(&mut density_strength, 0.0..=100.0)
+                        .text("強度")
+                        .step_by(1.0)
+                        .suffix("%"),
                 )
                 .on_hover_text(
-                    "長辺 2048px の画像を基準にした値です。\n\
-             実際の検出半径は画像の長辺に比例するため、AIアップスケール前後でも\n\
-             同じ絵柄上ではほぼ同じ範囲を検出します。",
+                    "着色前の輝度分布から黒点・白点を自動検出し、画像ごとの濃さと\n\
+                 コントラストを揃えます。0%では補正しません。\n\
+                 「モノクロ系画像だけに適用」がONなら、カラー画像には影響しません。",
                 );
             if response.changed() {
+                params.colorize.density_normalization_strength = density_strength as u8;
                 changed = true;
             }
             dragging |= response.dragged();
 
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("カラー化プリセット")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
+            );
+            for palette in [
+                ColorizePalette::Legacy4Color,
+                ColorizePalette::LegacySkin,
+                ColorizePalette::Custom,
+            ] {
+                if ui
+                    .radio_value(&mut params.colorize.palette, palette, palette.label())
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+
+            ui.add_space(8.0);
+            draw_colorize_gradient_preview(ui, &params.colorize);
+
+            if params.colorize.palette == ColorizePalette::Custom {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("制御点（暗部 → 明部）")
+                        .size(SECTION_FONT)
+                        .color(ui.visuals().text_color()),
+                )
+                .on_hover_text(
+                    "各色の「強さ」が、その色の担当範囲と隣接色への補間カーブを決めます。",
+                );
+                let mut remove_index = None;
+                let mut move_action = None;
+                let point_count = params.colorize.control_points.len();
+                for index in 0..point_count {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{}", index + 1));
+                        let point = &mut params.colorize.control_points[index];
+                        if ui.color_edit_button_srgb(&mut point.color).changed() {
+                            changed = true;
+                        }
+                        let strength_label = ui.label("強さ");
+                        let response = ui.add(
+                            egui::DragValue::new(&mut point.strength)
+                                .range(0.0..=10.0)
+                                .speed(0.05),
+                        );
+                        let response = response.labelled_by(strength_label.id);
+                        if response.changed() {
+                            changed = true;
+                        }
+                        dragging |= response.dragged();
+                        if ui
+                            .add_enabled(index > 0, egui::Button::new("↑").small())
+                            .clicked()
+                        {
+                            move_action = Some((index, index - 1));
+                        }
+                        if ui
+                            .add_enabled(index + 1 < point_count, egui::Button::new("↓").small())
+                            .clicked()
+                        {
+                            move_action = Some((index, index + 1));
+                        }
+                        if ui
+                            .add_enabled(point_count > 2, egui::Button::new("×").small())
+                            .on_hover_text("この制御点を削除")
+                            .clicked()
+                        {
+                            remove_index = Some(index);
+                        }
+                    });
+                }
+                if let Some((from, to)) = move_action {
+                    params.colorize.control_points.swap(from, to);
+                    changed = true;
+                } else if let Some(index) = remove_index {
+                    params.colorize.control_points.remove(index);
+                    changed = true;
+                }
+                if ui
+                    .add_enabled(
+                        params.colorize.control_points.len() < 10,
+                        egui::Button::new("＋ 制御点を追加").small(),
+                    )
+                    .clicked()
+                {
+                    let color = params
+                        .colorize
+                        .control_points
+                        .last()
+                        .map(|point| point.color)
+                        .unwrap_or([255, 255, 255]);
+                    params
+                        .colorize
+                        .control_points
+                        .push(ColorizeControlPoint::new(color, 1.0));
+                    changed = true;
+                }
+            }
+
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label("変換の強さ");
-                if params.colorize.tone_strength != 100
+                ui.label("元画像の明るさを保持");
+                if params.colorize.luminance_weight != 100
                     && ui
                         .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
+                        .on_hover_text("デフォルトの 100% に戻す")
                         .clicked()
                 {
-                    params.colorize.tone_strength = 100;
+                    params.colorize.luminance_weight = 100;
                     changed = true;
                 }
             });
-            let mut strength = params.colorize.tone_strength as f32;
+            let mut luminance_weight = params.colorize.luminance_weight as f32;
             let response = ui.add(
-                egui::Slider::new(&mut strength, 0.0..=100.0)
+                egui::Slider::new(&mut luminance_weight, 0.0..=100.0)
                     .step_by(1.0)
                     .suffix("%"),
             );
-            crate::ui_helpers::set_accessibility_label(&response, "変換の強さ");
+            crate::ui_helpers::set_accessibility_label(&response, "元画像の明るさを保持");
             if response.changed() {
-                params.colorize.tone_strength = strength as u8;
+                params.colorize.luminance_weight = luminance_weight as u8;
                 changed = true;
             }
             dragging |= response.dragged();
-        }
-    });
 
-    // 保存スロットだけはゲートの外に置く。読み込みは `*params = saved` でカラー化の
-    // ON/OFF ごと差し替えるので、OFF のときにこそ「保存済みの設定で ON にする」入口に
-    // なる。ここを一緒に無効化すると、その入口が消える。
-    let slot_result = draw_colorize_preset_slots(ui, &mut params.colorize, slots);
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("スクリーントーン濃淡変換")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
+            );
+            for method in ToneDensityMethod::ALL {
+                if ui
+                    .radio_value(&mut params.colorize.tone_method, *method, method.label())
+                    .on_hover_text(method.description())
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+            ui.label(
+                egui::RichText::new(params.colorize.tone_method.description())
+                    .size(SECTION_FONT - 1.0)
+                    .weak(),
+            );
+            if params.colorize.tone_method != ToneDensityMethod::Off {
+                ui.horizontal(|ui| {
+                    ui.label("検出スケール（長辺比）");
+                    if (params.colorize.tone_radius - 1.0).abs() > 0.001
+                        && ui
+                            .small_button("↩")
+                            .on_hover_text("デフォルトに戻す")
+                            .clicked()
+                    {
+                        params.colorize.tone_radius = 1.0;
+                        changed = true;
+                    }
+                });
+                let response = ui
+                    .add(
+                        egui::Slider::new(&mut params.colorize.tone_radius, 0.1..=4.0)
+                            .step_by(0.1)
+                            .fixed_decimals(1),
+                    )
+                    .on_hover_text(
+                        "長辺 2048px の画像を基準にした値です。\n\
+             実際の検出半径は画像の長辺に比例するため、AIアップスケール前後でも\n\
+             同じ絵柄上ではほぼ同じ範囲を検出します。",
+                    );
+                if response.changed() {
+                    changed = true;
+                }
+                dragging |= response.dragged();
+
+                ui.horizontal(|ui| {
+                    ui.label("変換の強さ");
+                    if params.colorize.tone_strength != 100
+                        && ui
+                            .small_button("↩")
+                            .on_hover_text("デフォルトに戻す")
+                            .clicked()
+                    {
+                        params.colorize.tone_strength = 100;
+                        changed = true;
+                    }
+                });
+                let mut strength = params.colorize.tone_strength as f32;
+                let response = ui.add(
+                    egui::Slider::new(&mut strength, 0.0..=100.0)
+                        .step_by(1.0)
+                        .suffix("%"),
+                );
+                crate::ui_helpers::set_accessibility_label(&response, "変換の強さ");
+                if response.changed() {
+                    params.colorize.tone_strength = strength as u8;
+                    changed = true;
+                }
+                dragging |= response.dragged();
+            }
+        });
+
+        // 保存スロットだけはゲートの外に置く。読み込みは `*params = saved` でカラー化の
+        // ON/OFF ごと差し替えるので、OFF のときにこそ「保存済みの設定で ON にする」入口に
+        // なる。ここを一緒に無効化すると、その入口が消える。
+    });
+    let slot_result = draw_colorize_preset_slots(ui, &mut params.colorize, slots, read_only_params);
     changed |= slot_result.0;
     settings_changed |= slot_result.1;
 
@@ -10462,6 +10494,7 @@ fn draw_cvd_sim_controls(
 fn draw_sliders(
     ui: &mut egui::Ui,
     params: &mut AdjustParams,
+    read_only_params: bool,
     settings_tab: &mut crate::settings::AdjustmentSettingsTab,
     colorize_slots: &mut crate::colorize::ColorizePresetSlots,
     creative_luts: &[crate::creative_lut::CreativeLutEntry],
@@ -10502,432 +10535,448 @@ fn draw_sliders(
     ui.add_space(6.0);
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::ColorTone {
-        // ── 補正モード ──
-        ui.label(
-            egui::RichText::new("補正モード")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        ui.add_space(2.0);
-        {
-            let mut mode_changed = false;
-            if ui
-                .radio(
-                    params.auto_mode.is_none(),
-                    egui::RichText::new("手動").color(ui.visuals().text_color()),
-                )
-                .clicked()
+        ui.add_enabled_ui(!read_only_params, |ui| {
+            // ── 補正モード ──
+            ui.label(
+                egui::RichText::new("補正モード")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
+            );
+            ui.add_space(2.0);
             {
-                params.auto_mode = None;
-                mode_changed = true;
+                let mut mode_changed = false;
+                if ui
+                    .radio(
+                        params.auto_mode.is_none(),
+                        egui::RichText::new("手動").color(ui.visuals().text_color()),
+                    )
+                    .clicked()
+                {
+                    params.auto_mode = None;
+                    mode_changed = true;
+                }
+                if ui
+                    .radio(
+                        params.auto_mode == Some(AutoMode::Auto),
+                        egui::RichText::new("自動補正").color(ui.visuals().text_color()),
+                    )
+                    .clicked()
+                {
+                    params.auto_mode = Some(AutoMode::Auto);
+                    mode_changed = true;
+                }
+                if ui
+                    .radio(
+                        params.auto_mode == Some(AutoMode::MangaCleanup),
+                        egui::RichText::new("モノクロ漫画補正").color(ui.visuals().text_color()),
+                    )
+                    .clicked()
+                {
+                    params.auto_mode = Some(AutoMode::MangaCleanup);
+                    mode_changed = true;
+                }
+                if mode_changed {
+                    changed = true;
+                }
             }
-            if ui
-                .radio(
-                    params.auto_mode == Some(AutoMode::Auto),
-                    egui::RichText::new("自動補正").color(ui.visuals().text_color()),
-                )
-                .clicked()
+            ui.add_space(8.0);
+
+            slider_with_reset!(
+                ui,
+                "明るさ",
+                &mut params.brightness,
+                -100.0..=100.0,
+                0.0_f32,
+                is_auto,
+                changed,
+                dragging
+            );
+            slider_with_reset!(
+                ui,
+                "コントラスト",
+                &mut params.contrast,
+                -100.0..=100.0,
+                0.0_f32,
+                is_auto,
+                changed,
+                dragging
+            );
+            slider_log_with_reset!(
+                ui,
+                "ガンマ",
+                &mut params.gamma,
+                0.2..=5.0,
+                0.01,
+                1.0_f32,
+                is_auto,
+                changed,
+                dragging
+            );
+            slider_with_reset!(
+                ui,
+                "彩度",
+                &mut params.saturation,
+                -100.0..=100.0,
+                0.0_f32,
+                is_auto,
+                changed,
+                dragging
+            );
+            slider_with_reset!(
+                ui,
+                "色温度",
+                &mut params.temperature,
+                -100.0..=100.0,
+                0.0_f32,
+                is_auto,
+                changed,
+                dragging
+            );
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            ui.label(
+                egui::RichText::new("レベル補正")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
+            );
             {
-                params.auto_mode = Some(AutoMode::Auto);
-                mode_changed = true;
+                let mut bp = params.black_point as f32;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("黒点")
+                            .size(SECTION_FONT)
+                            .color(ui.visuals().text_color()),
+                    );
+                    if bp != 0.0 && !is_auto {
+                        if ui
+                            .small_button("↩")
+                            .on_hover_text("デフォルトに戻す")
+                            .clicked()
+                        {
+                            bp = 0.0;
+                            params.black_point = 0;
+                            changed = true;
+                        }
+                    }
+                });
+                let slider = egui::Slider::new(&mut bp, 0.0..=254.0).step_by(1.0);
+                let r = if is_auto {
+                    ui.add_enabled(false, slider)
+                } else {
+                    ui.add(slider)
+                };
+                crate::ui_helpers::set_accessibility_label(&r, "黒点");
+                if r.changed() {
+                    params.black_point = bp as u8;
+                    changed = true;
+                }
+                if r.dragged() {
+                    dragging = true;
+                }
             }
-            if ui
-                .radio(
-                    params.auto_mode == Some(AutoMode::MangaCleanup),
-                    egui::RichText::new("モノクロ漫画補正").color(ui.visuals().text_color()),
-                )
-                .clicked()
             {
-                params.auto_mode = Some(AutoMode::MangaCleanup);
-                mode_changed = true;
-            }
-            if mode_changed {
-                changed = true;
-            }
-        }
-        ui.add_space(8.0);
-
-        slider_with_reset!(
-            ui,
-            "明るさ",
-            &mut params.brightness,
-            -100.0..=100.0,
-            0.0_f32,
-            is_auto,
-            changed,
-            dragging
-        );
-        slider_with_reset!(
-            ui,
-            "コントラスト",
-            &mut params.contrast,
-            -100.0..=100.0,
-            0.0_f32,
-            is_auto,
-            changed,
-            dragging
-        );
-        slider_log_with_reset!(
-            ui,
-            "ガンマ",
-            &mut params.gamma,
-            0.2..=5.0,
-            0.01,
-            1.0_f32,
-            is_auto,
-            changed,
-            dragging
-        );
-        slider_with_reset!(
-            ui,
-            "彩度",
-            &mut params.saturation,
-            -100.0..=100.0,
-            0.0_f32,
-            is_auto,
-            changed,
-            dragging
-        );
-        slider_with_reset!(
-            ui,
-            "色温度",
-            &mut params.temperature,
-            -100.0..=100.0,
-            0.0_f32,
-            is_auto,
-            changed,
-            dragging
-        );
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
-
-        ui.label(
-            egui::RichText::new("レベル補正")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        {
-            let mut bp = params.black_point as f32;
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("黒点")
-                        .size(SECTION_FONT)
-                        .color(ui.visuals().text_color()),
-                );
-                if bp != 0.0 && !is_auto {
-                    if ui
-                        .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
-                        .clicked()
-                    {
-                        bp = 0.0;
-                        params.black_point = 0;
-                        changed = true;
+                let mut wp = params.white_point as f32;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("白点")
+                            .size(SECTION_FONT)
+                            .color(ui.visuals().text_color()),
+                    );
+                    if wp != 255.0 && !is_auto {
+                        if ui
+                            .small_button("↩")
+                            .on_hover_text("デフォルトに戻す")
+                            .clicked()
+                        {
+                            wp = 255.0;
+                            params.white_point = 255;
+                            changed = true;
+                        }
                     }
+                });
+                let slider = egui::Slider::new(&mut wp, 1.0..=255.0).step_by(1.0);
+                let r = if is_auto {
+                    ui.add_enabled(false, slider)
+                } else {
+                    ui.add(slider)
+                };
+                crate::ui_helpers::set_accessibility_label(&r, "白点");
+                if r.changed() {
+                    params.white_point = wp as u8;
+                    changed = true;
                 }
-            });
-            let slider = egui::Slider::new(&mut bp, 0.0..=254.0).step_by(1.0);
-            let r = if is_auto {
-                ui.add_enabled(false, slider)
-            } else {
-                ui.add(slider)
-            };
-            crate::ui_helpers::set_accessibility_label(&r, "黒点");
-            if r.changed() {
-                params.black_point = bp as u8;
-                changed = true;
+                if r.dragged() {
+                    dragging = true;
+                }
             }
-            if r.dragged() {
-                dragging = true;
-            }
-        }
-        {
-            let mut wp = params.white_point as f32;
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("白点")
-                        .size(SECTION_FONT)
-                        .color(ui.visuals().text_color()),
-                );
-                if wp != 255.0 && !is_auto {
-                    if ui
-                        .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
-                        .clicked()
-                    {
-                        wp = 255.0;
-                        params.white_point = 255;
-                        changed = true;
+            {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("中間点")
+                            .size(SECTION_FONT)
+                            .color(ui.visuals().text_color()),
+                    );
+                    if (params.midtone - 1.0).abs() > 0.001 && !is_auto {
+                        if ui
+                            .small_button("↩")
+                            .on_hover_text("デフォルトに戻す")
+                            .clicked()
+                        {
+                            params.midtone = 1.0;
+                            changed = true;
+                        }
                     }
+                });
+                let slider = egui::Slider::new(&mut params.midtone, 0.1..=10.0)
+                    .logarithmic(true)
+                    .step_by(0.01);
+                let r = if is_auto {
+                    ui.add_enabled(false, slider)
+                } else {
+                    ui.add(slider)
+                };
+                crate::ui_helpers::set_accessibility_label(&r, "中間点");
+                if r.changed() {
+                    changed = true;
                 }
-            });
-            let slider = egui::Slider::new(&mut wp, 1.0..=255.0).step_by(1.0);
-            let r = if is_auto {
-                ui.add_enabled(false, slider)
-            } else {
-                ui.add(slider)
-            };
-            crate::ui_helpers::set_accessibility_label(&r, "白点");
-            if r.changed() {
-                params.white_point = wp as u8;
-                changed = true;
-            }
-            if r.dragged() {
-                dragging = true;
-            }
-        }
-        {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("中間点")
-                        .size(SECTION_FONT)
-                        .color(ui.visuals().text_color()),
-                );
-                if (params.midtone - 1.0).abs() > 0.001 && !is_auto {
-                    if ui
-                        .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
-                        .clicked()
-                    {
-                        params.midtone = 1.0;
-                        changed = true;
-                    }
+                if r.dragged() {
+                    dragging = true;
                 }
-            });
-            let slider = egui::Slider::new(&mut params.midtone, 0.1..=10.0)
-                .logarithmic(true)
-                .step_by(0.01);
-            let r = if is_auto {
-                ui.add_enabled(false, slider)
-            } else {
-                ui.add(slider)
-            };
-            crate::ui_helpers::set_accessibility_label(&r, "中間点");
-            if r.changed() {
-                changed = true;
             }
-            if r.dragged() {
-                dragging = true;
-            }
-        }
+        });
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::Ai {
-        ui.label(
-            egui::RichText::new("AI ノイズ除去 [N: ON/OFF]")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        if let Some(limit) = ai_denoise_disabled_limit {
-            ui.label(
-                egui::RichText::new(crate::ui_helpers::processing_size_outside_note(&format!(
-                    "{} 未満",
-                    limit.label()
-                )))
-                .size(SECTION_FONT - 1.0)
-                .weak()
-                .italics(),
-            );
-        }
-        if !ai_feature_mode.allows_denoise() {
-            let note = match ai_feature_mode {
-                crate::settings::AiFeatureMode::Disabled => {
-                    "（AI機能なしではノイズ除去は実行されません）"
-                }
-                crate::settings::AiFeatureMode::Light => {
-                    "（軽量ではノイズ除去は実行されません。保存済み設定は保持されます）"
-                }
-                crate::settings::AiFeatureMode::HighQuality => "",
-            };
-            if !note.is_empty() {
-                ui.label(
-                    egui::RichText::new(note)
-                        .size(SECTION_FONT - 1.0)
-                        .weak()
-                        .italics(),
-                );
-            }
-        }
-        let is_on = params.denoise_model.is_some();
-        let mut toggled = is_on;
-        if ui
-            .add_enabled(
-                ai_feature_mode.allows_denoise(),
-                egui::Checkbox::new(
-                    &mut toggled,
-                    egui::RichText::new("JPEG ノイズ除去を適用").color(ui.visuals().text_color()),
-                ),
-            )
-            .changed()
-        {
-            params.denoise_model = if toggled {
-                Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().to_string())
-            } else {
-                None
-            };
-            changed = true;
-        }
-        ui.add_space(8.0);
-
-        ui.label(
-            egui::RichText::new("AI アップスケール [U: 次 / Shift+U: 前 / Alt+U: リセット]")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        if let Some(limit) = ai_upscale_disabled_limit {
-            ui.label(
-                egui::RichText::new(crate::ui_helpers::processing_size_outside_note(&format!(
-                    "{} 未満",
-                    limit.label()
-                )))
-                .size(SECTION_FONT - 1.0)
-                .weak()
-                .italics(),
-            );
-        }
         let current_upscale_blocked = match params.upscale_model_kind() {
             None => false,
             Some(None) => ai_feature_mode == crate::settings::AiFeatureMode::Disabled,
             Some(Some(kind)) => !ai_feature_mode.allows_upscale_model(kind),
         };
-        changed |= crate::ui_mangajanai::draw_base_models(ui, params, ai_feature_mode);
+        ui.add_enabled_ui(!read_only_params, |ui| {
+            ui.label(
+                egui::RichText::new("AI ノイズ除去 [N: ON/OFF]")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
+            );
+            if let Some(limit) = ai_denoise_disabled_limit {
+                ui.label(
+                    egui::RichText::new(crate::ui_helpers::processing_size_outside_note(&format!(
+                        "{} 未満",
+                        limit.label()
+                    )))
+                    .size(SECTION_FONT - 1.0)
+                    .weak()
+                    .italics(),
+                );
+            }
+            if !ai_feature_mode.allows_denoise() {
+                let note = match ai_feature_mode {
+                    crate::settings::AiFeatureMode::Disabled => {
+                        "（AI機能なしではノイズ除去は実行されません）"
+                    }
+                    crate::settings::AiFeatureMode::Light => {
+                        "（軽量ではノイズ除去は実行されません。保存済み設定は保持されます）"
+                    }
+                    crate::settings::AiFeatureMode::HighQuality => "",
+                };
+                if !note.is_empty() {
+                    ui.label(
+                        egui::RichText::new(note)
+                            .size(SECTION_FONT - 1.0)
+                            .weak()
+                            .italics(),
+                    );
+                }
+            }
+            let is_on = params.denoise_model.is_some();
+            let mut toggled = is_on;
+            if ui
+                .add_enabled(
+                    ai_feature_mode.allows_denoise(),
+                    egui::Checkbox::new(
+                        &mut toggled,
+                        egui::RichText::new("JPEG ノイズ除去を適用")
+                            .color(ui.visuals().text_color()),
+                    ),
+                )
+                .changed()
+            {
+                params.denoise_model = if toggled {
+                    Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().to_string())
+                } else {
+                    None
+                };
+                changed = true;
+            }
+            ui.add_space(8.0);
 
-        *manga_request = crate::ui_mangajanai::draw_controls(
-            ui,
-            params.manga_overlay(),
-            &mut params.manga_mono_tolerance,
-            &mut params.manga_levels_strength,
-            &mut changed,
-            &mut dragging,
-            ai_feature_mode,
-            manga_result,
-        );
+            ui.label(
+                egui::RichText::new("AI アップスケール [U: 次 / Shift+U: 前 / Alt+U: リセット]")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
+            );
+            if let Some(limit) = ai_upscale_disabled_limit {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "通常のモデル: {}",
+                        crate::ui_helpers::processing_size_outside_note(&format!(
+                            "{} 未満",
+                            limit.label()
+                        ))
+                    ))
+                    .size(SECTION_FONT - 1.0)
+                    .weak()
+                    .italics(),
+                );
+            }
+            changed |= crate::ui_mangajanai::draw_base_models(ui, params, ai_feature_mode);
+
+            *manga_request = crate::ui_mangajanai::draw_controls(
+                ui,
+                params.manga_overlay(),
+                &mut params.manga_mono_tolerance,
+                &mut params.manga_levels_strength,
+                &mut changed,
+                &mut dragging,
+                ai_feature_mode,
+                manga_result,
+            );
+        });
         *manga_engine_preferences_requested |=
             crate::ui_mangajanai::draw_trt_engine_hint(ui, manga_engine_hint);
-
-        // ── シャープ化 (最終表示段スマートシャープ、サムネ非反映) ──
-        ui.add_space(12.0);
-        {
-            let mut strength = params.smart_sharpen as f32;
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("シャープ化")
-                        .size(SECTION_FONT)
-                        .color(ui.visuals().text_color()),
-                )
-                .on_hover_text(
-                    "最終表示に輪郭中心のシャープ化 (スマートシャープ) を適用します。\n\
+        ui.add_enabled_ui(!read_only_params, |ui| {
+            // ── シャープ化 (最終表示段スマートシャープ、サムネ非反映) ──
+            ui.add_space(12.0);
+            {
+                let mut strength = params.smart_sharpen as f32;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("シャープ化")
+                            .size(SECTION_FONT)
+                            .color(ui.visuals().text_color()),
+                    )
+                    .on_hover_text(
+                        "最終表示に輪郭中心のシャープ化 (スマートシャープ) を適用します。\n\
                  コピー・書き出しにも反映されます。サムネイルには反映されません。\n\
                  AI アップスケールで拡大した画像は既に輪郭が強調されているため、\n\
                  アップスケール実行時は適用されません (ノイズ除去のみの場合や、\n\
                  サイズ上限でアップスケールされなかった画像には適用されます)。",
+                    );
+                    if strength != 0.0
+                        && ui
+                            .small_button("↩")
+                            .on_hover_text("デフォルトに戻す")
+                            .clicked()
+                    {
+                        strength = 0.0;
+                        params.smart_sharpen = 0;
+                        changed = true;
+                    }
+                });
+                // AI アップスケールが実行される画像では掛からない (固定動作。チェックボックス
+                // 案は「強度 0 のとき意味を持たないフラグが個別設定として残る」問題が UX と
+                // 両立せず撤回、2026-06-10 ユーザー判断)。サイズ上限の無効表示と同じ形で案内する。
+                let upscale_will_run = manga_result.map_or(
+                    params.upscale_model.is_some()
+                        && !current_upscale_blocked
+                        && ai_upscale_disabled_limit.is_none(),
+                    |result| result.upscale_model.is_some(),
                 );
-                if strength != 0.0
-                    && ui
-                        .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
-                        .clicked()
-                {
-                    strength = 0.0;
-                    params.smart_sharpen = 0;
+                if upscale_will_run {
+                    ui.label(
+                        egui::RichText::new("（AI アップスケール実行時は適用されません）")
+                            .size(SECTION_FONT - 1.0)
+                            .weak()
+                            .italics(),
+                    );
+                }
+                let r = ui.add(egui::Slider::new(&mut strength, 0.0..=100.0).step_by(1.0));
+                crate::ui_helpers::set_accessibility_label(&r, "シャープ化");
+                if r.changed() {
+                    params.smart_sharpen = strength as u8;
                     changed = true;
                 }
-            });
-            // AI アップスケールが実行される画像では掛からない (固定動作。チェックボックス
-            // 案は「強度 0 のとき意味を持たないフラグが個別設定として残る」問題が UX と
-            // 両立せず撤回、2026-06-10 ユーザー判断)。サイズ上限の無効表示と同じ形で案内する。
-            let upscale_will_run = params.upscale_model.is_some()
-                && !current_upscale_blocked
-                && ai_upscale_disabled_limit.is_none();
-            if upscale_will_run {
-                ui.label(
-                    egui::RichText::new("（AI アップスケール実行時は適用されません）")
-                        .size(SECTION_FONT - 1.0)
-                        .weak()
-                        .italics(),
-                );
+                if r.dragged() {
+                    dragging = true;
+                }
             }
-            let r = ui.add(egui::Slider::new(&mut strength, 0.0..=100.0).step_by(1.0));
-            crate::ui_helpers::set_accessibility_label(&r, "シャープ化");
-            if r.changed() {
-                params.smart_sharpen = strength as u8;
-                changed = true;
-            }
-            if r.dragged() {
-                dragging = true;
-            }
-        }
+        });
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::Colorize {
-        let colorize_result = draw_colorize_settings(ui, params, colorize_slots);
+        let colorize_result = draw_colorize_settings(ui, params, colorize_slots, read_only_params);
         changed |= colorize_result.0;
         dragging |= colorize_result.1;
         settings_changed |= colorize_result.2;
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::PostFilter {
-        ui.label(
-            egui::RichText::new("Creative LUT")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        ui.label(
-            egui::RichText::new("登録した .cube LUT を最終表示・コピー・書き出しに適用します。")
-                .size(SECTION_FONT - 1.0)
-                .weak(),
-        );
-        changed |= draw_image_creative_lut_combo(ui, &mut params.creative_lut.id, creative_luts);
-        if let Some(id) = params.creative_lut.id {
-            ui.horizontal(|ui| {
-                ui.label("適用量");
-                if (params.creative_lut.strength - 1.0).abs() > 0.001
-                    && ui.small_button("↩").on_hover_text("100% に戻す").clicked()
-                {
-                    params.creative_lut.strength = 1.0;
-                    changed = true;
-                }
-            });
-            let response = ui.add(
-                egui::Slider::new(&mut params.creative_lut.strength, 0.0..=1.0)
-                    .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
-                    .custom_parser(|text| {
-                        text.trim_end_matches('%')
-                            .trim()
-                            .parse::<f64>()
-                            .ok()
-                            .map(|value| value / 100.0)
-                    }),
+        ui.add_enabled_ui(!read_only_params, |ui| {
+            ui.label(
+                egui::RichText::new("Creative LUT")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
             );
-            crate::ui_helpers::set_accessibility_label(&response, "適用量");
-            changed |= response.changed();
-            dragging |= response.dragged();
-
-            if let Some(error) = creative_lut_library.error(id) {
-                ui.label(
-                    egui::RichText::new(format!("LUTを読み込めません: {error}"))
-                        .size(SECTION_FONT - 1.0)
-                        .color(ui.visuals().error_fg_color),
-                );
-            } else if creative_lut_library.get(Some(id)).is_none() {
-                ui.label(
-                    egui::RichText::new("LUTを読み込み中…")
-                        .size(SECTION_FONT - 1.0)
-                        .weak(),
-                );
-            }
-        }
-        ui.label(
-            egui::RichText::new("追加・削除: 環境設定 > 表示 > LUT")
+            ui.label(
+                egui::RichText::new(
+                    "登録した .cube LUT を最終表示・コピー・書き出しに適用します。",
+                )
                 .size(SECTION_FONT - 1.0)
                 .weak(),
-        );
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
+            );
+            changed |=
+                draw_image_creative_lut_combo(ui, &mut params.creative_lut.id, creative_luts);
+            if let Some(id) = params.creative_lut.id {
+                ui.horizontal(|ui| {
+                    ui.label("適用量");
+                    if (params.creative_lut.strength - 1.0).abs() > 0.001
+                        && ui.small_button("↩").on_hover_text("100% に戻す").clicked()
+                    {
+                        params.creative_lut.strength = 1.0;
+                        changed = true;
+                    }
+                });
+                let response = ui.add(
+                    egui::Slider::new(&mut params.creative_lut.strength, 0.0..=1.0)
+                        .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
+                        .custom_parser(|text| {
+                            text.trim_end_matches('%')
+                                .trim()
+                                .parse::<f64>()
+                                .ok()
+                                .map(|value| value / 100.0)
+                        }),
+                );
+                crate::ui_helpers::set_accessibility_label(&response, "適用量");
+                changed |= response.changed();
+                dragging |= response.dragged();
 
+                if let Some(error) = creative_lut_library.error(id) {
+                    ui.label(
+                        egui::RichText::new(format!("LUTを読み込めません: {error}"))
+                            .size(SECTION_FONT - 1.0)
+                            .color(ui.visuals().error_fg_color),
+                    );
+                } else if creative_lut_library.get(Some(id)).is_none() {
+                    ui.label(
+                        egui::RichText::new("LUTを読み込み中…")
+                            .size(SECTION_FONT - 1.0)
+                            .weak(),
+                    );
+                }
+            }
+            ui.label(
+                egui::RichText::new("追加・削除: 環境設定 > 表示 > LUT")
+                    .size(SECTION_FONT - 1.0)
+                    .weak(),
+            );
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+        });
         settings_changed |=
             draw_cvd_sim_controls(ui, cvd_sim_enabled, cvd_sim_kind, cvd_sim_severity_percent);
         // Proofing never owns an image-adjustment drag or undo boundary.
@@ -10962,6 +11011,7 @@ fn draw_sliders(
                 "縮小表示で網点やトーンのちらつきが気になるときに上げます。\n\
                  上げるほど細部は柔らかくなります",
             );
+        crate::ui_helpers::set_accessibility_label(&smoothing_response, "縮小時のなめらかさ");
         if smoothing_response.dragged() {
             dragging = true;
         }
@@ -10974,253 +11024,255 @@ fn draw_sliders(
         ui.separator();
         ui.add_space(4.0);
 
-        ui.label(
-            egui::RichText::new("ポストフィルタ [T: 次 / Shift+T: 前 / Alt+T: リセット]")
-                .size(SECTION_FONT)
-                .color(ui.visuals().text_color()),
-        );
-        let before_pf = params.post_filter;
-        {
-            let group_heading = |ui: &mut egui::Ui, text: &str| {
-                ui.label(egui::RichText::new(text).size(SECTION_FONT - 1.0).weak());
-            };
-
-            group_heading(ui, "── 基本 ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::None,
-                PostFilter::None.display_label(),
+        ui.add_enabled_ui(!read_only_params, |ui| {
+            ui.label(
+                egui::RichText::new("ポストフィルタ [T: 次 / Shift+T: 前 / Alt+T: リセット]")
+                    .size(SECTION_FONT)
+                    .color(ui.visuals().text_color()),
             );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Nearest,
-                PostFilter::Nearest.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::UpscaleSharp,
-                PostFilter::UpscaleSharp.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::UpscaleAnime,
-                PostFilter::UpscaleAnime.display_label(),
-            );
-            if params.post_filter == PostFilter::UpscaleAnime
-                && let Some((_, limit)) = anime_upscale_disabled_limit
+            let before_pf = params.post_filter;
             {
-                ui.label(
-                    egui::RichText::new(crate::ui_helpers::processing_size_outside_note(&format!(
-                        "長辺 {limit}px 以下"
-                    )))
-                    .size(SECTION_FONT - 1.0)
-                    .weak()
-                    .italics(),
+                let group_heading = |ui: &mut egui::Ui, text: &str| {
+                    ui.label(egui::RichText::new(text).size(SECTION_FONT - 1.0).weak());
+                };
+
+                group_heading(ui, "── 基本 ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::None,
+                    PostFilter::None.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Nearest,
+                    PostFilter::Nearest.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::UpscaleSharp,
+                    PostFilter::UpscaleSharp.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::UpscaleAnime,
+                    PostFilter::UpscaleAnime.display_label(),
+                );
+                if params.post_filter == PostFilter::UpscaleAnime
+                    && let Some((_, limit)) = anime_upscale_disabled_limit
+                {
+                    ui.label(
+                        egui::RichText::new(crate::ui_helpers::processing_size_outside_note(
+                            &format!("長辺 {limit}px 以下"),
+                        ))
+                        .size(SECTION_FONT - 1.0)
+                        .weak()
+                        .italics(),
+                    );
+                }
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::UpscalePixelArt,
+                    PostFilter::UpscalePixelArt.display_label(),
+                );
+                ui.separator();
+                group_heading(ui, "── CRT ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::CrtSimple,
+                    PostFilter::CrtSimple.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::CrtFull,
+                    PostFilter::CrtFull.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::CrtArcade,
+                    PostFilter::CrtArcade.display_label(),
+                );
+                ui.separator();
+                group_heading(ui, "── 減色・ディザ (色数昇順) ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Dither1bit,
+                    PostFilter::Dither1bit.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::GameBoy,
+                    PostFilter::GameBoy.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Pc98,
+                    PostFilter::Pc98.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::GameGear,
+                    PostFilter::GameGear.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Famicom,
+                    PostFilter::Famicom.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::MegaDrive,
+                    PostFilter::MegaDrive.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Msx2Plus,
+                    PostFilter::Msx2Plus.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Sfc,
+                    PostFilter::Sfc.display_label(),
+                );
+                ui.separator();
+                group_heading(ui, "── CRT × 非液晶機種 ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::ComboFamicomCrt,
+                    PostFilter::ComboFamicomCrt.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::ComboPc98Crt,
+                    PostFilter::ComboPc98Crt.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::ComboMsx2PlusCrt,
+                    PostFilter::ComboMsx2PlusCrt.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::ComboMegaDriveCrt,
+                    PostFilter::ComboMegaDriveCrt.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::ComboSfcCrt,
+                    PostFilter::ComboSfcCrt.display_label(),
+                );
+                ui.separator();
+                group_heading(ui, "── カラーグレーディング ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Sepia,
+                    PostFilter::Sepia.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::MonoNeutral,
+                    PostFilter::MonoNeutral.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::MonoCool,
+                    PostFilter::MonoCool.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::MonoWarm,
+                    PostFilter::MonoWarm.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::WarmTone,
+                    PostFilter::WarmTone.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::CoolTone,
+                    PostFilter::CoolTone.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::TealOrange,
+                    PostFilter::TealOrange.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::KodakPortra,
+                    PostFilter::KodakPortra.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::FujiVelvia,
+                    PostFilter::FujiVelvia.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::BleachBypass,
+                    PostFilter::BleachBypass.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::CrossProcess,
+                    PostFilter::CrossProcess.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Vintage,
+                    PostFilter::Vintage.display_label(),
+                );
+                ui.separator();
+                group_heading(ui, "── アナログフィルム ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::FilmGrain,
+                    PostFilter::FilmGrain.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Vignette,
+                    PostFilter::Vignette.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::LightLeak,
+                    PostFilter::LightLeak.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::SoftFocus,
+                    PostFilter::SoftFocus.display_label(),
+                );
+                ui.separator();
+                group_heading(ui, "── 絵画・描画風 ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Halftone,
+                    PostFilter::Halftone.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::OilPaint,
+                    PostFilter::OilPaint.display_label(),
+                );
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Sketch,
+                    PostFilter::Sketch.display_label(),
+                );
+                ui.separator();
+                group_heading(ui, "── 実用 ──");
+                ui.radio_value(
+                    &mut params.post_filter,
+                    PostFilter::Sharpen,
+                    PostFilter::Sharpen.display_label(),
                 );
             }
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::UpscalePixelArt,
-                PostFilter::UpscalePixelArt.display_label(),
-            );
-            ui.separator();
-            group_heading(ui, "── CRT ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::CrtSimple,
-                PostFilter::CrtSimple.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::CrtFull,
-                PostFilter::CrtFull.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::CrtArcade,
-                PostFilter::CrtArcade.display_label(),
-            );
-            ui.separator();
-            group_heading(ui, "── 減色・ディザ (色数昇順) ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Dither1bit,
-                PostFilter::Dither1bit.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::GameBoy,
-                PostFilter::GameBoy.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Pc98,
-                PostFilter::Pc98.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::GameGear,
-                PostFilter::GameGear.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Famicom,
-                PostFilter::Famicom.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::MegaDrive,
-                PostFilter::MegaDrive.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Msx2Plus,
-                PostFilter::Msx2Plus.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Sfc,
-                PostFilter::Sfc.display_label(),
-            );
-            ui.separator();
-            group_heading(ui, "── CRT × 非液晶機種 ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::ComboFamicomCrt,
-                PostFilter::ComboFamicomCrt.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::ComboPc98Crt,
-                PostFilter::ComboPc98Crt.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::ComboMsx2PlusCrt,
-                PostFilter::ComboMsx2PlusCrt.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::ComboMegaDriveCrt,
-                PostFilter::ComboMegaDriveCrt.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::ComboSfcCrt,
-                PostFilter::ComboSfcCrt.display_label(),
-            );
-            ui.separator();
-            group_heading(ui, "── カラーグレーディング ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Sepia,
-                PostFilter::Sepia.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::MonoNeutral,
-                PostFilter::MonoNeutral.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::MonoCool,
-                PostFilter::MonoCool.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::MonoWarm,
-                PostFilter::MonoWarm.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::WarmTone,
-                PostFilter::WarmTone.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::CoolTone,
-                PostFilter::CoolTone.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::TealOrange,
-                PostFilter::TealOrange.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::KodakPortra,
-                PostFilter::KodakPortra.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::FujiVelvia,
-                PostFilter::FujiVelvia.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::BleachBypass,
-                PostFilter::BleachBypass.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::CrossProcess,
-                PostFilter::CrossProcess.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Vintage,
-                PostFilter::Vintage.display_label(),
-            );
-            ui.separator();
-            group_heading(ui, "── アナログフィルム ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::FilmGrain,
-                PostFilter::FilmGrain.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Vignette,
-                PostFilter::Vignette.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::LightLeak,
-                PostFilter::LightLeak.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::SoftFocus,
-                PostFilter::SoftFocus.display_label(),
-            );
-            ui.separator();
-            group_heading(ui, "── 絵画・描画風 ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Halftone,
-                PostFilter::Halftone.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::OilPaint,
-                PostFilter::OilPaint.display_label(),
-            );
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Sketch,
-                PostFilter::Sketch.display_label(),
-            );
-            ui.separator();
-            group_heading(ui, "── 実用 ──");
-            ui.radio_value(
-                &mut params.post_filter,
-                PostFilter::Sharpen,
-                PostFilter::Sharpen.display_label(),
-            );
-        }
-        if params.post_filter != before_pf {
-            changed = true;
-        }
+            if params.post_filter != before_pf {
+                changed = true;
+            }
+        });
     }
 
     (changed, dragging, settings_changed)
@@ -14774,11 +14826,19 @@ impl App {
         effective_scope_selection_after: AdjustScopeSelection,
         mut original: AdjustParams,
         mut edit_params: AdjustParams,
-        changed: bool,
-        is_dragging: bool,
+        mut changed: bool,
+        mut is_dragging: bool,
         reset_all_params: bool,
     ) {
         let was_dragging = self.adjustment_dragging;
+        let write_target = adjustment_panel_write_target(
+            effective_scope_selection_after,
+            self.adjustment_standard_for_idx(fs_idx),
+        );
+        if write_target == AdjustmentPanelWriteTarget::ReadOnlyStandard && !was_dragging {
+            changed = false;
+            is_dragging = false;
+        }
         if self.book_structural_op.is_some() && (changed || is_dragging) {
             return;
         }
@@ -14800,11 +14860,14 @@ impl App {
         let drag_just_started = is_dragging && !was_dragging;
         if drag_just_started || (changed && !is_dragging && !was_dragging) {
             self.prepare_page_edit_history_boundary();
-            let latest = match effective_scope_selection_after {
-                AdjustScopeSelection::Page => self.effective_params(fs_idx).clone(),
-                AdjustScopeSelection::Standard => self.adjustment_standard_params_for_scope(
-                    self.adjustment_standard_scope_for_idx(fs_idx),
-                ),
+            let latest = match write_target {
+                AdjustmentPanelWriteTarget::Page => self.effective_params(fs_idx).clone(),
+                AdjustmentPanelWriteTarget::Standard(scope) => {
+                    self.adjustment_standard_params_for_scope(scope)
+                }
+                AdjustmentPanelWriteTarget::ReadOnlyStandard => {
+                    Self::book_page_default_adjust_params().clone()
+                }
             };
             if !reset_all_params {
                 let mut rebased = latest.clone();
@@ -14819,8 +14882,8 @@ impl App {
         }
         self.adjustment_dragging = is_dragging;
         if drag_just_started {
-            match effective_scope_selection_after {
-                AdjustScopeSelection::Page => {
+            match write_target {
+                AdjustmentPanelWriteTarget::Page => {
                     let Some(owner) = self.capture_page_edit_owner(fs_idx) else {
                         return;
                     };
@@ -14834,8 +14897,7 @@ impl App {
                         }));
                     self.adjustment_standard_drag_session = None;
                 }
-                AdjustScopeSelection::Standard => {
-                    let scope = self.adjustment_standard_scope_for_idx(fs_idx);
+                AdjustmentPanelWriteTarget::Standard(scope) => {
                     self.adjustment_standard_drag_session =
                         Some(Box::new(AdjustmentStandardDragSession {
                             scope,
@@ -14844,6 +14906,7 @@ impl App {
                         }));
                     self.adjustment_drag_session = None;
                 }
+                AdjustmentPanelWriteTarget::ReadOnlyStandard => {}
             }
         }
         // ── スライダー変更を選択中スコープへ反映 ──
@@ -14861,8 +14924,8 @@ impl App {
                     self.project_adjustment_page_edit_document();
                 }
             } else {
-                match effective_scope_selection_after {
-                    AdjustScopeSelection::Page => {
+                match write_target {
+                    AdjustmentPanelWriteTarget::Page => {
                         let before = self.adjustment_page_params.get(&fs_idx).cloned();
                         self.set_page_params(fs_idx, edit_params.clone());
                         let after = self.adjustment_page_params.get(&fs_idx).cloned();
@@ -14873,8 +14936,7 @@ impl App {
                             "ページ個別の補正".to_string(),
                         );
                     }
-                    AdjustScopeSelection::Standard => {
-                        let scope = self.adjustment_standard_scope_for_idx(fs_idx);
+                    AdjustmentPanelWriteTarget::Standard(scope) => {
                         let label = self.adjustment_standard_label_for_scope(scope);
                         let params = edit_params.clone();
                         self.capture_adjust_full(format!("{label}の補正"), |app| {
@@ -14883,6 +14945,7 @@ impl App {
                         let remaining = self.page_override_toast_suffix(None);
                         self.show_feedback_toast(format!("{label}を更新{remaining}"));
                     }
+                    AdjustmentPanelWriteTarget::ReadOnlyStandard => {}
                 }
             }
             // 差分内容で clear を振り分け (AI 変更 / シャープ化のみ / 色調・post_filter)。
@@ -15474,8 +15537,13 @@ impl App {
                     .wait_terminal_while(|| !cancel_worker.load(Ordering::Acquire))
                 {
                     crate::ai::runtime::AiRuntimeInitWait::Ready(runtime) => {
-                        run_local_adjust_subject_segmentation(runtime, model_path, source)
-                            .map(LocalAdjustGeneratedMask::Subject)
+                        run_local_adjust_subject_segmentation(
+                            runtime,
+                            model_path,
+                            source,
+                            &cancel_worker,
+                        )
+                        .map(LocalAdjustGeneratedMask::Subject)
                     }
                     crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
                         Err(format!("AI ランタイム初期化失敗: {error}"))
@@ -16780,6 +16848,16 @@ impl App {
     }
 
     fn adjustment_standard_params_for_scope(&self, scope: AdjustmentStandardScope) -> AdjustParams {
+        self.adjustment_standard_params(AdjustmentStandard::Writable(scope))
+    }
+
+    pub(crate) fn adjustment_standard_params(&self, standard: AdjustmentStandard) -> AdjustParams {
+        let scope = match standard {
+            AdjustmentStandard::BookPageFixed => {
+                return Self::book_page_default_adjust_params().clone();
+            }
+            AdjustmentStandard::Writable(scope) => scope,
+        };
         match scope {
             AdjustmentStandardScope::Favorite(id) => self
                 .adjustment_favorite_params
@@ -16816,6 +16894,14 @@ impl App {
     }
 
     fn adjustment_standard_label_for_scope(&self, scope: AdjustmentStandardScope) -> String {
+        self.adjustment_standard_label(AdjustmentStandard::Writable(scope))
+    }
+
+    pub(crate) fn adjustment_standard_label(&self, standard: AdjustmentStandard) -> String {
+        let scope = match standard {
+            AdjustmentStandard::BookPageFixed => return "標準（本の無補正）".to_owned(),
+            AdjustmentStandard::Writable(scope) => scope,
+        };
         let favorite_name = match scope {
             AdjustmentStandardScope::Favorite(id) => self
                 .settings
@@ -16829,13 +16915,15 @@ impl App {
     /// 現在ページの実効値を場所の標準へ移し、同値になった個別設定を既存 prune で畳む。
     pub(crate) fn apply_current_params_to_standard(&mut self, fs_idx: usize) {
         let params = self.effective_params(fs_idx).clone();
-        let scope = self.adjustment_standard_scope_for_idx(fs_idx);
+        let AdjustmentStandard::Writable(scope) = self.adjustment_standard_for_idx(fs_idx) else {
+            return;
+        };
         let label = self.adjustment_standard_label_for_scope(scope);
         self.capture_adjust_full(format!("現在の設定値を{label}に反映"), |app| {
             app.persist_adjustment_standard_params(scope, params)
         });
         self.adjust_scope_selection = AdjustScopeSelection::Standard;
-        self.adjust_scope_selection_idx = Some(fs_idx);
+        self.adjust_scope_selection_page = self.page_path_key(fs_idx);
         let remaining = self.page_override_toast_suffix(Some(fs_idx));
         self.show_feedback_toast(format!("{label}に反映{remaining}"));
     }
@@ -16964,12 +17052,13 @@ impl App {
             None => (fs_root_idx, None),
         };
 
-        // 選択はページごとの一時 UI 状態。ページ移動・見開き L/R 切替で対象 idx が
-        // 変わったときだけ、個別行の有無から初期値を導出する。
-        if self.adjust_scope_selection_idx != Some(fs_idx) {
+        // 選択はページごとの一時 UI 状態。補正の保存と同じ鍵で比較し、一覧の
+        // 差し替え・番号のずれでも同じページなら保つ。鍵のない項目は記憶しない。
+        let page_key = self.page_path_key(fs_idx);
+        if page_key.is_none() || self.adjust_scope_selection_page != page_key {
             self.adjust_scope_selection =
                 initial_adjust_scope_selection(self.adjustment_page_params.contains_key(&fs_idx));
-            self.adjust_scope_selection_idx = Some(fs_idx);
+            self.adjust_scope_selection_page = page_key;
         }
 
         crate::cvd_sim::exclude_indicator_left_panel(ui.ctx(), panel_rect);
@@ -17425,7 +17514,8 @@ impl App {
 
         let mut copy_global_to_favorite_clicked = false;
         let mut apply_current_to_standard_clicked = false;
-        let mut align_all_clicked = false;
+        let mut align_all_standard_clicked = false;
+        let mut align_all_page_clicked = false;
         let mut clear_page_clicked = false;
         let mut favorite_default_toggle: Option<bool> = None;
         let mut save_to_slot: Option<usize> = None;
@@ -17448,14 +17538,14 @@ impl App {
 
         // ラジオ上段は「現在地の最寄りお気に入り」ではなく、実際に書き込む
         // 最近祖先の ON 標準を表示する。OFF のお気に入り配下なら共通になる。
-        let standard_scope = self.adjustment_standard_scope_for_idx(fs_idx);
-        let standard_scope_label = self.adjustment_standard_label_for_scope(standard_scope);
+        let standard = self.adjustment_standard_for_idx(fs_idx);
+        let read_only_standard = adjustment_panel_write_target(scope_selection_before, standard)
+            == AdjustmentPanelWriteTarget::ReadOnlyStandard;
+        let standard_scope_label = self.adjustment_standard_label(standard);
 
         // 現在の有効パラメータを取得して編集用コピーを作る
         let mut edit_params = match scope_selection_before {
-            AdjustScopeSelection::Standard => {
-                self.adjustment_standard_params_for_scope(standard_scope)
-            }
+            AdjustScopeSelection::Standard => self.adjustment_standard_params(standard),
             AdjustScopeSelection::Page => self.effective_params(fs_idx).clone(),
         };
         let original = edit_params.clone();
@@ -17564,6 +17654,9 @@ impl App {
                         if standard_radio.clicked() {
                             scope_selection_clicked = Some(AdjustScopeSelection::Standard);
                         }
+                        if standard == AdjustmentStandard::BookPageFixed {
+                            standard_radio.on_hover_text("このフォルダは本棚 (環境設定 → 製本 → 本棚の保存先) のすぐ下にあるため、本のページとして扱います。本のページの標準は無補正で固定です。");
+                        }
                         if let Some((_, favorite_name)) = fav_info.as_ref() {
                             let mut enabled = has_favorite_default;
                             ui.horizontal(|ui| {
@@ -17595,7 +17688,7 @@ impl App {
 
                         // ── アクションボタン (選択中スコープに応じた操作行) ──
                         let wide = egui::vec2(content_width, 24.0);
-                        if matches!(standard_scope, AdjustmentStandardScope::Favorite(_))
+                        if matches!(standard, AdjustmentStandard::Writable(AdjustmentStandardScope::Favorite(_)))
                             && ui
                                 .add(
                                     egui::Button::new("共通の標準からコピー").min_size(wide),
@@ -17608,62 +17701,40 @@ impl App {
                             copy_global_to_favorite_clicked = true;
                         }
 
-                        if scope_selection_before == AdjustScopeSelection::Page
-                            && ui
-                                .add(
-                                    egui::Button::new("現在の設定値を標準に反映")
-                                        .min_size(wide),
-                                )
-                                .on_hover_text(
-                                    "現在のページに効いている補正値を、この場所の標準として保存します。\
-                                     このページの個別設定は標準と同じ内容になるため解除されます",
-                                )
-                                .clicked()
-                        {
-                            apply_current_to_standard_clicked = true;
+                        if ui.add(egui::Button::new(ADJUST_ALIGN_ALL_STANDARD_LABEL).min_size(wide))
+                            .on_hover_text(format!("このフォルダ/ZIP/PDF の全画像から個別設定を削除し、{standard_scope_label}に揃えます"))
+                            .clicked() {
+                            align_all_standard_clicked = true;
                         }
-
-                        let (align_all_label, align_all_tooltip) = match scope_selection_before {
-                            AdjustScopeSelection::Standard => (
-                                ADJUST_ALIGN_ALL_STANDARD_LABEL,
-                                format!(
-                                    "このフォルダ/ZIP/PDF の全画像から個別設定を削除し、{standard_scope_label}に揃えます"
-                                ),
-                            ),
-                            AdjustScopeSelection::Page => (
-                                ADJUST_ALIGN_ALL_PAGE_LABEL,
-                                "このフォルダ/ZIP/PDF の全画像に、現在のページの実効値を個別設定として書き込みます。\
-                                 個別設定は標準より優先されるので、以後この一覧は標準設定の変更を受けなくなる"
-                                    .to_string(),
-                            ),
-                        };
-                        if ui
-                            .add(egui::Button::new(align_all_label).min_size(wide))
-                            .on_hover_text(align_all_tooltip)
-                            .clicked()
-                        {
-                            align_all_clicked = true;
-                        }
-
                         if scope_selection_before == AdjustScopeSelection::Page {
-                            let response = ui
-                                .add_enabled(
-                                    has_override,
-                                    egui::Button::new("個別設定を解除 [Q]").min_size(wide),
-                                )
-                                .on_hover_text(
-                                    "このページの個別設定を削除し、標準値に戻す (Q または Ctrl+Backspace)",
-                                );
-                            if response.clicked() {
+                            if ui.add_enabled(has_override, egui::Button::new("個別設定を解除 [Q]").min_size(wide))
+                                .on_hover_text("このページの個別設定を削除し、標準値に戻す (Q または Ctrl+Backspace)")
+                                .clicked() {
                                 clear_page_clicked = true;
+                            }
+                            if matches!(standard, AdjustmentStandard::Writable(_))
+                                && ui.add(egui::Button::new("現在の設定値を標準に反映").min_size(wide))
+                                    .on_hover_text("現在のページに効いている補正値を、この場所の標準として保存します。このページの個別設定は標準と同じ内容になるため解除されます")
+                                    .clicked() {
+                                apply_current_to_standard_clicked = true;
+                            }
+                            ui.add_space(4.0);
+                            if ui.add(egui::Button::new(ADJUST_ALIGN_ALL_PAGE_LABEL).min_size(wide))
+                                .on_hover_text("このフォルダ/ZIP/PDF の全画像に、現在のページの補正値を適用します。各画像の標準と同じ値なら個別設定を解除し、違えば個別設定として保存します。個別設定になった画像は、その後の標準設定の変更を受けなくなります")
+                                .clicked() {
+                                align_all_page_clicked = true;
                             }
                         }
                         ui.add_space(6.0);
 
                         // ── スライダー群 ──
+                        if read_only_standard {
+                            ui.label(BOOK_PAGE_STANDARD_EXPLANATION);
+                        }
                         let mut slider_result = draw_sliders(
                             ui,
                             &mut edit_params,
+                            read_only_standard,
                             &mut self.settings.adjustment_settings_tab,
                             &mut self.settings.colorize_preset_slots,
                             &self.settings.creative_luts,
@@ -17695,7 +17766,7 @@ impl App {
                                     .to_string(),
                         };
                         if ui
-                            .button("すべてリセット")
+                            .add_enabled(!read_only_standard, egui::Button::new("すべてリセット"))
                             .on_hover_text(reset_tooltip)
                             .clicked()
                         {
@@ -17741,7 +17812,7 @@ impl App {
                                         egui::RichText::new(&slot_name).size(10.5),
                                     )
                                     .min_size(egui::vec2(btn_w, 22.0));
-                                    let name_resp = ui.add_enabled(has_data, name_btn);
+                                    let name_resp = ui.add_enabled(has_data && !read_only_standard, name_btn);
                                     if name_resp.clicked() {
                                         load_from_slot = Some(slot_idx);
                                     }
@@ -17855,25 +17926,20 @@ impl App {
         if apply_current_to_standard_clicked {
             self.apply_current_params_to_standard(fs_idx);
         }
-        if align_all_clicked {
-            match effective_scope_selection_after {
-                AdjustScopeSelection::Standard => {
-                    self.capture_adjust_full("全画像を標準に揃える".to_string(), |app| {
-                        app.clear_all_page_params();
-                    });
-                    self.show_feedback_toast("全画像を標準に揃える".to_string());
-                }
-                AdjustScopeSelection::Page => {
-                    let params = self.effective_params(fs_idx).clone();
-                    self.capture_adjust_full(
-                        "全画像をこのページに揃える".to_string(),
-                        |app| {
-                            app.apply_params_to_all_pages(params);
-                        },
-                    );
-                    self.show_feedback_toast("全画像をこのページに揃える".to_string());
-                }
-            }
+        if align_all_standard_clicked {
+            let result = self
+                .capture_adjust_full("全画像を標準に揃える".to_owned(), |app| {
+                    app.clear_all_page_params()
+                });
+            self.show_align_all_completion(result.outcome, "全画像を標準に揃える");
+        }
+        if align_all_page_clicked {
+            let params = self.effective_params(fs_idx).clone();
+            let result = self
+                .capture_adjust_full("全画像をこのページに揃える".to_owned(), |app| {
+                    app.apply_params_to_all_pages(params)
+                });
+            self.show_align_all_completion(result.outcome, "全画像をこのページに揃える");
         }
         if clear_page_clicked {
             self.capture_adjust_full("個別設定の解除".to_string(), |app| {
@@ -17889,7 +17955,10 @@ impl App {
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
             // 保存対象の補正値はクリック時点で確定 (見開き L/R 切替やスライダー操作で揺れない)
-            let params = self.effective_params(fs_idx).clone();
+            let params = match scope_selection_before {
+                AdjustScopeSelection::Standard => self.adjustment_standard_params(standard),
+                AdjustScopeSelection::Page => self.effective_params(fs_idx).clone(),
+            };
             crate::logger::log(format!(
                 "[adjust slot] capture slot={} idx={} scope={} {}",
                 crate::adjustment::slot_key_label(slot_idx),
@@ -18575,3 +18644,11 @@ mod cvd_sim_ui_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/adjust_records_953_tests.rs"]
+mod adjust_records_953_tests;
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/adjust_scope_982_tests.rs"]
+mod adjust_scope_982_tests;

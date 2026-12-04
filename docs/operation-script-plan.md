@@ -888,6 +888,7 @@ fn on_event(s) {
 | `item.rating` | int / () | キャッシュにあるときだけ |
 | `item.pinned_tags` | array / () | 付いているピン留めタグの番号 (1〜20)。キャッシュにあるときだけ |
 | `book.path` / `book.kind` | string | 開いている場所 (フォルダ・ZIP・PDF・EPUB 等)。**全画面の viewer の面では、`"open"` と同じ「表示中の項目の入れ物」** (r11。キー起動でもイベント起動でも同じ値)。一覧の面では今までどおり一覧の場所 |
+| `container.rating` | int / () | 今のフォルダ・ZIP・PDF などの入れ物全体の評価 (0〜5)。`RatingContainer*` と同じ対象。保存待ちの値 → 現在のキーに一致する `ContainerRatingState::Ready` の順で読む。未取得の値は表示 context の poll が worker へ要求するが、snapshot 自身は DB を読まない。対象なし・未取得は `()`、未評価は 0 (§1.945、§20) |
 | `page.index` / `page.count` | int | 全画面の現在位置と総数 (一覧では選択位置と件数) |
 | `page.is_first` / `page.is_last` | bool | 先頭・最後か (見開きでは表示単位で判断。既存の判定を使う) |
 | `view.spread` / `view.direction` / `view.background` | string | 単ページ / 見開きなど、左から右 / 右から左、全画面の背景 |
@@ -3375,3 +3376,50 @@ cargo nextest run -p mimageviewer-mcp --lib -E 'test(/help/)'
 既存のキー一覧snapshotはGridのコピー操作に限定しているため、その表示名と場所は変更しない。ほかの画像snapshotの合否は未確認。
 利用者の指示によりcargo build/test/check/clippy・アプリ起動・検証用バイナリ作成・commit・branch操作は実行していない。
 今回の製品コード変更は候補・場所・競合・検索の表示境界だけで、キー受付・パッド・MCP・F12の経路と保存内容は変更しない。
+
+## 20. 入れ物全体の評価を読む (§1.945、2026-12-03)
+
+`s.container.rating` (int / `()`) を追加した。`api = 1`、`s.item.rating` と `s.book.path` / `kind` の意味は維持する。
+`current_container_rating_key_and_source()` で `RatingContainer*` と同じ対象を決め、
+`rating_session_value_for_key` → 今のキーに一致する `ContainerRatingState::Ready` の順で読む。対象なし・未取得は `()`、未評価は 0。
+snapshot からメタデータの作成、`current_folder_rating()` / `container_rating_before()` の呼び出し、同期 DB 読み取りは行わない。
+一覧・画像・動画とも入力を受けた時点で mount 中の App の状態だけを使い、別の viewer context は探索しない。
+「本を優先」の読み取りは追加せず、通常フォルダの閲覧では `RatingBookPreferred*` が項目を対象にする違いを公開マニュアルへ記した。
+
+第1段 (c82432530) のキーなしキャッシュには、★固定などの遷移で異なる入れ物の値を返す問題があった。
+また、「通常の一覧ロードが worker の評価をキャッシュへ入れる」という前提は誤りで、フォルダバーを出さない閲覧では未取得が続いた。
+独立レビューの指摘を統括が確認し、利用者から第2段の確定設計を受領したため、キーなしキャッシュを撤去した。
+
+`app/container_rating.rs` の状態は `Empty` / `Reading { key, rx }` / `Ready { key, stars }` / `Failed { key }`。
+メインの `poll_metadata_load()` 直後と、前面の独立 viewer の metadata 回収直後だけで `poll_container_rating()` を呼ぶ。
+未取得・別キーなら、既存接続の `connection_path()` を捕捉し、one-shot worker が `open_readonly()` と `get_result()` で1キー読む。
+未登録だけを0とし、準備・クエリ・受信の失敗は1回ログして `Failed` にする。同じキーでは自動で再試行しない。
+worker は送信後、成功・失敗とも ROOT への repaint を要求する。周期的な repaint、待機、UI での join は行わない。
+スクリプト実行時に未取得なら `()` のまま返し、取得の完了を待たない。公開例の「未取得なら何もしない」は維持する。
+
+同期のアドレスバー取得は今のキーに一致する `Ready` を再利用し、それ以外は既存どおり DB を読んでキー付きで採用する。
+`container_rating_before(key)` は引数と今の対象キーが一致する場合だけ、そのキーの確定値を使う。
+session 反映、評価変更、同期取得はキー付きの `Ready` を入れ、metadata import は worker が読んだキーと値の組をそのまま採用する。
+無効化は `Empty` で receiver ごと破棄し、同じキーの再読込・既知値の採用後に古い結果を採用しない。
+swap・park・resume・promote は状態全体を bundle で保持・移動する。fork は `Ready` だけ複製し、receiver は元 context に残す。
+stop・retire・drop は受信口を破棄する。park 時の `ContextAsyncOwner::ALL` には加えず、cache worker の監査対象へ明示的に加えた。
+単一キー・単一 receiver の置換で古い結果との組み合わせを除くため、取消 token・世代・再試行の追加は不要とした。
+
+第1段の `snapshot_945_container_` 7本と既存テストを新しい状態へ移した。連動 F12 の回帰は session を使わず、
+実際の poll と偽 worker から異なる2つの context の値を取得し、受信口と確定値の分離を確かめる形に直した。
+第2段の回帰12本は `container_rating_945_` を共通名とし、通常ロード、実際の★固定・子からの戻り、
+古い返信、同期・session・import の採用、noop、失敗、fork・park・promote・retire と DB のエラー区別を対象にする。
+公開例の全18例の検査は維持する。
+
+利用者の指示により、cargo のビルド・テスト、アプリ起動、検証用バイナリ作成、コミットは実行していない。
+コンパイル・テストの合否と実機の動作は未確認。統括の共有ジョブ実行器での対象指定は
+`test(/container_rating_945_/) | test(/snapshot_945_container_/) | test(/context_async_owner_registry_audits_bundle_pending_fields/)`。
+既存の評価・metadata import・viewer context 関連の回帰も、共有状態の置き換えとして統括側で検証する。
+第2段の `cargo fmt` (引数なし) と `git diff --check` は exit 0。
+旧フィールドの撤去、製品コードの poll が指定2か所だけであること、registry の一時 mount に poll が無いことを静的に照合した。
+
+第2段の独立レビュー後の P3 補強では、結果の送信と ROOT への再描画要求だけを `complete_read()` へ切り出し、製品 worker と偽 worker で共用した。
+追加の `container_rating_945_completion_notifies_root_on_success_error_and_retired_receiver` は、poll を呼ばずに再描画 callback の宛先 ROOT と遅延0を検査する。
+成功・失敗の双方と、受信口が破棄されて送信できない場合を含める。回帰は計13本。
+`container_rating_945_reload_and_key_change_discard_obsolete_receivers` は、読み取り中に同じフォルダを通常ロードし、次の poll より前に旧受信口の破棄・旧返信の送信失敗を確かめる形に変更した。
+製品の動作変更はなく、完了通知の共有以外の製品コードは変更していない。追加・変更したテストのコンパイルと実行は、引き続き統括側で行う。

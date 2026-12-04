@@ -19,7 +19,7 @@ use crate::ring_shortcut::{
     format_mouse_gesture_pattern, mouse_gesture_direction_from_delta,
 };
 use crate::settings::{
-    self, AiFeatureMode, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
+    self, AiFeatureMode, AppIconColor, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
     FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenNScrollOrder,
     FullscreenPageStartPosition, FullscreenSeekDirection, FullscreenUpDownKeyAction,
     FullscreenWheelAction, FullscreenWheelZoomStep, GridItemDisplayKind, Parallelism,
@@ -225,6 +225,167 @@ pub(super) fn draw_notification_duration_setting(
     );
 }
 
+fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
+    for &mode in AiFeatureMode::all() {
+        let response = ui.radio_value(
+            selected,
+            mode,
+            format!("{} - {}", mode.label(), mode.description()),
+        );
+        crate::ai::model_footprint::tooltip(
+            response,
+            crate::ai::model_footprint::mode_tooltip(mode),
+        );
+    }
+}
+
+fn app_icon_sample_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("preferences_app_icon_samples");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let started = crate::perf::is_enabled().then(std::time::Instant::now);
+    // Embedded, bounded samples: decode once per egui Context and upload a single
+    // 224 x 32 atlas. Keeping the handle avoids work on subsequent UI frames.
+    let size = 32;
+    let mut atlas = image::RgbaImage::new(size * AppIconColor::ALL.len() as u32, size);
+    for (index, color) in AppIconColor::ALL.into_iter().enumerate() {
+        let sample = image::load_from_memory(color.png_bytes())
+            .expect("embedded application icon PNG")
+            .resize_exact(size, size, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        image::imageops::replace(&mut atlas, &sample, index as i64 * i64::from(size), 0);
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [atlas.width() as usize, atlas.height() as usize],
+        atlas.as_raw(),
+    );
+    let texture = ctx.load_texture(
+        "preferences_app_icon_samples",
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    if let Some(started) = started {
+        crate::perf::emit_ms("ui", "app_icon_samples", 0, started);
+    }
+    texture
+}
+
+pub(super) fn draw_app_icon_color_setting(
+    ui: &mut egui::Ui,
+    selected: &mut AppIconColor,
+    running: AppIconColor,
+) {
+    ui.label(egui::RichText::new("アプリのアイコンの色").strong());
+    let texture = app_icon_sample_texture(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        for (index, color) in AppIconColor::ALL.into_iter().enumerate() {
+            let count = AppIconColor::ALL.len() as f32;
+            let uv = egui::Rect::from_min_max(
+                egui::pos2(index as f32 / count, 0.0),
+                egui::pos2((index + 1) as f32 / count, 1.0),
+            );
+            let sample = egui::Image::new((texture.id(), egui::vec2(32.0, 32.0))).uv(uv);
+            if ui
+                .add(
+                    egui::Button::image_and_text(sample, color.display_name())
+                        .selected(*selected == color),
+                )
+                .clicked()
+            {
+                *selected = color;
+            }
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "mIV の窓・タスクバー・通知領域のアイコンの色を選びます。次回の起動から変わります。",
+        )
+        .weak(),
+    );
+    ui.label(
+        egui::RichText::new(
+            "色を変えて mIV を再起動すると、タスクバーでは前の色のピン留めとは別のボタンになります。前の色のピン留めを外し、起動中のボタンを右クリックしてピン留めし直してください。",
+        )
+        .weak(),
+    );
+    ui.label(
+        egui::RichText::new(
+            "スタートメニュー・デスクトップのショートカットと、エクスプローラーで見える mimageviewer.exe のアイコンは変わりません。",
+        )
+        .weak(),
+    );
+    if *selected != running {
+        ui.label(
+            egui::RichText::new(format!(
+                "今の窓は起動したときの色 ({}) です",
+                running.display_name()
+            ))
+            .weak(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod app_icon_color_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn app_icon_color_samples_keep_one_small_texture_per_context() {
+        let ctx = egui::Context::default();
+        let first = app_icon_sample_texture(&ctx);
+        assert_eq!(first.size(), [32 * AppIconColor::ALL.len(), 32]);
+        for _ in 0..3 {
+            assert_eq!(app_icon_sample_texture(&ctx).id(), first.id());
+        }
+    }
+
+    #[test]
+    fn app_icon_color_buttons_select_all_colors_and_keep_running_color() {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            for width in [320.0, 560.0] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(width, 700.0))
+                    .build_ui_state(
+                        move |root_ui, settings| {
+                            crate::os_theme::apply_resolved(root_ui.ctx(), theme);
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_app_icon_color_setting(
+                                    ui,
+                                    &mut settings.app_icon_color,
+                                    AppIconColor::Pink,
+                                );
+                            });
+                        },
+                        Settings::default(),
+                    );
+                harness.run();
+                for color in AppIconColor::ALL {
+                    let button = harness.get_by_label(color.display_name());
+                    assert!(harness.ctx.content_rect().contains_rect(button.rect()));
+                    button.click();
+                    harness.run();
+                    assert_eq!(harness.state().app_icon_color, color);
+                    if color != AppIconColor::Pink {
+                        let note = format!(
+                            "今の窓は起動したときの色 ({}) です",
+                            AppIconColor::Pink.display_name()
+                        );
+                        let response = harness.get_by_label(&note);
+                        assert!(harness.ctx.content_rect().contains_rect(response.rect()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if state.transfer_feedback.is_some() {
         super::transfer::render_transfer_feedback(ui, state.transfer_feedback.as_ref());
@@ -277,6 +438,14 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         );
     });
     ui.add_space(12.0);
+    anchored(ui, state, "general/app-icon-color", |ui, state| {
+        draw_app_icon_color_setting(
+            ui,
+            &mut state.settings.app_icon_color,
+            crate::app_icon::process_color(),
+        );
+    });
+    ui.add_space(12.0);
     anchored(ui, state, "general/notification-duration", |ui, state| {
         draw_notification_duration_setting(ui, &mut state.settings.notification_duration);
     });
@@ -287,7 +456,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(12.0);
     ui.label(
         egui::RichText::new(
-            "画像・動画の余白色は「表示 › 閲覧表示」で変更できます。\n\
+            "画像の余白色と動画の余白色は「表示 › 閲覧表示」で変更できます。\n\
              Shift+B キーは透過画像内の背景だけを循環します (黒 → 白 → 市松)。",
         )
         .weak(),
@@ -299,16 +468,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "general/ai-processing", |ui, state| {
         ui.label(egui::RichText::new("表示時の AI 処理 (アップスケール / ノイズ除去)").strong());
         ui.add_space(4.0);
-        for &mode in AiFeatureMode::all() {
-            let response = ui.radio_value(
-                &mut state.settings.ai_feature_mode,
-                mode,
-                format!("{} - {}", mode.label(), mode.description()),
-            );
-            if matches!(mode, AiFeatureMode::HighQuality) {
-                response.on_hover_text("GPU 負荷が高く、環境によっては表示が重くなります。");
-            }
-        }
+        draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode);
         ui.label(
             egui::RichText::new(
                 "画像を見るときの自動アップスケール / ノイズ除去だけを切り替えます。\n\
@@ -7883,40 +8043,61 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(4.0);
 
     anchored(ui, state, "prefetch/ai-size-limit", |ui, state| {
-        let s = &mut state.settings;
-        ui.horizontal(|ui| {
-            let label = ui.label("アップスケール:");
-            if let Some(new_limit) = ai_size_limit_combo(
-                ui,
-                "pref_ai_upscale_size_limit",
-                s.ai_upscale_limit(),
-                label.id,
-            ) {
-                s.ai_upscale_size_limit = Some(new_limit);
-            }
-        });
-        ui.horizontal(|ui| {
-            let label = ui.label("ノイズ除去:");
-            if let Some(new_limit) = ai_size_limit_combo(
-                ui,
-                "pref_ai_denoise_size_limit",
-                s.ai_denoise_limit(),
-                label.id,
-            ) {
-                s.ai_denoise_size_limit = Some(new_limit);
-            }
-        });
-        ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new(
-                "アップスケールは最終結果を長辺 8192px 以下へ直接組み立てますが、上限が大きい\n\
+        draw_ai_size_limit_preferences(ui, &mut state.settings);
+    });
+}
+
+fn draw_ai_size_limit_preferences(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.horizontal(|ui| {
+        let label = ui.label("アップスケール:");
+        if let Some(new_limit) = ai_size_limit_combo(
+            ui,
+            "pref_ai_upscale_size_limit",
+            s.ai_upscale_limit(),
+            label.id,
+        ) {
+            s.ai_upscale_size_limit = Some(new_limit);
+        }
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("ノイズ除去:");
+        if let Some(new_limit) = ai_size_limit_combo(
+            ui,
+            "pref_ai_denoise_size_limit",
+            s.ai_denoise_limit(),
+            label.id,
+        ) {
+            s.ai_denoise_size_limit = Some(new_limit);
+        }
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("白黒漫画モデル:");
+        if let Some(new_limit) = ai_size_limit_combo(
+            ui,
+            "pref_manga_upscale_size_limit",
+            s.manga_upscale_size_limit,
+            label.id,
+        ) {
+            s.manga_upscale_size_limit = new_limit;
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "白黒漫画モデルを使うページは、アップスケールの上限とこの上限の広いほうで判定します。",
+        )
+        .size(11.0)
+        .weak(),
+    );
+    ui.add_space(2.0);
+    ui.label(
+        egui::RichText::new(
+            "アップスケールは最終結果を長辺 8192px 以下へ直接組み立てますが、上限が大きい\n\
              ほどタイル数・合成バッファ・処理時間が増えます。メモリが不足する環境では\n\
              小さい上限を選んでください。",
-            )
-            .size(11.0)
-            .weak(),
-        );
-    });
+        )
+        .size(11.0)
+        .weak(),
+    );
 }
 
 /// AI 処理サイズ上限の候補 (長辺, 短辺, 表示ラベル)。
@@ -8025,6 +8206,93 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
         };
         ui.label(text);
     });
+    ui.add_space(12.0);
+    anchored(
+        ui,
+        state,
+        "gpu-memory/ai-upscale-resident-limit",
+        |ui, state| {
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("AI の拡大モデルを読み込んだままにする数:");
+                let limit = &mut state.settings.ai_upscale_resident_limit;
+                egui::ComboBox::from_id_salt("ai_upscale_resident_limit")
+                    .selected_text(upscale_resident_limit_label(*limit))
+                    .show_ui(ui, |ui| {
+                        for value in 1..=5 {
+                            ui.selectable_value(limit, value, upscale_resident_limit_label(value));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.label(
+            "写真・CG / イラスト・アニメ / 高速汎用 / 漫画 (トーン保持) / 写真 (質感保持) の \
+             5 つの拡大モデルを、使い終わった後も GPU メモリに残しておく数です。\n\
+             少ないほど GPU メモリが空き、多いほどモデルを切り替えたときの読み込み直し \
+             (1 回に 1 秒ほど) が減ります。3 なら、表示時の AI 処理の「自動」が使い分けるモデルが全部残ります。\n\
+             5 にするとすべて残します。白黒漫画モデルは別に 2 つまで残します。\n\
+             上限の変更は、次のモデル読み込みや処理の終了時に反映します。",
+        );
+        },
+    );
+}
+
+fn upscale_resident_limit_label(limit: u32) -> String {
+    if limit == 5 {
+        "5 (すべて残す)".to_owned()
+    } else {
+        limit.to_string()
+    }
+}
+
+/// Pure renderer: no GPU enumeration, device creation or worker inventory here.
+fn draw_ai_gpu_info(
+    ui: &mut egui::Ui,
+    adapter: crate::ai::runtime::directml::AdapterDisplayState,
+    route: crate::ai::runtime::directml::RegistrationRoute,
+    vendor: Option<&Result<Option<crate::gpu_info::GpuVendor>, String>>,
+    asr: Option<&Result<String, String>>,
+) {
+    use crate::ai::runtime::directml::{AdapterDisplayState, AdapterKind, RegistrationRoute};
+    let gpu = match adapter {
+        AdapterDisplayState::Checking => "確認中".into(),
+        AdapterDisplayState::Unavailable => "確認できませんでした".into(),
+        AdapterDisplayState::Ready(info) => format!(
+            "{} ({}、GPU メモリ 専用 {:.1} GB / 共有 {:.1} GB)",
+            info.name,
+            match info.kind {
+                AdapterKind::Discrete => "外付け",
+                AdapterKind::Integrated => "内蔵",
+                AdapterKind::Unknown => "種類は不明",
+            },
+            info.dedicated_bytes as f64 / 1_073_741_824.0,
+            info.shared_bytes as f64 / 1_073_741_824.0,
+        ),
+    };
+    ui.label(format!("DirectML の優先 GPU: {gpu}"));
+    let route = match route {
+        RegistrationRoute::None => "まだ準備していません",
+        RegistrationRoute::Selected(_) => "優先 GPU",
+        RegistrationRoute::OrtDefault => "標準設定",
+        RegistrationRoute::Cpu => "CPU",
+    };
+    ui.label(format!(
+        "最後に準備した AI モデルの GPU 設定 (DirectML): {route}"
+    ));
+    ui.label(egui::RichText::new("準備済みのモデルを使っても変わりません。標準設定は Windows の既定の GPU と同じとは限りません。").weak());
+    ui.label(match vendor {
+        None => "TensorRT: 確認中",
+        Some(Ok(Some(crate::gpu_info::GpuVendor::Nvidia))) => "TensorRT: 使えます (NVIDIA の GPU)",
+        Some(Ok(Some(_))) => "TensorRT: NVIDIA の GPU が必要です",
+        Some(Ok(None) | Err(_)) => "TensorRT: GPU を確認できませんでした",
+    });
+    let asr = match asr {
+        None => "確認中",
+        Some(Ok(name)) => name,
+        Some(Err(_)) => "確認できませんでした",
+    };
+    ui.label(format!("文字起こし: {asr}"));
+    crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Asr);
 }
 
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。
@@ -8058,15 +8326,17 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.separator();
     ui.add_space(8.0);
 
-    // 検出 GPU の表示
-    let vendor_label = match state.gpu_vendor {
-        Some(GpuVendor::Nvidia) => "NVIDIA (TensorRT 利用可能)",
-        Some(GpuVendor::Amd) => "AMD (DirectML のみ)",
-        Some(GpuVendor::Intel) => "Intel (DirectML のみ)",
-        Some(GpuVendor::Other(_)) => "その他 (DirectML のみ)",
-        None => "GPU 検出失敗 (DirectML のみ)",
-    };
-    ui.label(format!("検出 GPU: {vendor_label}"));
+    (state.gpu_display_starter)(ui.ctx());
+    if let Some(Ok(vendor)) = crate::ai::backend_display::vendor() {
+        state.gpu_vendor = *vendor;
+    }
+    draw_ai_gpu_info(
+        ui,
+        crate::ai::runtime::directml::directml_adapter_display(),
+        crate::ai::runtime::directml::last_registration_route(),
+        crate::ai::backend_display::vendor(),
+        crate::ai::backend_display::asr(),
+    );
     ui.add_space(8.0);
 
     // 起動時にフォールバックが起きた場合のバナー
@@ -8448,6 +8718,10 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                     "ディスク使用量: 約 {} MiB",
                     state.editing_addon_size_mib
                 ));
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
                 ui.label(format!(
                     "含まれるフォント: {} 書体",
                     state.editing_addon_font_count
@@ -8542,6 +8816,10 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                     "初めて編集機能へ入ったときにも確認ダイアログが出ますが、ここから\n\
                  先にダウンロードしておくこともできます (約 550 MB)。",
                 );
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
                 ui.add_space(10.0);
                 if ui
                     .button("ダウンロード")
@@ -8571,6 +8849,10 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                 ui.label(msg);
                 ui.add_space(10.0);
                 ui.label("再ダウンロードすると修復できます。");
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("再ダウンロード").clicked() {
@@ -10191,6 +10473,45 @@ pub(super) fn draw_file_organize_destinations_settings(ui: &mut egui::Ui, settin
     }
 }
 
+pub(super) fn draw_folder_thumb_sort_settings(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.label(egui::RichText::new("フォルダサムネイル").strong());
+    ui.add_space(4.0);
+    ui.label("フォルダの代表画像を選ぶ順序を指定します。");
+    ui.add_space(4.0);
+    egui::ComboBox::from_label("代表画像の選択基準")
+        .selected_text(settings.folder_thumb_sort.label())
+        .show_ui(ui, |ui| {
+            for &order in SortOrder::folder_thumb_options() {
+                ui.selectable_value(&mut settings.folder_thumb_sort, order, order.label());
+            }
+        });
+}
+
+pub(super) fn draw_folder_thumb_layout_settings(ui: &mut egui::Ui, settings: &mut Settings) {
+    use crate::settings::FolderThumbLayout;
+    egui::ComboBox::from_label("表示する枚数")
+        .selected_text(settings.folder_thumb_layout.label())
+        .show_ui(ui, |ui| {
+            for &layout in FolderThumbLayout::all() {
+                ui.selectable_value(&mut settings.folder_thumb_layout, layout, layout.label());
+            }
+        });
+    ui.label(
+        egui::RichText::new(
+            "自動で選ぶ画像を最大 4 枚まで並べます。固定したフォルダは 1 枚で表示します。",
+        )
+        .size(11.0)
+        .color(ui.visuals().weak_text_color()),
+    );
+    ui.label(
+        egui::RichText::new(
+            "4 枚表示では自動の表紙範囲を使いません。表紙範囲を指定すると 1 枚に戻ります。",
+        )
+        .size(11.0)
+        .color(ui.visuals().weak_text_color()),
+    );
+}
+
 pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "folder/organize-destinations", |ui, state| {
         draw_file_organize_destinations_settings(ui, &mut state.settings);
@@ -10211,21 +10532,11 @@ pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
     ui.add_space(12.0);
     anchored(ui, state, "folder/thumbnail-sort", |ui, state| {
-        let s = &mut state.settings;
-        ui.label(egui::RichText::new("フォルダサムネイル").strong());
+        draw_folder_thumb_sort_settings(ui, &mut state.settings);
         ui.add_space(4.0);
-        ui.label(
-            "フォルダの代表画像をどの順序で選ぶか。\n先頭の画像がサムネイルとして表示されます。",
-        );
-        ui.add_space(4.0);
-        egui::ComboBox::from_label("代表画像の選択基準")
-            .selected_text(s.folder_thumb_sort.label())
-            .show_ui(ui, |ui| {
-                for &order in SortOrder::folder_thumb_options() {
-                    ui.selectable_value(&mut s.folder_thumb_sort, order, order.label());
-                }
-            });
-
+    });
+    anchored(ui, state, "folder/thumbnail-layout", |ui, state| {
+        draw_folder_thumb_layout_settings(ui, &mut state.settings);
         ui.add_space(12.0);
     });
     anchored(ui, state, "folder/thumbnail-depth", |ui, state| {
@@ -11524,7 +11835,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.add_space(8.0);
     anchored(ui, state, "spread/image-margin-color", |ui, state| {
         let color = &mut state.settings.fullscreen_image_margin_color;
-        ui.label(egui::RichText::new("画像・動画の余白色").strong());
+        ui.label(egui::RichText::new("画像の余白色").strong());
         ui.horizontal_wrapped(|ui| {
             for (label, preset) in [
                 ("黒", [0, 0, 0]),
@@ -11539,8 +11850,29 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             let color_label = ui.label("任意の色");
             ui.color_edit_button_srgb(color).labelled_by(color_label.id);
         });
-        ui.small("静止画・本の画像外、静止画サムネイル列の空欄、動画の映像外に共通で使います。透過画像内の黒 / 白 / 市松、音声画面、操作パネルは変わりません。");
+        ui.small("静止画・本の画像外と、静止画サムネイル列の空欄に使います。");
     });
+    ui.add_space(8.0);
+    anchored(ui, state, "spread/video-margin-color", |ui, state| {
+        let color = &mut state.settings.fullscreen_video_margin_color;
+        ui.label(egui::RichText::new("動画の余白色").strong());
+        ui.horizontal_wrapped(|ui| {
+            for (label, preset) in [
+                ("黒", [0, 0, 0]),
+                ("灰", [128, 128, 128]),
+                ("白", [255, 255, 255]),
+            ] {
+                if ui.selectable_label(*color == preset, label).clicked() {
+                    *color = preset;
+                }
+            }
+            ui.separator();
+            let color_label = ui.label("任意の色");
+            ui.color_edit_button_srgb(color).labelled_by(color_label.id);
+        });
+        ui.small("動画の映像外に使います。動画に元から含まれる黒帯や字幕は変わりません。");
+    });
+    ui.small("どちらの余白色を変えても、透過画像内の黒 / 白 / 市松、音声画面、操作パネルは変わりません。");
     ui.add_space(8.0);
     ui.label(egui::RichText::new("前後移動").strong());
     anchored(ui, state, "spread/manual-nav-wrap", |ui, state| {
@@ -11799,6 +12131,22 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 .labelled_by(ui.label("ページシークバーの方向").id);
         });
         ui.small("「読み方向に合わせる」では、右→左の本はシークバー右端が先頭です。この設定はシークバーのつまみ・塗り・バー上のクリック／ドラッグに適用されます。");
+    });
+    anchored(ui, state, "spread/seek-page-label-position", |ui, state| {
+        let position = &mut state.settings.fullscreen_seek_page_label_position;
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("シークバー横のページ数の位置")
+                .selected_text(position.label())
+                .show_ui(ui, |ui| {
+                    for &value in crate::settings::FullscreenSeekPageLabelPosition::all() {
+                        ui.selectable_value(position, value, value.label());
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("シークバー横のページ数の位置").id);
+        });
+        ui.small("方向に合わせる場合、右→左のバーでは左、左→右のバーでは右に表示します。ページの進む方向やサムネイル列の並びは変わりません。");
     });
     anchored(ui, state, "spread/cursor-direction", |ui, state| {
         let s = &mut state.settings;
@@ -13450,6 +13798,339 @@ fn open_in_explorer(path: &std::path::Path) {
     #[cfg(not(windows))]
     {
         let _ = path;
+    }
+}
+
+#[cfg(test)]
+mod ai_model_info_tests {
+    use super::*;
+    use crate::ai::runtime::directml::{
+        AdapterDisplay, AdapterDisplayState, AdapterKind, RegistrationRoute,
+    };
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn backend_page_uses_injected_starter_and_defaults_to_no_probe_in_ui_tests() {
+        thread_local! {
+            static STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn fake_start(_ctx: &egui::Context) {
+            STARTS.with(|starts| starts.set(starts.get() + 1));
+        }
+        let state = PreferencesState::for_commit(
+            &Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        assert!(std::ptr::fn_addr_eq(
+            state.gpu_display_starter,
+            super::super::start_ai_gpu_display as fn(&egui::Context)
+        ));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, 900.0))
+            .build_ui_state(|ui, state| page_ai_backend(ui, state), state);
+        // The actual page, including its startup boundary, uses the no-op
+        // default. No DirectML worker, vendor query or ASR child is started.
+        harness.run();
+        STARTS.with(|starts| starts.set(0));
+        harness.state_mut().gpu_display_starter = fake_start;
+        harness.run_steps(2);
+        assert!(STARTS.with(|starts| starts.get()) > 0);
+    }
+
+    #[test]
+    fn backend_gpu_information_shows_pending_failure_memory_kind_and_creation_route() {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            for (adapter, route, expected_gpu, expected_route) in [
+                (
+                    AdapterDisplayState::Checking,
+                    RegistrationRoute::None,
+                    "確認中".to_owned(),
+                    "まだ準備していません",
+                ),
+                (
+                    AdapterDisplayState::Unavailable,
+                    RegistrationRoute::OrtDefault,
+                    "確認できませんでした".to_owned(),
+                    "標準設定",
+                ),
+                (
+                    AdapterDisplayState::Ready(AdapterDisplay {
+                        name: "selected GPU".into(),
+                        device_id: 2,
+                        dedicated_bytes: 2 * 1024 * 1024 * 1024,
+                        shared_bytes: 8 * 1024 * 1024 * 1024,
+                        kind: AdapterKind::Integrated,
+                    }),
+                    RegistrationRoute::Selected(2),
+                    "selected GPU (内蔵、GPU メモリ 専用 2.0 GB / 共有 8.0 GB)".to_owned(),
+                    "優先 GPU",
+                ),
+                (
+                    AdapterDisplayState::Ready(AdapterDisplay {
+                        name: "unknown GPU".into(),
+                        device_id: 2,
+                        dedicated_bytes: 0,
+                        shared_bytes: 8 * 1024 * 1024 * 1024,
+                        kind: AdapterKind::Unknown,
+                    }),
+                    RegistrationRoute::Cpu,
+                    "unknown GPU (種類は不明、GPU メモリ 専用 0.0 GB / 共有 8.0 GB)".to_owned(),
+                    "CPU",
+                ),
+                (
+                    AdapterDisplayState::Ready(AdapterDisplay {
+                        name: "discrete GPU".into(),
+                        device_id: 1,
+                        dedicated_bytes: 24 * 1024 * 1024 * 1024,
+                        shared_bytes: 8 * 1024 * 1024 * 1024,
+                        kind: AdapterKind::Discrete,
+                    }),
+                    RegistrationRoute::Selected(1),
+                    "discrete GPU (外付け、GPU メモリ 専用 24.0 GB / 共有 8.0 GB)".to_owned(),
+                    "優先 GPU",
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(600.0, 950.0))
+                    .build_ui(move |ui| {
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        draw_ai_gpu_info(
+                            ui,
+                            adapter.clone(),
+                            route,
+                            Some(&Ok(Some(crate::gpu_info::GpuVendor::Nvidia))),
+                            Some(&Ok("ASR GPU".into())),
+                        );
+                    });
+                harness.run();
+                harness.get_by_label(&format!("DirectML の優先 GPU: {expected_gpu}"));
+                harness.get_by_label(&format!(
+                    "最後に準備した AI モデルの GPU 設定 (DirectML): {expected_route}"
+                ));
+                harness.get_by_label("準備済みのモデルを使っても変わりません。標準設定は Windows の既定の GPU と同じとは限りません。");
+                harness.get_by_label("TensorRT: 使えます (NVIDIA の GPU)");
+                harness.get_by_label("文字起こし: ASR GPU");
+            }
+        }
+        for (asr, expected) in [
+            (None, "確認中"),
+            (Some(Err("inventory failed".into())), "確認できませんでした"),
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(600.0, 950.0))
+                .build_ui(move |ui| {
+                    draw_ai_gpu_info(
+                        ui,
+                        AdapterDisplayState::Checking,
+                        RegistrationRoute::None,
+                        None,
+                        asr.as_ref(),
+                    );
+                });
+            harness.run();
+            harness.get_by_label(&format!("文字起こし: {expected}"));
+            harness.get_by_label("TensorRT: 確認中");
+        }
+    }
+
+    #[test]
+    fn installed_asr_estimate_is_visible_on_backend_page_without_setup() {
+        use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+        assert_test_table_rendered(FootprintKey::Asr, |ui| {
+            draw_ai_gpu_info(
+                ui,
+                AdapterDisplayState::Checking,
+                RegistrationRoute::None,
+                None,
+                Some(&Ok("installed ASR GPU".into())),
+            );
+        });
+    }
+
+    #[test]
+    fn editing_preferences_use_both_table_entries_when_installed_or_missing() {
+        use crate::ai::model_footprint::{FootprintKey, assert_test_table_rendered};
+        for installed in [false, true] {
+            for kind in [
+                crate::ai::ModelKind::InpaintMiGan,
+                crate::ai::ModelKind::SubjectMatte,
+            ] {
+                let mut state = PreferencesState::for_commit(
+                    &Settings::default(),
+                    #[cfg(windows)]
+                    &[],
+                );
+                if installed {
+                    state.editing_addon_status = crate::editing_addon::AddonStatus::Valid {
+                        version: "fixture".into(),
+                    };
+                }
+                assert_test_table_rendered(FootprintKey::Model(kind), move |ui| {
+                    page_editing_addon(ui, &mut state);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn mode_radios_read_the_table_and_preserve_the_selected_mode() {
+        use crate::ai::model_footprint::{
+            FootprintKey, lookup, mode_models, mode_tooltip, with_test_footprint,
+        };
+        for mode in [AiFeatureMode::Light, AiFeatureMode::HighQuality] {
+            for model in mode_models(mode) {
+                let mut entry = lookup(model);
+                entry.machine_label = "table machine sentinel";
+                with_test_footprint(FootprintKey::Model(model), entry, || {
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(|ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                        })
+                        .with_size(egui::vec2(1093.0, 900.0))
+                        .build_ui_state(
+                            |ui, selected| draw_ai_feature_modes(ui, selected),
+                            AiFeatureMode::Disabled,
+                        );
+                    harness.run();
+                    let label = format!("{} - {}", mode.label(), mode.description());
+                    harness.get_by_label(&label).hover();
+                    harness.run();
+                    let tooltip = mode_tooltip(mode);
+                    assert!(tooltip.contains("table machine sentinel"));
+                    harness.get_by_label(&tooltip);
+                    assert_eq!(*harness.state(), AiFeatureMode::Disabled);
+                    harness.get_by_label(&label).click();
+                    harness.run();
+                    assert_eq!(*harness.state(), mode);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn mode_footprint_tooltips_fit_small_viewports() {
+        use crate::ai::model_footprint::mode_tooltip;
+        for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+            for mode in [AiFeatureMode::Light, AiFeatureMode::HighQuality] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(|ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                    })
+                    .with_size(size)
+                    .build_ui_state(
+                        |ui, selected| draw_ai_feature_modes(ui, selected),
+                        AiFeatureMode::Disabled,
+                    );
+                harness.run();
+                harness
+                    .get_by_label(&format!("{} - {}", mode.label(), mode.description()))
+                    .hover();
+                harness.run();
+                let rect = harness.get_by_label(&mode_tooltip(mode)).rect();
+                assert!(
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(rect),
+                    "{mode:?} {size:?}: {rect:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ai_size_limit_preferences_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn manga_size_limit_third_row_explanation_and_edit_preserve_other_limits() {
+        let explanation =
+            "白黒漫画モデルを使うページは、アップスケールの上限とこの上限の広いほうで判定します。";
+        let size = egui::vec2(600.0, 360.0);
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .build_ui_state(
+                    move |root_ui, settings| {
+                        crate::os_theme::apply_resolved(root_ui.ctx(), theme);
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            draw_ai_size_limit_preferences(ui, settings);
+                        });
+                    },
+                    Settings::default(),
+                );
+            harness.run();
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut previous_bottom = 0.0;
+            for label in ["アップスケール:", "ノイズ除去:", "白黒漫画モデル:"] {
+                let control = harness.get_by_role_and_label(egui::accesskit::Role::ComboBox, label);
+                let rect = control.rect();
+                assert!(viewport.contains_rect(rect), "{label}: {rect:?}");
+                assert!(
+                    rect.top() >= previous_bottom,
+                    "the manga limit must be the third row"
+                );
+                previous_bottom = rect.bottom();
+            }
+            assert!(viewport.contains_rect(harness.get_by_label(explanation).rect()));
+            assert_eq!(
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::ComboBox, "白黒漫画モデル:")
+                    .value()
+                    .as_deref(),
+                Some("4096 x 2048 未満"),
+            );
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "白黒漫画モデル:")
+                .click();
+            harness.run();
+            for label in AI_SIZE_LIMIT_LABELS {
+                harness.get_by_role_and_label(egui::accesskit::Role::Button, label);
+            }
+            // Every candidate exists (checked above). Pick a non-default one that is
+            // visible without scrolling in this small window, so the click goes
+            // through the ordinary pointer path and the real setter.
+            let choice = "2048 x 2048 未満";
+            let node = harness.get_by_role_and_label(egui::accesskit::Role::Button, choice);
+            // FullNodeId packs egui's local widget ID above the tree index,
+            // matching the existing UI snapshot helpers.
+            let full_id: u128 = node.accesskit_node().id().into();
+            let id = unsafe { egui::Id::from_high_entropy_bits((full_id >> 64) as u64) };
+            let response = harness.ctx.read_response(id).unwrap();
+            assert!(
+                response.interact_rect.contains(node.rect().center()),
+                "the chosen candidate must be pointer-clickable: {response:?}"
+            );
+            node.click();
+            harness.run();
+            assert_eq!(
+                harness.state().manga_upscale_size_limit,
+                crate::ai::upscale::AiProcessSizeLimit::square(2048)
+            );
+            assert_eq!(harness.state().ai_upscale_size_limit, None);
+            assert_eq!(harness.state().ai_denoise_size_limit, None);
+            harness.run();
+            assert_eq!(
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::ComboBox, "白黒漫画モデル:")
+                    .value()
+                    .as_deref(),
+                Some(choice),
+                "the real setting edit must persist into the next frame"
+            );
+        }
     }
 }
 

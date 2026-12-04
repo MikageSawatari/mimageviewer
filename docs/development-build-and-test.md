@@ -85,8 +85,17 @@ witnessは`cargo test --manifest-path vendor/eframe/Cargo.toml --no-default-feat
 ### 作業中のPCと通常データを保持する配布ビルド
 
 エージェントによる配布ビルドには `.\scripts\build-dist.ps1 -PreserveRuntime` を使う。
-稼働中のmImageViewerがあれば停止せず失敗し、通常APPDATAのVST3展開キャッシュも削除しない。
-子のrelease/portableビルドへ同じ指定を渡す。引数なしの従来CLI動作は変更しない。
+このビルドの対象プロセスがあれば停止せず失敗し、通常APPDATAのVST3展開キャッシュも削除しない。
+子のrelease/portableビルドへ同じ指定を渡す。開始時の確認と子の停止・拒否は共通の関数を使う。
+core・remote・EPUB worker・VST3 host・Susie workerはリポジトリの下を対象にする。
+release/distでは、ワークスペースと同じ版のAPPDATAランタイムのcore・remote・EPUB workerも対象となる。
+APPDATAのVST3 host・Susie workerは、親が対象（リポジトリの下・同じ版のランタイム）か、
+親がもういない場合だけ対象にする。別の版のインストール版とその補助は使い続けられる。
+同じ版のインストール版は見分けられないため、先に閉じる必要がある。
+portable単体の停止・`-PreserveRuntime`はともにAPPDATAのランタイム・補助を対象にしない。
+5名の実行パス、または補助の親子判定に必要な作成時刻が読めなければ、どの呼び出しも何も止めずに失敗する。
+releaseビルドの最後に、止めなかったAPPDATAのプロセスのPID・名前・パスを表示する。
+作った `target\release\mimageviewer.exe` を試す前に閉じないと、単一起動の仕組みで稼働中の版が前に出る。
 この指定は必須テストや署名を省略するものではなく、アプリの起動・操作を許可するものでもない。
 
 release 出力は `<repo>\target\release` に固定する。`build-release.ps1` / `.sh` は追加 Cargo 引数を
@@ -239,10 +248,20 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
 メイン PC の全件ロック (約 17 分) が空く。サブ PC で 1 回試した結果は、実行 1,386 秒 (メイン PC の約 1.36 倍)、
 受け渡し約 1 分 (§1.963)。サブ PC には cargo-nextest もビルドの道具も入れない (キットの `cargo-nextest.exe` を使う)。
 
-1. **メイン PC (統括)**: master の作業場所 (`C:\home\mimageviewer`) で、run-heavy 経由でキットを作る。
+1. **メイン PC (統括)**: run-heavy 経由でキットを作る。
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\mikag\AppData\Local\miv-locks\run-heavy.ps1 -Owner "<who>/subpc-pack" -WorkDir C:\home\mimageviewer -Command ".\scripts\subpc-test-pack.ps1"
    ```
+   ビルドは master の作業場所 (`C:\home\mimageviewer`) ではなく、**キット専用の worktree `C:\miv-nextest\mimageviewer`**
+   (`-RepoRoot`) で行う。テストの実行ファイルにはビルドした場所の絶対パスが埋め込まれ、サブ PC はそこへ書き込むので、
+   サブ PC がほかに使っていない場所でなければならない (2026-12-03、サブ PC の `C:\home\mimageviewer` はサブ PC の
+   Claude が使う git の作業ツリーで、2 回目を止めた)。この worktree は初回に `git worktree add --detach` で作られ、毎回
+   `-Ref` (既定 `master`) の commit へ切り替わる。gitignore の vendor は master の作業場所 (`-VendorFrom`) から
+   `robocopy /MIR` で実体を写す (junction にしない)。この worktree には手で変更を置かない (変更があると止まる)。
+   作ったときに目印 `.miv-nextest-build-root` を置き、目印の無い既存のフォルダ・worktree は切り替えずに止まる。
+   master の作業場所、ほかの git の作業ツリーの中、経路や vendor・target に junction / シンボリックリンクがある場所も止まる。
+   同じ worktree・同じキットの置き場所で 2 本同時に作ろうとすると、後の 1 本が止まる (`*.pack.lock`)。
+   初回は target が空なので、全体のビルドの分だけ時間が掛かる。撤去するときは `scripts/safe-worktree-remove.ps1` を使う。
    `C:\home\mimageviewer-subpc\nextest-kit\` に、テストの archive (`miv-lib-tests.tar.zst`、約 400 MB)・
    git 管理のファイル一式 (`source.zip`、約 600 MB)・gitignore の実行時ファイル (`vendor.zip`、vendor の
    DLL・モデル・RAW の見本・偽の VLM ワーカー。中身が変わったときだけ作り直す)・`cargo-nextest.exe`・
@@ -259,12 +278,15 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
    ```
    - `fetch` は `\\tsclient` からキットを写し、manifest のハッシュと照合する。`check` は空き容量・VC ランタイム・
      夜間試験 (Windows Sandbox) が動いていないこと・置き場所が他のものでないことを確かめ、駄目なら `STOP` で止まる。
-   - `sync` は、ビルドしたときと同じ絶対パス (manifest の `workspace_root`、ふつうは `C:\home\mimageviewer`) に
+   - `sync` は、ビルドしたときと同じ絶対パス (manifest の `workspace_root`、ふつうは `C:\miv-nextest\mimageviewer`) に
      ファイルを置く。テストの実行ファイルに `env!("CARGO_MANIFEST_DIR")` が埋め込まれているため、別の場所では動かない。
      source は `robocopy /MIR` で git 管理のファイルと同じにし (`target\` と vendor は残す)、vendor は変わったときだけ置き直す。
-     この場所に、このスクリプトが作ったのでないフォルダがあれば止まる。置き場所・その親・その中に junction や
+     この場所に、このスクリプトが作ったのでない (目印 `.miv-subpc-test-copy` の無い) フォルダがあれば止まる。
+     親のどれかに `.git` がある (誰かの git の作業ツリーの中になる) ときも止まる。置き場所・その親・その中に junction や
      シンボリックリンクがあっても、何も変えずに止まる (`/MIR` が外のフォルダを消さないように)。
    - `start` はテストを別のプロセスとして裏で始めてすぐ戻る (Claude のツールの時間の上限に掛からない)。
+     00:00〜07:00 は始めない (サブ PC の夜間試験が 01:00〜07:00。1 回が約 25 分なので 1 時間の余裕を取る)。
+     `check` も同じ時間帯は止まる。
      `status` は進み具合 (`(12345/22742)` の数) と、それまでの失敗を出す。終わると要約を出す。
    - 結果 (`summary.json`・`failed-tests.txt`・`junit.xml`・`nextest.log`) は
      `\\tsclient\C\home\mimageviewer-subpc\nextest-kit-results\<日時>-<commit>-<PC 名>\` に写る。
@@ -276,11 +298,27 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
   `cargo build` を流すので、ビルドの道具の無い PC では動かない)。`subpc-test-pack.ps1` の `-ExcludeTests` が正本。
 - テストが前提にする外部のもの (2026-12-02 に洗い出し): Everything・ExifTool・WebView2 が無くても落ちるテストは無い。
   python (PDFium の notices のテスト)・GPU のアダプタ・Meiryo のフォントは要る。サブ PC はどれもある。
-- 夜間試験や実機確認とぶつけない: `check` は Windows Sandbox が動いていれば止まる。実機確認の依頼と同じ時間に
-  流さない (テストが一瞬窓を出すことがある)。
+- 夜間試験や実機確認とぶつけない: `check` と `start` は 00:00〜07:00 と、Windows Sandbox が動いているときは止まる。
+  実機確認の依頼と同じ時間に流さない (テストが一瞬窓を出すことがある)。
 - 1 回目の試し (2026-12-02) で環境によって落ちた 3 件のうち 2 件 (スレッド数を描くスナップショット、PATH の ffmpeg を
-  使う歌詞のテスト) は §1.973 でテストの側を直した。残りの 1 件 (`multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint`、
-  park の直後に読み込みが残る) は原因が未確定で、失敗の表示に診断を足しただけ。サブ PC で落ちたら、その表示を §1.973 に記録する。
+  使う歌詞のテスト) は §1.973 でテストの側を直した。残りの 1 件 (`multiwindow_i2_last_endpoint_and_mixed_inheritance_affect_real_paint`)
+  は、サブ PC で落ちた 1 回の記録が `parked paint is stable` だけで、安定判定が `None` になった理由の記録は無い。
+  コードから最有力と判断したのは、起動済みの viewer を組み立てたテストが `initialized` を立てず、最初の ROOT で起動の resolver を出し、
+  既定の `Previous` に前回の場所が無いと実デスクトップを読む経路。その main 一覧の hydration が始める App 共通の `sidecar_restore` を、
+  `stable_content(100)` が 100 自身の状態として判定していた。元の失敗の原因を実機で確認したわけではない。
+  テスト側で、起動を扱わない 19 か所を `initialized = true` にし、起動を経る既存の経路は `initialize_main_startup` の一時フォルダ指定を維持する。
+  安定判定と診断は context の読み取り専用 API を使い、sidecar は `target_context()` が対象窓と一致するときだけ blocker とする。
+  診断には対象 context・generation、sidecar の対象 context・generation・phase、起動 resolver の残存も出す。
+  回帰 `multiwindow_i2_main_sidecar_restore_does_not_block_parked_content_or_paint` は I2 と同じ fixture の baseline 後に
+  main の `current_folder` を復元の source と一致させた上で、live hydration をテスト用の受信境界で未完了に保つ。
+  200 へ切り替えて park した 100 を描画した後にも、main の復元の context・generation に加え continuation が `Live` のままであることを確かめ、
+  100 の内容・描画が変わらないことを検査する。破棄済みの復元が残るだけでは成功にしない。
+  待ち・再試行・追加 repaint や製品の挙動変更は加えない。この修正のビルド・テスト実行は統括に引き継ぐ。
+  修正前の 2 回目 (2026-12-03) は 22,818 件すべて成功した (この 1 件も成功、観測者はサブ PC の Claude、統括が中継)。
+- 依頼文に、上の手順の外でファイルを消す手順を足さない。`subpc-test-run.ps1` が消すのは、自分の置き場所
+  (`C:\miv-subpc-test\` と manifest の `workspace_root`) の中だけ。2026-12-03 に、1 回目の写し (サブ PC の Claude が
+  普段使う作業ツリーの中にあった) を消す専用のスクリプトを依頼文に付けたところ、サブ PC の Claude の自動の許可判定が
+  乾式も含めて断った。置き場所の外に残った物の片付けは、利用者に頼む。
 
 ## 軽量化している範囲
 

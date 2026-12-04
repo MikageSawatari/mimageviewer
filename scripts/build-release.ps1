@@ -3,7 +3,8 @@
 # When mimageviewer.exe is running (e.g. tray-resident), cargo cannot overwrite
 # target\release\mimageviewer.exe at link time, failing with LNK1104.
 # This script:
-#   1. Stops mimageviewer-* processes started from this repo or extracted to APPDATA
+#   1. Stops shared-policy targets: repo outputs and the workspace-version runtime
+#      Other installed versions keep running; unreadable helper paths abort first
 #   2. Polls for file-handle release (up to 10 seconds)
 #   3. Rebuilds the VST3 C++ bridge before core embeds it
 #   4. Builds release core + remote + EPUB worker + MCP + editor + launcher with CARGO_INCREMENTAL=0
@@ -132,11 +133,6 @@ if ($PreserveRuntime) {
         }
     }
 }
-# Append a trailing separator for path-boundary scoping. Without this, sibling
-# directories like `C:\home\mimageviewer-old` would also match (StartsWith on
-# `C:\home\mimageviewer` is too permissive).
-$repoRootPrefix = $repoRoot.TrimEnd('\') + '\'
-$repoRootPrefixLower = $repoRootPrefix.ToLower()
 $releaseExe = Join-Path $releaseDir 'mimageviewer.exe'
 $releaseCoreExe = Join-Path $releaseDir 'mimageviewer-core.exe'
 $releaseRemoteExe = Join-Path $releaseDir 'mimageviewer-remote.exe'
@@ -146,77 +142,20 @@ $releaseBrowserHostExe = Join-Path $releaseDir 'mimageviewer-browser-host.exe'
 $releaseMusicvideoExe = Join-Path $releaseDir 'mimageviewer-musicvideo.exe'
 . (Join-Path $PSScriptRoot 'musicvideo-build-safety.ps1')
 Assert-MivMusicvideoBuildOutputsIdle -OutputPaths @($releaseMusicvideoExe)
-$exactBuildProcessNames = @('mimageviewer', 'mimageviewer-mcp', 'mimageviewer-browser-host')
 $exactBuildOutputPaths = @($releaseExe, $releaseMcpExe, $releaseBrowserHostExe)
 $appDataRoot = Join-Path -Path $env:APPDATA -ChildPath 'mimageviewer'
-$appDataRootPrefix = $appDataRoot.TrimEnd('\') + '\'
-$appDataRootPrefixLower = $appDataRootPrefix.ToLower()
-$appDataProcessNames = @(
-    'mimageviewer-core',
-    'mimageviewer-remote',
-    'mimageviewer-epub-pdf',
-    'mimageviewer-vst3-host',
-    'mimageviewer-susie32'
-)
-# Executables this build actually produces or locks. Everything else keeps running.
-# A prefix match on "mimageviewer*" also catches Cargo's test harnesses, which are named
-# target\debug\build\mimageviewer\<hash>\out\mimageviewer-<hash>.exe and live under the repo root - stopping those
-# killed another session's `cargo test` during the v2.8.0 release (backlog 5.3).
-$stoppableProcessNames = @(
-    'mimageviewer',
-    'mimageviewer-mcp',
-    'mimageviewer-browser-host',
-    'mimageviewer-core',
-    'mimageviewer-remote',
-    'mimageviewer-epub-pdf',
-    'mimageviewer-vst3-host',
-    'mimageviewer-susie32'
-)
-# Only the exact executables this build produces. A "mimageviewer*" prefix match would
-# also select Cargo test harnesses (backlog 5.3); an unnamed allowlist is the one thing
-# that keeps a concurrent `cargo test` alive.
-$candidates = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $stoppableProcessNames -contains $_.Name })
-
-$toKill = @()
-foreach ($p in $candidates) {
-    if ($exactBuildProcessNames -contains $p.Name) {
-        if (Test-MivExactBuildProcess -Process $p -OutputPaths $exactBuildOutputPaths) {
-            $toKill += [pscustomobject]@{ Process = $p; PathLabel = '(exact build output)' }
-        }
-        continue
-    }
-    $path = $null
-    try { $path = $p.Path } catch { $path = $null }
-    $included = $false
-    $pathLabel = '(path unknown)'
-    if (-not $path) {
-        # Elevated or protected process. The name is already on the allowlist, so this is
-        # one of ours rather than a test harness; stop it, since a build output it holds
-        # open would fail the link with LNK1104 and the location cannot be checked.
-        $included = $true
-    } else {
-        $pathLabel = $path
-        $pl = $path.ToLower()
-        if ($pl.StartsWith($repoRootPrefixLower)) {
-            $included = $true
-        } elseif ($appDataProcessNames -contains $p.Name -and $pl.StartsWith($appDataRootPrefixLower)) {
-            # The launcher extracts core and helper processes to APPDATA. During
-            # local release testing they are children of the repo-built launcher,
-            # so stop them together; otherwise stale bridge/core processes can
-            # keep running while cargo successfully rebuilds the launcher.
-            $included = $true
-        }
-    }
-    if ($included) {
-        # Bundle the candidate process with the path label captured *now* (inside the
-        # try/catch), so later code does not have to re-access $p.Path which can throw
-        # for elevated/protected processes (Codex P2).
-        $toKill += [pscustomobject]@{ Process = $p; PathLabel = $pathLabel }
-    }
+$workspaceVersion = Get-MivWorkspaceVersion -RepoRoot $repoRoot
+$runtimeDir = Join-Path $appDataRoot "runtime\$workspaceVersion"
+$processSelection = Select-MivBuildProcesses -Snapshot @(Get-MivProcessSnapshot) -RepoRoot $repoRoot `
+    -OutputPaths $exactBuildOutputPaths -RuntimeDir $runtimeDir -AppDataRoot $appDataRoot
+if ($processSelection.Undecidable.Count -gt 0) {
+    $list = ($processSelection.Undecidable | ForEach-Object { "{0}({1}): {2}" -f $_.Name, $_.ProcessId, $_.Reason }) -join ', '
+    throw "[build-release] Cannot determine build process ownership: $list. Close these processes and retry; nothing was stopped."
 }
+$toKill = @($processSelection.Target | ForEach-Object { [pscustomobject]@{ Process = $_; PathLabel = $_.ExecutablePath } })
 
 if ($PreserveRuntime -and $toKill.Count -gt 0) {
-    $list = ($toKill | ForEach-Object { "{0}({1})" -f $_.Process.Name, $_.Process.Id }) -join ', '
+    $list = ($toKill | ForEach-Object { "{0}({1})" -f $_.Process.Name, $_.Process.ProcessId }) -join ', '
     throw ("[build-release] mImageViewer is running: {0}. -PreserveRuntime refuses to stop it; close it and retry." -f $list)
 } elseif ($toKill.Count -eq 0) {
     Write-Host "[build-release] no running mimageviewer process found"
@@ -224,12 +163,12 @@ if ($PreserveRuntime -and $toKill.Count -gt 0) {
     $failedPids = @()
     foreach ($entry in $toKill) {
         $p = $entry.Process
-        Write-Host ("[build-release] stopping {0} (PID={1}) {2}" -f $p.ProcessName, $p.Id, $entry.PathLabel)
+        Write-Host ("[build-release] stopping {0} (PID={1}) {2}" -f $p.Name, $p.ProcessId, $entry.PathLabel)
         try {
-            Stop-Process -Id $p.Id -Force -ErrorAction Stop
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
         } catch {
-            $failedPids += $p.Id
-            Write-Warning ("[build-release] Stop-Process failed for PID={0}: {1}" -f $p.Id, $_)
+            $failedPids += $p.ProcessId
+            Write-Warning ("[build-release] Stop-Process failed for PID={0}: {1}" -f $p.ProcessId, $_)
         }
     }
     # Backup with taskkill /PID ... ONLY for the specific PIDs we already filtered to
@@ -515,6 +454,14 @@ if ($PreserveRuntime) {
             }
         }
     }
+}
+
+if ($processSelection.LeftRunning.Count -gt 0) {
+    Write-Host '[build-release] Left running (PID, name, path):'
+    foreach ($entry in $processSelection.LeftRunning) {
+        Write-Host ("  {0} {1} {2}" -f $entry.ProcessId, $entry.Name, $entry.ExecutablePath)
+    }
+    Write-Host '[build-release] Close them before launching target\release\mimageviewer.exe, or the running instance is activated.'
 }
 
 exit 0

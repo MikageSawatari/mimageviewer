@@ -14,6 +14,7 @@ use crate::feedback::FeedbackKind;
 // Both jobs use exactly the same selection, unsupported counts and book targets.
 pub(crate) use crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase;
 pub(crate) use crate::ui_dialogs::caption_job::CaptionTargets as AutoTagTargets;
+use crate::ui_dialogs::caption_job::SEND_AHEAD_WINDOW;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AutoTagProgress {
@@ -53,6 +54,203 @@ mod tests {
         channels.unwrap()
     }
 
+    fn window_targets(count: usize) -> AutoTagTargets {
+        (0..count)
+            .map(|index| std::path::PathBuf::from(format!("C:/window/{index}.png")))
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    fn running_job(app: &App) -> &AutoTagJob {
+        let Some(AutoTagActivity::Running(job)) = app.auto_tag.as_deref() else {
+            panic!("expected Running")
+        };
+        job
+    }
+
+    fn assert_sent_target(commands: &mpsc::Receiver<AutoTagCommand>, expected: &CaptionTarget) {
+        match commands.try_recv().unwrap() {
+            AutoTagCommand::Item(target) => assert_eq!(&target, expected),
+            AutoTagCommand::Finish => panic!("premature Finish"),
+        }
+    }
+
+    #[test]
+    fn auto_tag_send_ahead_starts_at_window_and_refills_fifo_only_on_item_done() {
+        let mut app = crate::app::setup_app_for_test();
+        let targets = window_targets(SEND_AHEAD_WINDOW + 1);
+        app.request_auto_tags(targets.clone()).unwrap();
+        let (commands, events) = start_fake(&mut app);
+        for target in &targets.paths[..SEND_AHEAD_WINDOW] {
+            assert_sent_target(&commands, target);
+        }
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        let job = running_job(&app);
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW);
+        assert_eq!(job.queue.len(), 1);
+        assert_eq!(job.current_path(), Some(targets.paths[0].path()));
+        events
+            .send(AutoTagEvent::Changed {
+                item_key: crate::tags_db::item_key_for_path(targets.paths[0].path()),
+            })
+            .unwrap();
+        app.poll_auto_tag_job();
+        let job = running_job(&app);
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW);
+        assert_eq!(job.current_path(), Some(targets.paths[0].path()));
+        assert_eq!(job.progress.done, 0);
+        assert_eq!(job.queue.len(), 1);
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        events
+            .send(AutoTagEvent::ItemDone(AutoTagOutcome::Created))
+            .unwrap();
+        app.poll_auto_tag_job();
+        let job = running_job(&app);
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW);
+        assert_eq!(job.in_flight.back(), targets.paths.last());
+        assert!(job.queue.is_empty());
+        assert_eq!(job.current_path(), Some(targets.paths[1].path()));
+        assert_eq!((job.progress.done, job.progress.created), (1, 1));
+        assert_sent_target(&commands, &targets.paths[SEND_AHEAD_WINDOW]);
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn auto_tag_send_ahead_finishes_once_only_after_queue_and_window_are_empty() {
+        let mut app = crate::app::setup_app_for_test();
+        app.request_auto_tags(window_targets(SEND_AHEAD_WINDOW))
+            .unwrap();
+        let (commands, events) = start_fake(&mut app);
+        assert_eq!(commands.try_iter().count(), SEND_AHEAD_WINDOW);
+        for done in 1..=SEND_AHEAD_WINDOW {
+            events
+                .send(AutoTagEvent::ItemDone(AutoTagOutcome::AlreadyCreated))
+                .unwrap();
+            app.poll_auto_tag_job();
+            if done < SEND_AHEAD_WINDOW {
+                let job = running_job(&app);
+                assert!(job.queue.is_empty());
+                assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW - done);
+                assert!(matches!(
+                    commands.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+            }
+        }
+        let Some(AutoTagActivity::Stopping(job)) = app.auto_tag.as_deref() else {
+            panic!("expected Stopping")
+        };
+        assert!(job.in_flight.is_empty());
+        assert_eq!(job.progress.done, SEND_AHEAD_WINDOW);
+        assert_eq!(job.current_path(), None);
+        assert!(matches!(commands.try_recv(), Ok(AutoTagCommand::Finish)));
+        app.poll_auto_tag_job();
+        app.stop_auto_tag_job();
+        app.stop_auto_tag_job();
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn auto_tag_send_ahead_stop_finishes_once_adopts_results_and_discards_unreturned_window() {
+        let mut app = crate::app::setup_app_for_test();
+        let targets = window_targets(SEND_AHEAD_WINDOW + 1);
+        app.request_auto_tags(targets.clone()).unwrap();
+        let (commands, events) = start_fake(&mut app);
+        assert_eq!(commands.try_iter().count(), SEND_AHEAD_WINDOW);
+        app.stop_auto_tag_job();
+        app.stop_auto_tag_job();
+        assert!(matches!(commands.try_recv(), Ok(AutoTagCommand::Finish)));
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        for outcome in [AutoTagOutcome::Created, AutoTagOutcome::Cancelled] {
+            events.send(AutoTagEvent::ItemDone(outcome)).unwrap();
+        }
+        app.poll_auto_tag_job();
+        let Some(AutoTagActivity::Stopping(job)) = app.auto_tag.as_deref() else {
+            panic!("expected Stopping")
+        };
+        assert!(job.cancel.load(Ordering::Acquire));
+        assert!(job.queue.is_empty());
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW - 2);
+        assert_eq!(job.current_path(), Some(targets.paths[2].path()));
+        assert_eq!((job.progress.done, job.progress.created), (2, 1));
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        events.send(AutoTagEvent::Finished(Ok(()))).unwrap();
+        app.poll_auto_tag_job();
+        let Some(AutoTagActivity::Finished { progress, .. }) = app.auto_tag.as_deref() else {
+            panic!("expected Finished")
+        };
+        assert_eq!(progress.total, SEND_AHEAD_WINDOW + 1);
+        assert_eq!((progress.done, progress.created), (2, 1));
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn auto_tag_send_ahead_append_deduplicates_only_unsent_queue() {
+        let mut app = crate::app::setup_app_for_test();
+        let targets = window_targets(SEND_AHEAD_WINDOW + 1);
+        app.request_auto_tags(targets.clone()).unwrap();
+        let (_commands, _events) = start_fake(&mut app);
+        app.request_auto_tags(AutoTagTargets {
+            paths: vec![
+                targets.paths[SEND_AHEAD_WINDOW].clone(),
+                targets.paths[0].clone(),
+                targets.paths[0].clone(),
+            ],
+            unsupported: 0,
+        })
+        .unwrap();
+        let job = running_job(&app);
+        assert_eq!(job.progress.total, SEND_AHEAD_WINDOW + 2);
+        assert_eq!(
+            job.queued_targets_for_test(),
+            vec![
+                targets.paths[SEND_AHEAD_WINDOW].clone(),
+                targets.paths[0].clone(),
+            ]
+        );
+        assert_eq!(job.in_flight.len(), SEND_AHEAD_WINDOW);
+    }
+
+    #[test]
+    fn auto_tag_send_ahead_empty_start_finishes_once() {
+        let mut app = crate::app::setup_app_for_test();
+        app.auto_tag = Some(Box::new(AutoTagActivity::PreparingModel {
+            targets: AutoTagTargets::default(),
+        }));
+        let (commands, _events) = start_fake(&mut app);
+        assert!(matches!(commands.try_recv(), Ok(AutoTagCommand::Finish)));
+        app.stop_auto_tag_job();
+        assert!(matches!(
+            commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            app.auto_tag.as_deref(),
+            Some(AutoTagActivity::Stopping(_))
+        ));
+    }
+
     fn set_transfer_folder(app: &mut App, folder: &std::path::Path) {
         app.current_folder = Some(folder.to_owned());
         app.current_folder_last_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
@@ -83,7 +281,9 @@ mod tests {
                 panic!()
             };
             assert_eq!(job.progress.total, 2);
-            assert_eq!(job.queue.len(), 1);
+            assert!(job.queue.is_empty());
+            assert_eq!(job.in_flight.len(), 2);
+            assert!(matches!(commands.try_recv(), Ok(AutoTagCommand::Item(_))));
             assert!(app.metadata_transfer.is_some());
         }
     }
@@ -160,13 +360,21 @@ mod tests {
             Some(AutoTagActivity::Running(_))
         ));
         assert!(
-            !app.request_auto_tags(vec!["C:/three.png".into(), "C:/two.png".into()].into())
-                .unwrap()
+            !app.request_auto_tags(
+                vec![
+                    "C:/three.png".into(),
+                    "C:/two.png".into(),
+                    "C:/TWO.png".into()
+                ]
+                .into()
+            )
+            .unwrap()
         );
         for outcome in [
             AutoTagOutcome::Created,
             AutoTagOutcome::AlreadyCreated,
             AutoTagOutcome::Failed,
+            AutoTagOutcome::AlreadyCreated,
         ] {
             events.send(AutoTagEvent::ItemDone(outcome)).unwrap();
             app.poll_auto_tag_job();
@@ -190,7 +398,7 @@ mod tests {
                 progress.already_created,
                 progress.failed
             ),
-            (3, 3, 1, 1, 1)
+            (4, 4, 1, 2, 1)
         );
         assert!(!app.auto_tag_blocks_import());
     }
@@ -428,8 +636,9 @@ impl AutoTagActivity {
 }
 
 pub(crate) struct AutoTagJob {
+    pub(crate) started_at: std::time::Instant,
     queue: VecDeque<CaptionTarget>,
-    current: Option<CaptionTarget>,
+    in_flight: VecDeque<CaptionTarget>,
     pub progress: AutoTagProgress,
     cancel: Arc<AtomicBool>,
     worker: AutoTagWorker,
@@ -451,8 +660,13 @@ fn append_targets(destination: &mut AutoTagTargets, source: AutoTagTargets) {
 }
 
 impl AutoTagJob {
+    #[cfg(test)]
+    pub(crate) fn queued_targets_for_test(&self) -> Vec<CaptionTarget> {
+        self.queue.iter().cloned().collect()
+    }
+
     pub(crate) fn current_path(&self) -> Option<&std::path::Path> {
-        self.current.as_ref().map(CaptionTarget::path)
+        self.in_flight.front().map(CaptionTarget::path)
     }
 
     fn new(worker: AutoTagWorker, cancel: Arc<AtomicBool>, targets: AutoTagTargets) -> Self {
@@ -460,8 +674,9 @@ impl AutoTagJob {
             worker,
             cancel,
             queue: VecDeque::new(),
-            current: None,
+            in_flight: VecDeque::new(),
             progress: AutoTagProgress::default(),
+            started_at: std::time::Instant::now(),
         };
         job.append(targets);
         job
@@ -486,29 +701,28 @@ impl AutoTagJob {
     }
 
     fn advance(&mut self) -> Result<bool, String> {
-        debug_assert!(self.current.is_none());
-        let next = if self.cancel.load(Ordering::Acquire) {
-            None
+        // Only the Running activity calls this. Sent items remain owned here
+        // until their FIFO ItemDone is adopted, even if the worker is ahead.
+        while self.in_flight.len() < SEND_AHEAD_WINDOW {
+            let Some(target) = self.queue.pop_front() else {
+                break;
+            };
+            self.worker
+                .commands
+                .send(AutoTagCommand::Item(target.clone()))
+                .map_err(|_| "自動タグ作成の処理が終了しました".to_owned())?;
+            self.in_flight.push_back(target);
+        }
+        if self.queue.is_empty() && self.in_flight.is_empty() {
+            self.finish()?;
+            Ok(false)
         } else {
-            self.queue.pop_front()
-        };
-        let running = next.is_some();
-        let command = match next {
-            Some(target) => {
-                self.current = Some(target.clone());
-                AutoTagCommand::Item(target)
-            }
-            None => AutoTagCommand::Finish,
-        };
-        self.worker
-            .commands
-            .send(command)
-            .map_err(|_| "自動タグ作成の処理が終了しました".to_owned())?;
-        Ok(running)
+            Ok(true)
+        }
     }
 
-    fn item_done(&mut self, outcome: AutoTagOutcome) -> Result<bool, String> {
-        self.current = None;
+    fn item_done(&mut self, outcome: AutoTagOutcome) {
+        self.in_flight.pop_front();
         self.progress.done += 1;
         match outcome {
             AutoTagOutcome::Created => self.progress.created += 1,
@@ -524,19 +738,18 @@ impl AutoTagJob {
             AutoTagOutcome::Discarded => self.progress.discarded += 1,
             AutoTagOutcome::Cancelled => {}
         }
-        if self.cancel.load(Ordering::Acquire) {
-            Ok(false)
-        } else {
-            self.advance()
-        }
     }
 
     fn stop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         self.queue.clear();
-        // ItemDone may already be queued while the worker is blocked in recv.
-        // The flag cancels an active inference; Finish also wakes an idle worker.
-        let _ = self.worker.commands.send(AutoTagCommand::Finish);
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        self.worker
+            .commands
+            .send(AutoTagCommand::Finish)
+            .map_err(|_| "自動タグ作成の処理が終了しました".to_owned())
     }
 }
 
@@ -680,7 +893,13 @@ impl App {
             return;
         };
         self.auto_tag = Some(Box::new(match *activity {
-            AutoTagActivity::Running(mut job) | AutoTagActivity::Stopping(mut job) => {
+            AutoTagActivity::Running(mut job) => {
+                job.stop();
+                // Wake a worker even when ItemDone is awaiting the UI poll.
+                let _ = job.finish();
+                AutoTagActivity::Stopping(job)
+            }
+            AutoTagActivity::Stopping(mut job) => {
                 job.stop();
                 AutoTagActivity::Stopping(job)
             }
@@ -716,14 +935,21 @@ impl App {
                         AutoTagActivity::Running(job)
                     }
                 }
-                Ok(AutoTagEvent::ItemDone(outcome)) => match job.item_done(outcome) {
-                    Ok(true) if !stopping => AutoTagActivity::Running(job),
-                    Ok(_) => AutoTagActivity::Stopping(job),
-                    Err(error) => AutoTagActivity::Finished {
-                        progress: job.progress.clone(),
-                        result: Err(error),
-                    },
-                },
+                Ok(AutoTagEvent::ItemDone(outcome)) => {
+                    job.item_done(outcome);
+                    if stopping {
+                        AutoTagActivity::Stopping(job)
+                    } else {
+                        match job.advance() {
+                            Ok(true) => AutoTagActivity::Running(job),
+                            Ok(false) => AutoTagActivity::Stopping(job),
+                            Err(error) => AutoTagActivity::Finished {
+                                progress: job.progress.clone(),
+                                result: Err(error),
+                            },
+                        }
+                    }
+                }
                 Ok(AutoTagEvent::Finished(result)) => AutoTagActivity::Finished {
                     progress: job.progress.clone(),
                     result,

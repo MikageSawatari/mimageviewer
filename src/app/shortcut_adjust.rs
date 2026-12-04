@@ -1,4 +1,4 @@
-use super::{AdjustSpreadTarget, AdjustmentStandardScope, App};
+use super::{AdjustSpreadTarget, AdjustmentStandard, AdjustmentStandardScope, App};
 use crate::adjustment::AdjustParams;
 use crate::ui_fullscreen::{AdjustScope, SpreadPageRole};
 
@@ -28,6 +28,7 @@ pub(crate) struct ShortcutAdjustPageOutcome {
     pub scope: AdjustScope,
     pub changed: bool,
     pub created_override: bool,
+    pub book_page: bool,
 }
 
 pub(crate) struct ShortcutAdjustOutcome {
@@ -47,6 +48,29 @@ pub(crate) enum ShortcutAdjustToast {
 impl ShortcutAdjustOutcome {
     /// 単ページの本文を保ち、見開きの対象・書き先だけを共通の規則で付け足す。
     pub(crate) fn toast(
+        &self,
+        kind: ShortcutAdjustToast,
+        body: impl FnOnce(&str) -> String,
+    ) -> String {
+        let mut text = self.toast_for_pages(kind, body);
+        if matches!(
+            kind,
+            ShortcutAdjustToast::Value
+                | ShortcutAdjustToast::ValueScopeInSuffix
+                | ShortcutAdjustToast::Pages
+        ) && self.pages.iter().any(|page| page.book_page && page.changed)
+        {
+            let at = if text.ends_with(']') {
+                text.len() - 1
+            } else {
+                text.len()
+            };
+            text.insert_str(at, "（本のページは個別に設定）");
+        }
+        text
+    }
+
+    fn toast_for_pages(
         &self,
         kind: ShortcutAdjustToast,
         body: impl FnOnce(&str) -> String,
@@ -147,25 +171,6 @@ impl App {
         vec![ShortcutAdjustPage::single(fs_idx)]
     }
 
-    /// 本の標準の扱いが決まるまでは、標準操作だけパネルの既存対象を使う。
-    pub(crate) fn shortcut_adjust_standard_pages(
-        &mut self,
-        fs_idx: usize,
-    ) -> Vec<ShortcutAdjustPage> {
-        let pages = self.shortcut_adjust_pages(fs_idx);
-        if pages
-            .iter()
-            .any(|page| self.idx_is_compiled_book_page(page.idx))
-        {
-            self.current_adjust_target_idx()
-                .map(ShortcutAdjustPage::single)
-                .into_iter()
-                .collect()
-        } else {
-            pages
-        }
-    }
-
     fn shortcut_adjust_outcome(&self, pages: &[ShortcutAdjustPage]) -> ShortcutAdjustOutcome {
         ShortcutAdjustOutcome {
             pages: pages
@@ -175,6 +180,7 @@ impl App {
                     scope: self.resolve_adjust_scope(page.idx),
                     changed: false,
                     created_override: false,
+                    book_page: self.idx_is_compiled_book_page(page.idx),
                 })
                 .collect(),
         }
@@ -241,7 +247,11 @@ impl App {
             return;
         };
         let pages = self.shortcut_adjust_pages(fs_idx);
-        let outcome = self.shortcut_adjust_outcome(&pages);
+        let mut outcome = self.shortcut_adjust_outcome(&pages);
+        let before: Vec<_> = pages
+            .iter()
+            .map(|page| self.effective_params(page.idx).clone())
+            .collect();
         let key = crate::adjustment::slot_key_label(slot_idx);
         if pages
             .iter()
@@ -252,6 +262,9 @@ impl App {
                     app.apply_slot_to_idx(slot_idx, page.idx);
                 }
             });
+        }
+        for (result, before) in outcome.pages.iter_mut().zip(before) {
+            result.changed = before != *self.effective_params(result.page.idx);
         }
         self.show_feedback_toast(outcome.toast(ShortcutAdjustToast::Pages, |_| {
             format!("[スロット{key}:{}]", slot.name)
@@ -267,6 +280,22 @@ impl App {
         let Some(anchor) = pages.first() else {
             return;
         };
+        let AdjustmentStandard::Writable(scope) = self.adjustment_standard_for_idx(anchor.idx)
+        else {
+            self.show_feedback_warning("[本のページの標準は無補正で固定です]".to_owned());
+            return;
+        };
+        let pages: Vec<_> = pages
+            .iter()
+            .copied()
+            .filter(|page| {
+                matches!(
+                    self.adjustment_standard_for_idx(page.idx),
+                    AdjustmentStandard::Writable(_)
+                )
+            })
+            .collect();
+        let pages = pages.as_slice();
         let key = crate::adjustment::slot_key_label(slot_idx);
         let Some(slot) = self.settings.preset_slots.slots[slot_idx].clone() else {
             self.show_feedback_warning(format!("[スロット{key} は空です]"));
@@ -276,7 +305,6 @@ impl App {
         for result in &mut outcome.pages {
             result.changed = self.adjustment_page_params.contains_key(&result.page.idx);
         }
-        let scope = self.adjustment_standard_scope_for_idx(anchor.idx);
         crate::logger::log(format!(
             "[adjust slot] load->default slot={key} idx={} target={} {}",
             anchor.idx,
@@ -318,11 +346,16 @@ impl App {
         let Some(anchor) = pages.first() else {
             return;
         };
-        let AdjustmentStandardScope::Favorite(id) =
-            self.adjustment_standard_scope_for_idx(anchor.idx)
-        else {
-            self.show_feedback_toast("[共通の標準を選択中です]".to_owned());
-            return;
+        let id = match self.adjustment_standard_for_idx(anchor.idx) {
+            AdjustmentStandard::Writable(AdjustmentStandardScope::Favorite(id)) => id,
+            AdjustmentStandard::Writable(AdjustmentStandardScope::Global) => {
+                self.show_feedback_toast("[共通の標準を選択中です]".to_owned());
+                return;
+            }
+            AdjustmentStandard::BookPageFixed => {
+                self.show_feedback_warning("[本のページの標準は無補正で固定です]".to_owned());
+                return;
+            }
         };
         let name = self
             .settings

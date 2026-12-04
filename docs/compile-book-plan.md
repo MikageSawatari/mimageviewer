@@ -89,6 +89,9 @@ model manager を source に閉じ込め、book worker から表示経路と同�
 実装後も「隠蔽加工を追加して本ファイルへ焼き込み」「消しゴムモデル有/無」「無編集画像は byte copy
 で AI メタ保持」「fullscreen で post_filter / smart sharpen / global AI ON でも原寸 edit のみ」の実機 smoke を必須にする。
 
+補正パネルでは本のページを「標準（本の無補正）」と表示する。標準は選べ (個別を解除)、値は読み取り専用とし、
+本棚直下のため本と扱う理由を表示する。補正するときは「このページ」を選ぶ。
+
 ## 実装メモ (v1.7.0)
 
 - 製本ルートは設定可能で、既定は `Pictures\mimageviewer\books`。`Settings.book_root` が

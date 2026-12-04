@@ -270,6 +270,7 @@ fn mangajanai_panel_dark() {
                 Some(AiResultInfo {
                     upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x),
                     manga_unavailable: Some(MangaUnavailable::NotInstalled),
+                    ..Default::default()
                 }),
             );
         },
@@ -4313,6 +4314,36 @@ fn notification_duration_preferences_light_standard() {
 }
 
 #[test]
+fn app_icon_color_preferences_light_pink() {
+    snapshot_with_theme_at_size(
+        "app_icon_color_preferences_light_pink",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(560.0, 360.0),
+        None,
+        |ui| mimageviewer::draw_app_icon_color_settings_snapshot_fixture(
+            ui,
+            mimageviewer::settings::AppIconColor::Pink,
+            mimageviewer::settings::AppIconColor::Pink,
+        ),
+    );
+}
+
+#[test]
+fn app_icon_color_preferences_dark_changed_narrow() {
+    snapshot_with_theme_at_size(
+        "app_icon_color_preferences_dark_changed_narrow",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(320.0, 520.0),
+        None,
+        |ui| mimageviewer::draw_app_icon_color_settings_snapshot_fixture(
+            ui,
+            mimageviewer::settings::AppIconColor::Sky,
+            mimageviewer::settings::AppIconColor::Pink,
+        ),
+    );
+}
+
+#[test]
 fn notification_duration_preferences_dark_short_narrow() {
     snapshot_with_theme_at_size(
         "notification_duration_preferences_dark_short_narrow",
@@ -4336,6 +4367,28 @@ fn preferences_restore_position_light_on() {
         egui::vec2(480.0, 80.0),
         None,
         |ui| mimageviewer::draw_preferences_restore_position_snapshot_fixture(ui, true),
+    );
+}
+
+#[test]
+fn folder_thumb_layout_settings_light_single() {
+    snapshot_with_theme_at_size(
+        "folder_thumb_layout_settings_light_single",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(520.0, 200.0),
+        None,
+        |ui| mimageviewer::draw_folder_thumb_layout_settings_snapshot_fixture(ui, false),
+    );
+}
+
+#[test]
+fn folder_thumb_layout_settings_dark_grid4_narrow() {
+    snapshot_with_theme_at_size(
+        "folder_thumb_layout_settings_dark_grid4_narrow",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(340.0, 260.0),
+        None,
+        |ui| mimageviewer::draw_folder_thumb_layout_settings_snapshot_fixture(ui, true),
     );
 }
 

@@ -5,6 +5,17 @@ Press・既定なしで追加。ini 名・説明・ALL_ACTIONS・context / trigg
 既存キー受付位置と右クリックの共通配送を揃える。動画・音声・ページ一覧には配送しない。
 リング等や Global の表示切替は追加しない。詳細は [キー仕様](keymap-spec.md#付箋にする-1975-p2c-2)。
 
+§1.978: `ToolsShowAutoTagProgress`（「AI のタグ付けの作成状況」）を
+`ToolsCreateAutoTags` の直後に置く。メニューだけの操作（`action: None`）で、
+KeyAction・既定キーは追加しない。表示・非表示・順序の編集は既存メニューと同じ。
+フォルダ集計・確認のモーダルの Escape はキャンセル、Enter は開始しない固定操作。
+AI のタグ付け・AI 説明文の進捗窓の Escape / × /「閉じる」は表示だけを閉じる。
+詳細は [§1.978 設計](auto-tag-folder-978-plan.md) §3〜§5。
+
+§1.944: 既存の `FsFisheyeIn/Out`・`FsPlaneTiltReset` と固定のホイール・ドラッグを見開きにも適用する。
+新しい操作・割り当ては追加しない。見開きの傾けの押下は現在の表示単位と一致する素材記録を必要とする。
+詳細は [見開き設計](spread-plane-view-944-plan.md) §4 と [キー仕様](keymap-spec.md) を参照。
+
 §1.917: `FsFisheyeIn` / `FsFisheyeOut` を FsImage / Press・既定なしで追加する。
 ini名、説明、ALL_ACTIONS、context / trigger / default、利用側と `docs/keymap.ini.default` を揃える。
 リング・マウスボタンの候補には追加しない。Ctrl+Shift+ホイールと魚眼中のShift+左ドラッグは

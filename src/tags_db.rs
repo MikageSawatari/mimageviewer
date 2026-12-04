@@ -173,6 +173,30 @@ impl TagsDb {
         self.rotate_backups_once();
     }
 
+    /// Worker-only expansion to real keys. Binary ranges treat '%' and '_' as
+    /// ordinary path characters and include a separator, so a never matches ab.
+    pub(crate) fn expand_auto_tag_folder_keys(
+        &self,
+        direct: &[String],
+        folders: &[String],
+    ) -> rusqlite::Result<Vec<String>> {
+        let mut keys: std::collections::BTreeSet<String> = direct.iter().cloned().collect();
+        for table in ["auto_tag_items", "auto_item_tags", "auto_tag_hidden"] {
+            let mut query = self.conn.prepare(&format!(
+                "SELECT DISTINCT item_key FROM {table} WHERE item_key >= ?1 AND item_key < ?2"
+            ))?;
+            for folder in folders {
+                let base = folder.trim_end_matches('/');
+                let lower = format!("{base}/");
+                let upper = format!("{base}0");
+                for key in query.query_map(params![lower, upper], |row| row.get::<_, String>(0))? {
+                    keys.insert(key?);
+                }
+            }
+        }
+        Ok(keys.into_iter().collect())
+    }
+
     /// Worker-only: count inference records, including records with no accepted terms.
     pub(crate) fn count_auto_tag_items(&self, keys: &[String]) -> rusqlite::Result<usize> {
         let mut statement = self
@@ -189,28 +213,34 @@ impl TagsDb {
     }
 
     /// The interactive writer owns suppression changes; they never touch hand tags.
-    pub(crate) fn set_auto_tag_hidden(
+    pub(crate) fn set_auto_tags_hidden(
         &mut self,
         item_key: &str,
-        tag: &str,
+        tags: &[String],
         hidden: bool,
     ) -> rusqlite::Result<bool> {
+        if tags.is_empty() {
+            return Ok(false);
+        }
         self.begin_worker_writes();
         let _write = crate::auto_tags::AUTO_TAG_WRITES.begin_for_key(item_key);
-        let changed = if hidden {
+        let transaction = self.conn.transaction()?;
+        let sql = if hidden {
             // A stale panel click after a queued deletion must not recreate a suppression.
-            self.conn.execute(
-                "INSERT OR IGNORE INTO auto_tag_hidden (item_key, tag, hidden_at)
+            "INSERT OR IGNORE INTO auto_tag_hidden (item_key, tag, hidden_at)
                  SELECT ?1, ?2, CAST(strftime('%s', 'now') AS INTEGER)
-                 WHERE EXISTS(SELECT 1 FROM auto_item_tags WHERE item_key = ?1 AND tag = ?2)",
-                params![item_key, tag],
-            )?
+                 WHERE EXISTS(SELECT 1 FROM auto_item_tags WHERE item_key = ?1 AND tag = ?2)"
         } else {
-            self.conn.execute(
-                "DELETE FROM auto_tag_hidden WHERE item_key = ?1 AND tag = ?2",
-                params![item_key, tag],
-            )?
+            "DELETE FROM auto_tag_hidden WHERE item_key = ?1 AND tag = ?2"
         };
+        let mut changed = 0;
+        {
+            let mut statement = transaction.prepare_cached(sql)?;
+            for tag in tags {
+                changed += statement.execute(params![item_key, tag])?;
+            }
+        }
+        transaction.commit()?;
         Ok(changed > 0)
     }
 
@@ -1725,6 +1755,174 @@ mod tests {
     }
 
     #[test]
+    fn auto_tag_folder_delete_expands_real_keys_with_boundaries_wildcards_and_child_notices() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut db = memory_db();
+        assert_auto_tag_schema(db.connection());
+        for key in [
+            "c:/a/one.png",
+            "c:/a/nested/two.png",
+            "c:/ab/keep.png",
+            "c:/a%_/three.png",
+            "c:/axz/four.png",
+        ] {
+            db.conn.execute("INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor, rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at) SELECT ?1, run_id, model_id, vocab_version, score_floor, rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at FROM auto_tag_items WHERE item_key = 'item'", [key]).unwrap();
+        }
+        db.conn
+            .execute(
+                "INSERT INTO auto_tag_hidden VALUES ('c:/a/suppression-only.png', 'sky', 1)",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO auto_item_tags VALUES ('c:/a/terms-only.png', 'sky', 'general', 0.8)",
+                [],
+            )
+            .unwrap();
+        let expanded = db
+            .expand_auto_tag_folder_keys(
+                &["c:/a".into(), "c:/a/one.png".into(), "c:/a%_".into()],
+                &["c:/a".into(), "c:/a/nested".into(), "c:/a%_".into()],
+            )
+            .unwrap();
+        assert_eq!(db.count_auto_tag_items(&expanded).unwrap(), 3);
+        assert_eq!(
+            expanded
+                .iter()
+                .filter(|key| key.as_str() == "c:/a/one.png")
+                .count(),
+            1
+        );
+        assert!(
+            !expanded
+                .iter()
+                .any(|key| key == "c:/ab/keep.png" || key == "c:/axz/four.png")
+        );
+        let before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let changed = db.remove_auto_tag_keys(&expanded).unwrap();
+        assert_eq!(changed.len(), 5);
+        for key in [
+            "c:/a/one.png",
+            "c:/a/nested/two.png",
+            "c:/a/suppression-only.png",
+            "c:/a/terms-only.png",
+            "c:/a%_/three.png",
+        ] {
+            assert!(changed.iter().any(|value| value == key));
+        }
+        let after = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let notified = crate::auto_tags::AUTO_TAG_WRITES
+            .changed_keys_since(before.completed_writes, after.completed_writes)
+            .unwrap();
+        assert!(changed.iter().all(|key| notified.contains(key)));
+        assert_eq!(
+            db.count_auto_tag_items(&["c:/ab/keep.png".into(), "c:/axz/four.png".into()])
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn auto_tag_multi_visibility_is_one_publication_and_preserves_other_items_and_hand_layer() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut db = memory_db();
+        assert_auto_tag_schema(db.connection());
+        db.connection()
+            .execute_batch(
+                "DELETE FROM auto_tag_hidden;
+            INSERT INTO auto_item_tags VALUES ('item', 'blue_eyes', 'general', 0.7);
+            INSERT INTO auto_tag_hidden VALUES ('other', 'long_hair', 1);",
+            )
+            .unwrap();
+        let manual = TAG_WRITES.sample();
+        let terms = vec![
+            "long_hair".into(),
+            "blue_eyes".into(),
+            "missing".into(),
+            "long_hair".into(),
+        ];
+        for hidden in [true, false] {
+            let before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+            assert!(db.set_auto_tags_hidden("item", &terms, hidden).unwrap());
+            let after = crate::auto_tags::AUTO_TAG_WRITES.sample();
+            assert_eq!(after.active_writers, 0);
+            assert_eq!(after.completed_writes, before.completed_writes + 1);
+            let count: usize = db
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM auto_tag_hidden WHERE item_key = 'item'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, if hidden { 2 } else { 0 });
+            assert!(!db.set_auto_tags_hidden("item", &terms, hidden).unwrap());
+            assert_eq!(TAG_WRITES.sample(), manual);
+            assert!(db.get_item_tags("item").is_empty());
+            assert!(!db.has_item_state("item"));
+        }
+        assert_eq!(
+            db.connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM auto_tag_hidden WHERE item_key = 'other'",
+                    [],
+                    |row| row.get::<_, usize>(0)
+                )
+                .unwrap(),
+            1
+        );
+        let before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        assert!(!db.set_auto_tags_hidden("item", &[], true).unwrap());
+        assert_eq!(crate::auto_tags::AUTO_TAG_WRITES.sample(), before);
+    }
+
+    #[test]
+    fn auto_tag_multi_visibility_rolls_back_every_term_on_hide_or_restore_failure() {
+        for hidden in [true, false] {
+            let mut db = memory_db();
+            assert_auto_tag_schema(db.connection());
+            db.connection()
+                .execute_batch(
+                    "DELETE FROM auto_tag_hidden;
+                INSERT INTO auto_item_tags VALUES ('item', 'blue_eyes', 'general', 0.7);",
+                )
+                .unwrap();
+            if !hidden {
+                db.connection()
+                    .execute_batch(
+                        "INSERT INTO auto_tag_hidden VALUES ('item', 'long_hair', 1);
+                    INSERT INTO auto_tag_hidden VALUES ('item', 'blue_eyes', 1);",
+                    )
+                    .unwrap();
+            }
+            // The second term fails, so the first must roll back in the same transaction.
+            let operation = if hidden { "INSERT" } else { "DELETE" };
+            let row = if hidden { "NEW" } else { "OLD" };
+            db.connection()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER reject_second BEFORE {operation} ON auto_tag_hidden
+                WHEN {row}.tag = 'blue_eyes' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"
+                ))
+                .unwrap();
+            assert!(
+                db.set_auto_tags_hidden("item", &["long_hair".into(), "blue_eyes".into()], hidden)
+                    .is_err()
+            );
+            assert_eq!(
+                db.connection()
+                    .query_row(
+                        "SELECT COUNT(*) FROM auto_tag_hidden WHERE item_key = 'item'",
+                        [],
+                        |row| row.get::<_, usize>(0)
+                    )
+                    .unwrap(),
+                if hidden { 0 } else { 2 }
+            );
+        }
+    }
+
+    #[test]
     fn auto_tag_range_counts_rating_only_and_removes_all_automatic_rows_only() {
         let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let mut db = memory_db();
@@ -1767,7 +1965,8 @@ mod tests {
             assert_eq!(count, 0, "{table}");
         }
         assert!(
-            !db.set_auto_tag_hidden("item", "long_hair", true).unwrap(),
+            !db.set_auto_tags_hidden("item", &["long_hair".into(), "blue_eyes".into()], true)
+                .unwrap(),
             "stale hide cannot recreate a removed automatic layer"
         );
     }

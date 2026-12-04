@@ -161,8 +161,9 @@ pub(crate) enum AdjustmentStandard {
   消せなくする (レビュー P2-6)。何も無かったかは、押した後の DB の DELETE の影響行数で判断する (§3.2)。
 - 押した後の分岐はボタンごとの別のフラグにする (`align_all_standard_clicked` / `align_all_page_clicked`)。表示した
   ボタンと実行する操作が必ず一致する。
-- ラベルは今の 2 つのまま (`ADJUST_ALIGN_ALL_STANDARD_LABEL` / `ADJUST_ALIGN_ALL_PAGE_LABEL`)。ツールチップも今の文言を保ち、
-  標準の名前だけ §2.1 のラベルにする。
+- ラベルは今の 2 つのまま (`ADJUST_ALIGN_ALL_STANDARD_LABEL` / `ADJUST_ALIGN_ALL_PAGE_LABEL`)。標準に揃えるツールチップでは §2.1 の標準名を使う。
+  このページに揃えるツールチップは「各画像の標準と同じ値なら個別設定を解除し、違えば個別として保存する。
+  個別設定になった画像は、その後の標準の変更を受けない」と条件付きで説明する (旧「既存文言を保つ」の指示を訂正)。
 
 ### 3.2 結果に応じた通知
 
@@ -184,14 +185,14 @@ pub(crate) enum AlignAllOutcome {
   - `Refused`・`PersistFailed` → 完了のトーストを出さない (それぞれの側の通知だけ)。
 - 「フォルダ全画像をこのページに揃える」: `Done` → 今の文言 `全画像をこのページに揃える` に枚数を足す。
   `NothingToDo` → `[揃える画像がありません]`。`Refused`・`PersistFailed` → 出さない。
-- **書き込みの仕組み・Undo の記録は今のまま** (レビュー 2 回目 P1-1)。今どおり鍵 (`collect_image_page_keys`) で DB の行を
-  消し、Undo は `capture_adjust_full` が前後のメモリの状態を比べて記録する。
-  - 解除の件数は、今の DELETE の影響行数を足し合わせて返す (`remove_page_params_bulk` の `execute` の戻り値の合計を返す
-    ように変える。追加の SELECT・worker は足さない。レビュー 3 回目 P2)。トーストの件数・「ありません」はこの値で決める。
-  - 今からある限界 (この設計では変えない): 仮想一覧の再準備中など、メモリの索引が DB の行を映していないとき、
-    DB にだけある個別設定は今どおり消え、件数には入るが、Undo では戻らない。DB の行を読んで Undo に記録する仕組み
-    (対象の鍵の一括読込を worker で行う) は状態と経路を増やすので、この設計では足さない。統括へ別の項目の候補として
-    報告する (§10)。
+- **保存の境界と Undo は §1.974 の設計 ([align-all-undo-974-plan.md](align-all-undo-974-plan.md)) を引き継ぐ** (2026-12-02 更新。
+  利用者の決定で §1.974 を案 B = Undo に記録する、とし、段階 2 より先に実装する)。2 つの「全画像を揃える」は
+  `AdjustmentDb::apply_page_param_writes` (鍵ごとの前と後を返す) で書き、Undo は対象の鍵について DB の前後を正として記録する。
+  - 解除の件数は、そのトランザクションで実際に消えた行の数 (前が Some・後が None の鍵の数) で数える。
+    トーストの件数・「ありません」はこの値で決める。
+  - 段階 2 で足すのは、ページごとの標準での set / delete の決め方 (§3.3) と、結果の enum・通知 (この節) だけ。
+    保存の境界と Undo の統合の規則は変えない。段階 2 のテストも §1.974 のテスト (Undo で DB にだけあった値に戻る) を保つ。
+  - 以前の版の「Undo はメモリの差分のまま・追加の SELECT なし・DB にだけある行は Undo できない」は、§1.974 で置き換えた。
 
 ### 3.3 一覧の中で標準が違うページを、ページごとに扱う (レビュー P1-3)
 
@@ -204,7 +205,7 @@ pub(crate) enum AlignAllOutcome {
 - 両方とも、**先頭のページで代表させず、ページごとにそのページの標準 (`effective_default_for_idx(idx)`、メモリだけで決まる。
   本のページは §2 の固定の無補正) を使う**。
   - 「このページに揃える」: ページごとに「値がそのページの標準と同じなら解除、違えば個別として書く」を決め、
-    1 トランザクションで set / delete を混ぜて書く (今ある `AdjustmentDb::apply_page_param_writes` を使う)。
+    1 トランザクションで set / delete を混ぜて書く (`AdjustmentDb::apply_page_param_writes`。§1.974 で前後を返す形になっている)。
   - 「標準に揃える」: 解除は今どおり全鍵の削除。AI のキャッシュの失効は、ページごとに「今の実効値」と
     「そのページの標準」の AI の項目を比べて決める。
 - `plan_page_param_write` / `effective_params_for_target` は使わない (個別設定の無いページごとに DB を同期で引くため。
@@ -212,6 +213,7 @@ pub(crate) enum AlignAllOutcome {
 - サイドカー (set / remove をページごとに)・他の context への反映 (`publish_accepted_adjustment_page_edits`)・
   `pinned_adjustment_refresh_keys`・Smart Folder の再計算は、今の 2 つの関数が行っているものを、set / delete が
   混ざる形に合わせて保つ。
+- 本のページは両方の一括操作ともサイドカーを書かない。反映は本を除外する既存の共通経路 (with_sidecar_mut) に揃え、Undo / Redo でも作らない。
 - 一覧の全ページが同じ標準の場合 (普通のフォルダ) の結果は今と同じ。
 
 ## 4. §1.956 「メタデータを整理…」でフォルダごと無くなった行を消せるようにする
@@ -413,7 +415,9 @@ App の状態遷移・handler のテスト (src/app/tests.rs の補正のテス�
     「全画像を標準に揃える」を押すと一覧の個別設定がすべて消える (報告の手順の回帰)。
 13. 標準が混ざる一覧 (§3.3): 普通の画像・本のページ・別のお気に入りの下の画像を並べ、並び順を逆にしても、
     「このページに揃える」「標準に揃える」の結果 (各ページの実効値・行の有無)・AI のキャッシュの失効・Undo / Redo が同じ。
-    個別設定の無いページのために DB を引かない (計画が DB に触れないこと)。
+    個別設定の無いページのために DB を引かない。SQLite authorizer で補正値の列 read を数え、
+    一括保存に必要なまとめ SELECT / DELETE RETURNING 以外の個別読み取りが無いことを検査する。
+    本のページのサイドカーは操作前後・Undo / Redo 後ともメモリ・ファイルの両方で作られない。
 14. 整理の分類: `Exists` / `Orphan` / `MissingFolder` (group が一番上の無くなったフォルダ) / `Protected`。差し替えた調査関数で、
     マウント先の切断 (reparse point の参照先が無い)・UNC・割り当てドライブ・権限のエラー・ルートまで何も無い場合。
     スキャンのキャッシュで同じフォルダを 1 回しか確かめない。削除の再確認はキャッシュを使わない。
@@ -456,8 +460,9 @@ App の状態遷移・handler のテスト (src/app/tests.rs の補正のテス�
   強く避けたい場合は別の相談になる (統括へ報告する)。
 - §5.3: 読書位置を項目ごとに消す操作を足すか (足さなければ、読書位置は「すべてクリア」だけのまま)。レビュー 2 回目は
   「今回は足さず限界として明記する」で問題なしとした。
-- §3.2 の今からある限界 (メモリの索引が DB を映していない一覧で、DB にだけある個別設定は消えるが Undo で戻らない) を、
-  統括へ別の項目の候補として報告する。
+- §3.2 の今からある限界 (メモリの索引が DB を映していない一覧で、DB にだけある個別設定は消えるが Undo で戻らない) は、
+  §1.974 として起票され、利用者の決定で案 B (Undo に記録する) を [align-all-undo-974-plan.md](align-all-undo-974-plan.md) で
+  段階 2 より先に直す (2026-12-02)。段階 2 はその保存の境界と Undo の規則を引き継ぐ (§3.2)。
 - §4.2 の製本との排他は §4.2 の 2 つの受付の判定で閉じた。ほかに本のフォルダごと一時的に無い状態を作る処理
   (本への追加の取り消し・本の削除・本の順序の保存) が、この 2 つの判定 (`book_structural_op` と
   `admit_book_append_followup_mutation`) の外にあるかは、実装担当がコードで確かめて報告する。
@@ -543,3 +548,26 @@ App の状態遷移・handler のテスト (src/app/tests.rs の補正のテス�
 | --- | --- |
 | P2 メモリの件数が 0 でも DB の行を消していることがあり、「ありません」と断定できない | §3.2 で、今の DELETE の影響行数を返して件数に使う (追加の SELECT なし) |
 | P3 「ドラッグの開始は `Standard(_)` のときだけ」がページ個別のドラッグも外すように読める | §2.2 で、標準のドラッグとページ個別のドラッグを分けて書いた |
+
+
+### 段階 2 の実装引き継ぎ (2026-12-03)
+
+- §2・§3 を実装。App のフィールド・スキーマ・段階1の整理は変更しない。
+  §1.974 の DB → runtime、確定した保存値による Undo、Unreadable の rollback は維持した。
+- 自己確認: 旧 adjustment_standard_scope_for_idx / for_target と暫定 shortcut_adjust_standard_pages の
+  コード中の呼び出しを撤去。記録済みの標準ドラッグの確定と Undo / Redo は、現在地の固定標準で拒否しない。
+  計画は effective_default_for_idx / effective_params のメモリ参照のみ。キー単位に重複を除いて
+  set/delete を一括保存し、通知件数は保存層の前後から set 行 + 実際に消えた行を数える。
+- 追加回帰は adjust_records953_ を共通 filter とし、名前の番号を §8 に対応させた:
+  01=型・対象パスとラベル、02=読み取り専用の UI と残す操作、03_04=本の標準選択・Undo と全解除、
+  05=相手だけ本の標準操作、06=値変更時だけのキー注記、07_08=記録した標準のドラッグ・Undo/Redo
+  (ページ移動・context 境界)、10_12=固定の位置とページ選択中の全解除、12=見開きの個別側から全解除、
+  11=保存行の件数・対象なし・順序保存中の受付拒否、13=混在する標準の逆順・AI 失効・サイドカー・Undo/Redo。
+  基準が本の拒否は既存 spread_shortcut_14_ を新しい仕様へ更新した。§1.974 のテストは残し、
+  Done の件数を検証する期待値だけを育てた。リモートは既存 compiled_book_remote_adjustment_ で検収する。
+- 利用者指定により cargo のビルド・テストと検証バイナリの作成は実施しない (cargo fmt のみ)。
+  独立実装レビューは未実施。テストの通過は検収側で確認する。
+- §8.20 の前提との差: tests/ui_snapshot.rs には補正パネル全体の snapshot は存在しない。
+  関連する部分 UI は mangajanai_panel_dark、mangajanai_levels_slider_visibility_edit_and_reset、
+  mangajanai_tolerance_slider_visibility_edit_and_reset (独立した MangaJaNai controls の fixture)。
+  パネル全体の配置・disabled は追加の headless UI 回帰で検査する。snapshot の更新・PNG の目視は未実施。

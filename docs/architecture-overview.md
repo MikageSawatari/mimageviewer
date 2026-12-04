@@ -1,11 +1,39 @@
 # アーキテクチャ概観
 
+## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
+
+コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。
+全文索引はキー定数だけを共有して文字列の組み立てを維持し、検索の対象は広げない。
+`agent_ipc/media.rs::MediaRequest` が要求開始時の cache dir / admission と単一の `CatalogState` を所有し、
+既存 agent worker 内で最大 1 接続の catalog 照会・保存を行う。行の鍵はドライブを残した絶対パス。
+長さ・寸法・コーデックは details probe と開いた Input から作る関数を共有する。
+画像の XMP・横のファイルは要求ごとに上限付きで読み、動画の XMP は埋め込み情報と同じ cache payload に持つ。
+`agent_show_sidecars` は既定 OFF・自動転送対象外の独立許可で、snapshot / epoch と即時保存に参加する。
+GPS は画像・動画の撮影位置の投影を制御し、横のファイルの許可とは独立する。新しい UI worker・App 状態は作らない。
+IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未実施の検証は [MCP 設計 §44](mcp-integration-plan.md) を参照。
+
+## AI の GPU・モデルの目安の表示 (§1.951 段2、検証待ち)
+
+`ai::runtime::directml` は既存の選択 OnceLock を表示とセッション作成で共有する。
+表示 worker だけが選択済み LUID から D3D12 device を実際に作り、UMA を問い合わせて解放する。
+専用・共有メモリは DXGI の選択結果に保持し、UMA 失敗は種類不明として選択・登録経路に影響させない。
+直近に成功した DirectML セッション作成の登録経路だけを AtomicI64 に保存し、キャッシュ再利用では更新しない。
+`ai::display_probe::DisplayProbe` は process lifetime の OnceLock と AtomicBool を所有し、UI は get のみ。
+`ai::backend_display` は既存の primary vendor 判定と ASR の選択を別々の表示 worker で取得する。
+`ai::model_footprint` の固定表を、補正パネル・環境設定・追加モデルの取得画面で共有する。
+表示の値は利用可否や実行経路の判定には使わない。設計・未確認事項は [計画](ai-model-info-951-plan.md) を参照。
+
 ## AI の要求経路 (§1.950、検証待ち)
 
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
 初回の TRT 起動待ちと取り消しは既存 lifecycle owner が担い、UI は待たない。
 本体の DirectML は DXGI の性能優先候補をプロセスで一度選ぶ。
 白黒漫画モデルは要求の lease で保護し、同じセッション用ロック内の LRU で通常 2 個まで保持する。
+§1.952 で同じ所有構造を通常拡大にも広げ、独立した組で既定 3 個まで保持する。環境設定で 1〜5 個に変更でき、
+確定時は共有 atomic の更新だけを行い、解放は次の取得・返却へ任せる。TensorRT worker も同じ表を別に数え、LoadModel で上限を受け取る。
+自動タグはジョブの受信終了後にタグ付けモデルの外部キャッシュだけを解放する (実装済み、未テスト)。
+被写体マスクは共有キャッシュを使わず、runtime の専用ロックで一回の作成・推論・破棄を囲む。
+UI のモデルパス更新は推論用ロックを取らず、通常の拡大等は別の sessions ロックで処理できる (§1.952 §3.4、実装済み・未テスト)。
 ORT の警告以上は非同期の通常ログへ記録し、ワーカーのログは本体へ転送しない。
 受入条件と実機確認は [設計 R4](ai-first-request-950-plan.md)、非同期境界は
 [非同期設計](async-architecture.md) を参照。前段の関連 lib 362 件と実 GPU の LUID 照合は設計担当が成功を報告。
@@ -42,6 +70,10 @@ UI は対象の一致を確かめ、箱の図形と輪郭パッチを各ツー�
 詳細と未実施の検証は [自動検出計画 §5〜§7・§9・§23](auto-conceal-detection-plan.md) を参照。
 
 ## 操作のスクリプト（§1.363 段1〜5・§17・§1.927 段1）
+
+§1.945 の入れ物の評価は `app/container_rating.rs` のキー付き状態で保持し、viewer context の bundle と交換する。
+メイン・前面独立 viewer の poll が読み取り worker を起こす。snapshot は session と一致するキーの確定値だけを読み、DB に到達しない。
+取得・置換・fork・停止の契約は [実装記録 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) に記録する (第2段は未検証)。
 
 `operation_script` がサンドボックス、状態の写し、スロット・戻り値の解釈、操作の許可表と並びの検査を持つ。
 §17.2/17.3では画像の3D・スライドショーを手動の種別Aへ追加し、キーの各処理位置に残す純粋判定と
@@ -95,10 +127,14 @@ r13は再生/ループ/全シーク9操作をイベント不可にし、共用�
 
 ## 魚眼ズームと写真の板の傾け (PlaneView)
 
-- `plane_view.rs`: レンズの設定型、ページ/slice anchor、純粋なホイール遷移、魚眼と遠近のCPU参照式、四元数の傾き、パン/レンズ/傾けの排他的なドラッグ所有型。
+- `plane_view.rs`: レンズの設定型、単ページ/slice・左右のページと役割を持つ表示単位anchor、純粋なホイール遷移、魚眼と遠近のCPU参照式、四元数の傾き、パン/レンズ/傾けの排他的なドラッグ所有型。
+- `plane_view/spread.rs`: 2D/魚眼/覆う計算共通の値だけの見開き配置、実際の背、支持範囲と固定のQ構成。単ページと見開きの覆う入力・描画時の素材記録はそれぞれenumで1つの所有者に集約する。
 - `app/plane_view.rs`: 共通の入口/継続照合、傾けの所有と最初の非ゼロ移動による入場、素材採用、描画snapshot、出力要求、表示所有者交代時のDepth/PlaneView退役。
 - `plane_view_wgpu.rs` / `plane_view_wgpu/export.rs`: 共通WGSL、format別pipeline、不変素材、callback別uniform、workerでのoffscreen描画とreadback。
 - `gpu_color_copy.rs`: DepthとPlaneView共用のblit/mip生成。context共通の可変素材slotは置かない。
+  見開きの左右の写しは縮小せず個別に保持し、組のbind groupはframe snapshotが所有する。
+  表示単位のidentity拡張で非表示中のApp/contextまで大きくしないよう、`FsExclusiveView::PlaneView`の既存payloadをBoxに置く。
+  contextの退避項目、detachedの述語・viewport・配送・終了経路は増やさない。
 
 状態は既存 `FsExclusiveView` のvariant。detachedの配送とviewportは拡張せず、既存ownerの中で完結する。
 キャプチャ/コピー/書き出しの既存workerへ不変snapshotを渡し、GPU待機をUIへ持ち込まない。
@@ -141,7 +177,7 @@ Web の AI は同じ worker で案内の文をコピーし、共通の App 受�
 操作の要求内では override 名を一度ずつ解釈する索引を作り、実効キー・変更前後の値・置換位置に共有する。
 `agent/get_operations`・`agent/set_operations` は許可検査から応答までの `duration_ms`、`agent/set_operations_commit` は既存確定経路の時間を記録する。
 `agent-ipc::bound_page_rows` は設定と操作の単行・ページ合計予算を共通化し、所属を保ったまま大きい行を省く。
-IPC 版は 9（`SoundChain` を追加、直前の版8の凍結fixtureを保持）。スタック用スクリプトの本文は、同じ設定許可の `stack_script` で読み書きする。
+IPC 版は 10（§1.957 のメタ情報を追加、直前の版9の凍結fixtureを保持）。`SoundChain` は版9で追加した。スタック用スクリプトの本文は、同じ設定許可の `stack_script` で読み書きする。
 本文の取得・検査は agent worker、AI の照合付き書き込みと環境設定の「既定に戻す」「スクリプトを開く」は
 `filename_stack_script` の単一 FIFO worker に集約する。ボタンは enqueue だけで、UI は I/O・完了待ち・監視を行わない。
 書き込みは本文全体の SHA-256 を照合し、変更行とログには本文を出さず行数だけを残す。
@@ -615,6 +651,14 @@ navigation/load admission、配送先とstable operation ID、F12の既存動画
 
 ## 2. モジュールマップ
 
+`app_icon.rs` は起動時に設定（テスト用 override 適用後）の色・RGBA・プロセスの ID・Relaunch の値を一度だけ保持する。
+窓の property は native allocation の lease と同じ寿命を持ち、入力 listener と束ねた install は入力→icon、retire は icon→入力の順。
+入力 install の失敗は元の Err をそのまま返し、icon の lease を直ちに retire する。icon の失敗はログとプロセスで一度の通知に留め、
+App の通常 update で通知を drain する。設定保存時の再設定や HWND の独自一覧は持たない。
+パレットと永続的な資源 ID は `app_icon_palette.rs` の一表を本体・core build・launcher build で共有する。
+完成した core・launcher・portable の icon group は `scripts/check-app-icon-resources.ps1` が起動せず検査する。
+実装のコンパイル・テスト・実機検証は未実施。構造と実機の採用条件は [設計](app-icon-color-970-plan.md) を参照。
+
 §1.165 B1（2026-10-21、実装・自動検証済み・独立レビュー受入可・ClaudeCode の隔離環境で実アプリ確認済み、利用者の実機確認は未）は crop 済みの編集 preview を
 部分素材として扱う。収録範囲は生成時の実整数 pixel bounds から求めて preview と同時保存し、
 現在 crop から復元しない。一覧は crop 後の比率を使い、部分素材のページ構成・座標基準には
@@ -700,7 +744,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `app/book_preferred_rating.rs` | 「本を優先」する評価対象の解決を所有する。入力を受けた mounted viewer context の採用済み recipe と物理コンテナキーを I/O なしで照合し、本全体 / 表示アイテム / 照合不能を値で確定する。本キーは親一覧の本セルと同じで、保存・公開・Undo は既存 writer を共有する。detached 述語・viewport・context lifecycle は変更せず、新しい状態は持たない |
 | `touch_input.rs` | 静止画 egui viewport と native video presenter が共有する、接点集合・所有・tap zone・pinch/pan/scroll の純粋な認識器 |
 | `touch_debug.rs` | `MIV_TOUCH_DEBUG=1` の入力源診断。Win32 pointer/mouse source に加え、native presenter / HUD の stream 所有、座標変換、認識コマンド、promoted mouse 破棄を source 別に記録する |
-| `app/recursive_snapshot_scan.rs` | 複数実フォルダを再帰列挙する snapshot view 共通 walker。cancel、深さ上限、reparse point 回避、重複 root 排除、`GlobalIoSemaphore` / `ActivityGate`、chunk sort をサブ展開とスマートフォルダで共有する |
+| `app/recursive_snapshot_scan.rs` | 複数実フォルダを再帰列挙する snapshot view 共通 walker。cancel、深さ上限、reparse point 回避、重複 root 排除、`GlobalIoSemaphore` Normal priority、chunk sort を共有する。サブ展開・スマートフォルダ・AI のフォルダ対象件数は利用者が開いて待つ前面処理なので `ActivityGate` を受け取らず、背景インデクサ向けの idle 待ち・一時停止を適用しない。可視サムネイルの High I/O には譲る (§1.990 / §1.994) |
 | `app/subfolder_expansion.rs` | 現在地以下の画像 / 動画、ZIP/PDF 本体、設定上の画像フォルダ本を平坦化する一時 snapshot view。画像フォルダ本は通常一覧と判定述語を共有し、設定 OFF では画像を個別項目に保つ。共通 walker で走査し、prepare worker で metadata・コンテナピン・表示順を構築する |
 | `app/top_level_grid_view.rs` | 通常一覧、検索、★固定、サブ展開、スマートフォルダ、閲覧履歴、レーティング一覧が共有する最上位 grid surface の単一 ownership と完全な復元 snapshot。スマートフォルダでは root の表示順、現在 entry、entry 内 current / Backspace stack を所有する。既存の個別 active flag は描画互換用に残す |
 | `app/smart_folder.rs` | 保存済みスマートフォルダの複数ルール / root 走査、フォルダ / 画像 / 動画 / 音声 / ZIP / PDF / 対応アーカイブ収集、物理フォルダ単位の同名正規化、ルール OR 条件適用、現在の全体ソート順と保存済みグループ化単位による prepare、snapshot 履歴復元、進捗 / cancel / stale generation 破棄を担当する。同名動画 sidecar は full-path key の snapshot として表示へ渡す。prepare worker は exact key の編集状態、変換アーカイブ対応、catalog、固定代表を一括準備し、UI install に同期 DB I/O を残さない。ソートだけの再構築は同一 snapshot generation の正規化 key 配列・採用 entry index・sparse metadata と共有 catalog cache を再利用し、DB を再照会しない。metadata DB の書込完了境界で revision を進め、古い cache / 完了結果は論理的に失効させる。巨大な旧 cache、revision / tombstone / generation / 表示定義の不一致で採用しない完成済みprepare結果、cancel時のpending receiver内に到着済み結果と大件数確認待ちsnapshotは、type-erased payloadとして専用 workerへ渡しUIスレッド外で破棄する。検索 / ★固定との相互排他は入口と worker 完了時の両方で検証し、検索結果・検索由来 Snapshot・進行中 smart から別の最上位ビューへ直行するときは復元なしで元 `TopLevelGridRestore` を原子的に移譲する。実フォルダ entry を開いた後の scope は `TopLevelGridView::SmartFolder` に残し、親移動と Ctrl+↑/↓ を entry root 内へ制限する。削除 tombstone は scan/prepare 世代と照合し、成功 snapshot 採用まで破棄しない。通常一覧のソート順・サムネイル / 詳細表示は定義へ保存も上書きもしない |
@@ -934,6 +978,17 @@ ORT 出力から推論スレッドで変換する既存経路を維持する。b
 
 #### ローカル AI 説明文の作成ジョブ (V1-3c / V1-4b)
 
+§1.978 のフォルダ対象の拡張は実装済み (独立レビュー・自動検証は設計書の記録を参照)。
+今回のビルド・テスト・fmt・PNG 生成・目視・実機確認は未実施で、[正本 §10](auto-tag-folder-978-plan.md#10-実装と-runner-への引継ぎ-2026-12-03) に引き継ぐ。
+`app/folder_targets.rs` の App 共通 `FolderTargetRequest` が、AI タグ付け・AI 説明文の集計と確認を
+`purpose` と `Counting / Confirm` の単一状態で所有する。共通 walker とサブ展開の分類を worker で使い、
+本なら表紙だけ、それ以外は再帰した対象を直接対象と worker で結合・重複除去する。UI は対象の再走査をしない。
+本棚の場所の解決も worker に置き、集計・確認の modal で移動や設定変更との組み合わせを作らない。
+Drop で取消・受信口を破棄し join しない。完了後は各作成の既存受付へ渡し、進捗窓の表示とジョブの寿命を分ける。
+削除はフォルダの DB 実キーへ集計 worker で展開して既存の削除・変更通知を共用する。
+正本は [§1.978 設計 §3〜§5](auto-tag-folder-978-plan.md#3-設計)、非同期境界は
+[非同期設計](async-architecture.md) を参照。以下の初期設計のフォルダ対象はこの改定を優先する。
+
 本の表紙への拡張（V1-4b）は実装・検証中で、検収・実機確認は未完了。
 
 `App::caption_job` が全 viewport 共通の単一ジョブを所有する。右クリックから既存の選択規則で
@@ -941,8 +996,10 @@ ORT 出力から推論スレッドで変換する既存経路を維持する。b
 `CaptionTarget` の画像または本を渡す。選択した ZIP・PDF・EPUB・書庫・フォルダは本の対象、
 無選択の直下対象は画像とファイルの本で、サブフォルダは含めない。仮想ページ・`ZipDir`・動画・音声は対象外として数える。
 待ち行列・追加の受付・次の1件・ジョブの終了判断も App に集約し、worker が空キューを見て自律終了しない。
-状態は `Running` / `Stopping`。中止操作または最後の結果の採用で先に受付を閉じ、
-処理中の1件が無くなってから `Finish` を送る。worker 完了を非blocking poll で採用して初めて owner を解放する。
+状態は `Running` / `Stopping`。App は送ったが結果を受け取っていない件を最大 32 件の窓 (`in_flight`) に持ち、
+1 件ずつの往復で UI のフレームを待たないようにする (§1.979、[設計](auto-tag-wait-979-plan.md))。
+`Finish` は `Running` → `Stopping` のとき 1 回だけ送る (最後の結果でキューも窓も空になったとき、または中止操作のとき)。
+中止の後に届いた結果も採用し、`Finished` の時点で結果が届かなかった窓の残りだけを数えずに捨てる。worker 完了を非blocking poll で採用して初めて owner を解放する。
 
 job worker は画像の署名・既存説明文を確認し、canonical decode → 非破壊回転 → 長辺1024pxまでの縮小 →
 RGB8 → 別プロセスの推論 → 署名を再確認して保存、を1件ずつ行う。中止後の処理中結果は保存せず、

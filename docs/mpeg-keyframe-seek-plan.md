@@ -174,6 +174,8 @@ B = 映像の codec が MPEG-1 / MPEG-2 video であり、かつ J の key が�
   ずれ得る (レビュー担当の probe で MPEG-2 TS の 2 個目の key が packet 順 13 番・表示順 15 番)。これは seek の着地とは
   別の upscale の番号付けの問題で、seek だけを差し替えても直らないので、バックログ §1.798 に分けて扱う。今回の変更で
   upscale の動きは変わらない。
+  (2026-12 追記: upscale は §1.984 で seek をやめ、先頭から通しで復号して出力だけを分ける方式に変えた。§1.798 も
+  これで解消。設計は [video-upscale-plan-drift-994.md](video-upscale-plan-drift-994.md) §9)
 - `src/video/seek_strip.rs` の warmup (索引を作るための捨てシーク) は置き換えない (§4)。
 - `src/audio_decode.rs` (音声の範囲 decode) は音声 stream の seek で、音声 packet はすべて key なので対象外。
 - music video editor の seek は PCM 再生、Remote の crate は IPC で、FFmpeg の seek を持たない (レビュー担当の確認)。

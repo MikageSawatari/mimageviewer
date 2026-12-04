@@ -136,6 +136,163 @@ pub struct FolderSelectionProof {
     /// cannot silently deserialize as "no pin dependency".
     pub pin_store: PinStoreProof,
     pub winner: FolderSelectionWinner,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridSelectionProof>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSelectionProof {
+    pub effective_books_root: PathBuf,
+    pub composite: Option<CompositeSelectionProof>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSelectionProof {
+    pub source_directory: CompositeSourceDirectory,
+    pub slots: Vec<CompositeSlotStamp>,
+    pub rotation: CompositeRotationSnapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSourceDirectory {
+    pub path: PathBuf,
+    pub mtime: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSlotStamp {
+    pub path: PathBuf,
+    pub mtime: i64,
+    pub file_size: i64,
+}
+
+/// The UI compares only settings and memory; default known-folder resolution
+/// belongs exclusively to worker-side proof validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeRotationSnapshot {
+    pub book_root_setting: Option<PathBuf>,
+    pub slots: Vec<CompositeSlotRotation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeSlotRotation {
+    pub key: Option<String>,
+    pub angle: i32,
+}
+
+pub fn composite_rotations_current(
+    snapshot: &CompositeRotationSnapshot,
+    current_book_root_setting: &Option<PathBuf>,
+    mut lookup: impl FnMut(&str) -> Option<i32>,
+) -> bool {
+    snapshot.book_root_setting == *current_book_root_setting
+        && snapshot.slots.iter().all(|slot| {
+            slot.key
+                .as_deref()
+                .is_none_or(|key| lookup(key) == Some(slot.angle))
+        })
+}
+
+#[cfg(test)]
+mod folder_grid_proof_tests {
+    use super::*;
+
+    #[test]
+    fn folder_grid_single_proof_json_is_byte_identical_and_legacy_readable() {
+        let proof = FolderSelectionProof {
+            directories: vec![],
+            pin_store: PinStoreProof::NotConsulted,
+            winner: FolderSelectionWinner {
+                path: PathBuf::from("cover.jpg"),
+                mtime: 17,
+                file_size: 23,
+                archive_row_key: None,
+            },
+            grid: None,
+        };
+        let released = r#"{"directories":[],"pin_store":"NotConsulted","winner":{"path":"cover.jpg","mtime":17,"file_size":23,"archive_row_key":null}}"#;
+        assert_eq!(serde_json::to_string(&proof).unwrap(), released);
+        assert_eq!(
+            serde_json::from_str::<FolderSelectionProof>(released).unwrap(),
+            proof
+        );
+    }
+
+    #[test]
+    fn folder_grid_rotation_predicate_has_identical_database_and_memory_answers() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("rotation.db");
+        let db = crate::rotation_db::RotationDb::open_at(&path).unwrap();
+        let key = "c:/pictures/page.png";
+        db.set_key(key, crate::rotation_db::Rotation::Cw90).unwrap();
+        let snapshot = CompositeRotationSnapshot {
+            book_root_setting: None,
+            slots: vec![
+                CompositeSlotRotation {
+                    key: Some(key.into()),
+                    angle: 90,
+                },
+                CompositeSlotRotation {
+                    key: None,
+                    angle: 0,
+                },
+            ],
+        };
+        let memory = std::collections::BTreeMap::from([(key.to_owned(), 90)]);
+        let readonly = crate::rotation_db::RotationDb::open_readonly_at(&path).unwrap();
+        for expected in [0, 90, 180, 270] {
+            let mut changed = snapshot.clone();
+            changed.slots[0].angle = expected;
+            let from_db = composite_rotations_current(&changed, &None, |key| {
+                crate::edit_source::read_caption_rotation(Some(&readonly), Some(key))
+                    .ok()
+                    .map(|r| r.degrees())
+            });
+            let from_memory = composite_rotations_current(&changed, &None, |key| {
+                Some(memory.get(key).copied().unwrap_or(0))
+            });
+            assert_eq!(from_db, from_memory);
+            assert_eq!(from_db, expected == 90);
+        }
+        assert!(!composite_rotations_current(
+            &snapshot,
+            &Some("c:/books".into()),
+            |_| Some(90)
+        ));
+        assert!(!composite_rotations_current(&snapshot, &None, |_| None));
+        let no_key = CompositeRotationSnapshot {
+            book_root_setting: None,
+            slots: vec![CompositeSlotRotation {
+                key: None,
+                angle: 0,
+            }],
+        };
+        assert!(composite_rotations_current(&no_key, &None, |_| panic!(
+            "book slot has no lookup"
+        )));
+    }
+
+    #[test]
+    fn folder_grid_rgba_webp_roundtrip_retains_transparent_slots() {
+        let mut image = image::RgbaImage::new(32, 32);
+        image::imageops::replace(
+            &mut image,
+            &image::RgbaImage::from_pixel(15, 15, image::Rgba([200, 50, 20, 255])),
+            0,
+            0,
+        );
+        let (bytes, w, h) = encode_thumb_webp_rgba_with_aspect_dims(
+            &image::DynamicImage::ImageRgba8(image),
+            32,
+            80.0,
+            (32, 32),
+        )
+        .unwrap();
+        let (rw, rh, rgba) = decode_thumb_to_rgba(&bytes).unwrap();
+        assert_eq!((rw, rh), (w, h));
+        assert_eq!(rgba[3], 255);
+        assert_eq!(*rgba.last().unwrap(), 0);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +390,14 @@ pub enum VideoMeta {
         codec: Option<String>,
     },
     Unreadable,
+}
+
+/// Only definitive results belong in this cache. Transient I/O, cancellation,
+/// timeouts, and unavailable video XMP must not be passed to the writer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaTagsCache {
+    pub readable: bool,
+    pub payload: Option<String>,
 }
 
 /// A duration-only catalog row, retaining the exact source identity for listing snapshots.
@@ -2565,11 +2730,44 @@ impl CatalogDb {
         cancel: &AtomicBool,
         source_check: impl FnOnce() -> Option<(i64, i64)>,
     ) -> rusqlite::Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
+        self.set_video_meta_with_checks(
+            filename,
+            mtime,
+            file_size,
+            meta,
+            &|| cancel.load(Ordering::Relaxed),
+            source_check,
+        )
+    }
+
+    pub(crate) fn set_video_meta_with_cancel_check(
+        &self,
+        source_path: &Path,
+        filename: &str,
+        mtime: i64,
+        file_size: i64,
+        meta: &VideoMeta,
+        interrupted: &impl Fn() -> bool,
+    ) -> rusqlite::Result<bool> {
+        self.set_video_meta_with_checks(filename, mtime, file_size, meta, interrupted, || {
+            media_source_identity(source_path)
+        })
+    }
+
+    fn set_video_meta_with_checks(
+        &self,
+        filename: &str,
+        mtime: i64,
+        file_size: i64,
+        meta: &VideoMeta,
+        interrupted: &impl Fn() -> bool,
+        source_check: impl FnOnce() -> Option<(i64, i64)>,
+    ) -> rusqlite::Result<bool> {
+        if interrupted() {
             return Ok(false);
         }
         let identity = source_check();
-        if cancel.load(Ordering::Relaxed) || identity != Some((mtime, file_size)) {
+        if interrupted() || identity != Some((mtime, file_size)) {
             return Ok(false);
         }
         let (readable, duration_secs, dims, codec) = match meta {
@@ -2581,7 +2779,7 @@ impl CatalogDb {
             VideoMeta::Unreadable => (false, None, None, None),
         };
         let mut conn = self.phase()?;
-        if cancel.load(Ordering::Relaxed) {
+        if interrupted() {
             return Ok(false);
         }
         // The IMMEDIATE transaction contains only SQL writes. A source change
@@ -2589,7 +2787,7 @@ impl CatalogDb {
         // lookups require exact mtime/size equality: that stale row is a miss,
         // costing one later probe rather than publishing incorrect metadata.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if cancel.load(Ordering::Relaxed) {
+        if interrupted() {
             return Ok(false);
         }
         tx.execute(
@@ -2611,6 +2809,123 @@ impl CatalogDb {
                 codec
             ],
         )?;
+        if interrupted() {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn get_media_tags(
+        &self,
+        source_path: &Path,
+        mtime: i64,
+        file_size: i64,
+        extractor_version: i64,
+    ) -> rusqlite::Result<Option<MediaTagsCache>> {
+        let conn = self.phase()?;
+        conn.query_row(
+            "SELECT readable, payload FROM media_tags WHERE source_key=?1 AND mtime=?2 AND file_size=?3 AND extractor_version=?4",
+            params![crate::path_key::normalize_keep_drive(source_path), mtime, file_size, extractor_version],
+            |row| Ok(MediaTagsCache { readable: row.get(0)?, payload: row.get(1)? }),
+        ).optional()
+    }
+
+    /// As for video_meta, source stat happens outside both catalog and SQL locks.
+    /// A retired admission prevents all writes, including to a newly opened DB.
+    pub fn set_media_tags(
+        &self,
+        source_path: &Path,
+        mtime: i64,
+        file_size: i64,
+        extractor_version: i64,
+        value: &MediaTagsCache,
+        cancel: &AtomicBool,
+    ) -> rusqlite::Result<bool> {
+        self.set_media_tags_with_source_check(
+            source_path,
+            mtime,
+            file_size,
+            extractor_version,
+            value,
+            cancel,
+            || media_source_identity(source_path),
+        )
+    }
+
+    fn set_media_tags_with_source_check(
+        &self,
+        source_path: &Path,
+        mtime: i64,
+        file_size: i64,
+        extractor_version: i64,
+        value: &MediaTagsCache,
+        cancel: &AtomicBool,
+        source_check: impl FnOnce() -> Option<(i64, i64)>,
+    ) -> rusqlite::Result<bool> {
+        self.set_media_tags_with_checks(
+            source_path,
+            mtime,
+            file_size,
+            extractor_version,
+            value,
+            &|| cancel.load(Ordering::Relaxed),
+            source_check,
+        )
+    }
+
+    pub(crate) fn set_media_tags_with_cancel_check(
+        &self,
+        source_path: &Path,
+        mtime: i64,
+        file_size: i64,
+        extractor_version: i64,
+        value: &MediaTagsCache,
+        interrupted: &impl Fn() -> bool,
+    ) -> rusqlite::Result<bool> {
+        self.set_media_tags_with_checks(
+            source_path,
+            mtime,
+            file_size,
+            extractor_version,
+            value,
+            interrupted,
+            || media_source_identity(source_path),
+        )
+    }
+
+    fn set_media_tags_with_checks(
+        &self,
+        source_path: &Path,
+        mtime: i64,
+        file_size: i64,
+        extractor_version: i64,
+        value: &MediaTagsCache,
+        interrupted: &impl Fn() -> bool,
+        source_check: impl FnOnce() -> Option<(i64, i64)>,
+    ) -> rusqlite::Result<bool> {
+        if interrupted() || self.is_retired() {
+            return Ok(false);
+        }
+        let identity = source_check();
+        if interrupted() || identity != Some((mtime, file_size)) || self.is_retired() {
+            return Ok(false);
+        }
+        let mut conn = self.phase()?;
+        if interrupted() {
+            return Ok(false);
+        }
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if interrupted() {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO media_tags (source_key,mtime,file_size,extractor_version,readable,payload) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(source_key) DO UPDATE SET mtime=excluded.mtime,file_size=excluded.file_size,extractor_version=excluded.extractor_version,readable=excluded.readable,payload=excluded.payload",
+            params![crate::path_key::normalize_keep_drive(source_path), mtime, file_size, extractor_version, value.readable, if value.readable { value.payload.as_deref() } else { None }],
+        )?;
+        if interrupted() {
+            return Ok(false);
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -2709,6 +3024,14 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              width          INTEGER,
              height         INTEGER,
              codec          TEXT
+         );
+         CREATE TABLE IF NOT EXISTS media_tags (
+             source_key TEXT NOT NULL PRIMARY KEY,
+             mtime INTEGER NOT NULL,
+             file_size INTEGER NOT NULL,
+             extractor_version INTEGER NOT NULL,
+             readable INTEGER NOT NULL,
+             payload TEXT
          );",
     )?;
     // Trigger ownership is at the catalog layer. Install before any migration or
@@ -3008,6 +3331,27 @@ pub fn encode_thumb_webp_with_aspect_dims(
     Some((webp_data.to_vec(), w, h))
 }
 
+/// Composite rows alone retain transparent slots and gutters. Keep the released
+/// RGB encoder above untouched for all single-image rows.
+pub fn encode_thumb_webp_rgba_with_aspect_dims(
+    img: &image::DynamicImage,
+    long_side: u32,
+    quality: f32,
+    aspect_dims: (u32, u32),
+) -> Option<(Vec<u8>, u32, u32)> {
+    let thumb = crate::fast_resize::resize_dynamic_fit_with_source_aspect(
+        img,
+        long_side,
+        long_side,
+        aspect_dims,
+        crate::fast_resize::Quality::Lanczos3,
+    )
+    .to_rgba8();
+    let (w, h) = thumb.dimensions();
+    let encoded = webp::Encoder::from_rgba(thumb.as_raw(), w, h).encode(quality.clamp(1.0, 100.0));
+    Some((encoded.to_vec(), w, h))
+}
+
 /// キャッシュされたサムネイル (WebP あるいは旧 JPEG) を egui::ColorImage にデコードする。
 /// `image::load_from_memory` が自動でフォーマット判定するため両対応。
 pub fn decode_thumb_to_color_image(data: &[u8]) -> Option<egui::ColorImage> {
@@ -3299,6 +3643,23 @@ fn delete_legacy_folder_cache_under_delete(
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
     }
+    let has_media_tags: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_tags')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_media_tags {
+        // DB names intentionally omit drive letters. Remove only direct children
+        // of this full-drive parent, preserving sibling drives and subfolders.
+        let prefix = format!(
+            "{}/",
+            crate::path_key::normalize_keep_drive(parent).trim_end_matches('/')
+        );
+        tx.execute(
+            "DELETE FROM media_tags WHERE substr(source_key,1,?1)=?2 AND instr(substr(source_key,?1+1),'/')=0",
+            params![prefix.chars().count(), prefix],
+        )?;
+    }
     tx.commit()?;
     let remaining: i64 =
         connection.query_row("SELECT count(*) FROM thumbnails", [], |row| row.get(0))?;
@@ -3309,8 +3670,13 @@ fn delete_legacy_folder_cache_under_delete(
     } else {
         0
     };
+    let remaining_media_tags: i64 = if has_media_tags {
+        connection.query_row("SELECT count(*) FROM media_tags", [], |row| row.get(0))?
+    } else {
+        0
+    };
     drop(connection);
-    if remaining == 0 && remaining_absence == 0 {
+    if remaining == 0 && remaining_absence == 0 && remaining_media_tags == 0 {
         delete_catalog_unit(&path)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     }
@@ -4341,6 +4707,7 @@ mod tests {
     #[test]
     fn folder_proof_without_pin_provenance_cannot_deserialize_as_no_dependency() {
         let proof = FolderSelectionProof {
+            grid: None,
             directories: Vec::new(),
             pin_store: PinStoreProof::NotConsulted,
             winner: FolderSelectionWinner {
@@ -7677,6 +8044,264 @@ mod tests {
                 .unwrap();
             assert_eq!(dims, (None, None));
         }
+    }
+
+    #[test]
+    fn media_tags_additive_schema_preserves_existing_rows() {
+        let db = open_in_memory();
+        db.set_pdf_meta("book.pdf", 1, 2, 3, false).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute("INSERT INTO video_meta(filename,mtime,file_size,readable,codec) VALUES ('a.mp4',1,2,1,'h264')", []).unwrap();
+        conn.execute("DROP TABLE media_tags", []).unwrap();
+        init_schema(&conn).unwrap();
+        drop(conn);
+        assert_eq!(db.get_pdf_meta("book.pdf", 1, 2).unwrap(), Some((3, false)));
+        assert_eq!(
+            db.get_video_meta("a.mp4", 1, 2).unwrap(),
+            Some(VideoMeta::Read {
+                duration_secs: None,
+                dims: None,
+                codec: Some("h264".into())
+            })
+        );
+        assert!(
+            db.get_media_tags(Path::new(r"C:\x\a.mp4"), 1, 2, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn media_tags_roundtrip_exact_identity_version_and_drive() {
+        let db = open_in_memory();
+        let cancel = AtomicBool::new(false);
+        let c = Path::new(r"C:\x\a.mp4");
+        let d = Path::new(r"D:\x\a.mp4");
+        let value = MediaTagsCache {
+            readable: true,
+            payload: Some("c-value".into()),
+        };
+        assert!(
+            db.set_media_tags_with_source_check(c, 1, 2, 1, &value, &cancel, || Some((1, 2)))
+                .unwrap()
+        );
+        let other = MediaTagsCache {
+            readable: true,
+            payload: Some("d-value".into()),
+        };
+        assert!(
+            db.set_media_tags_with_source_check(d, 1, 2, 1, &other, &cancel, || Some((1, 2)))
+                .unwrap()
+        );
+        assert_eq!(db.get_media_tags(c, 1, 2, 1).unwrap(), Some(value));
+        assert_eq!(db.get_media_tags(d, 1, 2, 1).unwrap(), Some(other));
+        for (mtime, size, version) in [(2, 2, 1), (1, 3, 1), (1, 2, 2)] {
+            assert!(
+                db.get_media_tags(c, mtime, size, version)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        db.delete_missing(&HashSet::new()).unwrap();
+        assert!(db.get_media_tags(c, 1, 2, 1).unwrap().is_some());
+        let negative = MediaTagsCache {
+            readable: false,
+            payload: Some("must not persist".into()),
+        };
+        db.set_media_tags_with_source_check(c, 1, 2, 1, &negative, &cancel, || Some((1, 2)))
+            .unwrap();
+        assert_eq!(
+            db.get_media_tags(c, 1, 2, 1).unwrap(),
+            Some(MediaTagsCache {
+                readable: false,
+                payload: None
+            })
+        );
+    }
+
+    #[test]
+    fn media_tags_cancel_or_source_change_prevents_writes() {
+        let db = open_in_memory();
+        let source = Path::new(r"C:\x\a.mp4");
+        let value = MediaTagsCache {
+            readable: true,
+            payload: Some("value".into()),
+        };
+        let cancel = AtomicBool::new(true);
+        assert!(
+            !db.set_media_tags_with_source_check(source, 1, 2, 1, &value, &cancel, || panic!(
+                "stat after cancellation"
+            ))
+            .unwrap()
+        );
+        cancel.store(false, Ordering::Relaxed);
+        assert!(
+            !db.set_media_tags_with_source_check(source, 1, 2, 1, &value, &cancel, || Some((2, 2)))
+                .unwrap()
+        );
+        assert!(
+            !db.set_media_tags_with_source_check(source, 1, 2, 1, &value, &cancel, || {
+                cancel.store(true, Ordering::Relaxed);
+                Some((1, 2))
+            })
+            .unwrap()
+        );
+        assert!(db.get_media_tags(source, 1, 2, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn media_tags_deadline_during_stat_is_not_saved_and_stat_holds_no_catalog_lock() {
+        let db = open_in_memory();
+        let source = Path::new(r"C:\x\a.mp4");
+        let value = MediaTagsCache {
+            readable: true,
+            payload: Some("value".into()),
+        };
+        let expired = std::cell::Cell::new(false);
+        assert!(
+            !db.set_media_tags_with_checks(source, 1, 2, 1, &value, &|| expired.get(), || {
+                assert!(
+                    db.conn.state.try_lock().is_ok(),
+                    "source stat must not hold catalog mutex"
+                );
+                expired.set(true);
+                Some((1, 2))
+            })
+            .unwrap()
+        );
+        assert!(db.get_media_tags(source, 1, 2, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn media_tags_and_video_deadline_before_commit_roll_back_sql() {
+        let db = open_in_memory();
+        let source = Path::new(r"C:\x\a.mp4");
+        let value = MediaTagsCache {
+            readable: true,
+            payload: Some("value".into()),
+        };
+        let checks = std::cell::Cell::new(0);
+        assert!(
+            !db.set_media_tags_with_checks(
+                source,
+                1,
+                2,
+                1,
+                &value,
+                &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() == 5
+                },
+                || Some((1, 2))
+            )
+            .unwrap()
+        );
+        assert!(db.get_media_tags(source, 1, 2, 1).unwrap().is_none());
+        checks.set(0);
+        assert!(
+            !db.set_video_meta_with_checks(
+                "a.mp4",
+                1,
+                2,
+                &VideoMeta::Unreadable,
+                &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() == 5
+                },
+                || Some((1, 2))
+            )
+            .unwrap()
+        );
+        assert!(db.get_video_meta("a.mp4", 1, 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn media_tags_folder_delete_preserves_other_drive_and_nested_rows_and_db() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = Path::new(r"C:\映像\movies");
+        let db = CatalogDb::open(temp.path(), parent).unwrap();
+        let cancel = AtomicBool::new(false);
+        let value = MediaTagsCache {
+            readable: true,
+            payload: Some("{}".into()),
+        };
+        for path in [
+            r"C:\映像\movies\a.mp4",
+            r"D:\映像\movies\a.mp4",
+            r"C:\映像\movies\child\a.mp4",
+        ] {
+            db.set_media_tags_with_source_check(Path::new(path), 1, 2, 1, &value, &cancel, || {
+                Some((1, 2))
+            })
+            .unwrap();
+        }
+        let db_path = db_path_for(temp.path(), parent);
+        drop(db);
+        delete_legacy_folder_cache_under_delete(temp.path(), parent).unwrap();
+        assert!(
+            db_path.exists(),
+            "other-drive-only metadata must retain catalog"
+        );
+        let conn = Connection::open(&db_path).unwrap();
+        let keys: Vec<String> = conn
+            .prepare("SELECT source_key FROM media_tags ORDER BY source_key")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            keys,
+            vec!["c:/映像/movies/child/a.mp4", "d:/映像/movies/a.mp4"]
+        );
+        conn.execute("DELETE FROM media_tags WHERE source_key LIKE 'c:%'", [])
+            .unwrap();
+        drop(conn);
+        delete_legacy_folder_cache_under_delete(temp.path(), parent).unwrap();
+        assert!(db_path.exists(), "only another drive remains");
+    }
+
+    #[test]
+    fn media_tags_retired_admission_cannot_publish_or_open_new_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let access = CatalogAccess::for_cache_dir(temp.path());
+        let admitted = access.admit();
+        let db = CatalogDb::open_admitted(temp.path(), Path::new(r"C:\media"), admitted).unwrap();
+        let deletion = access.begin_delete(CatalogDeleteOperation::All).unwrap();
+        deletion.retire_connections();
+        drop(deletion);
+        let value = MediaTagsCache {
+            readable: true,
+            payload: Some("{}".into()),
+        };
+        assert!(
+            !db.set_media_tags_with_source_check(
+                Path::new(r"C:\media\a.mp4"),
+                1,
+                2,
+                1,
+                &value,
+                &AtomicBool::new(false),
+                || panic!("retired stat")
+            )
+            .unwrap()
+        );
+        assert!(CatalogDb::open_admitted(temp.path(), Path::new(r"C:\next"), admitted).is_err());
+        let current =
+            CatalogDb::open_admitted(temp.path(), Path::new(r"C:\next"), access.admit()).unwrap();
+        assert!(
+            current
+                .set_media_tags_with_source_check(
+                    Path::new(r"C:\next\a.mp4"),
+                    1,
+                    2,
+                    1,
+                    &value,
+                    &AtomicBool::new(false),
+                    || Some((1, 2))
+                )
+                .unwrap()
+        );
     }
 
     #[test]

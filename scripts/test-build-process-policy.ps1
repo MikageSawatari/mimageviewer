@@ -38,6 +38,7 @@ $distAst = Read-PolicyAst 'build-dist.ps1'
 $shell = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.sh') -Raw -Encoding UTF8
 $script:policyProcesses = @()
 $script:policyStopped = @()
+$script:policyStopFailure = -1
 function Get-Process {
     param($ErrorAction)
     return $script:policyProcesses
@@ -45,6 +46,7 @@ function Get-Process {
 function Stop-Process {
     param([int] $Id, [switch] $Force, $ErrorAction)
     $script:policyStopped += $Id
+    if ($Id -eq $script:policyStopFailure) { throw 'mock stop failure' }
 }
 function cargo {
     $script:policyBuildCalls++
@@ -57,7 +59,7 @@ $script:policyCargoMessages = @()
 
 # Fixed output preflight must be the first effective operation in both PS
 # entry points. Execute only that prefix, then mocked stop/build sentinels.
-$environmentNames = @('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'CARGO_BUILD_TARGET_DIR', 'MIV_POLICY_LOG', 'MIV_CARGO_ARTIFACT_JSON', 'MIV_CARGO_EXPECTED')
+$environmentNames = @('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'CARGO_BUILD_TARGET_DIR', 'MIV_POLICY_LOG', 'MIV_CARGO_ARTIFACT_JSON', 'MIV_CARGO_EXPECTED', 'APPDATA', 'MIV_POLICY_QUERY_FAIL')
 $savedEnvironment = @{}
 foreach ($name in $environmentNames) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -193,98 +195,280 @@ sys.stdout.buffer.write((json.dumps({"reason": "compiler-artifact", "executable"
     $script:policyCargoExit = 0
     $script:policyCargoMessages = @()
 
-    $releaseExe = Join-Path $releaseDir 'mimageviewer.exe'
-    $releaseMcpExe = Join-Path $releaseDir 'mimageviewer-mcp.exe'
-    $releaseBrowserHostExe = Join-Path $releaseDir 'mimageviewer-browser-host.exe'
-    $exactBuildProcessNames = @('mimageviewer', 'mimageviewer-mcp', 'mimageviewer-browser-host')
-    $exactBuildOutputPaths = @($releaseExe, $releaseMcpExe, $releaseBrowserHostExe)
-    $stoppableProcessNames = @('mimageviewer', 'mimageviewer-mcp', 'mimageviewer-browser-host', 'mimageviewer-core')
-    $runningNames = $stoppableProcessNames
-    $repoRootPrefixLower = ($repoRoot.TrimEnd('\') + '\').ToLowerInvariant()
-    $repoPrefix = $repoRootPrefixLower
-    $appDataRootPrefixLower = 'C:\mock-appdata\mimageviewer\'
-    $appDataProcessNames = @('mimageviewer-core')
-    $installed = @(
-        [pscustomobject]@{ Name = 'mimageviewer'; ProcessName = 'mimageviewer'; Id = 1; Path = 'C:\Program Files\mIV\mimageviewer.exe' },
-        [pscustomobject]@{ Name = 'mimageviewer-mcp'; ProcessName = 'mimageviewer-mcp'; Id = 2; Path = 'C:\mock-appdata\mimageviewer\runtime\v1\mimageviewer-mcp.exe' },
-        [pscustomobject]@{ Name = 'mimageviewer'; ProcessName = 'mimageviewer'; Id = 3; Path = $null },
-        [pscustomobject]@{ Name = 'mimageviewer-mcp'; ProcessName = 'mimageviewer-mcp'; Id = 4; Path = $null },
-        [pscustomobject]@{ Name = 'mimageviewer'; ProcessName = 'mimageviewer'; Id = 5; Path = (Join-Path $repoRoot 'target\other\mimageviewer.exe') },
-        [pscustomobject]@{ Name = 'mimageviewer-browser-host'; ProcessName = 'mimageviewer-browser-host'; Id = 7; Path = 'C:\mock-appdata\mimageviewer\browser-host\generation\mimageviewer-browser-host.exe' },
-        [pscustomobject]@{ Name = 'mimageviewer-browser-host'; ProcessName = 'mimageviewer-browser-host'; Id = 8; Path = $null },
-        [pscustomobject]@{ Name = 'mimageviewer-browser-host'; ProcessName = 'mimageviewer-browser-host'; Id = 9; Path = (Join-Path $repoRoot 'target\other\mimageviewer-browser-host.exe') }
-    )
-    $inaccessible = [pscustomobject]@{ Name = 'mimageviewer-mcp'; ProcessName = 'mimageviewer-mcp'; Id = 6 }
-    $inaccessible | Add-Member -MemberType ScriptProperty -Name Path -Value { throw 'path unavailable' }
-    $installed += $inaccessible
-    $outputs = @(
-        [pscustomobject]@{ Name = 'mimageviewer'; ProcessName = 'mimageviewer'; Id = 10; Path = $releaseExe.ToUpperInvariant() },
-        [pscustomobject]@{ Name = 'mimageviewer-mcp'; ProcessName = 'mimageviewer-mcp'; Id = 11; Path = $releaseMcpExe },
-        [pscustomobject]@{ Name = 'mimageviewer-browser-host'; ProcessName = 'mimageviewer-browser-host'; Id = 12; Path = $releaseBrowserHostExe }
-    )
-    $releaseLoop = @($releaseAst.FindAll({
-        param($node)
-        $node -is [Management.Automation.Language.ForEachStatementAst] -and $node.Condition.Extent.Text -eq '$candidates'
-    }, $true))
-    Assert-Policy ($releaseLoop.Count -eq 1) 'release selection missing'
-    $releaseGuard = @($releaseAst.FindAll({
-        param($node)
-        $node -is [Management.Automation.Language.IfStatementAst] -and
-            $node.Clauses[0].Item1.Extent.Text -eq '$PreserveRuntime -and $toKill.Count -gt 0'
-    }, $true))[0].Extent.Text
-    $portableGuard = @($portableAst.FindAll({
-        param($node)
-        $node -is [Management.Automation.Language.IfStatementAst] -and
-            $node.Clauses[0].Item1.Extent.Text -eq '$KeepRunning' -and $node.Extent.Text.Contains('Stop-Process')
-    }, $true))[0].Extent.Text
-    $distSelection = Find-PolicyAssignment $distAst 'running'
-    $distGuard = @($distAst.FindAll({
-        param($node)
-        $node -is [Management.Automation.Language.IfStatementAst] -and
-            $node.Clauses[0].Item1.Extent.Text -eq '$running.Count -gt 0'
-    }, $true))[0].Extent.Text
-    foreach ($includeOutputs in @($false, $true)) {
-        $script:policyProcesses = @($installed)
-        if ($includeOutputs) { $script:policyProcesses += $outputs }
-        $candidates = $script:policyProcesses
-        $toKill = @()
-        Invoke-Expression $releaseLoop[0].Extent.Text
-        Assert-Policy ($toKill.Count -eq $(if ($includeOutputs) { 3 } else { 0 })) 'release selected installed/unknown/sibling path'
-        $PreserveRuntime = $true
-        $script:policyStopped = @()
-        $rejected = $false
-        try { Invoke-Expression $releaseGuard } catch { $rejected = $_.Exception.Message.Contains('-PreserveRuntime refuses') }
-        Assert-Policy ($rejected -eq $includeOutputs -and $script:policyStopped.Count -eq 0) 'release preserve decision used unfiltered candidates'
-        $PreserveRuntime = $false
-        Invoke-Expression $releaseGuard
-        Assert-Policy (($script:policyStopped -join ',') -eq $(if ($includeOutputs) { '10,11,12' } else { '' })) 'release stopped unrelated process'
-        $KeepRunning = $false
-        $SmokeTestScript = $false
-        foreach ($preserve in @($true, $false)) {
-            $PreserveRuntime = $preserve
-            $script:policyStopped = @()
-            $rejected = $false
-            try { Invoke-Expression $portableGuard } catch { $rejected = $_.Exception.Message.Contains('-PreserveRuntime refuses') }
-            Assert-Policy ($rejected -eq ($includeOutputs -and $preserve)) 'portable preserve decision selected unrelated process'
-            $expectedStops = if ($includeOutputs -and -not $preserve) { '10,11,12' } else { '' }
-            Assert-Policy (($script:policyStopped -join ',') -eq $expectedStops) 'portable stopped installed/unknown/sibling path'
+    # All subsequent CIM queries, including the actual shell query text, are mocks.
+    $script:cimCalls = 0
+    $script:cimFails = $false
+    function Get-CimInstance {
+        param([string] $ClassName, $ErrorAction)
+        Assert-Policy ($ClassName -eq 'Win32_Process' -and $ErrorAction -eq 'Stop') 'snapshot query changed'
+        $script:cimCalls++
+        if ($script:cimFails) { throw 'mock CIM query failure' }
+        return $script:policyProcesses
+    }
+    function taskkill { $script:policyTaskkills += [int] $args[1] }
+    $script:policyTaskkills = @()
+    function New-PolicyRow {
+        param([int] $Id, [string] $Name, [string] $Path, [int] $Parent = 0,
+            $At = ([datetime] '2026-12-03T10:00:00.1234567'))
+        [pscustomobject]@{ Name = $Name; ProcessId = $Id; ParentProcessId = $Parent; CreationDate = $At; ExecutablePath = $Path }
+    }
+    function Get-PolicyIds {
+        param([AllowEmptyCollection()][object[]] $Rows = @())
+        return (($Rows | ForEach-Object { [int] $_.ProcessId } | Sort-Object -Unique) -join ',')
+    }
+    function Get-CallerContext {
+        param($Ast)
+        $contextNames = @(
+            '$workspaceTargetDir', '$releaseDir', '$portableTargetDir', '$portableTargetName',
+            '$releaseExe', '$releaseMcpExe', '$releaseBrowserHostExe', '$exactBuildOutputPaths',
+            '$appDataRoot', '$workspaceVersion', '$version', '$runtimeDir', '$portableDir',
+            '$coreExe', '$remoteExe', '$epubWorkerExe', '$mcpExe', '$browserHostExe', '$musicvideoExe',
+            '$pkgName', '$distRoot', '$pkgDir'
+        )
+        $prefix = @()
+        foreach ($statement in $Ast.EndBlock.Statements) {
+            if (($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -eq '$processSelection') -or
+                ($statement -is [Management.Automation.Language.IfStatementAst] -and $statement.Clauses[0].Item1.Extent.Text -eq '$KeepRunning')) { break }
+            $prefix += $statement
         }
-        Invoke-Expression $distSelection
+        $nodes = @($prefix | Where-Object {
+            ($_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in $contextNames) -or
+            ($_ -is [Management.Automation.Language.IfStatementAst] -and
+                ($_.Extent.Text.StartsWith('if ($DebugAssertions) { $portableTargetName') -or
+                 $_.Extent.Text.StartsWith('if (-not $SkipBuild) { $exactBuildOutputPaths')))
+        })
+        Assert-Policy ($nodes.Count -gt 0) 'caller context missing'
+        return (($nodes | ForEach-Object { $_.Extent.Text }) -join "`n")
+    }
+    $callerAsts = @{ release = $releaseAst; portable = $portableAst; dist = $distAst }
+    $callerContexts = @{}
+    $callerBlocks = @{}
+    foreach ($caller in @('release', 'portable', 'dist')) {
+        $ast = $callerAsts[$caller]
+        $callerContexts[$caller] = Get-CallerContext $ast
+        if ($caller -eq 'portable') {
+            $nodes = @($ast.EndBlock.Statements | Where-Object {
+                $_ -is [Management.Automation.Language.IfStatementAst] -and
+                    $_.Clauses[0].Item1.Extent.Text -eq '$KeepRunning' -and $_.Extent.Text.Contains('Stop-Process')
+            })
+            Assert-Policy ($nodes.Count -eq 1) 'portable decision block missing'
+            $callerBlocks[$caller] = $nodes[0].Extent.Text
+        } else {
+            $statements = @($ast.EndBlock.Statements)
+            $start = -1
+            $end = -1
+            for ($i = 0; $i -lt $statements.Count; $i++) {
+                $node = $statements[$i]
+                if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+                    $node.Left.Extent.Text -eq '$processSelection') { $start = $i }
+                if ($node -is [Management.Automation.Language.IfStatementAst] -and
+                    $node.Clauses[0].Item1.Extent.Text -eq $(if ($caller -eq 'release') { '$PreserveRuntime -and $toKill.Count -gt 0' } else { '$running.Count -gt 0' })) { $end = $i }
+            }
+            Assert-Policy ($start -ge 0 -and $end -gt $start) "$caller decision boundary missing"
+            $callerBlocks[$caller] = ($statements[$start..$end] | ForEach-Object { $_.Extent.Text }) -join "`n"
+        }
+    }
+    function Invoke-CallerPolicy {
+        param([string] $Caller, [object[]] $Rows, [switch] $PreserveRuntime, [switch] $SkipRustTests,
+            [switch] $KeepRunning, [switch] $SmokeTestScript, [switch] $DebugAssertions, [switch] $SkipBuild)
+        $script:policyProcesses = $Rows
+        $script:policyStopped = @()
+        $processSelection = $null
+        $runtimeDir = $null
+        $appDataRoot = $null
+        Invoke-Expression $callerContexts[$Caller]
         $rejected = $false
-        try { Invoke-Expression $distGuard } catch { $rejected = $_.Exception.Message.Contains('mImageViewer is running') }
-        Assert-Policy ($rejected -eq $includeOutputs) 'dist refusal selected installed/unknown/sibling path'
+        $message = ''
+        try { Invoke-Expression $callerBlocks[$Caller] } catch { $rejected = $true; $message = $_.Exception.Message }
+        [pscustomobject]@{ Selection = $processSelection; Stopped = @($script:policyStopped); Rejected = $rejected;
+            Message = $message; Outputs = @($exactBuildOutputPaths); Runtime = $runtimeDir; AppData = $appDataRoot }
+    }
+    $env:APPDATA = 'C:\mock-appdata'
+    $appRoot = Join-Path $env:APPDATA 'mimageviewer'
+    $fixtureVersion = Get-MivWorkspaceVersion -RepoRoot $repoRoot
+    $runtime = Join-Path $appRoot "runtime\$fixtureVersion"
+    $oldRuntime = Join-Path $appRoot 'runtime\5.11.0'
+    Assert-Policy ($fixtureVersion -ne '5.11.0') 'old-version fixture must differ from workspace'
+    $bridge = Join-Path $appRoot 'vst3\hosts\hash\mimageviewer-vst3-host.exe'
+    $susie = Join-Path $appRoot 'mimageviewer-susie32.exe'
+    $installed = @(
+        (New-PolicyRow 1 'mimageviewer-core' (Join-Path $oldRuntime 'mimageviewer-core.exe')),
+        (New-PolicyRow 2 'mimageviewer-remote' (Join-Path $oldRuntime 'mimageviewer-remote.exe') 1),
+        (New-PolicyRow 3 'mimageviewer-epub-pdf' (Join-Path $oldRuntime 'mimageviewer-epub-pdf.exe') 1),
+        (New-PolicyRow 4 'mimageviewer-vst3-host' $bridge 1),
+        (New-PolicyRow 5 'mimageviewer-susie32' $susie 1)
+    )
+    # Items 1, 5, 8: run the real caller context and decision, both stop/preserve modes.
+    foreach ($caller in @('release', 'dist', 'portable')) {
+        foreach ($preserve in @($false, $true)) {
+            $result = Invoke-CallerPolicy $caller $installed -PreserveRuntime:$preserve
+            Assert-Policy (-not $result.Rejected -and $result.Stopped.Count -eq 0 -and $result.Selection.Target.Count -eq 0) "$caller rejected/stopped installed old version: $($result.Message)"
+            $same = @(New-PolicyRow 10 'mimageviewer-core' (Join-Path $runtime 'mimageviewer-core.exe'))
+            $result = Invoke-CallerPolicy $caller $same -PreserveRuntime:$preserve
+            Assert-Policy ((Get-PolicyIds $result.Selection.Target) -eq $(if ($caller -eq 'portable') { '' } else { '10' })) "$caller same-version context changed"
+            Assert-Policy ($result.Rejected -eq ($caller -eq 'dist' -or ($caller -eq 'release' -and $preserve))) "$caller same-version decision changed"
+            foreach ($name in @('mimageviewer-core', 'mimageviewer-remote', 'mimageviewer-epub-pdf', 'mimageviewer-vst3-host', 'mimageviewer-susie32')) {
+                $rows = @((New-PolicyRow 20 'mimageviewer-core' (Join-Path $repoRoot 'target\debug\mimageviewer-core.exe')), (New-PolicyRow 21 $name $null))
+                $result = Invoke-CallerPolicy $caller $rows -PreserveRuntime:$preserve
+                Assert-Policy ($result.Rejected -and $result.Stopped.Count -eq 0 -and
+                    $result.Message.Contains('21') -and $result.Message.Contains($name)) "$caller must abort before any stop for unknown $name"
+            }
+            $unknownExact = @((New-PolicyRow 24 'mimageviewer' $null), (New-PolicyRow 25 'mimageviewer-mcp' $null), (New-PolicyRow 26 'mimageviewer-browser-host' $null))
+            $result = Invoke-CallerPolicy $caller $unknownExact -PreserveRuntime:$preserve
+            Assert-Policy (-not $result.Rejected -and $result.Stopped.Count -eq 0) "$caller rejected unknown launcher/MCP/browser host"
+        }
+    }
+    # Snapshot failure has no fallback and must precede every stop.
+    $script:cimFails = $true
+    foreach ($caller in @('release', 'dist', 'portable')) {
+        $before = $script:cimCalls
+        $result = Invoke-CallerPolicy $caller @()
+        Assert-Policy ($result.Rejected -and $result.Message.Contains('mock CIM query failure') -and
+            $result.Stopped.Count -eq 0 -and $script:cimCalls -eq $before + 1) "$caller CIM failure used a fallback or stopped something"
+    }
+    $script:cimFails = $false
+    foreach ($flags in @(@{ KeepRunning = $true }, @{ SmokeTestScript = $true }, @{ DebugAssertions = $true })) {
+        $before = $script:cimCalls
+        $result = Invoke-CallerPolicy portable $same @flags
+        Assert-Policy (-not $result.Rejected -and $result.Stopped.Count -eq 0 -and $script:cimCalls -eq $before) 'portable no-stop path queried/stopped processes'
+    }
+    foreach ($flags in @(@{ SmokeTestScript = $true }, @{ DebugAssertions = $true })) {
+        $result = Invoke-CallerPolicy portable @((New-PolicyRow 23 'mimageviewer-core' (Join-Path $repoRoot 'target\debug\mimageviewer-core.exe'))) -PreserveRuntime @flags
+        Assert-Policy ($result.Rejected -and $result.Stopped.Count -eq 0) 'diagnostic preserve-runtime guard was bypassed'
     }
 
-    # The shell query uses the same helper; evaluate its actual PowerShell text
-    # with the process mock, never start PowerShell against the real processes.
+    # Release retains its per-PID taskkill fallback, never touching retained rows.
+    $script:policyStopFailure = 20
+    $script:policyTaskkills = @()
+    $result = Invoke-CallerPolicy release @($installed + (New-PolicyRow 20 'mimageviewer-core' (Join-Path $repoRoot 'target\debug\mimageviewer-core.exe')))
+    Assert-Policy (-not $result.Rejected -and ($result.Stopped -join ',') -eq '20' -and
+        ($script:policyTaskkills -join ',') -eq '20') 'release fallback did not stay scoped to failed target PID'
+    $script:policyStopFailure = -1
+    # A mocked snapshot checks .exe normalization and complete, unchanged fields.
+    $script:policyProcesses = @((New-PolicyRow 27 'fixture.exe' 'C:\fixture.exe' 28))
+    $before = $script:cimCalls
+    $mockSnapshot = @(Get-MivProcessSnapshot)
+    Assert-Policy ($script:cimCalls -eq $before + 1 -and $mockSnapshot.Count -eq 1 -and
+        $mockSnapshot[0].Name -eq 'fixture' -and $mockSnapshot[0].ParentProcessId -eq 28 -and
+        $mockSnapshot[0].ExecutablePath -eq 'C:\fixture.exe' -and
+        $mockSnapshot[0].CreationDate -eq $script:policyProcesses[0].CreationDate) 'snapshot projection changed or queried more than once'
+
+    # Items 2-4: ownership, exact creation times, missing timestamps, and ordering.
+    $parent = New-PolicyRow 30 'mimageviewer-core' (Join-Path $runtime 'mimageviewer-core.exe')
+    $child = New-PolicyRow 31 'mimageviewer-vst3-host' $bridge 30
+    $orphan = New-PolicyRow 32 'mimageviewer-vst3-host' $bridge 999
+    $reused = New-PolicyRow 33 'mimageviewer-susie32' $susie 34 -At ([datetime] '2026-12-03T10:00:00.1234566')
+    $reusedParent = New-PolicyRow 34 'other' 'C:\other.exe'
+    $liveOtherChild = New-PolicyRow 35 'mimageviewer-susie32' $susie 34
+    $laterChild = New-PolicyRow 36 'mimageviewer-susie32' $susie 34 -At ([datetime] '2026-12-03T10:00:00.1234568')
+    $missingChildTime = New-PolicyRow 37 'mimageviewer-vst3-host' $bridge 30 -At $null
+    $missingParentTime = New-PolicyRow 38 'other' 'C:\other.exe' -At $null
+    $childOfMissingTime = New-PolicyRow 39 'mimageviewer-vst3-host' $bridge 38
+    $rows = @($childOfMissingTime, $missingChildTime, $laterChild, $liveOtherChild, $reused, $orphan, $child, $parent, $reusedParent, $missingParentTime)
+    $selection = Select-MivBuildProcesses $rows $repoRoot -RuntimeDir $runtime -AppDataRoot $appRoot
+    Assert-Policy ((Get-PolicyIds $selection.Target) -eq '30,31,32,33') 'ownership/orphan/subsecond selection failed'
+    Assert-Policy ((Get-PolicyIds $selection.LeftRunning) -eq '35,36') 'equal/earlier live non-mIV parent was not retained'
+    Assert-Policy ((Get-PolicyIds $selection.Undecidable) -eq '37,39') 'missing creation times must be undecidable'
+    [array]::Reverse($rows)
+    $reverse = Select-MivBuildProcesses $rows $repoRoot -RuntimeDir $runtime -AppDataRoot $appRoot
+    foreach ($bucket in @('Target', 'Undecidable', 'LeftRunning')) {
+        Assert-Policy ((Get-PolicyIds $selection.$bucket) -eq (Get-PolicyIds $reverse.$bucket)) "input ordering changed $bucket"
+        foreach ($row in $selection.$bucket) { Assert-Policy ([bool] $row.Reason) 'decision is missing its reason' }
+    }
+    # Rule 6 inherits rules 4-5 only, not an exact-output launcher or another helper.
+    $rows = @((New-PolicyRow 40 'mimageviewer' (Join-Path $repoRoot 'target\release\mimageviewer.exe')),
+        (New-PolicyRow 41 'mimageviewer-vst3-host' $bridge 40),
+        (New-PolicyRow 42 'mimageviewer-susie32' $susie 32), $orphan)
+    $selection = Select-MivBuildProcesses $rows $repoRoot -OutputPaths @($rows[0].ExecutablePath) -AppDataRoot $appRoot
+    Assert-Policy ((Get-PolicyIds $selection.Target) -eq '32,40' -and (Get-PolicyIds $selection.LeftRunning) -eq '41,42') 'helper ownership propagated beyond rules 4-5'
+
+    # Items 6-7: path boundaries and exact names (including normalized dot segments).
+    $boundaries = @(
+        (New-PolicyRow 50 'mimageviewer-core' (Join-Path ($runtime + 'x') 'mimageviewer-core.exe')),
+        (New-PolicyRow 51 'mimageviewer-remote' (Join-Path $runtime 'sub\mimageviewer-remote.exe')),
+        (New-PolicyRow 52 'mimageviewer-core' (Join-Path $runtime 'mimageviewer-core.exe').ToUpperInvariant()),
+        (New-PolicyRow 53 'mimageviewer-core' (Join-Path ($repoRoot + '-other') 'mimageviewer-core.exe')),
+        (New-PolicyRow 54 'mimageviewer-71bf8e8db12abd65' (Join-Path $repoRoot 'target\debug\deps\mimageviewer-71bf8e8db12abd65.exe')),
+        (New-PolicyRow 55 'mimageviewer-remote' (Join-Path $repoRoot 'target\debug\..\debug\mimageviewer-remote.exe').ToUpperInvariant()),
+        (New-PolicyRow 56 'mimageviewer-vst3-host' (Join-Path ($appRoot + '-other') 'mimageviewer-vst3-host.exe')),
+        (New-PolicyRow 57 'mimageviewer' (Join-Path $repoRoot 'target\other\mimageviewer.exe'))
+    )
+    $selection = Select-MivBuildProcesses $boundaries $repoRoot -RuntimeDir $runtime -AppDataRoot $appRoot
+    Assert-Policy ((Get-PolicyIds $selection.Target) -eq '52,55' -and $selection.Undecidable.Count -eq 0) 'path/name boundary failed'
+    Assert-Policy ((Get-PolicyIds $selection.LeftRunning) -eq '50,51') 'APPDATA boundary display failed'
+    # Existing exact helper retains its Path-based API, including inaccessible paths.
+    $inaccessible = [pscustomobject]@{}
+    $inaccessible | Add-Member ScriptProperty Path { throw 'path unavailable' }
+    Assert-Policy (-not (Test-MivExactBuildProcess $inaccessible @('C:\fixture.exe'))) 'legacy helper no longer handles inaccessible paths'
+    Assert-Policy (Test-MivExactBuildProcess ([pscustomobject]@{ Path = 'C:\a\..\fixture.exe' }) @('C:\FIXTURE.exe')) 'legacy exact path normalization changed'
+
+    # Item 9: retain old runtime plus same-version MCP/editor/browser-host for display.
+    $displayRows = $installed + @(
+        (New-PolicyRow 60 'mimageviewer-mcp' (Join-Path $runtime 'mimageviewer-mcp.exe')),
+        (New-PolicyRow 61 'mimageviewer-musicvideo' (Join-Path $runtime 'mimageviewer-musicvideo.exe')),
+        (New-PolicyRow 62 'mimageviewer-browser-host' (Join-Path $runtime 'mimageviewer-browser-host.exe'))
+    )
+    $result = Invoke-CallerPolicy release $displayRows
+    Assert-Policy ((Get-PolicyIds $result.Selection.LeftRunning) -eq '1,2,3,4,5,60,61,62') 'left-running display membership wrong'
+    $display = @($releaseAst.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '$processSelection.LeftRunning.Count -gt 0'
+    })
+    Assert-Policy ($display.Count -eq 1 -and $display[0].Extent.StartOffset -gt $releaseAst.Extent.Text.LastIndexOf('removed stale extracted')) 'left-running display is not at end of release script'
+    & {
+        $processSelection = $result.Selection
+        $script:displayLines = @()
+        function Write-Host { $script:displayLines += ($args -join ' ') }
+        Invoke-Expression $display[0].Extent.Text
+        foreach ($row in $displayRows) {
+            Assert-Policy ([bool] ($script:displayLines | Where-Object { $_ -eq ('  {0} {1} {2}' -f $row.ProcessId, $row.Name, $row.ExecutablePath) })) 'display omitted PID/name/path'
+        }
+        Assert-Policy (($script:displayLines -join ' ').Contains('Close them before launching target\release\mimageviewer.exe, or the running instance is activated.')) 'activation warning missing'
+    }
+
+    # Item 10: each caller builds its own real context. Every exact output has a
+    # fixture; deleting any one dist output must invalidate union equality.
+    $contexts = @{}
+    foreach ($caller in @('release', 'portable', 'dist')) { $contexts[$caller] = Invoke-CallerPolicy $caller @() }
+    $allOutputs = @($contexts.dist.Outputs + $contexts.release.Outputs + $contexts.portable.Outputs | Sort-Object -Unique)
+    $unionRows = @($displayRows) + @($parent, $child, $orphan) + $boundaries
+    $nextId = 100
+    foreach ($output in $allOutputs) {
+        $unionRows += New-PolicyRow $nextId ([IO.Path]::GetFileNameWithoutExtension($output)) $output
+        $nextId++
+    }
+    foreach ($flags in @(@{}, @{ PreserveRuntime = $true }, @{ SkipRustTests = $true })) {
+        $releaseResult = Invoke-CallerPolicy release $unionRows @flags
+        $portableResult = Invoke-CallerPolicy portable $unionRows @flags
+        $distResult = Invoke-CallerPolicy dist $unionRows @flags
+        $unionIds = Get-PolicyIds @($releaseResult.Selection.Target + $portableResult.Selection.Target)
+        Assert-Policy ((Get-PolicyIds $distResult.Selection.Target) -eq $unionIds) 'dist start set differs from release/portable union'
+        Assert-Policy ($distResult.Runtime -eq $releaseResult.Runtime -and $distResult.AppData -eq $releaseResult.AppData -and
+            -not $portableResult.Runtime -and -not $portableResult.AppData) 'caller runtime/APPDATA contexts changed'
+        foreach ($dropped in $distResult.Outputs) {
+            $reduced = @($distResult.Outputs | Where-Object { $_ -ne $dropped })
+            $mutant = Select-MivBuildProcesses $unionRows $repoRoot -OutputPaths $reduced -RuntimeDir $distResult.Runtime -AppDataRoot $distResult.AppData
+            Assert-Policy ((Get-PolicyIds $mutant.Target) -ne $unionIds) "missing dist output escaped union test: $dropped"
+        }
+    }
+
+    # Item 12: evaluate the shell's actual PowerShell query with mocked CIM.
     $queryStart = $shell.IndexOf('    $ErrorActionPreference = "Stop"')
     $queryEnd = $shell.IndexOf("`n')", $queryStart)
-    Assert-Policy ($queryStart -ge 0 -and $queryEnd -gt $queryStart) 'shell path query missing'
+    Assert-Policy ($queryStart -ge 0 -and $queryEnd -gt $queryStart) 'shell query boundary missing'
+    $shellQuery = $shell.Substring($queryStart, $queryEnd - $queryStart)
+    $script:policyProcesses = $unionRows
     Push-Location $repoRoot
-    try { $queryResult = @(Invoke-Expression $shell.Substring($queryStart, $queryEnd - $queryStart)) }
-    finally { Pop-Location }
-    Assert-Policy (($queryResult -join ',') -eq '10,11,12') 'shell query selected unrelated process'
-    Assert-Policy (-not $shell.Contains('taskkill //IM "$name" //F') -or $shell.Contains('targets=("mimageviewer-susie32.exe"')) 'shell launcher/MCP name-only taskkill returned'
+    try { $queryResult = @(Invoke-Expression $shellQuery) } finally { Pop-Location }
+    Assert-Policy (($queryResult -join ',') -eq (Get-PolicyIds $releaseResult.Selection.Target)) 'shell/release target sets differ'
+    Assert-Policy ($shell -notmatch 'taskkill\s+//IM') 'shell still stops by name'
+    foreach ($rows in @(@((New-PolicyRow 70 'mimageviewer-core' $null)), $unionRows)) {
+        $script:policyProcesses = $rows
+        $script:cimFails = ($rows.Count -gt 1)
+        $rejected = $false
+        try { Invoke-Expression $shellQuery | Out-Null } catch { $rejected = $true }
+        Assert-Policy $rejected 'shell query did not fail on undecidable/CIM failure'
+    }
+    $script:cimFails = $false
 
     # Run only the shell preflight/process block with command stubs. This
     # verifies refusal happens before its first mocked process query/stop/build.
@@ -301,8 +485,8 @@ sys.stdout.buffer.write((json.dumps({"reason": "compiler-artifact", "executable"
     $blockEnd = $shell.IndexOf('# T56 (Codex R-REL-002)')
     Assert-Policy ($blockEnd -gt $queryEnd) 'shell policy boundary missing'
     $mockShell = @'
-function powershell.exe { printf 'query\n' >> "$MIV_POLICY_LOG"; printf '10\n'; }
-function taskkill { printf 'stop\n' >> "$MIV_POLICY_LOG"; return 0; }
+function powershell.exe { printf 'query\n' >> "$MIV_POLICY_LOG"; if [[ "$*" == *'Select-MivBuildProcesses'* ]]; then [[ "${MIV_POLICY_QUERY_FAIL:-0}" == 1 ]] && return 37; printf '10\n12\n'; fi; }
+function taskkill { printf 'stop:%s\n' "$*" >> "$MIV_POLICY_LOG"; return 0; }
 function sleep { :; }
 function cargo { printf 'build:%s\n' "$*" >> "$MIV_POLICY_LOG"; }
 '@
@@ -329,7 +513,15 @@ function cargo { printf 'build:%s\n' "$*" >> "$MIV_POLICY_LOG"; }
     & $bash $shellPath.Replace('\', '/') --features example | Out-Null
     Assert-Policy ($LASTEXITCODE -eq 0) 'shell rejected ordinary Cargo arguments'
     $shellLog = Get-Content -LiteralPath $env:MIV_POLICY_LOG -Raw
-    Assert-Policy ($shellLog.Contains('query') -and $shellLog.Contains('stop') -and $shellLog.Contains('build:--features example')) 'shell command stubs did not exercise valid path'
+    Assert-Policy ($shellLog.Contains('query') -and $shellLog.Contains('stop://PID 10 //F') -and $shellLog.Contains('stop://PID 12 //F') -and @($shellLog -split "`n" | Where-Object { $_ -like 'stop:*' }).Count -eq 2 -and $shellLog.Contains('build:--features example')) 'shell command stubs did not exercise valid path'
+    Remove-Item -LiteralPath $env:MIV_POLICY_LOG
+    $env:MIV_POLICY_QUERY_FAIL = '1'
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $bash $shellPath.Replace('\', '/') 2>$null | Out-Null; $shellExit = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $oldPreference; Remove-Item Env:MIV_POLICY_QUERY_FAIL }
+    $failedLog = Get-Content -LiteralPath $env:MIV_POLICY_LOG -Raw
+    Assert-Policy ($shellExit -ne 0 -and $failedLog -notmatch 'stop:|build:') 'failed shell query reached taskkill/build'
     foreach ($arguments in @(
         @('--features=example'), @('--all-features'), @('--no-default-features'), @('--locked'),
         @('--frozen'), @('--offline'), @('-v'), @('--verbose'), @('-j', '2'), @('--jobs', '2')
@@ -395,6 +587,15 @@ function cargo { printf 'build:%s\n' "$*" >> "$MIV_POLICY_LOG"; }
     $consumer = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ui-smoke\release-checks\Support.ps1') -Raw -Encoding UTF8
     Assert-Policy ($consumer.Contains("(Join-Path `$smoke 'mimageviewer-mcp.exe')")) 'release checks omitted MCP manifest hash'
     Assert-Policy ($consumer.Contains("(Join-Path `$smoke 'mimageviewer-browser-host.exe')")) 'browser818_bundle: release checks omitted host manifest hash'
+    Write-Host '[build-process-policy-test] mocked process/caller checks PASS'
+    Remove-Item Function:Get-CimInstance
+    # Item 11: one real snapshot, without creating a child process.
+    $realSnapshot = @(Get-MivProcessSnapshot)
+    $self = @($realSnapshot | Where-Object { $_.ProcessId -eq $PID })
+    Assert-Policy ($self.Count -eq 1) 'snapshot omitted this test process'
+    Assert-Policy ($self[0].ParentProcessId -gt 0 -and $null -ne $self[0].CreationDate -and
+        $self[0].ExecutablePath -and $self[0].Name -notlike '*.exe') 'snapshot fields are missing'
+
 } finally {
     foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process') }
     $cleanup = [IO.Path]::GetFullPath($testRoot).TrimEnd('\')

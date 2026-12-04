@@ -44,7 +44,7 @@ pub use operation_script_types::*;
 mod sound_chain_types;
 pub use sound_chain_types::*;
 
-pub const AGENT_PROTOCOL_VERSION: u32 = 9;
+pub const AGENT_PROTOCOL_VERSION: u32 = 10;
 pub const MIN_ADAPTER_PROTOCOL_VERSION: u32 = 3;
 /// Fixed pipe namespace identifier, unrelated to business IPC versions. Never change it.
 pub const AGENT_PIPE_NAMESPACE: &str = "mimageviewer-agent-v3";
@@ -235,6 +235,8 @@ pub enum Command {
     ListFolder {
         path: String,
         subresource: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        media: bool,
         #[serde(default)]
         min_stars: Option<u8>,
         #[serde(default)]
@@ -465,6 +467,8 @@ pub struct PermissionSnapshot {
     pub level: AgentLevel,
     pub thumbnails: bool,
     pub gps: bool,
+    #[serde(default)]
+    pub sidecars: bool,
     #[serde(default)]
     pub ai_captions: bool,
     #[serde(default)]
@@ -901,7 +905,7 @@ mod tests {
             incomplete["command"].as_object_mut().unwrap().remove(field);
             assert!(serde_json::from_value::<Request>(incomplete).is_err());
         }
-        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 10);
     }
 
     #[test]
@@ -1013,6 +1017,7 @@ mod tests {
         assert_eq!(
             PermissionSnapshot::default(),
             PermissionSnapshot {
+                sidecars: false,
                 auto_tags: false,
                 current_view: false,
                 settings: false,
@@ -1028,7 +1033,7 @@ mod tests {
 
     #[test]
     fn collection_write_wire_roundtrips_grouped_input_positions() {
-        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 10);
         let reference = ItemRef {
             path: "C:/本.zip".into(),
             subresource: Some("001.png".into()),
@@ -1102,7 +1107,7 @@ mod tests {
             .unwrap(),
             permission
         );
-        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 10);
     }
 
     #[test]
@@ -1181,7 +1186,7 @@ mod tests {
 
     #[test]
     fn metadata_write_wire_roundtrips_and_full_batch_outcomes_fit_budget() {
-        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 10);
         let reference = ItemRef {
             path: "C:/本.zip".into(),
             subresource: Some("001.png".into()),
@@ -1258,7 +1263,7 @@ mod tests {
 
     #[test]
     fn open_wire_uses_typed_accepted_result_without_changing_protocol_version() {
-        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 10);
         assert_eq!(
             serde_json::to_value(Command::OpenInViewer {
                 path: "C:/猫.png".into(),

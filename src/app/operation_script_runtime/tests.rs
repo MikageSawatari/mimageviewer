@@ -740,6 +740,383 @@ fn snapshot_reads_only_cached_ratings_tags_and_canonical_dimensions() {
 }
 
 #[test]
+fn snapshot_945_container_book_rating_is_independent_of_page_rating() {
+    use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+
+    let mut app = grid_app("[]");
+    let zip = app.tmp.path().join("book.zip");
+    let pdf = app.tmp.path().join("book.pdf");
+    let folder = app.current_folder.clone().unwrap();
+    for (container, item, recipe) in [
+        (
+            zip.clone(),
+            GridItem::ZipImage {
+                zip_path: zip.clone(),
+                entry_name: "page.jpg".into(),
+            },
+            ProjectionRecipe::Book(BookScope::Archive {
+                logical_root: zip,
+                prefix: vec![],
+            }),
+        ),
+        (
+            pdf.clone(),
+            GridItem::PdfPage {
+                pdf_path: pdf.clone(),
+                page_num: 0,
+                content_type: None,
+            },
+            ProjectionRecipe::Book(BookScope::Document(pdf)),
+        ),
+        (
+            folder.clone(),
+            GridItem::Video(folder.join("video.mp4")),
+            ProjectionRecipe::OrdinaryList,
+        ),
+    ] {
+        app.current_folder = Some(container);
+        app.zip_nav = if let GridItem::ZipImage {
+            zip_path,
+            entry_name,
+        } = &item
+        {
+            Some(crate::zip_tree::ZipNavState::new(Arc::new(
+                crate::zip_tree::ZipTree::build(
+                    zip_path.clone(),
+                    vec![crate::zip_loader::ZipImageEntry {
+                        entry_name: entry_name.clone(),
+                        uncompressed_size: 1,
+                        mtime: 0,
+                        container_ancestry: vec![],
+                    }],
+                ),
+            )))
+        } else {
+            None
+        };
+        app.items[0] = item;
+        app.projection_recipe = recipe;
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.set_container_rating_for_test(Some(4));
+        app.rating_cache.insert(0, 0);
+        let reads = crate::rating_db::read_operations_for_test();
+        for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
+            let snapshot = app.collect_operation_script_snapshot(surface);
+            assert_eq!(snapshot.item.rating, Some(0));
+            assert_eq!(snapshot.container.rating, Some(4));
+            let value = snapshot.to_dynamic().cast::<rhai::Map>();
+            assert_eq!(
+                value["container"].clone().cast::<rhai::Map>()["rating"]
+                    .as_int()
+                    .unwrap(),
+                4
+            );
+        }
+        assert_eq!(crate::rating_db::read_operations_for_test(), reads);
+    }
+}
+
+#[test]
+fn snapshot_945_container_script_repeats_unrated_three_four_using_session_before_cache() {
+    for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
+        let mut app = grid_app(
+            r#"if s.container.rating == () { return []; }
+               if s.container.rating == 0 { ["RatingContainer3"] }
+               else { ["RatingContainerStepUp"] }"#,
+        );
+        let zip = app.tmp.path().join("book.zip");
+        app.current_folder = Some(zip.clone());
+        app.items[0] = GridItem::ZipImage {
+            zip_path: zip.clone(),
+            entry_name: "page.jpg".into(),
+        };
+        app.zip_nav = Some(crate::zip_tree::ZipNavState::new(Arc::new(
+            crate::zip_tree::ZipTree::build(
+                zip.clone(),
+                vec![crate::zip_loader::ZipImageEntry {
+                    entry_name: "page.jpg".into(),
+                    uncompressed_size: 1,
+                    mtime: 0,
+                    container_ancestry: vec![],
+                }],
+            ),
+        )));
+        app.projection_recipe = crate::app::book_materialization::ProjectionRecipe::Book(
+            crate::app::book_materialization::BookScope::Archive {
+                logical_root: zip,
+                prefix: vec![],
+            },
+        );
+        if surface == ScriptInputSurface::Viewer {
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+        }
+        app.set_container_rating_for_test(Some(0));
+        app.rating_cache.insert(0, 0);
+        let key = app.current_container_rating_target().unwrap().key;
+        let ctx = egui::Context::default();
+        for stars in [3, 4] {
+            assert!(!app.run_script_slot(&ctx, 1, surface, false).rejected());
+            assert_eq!(app.rating_session_value_for_key(&key), Some(stars));
+            // Simulate a stale worker cache and then no cache: the latest write wins.
+            for cache in [Some(0), None] {
+                app.set_container_rating_for_test(cache);
+                let reads = crate::rating_db::read_operations_for_test();
+                assert_eq!(
+                    app.collect_operation_script_snapshot(surface)
+                        .container
+                        .rating,
+                    Some(i64::from(stars))
+                );
+                assert_eq!(crate::rating_db::read_operations_for_test(), reads);
+            }
+            app.set_container_rating_for_test(Some(stars));
+        }
+        app.record_rating_session_write(key, 0, true);
+        app.set_container_rating_for_test(Some(5));
+        assert_eq!(app.operation_script_cached_container_rating(), Some(0));
+    }
+}
+
+#[test]
+fn snapshot_945_container_search_synthetic_and_missing_targets_are_unit() {
+    let mut app = grid_app("[]");
+    let key = app.current_container_rating_target().unwrap().key;
+    app.record_rating_session_write(key, 5, true);
+    app.set_container_rating_for_test(Some(4));
+    app.fullscreen_idx = Some(0);
+    let physical = app.current_folder.clone();
+    let reads = crate::rating_db::read_operations_for_test();
+    for (search, path) in [
+        (true, physical),
+        (
+            false,
+            Some(crate::data_dir::get().join("__search_results__")),
+        ),
+        (false, Some(crate::data_dir::get().join("__bookmarks__"))),
+        (false, None),
+    ] {
+        app.global_search.active = search;
+        app.current_folder = path;
+        assert!(app.current_container_rating_target().is_none());
+        for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
+            let snapshot = app.collect_operation_script_snapshot(surface);
+            assert_eq!(snapshot.container.rating, None);
+            assert!(
+                snapshot.to_dynamic().cast::<rhai::Map>()["container"]
+                    .clone()
+                    .cast::<rhai::Map>()["rating"]
+                    .is_unit()
+            );
+        }
+    }
+    assert_eq!(crate::rating_db::read_operations_for_test(), reads);
+}
+
+#[test]
+fn snapshot_945_container_cache_miss_does_not_read_existing_database_value() {
+    let mut app = grid_app("[]");
+    let key = app.current_container_rating_target().unwrap().key;
+    app.rating_db.as_ref().unwrap().set(&key, 5).unwrap();
+    app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
+    app.fullscreen_idx = Some(0);
+    assert_eq!(app.rating_session_value_for_key(&key), None);
+    let reads = crate::rating_db::read_operations_for_test();
+    for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
+        assert_eq!(
+            app.collect_operation_script_snapshot(surface)
+                .container
+                .rating,
+            None
+        );
+        assert!(matches!(
+            app.container_rating_state,
+            crate::app::container_rating::ContainerRatingState::Empty
+        ));
+        app.set_container_rating_for_test(Some(0));
+        assert_eq!(
+            app.collect_operation_script_snapshot(surface)
+                .container
+                .rating,
+            Some(0)
+        );
+        app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
+    }
+    assert_eq!(crate::rating_db::read_operations_for_test(), reads);
+}
+
+#[test]
+fn snapshot_945_container_folder_differs_from_book_preferred_viewer_item() {
+    let mut app = grid_app("[]");
+    app.projection_recipe = crate::app::book_materialization::ProjectionRecipe::OrdinaryList;
+    app.fullscreen_idx = Some(0);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.set_container_rating_for_test(Some(4));
+    app.rating_cache.insert(0, 1);
+    assert!(matches!(
+        app.resolve_book_preferred_viewer_target(),
+        crate::app::book_preferred_rating::BookPreferredRatingTarget::ViewerItem
+    ));
+    let snapshot = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+    assert_eq!(snapshot.item.rating, Some(1));
+    assert_eq!(snapshot.container.rating, Some(4));
+    assert_ne!(
+        app.rating_path_key(0).unwrap(),
+        app.current_container_rating_target().unwrap().key
+    );
+}
+
+#[test]
+fn snapshot_945_container_nested_zip_and_converted_archive_read_the_operation_key() {
+    use crate::zip_loader::ZipImageEntry;
+    use crate::zip_tree::{ZipNavState, ZipTree};
+
+    for converted in [false, true] {
+        for nested in [false, true] {
+            let mut app = grid_app("[]");
+            let backing = app.tmp.path().join("cache.zip");
+            let logical = if converted {
+                app.tmp.path().join("original.rar")
+            } else {
+                backing.clone()
+            };
+            let entries = ["cover.jpg", "inner.zip/page.jpg", "other/page.jpg"]
+                .into_iter()
+                .map(|name| ZipImageEntry {
+                    entry_name: name.into(),
+                    uncompressed_size: 1,
+                    mtime: 0,
+                    container_ancestry: if name.starts_with("inner.zip/") {
+                        vec![crate::archive_origin::ArchiveContainerOrigin {
+                            locators: vec![crate::archive_origin::ArchiveEntryLocator {
+                                index: 1,
+                                member_name: "inner.zip".into(),
+                            }],
+                            category: crate::file_type_visibility::FileTypeCategory::Zip,
+                            navigation_prefix: "inner.zip/".into(),
+                        }]
+                    } else {
+                        vec![]
+                    },
+                })
+                .collect();
+            let mut nav = ZipNavState::new(Arc::new(ZipTree::build(backing.clone(), entries)));
+            if nested {
+                nav.enter("inner.zip/");
+            }
+            app.zip_nav = Some(nav);
+            app.current_folder = Some(backing.clone());
+            app.archive_source_override = converted.then_some(logical.clone());
+            app.items[0] = GridItem::ZipImage {
+                zip_path: backing,
+                entry_name: if nested {
+                    "inner.zip/page.jpg"
+                } else {
+                    "cover.jpg"
+                }
+                .into(),
+            };
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+            app.set_container_rating_for_test(Some(0));
+            let target = app.current_container_rating_target().unwrap();
+            let expected = if nested {
+                crate::spread_db::container_key(&logical, &["inner.zip".into()])
+            } else {
+                logical
+            };
+            assert_eq!(target.key, crate::adjustment_db::normalize_path(&expected));
+            assert_eq!(
+                app.current_container_rating_key_and_source().unwrap().0,
+                target.key
+            );
+            assert!(
+                app.apply_rating_edit_to_current_container(crate::keymap::RatingEdit::Assign(3))
+            );
+            assert_eq!(app.rating_session_value_for_key(&target.key), Some(3));
+            app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
+            let reads = crate::rating_db::read_operations_for_test();
+            for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
+                assert_eq!(
+                    app.collect_operation_script_snapshot(surface)
+                        .container
+                        .rating,
+                    Some(3)
+                );
+            }
+            assert_eq!(crate::rating_db::read_operations_for_test(), reads);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn snapshot_945_container_linked_detached_reads_only_the_mounted_context() {
+    let mut app = grid_app("[]");
+    let reads = crate::app::container_rating::tests::FakeReads::install();
+    let ctx = egui::Context::default();
+    app.settings.detached_viewer_enabled = true;
+    app.fullscreen_idx = Some(0);
+    app.viewer_presentation = ViewerPresentation::DetachedWindow;
+    app.set_detached_window_binding_for_test(Some(945_001));
+    app.detached_window_manager.create_with_purpose(
+        945_001,
+        true,
+        crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
+    );
+    app.begin_active_detached_session(945_001, crate::app::DetachedSource::Image);
+    app.mark_active_detached_viewport_rendered(&egui::Context::default());
+    app.poll_container_rating(&ctx);
+    let main_request = reads.next();
+    let other = app.build_window_context_for_test(945_002, |mounted| {
+        crate::app::seed_snapshot_context_for_test(
+            mounted,
+            r"C:\script-other-945",
+            &[r"C:\script-other-945\page.jpg"],
+        );
+        mounted.fullscreen_idx = Some(0);
+    });
+    reads.assert_idle();
+    assert!(app.rating_session_writes.is_empty());
+    app.with_viewer_context(other, |mounted| {
+        mounted.poll_container_rating(&ctx);
+        let other_request = reads.next();
+        assert_ne!(main_request.key, other_request.key);
+        assert!(main_request.reply(Ok(4)));
+        mounted.poll_container_rating(&ctx);
+        assert_eq!(mounted.operation_script_cached_container_rating(), None);
+        assert!(other_request.reply(Ok(2)));
+        mounted.poll_container_rating(&ctx);
+        assert_eq!(mounted.operation_script_cached_container_rating(), Some(2));
+    })
+    .unwrap();
+    assert_eq!(app.operation_script_cached_container_rating(), None);
+    app.poll_container_rating(&ctx);
+    assert_eq!(
+        app.script_viewer_placement(),
+        ScriptViewerPlacement::LinkedDetachedAtRest
+    );
+    let reads = crate::rating_db::read_operations_for_test();
+    let main = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+    assert_eq!(main.window.mode.as_deref(), Some("detached"));
+    assert_eq!(main.container.rating, Some(4));
+    app.with_viewer_context(other, |mounted| {
+        let snapshot = mounted.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+        assert_eq!(snapshot.container.rating, Some(2));
+        assert_ne!(snapshot.book.path, main.book.path);
+    })
+    .unwrap();
+    assert_eq!(
+        app.collect_operation_script_snapshot(ScriptInputSurface::Viewer)
+            .container
+            .rating,
+        Some(4)
+    );
+    assert_eq!(crate::rating_db::read_operations_for_test(), reads);
+}
+
+#[test]
 fn input_surface_controls_snapshot_context_and_target_includes_pdf_page_and_checks() {
     let mut app = grid_app("[]");
     let pdf_path = app.tmp.path().join("book.pdf");

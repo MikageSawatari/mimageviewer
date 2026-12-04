@@ -65,11 +65,82 @@ pub struct SegmentPlan {
     pub scan_progress_pts: Option<i64>,
     #[serde(default)]
     pub segments: Vec<PlannedSegment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode: Option<DecodeCompatibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_per_segment: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_fps: Option<TimeBase>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecodeCompatibility {
+    #[serde(default)]
+    pub ffmpeg_fingerprint: String,
+    #[serde(default)]
+    pub decoder_name: String,
+    #[serde(default)]
+    pub requested_threads: Option<DecoderThreads>,
+    #[serde(default)]
+    pub resolved_threads: Option<DecoderThreads>,
+    #[serde(default)]
+    pub logical_cpu_count: Option<i32>,
+    #[serde(default)]
+    pub processing_version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecoderThreads {
+    #[serde(default = "missing_thread_value")]
+    pub count: i32,
+    #[serde(default = "missing_thread_value")]
+    pub kind: i32,
+}
+
+fn missing_thread_value() -> i32 {
+    -1
+}
+
+impl DecodeCompatibility {
+    pub fn is_valid(&self) -> bool {
+        !self.ffmpeg_fingerprint.is_empty()
+            && !self.decoder_name.is_empty()
+            && self.processing_version > 0
+            && self.logical_cpu_count.is_some_and(|count| count > 0)
+            && [&self.requested_threads, &self.resolved_threads]
+                .iter()
+                .all(|threads| {
+                    threads
+                        .as_ref()
+                        .is_some_and(|t| t.count >= 0 && t.kind >= 0)
+                })
+    }
+}
+
+impl SegmentPlan {
+    pub fn validate_sequential(&self) -> Result<(), String> {
+        if self.strategy != SegmentPlanStrategy::SequentialDecode
+            || !self
+                .decode
+                .as_ref()
+                .is_some_and(DecodeCompatibility::is_valid)
+            || !self.frames_per_segment.is_some_and(|count| count > 0)
+            || !self
+                .output_fps
+                .is_some_and(|fps| fps.num > 0 && fps.den > 0)
+        {
+            return Err(
+                "invalid sequential segment manifest: missing compatibility fields".to_owned(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SegmentPlanStrategy {
+    SequentialDecode,
     SourceKeyframeSnap,
     TimeBased,
     FrameBased,
@@ -114,6 +185,16 @@ pub struct SegmentEntry {
     pub worker_pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_started_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_frame_sha256: Option<String>,
+    #[serde(default)]
+    pub eof: Option<bool>,
+}
+
+pub struct ReusableSegments<'a> {
+    pub segments: Vec<&'a SegmentEntry>,
+    pub frames: u64,
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,36 +263,78 @@ impl JobManifest {
         self.schema == MANIFEST_SCHEMA_VERSION
     }
 
-    pub fn plan_is_complete(&self) -> bool {
-        self.plan.as_ref().is_some_and(|plan| {
-            plan.state == SegmentPlanState::Complete && !plan.segments.is_empty()
-        })
+    pub fn plan_is_complete(&self, work_dir: &Path) -> bool {
+        self.reusable_segments(work_dir)
+            .is_ok_and(|prefix| prefix.complete)
     }
 
-    pub fn reset_stale_running_segments(
-        &mut self,
-        is_worker_alive: impl Fn(u32, u64) -> bool,
-    ) -> usize {
-        let mut reset = 0;
-        for segment in &mut self.segments {
-            if segment.state == SegmentState::Running {
-                let alive = match (segment.worker_pid, segment.worker_started_unix_ms) {
-                    (Some(pid), Some(started_ms)) => is_worker_alive(pid, started_ms),
-                    _ => false,
-                };
-                if !alive {
-                    segment.state = SegmentState::Pending;
-                    segment.worker_id = None;
-                    segment.worker_pid = None;
-                    segment.worker_started_unix_ms = None;
-                    reset += 1;
-                }
+    /// The sole completion/prefix rule. Never trust the preflight estimate or
+    /// the legacy plan's ranges. Only canonical files inside this work dir count.
+    pub fn reusable_segments(&self, work_dir: &Path) -> Result<ReusableSegments<'_>, String> {
+        let plan = self
+            .plan
+            .as_ref()
+            .ok_or("missing sequential segment plan")?;
+        plan.validate_sequential()?;
+        if self.segments.iter().any(|s| {
+            s.state == SegmentState::Done
+                && (s
+                    .first_frame_sha256
+                    .as_ref()
+                    .is_none_or(|hash| hash.is_empty())
+                    || s.eof.is_none())
+        }) {
+            return Err(
+                "invalid sequential segment manifest: missing frame hash or EOF marker".to_owned(),
+            );
+        }
+        let mut done: Vec<_> = self
+            .segments
+            .iter()
+            .filter(|s| s.state == SegmentState::Done)
+            .collect();
+        done.sort_by_key(|s| s.index);
+        let mut prefix = ReusableSegments {
+            segments: Vec::new(),
+            frames: 0,
+            complete: false,
+        };
+        let mut position = 0;
+        while position < done.len() {
+            let segment = done[position];
+            let expected_index = prefix.segments.len() as u32;
+            // A duplicate invalidates that index, including its first entry.
+            if segment.index != expected_index
+                || done
+                    .get(position + 1)
+                    .is_some_and(|next| next.index == segment.index)
+                || segment.output_frame_start != prefix.frames
+                || segment.output_frame_count == 0
+                || (segment.eof == Some(true) && position + 1 != done.len())
+            {
+                break;
+            }
+            let expected_path =
+                PathBuf::from("segments").join(super::paths::segment_file_name(segment.index));
+            if segment.path != expected_path
+                || !work_dir.join(&expected_path).metadata().is_ok_and(|meta| {
+                    meta.is_file() && meta.len() > 0 && meta.len() == segment.size
+                })
+            {
+                break;
+            }
+            prefix.frames = prefix
+                .frames
+                .checked_add(segment.output_frame_count)
+                .ok_or("invalid sequential segment manifest: frame count overflow")?;
+            prefix.segments.push(segment);
+            position += 1;
+            if segment.eof == Some(true) {
+                prefix.complete = position == done.len();
+                break;
             }
         }
-        if reset > 0 {
-            self.updated_unix_ms = now_unix_ms();
-        }
-        reset
+        Ok(prefix)
     }
 
     pub fn save_atomic(&mut self, path: &Path) -> io::Result<()> {
@@ -297,6 +420,9 @@ mod tests {
             240,
         );
         manifest.plan = Some(SegmentPlan {
+            decode: None,
+            frames_per_segment: None,
+            output_fps: None,
             strategy: SegmentPlanStrategy::SourceKeyframeSnap,
             state: SegmentPlanState::Complete,
             scan_progress_pts: Some(120120),
@@ -325,6 +451,8 @@ mod tests {
             worker_id: None,
             worker_pid: None,
             worker_started_unix_ms: None,
+            first_frame_sha256: None,
+            eof: None,
         });
         manifest
     }
@@ -349,7 +477,7 @@ mod tests {
 
         let parsed: JobManifest = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, manifest);
-        assert!(parsed.plan_is_complete());
+        assert!(!parsed.plan_is_complete(tempfile::tempdir().unwrap().path()));
     }
 
     #[test]
@@ -366,36 +494,6 @@ mod tests {
 
         assert_eq!(loaded.task_id, manifest.task_id);
         assert_eq!(loaded.source.time_base, TimeBase::new(1, 24_000));
-    }
-
-    #[test]
-    fn stale_running_segments_reset_to_pending() {
-        let mut manifest = sample_manifest();
-        manifest.segments[0].state = SegmentState::Running;
-        manifest.segments[0].worker_id = Some("w1".to_owned());
-        manifest.segments[0].worker_pid = Some(1234);
-        manifest.segments[0].worker_started_unix_ms = Some(999);
-
-        let reset = manifest
-            .reset_stale_running_segments(|pid, started_ms| pid == 5678 && started_ms == 999);
-
-        assert_eq!(reset, 1);
-        assert_eq!(manifest.segments[0].state, SegmentState::Pending);
-        assert!(manifest.segments[0].worker_id.is_none());
-    }
-
-    #[test]
-    fn running_segment_keeps_alive_only_when_pid_and_start_time_match() {
-        let mut manifest = sample_manifest();
-        manifest.segments[0].state = SegmentState::Running;
-        manifest.segments[0].worker_pid = Some(1234);
-        manifest.segments[0].worker_started_unix_ms = Some(999);
-
-        let reset = manifest
-            .reset_stale_running_segments(|pid, started_ms| pid == 1234 && started_ms == 999);
-
-        assert_eq!(reset, 0);
-        assert_eq!(manifest.segments[0].state, SegmentState::Running);
     }
 
     #[test]

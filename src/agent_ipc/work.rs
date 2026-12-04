@@ -49,6 +49,17 @@ impl ReadContext {
     pub(super) fn remaining(&self) -> Duration {
         self.deadline.saturating_duration_since((self.clock)())
     }
+    pub(super) fn now(&self) -> Instant {
+        (self.clock)()
+    }
+    #[cfg(test)]
+    pub(super) fn set_clock_for_test(&mut self, clock: Arc<dyn Fn() -> Instant + Send + Sync>) {
+        self.clock = clock;
+    }
+    #[cfg(test)]
+    pub(super) fn published_for_test(&self) -> Option<Payload> {
+        self.progress.lock().unwrap().clone()
+    }
     pub(super) fn publish(&self, payload: Payload) {
         *self.progress.lock().unwrap() = Some(payload);
     }

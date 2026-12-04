@@ -75,7 +75,7 @@ impl App {
             .video_watched_to_end
             .retain(|key| !deleted.contains(key.as_str()));
         self.rating_cache.clear();
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.invalidate_rating_counts_cache();
         self.folder_rating_counts.clear();
         self.folder_rating_counts_loaded = false;

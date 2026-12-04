@@ -12,6 +12,37 @@
 
 ---
 
+## v5.13.0 (2026-12-04)
+
+- **対象**: §1.978/§1.979/§1.990 (AI タグ付け・説明文のフォルダ再帰と速さ)・§1.944 (見開きの魚眼と傾け)・§1.873 (フォルダのサムネイルに最大 4 枚)・§1.970 (アイコンの色)・§1.985/§1.986 (余白色の分離、シークバー横のページ数の位置)・§1.957 (MCP で動画・画像のメタ情報)・§1.945 (`s.container.rating`)・§1.951/§1.952 (AI のモデルの重さと GPU の表示、読み込んだままにする数)・§1.980/§1.981/§1.982・§1.984 (動画アップスケールのセグメント計画不一致)・§1.994 (サブ展開とスマートフォルダの走査が操作中に止まる)。基盤は §1.983 (配布ビルド中もインストール版を使える)・§1.972・§1.973。更新履歴は利用者承認済み (2026-12-04「更新履歴はこの内容で大丈夫です」)。CHANGELOG の節は約 7.8 KB で、そのまま Release の本文にする。
+- **配布ビルドの入力**: master `c651f3293` (版上げ `2990f2f24` とサイトマップ)。
+- **依存**: 今回も上げない (egui 0.38・PDFium 8193・Rust 1.100.1・mIV Sound の元 EffeTune v0.20.0・通常のクレートの小さな更新 20 件。v5.12.0 と同じ候補)。FFmpeg・LibRaw・ONNX Runtime 1.24.4・VST3 SDK・tantivy は最新。v5.12.0 から Cargo.lock は workspace の版番号だけ、vendor は `vendor/eframe/src/native_window_input.rs` の 3 行だけ。VST3 host・Susie worker の変更なし (`-SkipVst3Bridge`)。検索の索引と照会の処理 (`src/search_*`・`global_search.rs` など) は変わっておらず、bench は対象外。
+- **panic.log**: 54 件 17 種すべて disposition あり (`check-panic-log.ps1` exit 0)。
+- **整形**: `cargo fmt --all --check` は `c651f3293` で通過。viewer context 監査は test-full の冒頭で通過。
+- **自動テスト**: test-script 版の lib 全件は `c651f3293` で 23,430 件成功・117 件対象外 (1,110 秒)。配布ビルドの test-full は `c651f3293` で 25,554 件成功・124 件対象外 (ほか vendor の crate など 6 組もすべて成功)。master の lib 全件は `7c8bb0f06` で 23,246 件成功。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-12-04「サブPCで流してOK」)**: キット `relcheck-c651f3293-20261204-091122` (manifest `ab997f68…94c9`)、run `release-checks-20261204-091444-c0ee234b`。PASS_WITH_WARNINGS (exit 0)。サブ PC の画面は今回から 1920×1200 (RDP、96 DPI)。idle 5 ケースすべて PASS (CPU 1 コア比 0.002〜0.005)。perf cached / uncached は、起動の最初の描画の既知の間 (159 / 181 ms、上限 500 ms) と、16 ms 未満の描画の割合が目標の 97% を下回ったこと (WARN のみ、p95 32 ms、RDP) だけ。pre_grid p95 0.22 ms。`Receive-ReleaseCheckResult` で照合した。
+- **§1.983 の初回の実地**: 最初の build-dist は、利用者が起動していた repo 内の dev-runtime の mIV (8 プロセス) を開始時の検査で見つけ、何も消さずに止まった (期待どおり)。閉じてもらった後の build-dist は、インストール版 v5.12.0 (AI アプリが MCP 用に起動した 4 つ) を動かしたまま最後まで通り、終了後もそれらは動いていた。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-04 19:45 完了): 単体exe・setup.exe・portable の exe の署名は有効 (Open Source Developer Taku Sano、タイムスタンプあり)。SHA-256: `mimageviewer.exe` `bd73ceca9e775d0e34dde2b02f85126fa99bb9e5923a0e6cc7d80b93fa6e838b` (631,455,832 bytes)、`mImageViewer_setup.exe` `79c1bbcd1f8460cfa3d6fe8b3dabd29e9f86b0beeed6a2541f0c3f0ad4a04062` (277,565,056)、`mImageViewer_portable_v5.13.0.zip` `19e0ac729ab483eb74b14110630065d00d22423b2d04e4bd3501c979c270eae8` (330,799,395)、`mImageViewer_installer_v5.13.0.zip` `a8063da2b6615677a94f83d0aa94ac5e95e40ff80eadb08dcf7f96579d85c7d0` (277,137,912)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.12.0 から変更なし (再署名のみ)。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-04)。MCP で動画のメタ情報が取れることも利用者が確認 (「MCPで動画メタデータをとれることも確認できました」)。
+- **Microsoft Store**: 今回は出さない (利用者判断 2026-12-04、前回の v5.12.0 がまだ審査中のため)。
+- **公開** (2026-12-04): タグ `v5.13.0` = `dda5b660b` (この記録の commit)。`git push origin v5.13.0 master:main` (pre-push の fmt・clippy 通過)。GitHub Release を latest で作成、本文は CHANGELOG の節 (7,754 bytes)、4 点の digest は上の SHA-256 と一致、`releases/latest/download/` の 3 点は 200 でサイズ一致。mikage.to は `deploy-site.ps1 -Apply` で 23 ファイル (サーバ側の SHA-256 一致)、`verify-site.py` は 431 件中 430 件 OK (`.htaccess` の 403 のみ)。Vector は利用者が申請。
+
+---
+
+## v5.12.0 (2026-12-03)
+
+- **対象**: §1.977 (白黒漫画モデルの濃淡の自動補正)・§1.969 (白黒漫画モデルのサイズ上限)・§1.976 (内容の区分のプルダウン)・§1.965 (AI のタグの日本語名。公開前に crescent 系 3 語の直し漏れも直した)・§1.978a (本でないフォルダが区分で隠れない)・§1.953/§1.956 (「メタデータを整理…」でフォルダごと無くなった行)・§1.955 (補正パネルのボタンの位置)・§1.958 (本のページの標準)・§1.974 (全画像を揃える の Undo)・§1.960 (閲覧履歴の閲覧位置)・§1.962 (リングピッカー)。基盤は §1.967 (App の大きな状態を Box へ)・§1.963 (サブ PC で全件テスト)。更新履歴は利用者承認済み (2026-12-03「この案で OK」)。CHANGELOG の節は約 4.4 KB で、そのまま Release の本文にする。当初 12-04 公開の予定を、利用者の判断で 12-03 夜に前倒しした (「可能なら前倒しで今晩リリースできれば」)。
+- **配布ビルドの入力**: master `de73d0f48` (`53fe57c2f` の辞書の直しの後、文書だけのコミット 1 つ)。
+- **依存**: 今回も上げない (egui 0.38・PDFium 8193・Rust 1.100.1・mIV Sound の元 EffeTune v0.20.0・通常のクレートの小さな更新 16 件。v5.11.0 と同じ候補)。FFmpeg・LibRaw・ONNX Runtime 1.24.4・VST3 SDK・tantivy は最新。Susie の 32bit worker は、Rust 1.100.0 に i686 の target が無く作り直せないため、v5.0.0 からソースが変わっていないことを確かめて vendor の exe を使った。vendor の exe の SHA-256 は v5.11.0 の記録 (`529d8553…`) と違う (`df71aca2…`) が、build-release が署名ごとに vendor の exe を上書きで署名し直すため (12-02 18:41 の v5.11.0 の署名)。署名は有効。VST3 host・検索の索引・vendor の変更なし (`-SkipVst3Bridge`、bench は対象外)。
+- **panic.log**: 54 件 17 種すべて disposition あり (`check-panic-log.ps1` exit 0)。
+- **自動テスト**: master の lib 全件は `6ecdf1129` で 22,891 件成功。test-script 版の lib 全件は `ea0cffdea` で 23,075 件成功 (その後の差分は辞書 3 語と文書だけ。辞書の関連テスト 176 件成功)。配布ビルドの test-full は `de73d0f48` で 25,182 件成功・122 件対象外。途中、§1.969 の取り込みで viewer context 監査の登録漏れ (4569d6a90) とテスト 2 件の前提の古さ (6846b9400) が見つかり、直した (製品のコードの変更なし)。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行、利用者了承 2026-12-03「サブPCでながしてOKです」)**: キット `relcheck-de73d0f48-20261203-044425` (manifest `41647d07…`)、run `release-checks-20261203-044713-35ce4674`。PASS_WITH_WARNINGS (exit 0)。idle 5 ケースすべて PASS (CPU 1 コア比 0.001〜0.007)。perf cached / uncached は、起動の最初の描画の既知の間 (149 / 151 ms、上限 500 ms、2026-10-11 受け入れ済み) と、16 ms 未満の描画の割合が目標の 97% を下回ったこと (WARN のみ、p95 32 ms、RDP) だけ。`Receive-ReleaseCheckResult` で照合した。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-03 14:56 完了): 単体exe・setup.exe・core の署名は有効 (Open Source Developer Taku Sano)。SHA-256: `mimageviewer.exe` `8142c608915f12d9c8e4a1cb7b59f2ea8ac69887099f1f53df541988bf0ffe0d` (629,214,296 bytes)、`mImageViewer_setup.exe` `4d1d21ee2ca7defe70bfa2e2d06611d0f6a319f3de03d264cc5d1230e787741c` (277,070,936)、`mImageViewer_portable_v5.12.0.zip` `135704bea3a88cd54b8fd4164585e39f59967930e67d5094e58ca13011ec4583` (330,201,105)、`mImageViewer_installer_v5.12.0.zip` `9496e58795f6c1e0644b6206483551861b76a04f305b09cfd2610430cb89a80d` (276,643,670)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は v5.11.0 から変更なし (再署名のみ)。
+- **公開 (2026-12-03 19 時台、利用者「公開作業をお願いします」)**: タグ `v5.12.0` は文書だけのコミット `f66902181` (この記録) に付け、`git push origin v5.12.0 master:main` の 1 回で push した (pre-push の検査は通過)。GitHub Release は CHANGELOG の節 (4,346 バイト) を本文にして latest で公開し、4 つの添付の digest が上の SHA-256 と一致すること、`releases/latest/download/` の 3 つが 200 で新しい大きさを返すことを確かめた。サイトは `deploy-site.ps1 -Apply` で 19 ファイルを上げ (サーバ側の SHA-256 一致)、`verify-site.py` は 431 中 430 OK (`.htaccess` の 403 だけ、想定どおり)。Store 用のインストーラは `https://dl.mikage.jp/mimageviewer/v5.12.0/mImageViewer_setup.exe` (`upload-store-installer.ps1`、200・リダイレクトなし・配信された中身の SHA-256 一致)。Store は v5.11.0 の申請を使わず、v5.12.0 で申請する (利用者、内容の区分のツールバーの変更が使い勝手に関わるため)。
+- **確認**: サブ PC (補正パネルと「メタデータを整理…」、§1.953〜§1.958・§1.974) とサブ PC2 (§1.969・§1.977・§1.976・§1.965 と §1.978a) で、v5.12.0 候補 `0167e15ec` の build-dev を確かめた (観測者はそれぞれの PC の Claude)。依頼文の期待の誤り 3 点 (全画面のページ移動で Undo が消える仕様など) は、コードで仕様どおりと確かめた。見つかったリリース済みの挙動 2 点は §1.981・§1.982 に、表示の改善は §1.980 に起票した。利用者がメイン PC のインストーラ版で、重要な変更点の画面・内容の区分の絞り込み・白黒漫画モデル・ゲームパッドのリングピッカー (§1.962) を確かめた (「意図した動きになっていました。問題なさそうです」)。
+
 ## v5.11.0 (2026-12-02)
 
 - **対象**: §1.946 (AI でタグを付ける)・§1.948 (白黒漫画モデルの TensorRT エンジン)・§1.939 (操作スクリプトの画面ごとのキー)・§1.959 (見開きでの補正のショートカット)・§1.947・§1.949。更新履歴は利用者承認済み (2026-12-02「更新履歴の内容は問題ないと思います。すすめてください」)。CHANGELOG の節は 3,906 バイトで、そのまま Release の本文にした。
@@ -310,9 +341,9 @@
 - **署名**: 単体exe / setup.exe / portable の mimageviewer.exe を `signtool verify /pa` で確認 (Taku Sano 名義、RFC3161)。
 - **portable smoke**: `D:\miv-portable-smoke-v450` に展開して起動。応答・`data\` 生成・APPDATA 非接触・終了を確認 (ClaudeCode が実施)。
 - **panic.log**: 52 件 15 種すべて disposition あり (`check-panic-log.ps1` exit 0)。CI は 10/07 から viewer context 監査で赤、修正 `a03777b0f` は公開時の push で反映。
-- **idle health (配布ビルドの core、利用者が実施)**: `static-foreground` / `static-background` / `video-pin-background` (`c:\home\youtube\movie`) とも **PASS**。
+- **idle health (配布ビルドの core、利用者が実施)**: `static-foreground` / `static-background` / `video-pin-background` (`<動画フォルダの親>`) とも **PASS**。
   測定区間の perf event 0 件 (完全 sleep)、CPU 1 コア比 0.0062 / 0.0104 / 0.0094。video-pin は準備中に `idle_upgrade_ineligible` 2 件で条件成立。
-  `tray-residency` は **FAIL** (`G:\home\comfyui`、CPU 0.44、フォルダのタイルを再投入し続ける)。v4.4.0 から入った退行ではなく既存の欠陥 (Codex 調査) で、
+  `tray-residency` は **FAIL** (`<生成画像のフォルダ>`、CPU 0.44、フォルダのタイルを再投入し続ける)。v4.4.0 から入った退行ではなく既存の欠陥 (Codex 調査) で、
   v4.4.0 は別フォルダ (キャッシュ済み) で測っていたため出なかったと見ている。利用者判断で出荷し、次の版で優先して直す (backlog §1.360)。
 - **perf smoke (利用者が操作)**: 2,642 フレーム。直前が `request_repaint` の描画フレーム 1,271 件中 **98.0% が 16ms 未満** (v4.4.0 は 98.4%)。
   `ui.pre_grid_breakdown` total p50 0.04ms / p95 0.12ms / max 7.4ms。100ms 超の間隔 21 件のうち 19 件は `none` / `request_repaint_after_idle_upgrade` (正常)。

@@ -58,14 +58,28 @@ pub(crate) fn final_ai_stages_in_range(
     params: &crate::adjustment::AdjustParams,
     [width, height]: [usize; 2],
     upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
+    manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
+    snapshot: &crate::mangajanai_addon::Snapshot,
 ) -> FinalAiStages {
+    let limits = super::upscale_selection::admission_size_limits(
+        upscale_limit,
+        manga_upscale_limit,
+        denoise_limit,
+        params.manga_overlay(),
+        mode,
+        snapshot,
+    );
+    let width = u32::try_from(width).unwrap_or(u32::MAX);
+    let height = u32::try_from(height).unwrap_or(u32::MAX);
     FinalAiStages {
         info: AiResultInfo::default(),
         denoise: effective_denoise_request(mode, params).is_some()
-            && crate::ai::upscale::should_process_rect(width as u32, height as u32, denoise_limit),
+            && crate::ai::upscale::should_process_rect(width, height, limits.denoise),
         upscale: effective_upscale_request(mode, params).is_some()
-            && crate::ai::upscale::should_process_rect(width as u32, height as u32, upscale_limit),
+            && (crate::ai::upscale::should_process_rect(width, height, limits.upscale)
+                || super::upscale_selection::admit_overlay(params.manga_overlay(), mode, snapshot)
+                    == super::upscale_selection::OverlayAdmission::Preparing),
     }
 }
 
@@ -120,6 +134,7 @@ pub(crate) fn select_final_ai_models(
     params: &crate::adjustment::AdjustParams,
     mode: crate::settings::AiFeatureMode,
     upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
+    manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
     category_override: Option<crate::ai::ImageCategory>,
     snapshot: impl Into<crate::mangajanai_addon::MangaAdmitted>,
@@ -128,6 +143,7 @@ pub(crate) fn select_final_ai_models(
         params: params.clone(),
         mode,
         upscale_limit,
+        manga_upscale_limit,
         denoise_limit,
         snapshot: snapshot.into(),
     };
@@ -135,13 +151,24 @@ pub(crate) fn select_final_ai_models(
         !selection.preparing(),
         "AI admission must await MangaJaNai verification"
     );
-    let stages = final_ai_stages_in_range(mode, params, source.size, upscale_limit, denoise_limit);
+    let stages = final_ai_stages_in_range(
+        mode,
+        params,
+        source.size,
+        upscale_limit,
+        manga_upscale_limit,
+        denoise_limit,
+        &selection.snapshot.models,
+    );
     let denoise = stages
         .denoise
         .then(|| effective_denoise_request(mode, params))
         .flatten();
     let info = super::upscale_selection::resolve_upscale(source, &selection, category_override);
-    (denoise.is_some() || info.upscale_model.is_some() || info.manga_unavailable.is_some())
+    (denoise.is_some()
+        || info.upscale_model.is_some()
+        || info.manga_unavailable.is_some()
+        || info.upscale_size_limited)
         .then_some(SelectedFinalAiModels {
             denoise,
             upscale: info.upscale_model,
@@ -169,6 +196,7 @@ pub(crate) fn prepare_final_ai(
         &selection.params,
         selection.mode,
         selection.upscale_limit,
+        selection.manga_upscale_limit,
         selection.denoise_limit,
         None,
         selection.snapshot.clone(),
@@ -692,6 +720,10 @@ mod manga_levels_tests {
                     },
                     mode: crate::settings::AiFeatureMode::HighQuality,
                     upscale_limit: AiProcessSizeLimit::square(4096),
+                    manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit {
+                        long_edge_px: 4096,
+                        short_edge_px: 2048,
+                    },
                     denoise_limit: AiProcessSizeLimit::square(4096),
                     snapshot: admitted.clone(),
                 };

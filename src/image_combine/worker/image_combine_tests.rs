@@ -767,6 +767,7 @@ fn mangajanai_image_combine_write_keeps_actual_result_notes_for_each_source() {
     let info = AiResultInfo {
         upscale_model: None,
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        ..Default::default()
     };
     let mut worker = worker(Box::new(move |_, _| {
         let mut loaded = pixels();

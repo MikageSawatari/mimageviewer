@@ -507,7 +507,7 @@ OS error 1455なし。実装者による追加の独立レビューは行って�
 ## 15. 実Everything SendFailed調査（2026-10-12）
 
 利用者はHEAD `3ce0040d3` のdev buildを隔離`--data-dir`で起動し、
-Everything 1.4.1.1032（利用者申告）の`genshin_random yaoyao`でSendFailedを観測した。
+Everything 1.4.1.1032（利用者申告）の`<フォルダ名> <サブフォルダ名>`でSendFailedを観測した。
 利用者ログ`target/ev-try/data/logs/mimageviewer.log`は読取のみとし、agentはmIVを起動していない。
 
 `everything_ipc::native::adapter_tests::real_everything_diagnostic_probe`は明示実行専用の

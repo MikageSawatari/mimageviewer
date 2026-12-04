@@ -14,6 +14,7 @@ pub(crate) struct Identity {
     pub(crate) catalog: Option<usize>,
     pub(crate) sort: crate::settings::SortOrder,
     pub(crate) depth: u32,
+    pub(crate) layout: crate::settings::FolderThumbLayout,
     pub(crate) full_path: bool,
 }
 
@@ -41,6 +42,7 @@ impl Default for Request {
                 catalog: None,
                 sort: crate::settings::SortOrder::Numeric,
                 depth: 0,
+                layout: crate::settings::FolderThumbLayout::Single,
                 full_path: false,
             },
             cache: None,
@@ -420,6 +422,7 @@ mod tests {
                     catalog: Some(Arc::as_ptr(&catalog) as usize),
                     sort: crate::settings::SortOrder::Numeric,
                     depth: 3,
+                    layout: crate::settings::FolderThumbLayout::Single,
                     full_path: false,
                 },
                 cache: Some((live.clone(), catalog.clone())),
@@ -532,6 +535,7 @@ mod tests {
             catalog: Some(Arc::as_ptr(&catalog) as usize),
             sort: crate::settings::SortOrder::Numeric,
             depth: 3,
+            layout: crate::settings::FolderThumbLayout::Single,
             full_path: false,
         };
         let make_request = || Request {

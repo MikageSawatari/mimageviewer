@@ -175,6 +175,27 @@ pub(super) fn valid_ai_limit(
     v.as_ref()
         .is_none_or(|v| AI_SIZE_OPTIONS.contains(&(v.long_edge_px, v.short_edge_px)))
 }
+pub(super) fn valid_manga_ai_limit(v: &crate::ai::upscale::AiProcessSizeLimit, _: &Value) -> bool {
+    AI_SIZE_OPTIONS.contains(&(v.long_edge_px, v.short_edge_px))
+}
+impl Stage1Value for crate::ai::upscale::AiProcessSizeLimit {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            AI_SIZE_OPTIONS
+                .iter()
+                .map(|&(long_edge_px, short_edge_px)| {
+                    (
+                        Self {
+                            long_edge_px,
+                            short_edge_px,
+                        },
+                        format!("{long_edge_px} x {short_edge_px} 未満"),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
 pub(super) fn valid_menu_layout(value: &crate::keymap::MenuLayoutSettings, _: &Value) -> bool {
     use crate::keymap::*;
     unique_strings(&value.top_menu_order)
@@ -417,6 +438,16 @@ impl Stage1Value for FullscreenSeekDirection {
         ])
     }
 }
+impl Stage1Value for FullscreenSeekPageLabelPosition {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .map(|&value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
 impl Stage1Value for FullscreenUpDownKeyAction {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -530,6 +561,17 @@ impl Stage1Value for SlideshowEndAction {
         ])
     }
 }
+impl Stage1Value for FolderThumbLayout {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .map(|&value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
+
 impl Stage1Value for SortOrder {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -621,6 +663,16 @@ impl Stage1Value for TextContrast {
             (Self::Standard, Self::Standard.label().into()),
             (Self::Strong, Self::Strong.label().into()),
         ])
+    }
+}
+impl Stage1Value for AppIconColor {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::ALL
+                .into_iter()
+                .map(|color| (color, color.display_name().into()))
+                .collect(),
+        )
     }
 }
 impl Stage1Value for UiTheme {
@@ -1088,6 +1140,60 @@ mod tests {
         settings
     }
     #[test]
+    fn ai_upscale_resident_limit_stage1_validates_edits_and_transfer_keeps_destination() {
+        let settings = default_settings();
+        let rows = capture_stage1(&settings, false, false);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "ai_upscale_resident_limit")
+            .unwrap();
+        assert_eq!(row.value, json!(3));
+        assert!(STAGE1_MARKED_ANCHORS.contains(&(
+            "ai_upscale_resident_limit",
+            "gpu-memory/ai-upscale-resident-limit"
+        )));
+        for value in [1, 5] {
+            let mut candidate = stage1_validate(
+                &settings,
+                &change("ai_upscale_resident_limit", json!(value)),
+            )
+            .unwrap();
+            let mut live = settings.clone();
+            candidate.overwrite_non_preferences_from(&mut live);
+            assert_eq!(candidate.ai_upscale_resident_limit, value);
+        }
+        for invalid in [json!(0), json!(6), json!(-1), json!(1.5), Value::Null] {
+            assert!(
+                stage1_validate(&settings, &change("ai_upscale_resident_limit", invalid)).is_err()
+            );
+        }
+        // The existing AI memory/backend settings are machine-specific and
+        // excluded from portable transfer, while still editable via Stage1.
+        let exported = export_preferences(&settings).unwrap();
+        let wire: Value = serde_json::from_str(&exported.json).unwrap();
+        assert!(
+            wire["preferences"]
+                .get("ai_upscale_resident_limit")
+                .is_none()
+        );
+        let parsed = parse_preferences(
+            &json!({
+                "format":"mimageviewer.preferences", "format_version":1,
+                "preferences":{"ai_upscale_resident_limit":1}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut destination = Settings {
+            ai_upscale_resident_limit: 5,
+            ..settings
+        };
+        let report = parsed.apply_to(&mut destination);
+        assert_eq!(report.unknown_count, 1);
+        assert_eq!(destination.ai_upscale_resident_limit, 5);
+    }
+
+    #[test]
     fn stage1_has_every_export_key_and_unique_keys_and_real_anchors() {
         let settings = default_settings();
         let rows = capture_stage1(&settings, false, false);
@@ -1098,9 +1204,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 181);
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 65);
-        assert_eq!(rows.len(), 238);
+        assert_eq!(export.len(), 185); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color; §1.975 adds the board hotkeys.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
+        assert_eq!(rows.len(), 244); // §1.873 adds the exported layout row, without a marked anchor; §1.970 adds the icon color row; §1.975 adds the board hotkeys row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1124,6 +1230,32 @@ mod tests {
         }
     }
     #[test]
+    fn stage1_margin_color_edits_keep_the_other_color_independent() {
+        let mut settings = default_settings();
+        settings.fullscreen_image_margin_color = [17, 34, 51];
+        settings.fullscreen_video_margin_color = [90, 80, 70];
+        let image = stage1_validate(
+            &settings,
+            &change("fullscreen_image_margin_color", json!([1, 2, 3])),
+        )
+        .unwrap();
+        assert_eq!(image.fullscreen_image_margin_color, [1, 2, 3]);
+        assert_eq!(image.fullscreen_video_margin_color, [90, 80, 70]);
+        let video = stage1_validate(
+            &settings,
+            &change("fullscreen_video_margin_color", json!([4, 5, 6])),
+        )
+        .unwrap();
+        assert_eq!(video.fullscreen_image_margin_color, [17, 34, 51]);
+        assert_eq!(video.fullscreen_video_margin_color, [4, 5, 6]);
+        let row = capture_stage1(&settings, false, false)
+            .into_iter()
+            .find(|row| row.key == "fullscreen_seek_page_label_position")
+            .unwrap();
+        assert_eq!(row.choices.unwrap().len(), 3);
+    }
+
+    #[test]
     fn stage1_valid_values_roundtrip_and_every_choice_passes_its_field_validator() {
         let settings = default_settings();
         for row in capture_stage1(&settings, false, false) {
@@ -1140,6 +1272,51 @@ mod tests {
         }
     }
     #[test]
+    fn stage1_manga_size_limit_accepts_only_nine_candidates() {
+        let settings = default_settings();
+        let rows = capture_stage1(&settings, false, false);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "manga_upscale_size_limit")
+            .unwrap();
+        let choices = row.choices.as_ref().unwrap();
+        assert_eq!(choices.len(), AI_SIZE_OPTIONS.len());
+        for (choice, &(long_edge_px, short_edge_px)) in choices.iter().zip(AI_SIZE_OPTIONS) {
+            let expected = crate::ai::upscale::AiProcessSizeLimit {
+                long_edge_px,
+                short_edge_px,
+            };
+            assert_eq!(choice.value, json!(expected));
+            let mut candidate =
+                stage1_validate(&settings, &change(&row.key, choice.value.clone())).unwrap();
+            assert_eq!(candidate.manga_upscale_size_limit, expected);
+            // Preferences' live-state merge must retain the edited direct value.
+            let mut live = settings.clone();
+            candidate.overwrite_non_preferences_from(&mut live);
+            assert_eq!(candidate.manga_upscale_size_limit, expected);
+        }
+        for invalid in [
+            Value::Null,
+            json!(4096),
+            json!({"long_edge_px": 2048, "short_edge_px": 4096}),
+            json!({"long_edge_px": 4096, "short_edge_px": 1024}),
+            json!({"long_edge_px": 0, "short_edge_px": 0}),
+            json!({"long_edge_px": 4096}),
+        ] {
+            assert!(
+                stage1_validate(&settings, &change(&row.key, invalid.clone())).is_err(),
+                "{invalid}"
+            );
+        }
+        let unchanged =
+            stage1_validate(&settings, &change("ai_upscale_prefetch_back", json!(1))).unwrap();
+        assert_eq!(
+            unchanged.manga_upscale_size_limit,
+            settings.manga_upscale_size_limit
+        );
+    }
+
+    #[test]
     fn stage1_enum_candidates_are_filtered_by_the_existing_validator() {
         let rows = capture_stage1(&default_settings(), false, false);
         let choices = |key: &str| {
@@ -1154,6 +1331,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(choices("folder_thumb_sort").len(), 4);
+        assert_eq!(choices("folder_thumb_layout").len(), 2);
         assert!(!choices("fullscreen_fit_mode").contains(&json!("MarginFit")));
         assert!(!choices("archive_file_handling").contains(&json!("Legacy")));
         assert_eq!(
@@ -1410,6 +1588,7 @@ mod tests {
             "agent_level",
             "agent_show_thumbnails",
             "agent_show_gps",
+            "agent_show_sidecars",
             "agent_show_ai_captions",
             "agent_show_auto_tags",
             "agent_show_transcripts",
@@ -1923,7 +2102,7 @@ mod tests {
                     }
                     alternatives.push(json!(layout));
                 }
-                "ai_upscale_size_limit" | "ai_denoise_size_limit" => {
+                "ai_upscale_size_limit" | "ai_denoise_size_limit" | "manga_upscale_size_limit" => {
                     alternatives.extend([
                         json!(crate::ai::upscale::AiProcessSizeLimit::square(512)),
                         json!(crate::ai::upscale::AiProcessSizeLimit::square(1024)),

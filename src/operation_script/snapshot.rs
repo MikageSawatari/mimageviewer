@@ -47,6 +47,11 @@ pub struct BookSnapshot {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct ContainerSnapshot {
+    pub rating: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct PageSnapshot {
     pub index: Option<i64>,
     pub count: Option<i64>,
@@ -80,6 +85,7 @@ pub struct StateSnapshot {
     pub window: WindowSnapshot,
     pub item: ItemSnapshot,
     pub book: BookSnapshot,
+    pub container: ContainerSnapshot,
     pub page: PageSnapshot,
     pub view: ViewSnapshot,
     pub video: VideoSnapshot,
@@ -120,6 +126,7 @@ impl StateSnapshot {
             window: WindowSnapshot::default(),
             item: ItemSnapshot::default(),
             book: BookSnapshot::default(),
+            container: ContainerSnapshot::default(),
             page: PageSnapshot::default(),
             view: ViewSnapshot::default(),
             video: VideoSnapshot::default(),
@@ -180,6 +187,10 @@ impl StateSnapshot {
                     ("path", string(&self.book.path)),
                     ("kind", string(&self.book.kind)),
                 ]),
+            ),
+            (
+                "container",
+                map([("rating", optional(self.container.rating))]),
             ),
             (
                 "page",
@@ -243,6 +254,7 @@ mod tests {
                         && s.item.path == "C:/manga/book/page.png" && s.item.kind == "image",
                     s.item.width == 1200 && s.item.height == 1800 && s.item.rating == 3,
                     s.book.path == "C:/manga/book" && s.book.kind == "folder",
+                    s.container.rating == 4,
                     s.page.index == 1 && s.page.count == 2 && !s.page.is_first && s.page.is_last,
                     s.view.spread == "single" && s.view.direction == "rtl" && s.view.background == "black"
                         && s.view.depth && !s.view.slideshow,
@@ -277,6 +289,7 @@ mod tests {
                 path: Some("C:/manga/book".into()),
                 kind: Some("folder".into()),
             };
+            snapshot.container.rating = Some(4);
             snapshot.page = PageSnapshot {
                 index: Some(1),
                 count: Some(2),
@@ -334,13 +347,23 @@ mod tests {
             tags[19] = true;
             snapshot.item.pinned_tags = Some(tags);
             let value = snapshot.to_dynamic().cast::<Map>();
-            assert_eq!(value.len(), 10);
+            assert_eq!(value.len(), 11);
             assert_eq!(value["api"].as_int().unwrap(), 1);
             assert_eq!(value["context"].clone().cast::<String>(), context.name());
             assert_eq!(value["events"].clone().cast::<Array>().len(), 2);
             let item = value["item"].clone().cast::<Map>();
             assert!(item["width"].is_unit());
             assert_eq!(item["rating"].as_int().unwrap(), 3);
+            assert!(value["container"].clone().cast::<Map>()["rating"].is_unit());
+            snapshot.container.rating = Some(0);
+            assert_eq!(
+                snapshot.to_dynamic().cast::<Map>()["container"]
+                    .clone()
+                    .cast::<Map>()["rating"]
+                    .as_int()
+                    .unwrap(),
+                0
+            );
             let tags = item["pinned_tags"].clone().cast::<Array>();
             assert_eq!(
                 tags.iter().map(|n| n.as_int().unwrap()).collect::<Vec<_>>(),
@@ -392,6 +415,7 @@ mod tests {
         for (section, keys) in [
             ("item", &["name", "ext", "path", "kind"][..]),
             ("book", &["path", "kind"][..]),
+            ("container", &["rating"][..]),
             ("view", &["spread", "direction", "background"][..]),
             ("window", &["mode"][..]),
         ] {
@@ -401,5 +425,16 @@ mod tests {
             }
         }
         assert!(result["item"].clone().cast::<Map>()["pinned_tags"].is_unit());
+        for rating in [0, 4] {
+            snapshot.container.rating = Some(rating);
+            assert_eq!(
+                snapshot.to_dynamic().cast::<Map>()["container"]
+                    .clone()
+                    .cast::<Map>()["rating"]
+                    .as_int()
+                    .unwrap(),
+                rating
+            );
+        }
     }
 }

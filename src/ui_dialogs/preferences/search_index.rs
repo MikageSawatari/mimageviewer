@@ -154,6 +154,29 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["文字色", "見やすさ", "contrast"]
     ),
     entry!(
+        "general/app-icon-color",
+        General,
+        "アプリのアイコンの色",
+        [
+            "アイコン色",
+            "タスクバー",
+            "通知領域",
+            "トレイ",
+            "ピン留め",
+            "次回起動",
+            "再起動",
+            "ピンク",
+            "スカイブルー",
+            "グリーン",
+            "オレンジ",
+            "ネイビー",
+            "ティール",
+            "グラファイト",
+            "icon",
+            "color"
+        ]
+    ),
+    entry!(
         "general/notification-duration",
         General,
         "通知の表示時間",
@@ -738,6 +761,8 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "長辺",
             "短辺",
             "アップスケール",
+            "白黒漫画モデル",
+            "MangaJaNai",
             "ノイズ除去",
             "デノイズ",
             "denoise",
@@ -749,6 +774,21 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         GpuMemory,
         "上限:",
         ["GPU メモリ", "VRAM", "容量", "無制限"]
+    ),
+    entry!(
+        "gpu-memory/ai-upscale-resident-limit",
+        GpuMemory,
+        "AI の拡大モデルを読み込んだままにする数:",
+        [
+            "AI",
+            "アップスケール",
+            "モデル",
+            "GPU メモリ",
+            "読み込み直し",
+            "保持",
+            "上限",
+            "すべて残す"
+        ]
     ),
     entry!(
         "ai-backend/backend",
@@ -978,6 +1018,20 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["フォルダサムネイル", "並び順", "ソート"]
     ),
     entry!(
+        "folder/thumbnail-layout",
+        Folder,
+        "表示する枚数",
+        [
+            "最大 4 枚",
+            "1 枚",
+            "フォルダサムネイル",
+            "フォルダのサムネイル",
+            "代表画像",
+            "固定",
+            "表紙範囲"
+        ]
+    ),
+    entry!(
         "folder/thumbnail-depth",
         Folder,
         "サブフォルダ探索階層:",
@@ -1110,13 +1164,26 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
     entry!(
         "spread/image-margin-color",
         SpreadMode,
-        "画像・動画の余白色",
+        "画像の余白色",
         [
             "フルスクリーン",
             "背景色",
             "余白",
-            "レターボックス",
             "サムネイル",
+            "黒",
+            "灰",
+            "白",
+            "RGB"
+        ]
+    ),
+    entry!(
+        "spread/video-margin-color",
+        SpreadMode,
+        "動画の余白色",
+        [
+            "フルスクリーン",
+            "背景色",
+            "レターボックス",
             "黒",
             "灰",
             "白",
@@ -1372,6 +1439,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         SpreadMode,
         "ページシークバーの方向",
         ["読み方向", "先頭", "末尾"]
+    ),
+    entry!(
+        "spread/seek-page-label-position",
+        SpreadMode,
+        "シークバー横のページ数の位置",
+        ["ページ番号", "方向に合わせる", "右に固定", "左に固定"]
     ),
     entry!(
         "spread/cursor-direction",
@@ -2003,6 +2076,35 @@ mod tests {
     }
 
     #[test]
+    fn folder_thumb_layout_search_uses_folder_layout_anchor() {
+        for query in [
+            "表示する枚数",
+            "最大 4 枚",
+            "フォルダサムネイル",
+            "表紙範囲",
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::Folder
+                        && entry.anchor == "folder/thumbnail-layout")
+            );
+        }
+    }
+
+    #[test]
+    fn upscale_resident_limit_search_uses_gpu_memory_anchor() {
+        for query in ["AI", "GPU", "読み込み直し"] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::GpuMemory
+                        && entry.anchor == "gpu-memory/ai-upscale-resident-limit")
+            );
+        }
+    }
+
+    #[test]
     fn settings_window_hints_match_window_titles_and_main_items_only() {
         for query in [
             "AI 連携",
@@ -2070,6 +2172,24 @@ mod tests {
                 result.title,
                 "同名のフォルダと本 (ZIP/PDF/EPUB/RAR/7z/LZH) がある場合"
             );
+        }
+    }
+
+    #[test]
+    fn app_icon_color_search_finds_color_tray_and_pinning_setting() {
+        for query in [
+            "アイコン 色",
+            "タスクバー ピン留め",
+            "トレイ 色",
+            "スカイブルー",
+            "icon color",
+        ] {
+            let results = search_preferences(query, test_tree_position);
+            let found = results
+                .iter()
+                .find(|entry| entry.anchor == "general/app-icon-color")
+                .unwrap_or_else(|| panic!("application icon setting missing for {query}"));
+            assert_eq!(found.page, PreferencesPage::General);
         }
     }
 
@@ -2383,6 +2503,25 @@ mod tests {
                     .iter()
                     .any(|entry| entry.anchor == "spread/page-layout-plain-folders"
                         && entry.page == PreferencesPage::SpreadMode)
+            );
+        }
+    }
+
+    #[test]
+    fn label_margin_settings_search_has_independent_anchors() {
+        for (query, anchor) in [
+            ("画像 余白色", "spread/image-margin-color"),
+            ("動画 余白色", "spread/video-margin-color"),
+            ("ページ数 右に固定", "spread/seek-page-label-position"),
+            ("ページ数 左に固定", "spread/seek-page-label-position"),
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(
+                        |entry| entry.anchor == anchor && entry.page == PreferencesPage::SpreadMode
+                    ),
+                "{query}: {anchor}"
             );
         }
     }

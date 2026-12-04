@@ -24,7 +24,7 @@ use std::path::Path;
 ///
 /// 全フィールド optional — mXD が書き忘れたり、将来追加されるフィールドを
 /// 互換性を壊さず受け入れるため。UI は `tweet_id` の有無でセクション表示を判定。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct XmpTweetInfo {
     pub tweet_id: Option<String>,
     pub tweet_url: Option<String>,
@@ -61,6 +61,13 @@ impl XmpTweetInfo {
 
 /// mXD の xtw 名前空間 URI。**case-sensitive で完全一致**。
 const XTW_NAMESPACE: &[u8] = b"https://mXDownloader.app/ns/x-twitter/1.0/";
+#[cfg(test)]
+pub(crate) fn post_packet_for_agent_test() -> Vec<u8> {
+    format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xtw=\"{}\" xtw:TweetId=\"123\" xtw:TweetUrl=\"https://example.com/post/123\" xtw:AuthorDisplayName=\"Author\"/></rdf:RDF></x:xmpmeta>",
+        std::str::from_utf8(XTW_NAMESPACE).unwrap()
+    ).into_bytes()
+}
 /// dc の名前空間 URI。
 const DC_NAMESPACE: &[u8] = b"http://purl.org/dc/elements/1.1/";
 const XMP_NAMESPACE: &[u8] = b"http://ns.adobe.com/xap/1.0/";
@@ -99,6 +106,52 @@ fn extension_might_have_xmp(path: &Path) -> bool {
 /// 部分読みでも I/O を伴うため worker から呼ぶこと。
 pub fn read_tweet_info(path: &Path) -> Option<XmpTweetInfo> {
     read_tweet_info_counted(path).info
+}
+
+/// Agent-only bounded reader. Unlike the UI entrance, I/O, cancellation and
+/// budget failures remain errors, so they cannot be cached as "no post".
+pub(crate) fn read_tweet_info_for_agent(
+    path: &Path,
+    interrupted: &impl Fn() -> bool,
+) -> io::Result<Option<XmpTweetInfo>> {
+    if interrupted() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if !extension_might_have_xmp(path) {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    read_agent_tweet(file, len, interrupted)
+}
+
+pub(crate) fn read_tweet_info_from_bytes_for_agent(
+    bytes: &[u8],
+    interrupted: &impl Fn() -> bool,
+) -> io::Result<Option<XmpTweetInfo>> {
+    read_agent_tweet(Cursor::new(bytes), bytes.len() as u64, interrupted)
+}
+
+fn read_agent_tweet(
+    inner: impl Read + Seek,
+    len: u64,
+    interrupted: &impl Fn() -> bool,
+) -> io::Result<Option<XmpTweetInfo>> {
+    let mut reader = XmpPacketReader {
+        inner,
+        len,
+        bytes_read: 0,
+        limits: Some(AgentXmpLimits {
+            interrupted,
+            candidates: 0,
+        }),
+    };
+    let packet = reader.extract(true)?;
+    reader.check_interrupted()?;
+    Ok(packet
+        .as_deref()
+        .and_then(parse_xmp)
+        .filter(XmpTweetInfo::is_populated))
 }
 
 pub(crate) struct XmpTweetRead {
@@ -222,6 +275,7 @@ pub(crate) fn read_xmp_packet_from_path(path: &Path) -> io::Result<XmpPacketRead
         inner: file,
         len,
         bytes_read: 0,
+        limits: None,
     };
     let packet = reader.extract(true)?;
     Ok(XmpPacketRead {
@@ -247,6 +301,7 @@ fn extract_xmp_packet_from_bytes(bytes: &[u8], gate_magic: bool) -> Option<Vec<u
         inner: Cursor::new(bytes),
         len: bytes.len() as u64,
         bytes_read: 0,
+        limits: None,
     }
     .extract(gate_magic)
     .ok()
@@ -263,17 +318,62 @@ struct XmpScan {
     png_text_ranges: Vec<(u64, u64)>,
 }
 
-struct XmpPacketReader<R> {
+const AGENT_XMP_READ_BUDGET: u64 = 8 * 1024 * 1024;
+const AGENT_XMP_PACKET_LIMIT: u64 = 4 * 1024 * 1024;
+const AGENT_XMP_CANDIDATE_LIMIT: usize = 64;
+
+struct AgentXmpLimits<'a> {
+    interrupted: &'a dyn Fn() -> bool,
+    candidates: usize,
+}
+
+struct XmpPacketReader<'a, R> {
     inner: R,
     len: u64,
     bytes_read: u64,
+    limits: Option<AgentXmpLimits<'a>>,
 }
 
-impl<R: Read + Seek> XmpPacketReader<R> {
+impl<R: Read + Seek> XmpPacketReader<'_, R> {
+    fn check_interrupted(&self) -> io::Result<()> {
+        if self
+            .limits
+            .as_ref()
+            .is_some_and(|limits| (limits.interrupted)())
+        {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    }
+
+    fn candidate(&mut self) -> io::Result<()> {
+        self.check_interrupted()?;
+        if let Some(limits) = &mut self.limits {
+            limits.candidates += 1;
+            if limits.candidates > AGENT_XMP_CANDIDATE_LIMIT {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "XMP candidate budget exceeded",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// seek で飛ばした分を含めず、実際の Read の戻り値だけを数える。
     fn read_at(&mut self, pos: u64, mut buf: &mut [u8]) -> io::Result<()> {
+        self.check_interrupted()?;
+        if self.limits.is_some()
+            && buf.len() as u64 > AGENT_XMP_READ_BUDGET.saturating_sub(self.bytes_read)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "XMP read budget exceeded",
+            ));
+        }
         self.inner.seek(SeekFrom::Start(pos))?;
         while !buf.is_empty() {
+            self.check_interrupted()?;
             match self.inner.read(buf) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(n) => {
@@ -288,6 +388,16 @@ impl<R: Read + Seek> XmpPacketReader<R> {
     }
 
     fn read_vec_at(&mut self, pos: u64, len: u64) -> io::Result<Vec<u8>> {
+        self.check_interrupted()?;
+        if self.limits.is_some()
+            && (len > AGENT_XMP_PACKET_LIMIT
+                || len > AGENT_XMP_READ_BUDGET.saturating_sub(self.bytes_read))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "XMP packet/read budget exceeded",
+            ));
+        }
         let len = usize::try_from(len).map_err(|_| io::ErrorKind::OutOfMemory)?;
         let mut bytes = Vec::new();
         bytes
@@ -327,6 +437,7 @@ impl<R: Read + Seek> XmpPacketReader<R> {
             return Ok(Some(packet));
         }
         for (start, length) in scan.png_text_ranges {
+            self.check_interrupted()?;
             let text = self.read_vec_at(start, length)?;
             if let Some(packet) = extract_xmp_xml(&text) {
                 return Ok(Some(packet));
@@ -364,6 +475,7 @@ impl<R: Read + Seek> XmpPacketReader<R> {
                 let mut id = [0; 29];
                 self.read_at(pos + 2, &mut id)?;
                 if id == XMP_ID {
+                    self.candidate()?;
                     return Ok(XmpScan {
                         packet: Some(self.read_vec_at(
                             pos + 2 + id.len() as u64,
@@ -402,8 +514,15 @@ impl<R: Read + Seek> XmpPacketReader<R> {
                 if let Some(kw_end) = prefix[..prefix_len].iter().position(|&b| b == 0)
                     && &prefix[..kw_end] == b"XML:com.adobe.xmp"
                 {
+                    self.candidate()?;
                     let text_start = data_start + kw_end as u64 + 1;
                     let rest_len = length - kw_end as u64 - 1;
+                    if self.limits.is_some() && rest_len > AGENT_XMP_PACKET_LIMIT {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "XMP packet budget exceeded",
+                        ));
+                    }
                     if kind == b"tEXt" {
                         scan.png_text_ranges.push((text_start, rest_len));
                     } else {
@@ -436,6 +555,7 @@ impl<R: Read + Seek> XmpPacketReader<R> {
                 break;
             }
             if kind == b"XMP " {
+                self.candidate()?;
                 scan.packet = Some(self.read_vec_at(start, size)?);
                 return Ok(scan);
             }
@@ -2046,3 +2166,103 @@ fn legacy_extract_xmp_fallback(bytes: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 #[path = "xmp_reader_partial_read_tests.rs"]
 mod partial_read_tests;
+
+#[cfg(test)]
+mod agent_bound_tests {
+    use super::*;
+
+    fn png_texts(count: usize, length: usize) -> Vec<u8> {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        for _ in 0..count {
+            let mut body = b"XML:com.adobe.xmp\0".to_vec();
+            body.resize(body.len() + length, b'z');
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(b"tEXt");
+            out.extend_from_slice(&body);
+            out.extend_from_slice(&[0; 4]);
+        }
+        out
+    }
+
+    #[test]
+    fn agent_candidate_budget_and_total_read_budget_are_independent() {
+        let many = png_texts(65, 1);
+        let error = read_tweet_info_from_bytes_for_agent(&many, &|| false).unwrap_err();
+        assert!(error.to_string().contains("candidate budget"));
+        // Three legal-sized packets exceed the total 8 MiB read allowance.
+        let large = png_texts(3, 3 * 1024 * 1024);
+        let error = read_tweet_info_from_bytes_for_agent(&large, &|| false).unwrap_err();
+        assert!(error.to_string().contains("read budget"));
+        // The UI entrance remains unlimited and retains its existing absent result.
+        assert!(read_tweet_info_from_bytes(&many).is_none());
+    }
+
+    #[test]
+    fn agent_packet_length_rejected_before_body_read_or_allocation() {
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(b"WEBPXMP ");
+        bytes.extend_from_slice(&((AGENT_XMP_PACKET_LIMIT + 1) as u32).to_le_bytes());
+        let mut reader = XmpPacketReader {
+            len: 20 + AGENT_XMP_PACKET_LIMIT + 1,
+            inner: Cursor::new(bytes),
+            bytes_read: 0,
+            limits: Some(AgentXmpLimits {
+                interrupted: &|| false,
+                candidates: 0,
+            }),
+        };
+        assert!(
+            reader
+                .extract(true)
+                .unwrap_err()
+                .to_string()
+                .contains("packet/read budget")
+        );
+        assert_eq!(reader.bytes_read, 20);
+    }
+
+    #[test]
+    fn agent_scan_observes_cancellation_and_io_errors() {
+        let calls = std::cell::Cell::new(0);
+        let bytes = png_texts(20, 1);
+        let result = read_tweet_info_from_bytes_for_agent(&bytes, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 12
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read_tweet_info_for_agent(&temp.path().join("missing.mp4"), &|| false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(
+            read_tweet_info_from_bytes_for_agent(b"", &|| false)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn agent_video_xmp_requires_tweet_id() {
+        let mut bytes = vec![0; 12];
+        bytes[4..8].copy_from_slice(b"ftyp");
+        bytes.extend_from_slice(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xtw="https://mXDownloader.app/ns/x-twitter/1.0/" xtw:TweetId="12" xtw:TweetUrl="https://example.com/post/12"/></rdf:RDF></x:xmpmeta>"#);
+        assert_eq!(
+            read_tweet_info_from_bytes_for_agent(&bytes, &|| false)
+                .unwrap()
+                .unwrap()
+                .tweet_id
+                .as_deref(),
+            Some("12")
+        );
+        let without_id = String::from_utf8_lossy(&bytes).replace("xtw:TweetId=\"12\"", "");
+        assert!(
+            read_tweet_info_from_bytes_for_agent(without_id.as_bytes(), &|| false)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

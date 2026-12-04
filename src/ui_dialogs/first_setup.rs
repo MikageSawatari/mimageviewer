@@ -18,7 +18,11 @@ impl App {
         }
 
         let enter_pressed = self.dialog_enter_pressed(ctx);
+        let old_image_folder_books_enabled = self.settings.auto_fullscreen_image_folders_enabled();
         let response = draw_first_setup_dialog(ctx, &mut self.settings);
+        if old_image_folder_books_enabled != self.settings.auto_fullscreen_image_folders_enabled() {
+            self.auto_tag_listing_filter_changed();
+        }
         let completed =
             first_setup_should_confirm(&response, enter_pressed, self.ime_input_active(ctx));
 

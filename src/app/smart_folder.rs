@@ -1476,6 +1476,10 @@ impl App {
             rating_write_overlay: changed.into_iter().collect(),
             folder_thumb_sort: self.settings.folder_thumb_sort,
             folder_thumb_depth: self.settings.folder_thumb_depth,
+            folder_thumb_layout: self.settings.folder_thumb_layout,
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::from_settings(
+                &self.settings,
+            ),
             folder_pin_db: self.folder_thumb_pin_db.clone(),
             archive_cache_db: self.archive_cache_db.clone(),
             reused_catalog_db: None,
@@ -2290,7 +2294,6 @@ impl App {
             tombstones,
             SmartFolderScanOptions::from(&*self.settings),
             io_sem,
-            Arc::clone(&self.activity_gate),
         )?;
         if self.smart_pdf_password_dialog_path().is_some() {
             self.clear_smart_pdf_dialog_if_unclaimed();
@@ -4255,7 +4258,6 @@ impl App {
             tombstones,
             SmartFolderScanOptions::from(&*self.settings),
             io_sem,
-            Arc::clone(&self.activity_gate),
         )
     }
 
@@ -4313,6 +4315,8 @@ impl App {
                 load_video_pins: self.video_pin_db.is_some(),
                 folder_thumb_sort: self.settings.folder_thumb_sort,
                 folder_thumb_depth: self.settings.folder_thumb_depth,
+                folder_thumb_layout: presentation.folder_thumb_layout,
+                cover_auto_crop_scope: presentation.cover_auto_crop_scope.clone(),
                 folder_pin_db: self.folder_thumb_pin_db.clone(),
                 archive_cache_db: self.archive_cache_db.clone(),
                 reused_catalog_db: None,
@@ -5607,7 +5611,6 @@ fn scan_smart_folder(
     options: SmartFolderScanOptions,
     cancel: &AtomicBool,
     io_sem: &crate::io_semaphore::GlobalIoSemaphore,
-    activity_gate: &crate::activity_gate::ActivityGate,
     tx: &mpsc::Sender<SmartFolderScanEvent>,
 ) -> Option<SmartFolderScanResult> {
     let rules = active_rules(&definition);
@@ -5618,12 +5621,12 @@ fn scan_smart_folder(
     let root_scanned = std::cell::RefCell::new(vec![false; roots.len()]);
     let containers_found = std::cell::Cell::new(0usize);
     let last_progress = std::cell::Cell::new(Instant::now());
+    // This foreground scan must not wait for background-indexer idle.
     let walk_diag = super::recursive_snapshot_scan::walk_snapshot_roots(
         &roots,
         SMART_FOLDER_MAX_DEPTH,
         cancel,
         Some(io_sem),
-        Some(activity_gate),
         |root_index, dir, read_dir, cancel| {
             if crate::folder_tree::path_eq(dir, &roots[root_index]) {
                 root_scanned.borrow_mut()[root_index] = true;
@@ -5711,7 +5714,6 @@ fn spawn_smart_folder_scan(
     tombstones_at_start: HashSet<String>,
     options: SmartFolderScanOptions,
     io_sem: Arc<crate::io_semaphore::GlobalIoSemaphore>,
-    activity_gate: Arc<crate::activity_gate::ActivityGate>,
 ) -> Result<SmartFolderPending, String> {
     let definition_id = definition.id;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -5721,14 +5723,7 @@ fn spawn_smart_folder_scan(
         .name("smart-folder-scan".into())
         .spawn(move || {
             let started = Instant::now();
-            let event = match scan_smart_folder(
-                definition,
-                options,
-                &cancel_worker,
-                &io_sem,
-                &activity_gate,
-                &tx,
-            ) {
+            let event = match scan_smart_folder(definition, options, &cancel_worker, &io_sem, &tx) {
                 Some(result) if !cancel_worker.load(Ordering::Relaxed) => {
                     SmartFolderScanEvent::Done(result)
                 }
@@ -6151,6 +6146,9 @@ fn build_smart_entry_sort_keys_for_request(
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SmartFolderPresentation {
     file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
+    // A physical child's settings must not certify the parked root's old materials.
+    folder_thumb_layout: crate::settings::FolderThumbLayout,
+    cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope,
     order_request: crate::rating_sort::ListingOrderRequest,
     display: crate::settings::GridDisplayOrder,
     grouping: crate::settings::SubfolderExpansionOrder,
@@ -6160,6 +6158,10 @@ impl SmartFolderPresentation {
     fn current(app: &App, grouping: crate::settings::SubfolderExpansionOrder) -> Self {
         Self {
             file_type_visibility: app.settings.file_type_visibility.clone(),
+            folder_thumb_layout: app.settings.folder_thumb_layout,
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::from_settings(
+                &app.settings,
+            ),
             order_request: without_lazy_metric_request(
                 crate::rating_sort::ListingOrderRequest::from_settings(&app.settings),
             ),
@@ -6177,6 +6179,10 @@ impl SmartFolderPresentation {
     ) -> Self {
         let from_state = |state: &crate::settings::FavoriteViewState| Self {
             file_type_visibility: app.settings.file_type_visibility.clone(),
+            folder_thumb_layout: app.settings.folder_thumb_layout,
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::from_settings(
+                &app.settings,
+            ),
             order_request: without_lazy_metric_request(
                 crate::rating_sort::ListingOrderRequest::from_sort(
                     state.sort_order,
@@ -6265,6 +6271,8 @@ struct SmartFolderPrepareResources {
     rating_write_overlay: HashMap<String, u8>,
     folder_thumb_sort: crate::settings::SortOrder,
     folder_thumb_depth: u32,
+    folder_thumb_layout: crate::settings::FolderThumbLayout,
+    cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope,
     folder_pin_db: Option<Arc<crate::folder_thumb_pins::FolderThumbPinDb>>,
     archive_cache_db: Option<Arc<crate::archive_cache::ArchiveCacheDb>>,
     reused_catalog_db: Option<Arc<crate::catalog::CatalogDb>>,
@@ -7203,6 +7211,8 @@ fn prepare_smart_folder(
     };
     let presentation = SmartFolderPresentation {
         file_type_visibility: snapshot.file_type_visibility.clone(),
+        folder_thumb_layout: resources.folder_thumb_layout,
+        cover_auto_crop_scope: resources.cover_auto_crop_scope.clone(),
         order_request: request,
         display: display_order.normalized(),
         grouping: snapshot.definition.grouping,
@@ -7619,14 +7629,12 @@ pub(crate) fn build_remote_smart_folder_entries(
     let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(
         settings.indexer_speed_profile.io_permits().max(1),
     );
-    let activity_gate = crate::activity_gate::ActivityGate::new(0);
     let (scan_tx, _scan_rx) = mpsc::channel();
     let scanned = scan_smart_folder(
         definition,
         SmartFolderScanOptions::from(settings),
         &cancel,
         &io_sem,
-        &activity_gate,
         &scan_tx,
     )
     .ok_or_else(|| "スマートフォルダの走査が中断されました".to_owned())?;
@@ -8241,6 +8249,10 @@ impl App {
                 load_video_pins: !is_sort_only && self.video_pin_db.is_some(),
                 folder_thumb_sort: self.settings.folder_thumb_sort,
                 folder_thumb_depth: self.settings.folder_thumb_depth,
+                folder_thumb_layout: self.settings.folder_thumb_layout,
+                cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::from_settings(
+                    &self.settings,
+                ),
                 folder_pin_db: self.folder_thumb_pin_db.clone(),
                 archive_cache_db: self.archive_cache_db.clone(),
                 reused_catalog_db,
@@ -10226,6 +10238,87 @@ mod tests {
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    fn assert_smart_folder_finishes_with_activity_gate(paused: bool) {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("activity-gate-smart-folder");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let image = root.join("one.png");
+        let nested_image = child.join("two.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(&nested_image, b"image").unwrap();
+        let mut definition = crate::settings::SmartFolderDefinition::new("activity gate");
+        let mut filter = crate::settings::SmartFolderFilter::default();
+        filter.kinds.insert(crate::settings::FacetItemKind::Image);
+        definition
+            .rules
+            .push(crate::settings::SmartFolderRule::new(root, true, filter));
+        let id = definition.id;
+        app.settings.smart_folders.push(definition);
+        let quiet_threshold_ms = if paused { 0 } else { 60_000 };
+        app.activity_gate = Arc::new(crate::activity_gate::ActivityGate::new(quiet_threshold_ms));
+        if paused {
+            app.activity_gate.set_paused(true);
+        } else {
+            app.activity_gate.bump();
+        }
+        assert!(!app.activity_gate.is_idle());
+
+        app.open_smart_folder(id, false);
+        let transition = app
+            .smart_folder_transition
+            .as_ref()
+            .expect("normal App entry must start the transition");
+        let SmartFolderTransitionPhase::RootScan(pending) = &transition.phase else {
+            panic!("smart folder transition must start scanning");
+        };
+        // Receive the real worker's terminal event without sleeps or frame polling.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match pending
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect(
+                    "foreground smart folder scan must finish while the activity gate is blocked",
+                ) {
+                SmartFolderScanEvent::Progress(_) => {}
+                SmartFolderScanEvent::Done(result) => {
+                    assert_eq!(result.snapshot.definition.id, id);
+                    assert_eq!(result.snapshot.diag.dirs_scanned, 2);
+                    assert_eq!(result.snapshot.entries.len(), 2);
+                    assert!(
+                        result
+                            .snapshot
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path == image)
+                    );
+                    assert!(
+                        result
+                            .snapshot
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path == nested_image)
+                    );
+                    break;
+                }
+                SmartFolderScanEvent::Cancelled => panic!("smart folder scan was cancelled"),
+            }
+        }
+        assert!(!app.activity_gate.is_idle());
+        assert_eq!(app.activity_gate.is_paused(), paused);
+    }
+
+    #[test]
+    fn smart_folder_finishes_while_activity_gate_is_busy() {
+        assert_smart_folder_finishes_with_activity_gate(false);
+    }
+
+    #[test]
+    fn smart_folder_finishes_while_activity_gate_is_paused() {
+        assert_smart_folder_finishes_with_activity_gate(true);
+    }
 
     #[test]
     fn folder_order_removed_smart_definition_keeps_owner_until_physical_adoption() {
@@ -12259,6 +12352,286 @@ mod tests {
         }
     }
 
+    fn smart_thumbnail_preferences_child_roundtrip(
+        configure: impl FnOnce(&mut crate::settings::Settings),
+        edit: impl FnOnce(&mut crate::settings::Settings),
+        layout_choice: Option<crate::settings::FolderThumbLayout>,
+    ) {
+        use crate::ui_dialogs::preferences::PreferencesPage;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = crate::app::setup_app_for_test();
+        app.indexer_init.mark_unavailable_if_not_ready();
+        app.active_quick_folder_slot = None;
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.detached_viewer_open_images_in_window = false;
+        configure(&mut app.settings);
+        let source = app.tmp.path().join("smart-thumbnail-preferences");
+        let child = source.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        image::RgbImage::new(2, 3)
+            .save(child.join("page.png"))
+            .unwrap();
+        let mut definition = crate::settings::SmartFolderDefinition::new("thumbnail return");
+        definition.rules.push(crate::settings::SmartFolderRule::new(
+            source,
+            false,
+            Default::default(),
+        ));
+        let id = definition.id;
+        app.settings.smart_folders.push(definition.clone());
+        app.open_smart_folder(id, false);
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !app.items_are_smart_folder_view || app.smart_folder_busy() {
+            assert!(Instant::now() < deadline, "thumbnail root did not adopt");
+            app.poll_smart_folder(&ctx);
+            app.poll_sidecar_restore(&ctx);
+            std::thread::yield_now();
+        }
+        app.finish_page_identity_preparation_for_test();
+        let index = app
+            .items
+            .iter()
+            .position(|item| item.container_path() == Some(child.as_path()))
+            .unwrap();
+        let old_key = app
+            .folder_grid_request_for_test(index)
+            .unwrap()
+            .cache_key_override
+            .unwrap();
+        // A retained, already displayed material must not survive the settings round trip.
+        // This memory texture has no stale rotation or book-root proof that could mask the bug.
+        let texture = ctx.load_texture(
+            "parked-smart-thumbnail",
+            egui::ColorImage::new([2, 3], vec![egui::Color32::WHITE; 6]),
+            Default::default(),
+        );
+        let texture_id = texture.id();
+        app.thumbnails[index] = ThumbnailState::loaded_raster(
+            texture,
+            crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+                evaluated_display_px: 3,
+            },
+            false,
+            3,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((2, 3)),
+            None,
+        );
+        app.selected = Some(index);
+        assert!(app.begin_smart_grid_container_navigation(
+            index,
+            child.clone(),
+            false,
+            crate::app::StartupListIntent::ExplicitList,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.effective_folder().as_deref() != Some(child.as_path())
+            || app.smart_folder_busy()
+            || app.sidecar_restore_active()
+        {
+            assert!(Instant::now() < deadline, "thumbnail child did not adopt");
+            app.settle_open_path_classification_for_test();
+            app.poll_smart_folder(&ctx);
+            app.finish_page_identity_preparation_for_test();
+            app.poll_sidecar_restore(&ctx);
+            std::thread::yield_now();
+        }
+        assert!(app.resident_smart_root_restore_is_exact(&definition));
+        let child_generation = app.items_generation;
+        app.open_preferences_page(PreferencesPage::Folder);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |ui, app| app.show_preferences_dialog(&ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(3);
+        if let Some(layout) = layout_choice {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "表示する枚数")
+                .scroll_to_me();
+            harness.run_steps(3);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "表示する枚数")
+                .click();
+            harness.run_steps(2);
+            harness.get_by_label(layout.label()).click();
+            harness.run_steps(2);
+        }
+        edit(&mut harness.state_mut().pref_state.as_mut().unwrap().settings);
+        harness.run_steps(2);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().show_preferences);
+        let saved = crate::settings::Settings::load();
+        assert_eq!(
+            saved.folder_thumb_layout,
+            harness.state().settings.folder_thumb_layout
+        );
+        assert_eq!(
+            crate::cover_auto_crop::CoverAutoCropScope::from_settings(&saved),
+            crate::cover_auto_crop::CoverAutoCropScope::from_settings(&harness.state().settings),
+        );
+        let ctx = harness.ctx.clone();
+        assert!(
+            harness.state().smart_folder_transition.is_some(),
+            "child settings reload must use staged Smart navigation"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while harness.state().items_generation == child_generation
+            || harness.state().smart_folder_busy()
+            || harness.state().sidecar_restore_active()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "thumbnail child settings reload did not adopt"
+            );
+            // A physical Smart child reload retains its Smart owner rather than
+            // starting the ordinary folder's CurrentViewOrderRefresh scan.
+            harness
+                .state_mut()
+                .settle_open_path_classification_for_test();
+            harness.state_mut().poll_smart_folder(&ctx);
+            harness
+                .state_mut()
+                .finish_page_identity_preparation_for_test();
+            harness.state_mut().poll_sidecar_restore(&ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            harness.state().effective_folder().as_deref(),
+            Some(child.as_path())
+        );
+        assert!(!harness.state().items_are_smart_folder_view);
+        assert!(
+            !harness
+                .state()
+                .resident_smart_root_restore_is_exact(&definition)
+        );
+        let synthetic = smart_folder_synthetic_path(id);
+        assert!(
+            harness
+                .state_mut()
+                .restore_smart_folder_for_synthetic_path(&synthetic)
+        );
+        assert!(
+            harness.state().smart_folder_transition.is_some(),
+            "changed root must use staged reprepare"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !harness.state().items_are_smart_folder_view || harness.state().smart_folder_busy() {
+            assert!(
+                Instant::now() < deadline,
+                "changed thumbnail root did not adopt"
+            );
+            harness.state_mut().poll_smart_folder(&ctx);
+            harness.state_mut().poll_sidecar_restore(&ctx);
+            std::thread::yield_now();
+        }
+        harness
+            .state_mut()
+            .finish_page_identity_preparation_for_test();
+        let app = harness.state();
+        assert_eq!(app.effective_folder(), Some(synthetic));
+        let index = app
+            .items
+            .iter()
+            .position(|item| item.container_path() == Some(child.as_path()))
+            .unwrap();
+        assert!(
+            !matches!(&app.thumbnails[index], ThumbnailState::Loaded { tex, .. } if tex.id() == texture_id)
+        );
+        let current = SmartFolderPresentation::current(app, definition.grouping);
+        assert_eq!(
+            app.top_level_grid_view
+                .smart_folder_session()
+                .unwrap()
+                .presentation,
+            current
+        );
+        let request = app.folder_grid_request_for_test(index).unwrap();
+        assert_ne!(
+            request.cache_key_override.as_deref(),
+            Some(old_key.as_str())
+        );
+        assert_eq!(
+            request.folder_grid,
+            app.settings.folder_thumb_layout == crate::settings::FolderThumbLayout::Grid4
+        );
+    }
+
+    #[test]
+    fn folder_grid_smart_root_child_preferences_ok_reprepares_both_layout_directions() {
+        use crate::settings::FolderThumbLayout::{Grid4, Single};
+        for (before, after) in [(Single, Grid4), (Grid4, Single)] {
+            smart_thumbnail_preferences_child_roundtrip(
+                |settings| settings.folder_thumb_layout = before,
+                |_| {},
+                Some(after),
+            );
+        }
+    }
+
+    #[test]
+    fn folder_grid_smart_root_child_preferences_ok_reprepares_cover_crop_both_directions() {
+        for enabled in [false, true] {
+            smart_thumbnail_preferences_child_roundtrip(
+                |settings| {
+                    settings.thumb_cover_auto_crop = enabled;
+                    settings.thumb_cover_auto_crop_folders = true;
+                },
+                |settings| settings.thumb_cover_auto_crop = !enabled,
+                None,
+            );
+        }
+    }
+
+    #[test]
+    fn folder_grid_smart_presentation_tracks_all_cover_crop_scope_inputs() {
+        use crate::settings::{FavoriteCoverAutoCropPreference, FavoriteEntry, ReadingDirection};
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.thumb_cover_auto_crop = true;
+        let grouping = crate::settings::SubfolderExpansionOrder::default();
+        let root = smart_folder_synthetic_path(uuid::Uuid::new_v4());
+        let before = SmartFolderPresentation::current(&app, grouping);
+        for settings in [
+            {
+                let mut s = (*app.settings).clone();
+                s.thumb_cover_auto_crop = false;
+                s
+            },
+            {
+                let mut s = (*app.settings).clone();
+                s.thumb_cover_auto_crop_folders = !s.thumb_cover_auto_crop_folders;
+                s
+            },
+            {
+                let mut s = (*app.settings).clone();
+                s.thumb_cover_auto_crop_binding = ReadingDirection::Ltr;
+                s
+            },
+            {
+                let mut s = (*app.settings).clone();
+                let mut favorite =
+                    FavoriteEntry::new("crop off".into(), app.tmp.path().join("books"));
+                favorite.cover_auto_crop = FavoriteCoverAutoCropPreference::Off;
+                s.favorites.push(favorite);
+                s
+            },
+        ] {
+            *app.settings = settings;
+            assert_ne!(before, SmartFolderPresentation::current(&app, grouping));
+            assert_ne!(
+                before,
+                SmartFolderPresentation::for_location(&app, &root, grouping)
+            );
+        }
+    }
+
     #[test]
     fn smart_root_presentation_preview_matches_favorite_transition_boundaries() {
         use crate::settings::{FavoriteEntry, FavoriteViewState, SortOrder};
@@ -13570,9 +13943,8 @@ mod tests {
     ) -> SmartFolderScanResult {
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        scan_smart_folder(definition, options, &cancel, &io_sem, &activity_gate, &tx).unwrap()
+        scan_smart_folder(definition, options, &cancel, &io_sem, &tx).unwrap()
     }
 
     #[test]
@@ -13784,17 +14156,10 @@ mod tests {
         ));
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         let names: HashSet<_> = result
             .snapshot
             .entries
@@ -14230,17 +14595,10 @@ mod tests {
         ));
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         let names: HashSet<_> = result
             .snapshot
             .entries
@@ -14277,17 +14635,10 @@ mod tests {
         ];
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         assert_eq!(result.snapshot.diag.source_failures, 1);
         assert_eq!(result.snapshot.diag.source_failure_details.len(), 1);
         assert!(
@@ -14320,17 +14671,10 @@ mod tests {
         ];
         let cancel = AtomicBool::new(false);
         let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
-        let activity_gate = crate::activity_gate::ActivityGate::new(0);
         let (tx, _rx) = mpsc::channel();
-        let result = scan_smart_folder(
-            definition,
-            unfiltered_scan_options(),
-            &cancel,
-            &io_sem,
-            &activity_gate,
-            &tx,
-        )
-        .unwrap();
+        let result =
+            scan_smart_folder(definition, unfiltered_scan_options(), &cancel, &io_sem, &tx)
+                .unwrap();
         let image = result
             .snapshot
             .entries

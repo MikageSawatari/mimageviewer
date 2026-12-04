@@ -12,7 +12,7 @@
 //! 2. 子: data_dir::init → ORT を TRT pack で初期化 → ハンドシェイク待機
 //! 3. ループ:
 //!    - stdin から WorkerCmd を読む
-//!    - LoadModel: AiRuntime::load_model でセッション作成 (engine cache HIT で速い)
+//!    - LoadModel: AiRuntime::acquire_model でセッション作成 (engine cache HIT で速い)
 //!    - Infer: shm から入力読み、推論、shm に結果書き、Resp 返す (Step 2)
 //!    - Shutdown: ループ抜け
 //! 4. AiRuntime drop → ORT セッション破棄 → exit 0
@@ -121,6 +121,7 @@ pub fn run_infer_worker() -> ! {
 
         match cmd {
             WorkerCmd::LoadModel {
+                upscale_resident_limit,
                 kind,
                 onnx_path,
                 engine_dir,
@@ -132,6 +133,7 @@ pub fn run_infer_worker() -> ! {
                     &kind,
                     onnx_path,
                     engine_dir,
+                    upscale_resident_limit,
                 );
                 emit_resp(&resp);
             }
@@ -147,6 +149,7 @@ pub fn run_infer_worker() -> ! {
             } => {
                 // The parent cache only avoids redundant LoadModel IPC. The worker
                 // owns live sessions and rechecks this identity after every eviction.
+                // Both ordinary upscale (3) and MangaJaNai (2) use this path.
                 let _model_lease = match prepare_worker_model(
                     &runtime,
                     &mm,
@@ -446,7 +449,9 @@ fn handle_load_model(
     kind_str: &str,
     onnx_path: Option<PathBuf>,
     engine_dir: Option<PathBuf>,
+    upscale_resident_limit: u32,
 ) -> WorkerResp {
+    runtime.set_upscale_resident_limit(upscale_resident_limit);
     match prepare_worker_model(runtime, mm, loaded_sources, kind_str, onnx_path, engine_dir) {
         Ok((_lease, elapsed_ms)) => WorkerResp::ok_simple(elapsed_ms),
         Err(error) => WorkerResp::err(error),
@@ -531,6 +536,48 @@ pub fn is_worker_invocation() -> bool {
 #[cfg(test)]
 mod mangajanai_tests {
     use super::*;
+
+    #[test]
+    fn load_model_command_applies_resident_limit_before_loading() {
+        let runtime = super::super::runtime::AiRuntime::empty_for_test();
+        let directory = tempfile::tempdir().unwrap();
+        let manager =
+            super::super::model_manager::ModelManager::at_for_test(directory.path().into());
+        let mut loaded = LoadedTrtSources::default();
+        for (value, expected) in [(1, 1), (5, 5), (0, 1), (6, 5)] {
+            let command = WorkerCmd::LoadModel {
+                kind: ModelKind::UpscaleRealEsrganX4Plus.as_str().into(),
+                onnx_path: None,
+                engine_dir: None,
+                upscale_resident_limit: value,
+            };
+            let wire = serde_json::to_string(&command).unwrap();
+            let WorkerCmd::LoadModel {
+                kind,
+                onnx_path,
+                engine_dir,
+                upscale_resident_limit,
+            } = serde_json::from_str(&wire).unwrap()
+            else {
+                panic!("LoadModel");
+            };
+            let response = handle_load_model(
+                &runtime,
+                &manager,
+                &mut loaded,
+                &kind,
+                onnx_path,
+                engine_dir,
+                upscale_resident_limit,
+            );
+            assert!(!response.ok, "the disposable directory has no real models");
+            assert_eq!(
+                runtime.upscale_resident_limit(),
+                expected,
+                "apply policy before even a failed load"
+            );
+        }
+    }
 
     #[test]
     fn worker_948_worker_source_cache_requires_full_identity_and_a_live_session() {

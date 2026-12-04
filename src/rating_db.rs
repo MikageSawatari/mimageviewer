@@ -355,6 +355,21 @@ impl RatingDb {
         .unwrap_or(0)
     }
 
+    /// 未登録と DB エラーを区別する、読み取り worker 用の1件取得。
+    pub(crate) fn get_result(&self, key: &str) -> Result<u8, rusqlite::Error> {
+        #[cfg(test)]
+        count_reads_for_test(1);
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT stars FROM ratings WHERE path = ?1")?;
+        stmt.query_row([key], |row| {
+            let stars: i32 = row.get(0)?;
+            Ok(stars.clamp(0, 5) as u8)
+        })
+        .optional()
+        .map(|stars| stars.unwrap_or(0))
+    }
+
     /// 複数キーをまとめて取得する。フォルダ読み込み直後のキャッシュプリウォーム用。
     /// 結果に含まれないキーは未登録 (=0) を意味する。
     pub fn get_many(&self, keys: &[String]) -> std::collections::HashMap<String, u8> {

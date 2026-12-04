@@ -62,6 +62,7 @@ impl SearchMetadataResources {
                     catalog_work: crate::catalog::CatalogWork::default(),
                     sort: app.settings.folder_thumb_sort,
                     depth: app.settings.folder_thumb_depth,
+                    layout: app.settings.folder_thumb_layout,
                 },
             }
         } else {
@@ -70,6 +71,7 @@ impl SearchMetadataResources {
                     catalog_work: crate::catalog::CatalogWork::default(),
                     sort: app.settings.folder_thumb_sort,
                     depth: app.settings.folder_thumb_depth,
+                    layout: app.settings.folder_thumb_layout,
                 },
                 replaced: identity,
             }
@@ -105,6 +107,7 @@ impl Default for SearchThumbnailOwner {
                 catalog_work: crate::catalog::CatalogWork::default(),
                 sort: Default::default(),
                 depth: 0,
+                layout: Default::default(),
             },
             replaced: None,
         }
@@ -143,6 +146,7 @@ impl SearchThumbnailOwner {
                 same_owner
                     && request.sort == now_request.sort
                     && request.depth == now_request.depth
+                    && request.layout == now_request.layout
                     && request.catalog_work.identity() == now_request.catalog_work.identity()
             }
             _ => false,
@@ -172,6 +176,7 @@ impl SearchThumbnailOwner {
             Self::Prepare { request, .. } => Some(prepared?.folder_resources(
                 request.sort,
                 request.depth,
+                request.layout,
                 request.catalog_work.clone(),
             )),
         }
@@ -183,6 +188,7 @@ pub(crate) struct SearchThumbnailInitRequest {
     catalog_work: crate::catalog::CatalogWork,
     sort: crate::settings::SortOrder,
     depth: u32,
+    layout: crate::settings::FolderThumbLayout,
 }
 
 struct PreparedSearchThumbnails {
@@ -235,6 +241,7 @@ impl PreparedSearchThumbnails {
         &self,
         sort: crate::settings::SortOrder,
         depth: u32,
+        layout: crate::settings::FolderThumbLayout,
         catalog_work: crate::catalog::CatalogWork,
     ) -> everything::metadata::FolderThumbnailResources {
         everything::metadata::FolderThumbnailResources {
@@ -243,6 +250,7 @@ impl PreparedSearchThumbnails {
             catalog_work,
             sort,
             depth,
+            layout,
         }
     }
 }
@@ -3050,7 +3058,7 @@ impl App {
         }
         // Ctrl+G 中は current_folder_rating() が 0 を返す規約なので、
         // 旧フォルダの★が残っているとアドレスバーにちらつく。
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // 防御的: 前回 Ctrl+G セッションの cancel が残っていれば落とす
         // (close_global_search で必ずクリアされる想定だが念のため)。
         if let Some(old) = self.search_video_thread_cancel.take() {
@@ -3122,7 +3130,7 @@ impl App {
         self.global_search.last_change_at = None;
         self.global_search.has_focus = false;
         // Ctrl+G 中に 0 で埋めたキャッシュを破棄して、復帰先フォルダの実値を再計算させる。
-        self.current_folder_rating_cache = None;
+        self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // Codex round-9 Should-fix #2: drill state / all_hits / done フラグも明示クリア。
         // 旧実装は containers だけクリアしていたため、DrilledInto のまま閉じて再度 Ctrl+G を
         // 開くと、検索前なのに戻るボタンや古い drill-down UI が残る可能性があった。

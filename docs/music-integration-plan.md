@@ -1480,7 +1480,7 @@ placement に作り直す経路。headless→native の「presenter 無し→有
   - ✅ `draw_fs_music_view`: 中央領域の下端に spectrum 帯（180px）を確保、`update` + `draw` を配線。
   - ✅ ビルド緑 + bin test 3122 緑（spectrum 単体 7 本）+ fmt clean + clippy 新規警告なし。
   - **⚠️ 実機未検証**: 実際に音が鳴る中でのスペクトラム挙動 / 鍵盤ハイライト / ホバーはユーザー GUI 目視待ち
-    （FFmpeg DLL + 実ファイルが要る）。テスト音源 = `c:\home\youtube\movie\youtube\audio\`（115 ファイル）。
+    （FFmpeg DLL + 実ファイルが要る）。テスト音源 = `<音声のフォルダ>\`（115 ファイル）。
   - 受け入れ: 下段アナライザがラボと同じ挙動。長尺ロード中でも（PCM デコード完了後は）全尺 timeline 解析を待たない。
 
 - **Inc 5: 右パネル（タグ+設定+音楽情報）+ 左パネル（ブックマーク）**

@@ -1469,6 +1469,46 @@ F12 からの「付箋にする」は既存の入力受付位置で mount 済み
 管理画面の一覧は service snapshot のみを読み、App に一覧の写しを追加しない。
 共通 modal の登録を検査する headless テストを追加したが、今回のビルド・テストと独立レビューは未実施。
 
+### 2026-12-04: 合成フォルダサムネイルの回転失効を非マウント owner にも適用（§1.873 P2-1）
+
+- `app/cover_rotation.rs` のマウント中の保持素材の照合と、
+  `app/viewer_context_registry.rs::evict_legacy_cover_thumbnails` の既存の AtRest / Retiring 巡回で、
+  同じ `cover_thumbnail_needs_rotation_reload` を使う。合成の snapshot は共通の純粋関数
+  `catalog::composite_rotations_current` へ本棚の設定値とメモリ上の回転値を渡して照合する。
+- 古い合成だけを、その owner の既存の queue 除去・要求／CPU 画素／texture の退去へ戻す。
+  context の世代・cancel token・mount / swap・detached 述語・viewport の寿命は変更しない。
+  I/O、時間窓、retry、追加の待機やフラグは足さない。
+- 設計担当から提示された「既存の context 別の無効化ループに同じ照合を足す構造的修正」
+  という方針に、§2 と所有境界を確認した実装担当も同意する。非マウント側だけが素材の
+  有効性の照合から漏れていた所有境界を揃える変更であり、症状パッチではない。
+- 別 context で回転し、AtRest の main と Retiring の該当タイルだけが退去する回帰を追加。
+  同じ owner の無関係なタイル、sibling と回転元の要求・queue・世代・cancel token は維持する。
+  テスト名は `folder_grid_rotation_in_another_context_evicts_only_stale_at_rest_and_retiring_tiles`。
+  実装担当は依頼に従い Rust のビルド・テスト・監査コマンドを実行せず、共有 runner へ引き継ぐ。
+
+### 2026-12-03: 入れ物の評価をキー付きの context 所有状態へ移す (§1.945 第2段、検証待ち)
+
+独立レビューの P2 (キーなしキャッシュの取り違え・通常閲覧で未取得が続く) を統括が確認し、
+統括 (ClaudeCode) から、実装前に独立レビュー担当が確認した確定設計として受領した。表示先の判定へ条件を足す症状パッチではなく、評価の値と受信口の所有境界を置き換える。
+`ContainerRatingState` を bundle と交換し、park・resume・promote は保持、fork は Ready のみ複製、stop・retire・drop は receiver を破棄する。
+前面の独立 viewer の metadata 回収の隣でだけ poll を追加し、連動 F12 はメイン側の poll で取得する。
+viewport の生成・placement・linked 判定・入力資格・一時 mount の動作は変更しない。cache worker として resource 監査へ明示的に加える。
+実装・未確認のテストは [操作スクリプト計画 §20](operation-script-plan.md#20-入れ物全体の評価を読む-19452026-12-03) を参照。
+
+### 2026-12-03: 起動時のアイコン色と窓のピン留め情報 (§1.970)
+
+対象は `vendor/eframe/src/native_window_input.rs` 冒頭の契約文、`src/lib.rs` の listener 登録と
+新規 `src/app_icon.rs` の install/retire。契約文を native allocation に結び付く入力・シェルの property に広げ、
+backend の実装は変更しない。起動時に固定した情報を全 viewport の native allocation と同じ寿命で持たせる。
+install は key_input→app_icon、retire は逆順。key_input の失敗時も app_icon の lease をその場で retire し、
+入力の Err と既存の報告経路は維持する。property の部分的な設定失敗でも retire は全4項目を外す。
+
+症状パッチではなく、既存の窓の割り当ての所有境界へ資源を追加する構造的変更である。
+detached 専用の状態、探索、待機、再試行、追加 repaint は増やさない。窓の位置・表示・作り直しの契機は変えない。
+設計段階の双方の合意と理由は [設計 §6](app-icon-color-970-plan.md#6-detached-viewer-リワークとの関係) を参照。
+2026-12-04: 実装の独立レビュー I1 (GPT-6.1 Sol / xhigh、実装者とは別のセッション) も「症状パッチではなく構造的な変更」に同意した (property の寿命を既存の native allocation の lease に結び付け、作り直し・閉じる・終了で共通の retire を使う。detached 専用の状態・HWND の探索・待機・再試行・追加 repaint は増えていない)。関連の自動テストは通過、本体 lib 全件の失敗 3 件は無関係の既知 1 件とテストの画面外 2 件 (テストを直して再実行で通過) (記録は設計 §12)。実機確認は未実施で、子の窓の表示後に property が付く期間の採用条件 (同設計 §4.5) はサブ PC の依頼 B で確かめる。
+2026-12-04 (続き): サブ PC2 の依頼 B (観測者 = サブ PC2 の Claude と利用者) で同設計 §4.5 の採用条件 (1)〜(3) を満たしたので、子の窓を表示しない状態で作る構造への切り替えはしない。同日、利用者の決定で AppUserModelID を色ごとに分けた (property に入れる ID の値が起動時の色で変わるだけ)。実装の独立レビュー I2 (GPT-6.1 Sol / xhigh、新しいセッション) は、listener・lease・retire と窓の作成・表示・作り直しの経路が変わらず、I1 の合意の範囲に収まることに同意した (設計 §12)。
+
 ### 2026-12-02: viewer context の大きな Option 状態を Box に移す（§1.967 U4）
 
 対象は `folder_pane_open_pending`、`global_search_subfolder_restore`、`external_rescan_pending`、
@@ -4940,6 +4980,9 @@ player と既存 native canvas / shader owner へ同じ設定 snapshot を届け
 §2 が禁じる症状パッチではないと実装前に合意した。native seek strip 両表示の固定暗色復旧と range 文字の
 色適用修正も predicate / viewport / runtime / host / placement / focus / lifecycle を変えない共通 paint policy として、
 親 Codex と独立 reviewer が構造的に合意した。
+
+2026-12-03 §1.985 / §1.986: 動画の余白は別設定 `fullscreen_video_margin_color` へ分離し、旧色を引き継ぐ。画像は旧キーを保ち、ページ数の左右は共通 painter の設定で選ぶ。
+この変更は設定値の読み先と共通描画だけで、detached の述語・viewport 経路・ライフサイクルは変更しない。
 
 **2026-09-09 §4.2: 標準 raw XButton の context-owned seek hold:**
 
@@ -8671,3 +8714,82 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
     構造的修正です。detached の述語や viewport 経路への症状依存の分岐追加ではなく、既存 teardown を利用する方針も維持されています。」
   - 実装レビュー (実装者とは別の会話、`e2187fd22`、ACCEPT):「Detached claim: AGREE — 戻り先の生成境界で受付との不整合を解消する
     構造的修正です。新しい App フラグや症状回避 guard を追加せず、既存の context 所有・viewport 退役経路を使っています。」
+
+### §1.969: AI 処理サイズ上限の変更を非投影 context にも適用する
+
+- 設計担当の今回の実装指示に基づく構造的な修正。`a6c32d33e` の採用規則は維持し、設定変更を所有する境界から、
+  それぞれの context が所有する final 資源へ同じ失効を適用する。実装担当も §2 と所有経路を読んだうえで、症状パッチではないと判断した。
+- 触れた範囲は `src/app.rs::apply_ai_size_limit_change` と
+  `src/app/viewer_context_registry.rs::invalidate_ai_size_limit_in_parked_contexts`。
+  通常・ノイズ除去・白黒漫画のどの上限でも、`other_ids()` で投影以外を列挙し、`at_rest_mut`／`retiring_slot_mut` で所有 bundle を処理する。
+  final AI の結果・失敗・未完了、最終合成、最終効果の未完了、注釈合成・注釈ベイクの未完了だけを捨てる。
+  未完了は取り消しの印を立て、最終効果の取消理由も既存の記録関数で残す。共有の保持 AI は既存経路で全体1回だけ破棄する。
+- 表示中の別窓も、描画時に App へ投影されていなければ window binding を保持する `Slot::AtRest` が資源を所有する。
+  終了中の `Slot::Retiring` も同じ資源を破棄する。viewport の生成・退役、HWND、context の mount／swap、表示の採用規則は変更しない。
+  全体 teardown や worker の再作成は使わず、原本・編集の処理、位置・回転・パン・ズーム、連結読みの橋渡しを保持する。
+  App のフィールド、時間窓、retry、症状別の分岐は追加しない。
+- 回帰3件は `test(ai_size_limit_context_tests)`（Windows）。3上限の別窓の再合成、変更なしの再利用、
+  AtRest／Retiring の取消と無関係な原本 worker・表示状態の維持を検査する。
+  今回の cargo のビルド・テスト・check は指示により未実行。実装担当の作業の中の確認として記録し、独立レビューの判定は記載しない。
+
+### §1.982: 補正パネルの選択をページの鍵で覚える
+
+- 案 B (利用者決定 2026-12-03)。不変条件は「同じページの選択は一覧番号の変化で失わず、別のページへは引き継がない」。
+  フォルダ移動・コレクション・スマートフォルダの一覧差し替え、`remove_items_batch` による番号のずれをコードで確認した。
+  原因は `draw_adjustment_panel` が記憶した一覧番号だけを対象判定に使うことで、一覧差し替えの入口ごとに reset を増やす案は採らない。
+  保存と同じページ鍵で同一性を決めれば、入口や非同期の組合せごとの対応が不要になる。モーダル化・パネルの開き直しも不要。
+- 触れた範囲:
+  - `src/app.rs`: `App::adjust_scope_selection_idx: Option<usize>` を `adjust_scope_selection_page: Option<String>` に置換し、
+    `new_from_settings_with_load_meta_book_query_repaint_and_similar_capability` の初期値は `None` を維持。
+  - `src/ui_adjustment_panel.rs`: `draw_adjustment_panel` の既存の初期化 1 か所で、L/R 解決後の対象の
+    `page_path_key(fs_idx)` を比較する。同 helper は `edit_source::page_key_for_grid_item` へ委譲する補正保存と同じ経路で、
+    I/O・DB 読み取りを追加しない。同じページなら記憶した選択を保ち、違うページまたは鍵が `None` なら
+    `initial_adjust_scope_selection` で個別設定の有無から導出する。`apply_current_params_to_standard` も同じ鍵を記憶する。
+  - `src/app/viewer_context_registry.rs`: `ViewerContextBundle` の private フィールド、`empty`、
+    `swap_viewer_context_bundle` の分解と `swap_field!` の名前・型だけを揃える。選択と記憶を同じ context の束で所有し続ける。
+  - `src/app/snapshot_ops.rs::clear_viewer_index_space_derived_state`: 記憶の消去を新フィールドでも残す。
+    ★固定や membership の一覧載せ替え時の従来の初期化を維持するため。同一ページでもこの明示消去を通れば初期値へ戻る。
+  - `src/app/tests.rs`・`src/ui_adjustment_panel/adjust_records_953_tests.rs`: fixture と assertion をページ鍵へ移す。
+    snapshot のテストは動画の番号の代わりに、実在する一覧内画像の鍵を記憶して消去を検査する (記憶が非空の確認も追加)。
+  - `src/ui_adjustment_panel/adjust_scope_982_tests.rs`: 実パネル描画を通る headless 回帰 7 件を追加し、
+    `ui_adjustment_panel.rs` に既存と同じ `#[cfg(test)]` / `#[path]` の mod 宣言を追加。
+    別フォルダ同番号・削除前の同一ページ・削除後の別ページ・個別設定・見開き左右・Windows の context 往復・ZIP/PDF の同番号別ページを検査する。
+  - `docs/preset-and-adjustment.md` の選択の仕様、`docs/next-release-backlog.md` §1.982 の状態・実装内容を更新。
+- 鍵が `None` の項目の調査: `page_key_for_grid_item` が鍵を返すのは Image / ZipImage / PdfPage。
+  通常のグリッドの開く入口 `execute_grid_open_selected_with_flow` はコンテナを一覧への移動へ分岐し、静止画のページ・動画・音声だけを
+  fullscreen の直接対象にする。fullscreen の `build_nav_indices` と見開きの `is_spread_pairable_item` もコンテナを対象にしない。
+  パネルの製品コードからの呼び出しは `ui_fullscreen.rs` の 1 か所で、`fullscreen_adjustment_panel_draw_reachable` の
+  `!is_video` と `!fs_music_view_active(fs_idx)` により動画・音声 (動画の音声モードを含む) は到達しない。
+  よって鍵のない項目が、通常の操作で意味のある「このページ」の補正対象にはならない。`None` は記憶せず毎回導出し、番号の代替は作らない。
+- A4: `tools/viewer_context_audit/src/lib.rs::extract_public_api_fingerprints` は構造体の private フィールドを除外する。
+  今回の registry 差分はそのフィールドと初期値・swap 内の識別子だけで、公開 API の署名は変わらない。許可リストの fingerprint 更新は不要。
+- 実装担当は §2 と所有経路を読んだうえで、症状パッチではなく構造的修正と判断した。
+  誤った同一性 (一覧番号) を記憶の所有境界で正しい同一性 (保存と同じページ鍵) に置き換えるため。
+  detached の述語、viewport の生成・退役、context の mount / swap の動きは変えない。
+  bool / Option のフラグ・時間窓・retry・guard の追加もない (既存 Option の型置換のみ)。独立レビューの判定は未記載。
+- 検証の引き継ぎ: この PC では依頼に従いビルド・テスト・check・nextest・viewer_context_audit は実行しない。
+  設計担当が共有 runner で実行する。追加回帰の nextest filter は `test(adjust_scope_982)`。
+  既存の更新したテストも含める場合は
+  `test(adjust_scope_982) | test(adjust_records953_) | test(apply_current_params_to_standard_) | test(snapshot_swap_releases_folder_navigation_remaps_anchors_and_clears_derived_targets)`。
+- 検証 (2026-12-03、設計担当が共有 runner で実行): 上の filter に `test(/viewer_context_registry::/) | test(/ui_adjustment_panel::/)` を加えた 323 件が成功。
+  `cargo test --locked -p viewer_context_audit` と `cargo run --locked -p viewer_context_audit` も成功 (A4 の許可リストの変更なし)。
+  初回は context 往復のテストが egui の旧 API (`Context::run`) を呼んでいてコンパイルできず、設計担当が `run_ui` に直した (テストのみ)。
+- 合意: 実装担当 (GPT-6.1 Sol / high) と設計担当 ClaudeCode、独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話) の三者が、
+  症状パッチではなく構造的な修正であることに合意した。実装レビュー (`843b2ec83`、ACCEPT) の言葉:
+  「Detached claim: AGREE — registry 差分は private フィールドの型・名前と既存初期化・分解・swap の対応置換だけです。
+  mount／swap・viewport／detached述語を変えず、誤ったページ同一性を所有境界で直す構造的修正です。」
+
+### 2026-12-04: 見開きを魚眼・傾けで扱う (§1.944)
+
+- 変更: 見開き (と白紙の相方を添えた単ページ) を魚眼・板の傾けで描く。設計の正本は `docs/spread-plane-view-944-plan.md`。
+  既存の所有者の内側だけを拡張した: `FsExclusiveView::PlaneView` の表示単位の identity (`PlaneUnitIdentity::{Single, Spread}`)、
+  `PlaneColorPhase` が持つ素材 (`PlaneMaterials::{Single, Spread}`、左右別の写しと組の bind group を snapshot が所有)、
+  `fullscreen_page_layout` の記録 (`PlaneCoverRecord::{Single, Spread}`)。表示単位は、描画と同じ「許可の投影を通した後の構成」から
+  副作用なしで解決する (`current_permitted_paged_composition`)。
+- detached の述語、viewport の生成・退役、入力の配送、終了の経路、context の mount / swap、viewer context の退避項目は変えない。
+  App に新しい bool / Option は足さない。`FsExclusiveView::PlaneView` の payload は App の大きさの上限のため Box にした (Depth と同じ形。
+  inactive の context を膨らませず、移譲・drop の経路は同じ)。
+- 合意: 実装担当 (GPT-6.1 Sol / high)、設計担当 ClaudeCode、独立実装レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話
+  `01a23cfe-ffd0-73f2-82e1-91f7b6f7eddd`) が、症状パッチではなく構造的な追加であることに合意した。設計段階の R1〜R5 でも同じ判断。
+  IR1 の言葉: 「既存の `FsExclusiveView`・`PlaneColorPhase`・`fullscreen_page_layout` 内の拡張であり、述語・viewport・入力配送・終了経路を
+  変更していません。Box化もinactive contextを膨らませず、既存の移譲・drop経路を維持しています。」 IR2 (ACCEPT WITH NITS) で同意を維持。

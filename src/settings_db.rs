@@ -58,6 +58,7 @@ const REMOTE_LISTING_SETTINGS_SQL: &str = r#"SELECT key, value FROM settings_kv 
     'same_name_folder_book', 'skip_zip_if_folder_exists', 'skip_archive_if_zip_exists', 'skip_epub_if_pdf_exists',
     'skip_image_if_video_exists', 'video_thumb_use_sidecar_image', 'audio_thumbnail_indicator',
     'skip_duplicate_images', 'image_ext_priority', 'book_root',
+    'folder_thumb_sort', 'folder_thumb_depth', 'folder_thumb_layout',
     'auto_fullscreen_zip_pdf', 'auto_fullscreen_image_folders',
     'detached_viewer_open_images_in_window', 'thumb_aspect', 'thumb_aspect_auto'
 )"#;
@@ -321,6 +322,9 @@ pub(crate) struct RemoteListingSettings {
     skip_duplicate_images: bool,
     image_ext_priority: Vec<String>,
     book_root: Option<PathBuf>,
+    folder_thumb_sort: crate::settings::SortOrder,
+    folder_thumb_depth: u32,
+    folder_thumb_layout: crate::settings::FolderThumbLayout,
     auto_fullscreen_zip_pdf: bool,
     auto_fullscreen_image_folders: bool,
     detached_viewer_open_images_in_window: bool,
@@ -409,6 +413,9 @@ impl RemoteListingSettings {
             skip_duplicate_images: settings.skip_duplicate_images,
             image_ext_priority: settings.image_ext_priority.clone(),
             book_root: settings.book_root.clone(),
+            folder_thumb_sort: settings.folder_thumb_sort,
+            folder_thumb_depth: settings.folder_thumb_depth,
+            folder_thumb_layout: settings.folder_thumb_layout,
             auto_fullscreen_zip_pdf: settings.auto_fullscreen_zip_pdf,
             auto_fullscreen_image_folders: settings.auto_fullscreen_image_folders,
             detached_viewer_open_images_in_window: settings.detached_viewer_open_images_in_window,
@@ -435,6 +442,9 @@ impl RemoteListingSettings {
         settings.skip_duplicate_images = self.skip_duplicate_images;
         settings.image_ext_priority = self.image_ext_priority;
         settings.book_root = self.book_root;
+        settings.folder_thumb_sort = self.folder_thumb_sort;
+        settings.folder_thumb_depth = self.folder_thumb_depth;
+        settings.folder_thumb_layout = self.folder_thumb_layout;
         settings.auto_fullscreen_zip_pdf = self.auto_fullscreen_zip_pdf;
         settings.auto_fullscreen_image_folders = self.auto_fullscreen_image_folders;
         settings.detached_viewer_open_images_in_window = self.detached_viewer_open_images_in_window;
@@ -472,6 +482,7 @@ pub(crate) struct AdjustmentRenderSettings {
     pub(crate) ai_feature_mode: crate::settings::AiFeatureMode,
     pub(crate) ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     pub(crate) ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
+    pub(crate) manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     pub(crate) ai_backend: Option<String>,
     pub(crate) erase_inpaint_mono_tolerance: u8,
     pub(crate) retained_final_ai_cache_max_entries: usize,
@@ -491,6 +502,7 @@ impl AdjustmentRenderSettings {
             ai_feature_mode: settings.ai_feature_mode,
             ai_upscale_limit: settings.ai_upscale_limit(),
             ai_denoise_limit: settings.ai_denoise_limit(),
+            manga_upscale_limit: settings.manga_upscale_size_limit,
             ai_backend: settings.ai_backend.clone(),
             erase_inpaint_mono_tolerance: settings.erase_inpaint_mono_tolerance,
             retained_final_ai_cache_max_entries: settings.retained_final_ai_cache_max_entries,
@@ -866,6 +878,11 @@ impl SettingsDb {
                     || None,
                 )?
                 .unwrap_or_else(|| crate::ai::upscale::AiProcessSizeLimit::square(denoise_skip_px)),
+                manga_upscale_limit: read_settings_kv_typed(
+                    &inner.conn,
+                    "manga_upscale_size_limit",
+                    crate::settings::default_manga_upscale_size_limit,
+                )?,
                 ai_backend: read_settings_kv_typed(&inner.conn, "ai_backend", || None)?,
                 erase_inpaint_mono_tolerance: read_settings_kv_typed(
                     &inner.conn,
@@ -1108,6 +1125,7 @@ impl SettingsDb {
                 level: settings.agent_level,
                 thumbnails: settings.agent_show_thumbnails,
                 gps: settings.agent_show_gps,
+                sidecars: settings.agent_show_sidecars,
                 ai_captions: settings.agent_show_ai_captions,
                 auto_tags: settings.agent_show_auto_tags,
                 transcripts: settings.agent_show_transcripts,
@@ -3419,6 +3437,9 @@ fn apply_remote_listing_setting(
         "skip_duplicate_images" => assign!(skip_duplicate_images),
         "image_ext_priority" => assign!(image_ext_priority),
         "book_root" => assign!(book_root),
+        "folder_thumb_sort" => assign!(folder_thumb_sort),
+        "folder_thumb_depth" => assign!(folder_thumb_depth),
+        "folder_thumb_layout" => assign!(folder_thumb_layout),
         "auto_fullscreen_zip_pdf" => assign!(auto_fullscreen_zip_pdf),
         "auto_fullscreen_image_folders" => assign!(auto_fullscreen_image_folders),
         "detached_viewer_open_images_in_window" => {
@@ -3436,6 +3457,7 @@ fn read_agent_permission(conn: &Connection) -> Result<PermissionSnapshot, Settin
         level: read_settings_kv_typed(conn, "agent_level", AgentLevel::default)?,
         thumbnails: read_settings_kv_typed(conn, "agent_show_thumbnails", || false)?,
         gps: read_settings_kv_typed(conn, "agent_show_gps", || false)?,
+        sidecars: read_settings_kv_typed(conn, "agent_show_sidecars", || false)?,
         ai_captions: read_settings_kv_typed(conn, "agent_show_ai_captions", || false)?,
         auto_tags: read_settings_kv_typed(conn, "agent_show_auto_tags", || false)?,
         transcripts: read_settings_kv_typed(conn, "agent_show_transcripts", || false)?,
@@ -4938,6 +4960,7 @@ mod tests {
                 level: AgentLevel::ReadAndOpen,
                 thumbnails: true,
                 gps: true,
+                sidecars: false,
                 ai_captions: true,
                 transcripts: true,
             }
@@ -4978,6 +5001,7 @@ mod tests {
                     level,
                     thumbnails,
                     gps,
+                    sidecars: false,
                     ai_captions,
                     transcripts,
                 }
@@ -5012,6 +5036,74 @@ mod tests {
         assert!(!missing.ai_captions);
         assert!(!missing.transcripts);
         assert!(!db.load_into_settings().unwrap().agent_show_transcripts);
+    }
+
+    #[test]
+    fn agent_sidecar_permission_defaults_off_roundtrips_and_advances_epoch() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!missing.agent_show_sidecars);
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let mut previous = db.load_agent_permission().unwrap();
+        assert!(!previous.0.sidecars);
+        for allowed in [true, false, true] {
+            settings.agent_show_sidecars = allowed;
+            db.save_full(&settings).unwrap();
+            let current = db.load_agent_permission().unwrap();
+            assert_eq!(current.0.sidecars, allowed);
+            assert_ne!(current.1, previous.1);
+            assert_eq!(
+                db.load_into_settings().unwrap().agent_show_sidecars,
+                allowed
+            );
+            db.save_full(&settings).unwrap();
+            assert_eq!(db.load_agent_permission().unwrap(), current);
+            previous = current;
+        }
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
+        assert!(db.load_agent_permission().unwrap().0.sidecars);
+        assert!(db.load_into_settings().unwrap().agent_show_sidecars);
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'agent_show_sidecars'",
+                [],
+            )
+            .unwrap();
+        assert!(!db.load_agent_permission().unwrap().0.sidecars);
+        assert!(!db.load_into_settings().unwrap().agent_show_sidecars);
+    }
+
+    #[test]
+    fn failed_sidecar_permission_commit_preserves_snapshot_and_epoch() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let admitted = db.load_agent_permission().unwrap();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER reject_agent_sidecars BEFORE INSERT ON settings_kv
+             WHEN NEW.key = 'agent_show_sidecars' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+            )
+            .unwrap();
+        settings.agent_show_sidecars = true;
+        assert!(db.save_full(&settings).is_err());
+        assert_eq!(db.load_agent_permission().unwrap(), admitted);
+        assert!(!db.load_into_settings().unwrap().agent_show_sidecars);
     }
 
     #[test]
@@ -7114,6 +7206,9 @@ mod tests {
         live.skip_duplicate_images = false;
         live.image_ext_priority = vec!["avif".to_owned(), "png".to_owned()];
         live.book_root = Some(PathBuf::from(r"D:\Books"));
+        live.folder_thumb_sort = SortOrder::DateDesc;
+        live.folder_thumb_depth = 5;
+        live.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
         live.auto_fullscreen_zip_pdf = true;
         live.auto_fullscreen_image_folders = true;
         live.detached_viewer_open_images_in_window = true;
@@ -7133,6 +7228,51 @@ mod tests {
             RemoteListingSettings::from_settings(&live)
         );
         assert_eq!(startup_snapshot.thumb_quality, 17);
+    }
+
+    #[test]
+    fn folder_grid_remote_listing_settings_tracks_live_generation_conditions() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let startup = Settings::default();
+        let mut live = startup.clone();
+        live.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+        live.folder_thumb_sort = crate::settings::SortOrder::NumericDesc;
+        live.folder_thumb_depth = 5;
+        live.book_root = Some(PathBuf::from("D:/Books"));
+        live.file_type_visibility
+            .excluded_categories
+            .insert(crate::file_type_visibility::FileTypeCategory::Video);
+        db.save_full(&live).unwrap();
+        let mut first = startup.clone();
+        db.load_remote_listing_settings(&startup)
+            .unwrap()
+            .apply_to(&mut first);
+        assert_eq!(
+            RemoteListingSettings::from_settings(&first),
+            RemoteListingSettings::from_settings(&live)
+        );
+
+        live.folder_thumb_layout = crate::settings::FolderThumbLayout::Single;
+        live.folder_thumb_sort = crate::settings::SortOrder::DateDesc;
+        live.folder_thumb_depth = 1;
+        live.book_root = None;
+        live.file_type_visibility = Default::default();
+        db.save_full(&live).unwrap();
+        let mut next = startup.clone();
+        db.load_remote_listing_settings(&startup)
+            .unwrap()
+            .apply_to(&mut next);
+        assert_eq!(
+            RemoteListingSettings::from_settings(&next),
+            RemoteListingSettings::from_settings(&live)
+        );
+        assert_eq!(
+            first.folder_thumb_layout,
+            crate::settings::FolderThumbLayout::Grid4
+        );
+        assert_eq!(first.folder_thumb_depth, 5);
+        assert_ne!(first.book_root, next.book_root);
+        assert_ne!(first.file_type_visibility, next.file_type_visibility);
     }
 
     #[test]
@@ -7563,6 +7703,112 @@ mod tests {
         assert_eq!(
             second.conceal_preset,
             crate::conceal::ConcealPreset::from_settings(&settings)
+        );
+    }
+
+    #[test]
+    fn label_margin_settings_db_roundtrip_and_legacy_color_stays_independent() {
+        use crate::settings::FullscreenSeekPageLabelPosition as Position;
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        settings.fullscreen_image_margin_color = [17, 34, 51];
+        settings.fullscreen_video_margin_color = [90, 80, 70];
+        for &position in Position::all() {
+            settings.fullscreen_seek_page_label_position = position;
+            db.save_full(&settings).unwrap();
+            let loaded = db.load_into_settings().unwrap();
+            assert_eq!(loaded.fullscreen_seek_page_label_position, position);
+            assert_eq!(loaded.fullscreen_image_margin_color, [17, 34, 51]);
+            assert_eq!(loaded.fullscreen_video_margin_color, [90, 80, 70]);
+        }
+        db.inner.lock().unwrap().conn.execute(
+            "DELETE FROM settings_kv WHERE key IN ('fullscreen_video_margin_color', 'fullscreen_seek_page_label_position')",
+            [],
+        ).unwrap();
+        let mut migrated = db.load_into_settings().unwrap();
+        assert_eq!(migrated.fullscreen_video_margin_color, [17, 34, 51]);
+        assert_eq!(
+            migrated.fullscreen_seek_page_label_position,
+            Position::FollowBar
+        );
+        migrated.fullscreen_image_margin_color = [200, 150, 100];
+        db.save_full(&migrated).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.fullscreen_image_margin_color, [200, 150, 100]);
+        assert_eq!(loaded.fullscreen_video_margin_color, [17, 34, 51]);
+
+        // Even a migrated black must be saved explicitly, rather than derived again later.
+        db.inner.lock().unwrap().conn.execute(
+            "DELETE FROM settings_kv WHERE key IN ('fullscreen_image_margin_color', 'fullscreen_video_margin_color')",
+            [],
+        ).unwrap();
+        let missing = db.load_into_settings().unwrap();
+        assert_eq!(missing.fullscreen_image_margin_color, [0; 3]);
+        assert_eq!(missing.fullscreen_video_margin_color, [0; 3]);
+        db.inner.lock().unwrap().conn.execute(
+            "INSERT INTO settings_kv(key, value) VALUES ('fullscreen_image_margin_color', '[0,0,0]')",
+            [],
+        ).unwrap();
+        let mut migrated_black = db.load_into_settings().unwrap();
+        assert_eq!(migrated_black.fullscreen_video_margin_color, [0; 3]);
+        migrated_black.fullscreen_image_margin_color = [255; 3];
+        db.save_full(&migrated_black).unwrap();
+        assert_eq!(
+            db.load_into_settings()
+                .unwrap()
+                .fullscreen_video_margin_color,
+            [0; 3]
+        );
+    }
+
+    #[test]
+    fn manga_size_limit_db_roundtrip_and_missing_key_default() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let default = crate::settings::default_manga_upscale_size_limit();
+        assert_eq!(
+            db.load_adjustment_render_settings()
+                .unwrap()
+                .manga_upscale_limit,
+            default
+        );
+        let mut settings = Settings::default();
+        for &(long_edge_px, short_edge_px) in crate::settings_transfer::stage1::AI_SIZE_OPTIONS {
+            settings.manga_upscale_size_limit = AiProcessSizeLimit {
+                long_edge_px,
+                short_edge_px,
+            };
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().manga_upscale_size_limit,
+                settings.manga_upscale_size_limit
+            );
+            let live = db.load_adjustment_render_settings().unwrap();
+            assert_eq!(live.manga_upscale_limit, settings.manga_upscale_size_limit);
+            assert_eq!(
+                AdjustmentRenderSettings::from_settings(&settings).manga_upscale_limit,
+                live.manga_upscale_limit
+            );
+        }
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'manga_upscale_size_limit'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().manga_upscale_size_limit,
+            default
+        );
+        assert_eq!(
+            db.load_adjustment_render_settings()
+                .unwrap()
+                .manga_upscale_limit,
+            default
         );
     }
 

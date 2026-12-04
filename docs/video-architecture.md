@@ -134,7 +134,7 @@ TS の 33 bit PTS 折り返しは FFmpeg の unwrap 後にこの変換を行う�
 Remote の clockless transcode などの worker は、自分の Input から原点を決める。
 入力の frame PTS・チャプター・音声トラック範囲は FFmpeg 境界でメディア時刻へ変換し、
 seek は FFmpeg へ渡す直前に raw locator へ戻す。duration や時刻差、FFmpeg の索引・
-upscale manifest の source seek PTS など内部の raw locator は補正しない。
+upscale manifest の source PTS (記録用) など内部の raw locator は補正しない。
 `VideoInfo.timeline_origin_secs` は旧続き位置の復元・ログ・診断用で、通常の時刻変換に使わない。
 
 続きから再生の保留値は `VideoPlayer` が `LegacyRaw` / `Media` の型で一度だけ所有し、
@@ -183,8 +183,9 @@ H.264 recovery point / intra refresh、途中の時刻不連続、32秒を超え
 再生・hover・tile・strip の枠・screenshot・Remote の時計なし transcode がこの読み口を使う。
 thumbnail / tile は EOF で decoder を drain し、screenshot は packet/frame の240上限を置かず、
 目標到達・EOF drain・読み取りエラーを区別する。TS/PS の strip 軸は探索点の索引を読まず
-`TimeGrid` にし、索引 warmup も省く。upscale の分割は packet 順と表示順の番号付けの別問題
-(バックログ §1.798) があるため今回変更しない。
+`TimeGrid` にし、索引 warmup も省く。offline upscale はこの読み口を使わない: 2026-12 (§1.984) から
+seek せず、元動画を先頭から 1 つのデコーダで通して復号し、出力だけを約 5 秒ごとのセグメントに分ける
+(設計: [video-upscale-plan-drift-994.md](video-upscale-plan-drift-994.md) §9。§1.798 の番号付けの問題も解消)。
 TS/PS の seek 直後は音声 PES の途中から再同期し、先頭の音声 packet が不完全になることがある。
 Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` を最大3 packet記録して読み進める。
 最初の音声 frame が復号できた時点（採用前のprerollを含む）で許可を閉じ、以降のエラー、
@@ -263,11 +264,13 @@ swap chain を持ち、SAR / orientation を含めて source から表示寸法�
 video visual transform は等倍 + 中央寄せだけになる。通常動画拡大中は `OS に任せる` も標準
 resample を強制し、表示領域全体の surface へ source 部分矩形を resolve する。範囲外は最終 target の
 clear や背面 visual に任せず、Lanczos / nearest / NIS / Anime4K の各 resolve が
-`Settings::fullscreen_image_margin_color` から受け取った不透明 RGB を返す。これは fit 自体が source 外
+`Settings::fullscreen_video_margin_color` から受け取った不透明 RGB を返す。これは fit 自体が source 外
 座標で letterbox を表す場合にも同じ色を保つためで、実動画画素と素材内の黒帯は変更しない。
 共有する静止画 NIS / Anime4K の uniform packer は従来どおり固定の不透明黒を渡す。panorama 投影の
 無効画素も映像内部として黒を維持する。
 
+動画用の余白 RGB は画像用から独立した設定値で、旧画像キーだけの設定は同じ色を引き継ぐ。
+生成時の config と表示中の `poll_video` から main / active detached / ParkedLive へ同じ動画用値を投影する。
 余白 RGB は設定値の sRGB byte code を gamma 変換せず `R / 255, G / 255, B / 255, 1` として扱う。
 `NativeVideoOutputConfig` の生成時 snapshot と独立した coalesced command で render thread へ渡し、
 App は mounted main / active detached / ParkedLive の各 current player を既存 `poll_video` mount 内で
@@ -1334,7 +1337,7 @@ session owner が両 worker を
 
 App は毎 frame、所有権を持つ `NativeOverlaySeekStrip` payload を native presenter へ渡す。
 presenter は worker が作った RGBA だけを texture 化し、presenter thread では波形を再計算しない。
-seek strip 本体は場面サムネイル / 波形の両表示とも video canvas RGB から独立し、全域で従来の暗色下地と
+seek strip 本体は場面サムネイル / 波形の両表示とも `fullscreen_video_margin_color` の video canvas RGB から独立し、全域で従来の暗色下地と
 配色を保つ。場面サムネイルは pending / upload 前 / failed を含む動画範囲内の各セルを暗色 backing と border で
 描き、動画範囲外には偽のセルを置かない。波形用 raster は不透明な黒 / analyzed 暗色 / colored foreground を
 所有する。presenter は毎 frame 波形領域を黒で clear してから opaque texture を白 tint で描き、曲外 shade・境界も
@@ -2595,7 +2598,7 @@ overlay bounds に clamp するため、解像度・DPI・モニター構成が�
   別々の swap chain に分離し、動画レイヤだけを高頻度 present、overlay は必要時のみ
   redraw する構造に変えることで pacing が安定した
 - DComp root 最下層の canvas は native video letterbox の所有者で、生成 / resize / placement recreate に
-  current RGB を使う。live 変更は同色なら no-op、clear と `Present` が成功してから presented color を
+  `Settings::fullscreen_video_margin_color` の current RGB を使う。live 変更は同色なら no-op、clear と `Present` が成功してから presented color を
   更新する。`NativeEguiOverlay` は canvas RGB を複製せず、場面サムネイル / 波形の seek strip は両方とも
   固定暗色のまま保つ。birth / recreate は config の current 値を使う。動画 swap chain 自身の clear は映像面内部の backfill なので
   黒のままにする。pause 中の visible `DisplayResolved` frame は既存の visual-change 再 present を通し、

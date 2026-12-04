@@ -84,10 +84,39 @@ pub fn draw_notification_duration_snapshot_fixture(
     pages::draw_notification_duration_setting(ui, &mut value);
 }
 
+#[doc(hidden)]
+pub fn draw_app_icon_color_settings_snapshot_fixture(
+    ui: &mut egui::Ui,
+    mut selected: crate::settings::AppIconColor,
+    running: crate::settings::AppIconColor,
+) {
+    pages::draw_app_icon_color_setting(ui, &mut selected, running);
+}
+
 pub fn draw_preferences_restore_position_snapshot_fixture(ui: &mut egui::Ui, enabled: bool) {
     let mut settings = Settings::default();
     settings.preferences_restore_position = enabled;
     pages::draw_preferences_restore_position_setting(ui, &mut settings);
+}
+
+#[doc(hidden)]
+pub fn draw_folder_thumb_layout_settings_snapshot_fixture(ui: &mut egui::Ui, grid4: bool) {
+    let mut settings = Settings::default();
+    if grid4 {
+        settings.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+    }
+    // Match the preferences page's reserved scrollbar width and include the
+    // preceding row so snapshots also cover the single shared section heading.
+    ui.spacing_mut().scroll = pref_panel_scroll_style();
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.scope(|ui| pages::draw_folder_thumb_sort_settings(ui, &mut settings));
+            ui.add_space(4.0);
+            ui.scope(|ui| pages::draw_folder_thumb_layout_settings(ui, &mut settings));
+        });
 }
 
 #[doc(hidden)]
@@ -317,6 +346,7 @@ mod immediate_agent_permission_tests {
             app.settings.agent_level = crate::settings::AgentLevel::Organize;
             app.settings.agent_show_thumbnails = true;
             app.settings.agent_show_gps = true;
+            app.settings.agent_show_sidecars = true;
             app.settings.agent_show_ai_captions = true;
             app.settings.agent_show_transcripts = true;
             app.settings.agent_show_current_view = true;
@@ -340,6 +370,7 @@ mod immediate_agent_permission_tests {
                 crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
             assert_eq!(saved.level, crate::settings::AgentLevel::Organize);
             assert!(saved.thumbnails && saved.gps && saved.ai_captions && saved.transcripts);
+            assert!(app.settings.agent_show_sidecars && saved.sidecars);
             assert!(saved.current_view && saved.settings);
         }
     }
@@ -350,6 +381,7 @@ mod immediate_agent_permission_tests {
         app.settings.agent_level = crate::settings::AgentLevel::ReadOnly;
         app.settings.agent_show_current_view = true;
         app.settings.agent_show_auto_tags = true;
+        app.settings.agent_show_sidecars = true;
         app.settings.agent_allow_settings = true;
         assert!(app.settings.save_checked());
         app.open_preferences_page(PreferencesPage::General);
@@ -363,6 +395,7 @@ mod immediate_agent_permission_tests {
         );
         app.settings.agent_show_current_view = false;
         app.settings.agent_show_auto_tags = false;
+        app.settings.agent_show_sidecars = false;
         app.settings.agent_allow_settings = false;
         assert!(app.settings.save_checked());
         app.apply_preferences_dialog(&egui::Context::default());
@@ -370,6 +403,7 @@ mod immediate_agent_permission_tests {
         let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
         assert!(!loaded.agent_show_current_view && !loaded.agent_allow_settings);
         assert!(!app.settings.agent_show_auto_tags && !loaded.agent_show_auto_tags);
+        assert!(!app.settings.agent_show_sidecars && !loaded.agent_show_sidecars);
     }
 }
 
@@ -1493,7 +1527,9 @@ pub(crate) struct PreferencesState {
     pub send_to_action_message: Option<String>,
 
     // ── AI バックエンド ページ用のキャッシュ ────────────────────
-    /// プライマリ GPU のベンダー (NVIDIA でなければ TRT は disabled に)
+    /// 表示取得の起動口。UI テストでは既定で何もせず、偽の起動器だけを注入する。
+    pub gpu_display_starter: fn(&egui::Context),
+    /// 表示 worker が得た従来の primary vendor 判定 (NVIDIA なら TRT を選べる)。
     pub gpu_vendor: Option<crate::gpu_info::GpuVendor>,
     /// TRT lifecycle owner が現在 `Attached` か (Phase 3、ホットリロード)。
     /// `true` ならアップスケール/デノイズはワーカー経由 TRT で動いている。
@@ -1595,6 +1631,17 @@ pub(crate) struct PreferencesState {
     /// One-shot UI command, not worker lifecycle state.
     pub diag_export_submit: bool,
 }
+
+#[cfg(not(test))]
+fn start_ai_gpu_display(ctx: &egui::Context) {
+    crate::ai::runtime::directml::request_adapter_display(ctx);
+    crate::ai::backend_display::request(ctx);
+}
+
+// Rendering preferences in a headless test must never enumerate native GPUs or
+// start the ASR inventory child. Probe tests exercise DisplayProbe with fakes.
+#[cfg(test)]
+fn start_ai_gpu_display(_ctx: &egui::Context) {}
 
 impl PreferencesState {
     fn command_keymap(&mut self) -> Arc<CommandKeymapCache> {
@@ -2054,6 +2101,7 @@ impl PreferencesState {
             favorite_view_state_clear_result: None,
             send_to_status: None,
             send_to_action_message: None,
+            gpu_display_starter: start_ai_gpu_display,
             gpu_vendor: None,
             trt_worker_active: false,
             current_runtime_fallback_reason: None,
@@ -2156,7 +2204,6 @@ impl PreferencesState {
         };
 
         // AI バックエンドページ用の情報を 1 回だけ取得 (環境設定ダイアログを開いた時点)
-        let gpu_vendor = crate::gpu_info::query_primary_gpu_vendor();
         let current_runtime_fallback_reason =
             ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone());
         let trt_worker_active = trt_worker_snapshot.is_attached();
@@ -2201,7 +2248,6 @@ impl PreferencesState {
         self.audio_normalize_entry_count = audio_normalize_entry_count;
         self.book_resume_entry_count = book_resume_entry_count;
         self.reading_history_entry_count = reading_history_entry_count;
-        self.gpu_vendor = gpu_vendor;
         self.trt_worker_active = trt_worker_active;
         self.current_runtime_fallback_reason = current_runtime_fallback_reason;
         self.trt_pack_installed = trt_pack_installed;
@@ -2509,6 +2555,18 @@ fn ui_font_settings_key(settings: &crate::settings::UiFontSettings) -> String {
     serde_json::to_string(settings).unwrap_or_else(|_| format!("{settings:?}"))
 }
 
+/// Any AI size-limit change, including the manga-only limit, takes the existing
+/// broad reset (`apply_ai_size_limit_change`). Displayed composites are adopted by
+/// page identity for interim display, so a key change alone would not rebuild them
+/// (1.969 review). Settings changes are rare; recomputing is the simpler contract.
+fn preferences_ai_size_limits(settings: &Settings) -> [crate::ai::upscale::AiProcessSizeLimit; 3] {
+    [
+        settings.ai_upscale_limit(),
+        settings.ai_denoise_limit(),
+        settings.manga_upscale_size_limit,
+    ]
+}
+
 /// Compare the settings that select a book target, change its editing/reading
 /// policy, or are captured by book_page_source / book_baked_edit_snapshot.
 /// Appearance and unrelated output preferences do not end append Undo.
@@ -2525,6 +2583,7 @@ fn preferences_change_book_append_write_settings(live: &Settings, edited: &Setti
         || live.ai_feature_mode != edited.ai_feature_mode
         || live.ai_upscale_limit() != edited.ai_upscale_limit()
         || live.ai_denoise_limit() != edited.ai_denoise_limit()
+        || live.manga_upscale_size_limit != edited.manga_upscale_size_limit
         || ((live.bake_stage_book.includes_display_adjust()
             || edited.bake_stage_book.includes_display_adjust())
             && live.creative_luts != edited.creative_luts)
@@ -2752,6 +2811,7 @@ pub(crate) fn prepare_preferences_settings_for_commit(
     edited.agent_level = live.agent_level;
     edited.agent_show_thumbnails = live.agent_show_thumbnails;
     edited.agent_show_gps = live.agent_show_gps;
+    edited.agent_show_sidecars = live.agent_show_sidecars;
     edited.agent_show_ai_captions = live.agent_show_ai_captions;
     edited.agent_show_auto_tags = live.agent_show_auto_tags;
     edited.agent_show_transcripts = live.agent_show_transcripts;
@@ -2871,6 +2931,7 @@ impl App {
         // This is the accepted boundary, before executor reconfiguration,
         // reader-policy changes, settings replacement, or index submission.
         let books_root_changed = self.settings.books_root_path() != settings.books_root_path();
+        let old_image_folder_books_enabled = self.settings.auto_fullscreen_image_folders_enabled();
         if books_root_changed && self.book_order_saving() {
             self.show_feedback_warning("本の順序を保存中は本棚フォルダを変更できません".into());
             return;
@@ -2923,6 +2984,8 @@ impl App {
             settings.page_turn_animation_duration_ms,
             settings.page_turn_animation_style,
         );
+        self.ai_runtime_init
+            .set_upscale_resident_limit(settings.ai_upscale_resident_limit);
         *self.settings = settings;
         self.ref_board_service
             .set_notification_duration(self.settings.notification_duration);
@@ -2956,6 +3019,12 @@ impl App {
         if books_root_changed {
             self.book_shelf_root_changed();
             self.sync_shared_favorite_indexers();
+        }
+        if books_root_changed
+            || old_image_folder_books_enabled
+                != self.settings.auto_fullscreen_image_folders_enabled()
+        {
+            self.auto_tag_listing_filter_changed();
         }
     }
 
@@ -3207,6 +3276,8 @@ impl App {
             let old_show_hidden_files = self.settings.show_hidden_files;
             let file_type_visibility_changed =
                 self.settings.file_type_visibility != state.settings.file_type_visibility;
+            let folder_thumb_layout_changed =
+                self.settings.folder_thumb_layout != state.settings.folder_thumb_layout;
 
             let old_susie = (
                 self.settings.susie_enabled,
@@ -3242,10 +3313,7 @@ impl App {
 
             // AI 処理サイズ上限の変更検出 (final AI cache / failed / pending の
             // 無効化トリガに使う)
-            let old_ai_size_limits = (
-                self.settings.ai_upscale_limit(),
-                self.settings.ai_denoise_limit(),
-            );
+            let old_ai_size_limits = preferences_ai_size_limits(&self.settings);
             let old_retained_final_ai_cache_budget = (
                 self.settings.retained_final_ai_cache_max_entries,
                 self.settings.retained_final_ai_cache_max_mib,
@@ -3525,10 +3593,7 @@ impl App {
             if old_ai_feature_mode != self.settings.ai_feature_mode {
                 self.apply_ai_feature_mode_change();
             }
-            let new_ai_size_limits = (
-                self.settings.ai_upscale_limit(),
-                self.settings.ai_denoise_limit(),
-            );
+            let new_ai_size_limits = preferences_ai_size_limits(&self.settings);
             if old_ai_size_limits != new_ai_size_limits {
                 self.apply_ai_size_limit_change();
             }
@@ -3561,7 +3626,10 @@ impl App {
             let rating_sort_position_changed = old_rating_sort_unrated_position
                 != self.settings.rating_sort_unrated_position
                 && self.settings.sort_order.is_rating();
-            if file_type_visibility_changed || cover_auto_crop_changed {
+            if file_type_visibility_changed
+                || cover_auto_crop_changed
+                || folder_thumb_layout_changed
+            {
                 self.apply_file_type_visibility_change(ctx);
             } else if duplicate_settings_changed || file_visibility_changed {
                 self.reload_current_folder_preserving_override();
@@ -5646,6 +5714,188 @@ mod tests {
     }
 
     #[test]
+    fn folder_thumb_layout_preferences_edit_cancel_ok_reload_and_request() {
+        use crate::settings::FolderThumbLayout;
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("folder-layout-preferences");
+        std::fs::create_dir_all(folder.join("child")).unwrap();
+        app.load_folder_and_finish_for_test(folder.clone());
+        let idx = app
+            .items
+            .iter()
+            .position(|item| item.name() == "child")
+            .unwrap();
+        let single_key = app
+            .folder_grid_request_for_test(idx)
+            .unwrap()
+            .cache_key_override
+            .unwrap();
+        assert!(single_key.starts_with("folderthumb:auto-v3:"));
+        app.open_preferences_request(PreferencesOpenRequest::anchored(
+            PreferencesPage::Folder,
+            "folder/thumbnail-layout",
+        ));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |ui, app| app.show_preferences_dialog(&ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(3);
+        let original_generation = harness.state().items_generation;
+        for cancel in [true, false] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "表示する枚数")
+                .click();
+            harness.run_steps(2);
+            harness.get_by_label("最大 4 枚").click();
+            harness.run_steps(2);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .folder_thumb_layout,
+                FolderThumbLayout::Grid4
+            );
+            assert_eq!(
+                harness.state().settings.folder_thumb_layout,
+                FolderThumbLayout::Single
+            );
+            harness
+                .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+                .click();
+            harness.run_steps(3);
+            if cancel {
+                harness.get_by_label("破棄して閉じる").click();
+                harness.run_steps(2);
+                assert_eq!(
+                    harness.state().settings.folder_thumb_layout,
+                    FolderThumbLayout::Single
+                );
+                assert_eq!(harness.state().items_generation, original_generation);
+                harness
+                    .state_mut()
+                    .open_preferences_request(PreferencesOpenRequest::anchored(
+                        PreferencesPage::Folder,
+                        "folder/thumbnail-layout",
+                    ));
+                harness.run_steps(3);
+            }
+        }
+        assert!(!harness.state().show_preferences);
+        assert_eq!(
+            harness.state().settings.folder_thumb_layout,
+            FolderThumbLayout::Grid4
+        );
+        assert_eq!(
+            Settings::load().folder_thumb_layout,
+            FolderThumbLayout::Grid4
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ctx = harness.ctx.clone();
+        while harness.state().items_generation == original_generation {
+            harness
+                .state_mut()
+                .poll_current_view_order_refresh_for_test(&ctx);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "layout reload did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(harness.state().items_generation > original_generation);
+        assert_eq!(
+            harness.state().current_folder.as_deref(),
+            Some(folder.as_path())
+        );
+        let idx = harness
+            .state()
+            .items
+            .iter()
+            .position(|item| item.name() == "child")
+            .unwrap();
+        let request = harness.state().folder_grid_request_for_test(idx).unwrap();
+        assert!(
+            request
+                .cache_key_override
+                .as_deref()
+                .unwrap()
+                .starts_with("folderthumb:grid4-v1:")
+        );
+        assert_ne!(
+            request.cache_key_override.as_deref(),
+            Some(single_key.as_str())
+        );
+        assert!(request.auto_cover_crop.is_none());
+    }
+
+    #[test]
+    fn ai_upscale_resident_limit_preferences_edit_cancel_and_ok_update_runtime() {
+        use egui_kittest::kittest::Queryable;
+        let label = "AI の拡大モデルを読み込んだままにする数:";
+        let mut app = crate::app::setup_app_for_test();
+        let runtime = std::sync::Arc::new(crate::ai::runtime::AiRuntime::empty_for_test());
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone());
+        app.open_preferences_page(PreferencesPage::GpuMemory);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |ui, app| app.show_preferences_dialog(&ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("5 (すべて残す)").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .ai_upscale_resident_limit,
+            5
+        );
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 3);
+        assert_eq!(runtime.upscale_resident_limit(), 3);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(2);
+        assert!(harness.state().show_preferences_discard_confirm);
+        harness.state_mut().discard_preferences_dialog();
+        assert_eq!(runtime.upscale_resident_limit(), 3);
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 3);
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::GpuMemory);
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("5 (すべて残す)").click();
+        harness.run_steps(2);
+        // OK must publish without taking the GPU-session mutex.
+        runtime.hold_sessions_for_test(|| {
+            harness.get_by_label("  OK  ").click();
+            harness.run_steps(3);
+        });
+        assert_eq!(harness.state().settings.ai_upscale_resident_limit, 5);
+        assert_eq!(runtime.upscale_resident_limit(), 5);
+        assert!(!harness.state().show_preferences);
+    }
+
+    #[test]
     fn section1445_gpu_partial_text_changes_only_draft_until_ok_and_cancel_discards() {
         use egui_kittest::kittest::Queryable;
         let mut app = crate::app::setup_app_for_test();
@@ -5867,6 +6117,37 @@ mod tests {
                 .settings
                 .file_type_visibility
                 .is_all_visible()
+        );
+    }
+
+    #[test]
+    fn manga_size_limit_preferences_conflicts_with_append_undo_and_takes_broad_invalidation() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+
+        let live = Settings::default();
+        let mut edited = live.clone();
+        edited.manga_upscale_size_limit = AiProcessSizeLimit::square(8192);
+        assert!(preferences_change_book_append_write_settings(
+            &live, &edited
+        ));
+        assert!(preferences_change_book_append_write_settings(
+            &edited, &live
+        ));
+        assert_ne!(
+            preferences_ai_size_limits(&live),
+            preferences_ai_size_limits(&edited)
+        );
+        edited.manga_upscale_size_limit = live.manga_upscale_size_limit;
+        edited.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(4096));
+        assert_ne!(
+            preferences_ai_size_limits(&live),
+            preferences_ai_size_limits(&edited)
+        );
+        edited.ai_upscale_size_limit = live.ai_upscale_size_limit;
+        edited.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(4096));
+        assert_ne!(
+            preferences_ai_size_limits(&live),
+            preferences_ai_size_limits(&edited)
         );
     }
 
@@ -11065,6 +11346,12 @@ mod tests {
                 .state_mut()
                 .open_preferences_page(PreferencesPage::General);
             harness.run();
+            // General settings can extend below the right pane's clip rect.
+            // Scroll before sending the pointer click, including after reopening.
+            harness
+                .get_by_label("環境設定を開き直したときに前回の位置を復元する")
+                .scroll_to_me();
+            harness.run();
             harness
                 .get_by_label("環境設定を開き直したときに前回の位置を復元する")
                 .click();
@@ -11100,6 +11387,10 @@ mod tests {
             harness
                 .state_mut()
                 .open_preferences_page(PreferencesPage::General);
+            harness.run();
+            harness
+                .get_by_label("環境設定を開き直したときに前回の位置を復元する")
+                .scroll_to_me();
             harness.run();
             harness
                 .get_by_label("環境設定を開き直したときに前回の位置を復元する")
@@ -11560,6 +11851,9 @@ mod tests {
             .open_preferences_page(PreferencesPage::General);
         harness.run();
         let label = "環境設定を開き直したときに前回の位置を復元する";
+        // Keep exercising pointer input even when preceding settings grow.
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
         harness.get_by_label(label).click();
         harness.run();
         assert!(
@@ -11578,6 +11872,8 @@ mod tests {
         assert!(harness.state().settings.preferences_restore_position);
         harness.state_mut().show_preferences = true;
         harness.run();
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
         harness.get_by_label(label).click();
         harness.run();
         harness.get_by_label("  OK  ").click();
@@ -11585,6 +11881,8 @@ mod tests {
         assert!(!harness.state().settings.preferences_restore_position);
         assert_eq!(harness.state().preferences_view_position.scroll_y, 0.0);
         harness.state_mut().show_preferences = true;
+        harness.run();
+        harness.get_by_label(label).scroll_to_me();
         harness.run();
         harness.get_by_label(label).click();
         harness.run();

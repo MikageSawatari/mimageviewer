@@ -57,7 +57,7 @@ tantivy = { path = "vendor/tantivy" }
 # 旧バージョンの runtime dir に新しい実行ファイルを上書きしてしまう。susie-worker / vst3-host-tester
 # / png2mag は独立した内部ヘルパーなので workspace inherit せず個別管理。
 [workspace.package]
-version = "5.11.0"
+version = "5.13.0"
 edition = "2024"
 # egui / eframe 0.37 の MSRV。開発 toolchain は 1.100 固定。
 rust-version = "1.95"
@@ -366,6 +366,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_Input_Touch",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
@@ -401,6 +402,7 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Imaging",
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_EnhancedStorage",
     "Win32_System_Registry",
     "Win32_System_Time",
     "Win32_System_SystemInformation",

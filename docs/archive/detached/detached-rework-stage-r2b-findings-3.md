@@ -13,7 +13,7 @@ fix2 (bfc6f530) で F5 (クリック復帰) は解消を実機確認済み。新
 ### 実機ログの証拠 (2026-07-06 08:4x)
 
 ```
-18.001 === load_folder: c:\home\youtube\movie\youtube ===          ← メインで動画フォルダを開いた
+18.001 === load_folder: <動画フォルダ> ===          ← メインで動画フォルダを開いた
 18.961 allocate_window_id id=4 (linked=true)                        ← 動画を detached で開く (legacy=メイン文脈共有)
 22.014 state_transition id=4 →ParkedLive reason=park_legacy_live_media   ← 別窓クリックで live-park
 24.444 ParkedLive→Resuming reason=parked_live_activate_commit            ← クリック復帰

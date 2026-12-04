@@ -380,13 +380,9 @@ impl TrayController {
     }
 }
 
-/// 埋め込みアイコン (`assets/icon.png`) を RGBA ピクセル列にデコードして返す。
-/// 失敗時 (画像ライブラリがデコードできない等) は `None`。
+/// 起動時に固定したアイコンを返す。トレイの OFF/ON でも現在の設定は読み直さない。
 pub fn load_embedded_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    let bytes = include_bytes!("../assets/icon.png");
-    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
-    let (w, h) = img.dimensions();
-    Some((img.into_raw(), w, h))
+    Some(crate::app_icon::process_tray_rgba())
 }
 
 impl Drop for TrayController {

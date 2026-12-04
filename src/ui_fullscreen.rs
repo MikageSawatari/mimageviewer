@@ -3116,6 +3116,8 @@ enum FsDisplayUnitSubmission {
 struct FsNavigatorTextureSources {
     pages: Vec<FsNavigatorTextureSource>,
     submission: FsDisplayUnitSubmission,
+    /// Current-material demand, independent of a pending PlaneView copy's drawn material.
+    pdf_demand_rects: Vec<(usize, egui::Rect)>,
 }
 
 /// The cached source policy of the accepted draw, independent of animation eligibility.
@@ -3172,6 +3174,7 @@ impl FsNavigatorTextureSources {
                 })
                 .collect(),
             submission: FsDisplayUnitSubmission::Unsubmitted,
+            pdf_demand_rects: Vec::new(),
         }
     }
 
@@ -3207,6 +3210,7 @@ impl FsNavigatorTextureSources {
         Self {
             pages,
             submission: FsDisplayUnitSubmission::Unsubmitted,
+            pdf_demand_rects: Vec::new(),
         }
     }
 
@@ -3217,6 +3221,7 @@ impl FsNavigatorTextureSources {
         presentation: bool,
     ) -> Self {
         Self {
+            pdf_demand_rects: Vec::new(),
             pages: pages
                 .iter()
                 .map(|page| FsNavigatorTextureSource {
@@ -3245,6 +3250,7 @@ impl FsNavigatorTextureSources {
     /// A display-unit holdover is painted after the live pages, so its resources must replace
     /// the live map as a unit even when the capture-time idx equals the new page idx.
     fn replace_with_display_unit(&mut self, unit: &FsDisplayUnitHoldover) {
+        self.pdf_demand_rects.clear();
         self.submission = FsDisplayUnitSubmission::Unsubmitted;
         self.pages = unit
             .pages
@@ -5428,6 +5434,19 @@ fn resolve_still_seek_directions(
     StillSeekDirections {
         strip_rtl: reading_direction == ReadingDirection::Rtl,
         bar_rtl: bar_direction.is_rtl(reading_direction),
+    }
+}
+
+fn seek_page_label_on_left(
+    position: crate::settings::FullscreenSeekPageLabelPosition,
+    bar_is_rtl: bool,
+) -> bool {
+    use crate::settings::FullscreenSeekPageLabelPosition;
+    match position.normalized() {
+        FullscreenSeekPageLabelPosition::FollowBar => bar_is_rtl,
+        FullscreenSeekPageLabelPosition::Right => false,
+        FullscreenSeekPageLabelPosition::Left => true,
+        FullscreenSeekPageLabelPosition::Unknown => unreachable!(),
     }
 }
 
@@ -10368,26 +10387,26 @@ impl AdjustScope {
 
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(test), allow(dead_code))]
-struct SpreadPageDrawRects {
-    spine: (f32, f32),
-    left_rect: egui::Rect,
-    left_hit_rect: egui::Rect,
-    right_rect: egui::Rect,
-    right_hit_rect: egui::Rect,
+pub(crate) struct SpreadPageDrawRects {
+    pub(crate) spine: (f32, f32),
+    pub(crate) left_rect: egui::Rect,
+    pub(crate) left_hit_rect: egui::Rect,
+    pub(crate) right_rect: egui::Rect,
+    pub(crate) right_hit_rect: egui::Rect,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct SpreadPageLayoutSize {
-    size: egui::Vec2,
-    scale_factor: f32,
+pub(crate) struct SpreadPageLayoutSize {
+    pub(crate) size: egui::Vec2,
+    pub(crate) scale_factor: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct SpreadLayoutGeometry {
-    left: SpreadPageLayoutSize,
-    right: SpreadPageLayoutSize,
-    fit_size: egui::Vec2,
-    content_center_offset: egui::Vec2,
+pub(crate) struct SpreadLayoutGeometry {
+    pub(crate) left: SpreadPageLayoutSize,
+    pub(crate) right: SpreadPageLayoutSize,
+    pub(crate) fit_size: egui::Vec2,
+    pub(crate) content_center_offset: egui::Vec2,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -11161,6 +11180,22 @@ fn align_spread_pages_for_gap(
     gap_px: f32,
     pixels_per_point: f32,
 ) -> (egui::Vec2, egui::Vec2) {
+    align_spread_pages_for_gap_with_pixel_fit(
+        left,
+        right,
+        gap_px,
+        pixels_per_point,
+        RectPixelFit::Texels,
+    )
+}
+
+pub(crate) fn align_spread_pages_for_gap_with_pixel_fit(
+    left: &DisplayedImageTransform,
+    right: &DisplayedImageTransform,
+    gap_px: f32,
+    pixels_per_point: f32,
+    pixel_fit: RectPixelFit,
+) -> (egui::Vec2, egui::Vec2) {
     // **倍率や `RectSnapMode` で分岐しない。** 見える 2 辺を直接置くので、寄せ済みかどうかに
     // 依らず答えは同じになる。ここに条件を足すと、貼るテクスチャが差し替わった瞬間
     // (サムネイル → 元解像度 → AI アップスケール) だけ合わせが効かなくなり、**中央の線が
@@ -11195,7 +11230,10 @@ fn align_spread_pages_for_gap(
     let visible_start_px = center_px - total_visible_px * 0.5;
     // 左ページの右端 = 間隔の左側の境界。ここを物理ピクセル境界へ置く。
     // トリムが無ければ可視幅は整数なので、左ページの左端も従来どおり整数に乗る。
-    let boundary_px = (visible_start_px + left_visible_px).round();
+    let boundary_px = match pixel_fit {
+        RectPixelFit::Texels => (visible_start_px + left_visible_px).round(),
+        RectPixelFit::Proportional => visible_start_px + left_visible_px,
+    };
 
     let offset = |target_px: f32, current: f32| egui::vec2((target_px - to_px(current)) / ppp, 0.0);
     (
@@ -11348,6 +11386,30 @@ fn layout_spread_page_rects(
     right_bbox: egui::Rect,
     content_active: bool,
 ) -> SpreadPageDrawRects {
+    layout_spread_page_rects_with_pixel_fit(
+        center,
+        geometry,
+        total_scale,
+        spread_gap,
+        pixels_per_point,
+        left_bbox,
+        right_bbox,
+        content_active,
+        RectPixelFit::Texels,
+    )
+}
+
+pub(crate) fn layout_spread_page_rects_with_pixel_fit(
+    center: egui::Pos2,
+    geometry: SpreadLayoutGeometry,
+    total_scale: f32,
+    spread_gap: f32,
+    pixels_per_point: f32,
+    left_bbox: egui::Rect,
+    right_bbox: egui::Rect,
+    content_active: bool,
+    pixel_fit: RectPixelFit,
+) -> SpreadPageDrawRects {
     let pixels_per_point = 1.0 / physical_pixel_scale(pixels_per_point);
     let scaled_left_size = geometry.left.size * total_scale;
     let scaled_right_size = geometry.right.size * total_scale;
@@ -11372,10 +11434,16 @@ fn layout_spread_page_rects(
             value / pixels_per_point
         }
     };
-    let left_snap =
-        physical_scale_is_near_integer(total_scale * geometry.left.scale_factor, pixels_per_point);
-    let right_snap =
-        physical_scale_is_near_integer(total_scale * geometry.right.scale_factor, pixels_per_point);
+    let left_snap = pixel_fit == RectPixelFit::Texels
+        && physical_scale_is_near_integer(
+            total_scale * geometry.left.scale_factor,
+            pixels_per_point,
+        );
+    let right_snap = pixel_fit == RectPixelFit::Texels
+        && physical_scale_is_near_integer(
+            total_scale * geometry.right.scale_factor,
+            pixels_per_point,
+        );
     let left_min = egui::pos2(from_px(left_x_px, left_snap), from_px(left_y_px, left_snap));
     let right_min = egui::pos2(
         from_px(right_x_px, right_snap),
@@ -27998,9 +28066,18 @@ impl App {
             let label_width = (sample_galley.size().x + 18.0 * bar_scale)
                 .max(minimum_label_width)
                 .min((inner.width() * 0.32).max(minimum_label_width));
+            // Keep the widest page count inside its slot even in a narrow window.
+            // Changing the label side must never paint text over the track or controls.
+            let label_font = egui::FontId::monospace(
+                font.size
+                    * ((label_width - 18.0 * bar_scale) / sample_galley.size().x.max(1.0)).min(1.0),
+            );
             let gap = 12.0 * bar_scale;
             let track_half_height = 4.0 * bar_scale;
-            let (label_rect, track_rect) = if bar_is_rtl {
+            let (label_rect, track_rect) = if seek_page_label_on_left(
+                self.settings.fullscreen_seek_page_label_position,
+                bar_is_rtl,
+            ) {
                 let label_rect =
                     egui::Rect::from_min_size(inner.min, egui::vec2(label_width, inner.height()));
                 let track_rect = egui::Rect::from_min_max(
@@ -28216,7 +28293,7 @@ impl App {
                     label_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     label,
-                    font,
+                    label_font,
                     FULLSCREEN_PAGE_NUMBER_TEXT_COLOR,
                 );
             }
@@ -31406,7 +31483,9 @@ impl App {
                             }
                             let view_trim_active =
                                 self.view_trim_active_for_display(fs_idx, spread_pair);
-                            self.reconcile_specified_pdf_demand_with_single(ctx, single_pdf_demand_rect);
+                            let mut pdf_rects = navigator_texture_sources.pdf_demand_rects.clone();
+                            pdf_rects.extend(single_pdf_demand_rect);
+                            self.reconcile_specified_pdf_demand_with_overrides(ctx, &pdf_rects);
                             let mut fit_mode_choice: Option<FullscreenFitMode> = None;
                             let mut specified_scale_edit = self.settings.fullscreen_specified_scale;
                             let mut specified_scale_max_edit = self.settings.fullscreen_specified_scale_max_tenths;
@@ -34131,6 +34210,14 @@ impl App {
         ctx: &egui::Context,
         single: Option<(usize, egui::Rect)>,
     ) {
+        self.reconcile_specified_pdf_demand_with_overrides(ctx, single.as_slice());
+    }
+
+    fn reconcile_specified_pdf_demand_with_overrides(
+        &mut self,
+        ctx: &egui::Context,
+        overrides: &[(usize, egui::Rect)],
+    ) {
         if self.fs_exclusive_view.is_depth() {
             self.fs_pdf_rerender_demand.suppress_for_depth();
             return;
@@ -34141,18 +34228,18 @@ impl App {
         {
             return;
         }
-        self.reconcile_pdf_layout_demand(ctx, false, single);
+        self.reconcile_pdf_layout_demand(ctx, false, overrides);
     }
 
     fn reconcile_continuous_pdf_demand(&mut self, ctx: &egui::Context) {
-        self.reconcile_pdf_layout_demand(ctx, true, None);
+        self.reconcile_pdf_layout_demand(ctx, true, &[]);
     }
 
     fn reconcile_pdf_layout_demand(
         &mut self,
         ctx: &egui::Context,
         continuous: bool,
-        single: Option<(usize, egui::Rect)>,
+        overrides: &[(usize, egui::Rect)],
     ) {
         let mut demands = HashMap::<usize, f32>::new();
         for page in self.fullscreen_page_layout.displayed_pages() {
@@ -34160,9 +34247,10 @@ impl App {
             if !matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
                 continue;
             }
-            let rect = single
-                .filter(|(page_idx, _)| *page_idx == idx)
-                .map_or(page.transform.layout_full_image_rect, |(_, rect)| rect);
+            let rect = overrides
+                .iter()
+                .find(|(page_idx, _)| *page_idx == idx)
+                .map_or(page.transform.layout_full_image_rect, |(_, rect)| *rect);
             let required = rect.width().max(rect.height()) * ctx.pixels_per_point();
             demands
                 .entry(idx)
@@ -36171,7 +36259,7 @@ impl App {
                     let [w, h] = [pixels.size[0] as u32, pixels.size[1] as u32];
                     if !crate::ai::upscale::should_process_rect(w, h, limit) {
                         let line = crate::ui_helpers::processing_size_disabled_toast_line(
-                            "アップスケール",
+                            "通常のモデルのアップスケール",
                             w,
                             h,
                             &format!("{} 未満", limit.label()),
@@ -39835,7 +39923,7 @@ impl App {
         // 標準は基準ページの場所だけを書き、対象ページの個別を解除する。
         for (slot_idx, &pressed) in slot_default_keys.iter().enumerate() {
             if pressed {
-                let pages = self.shortcut_adjust_standard_pages(fs_idx);
+                let pages = self.shortcut_adjust_pages(fs_idx);
                 let key_label = crate::adjustment::slot_key_label(slot_idx);
                 self.capture_adjust_full(
                     format!("スロット{key_label}を標準に適用"),
@@ -39844,7 +39932,7 @@ impl App {
             }
         }
         if copy_global_default_to_favorite_key {
-            let pages = self.shortcut_adjust_standard_pages(fs_idx);
+            let pages = self.shortcut_adjust_pages(fs_idx);
             self.copy_global_default_to_favorite_for(&pages);
         }
         if clear_page_key {
@@ -45306,21 +45394,36 @@ impl App {
         canvas: egui::Rect,
     ) -> Option<crate::plane_view::PlaneCoverInput> {
         let idx = self.fullscreen_idx?;
+        let composition = self.current_permitted_paged_composition(idx)?;
         let accepted = self
             .fullscreen_page_layout
             .plane_cover
             .as_deref()
             .copied()?;
-        if accepted.anchor != self.plane_view_anchor(idx) {
+        if accepted.anchor() != self.plane_view_anchor_for_composition(idx, Some(&composition)) {
+            return None;
+        }
+        let accepted = match accepted {
+            crate::displayed_image_transform::PlaneCoverRecord::Single(record) => record,
+            crate::displayed_image_transform::PlaneCoverRecord::Spread(record) => {
+                return self
+                    .plane_spread_cover_input_for_canvas(ctx, canvas, record)
+                    .map(crate::plane_view::PlaneCoverInput::Spread);
+            }
+        };
+        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let [page] = pages.as_slice() else {
+            return None;
+        };
+        let idx = page.idx;
+        if accepted.input.page_idx != idx {
             return None;
         }
         let rotation = self.get_rotation(idx);
         let trim = self.view_trim_single_content_bbox(idx);
         let content_bbox = self.fs_page_content_bbox(idx, rotation, trim);
         let ppp = ctx.pixels_per_point();
-        let side = self
-            .spread_display_composition_for_anchor(idx)
-            .singleton_placement();
+        let side = composition.singleton_placement();
         let placement = if side == SingletonSpreadPlacement::Center {
             ResolvedDisplayPlacement::Normal {
                 zoom_pan: self.fs_zoom_pan(),
@@ -45352,28 +45455,166 @@ impl App {
             placement,
             ..accepted.input
         };
-        Some(crate::plane_view::PlaneCoverInput {
-            transform: input,
-            layout_source_size: accepted.layout_source_size,
-            material: accepted.material,
-        })
+        Some(crate::plane_view::PlaneCoverInput::Single(
+            crate::plane_view::PlaneSingleCoverInput {
+                transform: input,
+                layout_source_size: accepted.layout_source_size,
+                material: accepted.material,
+            },
+        ))
+    }
+
+    fn plane_spread_cover_input_for_canvas(
+        &mut self,
+        ctx: &egui::Context,
+        canvas: egui::Rect,
+        record: crate::displayed_image_transform::PlaneSpreadCoverRecord,
+    ) -> Option<crate::plane_view::spread::PlaneSpreadCoverInput> {
+        use crate::plane_view::{
+            PlaneUnitIdentity,
+            spread::{PlaneSpreadCoverInput, SpreadGeometryInput, SpreadPageInput},
+        };
+        let PlaneUnitIdentity::Spread(slots) = record.anchor.unit else {
+            return None;
+        };
+        let rotations = slots.map(|slot| self.get_rotation(slot.idx));
+        let content = if rotations.iter().all(|rotation| rotation.is_none()) {
+            let (left, right) = self.view_trim_spread_content_bboxes(slots[0].idx, slots[1].idx);
+            [left, right]
+        } else {
+            [0, 1].map(|slot| {
+                if rotations[slot].is_none() {
+                    self.view_trim_spread_content_bbox(
+                        slots[slot].idx,
+                        if slot == 0 {
+                            crate::view_trim::ViewTrimSpreadSide::Left
+                        } else {
+                            crate::view_trim::ViewTrimSpreadSide::Right
+                        },
+                    )
+                } else {
+                    None
+                }
+            })
+        };
+        let ppp = ctx.pixels_per_point();
+        let mode = self.effective_fullscreen_fit_mode();
+        let mut pages = [None, None];
+        let mut layout_sizes = record.layout_sizes;
+        for slot in 0..2 {
+            let page = record.pages[slot];
+            let fit_mode = self
+                .fs_basis_fit_input(
+                    mode,
+                    page.material.display_basis,
+                    crate::material_display_basis::MaterialDisplayView::Spread,
+                )
+                .ok()?;
+            if mode == FullscreenFitMode::SpecifiedScale {
+                layout_sizes[slot] = fit_input_layout_size(fit_mode, page.layout_size);
+            }
+            layout_sizes[slot] = rotated_display_size(layout_sizes[slot], rotations[slot]);
+            pages[slot] = Some(SpreadPageInput {
+                layout_size: page.layout_size,
+                transform: DisplayedImageTransformInput {
+                    pixel_fit: RectPixelFit::Proportional,
+                    page_idx: slots[slot].idx,
+                    viewport_rect: canvas,
+                    source_size: page.source_size,
+                    texture_size: page.material.texture_size,
+                    rotation: rotations[slot],
+                    free_rotation_rad: 0.,
+                    content_bbox: content[slot],
+                    fit_mode,
+                    fit_scale_limits: FullscreenFitScaleLimits {
+                        pixels_per_point: ppp,
+                        ..FullscreenFitScaleLimits::default()
+                    },
+                    pixels_per_point: ppp,
+                    placement: ResolvedDisplayPlacement::Normal {
+                        zoom_pan: self.fs_zoom_pan(),
+                    },
+                },
+            });
+        }
+        PlaneSpreadCoverInput::new(
+            SpreadGeometryInput {
+                layout_sizes,
+                content,
+                pages,
+                viewport: canvas,
+                pixels_per_point: ppp,
+                fit_mode: mode,
+                specified: self.settings.fullscreen_specified_scale,
+                specified_max: self.settings.fullscreen_specified_scale_max_tenths,
+                limits: self.fullscreen_fit_scale_limits(ppp),
+                gap: quantize_points_to_physical_pixels(
+                    self.settings.spread_page_gap_px.min(200) as f32,
+                    ppp,
+                ),
+            },
+            record.pages.map(|page| page.material),
+        )
     }
 
     fn plane_cover_record(
-        &self,
+        &mut self,
         page_idx: usize,
         input: DisplayedImageTransformInput,
         layout_source_size: Option<egui::Vec2>,
         material: crate::plane_view_wgpu::PlaneMaterialDescription,
     ) -> Option<crate::displayed_image_transform::PlaneCoverRecord> {
-        (self.fullscreen_idx == Some(page_idx)).then(|| {
-            crate::displayed_image_transform::PlaneCoverRecord {
-                anchor: self.plane_view_anchor(page_idx),
+        let idx = self.fullscreen_idx?;
+        let composition = self.current_permitted_paged_composition(idx)?;
+        let pages = composition.pages_in_screen_order(self.spread_mode);
+        if !matches!(pages.as_slice(), [page] if page.idx == page_idx) || input.page_idx != page_idx
+        {
+            return None;
+        }
+        Some(crate::displayed_image_transform::PlaneCoverRecord::Single(
+            crate::displayed_image_transform::PlaneSingleCoverRecord {
+                anchor: self.plane_view_anchor_for_composition(idx, Some(&composition)),
                 input,
                 layout_source_size,
                 material,
-            }
-        })
+            },
+        ))
+    }
+
+    fn publish_plane_spread_cover(
+        &mut self,
+        geometry: crate::plane_view::spread::SpreadGeometryInput,
+        materials: [crate::plane_view_wgpu::PlaneMaterialDescription; 2],
+    ) {
+        use crate::displayed_image_transform::{
+            PlaneCoverRecord, PlaneSpreadCoverRecord, PlaneSpreadPageRecord,
+        };
+        let Some(idx) = self.fullscreen_idx else {
+            return;
+        };
+        let [Some(left), Some(right)] = geometry.pages else {
+            return;
+        };
+        let pages = [left, right];
+        let anchor = self.plane_view_anchor(idx);
+        if !matches!(anchor.unit, crate::plane_view::PlaneUnitIdentity::Spread(_)) {
+            return;
+        }
+        self.fullscreen_page_layout.plane_cover =
+            Some(Box::new(PlaneCoverRecord::Spread(PlaneSpreadCoverRecord {
+                anchor,
+                layout_sizes: [0, 1].map(|slot| {
+                    rotated_display_size(
+                        geometry.layout_sizes[slot],
+                        pages[slot].transform.rotation,
+                    )
+                }),
+                pages: [0, 1].map(|slot| PlaneSpreadPageRecord {
+                    layout_size: pages[slot].layout_size,
+                    source_size: pages[slot].transform.source_size,
+                    material: materials[slot],
+                }),
+            })));
     }
 
     #[cfg(test)]
@@ -49403,7 +49644,8 @@ impl App {
                 && self.depth_view_may_continue(page_idx)
                 && self.depth_paint_ready(resource);
             let mut plane_selected = if matches!(layout_source, FsPageLayoutSource::CurrentItem)
-                && self.plane_view_may_continue(page_idx)
+                && self.plane_view_may_continue(self.fullscreen_idx.unwrap_or(page_idx))
+                && self.plane_single_page_is_current(page_idx)
             {
                 self.select_plane_material(
                     ui.ctx(),
@@ -49567,7 +49809,14 @@ impl App {
             );
             if let Some((material, _, old_input, old_layout)) = plane_selected {
                 let description = material.description;
-                assert!(self.paint_plane_view(&painter, material, &transform, full_rect, bg_style));
+                assert!(self.paint_plane_view(
+                    &painter,
+                    material,
+                    &transform,
+                    full_rect,
+                    bg_style,
+                    white.map(|(rect, _)| rect)
+                ));
                 let plane_cover =
                     self.plane_cover_record(page_idx, old_input, old_layout, description);
                 if let Some(submitted) = submitted {
@@ -50756,14 +51005,7 @@ impl App {
             return Vec::new();
         }
         let base = self.spread_display_composition_for_anchor(anchor_idx);
-        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
-        let permitted = match self.book_presentation_target_allowed(&demand) {
-            crate::book_composition::PresentationDecision::Allowed(allowed) => {
-                base.permitted_projection(self.spread_mode, &allowed)
-            }
-            crate::book_composition::PresentationDecision::Checking
-            | crate::book_composition::PresentationDecision::Hidden => None,
-        };
+        let permitted = self.project_permitted_paged_composition(&base);
         if !self.paged_viewer_materialization_allowed(
             permitted.is_some(),
             self.continuous_reading_active_for_idx(anchor_idx),
@@ -50773,6 +51015,31 @@ impl App {
         permitted
             .unwrap()
             .presentation_demand(self.spread_mode, self.fullscreen_page_slice)
+    }
+
+    /// Current topology and its permission projection, without acquiring, retaining or
+    /// polling presentation demand. Missing permission-free pages have the same answer
+    /// they will have after the drawing owner retains them; Checking/Hidden stay blocked.
+    pub(crate) fn current_permitted_paged_composition(
+        &mut self,
+        anchor_idx: usize,
+    ) -> Option<SpreadDisplayComposition> {
+        let base = self.spread_display_composition_for_anchor(anchor_idx);
+        self.project_permitted_paged_composition(&base)
+    }
+
+    fn project_permitted_paged_composition(
+        &self,
+        base: &SpreadDisplayComposition,
+    ) -> Option<SpreadDisplayComposition> {
+        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        match self.current_book_presentation_target_allowed(&demand) {
+            crate::book_composition::PresentationDecision::Allowed(allowed) => {
+                base.permitted_projection(self.spread_mode, &allowed)
+            }
+            crate::book_composition::PresentationDecision::Checking
+            | crate::book_composition::PresentationDecision::Hidden => None,
+        }
     }
 
     fn resolve_book_fullscreen_presentation(&mut self, anchor_idx: usize) -> FsBookPresentation {
@@ -50790,13 +51057,7 @@ impl App {
             if checking_mode_surface.is_none() {
                 self.retain_book_presentation_demand(&demand);
             }
-            match self.book_presentation_allowed(&demand) {
-                crate::book_composition::PresentationDecision::Allowed(allowed) => {
-                    base.permitted_projection(self.spread_mode, &allowed)
-                }
-                crate::book_composition::PresentationDecision::Checking
-                | crate::book_composition::PresentationDecision::Hidden => None,
-            }
+            self.project_permitted_paged_composition(&base)
         };
         let allowed = permitted.is_some();
         let composition = permitted.unwrap_or(base);
@@ -55508,6 +55769,7 @@ impl App {
                 FullscreenPageMaterialKind::Provisional,
             );
         }
+        self.clear_plane_last_drawn();
         self.fullscreen_page_layout.clear();
         let submitted_sources;
         let occurrences = display_override
@@ -55846,11 +56108,6 @@ impl App {
                     self.settings.spread_page_gap_px.min(200) as f32,
                     pixels_per_point,
                 );
-                let full_bbox =
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                let left_bbox = content_left.unwrap_or(full_bbox);
-                let right_bbox = content_right.unwrap_or(full_bbox);
-                let content_active = content_left.is_some() || content_right.is_some();
                 let specified = display_override
                     .and_then(|(left, _)| fit_input_specified_size(left.fit_input))
                     .unwrap_or(self.settings.fullscreen_specified_scale);
@@ -55868,6 +56125,7 @@ impl App {
                 ) else {
                     return FsNavigatorTextureSources::default();
                 };
+                let configured_gap = spread_gap;
                 let spread_gap = auto_fit.gap;
                 let fit_scale = auto_fit.scale;
 
@@ -55908,7 +56166,6 @@ impl App {
                     .and_then(|result| result.zoom_pan)
                     .or(zoom_pan.filter(|_| zip_input.is_none()));
                 let aim_frame = zip_result.and_then(|result| result.aim_frame);
-                let total_scale = resolved_zoom_pan.map_or(fit_scale, |(zoom, _)| fit_scale * zoom);
                 let mut resolved_placement = if zip_input.is_some() {
                     ResolvedDisplayPlacement::Z {
                         active: self.fs_zoom_mode_active(),
@@ -55925,69 +56182,46 @@ impl App {
 
                 // ZipPla ズーム確定中は gap も合成ページと同率 (total_scale / fit_scale = zoom) で拡大し、
                 // composite に含めた gap_page と整合させる (Codex P3: 照準枠 ↔ 確定の表示範囲を一致)。
-                // 通常表示・照準・手動 Ctrl+ホイールズームでは従来どおり一定の gap を使う。
-                let effective_gap = if captured_placement.is_none() && self.fs_zoom_mode_active() {
-                    spread_gap * (total_scale / fit_scale.max(f32::EPSILON))
-                } else {
-                    spread_gap
-                };
-
-                // 見える領域を中央に配置し、フルページ矩形はその背後へ戻す。
+                // Resource selection remains outside the value-only resolver. All geometry,
+                // including captured Z replay and the post-contain spine, has one owner.
                 let resolve_layout =
                     |app: &mut App,
                      placement: ResolvedDisplayPlacement,
-                     zp: Option<(f32, egui::Vec2)>| {
-                        let (scale, base_center) = zp
-                            .map_or((fit_scale, image_rect.center()), |(zoom, pan)| {
-                                (fit_scale * zoom, image_rect.center() + pan)
-                            });
-                        let center = base_center - geometry.content_center_offset * scale;
-                        let total_scale = scale;
-                        let resolved_placement = placement;
-                        let spread_rects = layout_spread_page_rects(
-                            center,
-                            geometry,
-                            total_scale,
-                            effective_gap,
-                            pixels_per_point,
-                            left_bbox,
-                            right_bbox,
-                            content_active,
-                        );
-
-                        // 左右を独立に物理ピクセルへ寄せると、レイアウトが空けた間隔が最終矩形では
-                        // 保たれない (§1.154)。寄せ終わった矩形を先に求め、1 か所で両方を置き直す。
-                        // 片側だけ寄せ直さないのは、それだと組が中心からずれるため。
-                        let (spread_offsets, unit, pages) = {
-                            let mut resolve =
-                                |rect,
-                                 idx,
-                                 source_size,
-                                 layout_source,
-                                 rot,
-                                 display_tex,
-                                 allow_thumbnail,
-                                 content_bbox| {
-                                    let handle = app.fs_spread_page_paint_resource(
-                                        idx,
-                                        display_tex,
-                                        allow_thumbnail && !select_initial_material,
-                                    )?;
-                                    app.resolve_fs_spread_page_payload_transform(
-                                        &handle,
-                                        image_rect,
-                                        rect,
-                                        idx,
-                                        source_size,
-                                        layout_source,
-                                        rot,
-                                        content_bbox,
-                                        pixels_per_point,
-                                        resolved_placement,
-                                    )
-                                };
-                            let left = resolve(
-                                spread_rects.left_rect,
+                     _zp: Option<(f32, egui::Vec2)>| {
+                        use crate::plane_view::spread::{
+                            SpreadGeometryInput, SpreadPageInput, resolve_spread_page_transforms,
+                        };
+                        let mut page_input =
+                            |idx,
+                             source_size,
+                             layout_source,
+                             rotation,
+                             display_tex,
+                             allow_thumbnail,
+                             content_bbox| {
+                                let handle = app.fs_spread_page_paint_resource(
+                                    idx,
+                                    display_tex,
+                                    allow_thumbnail && !select_initial_material,
+                                )?;
+                                let (transform, layout_size) = app.fs_spread_page_transform_input(
+                                    &handle,
+                                    image_rect,
+                                    idx,
+                                    source_size,
+                                    layout_source,
+                                    rotation,
+                                    content_bbox,
+                                    pixels_per_point,
+                                    placement,
+                                )?;
+                                Some(SpreadPageInput {
+                                    transform,
+                                    layout_size,
+                                })
+                            };
+                        let pages = [
+                            page_input(
                                 left_idx,
                                 left_coordinate_size,
                                 left_page_layout_source,
@@ -55995,9 +56229,8 @@ impl App {
                                 left_display_tex.as_ref(),
                                 left_allow_thumbnail,
                                 content_left,
-                            );
-                            let right = resolve(
-                                spread_rects.right_rect,
+                            ),
+                            page_input(
                                 right_idx,
                                 right_coordinate_size,
                                 right_page_layout_source,
@@ -56005,33 +56238,34 @@ impl App {
                                 right_display_tex.as_ref(),
                                 right_allow_thumbnail,
                                 content_right,
-                            );
-                            match (left, right) {
-                                (Some(left), Some(right)) => {
-                                    let offsets = align_spread_pages_for_gap(
-                                        &left,
-                                        &right,
-                                        (effective_gap.max(0.0) * pixels_per_point).round(),
-                                        pixels_per_point,
-                                    );
-                                    let unit = left
-                                        .paint_rect
-                                        .translate(offsets.0)
-                                        .union(right.paint_rect.translate(offsets.1));
-                                    (
-                                        offsets,
-                                        Some(unit),
-                                        [
-                                            Some(left.translated_by(offsets.0)),
-                                            Some(right.translated_by(offsets.1)),
-                                        ],
-                                    )
-                                }
-                                _ => ((egui::Vec2::ZERO, egui::Vec2::ZERO), None, [left, right]),
-                            }
+                            ),
+                        ];
+                        let input = SpreadGeometryInput {
+                            layout_sizes: [ls, rs],
+                            content: [content_left, content_right],
+                            pages,
+                            viewport: image_rect,
+                            pixels_per_point,
+                            fit_mode,
+                            specified,
+                            specified_max: display_override
+                                .and_then(|(left, _)| {
+                                    fit_input_specified_max_tenths(left.fit_input)
+                                })
+                                .unwrap_or(app.settings.fullscreen_specified_scale_max_tenths),
+                            limits: fit_scale_limits,
+                            gap: configured_gap,
                         };
-
-                        (spread_rects, spread_offsets, unit, pages)
+                        let placed =
+                            resolve_spread_page_transforms(input, placement, RectPixelFit::Texels)
+                                .expect("validated spread geometry");
+                        (
+                            placed.rects,
+                            placed.offsets,
+                            placed.unit,
+                            placed.pages,
+                            input,
+                        )
                     };
                 let mut initial_placement_applied = false;
                 let mut initial_zero_pan_unit = None;
@@ -56058,7 +56292,7 @@ impl App {
                         resolved_placement = ResolvedDisplayPlacement::Normal { zoom_pan };
                     }
                 }
-                let (mut spread_rects, spread_offsets, _, _) =
+                let (mut spread_rects, spread_offsets, _, _, spread_geometry) =
                     resolve_layout(self, resolved_placement, resolved_zoom_pan);
                 let mut bounded_pan = None;
                 let painter = ui
@@ -56072,6 +56306,45 @@ impl App {
                         fit_scale_limits,
                         self.fs_zoom_mode_effective(),
                     ));
+                // Adopt the whole unit before either page enters the resampler. Pending copies
+                // can use the previous immutable pair only when both placement frames match.
+                let plane_resources = [
+                    self.fs_spread_page_paint_resource(
+                        left_idx,
+                        left_display_tex.as_ref(),
+                        left_allow_thumbnail && !select_initial_material,
+                    ),
+                    self.fs_spread_page_paint_resource(
+                        right_idx,
+                        right_display_tex.as_ref(),
+                        right_allow_thumbnail && !select_initial_material,
+                    ),
+                ];
+                if display_override.is_none()
+                    && selected_current
+                    && self
+                        .fullscreen_idx
+                        .is_some_and(|idx| self.plane_view_may_continue(idx))
+                    && let [Some(left_resource), Some(right_resource)] = &plane_resources
+                    && let [Some(left_input), Some(right_input)] = spread_geometry.pages
+                    && let Some(sources) = self.try_paint_plane_spread(
+                        ctx,
+                        &painter,
+                        image_rect,
+                        spread_geometry,
+                        [left_resource, right_resource],
+                        [left_input, right_input],
+                        occurrences,
+                        resolved_placement,
+                        &bg_style,
+                        initial_placement_applied,
+                        initial_zero_pan_unit,
+                        selected_current,
+                        can_bound_pan,
+                    )
+                {
+                    return sources;
+                }
                 let mut selected_transforms = [None, None];
                 let mut native_materials = [None, None];
                 if select_initial_material {
@@ -56322,7 +56595,7 @@ impl App {
                         };
                         // The layout basis remains the original display candidates,
                         // including when a paint-only Native needs its thumbnail.
-                        let (proposed_rects, proposed_offsets, _, _) =
+                        let (proposed_rects, proposed_offsets, _, _, _) =
                             resolve_layout(self, proposed_placement, proposed_zoom_pan);
                         let proposed_painter =
                             ui.painter()
@@ -56565,6 +56838,26 @@ impl App {
                         }
                     }
                 }
+                if display_override.is_none() && selected_current {
+                    if let [Some(left), Some(right)] = &prepared_pages {
+                        let pages = [left, right];
+                        let descriptions = [0, 1].map(|slot| {
+                            Self::plane_material_description(
+                                &pages[slot].resource,
+                                pages[slot].transform.source_size,
+                                pages[slot].resource.full_source_size_vec2(),
+                            )
+                        });
+                        if let [Some(left_material), Some(right_material)] = descriptions {
+                            let materials = [left_material, right_material];
+                            if let Some(record_geometry) =
+                                self.plane_spread_geometry_for_materials(spread_geometry, materials)
+                            {
+                                self.publish_plane_spread_cover(record_geometry, materials);
+                            }
+                        }
+                    }
+                }
                 submitted_sources = self.submit_fs_spread_prepared(
                     ctx,
                     prepared_pages,
@@ -56711,6 +57004,173 @@ impl App {
         submitted_sources
     }
 
+    /// Whole-unit PlaneView adoption. Resource selection is already complete; no resampling,
+    /// image decoding or GPU completion wait occurs in this path.
+    #[allow(clippy::too_many_arguments)]
+    fn try_paint_plane_spread(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        canvas: egui::Rect,
+        current_geometry: crate::plane_view::spread::SpreadGeometryInput,
+        resources: [&FullscreenPaintPayload; 2],
+        inputs: [crate::plane_view::spread::SpreadPageInput; 2],
+        occurrences: [SpreadPageOccurrence; 2],
+        mut placement: ResolvedDisplayPlacement,
+        underlay: &FsBgStyle,
+        initial_applied: bool,
+        initial_zero_pan_unit: Option<egui::Rect>,
+        selected_current: bool,
+        can_bound_pan: bool,
+    ) -> Option<FsNavigatorTextureSources> {
+        use crate::plane_view::spread::{PlaneSpreadCoverInput, resolve_spread_page_transforms};
+        let materials = self.select_plane_spread_materials(
+            ctx,
+            [
+                (
+                    resources[0],
+                    inputs[0].transform.source_size,
+                    inputs[0].transform.texture_size,
+                ),
+                (
+                    resources[1],
+                    inputs[1].transform.source_size,
+                    inputs[1].transform.texture_size,
+                ),
+            ],
+        )?;
+        let descriptions = materials.each_ref().map(|material| material.description);
+        let geometry = self.plane_spread_geometry_for_materials(current_geometry, descriptions)?;
+        let current =
+            resolve_spread_page_transforms(current_geometry, placement, RectPixelFit::Texels)?;
+        let mut drawn = resolve_spread_page_transforms(geometry, placement, RectPixelFit::Texels)?;
+        let mut transforms = [drawn.pages[0]?, drawn.pages[1]?];
+        for slot in 0..2 {
+            if !crate::plane_view::placement_frames_match(
+                current.pages[slot]?.placement_frame,
+                transforms[slot].placement_frame,
+                geometry.pixels_per_point,
+            ) {
+                return None;
+            }
+        }
+        let complete = descriptions
+            .iter()
+            .all(|material| material.material_kind == FullscreenPageMaterialKind::Complete);
+        let initial_automatic = initial_applied.then(|| {
+            self.fs_initial_placement_request
+                .expect("validated initial placement")
+                .origin_automatic
+        });
+        if initial_applied {
+            self.resolve_fs_initial_placement(
+                self.fullscreen_idx?,
+                selected_current,
+                canvas,
+                initial_zero_pan_unit,
+                if complete {
+                    FullscreenPageMaterialKind::Complete
+                } else {
+                    FullscreenPageMaterialKind::Provisional
+                },
+            );
+        }
+        if can_bound_pan && complete {
+            let correction = draw_pan_correction(&transforms);
+            if correction != egui::Vec2::ZERO {
+                let (zoom, pan) = normal_zoom_pan(transforms[0])?;
+                let pan = pan + correction;
+                placement = ResolvedDisplayPlacement::Normal {
+                    zoom_pan: Self::fs_zoom_pan_for(zoom, pan),
+                };
+                drawn = resolve_spread_page_transforms(geometry, placement, RectPixelFit::Texels)?;
+                transforms = [drawn.pages[0]?, drawn.pages[1]?];
+                self.commit_fs_draw_pan(pan, initial_automatic);
+            }
+        }
+        let (zoom, pan) = normal_zoom_pan(transforms[0])?;
+        let cover = PlaneSpreadCoverInput::new(geometry, descriptions)?;
+        let quad = cover.quad(zoom, pan, RectPixelFit::Texels);
+        let spine = egui::Rect::from_min_max(
+            egui::pos2(drawn.spine.0, canvas.top()),
+            egui::pos2(drawn.spine.1, canvas.bottom()),
+        );
+        if !self.paint_plane_spread_view(
+            painter,
+            materials,
+            &transforms,
+            spine,
+            quad,
+            canvas,
+            underlay,
+        ) {
+            return None;
+        }
+        self.fullscreen_page_layout
+            .begin(FullscreenPageLayoutKind::Spread);
+        for slot in 0..2 {
+            self.fullscreen_page_layout.push_spread_occurrence(
+                transforms[slot],
+                occurrences[slot],
+                if slot == 0 {
+                    SingletonSpreadPlacement::Left
+                } else {
+                    SingletonSpreadPlacement::Right
+                },
+                drawn.spine.1 - drawn.spine.0,
+            );
+        }
+        self.publish_plane_spread_cover(geometry, descriptions);
+        let demand =
+            resolve_spread_page_transforms(current_geometry, placement, RectPixelFit::Texels)?;
+        Some(FsNavigatorTextureSources {
+            pages: (0..2)
+                .map(|slot| FsNavigatorTextureSource {
+                    occurrence: occurrences[slot],
+                    resource: resources[slot].clone(),
+                    provenance: FsDisplayUnitPageProvenance::Live,
+                })
+                .collect(),
+            submission: FsDisplayUnitSubmission::LegacyRendered,
+            pdf_demand_rects: demand
+                .pages
+                .into_iter()
+                .flatten()
+                .map(|page| (page.page_idx, page.layout_full_image_rect))
+                .collect(),
+        })
+    }
+
+    fn plane_spread_geometry_for_materials(
+        &self,
+        mut geometry: crate::plane_view::spread::SpreadGeometryInput,
+        materials: [crate::plane_view_wgpu::PlaneMaterialDescription; 2],
+    ) -> Option<crate::plane_view::spread::SpreadGeometryInput> {
+        use crate::material_display_basis::{MaterialDisplayView, MaterialLegacyBasis};
+        for slot in 0..2 {
+            let material = materials[slot];
+            let page = geometry.pages[slot].as_mut()?;
+            page.layout_size = match material.display_basis.legacy(MaterialDisplayView::Spread) {
+                MaterialLegacyBasis::Raster { layout_size, .. } => layout_size,
+                MaterialLegacyBasis::SourceLayout { basis } => basis.layout_size,
+                MaterialLegacyBasis::Unavailable(_) => return None,
+            };
+            page.transform.source_size = egui::vec2(
+                material.source_size[0] as f32,
+                material.source_size[1] as f32,
+            );
+            page.transform.texture_size = material.texture_size;
+            page.transform.fit_mode = self
+                .fs_basis_fit_input(
+                    geometry.fit_mode,
+                    material.display_basis,
+                    MaterialDisplayView::Spread,
+                )
+                .ok()?;
+        }
+        Some(geometry)
+    }
+
     /// 見開きモードの1ページ分を指定領域に描画。
     /// `painter` は呼び出し側でクリップ済みのものを渡すことで、ズーム時のはみ出しを防ぐ。
     /// `location_display` は draw_fs_image と同じで、空なら読込中ラベル描画をスキップ。
@@ -56790,6 +57250,34 @@ impl App {
         pixels_per_point: f32,
         placement: ResolvedDisplayPlacement,
     ) -> Option<DisplayedImageTransform> {
+        let (input, layout_size) = self.fs_spread_page_transform_input(
+            handle,
+            viewport_rect,
+            idx,
+            source_size,
+            layout_source,
+            rotation,
+            content_bbox,
+            pixels_per_point,
+            placement,
+        )?;
+        canonical_demand::spread_page_transform(input, layout_size, rect)
+    }
+
+    /// Resolve resource provenance before entering the shared, value-only placement solver.
+    #[allow(clippy::too_many_arguments)]
+    fn fs_spread_page_transform_input(
+        &mut self,
+        handle: &FullscreenPaintPayload,
+        viewport_rect: egui::Rect,
+        idx: usize,
+        source_size: Option<egui::Vec2>,
+        layout_source: FsPageLayoutSource,
+        rotation: crate::rotation_db::Rotation,
+        content_bbox: Option<egui::Rect>,
+        pixels_per_point: f32,
+        placement: ResolvedDisplayPlacement,
+    ) -> Option<(DisplayedImageTransformInput, egui::Vec2)> {
         let tex_size = handle.full_source_size_vec2();
         let fit_input = match layout_source {
             FsPageLayoutSource::Captured { fit_input, .. } => {
@@ -56803,7 +57291,7 @@ impl App {
             FsPageLayoutSource::Captured { layout_size, .. } => layout_size,
             FsPageLayoutSource::CurrentItem => self.fs_spread_page_layout_size(idx, handle)?,
         };
-        canonical_demand::spread_page_transform(
+        Some((
             DisplayedImageTransformInput {
                 pixel_fit: RectPixelFit::Texels,
                 page_idx: idx,
@@ -56829,8 +57317,7 @@ impl App {
                 placement,
             },
             layout_size,
-            rect,
-        )
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -62497,6 +62984,7 @@ impl App {
             &params,
             self.book_ai_materials().policy,
             source_dims,
+            &self.mangajanai_addon.snapshot(),
         );
         let display_dims = if ai_will_run {
             self.ensure_final_composite_pixels(ctx, idx)
@@ -74076,6 +74564,7 @@ mod tests {
         )));
 
         let sources = FsNavigatorTextureSources {
+            pdf_demand_rects: Vec::new(),
             pages: vec![
                 FsNavigatorTextureSource {
                     occurrence: SpreadPageOccurrence::navigation(3, 3),
@@ -76878,6 +77367,7 @@ mod tests {
             ResolvedDisplayPlacement::Normal { zoom_pan: None },
         );
         let sources = FsNavigatorTextureSources {
+            pdf_demand_rects: Vec::new(),
             pages: vec![FsNavigatorTextureSource {
                 occurrence: SpreadPageOccurrence::navigation(0, 0),
                 resource: FullscreenPaintPayload::PresentationMaterial(
@@ -77043,6 +77533,7 @@ mod tests {
         );
         let native_id = native.paint_texture_id();
         let sources = FsNavigatorTextureSources {
+            pdf_demand_rects: Vec::new(),
             pages: vec![FsNavigatorTextureSource {
                 occurrence: SpreadPageOccurrence::navigation(0, 0),
                 resource: FullscreenPaintPayload::PresentationMaterial(
@@ -89529,6 +90020,20 @@ mod tests {
     }
 
     #[test]
+    fn seek_page_label_position_uses_effective_bar_direction() {
+        use crate::settings::FullscreenSeekPageLabelPosition as Position;
+        for (position, ltr_left, rtl_left) in [
+            (Position::FollowBar, false, true),
+            (Position::Right, false, false),
+            (Position::Left, true, true),
+            (Position::Unknown, false, true),
+        ] {
+            assert_eq!(seek_page_label_on_left(position, false), ltr_left);
+            assert_eq!(seek_page_label_on_left(position, true), rtl_left);
+        }
+    }
+
+    #[test]
     fn still_seek_strip_and_bar_resolve_their_two_direction_axes_independently() {
         let images = [10, 11, 12, 13];
         let row = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 40.0));
@@ -92052,11 +92557,152 @@ mod tests {
     }
 
     #[test]
+    fn seek_page_label_positions_keep_layout_and_pointer_page_mapping() {
+        use crate::settings::{FullscreenSeekPageLabelPosition as Position, StillSeekBarWithStrip};
+        for width in [360.0, 800.0] {
+            for rtl in [false, true] {
+                for &position in Position::all() {
+                    let full =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+                    let mut app = still_seek_edge_test_app();
+                    app.reading_direction = if rtl {
+                        ReadingDirection::Rtl
+                    } else {
+                        ReadingDirection::Ltr
+                    };
+                    app.settings.fullscreen_seek_direction =
+                        crate::settings::FullscreenSeekDirection::FollowReading;
+                    app.settings.fullscreen_seek_page_label_position = position;
+                    app.settings.still_seek_bar_with_strip = StillSeekBarWithStrip::Show;
+                    let ctx = egui::Context::default();
+                    let frame = still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+                    let track = frame.track.as_ref().expect("seek track").rect;
+                    let (_, text) = still_seek_overlay_text(&frame, "4 / 10");
+                    let label = text.galley.rect.translate(text.pos.to_vec2());
+                    let on_left = seek_page_label_on_left(position, rtl);
+                    assert_eq!(label.center().x < track.center().x, on_left);
+                    assert!(!label.intersects(track));
+                    let controls = still_seek_control_rects(
+                        app.still_seek_geometry_for_idx(full, 3, false),
+                        full,
+                    );
+                    for control in [controls.toggle, controls.bar_lock].into_iter().flatten() {
+                        assert!(!label.intersects(control));
+                        assert!(!track.intersects(control));
+                    }
+
+                    // Label exchange translates the track; equal positions within the actual
+                    // track still mean the same page, for click and horizontal drag alike.
+                    let point = |fraction: f32| {
+                        egui::pos2(track.left() + track.width() * fraction, track.center().y)
+                    };
+                    let click = point(0.25);
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![egui::Event::PointerMoved(click)],
+                    );
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(click, true)],
+                    );
+                    let clicked = still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(click, false)],
+                    );
+                    assert_eq!(clicked.target, Some(if rtl { 7 } else { 2 }));
+                    let origin = point(0.2);
+                    let end = point(0.8);
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![egui::Event::PointerMoved(origin)],
+                    );
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(origin, true)],
+                    );
+                    let dragged = still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![egui::Event::PointerMoved(end)],
+                    );
+                    assert_eq!(dragged.target, Some(if rtl { 2 } else { 7 }));
+                    still_seek_edge_frame(
+                        &mut app,
+                        &ctx,
+                        full,
+                        vec![still_seek_pointer_button_event(end, false)],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seek_page_label_long_spread_count_fits_narrow_window_on_both_sides() {
+        use crate::settings::{FullscreenSeekPageLabelPosition as Position, StillSeekBarWithStrip};
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+        let mut app = still_seek_edge_test_app();
+        app.items = (0..10_000)
+            .map(|idx| GridItem::Image(PathBuf::from(format!("c:/seek/page-{idx}.png"))))
+            .collect();
+        app.thumbnails = vec![ThumbnailState::Failed; app.items.len()];
+        app.image_metas = vec![Some((600, 900)); app.items.len()];
+        app.visible_indices = (0..app.items.len()).collect();
+        app.details_order = app.visible_indices.clone();
+        for idx in 0..app.items.len() {
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::None);
+        }
+        app.spread_mode = SpreadMode::Rtl;
+        app.settings.still_seek_bar_with_strip = StillSeekBarWithStrip::Show;
+        app.settings.fullscreen_page_number_overlay = false;
+        for &position in Position::all() {
+            app.settings.fullscreen_seek_page_label_position = position;
+            let frame = still_seek_edge_frame(&mut app, &egui::Context::default(), full, vec![]);
+            let track = frame.track.as_ref().expect("seek track").rect;
+            let text = frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().contains(" / 10000") => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .expect("long spread page label");
+            assert!(
+                text.galley.text().contains(", "),
+                "spread label must include two pages"
+            );
+            let label = text.galley.rect.translate(text.pos.to_vec2());
+            assert!(full.contains_rect(label));
+            assert!(!label.intersects(track));
+            let controls =
+                still_seek_control_rects(app.still_seek_geometry_for_idx(full, 3, false), full);
+            for control in [controls.toggle, controls.bar_lock].into_iter().flatten() {
+                assert!(!label.intersects(control));
+            }
+        }
+    }
+
+    #[test]
     fn still_seek_strip_empty_area_uses_margin_color_while_panel_and_cells_stay_dark() {
         let full = egui::Rect::from_min_size(egui::pos2(11.0, 13.0), egui::vec2(800.0, 600.0));
         let mut app = still_seek_edge_test_app();
         let configured = [17, 34, 201];
         app.settings.fullscreen_image_margin_color = configured;
+        app.settings.fullscreen_video_margin_color = [201, 190, 180];
         let frame = still_seek_edge_frame(&mut app, &egui::Context::default(), full, vec![]);
         let canvas_fill = fullscreen_image_margin_color(configured);
         let panel_fill = egui::Color32::from_rgba_unmultiplied(8, 10, 14, 224);
@@ -92397,27 +93043,51 @@ mod tests {
 
     #[test]
     fn still_seek_real_overlay_snapshots() {
-        use crate::settings::StillSeekBarWithStrip;
+        use crate::settings::{FullscreenSeekPageLabelPosition as Position, StillSeekBarWithStrip};
         let mut snapshots = egui_kittest::SnapshotResults::new();
-        for (name, mixed, bar) in [
+        for (name, mixed, bar, position, reading) in [
             (
                 "still_seek_real_overlay_mixed_media",
                 true,
                 StillSeekBarWithStrip::Hide,
+                Position::FollowBar,
+                None,
             ),
             (
                 "still_seek_real_overlay_hidden_bar_page_number",
                 false,
                 StillSeekBarWithStrip::Hide,
+                Position::FollowBar,
+                None,
             ),
             (
                 "still_seek_real_overlay_visible_bar_page_number",
                 false,
                 StillSeekBarWithStrip::Show,
+                Position::FollowBar,
+                None,
+            ),
+            (
+                "still_seek_real_overlay_page_label_fixed_right",
+                false,
+                StillSeekBarWithStrip::Show,
+                Position::Right,
+                Some(ReadingDirection::Rtl),
+            ),
+            (
+                "still_seek_real_overlay_page_label_fixed_left",
+                false,
+                StillSeekBarWithStrip::Show,
+                Position::Left,
+                Some(ReadingDirection::Ltr),
             ),
         ] {
             let mut app = still_seek_edge_test_app();
             app.settings.still_seek_bar_with_strip = bar;
+            app.settings.fullscreen_seek_page_label_position = position;
+            if let Some(reading) = reading {
+                app.reading_direction = reading;
+            }
             if mixed {
                 app.items[9] = GridItem::Video(PathBuf::from("c:/seek/movie.mp4"));
             }
@@ -99446,8 +100116,26 @@ mod tests {
             }
         );
         // In-range requests cannot put an upscale name on an unupscaled result.
+        // Since §1.969 the request-relevant size limits are part of the final
+        // keys, so a raised ordinary limit addresses a different composite. Keep
+        // the recorded denoise-only result exact under the raised limit; the
+        // label must still follow the recorded stages, not the in-range request.
+        let entry = app.final_composite_cache.remove(&final_key).unwrap();
         app.settings.ai_upscale_size_limit =
             Some(crate::ai::upscale::AiProcessSizeLimit::square(4096));
+        let raised_key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(0),
+            [1200, 1600],
+            app.effective_params(0),
+        );
+        assert_ne!(raised_key, final_key);
+        app.final_composite_cache.insert(raised_key, entry);
+        assert!(matches!(
+            app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+                .unwrap()
+                .1,
+            D::Applied { .. }
+        ));
         assert_eq!(
             app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
                 .unwrap()
@@ -99482,6 +100170,7 @@ mod tests {
         );
         let model = ModelKind::UpscaleMangaJaNai2x1500p;
         let info = AiResultInfo {
+            upscale_size_limited: false,
             upscale_model: Some(model),
             manga_unavailable: None,
         };
@@ -99520,6 +100209,7 @@ mod tests {
         );
         let base = ModelKind::UpscaleRealEsrGeneralV3;
         entry.ai_applied.as_mut().unwrap().info = AiResultInfo {
+            upscale_size_limited: false,
             upscale_model: Some(base),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
         };
@@ -99670,9 +100360,33 @@ mod tests {
         use crate::ai::upscale::AiProcessSizeLimit;
         use crate::app::DisplayedFinalAiState as D;
         let denoise = ModelKind::DenoiseRealplksr;
-        for (upscale_limit, denoise_limit, expected, used_upscale) in [
-            (1024, 4096, denoise.display_label(), false),
-            (4096, 1024, "MangaJaNai", true),
+        let all_requested = format!("{} + MangaJaNai", denoise.display_label());
+        // The 1200 x 1600 input exceeds the ordinary 1024 limit, but §12 admits
+        // an installed manga overlay up to max(ordinary, manga). Keep the
+        // denoise-only case by explicitly limiting manga to 1024 too, and also
+        // cover the default manga limit where both pending labels are correct.
+        for (upscale_limit, manga_limit, denoise_limit, expected, used_upscale) in [
+            (
+                1024,
+                AiProcessSizeLimit::square(1024),
+                4096,
+                denoise.display_label().to_owned(),
+                false,
+            ),
+            (
+                1024,
+                crate::settings::default_manga_upscale_size_limit(),
+                4096,
+                all_requested.clone(),
+                true,
+            ),
+            (
+                4096,
+                crate::settings::default_manga_upscale_size_limit(),
+                1024,
+                "MangaJaNai".to_owned(),
+                true,
+            ),
         ] {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
@@ -99682,16 +100396,16 @@ mod tests {
             app.settings.global_preset.manga_upscale = Some("all:2x".into());
             app.settings.global_preset.denoise_model = Some(denoise.as_str().into());
             app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(upscale_limit));
+            app.settings.manga_upscale_size_limit = manga_limit;
             app.settings.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(denoise_limit));
             app.mangajanai_addon
                 .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
 
             // Unknown input dimensions list both requested stages on either surface.
-            let all_requested = format!("{} + MangaJaNai", denoise.display_label());
             assert_eq!(app.ai_model_label(0, true), all_requested);
             assert_eq!(
                 app.top_bar_ai_upscale_info(0, FsDisplayStage::Final),
-                Some((all_requested, D::Waiting))
+                Some((all_requested.clone(), D::Waiting))
             );
 
             let size = [1200, 1600];

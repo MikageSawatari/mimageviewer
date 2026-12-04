@@ -295,6 +295,7 @@ fn png_partial_read_bounded_fallback_precedes_deferred_text_body() {
         inner: audited,
         len: bytes.len() as u64,
         bytes_read: 0,
+        limits: None,
     };
     assert_eq!(reader.extract(true).unwrap().as_deref(), Some(XML));
 }
@@ -326,6 +327,7 @@ fn png_partial_read_deferred_text_stops_at_first_packet_in_file_order() {
         inner: audited,
         len: bytes.len() as u64,
         bytes_read: 0,
+        limits: None,
     };
     assert_eq!(reader.extract(true).unwrap().as_deref(), Some(XML));
 }
@@ -601,6 +603,7 @@ fn partial_read_never_reads_skipped_image_or_non_xmp_text_payloads() {
             inner: audited,
             len: bytes.len() as u64,
             bytes_read: 0,
+            limits: None,
         };
         assert_eq!(reader.extract(true).unwrap().as_deref(), expected);
         assert_eq!(reader.bytes_read, reader.inner.bytes_read);
@@ -618,6 +621,7 @@ fn partial_read_never_reads_skipped_image_or_non_xmp_text_payloads() {
             inner: audited,
             len: bytes.len() as u64,
             bytes_read: 0,
+            limits: None,
         };
         assert!(reader.extract(true).unwrap().is_none());
         assert_eq!(reader.bytes_read, reader.inner.bytes_read);

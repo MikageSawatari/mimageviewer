@@ -55,6 +55,7 @@ pub(crate) fn recover_video_upscale_queue_for_startup(queue: &mut TaskQueue) {
             TaskState::Planning | TaskState::Running => {
                 task.state = TaskState::Queued;
                 task.failure_reason = None;
+                task.failure_detail = None;
             }
             TaskState::Canceling => return false,
             _ => {}
@@ -392,7 +393,7 @@ impl App {
                 VideoUpscaleMessage::PreflightDone(Err(e)) => {
                     state.phase = VideoUpscalePhase::Error { message: e };
                 }
-                VideoUpscaleMessage::Finished(_) => {}
+                VideoUpscaleMessage::Finished(_) | VideoUpscaleMessage::Notice(_) => {}
             }
         }
     }
@@ -506,7 +507,16 @@ impl App {
                     pause: pause_worker,
                     paused_idle: paused_idle_worker,
                 };
-                run_job(job, runtime, model_manager, cancel_worker, progress_worker)
+                run_job(
+                    job,
+                    runtime,
+                    model_manager,
+                    cancel_worker,
+                    progress_worker,
+                    |message| {
+                        let _ = tx.send(VideoUpscaleMessage::Notice(message));
+                    },
+                )
             });
             let _ = tx.send(VideoUpscaleMessage::Finished(result));
         });
@@ -530,6 +540,10 @@ impl App {
         let Ok(msg) = running.rx.try_recv() else {
             return;
         };
+        if let VideoUpscaleMessage::Notice(message) = msg {
+            self.show_feedback_toast(message);
+            return;
+        }
         let running = self
             .video_upscale_running
             .take()
@@ -564,8 +578,11 @@ impl App {
             Err(e) => {
                 crate::logger::log(format!("[VideoUpscale] task failed: {e}"));
                 let failure_reason = failure_reason_from_error_text(&e);
-                self.video_upscale_queue
-                    .mark_failed(running.task_id, failure_reason);
+                self.video_upscale_queue.mark_failed_with_detail(
+                    running.task_id,
+                    failure_reason,
+                    Some(e),
+                );
                 self.save_video_upscale_queue();
             }
         }
@@ -806,11 +823,14 @@ fn render_task_row(
                 }
                 TaskState::Failed => {
                     ui.add_sized([180.0, 16.0], egui::ProgressBar::new(0.0));
-                    ui.label(
+                    let response = ui.label(
                         task.failure_reason
                             .map(failure_reason_label)
                             .unwrap_or("失敗"),
                     );
+                    if let Some(detail) = &task.failure_detail {
+                        response.on_hover_text(detail);
+                    }
                 }
                 _ => {
                     ui.add_sized([180.0, 16.0], egui::ProgressBar::new(0.0));
@@ -1065,6 +1085,7 @@ mod tests {
             manifest_path: PathBuf::from("movie.miv.work/job.miv-upscale.json"),
             options: VideoUpscaleOptions::default(),
             state,
+            failure_detail: None,
             failure_reason: if state == TaskState::Failed {
                 Some(FailureReason::Io)
             } else {
@@ -1149,8 +1170,14 @@ mod tests {
     #[test]
     fn failure_reason_is_classified_from_error_text() {
         assert_eq!(
-            failure_reason_from_error_text("segment plan drift: planned 3 frames"),
+            failure_reason_from_error_text(
+                "segment plan drift: output dimensions changed\n前回の途中データと設定が違います。『この動画のアップスケールを削除』で途中データを消してから登録し直してください"
+            ),
             FailureReason::PlanDrift
+        );
+        assert_eq!(
+            failure_reason_from_error_text("stale source: head/tail content hash mismatch"),
+            FailureReason::StaleSource
         );
         assert_eq!(
             failure_reason_from_error_text("音声packetの書き込みに失敗しました"),

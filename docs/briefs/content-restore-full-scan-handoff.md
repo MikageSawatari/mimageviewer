@@ -9,7 +9,7 @@
 - **利用者が観測**: 10 万ファイルのフォルダ `D:\home\image10000` から BS で親 `D:\home` へ移動したところ、
   「保存中の設定を確定中 / 保存中の変更が完了するまで待っています。」の表示で長時間止まった
   (スクリーンショットあり。表示は `src/app/sidecar_restore.rs:409-412` の `PhaseName::Quiescing`)。
-- フォルダの中身: PNG 102,625 枚 + ZIP / MP4 / MP3 各 1。利用者が `G:\home\comfyui\...` の生成画像を
+- フォルダの中身: PNG 102,625 枚 + ZIP / MP4 / MP3 各 1。利用者が `<生成画像のフォルダ>\...` の生成画像を
   コピーして作った計測用フォルダで、置き場所は SATA HDD (WD80EAZZ)。
 
 ### ログ (`%APPDATA%\mimageviewer\logs\mimageviewer.log` と `perf_events.jsonl`、プロセス pid 98132、起動 12:46)
@@ -17,7 +17,7 @@
 | 時刻 (起動後) | 出来事 | 出典 |
 |---|---|---|
 | 7.06 s | `image10000` を開き、content identity の検出開始 (`targets=14177`) | perf `content_identity/detect_begin` |
-| 150.08 s | 検出終了 `ms=142655`、`candidates=12403` (すべて `relation=copy`、元は `g:/home/comfyui/...`) | perf `detect_end`、log `content_identity: candidate ...` |
+| 150.08 s | 検出終了 `ms=142655`、`candidates=12403` (すべて `relation=copy`、元は `<生成画像のフォルダ>/...`) | perf `detect_end`、log `content_identity: candidate ...` |
 | 150.6 s → 339.4 s | 引き継ぎ確認ダイアログ (`content_restore`) を表示、利用者が引き継ぎを選択 | log `[input] ... content_restore` |
 | 339.39 s | **復元開始 `restores=12403, declines=0`** | perf `content_identity/restore_enqueue` |
 | 693.36 s | BS で `d:\home` へ。`sidecar restore started request=17507` → Quiescing で待機に入る | log |

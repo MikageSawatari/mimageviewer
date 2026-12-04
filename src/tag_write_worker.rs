@@ -109,12 +109,12 @@ pub enum TagJobKind {
     /// 戻すために使う。Toggle の逆操作だと外部ツールでの書き換え後にズレるが、
     /// この置換ジョブなら mIV が記録した状態へ確実に戻せる。
     SetTags(Vec<String>),
-    /// Suppress or restore one model term without changing hand tags or their Undo.
+    /// Suppress or restore the click-time terms without changing hand tags or their Undo.
     HideAuto {
-        tag: String,
+        tags: Vec<String>,
     },
     RestoreAuto {
-        tag: String,
+        tags: Vec<String>,
     },
     /// The English term and the display name captured when the user requested the copy.
     CopyAutoToManual {
@@ -713,11 +713,11 @@ fn process_job(
 fn process_auto_job(job: &TagWriteJob, db: &mut crate::tags_db::TagsDb) -> AutoTagWriteResult {
     let removal = matches!(&job.kind, TagJobKind::RemoveAutoRange { .. });
     let result = match &job.kind {
-        TagJobKind::HideAuto { tag } | TagJobKind::RestoreAuto { tag } => {
+        TagJobKind::HideAuto { tags } | TagJobKind::RestoreAuto { tags } => {
             let item_key = crate::tags_db::item_key_for_path(&job.path);
-            db.set_auto_tag_hidden(
+            db.set_auto_tags_hidden(
                 &item_key,
-                tag,
+                tags,
                 matches!(&job.kind, TagJobKind::HideAuto { .. }),
             )
             .map(|changed| if changed { vec![item_key] } else { Vec::new() })
@@ -772,6 +772,142 @@ mod tests {
     }
 
     #[test]
+    fn auto_tag_multi_hide_restore_counts_changed_items_and_stale_range_hide_is_noop() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        let image = temp.path().join("image.png");
+        let book = temp.path().join("book.zip");
+        let image_key = crate::tags_db::item_key_for_path(&image);
+        let book_key = crate::tags_db::item_key_for_path(&book);
+        for key in [&image_key, &book_key] {
+            seed_auto_tags(&db, key);
+            db.apply_item_tag_delta(key, &["manual".into()], true)
+                .unwrap();
+        }
+        let manual = crate::tags_db::TAG_WRITES.sample();
+        let tags = vec!["long_hair".into(), "blue_eyes".into(), "missing".into()];
+        for path in [&image, &book] {
+            let key = crate::tags_db::item_key_for_path(path);
+            let other_key = if key == image_key {
+                &book_key
+            } else {
+                &image_key
+            };
+            for hidden in [true, false] {
+                let job = auto_job(
+                    path,
+                    if hidden {
+                        TagJobKind::HideAuto { tags: tags.clone() }
+                    } else {
+                        TagJobKind::RestoreAuto { tags: tags.clone() }
+                    },
+                );
+                let before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+                let changed = process_auto_job(&job, &mut db);
+                assert_eq!(changed.result, Ok(1));
+                assert_eq!(changed.changed_keys, [key.clone()]);
+                assert!(!changed.removal);
+                assert_eq!(
+                    crate::auto_tags::AUTO_TAG_WRITES.sample().completed_writes,
+                    before.completed_writes + 1
+                );
+                assert_eq!(
+                    db.auto_tag_copy_names(
+                        &key,
+                        &[
+                            ("long_hair".into(), "a".into()),
+                            ("blue_eyes".into(), "b".into())
+                        ]
+                    )
+                    .unwrap()
+                    .len(),
+                    if hidden { 0 } else { 2 }
+                );
+                assert_eq!(
+                    db.connection()
+                        .query_row(
+                            "SELECT COUNT(*) FROM auto_tag_hidden WHERE item_key = ?1",
+                            [other_key],
+                            |row| row.get::<_, usize>(0)
+                        )
+                        .unwrap(),
+                    0
+                );
+                let noop = process_auto_job(&job, &mut db);
+                assert_eq!(noop.result, Ok(0));
+                assert!(noop.changed_keys.is_empty());
+                assert_eq!(crate::tags_db::TAG_WRITES.sample(), manual);
+                assert_eq!(db.display_tags_for_item(&key), ["#manual"]);
+            }
+        }
+        let removed = process_auto_job(
+            &auto_job(
+                &image,
+                TagJobKind::RemoveAutoRange {
+                    keys: vec![image_key.clone()],
+                },
+            ),
+            &mut db,
+        );
+        assert_eq!(removed.result, Ok(1));
+        let stale = process_auto_job(&auto_job(&image, TagJobKind::HideAuto { tags }), &mut db);
+        assert_eq!(stale.result, Ok(0));
+        assert!(stale.changed_keys.is_empty());
+        assert_eq!(
+            db.connection()
+                .query_row("SELECT COUNT(*) FROM auto_tag_hidden", [], |row| row
+                    .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(db.count_auto_tag_items(&[book_key]).unwrap(), 1);
+        assert_eq!(crate::tags_db::TAG_WRITES.sample(), manual);
+    }
+
+    #[test]
+    fn auto_tag_group_copy_keeps_representative_spelling_when_either_member_was_hidden() {
+        // The panel has collapsed dictionary names ABC / abc and captured ABC for both.
+        for hidden in [None, Some("long_hair"), Some("blue_eyes")] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+            let path = temp.path().join("image.png");
+            let key = crate::tags_db::item_key_for_path(&path);
+            seed_auto_tags(&db, &key);
+            let request = auto_job(
+                &path,
+                TagJobKind::CopyAutoToManual {
+                    tags: vec![
+                        ("long_hair".into(), "ABC".into()),
+                        ("blue_eyes".into(), "ABC".into()),
+                    ],
+                },
+            );
+            if let Some(tag) = hidden {
+                assert_eq!(
+                    process_auto_job(
+                        &auto_job(
+                            &path,
+                            TagJobKind::HideAuto {
+                                tags: vec![tag.into()]
+                            }
+                        ),
+                        &mut db
+                    )
+                    .result,
+                    Ok(1)
+                );
+            }
+            let copied = process_job(&request, &mut db);
+            assert_eq!(copied.0, Ok(TagAction::Added));
+            assert!(copied.1.is_empty());
+            assert_eq!(copied.2, ["#ABC"]);
+            assert_eq!(db.get_item_tags(&key).len(), 1);
+            assert_eq!(db.count_auto_tag_items(&[key]).unwrap(), 1);
+        }
+    }
+
+    #[test]
     fn auto_tag_hide_restore_copy_preserve_layer_generations_and_requested_names() {
         let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
@@ -787,7 +923,7 @@ mod tests {
             &auto_job(
                 &path,
                 TagJobKind::HideAuto {
-                    tag: "long_hair".into(),
+                    tags: vec!["long_hair".into()],
                 },
             ),
             &mut db,
@@ -821,7 +957,7 @@ mod tests {
             &auto_job(
                 &path,
                 TagJobKind::RestoreAuto {
-                    tag: "long_hair".into(),
+                    tags: vec!["long_hair".into()],
                 },
             ),
             &mut db,
@@ -908,10 +1044,13 @@ mod tests {
         handle.submit(auto_job(
             std::path::Path::new("one.png"),
             TagJobKind::HideAuto {
-                tag: "long_hair".into(),
+                tags: vec!["long_hair".into(), "blue_eyes".into()],
             },
         ));
-        let _ = driver.recv_job();
+        let job = driver.recv_job();
+        assert!(matches!(job.kind, TagJobKind::HideAuto { tags } if tags.len() == 2));
+        assert_eq!(handle.total.load(Ordering::Relaxed), 1);
+        assert_eq!(handle.done.load(Ordering::Relaxed), 0);
         assert!(handle.has_unconsumed_batch());
         assert!(!handle.has_unconsumed_user_batch());
         driver.publish_auto_result(AutoTagWriteResult {
@@ -920,6 +1059,8 @@ mod tests {
             result: Ok(1),
         });
         driver.finish_job();
+        assert_eq!(handle.total.load(Ordering::Relaxed), 1);
+        assert_eq!(handle.done.load(Ordering::Acquire), 1);
         assert!(!handle.is_busy());
         assert!(!handle.is_complete_and_drained());
         handle.reset_counters_if_idle();

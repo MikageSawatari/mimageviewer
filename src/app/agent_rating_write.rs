@@ -107,10 +107,17 @@ impl App {
         }
         if effects.container {
             match effects.policy {
-                RatingWritePolicy::Item => self.current_folder_rating_cache = None,
+                RatingWritePolicy::Item => {
+                    self.container_rating_state =
+                        super::container_rating::ContainerRatingState::Empty
+                }
                 RatingWritePolicy::NamedContainer | RatingWritePolicy::Agent => {
                     if self.showing_container_rating_key(key) {
-                        self.current_folder_rating_cache = Some(stars);
+                        self.container_rating_state =
+                            super::container_rating::ContainerRatingState::Ready {
+                                key: key.to_owned(),
+                                stars,
+                            };
                     }
                 }
             }
@@ -266,13 +273,16 @@ mod tests {
             GridItem::Folder(current.clone()),
         ];
         env.rating_cache = [(0, 0), (1, 0)].into_iter().collect();
-        env.current_folder_rating_cache = Some(2);
+        env.set_container_rating_for_test(Some(2));
 
         // Item writes lazily invalidate the address-bar cache even when the
         // changed container is another folder.
         assert!(env.set_rating_result_deferred(0, 3).unwrap());
-        assert_eq!(env.current_folder_rating_cache, None);
-        env.current_folder_rating_cache = Some(2);
+        assert!(matches!(
+            env.container_rating_state,
+            super::super::container_rating::ContainerRatingState::Empty
+        ));
+        env.set_container_rating_for_test(Some(2));
         assert!(
             env.write_container_rating_for_target_with_publication(
                 &other_target.key,
@@ -284,7 +294,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(env.current_folder_rating_cache, Some(2));
+        assert_eq!(env.container_rating_stars_for_test(), Some(2));
 
         // Named-container same-value calls retain their existing early return:
         // no DB/ledger/effects work and no publication.
@@ -301,13 +311,16 @@ mod tests {
             .unwrap()
         );
         assert_eq!(env.rating_session_write_generation, generation);
-        assert_eq!(env.current_folder_rating_cache, Some(2));
+        assert_eq!(env.container_rating_stars_for_test(), Some(2));
         assert_eq!(env.rating_publication_count, 0);
 
         // For the shown container, the item path still clears the cache while
         // the explicitly named writer installs its known committed value.
         assert!(env.set_rating_result_deferred(1, 3).unwrap());
-        assert_eq!(env.current_folder_rating_cache, None);
+        assert!(matches!(
+            env.container_rating_state,
+            super::super::container_rating::ContainerRatingState::Empty
+        ));
         assert!(
             env.write_container_rating_for_target_with_publication(
                 &current_target.key,
@@ -319,7 +332,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(env.current_folder_rating_cache, Some(5));
+        assert_eq!(env.container_rating_stars_for_test(), Some(5));
         assert_eq!(env.meta_undo.undo_len(), 0);
     }
 
@@ -341,7 +354,7 @@ mod tests {
         app.image_metas = vec![None; 2];
         app.visible_indices = vec![0, 1];
         app.current_folder = Some(root.clone());
-        app.current_folder_rating_cache = Some(2);
+        app.set_container_rating_for_test(Some(2));
         app.rating_db
             .as_ref()
             .unwrap()
@@ -384,7 +397,7 @@ mod tests {
         assert_eq!(app.rating_cache.get(&0), Some(&4));
         assert_eq!(app.rating_cache.get(&1), Some(&4));
         assert_eq!(app.folder_rating_counts[&aggregate], [0, 0, 0, 2, 0]);
-        assert_eq!(app.current_folder_rating_cache, Some(2));
+        assert_eq!(app.container_rating_stars_for_test(), Some(2));
         assert!(app.rating_counts_cache.is_none());
         assert_eq!(app.rating_publication_count, 1);
         assert_eq!(app.meta_undo.undo_len(), undo);
@@ -470,9 +483,9 @@ mod tests {
         let folder = env.tmp.path().join("current");
         std::fs::create_dir_all(&folder).unwrap();
         env.current_folder = Some(folder.clone());
-        env.current_folder_rating_cache = Some(0);
+        env.set_container_rating_for_test(Some(0));
         env.apply_agent_rating_targets(&[target(folder, RatingItemKind::Folder)], 3);
-        assert_eq!(env.current_folder_rating_cache, Some(3));
+        assert_eq!(env.container_rating_stars_for_test(), Some(3));
     }
 
     #[test]

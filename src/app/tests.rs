@@ -3722,6 +3722,11 @@ fn cold_dialog_owners_keep_app_stack_footprint_bounded() {
     }
     // These cold payloads may grow without increasing the inline App footprint.
     for (name, bytes) in [
+        #[cfg(windows)]
+        (
+            "folder_target_request",
+            field_size(|app| &app.folder_target_request),
+        ),
         ("export_dialog", field_size(|app| &app.export_dialog)),
         (
             "settings_restore_state",
@@ -9737,6 +9742,7 @@ fn deferred_static_view_projects_current_margin_without_changing_captured_underl
     let placement = app.detached_viewer_window_placement();
 
     app.settings.fullscreen_image_margin_color = [17, 34, 51];
+    app.settings.fullscreen_video_margin_color = [201, 190, 180];
     let first = app.deferred_detached_image_window_view(&snapshot, placement, false);
     assert_eq!(first.margin_color, egui::Color32::from_rgb(17, 34, 51));
     assert!(matches!(
@@ -9764,7 +9770,8 @@ fn metadata_context_result(
         items_generation,
         rating_cache: Some(std::collections::HashMap::from([(0, rating)])),
         tags_cache: None,
-        current_rating: Some(rating),
+        // Item-only refresh fixtures have no container read; container tests add its captured key.
+        current_rating: None,
         page_state: None,
         folder_pin_map: None,
         folder_pin_materializations: None,
@@ -11613,7 +11620,7 @@ fn metadata_import_terminal_refresh_reaches_main_and_detached_context_for_same_b
             page_key.clone(),
             vec!["imported".to_string()],
         )])),
-        current_rating: Some(5),
+        current_rating: Some((crate::adjustment_db::normalize_path(&book), 5)),
         page_state: None,
         folder_pin_map: None,
         folder_pin_materializations: None,
@@ -11669,6 +11676,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
         .into_iter()
         .collect::<String>(),
     );
+    let parked_key = crate::adjustment_db::normalize_path(&pdf);
     let parked_id = app.push_window_context_for_test(&ctx, window_id, |parked| {
         parked.current_folder = Some(pdf.clone());
         parked.items = vec![GridItem::PdfPage {
@@ -11680,15 +11688,20 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
         parked.thumbnails = vec![ThumbnailState::Pending];
         parked.items_generation = 17;
         parked.rating_cache = std::collections::HashMap::from([(0, 0)]);
-        parked.current_folder_rating_cache = Some(0);
+        parked.set_container_rating_for_test(Some(0));
     });
 
+    let parked_result = || {
+        let mut result = metadata_context_result(parked_id, 17, 4);
+        result.current_rating = Some((parked_key.clone(), 4));
+        result
+    };
     let stale_main_generation = app.items_generation;
     app.items_generation = app.items_generation.wrapping_add(1);
     let result = crate::app::metadata_import_refresh::RefreshResult {
         contexts: vec![
             metadata_context_result(main_id, stale_main_generation, 4),
-            metadata_context_result(parked_id, 17, 4),
+            parked_result(),
         ],
         page_snapshot: None,
         errors: Vec::new(),
@@ -11705,7 +11718,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
     assert_eq!(
         app.with_window_viewer_context(window_id, |mounted| {
             (
-                mounted.current_folder_rating_cache,
+                mounted.container_rating_stars_for_test(),
                 mounted.rating_cache.get(&0).copied(),
             )
         }),
@@ -11715,7 +11728,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
     let retry = crate::app::metadata_import_refresh::RefreshResult {
         contexts: vec![
             metadata_context_result(main_id, app.items_generation, 4),
-            metadata_context_result(parked_id, 17, 4),
+            parked_result(),
         ],
         page_snapshot: None,
         errors: Vec::new(),
@@ -11730,7 +11743,7 @@ fn stale_main_strands_fresh_parked_pdf_rating_memo() {
     assert!(!retry_stale);
     assert_eq!(
         app.with_window_viewer_context(window_id, |mounted| {
-            mounted.current_folder_rating_cache
+            mounted.container_rating_stars_for_test()
         }),
         Ok(Some(4))
     );
@@ -12361,7 +12374,7 @@ fn metadata_panel_container_and_page_stars_record_isolated_undo_entries() {
         .unwrap()
         .set(&container_key, 4)
         .unwrap();
-    app.current_folder_rating_cache = Some(4);
+    app.set_container_rating_for_test(Some(4));
     app.rating_db.as_ref().unwrap().set(&page_key, 2).unwrap();
     app.rating_cache.insert(0, 2);
 
@@ -12446,7 +12459,7 @@ fn metadata_panel_zip_root_and_subdirectory_read_composed_container_keys() {
     );
 
     app.zip_nav.as_mut().unwrap().enter("book-a/");
-    app.current_folder_rating_cache = None;
+    app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     let book_key = crate::adjustment_db::normalize_path(&zip.join("book-a"));
     app.rating_db.as_ref().unwrap().set(&book_key, 5).unwrap();
 
@@ -12475,7 +12488,7 @@ fn metadata_panel_omits_container_row_for_global_search_and_synthetic_views() {
 
     app.global_search.active = false;
     app.current_folder = Some(reading_history_synthetic_path());
-    app.current_folder_rating_cache = None;
+    app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     assert_eq!(app.current_metadata_panel_container_rating(), None);
 }
 
@@ -12492,7 +12505,7 @@ fn metadata_import_terminal_refresh_rejects_stale_items_generation() {
             items_generation: stale_generation,
             rating_cache: Some(std::collections::HashMap::from([(0, 5)])),
             tags_cache: None,
-            current_rating: Some(5),
+            current_rating: None,
             page_state: None,
             folder_pin_map: None,
             folder_pin_materializations: None,
@@ -21520,6 +21533,7 @@ mod phase_c_key_tests {
             )
             .unwrap();
         let proof = crate::catalog::FolderSelectionProof {
+            grid: None,
             directories: Vec::new(),
             pin_store: crate::catalog::PinStoreProof::NotConsulted,
             winner: crate::catalog::FolderSelectionWinner {
@@ -33423,7 +33437,7 @@ mod phase_c_drill_nav_tests {
             0,
             "Shift+F6 は可視アイテムがなくても current_folder の★を解除する"
         );
-        assert_eq!(app.current_folder_rating_cache, Some(0));
+        assert_eq!(app.container_rating_stars_for_test(), Some(0));
     }
 
     /// 空表示で Shift+F* によるコンテナ★変更を行った直後も Ctrl+Z で戻せること。
@@ -39634,7 +39648,8 @@ mod favorite_adjustment_defaults_tests {
             .insert(favorite_id, params_with_brightness(20.0));
         app.set_page_params(idx, params_with_brightness(35.0));
         app.adjust_scope_selection = AdjustScopeSelection::Page;
-        app.adjust_scope_selection_idx = Some(idx);
+        let page_key = app.page_path_key(idx).unwrap();
+        app.adjust_scope_selection_page = Some(page_key.clone());
 
         app.apply_current_params_to_standard(idx);
 
@@ -39648,7 +39663,7 @@ mod favorite_adjustment_defaults_tests {
             AdjustScope::FavoriteDefault(id) if id == favorite_id
         ));
         assert_eq!(app.adjust_scope_selection, AdjustScopeSelection::Standard);
-        assert_eq!(app.adjust_scope_selection_idx, Some(idx));
+        assert_eq!(app.adjust_scope_selection_page, Some(page_key));
         assert_eq!(toast_text(&app), "標準（お気に入り「お気に入り」）に反映");
 
         app.apply_meta_undo();
@@ -39672,7 +39687,8 @@ mod favorite_adjustment_defaults_tests {
         app.set_page_params(idx, params_with_brightness(42.0));
         app.set_page_params(other, params_with_brightness(50.0));
         app.adjust_scope_selection = AdjustScopeSelection::Page;
-        app.adjust_scope_selection_idx = Some(idx);
+        let page_key = app.page_path_key(idx).unwrap();
+        app.adjust_scope_selection_page = Some(page_key.clone());
 
         app.apply_current_params_to_standard(idx);
 
@@ -39682,7 +39698,7 @@ mod favorite_adjustment_defaults_tests {
         assert!(!app.adjustment_favorite_params.contains_key(&favorite_id));
         assert!(matches!(app.resolve_adjust_scope(idx), AdjustScope::Global));
         assert_eq!(app.adjust_scope_selection, AdjustScopeSelection::Standard);
-        assert_eq!(app.adjust_scope_selection_idx, Some(idx));
+        assert_eq!(app.adjust_scope_selection_page, Some(page_key));
         assert_eq!(
             toast_text(&app),
             "標準（共通）に反映 (他1枚は個別設定のまま)"
@@ -51485,7 +51501,7 @@ mod favorite_adjustment_defaults_tests {
         app.apply_meta_undo();
 
         assert_eq!(app.rating_db.as_ref().unwrap().get(&book_key), 0);
-        assert_eq!(app.current_folder_rating_cache, Some(0));
+        assert_eq!(app.container_rating_stars_for_test(), Some(0));
 
         app.apply_meta_redo();
 
@@ -65543,6 +65559,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params),
             ),
             bg: 0,
         };
@@ -65660,6 +65677,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params),
             ),
             bg: 0,
         };
@@ -65916,6 +65934,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &sharpened,
@@ -65925,6 +65951,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "smart_sharpen must invalidate the final composite cache"
         );
@@ -65936,6 +65970,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_color_ai_params(
                 &sharpened,
@@ -65944,6 +65986,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "smart_sharpen must NOT invalidate the final AI cache"
         );
@@ -65961,6 +66011,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &stronger,
@@ -65970,6 +66028,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &stronger,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
         );
         // post_filter バイパス中 (消しゴム / 隠蔽 / 分析) もシャープ化は hash に乗る
@@ -65983,6 +66049,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &sharpened,
@@ -65992,6 +66066,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &sharpened,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
         );
     }
@@ -66013,6 +66095,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_final_params(
                 &normalized,
@@ -66022,6 +66112,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &normalized,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "着色前補正の変更では final composite を再生成する"
         );
@@ -66033,6 +66131,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &base,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             hash_adjust_color_ai_params(
                 &normalized,
@@ -66041,6 +66147,14 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing
                 },
+                test_size_limit_key(
+                    &normalized,
+                    mode,
+                    &crate::mangajanai_addon::Snapshot {
+                        generation: 0,
+                        state: crate::mangajanai_addon::InstallationState::Missing
+                    }
+                )
             ),
             "着色前補正の変更では final AI を再実行しない"
         );
@@ -66095,6 +66209,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params),
             ),
             bg: 0,
         };
@@ -66144,6 +66259,7 @@ ar{n}.png"
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 },
+                app.ai_size_limit_key(&params_dn),
             ),
             bg: 0,
         };
@@ -67557,18 +67673,18 @@ mod native_video_rating_key_tests {
         app.handle_native_video_key_event(&ctx, idx, native_key(0x74, true)); // Shift+F5
         let key = crate::adjustment_db::normalize_path(&folder);
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 5);
-        assert_eq!(app.current_folder_rating_cache, Some(5));
+        assert_eq!(app.container_rating_stars_for_test(), Some(5));
 
         app.handle_native_video_key_event(&ctx, idx, native_key(0x75, true)); // Shift+F6
         assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 0);
-        assert_eq!(app.current_folder_rating_cache, Some(0));
+        assert_eq!(app.container_rating_stars_for_test(), Some(0));
     }
 
     /// 契約固定 (2026-07-10 監査の反証): bundle 化された detached メディア窓での
     /// コンテナ★ (Shift+F1-F6) は、main が別フォルダへ移動していても**窓自身の
     /// フォルダ** (bundle の current_folder) に付く。実機経路 = poll_video が
     /// `with_active_viewer_context` 内で native キーを処理するため、
-    /// current_folder / zip_nav / current_folder_rating_cache は bundle 側が見える。
+    /// current_folder / zip_nav / container_rating_state は bundle 側が見える。
     #[test]
     #[cfg(windows)]
     fn container_rating_in_bundled_media_window_targets_window_folder() {
@@ -67587,7 +67703,7 @@ mod native_video_rating_key_tests {
         assert!(app.promote_active_detached_video_for_main_context_change());
         app.current_folder = Some(main_folder.clone());
         app.items.clear();
-        app.current_folder_rating_cache = None;
+        app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
 
         // 実機と同じ mounted 経路で Shift+F5 を処理する。
         app.with_active_viewer_context(|app| {
@@ -67608,8 +67724,11 @@ mod native_video_rating_key_tests {
             0,
             "main's current folder must not receive the rating"
         );
-        assert_eq!(
-            app.current_folder_rating_cache, None,
+        assert!(
+            matches!(
+                app.container_rating_state,
+                crate::app::container_rating::ContainerRatingState::Empty
+            ),
             "main-context rating cache must stay untouched (the bundle owns its own cache)"
         );
     }
@@ -67750,7 +67869,7 @@ mod native_video_rating_key_tests {
 
             app.build_active_context_for_test(None, DetachedSource::Image, |detached| {
                 detached.current_folder = Some(target.clone());
-                detached.current_folder_rating_cache = Some(1);
+                detached.set_container_rating_for_test(Some(1));
                 detached.viewer_presentation = ViewerPresentation::DetachedWindow;
                 detached.detached_viewer_independent_active = true;
             });
@@ -92998,7 +93117,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let _ = app.collect_image_indices();
         app.fs_vertical_cache_keep_set.insert(video);
         app.fs_context_menu_idx = Some(video);
-        app.adjust_scope_selection_idx = Some(video);
+        app.adjust_scope_selection_page = app.page_path_key(before);
+        assert!(app.adjust_scope_selection_page.is_some());
         app.mouse_ring_grid_target_idx = Some(video);
         app.mouse_gesture_grid_target_idx = Some(video);
         app.mouse_ring_suppress_context_menu_once = true;
@@ -93018,7 +93138,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(!app.viewer_navigation_caches.has_entries_for_test());
         assert!(app.fs_vertical_cache_keep_set.is_empty());
         assert!(app.fs_context_menu_idx.is_none());
-        assert!(app.adjust_scope_selection_idx.is_none());
+        assert!(app.adjust_scope_selection_page.is_none());
         assert!(app.mouse_ring_grid_target_idx.is_none());
         assert!(app.mouse_gesture_grid_target_idx.is_none());
         assert!(!app.mouse_ring_suppress_context_menu_once);
@@ -109379,7 +109499,7 @@ mod rating_write_failure_tests {
         let folder = app.tmp.path().join("book");
         std::fs::create_dir(&folder).unwrap();
         app.current_folder = Some(folder.clone());
-        app.current_folder_rating_cache = Some(1);
+        app.set_container_rating_for_test(Some(1));
         let key = crate::adjustment_db::normalize_path(&folder);
         let generation = app.rating_session_write_generation;
 
@@ -109393,7 +109513,7 @@ mod rating_write_failure_tests {
 
         let error = app.set_current_folder_rating(5).unwrap_err();
         assert!(error.contains("保存に失敗"));
-        assert_eq!(app.current_folder_rating_cache, Some(1));
+        assert_eq!(app.container_rating_stars_for_test(), Some(1));
         assert_eq!(app.rating_session_write_generation, generation);
         assert!(!app.rating_session_writes.contains_key(&key));
         assert_eq!(app.meta_undo.undo_len(), 0);
@@ -109539,7 +109659,7 @@ mod rating_write_failure_tests {
 
         // リングを開いたまま、投影が別のフォルダを指すようになる。
         app.current_folder = Some(moved_to.clone());
-        app.current_folder_rating_cache = None;
+        app.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         app.set_current_folder_rating(1).unwrap();
         let undo_before = app.meta_undo.undo_len();
 
@@ -113030,6 +113150,11 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
         bar_lock: crate::video::NativeBarLockState,
         audio_only: bool,
     ) -> crate::video::NativeVideoOutputConfig {
+        let settings = crate::settings::Settings {
+            fullscreen_image_margin_color: [90, 80, 70],
+            fullscreen_video_margin_color: [17, 34, 201],
+            ..Default::default()
+        };
         super::super::native_video_presenter_config(
             0,
             windows::Win32::Foundation::RECT {
@@ -113056,7 +113181,7 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
             crate::settings::VideoScaleFilter::OsDefault,
             0,
             crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
-            [17, 34, 201],
+            settings.fullscreen_video_margin_color,
             crate::video::NativeChromeSnapshot {
                 policy: crate::video::NativeChromePolicy {
                     bars: bar_lock,
@@ -113125,7 +113250,8 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let configured = [17, 34, 201];
-        app.settings.fullscreen_image_margin_color = configured;
+        app.settings.fullscreen_image_margin_color = [90, 80, 70];
+        app.settings.fullscreen_video_margin_color = configured;
         install_canvas_test_player(&mut app, PathBuf::from(r"C:\clips\main.mp4"), false);
 
         app.build_active_context_for_test(Some(200), DetachedSource::Video, |active| {
@@ -113134,8 +113260,16 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
         app.push_window_context_for_test(&ctx, 201, |parked| {
             install_canvas_test_player(parked, PathBuf::from(r"C:\clips\parked.flac"), true);
         });
+        app.push_window_context_for_test(&ctx, 202, |parked| {
+            install_canvas_test_player(parked, PathBuf::from(r"C:\clips\parked.mp4"), false);
+        });
         app.transition_detached_window_state(
             201,
+            DetachedWindowState::ParkedLive,
+            "test_video_canvas_color",
+        );
+        app.transition_detached_window_state(
+            202,
             DetachedWindowState::ParkedLive,
             "test_video_canvas_color",
         );
@@ -113183,6 +113317,27 @@ mod native_bar_lock_reaches_the_presenter_at_birth {
                 unreachable!();
             };
             assert_eq!(player.native_video_canvas_color_for_test(), Some([0, 0, 0]));
+        })
+        .unwrap();
+        app.with_window_viewer_context(202, |parked| {
+            parked.poll_video(&ctx);
+            let Some(FsCacheEntry::Video { player, .. }) = parked.fs_cache.get(&0) else {
+                unreachable!();
+            };
+            assert_eq!(
+                player.native_video_canvas_color_for_test(),
+                Some(configured)
+            );
+            parked.settings.fullscreen_image_margin_color = [255; 3];
+            parked.settings.fullscreen_video_margin_color = [90, 123, 210];
+            parked.poll_video(&ctx);
+            let Some(FsCacheEntry::Video { player, .. }) = parked.fs_cache.get(&0) else {
+                unreachable!();
+            };
+            assert_eq!(
+                player.native_video_canvas_color_for_test(),
+                Some([90, 123, 210])
+            );
         })
         .unwrap();
     }

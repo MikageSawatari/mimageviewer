@@ -19,8 +19,8 @@
 | --- | --- | --- |
 | 名前索引 d:\home\18 (12,219 フォルダ) | 9.5 秒 | 104 秒 |
 | 類似索引 (432 万 dir entry) | 40.5 秒 | 300 秒時点で走査中 |
-| アイテム索引 g:\home\comfyui (54.7 万ファイル、取り込み 0) | 36 秒 | 32 秒 |
-| アイテム索引 c:\home\youtube\movie\youtube (591 件) | 取り込み 346 件 | 取り込み 245 件 |
+| アイテム索引 <生成画像のフォルダ> (54.7 万ファイル、取り込み 0) | 36 秒 | 32 秒 |
+| アイテム索引 <動画フォルダ> (591 件) | 取り込み 346 件 | 取り込み 245 件 |
 
 利用者の使い方は「常駐したまま OS を再起動する」で、再起動のたびにこれを払う。
 
@@ -61,8 +61,8 @@
 
 `fts_meta.files` の主キーは `path` で、upsert のたびに `favorite_id` を上書きする
 ([fts_meta.rs:306](../src/fts_meta.rs))。walker の差分は自分の `favorite_id` の行だけを見る
-([fts_meta.rs:398](../src/fts_meta.rs) `list_favorite_files`)。外側 (`c:\home\youtube\movie`) と
-内側 (`...\movie\youtube`) の両方が `auto_index_metadata` だと、2 つの supervisor が互いの行を
+([fts_meta.rs:398](../src/fts_meta.rs) `list_favorite_files`)。外側 (`<動画フォルダの親>`) と
+内側 (`<動画フォルダの親>\<動画フォルダ>`) の両方が `auto_index_metadata` だと、2 つの supervisor が互いの行を
 「DB に無い」と判定して取り込み直し、`favorite_id` を奪い合う。ログの取り込み件数
 245 + 346 = 591 = 内側の総数で、値は起動ごとに入れ替わる。watcher 経由の変更も両方が処理する。
 

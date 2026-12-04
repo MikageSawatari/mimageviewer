@@ -3,7 +3,8 @@
 //!
 //! Queries and listeners share this registry. A backend retires its allocation
 //! lease synchronously before replacing its window or publishing a successor.
-//! Listener callbacks only install/remove native input resources; they must not
+//! Listener callbacks only install/remove allocation-scoped native resources
+//! (input and shell properties); they must not
 //! enter the application or start another backend window lifecycle operation.
 
 use std::{

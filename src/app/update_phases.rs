@@ -65,6 +65,9 @@ impl App {
         for _ in crate::key_input::take_native_window_input_failures() {
             self.show_feedback_toast("ウィンドウの入力を開始できませんでした".to_owned());
         }
+        if crate::app_icon::take_failure_notice() {
+            self.show_feedback_toast(crate::app_icon::FAILURE_MESSAGE.to_owned());
+        }
         self.acknowledge_tray_resident_media_wake();
         crate::record_ui_heartbeat_tick();
         // Remote service runs in logic. Display continuation stays at the old
@@ -626,6 +629,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.poll_metadata_load();
+        self.poll_container_rating(ctx);
         #[cfg(test)]
         super::egui037_connection_tests::observe("search_after", self, ctx);
     }
@@ -850,6 +854,8 @@ impl App {
         self.show_tagger_setup_dialog(ctx);
         #[cfg(windows)]
         self.show_auto_tag_job_progress(ctx);
+        #[cfg(windows)]
+        self.show_folder_target_dialog(ctx);
         #[cfg(windows)]
         self.show_auto_tag_removal_dialog(ctx);
         #[cfg(windows)]

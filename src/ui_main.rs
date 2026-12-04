@@ -11714,6 +11714,7 @@ impl App {
                                     caption_disabled_reason: self.caption_creation_disabled_reason(false),
                                     auto_tag_disabled_reason: self.auto_tag_creation_disabled_reason(false),
                                     caption_progress_available: self.caption_job.is_some(),
+                                    auto_tag_progress_available: matches!(self.auto_tag.as_deref(), Some(crate::auto_tag_job::AutoTagActivity::Running(_) | crate::auto_tag_job::AutoTagActivity::Stopping(_))),
                                     transcript_disabled_reason: self.transcript_creation_disabled_reason(false),
                                     transcript_progress_available: self.transcript_job.is_some(),
                                     video_selected: self.grid_item_input_allowed() && selected_video_path.is_some(),
@@ -11732,6 +11733,7 @@ impl App {
                                     MenuCommandId::ToolsRefBoard => self.open_ref_board_manager(),
                                     MenuCommandId::ToolsCreateAiCaptions => self.request_create_ai_captions(ctx, false),
                                     MenuCommandId::ToolsCreateAutoTags => self.request_auto_tags_from_ui(ctx, false),
+                                    MenuCommandId::ToolsShowAutoTagProgress => self.show_auto_tag_progress = true,
                                     MenuCommandId::ToolsShowCaptionProgress => self.show_caption_progress = true,
                                     MenuCommandId::ToolsCreateTranscripts => self.request_create_transcripts(ctx, false),
                                     MenuCommandId::ToolsShowTranscriptProgress => self.show_transcript_progress = true,
@@ -39792,7 +39794,7 @@ mod section207_tests {
                 env.items.resize(674, item);
                 env.visible_indices = (0..674).collect();
                 env.selected = Some(0);
-                env.current_folder_rating_cache = Some(0);
+                env.set_container_rating_for_test(Some(0));
                 env.normal_folder_omitted_entries = Some(crate::app::NormalFolderOmittedEntries {
                     folder,
                     omitted: crate::app::folder_scan::OmittedFolderEntries {
@@ -39976,7 +39978,7 @@ mod section207_tests {
                             env.load_folder_and_finish_for_test(folder);
                             env.selected = Some(0);
                             // Representative state for the existing cached status badge.
-                            env.current_folder_rating_cache = Some(5);
+                            env.set_container_rating_for_test(Some(5));
                             assert!(env.compute_folder_pin_button_state().is_some());
                         }
                         env.settings.toolbar_section_order = vec![TS::FolderTree, TS::Cols];

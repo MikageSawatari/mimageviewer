@@ -815,6 +815,7 @@ pub(crate) struct CollectionGridPrepareReuseKey {
     pub(crate) folder_pin_stamp: Option<crate::folder_thumb_pins::FolderPinMutationStamp>,
     pub(crate) folder_thumb_sort: crate::settings::SortOrder,
     pub(crate) folder_thumb_depth: u32,
+    pub(crate) folder_thumb_layout: crate::settings::FolderThumbLayout,
     pub(crate) thumbnail_source_epoch: u64,
 }
 
@@ -846,6 +847,7 @@ impl CollectionGridPrepareReuseKey {
             folder_pin_stamp,
             folder_thumb_sort: settings.folder_thumb_sort,
             folder_thumb_depth: settings.folder_thumb_depth,
+            folder_thumb_layout: settings.folder_thumb_layout,
             thumbnail_source_epoch,
         }
     }

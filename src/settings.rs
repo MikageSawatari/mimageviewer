@@ -1,3 +1,5 @@
+pub use crate::app_icon::AppIconColor;
+
 /// Adopted default (section 1.677, 2026-11-01).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -2421,6 +2423,32 @@ impl FacetNameFilterWidth {
 }
 
 // -----------------------------------------------------------------------
+// FolderThumbLayout
+// -----------------------------------------------------------------------
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FolderThumbLayout {
+    #[default]
+    Single,
+    Grid4,
+}
+
+impl FolderThumbLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "1 枚",
+            Self::Grid4 => "最大 4 枚",
+        }
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[Self::Single, Self::Grid4]
+    }
+}
+
+// -----------------------------------------------------------------------
 // SortOrder
 // -----------------------------------------------------------------------
 
@@ -4242,6 +4270,39 @@ impl FullscreenSeekDirection {
     }
 }
 
+/// ページシークバー横のページ数を置く側。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenSeekPageLabelPosition {
+    #[default]
+    FollowBar,
+    Right,
+    Left,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FullscreenSeekPageLabelPosition {
+    pub fn all() -> &'static [Self] {
+        &[Self::FollowBar, Self::Right, Self::Left]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::FollowBar => "シークバーの方向に合わせる",
+            Self::Right => "右に固定",
+            Self::Left => "左に固定",
+            Self::Unknown => unreachable!(),
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::FollowBar,
+            value => value,
+        }
+    }
+}
+
 /// 静止画フルスクリーンの通常の左右カーソルキーで、左右のどちらを前方として扱うか。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FullscreenHorizontalCursorDirection {
@@ -5551,6 +5612,12 @@ pub struct Settings {
         default = "default_gpu_memory_percent"
     )]
     pub gpu_memory_percent: u32,
+    /// Ordinary upscale sessions kept after requests finish (1..=5).
+    #[serde(
+        default = "default_ai_upscale_resident_limit",
+        deserialize_with = "deserialize_ai_upscale_resident_limit"
+    )]
+    pub ai_upscale_resident_limit: u32,
     /// 段階 E: アイドル時にキャッシュから復元されたサムネイルを
     /// 元画像から再デコードして高画質化する。
     ///
@@ -6076,6 +6143,9 @@ pub struct Settings {
     /// 静止画・本のフルスクリーンで、画像の外側に表示する RGB 色。
     #[serde(default = "default_fullscreen_image_margin_color")]
     pub fullscreen_image_margin_color: [u8; 3],
+    /// 動画の映像外に表示する RGB 色。音声画面には適用しない。
+    #[serde(default = "default_fullscreen_image_margin_color")]
+    pub fullscreen_video_margin_color: [u8; 3],
     /// フルスクリーンの倍率/フィット基準。
     #[serde(default)]
     pub fullscreen_fit_mode: FullscreenFitMode,
@@ -6204,6 +6274,9 @@ pub struct Settings {
     /// 静止画フルスクリーン下部のページシークバーの左右方向。
     #[serde(default)]
     pub fullscreen_seek_direction: FullscreenSeekDirection,
+    /// ページシークバー横のページ数の表示位置。
+    #[serde(default)]
+    pub fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition,
     /// 静止画フルスクリーンの通常の左右カーソルキーの方向。
     #[serde(default)]
     pub fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection,
@@ -6293,6 +6366,10 @@ pub struct Settings {
     #[serde(default)]
     pub ui_theme: UiTheme,
 
+    /// 窓・タスクバー・通知領域のアイコンの色。次回起動から反映する。
+    #[serde(default)]
+    pub app_icon_color: AppIconColor,
+
     /// 環境設定を開き直したときに、プロセス内で覚えたページとスクロール位置を復元する。
     #[serde(default = "default_true")]
     pub preferences_restore_position: bool,
@@ -6308,6 +6385,10 @@ pub struct Settings {
     /// AI アプリへ撮影位置 (GPS) を送る許可。既定 OFF。
     #[serde(default)]
     pub agent_show_gps: bool,
+
+    /// AI アプリへ画像の横の JSON・TXT の中身を渡す許可。撮影位置等を含み得る。既定 OFF。
+    #[serde(default)]
+    pub agent_show_sidecars: bool,
 
     /// AI アプリへ AI 説明文を渡し、説明文での検索を許可する。既定 OFF。
     #[serde(default)]
@@ -6533,6 +6614,10 @@ pub struct Settings {
     #[serde(default = "default_folder_thumb_sort")]
     pub folder_thumb_sort: SortOrder,
 
+    /// 自動選定したフォルダサムネイルの並べ方。固定した代表は常に 1 枚。
+    #[serde(default)]
+    pub folder_thumb_layout: FolderThumbLayout,
+
     /// フォルダの代表画像を探すときの最大探索階層数（デフォルト: 3）
     #[serde(default = "default_folder_thumb_depth")]
     pub folder_thumb_depth: u32,
@@ -6600,6 +6685,11 @@ pub struct Settings {
     /// AI ノイズ除去: 処理対象サイズ上限。`None` の扱いは `ai_upscale_size_limit` と同じ。
     #[serde(default)]
     pub ai_denoise_size_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
+
+    /// 白黒漫画モデルの処理対象サイズ上限。通常のアップスケールの上限と
+    /// 長辺・短辺それぞれの大きいほうを白黒漫画ページへ適用する。
+    #[serde(default = "default_manga_upscale_size_limit")]
+    pub manga_upscale_size_limit: crate::ai::upscale::AiProcessSizeLimit,
 
     /// AI バックエンド (Execution Provider グループ)
     /// None = DirectML (デフォルト)、"directml" / "tensorrt" / "cpu"
@@ -8283,6 +8373,18 @@ fn default_thumb_prev_pages() -> u32 {
 fn default_thumb_next_pages() -> u32 {
     4
 }
+pub const AI_UPSCALE_RESIDENT_LIMIT_DEFAULT: u32 = 3;
+
+fn default_ai_upscale_resident_limit() -> u32 {
+    AI_UPSCALE_RESIDENT_LIMIT_DEFAULT
+}
+
+fn deserialize_ai_upscale_resident_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    Ok(<i64 as serde::Deserialize>::deserialize(deserializer)?.clamp(1, 5) as u32)
+}
+
 fn default_gpu_memory_percent() -> u32 {
     50
 }
@@ -8312,6 +8414,12 @@ fn default_ai_upscale_skip_px() -> u32 {
 }
 fn default_ai_denoise_skip_px() -> u32 {
     2048
+}
+pub(crate) const fn default_manga_upscale_size_limit() -> crate::ai::upscale::AiProcessSizeLimit {
+    crate::ai::upscale::AiProcessSizeLimit {
+        long_edge_px: 4096,
+        short_edge_px: 2048,
+    }
 }
 pub(crate) const fn default_erase_inpaint_mono_tolerance() -> u8 {
     12
@@ -8718,6 +8826,7 @@ impl Default for Settings {
             thumb_prev_pages: default_thumb_prev_pages(),
             thumb_next_pages: default_thumb_next_pages(),
             gpu_memory_percent: default_gpu_memory_percent(),
+            ai_upscale_resident_limit: default_ai_upscale_resident_limit(),
             thumb_idle_upgrade: true,
             thumb_name_font_scale_percent: default_thumb_name_font_scale_percent(),
             thumb_name_max_lines: default_thumb_name_max_lines(),
@@ -8793,6 +8902,7 @@ impl Default for Settings {
             spread_page_gap_px: default_spread_page_gap_px(),
             continuous_reading_gap_px: default_continuous_reading_gap_px(),
             fullscreen_image_margin_color: FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT,
+            fullscreen_video_margin_color: FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT,
             fullscreen_fit_mode: FullscreenFitMode::default(),
             fullscreen_page_start_position: FullscreenPageStartPosition::default(),
             fullscreen_specified_scale: FullscreenSpecifiedScale::default(),
@@ -8832,6 +8942,7 @@ impl Default for Settings {
             touch_video_chrome_learned: false,
             fullscreen_fixed_bar_gap_px: 0,
             fullscreen_seek_direction: FullscreenSeekDirection::default(),
+            fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition::default(),
             fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection::default(),
             fullscreen_up_down_key_action: FullscreenUpDownKeyAction::default(),
             fullscreen_wheel_action: FullscreenWheelAction::default(),
@@ -8858,10 +8969,12 @@ impl Default for Settings {
             auto_fullscreen_image_folders: false,
             margin_fit_enabled: false,
             ui_theme: UiTheme::default(),
+            app_icon_color: AppIconColor::default(),
             preferences_restore_position: true,
             agent_level: AgentLevel::default(),
             agent_show_thumbnails: false,
             agent_show_gps: false,
+            agent_show_sidecars: false,
             agent_show_ai_captions: false,
             agent_show_auto_tags: false,
             auto_tag_threshold_general: default_auto_tag_threshold(),
@@ -8981,6 +9094,7 @@ impl Default for Settings {
             operation_script_enabled: false,
             operation_script_notice_confirmed: false,
             folder_thumb_sort: default_folder_thumb_sort(),
+            folder_thumb_layout: FolderThumbLayout::default(),
             folder_thumb_depth: default_folder_thumb_depth(),
             recent_open_with_apps: Vec::new(),
             custom_open_with_apps: Vec::new(),
@@ -8995,6 +9109,7 @@ impl Default for Settings {
             ai_denoise_skip_px: default_ai_denoise_skip_px(),
             ai_upscale_size_limit: None,
             ai_denoise_size_limit: None,
+            manga_upscale_size_limit: default_manga_upscale_size_limit(),
             ai_backend: None,
             erase_inpaint_mono_tolerance: default_erase_inpaint_mono_tolerance(),
             global_preset: crate::adjustment::AdjustParams::default(),
@@ -11175,6 +11290,7 @@ impl Settings {
     /// 読み込んだ設定値を安全範囲に補正する (JSON 手編集で範囲外の値が入った場合の防衛)。
     /// お気に入りの UUID マイグレーションもここで行う。
     pub(super) fn sanitize(&mut self) {
+        self.ai_upscale_resident_limit = self.ai_upscale_resident_limit.clamp(1, 5);
         self.auto_tag_threshold_general =
             normalize_auto_tag_threshold(self.auto_tag_threshold_general);
         self.auto_tag_threshold_character =
@@ -12070,6 +12186,34 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn app_icon_color_settings_default_missing_unknown_and_roundtrip() {
+        use super::{AppIconColor, Settings};
+        use serde_json::json;
+
+        assert_eq!(Settings::default().app_icon_color, AppIconColor::Pink);
+        let missing: Settings = serde_json::from_value(json!({"show_hidden_files": true})).unwrap();
+        assert_eq!(missing.app_icon_color, AppIconColor::Pink);
+        assert!(missing.show_hidden_files);
+        let unknown: Settings = serde_json::from_value(json!({
+            "app_icon_color": "future_color",
+            "show_hidden_files": true
+        }))
+        .unwrap();
+        assert_eq!(unknown.app_icon_color, AppIconColor::Pink);
+        assert!(unknown.show_hidden_files);
+        for color in AppIconColor::ALL {
+            let original = Settings {
+                app_icon_color: color,
+                ..Settings::default()
+            };
+            let raw = serde_json::to_value(&original).unwrap();
+            assert_eq!(raw["app_icon_color"], color.key());
+            let loaded: Settings = serde_json::from_value(raw).unwrap();
+            assert_eq!(loaded.app_icon_color, color);
+        }
+    }
+
     #[test]
     fn category_filter_settings_defaults_json_sqlite_and_runtime_copy() {
         for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
@@ -16933,6 +17077,25 @@ mod tests {
     }
 
     #[test]
+    fn folder_thumb_layout_defaults_and_serialization_roundtrip() {
+        let legacy: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(legacy.folder_thumb_layout, FolderThumbLayout::Single);
+        for &layout in FolderThumbLayout::all() {
+            let settings = Settings {
+                folder_thumb_layout: layout,
+                ..Settings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["folder_thumb_layout"],
+                serde_json::to_value(layout).unwrap()
+            );
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.folder_thumb_layout, layout);
+        }
+    }
+
+    #[test]
     fn settings_default_values() {
         let s = Settings::default();
         assert_eq!(s.grid_cols, 4);
@@ -16971,6 +17134,7 @@ mod tests {
         assert!(!s.show_hidden_files);
         assert_eq!(s.sort_order, SortOrder::FileName);
         assert_eq!(s.folder_thumb_sort, SortOrder::FileName);
+        assert_eq!(s.folder_thumb_layout, FolderThumbLayout::Single);
         assert_eq!(s.subfolder_expansion_order, SubfolderExpansionOrder::Flat);
         assert_eq!(
             s.subfolder_expansion_max_depth,
@@ -17099,6 +17263,35 @@ mod tests {
         assert!(!s.first_setup_completed);
         assert_eq!(s.ai_feature_mode, AiFeatureMode::Light);
         assert_eq!(s.text_contrast, TextContrast::Standard);
+    }
+
+    #[test]
+    fn ai_upscale_resident_limit_defaults_clamps_on_load_and_roundtrips() {
+        assert_eq!(Settings::default().ai_upscale_resident_limit, 3);
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .ai_upscale_resident_limit,
+            3
+        );
+        for (raw, expected) in [(-1, 1), (0, 1), (1, 1), (3, 3), (5, 5), (6, 5)] {
+            let loaded: Settings =
+                serde_json::from_value(serde_json::json!({"ai_upscale_resident_limit": raw}))
+                    .unwrap();
+            assert_eq!(loaded.ai_upscale_resident_limit, expected);
+            let encoded = serde_json::to_value(&loaded).unwrap();
+            assert_eq!(encoded["ai_upscale_resident_limit"], expected);
+            let copy: Settings = serde_json::from_value(encoded).unwrap();
+            assert_eq!(copy.ai_upscale_resident_limit, expected);
+        }
+        for (value, expected) in [(0, 1), (6, 5), (u32::MAX, 5)] {
+            let mut settings = Settings {
+                ai_upscale_resident_limit: value,
+                ..Settings::default()
+            };
+            settings.sanitize();
+            assert_eq!(settings.ai_upscale_resident_limit, expected);
+        }
     }
 
     #[test]
@@ -17624,6 +17817,38 @@ mod tests {
         assert_eq!(s.ai_upscale_limit(), limit);
         // denoise 側は引き続き旧値から読み替え
         assert_eq!(s.ai_denoise_limit(), AiProcessSizeLimit::square(512));
+    }
+
+    #[test]
+    fn manga_size_limit_defaults_missing_and_roundtrips_direct_value() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+
+        let expected = AiProcessSizeLimit {
+            long_edge_px: 4096,
+            short_edge_px: 2048,
+        };
+        assert_eq!(Settings::default().manga_upscale_size_limit, expected);
+        let mut persisted = serde_json::to_value(Settings::default()).unwrap();
+        persisted
+            .as_object_mut()
+            .unwrap()
+            .remove("manga_upscale_size_limit");
+        // A legacy ordinary limit never supplies the new manga-only default.
+        persisted["ai_upscale_skip_px"] = 8192.into();
+        let mut loaded: Settings = serde_json::from_value(persisted).unwrap();
+        assert_eq!(loaded.manga_upscale_size_limit, expected);
+        for &(long_edge_px, short_edge_px) in crate::settings_transfer::stage1::AI_SIZE_OPTIONS {
+            loaded.manga_upscale_size_limit = AiProcessSizeLimit {
+                long_edge_px,
+                short_edge_px,
+            };
+            let restored: Settings =
+                serde_json::from_value(serde_json::to_value(&loaded).unwrap()).unwrap();
+            assert_eq!(
+                restored.manga_upscale_size_limit,
+                loaded.manga_upscale_size_limit
+            );
+        }
     }
 
     /// 新フィールドが無い JSON (旧バージョンが保存した設定) を deserialize すると
@@ -23193,6 +23418,7 @@ impl<'de> serde::Deserialize<'de> for Settings {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
         if let Some(map) = value.as_object_mut() {
+            canonicalize_video_margin_color(map);
             crate::same_name_folder_book::canonicalize(map).map_err(serde::de::Error::custom)?;
             if let Err(error) = canonicalize_container_icon_kinds(map) {
                 log::warn!("{error}; using default container icon selection");
@@ -23313,6 +23539,21 @@ mod search_input_history_tests {
     }
 }
 
+/// Split the released shared margin color before defaults or partial merges apply.
+/// A present video key wins, including malformed values that callers must validate.
+/// Invalid legacy input stays on its original key for validation, without a duplicate issue.
+pub(crate) fn canonicalize_video_margin_color(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    if !map.contains_key("fullscreen_video_margin_color") {
+        if let Some(color) = map.get("fullscreen_image_margin_color").cloned() {
+            if serde_json::from_value::<[u8; 3]>(color.clone()).is_ok() {
+                map.insert("fullscreen_video_margin_color".into(), color);
+            }
+        }
+    }
+}
+
 /// Convert the released all-or-nothing preference before defaults or partial merges apply.
 /// A present new key wins even when malformed; each entry point validates it normally.
 pub(crate) fn canonicalize_container_icon_kinds(
@@ -23385,5 +23626,69 @@ mod pinned_search_settings_tests {
             ]
         );
         assert_eq!(complete.len(), order.len());
+    }
+}
+
+#[cfg(test)]
+mod label_margin_settings_tests {
+    use super::*;
+
+    #[test]
+    fn seek_page_label_position_defaults_missing_roundtrip_and_unknown() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(
+                settings.fullscreen_seek_page_label_position,
+                FullscreenSeekPageLabelPosition::FollowBar
+            );
+        }
+        for &position in FullscreenSeekPageLabelPosition::all() {
+            let settings = Settings {
+                fullscreen_seek_page_label_position: position,
+                ..Settings::default()
+            };
+            let loaded: Settings =
+                serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+            assert_eq!(loaded.fullscreen_seek_page_label_position, position);
+        }
+        let unknown: FullscreenSeekPageLabelPosition =
+            serde_json::from_str(r#""FuturePosition""#).unwrap();
+        assert_eq!(unknown, FullscreenSeekPageLabelPosition::Unknown);
+        assert_eq!(
+            unknown.normalized(),
+            FullscreenSeekPageLabelPosition::FollowBar
+        );
+    }
+
+    #[test]
+    fn video_margin_color_defaults_legacy_migration_and_explicit_precedence() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(
+                settings.fullscreen_image_margin_color,
+                FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT
+            );
+            assert_eq!(
+                settings.fullscreen_video_margin_color,
+                FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT
+            );
+        }
+        let old: Settings = serde_json::from_value(serde_json::json!({
+            "fullscreen_image_margin_color": [17, 34, 51]
+        }))
+        .unwrap();
+        assert_eq!(old.fullscreen_video_margin_color, [17, 34, 51]);
+        let separate: Settings = serde_json::from_value(serde_json::json!({
+            "fullscreen_image_margin_color": [17, 34, 51],
+            "fullscreen_video_margin_color": [90, 80, 70]
+        }))
+        .unwrap();
+        assert_eq!(separate.fullscreen_image_margin_color, [17, 34, 51]);
+        assert_eq!(separate.fullscreen_video_margin_color, [90, 80, 70]);
+        assert!(
+            serde_json::from_value::<Settings>(serde_json::json!({
+                "fullscreen_image_margin_color": [17, 34, 51],
+                "fullscreen_video_margin_color": [1, 2, 3, 4]
+            }))
+            .is_err()
+        );
     }
 }

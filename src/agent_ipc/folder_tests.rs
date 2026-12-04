@@ -24,6 +24,7 @@ fn context(fixture: &Fixture) -> ReadContext {
         &fixture.handlers,
         (
             PermissionSnapshot {
+                sidecars: false,
                 auto_tags: false,
                 current_view: false,
                 settings: false,
@@ -226,6 +227,7 @@ fn folder_filter_validation_and_unratable_rows() {
         assert_eq!(error.code, ErrorCode::BadRequest);
     }
     let item = FolderItem {
+        media: None,
         path: "C:/fixture".into(),
         subresource: None,
         name: "fixture".into(),
@@ -497,6 +499,7 @@ fn filtered_page_budget_and_tag_markers_keep_sparse_base_offsets() {
     let args = serde_json::json!(["fixture", filters]);
     let source = (0..220)
         .map(|index| FolderItem {
+            media: None,
             path: format!("C:/photos/{index}.png"),
             subresource: None,
             name: index.to_string(),
@@ -1261,6 +1264,7 @@ fn folder_page_character_budget_counts_composition_flag_and_advances_oversized_r
     let args = serde_json::json!(["C:/fixture"]);
     let mut source = (0..250)
         .map(|index| FolderItem {
+            media: None,
             rating: Some(0),
             tags: None,
             path: format!("C:/{}-{index}.png", "猫\\\"".repeat(300)),
@@ -1309,6 +1313,7 @@ fn folder_page_character_budget_counts_composition_flag_and_advances_oversized_r
     );
     let tiny = (0..201)
         .map(|index| FolderItem {
+            media: None,
             rating: Some(0),
             tags: None,
             path: format!("C:/{index}.png"),
@@ -1374,6 +1379,7 @@ fn folder_cursor_continues_across_equivalent_physical_path_spellings() {
         ["a.png", "b.png"]
             .into_iter()
             .map(|name| FolderItem {
+                media: None,
                 rating: Some(0),
                 tags: None,
                 path: format!("{root}{separator}{name}"),
@@ -1414,6 +1420,7 @@ fn folder_cursor_keeps_zip_subresource_identity_spelling_exact() {
     let source = ["pages/A.png", "pages/B.png"]
         .into_iter()
         .map(|member| FolderItem {
+            media: None,
             rating: Some(0),
             tags: None,
             path: "C:/Books/book.zip".into(),
