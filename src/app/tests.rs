@@ -13941,6 +13941,7 @@ fn remote_video_opening_accepts_paused_metadata_player_with_clock_seek_pending()
 
     let handle = crate::remote_ipc::session::SessionHandle::new();
     app.set_remote_session_handle(handle.clone());
+    wait_startup_book_io_settled_for_test(&app);
     handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "phone".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
@@ -14084,6 +14085,7 @@ fn remote_video_stream_keeps_remote_dialog_without_entering_fullscreen() {
     let original_presentation = app.viewer_presentation;
     let handle = crate::remote_ipc::session::SessionHandle::new();
     app.set_remote_session_handle(handle.clone());
+    wait_startup_book_io_settled_for_test(&app);
     handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "phone".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
