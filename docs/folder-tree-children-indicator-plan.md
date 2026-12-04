@@ -37,19 +37,21 @@
 
 ## 3. 設計
 
-設計レビュー r1 (§10) の指摘 6 件を反映した版 (r2)。
+設計レビュー r1・r2 (§10) の指摘を反映した版 (r3)。
 
 ### 3.1 状態は既存の node から導く (新しい持ち主を作らない)
 
-子の有無を別の bool・件数・専用 cache として保存しない。行の `has_children_or_unknown` は node の
+子の有無を node の外の bool・件数・専用 cache として保存しない。行の `has_children_or_unknown` は node の
 `cache` (`Option<CachedListing>`) と `scan` (`NodeScan`) から、描画のたびに導く (FS 照会なし)。
+`CachedListing` に **`visible_child_seen: bool`** を 1 つ足す (§3.2)。これは「この空の列挙の後に、表示される子フォルダを
+見た」という、同じ列挙に付いた古さの印で、新しい完全な列挙で置き換えると消える。
 
 | node の状態 | `has_children_or_unknown` | 閉じた行の矢印 |
 | --- | --- | --- |
 | node が無い / `cache` が無い | true | ▶ (未確認) |
 | `cache.options` が現在の `listing_options` と違う | true | ▶ (未確認) |
 | `scan` が `Settled { error: Some(_) }` | true | ▶ (読めない) |
-| `cache.children` が空でない | true | ▶ |
+| `cache.children` が空でない、または `cache.visible_child_seen` | true | ▶ |
 | 上のどれでもなく `cache.children` が空 | **false** | 空白 |
 
 - **表は `scan` の `Unverified` / `Queued` / `Running` (取消後を含む) では `cache` だけで決まる。**
@@ -76,12 +78,19 @@
 
 | 確認の結果 | `cache` | `scan` |
 | --- | --- | --- |
-| 空の完全な列挙 | 置き換える (従来の採用と同じ。`prune_missing_children` と cursor 修復も従来どおり) | `Settled { options, error: None }` |
-| 子あり | 既存の `cache` の `children` が空なら捨てて `None` にする (空白から ▶ へ)。空でなければそのまま残す (開いたときの即時表示を保つ) | `Settled { options, error: None }` |
+| 空の完全な列挙 | 置き換える (`visible_child_seen` は false) | `Settled { options, error: None }` |
+| 子あり | **捨てない。** 既存の `cache` の `children` が空なら `visible_child_seen = true` にする (空白から ▶ へ)。空でなければ何もしない (開いたときの即時表示を保つ)。`cache` が無ければ無いまま | `Settled { options, error: None }` |
 | 分からない (上限超過) / 読めない | 変えない | `Settled { options, error: Some(..) }` |
 
-「子あり」を表す状態は持たない。`cache` が `None` で `Settled` という既存の組み合わせが「確かめたので、
-同じ表示機会では読み直さない」を表し、表示は ▶ になる。保持量は、葉の行の `membership` (隠しフォルダ分) だけ増える。
+- **確認の採用では `prune_missing_children` も cursor 修復もしない** (どの結果でも)。確認するのは閉じた行で、その子孫の行は
+  表示されず `demand` にも入らない (到達できない)。子孫の整理は、その行が開かれて `demand` の完全な列挙を採用するときに、
+  従来どおり行う (開くと子の行が出る前に必ず列挙が走る)。これで確認の採用は node 1 つの書き換えだけになり、
+  resident node 全体の走査を葉ごとに繰り返さない。
+- 既存の `cache` の `children` / `membership` (隠しフォルダや既知の不在の根拠) は、確認の採用で失わない。
+  `reveal_active` / `reachable` の判断は従来どおり完全な列挙だけに基づく。
+- 「子あり」を表す走査の状態は足さない。`cache` が無い + `Settled` という既存の組み合わせで「確かめたので、同じ表示機会では
+  読み直さない」を表し、表示は ▶ になる。`visible_child_seen` は空の `cache` が既にある場合だけ使い、再確認中
+  (`Unverified` 等) も ▶ を保つ (空白へちらつかない)。保持量は、葉の行の `membership` (隠しフォルダ分) だけ増える。
 
 ### 3.3 確認の需要と、現在のツリーへの資格照合
 
@@ -120,7 +129,7 @@
   数え方は「スレッドが終わるまで」とし、取消済みでも `read_dir` の中で止まっているスレッドを数に含める
   (`Arc<AtomicUsize>` を開始時に増やし、worker の終わりで guard が減らす)。遅い NAS で速くスクロールしても、
   取消されたスレッドが積み上がらない。
-- 採用の予算は既存の 1 パス 4 件を共有する。確認の採用は §3.2 の表のとおり小さい。
+- 採用の予算は既存の 1 パス 4 件を共有する。確認の採用は §3.2 のとおり node 1 つの書き換えで、prune も cursor 修復もしない。
 - 確認中の行に spinner を出さない。`row.loading` は `demand` に居て `Queued` / `Running` のときだけ。
   `row.error` (警告色と「!」) も `demand` に居る node だけ。確認の失敗・上限超過は ▶ を残すだけで、閉じた行に警告を出さない。
   これまで閉じた行の `scan` が `Settled` になることは無かったので、展開中の行の見た目はこれまでと同じ。
@@ -194,7 +203,7 @@
 ## 6. UI 応答性 (ui-responsiveness §4)
 
 - UI スレッドが新たに行うのは、描画範囲の key の作成 (表示行数ぶん)、現在の行集合との照合、node 状態からの矢印の導出、
-  確認の採用 (§3.2 の表、children の複製なし) だけ。FS 照会・`read_dir`・`metadata`・`is_dir` は無い。
+  確認の採用 (§3.2 の表、node 1 つの書き換え、prune なし) だけ。FS 照会・`read_dir`・`metadata`・`is_dir` は無い。
   key は `visible_rows_indexed` が既に作った正規化 key を再利用し、窓が前回と同じなら照合を省く。
 - 走査は既存の `folder-pane-scan` スレッド。確認は早期終了・entry 上限付きで、同時 2 本。採用は既存の 1 パス 4 件の予算に含める。
 - `has_pending()` は確認中も true になるので、既存の `request_repaint_after(80ms)` が続く。確認が終われば止まる。
@@ -203,15 +212,22 @@
 
 ## 7. テスト計画
 
-state 単体 (`src/folder_pane/refresh_tests.rs` か新しい test module) では fake の scan / probe backend を使い、
-ホストのドライブを読まない。App / UI のテストでは既存の `test_scan_subtree` か tmp の木を使う。順序は held backend や
+state 単体 (`src/folder_pane/refresh_tests.rs` か新しい test module) では fake の backend を使い、ホストのドライブを読まない。
+**test backend の契約**: 既存の `TestScanBackend` に走査の種類 (展開の列挙 / 確認) を渡し、結果は「列挙」か「確認の結果」を返す形に広げる。
+既存の `test_scan_subtree` と `test_hold_next_scan` は両方の種類に効く (確認には、列挙結果から子あり / 空の完全な列挙を導く)。
+確認だけを止めたい・偽りたいテストは種類で分岐する。製品の早期終了は backend ではなく §7-2 の実走査で確かめる。App / UI のテストでは既存の `test_scan_subtree` か tmp の木を使う。順序は held backend や
 channel で決め、sleep に頼らない。
 
 1. **導出の表**: `cache` なし / 空 / 非空 / 設定違い と、`scan` の `Unverified` / `Queued` / `Running` / 取消後 /
    `Settled` 成功 / `Settled` 失敗 を交差させ、§3.1 のとおりになる (空の cache は再確認中・取消後も空白、失敗は ▶)。
-2. **確認の走査**: 実 tmp の木で、表示される子が 1 つ → 子あり (打ち切り)、隠しだけ → 隠し非表示で空の完全な列挙・表示で子あり、
-   ファイルだけ → 空の完全な列挙、entry 上限超過 → 分からない、取消 → 成功にならない。
-3. **採用**: §3.2 の表の 3 行。子ありは、既存の空の cache を捨てて ▶、非空の cache は残す (開いたとき即時に子が出る)。
+2. **確認の走査 (製品の走査関数を実 tmp の木で)**: 表示される子が 1 つ → 子あり、隠しだけ → 隠し非表示で空の完全な列挙・表示で子あり、
+   ファイルだけ → 空の完全な列挙、取消 → 成功にならない。**早期終了**: 読んだ entry 数 (走査の stats) で、最初に見つけた表示対象の
+   子より後を読まないことを確かめる。**上限の境界**: 上限を引数で小さくした内部関数で、上限ちょうどは成功・1 件超過は「分からない」、
+   隠し・内部 entry・ファイルも上限に数えることを確かめる (製品は名前付き定数を渡す)。
+3. **採用**: §3.2 の表の 3 行。子ありは cache を捨てず、空の cache には `visible_child_seen` を立てて ▶ (再確認中も ▶)、
+   非空の cache は残す (開いたとき即時に子が出る)。確認の採用で prune・cursor 修復が走らない。
+   回帰: 親の完全な列挙で消えた active の祖先・隠しの子がある状態で、閉じた親を確認 (子あり) してから開き直しても、
+   その祖先を作り直して先行走査しない。既存子孫の展開意図 (`user_expanded`) は保たれ、開いて完全な列挙を採用したときに従来どおり整理される。
 4. **資格照合**: `probe_window` に 開いた行・閉じた行・root・未作成の子 を混ぜ、閉じた行だけが `Queued` になる。
    親を閉じた後・自動追従でドライブが変わった後・prune の後、旧窓に残る行は確認されず、走行中の確認は取り消されて採用されない。
 5. **展開優先と移行**: `demand` に `Queued` / `Running` がある間は確認が始まらない。確認中の行を → で開くと、
@@ -269,3 +285,13 @@ channel で決め、sleep に頼らない。
 | P2 2 本の制限だけでは巨大フォルダの処理量・保持量を抑えられず、採用で children を UI スレッドで複製する | 正しい | §3.2 を早期終了 + entry 上限に変更。「子あり」は新しい状態を作らず `cache` なし + `Settled` で表す |
 | P2 `has_pending()` が `FollowingRefresh` の判定にも使われ、確認だけで追従が続く | 正しい (`ui_folder_pane.rs` の `FollowingRefresh` の判定) | §3.4 で `has_demand_pending()` を分ける。§7-12 |
 | P3 取消時の表示規則とテストの期待が食い違う | 正しい | §3.1 に「Unverified / Queued / Running / 取消後は cache だけで決まる」と明記。§3.6・§7-1・§7-10 を揃えた |
+
+### 設計レビュー r2 (同じセッション、`5e11bb436`) — REVISE
+
+r1 の scope 照合・需要移行・親からの再確認・追従待ち・取消表示は閉じたと確認された。残り 3 件を採用して r3 に反映した。
+
+| 指摘 | 判断 | r3 の対応 |
+| --- | --- | --- |
+| P2 「子あり」で空の cache を捨てると、隠しの membership や消えた active 祖先の不在の根拠を失い、`reveal_active` / `reachable` が未列挙として先行走査し得る | 正しい | §3.2 で cache を捨てず、`CachedListing.visible_child_seen` を立てる。§7-3 に回帰 |
+| P2 空の確認結果の採用で `prune_missing_children` が resident node 全体を葉ごとに走査する | 正しい | §3.2 で確認の採用では prune・cursor 修復をしない。整理は開いたときの完全な列挙の採用で従来どおり |
+| P3 test backend の差し替え契約と、製品の早期終了・上限境界の検証が無い | 正しい | §7 の冒頭に backend の契約、§7-2 に stats での早期終了と上限境界 |
