@@ -36,7 +36,6 @@ fn scan(
         books,
         &AtomicBool::new(false),
         None,
-        None,
         |_| {},
     )
 }
@@ -572,7 +571,6 @@ fn folder_targets_confirm_cancel_preserves_existing_jobs_and_count_cancel_is_coo
         &tmp.path().join("books"),
         &cancel,
         None,
-        None,
         |_| {},
     );
     assert!(result.0.paths.is_empty());
@@ -704,6 +702,61 @@ fn folder_targets_remote_during_count_or_confirmation_rejects_both_purposes() {
                 drop(channels);
             }
         }
+    }
+}
+
+#[test]
+fn folder_targets_count_finishes_while_activity_gate_is_busy() {
+    use std::time::Duration;
+
+    for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("selected");
+        let image = write(&root, "one.png");
+        let nested_image = write(&root, "nested/two.png");
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.settings.auto_fullscreen_image_folders = false;
+        app.items = vec![GridItem::Folder(root.clone())];
+        app.selected = Some(0);
+        app.activity_gate = Arc::new(crate::activity_gate::ActivityGate::new(60_000));
+        app.activity_gate.bump();
+        assert!(!app.activity_gate.is_idle());
+
+        app.request_folder_targets(
+            &egui::Context::default(),
+            false,
+            CaptionTargets {
+                paths: vec![folder(root)],
+                unsupported: 0,
+            },
+            purpose,
+        )
+        .unwrap();
+        let FolderTargetState::Counting { rx, .. } =
+            &app.folder_target_request.as_ref().unwrap().state
+        else {
+            panic!("folder target request must start counting");
+        };
+        // Wait for the actual worker, not a sleep or a UI polling loop. Passing
+        // the busy gate to the walker would exceed this deadline by 50 seconds.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("foreground count must finish without waiting for activity-gate idle")
+            {
+                FolderCountEvent::Progress(_) => {}
+                FolderCountEvent::Done(targets, summary) => {
+                    assert_eq!(summary.dirs, 2);
+                    assert_eq!((summary.images, summary.books), (2, 0));
+                    assert_eq!(targets.paths.len(), 2);
+                    assert!(targets.paths.contains(&CaptionTarget::Image(image)));
+                    assert!(targets.paths.contains(&CaptionTarget::Image(nested_image)));
+                    break;
+                }
+            }
+        }
+        assert!(!app.activity_gate.is_idle());
     }
 }
 

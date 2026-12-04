@@ -51,6 +51,9 @@
   フォルダの表紙の記録だけを消す。
 - 再帰の走査は mIV に既にある。サブ展開 (`src/app/subfolder_expansion.rs`) とスマートフォルダが、共通の
   `recursive_snapshot_scan::walk_snapshot_roots` (reparse point のループ防止・深さ 40 の上限・`io_sem`・`activity_gate`・中止) を使う。
+  AI タグ付け・AI 説明文の対象を数える処理では、同じ walker に `activity_gate: None` を渡す (§1.990)。
+  利用者が確認画面を待つ前面の処理なので、クリック後の索引用の無操作待ちを入れない。数えて確認する間は
+  `folder_target_request` によるモーダルで外部の開く操作も止めるため、このゲートは不要。`io_sem` と中止は維持する。
   サブ展開の 1 フォルダ分の分類 (`scan_one_directory`) は、表示の設定 (ファイルの種類の表示、隠しファイル、同名の重複、
   動画と同名の画像、変換対象の書庫・EPUB の扱い) に従って画像・動画・ZIP・PDF を集める。
 
