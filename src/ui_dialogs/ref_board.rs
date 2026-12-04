@@ -199,6 +199,8 @@ impl crate::app::App {
         let visible =
             main_visible && !ctx.input(|input| input.viewport().minimized.unwrap_or(false));
         self.ref_board_service.set_main_visible(visible);
+        self.ref_board_service
+            .set_notification_duration(self.settings.notification_duration);
         let snapshot = self.ref_board_service.snapshot();
         for notice in self.ref_board_service.drain_notices() {
             crate::logger::log(format!("[RefBoard] {:?}", notice.notice));

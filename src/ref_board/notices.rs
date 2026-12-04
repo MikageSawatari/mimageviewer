@@ -9,14 +9,27 @@ use super::{
     service::{HotkeyAction, Input, RefBoardNotification, RefBoardSnapshot, ServiceCommand},
 };
 
-/// Native creation contract: layered + transparent provides input passthrough
-/// to windows in other processes, without relying on WM_NCHITTEST forwarding.
+/// Nonactivating, clickable notice. A press captures input until release, so
+/// dismissing it never forwards the release to the item/application underneath.
 pub(crate) const NOTICE_EXTENDED_STYLE: u32 = 0x00000080 // WS_EX_TOOLWINDOW
     | 0x08000000 // WS_EX_NOACTIVATE
     | 0x00000008 // WS_EX_TOPMOST
-    | 0x00000020 // WS_EX_TRANSPARENT
     | 0x00080000; // WS_EX_LAYERED
 pub(crate) const NOTICE_ALPHA: u8 = 255;
+
+pub(crate) fn lifetime(
+    setting: crate::settings::NotificationDuration,
+    text: &str,
+) -> std::time::Duration {
+    let seconds = crate::feedback::resolve_timing(
+        setting,
+        crate::feedback::FeedbackKind::Warning,
+        text,
+        crate::feedback::FeedbackTiming::Text,
+    )
+    .seconds;
+    std::time::Duration::from_secs_f32(seconds)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum NoticeAnchor {
@@ -504,9 +517,35 @@ mod tests {
     }
 
     #[test]
-    fn notice_style_is_layered_transparent_and_fully_opaque_without_activation() {
-        assert_eq!(NOTICE_EXTENDED_STYLE, 0x080800a8);
+    fn notice_style_is_clickable_layered_and_fully_opaque_without_activation() {
+        assert_eq!(NOTICE_EXTENDED_STYLE, 0x08080088);
         assert_eq!(NOTICE_ALPHA, 255);
+    }
+
+    #[test]
+    fn notice_lifetime_matches_shared_warning_text_timing_for_every_duration() {
+        use crate::{
+            feedback::{FeedbackKind, FeedbackTiming, resolve_timing},
+            settings::NotificationDuration,
+        };
+        for setting in [
+            NotificationDuration::Short,
+            NotificationDuration::Standard,
+            NotificationDuration::Long,
+        ] {
+            for text in [
+                "短い通知".to_owned(),
+                "長い通知を表示するための文章です".repeat(20),
+            ] {
+                let expected =
+                    resolve_timing(setting, FeedbackKind::Warning, &text, FeedbackTiming::Text)
+                        .seconds;
+                assert_eq!(
+                    lifetime(setting, &text),
+                    std::time::Duration::from_secs_f32(expected)
+                );
+            }
+        }
     }
 
     fn snapshot(registered: Option<bool>) -> RefBoardSnapshot {

@@ -313,14 +313,20 @@ impl Platform for NativePlatform {
     fn notices_enabled(&self) -> bool {
         true
     }
+    fn keep_notice_on_top(&self) {
+        self.notice.borrow().keep_on_top();
+    }
     fn notice(
         &self,
         text: &str,
         point: super::super::geometry::Point,
         work: super::super::geometry::Rect,
         dpi: u32,
+        lifetime: std::time::Duration,
     ) -> Result<(), String> {
-        self.notice.borrow_mut().show(text, point, work, dpi)
+        self.notice
+            .borrow_mut()
+            .show(text, point, work, dpi, lifetime)
     }
     fn show_menu(&self, entries: &[MenuEntry], driver: &Rc<Driver>) -> Result<u32, String> {
         let anchor = match driver.menu_owner() {

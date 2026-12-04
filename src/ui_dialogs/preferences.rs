@@ -2925,6 +2925,8 @@ impl App {
         );
         *self.settings = settings;
         self.ref_board_service
+            .set_notification_duration(self.settings.notification_duration);
+        self.ref_board_service
             .send(crate::ref_board::service::ServiceCommand::ApplyHotkeys(
                 self.settings.ref_board_hotkeys.resolved(),
             ));

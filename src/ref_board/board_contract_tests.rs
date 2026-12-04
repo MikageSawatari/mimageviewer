@@ -44,6 +44,12 @@ impl Trigger {
 struct Trace {
     record_notices: Cell<bool>,
     notices: RefCell<Vec<(String, Point)>>,
+    notice_durations: RefCell<Vec<Duration>>,
+    notice_visible: Cell<bool>,
+    notice_keep_calls: Cell<usize>,
+    notice_z_stack: RefCell<Vec<ItemId>>,
+    notice_z_before_keep: RefCell<Vec<Vec<ItemId>>>,
+    z_ops: RefCell<Vec<crate::ref_board::item_window::WindowOp>>,
     clipboard: RefCell<Option<ClipboardCallback>>,
     clipboard_reads: Cell<usize>,
     clipboard_contexts: RefCell<Vec<PlaceRequest>>,
@@ -240,12 +246,38 @@ impl ScreenSource for Screens {
 }
 
 struct MenuPlatform(Rc<Trace>);
+// Sentinel used only in the recording stack; it is never sent to the store.
+const NOTICE_Z_ID: ItemId = ItemId(-1);
 impl Platform for MenuPlatform {
     fn notices_enabled(&self) -> bool {
         self.0.record_notices.get()
     }
-    fn notice(&self, text: &str, point: Point, _: Rect, _: u32) -> Result<(), String> {
+    fn keep_notice_on_top(&self) {
+        if !self.0.notice_visible.get() {
+            return;
+        }
+        self.0
+            .notice_keep_calls
+            .set(self.0.notice_keep_calls.get() + 1);
+        let mut stack = self.0.notice_z_stack.borrow_mut();
+        self.0.notice_z_before_keep.borrow_mut().push(stack.clone());
+        stack.retain(|id| *id != NOTICE_Z_ID);
+        stack.insert(0, NOTICE_Z_ID);
+    }
+    fn notice(
+        &self,
+        text: &str,
+        point: Point,
+        _: Rect,
+        _: u32,
+        lifetime: Duration,
+    ) -> Result<(), String> {
         self.0.notices.borrow_mut().push((text.to_owned(), point));
+        self.0.notice_durations.borrow_mut().push(lifetime);
+        self.0.notice_visible.set(true);
+        let mut stack = self.0.notice_z_stack.borrow_mut();
+        stack.retain(|id| *id != NOTICE_Z_ID);
+        stack.insert(0, NOTICE_Z_ID);
         Ok(())
     }
     fn read_clipboard(
@@ -525,6 +557,220 @@ fn take_notice_for_delivery(fixture: &Fixture) -> SourcedNotice {
     let mut notices = fixture.driver.service.drain_notices();
     assert_eq!(notices.len(), 1, "one publication per notification");
     notices.pop().unwrap()
+}
+
+struct NoticeZHost {
+    model: crate::ref_board::item_window::WindowModel,
+    trace: Rc<Trace>,
+}
+impl NoticeZHost {
+    fn batch(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
+        use crate::ref_board::{
+            item_window::{WindowOp, run_ops},
+            window_order::InsertAfter,
+        };
+        let ops = self.model.effect(effect);
+        let trace = self.trace.clone();
+        let result: Result<(), ()> = run_ops(
+            ops,
+            |op| {
+                let mut stack = trace.notice_z_stack.borrow_mut();
+                match &op {
+                    WindowOp::Create { item, .. }
+                    | WindowOp::Show(item)
+                    | WindowOp::Focus(item) => {
+                        stack.retain(|id| id != item);
+                        stack.insert(0, *item);
+                    }
+                    WindowOp::Position { item, after } => {
+                        stack.retain(|id| id != item);
+                        let index = match after {
+                            InsertAfter::Item(above) => {
+                                stack.iter().position(|id| id == above).unwrap() + 1
+                            }
+                            InsertAfter::Top | InsertAfter::Topmost => 0,
+                        };
+                        stack.insert(index, *item);
+                    }
+                    WindowOp::Destroy(item) => stack.retain(|id| id != item),
+                    _ => {}
+                }
+                trace.z_ops.borrow_mut().push(op);
+                Ok(())
+            },
+            || {
+                if let Some(driver) = driver {
+                    driver.keep_notice_on_top();
+                }
+            },
+        );
+        result.unwrap();
+    }
+}
+impl ItemWindowHost for NoticeZHost {
+    fn loaded(&mut self, _: WorkspaceId, _: Ticket, rows: &[ItemRow]) {
+        self.model.loaded(rows);
+    }
+    fn order(&mut self, items: &[ItemId]) {
+        self.model.order(items);
+    }
+    fn effect(&mut self, effect: &Effect) {
+        self.batch(effect, None);
+    }
+    fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
+        self.batch(effect, Some(driver));
+    }
+    fn current_windows(&self) -> Vec<ItemWindowGeometry> {
+        self.model.current_windows()
+    }
+}
+
+#[test]
+fn visible_notice_is_reasserted_after_create_raise_focus_topmost_and_bring_batches() {
+    use crate::ref_board::{
+        item_window::{WindowModel, WindowOp},
+        notices::NoticeSource,
+    };
+    let fixture = Fixture::new();
+    let state = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .clone();
+    let mut model = WindowModel::default();
+    model.loaded(&fixture.trace.rows.borrow());
+    model.order(&state.z_order());
+    model.effect(&Effect::CreateWindows {
+        workspace: fixture.workspace,
+        items: state.z_order(),
+        mode: state.mode(),
+        topmost: true,
+    });
+    *fixture.driver.host.borrow_mut() = Box::new(NoticeZHost {
+        model,
+        trace: fixture.trace.clone(),
+    });
+    fixture.trace.notice_z_stack.borrow_mut().push(fixture.item);
+    fixture.trace.record_notices.set(true);
+    fixture.driver.service.notify_from(
+        RefBoardNotification::DropFilesSkipped,
+        NoticeSource::Item(fixture.item),
+    );
+    fixture.driver.drive();
+    assert_eq!(fixture.trace.notice_z_stack.borrow()[0], NOTICE_Z_ID);
+    fixture.command(Command::Duplicate(fixture.item));
+    fixture.settle();
+    assert_eq!(fixture.trace.notice_keep_calls.get(), 1);
+    assert_eq!(fixture.trace.notice_z_stack.borrow()[0], NOTICE_Z_ID);
+    assert_ne!(
+        fixture.trace.notice_z_before_keep.borrow()[0][0],
+        NOTICE_Z_ID,
+        "without the post-batch reassertion the newly topmost items cover N"
+    );
+    assert!(
+        fixture
+            .trace
+            .z_ops
+            .borrow()
+            .iter()
+            .any(|op| matches!(op, WindowOp::Create { .. }))
+    );
+
+    for effect in [
+        Effect::ApplyZOrder(fixture.item),
+        Effect::FocusItem(fixture.item),
+        Effect::ApplyTopmost(true),
+    ] {
+        let before = fixture.trace.notice_keep_calls.get();
+        fixture
+            .driver
+            .engine
+            .borrow_mut()
+            .actions
+            .push_back(Action::Effect(effect));
+        fixture.driver.drive();
+        assert_eq!(fixture.trace.notice_keep_calls.get(), before + 1);
+        assert_eq!(fixture.trace.notice_z_stack.borrow()[0], NOTICE_Z_ID);
+    }
+    fixture.command(Command::SetTopmost {
+        workspace: fixture.workspace,
+        topmost: false,
+    });
+    fixture.settle();
+    let before = fixture.trace.notice_keep_calls.get();
+    fixture.command(Command::BringToFront);
+    assert_eq!(fixture.trace.notice_keep_calls.get(), before + 1);
+    assert_eq!(fixture.trace.notice_z_stack.borrow()[0], NOTICE_Z_ID);
+    let before = fixture.trace.notice_keep_calls.get();
+    fixture
+        .driver
+        .engine
+        .borrow_mut()
+        .actions
+        .push_back(Action::Effect(Effect::PreviewCrop {
+            item: fixture.item,
+            crop: NormRect::default(),
+        }));
+    fixture.driver.drive();
+    assert!(matches!(
+        fixture.trace.z_ops.borrow().last(),
+        Some(WindowOp::Redraw(_))
+    ));
+    assert_eq!(
+        fixture.trace.notice_keep_calls.get(),
+        before,
+        "Redraw-only batch cannot reassert"
+    );
+    fixture.trace.notice_visible.set(false);
+    fixture
+        .driver
+        .engine
+        .borrow_mut()
+        .actions
+        .push_back(Action::Effect(Effect::FocusItem(fixture.item)));
+    fixture.driver.drive();
+    assert_eq!(
+        fixture.trace.notice_keep_calls.get(),
+        before,
+        "a hidden notice stays hidden"
+    );
+}
+
+#[test]
+fn notice_after_preferences_change_uses_applied_duration_through_production_driver() {
+    use crate::{ref_board::notices, settings::NotificationDuration};
+    let fixture = Fixture::new();
+    let mut app = crate::app::setup_app_for_test();
+    app.ref_board_service = fixture.driver.service.clone();
+    fixture.trace.record_notices.set(true);
+    let ctx = egui::Context::default();
+    for setting in [
+        NotificationDuration::Short,
+        NotificationDuration::Standard,
+        NotificationDuration::Long,
+    ] {
+        let mut settings = (*app.settings).clone();
+        settings.notification_duration = setting;
+        app.install_preferences_settings(settings);
+        // Preferences publication precedes any subsequent notification, even
+        // before App gets another poll/frame.
+        assert_eq!(fixture.driver.service.notification_duration(), setting);
+        fixture.driver.service.notify_from(
+            RefBoardNotification::PreparationFailed("duration probe".into()),
+            NoticeSource::Board,
+        );
+        fixture.driver.drive();
+        let text = fixture.trace.notices.borrow().last().unwrap().0.clone();
+        assert_eq!(
+            *fixture.trace.notice_durations.borrow().last().unwrap(),
+            notices::lifetime(setting, &text)
+        );
+        app.poll_ref_board_notifications(&ctx, true);
+        assert_eq!(fixture.driver.service.notification_duration(), setting);
+    }
 }
 
 #[test]

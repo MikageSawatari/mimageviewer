@@ -11,13 +11,15 @@ use windows::{
         Foundation::{COLORREF, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
 
 const HIDE_TIMER: usize = 1;
-const LIFETIME_MS: u32 = 8_000;
 
 struct WindowState {
     text: Vec<u16>,
@@ -146,6 +148,7 @@ impl NoticeWindow {
         anchor: Point,
         work_area: Rect,
         dpi: u32,
+        lifetime: Duration,
     ) -> Result<(), String> {
         if !work_area.is_valid() || !anchor.x.is_finite() || !anchor.y.is_finite() {
             return Err("invalid notice monitor geometry".into());
@@ -232,8 +235,13 @@ impl NoticeWindow {
             }
             // Replacing an existing timer resets its lifetime for the latest text.
             // An already queued WM_TIMER from the previous notice cannot hide it.
-            (*state).expires = Instant::now() + Duration::from_millis(u64::from(LIFETIME_MS));
-            if SetTimer(Some(self.hwnd), HIDE_TIMER, LIFETIME_MS, None) == 0 {
+            (*state).expires = Instant::now() + lifetime;
+            // Round up only at the USER32 millisecond boundary, so a fractional
+            // lifetime cannot fire early and require another full timer period.
+            let millis = (lifetime.as_secs_f64() * 1000.0)
+                .ceil()
+                .clamp(1.0, f64::from(u32::MAX)) as u32;
+            if SetTimer(Some(self.hwnd), HIDE_TIMER, millis, None) == 0 {
                 let error = win32_error("SetTimer notice");
                 self.hide();
                 return Err(error);
@@ -245,6 +253,28 @@ impl NoticeWindow {
     pub(crate) fn hide(&self) {
         unsafe {
             hide(self.hwnd);
+        }
+    }
+
+    pub(crate) fn keep_on_top(&self) {
+        unsafe {
+            if !IsWindowVisible(self.hwnd).as_bool() {
+                return;
+            }
+            if let Err(error) = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            ) {
+                log::error!(
+                    "[RefBoard] {}",
+                    api_error("SetWindowPos notice keep_on_top", error)
+                );
+            }
         }
     }
 }
@@ -331,6 +361,84 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// WS_VISIBLE with zero client/window area exercises real visibility and
+    /// capture without showing pixels, changing foreground, or sending input.
+    fn show_zero_area(window: &NoticeWindow) {
+        unsafe {
+            SetWindowPos(
+                window.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            )
+            .unwrap();
+            let mut rect = RECT::default();
+            GetWindowRect(window.hwnd, &mut rect).unwrap();
+            assert_eq!(rect.right - rect.left, 0);
+            assert_eq!(rect.bottom - rect.top, 0);
+            assert!(IsWindowVisible(window.hwnd).as_bool());
+        }
+    }
+    fn send(window: &NoticeWindow, message: u32, value: usize) -> LRESULT {
+        unsafe { SendMessageW(window.hwnd, message, Some(WPARAM(value)), Some(LPARAM(0))) }
+    }
+
+    #[test]
+    fn notice_buttons_dismiss_on_release_capture_loss_and_expiry_keeps_held_capture() {
+        let panicked = Rc::new(Cell::new(false));
+        let callback = panicked.clone();
+        let window = NoticeWindow::new(Rc::new(move || callback.set(true))).unwrap();
+        assert_eq!(
+            send(&window, WM_MOUSEACTIVATE, 0),
+            LRESULT(MA_NOACTIVATE as isize)
+        );
+        for down in [WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN] {
+            for up in [WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP] {
+                show_zero_area(&window);
+                assert_eq!(send(&window, down, 0), LRESULT(0));
+                assert!(unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+                assert_eq!(unsafe { GetCapture() }, window.hwnd);
+                assert_eq!(send(&window, up, 0), LRESULT(0));
+                assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+                assert_ne!(unsafe { GetCapture() }, window.hwnd);
+            }
+        }
+        show_zero_area(&window);
+        send(&window, WM_LBUTTONDOWN, 0);
+        unsafe {
+            (*window.state.0).expires = Instant::now();
+        }
+        send(&window, WM_TIMER, HIDE_TIMER);
+        assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        assert_eq!(
+            unsafe { GetCapture() },
+            window.hwnd,
+            "expiry cannot leak the pending up"
+        );
+        send(&window, WM_RBUTTONUP, 0);
+        assert_ne!(unsafe { GetCapture() }, window.hwnd);
+
+        show_zero_area(&window);
+        send(&window, WM_MBUTTONDOWN, 0);
+        let other = NoticeWindow::new(Rc::new(|| {})).unwrap();
+        unsafe {
+            SetCapture(other.hwnd);
+        }
+        assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        assert_eq!(
+            unsafe { GetCapture() },
+            other.hwnd,
+            "capture-loss handler cannot release the new owner"
+        );
+        unsafe {
+            ReleaseCapture().unwrap();
+        }
+        assert!(!panicked.get());
+    }
 
     #[test]
     fn hidden_notice_window_paints_empty_text_synchronously() {
@@ -425,8 +533,31 @@ unsafe extern "system" fn window_proc(
             }
             WM_ERASEBKGND => LRESULT(1),
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                SetCapture(hwnd);
+                if GetCapture() != hwnd {
+                    log::error!("[RefBoard] notice mouse capture failed");
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+                hide(hwnd);
+                if GetCapture() == hwnd {
+                    if let Err(error) = ReleaseCapture() {
+                        log::error!("[RefBoard] {}", api_error("ReleaseCapture notice", error));
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                // Capture now belongs elsewhere; never release that owner.
+                hide(hwnd);
+                LRESULT(0)
+            }
             WM_TIMER if wparam.0 == HIDE_TIMER => {
                 if Instant::now() >= (*state).expires {
+                    // Hiding never explicitly releases a held press: its up
+                    // must still be consumed here, even after the text expires.
                     hide(hwnd);
                 }
                 LRESULT(0)

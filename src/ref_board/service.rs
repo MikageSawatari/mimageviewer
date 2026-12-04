@@ -7,6 +7,7 @@ use super::{
     prepare_worker::{PlacementMaterial, PreparationControl, PrepareWorker, PreparedPlacement},
     store_worker::{Request, Response, StoreClient, StoreWorker, WorkerResult},
 };
+use crate::settings::NotificationDuration;
 use std::{
     sync::{
         Arc, Mutex,
@@ -248,6 +249,7 @@ pub(super) struct Shared {
     sender: mpsc::Sender<Input>,
     pub hwnd: AtomicIsize,
     main_visible: AtomicBool,
+    notification_duration: Mutex<NotificationDuration>,
     snapshot: Mutex<Arc<RefBoardSnapshot>>,
     notices: mpsc::Sender<SourcedNotice>,
     receiver: Mutex<mpsc::Receiver<SourcedNotice>>,
@@ -292,6 +294,7 @@ impl RefBoardService {
             sender,
             hwnd: AtomicIsize::new(0),
             main_visible: AtomicBool::new(false),
+            notification_duration: Mutex::new(NotificationDuration::default()),
             snapshot: Mutex::new(Arc::new(RefBoardSnapshot::default())),
             notices,
             receiver: Mutex::new(receiver),
@@ -464,6 +467,13 @@ impl RefBoardService {
     /// App is the sole writer, once per notification poll. No board-to-App query.
     pub fn set_main_visible(&self, visible: bool) {
         self.0.main_visible.store(visible, Ordering::Relaxed);
+    }
+    /// App supplies applied settings; renderers receive resolved lifetimes.
+    pub fn set_notification_duration(&self, setting: NotificationDuration) {
+        *self.0.notification_duration.lock().unwrap() = setting;
+    }
+    pub(crate) fn notification_duration(&self) -> NotificationDuration {
+        *self.0.notification_duration.lock().unwrap()
     }
     /// Board-only reader; a one-frame-old value is acceptable for notifications.
     pub(super) fn main_visible(&self) -> bool {
@@ -698,6 +708,24 @@ mod tests {
     }
 
     #[test]
+    fn initial_notice_duration_reaches_dormant_and_started_board() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut owner = RefBoardProcessOwner::with_store(
+            StoreWorker::start_at(temp.path().join(DB_NAME)),
+            none(),
+            None,
+            StartMode::Headless,
+            NotificationDuration::Long,
+        );
+        let service = owner.client();
+        assert_eq!(service.notification_duration(), NotificationDuration::Long);
+        assert!(service.send(ServiceCommand::EnsureStarted));
+        barrier(&service);
+        assert_eq!(service.notification_duration(), NotificationDuration::Long);
+        owner.shutdown_and_join();
+    }
+
+    #[test]
     fn dormant_preferences_hotkey_enable_preserves_source_and_startup_is_background() {
         use crate::ref_board::hotkey::{Key, Modifiers};
         // Trigger the existing validation-failure notice on the headless path,
@@ -716,6 +744,7 @@ mod tests {
                 if preferences { none() } else { keys },
                 None,
                 StartMode::Headless,
+                NotificationDuration::Standard,
             );
             let service = owner.client();
             // Runs after startup_summary's decision, without sleep or windows.
@@ -778,6 +807,7 @@ mod tests {
             none(),
             None,
             StartMode::Headless,
+            NotificationDuration::Standard,
         );
         let service = owner.client();
         // Synchronize startup's read callback without starting the board.
@@ -838,6 +868,7 @@ mod tests {
             none(),
             None,
             StartMode::Headless,
+            NotificationDuration::Standard,
         );
         let service = owner.client();
         assert!(!service.started_for_test());
@@ -880,6 +911,7 @@ mod tests {
                 keys,
                 None,
                 StartMode::Headless,
+                NotificationDuration::Standard,
             );
             // A second store request runs after startup's wake callback has made
             // its decision. No sleep or desktop/window creation.
@@ -909,6 +941,7 @@ mod tests {
             none(),
             None,
             StartMode::Headless,
+            NotificationDuration::Standard,
         );
         let service = owner.client();
         service.send(ServiceCommand::Show);
@@ -941,6 +974,7 @@ mod tests {
             none(),
             None,
             StartMode::Headless,
+            NotificationDuration::Standard,
         );
         let service = owner.client();
         service.send(ServiceCommand::Show);
@@ -959,8 +993,18 @@ pub(crate) struct RefBoardProcessOwner {
 }
 
 impl RefBoardProcessOwner {
-    pub fn start(keys: Hotkeys, raw: Option<crate::raw::RawDecodeContext>) -> Self {
-        Self::with_store(StoreWorker::start(), keys, raw, StartMode::Native)
+    pub fn start(
+        keys: Hotkeys,
+        raw: Option<crate::raw::RawDecodeContext>,
+        notification_duration: NotificationDuration,
+    ) -> Self {
+        Self::with_store(
+            StoreWorker::start(),
+            keys,
+            raw,
+            StartMode::Native,
+            notification_duration,
+        )
     }
 
     fn with_store(
@@ -968,10 +1012,13 @@ impl RefBoardProcessOwner {
         keys: Hotkeys,
         raw: Option<crate::raw::RawDecodeContext>,
         mode: StartMode,
+        notification_duration: NotificationDuration,
     ) -> Self {
         match store {
             Ok(store) => {
                 let service = RefBoardService::new(Some(store.client()), keys, raw, mode);
+                // Set before the startup read's callback can create the board.
+                service.set_notification_duration(notification_duration);
                 let (reply, result) = mpsc::channel();
                 let wake = service.clone();
                 if service
@@ -1000,6 +1047,7 @@ impl RefBoardProcessOwner {
             Err(error) => {
                 log::error!("[RefBoard] cannot start store: {error}");
                 let service = RefBoardService::inert();
+                service.set_notification_duration(notification_duration);
                 service.unavailable();
                 Self {
                     service,

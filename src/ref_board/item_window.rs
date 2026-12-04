@@ -58,6 +58,41 @@ pub(crate) enum WindowOp {
     },
     ReleaseCapture,
 }
+
+/// Exhaustive: a new operation must explicitly choose its Z-order contract.
+pub(crate) fn changes_z(ops: &[WindowOp]) -> bool {
+    ops.iter().any(|op| match op {
+        WindowOp::Create { .. }
+        | WindowOp::Show(_)
+        | WindowOp::Position { .. }
+        | WindowOp::NormalBand(_)
+        | WindowOp::Focus(_)
+        | WindowOp::Style { .. } => true,
+        // SetWindow uses SWP_NOZORDER; capture and drawing do not raise windows.
+        WindowOp::SetWindow { .. }
+        | WindowOp::Redraw(_)
+        | WindowOp::ReleaseMaterial(_)
+        | WindowOp::ClearMaterials
+        | WindowOp::Destroy(_)
+        | WindowOp::AcquireCapture { .. }
+        | WindowOp::ReleaseCapture => false,
+    })
+}
+
+/// The native executor and recording hosts share this exact batch boundary.
+/// Even a partially applied failing batch restores the notice's precedence.
+pub(crate) fn run_ops<E>(
+    ops: Vec<WindowOp>,
+    mut apply: impl FnMut(WindowOp) -> Result<(), E>,
+    keep_notice_on_top: impl FnOnce(),
+) -> Result<(), E> {
+    let keep = changes_z(&ops);
+    let result = ops.into_iter().try_for_each(&mut apply);
+    if keep {
+        keep_notice_on_top();
+    }
+    result
+}
 #[derive(Clone, Debug)]
 pub(crate) struct PresentedItem {
     pub shown: ShownItem,
@@ -344,6 +379,110 @@ impl WindowModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn z_changing_window_op_table_and_batch_completion_reassert_notice_once() {
+        use std::cell::RefCell;
+        let item = ItemId(1);
+        let window = ShownItem::from_row(&row(1)).unwrap().window;
+        let style = WindowStyle {
+            mode: OperationMode::Movable,
+            topmost: true,
+        };
+        let cases = vec![
+            (
+                WindowOp::Create {
+                    item,
+                    window,
+                    style,
+                },
+                true,
+            ),
+            (WindowOp::Show(item), true),
+            (WindowOp::Focus(item), true),
+            (
+                WindowOp::Position {
+                    item,
+                    after: InsertAfter::Topmost,
+                },
+                true,
+            ),
+            (WindowOp::NormalBand(item), true),
+            (WindowOp::Style { item, style }, true),
+            (WindowOp::Destroy(item), false),
+            (WindowOp::SetWindow { item, window }, false),
+            (WindowOp::Redraw(item), false),
+            (WindowOp::ReleaseMaterial(ImageHash([1; 32])), false),
+            (WindowOp::ClearMaterials, false),
+            (
+                WindowOp::AcquireCapture {
+                    item,
+                    token: CaptureToken(1),
+                },
+                false,
+            ),
+            (WindowOp::ReleaseCapture, false),
+        ];
+        for (op, expected) in cases {
+            // Independent exhaustive inventory: a new variant must update this
+            // test as well as the production changes_z decision.
+            let inventoried = match &op {
+                WindowOp::Create { .. }
+                | WindowOp::Show(_)
+                | WindowOp::Focus(_)
+                | WindowOp::Position { .. }
+                | WindowOp::NormalBand(_)
+                | WindowOp::Style { .. } => true,
+                WindowOp::Destroy(_)
+                | WindowOp::SetWindow { .. }
+                | WindowOp::Redraw(_)
+                | WindowOp::ReleaseMaterial(_)
+                | WindowOp::ClearMaterials
+                | WindowOp::AcquireCapture { .. }
+                | WindowOp::ReleaseCapture => false,
+            };
+            assert_eq!(inventoried, expected);
+            assert_eq!(changes_z(std::slice::from_ref(&op)), expected, "{op:?}");
+            let events = RefCell::new(Vec::new());
+            let result: Result<(), ()> = run_ops(
+                vec![op],
+                |_| {
+                    events.borrow_mut().push("apply");
+                    Ok(())
+                },
+                || events.borrow_mut().push("notice"),
+            );
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                *events.borrow(),
+                if expected {
+                    vec!["apply", "notice"]
+                } else {
+                    vec!["apply"]
+                }
+            );
+        }
+        assert!(!changes_z(&[]));
+        let events = RefCell::new(Vec::new());
+        let result = run_ops(
+            vec![
+                WindowOp::Focus(item),
+                WindowOp::Redraw(item),
+                WindowOp::Show(item),
+            ],
+            |op| {
+                events.borrow_mut().push("apply");
+                if matches!(op, WindowOp::Redraw(_)) {
+                    Err("draw failed")
+                } else {
+                    Ok(())
+                }
+            },
+            || events.borrow_mut().push("notice"),
+        );
+        assert_eq!(result, Err("draw failed"));
+        assert_eq!(*events.borrow(), vec!["apply", "apply", "notice"]);
+    }
+
     fn row(id: i64) -> ItemRow {
         ItemRow {
             id: ItemId(id),

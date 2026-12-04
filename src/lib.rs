@@ -2203,6 +2203,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             Arc::clone(&raw_develop_executor),
             saved.raw_brightness,
         )),
+        saved.notification_duration,
     );
     let ref_board_service = ref_board_owner.client();
     #[cfg(test)]

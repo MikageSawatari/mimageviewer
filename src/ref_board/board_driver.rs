@@ -17,6 +17,7 @@ pub(super) trait Platform {
     fn notices_enabled(&self) -> bool {
         false
     }
+    fn keep_notice_on_top(&self) {}
     /// One bounded read; may pump messages, so the caller holds no state/host borrow.
     fn read_clipboard(
         &self,
@@ -31,6 +32,7 @@ pub(super) trait Platform {
         _anchor: super::super::geometry::Point,
         _work: super::super::geometry::Rect,
         _dpi: u32,
+        _lifetime: std::time::Duration,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -194,6 +196,10 @@ impl Driver {
             NoticeSource::Placement(point),
         );
     }
+    /// Called only after an item-window operation batch, outside all decisions.
+    pub fn keep_notice_on_top(&self) {
+        self.platform.keep_notice_on_top();
+    }
     pub fn has_panicked(&self) -> bool {
         self.panicked.get()
     }
@@ -283,10 +289,16 @@ impl Driver {
         })();
         match position {
             Ok((point, monitor)) => {
-                if let Err(error) =
-                    self.platform
-                        .notice(&plan.text, point, monitor.work_area(), monitor.dpi)
-                {
+                if let Err(error) = self.platform.notice(
+                    &plan.text,
+                    point,
+                    monitor.work_area(),
+                    monitor.dpi,
+                    super::super::notices::lifetime(
+                        self.service.notification_duration(),
+                        &plan.text,
+                    ),
+                ) {
                     log::error!("[RefBoard] notice: {error}");
                 }
             }

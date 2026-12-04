@@ -6,7 +6,7 @@ use crate::ref_board::{
     geometry::{ItemWindowGeometry, Point, Rect, WindowGeometry},
     item_input::{self, InputState, Message},
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
-    item_window::{WindowModel, WindowOp, WindowStyle},
+    item_window::{WindowModel, WindowOp, WindowStyle, run_ops},
     store_worker::DecodedImage,
     window_order::InsertAfter,
 };
@@ -103,11 +103,16 @@ impl NativeItemHost {
         }
     }
     fn run(&mut self, ops: Vec<WindowOp>, driver: Option<&Rc<Driver>>) {
-        for op in ops {
-            if let Err(error) = self.apply(op, driver) {
-                self.record("item window/render operation", error);
-                break;
-            }
+        if let Err(error) = run_ops(
+            ops,
+            |op| self.apply(op, driver),
+            || {
+                if let Some(driver) = driver {
+                    driver.keep_notice_on_top();
+                }
+            },
+        ) {
+            self.record("item window/render operation", error);
         }
     }
     fn draw(&mut self, item: ItemId) -> WinResult<()> {
