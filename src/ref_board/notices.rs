@@ -1,8 +1,12 @@
 //! Notification text and presentation decisions shared by App and the board.
 use super::{
-    board_state::Notification,
+    board_state::{
+        Command, Event, MenuOwner, Notification, PlacePosition, PlaceRequest, PlaceSource,
+    },
+    geometry::Point,
     hotkey::Hotkey,
-    service::{HotkeyAction, RefBoardNotification, RefBoardSnapshot},
+    model::ItemId,
+    service::{HotkeyAction, Input, RefBoardNotification, RefBoardSnapshot, ServiceCommand},
 };
 
 /// Native creation contract: layered + transparent provides input passthrough
@@ -14,13 +18,146 @@ pub(crate) const NOTICE_EXTENDED_STYLE: u32 = 0x00000080 // WS_EX_TOOLWINDOW
     | 0x00080000; // WS_EX_LAYERED
 pub(crate) const NOTICE_ALPHA: u8 = 255;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum NoticeAnchor {
     CursorMonitor,
     ShownItem,
+    Item(ItemId),
+    Point(Point),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The operation's location, carried with deferred work instead of inferred
+/// from whichever window happens to be visible when a reply arrives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NoticeSource {
+    MainWindow,
+    Board,
+    Item(ItemId),
+    Placement(Point),
+    Background,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SourcedNotice {
+    pub notice: RefBoardNotification,
+    pub source: NoticeSource,
+}
+
+impl NoticeSource {
+    pub(super) fn input(input: &Input) -> Self {
+        match input {
+            Input::WithNoticeSource { source, .. } => *source,
+            Input::Service(ServiceCommand::Place { request, .. }) => Self::placement(request),
+            Input::Service(ServiceCommand::ApplyHotkeys(_)) => Self::Background,
+            Input::Service(_) => Self::MainWindow,
+            Input::Event(event) => Self::event(event),
+            Input::Prepared(result) => Self::placement(&result.placement.request),
+            Input::Store(super::board_thread::StoreReply::Added(placement), _) => {
+                Self::placement(&placement.request)
+            }
+            Input::Notice(notice) => notice.source,
+            Input::DropPathsReady(batch) => Self::Placement(batch.point),
+            Input::Store(..) | Input::Display { .. } | Input::RefreshWindows { .. } => {
+                Self::Background
+            }
+            #[cfg(test)]
+            Input::Barrier(_) | Input::Panic => Self::Background,
+        }
+    }
+    pub fn placement(request: &PlaceRequest) -> Self {
+        match request.source {
+            PlaceSource::Main => Self::MainWindow,
+            PlaceSource::Drop | PlaceSource::Paste => match &request.position {
+                PlacePosition::Drop { point, .. } => Self::Placement(*point),
+                PlacePosition::CursorMonitor(_) => Self::Board,
+            },
+        }
+    }
+
+    pub fn menu(owner: MenuOwner) -> Self {
+        match owner {
+            MenuOwner::Item { item, .. } => Self::Item(item),
+            MenuOwner::Hotkey => Self::Board,
+        }
+    }
+
+    pub fn event(event: &Event) -> Self {
+        match event {
+            Event::WithNoticeSource { source, .. } => *source,
+            Event::Command(command) => match command {
+                Command::PointerDown { item, .. }
+                | Command::Wheel { item, .. }
+                | Command::Key { item, .. }
+                | Command::ItemMenu { item, .. }
+                | Command::Raise(item)
+                | Command::Duplicate(item)
+                | Command::CopyItem(item)
+                | Command::StartCrop(item)
+                | Command::ResetCrop(item)
+                | Command::SetOpacity { item, .. }
+                | Command::ToggleItemTopmost(item)
+                | Command::SaveCurrentPlacement { item, .. }
+                | Command::SetView { item, .. }
+                | Command::RemoveItem(item)
+                | Command::CommitPlacement { item, .. }
+                | Command::ResetActualSize { item, .. } => Self::Item(*item),
+                Command::Place(request) => Self::placement(request),
+                Command::CompletePreparation(placement) => Self::placement(&placement.request),
+                Command::BeginMove(drag) | Command::BeginResize(drag) => Self::Item(drag.item),
+                Command::BeginCrop(edit) => Self::Item(edit.item),
+                Command::ReadClipboard { position, .. } => match position {
+                    PlacePosition::Drop { point, .. } => Self::Placement(*point),
+                    PlacePosition::CursorMonitor(_) => Self::Board,
+                },
+                // Native board commands or gesture continuations without an
+                // item payload. Service translation carries an explicit source.
+                Command::PointerMove { .. }
+                | Command::PointerUp
+                | Command::Show
+                | Command::Hide
+                | Command::ToggleDisplay
+                | Command::Switch(_)
+                | Command::NextBoard
+                | Command::PreviousBoard
+                | Command::SetMode(_)
+                | Command::ToggleMode
+                | Command::RecallOffscreen
+                | Command::GatherAll
+                | Command::ArrangeItems { .. }
+                | Command::RejectInput
+                | Command::CreateWorkspace(_)
+                | Command::RenameWorkspace { .. }
+                | Command::SetTopmost { .. }
+                | Command::DeleteWorkspace(_)
+                | Command::MenuKey
+                | Command::Direct(_)
+                | Command::DragTo(_)
+                | Command::BeginCropDrag
+                | Command::CropTo(_)
+                | Command::ReleasePointer
+                | Command::ConfirmCrop
+                | Command::CancelGesture
+                | Command::Shutdown => Self::Board,
+            },
+            Event::Added { placement, .. } => Self::placement(&placement.request),
+            Event::DpiChanged { item, .. } => Self::Item(*item),
+            Event::PasteFinished(_)
+            | Event::RenderingFailed(_)
+            | Event::MonitorsResolved { .. }
+            | Event::ChangesStopped
+            | Event::Loaded { .. }
+            | Event::WorkspaceCreated { .. }
+            | Event::WorkspaceCreationFailed(_)
+            | Event::WorkspaceDeleted { .. }
+            | Event::MenuClosed(_)
+            | Event::Duplicated { .. }
+            | Event::Raised { .. }
+            | Event::CaptureLost { .. } => Self::Background,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NoticePlan {
     pub text: String,
     pub anchor: NoticeAnchor,
@@ -99,14 +236,19 @@ impl RefBoardNotification {
 
 pub(crate) fn plan(
     notice: &RefBoardNotification,
+    source: NoticeSource,
     snapshot: &RefBoardSnapshot,
     main_visible: bool,
 ) -> Option<NoticePlan> {
     let anchor = match notice {
         RefBoardNotification::OffscreenItems { .. } => NoticeAnchor::CursorMonitor,
         RefBoardNotification::ViewOnly => NoticeAnchor::ShownItem,
-        _ if main_visible => return None,
-        _ => NoticeAnchor::CursorMonitor,
+        _ => match source {
+            NoticeSource::MainWindow | NoticeSource::Background if main_visible => return None,
+            NoticeSource::Item(item) => NoticeAnchor::Item(item),
+            NoticeSource::Placement(point) => NoticeAnchor::Point(point),
+            _ => NoticeAnchor::CursorMonitor,
+        },
     };
     Some(NoticePlan {
         text: notice.message(snapshot),
@@ -114,10 +256,251 @@ pub(crate) fn plan(
     })
 }
 
+/// App uses exactly the same routing decision as the board; ordinary messages
+/// must never be presented on both surfaces.
+pub(crate) fn toast(
+    notice: &SourcedNotice,
+    snapshot: &RefBoardSnapshot,
+    main_visible: bool,
+) -> Option<String> {
+    if !main_visible || plan(&notice.notice, notice.source, snapshot, main_visible).is_some() {
+        return None;
+    }
+    notice.notice.app_message()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ref_board::{hotkey::Hotkeys, service::HotkeyRegistration};
+
+    #[test]
+    fn producer_classification_and_delivery_table_matches_operation_origin() {
+        use crate::ref_board::{
+            board_state::{AcceptedPlacement, DirectHotkey, RenderFailure, RequestId},
+            board_thread::StoreReply,
+            hotkey::Hotkeys,
+            model::WorkspaceId,
+            prepare_worker::{PlacementMaterial, PreparationControl, prepared_for_test},
+            service::DropPathsReady,
+            store_worker::WorkerError,
+        };
+        let point = Point { x: 30.0, y: 40.0 };
+        let monitor = crate::ref_board::board_state::Monitor {
+            device: "test".into(),
+            work_rect: [0, 0, 800, 600],
+            dpi: 96,
+        };
+        let origin = crate::ref_board::board_state::Origin {
+            workspace: WorkspaceId(1),
+            ticket: crate::ref_board::board_state::Ticket(1),
+        };
+        let request = |source| PlaceRequest {
+            id: RequestId(1),
+            source,
+            position: PlacePosition::Drop {
+                point,
+                monitor: monitor.clone(),
+            },
+            origin: Some(origin),
+        };
+        let placement = |source| AcceptedPlacement {
+            request: request(source),
+            workspace: WorkspaceId(1),
+        };
+        let mut cases = vec![
+            (
+                "main tools",
+                Input::Service(ServiceCommand::Show),
+                NoticeSource::MainWindow,
+            ),
+            (
+                "main manager",
+                Input::Service(ServiceCommand::CreateWorkspace("test".into())),
+                NoticeSource::MainWindow,
+            ),
+            (
+                "main settings",
+                Input::Service(ServiceCommand::ApplyHotkeys(Hotkeys::default()))
+                    .with_notice_source(NoticeSource::MainWindow),
+                NoticeSource::MainWindow,
+            ),
+            (
+                "tray",
+                Input::Service(ServiceCommand::ToggleMode).with_notice_source(NoticeSource::Board),
+                NoticeSource::Board,
+            ),
+            (
+                "hotkey menu",
+                Input::Event(Event::Command(Command::MenuKey)),
+                NoticeSource::Board,
+            ),
+            (
+                "direct hotkey",
+                Input::Event(Event::Command(Command::Direct(DirectHotkey::ToggleMode))),
+                NoticeSource::Board,
+            ),
+            (
+                "item menu",
+                Input::Event(Event::Command(Command::ItemMenu {
+                    item: ItemId(2),
+                    point,
+                })),
+                NoticeSource::Item(ItemId(2)),
+            ),
+            (
+                "item key",
+                Input::Event(Event::Command(Command::Key {
+                    item: ItemId(2),
+                    key: crate::ref_board::board_state::ItemKey::V,
+                    modifiers: crate::ref_board::board_state::Modifiers {
+                        ctrl: true,
+                        shift: false,
+                    },
+                })),
+                NoticeSource::Item(ItemId(2)),
+            ),
+            (
+                "item mouse",
+                Input::Event(Event::Command(Command::PointerDown {
+                    item: ItemId(2),
+                    point,
+                    button: crate::ref_board::board_state::PointerButton::Right,
+                    modifiers: crate::ref_board::board_state::Modifiers::default(),
+                    double_click: false,
+                })),
+                NoticeSource::Item(ItemId(2)),
+            ),
+            (
+                "item wheel",
+                Input::Event(Event::Command(Command::Wheel {
+                    item: ItemId(2),
+                    notches: 1,
+                    point,
+                    ctrl: false,
+                })),
+                NoticeSource::Item(ItemId(2)),
+            ),
+            (
+                "item copy",
+                Input::Event(Event::Command(Command::CopyItem(ItemId(2)))),
+                NoticeSource::Item(ItemId(2)),
+            ),
+            (
+                "inspected drop",
+                Input::DropPathsReady(DropPathsReady {
+                    paths: vec![],
+                    skipped: true,
+                    point,
+                    monitor: monitor.clone(),
+                    origin,
+                }),
+                NoticeSource::Placement(point),
+            ),
+            (
+                "startup registration",
+                Input::Service(ServiceCommand::ApplyHotkeys(Hotkeys::default())),
+                NoticeSource::Background,
+            ),
+            (
+                "startup store",
+                Input::Store(StoreReply::Initial, Err(WorkerError::Unavailable)),
+                NoticeSource::Background,
+            ),
+            (
+                "render recovery",
+                Input::Event(Event::RenderingFailed(RenderFailure::DeviceLost)),
+                NoticeSource::Background,
+            ),
+            (
+                "display change",
+                Input::RefreshWindows { notify: true },
+                NoticeSource::Background,
+            ),
+        ];
+        for (kind, expected) in [
+            (PlaceSource::Main, NoticeSource::MainWindow),
+            (PlaceSource::Drop, NoticeSource::Placement(point)),
+            (PlaceSource::Paste, NoticeSource::Placement(point)),
+        ] {
+            cases.push((
+                "placement acceptance",
+                Input::Service(ServiceCommand::Place {
+                    request: request(kind),
+                    material: PlacementMaterial::file("unused.jpg".into()),
+                    budget_bytes: 4,
+                }),
+                expected,
+            ));
+            cases.push((
+                "stored add reply",
+                Input::Store(
+                    StoreReply::Added(placement(kind)),
+                    Err(WorkerError::ChangesStopped),
+                ),
+                expected,
+            ));
+            let (prepared, _ack) =
+                prepared_for_test(&PreparationControl::default(), placement(kind));
+            cases.push(("prepared reply", Input::Prepared(prepared), expected));
+        }
+        for source in [
+            NoticeSource::MainWindow,
+            NoticeSource::Item(ItemId(2)),
+            NoticeSource::Board,
+        ] {
+            cases.push((
+                "save/copy reply",
+                Input::Store(StoreReply::Copied, Err(WorkerError::ChangesStopped))
+                    .with_notice_source(source),
+                source,
+            ));
+            cases.push((
+                "deferred continuation",
+                Input::Event(Event::Command(Command::RejectInput).with_notice_source(source)),
+                source,
+            ));
+        }
+        let snapshot = RefBoardSnapshot::default();
+        for (producer, input, expected) in cases {
+            let source = NoticeSource::input(&input);
+            assert_eq!(source, expected, "{producer}");
+            for visible in [false, true] {
+                for notice in [
+                    RefBoardNotification::DropFilesSkipped,
+                    RefBoardNotification::PreparationFailed("failure".into()),
+                    RefBoardNotification::PlacementFailed,
+                    RefBoardNotification::MenuFailed,
+                    RefBoardNotification::ChangesStopped,
+                    RefBoardNotification::Unavailable,
+                    RefBoardNotification::HotkeyFailed {
+                        action: HotkeyAction::Menu,
+                        key: Hotkey::None,
+                    },
+                    RefBoardNotification::Board(Notification::InputRejected),
+                    RefBoardNotification::Board(Notification::WorkspaceMissing),
+                    RefBoardNotification::Board(Notification::OverBudget),
+                    RefBoardNotification::Board(Notification::CreationFailed),
+                    RefBoardNotification::Board(Notification::ChangesStopped),
+                    RefBoardNotification::Board(Notification::RenderingRestarted),
+                    RefBoardNotification::Board(Notification::RenderingUnavailable),
+                ] {
+                    let toast_expected = visible
+                        && matches!(source, NoticeSource::MainWindow | NoticeSource::Background);
+                    assert_eq!(
+                        plan(&notice, source, &snapshot, visible).is_some(),
+                        !toast_expected,
+                        "{producer}"
+                    );
+                    assert_eq!(
+                        toast(&SourcedNotice { notice, source }, &snapshot, visible).is_some(),
+                        toast_expected,
+                        "{producer}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn notice_style_is_layered_transparent_and_fully_opaque_without_activation() {
@@ -147,13 +530,16 @@ mod tests {
                 ),
                 (RefBoardNotification::ViewOnly, NoticeAnchor::ShownItem),
             ] {
-                let planned = plan(&notice, &snapshot, visible).unwrap();
+                let planned = plan(&notice, NoticeSource::Background, &snapshot, visible).unwrap();
                 assert_eq!(planned.anchor, anchor);
                 assert_eq!(planned.text, notice.message(&snapshot));
                 assert!(notice.app_message().is_none());
             }
             let notice = RefBoardNotification::PreparationFailed("failure".into());
-            assert_eq!(plan(&notice, &snapshot, visible).is_some(), !visible);
+            assert_eq!(
+                plan(&notice, NoticeSource::Background, &snapshot, visible).is_some(),
+                !visible
+            );
             assert_eq!(notice.app_message(), Some(notice.message(&snapshot)));
         }
     }

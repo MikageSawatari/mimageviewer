@@ -5,6 +5,7 @@ use super::{
     board_state::*,
     hotkey::Hotkeys,
     model::*,
+    notices::{NoticeSource, SourcedNotice},
     prepare_worker::{PlacementMaterial, PreparedPlacement},
     service::*,
     store::{AddItemResult, StoreError},
@@ -190,7 +191,8 @@ impl ItemWindowHost for RecordingItemWindowHost {
 }
 
 pub(super) enum Action {
-    Notice(RefBoardNotification),
+    WithNoticeSource(NoticeSource, Box<Action>),
+    Notice(SourcedNotice),
     Effect(Effect),
     Hotkeys(Hotkeys),
     Store(Request, StoreReply),
@@ -208,6 +210,22 @@ pub(super) enum Action {
     },
     /// Runs after creation's synchronous results and their effects finish.
     RefreshItemMonitors(Origin),
+}
+
+impl Action {
+    pub fn with_notice_source(self, source: NoticeSource) -> Self {
+        if source == NoticeSource::Background {
+            self
+        } else {
+            Self::WithNoticeSource(source, Box::new(self))
+        }
+    }
+    pub fn into_source(self) -> (Self, NoticeSource) {
+        match self {
+            Self::WithNoticeSource(source, action) => (action.into_source().0, source),
+            action => (action, NoticeSource::Background),
+        }
+    }
 }
 
 pub(super) struct Engine {
@@ -241,25 +259,29 @@ impl Engine {
         }
     }
 
-    fn transition(&mut self, transition: Transition) {
+    fn transition(&mut self, transition: Transition, source: NoticeSource) {
         self.state = Some(transition.state);
         self.actions
-            .extend(transition.effects.into_iter().map(|effect| match effect {
-                // Reserve in the acceptance adapter, before publishing/returning to
-                // the driver and before any later main-body copy can overtake it.
-                Effect::CopyImage { image_hash, view } => Action::CopyImage {
-                    image_hash,
-                    view,
-                    seq: crate::ui_dialogs::context_menu::bump_clipboard_seq(),
-                },
-                effect => Action::Effect(effect),
+            .extend(transition.effects.into_iter().map(|effect| {
+                (match effect {
+                    // Reserve in the acceptance adapter, before publishing/returning to
+                    // the driver and before any later main-body copy can overtake it.
+                    Effect::CopyImage { image_hash, view } => Action::CopyImage {
+                        image_hash,
+                        view,
+                        seq: crate::ui_dialogs::context_menu::bump_clipboard_seq(),
+                    },
+                    effect => Action::Effect(effect),
+                })
+                .with_notice_source(source)
             }));
         self.sync_snapshot();
     }
 
     fn event(&mut self, event: Event) {
+        let source = NoticeSource::event(&event);
         if let Some(state) = self.state.take() {
-            let loaded = match &event {
+            let loaded = match event.unsourced() {
                 Event::Loaded {
                     workspace, ticket, ..
                 } => Some((*workspace, ticket.0)),
@@ -292,8 +314,11 @@ impl Engine {
                 self.actions
                     .push_back(Action::Loaded(workspace, Ticket(ticket), rows));
             }
-            self.transition(transition);
+            self.transition(transition, source);
         }
+    }
+    fn event_from(&mut self, source: NoticeSource, event: Event) {
+        self.event(event.with_notice_source(source));
     }
 
     pub fn sync_snapshot(&mut self) {
@@ -368,6 +393,7 @@ impl Engine {
     }
 
     pub fn accept(&mut self, input: Input, service: &RefBoardService) {
+        let (input, source) = input.into_source();
         // Initial hotkeys can register before DB load; all user state commands
         // wait in their original order for BoardState::new.
         if self.state.is_none()
@@ -378,10 +404,11 @@ impl Engine {
                     | Input::Service(ServiceCommand::ApplyHotkeys(_))
             )
         {
-            self.pending.push_back(input);
+            self.pending.push_back(input.with_notice_source(source));
             return;
         }
         match input {
+            Input::WithNoticeSource { .. } => unreachable!(),
             Input::Notice(notice) => self.actions.push_back(Action::Notice(notice)),
             #[cfg(test)]
             Input::Barrier(reply) => {
@@ -389,8 +416,8 @@ impl Engine {
             }
             #[cfg(test)]
             Input::Panic => panic!("injected board panic"),
-            Input::Service(command) => self.command(command),
-            Input::Event(event) => self.event(event),
+            Input::Service(command) => self.command(command, source),
+            Input::Event(event) => self.event_from(source, event),
             Input::Prepared(result) => {
                 if result.placement.request.source == PlaceSource::Paste
                     && (result.result.is_err() || result.token.ensure_current().is_err())
@@ -404,7 +431,7 @@ impl Engine {
                 self.event(Event::Command(Command::CompletePreparation(placement)));
             }
             Input::DropPathsReady(batch) => self.actions.push_back(Action::DropPathsReady(batch)),
-            Input::Store(kind, result) => self.reply(kind, result, service),
+            Input::Store(kind, result) => self.reply(kind, result, service, source),
             Input::Display { key, result } => self.actions.push_back(Action::Display(key, result)),
             Input::RefreshWindows { notify } => {
                 self.actions.push_back(Action::RefreshWindows { notify })
@@ -426,7 +453,7 @@ impl Engine {
         }
     }
 
-    fn command(&mut self, command: ServiceCommand) {
+    fn command(&mut self, command: ServiceCommand, source: NoticeSource) {
         let command = match command {
             ServiceCommand::EnsureStarted => return,
             ServiceCommand::Show => Command::Show,
@@ -442,7 +469,8 @@ impl Engine {
             ServiceCommand::CreateWorkspace(name) => Command::CreateWorkspace(name),
             ServiceCommand::DeleteWorkspace(ws) => Command::DeleteWorkspace(ws),
             ServiceCommand::ApplyHotkeys(keys) => {
-                self.actions.push_back(Action::Hotkeys(keys));
+                self.actions
+                    .push_back(Action::Hotkeys(keys).with_notice_source(source));
                 return;
             }
             ServiceCommand::RenameWorkspace { workspace, name } => {
@@ -458,16 +486,16 @@ impl Engine {
             } => {
                 if !material.is_image() {
                     if request.source == PlaceSource::Paste {
-                        self.event(Event::PasteFinished(request.id));
+                        self.event_from(source, Event::PasteFinished(request.id));
                     }
-                    self.event(Event::Command(Command::RejectInput));
+                    self.event_from(source, Event::Command(Command::RejectInput));
                     return;
                 }
                 if self.materials.contains_key(&request.id.0) {
                     if request.source == PlaceSource::Paste {
-                        self.event(Event::PasteFinished(request.id));
+                        self.event_from(source, Event::PasteFinished(request.id));
                     }
-                    self.event(Event::Command(Command::RejectInput));
+                    self.event_from(source, Event::Command(Command::RejectInput));
                     return;
                 }
                 self.materials
@@ -475,23 +503,32 @@ impl Engine {
                 Command::Place(request)
             }
         };
-        self.event(Event::Command(command));
+        self.event_from(source, Event::Command(command));
     }
 
-    fn reply(&mut self, kind: StoreReply, result: WorkerResult, service: &RefBoardService) {
+    fn reply(
+        &mut self,
+        kind: StoreReply,
+        result: WorkerResult,
+        service: &RefBoardService,
+        source: NoticeSource,
+    ) {
         let response = match result {
             Ok(response) => response,
             Err(error) => {
                 if let StoreReply::Added(placement) = &kind
                     && placement.request.source == PlaceSource::Paste
                 {
-                    self.event(Event::PasteFinished(placement.request.id));
+                    self.event_from(source, Event::PasteFinished(placement.request.id));
                 }
                 log::error!("[RefBoard] {kind:?}: {error}");
                 if matches!(kind, StoreReply::Copied)
                     && !matches!(error, WorkerError::Unavailable | WorkerError::Stopped)
                 {
-                    service.notify(RefBoardNotification::PreparationFailed(error.to_string()));
+                    service.notify_from(
+                        RefBoardNotification::PreparationFailed(error.to_string()),
+                        source,
+                    );
                     return;
                 }
                 if matches!(error, WorkerError::Unavailable | WorkerError::Stopped)
@@ -505,10 +542,10 @@ impl Engine {
                     || (kind.mutation()
                         && matches!(error, WorkerError::Store(StoreError::Database(_))))
                 {
-                    self.event(Event::ChangesStopped);
+                    self.event_from(source, Event::ChangesStopped);
                 }
                 if let StoreReply::Created(reason) = kind {
-                    self.event(Event::WorkspaceCreationFailed(reason));
+                    self.event_from(source, Event::WorkspaceCreationFailed(reason));
                 }
                 return;
             }
@@ -523,11 +560,10 @@ impl Engine {
                         .into_iter()
                         .map(|workspace| (workspace.id, workspace)),
                 );
-                self.transition(BoardState::new(
-                    ids,
-                    summary.display_state,
-                    summary.operation_mode,
-                ));
+                self.transition(
+                    BoardState::new(ids, summary.display_state, summary.operation_mode),
+                    source,
+                );
                 let properties: Vec<_> = self.workspaces.values().cloned().collect();
                 self.state
                     .as_mut()
@@ -549,49 +585,61 @@ impl Engine {
                 self.loaded_rows
                     .insert((workspace, ticket.0), items.clone());
                 // Only the reducer decides whether the ticket is current.
-                self.event(Event::Loaded {
-                    workspace,
-                    ticket,
-                    items,
-                });
+                self.event_from(
+                    source,
+                    Event::Loaded {
+                        workspace,
+                        ticket,
+                        items,
+                    },
+                );
             }
             (StoreReply::Created(reason), Response::Workspace(workspace)) => {
                 let id = workspace.id;
                 self.workspaces.insert(id, workspace);
-                self.event(Event::WorkspaceCreated {
-                    reason,
-                    workspace: id,
-                });
+                self.event_from(
+                    source,
+                    Event::WorkspaceCreated {
+                        reason,
+                        workspace: id,
+                    },
+                );
             }
             (StoreReply::Deleted(workspace), Response::Changed(_)) => {
                 self.workspaces.remove(&workspace);
                 let remaining = self.state.as_ref().unwrap().workspaces().to_vec();
-                self.event(Event::WorkspaceDeleted {
-                    workspace,
-                    remaining,
-                });
+                self.event_from(
+                    source,
+                    Event::WorkspaceDeleted {
+                        workspace,
+                        remaining,
+                    },
+                );
             }
             (StoreReply::Added(placement), Response::Added(result)) => {
                 if let AddItemResult::Added(row) = &result {
                     self.item_rows.insert(row.id, row.clone());
                 }
-                self.event(Event::Added {
-                    placement,
-                    result: match result {
-                        AddItemResult::Added(item) => AddResult::Added(item),
-                        AddItemResult::WorkspaceMissing => AddResult::WorkspaceMissing,
-                        AddItemResult::OverBudget => AddResult::OverBudget,
+                self.event_from(
+                    source,
+                    Event::Added {
+                        placement,
+                        result: match result {
+                            AddItemResult::Added(item) => AddResult::Added(item),
+                            AddItemResult::WorkspaceMissing => AddResult::WorkspaceMissing,
+                            AddItemResult::OverBudget => AddResult::OverBudget,
+                        },
                     },
-                });
+                );
             }
             (StoreReply::Duplicated(origin), Response::Duplicated(row)) => {
                 if let Some(row) = &row {
                     self.item_rows.insert(row.id, row.clone());
                 }
-                self.event(Event::Duplicated { origin, row });
+                self.event_from(source, Event::Duplicated { origin, row });
             }
             (StoreReply::Raised(origin), Response::Raised { item, z }) => {
-                self.event(Event::Raised { origin, item, z })
+                self.event_from(source, Event::Raised { origin, item, z })
             }
             _ => {}
         }
@@ -614,34 +662,52 @@ impl Engine {
     pub fn discard_unused_materials(&mut self) {
         if let Some(state) = &self.state {
             let mut pending = state.pending_placements();
-            pending.extend(self.pending.iter().filter_map(|input| match input {
-                Input::Event(Event::Command(Command::Place(request))) => Some(request.id),
-                Input::Event(Event::Command(Command::CompletePreparation(placement))) => {
-                    Some(placement.request.id)
-                }
-                _ => None,
-            }));
+            pending.extend(
+                self.pending
+                    .iter()
+                    .filter_map(|input| match input.unsourced() {
+                        Input::Event(event) => match event.unsourced() {
+                            Event::Command(Command::Place(request)) => Some(request.id),
+                            Event::Command(Command::CompletePreparation(placement)) => {
+                                Some(placement.request.id)
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    }),
+            );
             self.materials
                 .retain(|id, _| pending.iter().any(|request| request.0 == *id));
             self.prepared
                 .retain(|id, _| pending.iter().any(|request| request.0 == *id));
             let mut loads = state.deferred_loads();
-            loads.extend(self.pending.iter().filter_map(|input| match input {
-                Input::Event(Event::Loaded {
-                    workspace, ticket, ..
-                }) => Some((*workspace, *ticket)),
-                _ => None,
-            }));
+            loads.extend(
+                self.pending
+                    .iter()
+                    .filter_map(|input| match input.unsourced() {
+                        Input::Event(event) => match event.unsourced() {
+                            Event::Loaded {
+                                workspace, ticket, ..
+                            } => Some((*workspace, *ticket)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }),
+            );
             self.loaded_rows.retain(|(workspace, ticket), _| {
                 loads
                     .iter()
                     .any(|(ws, t)| ws == workspace && t.0 == *ticket)
             });
             let mut rows = state.deferred_item_rows();
-            rows.extend(self.pending.iter().filter_map(|input| match input {
-                Input::Event(event) => item_row_id(event),
-                _ => None,
-            }));
+            rows.extend(
+                self.pending
+                    .iter()
+                    .filter_map(|input| match input.unsourced() {
+                        Input::Event(event) => item_row_id(event),
+                        _ => None,
+                    }),
+            );
             self.item_rows.retain(|id, _| rows.contains(id));
         }
     }
@@ -652,6 +718,20 @@ pub(super) fn submit(
     request: Request,
     kind: StoreReply,
     ack: Option<mpsc::Sender<()>>,
+) {
+    let source = match &kind {
+        StoreReply::Added(placement) => NoticeSource::placement(&placement.request),
+        _ => NoticeSource::Background,
+    };
+    submit_from(service, request, kind, ack, source);
+}
+
+pub(super) fn submit_from(
+    service: &RefBoardService,
+    request: Request,
+    kind: StoreReply,
+    ack: Option<mpsc::Sender<()>>,
+    source: NoticeSource,
 ) {
     let Some(store) = service.0.store.as_ref() else {
         if let StoreReply::Added(placement) = &kind
@@ -670,16 +750,23 @@ pub(super) fn submit(
         Box::new(move || {
             // store sends before wake; no wait here or on the board thread.
             if let Ok(result) = result.try_recv() {
-                wake.enqueue(Input::Store(kind, result));
+                wake.enqueue(Input::Store(kind, result).with_notice_source(source));
             }
             drop(ack);
         }),
     ) {
-        service.enqueue(Input::Store(failure_kind, Err(error)));
+        service.enqueue(Input::Store(failure_kind, Err(error)).with_notice_source(source));
     }
 }
 
 pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -> bool {
+    execute_store_effect_from(service, effect, NoticeSource::Background)
+}
+pub(super) fn execute_store_effect_from(
+    service: &RefBoardService,
+    effect: &Effect,
+    source: NoticeSource,
+) -> bool {
     let (request, kind) = match effect {
         Effect::SaveDisplay(display) => (Request::SetDisplayState(*display), StoreReply::Saved),
         Effect::SaveMode(mode) => (Request::SetOperationMode(*mode), StoreReply::Saved),
@@ -696,7 +783,7 @@ pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -
         ),
         Effect::DeleteWorkspace(ws) => (Request::DeleteWorkspace(*ws), StoreReply::Deleted(*ws)),
         Effect::RenameWorkspace { workspace, name } => {
-            submit(
+            submit_from(
                 service,
                 Request::RenameWorkspace {
                     workspace: *workspace,
@@ -704,11 +791,12 @@ pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -
                 },
                 StoreReply::Saved,
                 None,
+                source,
             );
             (Request::LoadSummary, StoreReply::Properties)
         }
         Effect::SaveTopmost { workspace, topmost } => {
-            submit(
+            submit_from(
                 service,
                 Request::SetTopmost {
                     workspace: *workspace,
@@ -716,6 +804,7 @@ pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -
                 },
                 StoreReply::Saved,
                 None,
+                source,
             );
             (Request::LoadSummary, StoreReply::Properties)
         }
@@ -755,11 +844,12 @@ pub(super) fn execute_store_effect(service: &RefBoardService, effect: &Effect) -
         ),
         _ => return false,
     };
-    submit(service, request, kind, None);
+    submit_from(service, request, kind, None, source);
     true
 }
 
 pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
+    let source = NoticeSource::placement(&prepared.placement.request);
     let PreparedPlacement {
         placement,
         token,
@@ -790,9 +880,12 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                 if let Some(id) = paste {
                     service.paste_finished(id);
                 }
-                service.notify(RefBoardNotification::PreparationFailed(
-                    "付箋の配置を決められませんでした".into(),
-                ));
+                service.notify_from(
+                    RefBoardNotification::PreparationFailed(
+                        "付箋の配置を決められませんでした".into(),
+                    ),
+                    source,
+                );
                 return;
             };
             if let PlacePosition::Drop { point, .. } = &placement.request.position {
@@ -806,9 +899,12 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                     if let Some(id) = paste {
                         service.paste_finished(id);
                     }
-                    service.notify(RefBoardNotification::PreparationFailed(
-                        "付箋の配置を決められませんでした".into(),
-                    ));
+                    service.notify_from(
+                        RefBoardNotification::PreparationFailed(
+                            "付箋の配置を決められませんでした".into(),
+                        ),
+                        source,
+                    );
                     return;
                 };
                 geometry = fitted;
@@ -838,7 +934,7 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
             );
         }
         Err(error) => {
-            service.notify(RefBoardNotification::PreparationFailed(error));
+            service.notify_from(RefBoardNotification::PreparationFailed(error), source);
             if let Some(id) = paste {
                 service.paste_finished(id);
             }

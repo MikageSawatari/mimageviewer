@@ -91,21 +91,24 @@ impl Harness {
                 }
                 break;
             };
+            let (action, source) = action.into_source();
             match action {
+                Action::WithNoticeSource(..) => unreachable!(),
                 Action::Notice(_) => {}
                 Action::RefreshWindows { notify } => self.refresh_windows(notify),
-                Action::Effect(effect) if execute_store_effect(&self.service, &effect) => {}
+                Action::Effect(effect)
+                    if execute_store_effect_from(&self.service, &effect, source) => {}
                 Action::Effect(Effect::DispatchDeferred(events)) => {
                     self.engine.prepend_deferred(events)
                 }
-                Action::Effect(Effect::Notify(notice)) => {
-                    self.service
-                        .notify(if notice == Notification::ChangesStopped {
-                            RefBoardNotification::ChangesStopped
-                        } else {
-                            RefBoardNotification::Board(notice)
-                        })
-                }
+                Action::Effect(Effect::Notify(notice)) => self.service.notify_from(
+                    if notice == Notification::ChangesStopped {
+                        RefBoardNotification::ChangesStopped
+                    } else {
+                        RefBoardNotification::Board(notice)
+                    },
+                    source,
+                ),
                 Action::Effect(Effect::CancelPreparation) => {
                     self.service.0.preparation.cancel(false);
                     self.engine.cancel_preparation();
@@ -122,8 +125,9 @@ impl Harness {
                 Action::Effect(Effect::CollectArrangement(context)) => {
                     let command =
                         collect_arrangement(context, &self.host, &mut self.screens).unwrap();
-                    self.engine
-                        .prepend_deferred(VecDeque::from([Event::Command(command)]));
+                    self.engine.prepend_deferred(VecDeque::from([
+                        Event::Command(command).with_notice_source(source)
+                    ]));
                 }
                 Action::Effect(Effect::CollectPlacement { item, kind }) => {
                     let window = self
@@ -143,7 +147,8 @@ impl Harness {
                             monitor,
                             kind,
                         },
-                    )]));
+                    )
+                    .with_notice_source(source)]));
                 }
                 Action::Effect(Effect::CollectItemMonitors(origin)) => {
                     if self.engine.state.as_ref().and_then(BoardState::origin) == Some(origin) {
@@ -159,7 +164,8 @@ impl Harness {
                             .prepend_deferred(VecDeque::from([Event::MonitorsResolved {
                                 origin,
                                 monitors,
-                            }]));
+                            }
+                            .with_notice_source(source)]));
                     }
                 }
                 Action::Effect(effect) => {

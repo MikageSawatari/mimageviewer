@@ -474,7 +474,10 @@ unsafe extern "system" fn item_proc(
                 Err(error) => {
                     log::error!("[RefBoard] ClientToScreen: {error:?}");
                     if let Some(driver) = driver {
-                        driver.report_placement_failure(&format!("ClientToScreen: {error:?}"));
+                        driver.report_placement_failure(
+                            crate::ref_board::notices::NoticeSource::Item(data.item),
+                            &format!("ClientToScreen: {error:?}"),
+                        );
                     }
                     return LRESULT(0);
                 }
@@ -544,7 +547,10 @@ unsafe extern "system" fn item_proc(
                             suggested,
                             monitor,
                         }),
-                        Err(error) => driver.report_placement_failure(&error),
+                        Err(error) => driver.report_placement_failure(
+                            crate::ref_board::notices::NoticeSource::Item(data.item),
+                            &error,
+                        ),
                     }
                 }
                 LRESULT(0)

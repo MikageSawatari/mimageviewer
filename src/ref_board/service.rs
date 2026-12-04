@@ -3,6 +3,7 @@ use super::{
     board_state::{self, Command, Event, PlaceRequest, RuntimeDisplayState},
     hotkey::{Hotkey, Hotkeys},
     model::*,
+    notices::{NoticeSource, SourcedNotice},
     prepare_worker::{PlacementMaterial, PreparationControl, PrepareWorker, PreparedPlacement},
     store_worker::{Request, Response, StoreClient, StoreWorker, WorkerResult},
 };
@@ -163,9 +164,13 @@ pub(super) struct DropPathsReady {
 }
 
 pub(super) enum Input {
+    WithNoticeSource {
+        source: NoticeSource,
+        input: Box<Input>,
+    },
     Service(ServiceCommand),
     /// Already published to App; the board must only present this, never notify again.
-    Notice(RefBoardNotification),
+    Notice(SourcedNotice),
     Event(Event),
     Store(super::board_thread::StoreReply, WorkerResult),
     Display {
@@ -181,6 +186,32 @@ pub(super) enum Input {
     Barrier(mpsc::Sender<()>),
     #[cfg(test)]
     Panic,
+}
+
+impl Input {
+    pub fn unsourced(&self) -> &Self {
+        match self {
+            Self::WithNoticeSource { input, .. } => input.unsourced(),
+            input => input,
+        }
+    }
+    pub fn into_source(self) -> (Self, NoticeSource) {
+        let source = NoticeSource::input(&self);
+        match self {
+            Self::WithNoticeSource { input, .. } => (input.into_source().0, source),
+            input => (input, source),
+        }
+    }
+    pub fn with_notice_source(self, source: NoticeSource) -> Self {
+        if NoticeSource::input(&self) == source {
+            self
+        } else {
+            Self::WithNoticeSource {
+                source,
+                input: Box::new(self.into_source().0),
+            }
+        }
+    }
 }
 
 enum Lifecycle {
@@ -201,8 +232,8 @@ pub(super) struct Shared {
     pub hwnd: AtomicIsize,
     main_visible: AtomicBool,
     snapshot: Mutex<Arc<RefBoardSnapshot>>,
-    notices: mpsc::Sender<RefBoardNotification>,
-    receiver: Mutex<mpsc::Receiver<RefBoardNotification>>,
+    notices: mpsc::Sender<SourcedNotice>,
+    receiver: Mutex<mpsc::Receiver<SourcedNotice>>,
     repaint: Mutex<Option<egui::Context>>,
     pub store: Option<StoreClient>,
     pub preparation: PreparationControl,
@@ -323,6 +354,9 @@ impl RefBoardService {
 
     /// No worker wait or I/O. All clones share this single admission boundary.
     pub fn send(&self, command: ServiceCommand) -> bool {
+        self.send_from(command, NoticeSource::MainWindow)
+    }
+    pub(crate) fn send_from(&self, command: ServiceCommand, source: NoticeSource) -> bool {
         let mut admission = self.0.admission.lock().unwrap();
         if matches!(
             admission.lifecycle,
@@ -348,7 +382,7 @@ impl RefBoardService {
         if matches!(command, ServiceCommand::EnsureStarted) {
             return !matches!(admission.lifecycle, Lifecycle::Unavailable);
         }
-        let accepted = self.send_input(Input::Service(command));
+        let accepted = self.send_input(Input::Service(command).with_notice_source(source));
         self.wake();
         accepted
     }
@@ -382,6 +416,10 @@ impl RefBoardService {
     pub(crate) fn notify_for_test(&self, notice: RefBoardNotification) {
         self.notify(notice);
     }
+    #[cfg(test)]
+    pub(crate) fn notify_from_for_test(&self, notice: RefBoardNotification, source: NoticeSource) {
+        self.notify_from(notice, source);
+    }
     pub fn next_request_id(&self) -> board_state::RequestId {
         board_state::RequestId(
             self.0
@@ -395,8 +433,15 @@ impl RefBoardService {
     pub fn set_repaint_context(&self, context: egui::Context) {
         *self.0.repaint.lock().unwrap() = Some(context);
     }
-    pub fn drain_notifications(&self) -> Vec<RefBoardNotification> {
+    pub fn drain_notices(&self) -> Vec<SourcedNotice> {
         self.0.receiver.lock().unwrap().try_iter().collect()
+    }
+    #[cfg(test)]
+    pub fn drain_notifications(&self) -> Vec<RefBoardNotification> {
+        self.drain_notices()
+            .into_iter()
+            .map(|notice| notice.notice)
+            .collect()
     }
     /// App is the sole writer, once per notification poll. No board-to-App query.
     pub fn set_main_visible(&self, visible: bool) {
@@ -451,6 +496,10 @@ impl RefBoardService {
         }
     }
     pub(super) fn notify(&self, notice: RefBoardNotification) {
+        self.notify_from(notice, NoticeSource::Background);
+    }
+    pub(super) fn notify_from(&self, notice: RefBoardNotification, source: NoticeSource) {
+        let notice = SourcedNotice { notice, source };
         let _ = self.0.notices.send(notice.clone());
         self.enqueue(Input::Notice(notice));
         self.repaint();
@@ -482,14 +531,20 @@ impl RefBoardService {
     ) {
         let paste = (placement.request.source == board_state::PlaceSource::Paste)
             .then_some(placement.request.id);
-        match self.with_prepare_worker(|worker| worker.send(placement, material, budget_bytes)) {
+        let source = NoticeSource::placement(&placement.request);
+        match self.with_prepare_worker(source, |worker| {
+            worker.send(placement, material, budget_bytes)
+        }) {
             Some(true) => {}
             failed => {
                 if let Some(request) = paste {
                     if failed == Some(false) {
-                        self.notify(RefBoardNotification::PreparationFailed(
-                            "付箋の画像の準備に失敗しました".into(),
-                        ));
+                        self.notify_from(
+                            RefBoardNotification::PreparationFailed(
+                                "付箋の画像の準備に失敗しました".into(),
+                            ),
+                            source,
+                        );
                     }
                     self.paste_finished(request);
                 }
@@ -509,7 +564,7 @@ impl RefBoardService {
         origin: board_state::Origin,
     ) {
         let service = self.clone();
-        let _ = self.with_prepare_worker(|worker| {
+        let _ = self.with_prepare_worker(NoticeSource::Placement(point), |worker| {
             worker.inspect_drop(paths, move |paths, skipped| {
                 service.enqueue(Input::DropPathsReady(DropPathsReady {
                     paths,
@@ -522,7 +577,11 @@ impl RefBoardService {
         });
     }
 
-    fn with_prepare_worker<T>(&self, use_worker: impl FnOnce(&PrepareWorker) -> T) -> Option<T> {
+    fn with_prepare_worker<T>(
+        &self,
+        source: NoticeSource,
+        use_worker: impl FnOnce(&PrepareWorker) -> T,
+    ) -> Option<T> {
         let mut worker = self.0.prepare_worker.lock().unwrap();
         if worker.is_none() {
             let service = self.clone();
@@ -533,7 +592,10 @@ impl RefBoardService {
             ) {
                 Ok(started) => *worker = Some(started),
                 Err(error) => {
-                    self.notify(RefBoardNotification::PreparationFailed(error.to_string()));
+                    self.notify_from(
+                        RefBoardNotification::PreparationFailed(error.to_string()),
+                        source,
+                    );
                     return None;
                 }
             }
@@ -596,7 +658,7 @@ mod tests {
             panic!("notification started the inert board")
         };
         assert!(
-            matches!(receiver.try_recv().unwrap(), Input::Notice(received) if received == notice)
+            matches!(receiver.try_recv().unwrap(), Input::Notice(received) if received.notice == notice && received.source == NoticeSource::Background)
         );
         service.input_received();
         assert!(receiver.try_recv().is_err());

@@ -268,7 +268,7 @@ pub(crate) enum AddResult {
 }
 
 pub(crate) fn item_row_id(event: &Event) -> Option<ItemId> {
-    match event {
+    match event.unsourced() {
         Event::Added {
             result: AddResult::Added(row),
             ..
@@ -415,6 +415,10 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
+    WithNoticeSource {
+        source: super::notices::NoticeSource,
+        event: Box<Event>,
+    },
     /// Terminal receipt for a paste; unrelated/stale request ids are ignored.
     PasteFinished(RequestId),
     RenderingFailed(RenderFailure),
@@ -465,6 +469,31 @@ pub(crate) enum Event {
         suggested: Rect,
         monitor: Monitor,
     },
+}
+
+impl Event {
+    pub fn unsourced(&self) -> &Self {
+        match self {
+            Self::WithNoticeSource { event, .. } => event.unsourced(),
+            event => event,
+        }
+    }
+    pub fn into_unsourced(self) -> Self {
+        match self {
+            Self::WithNoticeSource { event, .. } => event.into_unsourced(),
+            event => event,
+        }
+    }
+    pub fn with_notice_source(self, source: super::notices::NoticeSource) -> Self {
+        if super::notices::NoticeSource::event(&self) == source {
+            self
+        } else {
+            Self::WithNoticeSource {
+                source,
+                event: Box::new(self.into_unsourced()),
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -726,7 +755,7 @@ impl BoardState {
         if let ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } =
             &self.modal
         {
-            ids.extend(deferred.iter().filter_map(|event| match event {
+            ids.extend(deferred.iter().filter_map(|event| match event.unsourced() {
                 Event::Command(Command::Place(request)) => Some(request.id),
                 Event::Command(Command::CompletePreparation(placement)) => {
                     Some(placement.request.id)
@@ -741,7 +770,7 @@ impl BoardState {
         match &self.modal {
             ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } => deferred
                 .iter()
-                .filter_map(|event| match event {
+                .filter_map(|event| match event.unsourced() {
                     Event::Loaded {
                         workspace, ticket, ..
                     } => Some((*workspace, *ticket)),
@@ -762,9 +791,11 @@ impl BoardState {
     }
 
     pub fn reduce(mut self, event: Event) -> Transition {
+        let source = super::notices::NoticeSource::event(&event);
+        let event = event.into_unsourced();
         let before = self.display.saved();
         let mut effects = Vec::new();
-        self.handle(event, &mut effects);
+        self.handle(event, source, &mut effects);
         // One persistence boundary for every event, including async replies.
         // The store only executes these explicit saves; create/delete never
         // choose a selection. Loading/Ready alone is not a persisted change.
@@ -911,7 +942,12 @@ impl BoardState {
         effects.push(Effect::OpenMenu(owner));
     }
 
-    fn handle(&mut self, event: Event, effects: &mut Vec<Effect>) {
+    fn handle(
+        &mut self,
+        event: Event,
+        source: super::notices::NoticeSource,
+        effects: &mut Vec<Effect>,
+    ) {
         if let Event::PasteFinished(request) = event {
             self.finish_paste(request, effects);
             return;
@@ -1060,7 +1096,7 @@ impl BoardState {
             };
             // MenuKey is a dismissal, never a request to reopen the same menu.
             if !menu_key {
-                deferred.push_back(event);
+                deferred.push_back(event.with_notice_source(source));
             }
             self.modal = if interrupt || closing {
                 if !closing {
@@ -1073,6 +1109,7 @@ impl BoardState {
             return;
         }
         match event {
+            Event::WithNoticeSource { .. } => unreachable!(),
             Event::PasteFinished(_) => unreachable!(),
             Event::MonitorsResolved { .. } => unreachable!(),
             Event::RenderingFailed(_) => unreachable!(),

@@ -421,7 +421,7 @@ fn ref_board_menu_event_handler(
         } else {
             return false;
         };
-        if !service.send(command) {
+        if !service.send_from(command, crate::ref_board::notices::NoticeSource::Board) {
             crate::logger::log("tray: ref board command was not accepted");
         }
         true

@@ -344,6 +344,45 @@ fn ref_board_place_sends_unique_requests_with_captured_monitor_and_material() {
 }
 
 #[test]
+fn ref_board_operation_origin_prevents_board_notices_from_becoming_main_toasts() {
+    use crate::ref_board::notices::NoticeSource;
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    for visible in [true, false] {
+        for (notice, source, main) in [
+            (
+                RefBoardNotification::DropFilesSkipped,
+                NoticeSource::Board,
+                false,
+            ),
+            (
+                RefBoardNotification::PreparationFailed("no image".into()),
+                NoticeSource::Item(crate::ref_board::model::ItemId(1)),
+                false,
+            ),
+            (
+                RefBoardNotification::Board(Notification::InputRejected),
+                NoticeSource::Board,
+                false,
+            ),
+            (
+                RefBoardNotification::Board(Notification::WorkspaceMissing),
+                NoticeSource::MainWindow,
+                true,
+            ),
+        ] {
+            app.feedback_toasts_for_test.clear();
+            app.ref_board_service.notify_from_for_test(notice, source);
+            app.poll_ref_board_notifications(&ctx, visible);
+            assert_eq!(
+                app.feedback_toasts_for_test.len(),
+                usize::from(visible && main)
+            );
+        }
+    }
+}
+
+#[test]
 fn ref_board_notifications_only_reach_visible_main_and_skip_offscreen() {
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();

@@ -42,8 +42,15 @@ pub(super) trait Platform {
     ) {
         driver.submit_display(key, max_long_edge);
     }
-    fn copy_image(&self, image_hash: ImageHash, view: ItemView, seq: u64, driver: &Rc<Driver>) {
-        submit(
+    fn copy_image(
+        &self,
+        image_hash: ImageHash,
+        view: ItemView,
+        seq: u64,
+        driver: &Rc<Driver>,
+        source: NoticeSource,
+    ) {
+        submit_from(
             &driver.service,
             Request::CopyItem {
                 image_hash,
@@ -52,6 +59,7 @@ pub(super) trait Platform {
             },
             StoreReply::Copied,
             None,
+            source,
         );
     }
 }
@@ -180,8 +188,11 @@ impl Driver {
         }));
         self.drive();
     }
-    pub fn report_drop_files_skipped(&self) {
-        self.service.notify(RefBoardNotification::DropFilesSkipped);
+    pub fn report_drop_files_skipped(&self, point: super::super::geometry::Point) {
+        self.service.notify_from(
+            RefBoardNotification::DropFilesSkipped,
+            NoticeSource::Placement(point),
+        );
     }
     pub fn has_panicked(&self) -> bool {
         self.panicked.get()
@@ -194,17 +205,21 @@ impl Driver {
             return;
         }
         self.service.unavailable();
-        self.show_notice(&RefBoardNotification::Unavailable);
+        self.show_notice(&SourcedNotice {
+            notice: RefBoardNotification::Unavailable,
+            source: NoticeSource::Background,
+        });
         self.platform.end_menu();
         self.platform.stop();
     }
 
-    pub fn report_placement_failure(&self, error: &str) {
+    pub fn report_placement_failure(&self, source: NoticeSource, error: &str) {
         log::error!("[RefBoard] window monitor: {error}");
-        self.service.notify(RefBoardNotification::PlacementFailed);
+        self.service
+            .notify_from(RefBoardNotification::PlacementFailed, source);
     }
 
-    fn show_notice(&self, notice: &RefBoardNotification) {
+    fn show_notice(&self, notice: &SourcedNotice) {
         if !self.platform.notices_enabled() {
             return;
         }
@@ -214,9 +229,12 @@ impl Driver {
             .ok()
             .map(|engine| engine.snapshot.clone())
             .unwrap_or_else(|| (*self.service.snapshot()).clone());
-        let Some(plan) =
-            super::super::notices::plan(notice, &snapshot, self.service.main_visible())
-        else {
+        let Some(plan) = super::super::notices::plan(
+            &notice.notice,
+            notice.source,
+            &snapshot,
+            self.service.main_visible(),
+        ) else {
             return;
         };
         let position = (|| {
@@ -224,13 +242,18 @@ impl Driver {
                 .screens
                 .try_borrow_mut()
                 .map_err(|_| "monitor query in progress".to_string())?;
-            if plan.anchor == super::super::notices::NoticeAnchor::ShownItem
-                && let Some(window) = self
-                    .host
-                    .try_borrow()
-                    .ok()
-                    .and_then(|host| host.current_windows().first().copied())
-            {
+            if matches!(
+                plan.anchor,
+                super::super::notices::NoticeAnchor::ShownItem
+                    | super::super::notices::NoticeAnchor::Item(_)
+            ) && let Some(window) = self.host.try_borrow().ok().and_then(|host| {
+                host.current_windows()
+                    .into_iter()
+                    .find(|window| match plan.anchor {
+                        super::super::notices::NoticeAnchor::Item(item) => window.item == item,
+                        _ => true,
+                    })
+            }) {
                 let monitor = screens.monitor_for(window.window)?;
                 return Ok((
                     super::super::geometry::Point {
@@ -238,6 +261,20 @@ impl Driver {
                         y: window.window.rect.y + window.window.rect.height,
                     },
                     monitor,
+                ));
+            }
+            if let super::super::notices::NoticeAnchor::Point(point) = plan.anchor {
+                return Ok((
+                    point,
+                    screens.monitor_for(super::super::geometry::WindowGeometry {
+                        rect: super::super::geometry::Rect {
+                            x: point.x,
+                            y: point.y,
+                            width: 1.0,
+                            height: 1.0,
+                        },
+                        scale: 1.0,
+                    })?,
                 ));
             }
             let point = screens.cursor_position()?;
@@ -389,6 +426,7 @@ impl Driver {
     }
 
     fn execute(self: &Rc<Self>, action: Action) {
+        let (action, source) = action.into_source();
         if let Action::Effect(Effect::OpenMenu(owner)) = action {
             self.open_menu(owner);
             return;
@@ -401,7 +439,7 @@ impl Driver {
             }
         }
         let guard = Executing(&self.executing);
-        self.execute_inner(action);
+        self.execute_inner(action, source);
         if let Some(failure) = self.host.borrow_mut().take_failure() {
             log::error!(
                 "[RefBoard] {}: HRESULT/Win32=0x{:08X}",
@@ -417,17 +455,23 @@ impl Driver {
         // Each result's transition/effects finishes before the next result.
         let mut engine = self.engine.borrow_mut();
         let tail = std::mem::take(&mut engine.actions);
-        engine
-            .actions
-            .extend(results.into_iter().map(Action::Result));
+        engine.actions.extend(results.into_iter().map(|event| {
+            let source = if matches!(event.unsourced(), Event::RenderingFailed(_)) {
+                NoticeSource::Background
+            } else {
+                source
+            };
+            Action::Result(event.with_notice_source(source))
+        }));
         engine.actions.extend(tail);
     }
 
-    fn execute_inner(self: &Rc<Self>, action: Action) {
+    fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
+            Action::WithNoticeSource(..) => unreachable!(),
             Action::DropPathsReady(batch) => {
                 if batch.skipped {
-                    self.report_drop_files_skipped();
+                    self.report_drop_files_skipped(batch.point);
                 }
                 for (index, path) in batch.paths.into_iter().enumerate() {
                     let point = super::super::drop_input::staggered_point(
@@ -451,7 +495,9 @@ impl Driver {
                 image_hash,
                 view,
                 seq,
-            } => self.platform.copy_image(image_hash, view, seq, self),
+            } => self
+                .platform
+                .copy_image(image_hash, view, seq, self, source),
             Action::Result(event) => self.apply_result(event),
             Action::Display(key, result) => {
                 use super::super::display_materials::MaterialStatus;
@@ -493,7 +539,7 @@ impl Driver {
                 }
             }
             Action::RefreshItemMonitors(origin) => self.refresh_item_monitors(origin),
-            Action::Store(request, kind) => submit(&self.service, request, kind, None),
+            Action::Store(request, kind) => submit_from(&self.service, request, kind, None, source),
             Action::Loaded(workspace, ticket, items) => {
                 self.host.borrow_mut().loaded(workspace, ticket, &items)
             }
@@ -505,10 +551,12 @@ impl Driver {
                     &mut **self.registrar.borrow_mut(),
                     &mut snapshot,
                     &self.service,
+                    source,
                 );
                 self.engine.borrow_mut().snapshot.hotkeys = snapshot.hotkeys;
             }
-            Action::Effect(effect) if execute_store_effect(&self.service, &effect) => {}
+            Action::Effect(effect) if execute_store_effect_from(&self.service, &effect, source) => {
+            }
             Action::Effect(Effect::PreparePlacement(placement)) => {
                 let material = { self.engine.borrow_mut().take_material(&placement) };
                 if let Some((material, budget)) = material {
@@ -534,12 +582,12 @@ impl Driver {
                 self.engine.borrow_mut().cancel_preparation();
             }
             Action::Effect(Effect::DrainStoreAndStop) => self.engine.borrow_mut().stop = true,
-            Action::Effect(Effect::Notify(Notification::ChangesStopped)) => {
-                self.service.notify(RefBoardNotification::ChangesStopped)
-            }
-            Action::Effect(Effect::Notify(notice)) => {
-                self.service.notify(RefBoardNotification::Board(notice))
-            }
+            Action::Effect(Effect::Notify(Notification::ChangesStopped)) => self
+                .service
+                .notify_from(RefBoardNotification::ChangesStopped, source),
+            Action::Effect(Effect::Notify(notice)) => self
+                .service
+                .notify_from(RefBoardNotification::Board(notice), source),
             Action::Effect(Effect::DispatchDeferred(events)) => {
                 self.engine.borrow_mut().prepend_deferred(events)
             }
@@ -572,7 +620,8 @@ impl Driver {
                         )),
                         Err(error) => {
                             log::error!("[RefBoard] collect placement: {error}");
-                            self.service.notify(RefBoardNotification::PlacementFailed);
+                            self.service
+                                .notify_from(RefBoardNotification::PlacementFailed, source);
                         }
                     }
                 }
@@ -629,7 +678,7 @@ impl Driver {
                     Err(error) => {
                         log::error!("[RefBoard] read clipboard: {error}");
                         self.service
-                            .notify(RefBoardNotification::PreparationFailed(error));
+                            .notify_from(RefBoardNotification::PreparationFailed(error), source);
                         self.effect_results
                             .borrow_mut()
                             .push_back(Event::PasteFinished(request.id));
@@ -659,7 +708,8 @@ impl Driver {
                     )),
                     Err(error) => {
                         log::error!("[RefBoard] clipboard position: {error}");
-                        self.service.notify(RefBoardNotification::PlacementFailed);
+                        self.service
+                            .notify_from(RefBoardNotification::PlacementFailed, source);
                     }
                 }
             }
@@ -676,7 +726,8 @@ impl Driver {
                         .push_back(Event::Command(command)),
                     Err(error) => {
                         log::error!("[RefBoard] collect windows: {error}");
-                        self.service.notify(RefBoardNotification::PlacementFailed);
+                        self.service
+                            .notify_from(RefBoardNotification::PlacementFailed, source);
                     }
                 }
             }
@@ -716,7 +767,8 @@ impl Driver {
                 }
                 self.host.borrow_mut().execute(&effect, self);
                 if matches!(effect, Effect::ApplyMode(OperationMode::ViewOnly)) {
-                    self.service.notify(RefBoardNotification::ViewOnly);
+                    self.service
+                        .notify_from(RefBoardNotification::ViewOnly, source);
                 }
                 if closed {
                     self.engine.borrow_mut().windows_closed();
@@ -843,7 +895,7 @@ impl Driver {
             self.accept(Input::Event(Event::MenuClosed(owner)));
             return;
         }
-        let result = DriverMenu(self).show(&entries);
+        let result = DriverMenu(self, NoticeSource::menu(owner)).show(&entries);
         // Pumped input and channel replies precede the menu's selection, even
         // if the last wake was still queued when the native loop returned.
         self.drive();
@@ -853,7 +905,9 @@ impl Driver {
         match result {
             Ok(id) => {
                 if let Some(command) = menu_command(&entries, id) {
-                    self.accept(Input::Event(Event::Command(command)));
+                    self.accept(Input::Event(
+                        Event::Command(command).with_notice_source(NoticeSource::menu(owner)),
+                    ));
                 }
             }
             Err(error) => log::error!("[RefBoard] menu: {error}"),
@@ -878,12 +932,14 @@ impl Driver {
     }
 }
 
-struct DriverMenu<'a>(&'a Rc<Driver>);
+struct DriverMenu<'a>(&'a Rc<Driver>, NoticeSource);
 impl MenuLoop for DriverMenu<'_> {
     fn show(&mut self, entries: &[MenuEntry]) -> Result<u32, String> {
         let result = self.0.platform.show_menu(entries, self.0);
         if result.is_err() {
-            self.0.service.notify(RefBoardNotification::MenuFailed);
+            self.0
+                .service
+                .notify_from(RefBoardNotification::MenuFailed, self.1);
         }
         result
     }

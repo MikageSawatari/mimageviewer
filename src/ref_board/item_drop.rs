@@ -255,7 +255,10 @@ impl IDropTarget_Impl for Target_Impl {
             let monitor = match driver.monitor_at(point) {
                 Ok(monitor) => monitor,
                 Err(error) => {
-                    driver.report_placement_failure(&error);
+                    driver.report_placement_failure(
+                        crate::ref_board::notices::NoticeSource::Placement(point),
+                        &error,
+                    );
                     return Ok(());
                 }
             };
@@ -263,9 +266,10 @@ impl IDropTarget_Impl for Target_Impl {
             let paths = match paths(data) {
                 Ok(paths) => paths,
                 Err(error) => {
-                    driver.report_placement_failure(&format!(
-                        "IDataObject::GetData(CF_HDROP): {error:?}"
-                    ));
+                    driver.report_placement_failure(
+                        crate::ref_board::notices::NoticeSource::Placement(point),
+                        &format!("IDataObject::GetData(CF_HDROP): {error:?}"),
+                    );
                     return Ok(());
                 }
             };

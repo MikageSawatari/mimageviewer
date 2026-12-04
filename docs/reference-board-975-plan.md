@@ -497,8 +497,15 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - メインの窓を閉じたときにプロセスが終わる設定 (トレイ常駐 OFF) では、付箋も消える。
   付箋が出ている間はメインを閉じてもトレイへ格納する案があるが、既存の「閉じる」の挙動を変えるので Q4 で決める。
 - トレイのメニュー (トレイ常駐時) に「付箋ボードを表示 / 隠す」「動かせるようにする」を加える。トレイのスレッドは App を経由せず、
-  `RefBoardService::send` (clone) から board へ直接送る (メインが隠れている間も遅れない。board が未起動ならここで起動が始まる。§5.3)。
+  `RefBoardService::send_from(..., NoticeSource::Board)` (clone) から board へ直接送る (メインが隠れている間も遅れない。board が未起動ならここで起動が始まる。§5.3)。
   ボードの一覧はトレイに出さない (トレイのメニューは今は固定の 3 項目で、動的な一覧を作る仕組みがない)。
+- **通知先は操作を行った場所で決める**。メイン内の「付箋にする」・ツール・管理・環境設定は MainWindow、付箋の入力・drop/paste・項目メニュー・
+  board のホットキーメニュー・トレイ・直接キーは Board。起動・描画復旧・セッション停止など操作に依存しないものは Background とする。
+  MainWindow / Background の通常通知はメインが表示中かつ非最小化なら toast、それ以外は board の非アクティブ通知窓。
+  Board の通知はメインの状態に関係なく board 窓だけに出す。App のログは全通知で残す。
+  付箋入力の通知は対象の付箋の近く、drop/paste の後続は受付位置、メニュー・直接キーはカーソルのモニターを使う。
+  既存の OffscreenItems / ViewOnly の案内は常に board 窓とする契約を維持する。
+  出どころは遅延命令・同期効果結果・準備/保存の応答にも持ち越し、通知先の判断は `notices::plan` に集約する。App の toast も同じ判断を使う。
 
 ## 11. 複数モニター・DPI
 
@@ -1456,7 +1463,8 @@ P2b-2 のマウス/キー/項目別メニュー、P2b-3 の drop target/clipboar
 - `service::notify` は App 通知と `Input::Notice` へ各一回送り、Engine は `Action::Notice` へ渡すだけで再通知しない。
   メイン可視 AtomicBool は App だけが書き、board が読み取る。App に追加した処理はこの一回の書き込みだけである。
 - Offscreen はカーソルのモニター、ViewOnly は表示中の付箋の近く (無ければカーソルのモニター) へ常に通知する。
-  その他はメインが見えていないときだけ board 窓にも出す。App の従来のログと可視時 toast は維持する。
+  修正2 (§14.11) で通常通知は操作元による振り分けに変更した。MainWindow / Background だけ可視状態による toast / board の切り替えを使い、
+  Board の操作はメインが奥に隠れていても必ず board 窓へ出す。App はログを残し、board に出す通知を toast にも出すことはしない。
   メニュー/直接キーの案内には board の成功した登録だけを使い、無効/登録失敗時はツール・トレイ・環境設定を案内する。
 - 通知 HWND は TOOLWINDOW / NOACTIVATE / TOPMOST / LAYERED / TRANSPARENT、全体 alpha=255、SW_SHOWNOACTIVATE。
   新通知が本文とタイマー期限を置き換える。古い queued WM_TIMER は新しい期限より前には消さない。
@@ -1985,6 +1993,69 @@ FocusItem は既存の Action::Effect / ItemWindowHost::execute 経路を使い�
 
 
 **設計担当の記録 (2026-12-04)**: 関連テスト (`ref_board::` ほか filter、計 870 件) は c698d62a9 で全件成功。修正前の create (下から順) に戻すと Z 順のテスト 2 件が落ちることを確認した。独立レビュー (Codex xhigh) は 1〜3 回目が ACCEPT WITH CHANGES (右押しを有効化しない案で切り抜きにキーが届かない → 有効化を reducer の前面化の受付にそろえる → 切り抜き中の別の付箋のメニューを拒否・編集対象も Raise → 右 down/up が別の付箋のときのフォーカス → 明示の FocusItem)、4 回目 (c698d62a9) で ACCEPT。実機確認はサブ PC の fusen975-p3 で行う。
+
+### 14.11 修正 2 §1: 通知先を操作した場所で決める
+
+指示書 `docs/brief-fusen-975-fix2.md` を全文読み、§2 は予約のまま変更していない。
+観測された問題は、付箋への混在 drop の DropFilesSkipped が、他アプリの奥にある非最小化のメインの toast に送られたこと。
+main_visible は「表示中・非最小化」であり、他アプリに覆われているかは分からない。指示の前提とコードの食い違いはなかった。
+
+出どころは通知の種類から推測せず、操作の入口から運ぶ。`NoticeSource::{MainWindow, Board, Item(ItemId), Placement(Point), Background}` の
+Item / Placement は Board 分類で、位置の指定も兼ねる。MainWindow / Board / Background の三分類を増やす状態ではない。
+`SourcedNotice` を App / board の両受け口へ一回ずつ送り、`notices::plan` と、それを呼ぶ `notices::toast` が表示先を決める。
+ウィンドウの可視性や foreground を調べる新しい経路・待ち・再試行は足していない。
+
+全通知発生元の分類 (通常通知の M は「メイン可視・非最小化なら toast、他は board」、B は「常に board、toast なし」):
+
+| 通知 | 発生元 | 分類 | 出す場所 |
+| --- | --- | --- | --- |
+| InputRejected | reducer の Place / ReadClipboard / RejectInput / ArrangeItems / 項目操作の受付拒否 | 元の操作を継承: MainWindow または Board | M / B |
+| ChangesStopped (Board 版も同じ) | reducer の停止後の変更拒否、store 書込み失敗後の ChangesStopped | 拒否/失敗した操作を継承 | M / B |
+| WorkspaceMissing / OverBudget | reducer の Added 応答。PlaceRequest を保存の応答まで保持 | Main の「付箋にする」は MainWindow、drop/paste は Board | M / B (drop/paste は受付位置) |
+| CreationFailed | reducer の WorkspaceCreationFailed (管理の作成 / 最初の取り込み) | 作成を起こした操作を継承 | M / B |
+| RenderingRestarted / RenderingUnavailable | host 障害 → RenderingFailed → reducer | Background | M |
+| PreparationFailed | service.prepare の worker 起動/送信失敗、prepared の decode/配置計算失敗 | PlaceRequest の Main / Drop / Paste から分類 | M / B (drop/paste は受付位置) |
+| PreparationFailed | Driver ReadClipboard の open/画像なし/読取失敗 | Board (対象 Item) | B (対象付箋の近く) |
+| PreparationFailed | Engine の Copied 応答の失敗 (画素準備/clipboard 書込み) | コピーを起こした操作を保存応答まで継承 | B (項目コピーは対象付箋の近く) |
+| PlacementFailed | item WndProc の ClientToScreen / DPI モニター取得 | Board (対象 Item) | B (対象付箋の近く) |
+| PlacementFailed | drop の monitor_at / IDataObject::GetData | Board (drop 位置) | B |
+| PlacementFailed | Driver の CollectPlacement / CollectClipboard / CollectArrangement | 効果を起こした操作を継承 | M / B |
+| DropFilesSkipped | InspectDrop 後の DropPathsReady (一 drop 一通知) | Board (drop 位置) | B |
+| MenuFailed | DriverMenu の item / hotkey メニュー失敗 | Board (item または cursor) | B |
+| HotkeyFailed | 起動時 ApplyHotkeys の登録失敗 | Background | M |
+| HotkeyFailed | 環境設定から確定した ApplyHotkeys の登録失敗 | MainWindow | M |
+| Unavailable | store/board の起動・読取・panic・機能停止、Driver.fail の即時表示 | Background | M |
+| OffscreenItems | Engine.refresh_windows の表示直後 / WM_DISPLAYCHANGE 監視 | Background、既存の専用案内 | 常に board (cursor monitor) |
+| ViewOnly | Driver の ApplyMode(ViewOnly) | 操作元を継承、既存の専用案内 | 常に board (ShownItem) |
+| App の capture/monitor エラー (RefBoardNotification は作らない) | request_ref_board_place_with_monitor の素材採取失敗 | MainWindow | 既存の App エラー表示 |
+
+Main 内の入口は `ui_dialogs/ref_board.rs` の一覧/ビューアの取り込み・ツール・管理と `preferences.rs` の確定設定。
+トレイの同じ ServiceCommand だけは明示の Board で送る。native のキー/マウス、項目メニュー、ホットキーは reducer Command / MenuOwner から分類する。
+出どころが分からない実入口は見つからなかった。Offscreen / ViewOnly の専用案内と、App のログの文言は従来どおり。
+
+| ファイル | 変更・crate 内 API |
+| --- | --- |
+| `src/ref_board/notices.rs` | NoticeSource / SourcedNotice、source を受ける plan、App の toast。通常通知は三分類と位置を使い、専用案内は維持 |
+| `src/ref_board/service.rs` | send は MainWindow、send_from は明示の入口用。notify_from / drain_notices で出どころを運ぶ。既存テスト用 drain_notifications は通知本体を返す |
+| `src/ref_board/board_state.rs` | Event::WithNoticeSource と展開 helper。通知/効果の判断は変更せず、modal の保留にも出どころを残す。保留素材/行/読み込みの抽出は envelope 内を参照 |
+| `src/ref_board/board_thread.rs` / `board_driver.rs` | Action / Input の出どころ envelope、submit_from / execute_store_effect_from。worker 応答・同期継続・メニュー選択まで継承し、host へ渡す Effect 自体は従来どおり |
+| `src/ref_board/hotkey_runtime.rs` / `item_host.rs` / `item_drop.rs` | 設定/起動の登録失敗、item/drop の配置失敗に出どころを渡す |
+| `src/tray.rs` / `src/ui_dialogs/ref_board.rs` | トレイの Board 指定、App は全件ログ + 共通判断で toast を選ぶ |
+| `board_contract_tests.rs` / `board_thread_tests.rs` / `ui_dialogs/ref_board_tests.rs` | 記録通知・source の回帰検査、既存 headless interpreter とテスト API の追従 |
+
+追加テスト (未実行):
+
+- `ref_board::notices::tests::producer_classification_and_delivery_table_matches_operation_origin`: 上表の入口群と Main / Board / Background、通常通知全種類を、main 可視/非可視双方で照合。
+- `ref_board::board_thread::driver::contracts::board_drop_paste_and_rejected_item_notifications_stay_on_board_when_main_visible`: drop の除外・Ctrl+V の失敗・ViewOnly になった後の読取継続拒否を本番 Driver 経由で検査し、board 窓の計画/位置と toast 抑止を照合。
+- 同 `main_add_failure_uses_toast_or_board_according_to_main_visibility`: メインの追加の保存応答で WorkspaceMissing、可視なら toast のみ、非可視なら board のみ。
+- 同 `notice_source_survives_menu_deferral_and_async_store_failure`: 同じメニュー中に来た Main / Item の拒否が別々の出どころを保つ。実 store worker のコピー画素準備失敗が応答後も出どころを保持する (無効 crop で clipboard 書込み前に失敗)。
+- `ui_dialogs::ref_board::tests::ref_board_operation_origin_prevents_board_notices_from_becoming_main_toasts`: App の実 poll を通し、board 通知が toast に出ず Main 通知だけ可視時に出ること。
+
+確認用 nextest filter: `test(/ref_board::/) | test(/ui_dialogs::ref_board::tests::/) | test(/tray::tests::/)`。
+追加5テストの名前と、使用する型・Command / Event / Request / Response / NoticeSource の variant・helper/API の定義を静的に照合した。
+Command / Event の分類が全 variant を列挙していることも照合した。引数なしの `cargo fmt` と `git diff --check` は成功。
+新しい UI 文言・Cargo feature の追加はない。ビルド・テスト・製品起動・コミットは行っていない。独立レビューの結果は記録していない。
+実機で未確認: メインが他アプリの奥の場合の混在 drop / Ctrl+V の board 通知、複数モニターの item/drop 位置、メニュー/トレイ/直接キーの通知位置と非アクティブ動作。
 
 ## 15. 実装前のスパイク (未確認事項)
 

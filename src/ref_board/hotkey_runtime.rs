@@ -92,11 +92,12 @@ pub(super) fn apply_hotkeys(
     registrar: &mut dyn HotkeyRegistrar,
     snapshot: &mut RefBoardSnapshot,
     service: &RefBoardService,
+    source: super::notices::NoticeSource,
 ) {
     let (statuses, notices) = registrations.apply(keys, registrar);
     snapshot.hotkeys = statuses;
     for notice in notices {
-        service.notify(notice);
+        service.notify_from(notice, source);
     }
 }
 
@@ -486,6 +487,7 @@ mod tests {
             &mut registrar,
             &mut snapshot,
             &service,
+            super::super::notices::NoticeSource::Background,
         );
         service.publish(snapshot);
         assert_eq!(service.snapshot().hotkeys[0].registered, Some(false));

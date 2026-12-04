@@ -42,6 +42,8 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    record_notices: Cell<bool>,
+    notices: RefCell<Vec<(String, Point)>>,
     clipboard: RefCell<Option<ClipboardCallback>>,
     clipboard_reads: Cell<usize>,
     clipboard_contexts: RefCell<Vec<PlaceRequest>>,
@@ -239,6 +241,13 @@ impl ScreenSource for Screens {
 
 struct MenuPlatform(Rc<Trace>);
 impl Platform for MenuPlatform {
+    fn notices_enabled(&self) -> bool {
+        self.0.record_notices.get()
+    }
+    fn notice(&self, text: &str, point: Point, _: Rect, _: u32) -> Result<(), String> {
+        self.0.notices.borrow_mut().push((text.to_owned(), point));
+        Ok(())
+    }
     fn read_clipboard(
         &self,
         request: &PlaceRequest,
@@ -269,7 +278,14 @@ impl Platform for MenuPlatform {
         self.0.menu_ends.set(self.0.menu_ends.get() + 1);
     }
     fn stop(&self) {}
-    fn copy_image(&self, hash: ImageHash, view: ItemView, seq: u64, _: &Rc<Driver>) {
+    fn copy_image(
+        &self,
+        hash: ImageHash,
+        view: ItemView,
+        seq: u64,
+        _: &Rc<Driver>,
+        _: NoticeSource,
+    ) {
         self.0.copies.borrow_mut().push((hash, view, seq));
     }
     fn decode_display(&self, key: DisplayKey, limit: u32, driver: &Driver) {
@@ -503,6 +519,193 @@ fn translated_left_press(fixture: &Fixture, message: u32, point: Point) {
     for command in commands {
         fixture.command(command);
     }
+}
+
+fn take_notice_for_delivery(fixture: &Fixture) -> SourcedNotice {
+    let mut notices = fixture.driver.service.drain_notices();
+    assert_eq!(notices.len(), 1, "one publication per notification");
+    notices.pop().unwrap()
+}
+
+#[test]
+fn board_drop_paste_and_rejected_item_notifications_stay_on_board_when_main_visible() {
+    use crate::ref_board::{notices, service::DropPathsReady};
+    let fixture = Fixture::new();
+    fixture.driver.service.set_main_visible(true);
+    fixture.trace.record_notices.set(true);
+    fixture.driver.service.drain_notices();
+    let origin = fixture
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .origin()
+        .unwrap();
+    let point = Point { x: 140.0, y: 120.0 };
+    fixture.driver.accept(Input::DropPathsReady(DropPathsReady {
+        paths: vec![],
+        skipped: true,
+        point,
+        monitor: primary(),
+        origin,
+    }));
+    fixture.driver.drive();
+    let notice = take_notice_for_delivery(&fixture);
+    assert_eq!(notice.notice, RefBoardNotification::DropFilesSkipped);
+    assert_eq!(notice.source, NoticeSource::Placement(point));
+    assert_eq!(
+        fixture.trace.notices.borrow().as_slice(),
+        &[(
+            notice.notice.message(&fixture.driver.service.snapshot()),
+            point
+        )]
+    );
+    assert!(notices::toast(&notice, &fixture.driver.service.snapshot(), true).is_none());
+
+    fixture.trace.notices.borrow_mut().clear();
+    fixture.command(Command::Key {
+        item: fixture.item,
+        key: ItemKey::V,
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: false,
+        },
+    });
+    fixture.settle();
+    let notice = take_notice_for_delivery(&fixture);
+    assert!(matches!(
+        notice.notice,
+        RefBoardNotification::PreparationFailed(_)
+    ));
+    assert_eq!(notice.source, NoticeSource::Item(fixture.item));
+    assert_eq!(fixture.trace.notices.borrow().len(), 1);
+    assert!(notices::toast(&notice, &fixture.driver.service.snapshot(), true).is_none());
+
+    fixture.command(Command::SetMode(OperationMode::ViewOnly));
+    fixture.driver.service.drain_notices();
+    fixture.trace.notices.borrow_mut().clear();
+    // A read continuation accepted before the mode change is now rejected.
+    fixture.driver.dispatch_event(
+        Event::Command(Command::ReadClipboard {
+            request: fixture.driver.service.next_request_id(),
+            origin,
+            position: PlacePosition::Drop {
+                point,
+                monitor: primary(),
+            },
+        })
+        .with_notice_source(NoticeSource::Item(fixture.item)),
+    );
+    let notice = take_notice_for_delivery(&fixture);
+    assert_eq!(
+        notice.notice,
+        RefBoardNotification::Board(Notification::InputRejected)
+    );
+    assert_eq!(notice.source, NoticeSource::Item(fixture.item));
+    assert_eq!(fixture.trace.notices.borrow().len(), 1);
+    assert!(notices::toast(&notice, &fixture.driver.service.snapshot(), true).is_none());
+}
+
+#[test]
+fn main_add_failure_uses_toast_or_board_according_to_main_visibility() {
+    use crate::ref_board::notices;
+    for visible in [true, false] {
+        let fixture = Fixture::new();
+        fixture.driver.service.set_main_visible(visible);
+        fixture.trace.record_notices.set(true);
+        fixture.driver.service.drain_notices();
+        fixture.driver.accept(Input::Store(
+            StoreReply::Added(AcceptedPlacement {
+                workspace: fixture.workspace,
+                request: PlaceRequest {
+                    id: fixture.driver.service.next_request_id(),
+                    source: PlaceSource::Main,
+                    position: PlacePosition::CursorMonitor(primary()),
+                    origin: None,
+                },
+            }),
+            Ok(Response::Added(AddItemResult::WorkspaceMissing)),
+        ));
+        fixture.driver.drive();
+        let notice = take_notice_for_delivery(&fixture);
+        assert_eq!(notice.source, NoticeSource::MainWindow);
+        assert_eq!(
+            notice.notice,
+            RefBoardNotification::Board(Notification::WorkspaceMissing)
+        );
+        assert_eq!(fixture.trace.notices.borrow().len(), usize::from(!visible));
+        assert_eq!(
+            notices::toast(&notice, &fixture.driver.service.snapshot(), visible).is_some(),
+            visible
+        );
+    }
+}
+
+#[test]
+fn notice_source_survives_menu_deferral_and_async_store_failure() {
+    use crate::ref_board::notices;
+    let fixture = Fixture::new();
+    fixture.driver.service.set_main_visible(true);
+    fixture.trace.record_notices.set(true);
+    fixture.driver.service.drain_notices();
+    let item = fixture.item;
+    *fixture.trace.menu.borrow_mut() = Some(Box::new(move |_, driver| {
+        driver.accept(
+            Input::Event(Event::Command(Command::RejectInput))
+                .with_notice_source(NoticeSource::MainWindow),
+        );
+        driver.accept(
+            Input::Event(Event::Command(Command::RejectInput))
+                .with_notice_source(NoticeSource::Item(item)),
+        );
+        0
+    }));
+    fixture.command(Command::MenuKey);
+    let notices = fixture.driver.service.drain_notices();
+    assert_eq!(
+        notices
+            .iter()
+            .map(|notice| notice.source)
+            .collect::<Vec<_>>(),
+        vec![NoticeSource::MainWindow, NoticeSource::Item(item)]
+    );
+    assert_eq!(fixture.trace.notices.borrow().len(), 1);
+    fixture.trace.notices.borrow_mut().clear();
+    for source in [NoticeSource::MainWindow, NoticeSource::Item(item)] {
+        // Invalid copy geometry fails on the real store actor before reaching
+        // its clipboard writer. The asynchronous reply must retain its source.
+        submit_from(
+            &fixture.driver.service,
+            Request::CopyItem {
+                image_hash: fixture.shown().image_hash,
+                view: ItemView {
+                    crop: NormRect {
+                        right: 0.0,
+                        ..NormRect::default()
+                    },
+                    ..ItemView::default()
+                },
+                seq: 0,
+            },
+            StoreReply::Copied,
+            None,
+            source,
+        );
+        fixture.settle();
+        let notice = take_notice_for_delivery(&fixture);
+        assert_eq!(notice.source, source);
+        assert!(matches!(
+            notice.notice,
+            RefBoardNotification::PreparationFailed(_)
+        ));
+        assert_eq!(
+            notices::toast(&notice, &fixture.driver.service.snapshot(), true).is_some(),
+            source == NoticeSource::MainWindow
+        );
+    }
+    assert_eq!(fixture.trace.notices.borrow().len(), 1);
 }
 
 #[test]
