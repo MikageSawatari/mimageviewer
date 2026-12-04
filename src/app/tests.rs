@@ -23213,11 +23213,14 @@ mod phase_c_folder_nav_history_tests {
             std::fs::create_dir_all(&suffix_folder).unwrap();
             app.current_folder = Some(origin);
 
-            let _ = app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-                suffix_folder.clone(),
-                false,
-                super::OpenRequestOwner::Navigation,
-                crate::app::StartupListIntent::ExplicitList,
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                    suffix_folder.clone(),
+                    false,
+                    super::OpenRequestOwner::Navigation,
+                    crate::app::StartupListIntent::ExplicitList,
+                ),
+                crate::app::FolderOpenOutcome::Classifying
             );
             app.settle_open_path_classification_for_test();
             assert_eq!(app.current_folder.as_ref(), Some(&suffix_folder));
@@ -24446,11 +24449,14 @@ mod phase_c_folder_nav_history_tests {
         let history = app.folder_nav_history_snapshot();
 
         assert!(app.will_stage_archive_navigation(&zip, &super::OpenRequestOwner::Navigation));
-        let _ = app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-            zip,
-            false,
-            super::OpenRequestOwner::Navigation,
-            crate::app::StartupListIntent::ExplicitList,
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                zip,
+                false,
+                super::OpenRequestOwner::Navigation,
+                crate::app::StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Loaded
         );
         assert!(
             app.top_level_grid_view
@@ -24523,11 +24529,14 @@ mod phase_c_folder_nav_history_tests {
         let generation = app.items_generation;
         let history = app.folder_nav_history_snapshot();
 
-        let _ = app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-            pdf.clone(),
-            false,
-            super::OpenRequestOwner::Navigation,
-            crate::app::StartupListIntent::ExplicitList,
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                pdf.clone(),
+                false,
+                super::OpenRequestOwner::Navigation,
+                crate::app::StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Loaded
         );
         assert!(matches!(
             app.pdf_enumerate_pending
@@ -24606,11 +24615,14 @@ mod phase_c_folder_nav_history_tests {
         arm_favorite_search_for_staged_archive_test(&mut app, saved);
         let generation = app.items_generation;
 
-        let _ = app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-            zip_path.clone(),
-            false,
-            super::OpenRequestOwner::Navigation,
-            crate::app::StartupListIntent::ExplicitList,
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                zip_path.clone(),
+                false,
+                super::OpenRequestOwner::Navigation,
+                crate::app::StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Loaded
         );
         assert!(
             app.top_level_grid_view
@@ -24834,11 +24846,14 @@ mod phase_c_folder_nav_history_tests {
             super::OpenRequestOwner::MainGridArchive(ref intent)
                 if intent.rating_grid_owner.is_some()
         ));
-        let _ = app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-            target.clone(),
-            false,
-            owner,
-            crate::app::StartupListIntent::ExplicitList,
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                target.clone(),
+                false,
+                owner,
+                crate::app::StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Classifying
         );
         app.settle_open_path_classification_for_test();
         finish_staged_physical_history_for_test(&mut app);
@@ -30706,11 +30721,14 @@ mod phase_c_folder_nav_history_tests {
             app.current_folder = Some(folder.clone());
             app.set_quick_folder_slot_target(QuickFolderSlotId::B, folder.clone());
             app.set_quick_folder_slot_target(QuickFolderSlotId::A, folder.clone());
-            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-                archive,
-                false,
-                super::OpenRequestOwner::Navigation,
-                crate::app::StartupListIntent::ExplicitList,
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                    archive,
+                    false,
+                    super::OpenRequestOwner::Navigation,
+                    crate::app::StartupListIntent::ExplicitList,
+                ),
+                crate::app::FolderOpenOutcome::Classifying
             );
             let pending = app.top_level_grid_view.open_path_classification().unwrap();
             let navigation = pending.navigation.as_ref().unwrap().clone();
@@ -30917,11 +30935,14 @@ mod phase_c_folder_nav_history_tests {
         );
         app.global_search.metadata_draft = "book".into();
         app.global_search.last_executed = "book".into();
-        app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-            book,
-            false,
-            super::OpenRequestOwner::Navigation,
-            crate::app::StartupListIntent::ExplicitList,
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                book,
+                false,
+                super::OpenRequestOwner::Navigation,
+                crate::app::StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Loaded
         );
         let navigation = match app
             .top_level_grid_view

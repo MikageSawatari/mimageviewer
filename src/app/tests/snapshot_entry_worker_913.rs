@@ -214,7 +214,10 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         app.finish_page_identity_preparation_for_test();
         let scan = folder_scan::scan_directory(&a);
-        app.snapshot_load_grid_with_scan(a.clone(), Some(scan), None);
+        assert_eq!(
+            app.snapshot_load_grid_with_scan(a.clone(), Some(scan), None),
+            FolderOpenOutcome::Loaded
+        );
         app.finish_page_identity_preparation_for_test();
         let ctx = egui::Context::default();
         if fullscreen {
@@ -834,6 +837,217 @@ mod tests {
         });
         assert_eq!(request_id(&app), id);
         assert!(!token.load(Ordering::Relaxed));
+    }
+
+    fn with_section1996_nonmain_reader(
+        kind: &str,
+        check: impl FnOnce(&mut App, &egui::Context, &Path, &Path),
+    ) {
+        let (mut app, ctx, source, folder) = fixture(false, false);
+        let target = if matches!(kind, "folder" | "missing-folder") {
+            folder
+        } else {
+            let target = app.tmp.path().join(format!("target.{kind}"));
+            // Refusal/classification is tested before native decoding or enumeration.
+            std::fs::write(&target, b"book").unwrap();
+            target
+        };
+        let sibling = app.build_window_context_for_test(19960, |sibling| {
+            sibling.current_folder = Some(source.parent().unwrap().to_path_buf());
+            sibling.items = vec![
+                GridItem::Folder(source.clone()),
+                match kind {
+                    "folder" | "missing-folder" => GridItem::Folder(target.clone()),
+                    "zip" => GridItem::ZipFile(target.clone()),
+                    _ => GridItem::PdfFile(target.clone()),
+                },
+            ];
+            sibling.thumbnails = vec![ThumbnailState::Failed; 2];
+            sibling.image_metas = vec![None; 2];
+            sibling.visible_indices = vec![0, 1];
+            sibling.activate_snapshot(SnapshotSourceLabel::Mixed);
+        });
+        app.with_window_context_for_test(sibling, |sibling| {
+            assert!(!sibling.main_folder_history_available());
+            sibling.finish_page_identity_preparation_for_test();
+            assert_eq!(
+                sibling.snapshot_load_grid_with_scan(
+                    source.clone(),
+                    Some(folder_scan::scan_directory(&source)),
+                    None,
+                ),
+                FolderOpenOutcome::Loaded
+            );
+            sibling.finish_page_identity_preparation_for_test();
+            sibling.open_fullscreen(1, HistoryTrigger::UserChosen);
+            install_materialized_page(sibling, &ctx, 1, 1996);
+        });
+        if kind == "folder" {
+            // A sibling modal survives the tested reader's content-only teardown.
+            app.pdf_password_request =
+                Some(PdfPasswordRequest::legacy(app.tmp.path().join("modal.pdf")));
+        } else if kind == "missing-folder" {
+            // The fixed entry remains after this disposable fixture's folder disappears.
+            std::fs::rename(&target, target.with_extension("moved")).unwrap();
+        }
+        app.with_window_context_for_test(sibling, |sibling| {
+            check(sibling, &ctx, &source, &target);
+        });
+    }
+
+    #[test]
+    fn section1996_refused_snapshot_reader_never_opens_old_item_and_finishes_navigation() {
+        for kind in ["zip", "pdf", "folder", "missing-folder"] {
+            for caller in ["typed", "fullscreen", "plain-entry"] {
+                with_section1996_nonmain_reader(kind, |app, ctx, source, _| {
+                    if !matches!(kind, "folder" | "missing-folder") {
+                        app.settings
+                            .file_type_visibility
+                            .excluded_extensions
+                            .insert(kind.into());
+                    }
+                    let generation = app.items_generation;
+                    let history = app.folder_nav_history_snapshot();
+                    let snapshot_generation = app.snapshot.as_ref().unwrap().generation_id;
+                    app.begin_fs_folder_navigation_sequence(ctx, 1);
+                    app.fs_info_panel.locked = true;
+                    app.feedback_toasts_for_test.clear();
+                    match caller {
+                        "typed" => {
+                            assert_eq!(
+                                app.snapshot_open_entry_with_navigation(
+                                    1,
+                                    false,
+                                    HistoryTrigger::UserChosen,
+                                    Some(ctx),
+                                ),
+                                SnapshotEntryOpen::Refused
+                            );
+                            // Typed producers leave terminal cleanup to their entry caller.
+                            app.finish_required_fullscreen_folder_scan_failure();
+                        }
+                        "fullscreen" => assert!(!app.snapshot_open_entry_release_lock_if_direct(
+                            1,
+                            false,
+                            HistoryTrigger::UserChosen,
+                            Some(ctx),
+                        )),
+                        _ => {
+                            assert!(!app.snapshot_open_entry(1, false, HistoryTrigger::UserChosen))
+                        }
+                    }
+                    assert_eq!(app.fullscreen_idx, None, "{kind}/{caller}");
+                    assert_eq!(app.current_folder.as_deref(), Some(source));
+                    assert_eq!(app.items_generation, generation);
+                    assert_eq!(app.folder_nav_history_snapshot(), history);
+                    assert_eq!(
+                        app.snapshot.as_ref().unwrap().generation_id,
+                        snapshot_generation
+                    );
+                    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+                    assert!(app.pdf_enumerate_pending.is_none());
+                    assert!(app.zip_enumerate_pending.is_none());
+                    assert!(!app.fs_nav_is_locked());
+                    assert!(app.fs_holdover_tex.is_none());
+                    assert!(
+                        !app.fs_info_panel.locked,
+                        "failed reader must end panel ownership"
+                    );
+                    if kind != "folder" {
+                        assert_eq!(app.feedback_toasts_for_test.len(), 1, "one loader refusal");
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn section1996_grid_snapshot_refusal_returns_false_without_changing_location() {
+        for kind in ["zip", "pdf", "folder", "missing-folder"] {
+            with_section1996_nonmain_reader(kind, |app, _, source, _| {
+                app.close_fullscreen();
+                if !matches!(kind, "folder" | "missing-folder") {
+                    app.settings
+                        .file_type_visibility
+                        .excluded_extensions
+                        .insert(kind.into());
+                }
+                let generation = app.items_generation;
+                let history = app.folder_nav_history_snapshot();
+                assert!(!app.snapshot_navigate_grid(true), "{kind}");
+                assert_eq!(app.current_folder.as_deref(), Some(source));
+                assert_eq!(app.items_generation, generation);
+                assert_eq!(app.folder_nav_history_snapshot(), history);
+                assert!(app.fullscreen_idx.is_none());
+                assert!(!app.fs_nav_is_locked());
+            });
+        }
+    }
+
+    #[test]
+    fn section1996_nonmain_epub_classification_ends_reader_without_sync_open_or_lock() {
+        with_section1996_nonmain_reader("epub", |app, ctx, source, _| {
+            let generation = app.items_generation;
+            app.begin_fs_folder_navigation_sequence(ctx, 1);
+            app.fs_info_panel.locked = true;
+            app.slideshow_playing = true;
+            assert!(!app.snapshot_open_entry_release_lock_if_direct(
+                1,
+                true,
+                HistoryTrigger::UserChosen,
+                Some(ctx),
+            ));
+            assert!(matches!(
+                app.top_level_grid_view
+                    .open_path_classification()
+                    .and_then(|pending| pending.continuation.as_deref()),
+                Some(ClassifiedOpenContinuation::Direct {
+                    auto_fullscreen: false,
+                    ..
+                })
+            ));
+            assert_eq!(app.current_folder.as_deref(), Some(source));
+            assert_eq!(app.items_generation, generation);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(!app.slideshow_playing);
+            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            assert!(!app.fs_info_panel.locked);
+        });
+    }
+
+    #[test]
+    fn section1996_refusal_does_not_attach_reopen_to_incumbent_pdf_pending() {
+        let (mut app, ctx, source, _) = fixture(false, true);
+        let pdf = mount_verifying_pdf(&mut app, &source);
+        let target = app.tmp.path().join("excluded.pdf");
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("pdf".into());
+        app.begin_fs_folder_navigation_sequence(&ctx, 0);
+        assert_eq!(
+            app.snapshot_load_and_open_with_scan(
+                target,
+                false,
+                None,
+                HistoryTrigger::UserChosen,
+                None,
+                None,
+            ),
+            SnapshotEntryOpen::Refused
+        );
+        app.finish_required_fullscreen_folder_scan_failure();
+        assert_eq!(app.fullscreen_idx, None);
+        assert_eq!(
+            app.pdf_enumerate_pending
+                .as_deref()
+                .map(|pending| &pending.0),
+            Some(&pdf)
+        );
+        assert!(app.fs_nav_after_pdf_enumerate.is_none());
+        assert!(!app.fs_nav_is_locked());
     }
 
     fn mount_verifying_pdf(app: &mut AppTestEnv, a: &Path) -> PathBuf {

@@ -15425,7 +15425,8 @@ impl App {
         if matches!(finish, crate::app::FsNavigationSequenceFinish::ViewerExited) {
             self.similar_panel.clear_book_history();
         }
-        if had_navigation_owner && viewer_ended {
+        // A loader may release its lock before reporting failure; a reader without a page has still ended.
+        if viewer_ended && (had_navigation_owner || self.fullscreen_idx.is_none()) {
             self.fs_info_panel.on_fullscreen_exit();
         }
     }
