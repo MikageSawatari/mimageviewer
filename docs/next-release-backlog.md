@@ -524,7 +524,10 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 
 ### 1.749 ページめくり演出を取り消した着地で、画面外のページも「見えた」と診断ログに記録される (2026-11-09)
 
-- 状態: **未着手**。§1.726 の独立再レビュー (GPT-6.1 Sol / xhigh) の P3。診断だけで、操作には影響しない。
+- 状態: **対応済み・実行確認待ち (未取り込み)**。§1.726 の独立再レビュー (GPT-6.1 Sol / xhigh) の P3。診断だけで、操作には影響しない。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-749-cancel-visible-mask、未取り込み): 原因は `src/ui_fullscreen/page_turn.rs` の canonical completion event が全ページの bit を渡し、`SubmissionPlugin::output_hook` が面積 0 も可視と記録していたこと。採用 receipt の面積 > 0 と event mask の積から可視 mask を求め、取消後の `fully_visible` はその提出で全ページが見えた場合だけにした。正常完走の通知・操作の完了条件は維持。
+  テスト: `canceled_spread_visibility_uses_adopted_canonical_page_areas`、`canonical_finish_preserves_completion_with_offscreen_spread_page` を追加し、`completion_placement_tests` のナビゲーション再開 2 件にも診断の assertion を追加。
+  実行での確認は設計担当が行う。cargo のビルド・テストは未実行。解析器は正しい可視 receipt をそのまま集計できるため変更なし。
 - 内容: §1.726 で canonical flat の完了を画面外ページ (可視面積 0) でも認めるようにした結果、演出開始直後に拡大・パンで片側を画面外へ出して取り消すと、まだ見えていないページにも `first_visible` (`visible_area=0`) と `fully_visible` が出る。直すなら可視性イベントの mask を receipt の実面積から求め、全ページが見えていない取消着地では `fully_visible` を出さない ([計画 §9.7](fullscreen-page-start-position-plan.md))。
 - 規模 / 優先度: Small / P3。
 
