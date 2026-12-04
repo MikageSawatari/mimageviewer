@@ -1,5 +1,9 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
+ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
+ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。
+
 §1.978: `ToolsShowAutoTagProgress`（「AI のタグ付けの作成状況」）を
 `ToolsCreateAutoTags` の直後に置く。メニューだけの操作（`action: None`）で、
 KeyAction・既定キーは追加しない。表示・非表示・順序の編集は既存メニューと同じ。

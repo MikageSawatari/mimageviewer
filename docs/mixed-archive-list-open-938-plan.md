@@ -1,6 +1,6 @@
 # §1.938 直下に画像とフォルダが混ざる書庫の中へ一覧から届くようにする — 設計
 
-- 状態: 設計 r3 (2026-12-04、設計担当 ClaudeCode Opus 5.5。r1 = 52750f60a・r2 = cf35d333c への独立設計レビューの指摘を反映)。v5.14.0 に収録予定 (利用者決定 2026-12-04)。
+- 状態: 実装 (Codex) 済み、実装レビュー前。コンパイル・テストは設計担当へ引き継ぎ（利用者指示により未実行）。設計 r3 (2026-12-04、設計担当 ClaudeCode Opus 5.5。r1 = 52750f60a・r2 = cf35d333c への独立設計レビューの指摘を反映)。v5.14.0 に収録予定 (利用者決定 2026-12-04)。
 - 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.938
 - 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§1.936、自動 1 ページ目フルスクリーン)、
   [archive-root-list-fallback-936-plan.md](archive-root-list-fallback-936-plan.md) §7、

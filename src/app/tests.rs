@@ -97412,7 +97412,7 @@ mod rating_view_navigation_tests {
     }
 
     #[test]
-    fn multi_window_explicit_container_open_is_toast_only_without_side_effects() {
+    fn section1938_multi_window_explicit_container_open_is_toast_only_without_side_effects() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let original_folder = app.tmp.path().join("main-grid");
@@ -97429,7 +97429,7 @@ mod rating_view_navigation_tests {
             ),
             (
                 GridItem::PdfFile(app.tmp.path().join("book.pdf")),
-                GridContainerOpenMode::PageList,
+                GridContainerOpenMode::PageFullscreen,
             ),
             (
                 GridItem::ConvertibleArchive {
@@ -97464,7 +97464,7 @@ mod rating_view_navigation_tests {
     }
 
     #[test]
-    fn multi_window_ring_container_open_uses_the_common_noop_guard() {
+    fn section1938_multi_window_ring_container_open_uses_the_common_noop_guard() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let original_folder = app.tmp.path().join("main-grid");
@@ -97473,10 +97473,7 @@ mod rating_view_navigation_tests {
         app.items = vec![GridItem::ZipFile(app.tmp.path().join("book.zip"))];
         app.selected = Some(0);
 
-        for action in [
-            crate::ring_shortcut::RingActionId::GridOpenSelectedAsPage,
-            crate::ring_shortcut::RingActionId::GridOpenSelectedAsList,
-        ] {
+        for action in [crate::ring_shortcut::RingActionId::GridOpenSelectedAsPage] {
             app.fs_feedback_toast = None;
             assert!(
                 app.apply_ring_action(

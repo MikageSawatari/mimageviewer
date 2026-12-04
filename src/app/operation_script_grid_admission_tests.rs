@@ -260,7 +260,11 @@ fn script_grid_open_zipdir_refusal_preserves_legacy_outcome_and_rejects_notice()
     };
     app.settings.detached_viewer_open_images_in_window = true;
     app.settings.archive_file_handling = crate::settings::ArchiveFileHandling::Ignore;
-    let (legacy, admission) = app.activate_main_zipdir_with_admission(0, &egui::Context::default());
+    let (legacy, admission) = app.activate_main_zipdir_with_admission(
+        0,
+        &egui::Context::default(),
+        ZipDirOpenRequest::Activation,
+    );
     assert_eq!(legacy, ZipDirActivationOutcome::BookRequested);
     assert_eq!(admission, ActionAdmission::Rejected);
     assert!(

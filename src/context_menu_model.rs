@@ -2021,6 +2021,12 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             ],
         );
     }
+    if input.surface == ContextMenuSurface::Grid && input.kind == ContextMenuItemKind::ZipDir {
+        push_group(
+            &mut nodes,
+            [item(MenuCommand::OpenContainerAsList, "一覧を開く")],
+        );
+    }
     if input.surface == ContextMenuSurface::Grid && input.kind == ContextMenuItemKind::Folder {
         push_group(
             &mut nodes,
@@ -2803,6 +2809,28 @@ mod tests {
                 deselect: Some("Ctrl+D".to_string()),
             },
             layout: ContextMenuLayoutSettings::default(),
+        }
+    }
+
+    #[test]
+    fn section1938_zipdir_offers_only_list_and_archives_offer_both_open_modes() {
+        for kind in [
+            ContextMenuItemKind::ZipDir,
+            ContextMenuItemKind::ZipFile,
+            ContextMenuItemKind::PdfFile,
+            ContextMenuItemKind::ConvertibleArchive,
+        ] {
+            for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+                let nodes = build_context_menu(&input(kind, surface));
+                assert_eq!(
+                    command_state(&nodes, MenuCommand::OpenContainerAsList).is_some(),
+                    surface == ContextMenuSurface::Grid,
+                );
+                assert_eq!(
+                    command_state(&nodes, MenuCommand::OpenContainerAsPage).is_some(),
+                    surface == ContextMenuSurface::Grid && kind != ContextMenuItemKind::ZipDir,
+                );
+            }
         }
     }
 
