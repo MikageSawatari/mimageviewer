@@ -1,6 +1,6 @@
 # パラパラ再生 設計 (§1.995)
 
-- 状態: **設計中 (第 2 版、2026-12-04)**。設計担当 ClaudeCode Opus 5.5。独立レビュー 1 回目 REVISE への対応済み、2 回目待ち (§19)。利用者への質問は §18 (回答済み)。
+- 状態: **設計中 (第 3 版、2026-12-04)**。設計担当 ClaudeCode Opus 5.5。独立レビュー 2 回目 REVISE への対応済み、3 回目待ち (§19)。利用者への質問は §18 (回答済み)。
 - バックログ: [next-release-backlog.md §1.995](next-release-backlog.md)。v5.14.0 で進める (利用者 2026-12-04)。
 
 ## 1. 何を作るか
@@ -78,8 +78,9 @@
 
 - 対象: 画像・ZIP 内画像・PDF ページ・スタックのメンバー。動画・音声・フォルダ・ZIP・PDF そのものは数えない。
 - **UI の走査量を抑える** (第 1 回レビュー P2-10): 数え上げも開くときの対象の作成も、`grid_selection_indices` (チェック全件を集めて並べ替える) を
-  使わない。チェック (`App::checked`) を 1 回だけ回り、種類の判定 (`items.get(i)` の match と、スタックはメンバー数の参照) で
-  対象になる index だけを集める。対象が 1000 を超えた時点で打ち切る (数え上げは 1001 を返し、開く操作は理由を出して開かない)。
+  使わない。チェック (`App::checked`) を 1 回だけ回り、まず `smart_folder_rule_qualifies_index` (スマートフォルダの条件から外れた行を除く。
+  `grid_selection_indices` と結合の数え上げが先に掛けている判定、第 2 回レビュー P2-2) を掛け、次に種類の判定 (`items.get(i)` の match と、
+  スタックはメンバー数の参照) で対象になる index だけを集める。数え上げと対象の作成は同じ 1 つの走査関数を使う。対象が 1000 を超えた時点で打ち切る (数え上げは 1001 を返し、開く操作は理由を出して開かない)。
   並べ替えは集めた 1000 件以下にだけ行い、その index 列を `grid_batch_export_targets_for_indices` へ渡す。
   対象外の項目 (動画など) が大量にチェックされていても、1 件あたり数十 ns の判定を 1 回ずつするだけで、並べ替え・パスの複製はしない。
   `flipbook/admission` の perf イベントに走査した件数・対象数・ms を記録する。
@@ -103,14 +104,14 @@
 全コマの texture を GPU に置いたまま再生する。合計の上限は、mIV 全体の GPU 使用量の上限 (`gpu_memory_percent`) と
 今の会計から、開いた時点で 1 回だけ決める (空きメモリ・空き VRAM の実測では変えない。第 1 回レビュー P2-4)。
 
-- 予算: `budget = max(64 MiB, min(1 GiB, 全画面側の取り分 − 開いた時点で会計済みの一覧以外の texture))`。
+- 予算: `budget = max(64 MiB, min(1 GiB, 全画面側の取り分 ⊖ 開いた時点で会計済みの一覧以外の texture))` (⊖ は 0 で止まる引き算)。
   - 全画面側の取り分は `VramPoolBudget::from_percent(gpu_memory_percent, Grid).fullscreen_bytes` (一覧のモードの 20%)。
     パラパラ再生は一覧から開き、開いている間はビューアを開けないので、全画面側の取り分を使う。一覧のサムネイル (80% の側) は
     追い出さない。
   - 「会計済みの一覧以外の texture」は `vram_accounting_snapshot` の合計から、サムネイル系 (`Thumbnails`・`ThumbTextures`・`ThumbAdjustTex`
     など一覧側の subsystem) を引いたもの (閉じたビューア・別窓が残している texture を二重に使わない)。
-  - 上限が 0% (無制限) のときは 1 GiB。下限の 64 MiB は、上限をごく小さく設定した環境でも再生できるようにする床で、
-    その場合は会計の上限をわずかに超え得る (割り切り)。
+  - 上限が 0% (無制限) のときは 1 GiB。下限の 64 MiB は、上限をごく小さく設定した環境と、既存の texture (閉じたビューア・別窓) で
+    全画面側の取り分が埋まっている場合にも再生できるようにする床で、そのときは会計の上限を最大 64 MiB 超え得る (割り切り)。
   - 予算は texel に直して `FLIPBOOK_*` の純粋な関数 `flipbook_texel_budget(pool, accounted_non_thumb)` で計算する。
 - 会計: 準備・再生中のコマの texture を `vram_accounting_snapshot` に `VramSubsystem::Flipbook` として足す (`TextureId` で重複排除する既存の会計)。
   閉じたら消える。
@@ -130,8 +131,10 @@
 - 開くたびに専用の worker を 1 組起こす (`flipbook` スレッド)。読み込みは最大 4 本 (`min(4, available_parallelism)`) の
   スレッドが次の番号を `AtomicUsize` で取り合って並行に読む。
 - PDF: 既存の PDF ワーカーのプールへ **`HighNormal`** で送る (§3)。同時に出す PDF の要求は読み込みスレッドの数 (最大 4) まで。
-  プールの lane の上限 (Critical 用に 1 本を空ける、Normal 用に 1 本を空ける) は既存のまま効く。一覧のサムネイル (Normal) より先に進み、
-  ビューア・別窓の表示待ち (Critical) は妨げない。パスワードは PDF ごとに最初の 1 回だけ worker が解き、同じ worker の中で使い回す。
+  プールの lane の上限は既存のまま効く: HighNormal と Normal は合わせて `worker 数 - 1` まで (Critical 用に 1 本を空ける)、Normal だけは
+  `worker 数 - 2` まで (HighNormal 用に 1 本を空ける)。パラパラ再生の HighNormal は Normal と実行の枠を分け合うので、準備中は一覧の
+  サムネイルの PDF (Normal) が待たされ得る (既定の 5 worker で HighNormal が 4 件出ると Normal は空くまで待つ。第 2 回レビュー P3-3)。
+  利用者が待っている前面の処理を先に通す方針どおりで、新しい予約の仕組みは足さない。ビューア・別窓の表示待ち (Critical) は妨げない。パスワードは PDF ごとに最初の 1 回だけ worker が解き、同じ worker の中で使い回す。
 - 1 コマごとに読み込み → `fast_resize` (§6.1 の寸法) → 回転 → `FrameReady { index, image }` を送る。
   失敗は `FrameFailed { index, message }`。
 - **送るたびに ROOT を起こす** (`ctx.request_repaint_of(ViewportId::ROOT)`、画像の結合の worker と同じ。第 1 回レビュー P2-9)。
@@ -156,7 +159,10 @@
 ### 6.4 準備中の画面
 
 - 「準備中 120 / 500」と進み具合のバー、「キャンセル」。先頭のコマ (番号 0) が上がったらその絵を出す。
-- `flipbook/upload` の perf イベントは出力フレームごとに 1 件 (枚数・bytes・`load_texture` の ms)。
+- `flipbook/upload` の perf イベントは出力フレームごとに 1 件 (枚数・bytes・`load_texture` の ms)。`load_texture` は delta を登録するだけで、
+  実際の `queue.write_texture` は後段の renderer で走る (第 2 回レビュー P3-4)。そのため、上限 (32 MiB / 8 枚、最初の 1 枚の例外) が UI を
+  止めないかは、準備中の**出力フレームの所要時間** (既存のフレームの計装、`analyze_perf.py hitches`) と、`flipbook/upload` を同じ時刻で
+  照らして判断する。`flipbook/upload` には出力フレームの番号 (`cumulative_frame_nr`) を入れ、照合できるようにする。
 - 全コマの結果 (成功か失敗) がそろったら自動で再生を始める。
 - 失敗したコマは外して続ける。外した数を通知する (「3 枚を読み込めなかったので外しました」)。
   残りが 2 枚未満なら再生せずに閉じ、「読み込める画像が 2 枚未満です」を通知する。
@@ -270,8 +276,10 @@
   widget がキーボードのフォーカスを持っている間 (スライダーなど) は、上の表のキーを処理しない (その部品に任せる)。Esc も、開いている
   ポップアップがあればポップアップを閉じるだけにする (`app_escape_allowed` が false の間は閉じない)。ホイールは絵の領域の上だけで、
   操作バー・ポップアップの上では処理しない。
-- **消費**: 処理したキーは、egui の配送と native の配送 (`key_input`) の両方から同じ押下を消費する (`keyboard_input::claim_local_key` と同じ扱い。
-  外から使えるよう helper を公開する)。`dialog_enter_pressed` / `dialog_escape_pressed` は検出だけで消費しないので、判定に使っても消費は別に行う。
+- **消費**: 処理したキーは、egui の配送と native の配送 (`key_input`) の両方から同じ押下を消費する (`keyboard_input::claim_local_key` と同じ扱い)。
+  今の `claim_local_key` の native 側は ↑・↓・Enter・Esc の 4 キーしか対応せず、ほかのキーでは `unreachable!` で panic する (第 2 回レビュー P2-1)。
+  実装の範囲に、**native 側の仮想キーの対応を `KeyName::from_egui` / `to_vk` (keymap.rs) から引く形に広げる**ことを含め、表の全キー
+  (Space・←・→・↑・↓・Home・End・Enter・Esc) で使えるようにする。既存の呼び出し元 (履歴・ポップアップの Esc) の動きは変えない。`dialog_enter_pressed` / `dialog_escape_pressed` は検出だけで消費しないので、判定に使っても消費は別に行う。
   処理しなかったキー (修飾付きなど) も、モーダルの間は背面へ届かない (`common_modal_dialog_open` による既存の遮断)。
 - Enter で閉じてビューアを開く出力フレームでも、その Enter が一覧の Enter (項目を開く) に二重に届かないこと、Esc で閉じたフレームで
   その Esc が一覧の Esc に届かないことを §15 で確かめる。
@@ -366,6 +374,10 @@ CLAUDE.md「設計の簡素化」に沿って検討した結果:
 - **モーダル**: 開いている間 `common_modal_dialog_open` と `document_open_modal_admission_blocked` が true。閉じると false。
   背面へキーが漏れない (Space・矢印・Enter・Esc が egui と native の両方の経路で一覧のショートカットに届かない)。Enter で閉じてビューアを開く
   フレーム、Esc で閉じるフレームでも漏れない。
+- **キーの消費の全キー**: 表の 9 キーそれぞれで、egui と native (`key_input` の edge) の両方から消費される (Windows で panic しない)。
+  既存の履歴・ポップアップの Esc の消費は変わらない。
+- **スマートフォルダ**: 評価の変更などで条件から外れた (離脱した) 行をチェックしていても、数え上げにも再生の対象にも入らない
+  (結合・`grid_selection_indices` の既存の離脱行テストと同じ形)。
 - **入力の持ち主**: コンボボックスを開いている間の ↑↓・Enter・Esc はコンボボックスへ行き、再生の操作にならない (Enter でビューアが開かない)。
   スライダーにフォーカスがある間の ←→ はスライダーへ行く。ホイールは操作バーの上では位置を動かさない。
 - **Remote・終了**: Remote の操作権の取得で閉じる (texture・worker が残らない、設定の値が戻る)。`blocks_local_control` の間は入口が押せない。
@@ -429,3 +441,14 @@ App への登録 (状態 1 つ `flipbook: Option<FlipbookSession>`、モーダ�
 | P2-8 操作バーの中の入力の持ち主と native 側の消費 | §9: ポップアップ・フォーカス中の widget を優先、egui と native の両方で消費、Enter / Esc で閉じるフレームの漏れを §15 で確かめる |
 | P2-9 worker の結果で ROOT を起こさない | §6.2: 送るたびに ROOT を起こす。§15 に入力なしで準備が終わるテスト |
 | P2-10 1000 件の上限が UI の走査量を抑えない | §5: `grid_selection_indices` を使わず、チェックを 1 回走査して対象 1000 件で打ち切り、並べ替えは対象だけ。メニューの判定は持ち主ごとに 1 回 |
+
+### 2 回目 (2026-12-04、対象 b3595d765、同じ Sol のセッション): REVISE (P2 2 件・P3 2 件)
+
+1 回目の P2-1〜P2-6・P2-9 は設計として解消と判断された (P2-1 は egui のイベントが最初の pass にだけ届き、フレーム番号が全 pass の後に進むことを確認)。
+
+| 指摘 | 対応 |
+| --- | --- |
+| P2-1 `claim_local_key` の native 側は 4 キーだけ (他は panic) | §9: `KeyName::from_egui` / `to_vk` から仮想キーを引く形に広げることを実装範囲に入れた。§15 に全キーのテスト |
+| P2-2 新しい走査でスマートフォルダの条件の判定が抜ける | §5: `smart_folder_rule_qualifies_index` を先に掛け、数え上げと対象の作成で同じ走査関数を使う。§15 に離脱行のテスト |
+| P3-3 PDF の lane の説明が逆 (空けるのは HighNormal 用) | §6.2 を直し、準備中は一覧の PDF サムネイルが待たされ得ることを書いた (前面優先の方針どおり) |
+| P3-4 `load_texture` の時間では GPU 配送の費用を測れない | §6.4: 出力フレームの所要時間と照らして判断し、`flipbook/upload` に出力フレームの番号を入れる |
