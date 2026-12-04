@@ -1405,7 +1405,16 @@ impl App {
         {
             scroll = scroll.vertical_scroll_offset(offset);
         }
+        let mut probe_window = Vec::new();
         let mut output = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+            // Only the viewport range owns probe demand. Extra AccessKit/focus
+            // rows below may be drawn while outside that range.
+            let mut drawn_keys: Vec<_> = row_indices
+                .iter()
+                .filter(|(_, index)| range.contains(*index))
+                .collect();
+            drawn_keys.sort_unstable_by_key(|(_, index)| **index);
+            probe_window = drawn_keys.into_iter().map(|(key, _)| key.clone()).collect();
             let mut cursor_revealed = false;
             ui.set_width(ui.available_width());
             let content_origin = ui.max_rect().top() - range.start as f32 * pitch;
@@ -1557,6 +1566,9 @@ impl App {
             }
             cursor_revealed
         });
+        if self.folder_pane.set_probe_window(probe_window) {
+            ui.ctx().request_repaint();
+        }
         register_folder_pane_tooltip_ids(ui.ctx(), &row_ids, ui.layer_id());
         for widget in &mut label_widgets {
             widget.row_rect = widget.row_rect.intersect(output.inner_rect);
@@ -1619,7 +1631,7 @@ impl App {
             self.folder_pane.cursor_scroll = FolderPaneCursorScroll::Idle;
         } else if self.folder_pane.cursor_scroll == FolderPaneCursorScroll::Idle {
             self.folder_pane.cursor_scroll = if cursor_drawn {
-                if self.folder_pane.has_pending() {
+                if self.folder_pane.has_demand_pending() {
                     FolderPaneCursorScroll::FollowingRefresh
                 } else {
                     FolderPaneCursorScroll::Idle
@@ -1770,12 +1782,14 @@ pub fn draw_folder_pane_location_snapshot_fixture(ui: &mut egui::Ui) {
 
 #[doc(hidden)]
 pub fn draw_folder_pane_refresh_snapshot_fixture(ui: &mut egui::Ui) {
-    for (name, expanded, loading, error) in [
-        ("空フォルダ（展開中）", true, false, None),
-        ("空フォルダ（折りたたみ後）", false, false, None),
-        ("再確認中・前の表示を保持", true, true, None),
+    for (name, expanded, has_children_or_unknown, loading, error) in [
+        ("空フォルダ（展開中）", true, false, false, None),
+        ("空フォルダ（折りたたみ後）", false, false, false, None),
+        ("未確認・子あり（折りたたみ）", false, true, false, None),
+        ("再確認中・前の表示を保持", true, true, true, None),
         (
             "列挙失敗・前の表示を保持",
+            true,
             true,
             false,
             Some("列挙に失敗しました".into()),
@@ -1788,7 +1802,7 @@ pub fn draw_folder_pane_refresh_snapshot_fixture(ui: &mut egui::Ui) {
                 depth: 0,
                 expanded,
                 loading,
-                has_children_or_unknown: true,
+                has_children_or_unknown,
                 is_active: false,
                 is_cursor: false,
                 error,
@@ -1824,6 +1838,7 @@ mod tests {
         std::fs::create_dir_all(&branch).unwrap();
         *app.borrow_mut().folder_pane =
             folder_pane::FolderPaneState::test_tree(&root, vec![branch.clone()]);
+        app.borrow_mut().folder_pane.test_scan_subtree(root.clone());
         app.borrow_mut()
             .folder_pane
             .test_seed_listing(&branch, vec![], true);
@@ -1855,6 +1870,8 @@ mod tests {
             .expect("expanded empty disclosure")
             .click();
         h.run_steps(2);
+        app.borrow_mut().folder_pane.test_settle();
+        h.run_steps(2);
         assert!(
             !app.borrow()
                 .folder_pane
@@ -1864,8 +1881,33 @@ mod tests {
                 .unwrap()
                 .expanded
         );
+        let closed = app
+            .borrow()
+            .folder_pane
+            .visible_rows()
+            .into_iter()
+            .find(|row| row.path == branch)
+            .unwrap();
+        assert!(!closed.has_children_or_unknown);
+        assert!(
+            !app.borrow()
+                .folder_pane
+                .label_display
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .find(|row| row.path == branch)
+                .unwrap()
+                .arrow_rect
+                .is_positive()
+        );
         std::fs::create_dir(branch.join("new")).unwrap();
-        h.get_by_label("▶").click();
+        // A confirmed leaf has no arrow hit target, but its name remains a
+        // disclosure entry point after external children have appeared.
+        h.get_by_label("empty").click();
+        h.run_steps(1);
+        h.get_by_label("empty").click();
         h.run_steps(2);
         app.borrow_mut().folder_pane.test_settle();
         h.run_steps(2);
@@ -2298,6 +2340,69 @@ mod tests {
     }
 
     #[test]
+    fn virtual_tree_new_probe_window_requests_another_render_pass() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let mut test = VirtualTreeTest::new(60);
+        for _ in 0..8 {
+            test.frame(vec![]);
+        }
+        let repaint_requests = Arc::new(AtomicUsize::new(0));
+        let requests = repaint_requests.clone();
+        test.ctx.set_request_repaint_callback(move |request| {
+            if request.delay.is_zero() {
+                requests.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        test.app.folder_pane.set_probe_window(Vec::new());
+        assert!(test.app.folder_pane.test_probe_paths().is_empty());
+        test.frame(vec![]);
+        assert!(!test.app.folder_pane.test_probe_paths().is_empty());
+        assert!(
+            repaint_requests.load(Ordering::Relaxed) > 0,
+            "new probes must schedule the next pass that starts their workers"
+        );
+        assert_eq!(
+            test.ctx.miv_requested_repaint_delay(),
+            Some(std::time::Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn virtual_tree_lifecycle_clears_probes_and_rebuilds_the_drawing_window() {
+        for transition in ["suspend", "drive", "reload"] {
+            let mut test = VirtualTreeTest::new(60);
+            test.frame(vec![]);
+            assert!(!test.app.folder_pane.test_probe_paths().is_empty());
+            match transition {
+                "suspend" => test.app.folder_pane.suspend_display(),
+                "drive" => test.app.folder_pane.select_drive(test.root.clone()),
+                "reload" => test
+                    .app
+                    .folder_pane
+                    .reload_for_active(None, FolderPaneListingOptions::default()),
+                _ => unreachable!(),
+            }
+            assert!(
+                test.app.folder_pane.test_probe_window().is_empty(),
+                "{transition}"
+            );
+            assert!(
+                test.app.folder_pane.test_probe_paths().is_empty(),
+                "{transition}"
+            );
+            test.app.folder_pane.resume_display();
+            test.frame(vec![]);
+            assert!(
+                !test.app.folder_pane.test_probe_window().is_empty(),
+                "{transition}"
+            );
+        }
+    }
+
+    #[test]
     fn virtual_tree_draw_and_accesskit_counts_are_bounded_on_first_pass() {
         let mut counts = vec![];
         for count in [1000, 6000] {
@@ -2572,6 +2677,25 @@ mod tests {
             "the focused row must be an off-screen extra, not a visible row"
         );
         test.assert_bound(1);
+        let probe_window = test.app.folder_pane.test_probe_window();
+        assert!(
+            !probe_window.contains(&crate::path_key::normalize_keep_drive(&target)),
+            "offscreen focus/accessibility draw must not request a probe"
+        );
+        let logical = test.app.folder_pane.visible_rows();
+        let indices: Vec<_> = probe_window
+            .iter()
+            .map(|key| {
+                logical
+                    .iter()
+                    .position(|row| crate::path_key::normalize_keep_drive(&row.path) == *key)
+                    .unwrap()
+            })
+            .collect();
+        assert!(
+            indices.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "probe window preserves the contiguous show_rows range in display order"
+        );
 
         // Structural cost contract: extra-row resolution accepts only keys and
         // the prebuilt index, iterates the requests, and cannot normalize paths

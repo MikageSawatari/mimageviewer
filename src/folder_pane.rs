@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use crate::settings::{FolderTreeSortOrder, Settings};
@@ -338,6 +338,7 @@ struct CachedListing {
     child_keys: HashSet<String>,
     membership: HashSet<String>,
     options: FolderPaneListingOptions,
+    visible_child_seen: bool,
 }
 
 impl CachedListing {
@@ -352,6 +353,7 @@ impl CachedListing {
             child_keys,
             membership,
             options,
+            visible_child_seen: false,
         }
     }
 }
@@ -409,8 +411,51 @@ impl FolderPaneNode {
 
 struct FolderPaneScanPending {
     cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<Result<CachedListing, String>>,
+    rx: mpsc::Receiver<ScanCompletion>,
     options: FolderPaneListingOptions,
+    kind: ScanKind,
+}
+
+const PROBE_ENTRY_LIMIT: usize = 20_000;
+const MAX_PROBE_WORKERS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanKind {
+    Listing,
+    Probe,
+}
+
+#[derive(Debug)]
+enum ScanResult {
+    Listing(CachedListing),
+    VisibleChildSeen,
+}
+
+#[derive(Debug)]
+struct ScanCompletion {
+    result: Result<ScanResult, String>,
+    ms: f64,
+    entries_seen: usize,
+}
+
+#[cfg(test)]
+impl From<Result<ScanResult, String>> for ScanCompletion {
+    fn from(result: Result<ScanResult, String>) -> Self {
+        Self {
+            result,
+            ms: 0.0,
+            entries_seen: 0,
+        }
+    }
+}
+
+/// Count even canceled workers until their filesystem call has returned.
+struct ProbeWorkerGuard(Arc<AtomicUsize>);
+
+impl Drop for ProbeWorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Drop for FolderPaneScanPending {
@@ -493,7 +538,7 @@ impl FolderPaneSelection {
 
 #[cfg(test)]
 type TestScanBackend = Arc<
-    dyn Fn(&Path, FolderPaneListingOptions, &AtomicBool) -> Result<CachedListing, String>
+    dyn Fn(&Path, FolderPaneListingOptions, &AtomicBool, ScanKind) -> Result<ScanResult, String>
         + Send
         + Sync,
 >;
@@ -510,6 +555,9 @@ pub(crate) struct FolderPaneState {
     auto_expanded: HashSet<String>,
     user_collapsed: HashSet<String>,
     demand: HashSet<String>,
+    probe_window: Vec<String>,
+    probe: HashSet<String>,
+    probe_workers: Arc<AtomicUsize>,
     participation: PaneParticipation,
     listing_options: FolderPaneListingOptions,
     last_drive_refresh: Option<std::time::Instant>,
@@ -546,6 +594,9 @@ impl Default for FolderPaneState {
             auto_expanded: HashSet::new(),
             user_collapsed: HashSet::new(),
             demand: HashSet::new(),
+            probe_window: Vec::new(),
+            probe: HashSet::new(),
+            probe_workers: Arc::new(AtomicUsize::new(0)),
             participation: PaneParticipation::Suspended,
             listing_options: FolderPaneListingOptions::default(),
             last_drive_refresh: None,
@@ -1005,6 +1056,14 @@ impl FolderPaneState {
             .any(|node| matches!(node.scan, NodeScan::Queued | NodeScan::Running(..)))
     }
 
+    pub(crate) fn has_demand_pending(&self) -> bool {
+        self.demand.iter().any(|key| {
+            self.nodes
+                .get(key)
+                .is_some_and(|node| matches!(node.scan, NodeScan::Queued | NodeScan::Running(..)))
+        })
+    }
+
     /// Only the actual main chrome drawing boundary resumes participation.
     pub(crate) fn resume_display(&mut self) {
         self.participation = PaneParticipation::Displayed;
@@ -1013,6 +1072,8 @@ impl FolderPaneState {
     #[track_caller]
     pub(crate) fn suspend_display(&mut self) {
         self.invalidate_label_display(FolderPaneGestureReset::SuspendDisplay);
+        self.probe_window.clear();
+        self.probe.clear();
         if self.participation == PaneParticipation::Suspended {
             return;
         }
@@ -1099,6 +1160,10 @@ impl FolderPaneState {
             return;
         }
         self.invalidate_label_display(FolderPaneGestureReset::SelectedDriveRemoved);
+        self.probe_window.clear();
+        self.probe.clear();
+        self.cancel_pending();
+        self.demand.clear();
         if !self.selection.has_explicit_position() && self.active_path.is_some() {
             self.resolve_follow_position();
         } else {
@@ -1119,6 +1184,8 @@ impl FolderPaneState {
         // Invalidate all participants, so an unchanged root also refreshes its open branches.
         self.cancel_pending();
         self.demand.clear();
+        self.probe_window.clear();
+        self.probe.clear();
         self.selection = FolderPaneSelection::Explicit(FolderPanePosition {
             drive: Some(drive.clone()),
             cursor: Some(drive.clone()),
@@ -1139,6 +1206,8 @@ impl FolderPaneState {
         let retired = std::mem::take(&mut self.nodes);
         rayon::spawn(move || drop(retired));
         self.demand.clear();
+        self.probe_window.clear();
+        self.probe.clear();
         self.user_expanded.clear();
         self.auto_expanded.clear();
         self.user_collapsed.clear();
@@ -1303,11 +1372,11 @@ impl FolderPaneState {
         if self.participation == PaneParticipation::Suspended {
             return;
         }
-        let mut paths: Vec<_> = self
-            .visible_rows()
-            .into_iter()
+        let (rows, row_indices) = self.visible_rows_indexed();
+        let mut paths: Vec<_> = rows
+            .iter()
             .filter(|row| row.expanded || row.depth == 0)
-            .map(|row| row.path)
+            .map(|row| row.path.clone())
             .collect();
         // Unknown ancestors can still prefetch concurrently, within the existing depth bound.
         paths.extend(
@@ -1337,6 +1406,59 @@ impl FolderPaneState {
             }
         }
         self.demand = next;
+        self.reconcile_probes(&rows, &row_indices);
+    }
+
+    /// Report only rows actually drawn by show_rows, in display order.
+    pub(crate) fn set_probe_window(&mut self, window: Vec<String>) -> bool {
+        if self.probe_window == window {
+            return false;
+        }
+        self.probe_window = window;
+        let (rows, row_indices) = self.visible_rows_indexed();
+        self.reconcile_probes(&rows, &row_indices)
+    }
+
+    fn reconcile_probes(
+        &mut self,
+        rows: &[FolderPaneRow],
+        row_indices: &HashMap<String, usize>,
+    ) -> bool {
+        let next: HashSet<_> = if self.participation == PaneParticipation::Displayed {
+            self.probe_window
+                .iter()
+                .filter(|key| {
+                    !self.demand.contains(*key)
+                        && row_indices
+                            .get(*key)
+                            .is_some_and(|index| !rows[*index].expanded)
+                })
+                .cloned()
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        for key in self.probe.difference(&next) {
+            if !self.demand.contains(key)
+                && let Some(node) = self.nodes.get_mut(key)
+                && matches!(node.scan, NodeScan::Queued | NodeScan::Running(..))
+            {
+                node.scan = NodeScan::Unverified;
+            }
+        }
+        let mut queued = false;
+        for key in &next {
+            self.ensure_node(rows[row_indices[key]].path.clone());
+            let node = self.nodes.get_mut(key).unwrap();
+            if matches!(node.scan, NodeScan::Unverified)
+                || matches!(node.scan, NodeScan::Settled { options, .. } if options != self.listing_options)
+            {
+                node.scan = NodeScan::Queued;
+                queued = true;
+            }
+        }
+        self.probe = next;
+        queued
     }
 
     fn start_queued(&mut self) {
@@ -1353,53 +1475,97 @@ impl FolderPaneState {
             .collect();
         keys.sort_by_key(|key| self.nodes[key].path.components().count());
         for key in keys.into_iter().take(START_BUDGET) {
-            let path = self.nodes[&key].path.clone();
-            let options = self.listing_options;
-            let (tx, rx) = mpsc::channel();
-            let cancel = Arc::new(AtomicBool::new(false));
-            let cancel_w = cancel.clone();
-            let scan_path = path.clone();
-            #[cfg(test)]
-            let backend = self.scan_backend.clone();
-            let spawned = std::thread::Builder::new()
-                .name("folder-pane-scan".into())
-                .spawn(move || {
-                    #[cfg(test)]
-                    let result = if let Some(backend) = backend {
-                        backend(&scan_path, options, &cancel_w)
-                    } else {
-                        scan_complete_listing(&scan_path, options, Some(&cancel_w))
-                            .map_err(|err| err.to_string())
-                    };
-                    #[cfg(not(test))]
-                    let result = scan_complete_listing(&scan_path, options, Some(&cancel_w))
-                        .map_err(|err| err.to_string());
-                    if !cancel_w.load(Ordering::Relaxed) {
-                        let _ = tx.send(result);
-                    }
-                });
-            self.nodes.get_mut(&key).unwrap().scan = match spawned {
-                Ok(_) => NodeScan::Running(
-                    FolderPaneScanPending {
-                        cancel,
-                        rx,
-                        options,
-                    },
-                    FollowUp::None,
-                ),
-                Err(err) => {
-                    crate::logger::log(format!(
-                        "folder pane scan spawn failed: {}: {err}",
-                        path.display()
-                    ));
-                    NodeScan::Settled {
-                        options,
-                        error: Some(format!("列挙スレッドを開始できません: {err}")),
-                    }
-                }
-            };
-            self.trace("enqueue", &path);
+            self.start_scan(&key, ScanKind::Listing);
         }
+        if self.has_demand_pending() {
+            return;
+        }
+        let keys: Vec<_> = self
+            .probe_window
+            .iter()
+            .filter(|key| {
+                self.probe.contains(*key)
+                    && self
+                        .nodes
+                        .get(*key)
+                        .is_some_and(|node| matches!(node.scan, NodeScan::Queued))
+            })
+            .cloned()
+            .collect();
+        for key in keys {
+            if self.probe_workers.load(Ordering::Acquire) >= MAX_PROBE_WORKERS {
+                break;
+            }
+            self.start_scan(&key, ScanKind::Probe);
+        }
+    }
+
+    fn start_scan(&mut self, key: &str, kind: ScanKind) {
+        let path = self.nodes[key].path.clone();
+        let options = self.listing_options;
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_w = cancel.clone();
+        let scan_path = path.clone();
+        let probe_guard = if kind == ScanKind::Probe {
+            self.probe_workers.fetch_add(1, Ordering::AcqRel);
+            Some(ProbeWorkerGuard(self.probe_workers.clone()))
+        } else {
+            None
+        };
+        #[cfg(test)]
+        let backend = self.scan_backend.clone();
+        let spawned = std::thread::Builder::new()
+            .name("folder-pane-scan".into())
+            .spawn(move || {
+                let _probe_guard = probe_guard;
+                let start = std::time::Instant::now();
+                let mut stats = FolderPaneScanStats::default();
+                #[cfg(test)]
+                let result = if let Some(backend) = backend {
+                    backend(&scan_path, options, &cancel_w, kind)
+                } else {
+                    run_scan(&scan_path, options, &cancel_w, kind, &mut stats)
+                };
+                #[cfg(not(test))]
+                let result = run_scan(&scan_path, options, &cancel_w, kind, &mut stats);
+                if !cancel_w.load(Ordering::Relaxed) {
+                    let _ = tx.send(ScanCompletion {
+                        result,
+                        ms: start.elapsed().as_secs_f64() * 1000.0,
+                        entries_seen: stats.entries_seen,
+                    });
+                }
+            });
+        self.nodes.get_mut(key).unwrap().scan = match spawned {
+            Ok(_) => NodeScan::Running(
+                FolderPaneScanPending {
+                    cancel,
+                    rx,
+                    options,
+                    kind,
+                },
+                FollowUp::None,
+            ),
+            Err(err) => {
+                crate::logger::log(format!(
+                    "folder pane scan spawn failed: {}: {err}",
+                    path.display()
+                ));
+                NodeScan::Settled {
+                    options,
+                    error: Some(format!("列挙スレッドを開始できません: {err}")),
+                }
+            }
+        };
+        self.trace(
+            if kind == ScanKind::Probe {
+                "probe_enqueue"
+            } else {
+                "enqueue"
+            },
+            &path,
+        );
     }
 
     pub(crate) fn poll_pending(&mut self) -> bool {
@@ -1407,6 +1573,7 @@ impl FolderPaneState {
         let mut keys: Vec<_> = self
             .demand
             .iter()
+            .chain(self.probe.iter())
             .filter(|key| {
                 self.nodes
                     .get(*key)
@@ -1435,7 +1602,11 @@ impl FolderPaneState {
                     node.scan = NodeScan::Running(pending, follow_up);
                     continue;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => Err("列挙に失敗しました".into()),
+                Err(mpsc::TryRecvError::Disconnected) => ScanCompletion {
+                    result: Err("列挙に失敗しました".into()),
+                    ms: 0.0,
+                    entries_seen: 0,
+                },
             };
             applied += 1;
             if matches!(follow_up, FollowUp::Recheck) {
@@ -1444,18 +1615,60 @@ impl FolderPaneState {
                 continue;
             }
             let path = node.path.clone();
-            if pending.options != self.listing_options || !self.demand.contains(&key) {
+            let eligible = match pending.kind {
+                ScanKind::Listing => self.demand.contains(&key),
+                ScanKind::Probe => self.probe.contains(&key),
+            };
+            if pending.options != self.listing_options || !eligible {
                 rayon::spawn(move || drop(result));
                 continue;
             }
-            let error = match result {
-                Ok(cache) => {
+            if pending.kind == ScanKind::Probe && crate::perf::is_enabled() {
+                let outcome = match &result.result {
+                    Ok(ScanResult::Listing(_)) => "empty",
+                    Ok(ScanResult::VisibleChildSeen) => "child_seen",
+                    Err(_) => "unknown",
+                };
+                crate::perf::event(
+                    "folder_pane",
+                    "probe_settled",
+                    Some(&path.to_string_lossy()),
+                    0,
+                    &[
+                        ("outcome", outcome.into()),
+                        ("ms", result.ms.into()),
+                        ("entries_seen", result.entries_seen.into()),
+                    ],
+                );
+            }
+            let complete = matches!(&result.result, Ok(ScanResult::Listing(_)));
+            let error = match result.result {
+                Ok(ScanResult::Listing(cache)) => {
                     debug_assert_eq!(cache.options, pending.options);
                     let previous = self.nodes.get_mut(&key).unwrap().cache.replace(cache);
                     rayon::spawn(move || drop(previous));
                     self.prune_missing_children(&path);
-                    let children = self.nodes[&key].children().to_vec();
-                    self.repair_cursor_after_successful_refresh(&path, &children);
+                    self.repair_cursor_after_successful_refresh(&path);
+                    let children: Vec<_> = self.nodes[&key]
+                        .cache
+                        .as_ref()
+                        .unwrap()
+                        .membership
+                        .iter()
+                        .filter(|child| !self.demand.contains(*child))
+                        .filter_map(|child| self.nodes.get(child).map(|node| node.path.clone()))
+                        .collect();
+                    for child in children {
+                        self.request_recheck(&child);
+                    }
+                    None
+                }
+                Ok(ScanResult::VisibleChildSeen) => {
+                    if let Some(cache) = self.nodes.get_mut(&key).unwrap().cache.as_mut()
+                        && cache.children.is_empty()
+                    {
+                        cache.visible_child_seen = true;
+                    }
                     None
                 }
                 Err(error) => {
@@ -1470,8 +1683,12 @@ impl FolderPaneState {
                 options: pending.options,
                 error,
             };
-            self.trace("settled", &path);
-            self.reveal_active(false);
+            if pending.kind == ScanKind::Listing {
+                self.trace("settled", &path);
+            }
+            if pending.kind == ScanKind::Listing || complete {
+                self.reveal_active(false);
+            }
             self.reconcile_demand();
             changed = true;
         }
@@ -1480,6 +1697,7 @@ impl FolderPaneState {
     }
 
     fn prune_missing_children(&mut self, parent: &Path) {
+        let prefix = format!("{}/", key_for(parent).trim_end_matches('/'));
         let membership = &self.nodes[&key_for(parent)]
             .cache
             .as_ref()
@@ -1488,6 +1706,7 @@ impl FolderPaneState {
         let removed: Vec<_> = self
             .nodes
             .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
             .filter_map(|(key, node)| {
                 let child = node.path.ancestors().find(|candidate| {
                     candidate
@@ -1507,6 +1726,7 @@ impl FolderPaneState {
             self.auto_expanded.remove(&key);
             self.user_collapsed.remove(&key);
             self.demand.remove(&key);
+            self.probe.remove(&key);
         }
         if !retired.is_empty() {
             rayon::spawn(move || drop(retired));
@@ -1647,20 +1867,30 @@ impl FolderPaneState {
         let node = self.nodes.get(&key);
         let is_active = active == Some(key.as_str());
         let is_cursor = cursor == Some(key.as_str());
+        let in_demand = self.demand.contains(&key);
         match row_indices.entry(key) {
             std::collections::hash_map::Entry::Occupied(_) => return,
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(rows.len());
             }
         }
-        let loading =
-            node.is_some_and(|node| matches!(node.scan, NodeScan::Queued | NodeScan::Running(..)));
-        let error = node.and_then(|node| match &node.scan {
-            NodeScan::Settled { error, .. } => error.clone(),
-            _ => None,
+        let loading = in_demand
+            && node
+                .is_some_and(|node| matches!(node.scan, NodeScan::Queued | NodeScan::Running(..)));
+        let error = node
+            .filter(|_| in_demand)
+            .and_then(|node| match &node.scan {
+                NodeScan::Settled { error, .. } => error.clone(),
+                _ => None,
+            });
+        let has_children_or_unknown = node.is_none_or(|node| {
+            node.cache.as_ref().is_none_or(|cache| {
+                cache.options != self.listing_options
+                    || matches!(&node.scan, NodeScan::Settled { error: Some(_), .. })
+                    || !cache.children.is_empty()
+                    || cache.visible_child_seen
+            })
         });
-        // No branch is watched: even a confirmed expanded empty must remain collapsible.
-        let has_children_or_unknown = true;
         rows.push(FolderPaneRow {
             path: path.to_path_buf(),
             depth,
@@ -1693,7 +1923,7 @@ impl FolderPaneState {
         }
     }
 
-    fn repair_cursor_after_successful_refresh(&mut self, parent: &Path, children: &[PathBuf]) {
+    fn repair_cursor_after_successful_refresh(&mut self, parent: &Path) {
         let Some(cursor) = self.cursor_path() else {
             return;
         };
@@ -1702,7 +1932,8 @@ impl FolderPaneState {
         {
             return;
         }
-        if children
+        if self.nodes[&key_for(parent)]
+            .children()
             .iter()
             .any(|child| path_is_same_or_descendant(cursor, child))
         {
@@ -1763,6 +1994,88 @@ fn scan_complete_listing(
         emit_folder_pane_scan_perf(path, options.sort_order, start, &stats, &result);
     }
     result
+}
+
+fn run_scan(
+    path: &Path,
+    options: FolderPaneListingOptions,
+    cancel: &AtomicBool,
+    kind: ScanKind,
+    stats: &mut FolderPaneScanStats,
+) -> Result<ScanResult, String> {
+    match kind {
+        ScanKind::Listing => {
+            scan_complete_listing(path, options, Some(cancel)).map(ScanResult::Listing)
+        }
+        ScanKind::Probe => {
+            scan_probe_subfolders_inner(path, options, Some(cancel), PROBE_ENTRY_LIMIT, stats)
+        }
+    }
+    .map_err(|err| err.to_string())
+}
+
+/// A complete empty listing proves absence; an early hit proves only presence.
+fn scan_probe_subfolders_inner(
+    path: &Path,
+    options: FolderPaneListingOptions,
+    cancel: Option<&AtomicBool>,
+    entry_limit: usize,
+    stats: &mut FolderPaneScanStats,
+) -> std::io::Result<ScanResult> {
+    let mut membership = HashSet::new();
+    let entries = std::fs::read_dir(path)?;
+    for entry in entries {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            stats.canceled = true;
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
+        stats.entries_seen += 1;
+        if stats.entries_seen > entry_limit {
+            return Err(std::io::Error::other(format!(
+                "folder child probe entry limit exceeded ({entry_limit})"
+            )));
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                stats.entry_errors += 1;
+                return Err(err);
+            }
+        };
+        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) => {
+                stats.file_type_errors += 1;
+                return Err(err);
+            }
+        };
+        if !crate::fs_entry::try_classify_dir_entry(&entry, &file_type)?.is_directory() {
+            continue;
+        }
+        membership.insert(key_for(&entry.path()));
+        if crate::fs_entry::should_hide_fs_entry(&entry, options.show_hidden_files) {
+            continue;
+        }
+        // Match the complete scanner's cancellation boundary even at an early hit.
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            stats.canceled = true;
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
+        stats.dirs_returned += 1;
+        return Ok(ScanResult::VisibleChildSeen);
+    }
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        stats.canceled = true;
+        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+    }
+    Ok(ScanResult::Listing(CachedListing::new(
+        vec![],
+        membership,
+        options,
+    )))
 }
 
 #[derive(Default)]
@@ -1991,11 +2304,15 @@ fn ancestor_chain(root: &Path, path: &Path) -> Vec<PathBuf> {
 mod refresh_tests;
 
 #[cfg(test)]
+#[path = "folder_pane/probe_tests.rs"]
+mod probe_tests;
+
+#[cfg(test)]
 impl FolderPaneState {
     /// Keep host drive contents/permissions out of App tests, while scanning the
     /// disposable subtree with the production filesystem scanner and worker.
     pub(crate) fn test_scan_subtree(&mut self, root: PathBuf) {
-        self.scan_backend = Some(Arc::new(move |path, options, cancel| {
+        self.scan_backend = Some(Arc::new(move |path, options, cancel, kind| {
             if path != root && path_is_same_or_descendant(&root, path) {
                 let child = root
                     .ancestors()
@@ -2003,11 +2320,26 @@ impl FolderPaneState {
                     .unwrap();
                 let children = vec![child.to_path_buf()];
                 let membership = children.iter().map(|child| key_for(child)).collect();
-                Ok(CachedListing::new(children, membership, options))
+                Ok(match kind {
+                    ScanKind::Listing => {
+                        ScanResult::Listing(CachedListing::new(children, membership, options))
+                    }
+                    ScanKind::Probe => ScanResult::VisibleChildSeen,
+                })
             } else if path_is_same_or_descendant(path, &root) {
-                scan_complete_listing(path, options, Some(cancel)).map_err(|err| err.to_string())
+                run_scan(
+                    path,
+                    options,
+                    cancel,
+                    kind,
+                    &mut FolderPaneScanStats::default(),
+                )
             } else {
-                Ok(CachedListing::new(vec![], HashSet::new(), options))
+                Ok(ScanResult::Listing(CachedListing::new(
+                    vec![],
+                    HashSet::new(),
+                    options,
+                )))
             }
         }));
     }
@@ -2016,14 +2348,17 @@ impl FolderPaneState {
         let backend = self.scan_backend.take().expect("test subtree backend");
         let (tx, rx) = mpsc::channel();
         let gate = std::sync::Mutex::new(Some(rx));
-        self.scan_backend = Some(Arc::new(move |path, options, cancel| {
-            if crate::folder_tree::path_eq(path, &held)
-                && let Some(rx) = gate.lock().unwrap().take()
-            {
+        self.scan_backend = Some(Arc::new(move |path, options, cancel, kind| {
+            let held_rx = if crate::folder_tree::path_eq(path, &held) {
+                gate.lock().unwrap().take()
+            } else {
+                None
+            };
+            if let Some(rx) = held_rx {
                 // Test worker only. Dropping the sender also releases the worker.
                 let _ = rx.recv();
             }
-            backend(path, options, cancel)
+            backend(path, options, cancel, kind)
         }));
         tx
     }
@@ -2089,6 +2424,22 @@ impl FolderPaneState {
         self.nodes
             .get(&key_for(path))
             .map_or(Vec::new(), |node| node.children().to_vec())
+    }
+
+    pub(crate) fn test_probe_paths(&self) -> Vec<PathBuf> {
+        self.probe_window
+            .iter()
+            .filter(|key| self.probe.contains(*key))
+            .filter_map(|key| self.nodes.get(key).map(|node| node.path.clone()))
+            .collect()
+    }
+
+    pub(crate) fn test_probe_window(&self) -> &[String] {
+        &self.probe_window
+    }
+
+    pub(crate) fn test_probe_worker_count(&self) -> usize {
+        self.probe_workers.load(Ordering::Acquire)
     }
 
     pub(crate) fn test_unverified(&self, path: &Path) -> bool {
