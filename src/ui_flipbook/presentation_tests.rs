@@ -1,5 +1,8 @@
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 struct Fixture {
     session: Option<Session>,
@@ -166,6 +169,136 @@ fn assert_paused_on_two(h: &Harness<'_, Fixture>) {
     }
 }
 
+fn assert_slider_matches_painted_plan(h: &Harness<'_, Fixture>, expected_position: usize) {
+    let state = h.state().session.as_ref().unwrap();
+    let plan = state.presentation.plan.unwrap();
+    assert_eq!(plan.position, expected_position);
+    let slider = h.get_by_role_and_label(egui::accesskit::Role::Slider, "位置");
+    assert_eq!(
+        slider.accesskit_node().data().numeric_value(),
+        Some(plan.position as f64),
+        "the actual slider must show the current output-frame plan"
+    );
+    let painted_frames = state
+        .frames
+        .iter()
+        .enumerate()
+        .filter_map(|(index, frame)| {
+            let texture = frame.as_ref()?.texture.id();
+            h.output()
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture))
+                .then_some(index)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(painted_frames, vec![plan.frame_index]);
+    let counter = format!("{} / {}", plan.frame_index + 1, state.frames.len());
+    assert!(h.output().shapes.iter().any(
+        |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == counter.as_str())
+    ));
+    assert_eq!(state.presentation.pending_present, Some(plan));
+}
+
+#[test]
+fn flipbook_actual_ui_slider_matches_playback_at_one_fps_including_loop_boundary() {
+    let mut h = harness();
+    let now = h.state().now;
+    let state = h.state_mut().session.as_mut().unwrap();
+    state.fps = 1;
+    state.playback = FlipbookPlayback::Playing {
+        anchor_step: 0,
+        anchor_time: now,
+    };
+    // Keep the bar visible throughout the injected eleven-second timeline.
+    h.hover_at(egui::pos2(500.0, 580.0));
+    for (millis, position) in [
+        (0, 0),
+        (999, 0),
+        (1000, 1),
+        (1001, 1),
+        (8999, 8),
+        (9000, 9),
+        (9999, 9),
+        (10000, 0),
+        (10001, 0),
+        (11000, 1),
+    ] {
+        h.state_mut().now = now + Duration::from_millis(millis);
+        h.state_mut().pass_observations.clear();
+        h.step();
+        assert_slider_matches_painted_plan(&h, position);
+        assert_eq!(
+            h.state().pass_observations.len(),
+            1,
+            "playback without input must not need a corrective pass at {millis} ms"
+        );
+    }
+}
+
+#[test]
+fn flipbook_actual_ui_paused_arrow_rebuilds_slider_in_the_same_output_frame() {
+    let mut h = harness();
+    let frame = h.ctx.cumulative_frame_nr();
+    h.state_mut().pass_observations.clear();
+    h.input_mut().events = vec![key(egui::Key::ArrowRight)];
+    h.step();
+    assert_eq!(h.ctx.cumulative_frame_nr(), frame + 1);
+    let passes = &h.state().pass_observations;
+    assert_eq!(passes.len(), 2);
+    assert!(passes[0].3);
+    assert!(!passes[1].3);
+    assert_eq!(passes[0].0.position, 1);
+    assert_eq!(passes[0].0, passes[1].0);
+    assert!(passes[0].2.is_none());
+    assert_eq!(passes[1].2, Some(passes[0].0));
+    assert!(passes.iter().all(|pass| pass.1.unwrap().position == 0));
+    assert_slider_matches_painted_plan(&h, 1);
+}
+
+#[test]
+fn flipbook_actual_ui_slider_uses_frozen_plan_across_discarded_passes() {
+    let mut h = harness();
+    let now = h.state().now;
+    let state = h.state_mut().session.as_mut().unwrap();
+    state.fps = 1;
+    state.playback = FlipbookPlayback::Playing {
+        anchor_step: 0,
+        anchor_time: now,
+    };
+    h.state_mut().now = now + Duration::from_millis(1999);
+    h.state_mut().discard = true;
+    h.state_mut().pass_observations.clear();
+    h.hover_at(egui::pos2(500.0, 580.0));
+    // The fixture advances time by 400 ms in pass two, past the next boundary.
+    h.step();
+    let passes = &h.state().pass_observations;
+    assert_eq!(passes.len(), 2);
+    assert!(passes[0].3);
+    assert!(!passes[1].3);
+    assert_eq!(passes[0].0.position, 1);
+    assert_eq!(passes[0].0, passes[1].0);
+    assert!(passes[0].2.is_none());
+    assert_slider_matches_painted_plan(&h, 1);
+}
+
+#[test]
+fn flipbook_actual_ui_slider_alignment_respects_the_single_pass_limit() {
+    let mut h = harness();
+    h.ctx
+        .options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
+    h.state_mut().pass_observations.clear();
+    h.input_mut().events = vec![key(egui::Key::ArrowRight)];
+    h.step();
+    let passes = &h.state().pass_observations;
+    assert_eq!(passes.len(), 1);
+    assert!(!passes[0].3);
+    assert_eq!(passes[0].0.position, 1);
+    assert_eq!(passes[0].2, Some(passes[0].0));
+    h.step();
+    assert_slider_matches_painted_plan(&h, 1);
+}
+
 #[test]
 fn flipbook_actual_ui_stops_presented_frame_for_space_click_button_and_enter() {
     for input in ["space", "image", "button", "enter"] {
@@ -186,12 +319,23 @@ fn flipbook_actual_ui_stops_presented_frame_for_space_click_button_and_enter() {
             "enter" => vec![key(egui::Key::Enter)],
             _ => click_events(pointer),
         };
+        h.state_mut().pass_observations.clear();
         h.step();
         assert_paused_on_two(&h);
         assert_eq!(
             h.state().close,
             (input == "enter").then_some(FlipbookCloseReason::OpenInViewer)
         );
+        if input == "enter" {
+            let passes = &h.state().pass_observations;
+            assert_eq!(
+                passes.len(),
+                1,
+                "closing must not request slider realignment"
+            );
+            assert!(!passes[0].3);
+            assert_eq!(passes[0].4, Some(FlipbookCloseReason::OpenInViewer));
+        }
         h.run_steps(3);
         assert_paused_on_two(&h);
     }

@@ -791,6 +791,17 @@ fn ui_flipbook(
         state.last_pointer = pointer;
     }
     let ready = matches!(state.preparation, Preparation::Ready);
+    let plan_at_start = state.presentation.plan;
+    let slider_position = plan_at_start.map_or_else(
+        || {
+            if ready {
+                state.at(state.step(now)).position
+            } else {
+                0
+            }
+        },
+        |plan| plan.position,
+    );
     let bar_rect = egui::Rect::from_min_max(
         egui::pos2(screen.left(), screen.bottom() - 94.0),
         screen.max,
@@ -858,7 +869,8 @@ fn ui_flipbook(
                 egui::Frame::popup(bar.style()).show(&mut bar, |ui| {
                     ui.set_width((screen.width() - 24.0).max(1.0));
                     if ready {
-                        counter_paint = Some(draw_controls(ui, state, now, &mut close));
+                        counter_paint =
+                            Some(draw_controls(ui, state, now, slider_position, &mut close));
                     } else if let Preparation::Loading { completed, .. } = &state.preparation {
                         ui.label(format!("準備中 {} / {}", completed, state.frames.len()));
                         ui.add(egui::ProgressBar::new(
@@ -975,6 +987,15 @@ fn ui_flipbook(
         state.presentation.plan = Some(at);
         at
     };
+    if close.is_none()
+        && plan_at_start.is_none()
+        && counter_paint.is_some()
+        && slider_position != plan.position
+    {
+        // An input after the slider's value was chosen changed this frame's
+        // position. Rebuild the controls from the frozen plan in the next pass.
+        ctx.request_discard("flipbook slider position differs from the output-frame plan");
+    }
     let painter = canvas.0;
     painter.rect_filled(
         screen,
@@ -1051,6 +1072,7 @@ fn draw_controls(
     ui: &mut egui::Ui,
     state: &mut Session,
     now: Instant,
+    slider_position: usize,
     close: &mut Option<FlipbookCloseReason>,
 ) -> CounterPaint {
     let counter = ui
@@ -1072,11 +1094,7 @@ fn draw_controls(
             if own_control_input(ui.button("コマ送り")).clicked() {
                 state.move_position(PositionMove::Next, now);
             }
-            let at = state
-                .presentation
-                .presented
-                .unwrap_or_else(|| state.at(state.step(now)));
-            let mut position = at.position;
+            let mut position = slider_position;
             let width = (ui.available_width() - 170.0).max(30.0);
             ui.spacing_mut().slider_width = width;
             if own_control_input(
