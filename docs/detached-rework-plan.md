@@ -1458,6 +1458,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-04: 複数ウィンドウの「一覧を開く」を main の一覧移動へ通す (§1.938、ブランチ mixed-archive-938)
+
+- 正本: [設計 r3 と記録](mixed-archive-list-open-938-plan.md)。直下に画像とフォルダが混ざる書庫は、複数ウィンドウでは別窓で直下の画像だけの本になり、中のフォルダへ一覧から届かなかった (観測者: サブ PC の Claude、公開済み v5.9.0)。利用者決定 (2026-12-04) は、開き方を変えず「一覧を開く」を複数ウィンドウでも使えるようにすること。
+- detached に触れる範囲: main の明示コマンドの入口 `open_grid_container_with_mode` (src/app.rs) で、ZIP / PDF の行に対して detached の入口 `open_grid_container_in_detached_book_context_with_auto_fullscreen` を呼ぶ条件を「ページを開く」(`auto_fs` が真) のときだけに絞った。「一覧を開く」は detached の入口を呼ばず、フル機能ウィンドウと同じ既存の main の一覧移動を通る。無効の判定 `explicit_grid_container_open_disabled_reason` は開き方付きになり、複数ウィンドウで無効なのは「ページを開く」だけ (今までどおりトーストだけで状態を変えない)。
+- 変えないもの: detached の述語、viewport の生成・配送・寿命、placement、context の取り付けと bundle の構造、別窓の入力処理。App・bundle に新しい bool / Option / pending は足していない。開いている別窓は「一覧を開く」の後もそのまま残る (兄弟 context の不変はテスト `src/app/mixed_archive_list_open_tests.rs` で確認)。
+- 同じブランチの共通の開く経路の変更 (5f8f45ffd): main の dispatcher で、受理した要求の `auto_fullscreen` で `pending_auto_fs_open` を置き換える (以前は真のときだけ立てていた)。古い予約が「一覧を開く」を別窓のページ表示に変えていたため。dispatcher の呼び出し元 9 か所と予約の producer を照合し、置き換えに頼らない入口が無いことを確認した ([§1.853 の追補](ui-sync-853-plan.md))。
+- 合意 (設計): 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a24111-3047-7510-af83-3243535352c0`) r1 の質問 4 で、レビュー担当の言葉:「提示設計は detached 側の述語／viewport 経路を変更せず実装できます。」「症状パッチではない、という主張に合意します。」r3 (f1962f325) で ACCEPT。
+- 合意 (実装): 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装担当とは別のセッション `01a24169-c6cd-7ab0-96ac-77a7bf8e9998`、対象 `f1962f325..5f8f45ffd`) は ACCEPT。レビュー担当の言葉:「detached 述語・viewport・寿命の変更はなく、症状パッチには当たりません。」設計担当 ClaudeCode も同意する。関連テスト 432 件・本体 lib 全件 23,262 件成功 (52af5ea06)。実機の確認はサブ PC で実施待ち。
+
 ### 2026-12-04: 合成フォルダサムネイルの回転失効を非マウント owner にも適用（§1.873 P2-1）
 
 - `app/cover_rotation.rs` のマウント中の保持素材の照合と、
