@@ -32642,19 +32642,18 @@ impl App {
                 };
             }
         }
-        if auto_fullscreen
-            && classified_kind != Some(OpenPathKind::Directory)
-            && (classified_kind.is_some() || crate::folder_tree::navigation_path_is_file(&path))
-            && crate::folder_tree::is_virtual_folder(&path)
-        {
-            self.pending_auto_fs_open = true;
-        } else if auto_fullscreen
-            && (classified_kind == Some(OpenPathKind::Directory)
-                || (classified_kind.is_none() && crate::folder_tree::navigation_path_is_dir(&path)))
-            && self.settings.auto_fullscreen_image_folders_enabled()
-        {
-            self.pending_auto_fs_open = true;
-        }
+        // This accepted request owns the one-shot passed to the format dispatcher.
+        // Replace an older reservation even for an explicit list open: otherwise ZIP
+        // preflight or PDF enumeration turns that stale reservation into a new page open.
+        self.pending_auto_fs_open = auto_fullscreen
+            && ((classified_kind != Some(OpenPathKind::Directory)
+                && (classified_kind.is_some()
+                    || crate::folder_tree::navigation_path_is_file(&path))
+                && crate::folder_tree::is_virtual_folder(&path))
+                || ((classified_kind == Some(OpenPathKind::Directory)
+                    || (classified_kind.is_none()
+                        && crate::folder_tree::navigation_path_is_dir(&path)))
+                    && self.settings.auto_fullscreen_image_folders_enabled()));
         self.load_folder_with_scan_claimed_at_scan_route(
             path,
             pre_scan,

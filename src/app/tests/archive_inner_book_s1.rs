@@ -502,6 +502,14 @@ fn section1938_rating_zipdir_explicit_list_matches_activation_and_returns_to_rat
             assert!(app.fullscreen_idx.is_none());
             assert!(app.active_detached_session.is_none());
             assert_eq!(app.rating_view_nav_stack, vec![book.clone()]);
+            // Rating parent navigation first leaves the internal ZIP level. Only the
+            // next parent input at the ZIP root consumes the RatingRoot return owner.
+            assert!(app.handle_grid_parent_folder_action().is_none());
+            settle_rating(&mut app, &ctx);
+            assert!(!app.items_are_rating_view);
+            assert!(app.zip_nav.as_ref().unwrap().at_root());
+            assert_eq!(app.rating_view_nav_stack, vec![book.clone()]);
+            assert_eq!(app.selected, Some(child(&app, "A/")));
             assert!(app.handle_grid_parent_folder_action().is_none());
             settle_rating(&mut app, &ctx);
             assert!(app.items_are_rating_view);

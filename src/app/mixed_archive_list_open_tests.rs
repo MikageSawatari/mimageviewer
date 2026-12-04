@@ -64,6 +64,12 @@ fn section1938_multiwindow_zip_list_adopts_navigation_for_mixed_dirs_and_wrapper
             let notices = app.feedback_toasts_for_test.len();
             app.pending_auto_fs_open = true;
             open_selected_list(&mut app, &ctx, ring);
+            app.settle_open_path_classification_for_test();
+            assert!(matches!(
+                app.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(request))
+                    if matches!(&request.intent, PhysicalHistoryIntent::Navigation { auto_fullscreen: false, .. })
+            ));
             settle(&mut app, &ctx);
             assert_eq!(app.current_folder.as_ref(), Some(&book));
             assert_no_detached(&app);
@@ -181,6 +187,8 @@ fn section1938_multiwindow_pdf_list_then_nonfirst_page_keeps_main_list() {
     app.pending_auto_fs_open = true;
     open_selected_list(&mut app, &ctx, false);
     app.settle_open_path_classification_for_test();
+    assert!(!app.pending_auto_fs_open);
+    assert!(app.fs_nav_after_pdf_enumerate.is_none());
     complete_pdf(&mut app, &pdf);
     settle(&mut app, &ctx);
     app.finish_page_identity_preparation_for_test();
@@ -244,6 +252,42 @@ fn section1938_multiwindow_pdf_list_then_nonfirst_page_keeps_main_list() {
         ),
         before
     );
+}
+
+#[test]
+fn section1938_full_feature_list_replaces_old_zip_pdf_one_shot() {
+    for pdf in [false, true] {
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        let book = library(
+            &mut app,
+            &ctx,
+            if pdf { "pages.pdf" } else { "mixed.zip" },
+            if pdf {
+                b"%PDF-1.4\nsynthetic enumeration fixture".to_vec()
+            } else {
+                zip_bytes(&[
+                    ("cover.png", png()),
+                    ("A/001.png", png()),
+                    ("B/001.png", png()),
+                ])
+            },
+        );
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.pending_auto_fs_open = true;
+        open_selected_list(&mut app, &ctx, false);
+        app.settle_open_path_classification_for_test();
+        if pdf {
+            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            complete_pdf(&mut app, &book);
+        }
+        settle(&mut app, &ctx);
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        assert_eq!(app.items.len(), 3);
+        assert!(app.fs_nav_after_pdf_enumerate.is_none());
+        assert_no_detached(&app);
+    }
 }
 
 #[test]

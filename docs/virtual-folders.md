@@ -963,6 +963,10 @@ ZipDir にも「一覧を開く」だけを出す。「ページを開く」は�
 キー、右クリック、リング、マウスジェスチャ、パッドの共通 `open_grid_container_with_mode` 入口で
 理由をトースト表示し、RAR 変換開始や閲覧履歴更新を含む副作用を起こさない。無効化の理由は
 `GridContainerOpenMode` ごとの共通関数で返し、ショートカット一覧もその判定を使う。
+`auto_fullscreen` を受け取る既存の main dispatcher は、要求の受理後に
+`pending_auto_fs_open` を今回の引数から必ず置き換える。`false` の一覧指定へ前の `true` を残すと、
+ZIP では physical preflight の意図へ、PDF では列挙後の deferred open へ古い予約が移るためである。
+一覧指定から設定の実効値を再参照してページ表示へ昇格させない。
 
 - フル機能ウィンドウのグリッド open (`ui_main` ダブルクリック / `handle_keyboard` Enter) は
   `pending_auto_fs_open` を立てる。Folder は `load_folder_with_scan` が共通のscan分類述語で
