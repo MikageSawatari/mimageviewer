@@ -2278,6 +2278,17 @@ ProductDiagnostics は依存ライブラリ向けのままで filter を変更�
 `ref_board::logging_tests::production_board_diagnostics_use_product_logger_instead_of_log_macros` はソースを読み、テスト専用ファイル・cfg(test) の項目を除いてマクロの再導入を検査する。
 既存の log:: 出力を直接検査する ref_board テストは見つかっていない。追加テストは未実行で、実装担当の cargo 実行は fmt のみ。
 
+**設計担当の記録 (2026-12-04): 修正 3 の独立レビューと検証**
+
+独立レビュー (Codex xhigh): 1 回目 (2858ee8fb) ACCEPT WITH CHANGES (P2 3 件: OS の有効化が置き直しを通らない、前面でない窓の SetCapture の制限、複数ボタンで離す操作が漏れる)
+→ 306fc15e8・423efc1db (WM_WINDOWPOSCHANGED への集約、押している間だけの WH_MOUSE_LL、統括の条件の外す経路 1〜4)。
+2 回目 ACCEPT WITH CHANGES (P2: 左右入れ替えの設定、P2: 押す操作が配送される前の順序) → 6b82e977c (SM_SWAPBUTTON の変換)。配送前の順序は統括の判断で上の既知の制限とした。
+3 回目 ACCEPT WITH CHANGES (P2: ref_board の `log::` マクロが製品のロガーで捨てられていた、以前からの問題。P3 2 件: 同期処理の表の漏れ、制限の記述) → 6e153cb81。
+4 回目は P1・P2 なし、P3 1 件 (貼り付け中のキーの繰り返しが毎回ログに出る) → 7e7fb861d でログを外した。
+ビルドで `dangerous_implicit_autorefs` が 1 件出たので、設計担当が明示の参照に直した (7e7fb861d)。
+関連テスト (`ref_board::`・`ui_dialogs::ref_board::tests::`・`context_menu::`・`clipboard`・`keymap::`・`tray::`・`feedback::` の filter、計 908 件) は 7e7fb861d で全件成功。build-dev 済み。
+実機確認はサブ PC の fusen975-p5 (7e7fb861d) で行う。実際の hook・他プロセスへの入力の配送・重なり順は実機で未確認。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |
