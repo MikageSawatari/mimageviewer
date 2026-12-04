@@ -32,7 +32,7 @@ PDF ページ** (= `fullscreen_idx` と `displayed_spread_partner(fullscreen_idx
   `current_permitted_paged_composition` の権限投影後の組を使う。片側 Hidden は単ページ、
   Checking / 全 Hidden は相方なし。提示要求の取得・保持・poll はしない。
 - 毎フレームの fit 要求は最低解像度の需要として扱う。`ensure_pdf_display_resolution` は
-  同じ source の生きた pending PDF 再レンダが fit 以上なら発行しない (左右とも)。共有入口の
+  同じ source の生きた Critical pending PDF 再レンダが fit 以上なら発行しない (左右とも)。共有入口の
   合流・置換規則は変えず、明示的な縮小ズームは大きな pending を置き換えられる。
 - 新しい状態・要求表・世代は足さない。要求の合流・取り消し・失敗記録・完了の採用・GPU アップロード
   (`fs_upload_backlog` の 1 フレーム 1 枚) は、すべて既存の `request_pdf_rerender_at_target` と
@@ -59,7 +59,7 @@ PDF ページ** (= `fullscreen_idx` と `displayed_spread_partner(fullscreen_idx
 | 経路 | 今回の扱い |
 | --- | --- |
 | 作る側: `maybe_rerender_pdf` の全呼び出し元 (ホイール、キー、ピンチ終了、ゲームパッド、ナビゲーター、ドラッグ拡大の終了、平面ビューの出入り、リセット、Depth 解除後の再開、単ページ描画の `note_legacy`) | 全部が同じ関数を通るので、関数の中で一度だけ広げる。呼び出し元ごとに足さない |
-| 作る側: `ensure_pdf_display_resolution` (current / partner、毎フレーム) | 同じ source・取消前・target ≥ fit の pending、または同じ idx の backlog があれば共通 helper で発行を保留。backlog は先に採用／棄却し、次フレームに採用済み raster の不足を再判定 |
+| 作る側: `ensure_pdf_display_resolution` (current / partner、毎フレーム) | 同じ source・取消前・Critical・target ≥ fit の pending、または同じ idx の backlog があれば共通 helper で発行を保留。Normal pending は共有入口で一度 Critical へ置換。backlog は先に採用／棄却し、次フレームに採用済み raster の不足を再判定 |
 | 表示中判定: `displayed_spread_partner` / `page_is_displayed_now` | 記録済み見開き優先、fallback は権限投影後の組。`resolve_visible_spread_pair` とその出力等の消費側は変更しない |
 | 使う側: `fs_pending[idx]` の合流 (同じ source・同じ長辺は取り消さない) | 変更しない。左右は別 idx なので互いに取り消さない |
 | 完了・失敗: `poll` → `fs_upload_backlog` → `fs_cache`、失敗は `pdf_rerender_failures` | 変更しない。相方も同じ入口で採用・失敗記録される |

@@ -86505,8 +86505,8 @@ impl App {
     }
 
     fn pdf_fit_refinement_should_defer(&self, idx: usize, target_px: u32) -> bool {
-        // Fit is a per-frame minimum refinement. A live same-source rerender
-        // at least this large covers it; a smaller pending keeps normal replacement.
+        // Fit is a per-frame minimum refinement. A live same-source Critical
+        // rerender at least this large covers it; Normal still needs promotion.
         // Backlog entries have no source identity: let any queued result for this
         // idx be adopted/rejected first, then recheck the adopted raster next frame.
         if self.fs_upload_backlog_contains(idx) {
@@ -86518,7 +86518,9 @@ impl App {
         self.fs_pending.get(&idx).is_some_and(|pending| {
             !pending.ticket.cancel_token().load(Ordering::Relaxed)
                 && pending.pdf_rerender.as_ref().is_some_and(|identity| {
-                    identity.source == source && identity.target_px >= target_px
+                    identity.source == source
+                        && identity.priority
+                        && identity.target_px >= target_px
                 })
         })
     }

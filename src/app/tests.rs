@@ -62411,6 +62411,47 @@ mod pipeline_cache_refactor_tests {
         }
     }
 
+    #[test]
+    fn pdf_spread_partner_rerender_fit_promotes_larger_normal_pending_once() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let [_, partner] = seed_pdf_rerender_spread(&mut app, &ctx);
+        let fit = app
+            .pdf_display_render_long_edge_for_idx(
+                partner,
+                Some(crate::pdf_loader::PdfPageContentType::Vector),
+                None,
+            )
+            .unwrap();
+        let probe = PdfRerenderRequestProbe::start();
+        app.request_pdf_rerender(partner, 2.0, false);
+        assert_eq!(probe.take_requests(), vec![(partner, fit * 2)]);
+        let pending = app.fs_pending.get(&partner).unwrap();
+        assert!(!pending.pdf_rerender.as_ref().unwrap().priority);
+        let normal = Arc::clone(&pending.cancel);
+        assert!(!normal.load(Ordering::Relaxed));
+
+        app.ensure_pdf_display_resolution(partner, None);
+
+        assert!(normal.load(Ordering::Relaxed));
+        assert_eq!(probe.take_requests(), vec![(partner, fit)]);
+        let pending = app.fs_pending.get(&partner).unwrap();
+        let identity = pending.pdf_rerender.as_ref().unwrap();
+        assert!(identity.priority);
+        assert_eq!(identity.source, app.metadata_cache_key(partner).unwrap());
+        let critical = Arc::clone(&pending.cancel);
+        assert!(!Arc::ptr_eq(&normal, &critical));
+        app.ensure_pdf_display_resolution(partner, None);
+        assert!(probe.take_requests().is_empty());
+        assert!(!critical.load(Ordering::Relaxed));
+        assert!(Arc::ptr_eq(
+            &critical,
+            &app.fs_pending.get(&partner).unwrap().cancel
+        ));
+    }
+
     fn pdf_rerender_test_result(size: [usize; 2]) -> FsLoadResult {
         FsLoadResult::StaticPdf {
             ci: egui::ColorImage::filled(size, egui::Color32::WHITE),

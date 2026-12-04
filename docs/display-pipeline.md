@@ -1602,7 +1602,7 @@ source (`metadata_cache_key`)・要求長辺・PDF pool の priority lane を所
 一度取り消して置き換え、異なる source/長辺も置き換える。取消済み ticket には合流しない。
 完了・取消・close・世代破棄で pending が消えれば identity も消える。別の要求表は持たない。
 `fs_pdf_rerender_demand` は完了後も zoom/指定倍率の需要を記憶するため維持する。
-等倍不足を補う `ensure_pdf_display_resolution` は、同じ source の取消前の pending が fit 以上なら
+等倍不足を補う `ensure_pdf_display_resolution` は、同じ source の取消前の Critical pending が fit 以上なら
 発行せず、進行中の拡大を等倍要求で取り消さない。同じ idx の upload backlog がある場合も、
 source の一致は仮定せず採用／棄却まで保留し、次フレームに採用済み raster で再判定する。
 明示的な縮小ズームの置換規則は変えない (§1.991)。
