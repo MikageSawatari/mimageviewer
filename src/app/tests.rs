@@ -62288,6 +62288,205 @@ mod pipeline_cache_refactor_tests {
         idx
     }
 
+    fn seed_pdf_rerender_spread(app: &mut App, ctx: &egui::Context) -> [usize; 2] {
+        let left = seed_pdf_resolution_static(
+            app,
+            ctx,
+            [80, 120],
+            crate::pdf_loader::PdfPageContentType::Vector,
+        );
+        let right = seed_pdf_resolution_static(
+            app,
+            ctx,
+            [110, 120],
+            crate::pdf_loader::PdfPageContentType::Vector,
+        );
+        if let GridItem::PdfPage { page_num, .. } = &mut app.items[right] {
+            *page_num = 1;
+        }
+        app.visible_indices = vec![left, right];
+        app.details_order = vec![left, right];
+        app.fullscreen_idx = Some(left);
+        app.spread_mode = crate::settings::SpreadMode::Ltr;
+        app.settings.fullscreen_fit_mode = crate::settings::FullscreenFitMode::Page;
+        app.fs_pdf_display_target.as_mut().unwrap().width_px = 700;
+        assert_eq!(app.displayed_spread_partner(left), Some(right));
+        [left, right]
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_targets_for_legacy_fit_modes() {
+        use crate::pdf_loader::{PdfDisplayFitMode, PdfPageContentType};
+        use crate::settings::FullscreenFitMode;
+
+        for (fit, display_fit) in [
+            (FullscreenFitMode::Page, PdfDisplayFitMode::Page),
+            (FullscreenFitMode::Width, PdfDisplayFitMode::Width),
+            (FullscreenFitMode::Height, PdfDisplayFitMode::Height),
+            (FullscreenFitMode::Original, PdfDisplayFitMode::Original),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = setup_app();
+            let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+            app.settings.fullscreen_fit_mode = fit;
+            app.fs_pdf_display_target.as_mut().unwrap().fit_mode = display_fit;
+            let bases = pages.map(|idx| {
+                app.pdf_display_render_long_edge_for_idx(
+                    idx,
+                    Some(PdfPageContentType::Vector),
+                    None,
+                )
+                .unwrap()
+            });
+            if fit == FullscreenFitMode::Page {
+                assert_ne!(bases[0], bases[1], "exercise each page's own fit basis");
+            }
+            let probe = PdfRerenderRequestProbe::start();
+            app.maybe_rerender_pdf(2.0);
+            assert_eq!(
+                probe.take_requests(),
+                vec![(pages[0], bases[0] * 2), (pages[1], bases[1] * 2)],
+                "fit={fit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_identical_demand_keeps_both_pending() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+        let probe = PdfRerenderRequestProbe::start();
+        app.maybe_rerender_pdf(2.0);
+        assert_eq!(probe.take_requests().len(), 2);
+        let cancels = pages.map(|idx| Arc::clone(&app.fs_pending.get(&idx).unwrap().cancel));
+        app.maybe_rerender_pdf(2.0);
+        assert!(probe.take_requests().is_empty());
+        assert_eq!(app.fs_pending.len(), 2);
+        for (idx, cancel) in pages.into_iter().zip(cancels) {
+            assert!(!cancel.load(Ordering::Relaxed));
+            assert!(Arc::ptr_eq(
+                &cancel,
+                &app.fs_pending.get(&idx).unwrap().cancel
+            ));
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_single_display_requests_current_only() {
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let [current, partner] = seed_pdf_rerender_spread(&mut app, &ctx);
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        assert_eq!(app.displayed_spread_partner(current), None);
+        let probe = PdfRerenderRequestProbe::start();
+        app.maybe_rerender_pdf(2.0);
+        let requests = probe.take_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, current);
+        assert!(!app.fs_pending.contains_key(&partner));
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_analysis_and_specified_scale_request_current_only() {
+        for analysis in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = setup_app();
+            let [current, partner] = seed_pdf_rerender_spread(&mut app, &ctx);
+            if analysis {
+                app.analysis_mode = true;
+            } else {
+                app.settings.fullscreen_fit_mode =
+                    crate::settings::FullscreenFitMode::SpecifiedScale;
+            }
+            // The pairing helper can still return a spread in analysis mode.
+            assert_eq!(app.displayed_spread_partner(current), Some(partner));
+            let probe = PdfRerenderRequestProbe::start();
+            app.maybe_rerender_pdf(2.0);
+            let requests = probe.take_requests();
+            assert_eq!(requests.len(), 1, "analysis={analysis}");
+            assert_eq!(requests[0].0, current);
+            assert!(!app.fs_pending.contains_key(&partner));
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_mixed_spread_requests_only_pdf() {
+        for image_first in [true, false] {
+            for current_is_image in [true, false] {
+                let ctx = egui::Context::default();
+                let mut app = setup_app();
+                let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+                let image = pages[usize::from(!image_first)];
+                let pdf = pages[usize::from(image_first)];
+                app.items[image] = GridItem::Image(PathBuf::from(r"C:\books\mixed.png"));
+                let current = if current_is_image { image } else { pdf };
+                app.fullscreen_idx = Some(current);
+                assert_eq!(
+                    app.displayed_spread_partner(current),
+                    Some(if current_is_image { pdf } else { image })
+                );
+                let probe = PdfRerenderRequestProbe::start();
+                app.maybe_rerender_pdf(2.0);
+                let requests = probe.take_requests();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].0, pdf);
+                assert!(!app.fs_pending.contains_key(&image));
+            }
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_scheduler_priority_is_high() {
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+        // This existing dispatch probe also records scheduler priority.
+        let probe = fs_load_test_probe::Probe::start();
+        app.maybe_rerender_pdf(2.0);
+        let requests = probe.take_requests();
+        assert_eq!(requests.len(), 2);
+        for (request, idx) in requests.iter().zip(pages) {
+            assert_eq!(request.idx, idx);
+            assert!(request.target_px.is_some());
+            assert_eq!(request.priority, FsPageLoadPriority::High);
+        }
+    }
+
+    #[test]
+    fn pdf_spread_partner_rerender_plane_view_requests_both_pages() {
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let pages = seed_pdf_rerender_spread(&mut app, &ctx);
+        let pose = crate::plane_view::PlaneViewPose {
+            anchor: app.plane_view_anchor(pages[0]),
+            strength: 0.5,
+            lens_center: egui::Vec2::ZERO,
+        };
+        let probe = PdfRerenderRequestProbe::start();
+        app.apply_plane_view_outcome(
+            &ctx,
+            crate::plane_view::PlaneViewWheelOutcome {
+                pose: Some(pose),
+                zoom: 2.0,
+                pan: egui::Vec2::ZERO,
+                blocked: None,
+            },
+        );
+        assert!(app.fs_exclusive_view.is_plane_view());
+        assert_eq!(app.fs_zoom, 2.0);
+        assert_eq!(
+            probe
+                .take_requests()
+                .into_iter()
+                .map(|(idx, _)| idx)
+                .collect::<Vec<_>>(),
+            pages
+        );
+    }
+
     #[test]
     fn pdf_rerender_failure_keeps_static_and_retires_identical_demand() {
         let ctx = egui::Context::default();

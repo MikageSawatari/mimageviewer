@@ -16731,7 +16731,7 @@ impl App {
         *zoom != old_zoom
     }
 
-    /// 現在のフルスクリーン画像が PDF ページなら、指定ズームで再レンダリングを要求する。
+    /// 表示中の PDF ページに、指定ズームで再レンダリングを要求する。
     pub(crate) fn maybe_rerender_pdf(&mut self, zoom: f32) {
         if self.fs_exclusive_view.is_depth() {
             self.fs_pdf_rerender_demand.suppress_for_depth();
@@ -16746,6 +16746,18 @@ impl App {
             if matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
                 // 表示中ページのズーム由来再レンダなので priority レーン (即応)。
                 self.request_pdf_rerender(idx, zoom, true);
+            }
+            // Legacy 2D / PlaneView zoom scales the whole displayed spread uniformly.
+            // Analysis owns a separate single-page zoom; SpecifiedScale owns absolute
+            // per-page demand. Z and panorama keep their existing request paths.
+            if !self.analysis_mode
+                && self.effective_fullscreen_fit_mode() != FullscreenFitMode::SpecifiedScale
+                && !self.fs_zoom_mode_effective()
+                && !self.is_panorama_mode_active(idx)
+                && let Some(partner) = self.displayed_spread_partner(idx)
+                && matches!(self.items.get(partner), Some(GridItem::PdfPage { .. }))
+            {
+                self.request_pdf_rerender(partner, zoom, true);
             }
         }
     }

@@ -86692,7 +86692,7 @@ impl App {
             idx,
             scheduler_priority,
             FsPageLoadContract::Sequential,
-            perf_key,
+            perf_key.clone(),
             perf_seq,
         );
         let cancel = ticket.cancel_token();
@@ -86746,6 +86746,21 @@ impl App {
             } else {
                 crate::pdf_loader::JobPriority::Normal
             };
+            if crate::perf::is_enabled() {
+                crate::perf::event(
+                    "pdf",
+                    "rerender_request",
+                    perf_key.as_deref(),
+                    perf_seq,
+                    &[
+                        ("target_px", serde_json::Value::from(target_px)),
+                        (
+                            "priority",
+                            serde_json::Value::from(format!("{job_priority:?}")),
+                        ),
+                    ],
+                );
+            }
             match crate::pdf_loader::render_page(
                 &pdf_path,
                 page_num,
@@ -86766,6 +86781,19 @@ impl App {
                 }) => {
                     if cancel.load(Ordering::Relaxed) {
                         return;
+                    }
+                    if crate::perf::is_enabled() {
+                        crate::perf::event(
+                            "pdf",
+                            "rerender_done",
+                            perf_key.as_deref(),
+                            perf_seq,
+                            &[
+                                ("target_px", serde_json::Value::from(target_px)),
+                                ("w", serde_json::Value::from(img.width())),
+                                ("h", serde_json::Value::from(img.height())),
+                            ],
+                        );
                     }
                     crate::logger::log(format!(
                         "  pdf rerender done: page={} target_px={target_px} {}x{}",
