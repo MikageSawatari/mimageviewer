@@ -1458,7 +1458,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
-### 2026-12-04: ★固定のフォルダ読み込み結果を同期 open の前に扱う (§1.996 段1、未検証)
+### 2026-12-04: ★固定のフォルダ読み込み結果を同期 open の前に扱う (§1.996 段1)
 
 - `snapshot_ops.rs` の `snapshot_load_grid_with_scan` が `FolderOpenOutcome` を返し、
   読書側は `Loaded` の場合だけ既存の同期 open／ZIP・PDF の deferred reopen へ進む。
@@ -1483,6 +1483,37 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   スライドショー再開は引き継がない。専用 continuation の拡張は段1の対象外とした既知の制限。
 - 実際の別 context で拒否と分類を確認する headless 回帰を `worker_913` に追加。
   cargo は利用者指示により fmt だけとし、コンパイル・テスト・実機確認・独立レビューは未実施。
+- 2026-12-05 追記: 設計担当がコンパイルと関連テスト (844 件成功) を流し、独立レビュー
+  (GPT-6.1 Sol / xhigh、実装者と別) は P1〜P3 なしで ACCEPT。レビュー担当も「読み込み結果を型で
+  伝播し、未受理の一覧から旧 item を開く原因を除く構造的修正で、症状パッチではない」に同意した
+  (設計担当 ClaudeCode と合わせて双方の合意)。段 2 込みの本体 lib 全件は `warnings-996` の
+  e32eb78a2 で 23,248 件中 23,246 件成功、残る 2 件は段 2 の取り込み名変更による nextest の
+  gpu グループ外れで 44a7347bc で解消 (コードの失敗ではない)。実機確認は未実施。
+- 同じブランチの段 2 (通常のビルドの警告の整理) は、detached 由来の警告 54 件 (`detached_*.rs`・
+  `viewer_context_registry.rs`・`app.rs` の detached 項目・`multiwindow_scenario_tests.rs` など) を
+  凍結に従い変更せず残した。リワーク側で未使用の項目を整理するときの一覧 (e32eb78a2 時点の行):
+  - `app.rs`: `DetachedActivationTargetState` の import、`DeferredDetachedImageWindowEvent::Frame.pixels_per_point`、
+    `DetachedRightDragCancelReason::PrimaryButtonPressed`、`queue_deferred_detached_window_activation`、
+    `DetachedBookContextStart::ScannedFolder`、`DetachedPlacementObservationAuthority` と `from_host_visibility`・`label`、
+    `BookmarkViewState::origin_grid_mut`、`adopt_collection_surface_for_physical_load`、
+    `teardown_paused_media_bundles_for_window_ids`、`execute_detached_grid_item_open_plan`、
+    `native_video_placement_to_viewer_presentation`、`active_detached_placement_observation_authority`、`close_fullscreen_now`
+  - `app/depth_view.rs`: `commit_viewer_presentation_deferred_feedback`
+  - `app/detached_activation.rs`・`app/detached_activation_gesture.rs`・`app/multiwindow_scenario_tests.rs`: egui の
+    非推奨 `Id::new` (7 か所)、`ControlBoundary::Native`・`CancelAfterPressed`、テストの pointer 入力の `EventResponse`
+  - `app/detached_placement.rs`: `observe_detached_window_host_placement`
+  - `app/detached_window_manager.rs`: `DetachedActivationIntent::ActivateOnly`、`set_host_awaiting_unzoom`、
+    `registered_hwnds`、`queue_deferred_activation`、`has_activation_intent`、`claimed_hwnds`
+  - `app/gamepad_input.rs`: `apply_ring_picker_state`。`app/native_video.rs`: `apply_video_presentation_switched`。
+    `app/startup_ops.rs`: `open_bookmark_book_in_detached_context`
+  - `app/viewer_context_registry.rs`: `panorama_state`、`raw_pages`、`epub_convert`、`pending_context_async_owners`、
+    `fs_lanczos_cache`、`selected`、`send_thumbnail_for_test`、`split_current_context_preserving_main_grid`、
+    `split_materialized_physical_context_for_detached_scope`、`close_and_retire_context`
+  - `app/tests.rs`: `detached_backend_hwnd_adoption_requires_current_logical_lifetime` の `retire_viewport` の戻り値
+  - `displayed_image_transform.rs`: `VisibleRegionRequest::full` (detached の backstop)
+  - `key_input.rs`: `NativeDetachedInputSource::hwnd`、`NativeDetachedInputEvent::sequence`
+  - `ui_dialogs/collections.rs`: `CollectionAddOrigin::Manager`、`ClassificationTarget::Relink`、
+    `CollectionDialogOperation::Name`・`ExportSnapshot` (変えると凍結中の detached の分岐に及ぶため)
 
 ### 2026-12-04: 合成フォルダサムネイルの回転失効を非マウント owner にも適用（§1.873 P2-1）
 

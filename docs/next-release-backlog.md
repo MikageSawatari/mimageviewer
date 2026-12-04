@@ -42,7 +42,8 @@
 
 ### 1.996 Rust の warning を整理する (must_use の無視・未使用コード・clippy の書き方の指摘) — v5.13.0 の push の出力から、利用者判断 (2026-12-04)
 
-- 状態: **段1の修正・回帰テストを追加。コンパイル・テスト・独立レビュー・検収は未実施。段2・段3は未着手。v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
+- 状態: **段1・段2 はブランチ `warnings-996` で完了 (ac17e5d08・e32eb78a2・44a7347bc、独立レビューはどちらも ACCEPT、本体 lib 全件は e32eb78a2 で 23,246 件成功、残る 2 件は nextest の gpu グループの追従漏れで 44a7347bc で解消)。master への取り込みは統括。段3と再発防止の検査は未着手。v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
+- 段 2 の結果 (2026-12-05): `-p mimageviewer` の `--lib --bins`・`--all-targets`・`--features test-script`・`portable`・`manual-e2e` でエラー 0。残る警告は detached 凍結の 54 件 (一覧は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録) の §1.996 段1 の記録) と vendor (tantivy・egui-winit) だけ。`--features dev-tools` の bin 4 本 (gpu_lanczos_spike・normalize_scan_test・normalize_scan_bench・gen_bucket_figures) は master の時点でコンパイルできない (段 2 とは無関係、未対応)。別に調べる疑い: `CacheMaintPending.cancel` を立てる側が無い、旧 AudioTap の lifecycle が片側だけ使われている (どちらも `expect` の reason に記録)。
 - 経緯: v5.13.0 の `git push` (pre-push の clippy と build、`dda5b660b`) の出力に warning が大量に出ていると利用者が気づいた。件数は統括がその出力を集計したもの。
   - clippy: 本体 lib 2,520 件、lib のテスト 3,804 件 (うち 2,191 件は重複)、`local-adjust-core` 177 件、`comic-core` と `musicvideo-core` が 19 件ずつ、ほかの crate は数件ずつ。
   - 通常のビルドの警告: 本体 lib 426 件。
