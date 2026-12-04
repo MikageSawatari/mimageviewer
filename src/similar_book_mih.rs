@@ -13,12 +13,91 @@ use std::sync::{
 
 use crate::similar_search_array::{BaseArray, SearchSnapshot};
 
-const BLOCK_COUNT: usize = 16;
-const BUCKET_COUNT: usize = 1 << 16;
-const SLOT_COUNT: usize = BLOCK_COUNT * BUCKET_COUNT;
+const LARGE_BASE_MIN_ROWS: usize = 1 << 21;
 const CANCEL_INTERVAL: usize = 1 << 10;
 // Tune in one place when comparing the book-query benchmark on the target CPU.
 const PREFETCH_DISTANCE: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MihBlock {
+    bit_start: usize,
+    width: u32,
+    radius: u32,
+    slot_start: usize,
+}
+
+const fn describe_blocks<const N: usize>(widths: [u32; N], radii: [u32; N]) -> [MihBlock; N] {
+    let mut blocks = [MihBlock {
+        bit_start: 0,
+        width: 0,
+        radius: 0,
+        slot_start: 0,
+    }; N];
+    let mut bit_start = 0;
+    let mut slot_start = 0;
+    let mut index = 0;
+    while index < N {
+        blocks[index] = MihBlock {
+            bit_start,
+            width: widths[index],
+            radius: radii[index],
+            slot_start,
+        };
+        bit_start += widths[index] as usize;
+        slot_start += 1usize << widths[index];
+        index += 1;
+    }
+    blocks
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MihLayout {
+    blocks: &'static [MihBlock],
+}
+
+const SMALL_LAYOUT: MihLayout = MihLayout {
+    blocks: &describe_blocks([16; 16], [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+};
+const LARGE_LAYOUT: MihLayout = MihLayout {
+    blocks: &describe_blocks(
+        [21, 21, 21, 21, 21, 21, 21, 19, 18, 18, 18, 18, 18],
+        [2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1],
+    ),
+};
+
+impl MihLayout {
+    fn slot_count(self) -> usize {
+        let last = self.blocks.last().expect("nonempty MIH descriptor");
+        last.slot_start + (1usize << last.width)
+    }
+
+    fn is_valid(self) -> bool {
+        let mut bits = 0;
+        let mut slots = 0;
+        let mut excluded_distance = 0;
+        for block in self.blocks {
+            if block.bit_start != bits
+                || block.slot_start != slots
+                || !(1..=21).contains(&block.width)
+                || block.radius > 2
+            {
+                return false;
+            }
+            bits += block.width as usize;
+            slots += 1usize << block.width;
+            excluded_distance += block.radius + 1;
+        }
+        bits == 256 && excluded_distance >= 33
+    }
+}
+
+fn base_layout(row_count: usize) -> MihLayout {
+    if row_count < LARGE_BASE_MIN_ROWS {
+        SMALL_LAYOUT
+    } else {
+        LARGE_LAYOUT
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MihHit {
@@ -73,12 +152,14 @@ pub(crate) enum MihQueryError<E> {
 
 #[derive(Debug)]
 struct MihPostings {
+    layout: MihLayout,
     offsets: Box<[u32]>,
     rows: Box<[u32]>,
 }
 
 impl MihPostings {
     fn build(
+        layout: MihLayout,
         row_count: usize,
         mut signature_at: impl FnMut(usize) -> Option<[u8; 32]>,
         cancelled: &mut impl FnMut() -> bool,
@@ -87,7 +168,11 @@ impl MihPostings {
             return Err(MihBuildError::TooManyRows);
         }
 
-        let mut counts = vec![0u32; SLOT_COUNT];
+        debug_assert!(layout.is_valid());
+        let slot_count = layout.slot_count();
+        // This single table holds counts, then starts, then filling cursors.
+        // Shifting the final cursors right restores starts without a second table.
+        let mut offsets = vec![0u32; slot_count + 1];
         let mut eligible = 0u32;
         for row in 0..row_count {
             check_cancelled_at(row, cancelled)?;
@@ -95,9 +180,9 @@ impl MihPostings {
                 continue;
             };
             eligible = eligible.checked_add(1).ok_or(MihBuildError::TooManyRows)?;
-            for block in 0..BLOCK_COUNT {
+            for &block in layout.blocks {
                 let slot = posting_slot(&signature, block);
-                counts[slot] = counts[slot]
+                offsets[slot] = offsets[slot]
                     .checked_add(1)
                     .ok_or(MihBuildError::BucketOverflow)?;
             }
@@ -106,45 +191,38 @@ impl MihPostings {
             return Err(MihBuildError::Cancelled);
         }
         eligible
-            .checked_mul(BLOCK_COUNT as u32)
+            .checked_mul(layout.blocks.len() as u32)
             .ok_or(MihBuildError::TooManyPostings)?;
 
-        let mut offsets = Vec::with_capacity(SLOT_COUNT + 1);
-        offsets.push(0u32);
-        for (slot, &count) in counts.iter().enumerate() {
+        let mut total = 0u32;
+        for (slot, count) in offsets[..slot_count].iter_mut().enumerate() {
             check_cancelled_at(slot, cancelled)?;
-            offsets.push(
-                offsets[slot]
-                    .checked_add(count)
-                    .ok_or(MihBuildError::TooManyPostings)?,
-            );
+            let next = total
+                .checked_add(*count)
+                .ok_or(MihBuildError::TooManyPostings)?;
+            *count = total;
+            total = next;
         }
+        offsets[slot_count] = total;
         if cancelled() {
             return Err(MihBuildError::Cancelled);
         }
 
-        for (slot, cursor) in counts.iter_mut().enumerate() {
-            check_cancelled_at(slot, cancelled)?;
-            *cursor = offsets[slot];
-        }
-        if cancelled() {
-            return Err(MihBuildError::Cancelled);
-        }
-        let posting_count = offsets.last().copied().unwrap_or(0) as usize;
+        let posting_count = total as usize;
         let mut rows = vec![0u32; posting_count];
         for row in 0..row_count {
             check_cancelled_at(row, cancelled)?;
             let Some(signature) = signature_at(row) else {
                 continue;
             };
-            for block in 0..BLOCK_COUNT {
+            for &block in layout.blocks {
                 let slot = posting_slot(&signature, block);
-                let position = counts[slot] as usize;
+                let position = offsets[slot] as usize;
                 let target = rows
                     .get_mut(position)
                     .ok_or(MihBuildError::TooManyPostings)?;
                 *target = row as u32;
-                counts[slot] = counts[slot]
+                offsets[slot] = offsets[slot]
                     .checked_add(1)
                     .ok_or(MihBuildError::TooManyPostings)?;
             }
@@ -153,16 +231,29 @@ impl MihPostings {
             return Err(MihBuildError::Cancelled);
         }
 
+        for position in 0..slot_count {
+            check_cancelled_at(position, cancelled)?;
+            let slot = slot_count - position;
+            offsets[slot] = offsets[slot - 1];
+        }
+        offsets[0] = 0;
+        if cancelled() {
+            return Err(MihBuildError::Cancelled);
+        }
+
         Ok(Self {
+            layout,
             offsets: offsets.into_boxed_slice(),
             rows: rows.into_boxed_slice(),
         })
     }
 
-    fn range(&self, block: usize, value: u16) -> Option<&[u32]> {
-        let slot = block
-            .checked_mul(BUCKET_COUNT)?
-            .checked_add(value as usize)?;
+    fn range(&self, block: usize, value: u32) -> Option<&[u32]> {
+        let block = self.layout.blocks.get(block)?;
+        if value >= 1 << block.width {
+            return None;
+        }
+        let slot = block.slot_start.checked_add(value as usize)?;
         let start = *self.offsets.get(slot)? as usize;
         let end = *self.offsets.get(slot + 1)? as usize;
         self.rows.get(start..end)
@@ -178,7 +269,7 @@ struct BaseMih {
 #[derive(Debug)]
 struct DerivedSnapshotMih {
     snapshot: Arc<SearchSnapshot>,
-    delta_postings: MihPostings,
+    delta_postings: Option<MihPostings>,
 }
 
 #[derive(Debug, Default)]
@@ -275,18 +366,35 @@ impl BookMihRuntime {
         snapshot: Arc<SearchSnapshot>,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), MihBuildError> {
+        let layout = base_layout(snapshot.base.len());
+        self.prepare_checked_with_layout(snapshot, cancelled, layout)
+    }
+
+    // Tests can force either constant descriptor without allocating millions of rows.
+    fn prepare_checked_with_layout(
+        &mut self,
+        snapshot: Arc<SearchSnapshot>,
+        cancelled: &mut impl FnMut() -> bool,
+        layout: MihLayout,
+    ) -> Result<(), MihBuildError> {
         if matches!(
             &self.cache,
-            MihCacheState::Ready { derived, .. }
-                if Arc::ptr_eq(&derived.snapshot, &snapshot)
+            MihCacheState::Ready { base, derived }
+                if Arc::ptr_eq(&derived.snapshot, &snapshot) && base.postings.layout == layout
         ) {
             return Ok(());
         }
 
         let previous = std::mem::take(&mut self.cache);
         let base = match previous {
-            MihCacheState::BaseOnly(base) if Arc::ptr_eq(&base.array, &snapshot.base) => base,
-            MihCacheState::Ready { base, derived } if Arc::ptr_eq(&base.array, &snapshot.base) => {
+            MihCacheState::BaseOnly(base)
+                if Arc::ptr_eq(&base.array, &snapshot.base) && base.postings.layout == layout =>
+            {
+                base
+            }
+            MihCacheState::Ready { base, derived }
+                if Arc::ptr_eq(&base.array, &snapshot.base) && base.postings.layout == layout =>
+            {
                 // Release snapshot-specific memory before allocating the replacement.
                 drop(derived);
                 base
@@ -296,6 +404,7 @@ impl BookMihRuntime {
                 // Drop the old cache before evaluating the new build's allocations.
                 drop(previous);
                 let postings = MihPostings::build(
+                    layout,
                     snapshot.base.len(),
                     |row| {
                         snapshot
@@ -314,18 +423,7 @@ impl BookMihRuntime {
         };
 
         self.cache = MihCacheState::BaseOnly(base);
-        let delta_postings = match MihPostings::build(
-            snapshot.delta.len(),
-            |row| {
-                snapshot
-                    .delta
-                    .get(row)
-                    .and_then(|entry| entry.record)
-                    .filter(|record| record.quality > 0)
-                    .map(|record| record.signature)
-            },
-            cancelled,
-        ) {
+        let delta_postings = match build_delta_postings(&snapshot, cancelled) {
             Ok(postings) => postings,
             Err(error) => return Err(error),
         };
@@ -339,6 +437,12 @@ impl BookMihRuntime {
         };
         self.cache = MihCacheState::ready(base, derived)?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn prepare_with_layout(&mut self, snapshot: Arc<SearchSnapshot>, layout: MihLayout) {
+        self.prepare_checked_with_layout(snapshot, &mut || false, layout)
+            .unwrap();
     }
 
     pub(crate) fn visit_within<E>(
@@ -426,8 +530,15 @@ impl BookMihRuntime {
             return Ok(base_completion);
         }
 
+        let Some(delta_postings) = &derived.delta_postings else {
+            return if cancelled() {
+                Err(MihQueryError::Cancelled)
+            } else {
+                Ok(MihVisitCompletion::Exhausted)
+            };
+        };
         visit_postings(
-            &derived.delta_postings,
+            delta_postings,
             signature,
             radius,
             cancelled,
@@ -465,6 +576,39 @@ impl BookMihRuntime {
     }
 }
 
+fn build_delta_postings(
+    snapshot: &SearchSnapshot,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Option<MihPostings>, MihBuildError> {
+    // Deleted and quality-zero entries do not justify even an empty slot table.
+    let mut has_live_rows = false;
+    for (row, entry) in snapshot.delta.iter().enumerate() {
+        check_cancelled_at(row, cancelled)?;
+        if entry.record.is_some_and(|record| record.quality > 0) {
+            has_live_rows = true;
+            break;
+        }
+    }
+    if cancelled() {
+        return Err(MihBuildError::Cancelled);
+    }
+    if !has_live_rows {
+        return Ok(None);
+    }
+    MihPostings::build(
+        SMALL_LAYOUT,
+        snapshot.delta.len(),
+        |row| {
+            snapshot.delta[row]
+                .record
+                .filter(|record| record.quality > 0)
+                .map(|record| record.signature)
+        },
+        cancelled,
+    )
+    .map(Some)
+}
+
 #[inline(always)]
 fn visit_postings<'a, E>(
     postings: &MihPostings,
@@ -481,66 +625,80 @@ fn visit_postings<'a, E>(
     visitor: &mut impl FnMut(MihHit) -> Result<MihVisitControl, E>,
 ) -> Result<MihVisitCompletion, MihQueryError<E>> {
     let mut visited_postings = 0usize;
-    for block in 0..BLOCK_COUNT {
-        let value = block_value(query, block);
-        let mut completion = MihVisitCompletion::Exhausted;
-        visit_neighbors(value, block == 0, |neighbor| {
+    for block_distance in 0..=2 {
+        for (block, &descriptor) in postings.layout.blocks.iter().enumerate() {
+            if block_distance > descriptor.radius {
+                continue;
+            }
+            let value = block_value(query, descriptor);
+            let mut completion = MihVisitCompletion::Exhausted;
+            visit_neighbors(value, descriptor.width, block_distance, |neighbor| {
+                if completion == MihVisitCompletion::Stopped {
+                    return Ok(());
+                }
+                if cancelled() {
+                    return Err(MihQueryError::Cancelled);
+                }
+                let rows = postings
+                    .range(block, neighbor)
+                    .ok_or(MihQueryError::CorruptIndex)?;
+                for (position, &row) in rows.iter().enumerate() {
+                    visited_postings += 1;
+                    if visited_postings % CANCEL_INTERVAL == 0 {
+                        #[cfg(test)]
+                        if let Some(probe) = phase_probe {
+                            probe.checkpoint(
+                                crate::similar_book_query_test_probe::BookQueryTestPhase::MihPostingScan,
+                            );
+                        }
+                        if cancelled() {
+                            return Err(MihQueryError::Cancelled);
+                        }
+                    }
+                    if let Some(&future_row) = rows.get(position + PREFETCH_DISTANCE) {
+                        if let Some(signature) = signature_at(future_row as usize) {
+                            prefetch_signature(signature);
+                        }
+                    }
+                    let row = row as usize;
+                    let signature = signature_at(row).ok_or(MihQueryError::CorruptIndex)?;
+                    let distance = distance_of(query, signature);
+                    if distance > radius {
+                        continue;
+                    }
+                    if !row_is_live(row)
+                        || !first_matching_block(
+                            postings.layout,
+                            query,
+                            signature,
+                            block_distance,
+                            block,
+                        )
+                    {
+                        continue;
+                    }
+                    // Metadata is cold until this row will actually reach the visitor.
+                    let (item_id, revision) =
+                        identity_at(row).ok_or(MihQueryError::CorruptIndex)?;
+                    let hit = MihHit {
+                        item_id,
+                        revision,
+                        signature: *signature,
+                        distance,
+                    };
+                    match visitor(hit).map_err(MihQueryError::Visitor)? {
+                        MihVisitControl::Continue => {}
+                        MihVisitControl::Stop => {
+                            completion = MihVisitCompletion::Stopped;
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })?;
             if completion == MihVisitCompletion::Stopped {
-                return Ok(());
+                return Ok(completion);
             }
-            if cancelled() {
-                return Err(MihQueryError::Cancelled);
-            }
-            let rows = postings
-                .range(block, neighbor)
-                .ok_or(MihQueryError::CorruptIndex)?;
-            for (position, &row) in rows.iter().enumerate() {
-                visited_postings += 1;
-                if visited_postings % CANCEL_INTERVAL == 0 {
-                    #[cfg(test)]
-                    if let Some(probe) = phase_probe {
-                        probe.checkpoint(
-                            crate::similar_book_query_test_probe::BookQueryTestPhase::MihPostingScan,
-                        );
-                    }
-                    if cancelled() {
-                        return Err(MihQueryError::Cancelled);
-                    }
-                }
-                if let Some(&future_row) = rows.get(position + PREFETCH_DISTANCE) {
-                    if let Some(signature) = signature_at(future_row as usize) {
-                        prefetch_signature(signature);
-                    }
-                }
-                let row = row as usize;
-                let signature = signature_at(row).ok_or(MihQueryError::CorruptIndex)?;
-                let distance = distance_of(query, signature);
-                if distance > radius {
-                    continue;
-                }
-                if !row_is_live(row) || !first_matching_block(query, signature, block) {
-                    continue;
-                }
-                // Metadata is cold until this row will actually reach the visitor.
-                let (item_id, revision) = identity_at(row).ok_or(MihQueryError::CorruptIndex)?;
-                let hit = MihHit {
-                    item_id,
-                    revision,
-                    signature: *signature,
-                    distance,
-                };
-                match visitor(hit).map_err(MihQueryError::Visitor)? {
-                    MihVisitControl::Continue => {}
-                    MihVisitControl::Stop => {
-                        completion = MihVisitCompletion::Stopped;
-                        break;
-                    }
-                }
-            }
-            Ok(())
-        })?;
-        if completion == MihVisitCompletion::Stopped {
-            return Ok(completion);
         }
     }
     if cancelled() {
@@ -551,17 +709,21 @@ fn visit_postings<'a, E>(
 }
 
 fn visit_neighbors<E>(
-    value: u16,
-    distance_two: bool,
-    mut visit: impl FnMut(u16) -> Result<(), E>,
+    value: u32,
+    width: u32,
+    distance: u32,
+    mut visit: impl FnMut(u32) -> Result<(), E>,
 ) -> Result<(), E> {
-    visit(value)?;
-    for first in 0..16 {
-        visit(value ^ (1 << first))?;
-    }
-    if distance_two {
-        for first in 0..16 {
-            for second in first + 1..16 {
+    debug_assert!(distance <= 2);
+    if distance == 0 {
+        visit(value)?;
+    } else if distance == 1 {
+        for first in 0..width {
+            visit(value ^ (1 << first))?;
+        }
+    } else {
+        for first in 0..width {
+            for second in first + 1..width {
                 visit(value ^ (1 << first) ^ (1 << second))?;
             }
         }
@@ -569,22 +731,40 @@ fn visit_neighbors<E>(
     Ok(())
 }
 
-fn posting_slot(signature: &[u8; 32], block: usize) -> usize {
-    block * BUCKET_COUNT + block_value(signature, block) as usize
+fn posting_slot(signature: &[u8; 32], block: MihBlock) -> usize {
+    block.slot_start + block_value(signature, block) as usize
 }
 
-fn block_value(signature: &[u8; 32], block: usize) -> u16 {
-    u16::from_le_bytes([signature[block * 2], signature[block * 2 + 1]])
+fn block_value(signature: &[u8; 32], block: MihBlock) -> u32 {
+    // LSB-first, independent of byte/u64 boundaries. At most 21+7 bits are
+    // needed; the zero-padded fourth byte handles the end of the signature.
+    let byte = block.bit_start / 8;
+    let word = u32::from_le_bytes(std::array::from_fn(|offset| {
+        signature.get(byte + offset).copied().unwrap_or(0)
+    }));
+    (word >> (block.bit_start % 8)) & ((1u32 << block.width) - 1)
 }
 
-fn first_matching_block(query: &[u8; 32], signature: &[u8; 32], block: usize) -> bool {
-    // A row occurs in exactly one bucket per block. Earlier blocks therefore
-    // determine its first visit, independently for base and delta, in O(1) space.
+fn first_matching_block(
+    layout: MihLayout,
+    query: &[u8; 32],
+    signature: &[u8; 32],
+    block_distance: u32,
+    block: usize,
+) -> bool {
+    // A row occurs in exactly one bucket per block. The lexicographically first
+    // (distance, block) within that block's radius owns the hit, independently
+    // for base and delta, in O(1) space. Only full-distance hits reach this test.
     // Hit sets/arrays cost memory and time on common pages with many hits.
-    (0..block).all(|earlier| {
-        let distance = (block_value(query, earlier) ^ block_value(signature, earlier)).count_ones();
-        distance > if earlier == 0 { 2 } else { 1 }
-    })
+    layout
+        .blocks
+        .iter()
+        .enumerate()
+        .all(|(earlier, &descriptor)| {
+            let distance =
+                (block_value(query, descriptor) ^ block_value(signature, descriptor)).count_ones();
+            distance > descriptor.radius || (distance, earlier) >= (block_distance, block)
+        })
 }
 
 #[inline(always)]
@@ -708,8 +888,40 @@ mod tests {
             .sum()
     }
 
-    // The pre-Stage-B algorithm: mark every posting before looking up the
-    // record (including the superseded check), then compute bytewise distance.
+    fn book_mih_brute_hits(
+        snapshot: &SearchSnapshot,
+        query: &[u8; 32],
+        radius: u32,
+    ) -> Vec<MihHit> {
+        let mut hits = snapshot
+            .base
+            .iter()
+            .enumerate()
+            .filter(|(row, record)| record.quality > 0 && !snapshot.base_record_is_superseded(*row))
+            .map(|(_, record)| record)
+            .chain(
+                snapshot
+                    .delta
+                    .iter()
+                    .filter_map(|entry| entry.record)
+                    .filter(|record| record.quality > 0),
+            )
+            .filter_map(|record| {
+                let distance = bytewise_hamming_reference(query, &record.signature);
+                (distance <= radius).then_some(MihHit {
+                    item_id: record.item_id,
+                    revision: record.revision,
+                    signature: record.signature,
+                    distance,
+                })
+            })
+            .collect::<Vec<_>>();
+        hits.sort_by_key(|hit| hit.item_id);
+        hits
+    }
+
+    // Independent de-duplication: mark every posting before looking up the
+    // record, using the Stage C shell order and bytewise distance.
     fn book_mih_marks_reference(
         runtime: &BookMihRuntime,
         query: &[u8; 32],
@@ -721,47 +933,62 @@ mod tests {
         };
         let mut hits = Vec::new();
         for (postings, row_count, is_base) in [
-            (&base.postings, base.array.len(), true),
-            (&derived.delta_postings, derived.snapshot.delta.len(), false),
+            (Some(&base.postings), base.array.len(), true),
+            (
+                derived.delta_postings.as_ref(),
+                derived.snapshot.delta.len(),
+                false,
+            ),
         ] {
+            let Some(postings) = postings else { continue };
             let mut marks = vec![false; row_count];
-            for block in 0..BLOCK_COUNT {
-                let stopped = visit_neighbors(block_value(query, block), block == 0, |neighbor| {
-                    for &row in postings.range(block, neighbor).unwrap() {
-                        let row = row as usize;
-                        if marks[row] {
-                            continue;
-                        }
-                        marks[row] = true;
-                        let record = if is_base {
-                            if derived.snapshot.base_record_is_superseded(row) {
-                                None
-                            } else {
-                                base.array.record(row)
-                            }
-                        } else {
-                            derived.snapshot.delta[row]
-                                .record
-                                .filter(|record| record.quality > 0)
-                        };
-                        let Some(record) = record else { continue };
-                        let distance = bytewise_hamming_reference(query, &record.signature);
-                        if distance <= radius {
-                            hits.push(MihHit {
-                                item_id: record.item_id,
-                                revision: record.revision,
-                                signature: record.signature,
-                                distance,
-                            });
-                            if stop_after == Some(hits.len()) {
-                                return Err(());
-                            }
-                        }
+            for block_distance in 0..=2 {
+                for (block, &descriptor) in postings.layout.blocks.iter().enumerate() {
+                    if block_distance > descriptor.radius {
+                        continue;
                     }
-                    Ok(())
-                });
-                if stopped.is_err() {
-                    return (hits, MihVisitCompletion::Stopped);
+                    let stopped = visit_neighbors(
+                        block_value(query, descriptor),
+                        descriptor.width,
+                        block_distance,
+                        |neighbor| {
+                            for &row in postings.range(block, neighbor).unwrap() {
+                                let row = row as usize;
+                                if marks[row] {
+                                    continue;
+                                }
+                                marks[row] = true;
+                                let record = if is_base {
+                                    if derived.snapshot.base_record_is_superseded(row) {
+                                        None
+                                    } else {
+                                        base.array.record(row)
+                                    }
+                                } else {
+                                    derived.snapshot.delta[row]
+                                        .record
+                                        .filter(|record| record.quality > 0)
+                                };
+                                let Some(record) = record else { continue };
+                                let distance = bytewise_hamming_reference(query, &record.signature);
+                                if distance <= radius {
+                                    hits.push(MihHit {
+                                        item_id: record.item_id,
+                                        revision: record.revision,
+                                        signature: record.signature,
+                                        distance,
+                                    });
+                                    if stop_after == Some(hits.len()) {
+                                        return Err(());
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    );
+                    if stopped.is_err() {
+                        return (hits, MihVisitCompletion::Stopped);
+                    }
                 }
             }
         }
@@ -796,128 +1023,138 @@ mod tests {
     }
 
     #[test]
-    fn book_mih_order_and_stop_match_marks_reference_with_random_base_delta() {
-        let mut state = 0x0123_4567_89ab_cdef;
-        let queries = std::iter::once([0; 32])
-            .chain((0..4).map(|_| random_signature(&mut state)))
-            .collect::<Vec<_>>();
-        let mut records = Vec::new();
-        let mut delta = Vec::new();
-        let mut superseded_rows = Vec::new();
-        for query in &queries {
-            for index in 0..160 {
-                let distance = match index % 8 {
-                    0 | 1 => 0, // repeated signatures are separate rows
-                    2 => 32,
-                    3 => 33,
-                    _ => (random_u64(&mut state) % 41) as usize,
-                };
-                let signature = randomly_flipped(*query, distance, &mut state);
-                let row = records.len();
-                let item_id = row as u64 + 1;
-                records.push(record(item_id, signature, u8::from(index % 13 != 0)));
-                if index % 11 == 0 {
-                    superseded_rows.push(row);
-                    let replacement = (index % 22 != 0)
-                        .then(|| record(item_id, signature, u8::from(index % 33 != 0)));
-                    delta.push(DeltaEntry {
-                        item_id,
-                        seq: delta.len() as u64 + 1,
-                        record: replacement,
-                    });
-                }
-                // Additional delta-only live, quality-zero and deleted rows.
-                if index % 5 == 0 {
-                    let item_id = 10_000 + delta.len() as u64;
-                    delta.push(DeltaEntry {
-                        item_id,
-                        seq: delta.len() as u64 + 1,
-                        record: (index % 15 != 0)
-                            .then(|| record(item_id, signature, u8::from(index % 10 != 0))),
-                    });
+    fn book_mih_order_stop_and_brute_force_match_with_random_base_delta() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let mut state = 0x0123_4567_89ab_cdef;
+            let queries = std::iter::once([0; 32])
+                .chain((0..4).map(|_| random_signature(&mut state)))
+                .collect::<Vec<_>>();
+            let mut records = Vec::new();
+            let mut delta = Vec::new();
+            let mut superseded_rows = Vec::new();
+            for query in &queries {
+                for index in 0..160 {
+                    let distance = match index % 8 {
+                        0 | 1 => 0, // repeated signatures are separate rows
+                        2 => 32,
+                        3 => 33,
+                        _ => (random_u64(&mut state) % 41) as usize,
+                    };
+                    let signature = randomly_flipped(*query, distance, &mut state);
+                    let row = records.len();
+                    let item_id = row as u64 + 1;
+                    records.push(record(item_id, signature, u8::from(index % 13 != 0)));
+                    if index % 11 == 0 {
+                        superseded_rows.push(row);
+                        let replacement = (index % 22 != 0)
+                            .then(|| record(item_id, signature, u8::from(index % 33 != 0)));
+                        delta.push(DeltaEntry {
+                            item_id,
+                            seq: delta.len() as u64 + 1,
+                            record: replacement,
+                        });
+                    }
+                    // Additional delta-only live, quality-zero and deleted rows.
+                    if index % 5 == 0 {
+                        let item_id = 10_000 + delta.len() as u64;
+                        delta.push(DeltaEntry {
+                            item_id,
+                            seq: delta.len() as u64 + 1,
+                            record: (index % 15 != 0)
+                                .then(|| record(item_id, signature, u8::from(index % 10 != 0))),
+                        });
+                    }
                 }
             }
-        }
-        // Force each possible first block at the radius-32 boundary: block 0
-        // is distance 3, all later blocks distance 2 except one at distance 1.
-        for rescue in 1..BLOCK_COUNT {
-            let bits = [0, 1, 2]
-                .into_iter()
-                .chain((1..BLOCK_COUNT).flat_map(|block| {
-                    [
-                        Some(block * 16),
-                        (block != rescue).then_some(block * 16 + 1),
-                    ]
+            // Force each possible first block at the radius-32 boundary: block 0
+            // is distance 3, all later blocks distance 2 except one at distance 1.
+            for rescue in 1..SMALL_LAYOUT.blocks.len() {
+                let bits = [0, 1, 2]
                     .into_iter()
-                    .flatten()
-                }))
-                .collect::<Vec<_>>();
-            records.push(record(
-                20_000 + rescue as u64,
-                signature_with_bits(&bits),
-                1,
-            ));
-        }
-        let base = base(records, 0);
-        for with_delta in [false, true] {
-            let snapshot = snapshot(
-                Arc::clone(&base),
-                if with_delta {
-                    delta.clone()
-                } else {
-                    Vec::new()
-                },
-                &superseded_rows,
-            );
-            let mut runtime = BookMihRuntime::new();
-            runtime.prepare(snapshot, &AtomicBool::new(false)).unwrap();
-            for query in &queries {
-                for radius in [0, 1, 2, 15, 31, 32] {
-                    let full = book_mih_marks_reference(&runtime, query, radius, None);
-                    for stop_after in [
-                        None,
-                        Some(1),
-                        Some(2),
-                        Some(9),
-                        Some(full.0.len()),
-                        Some(full.0.len() + 1),
-                    ] {
-                        let expected =
-                            book_mih_marks_reference(&runtime, query, radius, stop_after);
-                        // Exercise generic scan even on POPCNT machines, as well
-                        // as the production dispatch (POPCNT when available).
-                        for generic in [true, false] {
-                            let mut hits = Vec::new();
-                            let mut visitor = |hit| {
-                                hits.push(hit);
-                                Ok::<_, Infallible>(if stop_after == Some(hits.len()) {
-                                    MihVisitControl::Stop
+                    .chain((1..SMALL_LAYOUT.blocks.len()).flat_map(|block| {
+                        [
+                            Some(block * 16),
+                            (block != rescue).then_some(block * 16 + 1),
+                        ]
+                        .into_iter()
+                        .flatten()
+                    }))
+                    .collect::<Vec<_>>();
+                records.push(record(
+                    20_000 + rescue as u64,
+                    signature_with_bits(&bits),
+                    1,
+                ));
+            }
+            let base = base(records, 0);
+            for with_delta in [false, true] {
+                let snapshot = snapshot(
+                    Arc::clone(&base),
+                    if with_delta {
+                        delta.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    &superseded_rows,
+                );
+                let mut runtime = BookMihRuntime::new();
+                runtime.prepare_with_layout(Arc::clone(&snapshot), layout);
+                for query in &queries {
+                    for radius in [0, 1, 2, 15, 31, 32] {
+                        let full = book_mih_marks_reference(&runtime, query, radius, None);
+                        let mut sorted = full.0.clone();
+                        sorted.sort_by_key(|hit| hit.item_id);
+                        assert_eq!(sorted, book_mih_brute_hits(&snapshot, query, radius));
+                        assert!(
+                            sorted
+                                .windows(2)
+                                .all(|pair| pair[0].item_id != pair[1].item_id)
+                        );
+                        for stop_after in [
+                            None,
+                            Some(1),
+                            Some(2),
+                            Some(9),
+                            Some(full.0.len()),
+                            Some(full.0.len() + 1),
+                        ] {
+                            let expected =
+                                book_mih_marks_reference(&runtime, query, radius, stop_after);
+                            // Exercise generic scan even on POPCNT machines, as well
+                            // as the production dispatch (POPCNT when available).
+                            for generic in [true, false] {
+                                let mut hits = Vec::new();
+                                let mut visitor = |hit| {
+                                    hits.push(hit);
+                                    Ok::<_, Infallible>(if stop_after == Some(hits.len()) {
+                                        MihVisitControl::Stop
+                                    } else {
+                                        MihVisitControl::Continue
+                                    })
+                                };
+                                let completion = if generic {
+                                    runtime.visit_within_kernel(
+                                        query,
+                                        radius,
+                                        &mut || false,
+                                        &mut visitor,
+                                        hamming256,
+                                    )
                                 } else {
-                                    MihVisitControl::Continue
-                                })
-                            };
-                            let completion = if generic {
-                                runtime.visit_within_kernel(
-                                    query,
-                                    radius,
-                                    &mut || false,
-                                    &mut visitor,
-                                    hamming256,
-                                )
-                            } else {
-                                runtime.visit_within_checked(
-                                    query,
-                                    radius,
-                                    &mut || false,
-                                    &mut visitor,
-                                )
+                                    runtime.visit_within_checked(
+                                        query,
+                                        radius,
+                                        &mut || false,
+                                        &mut visitor,
+                                    )
+                                }
+                                .unwrap();
+                                assert_eq!(
+                                    (hits, completion),
+                                    expected,
+                                    "delta={with_delta}, radius={radius}, stop={stop_after:?}, generic={generic}"
+                                );
                             }
-                            .unwrap();
-                            assert_eq!(
-                                (hits, completion),
-                                expected,
-                                "delta={with_delta}, radius={radius}, stop={stop_after:?}, generic={generic}"
-                            );
                         }
                     }
                 }
@@ -1005,109 +1242,386 @@ mod tests {
     }
 
     #[test]
-    fn exact_radius32_matches_brute_force_and_excludes_distance33() {
-        let mut records = Vec::new();
-        for item_id in 1..=192u64 {
-            let mut signature = [0u8; 32];
-            let mut state = item_id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            for byte in &mut signature {
-                state ^= state << 7;
-                state ^= state >> 9;
-                state ^= state << 8;
-                *byte = state as u8;
-            }
-            records.push(record(item_id, signature, 1));
-        }
-        records.push(record(1000, signature_with_bits(&[]), 1));
-        records.push(record(
-            1001,
-            signature_with_bits(&(0..32).collect::<Vec<_>>()),
-            1,
-        ));
-        records.push(record(
-            1002,
-            signature_with_bits(&(0..33).collect::<Vec<_>>()),
-            1,
-        ));
-        let all_blocks_distance_two = (0..BLOCK_COUNT)
-            .flat_map(|block| [block * 16, block * 16 + 1])
-            .collect::<Vec<_>>();
-        records.push(record(
-            1100,
-            signature_with_bits(&all_blocks_distance_two),
-            1,
-        ));
-        for rescue_block in 1..BLOCK_COUNT {
-            let mut bits = vec![0, 1, 2];
-            for block in 1..BLOCK_COUNT {
-                bits.push(block * 16);
-                if block != rescue_block {
-                    bits.push(block * 16 + 1);
+    fn book_mih_exact_radius32_matches_brute_force_and_excludes_distance33() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let mut records = Vec::new();
+            for item_id in 1..=192u64 {
+                let mut signature = [0u8; 32];
+                let mut state = item_id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                for byte in &mut signature {
+                    state ^= state << 7;
+                    state ^= state >> 9;
+                    state ^= state << 8;
+                    *byte = state as u8;
                 }
+                records.push(record(item_id, signature, 1));
             }
-            assert_eq!(bits.len(), 32);
+            records.push(record(1000, signature_with_bits(&[]), 1));
             records.push(record(
-                1100 + rescue_block as u64,
-                signature_with_bits(&bits),
+                1001,
+                signature_with_bits(&(0..32).collect::<Vec<_>>()),
                 1,
             ));
-        }
-        let no_rescue_distance_33 = std::iter::once(0)
-            .chain(std::iter::once(1))
-            .chain(std::iter::once(2))
-            .chain((1..BLOCK_COUNT).flat_map(|block| [block * 16, block * 16 + 1]))
-            .collect::<Vec<_>>();
-        records.push(record(1200, signature_with_bits(&no_rescue_distance_33), 1));
-        let base = base(records, 0);
-        let snapshot = snapshot(base, Vec::new(), &[]);
-        let mut runtime = BookMihRuntime::new();
-        runtime
-            .prepare(Arc::clone(&snapshot), &AtomicBool::new(false))
-            .unwrap();
-
-        for query in [
-            [0u8; 32],
-            *snapshot.base.signature(17).unwrap(),
-            *snapshot.base.signature(91).unwrap(),
-        ] {
-            let actual = query_all(&mut runtime, &query, 32).unwrap();
-            let expected = snapshot
-                .base
-                .iter()
-                .filter(|record| hamming256(&query, &record.signature) <= 32)
-                .map(|record| record.item_id)
+            records.push(record(
+                1002,
+                signature_with_bits(&(0..33).collect::<Vec<_>>()),
+                1,
+            ));
+            let all_blocks_distance_two = (0..SMALL_LAYOUT.blocks.len())
+                .flat_map(|block| [block * 16, block * 16 + 1])
                 .collect::<Vec<_>>();
-            assert_eq!(
-                actual.iter().map(|hit| hit.item_id).collect::<Vec<_>>(),
-                expected
-            );
-            for hit in &actual {
-                let record = snapshot
+            records.push(record(
+                1100,
+                signature_with_bits(&all_blocks_distance_two),
+                1,
+            ));
+            for rescue_block in 1..SMALL_LAYOUT.blocks.len() {
+                let mut bits = vec![0, 1, 2];
+                for block in 1..SMALL_LAYOUT.blocks.len() {
+                    bits.push(block * 16);
+                    if block != rescue_block {
+                        bits.push(block * 16 + 1);
+                    }
+                }
+                assert_eq!(bits.len(), 32);
+                records.push(record(
+                    1100 + rescue_block as u64,
+                    signature_with_bits(&bits),
+                    1,
+                ));
+            }
+            let no_rescue_distance_33 = std::iter::once(0)
+                .chain(std::iter::once(1))
+                .chain(std::iter::once(2))
+                .chain(
+                    (1..SMALL_LAYOUT.blocks.len()).flat_map(|block| [block * 16, block * 16 + 1]),
+                )
+                .collect::<Vec<_>>();
+            records.push(record(1200, signature_with_bits(&no_rescue_distance_33), 1));
+            let base = base(records, 0);
+            let snapshot = snapshot(base, Vec::new(), &[]);
+            let mut runtime = BookMihRuntime::new();
+            runtime.prepare_with_layout(Arc::clone(&snapshot), layout);
+
+            for query in [
+                [0u8; 32],
+                *snapshot.base.signature(17).unwrap(),
+                *snapshot.base.signature(91).unwrap(),
+            ] {
+                let actual = query_all(&mut runtime, &query, 32).unwrap();
+                let expected = snapshot
                     .base
                     .iter()
-                    .find(|record| record.item_id == hit.item_id)
-                    .expect("each MIH hit must retain its source record");
-                assert_eq!(hit.signature, record.signature);
+                    .filter(|record| hamming256(&query, &record.signature) <= 32)
+                    .map(|record| record.item_id)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    actual.iter().map(|hit| hit.item_id).collect::<Vec<_>>(),
+                    expected
+                );
+                for hit in &actual {
+                    let record = snapshot
+                        .base
+                        .iter()
+                        .find(|record| record.item_id == hit.item_id)
+                        .expect("each MIH hit must retain its source record");
+                    assert_eq!(hit.signature, record.signature);
+                }
             }
-        }
 
-        let zero_hits = query_all(&mut runtime, &[0; 32], 32).unwrap();
-        assert!(zero_hits.iter().any(|hit| hit.item_id == 1001));
-        assert!(!zero_hits.iter().any(|hit| hit.item_id == 1002));
-        assert!(zero_hits.iter().any(|hit| hit.item_id == 1100));
-        for rescue_block in 1..BLOCK_COUNT {
-            assert!(
-                zero_hits
-                    .iter()
-                    .any(|hit| hit.item_id == 1100 + rescue_block as u64),
-                "block {rescue_block} must rescue its only distance-one projection"
-            );
+            let zero_hits = query_all(&mut runtime, &[0; 32], 32).unwrap();
+            assert!(zero_hits.iter().any(|hit| hit.item_id == 1001));
+            assert!(!zero_hits.iter().any(|hit| hit.item_id == 1002));
+            assert!(zero_hits.iter().any(|hit| hit.item_id == 1100));
+            for rescue_block in 1..SMALL_LAYOUT.blocks.len() {
+                assert!(
+                    zero_hits
+                        .iter()
+                        .any(|hit| hit.item_id == 1100 + rescue_block as u64),
+                    "block {rescue_block} must rescue its only distance-one projection"
+                );
+            }
+            assert!(!zero_hits.iter().any(|hit| hit.item_id == 1200));
         }
-        assert!(!zero_hits.iter().any(|hit| hit.item_id == 1200));
     }
 
     #[test]
-    fn duplicate_bucket_probes_emit_each_row_once() {
+    fn book_mih_descriptors_threshold_and_bit_extraction() {
+        assert_eq!(base_layout(LARGE_BASE_MIN_ROWS - 1), SMALL_LAYOUT);
+        assert_eq!(base_layout(LARGE_BASE_MIN_ROWS), LARGE_LAYOUT);
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            assert!(layout.is_valid());
+            assert_eq!(layout.blocks.iter().map(|b| b.width).sum::<u32>(), 256);
+            assert!(layout.blocks.iter().all(|b| b.radius <= 2));
+            assert!(layout.blocks.iter().map(|b| b.radius + 1).sum::<u32>() >= 33);
+            let mut state = 0x9876_5432_1234_5678;
+            // Single-bit fixtures cover every side of byte/u64/block boundaries.
+            for signature in (0..256)
+                .map(|bit| signature_with_bits(&[bit]))
+                .chain((0..64).map(|_| random_signature(&mut state)))
+            {
+                for &block in layout.blocks {
+                    let expected = (0..block.width).fold(0u32, |value, bit| {
+                        let source = block.bit_start + bit as usize;
+                        value | (u32::from((signature[source / 8] >> (source % 8)) & 1) << bit)
+                    });
+                    assert_eq!(block_value(&signature, block), expected);
+                }
+            }
+        }
+        assert_eq!(SMALL_LAYOUT.slot_count(), 1_048_576);
+        assert_eq!(LARGE_LAYOUT.slot_count(), 16_515_072);
+    }
+
+    fn only_matching_signature(
+        layout: MihLayout,
+        rescue: usize,
+        distance: u32,
+        anchor: u32,
+    ) -> [u8; 32] {
+        let bits = layout
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(index, block)| {
+                let count = if index == rescue {
+                    distance
+                } else {
+                    block.radius + 1
+                };
+                (0..count)
+                    .map(move |offset| block.bit_start + ((anchor + offset) % block.width) as usize)
+            })
+            .collect::<Vec<_>>();
+        signature_with_bits(&bits)
+    }
+
+    #[test]
+    fn book_mih_large_radius32_unique_rescue_at_every_block_bit_and_distance33_excluded() {
+        let layout = LARGE_LAYOUT;
+        let mut records = Vec::new();
+        for (rescue, block) in layout.blocks.iter().enumerate() {
+            for anchor in 0..block.width {
+                let signature = only_matching_signature(layout, rescue, block.radius, anchor);
+                assert_eq!(bytewise_hamming_reference(&[0; 32], &signature), 32);
+                records.push(record(records.len() as u64 + 1, signature, 1));
+                let excluded = only_matching_signature(layout, rescue, block.radius + 1, anchor);
+                assert_eq!(bytewise_hamming_reference(&[0; 32], &excluded), 33);
+                records.push(record(records.len() as u64 + 1, excluded, 1));
+            }
+        }
+        let snapshot = snapshot(base(records, 0), Vec::new(), &[]);
+        let mut runtime = BookMihRuntime::new();
+        runtime.prepare_with_layout(Arc::clone(&snapshot), layout);
+        let hits = query_all(&mut runtime, &[0; 32], 32).unwrap();
+        assert_eq!(hits, book_mih_brute_hits(&snapshot, &[0; 32], 32));
+        assert_eq!(hits.len(), 256);
+        assert!(hits.iter().all(|hit| hit.item_id % 2 == 1));
+    }
+
+    #[test]
+    fn book_mih_scan_visits_all_distance_zero_before_one_before_two() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let last = layout.blocks.len() - 1;
+            let records = vec![
+                record(1, only_matching_signature(layout, 0, 2, 0), 1),
+                record(2, only_matching_signature(layout, last, 0, 0), 1),
+                record(3, only_matching_signature(layout, last, 1, 0), 1),
+            ];
+            let mut runtime = BookMihRuntime::new();
+            runtime.prepare_with_layout(snapshot(base(records, 0), Vec::new(), &[]), layout);
+            let mut order = Vec::new();
+            runtime
+                .visit_within(&[0; 32], 32, &AtomicBool::new(false), |hit| {
+                    order.push(hit.item_id);
+                    Ok::<_, Infallible>(MihVisitControl::Continue)
+                })
+                .unwrap();
+            assert_eq!(order, [2, 3, 1]);
+        }
+    }
+
+    #[test]
+    fn book_mih_empty_or_ineligible_delta_has_no_postings_or_bucket_scan() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let base = base(vec![record(1, [0; 32], 0)], 0);
+            let mut runtime = BookMihRuntime::new();
+            for delta in [
+                Vec::new(),
+                vec![
+                    DeltaEntry {
+                        item_id: 2,
+                        seq: 1,
+                        record: None,
+                    },
+                    DeltaEntry {
+                        item_id: 3,
+                        seq: 2,
+                        record: Some(record(3, [0; 32], 0)),
+                    },
+                ],
+            ] {
+                runtime.prepare_with_layout(snapshot(Arc::clone(&base), delta, &[]), layout);
+                let MihCacheState::Ready { derived, .. } = &runtime.cache else {
+                    panic!("ready")
+                };
+                assert!(derived.delta_postings.is_none());
+                let mut checks = 0;
+                let completion = runtime
+                    .visit_within_checked(
+                        &[0; 32],
+                        32,
+                        &mut || {
+                            checks += 1;
+                            false
+                        },
+                        &mut |_| -> Result<_, Infallible> { panic!("no eligible rows") },
+                    )
+                    .unwrap();
+                assert_eq!(completion, MihVisitCompletion::Exhausted);
+                let buckets = layout
+                    .blocks
+                    .iter()
+                    .map(|block| {
+                        1 + if block.radius >= 1 { block.width } else { 0 }
+                            + if block.radius == 2 {
+                                block.width * (block.width - 1) / 2
+                            } else {
+                                0
+                            }
+                    })
+                    .sum::<u32>();
+                // Every base bucket, base completion, and the empty-delta terminal check.
+                assert_eq!(checks, buckets + 2);
+            }
+            runtime.prepare_with_layout(
+                snapshot(
+                    base,
+                    vec![DeltaEntry {
+                        item_id: 2,
+                        seq: 3,
+                        record: Some(record(2, [0; 32], 1)),
+                    }],
+                    &[],
+                ),
+                layout,
+            );
+            let MihCacheState::Ready { derived, .. } = &runtime.cache else {
+                panic!("ready")
+            };
+            assert_eq!(
+                derived.delta_postings.as_ref().unwrap().layout,
+                SMALL_LAYOUT
+            );
+            assert_eq!(query_all(&mut runtime, &[0; 32], 32).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn book_mih_cancel_each_build_phase_never_publishes_partial_postings() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let row_count = CANCEL_INTERVAL + 1;
+            let row_checks = row_count.div_ceil(CANCEL_INTERVAL);
+            let slot_checks = layout.slot_count().div_ceil(CANCEL_INTERVAL);
+            let prefix = row_checks + 1;
+            let fill = prefix + slot_checks + 1;
+            let restore = fill + row_checks + 1;
+            let snapshot = snapshot(
+                base(
+                    (0..row_count)
+                        .map(|row| record(row as u64 + 1, [row as u8; 32], 1))
+                        .collect(),
+                    0,
+                ),
+                Vec::new(),
+                &[],
+            );
+            for cancel_at in [1, prefix + 1, fill + 1, restore + 1, restore + slot_checks] {
+                let mut calls = 0;
+                let mut runtime = BookMihRuntime::new();
+                let result = runtime.prepare_checked_with_layout(
+                    Arc::clone(&snapshot),
+                    &mut || {
+                        let cancel = calls == cancel_at;
+                        calls += 1;
+                        cancel
+                    },
+                    layout,
+                );
+                assert_eq!(
+                    result,
+                    Err(MihBuildError::Cancelled),
+                    "checkpoint {cancel_at}"
+                );
+                assert_eq!(runtime.cache_shape(), "empty");
+            }
+        }
+    }
+
+    #[test]
+    fn book_mih_cancel_each_delta_build_phase_retains_only_completed_base() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let base = base(vec![record(1, [0; 32], 1)], 0);
+            let mut runtime = BookMihRuntime::new();
+            runtime.prepare_with_layout(snapshot(Arc::clone(&base), Vec::new(), &[]), layout);
+            let base_rows_ptr = match &runtime.cache {
+                MihCacheState::Ready { base, .. } => base.postings.rows.as_ptr(),
+                _ => panic!("ready base"),
+            };
+            let row_count = CANCEL_INTERVAL + 1;
+            let delta = (0..row_count)
+                .map(|row| DeltaEntry {
+                    item_id: row as u64 + 2,
+                    seq: row as u64 + 1,
+                    record: Some(record(row as u64 + 2, [0; 32], 1)),
+                })
+                .collect();
+            let snapshot = snapshot(base, delta, &[]);
+            // Two preflight checks find the first live delta row; the remaining
+            // checkpoints are the same four phases as the base builder.
+            let row_checks = row_count.div_ceil(CANCEL_INTERVAL);
+            let slot_checks = SMALL_LAYOUT.slot_count().div_ceil(CANCEL_INTERVAL);
+            let prefix = 2 + row_checks + 1;
+            let fill = prefix + slot_checks + 1;
+            let restore = fill + row_checks + 1;
+            for cancel_at in [3, prefix + 1, fill + 1, restore + 1, restore + slot_checks] {
+                let mut calls = 0;
+                let result = runtime.prepare_checked_with_layout(
+                    Arc::clone(&snapshot),
+                    &mut || {
+                        let cancel = calls == cancel_at;
+                        calls += 1;
+                        cancel
+                    },
+                    layout,
+                );
+                assert_eq!(
+                    result,
+                    Err(MihBuildError::Cancelled),
+                    "checkpoint {cancel_at}"
+                );
+                let MihCacheState::BaseOnly(retained) = &runtime.cache else {
+                    panic!("base-only")
+                };
+                assert_eq!(retained.postings.rows.as_ptr(), base_rows_ptr);
+                assert!(
+                    runtime
+                        .cached_snapshot_candidate()
+                        .unwrap()
+                        .delta
+                        .is_empty()
+                );
+            }
+            runtime.prepare_with_layout(Arc::clone(&snapshot), layout);
+            assert_eq!(
+                query_all(&mut runtime, &[0; 32], 32).unwrap(),
+                book_mih_brute_hits(&snapshot, &[0; 32], 32)
+            );
+        }
+    }
+
+    #[test]
+    fn book_mih_duplicate_bucket_probes_emit_each_row_once() {
         let base = base(vec![record(1, [0; 32], 1), record(2, [0; 32], 1)], 0);
         let snapshot = snapshot(base, Vec::new(), &[]);
         let mut runtime = BookMihRuntime::new();
@@ -1188,125 +1702,137 @@ mod tests {
     }
 
     #[test]
-    fn same_base_reuses_base_postings_and_cancelled_delta_leaves_base_only() {
-        let base = base(vec![record(1, [0; 32], 1)], 5);
-        let first = snapshot(Arc::clone(&base), Vec::new(), &[]);
-        let second = snapshot(
-            Arc::clone(&base),
-            vec![DeltaEntry {
-                item_id: 2,
-                seq: 6,
-                record: Some(record(2, [0; 32], 1)),
-            }],
-            &[],
-        );
-        let mut runtime = BookMihRuntime::new();
-        runtime.prepare(first, &AtomicBool::new(false)).unwrap();
-        let postings_ptr = match &runtime.cache {
-            MihCacheState::Ready { base, .. } => base.postings.rows.as_ptr(),
-            _ => panic!("expected ready cache"),
-        };
+    fn book_mih_same_base_reuses_base_postings_and_cancelled_delta_leaves_base_only() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let base = base(vec![record(1, [0; 32], 1)], 5);
+            let first = snapshot(Arc::clone(&base), Vec::new(), &[]);
+            let second = snapshot(
+                Arc::clone(&base),
+                vec![DeltaEntry {
+                    item_id: 2,
+                    seq: 6,
+                    record: Some(record(2, [0; 32], 1)),
+                }],
+                &[],
+            );
+            let mut runtime = BookMihRuntime::new();
+            runtime.prepare_with_layout(first, layout);
+            let postings_ptr = match &runtime.cache {
+                MihCacheState::Ready { base, .. } => base.postings.rows.as_ptr(),
+                _ => panic!("expected ready cache"),
+            };
 
-        let checks = AtomicUsize::new(0);
-        let error =
-            runtime.prepare_checked(second, &mut || checks.fetch_add(1, Ordering::Relaxed) >= 1);
-        assert_eq!(error, Err(MihBuildError::Cancelled));
-        assert_eq!(runtime.cache_shape(), "base-only");
-        let retained_ptr = match &runtime.cache {
-            MihCacheState::BaseOnly(base) => base.postings.rows.as_ptr(),
-            _ => panic!("expected retained base cache"),
-        };
-        assert_eq!(retained_ptr, postings_ptr);
+            let checks = AtomicUsize::new(0);
+            let error = runtime.prepare_checked_with_layout(
+                second,
+                &mut || checks.fetch_add(1, Ordering::Relaxed) >= 1,
+                layout,
+            );
+            assert_eq!(error, Err(MihBuildError::Cancelled));
+            assert_eq!(runtime.cache_shape(), "base-only");
+            let retained_ptr = match &runtime.cache {
+                MihCacheState::BaseOnly(base) => base.postings.rows.as_ptr(),
+                _ => panic!("expected retained base cache"),
+            };
+            assert_eq!(retained_ptr, postings_ptr);
 
-        let candidate = runtime.cached_snapshot_candidate().unwrap();
-        assert!(Arc::ptr_eq(&candidate.base, &base));
-        assert!(candidate.delta.is_empty());
-        assert_eq!(candidate.applied_seq, base.applied_seq);
-        assert_eq!(candidate.superseded.len(), base.len().div_ceil(64));
-        runtime.prepare(candidate, &AtomicBool::new(false)).unwrap();
-        let reused_ptr = match &runtime.cache {
-            MihCacheState::Ready { base, .. } => base.postings.rows.as_ptr(),
-            _ => panic!("expected rebuilt derived generation"),
-        };
-        assert_eq!(reused_ptr, postings_ptr);
-        assert_eq!(
-            query_all(&mut runtime, &[0; 32], 0)
-                .unwrap()
-                .iter()
-                .map(|hit| hit.item_id)
-                .collect::<Vec<_>>(),
-            [1]
-        );
+            let candidate = runtime.cached_snapshot_candidate().unwrap();
+            assert!(Arc::ptr_eq(&candidate.base, &base));
+            assert!(candidate.delta.is_empty());
+            assert_eq!(candidate.applied_seq, base.applied_seq);
+            assert_eq!(candidate.superseded.len(), base.len().div_ceil(64));
+            runtime.prepare_with_layout(candidate, layout);
+            let reused_ptr = match &runtime.cache {
+                MihCacheState::Ready { base, .. } => base.postings.rows.as_ptr(),
+                _ => panic!("expected rebuilt derived generation"),
+            };
+            assert_eq!(reused_ptr, postings_ptr);
+            assert_eq!(
+                query_all(&mut runtime, &[0; 32], 0)
+                    .unwrap()
+                    .iter()
+                    .map(|hit| hit.item_id)
+                    .collect::<Vec<_>>(),
+                [1]
+            );
+        }
     }
 
     #[test]
-    fn different_base_same_seq_is_dropped_before_cancelled_rebuild() {
-        let old_base = base(vec![record(1, [0; 32], 1)], 5);
-        let old_snapshot = snapshot(Arc::clone(&old_base), Vec::new(), &[]);
-        let new_base = base(vec![record(2, [0; 32], 1)], 5);
-        let new_snapshot = snapshot(new_base, Vec::new(), &[]);
-        let mut runtime = BookMihRuntime::new();
-        runtime
-            .prepare(old_snapshot, &AtomicBool::new(false))
-            .unwrap();
-        assert_eq!(Arc::strong_count(&old_base), 3);
+    fn book_mih_different_base_same_seq_is_dropped_before_cancelled_rebuild() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let old_base = base(vec![record(1, [0; 32], 1)], 5);
+            let old_snapshot = snapshot(Arc::clone(&old_base), Vec::new(), &[]);
+            let new_base = base(vec![record(2, [0; 32], 1)], 5);
+            let new_snapshot = snapshot(new_base, Vec::new(), &[]);
+            let mut runtime = BookMihRuntime::new();
+            runtime.prepare_with_layout(old_snapshot, layout);
+            assert_eq!(Arc::strong_count(&old_base), 3);
 
-        let error = runtime.prepare_checked(new_snapshot, &mut || true);
-        assert_eq!(error, Err(MihBuildError::Cancelled));
-        assert_eq!(runtime.cache_shape(), "empty");
-        assert_eq!(Arc::strong_count(&old_base), 1);
+            let error = runtime.prepare_checked_with_layout(new_snapshot, &mut || true, layout);
+            assert_eq!(error, Err(MihBuildError::Cancelled));
+            assert_eq!(runtime.cache_shape(), "empty");
+            assert_eq!(Arc::strong_count(&old_base), 1);
+        }
     }
 
     #[test]
-    fn base_build_cancellation_never_publishes_partial_postings() {
-        let records = (0..3000)
-            .map(|index| record(index + 1, [index as u8; 32], 1))
-            .collect();
-        let snapshot = snapshot(base(records, 0), Vec::new(), &[]);
-        let mut runtime = BookMihRuntime::new();
-        let calls = AtomicUsize::new(0);
-        let error =
-            runtime.prepare_checked(snapshot, &mut || calls.fetch_add(1, Ordering::Relaxed) >= 2);
-        assert_eq!(error, Err(MihBuildError::Cancelled));
-        assert_eq!(runtime.cache_shape(), "empty");
+    fn book_mih_base_build_cancellation_never_publishes_partial_postings() {
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let records = (0..3000)
+                .map(|index| record(index + 1, [index as u8; 32], 1))
+                .collect();
+            let snapshot = snapshot(base(records, 0), Vec::new(), &[]);
+            let mut runtime = BookMihRuntime::new();
+            let calls = AtomicUsize::new(0);
+            let error = runtime.prepare_checked_with_layout(
+                snapshot,
+                &mut || calls.fetch_add(1, Ordering::Relaxed) >= 2,
+                layout,
+            );
+            assert_eq!(error, Err(MihBuildError::Cancelled));
+            assert_eq!(runtime.cache_shape(), "empty");
+        }
     }
 
     #[test]
     fn book_mih_cancelled_scan_retries_without_missing_or_duplicate_base_delta_hits() {
-        let records = (0..3000)
-            .map(|index| record(index + 1, [0; 32], 1))
-            .collect();
-        let delta = (3000..5500)
-            .map(|index| DeltaEntry {
-                item_id: index + 1,
-                seq: index + 1,
-                record: Some(record(index + 1, [0; 32], 1)),
-            })
-            .collect();
-        let snapshot = snapshot(base(records, 0), delta, &[]);
-        let mut runtime = BookMihRuntime::new();
-        runtime.prepare(snapshot, &AtomicBool::new(false)).unwrap();
-        for cancel_after in [0, 1, 1024, 3000, 4024] {
-            let emitted = std::cell::Cell::new(0);
-            let mut partial = Vec::new();
-            let cancelled = runtime.visit_within_checked(
-                &[0; 32],
-                0,
-                &mut || emitted.get() >= cancel_after,
-                &mut |hit| {
-                    partial.push(hit.item_id);
-                    emitted.set(emitted.get() + 1);
-                    Ok::<_, Infallible>(MihVisitControl::Continue)
-                },
-            );
-            assert_eq!(cancelled, Err(MihQueryError::Cancelled));
-            assert_eq!(partial, (1..=partial.len() as u64).collect::<Vec<_>>());
+        for layout in [SMALL_LAYOUT, LARGE_LAYOUT] {
+            let records = (0..3000)
+                .map(|index| record(index + 1, [0; 32], 1))
+                .collect();
+            let delta = (3000..5500)
+                .map(|index| DeltaEntry {
+                    item_id: index + 1,
+                    seq: index + 1,
+                    record: Some(record(index + 1, [0; 32], 1)),
+                })
+                .collect();
+            let snapshot = snapshot(base(records, 0), delta, &[]);
+            let mut runtime = BookMihRuntime::new();
+            runtime.prepare_with_layout(snapshot, layout);
+            for cancel_after in [0, 1, 1024, 3000, 4024] {
+                let emitted = std::cell::Cell::new(0);
+                let mut partial = Vec::new();
+                let cancelled = runtime.visit_within_checked(
+                    &[0; 32],
+                    0,
+                    &mut || emitted.get() >= cancel_after,
+                    &mut |hit| {
+                        partial.push(hit.item_id);
+                        emitted.set(emitted.get() + 1);
+                        Ok::<_, Infallible>(MihVisitControl::Continue)
+                    },
+                );
+                assert_eq!(cancelled, Err(MihQueryError::Cancelled));
+                assert_eq!(partial, (1..=partial.len() as u64).collect::<Vec<_>>());
 
-            let hits = query_all(&mut runtime, &[0; 32], 0).unwrap();
-            assert_eq!(
-                hits.iter().map(|hit| hit.item_id).collect::<Vec<_>>(),
-                (1..=5500).collect::<Vec<_>>()
-            );
+                let hits = query_all(&mut runtime, &[0; 32], 0).unwrap();
+                assert_eq!(
+                    hits.iter().map(|hit| hit.item_id).collect::<Vec<_>>(),
+                    (1..=5500).collect::<Vec<_>>()
+                );
+            }
         }
     }
 

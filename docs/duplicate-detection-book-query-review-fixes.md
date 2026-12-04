@@ -325,9 +325,95 @@ current hashのNone行はprivate map後に適格化し得る。旧hash行は取�
 
 ## worker 専有の MIH と世代選択
 
-PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket）、残り15 block は距離1以内
+当初から2026-12のStage Bまでは、PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket）、残り15 block は距離1以内
 （各17 bucket）、計392 bucket を読む。どこにも入らない署名は距離が最低33なので半径32を漏らさない。
 最後に全256bitの距離を検証し、row を重複排除する。これは近似・sampling ではない。
+
+### 2026-12 Stage C: ブロック記述子と距離別の走査
+
+`MihLayout` / `MihBlock` の定数記述子でbit開始位置・幅・探索半径とslot開始位置を持つ。
+`base_layout` はbaseの全行数（quality / supersededで減らさない）だけで選ぶ。
+`LARGE_BASE_MIN_ROWS = 2^21` 未満は従来の16bit×16、ちょうど以上は
+21bit×7（各r=2）＋19bit×1・18bit×5（各r=1）の13blockとする。
+実行時の負荷・空きメモリで選ばず、小さいbaseには約66MBのoffset表を課さない。
+均等寄りの代案は採らず、指定の幅を使ってposting削減を優先する。しきい値の性能上の最適性は未実測。
+両記述子とも連続・重複なしの256bit分割、半径0〜2、Σ(r+1)≧33をテストとdebug_assertで確認する。
+LSB-firstの最大4byte切出しを使い、byte / u64境界をまたぐ18〜21bitも同じ規則で扱う。
+記述子はメモリ上の派生索引専用で、similar.baseの形式は変更しない。
+
+deltaは有効行（Liveかつquality>0）があるときだけ16bit×16で構築する。
+有効行がなければ`delta_postings = None`で、offset表もpostingsも作らずbucket走査もしない。
+有効行確認は1024行ごとと終端に取消を確認する。空deltaでも終端の取消確認は残す。
+baseの完成後にdelta構築が取消された場合は従来どおりBaseOnlyを保持する。
+
+構築のslot表は1本（slot数＋1のu32配列）だけとする。
+計数→その場でexclusive prefix sum→各slotのcursorとして充填→右へ1要素ずらして開始位置を復元する。
+計数・prefix・充填・復元は各1024行/slotと各段の終端で取消を確認し、未完成の表は公開しない。
+行数・bucket計数・posting総数とcursorのchecked演算、TooManyRows / TooManyPostings / BucketOverflowは維持する。
+countsとoffsetsの併存、別cursor配列はない。旧deltaをdropしてから新deltaを構築する所有境界も維持する。
+
+各postings内の走査を全blockの距離0→r≧1の全blockの距離1→r=2の全blockの距離2へ変える。
+同距離では記述子のblock順、bucket内では元のrow順とし、base完走後にdeltaを走査する。
+全256bit距離とsuperseded確認後、各block距離dがそのblock半径以内となる組のうち
+辞書順で最初の`(d, block番号)`だけがrowを報告する（`first_matching_block`）。
+この判定はhitだけで行い、marks / scratchを復活させない。署名の重複は別rowとして残す。
+Stage Bまで維持していたhit順はここで変わる。
+
+自己確認では、`resolve_signature_books` / `resolve_hit_chunk` のcommonは同TX内の適格性・品質・scope・
+有効page_indexを通った異なる本が9冊あるという集合の性質である。
+RareはExhausted後の最後のchunkまで解決し、BTreeMapで本ごとに`min(件数,3)`を保持する。
+候補発見はそのキー順で行うため、正常データの結論・候補順・予算はhit到着順に依存しない。
+HitFactMemoの上限とpage-order resolverのFIFOは再計算の有無だけに作用する。
+同一性・revision・PDQ・距離のInvariant検査は省かず、DB不整合では検出箇所/早期Stopとの前後関係が
+変わり得る。取消・SQL等の失敗時刻は成功結果の順序非依存性とは別である。
+
+自己計算（実測ではない）ではN=4,662,417の有効base行、一様なblock値、deltaなしの場合、
+13blockは1,739 bucket、平均posting数は21/19/18bitの各bucketで約2.223 / 8.893 / 17.786行、
+検索あたり約5,478 posting（旧約27,888の19.64%）となる。
+slot数16,515,072、offsetsは66,060,292byte（63.000MiB）、rowsは242,445,684byte（231.214MiB）。
+構築中のMIH配列peakは両者の和308,505,976byte（294.214MiB）で、定常と同じ大きさ。
+baseの48byte/行とsuperseded maskを足すと532,884,800byte（508.199MiB）。
+allocator・DB・engineのmemo・他ownerの旧base・delta等はこの値に含めず、プロセスpeakは設計担当が測る。
+従来16×16のoffsets単体は4,194,308byte（約4MiB）、旧構築中のcountsとの合計が約8MiBである。
+この段のcargo（fmtを含む）・テスト・ベンチ・検証版ビルドは実装担当では未実行で、共有runnerへ引き継ぐ。
+
+#### Stage Cの回帰と引き継ぎ
+
+追加したテスト（すべて`src/similar_book_mih.rs`内、未実行）:
+
+- `book_mih_descriptors_threshold_and_bit_extraction`: しきい値の前後、記述子の条件、全256単bitと乱数の切出し。
+- `book_mih_large_radius32_unique_rescue_at_every_block_bit_and_distance33_excluded`: 13blockの各bitを起点に唯一の救済blockを作り、距離32の256行だけを報告し、対の距離33を除外。
+- `book_mih_scan_visits_all_distance_zero_before_one_before_two`: 後方blockの距離0/1が先頭blockの距離2より前に報告される。
+- `book_mih_empty_or_ineligible_delta_has_no_postings_or_bucket_scan`: 空・削除/quality0だけのdeltaはNoneで追加bucket走査なし。有効deltaは常に小記述子。
+- `book_mih_cancel_each_build_phase_never_publishes_partial_postings`: 両記述子の計数/prefix/充填/復元と復元終端で取消し、Emptyを保持。
+- `book_mih_cancel_each_delta_build_phase_retains_only_completed_base`: 両base記述子でdelta各構築段を取消し、同baseの完成postingsだけを保持、再試行の全hitを総当たり照合。
+
+更新したテスト（旧名に`book_mih`がないものはprefixを追加）:
+
+- `book_mih_order_stop_and_brute_force_match_with_random_base_delta`: 旧`book_mih_order_and_stop_match_marks_reference_with_random_base_delta`。両記述子・delta有無・重複署名・superseded・quality0・削除・複数半径で独立marks参照とStop順を照合し、完走の集合/各row一回をbyte単位距離の総当たりで照合。
+- `book_mih_exact_radius32_matches_brute_force_and_excludes_distance33`: 旧fixtureを両記述子で実行。
+- `book_mih_same_base_reuses_base_postings_and_cancelled_delta_leaves_base_only`: 両記述子で再利用と取消。
+- `book_mih_different_base_same_seq_is_dropped_before_cancelled_rebuild`: 両記述子で旧baseの退役。
+- `book_mih_base_build_cancellation_never_publishes_partial_postings`: 両記述子で計数中の取消。
+- `book_mih_cancelled_scan_retries_without_missing_or_duplicate_base_delta_hits`: 両記述子でbase/delta途中の取消と再試行。
+- `book_mih_duplicate_bucket_probes_emit_each_row_once`: filter用の改名のみ。
+
+設計担当の狭域filter（MIHの既存テストも含む）:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/similar_book_mih::tests::/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/similar_book/) | test(/similar_db/) | test(/dupe::book/)'
+```
+
+第2コマンドはエンジン・DB・本分類の回帰。整形・製品check・必要な共有runner gateと、
+Stage B5との`similar_book_query_bench`のmetadata + outcomeの`result_sha256`照合は設計担当が実施する。
+Stage Cでは成功照会のBookQueryStatsの件数の意味/値を変える意図はなく、経過時間は変わる。
+ヒット順でcommonまでの訪問数・SQL chunk数・memo登録順は変わり得るが、これらの内部仕事量は結果ではない。
+既存エンジンの結果期待値は変更していない。DB不整合・取消・失敗時の到達位置は同一性を保証しない。
+2026-12-05に別コンテキストのGPT-6.1 Sol / xhighから独立ソースレビューを受け、修正必須の指摘はなかった。
+これはコンパイル・実行テストの成功を意味しない。前述の順序非依存性と容量計算は実装担当の自己確認でもある。
+
+### Stage Bまでの所有・再利用契約（Stage Cの差分は上記）
 
 - `DerivedBookSearch` 相当が不変 `SearchSnapshot` と base / delta の row index postings を所有する。
 - PDQ record 全体を別コピーせず、base の共有 owner へ MIH の `OnceLock` 等を加えない。
@@ -343,7 +429,7 @@ PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket�
   delta は最終 Live かつ quality>0 だけを索引化する。
 - 2026-12 に marks を廃止。半径内の row だけ、署名から前の block の探索半径
   （block 0 は2、他は1）に入っていなかったことを確認し、最初の訪問だけを報告する。
-  base / delta は別々に扱い、hit の列・順序を維持する。待機 client・UI は snapshot や巨大配列を保持しない。
+  base / delta は別々に扱い、Stage Bではhit の列・順序を維持した（Stage Cの順序は上記）。待機 client・UI は snapshot や巨大配列を保持しない。
 - cache は派生検索1世代。旧 MIH を drop してから新世代を構築し、他機構が保持する base Arc も peak RAM に数える。
 - 同 store で `base_seq <= snapshot_seq <= TX_seq` の候補から `(base_seq, snapshot_seq)` 降順で選び、
   tie は既存 MIH を再利用する。base の Arc identity も照合する。
@@ -359,7 +445,7 @@ PDQ 256bit を16bit×16に分割する。1 block は距離2以内（137 bucket�
 同一BaseArrayのArc identityなら完成base postingsを保持し、新snapshot/mask/delta postingsへ更新する。
 同じseqでも異なるArcのrow index互換を仮定しない。世代順位はsnapshot_for_book_readへ委譲する。
 queryは全candidate Vec→全hit Vecを必須にせず、全256bit距離→superseded確認→署名による初回訪問判定の後にvisitor/bounded chunkへ渡す。
-2026-12 の marks 廃止後も16bit×16とbucketの訪問順は維持する。距離は4個のu64のXOR/count_onesを共有し、
+2026-12 の marks 廃止時（Stage B）は16bit×16とbucketの訪問順を維持した（Stage Cで上記記述子・順序へ変更）。距離は4個のu64のXOR/count_onesを共有し、
 MIHは照会ごとにCPUのPOPCNTを判定して専用走査へ分岐する。未対応CPUは汎用走査を使い、全体のCPU要件は変えない。
 bucket内の8件先の署名をchecked lookup経由でprefetchする（距離は1定数、性能効果は設計担当のベンチで確認）。
 完走、用途上の途中終了、取消/失敗を区別する。commonは同TXで有効な異なる9冊を確認した後だけ途中終了できる。
@@ -368,7 +454,7 @@ bucket内の8件先の署名をchecked lookup経由でprefetchする（距離は
 2026-12 に marks と scratch および世代wrap clearを廃止したため、query取消で次queryに持ち越す訪問状態はない。
 取消後の次queryでもbase/deltaのhitに欠落・重複がないことを回帰対象とする。
 未完成indexは公開せず破棄し、同baseの完成postingsは保持する。別baseなら旧cacheをbuild右辺評価前にdropする。
-旧delta/新delta、counts/cursors、他ownerの旧base Arc、新snapshotをpeakへ含める（marksは2026-12に廃止）。
+旧delta/新delta、counts/cursors、他ownerの旧base Arc、新snapshotをpeakへ含める（marksは2026-12に廃止、Stage Cのcounts/cursorsは1本の表を兼用し、旧deltaは新構築前にdrop）。
 row indexとposting offsetの範囲はcheckedで扱う。この境界監査は製品kernelの実装・測定完了を意味しない。
 具体型は新similar_book_mih.rsのworker-local BookMihRuntimeとする。base/derivedの2Option案は、
 derived-only不正状態を許すため撤回し、MihCacheState::{Empty,BaseOnly,Ready{base,derived}}へ統合した。
