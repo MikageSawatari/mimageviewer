@@ -502,6 +502,17 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
 
 指摘なし。時間・並び・寸法・繰り返し・ビットレート・保存後の大きさの警告、worker の順・先読み・子スレッドの終わり・取消、job の持ち主、取消後の成功、モーダルの入力の遮断、Esc の両配送と再 pass、公開文書を確認したとの回答。実装の前に、利用者の判断で 1 回モードの最後のコマを止める時間を外し、GIF の遅延を全コマ一様の四捨五入にした (§22 に反映済み)。MP4 を実際に作るテスト 2 件は GPU テスト群への登録漏れで 1 度落ち、`.config/nextest.toml` に足した。
 
+### 設計レビュー 6 回目 (2026-12-05、AI 拡大 §23、対象 6a4841670、設計レビュー 1〜5 回目と同じ Sol のセッション、read-only): REVISE (P2 4 件・P3 2 件)
+
+| 指摘 | 対応 |
+| --- | --- |
+| P2-1 PDF の描く長辺を上限ちょうどにすると、上限「未満」の判定で拡大されない | §23.4: 上限の長い辺 − 1 で描き、描いた後に長辺・短辺とも上限未満へ縮める。境界のテストを足した |
+| P2-2 `book_ai_materials()` の透過の下地が全画面の AI の ON/OFF に依存する | §23.4: 下地は環境設定の透過の下地 (白/黒) だけで決めて材料へ写す。テストを足した |
+| P2-3 既存の失敗の除外は「スロットが空」で判定するので、古いテクスチャを残す作り直しでは失敗したコマが残る | §23.3: 今回の準備の結果 `pass` (Pending/Ready/Failed) で採否を決め、古いテクスチャの有無は使わない |
+| P2-4 コマが外れた後に位置を範囲に収めるだけでは、止めた 1 枚が別のコマに変わる | §23.3: 旧添字→新添字の対応で止めた 1 枚の新しい位置を求める (シャッフルは新しい並びの中を探す)。純粋な関数にしてテストする |
+| P3-5 メモリのピークの見積もりが小さい (f32 の累積バッファ・入力の写し) | §23.4: 1 コマ分の AI の作業領域 (全画面の 1 ページと同じ) で書き直した |
+| P3-6 VRAM の重なりは「届いた 1 枚分」ではない (renderer は新しいものを上げてから古いものを解放) | §23.3・§23.5: 重なりの上限は既存のアップロードの予算 (8 枚・32 MiB、1 枚目の例外)。テストを texture の割り当てと解放で確かめる内容にした |
+
 ## 20. 実装で決まった細部 (2026-12-05)
 
 - **egui の層**: 絵は入力を持たない描画だけの層 (`flipbook_canvas`、`Order::Foreground`、`interactable: false`) に描き、
@@ -725,7 +736,7 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
 
 ### 23.1 既存の部品 (コードで確かめたこと)
 
-- **画素を渡して AI 拡大する経路がある**: 本の実体化の `books::book_ai_snapshot(materials, runtime_init, params)` が返す runner (`BookAiSnapshot.run(image, cancel)`)。worker 上で runtime の準備 (`AiRuntimeInitOwner::wait_terminal_while`) を取消つきで待ち、`final_pipeline::select_final_ai_models` でモデルを選び (auto の分類・サイズの上限・MangaJaNai の受付待ちを含む)、`execute_selected_final_ai` で拡大する。モデルが選ばれない (上限超え・AI 機能 OFF) ときは入力をそのまま返す。材料は `App::book_ai_materials()` (モデルの置き場・MangaJaNai の受付の写し・`BookAiPolicy` [機能のモード・各上限・透過の下地])。
+- **画素を渡して AI 拡大する経路がある**: 本の実体化の `books::book_ai_snapshot(materials, runtime_init, params)` が返す runner (`BookAiSnapshot.run(image, cancel)`)。worker 上で runtime の準備 (`AiRuntimeInitOwner::wait_terminal_while`) を取消つきで待ち、`final_pipeline::select_final_ai_models` でモデルを選び (auto の分類・サイズの上限・MangaJaNai の受付待ちを含む)、`execute_selected_final_ai` で拡大する。モデルが選ばれない (上限超え・AI 機能 OFF) ときは入力をそのまま返す。材料は `App::book_ai_materials()` (モデルの置き場・MangaJaNai の受付の写し・`BookAiPolicy` [機能のモード・各上限・透過の下地])。ただし透過の下地は `effective_upscale_bg_mode()` が全画面の `ai_upscale_enabled` に依存する (OFF なら黒に固定) ので、パラパラ再生ではそのまま使わない (23.4)。
 - **GPU の順番**: プロセス内の ORT 推論は `AiRuntime.sessions` の Mutex で直列になる (全画面の final AI、本の書き出し、深度、消しゴムなど)。本の書き出し・動画の拡大も自分のスレッドから直接呼び、この Mutex で交互に走る。新しい調停の仕組みは足さない。
 - **Remote との排他**: 本の書き出し・深度・マスク検出の worker は `App::local_ai_activity_lease()` を取り、runtime の待ちから worker の終わりまで持つ (async-architecture.md §3.2.1)。同じ形に揃える。
 - **全画面の拡大結果の再利用はしない**: `final_ai_cache` は viewer・idx 単位で、キーに補正の hash (`color_ai_hash`) と世代が入る。`retained_final_ai_cache` も item のキー + 編集寸法 + hash。パラパラ再生のコマは補正を掛けない元の画像なので、キーが一致しないうえ、外から引く口も無い。ディスクキャッシュは無い。
@@ -753,11 +764,18 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
   - `Switch { target: AiUpscaled }`: AI 拡大。キャンセル・Esc で `Switch { target: Original, resume: false }` を始める。
   - `Switch { target: Original }`: 元に戻す。キャンセルのボタンは出さない。Esc と × は再生画面を閉じる (初めの準備と同じ)。
 - **コマは添字ごとにその場で置き換える**。作り直しを始めても、いまの `frames` は捨てない。worker から `FrameReady { index }` が届いたら、その添字のテクスチャを新しいもので置き換える (古いテクスチャはそこで落ちる)。こうすると:
-  - VRAM は同時に 2 組にならない (添字ごとに入れ替わるので、増えるのは届いた 1 枚分だけ)。
+  - VRAM は同時に 2 組にならない。添字ごとに入れ替わるので、増えるのは**その出力フレームで上げた分だけ** (設計レビュー 6 回目 P3-6)。古いテクスチャの handle はその場で落ちるが、renderer は新しいテクスチャを上げた後に古いものを解放するので、同じ出力フレームで上げた分は一時的に重なる。上げる量は既存のアップロードの予算 (1 出力フレームに 8 枚・32 MiB まで、1 枚目だけは大きくても上げる) で抑えられているので、重なりの上限もその値。
   - 画面は暗くならず、止めた 1 枚が拡大済みに変わる様子が見える。
   - 止めたときの 1 枚を先に作るため、worker へ渡す順は「止めた 1 枚の添字から始めて一周」にする (`start_index`)。
-- 作り直しでは、`specs` (読み込めたコマだけに絞った後) をそのまま使う。作り直しで読み込みに失敗したコマ (`FrameFailed`) は、初めの準備と同じく終わりに外す (「N 枚を読み込めなかったので外しました」)。外した結果 2 枚未満なら、初めの準備と同じく閉じる。
-- 終わったら `variant = target`、`Preparation::Ready`。位置は止めた位置のまま (コマが外れたら `flipbook_frame_at` の範囲に収める、既存の Ready の処理に揃える)。
+- 作り直しでは、`specs` (読み込めたコマだけに絞った後) をそのまま使う。
+- **採否は今回の準備の結果で決める** (設計レビュー 6 回目 P2-3)。`Preparation::Loading` に、添字ごとの今回の結果 `pass: Vec<PassSlot { Pending, Ready, Failed }>` を持たせ、`FrameReady` で `Ready`、`FrameFailed` で `Failed`、worker が途中で切れたら (`Disconnected`) 残りの `Pending` を `Failed` にする。終わりの処理は `pass` が `Ready` の添字だけを残す。表示を保つために残している古いテクスチャ (`frames[i]` が `Some`) は、採否に使わない。今回失敗したコマは、そのテクスチャ・`source_size`・`spec` ごと外す (「N 枚を読み込めなかったので外しました」)。外した結果 2 枚未満なら、初めの準備と同じく閉じる。初めの準備 (`Open`) も同じ `pass` で判定する (スロットが最初は空なので結果は今と同じ)。
+- 終わったら `variant = target`、`Preparation::Ready`。
+- **止めた 1 枚を保つ** (設計レビュー 6 回目 P2-4)。コマが外れなければ、位置 (`position`・`cycle`) はそのまま。外れたときは:
+  1. 止めた位置の元の添字 `old = flipbook_frame_at(止めた step, 旧 n, mode, order, seed).index` を求める。
+  2. 外した後の旧添字→新添字の対応で `old` の新しい添字 `new` を求める。
+  3. 新しい枚数・同じ `cycle`・同じ順で、`new` が出る位置を新しい `position` にする (シャッフルは枚数で並び全体が変わるので、`flipbook_sequence(新 n, order, seed, cycle)` の中を探す)。往復・1 回のモードは、同じ添字が出る最初の位置。
+  4. 止めた 1 枚そのものが外れたときだけ、代わりに「並びの中で次に残っているコマ」(無ければ先頭) の位置にする。
+  `presentation.presented` / `pending_present` の添字・位置も同じ対応で直す。この計算は純粋な関数にしてテストする。
 - 作り直しの間に描く 1 枚: 初めの準備は「元の 0 番のコマ」を描くが (§6)、作り直しは止めた位置の 1 枚 (`presentation.presented`) を描き続ける (その添字が置き換われば新しい絵になる)。
 - 作り直しの Ready で再生をどう始めるかは `purpose` で決める。初めの準備の「0 番の位置へ合わせて再生」(既存) は `Open` だけに残し、`Switch` は止めた位置 (`position`・`cycle`) から、`target = AiUpscaled` または `resume = true` なら `Playing`、それ以外は `Paused` にする。
 - 作り直しは選んだ画像を変えない (`specs` は開いたときのまま)。一覧の選択・カーソルには触れない。
@@ -765,18 +783,18 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
 ### 23.4 worker (AI 拡大の読み込み)
 
 `worker::spawn` の `PrepareOptions` に `ai: Option<FlipbookAi>` を足す (`None` は既存の動作)。`FlipbookAi` は ON にした時点で UI スレッドで写す:
-`materials: BookAiMaterials` (`App::book_ai_materials()`)、`runtime_init: Arc<AiRuntimeInitOwner>`、`activity: LocalAiActivityLease` (`App::local_ai_activity_lease()`、worker の終わりまで持つ)。
+`materials: BookAiMaterials` (`App::book_ai_materials()` の値から、`policy.transparent_bg_mode` だけを「全画面の環境設定の透過の下地が白 (`fs_transparent_bg_mode == 1`) なら白、それ以外は黒」に置き換えたもの。全画面の AI の ON/OFF に依存させない。設計レビュー 6 回目 P2-2)、`runtime_init: Arc<AiRuntimeInitOwner>`、`activity: LocalAiActivityLease` (`App::local_ai_activity_lease()`、worker の終わりまで持つ)。
 
 1 コマの処理 (AI のとき):
 
 1. 読み込み: `load_rotated_frame` の読み込み部分 (`decode_composite_source_for_materialization_with_priority`) と同じ。ただし大きさを決める前の原寸を AI の入力にする。
    - ファイル・ZIP: 読み込んだ原寸のまま。
-   - PDF のページ: 描く長辺を、AI の拡大の上限 (`ai_upscale_limit`) の短い辺と表示の長辺の小さい方にする。全画面は「ラスタのページは原寸で描き直す」が、そのためのページ情報の問い合わせは足さない (割り切り。上限内の大きさで描けば拡大は掛かる)。
+   - PDF のページ: 描く長辺を `min(表示の長辺, 上限の長い辺 − 1)` にして描き、描いた絵が上限**未満** (`should_process_rect` は長辺・短辺とも上限未満で通す) でなければ、`scale = min((上限の長い辺 − 1) / 長辺, (上限の短い辺 − 1) / 短辺)` で縮めてから AI に渡す (設計レビュー 6 回目 P2-1)。ページの縦横比は描くまで分からないので、描いた後に収める。この寸法の計算は純粋な関数にする。全画面は「ラスタのページは原寸で描き直す」が、そのためのページ情報の問い合わせは足さない (割り切り)。
 2. AI: `BookAiSnapshot.run(&image, cancel)`。params は **auto のアップスケールだけ** (`AdjustParams { upscale_model: Some("auto"), ..Default::default() }`、ノイズ除去・MangaJaNai なし)。上限を超える画像はそのまま返る (全画面と同じ規則)。
 3. 寸法: AI の出力の寸法を `flipbook_frame_dims` に渡し、今と同じく画面の大きさ・コマあたりの予算に縮める (Lanczos3)。そのあと保存された回転を掛ける。**縮めた結果だけを UI へ送る**。
 4. `FrameReady.source_size` は AI の出力の寸法 (拡大しなかったコマは元の寸法)。書き出しの「長辺の上限 = 元の寸法」(§22.5) がこれを使うので、拡大したコマは大きく書き出せる。
 
-- **読み込みスレッドは 1 本** (AI のとき)。推論は Mutex で直列なので並べても速くならず、拡大直後の大きな画像 (長辺 8192 まで、1 枚 最大 256 MB) を同時に何枚も持つのを避ける。ピークのメモリは「拡大直後の 1 枚 + 縮めた結果の受け渡し (既存の容量 8)」。
+- **読み込みスレッドは 1 本** (AI のとき)。推論は Mutex で直列なので並べても速くならず、拡大の作業領域を同時に何組も持つのを避ける。ピークのメモリは 1 コマ分の AI の処理と同じ (設計レビュー 6 回目 P3-5): 入力 (runner が `Arc` に写す分を含めて 2 枚)、出力の画素数ぶんの `f32` の累積バッファ 4 本 (出力が長辺 8192 の正方形なら約 1 GiB)、出力の `ColorImage` (同じく約 256 MB)、縮める処理の作業領域。これは全画面の AI が 1 ページを拡大するときと同じ大きさで、同時に 1 組だけ。ほかに縮めた結果の受け渡し (既存の容量 8)。
 - 取消: 既存の `Connection` の取消フラグ。runner も同じフラグを見る (runtime の待ち・タイルの境目)。取消のときは何も送らずに終わる (既存のとおり)。
 - 失敗の分け方:
   - 読み込みの失敗 → `FrameFailed` (既存のとおり、そのコマを外す)。
@@ -787,7 +805,7 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
 
 - セッションが持つテクスチャは、今と同じ「画面の大きさ × コマあたりの予算」(`flipbook_frame_dims`)。100 枚・4 倍でも増えない (拡大した絵は縮めてから持つ)。
 - VRAM の会計 (`VramSubsystem::Flipbook`) は今のまま (テクスチャしか持たない)。ORT のモデルの VRAM は既存の常駐数の上限で抑えられている (他の AI と同じ)。
-- 添字ごとに置き換えるので、作り直しの間も 2 組にならない (23.3)。
+- 添字ごとに置き換えるので、作り直しの間も 2 組にならない。重なるのは同じ出力フレームで上げた分だけで、既存のアップロードの予算 (8 枚・32 MiB、1 枚目の例外) が上限 (23.3)。
 
 ### 23.6 書き出し
 
@@ -840,12 +858,15 @@ master 取り込み後の lib 全件で、閉じたときのカーソル移動�
   - worker の終わりまで activity lease が生きていること (lease の数で確かめる)。
 - UI (handler-level):
   - ON で再生が止まり、AI の作り直しが始まる。終わったら再生が始まる (止めていた場合も)。`variant` が AiUpscaled。
-  - 作り直しの間、テクスチャが添字ごとに置き換わり、一度に 2 組にならない (frames の数が変わらない)。
+  - 作り直しの間、テクスチャが添字ごとに置き換わること。1 回の `poll` で上げる枚数・バイト数がアップロードの予算以内で、置き換えた古い handle がその `poll` の中で落ちること (egui の texture manager の割り当て数が「コマ数 + その poll で上げた数」を超えないこと、古い id が解放の delta に入ることで確かめる)。
   - AI 拡大中のキャンセル・Esc (egui・native 両配送、discard の再 pass) で、元に戻す作り直しが始まり、再生画面は閉じない。終わったら止めた状態。
   - `AiFailed` で通知が出て元に戻す作り直しが始まる。
   - OFF で元に戻す作り直し。押す前の再生 / 停止が戻ること。
   - 作り直しの間は、再生・コマ送り・スライダー・速さ・モード・順・書き出しが効かないこと。AI 機能のモードが Disabled のとき切り替えが押せないこと。
-  - 作り直しで読み込めないコマが出たら外れること。2 枚未満で閉じること。
+  - 作り直しで読み込めないコマが出たら、古いテクスチャが残っていても外れること (テクスチャ・`source_size`・`spec` ごと)。worker が途中で切れたら、残りが外れること。2 枚未満で閉じること。
+  - 止めた 1 枚を保つ位置の計算: 止めた位置より前のコマが外れる・後ろが外れる・止めた 1 枚自身が外れる、を一覧の順・逆順・シャッフル (周 0 と周 2) で。
+  - PDF の描く寸法: 正方形の上限 (2048×2048) と長方形の上限 (4096×2048) の境界で、縦長・横長のページを描いた寸法が `should_process_rect` を通り、実際の `select_final_ai_models` でモデルが選ばれること。
+  - 透過の下地: 全画面の AI の ON/OFF を変えても、パラパラ再生の材料の下地が変わらないこと (環境設定の白・黒だけで決まること)。
   - 閉じる各理由で、AI の worker に取消が立つこと (既存の `Connection` の Drop)。
 - 予想の残り時間: 済んだ数 9 までは「残り時間を計算中」、10 からは helper の書式、全部済んだら出ないこと (AI の作り直しと、AI の書き出しの両方。経過時間を差し替えて確かめる)。AI でない書き出しと元に戻す作り直しでは出ないこと。
 - 書き出し: AI のとき、差し替えた runner を通した絵がキャンバスに合わせて書かれること。runner の失敗で書き出しが失敗し、ファイルが残らないこと。結果の 1 行に「AI 拡大」。
