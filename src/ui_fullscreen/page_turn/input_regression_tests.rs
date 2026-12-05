@@ -20,6 +20,38 @@ impl SharedImmediateFrame {
     pub(crate) fn turning() -> (crate::app::AppTestEnvForTest, Self) {
         root_897::turning()
     }
+    pub(crate) fn canonical_continuation(&self, app: &mut App) {
+        root_897::canonical_continuation(app, self);
+    }
+    /// Seed a turn on an existing, production-owned listing (e.g. a ZIP book).
+    pub(crate) fn seed_turn(&self, app: &mut App) {
+        install(&self.ctx);
+        install_fs_navigator_input_tracking(&self.ctx);
+        crate::key_input::install_operation_input_plugin(&self.ctx);
+        self.ctx
+            .data_mut(|data| data.insert_temp(egui::Id::unique("page_turn_input_enabled"), true));
+        app.settings.page_turn_animation_enabled = true;
+        app.settings.page_turn_animation_duration_ms = 600;
+        let viewport = app.fullscreen_viewport_id();
+        for anchor in [3, 2, 1, 0] {
+            app.fullscreen_idx = Some(anchor);
+            viewer_frame(&self.ctx, viewport, vec![], |ui, ctx| {
+                app.begin_page_turn_viewer_frame(ctx, false);
+                draw_current(app, ui, ctx);
+            });
+        }
+        viewer_frame(
+            &self.ctx,
+            viewport,
+            raw_wheel(egui::vec2(0.0, -120.0)),
+            |ui, ctx| {
+                app.begin_page_turn_viewer_frame(ctx, false);
+                accept_actual_wheel(app, ui, ctx);
+                draw_current(app, ui, ctx);
+            },
+        );
+        assert!(app.page_turn_barrier_active());
+    }
     pub(crate) fn install(ctx: &egui::Context) -> Self {
         let child_events = std::rc::Rc::new(std::cell::RefCell::new(HashMap::<
             egui::ViewportId,
@@ -101,7 +133,19 @@ impl SharedImmediateFrame {
         app: &mut App,
         events: Vec<egui::Event>,
         edges: Vec<crate::key_input::KeyEdge>,
+        before_d: impl FnMut(&mut App, &egui::Context, FullscreenViewerPassOutcome),
+        after_d: impl FnMut(&mut App, &egui::Context),
+    ) -> FullscreenViewerPassOutcome {
+        self.root_observe_d(app, events, edges, before_d, |_, _| {}, after_d)
+    }
+
+    fn root_observe_d(
+        &self,
+        app: &mut App,
+        events: Vec<egui::Event>,
+        edges: Vec<crate::key_input::KeyEdge>,
         mut before_d: impl FnMut(&mut App, &egui::Context, FullscreenViewerPassOutcome),
+        mut before_drain: impl FnMut(&mut App, &egui::Context),
         mut after_d: impl FnMut(&mut App, &egui::Context),
     ) -> FullscreenViewerPassOutcome {
         crate::key_input::set_test_routed_frame(edges);
@@ -124,6 +168,7 @@ impl SharedImmediateFrame {
                 if let Some(destination) = root_turn.after_viewer {
                     app.handle_fullscreen_root_keys_after_viewer(&ctx, destination, outcome);
                 }
+                before_drain(app, &ctx);
                 app.drain_root_turn_keys(&ctx);
             }
             after_d(app, &ctx);
@@ -185,9 +230,12 @@ mod root_897 {
         event(key, true, false, egui::Modifiers::NONE)
     }
     pub(super) fn turning() -> (crate::app::AppTestEnvForTest, SharedImmediateFrame) {
+        turning_mode(SpreadMode::Single)
+    }
+    fn turning_mode(mode: SpreadMode) -> (crate::app::AppTestEnvForTest, SharedImmediateFrame) {
         crate::key_input::clear_test_frame();
         let ctx = egui::Context::default();
-        let (mut app, viewport) = ready_wheel_viewer(&ctx, false, SpreadMode::Single);
+        let (mut app, viewport) = ready_wheel_viewer(&ctx, false, mode);
         app.settings.video_in_window_mode = false;
         app.viewer_presentation = ViewerPresentation::Fullscreen;
         viewer_frame(
@@ -226,7 +274,7 @@ mod root_897 {
         ));
     }
 
-    fn canonical_continuation(app: &mut App, shared: &SharedImmediateFrame) {
+    pub(super) fn canonical_continuation(app: &mut App, shared: &SharedImmediateFrame) {
         let viewport = app.fullscreen_viewport_id();
         viewer_frame(
             &shared.ctx,
@@ -304,8 +352,7 @@ mod root_897 {
         crate::key_input::clear_test_frame();
     }
 
-    // R17b(iii): direct continuation registration belongs to the child pass;
-    // a previously occupied slot does not count as a new acceptance.
+    // R17b: ordinary child page navigation registers a continuation and wins D.
     #[test]
     fn page_turn_root_897_child_continuation_registration_blocks_root_and_preserves_first_owner() {
         let _serial = crate::key_input::lock_test_input();
@@ -332,6 +379,137 @@ mod root_897 {
         // unless its receipt was adopted. The prior slot is never a new fill.
         assert_eq!(app.fullscreen_idx, Some(1));
         crate::key_input::clear_test_frame();
+    }
+
+    // R17b(iii): these three producers register directly, leaving all action
+    // navigation fields empty. ROOT Ctrl+Down must not reach folder navigation.
+    #[test]
+    fn page_turn_root_897_direct_shift_step_stack_registration_skips_root_ctrl_folder_navigation() {
+        let _serial = crate::key_input::lock_test_input();
+        for key_action in [
+            KeyAction::FsSpreadShiftLeft,
+            KeyAction::FsSpreadStepPrev,
+            KeyAction::FsStackJumpNext,
+        ] {
+            for direct_handler in [true, false] {
+                let mode = if key_action == KeyAction::FsStackJumpNext {
+                    SpreadMode::Single
+                } else {
+                    SpreadMode::Ltr
+                };
+                let (mut app, shared) = turning_mode(mode);
+                if key_action == KeyAction::FsStackJumpNext {
+                    let media = app
+                        .items
+                        .iter()
+                        .map(|item| crate::filename_stack::StackMember {
+                            path: item.drag_source_path().unwrap().to_owned(),
+                            mtime: 0,
+                            size: None,
+                            sort_meta: crate::settings::ListingSortMetadata::new(0, None),
+                            is_video: false,
+                        })
+                        .collect();
+                    app.stack_view = Some(Arc::new(crate::filename_stack::StackView::build(
+                        PathBuf::from("c:/page-turn"),
+                        vec![],
+                        vec![],
+                        media,
+                        '_',
+                        crate::settings::SortOrder::FileName,
+                    )));
+                    app.stack_showing_flat = true;
+                    app.stack_mode_requested = true;
+                }
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[FsImage]\n{} = F24\n",
+                    key_action.ini_name(),
+                ));
+                let viewport = app.fullscreen_viewport_id();
+                let from = app.fullscreen_idx;
+                if direct_handler {
+                    crate::key_input::set_test_routed_frame(vec![edge(
+                        viewport,
+                        KeyName::F24,
+                        true,
+                        false,
+                        egui::Modifiers::NONE,
+                    )]);
+                    viewer_frame(
+                        &shared.ctx,
+                        viewport,
+                        vec![press(egui::Key::F24)],
+                        |_, ctx| {
+                            let mut operation = None;
+                            let action = app.handle_fs_key_input_with_operation(
+                                ctx,
+                                from.unwrap(),
+                                mode.is_spread(),
+                                &mut operation,
+                            );
+                            assert!(
+                                !action.has_navigation_request(),
+                                "direct producer: {key_action:?}"
+                            );
+                        },
+                    );
+                    assert!(app.page_turn_has_continuation(), "{key_action:?}");
+                    assert_eq!(app.fullscreen_idx, from);
+                } else {
+                    shared
+                        .child_events
+                        .borrow_mut()
+                        .insert(viewport, vec![press(egui::Key::F24)]);
+                    let requests = app.book_bookmark_request_seq;
+                    let folder = app.current_folder.clone();
+                    let generation = app.items_generation;
+                    let accepted = std::cell::Cell::new(None);
+                    let outcome = shared.root_observe_d(
+                        &mut app,
+                        vec![
+                            event(egui::Key::ArrowDown, true, false, egui::Modifiers::CTRL),
+                            press(egui::Key::B),
+                        ],
+                        vec![
+                            edge(
+                                egui::ViewportId::ROOT,
+                                KeyName::Down,
+                                true,
+                                false,
+                                egui::Modifiers::CTRL,
+                            ),
+                            root_edge(KeyName::B),
+                            edge(viewport, KeyName::F24, true, false, egui::Modifiers::NONE),
+                        ],
+                        |app, _, outcome| {
+                            assert!(outcome.navigation_accepted, "{key_action:?}");
+                            assert!(app.page_turn_has_continuation());
+                            assert_eq!(app.fullscreen_idx, from);
+                            accepted
+                                .set(app.page_turn_presentation.continuation_operation_for_test());
+                        },
+                        |app, ctx| {
+                            assert!(crate::key_input::pressed_key_down(
+                                egui::ViewportId::ROOT,
+                                |edge| edge.virtual_key == KeyName::Down.to_vk()
+                            ));
+                            assert!(ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)));
+                            assert_eq!(app.current_folder, folder);
+                            assert_eq!(app.items_generation, generation);
+                            assert_eq!(app.book_bookmark_request_seq, requests);
+                            assert_eq!(
+                                app.page_turn_presentation.continuation_operation_for_test(),
+                                accepted.get()
+                            );
+                        },
+                        |_, ctx| assert_drained(ctx),
+                    );
+                    assert!(outcome.ran && outcome.navigation_accepted);
+                    assert!(accepted.get().is_some());
+                }
+                crate::key_input::clear_test_frame();
+            }
+        }
     }
 
     // R8/R23b: the real HUD close widget wins before ROOT's B; native-only
@@ -603,11 +781,10 @@ mod root_897 {
                 .iter()
                 .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
         }));
-        assert!(
-            !crate::key_input::native_operation_key_edges(egui::ViewportId::ROOT)
-                .iter()
-                .any(|e| e.pressed)
-        );
+        assert!(!crate::key_input::pressed_key_down(
+            egui::ViewportId::ROOT,
+            |_| true
+        ));
     }
 
     // R3, R4a, R6, R9, R12: the child cannot consume ROOT, D runs once,
@@ -626,19 +803,17 @@ mod root_897 {
             |_, ctx, outcome| {
                 assert!(outcome.ran && !outcome.navigation_accepted && !outcome.exit_accepted);
                 assert!(ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)));
-                assert!(
-                    crate::key_input::native_operation_key_edges(egui::ViewportId::ROOT)
-                        .iter()
-                        .any(|e| e.pressed)
-                );
+                assert!(crate::key_input::pressed_key_down(
+                    egui::ViewportId::ROOT,
+                    |_| true
+                ));
             },
             |app, ctx| {
                 assert_drained(ctx);
                 assert!(ctx.has_requested_repaint());
-                assert_eq!(
-                    crate::key_input::native_operation_key_edges(sibling).len(),
-                    1
-                );
+                assert!(crate::key_input::pressed_key_down(sibling, |edge| edge
+                    .virtual_key
+                    == KeyName::F24.to_vk()));
                 assert!(app.page_turn_has_continuation());
                 assert_eq!(
                     app.fullscreen_idx, from,
@@ -759,12 +934,24 @@ mod root_897 {
                             owner,
                             KeyboardOwner::Modal | KeyboardOwner::TextInput { .. }
                         );
-                        let native = crate::key_input::native_operation_key_edges(root);
+                        for key in [KeyName::B, KeyName::F12] {
+                            assert_eq!(
+                                crate::key_input::pressed_key_down(root, |edge| edge.virtual_key
+                                    == key.to_vk()),
+                                kept
+                            );
+                        }
+                        // Inspect the live release queue, not immutable delivery history.
                         assert_eq!(
-                            native.iter().filter(|e| e.pressed).count(),
-                            if kept { 2 } else { 0 }
+                            crate::key_input::consume_key_edges(root, |edge| !edge.pressed
+                                && edge.virtual_key == KeyName::B.to_vk()),
+                            (false, true)
                         );
-                        assert_eq!(native.iter().filter(|e| !e.pressed).count(), 1);
+                        assert_eq!(
+                            crate::key_input::consume_key_edges(root, |edge| !edge.pressed
+                                && edge.virtual_key == KeyName::B.to_vk()),
+                            (false, false)
+                        );
                         ctx.input(|i| {
                             assert_eq!(
                                 i.events
@@ -865,13 +1052,181 @@ mod root_897 {
 
     // R20g: generate the conflict side from the real action inventory rather
     // than maintaining a second list of shortcut consumers in the test.
+    // Both routes start with the same barrier eligibility. The oracle enters
+    // the ordinary Full handler directly; the candidate enters A, then D.
+    // This compares execution/exit effects without conflating their ordering
+    // with the separately tested navigation admission policy.
+    fn compare_ordinary_and_staged_root(
+        ini: &str,
+        key: KeyName,
+        mods: egui::Modifiers,
+    ) -> (serde_json::Value, Vec<String>) {
+        let mut results = Vec::new();
+        for staged in [false, true] {
+            let (mut app, shared) = turning();
+            app.keymap = crate::keymap::Keymap::from_ini_str(ini);
+            app.settings.capture_output_dir = Some(app.tmp.path().join("captures"));
+            let before = serde_json::to_value(&app.settings).unwrap();
+            let requests = app.book_bookmark_request_seq;
+            crate::key_input::set_test_routed_frame(vec![edge(
+                egui::ViewportId::ROOT,
+                key,
+                true,
+                false,
+                mods,
+            )]);
+            let events = key
+                .to_egui()
+                .map(|key| vec![event(key, true, false, mods)])
+                .unwrap_or_default();
+            let ((state, copied), effects) =
+                crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+                    let mut output = shared.ctx.run_ui(SharedImmediateFrame::raw(events), |ui| {
+                        if staged {
+                            let destination = app.page_turn_destination();
+                            assert!(
+                                matches!(
+                                    app.handle_fullscreen_root_keys_before_viewer(ui.ctx()),
+                                    RootKeysBeforeViewer::Deferred
+                                ),
+                                "{ini}"
+                            );
+                            assert_eq!(
+                                app.fullscreen_idx,
+                                Some(1),
+                                "A must leave shared exits to D: {ini}"
+                            );
+                            app.handle_fullscreen_root_keys_after_viewer(
+                                ui.ctx(),
+                                destination,
+                                FullscreenViewerPassOutcome {
+                                    ran: true,
+                                    ..Default::default()
+                                },
+                            );
+                        } else {
+                            assert!(app.handle_fullscreen_root_key_input(ui.ctx()), "{ini}");
+                        }
+                    });
+                    let copied: Vec<_> = output
+                        .platform_output
+                        .commands
+                        .iter()
+                        .filter_map(|command| {
+                            if let egui::OutputCommand::CopyText(text) = command {
+                                Some(text.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    output.textures_delta.clear();
+                    output.drop_without_applying_deltas();
+                    let after = serde_json::to_value(&app.settings).unwrap();
+                    let changes: serde_json::Map<_, _> = after
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .filter(|(key, value)| before.get(*key) != Some(*value))
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect();
+                    let mut checked: Vec<_> = app.checked.iter().copied().collect();
+                    checked.sort_unstable();
+                    let mut rotations: Vec<_> = app
+                        .rotation_cache
+                        .iter()
+                        .map(|(idx, rotation)| (*idx, format!("{rotation:?}")))
+                        .collect();
+                    rotations.sort_unstable_by_key(|(idx, _)| *idx);
+                    let continuation = app
+                        .page_turn_presentation
+                        .continuation_operation_for_test()
+                        .map(|(_, target)| target);
+                    (
+                        serde_json::json!({
+                            "idx": app.fullscreen_idx,
+                            "parent_return": app.pending_return_to_parent.is_pending(),
+                            "continuation": continuation,
+                            "settings": changes,
+                            "bookmark_requests": app.book_bookmark_request_seq - requests,
+                            "checked": checked,
+                            "zoom": [app.fs_zoom, app.fs_zoom_factor],
+                            "pan": [app.fs_pan.x, app.fs_pan.y],
+                            "rotations": rotations,
+                            "edit": [app.erase_mode, app.text_mode, app.conceal_mode,
+                                app.local_adjust_mode, app.export_crop_mode],
+                            "bypass": app.post_filter_bypassed,
+                            "analysis": app.analysis_mode,
+                            "transparent_bg": app.fs_transparent_bg_mode,
+                            "capture_region": app.capture_region_selection.is_some(),
+                            "compare": format!("{:?}", app.compare_view_mode),
+                            "spread": format!("{:?}", app.spread_mode),
+                            "step": app.spread_step_start_idx(),
+                            "help": app.show_context_shortcuts_help,
+                        }),
+                        copied,
+                    )
+                });
+            results.push((state, effects, copied));
+            crate::key_input::clear_test_frame();
+        }
+        assert_eq!(results[0], results[1], "ordinary Full versus A/D: {ini}");
+        let (state, effects, _) = results.remove(1);
+        (state, effects)
+    }
+
+    #[test]
+    fn page_turn_root_897_fixed_debug_and_shift_arrows_match_ordinary_execution_and_exit() {
+        let _serial = crate::key_input::lock_test_input();
+        for exit in ["FsClose", "FsBackToList"] {
+            let (state, effects) = compare_ordinary_and_staged_root(
+                &format!("[FsImage]\n{exit} = Ctrl+Alt+Shift+D\n"),
+                KeyName::D,
+                egui::Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(effects, vec!["debug:1"]);
+            assert_eq!(state["idx"], 1, "FX1 must execute before either exit");
+        }
+        for (name, key) in [
+            ("Left", KeyName::Left),
+            ("Right", KeyName::Right),
+            ("Up", KeyName::Up),
+            ("Down", KeyName::Down),
+        ] {
+            let (state, effects) = compare_ordinary_and_staged_root(
+                &format!(
+                    "[FsImage]\nFsBackToList = Shift+{name}\nFsFixedJumpPrev = none\nFsFixedJumpNext = none\nFsStackJumpPrev = none\nFsStackJumpNext = none\n"
+                ),
+                key,
+                egui::Modifiers::SHIFT,
+            );
+            assert!(effects.is_empty());
+            assert_eq!(
+                state["idx"], 1,
+                "FX2 navigation consumes the shared exit: {name}"
+            );
+            assert!(
+                state["continuation"].is_number(),
+                "FX2 accepted navigation: {name}"
+            );
+        }
+    }
+
     #[test]
     fn page_turn_root_897_all_overlapping_press_actions_make_exit_shared() {
+        let _serial = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         let mut app = ready_app(&ctx, SpreadMode::Single);
         for exit in [KeyAction::FsClose, KeyAction::FsBackToList] {
             for action in KeyAction::all().iter().copied().filter(|action| {
                 action.trigger() == crate::keymap::KeyTrigger::Press
+                    && action.is_user_facing()
+                    && crate::keymap::FS_IMAGE_ACTIVE_SCOPES.contains(&action.context())
                     && *action != exit
                     && crate::keymap::actions_can_overlap(*action, exit)
             }) {
@@ -890,6 +1245,17 @@ mod root_897 {
                         share.back_to_list_shared
                     },
                     "{exit:?} must stay in the ordinary handler with {action:?}"
+                );
+                compare_ordinary_and_staged_root(
+                    &format!(
+                        "[{}]\n{} = F24\n[{}]\n{} = F24\n",
+                        exit.context().ini_name(),
+                        exit.ini_name(),
+                        action.context().ini_name(),
+                        action.ini_name(),
+                    ),
+                    KeyName::F24,
+                    egui::Modifiers::NONE,
                 );
             }
         }
@@ -934,8 +1300,9 @@ mod root_897 {
                     {
                         continue;
                     }
-                    app.keymap = crate::keymap::Keymap::default();
-                    app.keymap.set_override_chords(exit, vec![chord]);
+                    let mut settings = crate::keymap::KeymapSettings::default();
+                    settings.set_override_chords(exit, vec![chord]);
+                    app.keymap = crate::keymap::Keymap::from_settings(&settings);
                     let share = app.fs_exit_binding_share();
                     if if exit == KeyAction::FsClose {
                         share.fs_close_shared
@@ -1165,10 +1532,10 @@ mod root_897 {
             assert_eq!(owner.fullscreen_idx, Some(3));
             assert_eq!(owner.fs_zoom, 3.0);
             assert!(!owner.page_turn_barrier_active());
-            assert_eq!(
-                crate::key_input::native_operation_key_edges(sibling_viewport).len(),
-                1
-            );
+            assert!(crate::key_input::pressed_key_down(
+                sibling_viewport,
+                |edge| edge.virtual_key == KeyName::F24.to_vk()
+            ));
         });
         let main_idx = app.fullscreen_idx;
         let main_operation = app.page_turn_presentation.continuation_operation_for_test();
@@ -1310,9 +1677,10 @@ fn root_escape_during_turn_closes_the_viewport_viewer_in_shared_context() {
             assert!(handled);
             // A must close before any child commit/capture is allowed.
             assert_eq!(app.fullscreen_idx, None, "{key:?}");
-            assert!(
-                crate::key_input::native_operation_key_edges(egui::ViewportId::ROOT).is_empty()
-            );
+            assert!(!crate::key_input::pressed_key_down(
+                egui::ViewportId::ROOT,
+                |_| true
+            ));
             assert!(forwarded.is_some_and(|f| f.after_viewer.is_none()));
             assert!(!app.render_fullscreen_viewport_with_outcome(ui).ran);
             app.drain_root_turn_keys(ui.ctx());

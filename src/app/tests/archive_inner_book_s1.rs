@@ -105,6 +105,234 @@ fn consume_close(app: &mut App) {
     assert!(app.take_pending_return_to_parent_nav().is_none());
 }
 
+// §1.897 R16: a child close can accept a parent-list return while retaining
+// fullscreen_idx until update dispatches that return. ROOT keys still lose D.
+#[test]
+#[cfg(windows)]
+fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys() {
+    use crate::ui_fullscreen::SharedImmediateFrame;
+    let _serial = crate::key_input::lock_test_input();
+    crate::key_input::clear_test_frame();
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let book = app.tmp.path().join("turn-parent.zip");
+    write_pages(
+        &book,
+        &[
+            "A/001.png",
+            "A/002.png",
+            "A/003.png",
+            "A/004.png",
+            "B/001.png",
+        ],
+    );
+    open_list(&mut app, &ctx, &book);
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.video_in_window_mode = false;
+    activate(&mut app, &ctx, "A/", true);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    app.reading_flow = crate::settings::ReadingFlow::Paged;
+    for idx in 0..4 {
+        app.cancel_fs_page_load(idx);
+        crate::app::source_texture_test_support::seed(&mut app, &ctx, idx);
+        app.record_page_dims_for_spread(idx, (400, 600));
+    }
+    let shared = SharedImmediateFrame::install(&ctx);
+    shared.seed_turn(&mut app);
+    app.settings.fullscreen_primary_click =
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+    app.settings.fullscreen_navigator_visible = false;
+    app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+    let viewport = app.fullscreen_viewport_id();
+    let pos = egui::pos2(300.0, 200.0);
+    shared
+        .child_events
+        .borrow_mut()
+        .insert(viewport, vec![egui::Event::PointerMoved(pos)]);
+    shared.root(&mut app, vec![], vec![]);
+    let mut clicks = vec![egui::Event::PointerMoved(pos)];
+    clicks.extend([true, false, true, false].into_iter().map(|pressed| {
+        egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }));
+    shared.child_events.borrow_mut().insert(viewport, clicks);
+    let requests = app.book_bookmark_request_seq;
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let outcome = shared.root(
+        &mut app,
+        vec![key(egui::Key::B), key(egui::Key::ArrowRight)],
+        vec![],
+    );
+    assert!(outcome.ran && outcome.exit_accepted);
+    assert!(
+        app.fullscreen_idx.is_some(),
+        "parent-list return keeps the reader until delivery"
+    );
+    assert!(matches!(
+        app.pending_return_to_parent.state,
+        FullscreenCloseState::LiveZipListReturn(_)
+    ));
+    assert_eq!(app.book_bookmark_request_seq, requests);
+    assert!(!app.page_turn_has_continuation());
+    assert!(!crate::key_input::pressed_key_down(
+        egui::ViewportId::ROOT,
+        |_| true
+    ));
+    consume_close(&mut app);
+    settle(&mut app, &ctx);
+    assert_returned(&app, &[], "A/");
+    crate::key_input::clear_test_frame();
+}
+
+// R23(a): actual search TextEdit, Enter-applied conditions, an unsent draft,
+// then the complete update tail after a child commit drops ROOT Escape.
+#[test]
+#[cfg(windows)]
+fn page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft() {
+    use crate::ime_focus::typing_probe as probe;
+    use crate::ui_fullscreen::SharedImmediateFrame;
+    use crate::ui_pinned_search::PinnedSearchKind as Kind;
+    let _serial = crate::key_input::lock_test_input();
+    let _observations = probe::Session::new();
+    fn tick(app: &mut App, backend: &mut eframe::HeadlessEpiIntegration, events: Vec<egui::Event>) {
+        probe::begin_frame();
+        let mut output = backend.update(app, SharedImmediateFrame::raw(events));
+        output.textures_delta.clear();
+        output.drop_without_applying_deltas();
+    }
+    let key = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for pinned in [false, true] {
+        let (mut app, shared) = SharedImmediateFrame::turning();
+        app.close_fullscreen();
+        app.initialized = true;
+        app.settings.update_check_enabled = false;
+        app.settings.minimize_to_tray_on_close = false;
+        app.settings.show_toolbar_search_local = pinned;
+        app.indexer_init = IndexerInit::Unavailable;
+        app.search_target =
+            crate::fts_index::SearchTarget::Only(vec![crate::fts_index::SourceKind::Filename]);
+        crate::ui_fonts::configure_fonts(&shared.ctx);
+        crate::ime_focus::install_ime_input_policy(&shared.ctx);
+        let mut backend = eframe::HeadlessEpiIntegration::new(shared.ctx.clone());
+        let id = if pinned {
+            Kind::Local.input_id()
+        } else {
+            Kind::Local.temporary_id()
+        };
+        app.open_search_shortcut(&shared.ctx, Kind::Local);
+        // Known opening/cursor frames of the ordinary search input.
+        for _ in 0..3 {
+            tick(&mut app, &mut backend, vec![]);
+        }
+        assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
+        tick(
+            &mut app,
+            &mut backend,
+            vec![egui::Event::Text("png".into())],
+        );
+        assert_eq!(app.search_query, "png");
+        tick(
+            &mut app,
+            &mut backend,
+            vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)],
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.search_pending.is_some() {
+            tick(&mut app, &mut backend, vec![]);
+            assert!(Instant::now() < deadline, "local search did not finish");
+            std::thread::yield_now();
+        }
+        let applied = app.search_filter.clone().expect("real submitted filter");
+        assert_eq!(applied.submitted.query, "png");
+        assert_eq!(applied.len(), 4);
+        app.open_search_shortcut(&shared.ctx, Kind::Local);
+        for _ in 0..3 {
+            tick(&mut app, &mut backend, vec![]);
+        }
+        tick(
+            &mut app,
+            &mut backend,
+            vec![egui::Event::Text(" draft".into())],
+        );
+        let draft = app.search_query.clone();
+        assert!(draft.contains("draft"));
+        assert_ne!(draft, applied.submitted.query);
+        assert!(
+            probe::fields()
+                .iter()
+                .any(|field| field.id == id && field.enabled),
+            "actual search bar was drawn"
+        );
+        app.finish_text_input_submit(&shared.ctx, id);
+        tick(&mut app, &mut backend, vec![]);
+        let owner = app.closable_owner();
+        app.settings.video_in_window_mode = false;
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsBackToList = Esc\n");
+        for idx in 0..4 {
+            app.cancel_fs_page_load(idx);
+            crate::app::source_texture_test_support::seed(&mut app, &shared.ctx, idx);
+            app.record_page_dims_for_spread(idx, (400, 600));
+        }
+        shared.seed_turn(&mut app);
+        shared.canonical_continuation(&mut app);
+        crate::key_input::enqueue_test_pending_edge(crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: egui::ViewportId::ROOT,
+            virtual_key: 0x1b,
+            scan_code: 1,
+            extended: false,
+            pressed: true,
+            repeat: false,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        });
+        tick(
+            &mut app,
+            &mut backend,
+            vec![key(egui::Key::Escape, true), key(egui::Key::Escape, false)],
+        );
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(2),
+            "canonical continuation committed"
+        );
+        assert!(app.show_search_bar);
+        assert_eq!(app.search_filter.as_ref(), Some(&applied));
+        assert_eq!(app.search_query, draft);
+        assert_eq!(app.closable_owner(), owner);
+        assert!(!crate::key_input::pressed_key_down(
+            egui::ViewportId::ROOT,
+            |_| true
+        ));
+        assert!(!shared.ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+        }));
+        crate::key_input::clear_test_frame();
+    }
+}
+
 fn explicit_zipdir_list(app: &mut App, ctx: &egui::Context, prefix: &str) {
     app.selected = Some(child(app, prefix));
     assert!(

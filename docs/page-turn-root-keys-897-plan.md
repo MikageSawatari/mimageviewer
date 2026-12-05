@@ -5,7 +5,7 @@
   案 A の版で、r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r9 が
   「構造的修正への合意: AGREE、判定: REVISE」、r10 (d28e96a46) が「構造的修正への合意: AGREE、判定: ACCEPT WITH CHANGES」。
   r10 への指摘 (P2: 排出の egui 側で native の離しまで消える、P3: 意味の event の説明と後段の一覧の訂正) は本版で反映した
-  (末尾の対応表)。反映後の設計と実装は独立レビューを受けていない。承認時点では実装・テストは未着手だった。
+  (末尾の対応表)。承認時点では実装・テストは未着手だった。実装 f673f0830 の独立レビュー (同じ Sol / xhigh 担当) は構造的合意 AGREE、判定 REVISE。指摘の対応と未解決の前提は §10.4。
   実装は §1.723 取り込み後の指定 HEAD 53d457ada から本ブランチで行った (下の §10、実行検証は未実施)。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
@@ -1571,14 +1571,20 @@ r1・r2 (退けた版) の要約:
 - R1: `root_escape_during_turn_closes_the_viewport_viewer_in_shared_context` (Esc / Enter、A の終了と native claim)。
 - R2: `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` (D でスクリプトと後処理、no-repeat)。
 - `page_turn_root_897_*`: 共有 Context の子 pass から戻った時点の ROOT の入力、popup とナビゲーション、初回 / repeat / release / unfocused と通常経路の比較、
-  commit と再 pass、子が直接継続を登録する場合、HUD と footer の終了、専用終了とパネル、共有の割当と FX1〜FX3、全 Press 操作の重複判定、
+  commit と再 pass、子の通常の送りの登録、HUD と footer の終了、専用終了とパネル、共有の割当と FX1〜FX3、Ordinary の公開 Press 操作の重複判定、
   全 KeySlot × 8 修飾 × 2 終了操作の専用 chord の handler 到達性、Terminal と前処理の共存、D の取りやめとスクリプト、宛先の不一致、
   全所有者の押下の排出 (native-only / repeat / 同じキーの離し / 文字・意味の event)、兄弟 context と active detached、App 全体での Enter と F12 の優先を追加。
   fixture は native の列を 1 回だけ設定し、子自身の egui event は viewport ごとの map から渡す。新しい pass の破棄では textures_delta を clear する。
+- 実装レビューへの追補 (2026-12-06):
+  `page_turn_root_897_direct_shift_step_stack_registration_skips_root_ctrl_folder_navigation` は見開きずらし・ステップ・スタックの実 handler で移動欄を立てずに継続が登録されることと、子の描画結果によって ROOT の Ctrl+Down / B が D を通らず排出されることを検査する。
+  `page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys` は実 ZIP の選択した本を開き、キャンバスの終了から親一覧への保留を作り、fullscreen_idx が残っていても ROOT の B / →が動かず、保留を 1 回配送して親一覧へ帰ることを検査する。
+  `page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft` は固定 / 一時の実 TextEdit で入力し、Enter で条件を適用し、別の未送信 draft を入力してから R23(a) の commit + ROOT Esc を全 update で通す。適用条件・draft・バー・closable_owner と押下の排出を検査する。R23(d) の演出中の文字入力は未カバーで、前提の不一致を §10.4 に記録する。
+  R20(g) は `FS_IMAGE_ACTIVE_SCOPES` と `is_user_facing()` で Ordinary の集合に限定し、共有フラグに加えて実 Full handler と A→D の終了・親一覧の保留・継続先・設定差分・チェック・ズーム・編集・比較・見開き・コピー要求等の結果を比較する。両者の初期 barrier 条件を同じにして、受付条件と順序の比較を混同しない。
+  `page_turn_root_897_fixed_debug_and_shift_arrows_match_ordinary_execution_and_exit` は FX1 の出力要求 1 回と非終了、FX2 の送りの登録と非終了を同じ比較で検査する。デバッグ出力・キャプチャ保存・OS コピーの要求は明示的な cfg(test) の記録先へ差し替え、実ファイル出力・OS clipboard I/O を行わない。キャプチャは既存の pixel work の準備に成功してから要求を記録する。
 - §6.3 の既存テストは共有 Context と A → viewer → D の順へ移行した。`ForwardedKey` の列挙は生成元の撤去に合わせて外した。
   `section1676` の期待は利用者が指定した `after_viewer.is_none()` に変更し、その他の状態の期待を維持した。
   ソースを検索するイベント検出テストの更新は、設計担当の追加判断を §6.3 に追記した上で行った。
-- cargo のビルドとテストはすべて未実施。`rustfmt --check` (直接実行) と `git diff --check` は成功。
+- 初回の実装セッションでは cargo は未実施。設計担当の f673f0830 の関連テストのビルドは E0599 で失敗し、テストは 1 件も走っていない。今回も cargo は利用者指示により未実施。初回の `rustfmt --check` (直接実行) と `git diff --check` は成功。
   ソース上で旧 API の残存無し、全呼び出しの引数、イベント検出の位置と回数、update の排出が 1 か所であること、変更禁止の製品ファイルが未変更であることを確認した。
   型の確認は参照先と所有権をソースで照合した範囲であり、コンパイラでの確認はしていない。設計担当の nextest の式 (変更した既存テストの名前も含める):
 
@@ -1616,3 +1622,16 @@ r1・r2 (退けた版) の要約:
 | 本書、`docs/page-turn-animation-plan.md`、`keymap-spec.md`、`architecture-overview.md`、`operation-script-plan.md` | 現在の ROOT 処理とイベントの位置、テストの変更理由、未検証の記録 |
 | `docs/detached-rework-plan.md`、`docs/next-release-backlog.md` | 設計の構造的合意と実装範囲、未レビュー・未実行の明記、対応行 (既存行の改行を保持) |
 | `htdocs/mimageviewer/manual/fullscreen.html` | 演出中にメインへ届くキー、終了の優先、1 コマの遅れと入力の省略を説明 |
+| 実装レビュー追補: `src/ui_fullscreen/root_key_effect_probe.rs`、`src/pipeline_debug.rs`、`src/ui_dialogs/context_menu.rs` | R20(g) / FX1 / FX2 の実 handler 比較用の cfg(test) の出力要求の記録。製品の入力の順と外部出力は変更無し |
+| 同: `src/ui_fullscreen.rs`、`page_turn.rs`、`page_turn/input_regression_tests.rs`、`src/app/tests/archive_inner_book_s1.rs` | 排出ログの実件数、公開 API を変えない上書き、現キューの検査、共有 fixture と追加 4 テスト (§10.1) |
+
+### 10.4 実装レビュー REVISE への対応と残る前提 (2026-12-06)
+
+- 受領結果: f673f0830 の関連テストのビルドは `Keymap::set_override_chords` の E0599 で失敗 (実行 0 件)。既存テストと同じ `KeymapSettings::set_override_chords` → `Keymap::from_settings` に変更した。製品 Keymap の公開範囲は変えていない。
+- 独立実装レビューは設計 r10 を担当した Sol / xhigh、構造的合意 AGREE、判定 REVISE。今回の差分の再レビュー・コンパイル・テストは未実施で、ACCEPT の記録ではない。
+- P1: `native_operation_key_edges` は消費されない配送履歴。R1、assert_drained、所有者ごと・兄弟 viewport の押下を現キューの `pressed_key_down` で検査し、離しは `consume_key_edges` の結果で残存と 1 回だけの消費を検査する。操作 ID の元の配送を照合する既存の履歴の使用は残した。
+- P2: R20(g) の Ordinary の集合への限定、Full と A→D の結果の比較、FX1 / FX2 の実消費、R17b(iii) / R16 / R23(a) の追加範囲は §10.1 の実テスト名のとおり。既存の期待を弱める変更はしない。
+- P3: `drain_root_turn_keys` の native 件数は `consume_all_key_down_with_result(...).matched_count`。A / D が消費済みの Enter 等を排出件数へ含めない。保持する所有者のログの有無も現キューを読む。排出の場所と保持対象は変えていない。
+- **未解決の前提: R23(d)**。`App::viewer_session_blocks_main_window` (`src/app.rs:67960`) は main の fullscreen_idx が残る間は真で、`pinned_search_availability_including_context_menu` (`src/app/pinned_search.rs:1066-1080`) は検索欄を無効にする。固定欄 (`draw_pinned_search_section`、同 1478) と一時欄 (`src/ui_main.rs::render_search_bar`、19609 付近) はこの判定を使う。従って既存の全 update では、演出中の TextEdit に文字が入るという R23(d) の期待は満たせない。排出側の TextInput の保持は単体回帰で検査するが、検索欄を有効にする述語・viewport の変更や、期待の読み替えは行わない。設計担当の判断が必要。R23(a) の実入力は全画面を開く前の検索欄で行う。
+- 今回は製品の入力の順・detached 述語・viewport 経路・待ち時間を変えていない。追加 hook は cfg(test) で明示的な記録中だけ有効。利用者指示により cargo・commit は実行せず、設計担当が上の nextest 式でビルドと実行を行う。
+- 静的確認: 修正した Rust 7 ファイルへの直接の `rustfmt --check --edition 2024 --config skip_children=true` と `git diff --check` は成功。新規 hook を含む。型・実行結果の確認は上記のとおり設計担当へ引き継ぐ。

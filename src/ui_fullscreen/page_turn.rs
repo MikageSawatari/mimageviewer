@@ -30,7 +30,7 @@ mod final_prepare_tests;
 #[cfg(test)]
 mod input_regression_tests;
 #[cfg(all(test, windows))]
-pub(super) use input_regression_tests::SharedImmediateFrame;
+pub(crate) use input_regression_tests::SharedImmediateFrame;
 #[cfg(test)]
 mod landscape_tests;
 #[cfg(test)]

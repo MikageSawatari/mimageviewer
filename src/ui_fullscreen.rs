@@ -101,6 +101,10 @@ mod overlay_navigation_tests;
 #[cfg(test)]
 mod overview_page_turn_tests;
 mod page_turn;
+#[cfg(test)]
+pub(crate) mod root_key_effect_probe;
+#[cfg(all(test, windows))]
+pub(crate) use page_turn::SharedImmediateFrame;
 #[cfg(all(test, windows))]
 mod plane_view_tests;
 #[cfg(test)]
@@ -36082,12 +36086,21 @@ impl App {
                     | crate::keyboard_input::KeyboardOwner::TextInput { .. }
             );
         #[cfg(windows)]
-        let native_count = crate::key_input::native_operation_key_edges(egui::ViewportId::ROOT)
-            .iter()
-            .filter(|edge| edge.pressed)
-            .count();
+        let kept_native_press =
+            kept && crate::key_input::pressed_key_down(egui::ViewportId::ROOT, |_| true);
+        #[cfg(windows)]
+        let native_count = if kept {
+            0
+        } else {
+            crate::key_input::consume_all_key_down_with_result(egui::ViewportId::ROOT, true, |_| {
+                true
+            })
+            .matched_count
+        };
         #[cfg(not(windows))]
         let native_count = 0;
+        #[cfg(not(windows))]
+        let kept_native_press = false;
         let egui_count = ctx.input(|i| {
             i.events
                 .iter()
@@ -36095,18 +36108,12 @@ impl App {
                 .count()
         });
         if !kept {
-            #[cfg(windows)]
-            crate::key_input::consume_all_key_down_with_result(
-                egui::ViewportId::ROOT,
-                true,
-                |_| true,
-            );
             ctx.input_mut(|i| {
                 i.events
                     .retain(|e| !matches!(e, egui::Event::Key { pressed: true, .. }))
             });
         }
-        if native_count + egui_count != 0 {
+        if native_count + egui_count != 0 || kept_native_press {
             crate::logger::log(format!(
                 "[fs-key] source=root turn keys drained count={} kept_for={:?}",
                 if kept { 0 } else { native_count + egui_count },
@@ -61384,6 +61391,10 @@ impl App {
                 return false;
             }
         };
+        #[cfg(test)]
+        if root_key_effect_probe::record(format!("capture:{fs_idx}")) {
+            return true;
+        }
         let format = self.settings.capture_format;
         let output_dir = self.capture_output_dir_path();
         let jpeg_matte =

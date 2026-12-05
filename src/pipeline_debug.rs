@@ -125,6 +125,10 @@ impl App {
     }
 
     pub(crate) fn start_pipeline_debug_export(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        #[cfg(test)]
+        if crate::ui_fullscreen::root_key_effect_probe::record(format!("debug:{fs_idx}")) {
+            return;
+        }
         if self.pipeline_debug_export_pending.is_some() {
             self.show_feedback_warning("デバッグ出力中です".to_string());
             return;

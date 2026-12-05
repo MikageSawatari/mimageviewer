@@ -274,7 +274,8 @@
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ `fix-897-root-keys-as-values`、未取り込み): 原因は `src/ui_fullscreen.rs::fullscreen_root_input_for_frame` が共有 Context の clone を子 pass へ渡し、`begin_page_turn_viewer_frame` と描画中の ROOT 分岐が子の入力を読んでいたこと。
   ROOT の pass で専用終了キーを描画前、残りを描画後に同じ handler で処理し、全画面の受付は戻り値で受ける。演出中の残りの押下は D の位置の直後の 1 か所で排出し、テキスト入力・モーダルと離しは保つ。設計の正本と detached §11 に記録。
   回帰: `root_escape_during_turn_closes_the_viewport_viewer_in_shared_context`、`page_turn_root_897_*`、`operation_script_media_same_context_root_keys_run_script_after_viewer_pass`。実行での確認は設計担当が行う。
-- 次: 設計担当が関連 nextest と実行時の確認を行い、実装の独立レビューを受ける。検証バイナリの build も未実施。
+- 追補 2026-12-06: f673f0830 の関連テストは E0599 でビルド失敗 (実行 0 件)、独立実装レビューは構造的合意 AGREE / REVISE。KeymapSettings・現キュー検査・排出ログと回帰を修正。R23(d) と既存の検索欄の無効化の不一致は設計の正本 §10.4 に記録し、述語・期待は変更していない。
+- 次: 設計担当が R23(d) の前提を判断し、修正後の関連 nextest と再レビュー・実行時の確認を行う。検証バイナリの build も未実施。
 
 ### 1.896 メインウィンドウの native 動画の全画面で、長押しの右クリックメニューが出ない可能性 — §1.363 段 3 の作業から (2026-11-25)
 
