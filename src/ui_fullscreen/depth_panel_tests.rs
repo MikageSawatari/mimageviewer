@@ -122,7 +122,9 @@ fn depth_panel_bar_presence_active_geometry_and_pointer_requests() {
             _ => false,
         }
     }
-    for width in [240.0, 320.0, 450.0, 1093.0] {
+    let min_depth_bar_width = BAR_BUTTON_MARGIN + 7.0 * BAR_BUTTON_SIZE + 6.0 * BAR_BUTTON_GAP;
+    assert_eq!(min_depth_bar_width, 254.0);
+    for width in [240.0, min_depth_bar_width, 320.0, 450.0, 1093.0] {
         for active in [false, true] {
             for visible in [false, true] {
                 let ctx = egui::Context::default();
@@ -164,6 +166,7 @@ fn depth_panel_bar_presence_active_geometry_and_pointer_requests() {
                                 "fs_top_bar_lock_btn",
                                 "fs_window_mode_btn",
                                 "fs_play_btn",
+                                "fs_panorama_btn",
                                 "fs_depth_parallax_btn",
                                 "fs_depth_panel_btn",
                             ]
@@ -181,19 +184,33 @@ fn depth_panel_bar_presence_active_geometry_and_pointer_requests() {
                 let (panel, buttons, shapes, _) = frame(vec![]);
                 assert_eq!(panel.is_some(), active, "width={width}");
                 if let Some(panel) = panel {
-                    assert_eq!(buttons.len(), 6);
+                    assert_eq!(buttons.len(), 7);
                     for (i, rect) in buttons.iter().enumerate() {
-                        assert!(full_rect.contains_rect(*rect), "width={width}, {rect:?}");
+                        if width >= min_depth_bar_width || *rect != panel {
+                            assert!(full_rect.contains_rect(*rect), "width={width}, {rect:?}");
+                        }
                         for other in &buttons[i + 1..] {
                             assert!(!rect.intersects(*other));
                         }
+                    }
+                    if width == 240.0 {
+                        // Accepted narrow-window limit: no overflow folding, so only the seventh (panel) button protrudes left.
+                        assert!(panel.left() < full_rect.left());
+                        assert!(panel.right() > full_rect.left());
+                        assert_eq!(
+                            buttons
+                                .iter()
+                                .filter(|rect| full_rect.contains_rect(**rect))
+                                .count(),
+                            6
+                        );
                     }
                     assert!(shapes.iter().any(|shape| filled(
                         &shape.shape,
                         panel,
                         bar_button_bg(false, visible)
                     )));
-                    let pos = panel.center();
+                    let pos = panel.intersect(full_rect).center();
                     let (_, _, _, nav) = frame(vec![egui::Event::PointerMoved(pos)]);
                     assert!(
                         nav.is_none(),
@@ -341,6 +358,7 @@ fn depth_panel_hidden_next_frame_routes_old_body_to_mouse_follow_and_ctrl_focus(
 
 #[test]
 fn depth_panel_bar_snapshot_visible_and_hidden() {
+    let mut snapshots = egui_kittest::SnapshotResults::default();
     for visible in [true, false] {
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(340.0, 80.0))
@@ -370,5 +388,7 @@ fn depth_panel_bar_snapshot_visible_and_hidden() {
         } else {
             "depth_panel_bar_hidden"
         });
+        snapshots.extend(harness.take_snapshot_results());
     }
+    snapshots.unwrap();
 }
