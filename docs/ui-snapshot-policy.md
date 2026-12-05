@@ -630,6 +630,17 @@ PNG の生成・目視・通常比較は設計担当の共有 runner で行う�
 入口追加により既存 `ui_tools_menu::tests::tools_menu_snapshot_dark_and_light` の
 `tools_menu_dark` / `tools_menu_light` も更新対象になる。
 
+§1.995 の MP4 / GIF 書き出し (§22) は、製品と同じ `ui_flipbook/export.rs` の renderer を
+`draw_flipbook_export_snapshot_fixture(ctx, progress)` から呼び出す。
+`tests/ui_snapshot.rs` の `flipbook_export_settings_small_screen` と
+`flipbook_export_progress_small_screen` (いずれも 1093×614) を追加し、
+設定・見積もり・保存先を選ぶ操作と、進捗・キャンセル操作が見えることを確認する。
+「書き出し...」を加える既存 `flipbook_paused_controls_small_screen` と、
+準備中は同じボタンを無効で表示する `flipbook_preparing_small_screen` も更新対象。
+fixture は App・実ファイル・読み込み worker・エンコーダを起動しない。
+実装担当は PNG を生成・更新せず、設計担当が共有 runner で生成・目視・更新指定なしの比較を行う。
+再生入力の遮断・Esc の両配送と discard・取消後の成功 / 失敗 / 取消の採用は handler-level の回帰で別に検査する。
+
 ## ディレクトリ構成
 
 §1.341の両端配置は環境設定`preferences_singleton_spread_placement_setting*`と本別HUDの

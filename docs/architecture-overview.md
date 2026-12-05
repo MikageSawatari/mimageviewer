@@ -1064,6 +1064,16 @@ UI の texture 登録は出力フレームごとに 32 MiB / 8 枚まで (最初
 アプリ全体の共通モーダルと document-open admission に登録し、別窓も入力を受け付けない。
 `close_flipbook(reason)` が利用者の閉鎖・ビューアを開く操作・準備失敗・Remote 取得・終了の後始末を集約する。
 停止は直前の確定した出力フレームのコマを保持し、一覧へのカーソル復帰とビューアを開く操作は一覧世代を照合する。
+書き出しは再生と同じ並びの純粋な計算を使い、MP4 / GIF として保存する。
+`flipbook/export_model.rs` が出力の時間・寸法・警告を計算し、`flipbook/export_worker.rs` が読み込みとエンコードを担当する。
+設定・進捗・結果は `ui_flipbook/export.rs` が描画し、`ui_flipbook.rs` が再生画面との入力境界を所有する。
+準備結果の元の寸法 (縮小・保存回転の前) と PDF ページの区別をセッションに保持し、texture の寸法を出力寸法の基準にしない。
+元画像の読み込みと保存回転は `flipbook/worker.rs` の `load_rotated_frame` を共有する。
+再生は従来どおり予算で縮小してから回転し、書き出しは回転した後で出力キャンバスへ収める。
+書き出しの job はセッションが持ち、既存の `DepthExportWorkers` が実行・取消・終了時の join を所有する。
+読み込みは最大 4 本・先読み 8 ステップで worker の scope 内に収め、全読み込みの終了後に終端を通知する。
+書き出しの画面は再生画面の中のモーダルとし、設定・進捗・取消待ち・結果を一つの状態で切り替える。
+書き出しの設定は App のメモリだけに残し、保存ファイルは `PartialOutput` で確定する。
 詳細は [パラパラ再生の設計](flipbook-995-plan.md)。
 
 画像の結合 (§1.904) は `image_combine/` の options / layout / label / render / worker / store と、

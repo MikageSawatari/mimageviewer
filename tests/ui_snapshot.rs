@@ -38,6 +38,31 @@ fn flipbook_preparing_small_screen() {
     flipbook_snapshot("flipbook_preparing_small_screen", true);
 }
 
+#[test]
+fn flipbook_export_settings_small_screen() {
+    flipbook_export_snapshot("flipbook_export_settings_small_screen", false);
+}
+
+#[test]
+fn flipbook_export_progress_small_screen() {
+    flipbook_export_snapshot("flipbook_export_progress_small_screen", true);
+}
+
+fn flipbook_export_snapshot(name: &str, progress: bool) {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(move |ui| mimageviewer::draw_flipbook_export_snapshot_fixture(ui.ctx(), progress));
+    harness.run_steps(6);
+    for label in if progress { &["キャンセル"][..] } else { &["保存先を選ぶ…", "キャンセル"][..] } {
+        assert!(harness.ctx.content_rect().contains_rect(harness.get_by_label(*label).rect()));
+    }
+    harness.snapshot(name);
+}
+
 fn flipbook_snapshot(name: &str, preparing: bool) {
     let mut harness = test_ui::builder()
         .with_size(egui::vec2(1093.0, 614.0))

@@ -68,6 +68,7 @@ fn loading_session(
 fn ready(index: usize, color: egui::Color32) -> worker::Event {
     worker::Event::FrameReady {
         index,
+        source_size: [1, 1],
         image: egui::ColorImage::filled([1, 1], color),
     }
 }
@@ -632,6 +633,81 @@ fn flipbook_user_close_uses_presented_frame_and_preserves_checks() {
     assert!(app.flipbook.is_none());
     assert_eq!(app.flipbook_textures().count(), 0);
     let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+}
+
+#[test]
+fn flipbook_export_job_is_cancelled_by_every_session_close_reason() {
+    use crate::depth_export::DepthExportJob;
+    for reason in [
+        FlipbookCloseReason::UserClose,
+        FlipbookCloseReason::OpenInViewer,
+        FlipbookCloseReason::PrepareFailed,
+        FlipbookCloseReason::RemoteAcquired,
+        FlipbookCloseReason::AppExit,
+    ] {
+        let mut app = images(3);
+        write_grid_images(&app);
+        let ctx = context();
+        let mut session = ready_session_for_test(&ctx, 3, Instant::now());
+        set_presented(&mut session, 1);
+        export::open(&mut session, Instant::now());
+        let (job, _events, cancel) = DepthExportJob::controlled_for_test();
+        session.export.as_mut().unwrap().phase = export::Phase::Running {
+            job,
+            completed: 0,
+            total: 480,
+            stopping: false,
+        };
+        app.flipbook = Some(FlipbookSession(Box::new(session)));
+        app.close_flipbook(reason);
+        assert!(cancel.load(Ordering::Relaxed), "{reason:?}");
+        assert!(app.flipbook.is_none());
+        let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+    }
+}
+
+#[test]
+fn flipbook_export_preferences_survive_session_close_only_in_app_memory() {
+    let mut app = images(3);
+    let ctx = context();
+    let mut session = ready_session_for_test(&ctx, 3, Instant::now());
+    session.export_options.format = crate::flipbook::export_model::ExportFormat::Gif;
+    session.export_options.gif_long_edge = 640;
+    let expected = session.export_options.clone();
+    app.flipbook = Some(FlipbookSession(Box::new(session)));
+    app.close_flipbook(FlipbookCloseReason::UserClose);
+    assert_eq!(app.flipbook_export_options, expected);
+    let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+}
+
+#[test]
+fn flipbook_frame_ready_keeps_original_dimensions_and_pdf_identity_for_export() {
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    let (mut session, tx, _cancel) = loading_session(&ctx, 2, now);
+    Arc::make_mut(&mut session.specs)[0].source = CompositeSource::PdfPage {
+        pdf_path: "source.pdf".into(),
+        page_num: 0,
+        password: None,
+    };
+    for index in 0..2 {
+        tx.send(worker::Event::FrameReady {
+            index,
+            image: egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            source_size: [3000, 2000],
+        })
+        .unwrap();
+    }
+    output_frame(&ctx, |ctx| {
+        session.poll(ctx, now);
+    });
+    assert_eq!(
+        session.frames[0].as_ref().unwrap().source_size,
+        [3000, 2000]
+    );
+    assert_eq!(session.frames[0].as_ref().unwrap().texture.size(), [1, 1]);
+    assert!(session.frames[0].as_ref().unwrap().is_pdf);
+    assert!(!session.frames[1].as_ref().unwrap().is_pdf);
 }
 
 #[test]

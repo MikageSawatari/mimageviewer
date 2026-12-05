@@ -33,6 +33,7 @@ pub(crate) enum Event {
     FrameReady {
         index: usize,
         image: egui::ColorImage,
+        source_size: [u32; 2],
     },
     FrameFailed {
         index: usize,
@@ -160,7 +161,11 @@ fn run_worker(
             Ok(DecodedFrame { image, source_size }) => {
                 let size = image.size;
                 (
-                    Event::FrameReady { index, image },
+                    Event::FrameReady {
+                        index,
+                        image,
+                        source_size,
+                    },
                     Some(source_size),
                     Some(size),
                 )
@@ -199,6 +204,40 @@ fn materialize(
     raw: Option<&crate::raw::RawDecodeContext>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<DecodedFrame, String> {
+    let LoadedFrame { rgba, source_size } = load_rotated_frame(
+        spec,
+        passwords,
+        surface[0].max(surface[1]),
+        raw,
+        cancel,
+        |src| flipbook_frame_dims(src, spec.rotation, surface, count, texel_budget),
+    )?;
+    Ok(DecodedFrame {
+        image: egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        ),
+        source_size,
+    })
+}
+
+pub(crate) struct LoadedFrame {
+    pub(crate) rgba: image::RgbaImage,
+    /// Original decoded dimensions, before sizing and saved rotation.
+    pub(crate) source_size: [u32; 2],
+}
+
+/// Loads the common source and saved rotation for playback and export.
+/// Playback sizes before rotation to preserve its existing sampling exactly;
+/// export supplies identity sizing and fits the rotated frame to its canvas.
+pub(crate) fn load_rotated_frame(
+    spec: &FlipbookFrameSpec,
+    passwords: &HashMap<String, Option<String>>,
+    long_edge_hint: u32,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    cancel: &Arc<AtomicBool>,
+    size_before_rotation: impl FnOnce([u32; 2]) -> [u32; 2],
+) -> Result<LoadedFrame, String> {
     let mut source = spec.source.clone();
     if let CompositeSource::PdfPage {
         pdf_path, password, ..
@@ -211,7 +250,7 @@ fn materialize(
     }
     let image = crate::books::decode_composite_source_for_materialization_with_priority(
         &source,
-        surface[0].max(surface[1]).min(4096).max(1),
+        long_edge_hint.min(4096).max(1),
         cancel.clone(),
         raw,
         crate::pdf_loader::JobPriority::HighNormal,
@@ -220,7 +259,7 @@ fn materialize(
         return Err("キャンセルしました".into());
     }
     let src = [image.size[0] as u32, image.size[1] as u32];
-    let dims = flipbook_frame_dims(src, spec.rotation, surface, count, texel_budget);
+    let dims = size_before_rotation(src);
     let rgba = image::RgbaImage::from_raw(
         src[0],
         src[1],
@@ -247,11 +286,8 @@ fn materialize(
         Rotation::Cw180 => image::imageops::rotate180(&rgba),
         Rotation::Cw270 => image::imageops::rotate270(&rgba),
     };
-    Ok(DecodedFrame {
-        image: egui::ColorImage::from_rgba_unmultiplied(
-            [rgba.width() as usize, rgba.height() as usize],
-            rgba.as_raw(),
-        ),
+    Ok(LoadedFrame {
+        rgba,
         source_size: src,
     })
 }
@@ -349,6 +385,121 @@ mod tests {
             },
         );
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn flipbook_worker_shared_loader_preserves_playback_pixels_and_source_size() {
+        let original = egui::ColorImage::new(
+            [13, 7],
+            (0..91)
+                .map(|pixel| {
+                    egui::Color32::from_rgba_unmultiplied(
+                        (pixel * 17) as u8,
+                        (pixel * 31) as u8,
+                        (pixel * 7) as u8,
+                        80 + (pixel % 176) as u8,
+                    )
+                })
+                .collect(),
+        );
+        let expected_source = image::RgbaImage::from_raw(
+            13,
+            7,
+            crate::save_with_metadata::color_image_to_rgba(&original),
+        )
+        .unwrap();
+        crate::books::with_materialization_pdf_renderer_for_test(
+            move |priority| {
+                assert_eq!(priority, crate::pdf_loader::JobPriority::HighNormal);
+                Ok(original.clone())
+            },
+            || {
+                for rotation in [
+                    Rotation::None,
+                    Rotation::Cw90,
+                    Rotation::Cw180,
+                    Rotation::Cw270,
+                ] {
+                    let spec = FlipbookFrameSpec {
+                        source: CompositeSource::PdfPage {
+                            pdf_path: "missing-flipbook-shared-loader.pdf".into(),
+                            page_num: 0,
+                            password: None,
+                        },
+                        rotation,
+                        display_name: "fixture p1".into(),
+                        grid_position: None,
+                    };
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let source_rotated = match rotation {
+                        Rotation::None => expected_source.clone(),
+                        Rotation::Cw90 => image::imageops::rotate90(&expected_source),
+                        Rotation::Cw180 => image::imageops::rotate180(&expected_source),
+                        Rotation::Cw270 => image::imageops::rotate270(&expected_source),
+                    };
+                    let loaded =
+                        load_rotated_frame(&spec, &HashMap::new(), 1280, None, &cancel, |src| src)
+                            .unwrap();
+                    assert_eq!(loaded.source_size, [13, 7]);
+                    assert_eq!(loaded.rgba, source_rotated);
+
+                    // This is the original playback pipeline: budget sizing,
+                    // Lanczos3 sampling, then rotation (never the reverse).
+                    let dims = flipbook_frame_dims([13, 7], rotation, [9, 5], 3, 60);
+                    let resized = crate::fast_resize::resize_rgba8_exact(
+                        &expected_source,
+                        dims[0],
+                        dims[1],
+                        crate::fast_resize::Quality::Lanczos3,
+                    );
+                    let expected = match rotation {
+                        Rotation::None => resized,
+                        Rotation::Cw90 => image::imageops::rotate90(&resized),
+                        Rotation::Cw180 => image::imageops::rotate180(&resized),
+                        Rotation::Cw270 => image::imageops::rotate270(&resized),
+                    };
+                    let decoded =
+                        materialize(&spec, &HashMap::new(), [9, 5], 60, 3, None, &cancel).unwrap();
+                    assert_eq!(decoded.source_size, [13, 7]);
+                    assert_eq!(
+                        decoded.image,
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [expected.width() as usize, expected.height() as usize],
+                            expected.as_raw(),
+                        )
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn flipbook_worker_ready_event_keeps_original_unrotated_dimensions() {
+        let (events, rx) = mpsc::sync_channel(FLIPBOOK_RESULT_CAPACITY);
+        run_pool(
+            specs(1),
+            1,
+            Arc::new(AtomicBool::new(false)),
+            events,
+            Arc::new(|_, _| {
+                Ok(DecodedFrame {
+                    image: egui::ColorImage::new([2, 3], vec![egui::Color32::WHITE; 6]),
+                    source_size: [30, 20],
+                })
+            }),
+            Arc::new(|| {}),
+        );
+        let Event::FrameReady {
+            index,
+            image,
+            source_size,
+        } = rx.recv().unwrap()
+        else {
+            panic!("ready")
+        };
+        assert_eq!(index, 0);
+        assert_eq!(image.size, [2, 3]);
+        assert_eq!(source_size, [30, 20]);
     }
 
     #[test]
