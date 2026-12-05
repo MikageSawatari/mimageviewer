@@ -259,6 +259,16 @@ pub enum WorkerOperation {
     Convert { report: PathBuf },
 }
 
+impl WorkerSpec {
+    /// Derived from the operation so native and fake spawners share one policy.
+    pub fn process_memory_limit(&self) -> Option<usize> {
+        match &self.operation {
+            WorkerOperation::Cover => Some(COVER_PROCESS_MEMORY_LIMIT),
+            WorkerOperation::Inspect | WorkerOperation::Convert { .. } => None,
+        }
+    }
+}
+
 #[cfg(any(windows, test))]
 fn worker_arguments(spec: &WorkerSpec) -> Vec<OsString> {
     let mut args = match &spec.operation {
@@ -512,6 +522,7 @@ pub enum EpubCoverResult {
 
 const COVER_RESPONSE_LIMIT: u64 = 32 * 1024 * 1024;
 const COVER_IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+const COVER_PROCESS_MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 const COVER_WAIT_SLICE: Duration = Duration::from_millis(100);
 
 /// Runs only on a worker thread. `should_cancel` includes visibility cancellation,
@@ -1453,11 +1464,14 @@ mod windows_process {
         } else {
             args
         };
-        let child = crate::job_process::spawn(
+        let child = crate::job_process::spawn_limited(
             &spec.executable,
             &args[1..],
             &spec.environment,
             crate::job_process::StdinMode::Null,
+            crate::job_process::JobLimits {
+                process_memory: spec.process_memory_limit(),
+            },
         )?;
         Ok(Box::new(NativeChild(child)))
     }
@@ -1560,6 +1574,7 @@ mod tests {
     }
     impl WorkerSpawner for FakeSpawner {
         fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
+            assert_eq!(spec.process_memory_limit(), None);
             let WorkerOperation::Convert { report } = &spec.operation else {
                 panic!("fake converter expected a convert request")
             };
@@ -1701,6 +1716,7 @@ mod tests {
     impl WorkerSpawner for CoverSpawner {
         fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
             assert!(matches!(&spec.operation, WorkerOperation::Cover));
+            assert_eq!(spec.process_memory_limit(), Some(512 * 1024 * 1024));
             assert_eq!(
                 worker_arguments(spec),
                 vec![
@@ -1979,6 +1995,61 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn epub_fake_spawn_specs_limit_memory_only_for_cover() {
+        // Each fake asserts the limit on the real request it receives. This
+        // exercises request creation as well as the operation-derived policy.
+        assert!(CoverSpawner::new(cover_found_json()).extract().is_ok());
+        assert!(matches!(
+            inspect_at(
+                Path::new("book.epub"),
+                &CancelToken::new().unwrap(),
+                2,
+                &InspectSpawner {
+                    code: 2,
+                    stdout: Vec::new()
+                },
+            ),
+            Err(EpubConvertError::Drm)
+        ));
+        assert!(run(FakeMode::Success).0.is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn epub_extract_cover_native_memory_limit_excess_is_transient_failure() {
+        struct MemoryHungryCover;
+        impl WorkerSpawner for MemoryHungryCover {
+            fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
+                assert!(matches!(&spec.operation, WorkerOperation::Cover));
+                assert_eq!(spec.process_memory_limit(), Some(512 * 1024 * 1024));
+                let mut spec = spec.clone();
+                spec.executable = std::env::var_os("SystemRoot")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                    .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+                // Allocation exceeds the Job's committed-memory limit. Windows
+                // may terminate the child or reject allocation; allocation
+                // failure is translated to a nonzero script exit for this test.
+                // No product executable or real profile is used.
+                spec.native_test_args = Some(vec![
+                    "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
+                    "$ErrorActionPreference='Stop'; try { $bytes = [byte[]]::new(768 * 1024 * 1024); exit 0 } catch { exit 23 }".into(),
+                ]);
+                NativeSpawner.spawn(&spec)
+            }
+        }
+        assert!(matches!(
+            extract_cover_with_spawner(
+                Path::new("book.epub"),
+                || false,
+                Duration::from_secs(10),
+                &MemoryHungryCover,
+            ),
+            Err(EpubConvertError::RenderFailed)
+        ));
+    }
+
     #[cfg(windows)]
     fn native_sleeping_cover_child() -> Box<dyn WorkerChild> {
         let executable = std::env::var_os("SystemRoot")
@@ -2094,6 +2165,7 @@ mod tests {
     impl WorkerSpawner for InspectSpawner {
         fn spawn(&self, spec: &WorkerSpec) -> Result<Box<dyn WorkerChild>, EpubConvertError> {
             assert!(matches!(&spec.operation, WorkerOperation::Inspect));
+            assert_eq!(spec.process_memory_limit(), None);
             assert!(
                 !worker_arguments(spec)
                     .iter()

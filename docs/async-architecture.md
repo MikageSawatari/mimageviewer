@@ -1166,7 +1166,11 @@ mainの成功したitems置換とQuick Folder切替で退役し、遅延結果�
 DB lookup は I/O 許可の外、miss 後の子プロセス起動とデコードだけ既存プロセス共有
 `GlobalIoSemaphore` の Normal を取得する。待機中・取得直後・起動直前・子の待機中に
 取消と表示範囲を確認する。worker `cover` は上限付き ZIP 読み取り、JSON 受信は 32 MiB、
-画像は 16 MiB、子は総 10 秒。100 ms の `wait_slice` は満了しても子を残し、取消と総期限で
+画像は 16 MiB、cover の Job はプロセスごとに 512 MiB、子は総 10 秒。
+中央ディレクトリの解析は zip crate に任せ、EOCD の宣言件数の事前検査はしない。
+解析後の一意名の件数は 200,000 までとし、重複名の解析の資源は Job と期限で抑える。
+inspect・convert と既存の `job_process::spawn` はメモリ上限なしを維持する。
+100 ms の `wait_slice` は満了しても子を残し、取消と総期限で
 Job を終了する。従来の `wait` の満了時終了契約は維持する。
 `embedded_picture` は音声と EPUB の JPEG/PNG 上限付きデコードを共有する。
 成功は hit/新規とも `FinalCache`、回転・切り抜き・編集なし。`epub_cover/extract` に ms・結果・

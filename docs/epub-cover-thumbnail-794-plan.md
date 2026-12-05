@@ -146,12 +146,11 @@ mimageviewer-epub-pdf cover <in.epub>
   (meta cover の読み取りを足す。`inspect` の結果は変えない)。spine の全項目は読まない。
 - **展開はすべて上限付きの読み取り関数** (展開後のバイト数を `take(上限 + 1)` で数え、超えたら打ち切る) を通す。
   既存の `maybe_member` / `read_member` (上限なしの `read_to_end`) は `cover` では使わない。
-  上限 (超えたら「候補なし」の理由付き): ZIP のエントリ数 200,000、container.xml・`encryption.xml` は各 1 MiB、
+  上限 (超えたら「候補なし」の理由付き): ZIP の一意名の件数 200,000、container.xml・`encryption.xml` は各 1 MiB、
   OPF・XHTML は各 4 MiB、画像の候補は各 16 MiB。寸法はヘッダから読み、§4.2 の条件で判定する。
-  エントリ数は `ZipArchive::new` より前に EOCD と ZIP64 の宣言数 (このディスクと総数の大きい方) で確認する。
-  EOCD 探索は末尾 65,535 + 22 バイト、ZIP64 は locator と record の固定長ヘッダだけを読む。
-  `zip.len()` は重複名をまとめた後の数なので、この事前確認の代わりにはならない。
-  footer が読めない・不正なら既存の ZIP 解析へ委ね、別のエラー判定は作らない。
+  ZIP の中央ディレクトリの解析は zip crate に任せ、宣言件数の事前検査はしない。
+  解析の資源は cover モードの Job のプロセスごとのメモリ上限 (512 MiB) と 10 秒の期限で抑える。
+  重複名は `zip.len()` では 1 件となる。一意名の件数を `MAX_ENTRIES` で抑え、解析後の名前ごとの処理を制限する。
 - DRM: `rights.xml`・`license.lcpl` は**名前の有無だけ**を見る (中身を読まない)。`encryption.xml` は上限付きで読み、
   DRM アルゴリズムの有無に加えて**暗号化されたメンバーのパスの一覧**を返す関数にする (既存の `encryption_is_drm` は
   真偽値しか返さないので、判定の規則を共有したまま一覧も返す形へ切り出す)。DRM に当たれば候補なし (理由 `drm`)。
@@ -291,6 +290,13 @@ mimageviewer-epub-pdf cover <in.epub>
 
 ### 4.9 負荷と安全性
 
+- ZIP の中央ディレクトリの解析は zip crate に任せ、宣言件数の事前検査はしない。
+  `job_process::spawn_limited` の `JobLimits::process_memory` で cover の Job にだけ
+  `JOB_OBJECT_LIMIT_PROCESS_MEMORY` と `ProcessMemoryLimit = 512 MiB` を設定してから、停止状態の子を割り当て・再開する。
+  `WorkerSpec::process_memory_limit` は操作種別からこの上限を導出し、native / 偽 spawner で同じ値を検査する。
+  inspect・convert と既存の `job_process::spawn` は上限なしのまま。解析の処理時間は既存の 10 秒の期限と取消で抑える。
+  上限超過で子が異常終了した場合も既存の非 0 終了と同じ一時的な失敗としてログに出し、保存しない。新たな失敗種別は作らない。
+  一意名の件数は `MAX_ENTRIES` (200,000) で抑える (§4.3)。
 - UI スレッド: 印を付けるのはパスの拡張子の判定だけ。stat・DB・ZIP・プロセス起動・デコードはすべてサムネイル worker。
   [ui-responsiveness §4](ui-responsiveness.md#4-新機能追加時のチェックリスト) の項目は、新しい UI 側の I/O が無いことで満たす。
 - 並行数: EPUB のタイル要求は通常のサムネイル worker で処理される (重い I/O の queue へ振られるのはフォルダ・ZIP だけ、
@@ -354,7 +360,7 @@ mimageviewer-epub-pdf cover <in.epub>
     メンバー欠落・外部 href・小さい・暗号化メンバー) なら
     次の段へ進む、meta cover が href を指す場合、spine 先頭の `linear="no"`、本文付きページ・2 枚画像のページは段 3 で採らない、
     小さいロゴ・横長の飾りを外す、宣言は WebP で中身が正常な PNG なら採る (中身を優先)、spine の 2 項目目以降の画像を採らない、候補なし。
-  - 上限: エントリ数・container.xml / `encryption.xml` / OPF / XHTML の大きさ (宣言サイズを偽った ZIP を含む)・画像 16 MiB 超・
+  - 上限: 一意名の件数と重複名の扱い・container.xml / `encryption.xml` / OPF / XHTML の大きさ (宣言サイズを偽った ZIP を含む)・画像 16 MiB 超・
     DRM (rights.xml・LCP は中身を読まずに判定、`encryption.xml` の DRM アルゴリズム)・パスの不正。
   - `encryption.xml` の解析: DRM 判定が既存の `encryption_is_drm` と同じ結果になること、暗号化メンバーの一覧を返すこと。
   - ファイル全体を読まないこと (大きなダミーのエントリを含む EPUB で、読む量が選んだメンバー分に収まる。読み取り量を数える `Read` の包みで確かめる)。
@@ -365,6 +371,9 @@ mimageviewer-epub-pdf cover <in.epub>
     待ちの途中で `should_cancel` が真になったら Job を終了して取消を返す (表示範囲外への移動を含む)、
     **100 ms を超えて動いてから正常に終わる子が終了されず `found` を返す**、全体の期限で `kill` して時間切れを返す。
     既存の `wait` が満了で Job を終了して `Timeout` を返すこと、`inspect_at`・変換の待ちの結果が変わらないこと (既存テスト群)。
+    偽 spawner で cover の起動 spec だけに 512 MiB のメモリ上限が付き、inspect / convert は上限なしであること。
+    native_test_args による上限を超える確保の非 0 終了が既存の一時的失敗となること。
+  - `job_process`: 上限付き起動の Job 情報にプロセスメモリ上限と kill-on-close が設定されること、既存 spawn はメモリ上限なしのままであること。
   - `epub_cover_thumbnail`: カタログ hit・表紙なし hit・miss で抽出・保存、スタンプ不一致で再抽出 (同じ秒・同じサイズでも
     FILETIME が違えば再抽出)、生成中の元変更で保存しない、一時的な失敗を保存しない、`CacheOnly` で起動しない、
     キャッシュ無効で保存しない、I/O 許可の取得後に範囲外なら起動しない。
@@ -485,6 +494,11 @@ Remote の 60 秒の HTTP キャッシュを §4.8 に記録した。
 ディスクの `audioart:` と既存 API の音声専用名は維持し、`EmbeddedArtKind` で鍵の版を集約した。
 在庫は `complete_embedded_art_inventory`、掃除の呼び出しは `run_embedded_art_prune` に改名した。
 
+独立実装レビュー P2 への確定対応: EOCD の事前検査は ZIP64 の付加データや偽 EOCD における
+zip crate との不一致を避けるため撤去した。中央ディレクトリの解析は zip crate が所有し、
+cover 起動だけ Job のプロセスメモリ上限 512 MiB と既存 10 秒の期限で資源を抑える。
+`zip.len()` の一意件数による処理上限は維持。既存の無制限 spawn・inspect・convert は維持する (§12)。
+
 ### タイル要求の入口の全数表
 
 | 入口 / 用途 | 印と準備 |
@@ -519,7 +533,8 @@ Remote の 60 秒の HTTP キャッシュを §4.8 に記録した。
 | `crates/epub-pdf-worker/src/package/cover.rs` | 3段選択・展開上限・画像判定・DRM・合成ZIP試験 |
 | `crates/epub-pdf-worker/src/main.rs` | cover サブコマンド |
 | `crates/epub-pdf-worker/tests/cover_cli.rs` | CLI JSON・終了コード試験 |
-| `src/epub_convert.rs` | 型付き抽出結果・受信上限・wait_slice/kill・期限と取消・実worker条件付き試験 |
+| `src/epub_convert.rs` | 型付き抽出結果・受信上限・wait_slice/kill・期限と取消・cover の Job メモリ上限・実worker条件付き試験 |
+| `src/job_process.rs` | 既存の無制限 spawn を維持して、プロセスメモリ上限を指定する spawn_limited を追加・Job 情報の native 試験 |
 | `src/epub_cover_thumbnail.rs` | FILETIMEキャッシュ・共有I/O許可・抽出と保存・FinalCache |
 | `src/epub_cover_thumbnail/tests.rs` | 生成器のキャッシュ・元変更・取消の回帰試験 |
 | `src/embedded_picture.rs` | 音声の上限付きJPEG/PNGデコードを共通化・上限試験 |
@@ -543,7 +558,7 @@ Remote の 60 秒の HTTP キャッシュを §4.8 に記録した。
 | `docs/architecture-overview.md` | 新モジュールと責務の説明 |
 | `docs/epub-cover-thumbnail-794-plan.md` | 実装済み(レビュー待ち)・入口表・検証引き継ぎ |
 
-### 追加テストの全一覧 (85 件、未実行)
+### 追加テストの全一覧 (90 件、未実行)
 
 worker の3件の CLI 試験は `cover_cli` integration test binary。以下は crate 名を除くモジュールパス。
 
@@ -570,7 +585,8 @@ worker の3件の CLI 試験は `cover_cli` integration test binary。以下は 
 - `package::cover::tests::bounded_reader_stops_at_limit_plus_one`
 - `package::cover::tests::all_xml_limits_use_expanded_bytes_even_when_declared_size_is_forged`
 - `package::cover::tests::oversized_image_falls_through_and_reports_too_large_when_no_candidate_remains`
-- `package::cover::tests::entry_count_limit_is_enforced_before_member_reads`
+- `package::cover::tests::unique_entry_count_limit_is_enforced_before_member_reads`
+- `package::cover::tests::duplicate_entry_names_are_counted_once_with_job_and_deadline_bounds`
 - `package::cover::tests::large_unrelated_member_is_never_read_and_second_spine_is_never_expanded`
 - `package::cover::tests::file_open_errors_are_transient_instead_of_none`
 - `package::cover::tests::inspect_report_is_unchanged_by_meta_cover_parsing`
@@ -591,6 +607,10 @@ worker の3件の CLI 試験は `cover_cli` integration test binary。以下は 
 - `epub_convert::tests::epub_extract_cover_overall_deadline_kills_child`
 - `epub_convert::tests::epub_extract_cover_zero_deadline_does_not_spawn`
 - `epub_convert::tests::epub_extract_cover_spawn_failure_is_transient_error`
+- `epub_convert::tests::epub_fake_spawn_specs_limit_memory_only_for_cover`
+- `epub_convert::tests::epub_extract_cover_native_memory_limit_excess_is_transient_failure`
+- `job_process::tests::job_process_spawn_limited_sets_process_memory_and_kill_on_close`
+- `job_process::tests::job_process_legacy_spawn_has_no_process_memory_limit`
 - `epub_convert::tests::epub_extract_cover_native_slice_elapsed_preserves_child_and_legacy_wait_timeout_kills`
 - `epub_convert::tests::epub_extract_cover_native_slice_cancel_terminates_job`
 - `epub_convert::tests::epub_extract_cover_real_worker_round_trip_when_available`
@@ -642,7 +662,7 @@ worker の3件の CLI 試験は `cover_cli` integration test binary。以下は 
 
 ```powershell
 cargo nextest run -p epub-pdf-worker
-cargo nextest run -p mimageviewer --lib -E 'test(/epub_convert::/) + test(/epub_cover_thumbnail::/) + test(/embedded_picture::/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/epub_convert::/) + test(/epub_cover_thumbnail::/) + test(/embedded_picture::/) + test(/job_process::/)'
 cargo nextest run -p mimageviewer --lib -E 'test(/catalog::/) + test(/thumb_loader::/)'
 cargo nextest run -p mimageviewer --lib -E 'test(/remote_ipc::/) + test(/folder_scan::/)'
 cargo nextest run -p mimageviewer --lib -E 'test(/audio_thumbnail::/) + test(/audio_album_art::/)'
@@ -654,22 +674,19 @@ cargo nextest run -p mimageviewer --lib -E 'test(/app::epub_cover_request_tests:
 設計と異なる利用者向け挙動は無し。型・借用・全 trait 実装と移動したデコード本体は静的確認済みだが、
 コンパイル・nextest・Windows Job/実workerの実行結果はこの作業では未確認。
 
-## 12. 独立実装レビュー第 1 回 P2 対応
+## 12. 独立実装レビュー P2 対応 (第 2 回後の確定方式)
 
-重複名があると `zip.len()` が宣言エントリ数より小さくなるため、中央ディレクトリ解析前の
-EOCD / ZIP64 確認を追加した。宣言数の上限を内部関数の引数にし、3 件の小さな ZIP で
-重複名・ZIP64・上限ちょうどを検査する。既存の 200,001 件を実際に書く試験も、小さな ZIP64 の
-宣言数で事前拒否を検査する形へ変更した。解析後の `zip.len()` 検査は維持する。
+第 1 回の宣言件数による事前検査は、第 2 回で先頭の付加データがある ZIP64 の archive offset と、
+コメント中の偽 EOCD の棄却が zip crate と一致しないと確認された。末尾解析を写す方式は撤去し、
+Job のプロセスメモリ上限 (512 MiB) と既存の 10 秒の期限で解析の資源を抑える (§4.3・§4.9)。
+EOCD / ZIP64 の事前検査関数・その 7 試験を削除し、一意名の件数の試験を置き換えた。
+重複名は解析後の件数では 1 件とする契約を試験のコメントに記録した。
 
-追加テスト (すべて `package::cover::tests`、未実行):
+起動 spec は操作種別から制限を導出する。偽 spawner の試験で cover だけ上限が付くこと、
+Job 情報を読む native 試験で指定した上限と既存無制限 spawn を確認する。
+native_test_args の試験用 PowerShell 子で 512 MiB を超える確保を試み、非 0 終了が既存の
+`RenderFailed` になることも検査する。確保が拒否されて例外となる場合は試験用の非 0 exit にする。
+実装担当はこの native 試験を実行していない。
 
-- `duplicate_names_cannot_bypass_declared_entry_limit`
-- `declared_entry_count_exactly_at_limit_is_accepted`
-- `declared_entry_limit_uses_larger_classic_disk_or_total_count`
-- `zip64_declared_entry_limit_uses_larger_disk_or_total_count`
-- `zip64_declared_entry_count_exactly_at_limit_is_accepted`
-- `declared_entry_check_reads_maximum_comment_with_bounded_footer_io`
-- `malformed_footer_keeps_existing_zip_error_path`
-
-共有 runner の対象は `cargo nextest run -p epub-pdf-worker`。利用者の指定により、実装担当は
-コンパイル・試験・製品起動を行わず、最後に引数なしの `cargo fmt` を実行して引き継ぐ。
+共有 runner の対象は worker 全件と `epub_convert`・`job_process` (§11 の filter)。利用者の指定により、
+実装担当はコンパイル・試験・製品起動を行わず、最後に引数なしの `cargo fmt` を実行して引き継ぐ。
