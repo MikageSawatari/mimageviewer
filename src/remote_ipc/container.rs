@@ -2357,6 +2357,41 @@ enum SpreadDefaultSource {
     },
 }
 
+impl SpreadDefaultSource {
+    fn restore_defaults(
+        &self,
+        settings: &crate::settings_db::RemoteReadingSettings,
+        browser_directory: bool,
+    ) -> crate::app::SpreadRestoreDefaults {
+        if browser_directory {
+            return crate::app::SpreadRestoreDefaults::NON_BOOK;
+        }
+        let use_book_defaults = match self {
+            Self::Legacy { use_book_defaults } => *use_book_defaults,
+            Self::Directory {
+                canonical_image_book,
+                ..
+            } => *canonical_image_book,
+        };
+        // Preserve Remote's released all-image rule, including the OFF behavior.
+        let plain_opt_in = matches!(
+            self,
+            Self::Directory {
+                book_locked: false,
+                canonical_image_book: true,
+            }
+        ) && settings.apply_default_spread_to_plain_folders;
+        crate::app::SpreadRestoreDefaults::for_physical_folder(
+            use_book_defaults && !plain_opt_in,
+            plain_opt_in,
+            plain_opt_in,
+            settings.default_spread_mode,
+            settings.default_reading_flow,
+            settings.default_reading_direction,
+        )
+    }
+}
+
 struct SpreadPayload {
     composition_managed: bool,
     composition_revision: Option<u64>,
@@ -3463,10 +3498,41 @@ impl ContainerEngine {
                 &mut request,
                 current_catalog_admission(),
             )?;
+            let spread_defaults = if let RemoteWriteRequest::SetSpread { address, .. } = &request {
+                if is_directory == Some(false) {
+                    let settings = self
+                        .reading_settings
+                        .load(&self.settings)
+                        .map_err(remote_reading_settings_error)
+                        .map_err(remote_write_error_from_media)?;
+                    let document_direction = if is_pdf_path(Path::new(&address.path))
+                        || is_epub_path(Path::new(&address.path))
+                    {
+                        None
+                    } else {
+                        Some(None)
+                    };
+                    SpreadDefaultSource::Legacy {
+                        use_book_defaults: true,
+                    }
+                    .restore_defaults(&settings, false)
+                    .resolve_row_free(
+                        settings.follow_document_reading_direction,
+                        document_direction,
+                    )
+                } else {
+                    // Directory validation did not enumerate all source items. Its Remote
+                    // all-image classification is unknown, so keep the explicit row.
+                    None
+                }
+            } else {
+                None
+            };
             Ok(match is_directory {
                 Some(is_directory) => super::session::RemoteWritePayload::ReadingSettings {
                     request,
                     is_directory,
+                    spread_defaults,
                 },
                 None => super::session::RemoteWritePayload::Request(request),
             })
@@ -7108,44 +7174,9 @@ impl ContainerEngine {
             reading_settings.browser_view_output_dir.as_deref(),
         );
         let source_items = source_items.unwrap_or(items);
-        let use_book_defaults = match default_source {
-            SpreadDefaultSource::Legacy { use_book_defaults } => use_book_defaults,
-            SpreadDefaultSource::Directory {
-                canonical_image_book,
-                ..
-            } => canonical_image_book,
-        };
-        let (default_mode, default_direction) = if browser_directory {
-            let defaults = crate::app::SpreadRestoreDefaults::NON_BOOK;
-            (defaults.spread_mode(), defaults.reading_direction())
-        } else if let SpreadDefaultSource::Directory {
-            book_locked: false,
-            canonical_image_book: true,
-        } = default_source
-            && reading_settings.apply_default_spread_to_plain_folders
-        {
-            // Folder responses omit non-images, so they cannot preserve mixed-media
-            // pairing boundaries. Only an all-image source may opt into this default.
-            let defaults = crate::app::SpreadRestoreDefaults::for_physical_folder(
-                false,
-                true,
-                reading_settings.apply_default_spread_to_plain_folders,
-                reading_settings.default_spread_mode,
-                reading_settings.default_reading_flow,
-                reading_settings.default_reading_direction,
-            );
-            (defaults.spread_mode(), defaults.reading_direction())
-        } else if use_book_defaults {
-            (
-                reading_settings.default_spread_mode,
-                reading_settings.default_reading_direction,
-            )
-        } else {
-            (
-                crate::settings::SpreadMode::Single,
-                crate::settings::ReadingDirection::Ltr,
-            )
-        };
+        let defaults = default_source.restore_defaults(&reading_settings, browser_directory);
+        let default_mode = defaults.spread_mode();
+        let default_direction = defaults.reading_direction();
         // The open operation owns the target used for count, direction and dimensions.
         // A viewing classification does not override an inherited document direction.
         let document_direction = if !browser_directory

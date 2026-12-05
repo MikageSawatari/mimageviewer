@@ -262,3 +262,127 @@ fn browser870_remote_write_uses_current_root_and_preserves_outside_zip_pdf_write
         assert_eq!(state.direction, Some(ReadingDirection::Ltr));
     }
 }
+
+#[test]
+fn remote_spread1872_persistence_compares_with_directory_open_defaults() {
+    use crate::settings::{ReadingDirection as Direction, ReadingFlow as Flow, SpreadMode as Mode};
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.remember_spread_shift_per_book = false;
+    app.settings.auto_fullscreen_image_folders = false;
+    let (handle, owner, _) = active_session();
+    app.set_remote_session_handle(handle.clone());
+    for (enabled, mixed, mode, direction) in [
+        (false, true, Mode::LtrCover, Direction::Ltr),
+        (true, false, Mode::Single, Direction::Rtl),
+    ] {
+        app.settings.apply_default_spread_to_plain_folders = enabled;
+        app.settings.default_spread_mode = mode;
+        app.settings.default_reading_flow = Flow::Paged;
+        app.settings.default_reading_direction = direction;
+        let folder = app.tmp.path().join(format!("spread1872-{enabled}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("page.jpg"), b"page").unwrap();
+        if mixed {
+            std::fs::write(folder.join("clip.mp4"), b"video").unwrap();
+        }
+        let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
+        let payload = engine
+            .qualified_write_payload(RemoteWriteRequest::SetSpread {
+                address: mimageviewer_ipc::RemoteAddress::file(folder.to_string_lossy().into_owned()),
+                spread_mode: if mixed {
+                    RemoteSpreadMode::LtrCover
+                } else {
+                    RemoteSpreadMode::Single
+                },
+                reading_direction: if mixed {
+                    RemoteReadingDirection::Ltr
+                } else {
+                    RemoteReadingDirection::Rtl
+                },
+            })
+            .unwrap();
+        let response =
+            browser870_apply_payload(&mut app, &handle, &owner, payload, Default::default());
+        assert!(
+            matches!(response, RemoteWriteResponse::Success(_)),
+            "{response:?}"
+        );
+        let stored = app
+            .spread_db
+            .as_ref()
+            .unwrap()
+            .get_state_with_fallback(&folder, None);
+        // These choices match global settings, but differ from the Remote reader's
+        // row-free defaults (mixed media, or the plain-folder Ltr fallback).
+        assert_eq!(stored.mode, Some(mode));
+        assert_eq!(stored.direction, Some(direction));
+        assert_eq!(stored.flow, Some(Flow::Paged));
+    }
+}
+
+#[test]
+fn remote_spread1872_legacy_vertical_default_preserves_released_flow_inheritance() {
+    use crate::settings::{ReadingFlow as Flow, SpreadMode as Mode};
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.remember_spread_shift_per_book = false;
+    app.settings.default_spread_mode = Mode::Vertical;
+    app.settings.default_reading_flow = Flow::Paged;
+    let archive = app.tmp.path().join("spread1872-flow.zip");
+    std::fs::write(&archive, b"archive validated without enumeration").unwrap();
+    let (handle, owner, _) = active_session();
+    app.set_remote_session_handle(handle.clone());
+    let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
+    let payload = engine
+        .qualified_write_payload(RemoteWriteRequest::SetSpread {
+            address: mimageviewer_ipc::RemoteAddress::file(archive.to_string_lossy().into_owned()),
+            spread_mode: RemoteSpreadMode::Ltr,
+            reading_direction: RemoteReadingDirection::Ltr,
+        })
+        .unwrap();
+    assert!(payload.spread_defaults().is_some(), "validated archive has known defaults");
+    let response = browser870_apply_payload(&mut app, &handle, &owner, payload, Default::default());
+    assert!(
+        matches!(response, RemoteWriteResponse::Success(_)),
+        "{response:?}"
+    );
+    assert_eq!(
+        app.spread_db.as_ref().unwrap().get_flow(&archive),
+        Some(Flow::Paged)
+    );
+}
+
+#[test]
+fn remote_spread1872_queued_default_proof_tracks_current_settings() {
+    use crate::settings::{ReadingDirection as Direction, ReadingFlow as Flow, SpreadMode as Mode};
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.remember_spread_shift_per_book = false;
+    app.settings.default_spread_mode = Mode::LtrCover;
+    app.settings.default_reading_direction = Direction::Ltr;
+    app.settings.default_reading_flow = Flow::Paged;
+    let archive = app.tmp.path().join("spread1872-settings.zip");
+    std::fs::write(&archive, b"archive validated without enumeration").unwrap();
+    let (handle, owner, _) = active_session();
+    app.set_remote_session_handle(handle.clone());
+    let engine = super::super::container::ContainerEngine::new((*app.settings).clone());
+    let payload = engine
+        .qualified_write_payload(RemoteWriteRequest::SetSpread {
+            address: mimageviewer_ipc::RemoteAddress::file(archive.to_string_lossy().into_owned()),
+            spread_mode: RemoteSpreadMode::LtrCover,
+            reading_direction: RemoteReadingDirection::Ltr,
+        })
+        .unwrap();
+    assert_eq!(
+        payload.spread_defaults(),
+        Some((Mode::LtrCover, Flow::Paged, Direction::Ltr))
+    );
+    app.settings.default_spread_mode = Mode::RtlCover;
+    let response = browser870_apply_payload(&mut app, &handle, &owner, payload, Default::default());
+    assert!(
+        matches!(response, RemoteWriteResponse::Success(_)),
+        "{response:?}"
+    );
+    assert_eq!(
+        app.spread_db.as_ref().unwrap().get(&archive),
+        Some(Mode::LtrCover)
+    );
+}
