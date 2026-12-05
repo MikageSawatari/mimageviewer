@@ -641,6 +641,16 @@ fixture は App・実ファイル・読み込み worker・エンコーダを起�
 実装担当は PNG を生成・更新せず、設計担当が共有 runner で生成・目視・更新指定なしの比較を行う。
 再生入力の遮断・Esc の両配送と discard・取消後の成功 / 失敗 / 取消の採用は handler-level の回帰で別に検査する。
 
+§1.995 の AI 拡大 (§23) は、同じ renderer の `draw_flipbook_ai_snapshot_fixture(ctx, preparing)` で
+`flipbook_ai_controls_small_screen` (ON) と `flipbook_ai_preparing_small_screen` を追加する。
+OFF は既存の `flipbook_paused_controls_small_screen` を更新し、操作バーの切り替えと、
+AI 拡大中の進捗・キャンセル・予想の残り時間を 1093×614 で検査する。
+元に戻す準備ではキャンセルのボタンを出さず、残り時間も出さない。
+残り時間を含む fixture は経過時間と済んだ数を固定し、実際の時計・AI モデル・読み込み worker を使わない。
+PNG の生成・目視・通常比較は設計担当の共有 runner が所有し、実装担当はテスト定義のみを追加する。
+コマ除外後の位置保持、作り直し中の入力遮断、AI 拡大中の Esc が再 pass で再生画面を閉じないことは
+純粋関数 / handler-level の回帰で検査する。
+
 ## ディレクトリ構成
 
 §1.341の両端配置は環境設定`preferences_singleton_spread_placement_setting*`と本別HUDの

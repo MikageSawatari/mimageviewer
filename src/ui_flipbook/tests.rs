@@ -61,6 +61,9 @@ fn loading_session(
         },
         completed: 0,
         failed: 0,
+        purpose: PreparePurpose::Open,
+        pass: vec![PassSlot::Pending; count],
+        started: now,
     };
     (session, tx, cancel)
 }
@@ -576,7 +579,7 @@ fn flipbook_open_captures_list_order_settings_and_application_modal_lifetime() {
     );
     let cancel = match &state.preparation {
         Preparation::Loading { worker, .. } => worker.cancel.clone(),
-        Preparation::Ready => panic!("open must begin preparation"),
+        _ => panic!("open must begin preparation"),
     };
     assert!(app.common_modal_dialog_open());
     assert!(app.document_open_modal_admission_blocked());
@@ -657,6 +660,7 @@ fn flipbook_export_job_is_cancelled_by_every_session_close_reason() {
             completed: 0,
             total: 480,
             stopping: false,
+            started: Instant::now(),
         };
         app.flipbook = Some(FlipbookSession(Box::new(session)));
         app.close_flipbook(reason);

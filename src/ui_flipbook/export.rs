@@ -8,6 +8,7 @@ use crate::flipbook::export_model::{
 pub(super) struct Operation {
     playback: ExportPlayback,
     first: SourceDimensions,
+    variant: FrameVariant,
     pub(super) phase: Phase,
 }
 
@@ -19,6 +20,7 @@ pub(super) enum Phase {
         completed: u32,
         total: u32,
         stopping: bool,
+        started: Instant,
     },
     Finished(Result<DepthExportSummary, String>),
 }
@@ -97,6 +99,7 @@ pub(super) fn open(state: &mut Session, now: Instant) {
             cycle: at.cycle,
         },
         first,
+        variant: state.variant,
         phase: Phase::Settings,
     });
 }
@@ -162,6 +165,7 @@ enum View<'a> {
         completed: u32,
         total: u32,
         stopping: bool,
+        elapsed: Duration,
     },
     Finished(&'a Result<DepthExportSummary, String>),
 }
@@ -183,15 +187,25 @@ fn draw_operation(
             completed,
             total,
             stopping,
+            started,
             ..
         } => View::Progress {
             completed: *completed,
             total: *total,
             stopping: *stopping,
+            elapsed: started.elapsed(),
         },
         Phase::Finished(result) => View::Finished(result),
     };
-    draw_view(ctx, op.playback, op.first, options, view, escape)
+    draw_view(
+        ctx,
+        op.playback,
+        op.first,
+        op.variant,
+        options,
+        view,
+        escape,
+    )
 }
 
 pub(super) fn draw_snapshot(ctx: &egui::Context, progress: bool) {
@@ -214,17 +228,27 @@ pub(super) fn draw_snapshot(ctx: &egui::Context, progress: bool) {
             completed: 120,
             total: 480,
             stopping: false,
+            elapsed: Duration::ZERO,
         }
     } else {
         View::Settings { save_enabled: true }
     };
-    let _ = draw_view(ctx, playback, first, &mut options, phase, false);
+    let _ = draw_view(
+        ctx,
+        playback,
+        first,
+        FrameVariant::Original,
+        &mut options,
+        phase,
+        false,
+    );
 }
 
 fn draw_view(
     ctx: &egui::Context,
     playback: ExportPlayback,
     first: SourceDimensions,
+    variant: FrameVariant,
     options: &mut ExportOptions,
     phase: View<'_>,
     escape: bool,
@@ -317,13 +341,14 @@ fn draw_view(
                         }
                         let plan = ExportPlan::new(playback, options, first);
                         ui.separator();
-                        ui.label(plan.summary());
+                        ui.label(result_summary(&plan, variant));
                         warnings(ui, &plan, None);
                     }
                     View::Progress {
                         completed,
                         total,
                         stopping,
+                        elapsed,
                     } => {
                         if stopping {
                             ui.label("キャンセルしています…");
@@ -333,6 +358,11 @@ fn draw_view(
                         ui.add(egui::ProgressBar::new(
                             completed as f32 / total.max(1) as f32,
                         ));
+                        if let Some(remaining) =
+                            export_remaining_text(variant, elapsed, completed, total)
+                        {
+                            ui.label(remaining);
+                        }
                     }
                     View::Finished(result) => {
                         let plan = ExportPlan::new(playback, options, first);
@@ -343,7 +373,7 @@ fn draw_view(
                                 if let Some(bytes) = summary.bytes {
                                     ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
                                 }
-                                ui.label(plan.summary());
+                                ui.label(result_summary(&plan, variant));
                                 warnings(ui, &plan, summary.bytes);
                             }
                             Err(error) => {
@@ -404,6 +434,25 @@ fn warnings(ui: &mut egui::Ui, plan: &ExportPlan, bytes: Option<u64>) {
     }
 }
 
+fn result_summary(plan: &ExportPlan, variant: FrameVariant) -> String {
+    let mut summary = plan.summary();
+    if variant == FrameVariant::AiUpscaled {
+        summary.push_str("・AI 拡大");
+    }
+    summary
+}
+
+fn export_remaining_text(
+    variant: FrameVariant,
+    elapsed: Duration,
+    completed: u32,
+    total: u32,
+) -> Option<String> {
+    (variant == FrameVariant::AiUpscaled)
+        .then(|| ai_remaining_text(elapsed, completed as usize, total as usize))
+        .flatten()
+}
+
 impl App {
     pub(super) fn save_flipbook_export(&mut self, ctx: &egui::Context, state: &mut Session) {
         let Some(op) = state.export.as_mut() else {
@@ -445,7 +494,9 @@ impl App {
                 self.settings.raw_brightness,
             )),
             pdf_passwords: passwords,
+            ai: (op.variant == FrameVariant::AiUpscaled).then(|| self.flipbook_ai_snapshot()),
         };
+        let started = Instant::now();
         let result = self
             .depth_export_workers
             .as_ref()
@@ -459,6 +510,7 @@ impl App {
                 completed: 0,
                 total: plan.total_frames(),
                 stopping: false,
+                started,
             },
             Err(error) => {
                 crate::logger::log(format!("[FlipbookExport] {error}"));
@@ -473,6 +525,158 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flipbook_export_captures_ai_variant_and_uses_ai_source_dimensions() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut state = ready_session_for_test(&ctx, 10, now);
+        state.variant = FrameVariant::AiUpscaled;
+        state.frames[0].as_mut().unwrap().source_size = [2048, 1024];
+        open(&mut state, now);
+        // The modal owns the variant it opened with, just like speed and order.
+        state.variant = FrameVariant::Original;
+        let op = state.export.as_ref().unwrap();
+        assert_eq!(op.variant, FrameVariant::AiUpscaled);
+        assert_eq!(op.first.source_size, [2048, 1024]);
+        let plan = op.plan(&ExportOptions::default());
+        assert_eq!(
+            result_summary(&plan, op.variant),
+            format!("{}・AI 拡大", plan.summary())
+        );
+        assert_eq!(
+            result_summary(&plan, FrameVariant::Original),
+            plan.summary()
+        );
+    }
+
+    #[test]
+    fn flipbook_export_ai_eta_uses_injected_elapsed_and_shared_formatting() {
+        let elapsed = Duration::from_secs(120);
+        for completed in [0, 9] {
+            assert_eq!(
+                export_remaining_text(FrameVariant::AiUpscaled, elapsed, completed, 40),
+                Some("残り時間を計算中".into())
+            );
+        }
+        assert_eq!(
+            export_remaining_text(FrameVariant::AiUpscaled, elapsed, 10, 40),
+            crate::app::folder_targets::remaining_time(elapsed, 10, 40)
+        );
+        assert_eq!(
+            export_remaining_text(FrameVariant::AiUpscaled, Duration::from_secs(2400), 10, 40),
+            Some("残り約 2.0 時間".into())
+        );
+        for completed in [0, 9, 10, 40] {
+            assert_eq!(
+                export_remaining_text(FrameVariant::Original, elapsed, completed, 40),
+                None
+            );
+        }
+        assert_eq!(
+            export_remaining_text(FrameVariant::AiUpscaled, elapsed, 40, 40),
+            None
+        );
+    }
+
+    #[test]
+    fn flipbook_export_renderer_shows_ai_eta_and_summary_from_injected_state() {
+        use egui_kittest::kittest::Queryable;
+
+        #[derive(Clone, Copy)]
+        enum RenderPhase {
+            Progress { completed: u32, elapsed: Duration },
+            Settings,
+            Finished,
+        }
+        struct Fixture {
+            variant: FrameVariant,
+            phase: RenderPhase,
+            options: ExportOptions,
+            result: Result<DepthExportSummary, String>,
+        }
+        let playback = ExportPlayback {
+            count: 40,
+            fps: 12,
+            mode: FlipbookMode::Loop,
+            order: FlipbookOrder::List,
+            seed: 42,
+            cycle: 0,
+        };
+        let first = SourceDimensions {
+            source_size: [1280, 720],
+            rotation: crate::rotation_db::Rotation::None,
+            is_pdf: false,
+        };
+        let options = ExportOptions::default();
+        let ai_summary = format!(
+            "{}・AI 拡大",
+            ExportPlan::new(playback, &options, first).summary()
+        );
+        let elapsed = Duration::from_secs(120);
+        let estimate = crate::app::folder_targets::remaining_time(elapsed, 10, 40).unwrap();
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(1093.0, 614.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                move |ui, fixture: &mut Fixture| {
+                    let view = match fixture.phase {
+                        RenderPhase::Progress { completed, elapsed } => View::Progress {
+                            completed,
+                            total: 40,
+                            stopping: false,
+                            elapsed,
+                        },
+                        RenderPhase::Settings => View::Settings { save_enabled: true },
+                        RenderPhase::Finished => View::Finished(&fixture.result),
+                    };
+                    let _ = draw_view(
+                        ui.ctx(),
+                        playback,
+                        first,
+                        fixture.variant,
+                        &mut fixture.options,
+                        view,
+                        false,
+                    );
+                },
+                Fixture {
+                    variant: FrameVariant::AiUpscaled,
+                    phase: RenderPhase::Progress {
+                        completed: 0,
+                        elapsed,
+                    },
+                    options,
+                    result: Ok(DepthExportSummary {
+                        output: "flipbook.mp4".into(),
+                        bytes: Some(1024),
+                    }),
+                },
+            );
+        for variant in [FrameVariant::AiUpscaled, FrameVariant::Original] {
+            for completed in [0, 9, 10, 40] {
+                h.state_mut().variant = variant;
+                h.state_mut().phase = RenderPhase::Progress { completed, elapsed };
+                h.run_steps(3);
+                assert_eq!(
+                    h.query_by_label("残り時間を計算中").is_some(),
+                    variant == FrameVariant::AiUpscaled && completed < 10,
+                );
+                assert_eq!(
+                    h.query_by_label(&estimate).is_some(),
+                    variant == FrameVariant::AiUpscaled && completed == 10,
+                );
+            }
+        }
+        h.state_mut().variant = FrameVariant::AiUpscaled;
+        for phase in [RenderPhase::Settings, RenderPhase::Finished] {
+            h.state_mut().phase = phase;
+            h.run_steps(3);
+            h.get_by_label(&ai_summary);
+            assert!(h.query_by_label("残り時間を計算中").is_none());
+            assert!(h.query_by_label(&estimate).is_none());
+        }
+    }
 
     #[test]
     fn flipbook_export_open_captures_the_presented_nonzero_shuffle_cycle() {

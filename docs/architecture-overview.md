@@ -1067,13 +1067,19 @@ UI の texture 登録は出力フレームごとに 32 MiB / 8 枚まで (最初
 書き出しは再生と同じ並びの純粋な計算を使い、MP4 / GIF として保存する。
 `flipbook/export_model.rs` が出力の時間・寸法・警告を計算し、`flipbook/export_worker.rs` が読み込みとエンコードを担当する。
 設定・進捗・結果は `ui_flipbook/export.rs` が描画し、`ui_flipbook.rs` が再生画面との入力境界を所有する。
-準備結果の元の寸法 (縮小・保存回転の前) と PDF ページの区別をセッションに保持し、texture の寸法を出力寸法の基準にしない。
+準備結果の寸法 (縮小・保存回転の前、AI のときは拡大後) と PDF ページの区別をセッションに保持し、texture の寸法を出力寸法の基準にしない。
 元画像の読み込みと保存回転は `flipbook/worker.rs` の `load_rotated_frame` を共有する。
 再生は従来どおり予算で縮小してから回転し、書き出しは回転した後で出力キャンバスへ収める。
 書き出しの job はセッションが持ち、既存の `DepthExportWorkers` が実行・取消・終了時の join を所有する。
 読み込みは最大 4 本・先読み 8 ステップで worker の scope 内に収め、全読み込みの終了後に終端を通知する。
 書き出しの画面は再生画面の中のモーダルとし、設定・進捗・取消待ち・結果を一つの状態で切り替える。
 書き出しの設定は App のメモリだけに残し、保存ファイルは `PartialOutput` で確定する。
+AI 拡大 (§23) はセッションの元画像 / AI 拡大の variant と、既存の準備に属する Open / Switch の目的で所有する。
+開くたびに元画像から始め、全画面の自動 AI 拡大の ON/OFF とは連動しない。
+切り替え中は再生操作を止め、専用 worker 1 本から本の AI runner を呼ぶ。runtime の準備待ちから実終了まで活動 lease を保持する。
+テクスチャを添字ごとに置き換え、今回の pass の Ready / Failed で採否を決める。古いテクスチャの有無では判定しない。
+失敗したコマを外した後は `model::remap_flipbook_frame` が旧添字と新しい並びを対応付け、止めた画像と cycle を保つ。
+AI の出力寸法を `source_size` に保持し、書き出しも元画像から同じ AI 拡大を行う。通信・保存データは増やさない。
 詳細は [パラパラ再生の設計](flipbook-995-plan.md)。
 
 画像の結合 (§1.904) は `image_combine/` の options / layout / label / render / worker / store と、

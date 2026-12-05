@@ -8,6 +8,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use super::ai::FlipbookAi;
 use super::export_model::{ExportFormat, ExportPlan};
 use super::worker::{FlipbookFrameSpec, load_rotated_frame};
 use crate::depth_export::{DepthExportJob, DepthExportWorkers, ExportFailure};
@@ -26,6 +27,8 @@ pub(crate) struct ExportRequest {
     pub(crate) margin: [u8; 3],
     pub(crate) raw: Option<crate::raw::RawDecodeContext>,
     pub(crate) pdf_passwords: PdfPasswordSnapshot,
+    /// The snapshot owns the activity lease until all decoding and encoding ends.
+    pub(crate) ai: Option<FlipbookAi>,
 }
 
 pub(crate) fn start(
@@ -43,31 +46,52 @@ pub(crate) fn start(
                 check_cancel(cancel)?;
                 // Resolve the frozen passwords once, before the scoped page fan-out.
                 let passwords = request.pdf_passwords.resolve();
-                encode(
-                    &request.output,
-                    &request.plan,
-                    cancel,
-                    |step, child_cancel| {
-                        let index = request.plan.frame_index(step);
-                        let spec = request
-                            .specs
-                            .get(index)
-                            .ok_or_else(|| "書き出すコマが見つかりません".to_owned())?;
-                        let decoded = load_rotated_frame(
+                let load = |step, child_cancel: &Arc<AtomicBool>| {
+                    let index = request.plan.frame_index(step);
+                    let spec = request
+                        .specs
+                        .get(index)
+                        .ok_or_else(|| "書き出すコマが見つかりません".to_owned())?;
+                    let long_edge = request.plan.size[0].max(request.plan.size[1]).min(4096);
+                    let decoded = if let Some(ai) = request.ai.as_ref() {
+                        super::ai::load_rotated_frame(
                             spec,
                             &passwords,
-                            request.plan.size[0].max(request.plan.size[1]).min(4096),
+                            long_edge,
+                            request.raw.as_ref(),
+                            child_cancel,
+                            ai,
+                            |size| size,
+                        )
+                        .map(|loaded| loaded.frame)
+                        .map_err(|error| match error {
+                            super::ai::AiFrameError::Decode(error) => {
+                                format!("{} を読み込めませんでした: {error}", spec.display_name)
+                            }
+                            super::ai::AiFrameError::Ai(error) => {
+                                format!("{} の AI 拡大に失敗しました: {error}", spec.display_name)
+                            }
+                        })
+                    } else {
+                        load_rotated_frame(
+                            spec,
+                            &passwords,
+                            long_edge,
                             request.raw.as_ref(),
                             child_cancel,
                             |size| size,
                         )
                         .map_err(|error| {
                             format!("{} を読み込めませんでした: {error}", spec.display_name)
-                        })?;
-                        Ok(fit_canvas(decoded.rgba, request.plan.size, request.margin))
-                    },
-                    progress,
-                )
+                        })
+                    }?;
+                    Ok(fit_canvas(decoded.rgba, request.plan.size, request.margin))
+                };
+                if request.ai.is_some() {
+                    encode_with_workers(&request.output, &request.plan, cancel, 1, load, progress)
+                } else {
+                    encode(&request.output, &request.plan, cancel, load, progress)
+                }
             })();
             let bytes = if result.is_ok() {
                 std::fs::metadata(&request.output)
@@ -240,10 +264,21 @@ fn encode(
     load: impl Fn(u32, &Arc<AtomicBool>) -> Result<image::RgbaImage, String> + Sync,
     progress: &dyn Fn(u32, u32),
 ) -> Result<(), ExportFailure> {
-    check_cancel(cancel)?;
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(MAX_DECODERS);
+    encode_with_workers(output, plan, cancel, workers, load, progress)
+}
+
+fn encode_with_workers(
+    output: &Path,
+    plan: &ExportPlan,
+    cancel: &AtomicBool,
+    workers: usize,
+    load: impl Fn(u32, &Arc<AtomicBool>) -> Result<image::RgbaImage, String> + Sync,
+    progress: &dyn Fn(u32, u32),
+) -> Result<(), ExportFailure> {
+    check_cancel(cancel)?;
     let total = plan.total_frames();
     progress(0, total);
     match plan.format {
@@ -338,6 +373,169 @@ mod tests {
             size[1],
             image::Rgba([step as u8 * 50, 40, 120, 255]),
         )
+    }
+
+    fn ai_request(
+        directory: &Path,
+        format: ExportFormat,
+        fail: bool,
+        active: Arc<AtomicUsize>,
+        calls: Arc<AtomicUsize>,
+    ) -> ExportRequest {
+        let source = directory.join("source.png");
+        pixels([2, 1], 0).save(&source).unwrap();
+        let mut plan = plan(format, 12);
+        if format == ExportFormat::Gif {
+            plan.size = [4, 4];
+        }
+        let runner_thread = Mutex::new(None);
+        let runner_active = active.clone();
+        let runner = crate::books::BookAiSnapshot {
+            run: Box::new(move |image, _| {
+                assert_eq!(runner_active.load(Ordering::SeqCst), 1);
+                assert_eq!(image.size, [2, 1], "AI must see the unrotated source");
+                let thread = std::thread::current().id();
+                let mut first = runner_thread.lock().unwrap();
+                assert_eq!(*first.get_or_insert(thread), thread, "AI decode is serial");
+                calls.fetch_add(1, Ordering::SeqCst);
+                if fail {
+                    return Err("fake AI failure".into());
+                }
+                let mut image = egui::ColorImage::new([4, 2], vec![egui::Color32::RED; 8]);
+                for y in 0..2 {
+                    for x in 2..4 {
+                        image.pixels[y * 4 + x] = egui::Color32::GREEN;
+                    }
+                }
+                Ok(crate::books::BookAiResult {
+                    image,
+                    info: Default::default(),
+                    used_upscale: true,
+                })
+            }),
+        };
+        ExportRequest {
+            specs: vec![
+                FlipbookFrameSpec {
+                    source: crate::books::CompositeSource::File { path: source },
+                    rotation: crate::rotation_db::Rotation::Cw90,
+                    display_name: "source.png".into(),
+                    grid_position: None,
+                };
+                3
+            ]
+            .into(),
+            plan,
+            output: directory.join(format!("result.{}", format.extension())),
+            margin: [0; 3],
+            raw: None,
+            pdf_passwords: Default::default(),
+            ai: Some(FlipbookAi::with_runner_for_test(
+                crate::ai::upscale::AiProcessSizeLimit::square(2048),
+                runner,
+                crate::app::LocalAiActivityLease::new(active),
+            )),
+        }
+    }
+
+    fn wait_export(
+        job: &DepthExportJob,
+    ) -> Result<crate::depth_export::DepthExportSummary, String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match job.try_recv() {
+                Ok(crate::depth_export::DepthExportEvent::Finished(result)) => return result,
+                Ok(crate::depth_export::DepthExportEvent::Cancelled) => panic!("unexpected cancel"),
+                Ok(_) | Err(mpsc::TryRecvError::Empty) => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::park_timeout(Duration::from_millis(1));
+                }
+                Err(error) => panic!("missing export terminal: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn flipbook_export_ai_runner_precedes_rotation_and_canvas_and_releases_lease() {
+        use image::AnimationDecoder;
+        let directory = tempfile::tempdir().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let request = ai_request(
+            directory.path(),
+            ExportFormat::Gif,
+            false,
+            active.clone(),
+            calls.clone(),
+        );
+        let mut owner = crate::depth_export::DepthExportProcessOwner::default();
+        let job = start(&owner.client(), egui::Context::default(), request).unwrap();
+        let summary = wait_export(&job).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        let file = std::io::BufReader::new(std::fs::File::open(summary.output).unwrap());
+        let frames = image::codecs::gif::GifDecoder::new(file)
+            .unwrap()
+            .into_frames()
+            .collect_frames()
+            .unwrap();
+        assert_eq!(frames.len(), 3);
+        for frame in frames {
+            let image = frame.buffer();
+            assert_eq!(image.dimensions(), (4, 4));
+            for y in 0..4 {
+                assert_eq!(image.get_pixel(0, y).0, [0, 0, 0, 255]);
+                assert_eq!(image.get_pixel(3, y).0, [0, 0, 0, 255]);
+                for x in 1..3 {
+                    let color = if y < 2 {
+                        [255, 0, 0, 255]
+                    } else {
+                        [0, 255, 0, 255]
+                    };
+                    assert_eq!(image.get_pixel(x, y).0, color);
+                }
+            }
+        }
+        owner.shutdown_and_join();
+    }
+
+    #[test]
+    fn flipbook_export_ai_failure_removes_partial_and_preserves_destination() {
+        for format in ExportFormat::ALL {
+            for existing in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let active = Arc::new(AtomicUsize::new(0));
+                let calls = Arc::new(AtomicUsize::new(0));
+                let request = ai_request(
+                    directory.path(),
+                    format,
+                    true,
+                    active.clone(),
+                    calls.clone(),
+                );
+                let output = request.output.clone();
+                if existing {
+                    std::fs::write(&output, b"original").unwrap();
+                }
+                let mut owner = crate::depth_export::DepthExportProcessOwner::default();
+                let job = start(&owner.client(), egui::Context::default(), request).unwrap();
+                assert!(
+                    matches!(wait_export(&job), Err(error) if error.contains("fake AI failure"))
+                );
+                assert_eq!(active.load(Ordering::SeqCst), 0);
+                assert!(calls.load(Ordering::SeqCst) >= 1);
+                if existing {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"original");
+                } else {
+                    assert!(!output.exists());
+                }
+                assert_eq!(
+                    std::fs::read_dir(directory.path()).unwrap().count(),
+                    1 + usize::from(existing)
+                );
+                owner.shutdown_and_join();
+            }
+        }
     }
 
     #[test]

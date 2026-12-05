@@ -253,6 +253,9 @@ fn flipbook_export_button_stops_the_presented_frame_and_is_disabled_while_prepar
         },
         completed: 0,
         failed: 0,
+        purpose: PreparePurpose::Open,
+        pass: vec![PassSlot::Pending; 10],
+        started: Instant::now(),
     };
     preparing.step();
     assert!(
@@ -388,6 +391,7 @@ fn flipbook_export_cancel_waits_for_each_terminal_event_including_a_late_success
             completed: 0,
             total: 480,
             stopping: false,
+            started: Instant::now(),
         };
         h.step();
         assert!(
@@ -1396,6 +1400,9 @@ fn flipbook_actual_ui_preparing_paints_source_zero_even_with_reverse_or_shuffle(
             },
             completed: 1,
             failed: 0,
+            purpose: PreparePurpose::Open,
+            pass: vec![PassSlot::Ready, PassSlot::Pending, PassSlot::Pending],
+            started: now,
         };
         let texture = state.frames[0].as_ref().unwrap().texture.id();
         let output = ctx.run_ui(

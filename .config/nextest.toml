@@ -127,7 +127,7 @@ filter = '''
     | test(=app::tests::remote_video_stream_keeps_remote_dialog_without_entering_fullscreen)
     | test(=capture::tests::capture_headless_callback_readback_preserves_rgba_and_unpads_bgra)
     | test(=depth_estimation::tests::depth_real_model_matches_python_static_stretch)
-    | test(/^flipbook::export_worker::tests::(flipbook_export_cancel_and_decode_failure_remove_partial_preserve_destination|flipbook_export_mp4_roundtrip_preserves_copies_size_and_duration)$/)
+    | test(/^flipbook::export_worker::tests::(flipbook_export_ai_failure_removes_partial_and_preserves_destination|flipbook_export_cancel_and_decode_failure_remove_partial_preserve_destination|flipbook_export_mp4_roundtrip_preserves_copies_size_and_duration)$/)
     | test(/^depth_export::tests::(depth_export_cancel_removes_each_partial_and_preserves_destination|depth_export_job_drop_cancels_and_cleans_each_format_without_ui_wait|depth_export_mp4_roundtrip_has_even_size_two_cycles_and_cfr_timestamps|depth_export_process_exit_reaps_partial_files_after_on_exit_and_app_drop)$/)
     | test(/^depth_parallax_wgpu::focus_sampling_tests::(depth_focus_gpu_clicked_surface_stays_fixed_for_planes_and_continuous_depth|depth_focus_gpu_highlight_band_preserves_premultiplied_alpha)$/)
     | test(/^depth_parallax_wgpu::tests::(depth_export_gpu_matches_screen_gamma_alpha_and_rotated_checker|depth_gpu_blit_shader_stale_guard_and_lru|depth_gpu_nonuniform_planes_rotate_and_crop_with_color|depth_gpu_transparency_matches_2d_changing_underlays_without_rebuilding_resources)$/)

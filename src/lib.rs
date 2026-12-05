@@ -290,7 +290,10 @@ pub mod folder_cell_background;
 pub mod image_combine;
 mod ui_flipbook;
 #[doc(hidden)]
-pub use ui_flipbook::{draw_flipbook_export_snapshot_fixture, draw_flipbook_snapshot_fixture};
+pub use ui_flipbook::{
+    draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_snapshot_fixture,
+    draw_flipbook_snapshot_fixture,
+};
 mod image_folder_zip;
 mod image_folder_zip_job;
 mod image_folder_zip_metadata;
