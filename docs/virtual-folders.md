@@ -104,6 +104,11 @@ PDFのwarm placeholder/collection/smart-folder preflightも同じ取得要否を
 一緒に保持する由来を使う。走査前のパスだけの入口は `PathOnly` として従来の判定を保ち、
 UIから新しい同期ファイル照会は行わない。
 
+独立レビューP2への追補（2026-12-05、未取り込み・実行未確認）:
+固定一覧の子で解除する物理一覧資格、通常の閲覧終了とtray格納時の帰路も
+`current_physical_source_kind` で採用済み種類を共有する。本扱いOFFの実フォルダは
+書庫のように親一覧へ出ず、通常フォルダと同じ一覧へ戻る。
+
 `app/book_materialization` が、安全性・種類policy・同名除去後の本の行を生成する。
 ZIPのroot、enter/back、DFS、評価履歴、しおりとRemoteは同じ直下ページ投影を使う。
 子folder/nested archiveのカテゴリ位置は各surfaceの従来規則を保持する。

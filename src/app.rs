@@ -55651,6 +55651,33 @@ impl App {
             || source_kind.is_container(source_path)
     }
 
+    /// Source proof shared by accepted-list policy consumers, without a new stat.
+    pub(super) fn current_physical_source_kind(&self) -> PhysicalSourceKind {
+        let Some(current_folder) = self.current_folder.as_deref() else {
+            return PhysicalSourceKind::PathOnly;
+        };
+        match (&self.spread_presentation_source, &self.projection_recipe) {
+            (SpreadPresentationSource::PhysicalDirectory { key }, _) if key == current_folder => {
+                PhysicalSourceKind::Directory
+            }
+            (
+                _,
+                book_materialization::ProjectionRecipe::Book(
+                    book_materialization::BookScope::ImageFolder(_)
+                    | book_materialization::BookScope::CompiledFolder(_),
+                ),
+            ) => PhysicalSourceKind::Directory,
+            (
+                _,
+                book_materialization::ProjectionRecipe::Book(
+                    book_materialization::BookScope::Archive { .. }
+                    | book_materialization::BookScope::Document(_),
+                ),
+            ) => PhysicalSourceKind::ContainerFile,
+            _ => PhysicalSourceKind::PathOnly,
+        }
+    }
+
     /// 現在のビュー用ラッパー。判定本体は読み込み前にも使える items 引数付き述語へ集約する。
     pub(crate) fn page_order_locked_for_current_view(&self) -> bool {
         if self.extracted_result_surface().is_some() {
@@ -55678,27 +55705,12 @@ impl App {
         } else {
             PageOrderViewKind::for_loading_source(current_folder)
         };
-        let source_kind = match (&self.spread_presentation_source, &self.projection_recipe) {
-            (SpreadPresentationSource::PhysicalDirectory { key }, _) if key == current_folder => {
-                PhysicalSourceKind::Directory
-            }
-            (
-                _,
-                book_materialization::ProjectionRecipe::Book(
-                    book_materialization::BookScope::ImageFolder(_)
-                    | book_materialization::BookScope::CompiledFolder(_),
-                ),
-            ) => PhysicalSourceKind::Directory,
-            (
-                _,
-                book_materialization::ProjectionRecipe::Book(
-                    book_materialization::BookScope::Archive { .. }
-                    | book_materialization::BookScope::Document(_),
-                ),
-            ) => PhysicalSourceKind::ContainerFile,
-            _ => PhysicalSourceKind::PathOnly,
-        };
-        self.page_order_locked_for_items(current_folder, &self.items, view_kind, source_kind)
+        self.page_order_locked_for_items(
+            current_folder,
+            &self.items,
+            view_kind,
+            self.current_physical_source_kind(),
+        )
     }
 
     fn book_bookmark_view_is_synthetic(&self) -> bool {
@@ -65470,7 +65482,10 @@ impl App {
         let Some(current_folder) = self.current_folder.as_deref() else {
             return false;
         };
-        if crate::folder_tree::is_open_as_container(current_folder) {
+        if self
+            .current_physical_source_kind()
+            .is_container(current_folder)
+        {
             return true;
         }
         self.settings.auto_fullscreen_image_folders_enabled()

@@ -364,6 +364,8 @@ fn extension_named_folder_rating(auto_book: bool) {
 fn book_preferred_loaded_zip_writes_book_instead_of_page() {
     let _input_guard = crate::key_input::lock_test_input();
     let mut app = setup_app();
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.auto_fullscreen_image_folders = false;
     app.settings.default_spread_mode = crate::settings::SpreadMode::RtlCover;
     let archive = app.tmp.path().join("a.zip");
     let file = std::fs::File::create(&archive).unwrap();
@@ -394,6 +396,7 @@ fn book_preferred_loaded_zip_writes_book_instead_of_page() {
         if crate::folder_tree::path_eq(zip_path, &archive))
     );
     assert!(app.page_order_locked_for_current_view());
+    assert!(app.auto_open_for_current_container());
     assert_eq!(app.spread_mode, crate::settings::SpreadMode::RtlCover);
     assert!(matches!(
         app.projection_recipe,

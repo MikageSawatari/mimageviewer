@@ -328,7 +328,7 @@ facet/検索欄でさらに減った列やRemoteの件数/bytes制限による�
 物理列採用は受理した `folder_signature` を根拠に `PhysicalSourceKind::Directory` を渡す。
 名前に書庫・文書の拡張子がある実フォルダも `OrdinaryList` / `ImageFolder` / `CompiledFolder` の
 通常の資格に従い、`Archive` / `Document` へ推測で変換しない。既存の由来情報とrecipeを保持するため、
-別の状態フィールド・非同期要求・modal化は不要。固定一覧からの復帰や既存contextの移管は変更しない。
+別の状態フィールド・非同期要求・modal化は不要。既存contextの移管は変更しない。
 本優先評価のresolverと構成保存資格は変更せず、入口で誤ったscopeを生成しない。
 再現は `physical_extension_named_directories_use_folder_scope_418` と
 `extension_named_directory_defaults_match_plain_folder_418`。実行での確認は設計担当が行う。
@@ -342,6 +342,28 @@ Remoteはmetadataでdirectoryを確定してからrecomputeへ入り、手動順
 未確定入口はsignatureなしの共通install、採用済み由来もBook scopeもないcurrent-viewの判定、
 Remoteのtest-only `spread_payload`（旧snapshot fixture）。これらは `PathOnly` で従来の拡張子判定を保つ。
 走査前openの実体分類は既存workerのmetadataを使用し、新しいUI同期I/Oを足さない。
+
+2026-12-05独立レビューREVISEへの対応（未取り込み・未実行・再レビュー未実施）:
+P1のcaption fixtureはDirectoryのOrdinaryList/ImageFolderとFolder hintを検査し、旧拡張子hintを
+workerが補正する検査は別fixtureへ分離した。P2の固定一覧の子で解除する資格と通常closeの帰路は
+`current_physical_source_kind` で同じ採用済み由来を使う。記録なしは既存の即時昇格、記録ありは
+既存workerで読み直して採用する順序を維持する。grepで見つけたtray closeの同型も同じ種別を使う。
+detached述語・viewport・入力handlerは変更しない。実行での確認は設計担当が行う。
+
+残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
+`is_paged_document_path` と書庫拡張子判定を再検索）:
+- `PhysicalSourceKind::PathOnly` とsnapshotのPathOnly分岐、Remoteのtest-only `spread_payload` は
+  採用済み種類を持たない旧入口なので従来扱いを維持する。
+- startupの`startup_openable_should_auto_fullscreen`はFile分岐だけで拡張子を見る。
+  通常open・履歴・DFSのformat分岐は分類済みDirectory/Folder行を除外するか、worker preflightへ渡す候補判定。
+- folder scan・Collection prepare・検索walk・Agent metadataは実体のdirectoryを先に分岐し、fileの形式を拡張子で選ぶ。
+  Remoteのenumerate/load_image/構成資格もworkerのmetadataでdirectoryを先に分ける。
+- `BookKind::for_path`、Remoteのthumbnail/RAW候補、保存済みZIP/PDFページkeyの形式判定は形式hintまたは
+  既に型がある仮想ページのdispatchであり、採用一覧の本資格・並べ替え・close先の正本には使わない。
+- `folder_pane::active_filesystem_folder` は `sync_to_active` が関数値として使うpath-onlyの字句helper。
+  `.zip` / `.pdf` 名の実フォルダでもツリーの追従先を親へ写す判定は残る。採用一覧の本資格・並べ替え・
+  close先には使わない別の表示位置の境界であり、今回の3件とは分けて残存として記録する。
+  種類を渡す修正にはpaneの同期・reload APIとその呼出元を揃える必要がある。毎frameの同期I/Oは追加しない。
 
 `ProjectionRecipe::Book(scope, manifest) | OrdinaryList(surface, membership, order_policy)
 | ExtractedResult(surface, membership, order_policy)` の排他的な列種別を使う。

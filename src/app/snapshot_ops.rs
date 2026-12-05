@@ -1850,13 +1850,18 @@ impl App {
             // child folder の中で解除 → 現在の items はそのまま、snapshot state だけ捨てる
             // visible_indices は filter / current_folder に対して再構築
             let physical = self.current_folder.clone().filter(|path| {
-                !crate::folder_tree::is_virtual_folder(path)
-                    && !crate::folder_tree::is_paged_document_path(path)
-                    && crate::folder_order::physical_folder_order_eligible(
-                        &self.settings,
-                        path,
-                        &self.items,
-                    )
+                (match self.current_physical_source_kind() {
+                    super::PhysicalSourceKind::Directory => true,
+                    super::PhysicalSourceKind::ContainerFile => false,
+                    super::PhysicalSourceKind::PathOnly => {
+                        !crate::folder_tree::is_virtual_folder(path)
+                            && !crate::folder_tree::is_paged_document_path(path)
+                    }
+                }) && crate::folder_order::physical_folder_order_eligible(
+                    &self.settings,
+                    path,
+                    &self.items,
+                )
             });
             if let Some(folder) = physical
                 .as_ref()
@@ -3815,6 +3820,12 @@ mod tests {
 
     #[test]
     fn folder_order_unlocking_known_absent_snapshot_child_preserves_current_listing() {
+        for name in ["child", "a.zip", "a.pdf", "a.epub", "a.cbz", "a.rar"] {
+            assert_unlocking_known_absent_snapshot_child_418(name);
+        }
+    }
+
+    fn assert_unlocking_known_absent_snapshot_child_418(child_name: &str) {
         use crate::folder_order::{FolderOrderListingInput, FolderOrderMode, folder_key};
 
         fn settle_color_filter(app: &mut App, ctx: &egui::Context) {
@@ -3839,7 +3850,7 @@ mod tests {
         app.active_quick_folder_slot = None;
         app.settings.auto_fullscreen_image_folders = false;
         let root = app.tmp.path().join("unrecorded-fixed-origin");
-        let child = root.join("child");
+        let child = root.join(child_name);
         std::fs::create_dir_all(&child).unwrap();
         for (name, rgb) in [("a.png", [255, 0, 0]), ("b.png", [0, 0, 255])] {
             image::RgbImage::from_pixel(8, 8, image::Rgb(rgb))
@@ -3983,16 +3994,31 @@ mod tests {
                 .contains(&inventory_only)
         );
         assert_eq!(first_save.inventory, fixed_inventory);
+        assert!(
+            app.listing_sort_capabilities()
+                .manual_order_disabled_reason
+                .is_none()
+        );
+        assert!(
+            app.select_folder_sort(super::super::folder_manual_order::FolderSortChoice::Manual)
+        );
+        assert_eq!(app.folder_order.mode, FolderOrderMode::ManualUnrecorded);
     }
 
     #[test]
     fn folder_order_unlocking_snapshot_child_reads_before_normal_listing_adoption() {
+        for name in ["child", "a.zip", "a.pdf", "a.epub", "a.cbz", "a.rar"] {
+            assert_unlocking_recorded_snapshot_child_418(name);
+        }
+    }
+
+    fn assert_unlocking_recorded_snapshot_child_418(child_name: &str) {
         use crate::folder_order::{FolderOrderListingInput, FolderOrderSave, folder_key};
         let mut app = setup_app_for_test();
         app.active_quick_folder_slot = None;
         app.settings.auto_fullscreen_image_folders = false;
         let root = app.tmp.path().join("manual-fixed-origin");
-        let child = root.join("child");
+        let child = root.join(child_name);
         std::fs::create_dir_all(&child).unwrap();
         for name in ["a.png", "b.png"] {
             image::RgbImage::new(2, 3).save(child.join(name)).unwrap();
@@ -4073,6 +4099,11 @@ mod tests {
         );
         assert_eq!(app.items_generation, generation + 1);
         assert!(actor.read_request_count_for_test() > reads);
+        assert!(
+            app.listing_sort_capabilities()
+                .manual_order_disabled_reason
+                .is_none()
+        );
     }
 
     #[test]

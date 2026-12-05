@@ -490,6 +490,14 @@ GPU テクスチャは捨てられ、全セルが空になってからキャッ�
 `section1911_physical_directory_suffix_allows_manual_order_418` に期待を更新した。
 実行での確認は設計担当が行う。
 
+独立レビューP2への追補（2026-12-05、未取り込み・未実行）:
+固定一覧の子で解除する経路に残っていた拡張子除外を、採用済みの物理種別による判定へ変更した。
+`folder_order_unlocking_known_absent_snapshot_child_preserves_current_listing` と
+`folder_order_unlocking_snapshot_child_reads_before_normal_listing_adoption` を通常名と
+`a.zip` / `a.pdf` / `a.epub` / `a.cbz` / `a.rar` で共通実行する。
+記録なしの追加読取ゼロ・行/世代/絞込保持・手動順選択、記録ありのworker採用・保存順反映を検査する。
+実行での確認は設計担当が行う。
+
 ### 実装記録 (段 1)
 
 - §10 の actor テストに残る「移行元が無い改名で移行先の行を消さない」は、§3 と段 1 の明示指示に反する旧記述。

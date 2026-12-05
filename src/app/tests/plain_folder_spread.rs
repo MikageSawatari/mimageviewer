@@ -336,3 +336,25 @@ fn plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_contex
         crate::spread_db::StoredSpreadState::default()
     );
 }
+
+#[test]
+fn extension_named_directory_close_keeps_plain_folder_destination_418() {
+    for name in ["plain", "a.zip", "a.pdf", "a.epub", "a.cbz", "a.rar"] {
+        let mut app = phase_c_support::setup_app();
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = false;
+        let folder = make_folder(app.tmp.path(), name);
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        app.open_fullscreen(0, HistoryTrigger::UserChosen);
+        assert!(app.fullscreen_idx.is_some());
+        assert!(!app.auto_open_for_current_container(), "{name}");
+        assert_eq!(
+            app.handle_fullscreen_close_request(),
+            FullscreenCloseRequestOutcome::ClosedNow
+        );
+        assert!(app.take_pending_return_to_parent_nav().is_none());
+        assert!(app.fullscreen_idx.is_none());
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    }
+}

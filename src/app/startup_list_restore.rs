@@ -434,7 +434,7 @@ impl App {
             .as_deref()
             .filter(|path| {
                 // Classify the adopted pages, not the preference used for future opens.
-                crate::folder_tree::is_open_as_container(path)
+                self.current_physical_source_kind().is_container(path)
                     || self.items_are_image_only_folder_pages()
             })
             .and_then(|_| self.restorable_current_main_list())

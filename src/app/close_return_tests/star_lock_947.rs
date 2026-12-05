@@ -1076,3 +1076,39 @@ fn section1947_collection_source_return_checks_same_fixed_scope_as_admission() {
         no_scope_refusal(&app);
     }
 }
+
+#[test]
+fn extension_named_mixed_directory_tray_close_keeps_plain_folder_destination_418() {
+    for name in ["plain", "a.zip", "a.pdf", "a.epub", "a.cbz", "a.rar"] {
+        let mut app = app();
+        app.active_quick_folder_slot = None;
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = false;
+        let parent = app.tmp.path().join("parent");
+        let folder = parent.join(name);
+        std::fs::create_dir_all(folder.join("child")).unwrap();
+        let page = folder.join("page.png");
+        image::RgbImage::new(2, 3).save(&page).unwrap();
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        let index = app
+            .items
+            .iter()
+            .position(|item| matches!(item, GridItem::Image(path) if path == &page))
+            .unwrap();
+        app.open_fullscreen(index, HistoryTrigger::UserChosen);
+        assert!(app.fullscreen_idx.is_some());
+        let items = app.items.clone();
+        app.settings.startup_list_restore = Some(crate::settings::StartupListRestore::V1 {
+            target: crate::settings::StartupListTarget::PhysicalList {
+                logical_path: parent,
+                zip_prefix: None,
+            },
+            cursor: None,
+        });
+        app.close_main_still_fullscreen_for_tray();
+        assert!(app.fullscreen_idx.is_none());
+        assert_eq!(app.current_folder.as_ref(), Some(&folder), "{name}");
+        assert_eq!(app.items, items);
+    }
+}

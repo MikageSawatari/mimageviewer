@@ -917,6 +917,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
   実フォルダは通常フォルダと同じ資格で扱い、既存の由来情報を再利用する。同期I/O・detached述語・viewport経路は追加・変更しない。
   テスト: `physical_extension_named_directories_use_folder_scope_418`、`extension_named_directory_defaults_match_plain_folder_418`、`book_preferred_loaded_extension_named_folders_rate_page_like_plain_folders`、`remote_extension_named_directories_follow_plain_folder_policy_418`、空フォルダ再走査・手動順の回帰。
   実行での確認は設計担当が行う。
+- レビュー対応 2026-12-05 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 独立レビューREVISEの3件をコードで確認。captionのDirectory期待と旧hint補正fixtureを分離し、固定解除・通常close・同型のtray closeを採用済み種別へ接続。
+  固定解除の記録あり/なし、通常終了・tray終了の戻り先、旧caption hintの回帰を追加/拡張。拡張子判定を再検索し、残す形式hint・worker分類・PathOnly入口の理由を本の構成設計書に記録。
+  cargo・製品は実行せず、commitもしない。実行での確認は設計担当が行う。再レビュー未実施。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子
