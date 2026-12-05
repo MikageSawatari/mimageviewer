@@ -556,6 +556,35 @@ impl KeyboardOwner {
     }
 }
 
+/// Fixed Escape keeps egui's logical matching: extra Shift/Alt are accepted,
+/// while Ctrl/Command remain outside this reservation.
+pub(crate) fn fixed_escape_modifiers_match(modifiers: egui::Modifiers) -> bool {
+    modifiers.matches_logically(egui::Modifiers::NONE)
+}
+
+/// The fixed close/cancel action owns both copies of a consumed Escape press.
+/// The caller retains its existing modal/IME/keyboard-owner admission checks.
+pub(crate) fn consume_fixed_escape(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    let consumed = ctx.input_mut_for(viewport, |input| {
+        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+    });
+    if consumed {
+        #[cfg(windows)]
+        crate::key_input::consume_key_edges(viewport, |edge| {
+            edge.pressed
+                && edge.virtual_key == 0x1B
+                && fixed_escape_modifiers_match(egui::Modifiers {
+                    ctrl: edge.ctrl,
+                    shift: edge.shift,
+                    alt: edge.alt,
+                    command: edge.ctrl,
+                    ..Default::default()
+                })
+        });
+    }
+    consumed
+}
+
 /// Consume a fixed fullscreen key only after the pass owner issued a permit.
 pub(crate) fn consume_fullscreen_raw_key(
     ctx: &egui::Context,
@@ -565,6 +594,9 @@ pub(crate) fn consume_fullscreen_raw_key(
 ) -> bool {
     if !permit.allows(ctx) {
         return false;
+    }
+    if key == egui::Key::Escape && modifiers == egui::Modifiers::NONE {
+        return consume_fixed_escape(ctx, permit.viewport);
     }
     ctx.input_mut(|input| input.consume_key(modifiers, key))
 }
@@ -1291,6 +1323,127 @@ mod tests {
 #[cfg(test)]
 mod input_projection_tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn section1723_fullscreen_escape_claim_is_logical_and_viewport_local() {
+        let _input = crate::key_input::lock_test_input();
+        let child = egui::ViewportId::from_hash_of("fixed-escape-child");
+        for viewport in [egui::ViewportId::ROOT, child] {
+            let sibling = if viewport == child {
+                egui::ViewportId::ROOT
+            } else {
+                child
+            };
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                viewport_id: viewport,
+                // egui requires the pass's viewport to be listed in RawInput.
+                viewports: [
+                    (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                    (
+                        child,
+                        egui::ViewportInfo {
+                            parent: Some(egui::ViewportId::ROOT),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                events: vec![
+                    local_key_event(egui::Key::Escape, egui::Modifiers::SHIFT),
+                    local_key_event(egui::Key::Escape, egui::Modifiers::ALT),
+                    local_key_event(egui::Key::Escape, egui::Modifiers::CTRL),
+                    local_key_event(egui::Key::Escape, egui::Modifiers::COMMAND),
+                    local_key_event(egui::Key::Z, egui::Modifiers::CTRL),
+                ],
+                ..Default::default()
+            });
+            let mut shift = local_key_edge(viewport, egui::Key::Escape, false, false);
+            shift.shift = true;
+            let mut alt_repeat = shift;
+            alt_repeat.shift = false;
+            alt_repeat.alt = true;
+            alt_repeat.repeat = true;
+            let mut release = shift;
+            release.pressed = false;
+            crate::key_input::set_test_routed_frame(vec![
+                shift,
+                alt_repeat,
+                release,
+                local_key_edge(viewport, egui::Key::Escape, true, false),
+                local_key_edge(viewport, egui::Key::Z, true, false),
+                local_key_edge(sibling, egui::Key::Escape, false, false),
+            ]);
+            let permit = KeyboardOwner::FocusedUi {
+                viewport,
+                widget_id: egui::Id::unique("fixed-escape-control"),
+            }
+            .fullscreen_raw_key_permit()
+            .unwrap();
+            assert!(consume_fullscreen_raw_key(
+                &ctx,
+                permit,
+                egui::Modifiers::NONE,
+                egui::Key::Escape
+            ));
+            assert!(!crate::key_input::pressed_key_down(viewport, |edge| {
+                edge.virtual_key == 0x1B && !edge.ctrl
+            }));
+            assert!(crate::key_input::pressed_key_down(viewport, |edge| {
+                edge.virtual_key == 0x1B && edge.ctrl
+            }));
+            assert!(crate::key_input::pressed_key_down(viewport, |edge| edge
+                .virtual_key
+                == 0x5A));
+            assert!(crate::key_input::pressed_key_down(sibling, |edge| edge
+                .virtual_key
+                == 0x1B));
+            assert!(!ctx.input(|input| input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: egui::Key::Escape, modifiers, .. }
+                    if !modifiers.ctrl && !modifiers.command)
+            })));
+            assert!(ctx.input(|input| input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: egui::Key::Escape, modifiers, .. }
+                    if modifiers.command)
+            })));
+            // The Ctrl/Command-only remainder must not claim native presses.
+            assert!(!consume_fullscreen_raw_key(
+                &ctx,
+                permit,
+                egui::Modifiers::NONE,
+                egui::Key::Escape
+            ));
+            assert_eq!(
+                crate::key_input::consume_key_edges(viewport, |edge| {
+                    edge.virtual_key == 0x1B && !edge.ctrl
+                }),
+                (false, true),
+                "fixed Escape claims presses/repeats but leaves the release"
+            );
+            ctx.end_pass().drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1723_fixed_escape_claim_requires_egui_consumption() {
+        let _input = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let mut edge = local_key_edge(egui::ViewportId::ROOT, egui::Key::Escape, false, false);
+        edge.shift = true;
+        crate::key_input::set_test_frame(vec![edge]);
+        assert!(!consume_fixed_escape(&ctx, ctx.viewport_id()));
+        assert!(crate::key_input::pressed_key_down(
+            ctx.viewport_id(),
+            |edge| { edge.virtual_key == 0x1B }
+        ));
+        ctx.end_pass().drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
 
     fn local_key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key {
