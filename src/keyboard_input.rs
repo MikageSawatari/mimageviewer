@@ -1338,6 +1338,19 @@ mod input_projection_tests {
             let ctx = egui::Context::default();
             ctx.begin_pass(egui::RawInput {
                 viewport_id: viewport,
+                // egui requires the pass's viewport to be listed in RawInput.
+                viewports: [
+                    (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                    (
+                        child,
+                        egui::ViewportInfo {
+                            parent: Some(egui::ViewportId::ROOT),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
                 events: vec![
                     local_key_event(egui::Key::Escape, egui::Modifiers::SHIFT),
                     local_key_event(egui::Key::Escape, egui::Modifiers::ALT),
