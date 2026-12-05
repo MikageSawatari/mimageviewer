@@ -46,12 +46,12 @@ impl Completion {
         if self.token.ensure_current().is_err()
             || (!self.menu && !self.token.capture_is_current(self.id))
         {
-            // A menu owns a modal even while acquisition is outstanding. Send
-            // its terminal receipt so cancellation cannot strand that owner.
+            // Retire only this acquisition. A canceled worker may finish while
+            // a newer menu already owns the modal.
             return self.menu
-                && self.reply.enqueue(super::service::Input::Event(
-                    super::board_state::Event::MenuClosed(super::board_state::MenuOwner::Hotkey),
-                ));
+                && self
+                    .reply
+                    .enqueue(super::service::Input::MenuReadClosed(self.id));
         }
         self.reply
             .capture_read(self.id, self.menu, self.started, self.source, result)

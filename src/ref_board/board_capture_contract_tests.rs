@@ -719,8 +719,18 @@ fn external_hide_and_switch_during_menu_acquisition_or_selection_drop_the_snapsh
             };
             f.driver.dispatch_event(Event::ExternalCommand(control));
             if let Some((job, desktop)) = job {
-                // Menu keeps its existing deferred-control semantics. Returning
-                // pixels may close that owner, but must never display its menu.
+                assert_eq!(
+                    f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+                    &ModalState::None,
+                    "an unshown menu closes without waiting for its ReadJob"
+                );
+                let display = f.driver.engine.borrow().state.as_ref().unwrap().display();
+                if switch {
+                    assert_eq!(display.selected(), Some(f.other));
+                } else {
+                    assert_eq!(display, RuntimeDisplayState::Hidden(f.workspace));
+                }
+                assert!(f.driver.capture_reads.acquire().is_none());
                 job.finish(Ok(desktop));
                 f.driver.drive();
                 assert!(f.trace.menu_owners.borrow().is_empty());
@@ -1009,9 +1019,23 @@ fn overlay_pointer_message(
     let Some(input) = crate::ref_board::capture_input::pointer_message(message) else {
         return false;
     };
-    if let Some(fact) = input.fact(0, point) {
-        f.driver
-            .post_event(crate::ref_board::capture_input::event(request, fact));
+    let step = {
+        let mut owners = f.trace.capture_inputs.borrow_mut();
+        let Some((_, lifetime)) = owners.iter_mut().find(|(id, _)| *id == request) else {
+            return true;
+        };
+        let step = input.step(*lifetime);
+        *lifetime = step.lifetime;
+        step
+    };
+    if step.dispatch {
+        if let Some(fact) = input.fact(0, point) {
+            f.driver
+                .post_event(crate::ref_board::capture_input::event(request, fact));
+        }
+    }
+    if step.completed {
+        f.driver.post_capture_input_finished(request);
     }
     true
 }
@@ -1158,3 +1182,141 @@ fn prefetch_wait_keeps_menu_open_defers_input_and_applies_write_stop_immediately
         assert!(f.trace.capture_shown.borrow().is_empty());
     }
 }
+
+#[test]
+fn prefetch_menu_key_closes_immediately_and_replays_deferred_input_while_read_job_lives() {
+    let f = Fixture::new();
+    let job = start(&f, Entrance::NativeMenu);
+    f.command(Command::SetMode(OperationMode::ViewOnly));
+    assert_eq!(
+        f.driver.engine.borrow().state.as_ref().unwrap().mode(),
+        OperationMode::Movable
+    );
+    let ends = f.trace.menu_ends.get();
+    f.command(Command::MenuKey);
+    assert_eq!(
+        f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+        &ModalState::None
+    );
+    assert_eq!(
+        f.driver.engine.borrow().state.as_ref().unwrap().mode(),
+        OperationMode::ViewOnly
+    );
+    assert_eq!(
+        f.trace.menu_ends.get(),
+        ends,
+        "there is no native menu to end"
+    );
+    assert!(f.driver.capture_reads.acquire().is_none());
+    f.driver.service.drain_notifications();
+    let desktop = pixels(4, 3);
+    let weak = Arc::downgrade(&desktop);
+    job.finish(Ok(desktop));
+    f.driver.drive();
+    assert!(weak.upgrade().is_none());
+    assert!(f.driver.service.drain_notifications().is_empty());
+    assert!(f.trace.menu_owners.borrow().is_empty());
+    assert!(f.trace.capture_shown.borrow().is_empty());
+    assert!(!f.driver.has_panicked());
+}
+
+#[test]
+fn prefetch_shutdown_stops_immediately_while_read_job_keeps_its_physical_permit() {
+    let f = Fixture::new();
+    let job = start(&f, Entrance::NativeMenu);
+    f.command(Command::Shutdown);
+    assert!(
+        f.driver.stopped(),
+        "shutdown cannot depend on native acquisition completion"
+    );
+    assert_eq!(
+        f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+        &ModalState::None
+    );
+    assert!(f.driver.capture_reads.acquire().is_none());
+    assert!(f.trace.menu_owners.borrow().is_empty());
+    let desktop = pixels(4, 3);
+    let weak = Arc::downgrade(&desktop);
+    job.finish(Ok(desktop));
+    assert!(weak.upgrade().is_none());
+    assert!(f.driver.capture_reads.acquire().is_some());
+    assert!(!f.driver.has_panicked());
+}
+
+#[test]
+fn canceled_prefetch_success_or_invalid_terminal_cannot_close_a_newer_busy_native_menu() {
+    for invalidated in [false, true] {
+        let f = Fixture::new();
+        let job = start(&f, Entrance::NativeMenu);
+        f.command(Command::MenuKey);
+        if invalidated {
+            f.driver.service.0.preparation.cancel(false);
+        }
+        let desktop = pixels(4, 3);
+        let weak = Arc::downgrade(&desktop);
+        let trace = f.trace.clone();
+        *f.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
+            assert!(
+                entries
+                    .iter()
+                    .all(|entry| entry.command() != Some(&Command::CaptureRegion))
+            );
+            assert!(
+                driver.capture_reads.acquire().is_none(),
+                "old ReadJob still owns the permit"
+            );
+            assert!(matches!(
+                driver.engine.borrow().state.as_ref().unwrap().modal(),
+                ModalState::Open { .. }
+            ));
+            let ends = trace.menu_ends.get();
+            driver.service.drain_notifications();
+            job.finish(Ok(desktop));
+            driver.drive();
+            assert!(weak.upgrade().is_none());
+            assert!(matches!(
+                driver.engine.borrow().state.as_ref().unwrap().modal(),
+                ModalState::Open { .. }
+            ));
+            assert_eq!(driver.menu_owner(), Some(MenuOwner::Hotkey));
+            assert_eq!(trace.menu_ends.get(), ends);
+            assert!(driver.service.drain_notifications().is_empty());
+            assert!(trace.capture_shown.borrow().is_empty());
+            0
+        }));
+        f.command(Command::MenuKey);
+        assert_eq!(f.trace.menu_owners.borrow().len(), 1);
+        assert_eq!(
+            f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+            &ModalState::None
+        );
+        assert!(
+            f.trace.capture_jobs.borrow().is_empty(),
+            "busy read does not start another worker"
+        );
+        f.command(Command::MenuKey);
+        let next = f
+            .trace
+            .capture_jobs
+            .borrow_mut()
+            .pop()
+            .expect("old worker released its permit");
+        f.command(Command::MenuKey);
+        next.finish(Err("late canceled request".into()));
+        f.driver.drive();
+        assert_eq!(f.trace.menu_owners.borrow().len(), 1);
+        assert!(f.driver.service.drain_notifications().is_empty());
+        assert_eq!(
+            Store::open_at(&f.temp.path().join(DB_NAME))
+                .unwrap()
+                .load_items(f.workspace)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(!f.driver.has_panicked());
+    }
+}
+
+#[path = "capture_lifetime_contract_tests.rs"]
+mod lifetimes;

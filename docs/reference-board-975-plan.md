@@ -3275,7 +3275,7 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 | 9.3 画素・所有 | PreparationControl の一枠を RasterResource とし、Clipboard の読取/bytes と Capture の読取/Desktop を型で分ける。確定した material は Weak Desktop・output・物理 rect・履歴 metadata のみ。要求 ID が一致する終端だけが資源を解放する。取得 worker は別の単一 permit・Weak BoardReply・現在性 token。論理取消では permit を解放せず、worker の終了で解放する |
 | メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
 | 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。AcquireNextFrame は一度、250ms の有限待ち。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
-| 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、暗い全面と明るい選択領域を描く。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で Capture overlay を最上位へ戻す (focus は変更しない)。終了時に全 overlay を破棄する |
+| 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、暗い全面と明るい選択領域を描く。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
 | 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が対象の現モニター情報を収集し、ExactRect は初期縮小/clamp を通さず物理位置を保つ。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
 | D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
 | 失敗 | 取得・overlay 作成/描画・prepare の失敗は製品 logger と既存 PreparationFailed 通知を一度出して終端。取消と失効は無通知。新しい再試行・遅延・board/App の待機・方式の fallback は加えない。失効した native callback の失敗も新しい要求へ通知しない。取得返信も既存の NoticeSource を運び、Tools の取得失敗は MainWindow、ホットキー/選択画面の失敗は Board へ通知する |
@@ -3408,6 +3408,52 @@ ref_board::board_thread::driver::contracts::captures::prefetch_wait_keeps_menu_o
 
 既存の失敗4件と併せて `test(/ref_board/)` で検査する。
 型・名前・cfg と Win32 定数の import をソースで照合。実 Win32 のクリック配送・窓の寿命は実機未確認。
+
+#### 独立レビュー第2回への対応
+
+P2 2件をコードで確認し、次の所有境界で修正した。
+
+1. **論理取消と native 入力窓の寿命**
+   - reducer は Esc / 外部 Hide / Switch 等を受理した時点で従来どおり selection と資源を取消す。
+     各入口には待機や特別な pending 分岐を加えず、共通 EndCapture が native lease を退役させる。
+   - 共通の `capture_input::InputLifetime` は `Selecting(buttons)` / `Draining(buttons)` の一つの値。
+     左右 DOWN とも SetCapture を使い、所有したボタンの集合を同じ窓群で持つ。
+     UP は取り消された selection へ再配送せず、最後の所有 UP を処理してから完了だけを post する。
+     複数ボタンの押下や、完了 post 後に同じ窓へ届いた新たな DOWN も同じ所有に含める。
+   - `CaptureInputFinished(request)` は入力窓の資源だけの終端。NativePlatform は要求 ID と現在の
+     Draining/押下ゼロを照合し、engine/platform の借用と WndProc の外で HWND を破棄する。
+     古い入力完了は新しい選択を取消さない。OS が捕捉を別窓へ移した場合は native の所有を終了し、
+     reducer には UP/確定を偽造せず取消を配送する。再捕捉・入力の再配送はしない。
+   - overlay は DIB の作成後に CPU Desktop Arc を保持しない。取消時の CPU 画素は従来どおり即時解放し、
+     UP 待ちの入力窓が必要な GDI DIB はその native 寿命まで残す (一組最大256 MiB、次の選択窓群と共存し得る)。
+     最終的な board thread の破棄では native 所有物も破棄し、入力を待って終了を止める仕組みは加えない。
+2. **未表示メニューと取得 worker の寿命**
+   - Driver が一つの型付き `MenuSession { request, owner, phase: Acquiring | Native }` を所有する。
+     取得待ちも reducer の Menu は Open のまま、入力を deferred に保持し、ChangesStopped は即時適用する。
+   - Acquiring 中の CloseMenu は EndMenu を呼ばず、即時 MenuClosed を効果結果として配送する。
+     外部終了の deferred も同じ取得所有を終了させ、Shutdown を含む後続の遷移は worker を待たない。
+     Native 中の CloseMenu は従来どおり EndMenu を呼び、TrackPopupMenu の復帰で閉じる。
+   - CPU 画像の返信も失効終端 `MenuReadClosed(request)` も ID で照合する。
+     古い成功・失敗・失効返信は次のメニューを閉じず、画像と通知を残さない。
+     実処理 permit は ReadJob に残して worker の終了時だけ解放する。追加の期限・再試行・回復処理はない。
+
+追加テスト (本番 Driver/execute と共通の入力寿命判断を使用、未実行):
+
+```text
+ref_board::capture_input::tests::retired_left_and_right_presses_keep_native_ownership_until_up
+ref_board::capture_input::tests::draining_button_chords_and_new_down_before_disposal_extend_the_same_owner
+ref_board::board_thread::driver::contracts::captures::lifetimes::logical_cancel_releases_selection_immediately_but_keeps_left_and_right_input_windows_until_up
+ref_board::board_thread::driver::contracts::captures::lifetimes::retired_input_up_and_disposal_never_affect_a_new_capture_session
+ref_board::board_thread::driver::contracts::captures::lifetimes::retiring_input_handles_chords_and_new_down_before_queued_disposal_without_click_delivery
+ref_board::board_thread::driver::contracts::captures::prefetch_menu_key_closes_immediately_and_replays_deferred_input_while_read_job_lives
+ref_board::board_thread::driver::contracts::captures::prefetch_shutdown_stops_immediately_while_read_job_keeps_its_physical_permit
+ref_board::board_thread::driver::contracts::captures::canceled_prefetch_success_or_invalid_terminal_cannot_close_a_newer_busy_native_menu
+```
+
+既存の取得中の外部 Hide/Switch テストも、ReadJob を解放する前の論理終了を検査するよう強化。
+Win32 定数・型・メソッド名・cfg と変更した Action/Input の全分岐をソースで確認する。
+filter は `test(/ref_board/)`。cargo は引数なし fmt だけとし、ビルド・テスト・製品起動・コミットは行わない。
+追加 UI 文言と Cargo feature はない。実 Win32 の mouse capture・UP 配送・focus は実機未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

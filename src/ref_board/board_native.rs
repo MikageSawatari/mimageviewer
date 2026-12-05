@@ -279,7 +279,7 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
         Box::new(screens::NativeScreens),
         Box::new(NativeRegistrar(control.0)),
         Box::new(NativePlatform {
-            capture: RefCell::new(None),
+            capture: RefCell::new(Vec::new()),
             menu: menu.0,
             hint: RefCell::new(
                 super::super::hint_native::HintWindow::new().map_err(|error| error.to_string())?,
@@ -331,10 +331,29 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
 }
 
 struct NativePlatform {
-    capture: RefCell<Option<super::super::capture_overlay::CaptureOverlay>>,
+    capture: RefCell<Vec<(RequestId, super::super::capture_overlay::CaptureOverlay)>>,
     menu: HWND,
     hint: RefCell<super::super::hint_native::HintWindow>,
     notice: RefCell<super::super::notice_native::NoticeWindow>,
+}
+impl NativePlatform {
+    fn collect_capture_inputs(&self, request: Option<RequestId>) {
+        let removed = {
+            let mut captures = self.capture.borrow_mut();
+            let mut keep = Vec::new();
+            let mut removed = Vec::new();
+            for entry in std::mem::take(&mut *captures) {
+                if request.is_none_or(|id| id == entry.0) && entry.1.disposable() {
+                    removed.push(entry);
+                } else {
+                    keep.push(entry);
+                }
+            }
+            *captures = keep;
+            removed
+        };
+        drop(removed);
+    }
 }
 impl Platform for NativePlatform {
     fn hide_capture_feedback(&self) {
@@ -353,6 +372,7 @@ impl Platform for NativePlatform {
         self.notice.borrow().hide();
         self.hint.borrow().hide();
         let weak = Rc::downgrade(driver);
+        let finished = weak.clone();
         let overlay = super::super::capture_overlay::CaptureOverlay::show(
             desktop,
             Box::new(move |fact| {
@@ -362,18 +382,34 @@ impl Platform for NativePlatform {
                     driver.post_event(event);
                 }
             }),
+            Box::new(move || {
+                if let Some(driver) = finished.upgrade() {
+                    driver.post_capture_input_finished(request);
+                }
+            }),
         )?;
-        *self.capture.borrow_mut() = Some(overlay);
+        self.capture.borrow_mut().push((request, overlay));
         Ok(())
     }
     fn draw_capture(&self, rect: Option<super::super::capture_pixels::CaptureRect>) {
-        if let Some(overlay) = self.capture.borrow().as_ref() {
+        if let Some((_, overlay)) = self
+            .capture
+            .borrow()
+            .iter()
+            .find(|(_, overlay)| overlay.selecting())
+        {
             overlay.set_selection(rect);
         }
     }
     fn end_capture(&self) {
-        let overlay = self.capture.borrow_mut().take();
-        drop(overlay);
+        for (_, overlay) in self.capture.borrow().iter() {
+            overlay.retire();
+        }
+        self.collect_capture_inputs(None);
+    }
+
+    fn capture_input_finished(&self, request: RequestId) {
+        self.collect_capture_inputs(Some(request));
     }
 
     fn start_clipboard_read(&self, job: super::super::clipboard_read::ReadJob, _: &Rc<Driver>) {
@@ -407,7 +443,12 @@ impl Platform for NativePlatform {
         true
     }
     fn keep_notice_on_top(&self) {
-        if let Some(capture) = self.capture.borrow().as_ref() {
+        if let Some((_, capture)) = self
+            .capture
+            .borrow()
+            .iter()
+            .find(|(_, overlay)| overlay.selecting())
+        {
             capture.keep_on_top();
             return;
         }

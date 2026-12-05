@@ -2,7 +2,7 @@
 //! selection. Callbacks only enqueue physical input facts; they must not drive
 //! or destroy this host inline from a window procedure.
 use super::{
-    capture_input::{self, PointerMessage},
+    capture_input::{self, InputLifetime},
     capture_pixels::{CapturePoint, CaptureRect, Desktop, Output},
 };
 use std::{
@@ -19,9 +19,7 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{
-                GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE,
-            },
+            Input::KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus},
             WindowsAndMessaging::*,
         },
     },
@@ -115,8 +113,9 @@ struct State {
     bitmap: Bitmap,
     callback: Callback,
     selection: Cell<Option<CaptureRect>>,
-    /// Native mouse-capture ownership only, never the reducer's drag state.
-    captured: Cell<bool>,
+    /// One shared native lease across every monitor window in this overlay.
+    input: Rc<Cell<InputLifetime>>,
+    input_finished: Rc<dyn Fn()>,
 }
 struct Owner(*mut State);
 impl Drop for Owner {
@@ -148,7 +147,7 @@ impl Drop for Window {
 
 pub(super) struct CaptureOverlay {
     windows: Vec<Window>,
-    _desktop: Arc<Desktop>,
+    input: Rc<Cell<InputLifetime>>,
 }
 
 fn register() -> Result<(), String> {
@@ -177,13 +176,16 @@ impl CaptureOverlay {
     pub fn show(
         desktop: Arc<Desktop>,
         callback: Box<dyn Fn(CaptureOverlayEvent)>,
+        input_finished: Box<dyn Fn()>,
     ) -> Result<Self, String> {
         desktop.validate()?;
         register()?;
         let callback: Callback = Rc::from(callback);
+        let input_finished: Rc<dyn Fn()> = Rc::from(input_finished);
+        let input = Rc::new(Cell::new(InputLifetime::default()));
         let mut host = Self {
             windows: Vec::new(),
-            _desktop: desktop.clone(),
+            input: input.clone(),
         };
         // Finish all static bitmap/window preparation before making any visible.
         for (output_index, output) in desktop.outputs.iter().enumerate() {
@@ -193,7 +195,8 @@ impl CaptureOverlay {
                 bitmap: Bitmap::new(output)?,
                 callback: callback.clone(),
                 selection: Cell::new(None),
-                captured: Cell::new(false),
+                input: input.clone(),
+                input_finished: input_finished.clone(),
             })));
             let rect = output.rect;
             let hwnd = unsafe {
@@ -261,6 +264,18 @@ impl CaptureOverlay {
             }
         }
         Ok(host)
+    }
+
+    /// Retire logical selection immediately; physical presses still own these
+    /// HWNDs until their UPs. No USER32 calls/destruction under platform borrows.
+    pub fn retire(&self) {
+        self.input.set(self.input.get().retire());
+    }
+    pub fn disposable(&self) -> bool {
+        self.input.get().disposable()
+    }
+    pub fn selecting(&self) -> bool {
+        self.input.get().selecting()
     }
 
     /// Projection only. The reducer already chose/clamped this physical rect.
@@ -410,6 +425,10 @@ fn emit(state: *mut State, event: CaptureOverlayEvent) {
     let callback = unsafe { (&(*state).callback).clone() };
     callback(event);
 }
+fn input_finished(state: *mut State) {
+    let callback = unsafe { (&(*state).input_finished).clone() };
+    callback();
+}
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -431,43 +450,54 @@ unsafe extern "system" fn window_proc(
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
         if let Some(input) = capture_input::pointer_message(message) {
-            // Both right messages are handled here. DOWN keeps all overlays;
-            // UP queues cancellation only after this WndProc has consumed it.
-            let point = if input.needs_point() {
-                pointer(hwnd, lparam)
-            } else {
-                Ok(CapturePoint { x: 0, y: 0 })
-            };
-            if input == PointerMessage::LeftDown && point.is_ok() {
-                (&(*state).captured).set(true);
+            let step = input.step((&(*state).input).get());
+            (&(*state).input).set(step.lifetime);
+            if step.acquire {
                 SetCapture(hwnd);
                 if GetCapture() != hwnd {
-                    (&(*state).captured).set(false);
+                    let lifetime = (&(*state).input).get().capture_lost();
+                    (&(*state).input).set(lifetime);
                     crate::logger::log("[RefBoard] capture SetCapture rejected");
                     emit(
                         state,
                         CaptureOverlayEvent::Failed("capture SetCapture rejected".into()),
                     );
+                    if lifetime.disposable() {
+                        input_finished(state);
+                    }
                     return LRESULT(0);
                 }
             }
-            if input == PointerMessage::LeftUp {
-                (&(*state).captured).set(false);
-            }
-            match point {
-                Ok(point) => {
-                    if let Some(fact) = input.fact((*state).output, point) {
-                        emit(state, fact);
+            if step.dispatch {
+                let point = if input.needs_point() {
+                    pointer(hwnd, lparam)
+                } else {
+                    Ok(CapturePoint { x: 0, y: 0 })
+                };
+                match point {
+                    Ok(point) => {
+                        if let Some(fact) = input.fact((*state).output, point) {
+                            emit(state, fact);
+                        }
+                    }
+                    Err(error) => {
+                        crate::logger::log(format!("[RefBoard] {error}"));
+                        emit(state, CaptureOverlayEvent::Failed(error));
                     }
                 }
-                Err(error) => {
-                    crate::logger::log(format!("[RefBoard] {error}"));
-                    emit(state, CaptureOverlayEvent::Failed(error));
-                }
             }
-            if input == PointerMessage::LeftUp && GetCapture() == hwnd {
+            // Clear held buttons first, so the synchronous capture-change
+            // message for a normal release is not another logical cancellation.
+            if step.release && GetCapture() == hwnd {
                 let _ = ReleaseCapture();
             }
+            if step.completed {
+                input_finished(state);
+            }
+            return LRESULT(0);
+        }
+        if let Some(fact) = capture_input::control_message(message, wparam.0) {
+            emit(state, fact);
             return LRESULT(0);
         }
         match message {
@@ -480,21 +510,16 @@ unsafe extern "system" fn window_proc(
             }
             WM_ERASEBKGND => LRESULT(1),
             WM_CAPTURECHANGED => {
-                if (&(*state).captured).replace(false) {
-                    emit(state, CaptureOverlayEvent::Cancel);
+                let lifetime = (&(*state).input).get();
+                if lifetime.held() {
+                    let next = lifetime.capture_lost();
+                    (&(*state).input).set(next);
+                    if lifetime.selecting() {
+                        emit(state, CaptureOverlayEvent::Cancel);
+                    } else {
+                        input_finished(state);
+                    }
                 }
-                LRESULT(0)
-            }
-            WM_KEYDOWN | WM_SYSKEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-                emit(state, CaptureOverlayEvent::Cancel);
-                LRESULT(0)
-            }
-            WM_CANCELMODE | WM_CLOSE => {
-                emit(state, CaptureOverlayEvent::Cancel);
-                LRESULT(0)
-            }
-            WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                emit(state, CaptureOverlayEvent::DisplayChanged);
                 LRESULT(0)
             }
             WM_NCDESTROY => {

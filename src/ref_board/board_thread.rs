@@ -217,6 +217,8 @@ impl ItemWindowHost for RecordingItemWindowHost {
 }
 
 pub(super) enum Action {
+    MenuReadClosed(RequestId),
+    CaptureInputFinished(RequestId),
     CaptureRead {
         id: RequestId,
         menu: bool,
@@ -492,6 +494,12 @@ impl Engine {
             return;
         }
         match input {
+            Input::MenuReadClosed(request) => {
+                self.actions.push_back(Action::MenuReadClosed(request))
+            }
+            Input::CaptureInputFinished(request) => self
+                .actions
+                .push_back(Action::CaptureInputFinished(request)),
             Input::CaptureRead {
                 id,
                 menu,

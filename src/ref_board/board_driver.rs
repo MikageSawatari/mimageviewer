@@ -25,6 +25,7 @@ pub(super) trait Platform {
     }
     fn draw_capture(&self, _: Option<super::super::capture_pixels::CaptureRect>) {}
     fn end_capture(&self) {}
+    fn capture_input_finished(&self, _: RequestId) {}
     fn hide_capture_feedback(&self) {}
     fn observe_pointer(&self, _driver: &Driver) -> Result<PointerObservation, String> {
         Ok(PointerObservation {
@@ -104,9 +105,23 @@ pub(super) trait Platform {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuPhase {
+    Acquiring,
+    Native,
+}
+
+#[derive(Clone, Copy)]
+struct MenuSession {
+    request: RequestId,
+    owner: MenuOwner,
+    phase: MenuPhase,
+}
+
 pub(crate) struct Driver {
     clipboard_reads: super::super::clipboard_read::ReadGate,
     capture_reads: super::super::capture_read::ReadGate,
+    menu: Cell<Option<MenuSession>>,
     pub engine: RefCell<Engine>,
     receiver: RefCell<mpsc::Receiver<Input>>,
     host: RefCell<Box<dyn ItemWindowHost>>,
@@ -140,6 +155,7 @@ impl Driver {
         Rc::new(Self {
             clipboard_reads: Default::default(),
             capture_reads: Default::default(),
+            menu: Cell::new(None),
             engine: RefCell::new(engine),
             receiver: RefCell::new(receiver),
             host: RefCell::new(host),
@@ -440,6 +456,7 @@ impl Driver {
                 self.host.borrow_mut().discard_draws();
                 return;
             }
+            self.finish_invalid_menu_acquisition();
             let (stop, snapshot) = {
                 let engine = self.engine.borrow();
                 (engine.stop, engine.snapshot.clone())
@@ -494,6 +511,9 @@ impl Driver {
     /// EDIT callbacks only publish; never inline-drive from focus notification.
     pub fn post_event(&self, event: Event) {
         self.service.enqueue(Input::Event(event));
+    }
+    pub fn post_capture_input_finished(&self, request: RequestId) {
+        self.service.enqueue(Input::CaptureInputFinished(request));
     }
 
     /// Call only for window events synchronously caused by a host operation.
@@ -569,11 +589,18 @@ impl Driver {
         // Never enter it under the synchronous-effect executing guard.
         let action = match action {
             Action::CaptureRead {
-                id: _,
+                id,
                 menu: true,
                 started,
                 result,
             } => {
+                let Some(menu) = self
+                    .menu
+                    .get()
+                    .filter(|menu| menu.request == id && menu.phase == MenuPhase::Acquiring)
+                else {
+                    return;
+                };
                 if !self
                     .engine
                     .borrow()
@@ -581,7 +608,7 @@ impl Driver {
                     .as_ref()
                     .is_some_and(BoardState::menu_capture_is_current)
                 {
-                    self.accept(Input::Event(Event::MenuClosed(MenuOwner::Hotkey)));
+                    self.finish_menu(id);
                     return;
                 }
                 let desktop = result
@@ -594,7 +621,7 @@ impl Driver {
                         error
                     })
                     .ok();
-                self.open_menu(MenuOwner::Hotkey, desktop, started);
+                self.open_menu(menu, desktop, started);
                 return;
             }
             action => action,
@@ -610,10 +637,20 @@ impl Driver {
                 self.execute(Action::FlushDrawing.with_notice_source(source));
                 return;
             }
+            let menu = MenuSession {
+                request: self.service.next_request_id(),
+                owner,
+                phase: if owner == MenuOwner::Hotkey {
+                    MenuPhase::Acquiring
+                } else {
+                    MenuPhase::Native
+                },
+            };
+            self.menu.set(Some(menu));
             if owner == MenuOwner::Hotkey {
-                self.start_capture_read(self.service.next_request_id(), true, NoticeSource::Board);
+                self.start_capture_read(menu.request, true, NoticeSource::Board);
             } else {
-                self.open_menu(owner, None, None);
+                self.open_menu(menu, None, None);
             }
             return;
         }
@@ -653,6 +690,19 @@ impl Driver {
 
     fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
+            Action::MenuReadClosed(request) => {
+                if let Some(menu) = self
+                    .menu
+                    .get()
+                    .filter(|menu| menu.request == request && menu.phase == MenuPhase::Acquiring)
+                {
+                    self.menu.set(None);
+                    self.effect_results
+                        .borrow_mut()
+                        .push_back(Event::MenuClosed(menu.owner));
+                }
+            }
+            Action::CaptureInputFinished(request) => self.platform.capture_input_finished(request),
             Action::CaptureRead {
                 id,
                 menu: false,
@@ -1018,7 +1068,19 @@ impl Driver {
                 self.engine.borrow_mut().prepend_deferred(events)
             }
             Action::Effect(Effect::OpenMenu(_)) => unreachable!(),
-            Action::Effect(Effect::CloseMenu(_)) => self.platform.end_menu(),
+            Action::Effect(Effect::CloseMenu(owner)) => {
+                if let Some(menu) = self.menu.get().filter(|menu| menu.owner == owner) {
+                    match menu.phase {
+                        MenuPhase::Acquiring => {
+                            self.menu.set(None);
+                            self.effect_results
+                                .borrow_mut()
+                                .push_back(Event::MenuClosed(owner));
+                        }
+                        MenuPhase::Native => self.platform.end_menu(),
+                    }
+                }
+            }
             Action::Effect(Effect::ReleaseClipboard(request)) => {
                 self.service.0.preparation.release_clipboard(request)
             }
@@ -1328,12 +1390,38 @@ impl Driver {
             .borrow_mut()
             .push_back(Event::CaptureFailed { request: id, error });
     }
+    fn finish_menu(&self, request: RequestId) {
+        if let Some(menu) = self.menu.get().filter(|menu| menu.request == request) {
+            self.menu.set(None);
+            self.accept(Input::Event(Event::MenuClosed(menu.owner)));
+        }
+    }
+
+    fn finish_invalid_menu_acquisition(&self) {
+        let Some(menu) = self
+            .menu
+            .get()
+            .filter(|menu| menu.phase == MenuPhase::Acquiring)
+        else {
+            return;
+        };
+        let externally_closed = self.engine.borrow().state.as_ref().is_some_and(|state| {
+            matches!(state.modal(), ModalState::Open { .. }) && !state.menu_capture_is_current()
+        });
+        if externally_closed {
+            // Deferred external exits must not wait for a worker whose native
+            // menu does not exist yet. The ReadJob keeps its physical permit.
+            self.finish_menu(menu.request);
+        }
+    }
+
     fn open_menu(
         self: &Rc<Self>,
-        owner: MenuOwner,
+        mut menu: MenuSession,
         desktop: Option<std::sync::Arc<super::super::capture_pixels::Desktop>>,
         started: Option<std::time::Instant>,
     ) {
+        let owner = menu.owner;
         self.refresh_windows(false);
         let mut snapshot = { self.engine.borrow().snapshot.clone() };
         if owner == MenuOwner::Hotkey && desktop.is_none() {
@@ -1350,15 +1438,24 @@ impl Driver {
                 .unwrap_or_default(),
         };
         if entries.is_empty() {
-            self.accept(Input::Event(Event::MenuClosed(owner)));
+            self.finish_menu(menu.request);
             return;
         }
+        menu.phase = MenuPhase::Native;
+        self.menu.set(Some(menu));
         let result = DriverMenu(self, NoticeSource::menu(owner), started)
             .show(&entries, &mut |id| menu_selection(&entries, id));
         // Pumped input and channel replies precede the menu's selection, even
         // if the last wake was still queued when the native loop returned.
         self.drive();
         if self.panicked.get() {
+            return;
+        }
+        if !self
+            .menu
+            .get()
+            .is_some_and(|current| current.request == menu.request)
+        {
             return;
         }
         let capture_selection_valid = self
@@ -1384,7 +1481,7 @@ impl Driver {
             Ok(MenuSelection::OpenMain(_) | MenuSelection::None) => {}
             Err(error) => crate::logger::log(format!("[RefBoard] menu: {error}")),
         }
-        self.accept(Input::Event(Event::MenuClosed(owner)));
+        self.finish_menu(menu.request);
     }
 
     pub fn request_open_main(self: &Rc<Self>, kind: super::super::service::OpenMain) {

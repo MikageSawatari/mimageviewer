@@ -551,6 +551,8 @@ struct Trace {
         )>,
     >,
     capture_ends: Cell<usize>,
+    capture_inputs: RefCell<Vec<(RequestId, crate::ref_board::capture_input::InputLifetime)>>,
+    capture_disposed: RefCell<Vec<RequestId>>,
     original_rasters: Arc<std::sync::Mutex<Vec<std::sync::Weak<image::RgbaImage>>>>,
     before_memo_begin: RefCell<Option<EffectCallback>>,
     memo_editor_rects: RefCell<Vec<(crate::ref_board::memo::Edit, Rect, Monitor)>>,
@@ -1081,6 +1083,10 @@ impl Platform for MenuPlatform {
         _: &Rc<Driver>,
     ) -> Result<(), String> {
         self.0
+            .capture_inputs
+            .borrow_mut()
+            .push((request, Default::default()));
+        self.0
             .capture_shown
             .borrow_mut()
             .push((request, Arc::downgrade(&desktop)));
@@ -1088,6 +1094,28 @@ impl Platform for MenuPlatform {
     }
     fn end_capture(&self) {
         self.0.capture_ends.set(self.0.capture_ends.get() + 1);
+        self.0
+            .capture_inputs
+            .borrow_mut()
+            .retain_mut(|(id, lifetime)| {
+                *lifetime = lifetime.retire();
+                if lifetime.disposable() {
+                    self.0.capture_disposed.borrow_mut().push(*id);
+                    false
+                } else {
+                    true
+                }
+            });
+    }
+    fn capture_input_finished(&self, request: RequestId) {
+        self.0.capture_inputs.borrow_mut().retain(|(id, lifetime)| {
+            if *id == request && lifetime.disposable() {
+                self.0.capture_disposed.borrow_mut().push(*id);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn observe_pointer(&self, driver: &Driver) -> Result<PointerObservation, String> {

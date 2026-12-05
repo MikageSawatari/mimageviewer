@@ -69,6 +69,7 @@ impl NoticeSource {
             Input::Prepared(result) => Self::placement(&result.placement.request),
             Input::ClipboardRead(result) => Self::placement(&result.request),
             Input::CaptureRead { .. } | Input::MenuCapture { .. } => Self::Board,
+            Input::MenuReadClosed(_) | Input::CaptureInputFinished(_) => Self::Background,
             Input::Store(super::board_thread::StoreReply::Added(placement), _) => {
                 Self::placement(&placement.request)
             }

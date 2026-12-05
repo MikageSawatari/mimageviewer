@@ -222,6 +222,8 @@ pub(super) enum Input {
         started: Option<std::time::Instant>,
         result: Result<Arc<super::capture_pixels::Desktop>, String>,
     },
+    MenuReadClosed(board_state::RequestId),
+    CaptureInputFinished(board_state::RequestId),
     MenuCapture {
         request: board_state::RequestId,
         desktop: Arc<super::capture_pixels::Desktop>,
