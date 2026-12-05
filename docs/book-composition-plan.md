@@ -400,6 +400,25 @@ physical-history preflight、Remote `enumerate` は既存workerがmetadata.is_di
 種類の無いPathOnly recipe、Remoteのtest-only spread helper、ツリー追従の字句helperは下記の理由で残す。
 サムネイル/仮想ページkey/抽出形式の拡張子判定は、採用一覧の本種別を決める入口には変更しない。
 
+2026-12-06再確認（HEAD `7ba14e2a2`、設計担当報告364件中360成功・4失敗）:
+以前残ったtray close・既定表示・通常closeの3件は設計担当が成功を報告した。
+今回の4失敗は次のように切り分けた。比較はコード読みで、旧revisionの実行はしていない。
+
+| 失敗テスト | 原因と今回の対応 |
+| --- | --- |
+| `pdf_named_directory_smart_preflight_adopts_folder_navigation_kind_418` | 新規fixtureの不足。identity専用helperはresident snapshotだけを作りsettingsに定義を登録しない。実採用の `smart_transition_root_is_current` が設定不存在で拒否していた。このテストでsnapshotと同じ定義を登録する。製品のcurrentness/Arc照合は維持 |
+| `pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418` | 新規テストが `AppTestEnv::load_folder` を呼び、PDFパスの分類と走査を自動完了してからpendingを検査していた。状態遷移の開始だけは `app.app.load_folder` を使い、旧PDFのitems/receiver/cancel保持と採用後の期待は維持 |
+| `saved_epub_pdf_uses_pdf_load_path_and_preserves_smart_epub_parent` | r4の退行。`supply_smart_saved_epub_pdf` が公開済み変換PDFのFile証拠を渡さず、placeholder不可または任意warm metadata失敗で余分なPdfSource分類へ入る。r4前はwarm missでも直接Pdf preflightへ進む。完了producerからFileを渡し、共通helperは任意probe失敗で既知Fileを消さない。実体Directory/Otherを観測できたときはその結果を優先 |
+| `root_order_controls_use_installed_revision_and_preserve_global_sort_and_header_contract` | r4単独の退行ではない。master基点 `2a97505b3` はchild.zipを従来の書庫分類でBookにするが、初回 `63857f7fe` がZIP本を模したfixtureへDirectoryを追加したため、r4前 `98fc1e905` でも同じ失敗条件。fixtureをContainerFileへ修正し、Book・ページ順固定・header/global sortの全assertを維持 |
+
+既知Fileは `PdfFileOpenProof { warm: None, want_direction }` としてPDF verifierへ進む。
+未知パスは未知のまま、走査済みDirectoryは優先のまま。同期I/O・待ち時間・retry・detached/viewportの変更はない。
+既存の保存済みEPUB→PDFテストは変更せず、実PDFの方向取得ON・placeholder不可を検査する
+`saved_epub_pdf_without_placeholders_keeps_pdf_preflight_418` と、既知File/未知/Directoryの境界を検査する
+`known_pdf_file_cache_miss_preserves_type_and_directory_override_418` を追加する。
+後者のテストを製品修正前に記述したが、cargo禁止のためred/greenの実行確認はしていない。
+今回のcargo・ビルド・テスト・製品起動・commitは未実施。実行での確認は設計担当が行う。
+
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:
 - `PhysicalSourceKind::PathOnly` とsnapshotのPathOnly分岐、Remoteのtest-only `spread_payload` は

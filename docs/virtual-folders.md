@@ -113,6 +113,12 @@ placeholderを使わない場合は既存分類workerで確認し、方向policy
 種類未確定の時点ではbook intent化や現在のPDF receiver取消を行わない。
 UIの新しい同期metadata・cold catalog openは追加しない。
 
+既知Fileの継続（2026-12-06、未取り込み・実行未確認）:
+EPUBのPDF保存完了は `supply_smart_saved_epub_pdf` にFileの証拠を渡す。任意のwarm metadata照会に
+失敗しても既知Fileを消して未分類へ戻さず、warmなしのPDF preflight/verifierへ進む。
+属性取得でDirectory/Otherと判明した場合はその結果を優先し、未知パスにはFileを推測で与えない。
+変換PDFの読み込み先と元EPUBの論理ownerを分ける既存の契約・失敗通知は維持する。
+
 独立レビューP2への追補（2026-12-05、未取り込み・実行未確認）:
 固定一覧の子で解除する物理一覧資格、通常の閲覧終了とtray格納時の帰路も
 `current_physical_source_kind` で採用済み種類を共有する。本扱いOFFの実フォルダは

@@ -926,6 +926,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): HEAD 98fc1e905の残存3失敗は製品側。PDFだけ分類workerを通らず、未分類のまま `is_paged_document_path` から文書列挙へ入るため、a.pdf実フォルダを採用しなかった。上のテスト側との判断を3件について訂正。
   `prepare_pdf_open_source_kind` で既存warm metadataの種類を型として保持し、照会しない設定ではworkerで確定。通常/直接PDF/Smartの採用・履歴へDirectoryを渡し、実PDFのwarm即時表示・旧owner保持を維持する。
   テスト: `pdf_named_directory_open_entries_use_source_kind_418`、`pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418`、`pdf_named_directory_smart_preflight_adopts_folder_navigation_kind_418`。残存3テストの期待・待ち方は変更しない。実行での確認は設計担当が行う。
+- 対応 2026-12-06 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告7ba14e2a2の364件中4失敗を切り分け。r4の変換PDF再開は `supply_smart_saved_epub_pdf` から既知Fileを渡さず未分類へ戻す退行。File証拠を渡し、任意warm probe失敗でも保持する。観測したDirectory/Otherは優先する。
+  新規2件は設定登録不足と自動完了fixtureの誤用を修正。既存collectionのZIP本fixtureへDirectoryを渡す誤りは63857f7fe由来でr4前にも存在し、ContainerFileへ修正する。既存のBook/順序/EPUB再開期待は弱めない。比較根拠はbook-composition-plan §3.1。
+  追加テスト: `known_pdf_file_cache_miss_preserves_type_and_directory_override_418`、`saved_epub_pdf_without_placeholders_keeps_pdf_preflight_418`。今回cargo・製品起動・commitは未実施。実行での確認は設計担当が行う。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子

@@ -464,7 +464,7 @@ fn pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418()
     image::RgbImage::new(8, 16).save(&page).unwrap();
     let pdf = parent.join("warm.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
     let stamp = std::fs::metadata(&pdf).unwrap();
     app.get_or_open_catalog(&parent)
         .unwrap()
@@ -485,6 +485,8 @@ fn pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418()
         FolderOpenOutcome::Loaded
     );
     assert_eq!(app.current_folder.as_ref(), Some(&pdf));
+    // Observe fake-pool admission while keeping verification pending through adoption.
+    let source_job = pool.take();
     app.finish_page_identity_preparation_for_test();
     let rows = app.items.clone();
     let source_cancel = app
@@ -495,7 +497,8 @@ fn pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418()
         .cancel
         .clone();
     app.settings.follow_document_reading_direction = true;
-    app.load_folder(folder.clone());
+    // Observe the production request before AppTestEnv's convenience loader settles it.
+    app.app.load_folder(folder.clone());
     assert!(app.top_level_grid_view.open_path_classification().is_some());
     assert_eq!(app.current_folder.as_ref(), Some(&pdf));
     assert_eq!(app.items, rows);
@@ -508,4 +511,39 @@ fn pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418()
     assert_eq!(app.current_folder.as_ref(), Some(&folder));
     assert_eq!(app.items, [GridItem::Image(page)]);
     assert!(app.pdf_enumerate_pending.is_none());
+    source_job.complete(2);
+}
+
+#[test]
+fn known_pdf_file_cache_miss_preserves_type_and_directory_override_418() {
+    for follow_direction in [false, true] {
+        let mut app = phase_c_support::setup_app();
+        app.settings.follow_document_reading_direction = follow_direction;
+        // A completed conversion/file classifier already proved File. Optional warm-cache
+        // metadata failure must not turn its continuation back into an unclassified request.
+        let pdf = app.tmp.path().join("unavailable.pdf");
+        assert_eq!(
+            app.prepare_pdf_open_source_kind(&pdf, Some(OpenPathKind::File)),
+            Some(OpenPathKind::PdfFile(PdfFileOpenProof {
+                warm: None,
+                want_direction: follow_direction,
+            }))
+        );
+        assert_eq!(
+            app.prepare_pdf_open_source_kind(&pdf, None),
+            follow_direction.then_some(OpenPathKind::UnclassifiedPdf(PdfFileOpenProof {
+                warm: None,
+                want_direction: true,
+            }))
+        );
+        // When the existing probe succeeds, actual Directory remains authoritative even
+        // against a formerly classified File. No placeholder may be built from that stamp.
+        if !follow_direction {
+            std::fs::create_dir(&pdf).unwrap();
+            assert_eq!(
+                app.prepare_pdf_open_source_kind(&pdf, Some(OpenPathKind::File)),
+                Some(OpenPathKind::Directory)
+            );
+        }
+    }
 }

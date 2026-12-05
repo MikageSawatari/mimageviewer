@@ -31108,6 +31108,15 @@ impl App {
             self.pdf_passwords.get(path).is_some(),
             want_direction,
         )
+        .or_else(|| {
+            // Conversion/file classification already established File. Failure of the
+            // optional warm-cache stat must leave that continuation with its PDF verifier.
+            // A successful Directory result above still overrides the earlier File proof.
+            (kind == Some(OpenPathKind::File)).then_some(OpenPathKind::PdfFile(PdfFileOpenProof {
+                warm: None,
+                want_direction,
+            }))
+        })
     }
 
     fn plain_pdf_needs_source_classification(path: &Path, kind: Option<OpenPathKind>) -> bool {

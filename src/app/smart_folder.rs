@@ -3265,7 +3265,13 @@ impl App {
                     return false;
                 }
             };
-        match self.begin_smart_child_preflight(&load_source, SmartChildKind::Pdf) {
+        // The conversion publisher has committed this PDF file. Keep its known type
+        // across an optional warm-cache miss, with the original EPUB as logical owner.
+        match self.begin_smart_child_preflight_with_source_kind(
+            &load_source,
+            SmartChildKind::Pdf,
+            Some(super::OpenPathKind::File),
+        ) {
             Ok(child) => {
                 if let SmartFolderTransitionTarget::Child { source, .. } = &mut transition.target {
                     *source = load_source;
@@ -10527,6 +10533,17 @@ mod tests {
                     Default::default(),
                     rows.clone(),
                 );
+                // Real child adoption checks the resident definition against settings.
+                // The identity-only fixture deliberately installs just its snapshot.
+                let definition = app
+                    .top_level_grid_view
+                    .smart_folder_session()
+                    .unwrap()
+                    .root_snapshot()
+                    .unwrap()
+                    .definition
+                    .clone();
+                app.settings.smart_folders.push(definition);
                 let state = SmartFolderViewState::root_with_navigation_entries(
                     id,
                     smart_root_navigation_entries(&rows),
@@ -11200,11 +11217,17 @@ mod tests {
     }
 
     fn stage_smart_epub_conversion(app: &mut App) -> (PathBuf, crate::app::OpenRequestOwner) {
+        stage_smart_epub_conversion_at_path(app, PathBuf::from("C:/books/smart-book.epub"))
+    }
+
+    fn stage_smart_epub_conversion_at_path(
+        app: &mut App,
+        path: PathBuf,
+    ) -> (PathBuf, crate::app::OpenRequestOwner) {
         use crate::app::{
             MainGridArchiveTransitionIntent, OpenRequestOwner, PdfOpenFailure, PdfOpenFailureRoute,
             SmartGridArchiveOwner,
         };
-        let path = PathBuf::from("C:/books/smart-book.epub");
         let source = SmartChildSource::try_new(path.clone(), path.clone()).unwrap();
         let lease = app.smart_folder_source_lease().unwrap();
         let request_id = app.smart_folder_transition_sequence.wrapping_add(1);
@@ -11469,6 +11492,36 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn saved_epub_pdf_without_placeholders_keeps_pdf_preflight_418() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let epub = app.tmp.path().join("saved-book.epub");
+        let (epub, owner) = stage_smart_epub_conversion_at_path(&mut app, epub);
+        let pdf = epub.with_extension("pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        app.settings.follow_document_reading_direction = true;
+        assert!(
+            app.spread_db
+                .as_ref()
+                .unwrap()
+                .get_state_with_fallback(&pdf, None)
+                .needs_document_direction(true)
+        );
+        assert!(app.supply_smart_saved_epub_pdf(&epub, &pdf, &owner));
+        let transition = app.smart_folder_transition.as_ref().unwrap();
+        assert!(matches!(&transition.target,
+            SmartFolderTransitionTarget::Child { source, kind: SmartChildKind::Pdf, .. }
+                if source.logical_source == epub && source.load_path == pdf));
+        assert!(matches!(&transition.phase,
+            SmartFolderTransitionPhase::ChildPreflight {
+                child: SmartPhysicalPreflight::Pdf { path, warm: None, .. }, ..
+            } if path == &pdf));
+        // Keep the fake pool registered until the asynchronous worker has selected it;
+        // this also proves that the saved-file continuation reached PDF enumeration.
+        pool.take().complete(1);
     }
 
     #[test]
