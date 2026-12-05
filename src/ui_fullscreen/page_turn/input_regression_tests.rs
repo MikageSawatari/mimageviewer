@@ -1884,6 +1884,47 @@ mod root_897 {
                     raw_wheel(egui::vec2(0.0, -120.0)),
                 );
                 tick(&mut app, vec![]);
+                // The full renderer applies the child wheel proposal on ROOT
+                // after the child has painted. That frame accepts navigation
+                // and offers the turn; it cannot paint the incoming curl yet.
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(1),
+                    "during_turn={during_turn} key=None stage=wheel acceptance"
+                );
+                assert!(
+                    shared
+                        .child_passes
+                        .borrow()
+                        .contains(&app.fullscreen_viewport_id()),
+                    "during_turn={during_turn} key=None stage=wheel acceptance: child must paint"
+                );
+                let PresentationState::Offered { offer, .. } = &app.page_turn_presentation.state
+                else {
+                    panic!(
+                        "during_turn={during_turn} key=None stage=wheel acceptance: state={} events={:?}",
+                        app.page_turn_gpu_fingerprint_for_test(),
+                        take_test_events()
+                    );
+                };
+                assert_eq!(
+                    offer.submission.status(),
+                    SubmissionStatus::Offered,
+                    "during_turn={during_turn} key=None stage=wheel acceptance"
+                );
+                let offered = offer.submission.clone();
+                // A distinct owning pass prepares and paints the accepted
+                // incoming page. Its output hook starts this same operation.
+                // This is the required Offered -> output adoption boundary,
+                // not a retry or a wait for a wall-time deadline.
+                tick(&mut app, vec![]);
+                assert!(
+                    shared
+                        .child_passes
+                        .borrow()
+                        .contains(&app.fullscreen_viewport_id()),
+                    "during_turn={during_turn} key=None stage=incoming output: child must paint"
+                );
                 let expected_underlay = transparent_bg_style(
                     app.fs_transparent_bg_mode,
                     app.fs_checker_texture.as_ref(),
@@ -1899,6 +1940,10 @@ mod root_897 {
                     );
                 };
                 assert!(
+                    std::sync::Arc::ptr_eq(&offered, &offer.submission),
+                    "during_turn={during_turn} key=None stage=seed: same offered operation"
+                );
+                assert!(
                     incoming
                         .pages
                         .iter()
@@ -1909,6 +1954,11 @@ mod root_897 {
                     offer.submission.status(),
                     SubmissionStatus::Started,
                     "during_turn={during_turn} key=None stage=seed: accepted curl output"
+                );
+                assert_eq!(
+                    offer.submission.started_at(),
+                    Some(presentation_now()),
+                    "during_turn={during_turn} key=None stage=seed: origin is accepted output at the fixed clock"
                 );
                 Some(offer.submission.clone())
             } else {

@@ -1510,6 +1510,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 3645554d8 の R23(d) の fixture 修正: 設計担当の関連 378 件中 377 件成功。通常側の全入力を通過し、演出側の最初の tick で barrier が落ちた。簡易 seed の下地 WHITE と実描画の初期下地 BLACK は prepared binding の不一致で正当に Flat へ戻る条件を満たすため、fixture の問題と切り分けた (正本 §10.11)。
   同じ R23(d) の中で実 TextEdit の focus を先に取得し、全体 update の実描画による準備と子の実 wheel で演出を開始する。演出中のクリック・文字・矢印・Esc・barrier の期待を維持し、開始時と同じ tracker の Started が各入力後も続くことを追加検査する。共通 seed_turn・製品コード・述語・viewport 経路は未変更。cargo・commit・修正後の実行 / 独立レビューは未実施。受領済みの判定は ACCEPT WITH CHANGES (08eda063a) のまま。
 
+- 2026-12-06 2ea13de17 の R23(d) の受付 / 描画の境界の修正: 設計担当の関連 378 件中 377 件成功。実全体 update の wheel の受付は子の描画後の ROOT にあるため、その tick の Offered は正しい。次の子の incoming 描画と出力採用で Started になる経路を最後までコードで照合した (正本 §10.12)。
+  同じ回帰で wheel の直後の Offered と、次の 1 回の owning pass の同じ tracker の Started / origin を厳密検査する。演出中の全検査は維持。retry・待機・時刻の延長は無し。製品コード・述語・viewport 経路は未変更。参考は child_key_and_wheel_navigation_start_and_complete_after_outer_root_acceptance と clock_tests の delayed_prepare_starts_at_zero_then_finishes_by_wall_time_after_first_accepted_output。cargo・commit・修正後の実行 / 独立レビューは未実施。受領済み判定は ACCEPT WITH CHANGES (08eda063a) のまま。
+
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 
 - 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。
