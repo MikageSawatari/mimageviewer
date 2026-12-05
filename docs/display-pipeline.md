@@ -845,6 +845,15 @@ slotは常に保持する。画像fit・セル色・選択枠・入力対象は�
 スタック枚数と絞り込み件数も狭幅では文字を短縮し、`draw_cell` の内容はセル内に clip する。
 
 名前表示は `ThumbnailNameStyle` を純粋レイアウト入力として受ける。環境設定の
+`thumb_show_image_names`（既定false、serde/DB欠落時false）は `from_settings` で
+`include_image_names` に導出する。grid側だけがこの値を使い、ONなら通常画像の拡張子付きファイル名と
+書庫内画像のbasename（書庫内フォルダ部分なし）をファイル名プレートへ渡す。OFFでは従来どおり名前の
+文字列割当も行わず空文字・filename None。PDFページはファイル名がなく合成のページ番号なので対象外、
+スタックはprefix集約なので枚数バッジのみを維持する。検索コンテナ・コレクションの代替セルと、
+フォルダ・動画・音声・ZIP/PDF・変換書庫・書庫内フォルダの従来表示は不変。
+`layout_thumbnail_overlays` はitem種類も `include_image_names` も見ず、受け取った名前へ既存の配置規則を適用する。
+同じ `from_settings` に導出を置くことで描画と再配置の設定を揃える。Remote Web UIはこの画像名設定も対象外。
+環境設定の
 `thumb_name_font_scale_percent` は100/125/150/175/200%（既定100%、読込時100〜200へclamp）、
 `thumb_name_max_lines` は1〜4行（既定1、読込時clamp）。倍率は既存のファイル名11ptと
 フォルダ名のセル高依存サイズ、およびそれぞれの全paddingへ掛ける。全体のUI倍率とは掛け算で効き、
@@ -859,7 +868,9 @@ OFFでは既存配置・18文字ソフト上限を維持する。ONではファ�
 `ThumbnailNameStyle::from_settings` を使う。Remote Web UIは独自のHTML/CSS描画であり、この設定の対象外。
 ブックマークの中央タイトルも同じlayoutが計測・矩形を所有し、描画と背景hitはそのplacementを使う。
 既存36文字上限・中央寄せ・上側lane回避は維持する。幅優先ONの非Folder経路では、名前・形式・評価・右下表示が
-中央タイトルも避ける。OFFとFolder名バッジ経路は従来の配置を保つ。
+中央タイトルも避ける。画像名は幅優先・種類アイコンの設定に関係なく、名前・評価・右下表示が常に中央タイトルを避ける。
+grid側が画像名の対象セルから `filename_avoids_bookmark_title` を導出し、layout側はこのセル単位の予約指定を使う。
+画像名以外は従来の条件と配置を保つ。
 1行のファイル名は幅優先OFFでは既存 `fit_text` と18文字ソフト上限を使い、ONでは二分探索で実測幅に収める。
 形式・フォルダ名は従来の計測を保つ。2行以上では18文字上限を外し、
 既存の `max_text_width` 内に入る最長接頭辞を行ごとの二分探索で求め、文字単位で折り返す。

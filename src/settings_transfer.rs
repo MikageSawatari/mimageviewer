@@ -422,6 +422,7 @@ preferences_policy! {
         thumb_show_type_icon: bool => ("サムネイルに種類アイコンを表示する", |_, _raw| true, plain, plain);
         thumb_container_icon_kinds: crate::grid_item::ContainerIconKinds => ("種類のアイコンで表示する項目", |_, _raw| true, plain, plain);
         thumb_name_prioritize_width: bool => ("ファイル名の表示幅を優先する", |_, _raw| true, plain, plain);
+        thumb_show_image_names: bool => ("画像のファイル名を表示する", |_, _raw| true, plain, plain);
         selection_info_display_mode: SelectionInfoDisplayMode => ("選択項目の情報表示", |v, _raw| !matches!(v, SelectionInfoDisplayMode::Unknown), plain, plain);
         thumb_tooltip_show_filename: bool => ("サムネイルツールチップ：ファイル名", |_, _| true, plain, plain);
         thumb_tooltip_show_image_dimensions: bool => ("サムネイルツールチップ：画像サイズ", |_, _| true, plain, plain);
@@ -1651,6 +1652,7 @@ mod tests {
         settings.thumb_show_page_count = !settings.thumb_show_page_count;
         settings.thumb_show_resume_meter = !settings.thumb_show_resume_meter;
         settings.thumb_name_prioritize_width = !settings.thumb_name_prioritize_width;
+        settings.thumb_show_image_names = !settings.thumb_show_image_names;
         settings.thumb_name_font_scale_percent = if settings.thumb_name_font_scale_percent == 200 {
             100
         } else {
@@ -3143,13 +3145,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 550); // Includes the facet tag popup's display order.
+        assert_eq!(entries.len(), 551); // Includes the facet tag popup's display order and §1.998 image thumbnail filenames.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            189 // §1.995 adds three flipbook display preferences.
+            190 // §1.998 adds image thumbnail filenames.
         );
         assert_eq!(
             entries
@@ -3164,6 +3166,11 @@ mod tests {
             entries
                 .iter()
                 .any(|(key, reason)| *key == "thumb_name_prioritize_width" && reason.is_none())
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|(key, reason)| *key == "thumb_show_image_names" && reason.is_none())
         );
         for key in [
             "show_toolbar_search_container",
@@ -3224,7 +3231,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 187); // §1.995 adds three flipbook display preferences.
+        assert_eq!(wire.len(), 188); // §1.998 adds the thumbnail image-name preference.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -3489,6 +3496,7 @@ mod tests {
             thumb_name_font_scale_percent: 175,
             thumb_name_max_lines: 4,
             thumb_name_prioritize_width: true,
+            thumb_show_image_names: true,
             ..Settings::default()
         };
         let exported = export_preferences(&source).unwrap();
@@ -3500,6 +3508,7 @@ mod tests {
         assert_eq!(destination.thumb_name_font_scale_percent, 175);
         assert_eq!(destination.thumb_name_max_lines, 4);
         assert!(destination.thumb_name_prioritize_width);
+        assert!(destination.thumb_show_image_names);
         assert!(
             report
                 .changed_fields
@@ -3518,12 +3527,19 @@ mod tests {
                 .iter()
                 .any(|field| field == "サムネイル一覧の名前の最大行数")
         );
+        assert!(
+            report
+                .changed_fields
+                .iter()
+                .any(|field| field == "画像のファイル名を表示する")
+        );
         parse_preferences(INITIAL_V1)
             .unwrap()
             .apply_to(&mut destination);
         assert_eq!(destination.thumb_name_font_scale_percent, 175);
         assert_eq!(destination.thumb_name_max_lines, 4);
         assert!(destination.thumb_name_prioritize_width);
+        assert!(destination.thumb_show_image_names);
 
         for (field, invalid) in [
             ("thumb_name_font_scale_percent", json!(99)),
@@ -3537,6 +3553,9 @@ mod tests {
             ("thumb_name_prioritize_width", json!("true")),
             ("thumb_name_prioritize_width", json!(1)),
             ("thumb_name_prioritize_width", Value::Null),
+            ("thumb_show_image_names", json!("true")),
+            ("thumb_show_image_names", json!(1)),
+            ("thumb_show_image_names", Value::Null),
         ] {
             let report = parse_preferences(&document(json!({field: invalid})))
                 .unwrap()
@@ -3545,11 +3564,31 @@ mod tests {
             assert_eq!(destination.thumb_name_font_scale_percent, 175);
             assert_eq!(destination.thumb_name_max_lines, 4);
             assert!(destination.thumb_name_prioritize_width);
+            assert!(destination.thumb_show_image_names);
         }
-        parse_preferences(&document(json!({"thumb_name_prioritize_width": false})))
-            .unwrap()
-            .apply_to(&mut destination);
+        parse_preferences(&document(json!({
+            "thumb_name_prioritize_width": false,
+            "thumb_show_image_names": false
+        })))
+        .unwrap()
+        .apply_to(&mut destination);
         assert!(!destination.thumb_name_prioritize_width);
+        assert!(!destination.thumb_show_image_names);
+        let rows = capture_stage1(&Settings::default(), false, false);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "thumb_show_image_names")
+            .unwrap();
+        assert_eq!(row.value, json!(false));
+        for enabled in [true, false] {
+            let changes = json!({"thumb_show_image_names": enabled});
+            let candidate = stage1_validate(&source, changes.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.thumb_show_image_names, enabled);
+        }
+        for invalid in [json!("true"), json!(1), Value::Null] {
+            let changes = json!({"thumb_show_image_names": invalid});
+            assert!(stage1_validate(&source, changes.as_object().unwrap()).is_err());
+        }
     }
 
     #[test]

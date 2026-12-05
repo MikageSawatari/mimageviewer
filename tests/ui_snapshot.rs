@@ -1025,6 +1025,17 @@ fn thumbnail_filename_width_dark() {
 }
 
 #[test]
+fn thumbnail_image_names_dark() {
+    snapshot_with_theme_at_size(
+        "thumbnail_image_names_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(460.0, 440.0),
+        None,
+        mimageviewer::draw_thumbnail_image_names_snapshot_fixture,
+    );
+}
+
+#[test]
 fn thumbnail_name_style_multiline_dark() {
     snapshot_with_theme_at_size(
         "thumbnail_name_style_multiline_dark",
@@ -4855,6 +4866,7 @@ fn cell_filename_mixed_glyphs_dark() {
             let empty_tags = Vec::new();
             let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                 mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     name_style: Default::default(),
                     cell,
@@ -4924,6 +4936,7 @@ fn compact_file_format_badges_light() {
                 .then_some(name);
                 let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                     mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                        filename_avoids_bookmark_title: false,
                         show_type_icon: false,
                         name_style: Default::default(),
                         cell,
@@ -5043,6 +5056,7 @@ fn rating_shares_the_bottom_row_with_a_centred_filename_dark() {
             let empty_tags = Vec::new();
             let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                 mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     name_style: Default::default(),
                     cell,
@@ -5106,6 +5120,7 @@ fn numeric_thumbnail_badges_fixture(ui: &mut egui::Ui, page_counts: bool) {
         );
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 name_style: Default::default(),
                 cell,
@@ -5291,6 +5306,7 @@ fn bookmark_time_and_tag_badges_dark() {
             let tags = vec!["#長い日本語タグ".to_owned(), "旅行".to_owned()];
             let layout = mimageviewer::thumb_overlay_layout::layout_thumbnail_overlays(
                 mimageviewer::thumb_overlay_layout::ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     name_style: Default::default(),
                     cell,
