@@ -1342,7 +1342,32 @@ impl Drop for OpenPathClassification {
 enum OpenPathKind {
     Directory,
     File,
+    PdfFile(PdfFileOpenProof),
+    UnclassifiedPdf(PdfFileOpenProof),
     Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PdfFileOpenProof {
+    warm: Option<(u32, i64, u64)>,
+    want_direction: bool,
+}
+
+impl OpenPathKind {
+    fn is_file(self) -> bool {
+        matches!(self, Self::File | Self::PdfFile(_))
+    }
+}
+
+enum ClassifiedScanSource {
+    Physical {
+        pre_scan: Option<ScannedDir>,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+    },
+    Pdf {
+        password_override: Option<String>,
+        restore_override: Option<crate::ui_dialogs::epub_convert::EpubOpenRestore>,
+    },
 }
 
 struct ClassifiedOpenPath {
@@ -1377,11 +1402,10 @@ enum ClassifiedOpenContinuation {
         restore_intent: StartupListIntent,
     },
     DirectScan {
-        pre_scan: Option<ScannedDir>,
+        source: ClassifiedScanSource,
         owner: OpenRequestOwner,
         grid_effects: Option<GridVirtualOpenEffects>,
         restore_intent: StartupListIntent,
-        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
     },
     Physical {
         intent: PhysicalHistoryIntent,
@@ -31027,6 +31051,122 @@ impl App {
         .then_some(FolderOpenOutcome::Ignored)
     }
 
+    /// Plain PDF keeps its released warm fast path. Reuse that path's existing
+    /// metadata lookup as type proof; a cache miss does not discard the proof.
+    /// With placeholders disabled, an unknown path is classified by the worker.
+    fn prepare_pdf_open_source_kind(
+        &mut self,
+        path: &Path,
+        kind: Option<OpenPathKind>,
+    ) -> Option<OpenPathKind> {
+        if !crate::folder_tree::is_paged_document_path(path)
+            || matches!(
+                kind,
+                Some(
+                    OpenPathKind::Directory
+                        | OpenPathKind::PdfFile(_)
+                        | OpenPathKind::UnclassifiedPdf(_)
+                        | OpenPathKind::Other
+                )
+            )
+        {
+            return kind;
+        }
+        if kind.is_none() && self.visible_grid_item_is_folder(path) {
+            return Some(OpenPathKind::Directory);
+        }
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        {
+            return kind;
+        }
+        let (want_direction, allow_placeholder) = pdf_open_direction_policy(
+            path,
+            self.settings.follow_document_reading_direction,
+            || {
+                self.spread_db.as_ref().is_ok_and(|db| {
+                    !db.get_state_with_fallback(path, None)
+                        .needs_document_direction(true)
+                })
+            },
+        );
+        if !allow_placeholder {
+            let proof = PdfFileOpenProof {
+                warm: None,
+                want_direction,
+            };
+            return Some(if kind.is_some() {
+                OpenPathKind::PdfFile(proof)
+            } else {
+                OpenPathKind::UnclassifiedPdf(proof)
+            });
+        }
+        self.probe_plain_pdf_meta_cache_kind(
+            path,
+            self.pdf_passwords.get(path).is_some(),
+            want_direction,
+        )
+    }
+
+    fn plain_pdf_needs_source_classification(path: &Path, kind: Option<OpenPathKind>) -> bool {
+        (kind.is_none() || matches!(kind, Some(OpenPathKind::UnclassifiedPdf(_))))
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    }
+
+    fn start_pdf_source_classification(
+        &mut self,
+        path: PathBuf,
+        continuation: ClassifiedOpenContinuation,
+        navigation: Option<MainListNavigation>,
+        stage: MainListRequestStage,
+        source_kind: Option<OpenPathKind>,
+    ) -> FolderOpenOutcome {
+        let file_proof = match source_kind {
+            Some(OpenPathKind::UnclassifiedPdf(proof)) => Some(proof),
+            _ => None,
+        };
+        let admission = if self.remote_session_blocks_local_control() {
+            OpenAdmission::Refused(OpenAdmissionRefusal::RemoteControl)
+        } else if let Some(navigation) = navigation {
+            match crate::pdf_loader::LeasedEpubPath::try_new(path) {
+                Ok(source) => self
+                    .start_open_path_classification_owned_with_navigation_and_pdf_proof(
+                        source,
+                        continuation,
+                        Some(navigation),
+                        stage,
+                        file_proof,
+                    ),
+                Err(reason) => OpenAdmission::Refused(reason.into()),
+            }
+        } else {
+            match crate::pdf_loader::LeasedEpubPath::try_new(path) {
+                Ok(source) => self.start_open_path_classification_owned_at_stage_with_pdf_proof(
+                    source,
+                    continuation,
+                    stage,
+                    file_proof,
+                ),
+                Err(reason) => OpenAdmission::Refused(reason.into()),
+            }
+        };
+        match admission {
+            OpenAdmission::Accepted => FolderOpenOutcome::Classifying,
+            OpenAdmission::Refused(reason) => {
+                self.show_open_admission_refusal(reason);
+                FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason))
+            }
+            OpenAdmission::NotApplicable => {
+                unreachable!("plain PDF classification is explicitly requested")
+            }
+        }
+    }
+
     fn path_needs_open_classification(path: &Path) -> bool {
         path.extension()
             .and_then(|ext| ext.to_str())
@@ -31091,6 +31231,21 @@ impl App {
         continuation: ClassifiedOpenContinuation,
         stage: MainListRequestStage,
     ) -> OpenAdmission {
+        self.start_open_path_classification_owned_at_stage_with_pdf_proof(
+            candidate_source,
+            continuation,
+            stage,
+            None,
+        )
+    }
+
+    fn start_open_path_classification_owned_at_stage_with_pdf_proof(
+        &mut self,
+        candidate_source: crate::pdf_loader::LeasedEpubPath,
+        continuation: ClassifiedOpenContinuation,
+        stage: MainListRequestStage,
+        file_proof: Option<PdfFileOpenProof>,
+    ) -> OpenAdmission {
         let proof = match &continuation {
             ClassifiedOpenContinuation::Direct { owner, .. }
             | ClassifiedOpenContinuation::DirectNavigation { owner, .. }
@@ -31124,11 +31279,12 @@ impl App {
         } else {
             None
         };
-        self.start_open_path_classification_owned_with_navigation(
+        self.start_open_path_classification_owned_with_navigation_and_pdf_proof(
             candidate_source,
             continuation,
             navigation,
             stage,
+            file_proof,
         )
     }
 
@@ -31154,9 +31310,26 @@ impl App {
     fn start_open_path_classification_owned_with_navigation(
         &mut self,
         candidate_source: crate::pdf_loader::LeasedEpubPath,
+        continuation: ClassifiedOpenContinuation,
+        navigation: Option<MainListNavigation>,
+        stage: MainListRequestStage,
+    ) -> OpenAdmission {
+        self.start_open_path_classification_owned_with_navigation_and_pdf_proof(
+            candidate_source,
+            continuation,
+            navigation,
+            stage,
+            None,
+        )
+    }
+
+    fn start_open_path_classification_owned_with_navigation_and_pdf_proof(
+        &mut self,
+        candidate_source: crate::pdf_loader::LeasedEpubPath,
         mut continuation: ClassifiedOpenContinuation,
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
+        file_proof: Option<PdfFileOpenProof>,
     ) -> OpenAdmission {
         if self.document_open_modal_admission_blocked() {
             return OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy);
@@ -31175,7 +31348,10 @@ impl App {
         // A completed directory scan already proves its kind. Preserve its metadata
         // and inventory while this existing worker supplies the missing actor read.
         let prepared_folder_scan = match &mut continuation {
-            ClassifiedOpenContinuation::DirectScan { pre_scan, .. } => pre_scan.take(),
+            ClassifiedOpenContinuation::DirectScan {
+                source: ClassifiedScanSource::Physical { pre_scan, .. },
+                ..
+            } => pre_scan.take(),
             _ => None,
         };
 
@@ -31235,7 +31411,9 @@ impl App {
                                     None
                                 },
                                 kind: if metadata.is_file() {
-                                    OpenPathKind::File
+                                    file_proof
+                                        .map(OpenPathKind::PdfFile)
+                                        .unwrap_or(OpenPathKind::File)
                                 } else {
                                     OpenPathKind::Other
                                 },
@@ -31384,7 +31562,7 @@ impl App {
         }
         // A refusal is terminal for this candidate only. The incumbent owner has not yet been
         // touched, including a cold PDF request or an earlier staged history preparation.
-        if kind == OpenPathKind::File
+        if kind.is_file()
             && let Some(refusal) = self.classified_file_open_refusal(&candidate.path)
         {
             self.finish_rejected_open_path_classification(&candidate);
@@ -31533,32 +31711,52 @@ impl App {
                 );
             }
             ClassifiedOpenContinuation::DirectScan {
-                pre_scan,
+                source,
                 owner,
                 grid_effects,
-
                 restore_intent,
-                root_grid_authority,
             } => {
                 let bookmark_owner = match &owner {
                     OpenRequestOwner::Bookmark(bookmark) => Some(bookmark.clone()),
                     _ => None,
                 };
-                let pre_scan = (kind == OpenPathKind::Directory)
-                    .then(|| folder_scan.take().or(pre_scan))
-                    .flatten();
-                let outcome = self
-                    .load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(
-                        path,
+                let outcome = match source {
+                    ClassifiedScanSource::Physical {
                         pre_scan,
-                        owner,
-                        grid_effects,
-                        Some(kind),
-                        restore_intent.clone(),
-                        candidate.navigation.take(),
-            MainListRequestStage::Continuation,
-            root_grid_authority,
-        );
+                        root_grid_authority,
+                    } => {
+                        let pre_scan = (kind == OpenPathKind::Directory)
+                            .then(|| folder_scan.take().or(pre_scan))
+                            .flatten();
+                        self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(
+                            path, pre_scan, owner, grid_effects, Some(kind), restore_intent,
+                            candidate.navigation.take(), MainListRequestStage::Continuation,
+                            root_grid_authority,
+                        )
+                    }
+                    ClassifiedScanSource::Pdf {
+                        password_override,
+                        restore_override,
+                    } => {
+                        if kind == OpenPathKind::Directory {
+                            self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
+                                path, folder_scan.take(), owner, grid_effects, Some(kind), restore_intent,
+                                candidate.navigation.take(), MainListRequestStage::Continuation,
+                            )
+                        } else {
+                            self.load_pdf_as_folder_with_prepared_pages_and_restore(
+                                path,
+                                None,
+                                owner,
+                                password_override,
+                                candidate.navigation.take(),
+                                restore_intent,
+                                restore_override,
+                                Some(kind),
+                            )
+                        }
+                    }
+                };
                 if matches!(outcome, FolderOpenOutcome::Loaded)
                     && !self.main_folder_history_available()
                     && let Some(bookmark) = bookmark_owner.as_ref()
@@ -32415,6 +32613,41 @@ impl App {
         scan_route: DirectoryScanRoute,
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenClassified);
+        if self.document_open_modal_admission_blocked() {
+            return FolderOpenOutcome::Ignored;
+        }
+        if !self.snapshot_scope_allows_open(&path, &owner) {
+            span.outcome(CloseNavOutcome::SnapshotRefused);
+            self.reject_snapshot_out_of_scope_open();
+            return FolderOpenOutcome::Ignored;
+        }
+        if !self.open_request_owner_is_current(&path, &owner) {
+            return FolderOpenOutcome::Ignored;
+        }
+        let classified_kind = if pre_scan.is_some() {
+            Some(OpenPathKind::Directory)
+        } else if self
+            .physical_open_file_type_refusal(&path, classified_kind)
+            .is_some()
+        {
+            classified_kind
+        } else {
+            self.prepare_pdf_open_source_kind(&path, classified_kind)
+        };
+        if Self::plain_pdf_needs_source_classification(&path, classified_kind) {
+            return self.start_pdf_source_classification(
+                path,
+                ClassifiedOpenContinuation::Direct {
+                    auto_fullscreen,
+                    owner,
+                    restore_intent,
+                },
+                navigation,
+                stage,
+                classified_kind,
+            );
+        }
+
         if let Some(reason) = self.physical_open_file_type_refusal(&path, classified_kind) {
             span.outcome(CloseNavOutcome::VisibilityRefused);
             self.show_open_admission_refusal(reason);
@@ -32426,11 +32659,6 @@ impl App {
         };
         // Scope refusal must precede lifecycle adoption: claim_open_request_owner cancels an
         // in-flight archive conversion, unresolved startup open, and conflicting bookmark open.
-        if !self.snapshot_scope_allows_open(&path, &owner) {
-            span.outcome(CloseNavOutcome::SnapshotRefused);
-            self.reject_snapshot_out_of_scope_open();
-            return FolderOpenOutcome::Ignored;
-        }
         // Direct input and immediate fullscreen close share this dispatcher. A Smart root
         // is a view identity, never a directory to scan (including failed restoration).
         if matches!(owner, OpenRequestOwner::Navigation)
@@ -32500,6 +32728,7 @@ impl App {
                         restore_intent.clone(),
                         navigation,
                         stage,
+                        classified_kind,
                     )
                     .is_ok()
                 {
@@ -32552,14 +32781,16 @@ impl App {
             .extension()
             .and_then(|e| e.to_str())
             .and_then(crate::archive_converter::ArchiveFormat::from_extension);
-        if classified_kind.unwrap_or_else(|| {
-            let _span = CloseNavSpan::new(CloseNavStage::PathIsFile);
-            if crate::folder_tree::navigation_path_is_file(&path) {
-                OpenPathKind::File
-            } else {
-                OpenPathKind::Directory
-            }
-        }) == OpenPathKind::File
+        if classified_kind
+            .unwrap_or_else(|| {
+                let _span = CloseNavSpan::new(CloseNavStage::PathIsFile);
+                if crate::folder_tree::navigation_path_is_file(&path) {
+                    OpenPathKind::File
+                } else {
+                    OpenPathKind::Directory
+                }
+            })
+            .is_file()
             && let Some(format) = format
         {
             if self.settings.archive_file_handling_ignores_convertible() {
@@ -32797,6 +33028,31 @@ impl App {
             self.show_snapshot_out_of_scope_open_feedback();
             return FolderOpenOutcome::Ignored;
         }
+        if !self.open_request_owner_is_current(&path, &owner) {
+            return FolderOpenOutcome::Ignored;
+        }
+        let classified_kind = if pre_scan.is_some() {
+            Some(OpenPathKind::Directory)
+        } else {
+            self.prepare_pdf_open_source_kind(&path, None)
+        };
+        if Self::plain_pdf_needs_source_classification(&path, classified_kind) {
+            return self.start_pdf_source_classification(
+                path,
+                ClassifiedOpenContinuation::DirectScan {
+                    source: ClassifiedScanSource::Physical {
+                        pre_scan,
+                        root_grid_authority,
+                    },
+                    owner,
+                    grid_effects,
+                    restore_intent,
+                },
+                navigation,
+                stage,
+                classified_kind,
+            );
+        }
         if pre_scan.is_some() {
             return self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(
                 path,
@@ -32812,11 +33068,13 @@ impl App {
         }
         if Self::path_needs_open_classification(&path) {
             let continuation = ClassifiedOpenContinuation::DirectScan {
-                pre_scan,
+                source: ClassifiedScanSource::Physical {
+                    pre_scan,
+                    root_grid_authority,
+                },
                 owner,
                 grid_effects,
                 restore_intent: restore_intent.clone(),
-                root_grid_authority,
             };
             let admission = if let Some(navigation) = navigation {
                 self.start_open_path_classification_with_navigation(
@@ -32844,7 +33102,7 @@ impl App {
             pre_scan,
             owner,
             grid_effects,
-            None,
+            classified_kind,
             restore_intent.clone(),
             navigation,
             stage,
@@ -32990,6 +33248,7 @@ impl App {
                     restore_intent.clone(),
                     navigation,
                     stage,
+                    classified_kind,
                 )
                 .is_ok()
             {
@@ -33796,6 +34055,7 @@ impl App {
                 None,
                 navigation,
                 restore_intent,
+                classified_kind,
             );
         }
         if pre_scan.is_none()
@@ -33919,11 +34179,13 @@ impl App {
                 return match self.start_open_path_classification_owned_with_navigation(
                     candidate,
                     ClassifiedOpenContinuation::DirectScan {
-                        pre_scan,
+                        source: ClassifiedScanSource::Physical {
+                            pre_scan,
+                            root_grid_authority,
+                        },
                         owner,
                         grid_effects,
                         restore_intent,
-                        root_grid_authority,
                     },
                     navigation,
                     stage,
@@ -44110,6 +44372,7 @@ impl App {
             None,
             None,
             restore_intent.clone(),
+            None,
         )
     }
 
@@ -44128,6 +44391,7 @@ impl App {
             None,
             None,
             restore_intent.clone(),
+            Some(OpenPathKind::File),
         )
     }
 
@@ -44347,6 +44611,7 @@ impl App {
         password_override: Option<String>,
         navigation: Option<MainListNavigation>,
         restore_intent: StartupListIntent,
+        source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
         self.load_pdf_as_folder_with_prepared_pages_and_restore(
             pdf_path,
@@ -44356,6 +44621,7 @@ impl App {
             navigation,
             restore_intent,
             None,
+            source_kind,
         )
     }
 
@@ -44367,7 +44633,14 @@ impl App {
         restore: Option<crate::ui_dialogs::epub_convert::EpubOpenRestore>,
     ) -> FolderOpenOutcome {
         self.load_pdf_as_folder_with_prepared_pages_and_restore(
-            path, None, owner, None, None, intent, restore,
+            path,
+            None,
+            owner,
+            None,
+            None,
+            intent,
+            restore,
+            Some(OpenPathKind::File),
         )
     }
 
@@ -44381,7 +44654,76 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
         restore_override: Option<crate::ui_dialogs::epub_convert::EpubOpenRestore>,
+        source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
+        // Resolve source type before book intent, owner retirement or PDF state mutation.
+        if !self.open_request_owner_is_current(&pdf_path, &owner)
+            || !self.snapshot_scope_allows_open(&pdf_path, &owner)
+        {
+            return FolderOpenOutcome::Ignored;
+        }
+        let source_kind = if prepared_pages.is_some() {
+            Some(OpenPathKind::File)
+        } else {
+            self.prepare_pdf_open_source_kind(&pdf_path, source_kind)
+        };
+        if (source_kind.is_none() || matches!(source_kind, Some(OpenPathKind::UnclassifiedPdf(_))))
+            && crate::folder_tree::is_paged_document_path(&pdf_path)
+        {
+            return self.start_pdf_source_classification(
+                pdf_path,
+                ClassifiedOpenContinuation::DirectScan {
+                    source: ClassifiedScanSource::Pdf {
+                        password_override,
+                        restore_override,
+                    },
+                    owner,
+                    grid_effects: None,
+                    restore_intent,
+                },
+                navigation,
+                MainListRequestStage::Admission,
+                source_kind,
+            );
+        }
+        if source_kind == Some(OpenPathKind::Directory) {
+            let (navigation, effects) = restore_override
+                .and_then(|restore| restore.adoption)
+                .map(|adoption| (Some(adoption.navigation), adoption.grid_open_effects))
+                .unwrap_or((navigation, None));
+            return self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
+                pdf_path, None, owner, effects, Some(OpenPathKind::Directory), restore_intent,
+                navigation, MainListRequestStage::Admission,
+            );
+        }
+        if source_kind == Some(OpenPathKind::Other) {
+            return FolderOpenOutcome::Ignored;
+        }
+        let is_epub = pdf_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"));
+        let (want_direction, warm_placeholder) =
+            if let Some(OpenPathKind::PdfFile(proof)) = source_kind {
+                (proof.want_direction, proof.warm)
+            } else {
+                let (want_direction, allow_placeholder) = pdf_open_direction_policy(
+                    &pdf_path,
+                    self.settings.follow_document_reading_direction,
+                    || {
+                        self.spread_db.as_ref().is_ok_and(|db| {
+                            !db.get_state_with_fallback(&pdf_path, None)
+                                .needs_document_direction(true)
+                        })
+                    },
+                );
+                let warm = if prepared_pages.is_none() && allow_placeholder {
+                    self.peek_pdf_meta_cache(&pdf_path, self.pdf_passwords.get(&pdf_path).is_some())
+                } else {
+                    None
+                };
+                (want_direction, warm)
+            };
         let restore_intent = restore_intent.for_book();
 
         if restore_intent.captures_list_departure() {
@@ -44399,11 +44741,6 @@ impl App {
                 return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
             }
         };
-        if !self.open_request_owner_is_current(&pdf_path, &owner)
-            || !self.snapshot_scope_allows_open(&pdf_path, &owner)
-        {
-            return FolderOpenOutcome::Ignored;
-        }
         self.retire_book_deferred_open();
         let mut previous_pdf_enumerate = self.pdf_enumerate_pending.take();
         let mut retained_source = None;
@@ -44537,29 +44874,7 @@ impl App {
         // Collect neighboring books while the source grid is still mounted.
         let neighbor_pdf_paths = self.collect_neighbor_pdf_paths(&pdf_path);
 
-        // Released warm-cache behavior: a verified stamp/page-count cache hit can commit the
-        // placeholder on this first visible frame. Enumeration still verifies it in the worker.
-        let is_epub = pdf_path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"));
-        let (want_direction, allow_placeholder) = pdf_open_direction_policy(
-            &pdf_path,
-            self.settings.follow_document_reading_direction,
-            || {
-                self.spread_db.as_ref().is_ok_and(|db| {
-                    let stored = db.get_state_with_fallback(&pdf_path, None);
-                    !stored.needs_document_direction(true)
-                })
-            },
-        );
-
-        let warm_placeholder = if prepared_pages.is_none() && allow_placeholder {
-            self.peek_pdf_meta_cache(&pdf_path, self.pdf_passwords.get(&pdf_path).is_some())
-        } else {
-            None
-        };
-
+        // A proven warm PDF still adopts on this first frame; enumeration verifies it below.
         if let Some(pages) = prepared_pages {
             if !matches!(
                 restore_intent.materialization_intent(),
@@ -44953,49 +45268,79 @@ impl App {
     /// Probe the warm catalog for an immediate visible PDF adoption. Plain PDFs use the same
     /// requested-file metadata lookup as the released direct-open path, including opens from an
     /// address, bookmark, or activation whose PDF is absent from the mounted rows.
+    fn probe_plain_pdf_meta_cache_kind(
+        &mut self,
+        pdf_path: &Path,
+        has_saved_password: bool,
+        want_direction: bool,
+    ) -> Option<OpenPathKind> {
+        // This is the same requested-file stat formerly performed by peek_pdf_meta_cache.
+        let metadata = std::fs::metadata(pdf_path).ok()?;
+        if metadata.is_dir() {
+            return Some(OpenPathKind::Directory);
+        }
+        if !metadata.is_file() {
+            return Some(OpenPathKind::Other);
+        }
+        let warm = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|time| {
+                let mtime = time.as_secs() as i64;
+                self.cached_pdf_meta_for_stamp(
+                    pdf_path,
+                    has_saved_password,
+                    mtime,
+                    metadata.len() as i64,
+                    mtime,
+                    metadata.len(),
+                )
+            });
+        Some(OpenPathKind::PdfFile(PdfFileOpenProof {
+            warm,
+            want_direction,
+        }))
+    }
+
     fn peek_pdf_meta_cache(
         &mut self,
         pdf_path: &Path,
         has_saved_password: bool,
     ) -> Option<(u32, i64, u64)> {
+        if pdf_stamp_policy_for_path(pdf_path)
+            != crate::thumb_loader::PdfStampPolicy::ResolveInWorker
+        {
+            return match self.probe_plain_pdf_meta_cache_kind(
+                pdf_path,
+                has_saved_password,
+                false,
+            )? {
+                OpenPathKind::PdfFile(proof) => proof.warm,
+                _ => None,
+            };
+        }
+        // EPUB generation stamps remain memory-only and are not file/dir proof.
+        let read = crate::pdf_loader::pinned_epub_target(pdf_path)?;
+        let (id, size) = read.stamp.generation_catalog_pair()?;
+        let source = read.display_source_state?;
+        const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+        let mtime = (source.mtime_ticks.saturating_sub(FILETIME_UNIX_EPOCH) / 10_000_000) as i64;
+        self.cached_pdf_meta_for_stamp(pdf_path, has_saved_password, id, size, mtime, source.size)
+    }
+
+    fn cached_pdf_meta_for_stamp(
+        &mut self,
+        pdf_path: &Path,
+        has_saved_password: bool,
+        lookup_mtime: i64,
+        lookup_size: i64,
+        mtime: i64,
+        file_size: u64,
+    ) -> Option<(u32, i64, u64)> {
         let filename = pdf_path.file_name()?.to_str()?.to_string();
         let parent = pdf_path.parent()?.to_path_buf();
-
-        let is_epub = pdf_stamp_policy_for_path(pdf_path)
-            == crate::thumb_loader::PdfStampPolicy::ResolveInWorker;
-        let epub_read = if is_epub {
-            // The pinned table is memory-only. An unpinned book needs DB and source I/O,
-            // so it waits for the normal background enumeration instead.
-            Some(crate::pdf_loader::pinned_epub_target(pdf_path)?)
-        } else {
-            None
-        };
-        let (lookup_mtime, lookup_size, mtime, file_size) = if let Some(read) = epub_read.as_ref() {
-            let (id, size) = read.stamp.generation_catalog_pair()?;
-            let source = read.display_source_state?;
-            const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
-            let display_mtime =
-                (source.mtime_ticks.saturating_sub(FILETIME_UNIX_EPOCH) / 10_000_000) as i64;
-            (id, size, display_mtime, source.size)
-        } else {
-            // Preserve master's single requested-file stat and catalog stamp. It is the
-            // existing warm direct-open cost, and does not classify the target or scan rows.
-            let meta = std::fs::metadata(pdf_path).ok()?;
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)?;
-            let file_size = meta.len();
-            (mtime, file_size as i64, mtime, file_size)
-        };
-
-        // 親フォルダの catalog DB を **warm hit 経由のみ** で取得する (review #6 対応)。
-        // ここは UI スレッドの「Enter→placeholder 即表示」hot path なので、
-        // cold open (PRAGMA + schema init で 5-150ms) を絶対に走らせない。
-        // warm miss なら placeholder は出さず通常 enumerate (async) に任せる。
-        // 一度 catalog が warm-up された後の 2 回目以降の Enter で初めて
-        // placeholder が出る、という degraded UX で許容する。
+        // UI hot path: a miss must use async enumeration, never a cold catalog open.
         let (page_count, password_required) = {
             let catalog = self.peek_warm_catalog(&parent)?;
             catalog
@@ -63781,8 +64126,10 @@ impl App {
         };
         let destination = match kind {
             OpenPathKind::Directory => JumpToFolderDestination::PhysicalDirectory(path),
-            OpenPathKind::File => JumpToFolderDestination::ArchiveContainer(path),
-            OpenPathKind::Other => return,
+            OpenPathKind::File | OpenPathKind::PdfFile(_) => {
+                JumpToFolderDestination::ArchiveContainer(path)
+            }
+            OpenPathKind::Other | OpenPathKind::UnclassifiedPdf(_) => return,
         };
         self.begin_context_jump_to_folder_with_navigation(
             JumpToFolderRequest {
@@ -64919,6 +65266,7 @@ impl App {
                             },
                             ready.navigation.clone(),
                             MainListRequestStage::Continuation,
+                            None,
                         ) {
                             Ok(()) => return None,
                             Err(Some(scan)) => scan,

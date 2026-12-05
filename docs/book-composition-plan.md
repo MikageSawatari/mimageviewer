@@ -370,6 +370,36 @@ hydrationの順をすべて処理するため、test-onlyの `finish_physical_na
 修正後のcargo・テスト・製品起動・commitは未実施。上の6失敗の実行観測は設計担当のものとし、
 この差分が成功したとの記録にはしない。実行での確認は設計担当が行う。
 
+2026-12-05再確認（HEAD `98fc1e905`、設計担当報告626件中623成功・3失敗）:
+上の「5件はテスト側」の判断を訂正する。tray close・既定表示・通常closeの3件は、
+`a.pdf` 実フォルダを開く製品経路にも不具合があり、全stageを完了しても採用されなかった。
+`path_needs_open_classification` はEPUB/書庫拡張子を対象としPDFは含まず、
+`load_folder_with_scan_claimed_with_search_origin_with_root_grid_authority` の
+`is_paged_document_path` 分岐へ未分類で入り、PDF列挙を始めていた。ZIP/CBZは既存workerがDirectoryを確定する。
+
+修正は `prepare_pdf_open_source_kind` で既存のPDF warm-cache用metadataを再利用し、
+Directoryまたは `PdfFileOpenProof` を形式分岐前に渡す。cache missでも種類を捨てない。
+placeholder不可の場合は既存分類workerへ渡し、算出済み方向policyもworkerからFile結果へ引き継ぐ。
+走査済みpre_scan/Folder行はDirectoryを優先し、直接PDF入口も種類確定までbook intent化・旧PDF取消をしない。
+実PDFのwarm即時採用、パスワード再開と変換済みPDFの既知File入口は維持する。
+Smartは同じproofを受け取り、未分類のPDFは既存preflight owner内のworkerで種類を確定する。
+Directoryに補正したpayload・target kind・Scoped位置・navigation entriesを採用先と履歴で一致させる。
+元のentry Arcはcurrentness確認まで保持し、offscreen rootの再生成にも確定種類を反映する。
+Directoryのmodal化は不要で、既存のtyped continuation/preflightに載せる。detached述語・viewportは変更しない。
+
+新規回帰は `pdf_named_directory_open_entries_use_source_kind_418`（raw/navigation/直接PDF/走査済み/
+製本/旧PdfFile行、方向設定ON/OFF、旧PDF cache対照）、
+`pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418`（旧PDF保持）、
+`pdf_named_directory_smart_preflight_adopts_folder_navigation_kind_418`（Smart種類と履歴位置）。
+設計担当が報告した3件の期待値・完了helper・待ち時間は今回変更しない。cargo・製品起動・commitは未実施。
+実行での確認は設計担当が行う。公開manual/fullscreen.htmlの通常フォルダ規則と一致するため追記不要。
+
+入口の再棚卸し: トレイ復帰・ゲームパッド・お気に入り・本棚/検索/コレクションは共通の通常ロードか
+型付きSmart入口へ入り、直接PDF呼出しも上記境界で確認する。startup-open-resolve、
+physical-history preflight、Remote `enumerate` は既存workerがmetadata.is_dirを先に判定する。
+種類の無いPathOnly recipe、Remoteのtest-only spread helper、ツリー追従の字句helperは下記の理由で残す。
+サムネイル/仮想ページkey/抽出形式の拡張子判定は、採用一覧の本種別を決める入口には変更しない。
+
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:
 - `PhysicalSourceKind::PathOnly` とsnapshotのPathOnly分岐、Remoteのtest-only `spread_payload` は

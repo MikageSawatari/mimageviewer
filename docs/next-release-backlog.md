@@ -923,6 +923,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - テスト修正 2026-12-05 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 設計担当報告のHEAD 00a44cabd・626件中6失敗を確認。5件は種類判定後のhistory/direct scanが未採用のまま検査していたテスト側の問題。既存の全stage処理を再利用し、採用先一致も検査する。
   Remoteの1件は通常フォルダにも既存のcanonical_image_book既定を使う仕様（web-remote-plan §12.27）とSingle期待の不一致。通常名を基準にmode/directionを比較し、sort lock・行順・本物ZIP対照は維持。6件ごとの原因とコード参照はbook-composition-plan §3.1。
   製品コード・待ち時間・retry・sleepは変更しない。修正後のcargo・テスト・製品起動・commitは未実施。実行での確認は設計担当が行う。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): HEAD 98fc1e905の残存3失敗は製品側。PDFだけ分類workerを通らず、未分類のまま `is_paged_document_path` から文書列挙へ入るため、a.pdf実フォルダを採用しなかった。上のテスト側との判断を3件について訂正。
+  `prepare_pdf_open_source_kind` で既存warm metadataの種類を型として保持し、照会しない設定ではworkerで確定。通常/直接PDF/Smartの採用・履歴へDirectoryを渡し、実PDFのwarm即時表示・旧owner保持を維持する。
+  テスト: `pdf_named_directory_open_entries_use_source_kind_418`、`pdf_named_directory_classification_retains_incumbent_pdf_until_adoption_418`、`pdf_named_directory_smart_preflight_adopts_folder_navigation_kind_418`。残存3テストの期待・待ち方は変更しない。実行での確認は設計担当が行う。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子

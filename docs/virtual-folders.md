@@ -104,6 +104,15 @@ PDFのwarm placeholder/collection/smart-folder preflightも同じ取得要否を
 一緒に保持する由来を使う。走査前のパスだけの入口は `PathOnly` として従来の判定を保ち、
 UIから新しい同期ファイル照会は行わない。
 
+PDF読み込み入口の追補（§1.418、2026-12-05、未取り込み・実行未確認）:
+rawの `a.pdf` を文書と推測して列挙しない。走査済みDirectoryを優先し、未分類PDFは
+既存warm-cache metadataの結果を `OpenPathKind` / `PdfFileOpenProof` として形式分岐まで保持する。
+placeholderを使わない場合は既存分類workerで確認し、方向policyは再照会せずFile結果へ渡す。
+直接PDF/通常ロード/トレイ復帰/Smartで同じ種類規則を使う。Smartは種類確認もpreflight ownerに属し、
+採用済みnavigation entriesとScoped位置をFolderに揃える。実PDFの即時warm採用は維持する。
+種類未確定の時点ではbook intent化や現在のPDF receiver取消を行わない。
+UIの新しい同期metadata・cold catalog openは追加しない。
+
 独立レビューP2への追補（2026-12-05、未取り込み・実行未確認）:
 固定一覧の子で解除する物理一覧資格、通常の閲覧終了とtray格納時の帰路も
 `current_physical_source_kind` で採用済み種類を共有する。本扱いOFFの実フォルダは

@@ -31147,11 +31147,13 @@ mod phase_c_folder_nav_history_tests {
             app.start_open_path_classification_owned(
                 crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
                 crate::app::ClassifiedOpenContinuation::DirectScan {
-                    pre_scan: None,
+                    source: crate::app::ClassifiedScanSource::Physical {
+                        pre_scan: None,
+                        root_grid_authority: None
+                    },
                     owner: crate::app::OpenRequestOwner::Navigation,
                     grid_effects: None,
                     restore_intent: crate::app::StartupListIntent::ExplicitList,
-                    root_grid_authority: None,
                 },
             ),
             crate::app::OpenAdmission::Accepted

@@ -5072,11 +5072,13 @@ mod tests {
                     restore_intent: StartupListIntent::ExplicitList,
                 },
                 "scan" => ClassifiedOpenContinuation::DirectScan {
-                    pre_scan: None,
+                    source: super::ClassifiedScanSource::Physical {
+                        pre_scan: None,
+                        root_grid_authority: None,
+                    },
                     owner: OpenRequestOwner::Navigation,
                     grid_effects: None,
                     restore_intent: StartupListIntent::ExplicitList,
-                    root_grid_authority: None,
                 },
                 "navigation" => ClassifiedOpenContinuation::DirectNavigation {
                     pre_scan: None,

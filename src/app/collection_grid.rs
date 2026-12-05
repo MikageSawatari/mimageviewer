@@ -10364,6 +10364,7 @@ mod tests {
                 None,
                 None,
                 crate::app::StartupListIntent::ExplicitList,
+                Some(super::super::OpenPathKind::File),
             ),
             super::super::FolderOpenOutcome::Loaded
         );
