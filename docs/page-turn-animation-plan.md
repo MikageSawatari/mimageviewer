@@ -1647,6 +1647,9 @@ prepareはnormal pipelineの一回のみ、projection recipe/canonical unitsはo
 
 部分leaf receiptは頁ごとの初出だけを証明し、fs ready/navigation完了の証拠に使わない。
 incomingの各実頁は面積5%以上・connected short edge 8pt以上で`first_visible`を一回記録する。
+canonical flat の診断は採用された receipt の面積 > 0 と event mask の積で各頁の初出を判定する (§1.749、2026-12-05 対応・未取り込み・実行確認待ち)。
+取消着地では、その提出で全実頁が見えた場合だけ `fully_visible` / `canonical_visible` を記録する。正常完走の `finish` / `fully_visible` は従来どおり。
+可視性の ledger は診断専用で、面積 0 を含む flat の採用・navigation 解放とは分ける。実行確認は設計担当が行う。
 全実頁のcanonical flatのaccepted receiptが後のowning frameで確認されて初めて旧sequenceを完了する。
 割込みはcontext所有の`Completing { incoming, flat receipt, one resolved continuation }`へ移り、outgoing effect pinを退役する。
 終了入力→continuation commit→fresh page/composition/frame snapshotの共通境界をroot/F12で通す。
