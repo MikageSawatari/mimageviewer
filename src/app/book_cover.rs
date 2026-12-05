@@ -539,7 +539,7 @@ impl CoverResolver<'_> {
             }
             let prepared = match crate::thumb_loader::prepare_load_request_stamp(&request) {
                 Ok(prepared) => prepared,
-                Err(()) => {
+                Err(_) => {
                     if let Some(fallback) = request.epub_pin_fallback.take() {
                         request = *fallback;
                         continue;

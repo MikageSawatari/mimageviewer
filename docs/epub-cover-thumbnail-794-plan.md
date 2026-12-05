@@ -1,6 +1,6 @@
 # 未変換の EPUB から表紙サムネイルを作る (§1.794) 設計
 
-- 状態: **設計済み (第 3 版、2026-12-05)**。独立設計レビュー第 3 回で ACCEPT。実装は未着手 (収録版は見積もりを見て利用者が決める)。
+- 状態: **実装済み (レビュー待ち)**。第 3 版の設計を実装。独立設計レビュー第 3 回で ACCEPT。コンパイル・テストは共有 runner で確認待ち (収録版は利用者が決める)。
 - 正本のバックログ: [next-release-backlog.md §1.794](next-release-backlog.md)。
 - 前提の設計: [EPUB → PDF 組み込み設計](epub-pdf-integration-plan.md) (以下「組み込み設計」)。
 - 行番号は master `2a97505b3` のもの。
@@ -473,3 +473,179 @@ Remote の 60 秒の HTTP キャッシュを §4.8 に記録した。
 | # | 指摘 | 判断 | 対応 |
 | --- | --- | --- | --- |
 | 1 [P3] | `media-type` と中身の食い違いの試験の期待値が、中身を優先する §4.2 と合わない | 正しい | §6 で「宣言は WebP・中身は PNG → 採る」「宣言は PNG・中身は WebP → 次の段へ」に分けた |
+
+## 11. 実装記録と検証の引き継ぎ (2026-12-05)
+
+§3〜§7 を実装。`package::select_cover` の実体は `package/cover.rs`、上限付きデコードの共通部は
+`embedded_picture.rs` に置いた。既存の音声デコード本体・metadata の処理は維持し、スキーマは変更していない。
+ディスクの `audioart:` と既存 API の音声専用名は維持し、`EmbeddedArtKind` で鍵の版を集約した。
+在庫は `complete_embedded_art_inventory`、掃除の呼び出しは `run_embedded_art_prune` に改名した。
+
+### タイル要求の入口の全数表
+
+| 入口 / 用途 | 印と準備 |
+| --- | --- |
+| 通常フォルダの `PdfFile(.epub)` | `make_load_request_with_visibility` が `Automatic` を付ける |
+| 検索・コレクション・履歴・タグ・スマートフォルダの本 | 同じ生成関数。full-path 鍵でも同じ印。`make_load_request_marks_only_epub_book_tiles_at_every_key_entry` で検査 |
+| priority / prefetch / idle upgrade の通常 pool への投入 | すべて `attach_pool_thumbnail_context` → `prepare_epub_cover`。既存の共有 I/O owner と cache admission を `Prepared` に捕捉 |
+| EPUB 本自身のピン | ピン要求は `Disabled`、元の自動要求を `epub_pin_fallback` に保存。共通 pool 入口で代替も準備 |
+| フォルダの EPUB ページピン | ピン・フォルダ自動代替とも `Disabled`。未変換の内部画像をフォルダ代表へ採らない |
+| `PdfPage`、通常 PDF、ZIP、画像、フォルダ | `Disabled`。ページ・他の種類に抽出を適用しない |
+| サイズ標本の要求キー計算 | pool へ投入しない。印の準備・抽出なし |
+| `color_filter` の色抽出、`book_cover` の AI 表紙 | タイルとは別用途。印を準備せず、既存の未変換拒否を維持。`book_cover` は型付きエラーへの match 追従のみ |
+| Remote の本の表紙 | `load_image_timed` の既存 PDF 解決境界で `NotConverted` + Thumbnail + File + EPUB の場合だけ生成器へ進む。ページは従来どおり |
+
+### 検証条件
+
+- 利用者の指示で、この作業では cargo の build / check / test / clippy / nextest を一切実行していない。
+  整形は引数なしの `cargo fmt`。コンパイル・自動試験の実行と受入は共有 runner の担当へ引き継ぐ。
+- `python scripts/check_site_cards.py` は 59 cards / 0 over、`python scripts/check_ui_glyphs.py` は 0 件。
+  製品バイナリ・実 worker の起動はしていない。試験用 EPUB はテスト内で合成する。
+- 自動試験は §8 の filter (worker 全件、epub_convert / epub_cover_thumbnail / embedded_picture /
+  catalog / thumb_loader / remote_ipc / folder_scan / audio_thumbnail / audio_album_art /
+  app の要求生成・ピン) を共有 runner で実行する。実 worker 往復は既存と同じ exe 存在条件で、
+  `MIV_EPUB_PDF_WORKER` に開発ビルドの worker を指定する。
+- §8 のサブ PC の実機観測・300 冊の初回表示計測と、利用者の手持ちの本の確認は未実施。
+
+### 変更ファイル一覧
+
+| ファイル | 要旨 |
+| --- | --- |
+| `crates/epub-pdf-worker/src/package.rs` | OPF・DRM解析を共有化し select_cover を公開 |
+| `crates/epub-pdf-worker/src/package/cover.rs` | 3段選択・展開上限・画像判定・DRM・合成ZIP試験 |
+| `crates/epub-pdf-worker/src/main.rs` | cover サブコマンド |
+| `crates/epub-pdf-worker/tests/cover_cli.rs` | CLI JSON・終了コード試験 |
+| `src/epub_convert.rs` | 型付き抽出結果・受信上限・wait_slice/kill・期限と取消・実worker条件付き試験 |
+| `src/epub_cover_thumbnail.rs` | FILETIMEキャッシュ・共有I/O許可・抽出と保存・FinalCache |
+| `src/epub_cover_thumbnail/tests.rs` | 生成器のキャッシュ・元変更・取消の回帰試験 |
+| `src/embedded_picture.rs` | 音声の上限付きJPEG/PNGデコードを共通化・上限試験 |
+| `src/audio_thumbnail.rs` | 共通デコーダの呼び出しへ変更、既存テストを維持 |
+| `src/lib.rs` | 新モジュール登録 |
+| `src/catalog.rs` | EmbeddedArtKind と epub1 鍵許可・共存と掃除の試験 |
+| `src/app/folder_scan.rs` | 完全在庫にEPUBを追加し中立名へ改名・試験 |
+| `src/cache_maintenance.rs` | 在庫掃除の関数・ログ名を中立名へ変更 |
+| `src/thumb_loader.rs` | 型付きNotConverted・抽出要求の所有・画像/取消終端・PDF保存経路の分離・試験 |
+| `src/app.rs` | EPUB本の自動印と共通pool準備・本ピンの代替・入口全数表試験 |
+| `src/app/book_cover.rs` | 型付きエラーへのmatch追従、AI用途の既存挙動維持 |
+| `src/app/tests.rs` | 在庫フィールド改名への追従 |
+| `src/app/similar_navigation_tests.rs` | 在庫フィールド改名への追従 |
+| `src/remote_ipc/container.rs` | 本表紙のNotConvertedだけ共通生成器へ・WebP/未変換/変換済みの回帰試験 |
+| `htdocs/mimageviewer/manual/formats.html` | 未変換の表紙・表紙なしアイコン・変換後の1ページ目を説明 |
+| `htdocs/mimageviewer/manual/faq.html` | EPUB一覧の同じ表示規則を説明 |
+| `htdocs/mimageviewer/index.html` | EPUB機能の説明を更新 |
+| `docs/epub-pdf-integration-plan.md` | §2-1・§4.1の未変換表示を更新 |
+| `docs/virtual-folders.md` | 抽出経路・保存鍵・ピン・Remoteの規則 |
+| `docs/async-architecture.md` | サムネイルworker・I/O許可・取消・上限・計装 |
+| `docs/architecture-overview.md` | 新モジュールと責務の説明 |
+| `docs/epub-cover-thumbnail-794-plan.md` | 実装済み(レビュー待ち)・入口表・検証引き継ぎ |
+
+### 追加テストの全一覧 (85 件、未実行)
+
+worker の3件の CLI 試験は `cover_cli` integration test binary。以下は crate 名を除くモジュールパス。
+
+- `package::cover::tests::cover_image_takes_priority_and_reports_actual_jpeg_metadata`
+- `package::cover::tests::meta_cover_accepts_id_href_and_normalized_member_path`
+- `package::cover::tests::meta_cover_id_precedes_a_different_matching_href`
+- `package::cover::tests::unsupported_signatures_fall_through_to_meta_cover`
+- `package::cover::tests::svg_gif_webp_avif_declarations_do_not_override_png_signature`
+- `package::cover::tests::missing_external_and_small_explicit_candidates_fall_through`
+- `package::cover::tests::explicit_cover_rejects_either_edge_below_64`
+- `package::cover::tests::invalid_meta_candidate_falls_through_to_first_page`
+- `package::cover::tests::first_page_accepts_direct_image_and_linear_no_xhtml`
+- `package::cover::tests::first_page_accepts_svg_image_wrapper_but_not_svg_spine_document`
+- `package::cover::tests::first_page_rejects_body_text_two_images_external_images_and_other_elements`
+- `package::cover::tests::first_page_rejects_small_logos_and_wide_ornaments`
+- `package::cover::tests::never_reads_second_spine_item_or_uses_guide`
+- `package::cover::tests::no_candidate_and_invalid_zip_are_deterministic_none`
+- `package::cover::tests::encrypted_explicit_member_falls_through_to_unencrypted_first_page`
+- `package::cover::tests::encrypted_first_page_image_and_xhtml_are_not_selected`
+- `package::cover::tests::encryption_parser_preserves_drm_rules_and_collects_members`
+- `package::cover::tests::rights_and_lcp_are_detected_by_name_without_reading_member_contents`
+- `package::cover::tests::drm_algorithm_is_none_drm`
+- `package::cover::tests::unsafe_archive_names_and_manifest_references_are_invalid`
+- `package::cover::tests::bounded_reader_stops_at_limit_plus_one`
+- `package::cover::tests::all_xml_limits_use_expanded_bytes_even_when_declared_size_is_forged`
+- `package::cover::tests::oversized_image_falls_through_and_reports_too_large_when_no_candidate_remains`
+- `package::cover::tests::entry_count_limit_is_enforced_before_member_reads`
+- `package::cover::tests::large_unrelated_member_is_never_read_and_second_spine_is_never_expanded`
+- `package::cover::tests::file_open_errors_are_transient_instead_of_none`
+- `package::cover::tests::inspect_report_is_unchanged_by_meta_cover_parsing`
+- `cover_cli::cover_found_is_one_json_object_with_exact_bytes_and_zero_exit`
+- `cover_cli::cover_none_drm_and_invalid_have_zero_exit`
+- `cover_cli::cover_missing_file_and_wrong_arguments_have_nonzero_exit`
+- `epub_convert::tests::epub_extract_cover_found_decodes_payload_and_keeps_metadata`
+- `epub_convert::tests::epub_extract_cover_none_reasons_are_successful_typed_results`
+- `epub_convert::tests::epub_extract_cover_nonzero_exit_is_transient_failure_even_for_none_json`
+- `epub_convert::tests::epub_extract_cover_invalid_json_and_unknown_results_are_protocol_errors`
+- `epub_convert::tests::epub_extract_cover_invalid_base64_is_protocol_error`
+- `epub_convert::tests::epub_extract_cover_receive_limit_rejects_even_valid_json_with_extra_whitespace`
+- `epub_convert::tests::epub_extract_cover_decoded_payload_limit_is_independent_of_receive_limit`
+- `epub_convert::tests::epub_extract_cover_cancelled_before_launch_does_not_spawn`
+- `epub_convert::tests::epub_extract_cover_cancelled_after_setup_does_not_spawn`
+- `epub_convert::tests::epub_extract_cover_visibility_cancel_during_wait_kills_child`
+- `epub_convert::tests::epub_extract_cover_more_than_one_slice_completes_without_kill`
+- `epub_convert::tests::epub_extract_cover_overall_deadline_kills_child`
+- `epub_convert::tests::epub_extract_cover_zero_deadline_does_not_spawn`
+- `epub_convert::tests::epub_extract_cover_spawn_failure_is_transient_error`
+- `epub_convert::tests::epub_extract_cover_native_slice_elapsed_preserves_child_and_legacy_wait_timeout_kills`
+- `epub_convert::tests::epub_extract_cover_native_slice_cancel_terminates_job`
+- `epub_convert::tests::epub_extract_cover_real_worker_round_trip_when_available`
+- `epub_cover_thumbnail::tests::epub_cover_miss_extracts_and_saves_final_pixels`
+- `epub_cover_thumbnail::tests::epub_cover_cache_hit_never_extracts_even_after_idle`
+- `epub_cover_thumbnail::tests::epub_cover_absence_hit_never_extracts`
+- `epub_cover_thumbnail::tests::epub_cover_cache_only_miss_never_extracts_or_creates_database`
+- `epub_cover_thumbnail::tests::epub_cover_disabled_cache_does_not_save_pixels_or_absence`
+- `epub_cover_thumbnail::tests::epub_cover_transient_failure_is_not_saved`
+- `epub_cover_thumbnail::tests::epub_cover_cancelled_extraction_is_not_saved`
+- `epub_cover_thumbnail::tests::epub_cover_invalid_and_unsupported_pictures_save_absence`
+- `epub_cover_thumbnail::tests::epub_cover_source_change_during_generation_never_saves_or_displays`
+- `epub_cover_thumbnail::tests::epub_cover_filetime_change_within_same_second_and_size_reextracts`
+- `epub_cover_thumbnail::tests::epub_cover_cache_hit_is_outside_io_permit`
+- `epub_cover_thumbnail::tests::epub_cover_out_of_range_after_permit_does_not_spawn`
+- `epub_cover_thumbnail::tests::epub_cover_cancel_while_waiting_for_io_permit_does_not_spawn`
+- `embedded_picture::tests::embedded_picture_rejects_over_forty_million_pixels_without_native_decode`
+- `embedded_picture::tests::embedded_picture_rejects_decode_budget_without_unbounded_fallback`
+- `embedded_picture::tests::embedded_picture_rejects_unsupported_format_without_native_decode`
+- `catalog::tests::epub_cover_catalog_key_versions_are_validated_and_mp3_rows_coexist`
+- `catalog::tests::epub_cover_catalog_pixels_and_absence_replace_each_other_with_exact_filetime`
+- `catalog::tests::epub_cover_catalog_is_excluded_from_general_load_and_missing_prune`
+- `catalog::tests::epub_cover_catalog_inventory_preserves_present_and_prunes_removed_books`
+- `catalog::tests::epub_cover_catalog_folder_deletion_removes_both_result_kinds`
+- `app::folder_scan::page_count_tests::epub_cover_inventory_keeps_epub_before_ignore_and_same_name_pdf_filters`
+- `thumb_loader::tests::marked_unconverted_epub_tile_uses_final_unrotatable_art_without_pdf_cache_writes`
+- `thumb_loader::tests::extracted_epub_cover_bypasses_parent_row_writeback`
+- `thumb_loader::tests::unmarked_epub_page_does_not_use_saved_cover`
+- `thumb_loader::tests::marked_epub_unavailable_does_not_use_saved_cover`
+- `thumb_loader::tests::epub_book_pin_uses_automatic_cover_only_after_not_converted`
+- `thumb_loader::tests::marked_epub_out_of_keep_uses_cancel_terminal`
+- `thumb_loader::tests::converted_epub_pin_keeps_page_and_does_not_use_automatic_fallback`
+- `thumb_loader::tests::marked_epub_no_cover_keeps_existing_icon_terminal`
+- `thumb_loader::tests::epub_resolution_distinguishes_not_converted_from_other_errors`
+- `app::epub_cover_request_tests::make_load_request_marks_only_epub_book_tiles_at_every_key_entry`
+- `app::epub_cover_request_tests::apply_folder_thumb_pin_attaches_marked_fallback_only_to_epub_books`
+- `app::epub_cover_request_tests::folder_epub_page_pin_retains_unmarked_folder_automatic_fallback`
+- `app::epub_cover_request_tests::common_pool_attachment_prepares_epub_tiles_and_pinned_fallbacks`
+- `remote_ipc::container::tests::remote_unconverted_epub_cover_returns_cached_webp_without_pdf_rows`
+- `remote_ipc::container::tests::remote_unconverted_epub_without_cover_retains_placeholder_error`
+- `remote_ipc::container::tests::remote_unconverted_epub_page_thumbnail_does_not_read_cover`
+
+既存試験の拡張: `thumb_loader::tests::unconverted_epub_tile_uses_icon_fallback_without_recording_failure`、
+`thumb_loader::tests::reconverted_epub_thumbnail_worker_hits_current_generation_row`、
+`remote_ipc::container::tests::remote_epub_page_render_and_thumbnail_use_converted_generation`。
+在庫の既存2件は `complete_embedded_art_inventory` の名前へ追従。音声の既存試験・metadata 試験は維持。
+
+### 共有 runner の nextest filter
+
+```powershell
+cargo nextest run -p epub-pdf-worker
+cargo nextest run -p mimageviewer --lib -E 'test(/epub_convert::/) + test(/epub_cover_thumbnail::/) + test(/embedded_picture::/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/catalog::/) + test(/thumb_loader::/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/remote_ipc::/) + test(/folder_scan::/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/audio_thumbnail::/) + test(/audio_album_art::/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/app::epub_cover_request_tests::/) + test(/make_load_request/) + test(/apply_folder_thumb_pin/) + test(/epub.*pin/) + test(/pin.*epub/) + test(/full_path/) + test(/book_cover::/)'
+```
+
+実 worker の条件付き往復を実行する回は、`MIV_EPUB_PDF_WORKER` に runner 側の開発ビルドの
+`mimageviewer-epub-pdf.exe` を指定する。lib 全件と実機の確認は §8 の分担を維持する。
+設計と異なる利用者向け挙動は無し。型・借用・全 trait 実装と移動したデコード本体は静的確認済みだが、
+コンパイル・nextest・Windows Job/実workerの実行結果はこの作業では未確認。

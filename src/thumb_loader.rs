@@ -1120,23 +1120,62 @@ pub(crate) fn stamp_resolved_pdf_request(
     Some(stamped)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrepareRequestError {
+    NotConverted,
+    Unavailable,
+}
+
+/// A book tile permits extraction only after UI admission captures its work context.
+#[derive(Clone, Default)]
+pub enum EpubCoverRequest {
+    #[default]
+    Disabled,
+    Automatic,
+    Prepared {
+        cache_dir: std::path::PathBuf,
+        admission: crate::catalog::CatalogAdmission,
+        io_sem: Arc<crate::io_semaphore::GlobalIoSemaphore>,
+    },
+}
+
+impl LoadRequest {
+    pub(crate) fn prepare_epub_cover(
+        &mut self,
+        io_sem: &Arc<crate::io_semaphore::GlobalIoSemaphore>,
+    ) {
+        if matches!(self.epub_cover, EpubCoverRequest::Automatic) {
+            let cache_dir = crate::catalog::default_cache_dir();
+            self.epub_cover = EpubCoverRequest::Prepared {
+                admission: crate::catalog::CatalogAccess::for_cache_dir(&cache_dir).admit(),
+                cache_dir,
+                io_sem: Arc::clone(io_sem),
+            };
+        }
+        if let Some(fallback) = self.epub_pin_fallback.as_mut() {
+            fallback.prepare_epub_cover(io_sem);
+        }
+    }
+}
+
 /// Resolve the EPUB lease and its cache stamp before any cache lookup.
 /// The caller retains this same lease through rendering.
 pub(crate) fn prepare_load_request_stamp(
     req: &LoadRequest,
-) -> Result<Option<(LoadRequest, crate::pdf_loader::ReadTarget)>, ()> {
+) -> Result<Option<(LoadRequest, crate::pdf_loader::ReadTarget)>, PrepareRequestError> {
     match &req.pdf_stamp_policy {
         PdfStampPolicy::ResolveInWorker => {
             match crate::pdf_loader::resolve_read_target(&req.path) {
                 Ok(read) => {
                     let Some(stamped) = stamp_resolved_pdf_request(req, &read) else {
-                        return Err(());
+                        return Err(PrepareRequestError::Unavailable);
                     };
                     Ok(Some((stamped, read)))
                 }
-                Err(_) => {
-                    return Err(());
+                Err(crate::pdf_loader::PdfReadError::NotConverted) => {
+                    Err(PrepareRequestError::NotConverted)
                 }
+                Err(_) => Err(PrepareRequestError::Unavailable),
             }
         }
         PdfStampPolicy::Resolved(read) => {
@@ -1145,7 +1184,7 @@ pub(crate) fn prepare_load_request_stamp(
                 .generation_catalog_pair()
                 .is_some_and(|stamp| (req.mtime, req.file_size) != stamp)
             {
-                return Err(());
+                return Err(PrepareRequestError::Unavailable);
             }
             Ok(Some((req.clone(), read.clone())))
         }
@@ -1689,6 +1728,7 @@ pub struct LoadRequest {
     /// EPUB requests carry no cache identity from `image_metas`; the caller either
     /// resolves before queueing or asks the worker to resolve.
     pub pdf_stamp_policy: PdfStampPolicy,
+    pub epub_cover: EpubCoverRequest,
     /// 非破壊編集プレビューのページキー。編集済み画像系アイテムだけに設定する。
     pub edit_preview_key: Option<String>,
     /// Representative-only crop, assigned atomically with its pinned key.
@@ -4072,7 +4112,81 @@ fn process_load_request_with_provider(
 
     let resolved_request = match prepare_load_request_stamp(req) {
         Ok(prepared) => prepared,
-        Err(()) => {
+        Err(PrepareRequestError::NotConverted)
+            if matches!(req.epub_cover, EpubCoverRequest::Prepared { .. }) =>
+        {
+            let EpubCoverRequest::Prepared {
+                cache_dir,
+                admission,
+                io_sem,
+            } = &req.epub_cover
+            else {
+                unreachable!();
+            };
+            let should_cancel = || {
+                cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+                    || !thumbnail_request_in_current_keep(
+                        req,
+                        still_seek_thumbnail_pages.map(|pages| pages.as_ref()),
+                        keep_start.load(Ordering::Relaxed),
+                        keep_end.load(Ordering::Relaxed),
+                    )
+            };
+            let options = crate::epub_cover_thumbnail::EpubCoverThumbnailOptions {
+                thumb_px,
+                thumb_quality: thumb_quality as f32,
+                cache_dir: cache_dir.clone(),
+                cache_decision,
+                io_sem: Arc::clone(io_sem),
+            };
+            let payload = match crate::epub_cover_thumbnail::generate_with_options(
+                &req.path,
+                &options,
+                req.source_policy,
+                *admission,
+                display_px,
+                &should_cancel,
+            ) {
+                Ok(Some(pixels)) => ThumbMsgPayload::Pixels(ThumbPixels {
+                    composite_rotation: None,
+                    auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    cover: CoverIdentity::Unrotatable,
+                    converted_source_binding: None,
+                    image: pixels.image,
+                    origin: ThumbLoadOrigin::FinalCache,
+                    from_edit_preview: false,
+                    edit_preview_adjustment: None,
+                    source_coverage: crate::source_coverage::SourceCoverage::FullSource,
+                    source_dims: Some(pixels.source_dims),
+                    layout_dims: None,
+                }),
+                Ok(None) => {
+                    send_thumb_failed(req, tx, gen_done);
+                    return;
+                }
+                Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Canceled) => {
+                    ThumbMsgPayload::Canceled
+                }
+                Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Failed(error)) => {
+                    crate::logger::log(format!(
+                        "epub cover thumbnail failed {}: {error}",
+                        req.path.display()
+                    ));
+                    send_thumb_failed(req, tx, gen_done);
+                    return;
+                }
+            };
+            let _ = tx.send(ThumbMsg {
+                idx: req.idx,
+                input_seq: req.input_seq,
+                items_gen: req.items_gen,
+                request_id: req.request_id,
+                payload,
+            });
+            gen_done.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        Err(_) => {
             fallback_or_fail();
             return;
         }
@@ -15005,18 +15119,263 @@ mod tests {
         assert_ne!(stamped.cache_key_override, fresh.cache_key_override);
     }
 
-    #[test]
-    fn unconverted_epub_tile_uses_icon_fallback_without_recording_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("unconverted.epub");
-        std::fs::write(&source, b"epub without a conversion").unwrap();
-        let req = LoadRequest {
-            idx: 0,
+    fn cached_epub_cover_request(root: &Path, no_art: bool) -> LoadRequest {
+        let source = root.join("book.epub");
+        std::fs::write(
+            &source,
+            b"synthetic source; cached result avoids a child process",
+        )
+        .unwrap();
+        let cache_dir = root.join("cover-cache");
+        let admission = crate::catalog::CatalogAccess::for_cache_dir(&cache_dir).admit();
+        let state = crate::epub_cache::source_state(&std::fs::metadata(&source).unwrap());
+        let stamp = crate::catalog::AudioArtSourceStamp {
+            mtime_secs: state.mtime_ticks as i64,
+            file_size: state.size as i64,
+        };
+        let scope = crate::catalog::AudioArtCatalogScope::new(root);
+        let key = scope.key_for_kind(&source, crate::catalog::EmbeddedArtKind::EpubCoverV1);
+        if no_art {
+            crate::catalog::save_audio_art_absence(
+                &cache_dir,
+                &scope,
+                &key,
+                stamp,
+                admission,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        } else {
+            let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                64,
+                96,
+                image::Rgba([17, 53, 119, 255]),
+            ));
+            let (jpeg_data, _, _) = crate::catalog::encode_thumb_webp(&image, 96, 75.0).unwrap();
+            let entry = crate::catalog::CacheEntry {
+                mtime: stamp.mtime_secs,
+                file_size: stamp.file_size,
+                jpeg_data,
+                source_dims: Some((640, 960)),
+                layout_dims: None,
+                cover: CoverIdentity::Unrotatable,
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                folder_provenance: None,
+                selection_proof: None,
+            };
+            crate::catalog::save_audio_art_pixels(
+                &cache_dir,
+                &scope,
+                &key,
+                &entry,
+                admission,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        }
+        LoadRequest {
             path: source,
             pdf_page: Some(0),
             pdf_stamp_policy: PdfStampPolicy::ResolveInWorker,
+            cache_key_override: Some("pdfthumb:book.epub".into()),
+            epub_cover: EpubCoverRequest::Prepared {
+                cache_dir,
+                admission,
+                io_sem: Arc::new(crate::io_semaphore::GlobalIoSemaphore::new(1)),
+            },
+            source_policy: LoadSourcePolicy::CacheOnly,
             ..Default::default()
+        }
+    }
+
+    fn run_epub_cover_request(
+        req: &LoadRequest,
+    ) -> (
+        ThumbMsg,
+        std::collections::HashMap<String, crate::catalog::CacheEntry>,
+    ) {
+        let cache_map = std::sync::RwLock::new(std::collections::HashMap::new());
+        let (tx, rx) = mpsc::channel();
+        let done = Arc::new(AtomicUsize::new(0));
+        let stats = Arc::new(Mutex::new(crate::stats::ThumbStats::default()));
+        process_load_request(
+            &mut req.clone(),
+            &cache_map,
+            &tx,
+            None,
+            96,
+            75,
+            96,
+            make_decision(CachePolicy::Off, 25, 2_000_000),
+            &done,
+            &stats,
+            None,
+            &Arc::new(AtomicUsize::new(0)),
+            &Arc::new(AtomicUsize::new(1)),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(done.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.lock().unwrap().count_failed, 0);
+        (rx.try_recv().unwrap(), cache_map.into_inner().unwrap())
+    }
+
+    #[test]
+    fn marked_unconverted_epub_tile_uses_final_unrotatable_art_without_pdf_cache_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut req = cached_epub_cover_request(root.path(), false);
+        for key in [
+            "pdfthumb:book.epub".to_owned(),
+            format!("pdfthumb:{}", req.path.display()),
+        ] {
+            req.cache_key_override = Some(key.clone());
+            let (message, map) = run_epub_cover_request(&req);
+            let pixels = message.pixels().expect("cached EPUB cover");
+            assert_eq!(pixels.cover, CoverIdentity::Unrotatable);
+            assert_eq!(pixels.origin, ThumbLoadOrigin::FinalCache);
+            assert!(pixels.origin.blocks_idle_upgrade());
+            assert_eq!(pixels.source_dims, Some((640, 960)));
+            assert!(matches!(
+                pixels.auto_material,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic
+            ));
+            assert!(map.is_empty());
+            let EpubCoverRequest::Prepared { cache_dir, .. } = &req.epub_cover else {
+                unreachable!()
+            };
+            let catalog = crate::catalog::CatalogDb::open(cache_dir, root.path()).unwrap();
+            assert!(catalog.load_one(&key).unwrap().is_none());
+            assert!(catalog.load_all().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn extracted_epub_cover_bypasses_parent_row_writeback() {
+        let root = tempfile::tempdir().unwrap();
+        let mut req = cached_epub_cover_request(root.path(), false);
+        let EpubCoverRequest::Prepared {
+            cache_dir,
+            admission,
+            ..
+        } = &req.epub_cover
+        else {
+            unreachable!()
         };
+        let cache_dir = cache_dir.clone();
+        let key = req.cache_key_override.clone().unwrap();
+        req.catalog_target = RequestCatalog::Parent {
+            row: ParentRow {
+                source: req.path.clone(),
+                folder: root.path().to_path_buf(),
+                row_key: key.clone(),
+            },
+            work: crate::catalog::CatalogWork::with_admission(&cache_dir, *admission),
+        };
+        let (message, map) = run_epub_cover_request(&req);
+        assert!(message.pixels().is_some());
+        assert!(map.is_empty());
+        let catalog = crate::catalog::CatalogDb::open(&cache_dir, root.path()).unwrap();
+        assert!(catalog.load_one(&key).unwrap().is_none());
+        assert!(catalog.load_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unmarked_epub_page_does_not_use_saved_cover() {
+        let root = tempfile::tempdir().unwrap();
+        let mut req = cached_epub_cover_request(root.path(), false);
+        req.epub_cover = EpubCoverRequest::Disabled;
+        assert!(run_epub_cover_request(&req).0.pixels().is_none());
+    }
+
+    #[test]
+    fn marked_epub_unavailable_does_not_use_saved_cover() {
+        let root = tempfile::tempdir().unwrap();
+        let req = cached_epub_cover_request(root.path(), false);
+        let _failure = crate::pdf_loader::fail_epub_for_test(
+            &req.path,
+            crate::pdf_loader::PdfReadError::EpubUnavailable {
+                reason: "test startup gate".into(),
+            },
+        );
+        assert!(matches!(
+            prepare_load_request_stamp(&req),
+            Err(PrepareRequestError::Unavailable)
+        ));
+        assert!(run_epub_cover_request(&req).0.pixels().is_none());
+    }
+
+    #[test]
+    fn epub_book_pin_uses_automatic_cover_only_after_not_converted() {
+        let root = tempfile::tempdir().unwrap();
+        let fallback = cached_epub_cover_request(root.path(), false);
+        let req = LoadRequest {
+            epub_cover: EpubCoverRequest::Disabled,
+            pdf_page: Some(7),
+            epub_pin_fallback: Some(Box::new(fallback.clone())),
+            ..fallback
+        };
+        assert!(run_epub_cover_request(&req).0.pixels().is_some());
+    }
+
+    #[test]
+    fn marked_epub_out_of_keep_uses_cancel_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let mut req = cached_epub_cover_request(root.path(), false);
+        req.idx = 1;
+        assert!(run_epub_cover_request(&req).0.is_canceled());
+    }
+
+    #[test]
+    fn converted_epub_pin_keeps_page_and_does_not_use_automatic_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let automatic = cached_epub_cover_request(root.path(), false);
+        let _pin = crate::pdf_loader::pin_epub_for_test(&automatic.path, 773, 4096);
+        let req = LoadRequest {
+            pdf_page: Some(7),
+            epub_cover: EpubCoverRequest::Disabled,
+            epub_pin_fallback: Some(Box::new(automatic.clone())),
+            cache_key_override: Some("pdfthumb:book.epub#pin:pdfpage".into()),
+            ..automatic
+        };
+        let (stamped, read) = prepare_load_request_stamp(&req).unwrap().unwrap();
+        assert_eq!(stamped.pdf_page, Some(7));
+        assert_eq!((stamped.mtime, stamped.file_size), (773, 4096));
+        assert_eq!(
+            cache_key_for_request(&stamped).unwrap().as_ref(),
+            pin_key_with_generation("pdfthumb:book.epub#pin:pdfpage", (773, 4096))
+        );
+        assert_eq!(read.stamp.generation_catalog_pair(), Some((773, 4096)));
+        // No PDF row is available: a converted CacheOnly miss must never substitute the saved art.
+        assert!(run_epub_cover_request(&req).0.pixels().is_none());
+    }
+
+    #[test]
+    fn marked_epub_no_cover_keeps_existing_icon_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let req = cached_epub_cover_request(root.path(), true);
+        let (message, map) = run_epub_cover_request(&req);
+        assert!(message.pixels().is_none());
+        assert!(!message.is_canceled());
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn epub_resolution_distinguishes_not_converted_from_other_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let req = cached_epub_cover_request(root.path(), false);
+        assert!(matches!(
+            prepare_load_request_stamp(&req),
+            Err(PrepareRequestError::NotConverted)
+        ));
+    }
+
+    #[test]
+    fn unconverted_epub_tile_uses_icon_fallback_without_recording_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let req = cached_epub_cover_request(temp.path(), true);
         let cache_map = std::sync::RwLock::new(std::collections::HashMap::new());
         let (tx, rx) = std::sync::mpsc::channel();
         let gen_done = Arc::new(AtomicUsize::new(0));
@@ -15051,6 +15410,8 @@ mod tests {
     fn reconverted_epub_thumbnail_worker_hits_current_generation_row() {
         let fixture = crate::epub_cache::reconverted_for_worker_test();
         let source_meta = std::fs::metadata(&fixture.source).unwrap();
+        let cache_dir = fixture.source.parent().unwrap().join("cover-cache");
+        let admission = crate::catalog::CatalogAccess::for_cache_dir(&cache_dir).admit();
         let req = LoadRequest {
             idx: 0,
             path: fixture.source.clone(),
@@ -15058,6 +15419,11 @@ mod tests {
             mtime: crate::ui_helpers::mtime_secs(&source_meta),
             file_size: source_meta.len() as i64,
             pdf_stamp_policy: PdfStampPolicy::ResolveInWorker,
+            epub_cover: EpubCoverRequest::Prepared {
+                cache_dir,
+                admission,
+                io_sem: Arc::new(crate::io_semaphore::GlobalIoSemaphore::new(1)),
+            },
             ..Default::default()
         };
         let key = cache_key_for_request(&req).unwrap().into_owned();

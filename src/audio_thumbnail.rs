@@ -1,4 +1,7 @@
 //! Worker-only audio representative generation. Sidecar provenance is prepared by listing scans.
+use crate::embedded_picture::decode_picture_checked;
+#[cfg(test)]
+use crate::embedded_picture::decode_picture_with_jpeg_decoder;
 use crate::{
     catalog::{
         AudioArtCached, AudioArtCatalogScope, AudioArtSourceStamp, CacheEntry, CatalogAdmission,
@@ -335,94 +338,6 @@ pub(crate) fn generate_with_options(
         }
         Ok(None)
     }
-}
-fn decode_picture_checked(
-    bytes: &[u8],
-    target: u32,
-    check: &mut impl FnMut() -> Result<(), crate::audio_album_art::Error>,
-) -> Result<Option<(image::DynamicImage, (u32, u32))>, crate::audio_album_art::Error> {
-    decode_picture_with_jpeg_decoder(
-        bytes,
-        target,
-        check,
-        crate::thumb_loader::decode_jpeg_turbo_scaled_from_bytes,
-    )
-}
-
-fn decode_picture_with_jpeg_decoder(
-    bytes: &[u8],
-    target: u32,
-    check: &mut impl FnMut() -> Result<(), crate::audio_album_art::Error>,
-    native: impl FnOnce(
-        &[u8],
-        u32,
-    ) -> Result<
-        (image::DynamicImage, crate::thumb_loader::ScaleStats),
-        crate::thumb_loader::DctDecodeError,
-    >,
-) -> Result<Option<(image::DynamicImage, (u32, u32))>, crate::audio_album_art::Error> {
-    use crate::audio_album_art::Error;
-    use image::ImageDecoder;
-    check()?;
-    let Some(format) = image::guess_format(bytes)
-        .ok()
-        .filter(|format| matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png))
-    else {
-        return Ok(None);
-    };
-    let orientation = metadata::orientation(bytes, check)?;
-    let sanitized;
-    let input = if format == image::ImageFormat::Jpeg {
-        let proof = metadata::jpeg_budget(bytes, metadata::DECODE_BUDGET, check)?;
-        debug_assert!(proof.required <= metadata::DECODE_BUDGET);
-        debug_assert!(proof.dims.0 > 0 && proof.dims.1 > 0);
-        sanitized = metadata::jpeg_without_metadata(bytes, check)?;
-        sanitized.as_slice()
-    } else {
-        bytes
-    };
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(input), format);
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(metadata::DECODE_BUDGET);
-    reader.limits(limits.clone());
-    let Ok(mut decoder) = reader.into_decoder() else {
-        return Ok(None);
-    };
-    let mut dims = decoder.dimensions();
-    if dims.0 == 0
-        || dims.1 == 0
-        || u64::from(dims.0) * u64::from(dims.1) > 40_000_000
-        || decoder.total_bytes() > metadata::DECODE_BUDGET
-    {
-        return Err(Error::Limit);
-    }
-    if limits.reserve(decoder.total_bytes()).is_err() || decoder.set_limits(limits).is_err() {
-        return Err(Error::Limit);
-    }
-    check()?;
-    let decoded = if format == image::ImageFormat::Jpeg {
-        // Both decoders received the same complete-file preflight and stripped input.
-        // A limit rejection never reaches the fallback, including TurboJPEG output guards.
-        match native(input, target) {
-            Ok((image, _)) => Ok(image),
-            Err(crate::thumb_loader::DctDecodeError::TerminalRejection(_)) => {
-                return Err(Error::Limit);
-            }
-            Err(_) => image::DynamicImage::from_decoder(decoder),
-        }
-    } else {
-        image::DynamicImage::from_decoder(decoder)
-    };
-    check()?;
-    let Ok(image) = decoded else {
-        return Ok(None);
-    };
-    let image = crate::thumb_loader::apply_orientation(image, orientation);
-    if [5, 6, 7, 8].contains(&orientation) {
-        dims = (dims.1, dims.0);
-    }
-    check()?;
-    Ok(Some((image, dims)))
 }
 #[cfg(test)]
 fn decode_picture(bytes: &[u8], target: u32) -> Option<(image::DynamicImage, (u32, u32))> {

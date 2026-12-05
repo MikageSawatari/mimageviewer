@@ -670,7 +670,7 @@ pub(crate) fn spawn(
 /// One completed physical inventory job on the existing heavy queue. The caller
 /// owns the low-priority GlobalIoSemaphore permit and context cancellation token.
 /// No additional thread, connection LRU, idle gate, or UI result state is created.
-pub(crate) fn run_audio_art_prune(
+pub(crate) fn run_embedded_art_prune(
     cache_dir: &std::path::Path,
     parent: &std::path::Path,
     inventory: &std::collections::HashSet<String>,
@@ -688,10 +688,10 @@ pub(crate) fn run_audio_art_prune(
             if !access.is_admitted(admission) {
                 return 0;
             }
-            access.record_cache_error(format!("audio art scope prune: {error}"));
+            access.record_cache_error(format!("embedded art scope prune: {error}"));
             // Rebuildable cache failure: report once, no retry/recovery machinery.
             crate::logger::log(format!(
-                "audio art catalog prune failed: {}: {error}",
+                "embedded art catalog prune failed: {}: {error}",
                 parent.display()
             ));
             0

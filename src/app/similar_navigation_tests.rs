@@ -53,7 +53,7 @@ fn image_scan(paths: &[PathBuf]) -> ScannedDir {
         precise_stamps: Default::default(),
         reconcile: None,
         auxiliary_media: Default::default(),
-        complete_audio_inventory: None,
+        complete_embedded_art_inventory: None,
         folders: Vec::new(),
         all_media: paths
             .iter()

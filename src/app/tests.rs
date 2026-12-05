@@ -22544,7 +22544,7 @@ mod folder_pane_open_nav_tests {
             precise_stamps: Default::default(),
             reconcile: None,
             auxiliary_media: Default::default(),
-            complete_audio_inventory: None,
+            complete_embedded_art_inventory: None,
             folders: Vec::new(),
             all_media: Vec::new(),
             omitted: Default::default(),
@@ -26631,7 +26631,7 @@ mod phase_c_folder_nav_history_tests {
                 auxiliary_media: Default::default(),
                 folders: Vec::new(),
                 all_media: Vec::new(),
-                complete_audio_inventory: None,
+                complete_embedded_art_inventory: None,
                 omitted: Default::default(),
             };
             for item in items {
