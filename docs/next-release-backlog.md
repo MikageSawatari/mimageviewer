@@ -237,7 +237,7 @@
 
 ### 1.901 VST の編集画面を出している間は、全画面のクリックがすべてフォーカス復帰の扱いになり、従来のクリック送りが効かない可能性 — §1.899 の設計から (2026-11-25)
 
-- 状態: **未着手・未確認 (コード読み、実行時の観測なし)、収録版未定**。dblclick-899 の担当の報告 (設計書 fullscreen-double-click-close-plan.md §12.7 (b)): クリック時に VST の編集画面が表示中だと、F2 の止め (押したフレームでハンドラごと早期 return) に毎回入るため、従来モードでもクリック送りが効かない見込み。
+- 状態: **修正済み・未取り込み (ブランチ fix-901-vst-visible-click、2026-12-05)**。以前の状態: 未着手・未確認 (コード読み、実行時の観測なし)、収録版未定。dblclick-899 の担当の報告 (設計書 fullscreen-double-click-close-plan.md §12.7 (b)): クリック時に VST の編集画面が表示中だと、F2 の止め (押したフレームでハンドラごと早期 return) に毎回入るため、従来モードでもクリック送りが効かない見込み。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (d) 相談。主張はコードと合う: `ui_fullscreen.rs` の focus_restore_click は `previous_foreign_foreground || vst_gui_visible` で、VST の項は前面の窓に関係なく設定値 (`vst3_enabled && vst3_gui_visible`) だけで決まる。ただしこれは出荷済みの意図した設計 (c0ab12e19、`docs/vst3-integration.md` 45-50 行「VST GUI 表示中は背景クリックをフォーカス復帰として抑止」)。追加の気付き (推測): `vst3_gui_visible` は実際に窓が見えているかではなく一斉表示トグルの保存値で、全画面を閉じると false に戻るが、各編集画面を × で閉じた後・動画から静止画への移動では戻らないので、編集画面が無いのにクリック送りが止まり得る。直すなら、設定値でなく DspBridge の実際に見えている slot で判定する案が最小。出荷済みの操作が変わり、detached と共有のハンドラなので相談。
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-901-vst-visible-click、未取り込み): `ui_fullscreen.rs` の `focus_restore_click` と `app/native_video.rs` の背景クリックが保存値 `vst3_gui_visible` を実際の表示と取り違えていた。案 B に従い両方を `DspBridge::has_visible_editor` へ接続。
   `video/dsp/mod.rs` の既存 snapshot に全登録 editor HWND→PID を同じ revision で載せ、lock 外の OS 可視・非最小化・生存/PID 照合で判定する。保存トグル・foreground 判定・detached 述語/viewport・C++ は変更しない。
