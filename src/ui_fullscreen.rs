@@ -29226,6 +29226,25 @@ impl App {
         0
     }
 
+    /// Consume the fullscreen menu request through the shared native/fallback
+    /// lifecycle. Only the existing egui drawing owner collects script slots;
+    /// execution from the main native video menu remains deferred (1.363).
+    fn present_fs_context_menu_for_frame(
+        &mut self,
+        ctx: &egui::Context,
+        script_frame: Option<&mut FsScriptFrame>,
+    ) -> bool {
+        let result = self.show_fs_context_menu(ctx);
+        if let Some(script_frame) = script_frame {
+            self.collect_fs_script_slot(
+                script_frame,
+                result.script_slot,
+                FsScriptEntry::ContextMenu,
+            );
+        }
+        result.close
+    }
+
     pub(crate) fn render_fullscreen_viewport(&mut self, root_ui: &mut egui::Ui) {
         self.render_fullscreen_viewport_with_root_input(root_ui, None);
     }
@@ -29291,6 +29310,9 @@ impl App {
                 self.show_native_video_black_backdrop(ctx, fs_idx);
             } else {
                 self.hide_native_video_black_backdrop_if_shown(ctx);
+            }
+            if self.present_fs_context_menu_for_frame(ctx, None) {
+                self.handle_fullscreen_close_request_immediate();
             }
             finish_fs_render_perf(
                 &mut fs_render_perf,
@@ -31827,10 +31849,7 @@ impl App {
                         if state.is_video {
                             self.maybe_open_native_video_secondary_long_press_menu(ctx, fs_idx);
                         }
-                        let menu_result = self.show_fs_context_menu(ctx);
-                        self.collect_fs_script_slot(&mut script_frame, menu_result.script_slot,
-                            FsScriptEntry::ContextMenu);
-                        if menu_result.close {
+                        if self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame)) {
                             close_fs = true;
                         }
 
