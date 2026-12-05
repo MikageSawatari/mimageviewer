@@ -1498,6 +1498,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 R2 の設計担当判断の反映: master 77afaff59 の子フォーカスでも、スクリプト移動の operation=None と共有 barrier の非キー fact の要求により移動が消える既存問題とコードで確認した。§1.897 の範囲は ROOT / 子の規則と結果の一致なので、R2 を同じテストで両経路の結果を比較する形へ変更 (正本 §10.7)。前の記録で返した R2 の検査範囲は、この判断で ROOT / 子の一致に確定した。共有の移動消失は §1.897 の範囲外として別項目として起票が要る。番号はここで付けない。
   変更は operation_script_media_tests.rs の比較、SharedImmediateFrame の R2 用 focus の指定 (既定値は不変)、operation_script_runtime.rs の evaluate_slot 直前の cfg(test) の回数の記録と文書。スクリプトは通常どおり評価・実行する。製品の barrier / 識別子 / 公開範囲・detached 述語・viewport 経路は変更せず、他の 6 件の fixture と R20(g) の分割も維持。cargo・commit・修正後の実行 / 独立レビューは未実施。
 
+- 2026-12-06 ceaaa13b6 の関連テスト後の追補: 設計担当の nextest は 1851 件中 1848 件成功、残りは R16 / R8 / R3 の 3 件。R2 と R20(g) は成功、タイムアウトも解消した。残りの fixture は `input_regression_tests.rs` だけを変更した。SharedImmediateFrame::install で最初の実描画より前に既存の begin-pass 追跡を登録し、R8 は seed の後の直前の子 pass で実 close_response の矩形を登録する。R3 は popup を実描画して所有 pass ごとに表示を継続し、D 直前の開閉状態も検査する。
+  テスト名・切り分け・再実行の式は正本 §10.8。製品の不変条件・処理順・detached 述語・viewport の製品経路・公開範囲と従来の期待値は変更しない。cargo・commit・今回差分の実行 / 独立レビューは未実施。
+
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 
 - 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。

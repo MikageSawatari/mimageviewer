@@ -1688,3 +1688,19 @@ r1・r2 (退けた版) の要約:
 - **別項目として起票が要る**: 演出中のスクリプト移動が navigation_operation=None と共有 barrier の識別子の扱いにより消える、master 既存の問題。§1.897 の範囲外。番号は設計担当が master で取るため、本ブランチでは番号や新しい項目を作らない。barrier・識別子・製品の公開範囲・detached 述語・viewport 経路は修正していない。
 - master / 作業ブランチのテストの実行、cargo、commit、修正後の独立レビューは未実施。コードでの確認と比較回帰の追加であり、実行成功を主張しない。再実行の式は §10.6 の R2 を含む式のまま。
 - 静的確認: 変更した Rust 3 ファイルの直接の rustfmt --check と git diff --check は成功。focus helper と既存の effect probe の可視性・引数、比較する Option / Vec / tuple と FnOnce の借用を宣言と照合した。backlog は該当の「次」の 1 行を R2 の判断と次の 2 行へ置き換えた以外、既存のバイト・改行を維持した。
+
+
+### 10.8 ceaaa13b6 の関連テストと残り 3 件の fixture (2026-12-06)
+
+- 設計担当の実行結果: nextest 1851 件中 1848 件成功、下記 3 件失敗。R2 の ROOT / 子の比較、R20(g) の純粋な全列挙と代表比較は成功し、タイムアウトは解消した。根拠は共有された fail897e.txt。以下はその後のコード読みと fixture の修正であり、修正後の実行成功ではない。
+
+| 回帰 | 原因と今回の変更 |
+| --- | --- |
+| R16 `page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys` | fixture の begin-pass の順序違反。SharedImmediateFrame::install は追跡を登録せず、prime_without_root_keys の実描画より後の seed_turn で初めて install_fs_navigator_input_tracking を呼んでいた。共有 fixture の install で既存の追跡 plugin を登録し、最初の pass から FsNavigatorFrameInput::for_current_pass の不変条件を満たす。製品の expect は変更しない |
+| R8 `page_turn_root_897_hud_close_wins_and_drains_native_only_f12` | fixture の前フレームの hit-test の準備不足。演出前の実 HUD を prime しても、その後の seed_turn の画像だけの pass がボタンの登録を失わせる。seed の後、直前の子 pass で begin_page_turn_viewer_frame の実 close_response を登録し、その矩形の中心へ押下・離しを配送する。既存の page_turn_actual_close_widget_release_wins_before_continuation と同じ準備。barrier 有効・handled・終了・ROOT B の非実行・native-only F12 の排出の期待は維持 |
+| R3 `page_turn_root_897_popup_blocks_navigation_but_allows_non_navigation` | fixture が popup の open_id だけを作り、実 child pass で描画しなかった。egui::Memory::end_pass は表示されない popup を廃棄するため、D に来る時点で前面 UI が無く、矢印の受付が正当だった。実 Popup::show で準備し、以後の所有 viewport の begin-pass callback でも open_memory(None) で表示する (閉じた popup を再び開かない)。D の直前に開閉状態と通常キーの所有条件を追加検査し、開いている矢印は継続無し、ズームは実行、閉じた矢印は正確な idx+1 の継続という期待を維持 |
+
+- 3 件ともテストの前提の修正。製品の実装不足や承認済み設計との食い違いを示す箇所は見つからなかった。Rust の変更は `src/ui_fullscreen/page_turn/input_regression_tests.rs` の cfg(test, windows) の fixture / 上記テストだけ。A / D / 排出・detached 述語・viewport の製品経路・公開範囲は変更しない。待ち時間・retry・期待値の緩和は追加しない。
+- 新しいテスト名は追加せず、上記 3 件の準備と前提の assertion を修正した。既存の pass helper が出力を捨てる前に textures_delta を clear する手順も維持。再実行: `test(page_turn_root_897_book_parent_return) | test(page_turn_root_897_hud_close) | test(page_turn_root_897_popup)`。共有 fixture を含む広い確認は §10.1 の式。
+- cargo・commit・修正後の実行と独立レビューは未実施。設計の合意と実装レビュー AGREE / REVISE の記録は変更しない。
+- 静的確認: 変更した Rust 1 ファイルの直接の rustfmt --check と git diff --check は成功。呼出先の可視性・引数と Popup callback の Send / Sync、close_response の参照と矩形の Copy を宣言へ照合した。backlog は既存の「次」1 行を対応と次の 2 行へ置き換え、それ以外のバイト・改行を保持した。

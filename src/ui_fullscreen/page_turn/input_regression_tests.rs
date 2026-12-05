@@ -99,6 +99,9 @@ impl SharedImmediateFrame {
         assert!(app.page_turn_barrier_active());
     }
     pub(crate) fn install(ctx: &egui::Context) -> Self {
+        // The very first real draw (including prime_without_root_keys) needs
+        // the same begin-pass snapshot as the application's viewer callbacks.
+        install_fs_navigator_input_tracking(ctx);
         let child_events = std::rc::Rc::new(std::cell::RefCell::new(HashMap::<
             egui::ViewportId,
             Vec<egui::Event>,
@@ -578,12 +581,24 @@ mod root_897 {
         let (mut app, shared) = ready(SpreadMode::Single);
         app.settings.fullscreen_top_bar_locked = true;
         let viewport = app.fullscreen_viewport_id();
-        let pos = egui::pos2(
-            600.0 - BAR_BUTTON_MARGIN - BAR_BUTTON_SIZE * 0.5,
-            BAR_BUTTON_MARGIN + BAR_BUTTON_SIZE * 0.5,
-        );
-        shared.prime_without_root_keys(&mut app);
         shared.seed_turn(&mut app);
+        // seed_turn's image-only passes retire earlier HUD hit-test geometry.
+        // Register the real barrier close control in the immediately preceding
+        // child pass, and click its actual rectangle in the tested pass.
+        let mut close_rect = None;
+        viewer_frame_with_focus(&shared.ctx, viewport, false, vec![], |ui, ctx| {
+            let PageTurnFrameEntry::Continue {
+                close_response: Some(response),
+                ..
+            } = app.begin_page_turn_viewer_frame(ctx, false)
+            else {
+                panic!("the locked HUD must register its close control during the turn");
+            };
+            assert!(!response.clicked());
+            close_rect = Some(response.rect);
+            draw_current(&mut app, ui, ctx);
+        });
+        let pos = close_rect.expect("HUD close geometry").center();
         shared.child_events.borrow_mut().insert(
             viewport,
             vec![
@@ -897,6 +912,20 @@ mod root_897 {
         crate::key_input::clear_test_frame();
     }
 
+    fn draw_front_popup(ctx: &egui::Context, popup: egui::Id) -> bool {
+        egui::Popup::new(
+            popup,
+            ctx.clone(),
+            egui::Rect::from_min_size(egui::pos2(40.0, 60.0), egui::vec2(32.0, 16.0)),
+            egui::LayerId::background(),
+        )
+        .open_memory(None)
+        .show(|ui| {
+            ui.label("Front popup");
+        })
+        .is_some()
+    }
+
     #[test]
     fn page_turn_root_897_popup_blocks_navigation_but_allows_non_navigation() {
         let _serial = crate::key_input::lock_test_input();
@@ -914,10 +943,22 @@ mod root_897 {
                 };
                 viewer_frame_with_focus(&shared.ctx, viewport, popup_in_root, vec![], |_, ctx| {
                     egui::Popup::open_id(ctx, popup);
+                    assert!(draw_front_popup(ctx, popup));
                     if case == "closed popup arrow" {
                         egui::Popup::close_id(ctx, popup);
                     }
                 });
+                // A popup must actually be shown in every owning pass. Merely
+                // opening its memory entry lets egui retire it at end-pass,
+                // before ROOT's D observes the child viewport's front UI.
+                shared.ctx.on_begin_pass(
+                    "897-front-popup",
+                    std::sync::Arc::new(move |ui| {
+                        if ui.ctx().viewport_id() == viewport {
+                            draw_front_popup(ui.ctx(), popup);
+                        }
+                    }),
+                );
                 assert!(app.page_turn_barrier_active());
                 let idx = app.fullscreen_idx;
                 let pan = app.fs_pan;
@@ -927,7 +968,23 @@ mod root_897 {
                 } else {
                     (egui::Key::ArrowRight, KeyName::Right)
                 };
-                shared.root(&mut app, vec![press(key)], vec![root_edge(slot)]);
+                shared.root_observe(
+                    &mut app,
+                    vec![press(key)],
+                    vec![root_edge(slot)],
+                    |app, ctx, _| {
+                        assert_eq!(
+                            egui::Popup::current_open_id_for(ctx, viewport),
+                            (case != "closed popup arrow").then_some(popup),
+                            "popup must retain its intended state through the viewer pass: {case}"
+                        );
+                        assert!(
+                            !app.keyboard_owner_for_pass(ctx)
+                                .blocks_legacy_keymap_shortcuts()
+                        );
+                    },
+                    |_, _| {},
+                );
                 assert_eq!(app.fullscreen_idx, idx, "{case}");
                 if case == "allowed zoom" {
                     assert!(app.fs_zoom > zoom);
