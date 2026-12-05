@@ -1628,6 +1628,13 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.small("表表紙の側はこの綴じ方向で判定します。手動で指定した範囲を優先し、判定できない表紙は全体を表示します。");
         ui.small("写真のように見える表紙は切りません。画像フォルダの本は、表紙が変わったときに判定し直します。");
     });
+    anchored(ui, state, "thumbnail/show-image-names", |ui, state| {
+        ui.checkbox(
+            &mut state.settings.thumb_show_image_names,
+            "画像のファイル名を表示する",
+        );
+        ui.small("画像 (書庫の中の画像を含む) のサムネイルの下にもファイル名を表示します。文字サイズ・行数・表示幅の設定がそのまま効きます。");
+    });
     anchored(ui, state, "thumbnail/name-font-scale", |ui, state| {
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("名前の文字サイズ:");

@@ -291,12 +291,15 @@ pub struct ThumbnailOverlayLayoutInput<'a> {
 }
 
 /// Per-name multiplier, applied after the existing cell-dependent font calculation.
+/// `include_image_names` selects filename content in grid_paint only; the layout itself
+/// does not inspect item kinds or use that flag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThumbnailNameStyle {
     pub font_scale: f32,
     pub max_lines: usize,
     /// Give filenames the full bottom lane and place format badges immediately above them.
     pub prioritize_width: bool,
+    pub include_image_names: bool,
 }
 
 impl Default for ThumbnailNameStyle {
@@ -305,6 +308,7 @@ impl Default for ThumbnailNameStyle {
             font_scale: 1.0,
             max_lines: 1,
             prioritize_width: false,
+            include_image_names: false,
         }
     }
 }
@@ -315,6 +319,7 @@ impl ThumbnailNameStyle {
             font_scale: settings.thumb_name_font_scale_percent as f32 / 100.0,
             max_lines: settings.thumb_name_max_lines as usize,
             prioritize_width: settings.thumb_name_prioritize_width,
+            include_image_names: settings.thumb_show_image_names,
         }
     }
 
@@ -1973,6 +1978,7 @@ mod tests {
                                             font_scale,
                                             max_lines,
                                             prioritize_width: true,
+                                            include_image_names: false,
                                         };
                                         input.book_resume_meter = reserve;
                                         input.checked = checked;
@@ -2404,6 +2410,7 @@ mod tests {
                     font_scale,
                     max_lines: 3,
                     prioritize_width: false,
+                    include_image_names: false,
                 };
                 let scaled = layout_thumbnail_overlays(input, measure);
                 for (before, after) in baseline.badge_placements().zip(scaled.badge_placements()) {
@@ -2417,6 +2424,7 @@ mod tests {
                             font_scale,
                             max_lines: 3,
                             prioritize_width: false,
+                            include_image_names: false,
                         }
                         .apply(before.style);
                         assert_eq!(after.style, expected);
@@ -2460,6 +2468,7 @@ mod tests {
                     font_scale: 1.5,
                     max_lines: 4,
                     prioritize_width: false,
+                    include_image_names: false,
                 };
                 input.media_duration = None;
                 input.bookmark_time = Some("0:07");
@@ -2520,6 +2529,7 @@ mod tests {
                                     font_scale,
                                     max_lines,
                                     prioritize_width: false,
+                                    include_image_names: false,
                                 };
                                 input.book_resume_meter = reserve;
                                 input.checked = true;
@@ -2950,6 +2960,7 @@ mod tests {
                                     font_scale,
                                     max_lines,
                                     prioritize_width: prioritize,
+                                    include_image_names: false,
                                 };
                                 input.book_resume_meter = true;
                                 input.checked = true;

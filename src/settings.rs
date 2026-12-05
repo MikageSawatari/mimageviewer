@@ -5637,6 +5637,9 @@ pub struct Settings {
     /// 形式表示を名前の直上に置き、ファイル名に全幅を使う。
     #[serde(default)]
     pub thumb_name_prioritize_width: bool,
+    /// Show filenames below image thumbnails, including images inside archives.
+    #[serde(default)]
+    pub thumb_show_image_names: bool,
     /// Keep a small typed mark after the representative thumbnail loads (§1.677).
     #[serde(default = "default_thumb_show_type_icon")]
     pub thumb_show_type_icon: bool,
@@ -8839,6 +8842,7 @@ impl Default for Settings {
             thumb_name_font_scale_percent: default_thumb_name_font_scale_percent(),
             thumb_name_max_lines: default_thumb_name_max_lines(),
             thumb_name_prioritize_width: false,
+            thumb_show_image_names: false,
             thumb_show_type_icon: default_thumb_show_type_icon(),
             thumb_container_icon_kinds: crate::grid_item::ContainerIconKinds::NONE,
             thumb_cover_auto_crop: false,
@@ -12595,6 +12599,7 @@ mod tests {
             assert_eq!(defaults.thumb_name_font_scale_percent, 100);
             assert_eq!(defaults.thumb_name_max_lines, 1);
             assert!(!defaults.thumb_name_prioritize_width);
+            assert!(!defaults.thumb_show_image_names);
         }
         for percent in THUMB_NAME_FONT_SCALE_PERCENT_OPTIONS {
             for lines in THUMB_NAME_MAX_LINES_MIN..=THUMB_NAME_MAX_LINES_MAX {
@@ -12602,6 +12607,7 @@ mod tests {
                     thumb_name_font_scale_percent: percent,
                     thumb_name_max_lines: lines,
                     thumb_name_prioritize_width: true,
+                    thumb_show_image_names: true,
                     ..Settings::default()
                 };
                 let restored: Settings =
@@ -12609,6 +12615,7 @@ mod tests {
                 assert_eq!(restored.thumb_name_font_scale_percent, percent);
                 assert_eq!(restored.thumb_name_max_lines, lines);
                 assert!(restored.thumb_name_prioritize_width);
+                assert!(restored.thumb_show_image_names);
             }
         }
         for (percent, lines, expected_percent, expected_lines) in [
@@ -12643,7 +12650,7 @@ mod tests {
         db.save_full(&Settings::default()).unwrap();
         let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
         conn.execute(
-            "DELETE FROM settings_kv WHERE key IN ('thumb_name_font_scale_percent', 'thumb_name_max_lines', 'thumb_name_prioritize_width')",
+            "DELETE FROM settings_kv WHERE key IN ('thumb_name_font_scale_percent', 'thumb_name_max_lines', 'thumb_name_prioritize_width', 'thumb_show_image_names')",
             [],
         )
         .unwrap();
@@ -12651,6 +12658,7 @@ mod tests {
         assert_eq!(missing.thumb_name_font_scale_percent, 100);
         assert_eq!(missing.thumb_name_max_lines, 1);
         assert!(!missing.thumb_name_prioritize_width);
+        assert!(!missing.thumb_show_image_names);
         for (percent, lines, expected_percent, expected_lines) in
             [(0, 0, 100, 1), (201, 5, 200, 4), (175, 3, 175, 3)]
         {
@@ -12675,11 +12683,16 @@ mod tests {
         for value in [true, false] {
             let settings = Settings {
                 thumb_name_prioritize_width: value,
+                thumb_show_image_names: value,
                 ..Settings::default()
             };
             db.save_full(&settings).unwrap();
             assert_eq!(
                 db.load_into_settings().unwrap().thumb_name_prioritize_width,
+                value
+            );
+            assert_eq!(
+                db.load_into_settings().unwrap().thumb_show_image_names,
                 value
             );
         }

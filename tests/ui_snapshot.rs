@@ -1025,6 +1025,17 @@ fn thumbnail_filename_width_dark() {
 }
 
 #[test]
+fn thumbnail_image_names_dark() {
+    snapshot_with_theme_at_size(
+        "thumbnail_image_names_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(460.0, 440.0),
+        None,
+        mimageviewer::draw_thumbnail_image_names_snapshot_fixture,
+    );
+}
+
+#[test]
 fn thumbnail_name_style_multiline_dark() {
     snapshot_with_theme_at_size(
         "thumbnail_name_style_multiline_dark",

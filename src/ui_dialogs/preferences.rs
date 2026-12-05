@@ -8709,6 +8709,111 @@ mod tests {
     }
 
     #[test]
+    fn thumb_image_names_preferences_toggle_ok_saves_and_cancel_preserves_grid_style() {
+        use crate::thumb_overlay_layout::ThumbnailNameStyle;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        assert!(!ThumbnailNameStyle::from_settings(&harness.state().settings).include_image_names);
+        let generation = harness.state().items_generation;
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        assert!(harness.state().preferences_dialog_has_unsaved_changes());
+        assert!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_show_image_names
+        );
+        assert!(!harness.state().settings.thumb_show_image_names);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(harness.state().settings.thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert!(db.load_into_settings().unwrap().thumb_show_image_names);
+
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let layout = crate::app::layout_cell_overlays(
+                ui.painter(),
+                egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(240.0, 180.0)),
+                Default::default(),
+                0,
+                &crate::grid_item::GridItem::Image("photos/sakura.png".into()),
+                &crate::grid_item::ThumbnailState::Pending,
+                &[],
+                None,
+                None,
+                false,
+                crate::settings::VideoThumbnailIndicator::default(),
+                crate::settings::AudioThumbnailIndicator::default(),
+                false,
+                None,
+                None,
+                None,
+                false,
+                ThumbnailNameStyle::from_settings(&harness.state().settings),
+                false,
+                false,
+            );
+            assert_eq!(layout.bottom_left.filename.unwrap().text, "sakura.png");
+        });
+        drop(crate::test_ui::headless_paint_output(output));
+
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        assert!(
+            !harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_show_image_names
+        );
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(3);
+        harness.get_by_label("破棄して閉じる").click();
+        harness.run_steps(3);
+        assert!(ThumbnailNameStyle::from_settings(&harness.state().settings).include_image_names);
+        assert!(db.load_into_settings().unwrap().thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().settings.thumb_show_image_names);
+        assert!(!db.load_into_settings().unwrap().thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+    }
+
+    #[test]
     fn thumb_name_width_preferences_ok_reaches_grid_layout_and_cancel_preserves_it() {
         use crate::thumb_overlay_layout::ThumbnailNameStyle;
         use egui_kittest::kittest::Queryable;

@@ -382,6 +382,18 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "thumbnail/show-image-names",
+        Thumbnail,
+        "画像のファイル名を表示する",
+        [
+            "画像 ファイル名",
+            "ファイル名 常に表示",
+            "画像の名前",
+            "PNG 名前",
+            "書庫"
+        ]
+    ),
+    entry!(
         "thumbnail/name-font-scale",
         Thumbnail,
         "名前の文字サイズ:",
@@ -2857,6 +2869,10 @@ mod tests {
     #[test]
     fn thumb_name_settings_search_finds_font_scale_and_wrapping() {
         for (query, anchor) in [
+            ("画像 ファイル名", "thumbnail/show-image-names"),
+            ("ファイル名 常に表示", "thumbnail/show-image-names"),
+            ("画像の名前", "thumbnail/show-image-names"),
+            ("PNG 名前", "thumbnail/show-image-names"),
             ("名前 文字サイズ", "thumbnail/name-font-scale"),
             ("フォント スケーリング", "thumbnail/name-font-scale"),
             ("名前 最大行数", "thumbnail/name-max-lines"),

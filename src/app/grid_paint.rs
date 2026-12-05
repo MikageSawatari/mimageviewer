@@ -322,16 +322,36 @@ pub(crate) fn paint_audio_thumbnail_indicator(
     [music, badge_area]
 }
 
+/// The single item-kind policy for optional image names; PDF pages and aggregate cells
+/// deliberately have no image filename. OFF returns before inspecting or allocating names.
+fn image_thumbnail_filename(item: &GridItem, include_image_names: bool) -> Option<&str> {
+    if !include_image_names {
+        return None;
+    }
+    match item {
+        GridItem::Image(path) => Some(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default(),
+        ),
+        GridItem::ZipImage { entry_name, .. } => {
+            Some(crate::zip_loader::entry_basename(entry_name))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn bottom_left_content<'a>(
     item: &GridItem,
     thumb: &ThumbnailState,
     item_name: &'a str,
     video_indicator: VideoThumbnailIndicator,
     audio_indicator: AudioThumbnailIndicator,
+    include_image_names: bool,
 ) -> BottomLeftContent<'a> {
     let mut container_kind = None;
     let mut container_label = None;
-    let mut filename = None;
+    let mut filename = image_thumbnail_filename(item, include_image_names).map(|_| item_name);
     match item {
         GridItem::Folder(_) => {
             if matches!(thumb, ThumbnailState::Loaded { .. }) {
@@ -455,14 +475,23 @@ pub(crate) fn layout_cell_overlays(
         GridItem::ZipDir { dir_prefix, .. } => {
             crate::grid_item::zipdir_display_name(dir_prefix).to_owned()
         }
-        _ => String::new(),
+        _ => image_thumbnail_filename(item, name_style.include_image_names)
+            .map(str::to_owned)
+            .unwrap_or_default(),
     };
 
     let BottomLeftContent {
         container_kind: bottom_kind,
         container_label: bottom_label,
         filename,
-    } = bottom_left_content(item, thumb, &item_name, video_indicator, audio_indicator);
+    } = bottom_left_content(
+        item,
+        thumb,
+        &item_name,
+        video_indicator,
+        audio_indicator,
+        name_style.include_image_names,
+    );
 
     let rating_text = (1..=5).contains(&rating).then(|| {
         let stars = "★".repeat(rating as usize);
@@ -2066,6 +2095,7 @@ mod thumbnail_name_style_tests {
                             font_scale: 1.5,
                             max_lines: 3,
                             prioritize_width: false,
+                            include_image_names: false,
                         },
                         ThumbnailNameStyle {
                             prioritize_width: true,
@@ -2075,6 +2105,7 @@ mod thumbnail_name_style_tests {
                             font_scale: 1.5,
                             max_lines: 3,
                             prioritize_width: true,
+                            include_image_names: false,
                         },
                     ] {
                         let mut output = None;
@@ -4211,17 +4242,28 @@ fn snapshot_thumbnail(ctx: &egui::Context, name: &str) -> ThumbnailState {
 /// Fixed in-memory cells using the same name layout, drawing and hit areas as the grid.
 #[doc(hidden)]
 pub fn draw_thumbnail_name_style_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_thumbnail_name_settings_snapshot(ui, false);
+    draw_thumbnail_name_settings_snapshot(ui, false, false);
 }
 
 #[doc(hidden)]
 pub fn draw_thumbnail_filename_width_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_thumbnail_name_settings_snapshot(ui, true);
+    draw_thumbnail_name_settings_snapshot(ui, true, false);
 }
 
-fn draw_thumbnail_name_settings_snapshot(ui: &mut egui::Ui, prioritize_width: bool) {
+#[doc(hidden)]
+pub fn draw_thumbnail_image_names_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_thumbnail_name_settings_snapshot(ui, false, true);
+}
+
+fn draw_thumbnail_name_settings_snapshot(
+    ui: &mut egui::Ui,
+    prioritize_width: bool,
+    include_image_names: bool,
+) {
     ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-    ui.label(if prioritize_width {
+    ui.label(if include_image_names {
+        "画像のファイル名を表示する: ON / 150% / 最大2〜3行"
+    } else if prioritize_width {
         "ファイル名の表示幅を優先する: ON / 100% / 1行"
     } else {
         "名前の文字サイズ 150% / 最大3行"
@@ -4233,32 +4275,68 @@ fn draw_thumbnail_name_settings_snapshot(ui: &mut egui::Ui, prioritize_width: bo
     };
     let loaded = snapshot_thumbnail(ui.ctx(), "thumbnail-name-style-snapshot");
     let tags = vec!["#旅行".to_owned()];
-    let cases = [
-        (
-            "フォルダー・代表画像あり",
-            GridItem::Folder("春の旅先で撮影した桜と青空と山並みの写真を集めたフォルダー".into()),
-            true,
-        ),
-        (
-            "フォルダー・代表画像なし",
-            GridItem::Folder(
-                "秋の旅先で撮影した紅葉と夕焼けと街並みの写真を集めたフォルダー".into(),
+    let cases = if include_image_names {
+        [
+            (
+                "PNG・長い日本語名",
+                GridItem::Image(
+                    "春の旅先で撮影した桜と青空と山並みのとても長い画像のファイル名.png".into(),
+                ),
+                true,
             ),
-            false,
-        ),
-        (
-            "ZIP",
-            GridItem::ZipFile(
-                "春の旅先で撮影した桜と青空と山並みの写真をまとめた作品集.zip".into(),
+            (
+                "JPEG・評価とタグと編集",
+                GridItem::Image("桜.jpg".into()),
+                true,
             ),
-            true,
-        ),
-        (
-            "動画",
-            GridItem::Video("秋の旅先で撮影した紅葉と夕焼けと街並みを記録した長い動画.mp4".into()),
-            true,
-        ),
-    ];
+            (
+                "書庫の中の画像",
+                GridItem::ZipImage {
+                    zip_path: "旅の写真.zip".into(),
+                    entry_name: "写真/春/書庫の中の桜と青空の写真.png".to_owned(),
+                },
+                true,
+            ),
+            (
+                "最大2行の長い名前",
+                GridItem::Image(
+                    "秋の旅先で撮影した紅葉と夕焼けと街並みの長い名前の写真.jpeg".into(),
+                ),
+                true,
+            ),
+        ]
+    } else {
+        [
+            (
+                "フォルダー・代表画像あり",
+                GridItem::Folder(
+                    "春の旅先で撮影した桜と青空と山並みの写真を集めたフォルダー".into(),
+                ),
+                true,
+            ),
+            (
+                "フォルダー・代表画像なし",
+                GridItem::Folder(
+                    "秋の旅先で撮影した紅葉と夕焼けと街並みの写真を集めたフォルダー".into(),
+                ),
+                false,
+            ),
+            (
+                "ZIP",
+                GridItem::ZipFile(
+                    "春の旅先で撮影した桜と青空と山並みの写真をまとめた作品集.zip".into(),
+                ),
+                true,
+            ),
+            (
+                "動画",
+                GridItem::Video(
+                    "秋の旅先で撮影した紅葉と夕焼けと街並みを記録した長い動画.mp4".into(),
+                ),
+                true,
+            ),
+        ]
+    };
     for row in cases.chunks(2) {
         ui.horizontal(|ui| {
             for (label, item, has_thumbnail) in row {
@@ -4275,8 +4353,17 @@ fn draw_thumbnail_name_settings_snapshot(ui: &mut egui::Ui, prioritize_width: bo
                     let layout = layout_cell_overlays(
                         ui.painter(),
                         rect,
-                        EditBadgeFlags::default(),
-                        4,
+                        if include_image_names {
+                            EditBadgeFlags {
+                                page_override: true,
+                                crop: true,
+                                pin: true,
+                                ..Default::default()
+                            }
+                        } else {
+                            EditBadgeFlags::default()
+                        },
+                        if include_image_names { 3 } else { 4 },
                         item,
                         thumb,
                         &tags,
@@ -4292,8 +4379,15 @@ fn draw_thumbnail_name_settings_snapshot(ui: &mut egui::Ui, prioritize_width: bo
                         true,
                         crate::thumb_overlay_layout::ThumbnailNameStyle {
                             font_scale: if prioritize_width { 1.0 } else { 1.5 },
-                            max_lines: if prioritize_width { 1 } else { 3 },
+                            max_lines: if prioritize_width {
+                                1
+                            } else if include_image_names && *label == "最大2行の長い名前" {
+                                2
+                            } else {
+                                3
+                            },
                             prioritize_width,
+                            include_image_names,
                         },
                         false,
                         false,
@@ -4432,6 +4526,291 @@ pub fn draw_video_thumbnail_indicator_snapshot_fixture(ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+mod thumbnail_image_names_tests {
+    use super::*;
+    use crate::thumb_overlay_layout::ThumbnailNameStyle;
+
+    #[test]
+    fn image_names_toggle_only_image_and_zip_image_for_every_grid_variant() {
+        let cases = [
+            (
+                GridItem::Image("photos/sakura.png".into()),
+                Some("sakura.png"),
+            ),
+            (
+                GridItem::ZipImage {
+                    zip_path: "book.zip".into(),
+                    entry_name: "photos/spring/sakura.jpg".to_owned(),
+                },
+                Some("sakura.jpg"),
+            ),
+            (GridItem::Folder("photos".into()), None),
+            (GridItem::Video("clip.mp4".into()), None),
+            (GridItem::Audio("song.flac".into()), None),
+            (GridItem::ZipFile("book.zip".into()), None),
+            (GridItem::PdfFile("book.pdf".into()), None),
+            (GridItem::PdfFile("book.epub".into()), None),
+            (
+                GridItem::ConvertibleArchive {
+                    path: "book.rar".into(),
+                    format: crate::archive_converter::ArchiveFormat::Rar,
+                },
+                None,
+            ),
+            (
+                GridItem::ZipDir {
+                    zip_path: "book.zip".into(),
+                    dir_prefix: "photos/".to_owned(),
+                    is_archive: false,
+                    representative: None,
+                },
+                None,
+            ),
+            (
+                GridItem::ZipDir {
+                    zip_path: "book.zip".into(),
+                    dir_prefix: "nested.rar/".to_owned(),
+                    is_archive: true,
+                    representative: None,
+                },
+                None,
+            ),
+            (
+                GridItem::PdfPage {
+                    pdf_path: "book.pdf".into(),
+                    page_num: 0,
+                    content_type: None,
+                },
+                None,
+            ),
+            (
+                GridItem::Stack {
+                    key: "sakura".to_owned(),
+                    representative: "sakura01.png".into(),
+                    count: 12,
+                },
+                None,
+            ),
+            (
+                GridItem::SearchContainer {
+                    path: "photos".into(),
+                    kind: crate::grid_item::SearchContainerKind::Folder,
+                    hit_count: 4,
+                    representative: None,
+                },
+                None,
+            ),
+            (
+                GridItem::CollectionPlaceholder {
+                    path: "missing.png".into(),
+                    last_known_kind: crate::collection_store::CollectionResolvedKind::Image,
+                    reason: crate::grid_item::CollectionPlaceholderReason::Missing,
+                },
+                None,
+            ),
+        ];
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let loaded = snapshot_thumbnail(ui.ctx(), "image-names-contract");
+            for thumb in [&ThumbnailState::Pending, &loaded] {
+                for (item, expected_image_name) in &cases {
+                    assert_eq!(image_thumbnail_filename(item, false), None);
+                    assert_eq!(image_thumbnail_filename(item, true), *expected_image_name);
+                    let item_name = item.name();
+                    let content = |include_image_names| {
+                        bottom_left_content(
+                            item,
+                            thumb,
+                            &item_name,
+                            VideoThumbnailIndicator::BottomLeftBadge,
+                            AudioThumbnailIndicator::BottomLeftBadge,
+                            include_image_names,
+                        )
+                    };
+                    let off = content(false);
+                    let on = content(true);
+                    let layout = |include_image_names| {
+                        layout_cell_overlays(
+                            ui.painter(),
+                            egui::Rect::from_min_size(
+                                egui::pos2(10.0, 10.0),
+                                egui::vec2(300.0, 180.0),
+                            ),
+                            EditBadgeFlags::default(),
+                            3,
+                            item,
+                            thumb,
+                            &[],
+                            None,
+                            None,
+                            false,
+                            VideoThumbnailIndicator::BottomLeftBadge,
+                            AudioThumbnailIndicator::BottomLeftBadge,
+                            false,
+                            Some(4),
+                            None,
+                            None,
+                            false,
+                            ThumbnailNameStyle {
+                                include_image_names,
+                                ..Default::default()
+                            },
+                            true,
+                            false,
+                        )
+                    };
+                    let off_layout = layout(false);
+                    let on_layout = layout(true);
+                    if let Some(expected) = expected_image_name {
+                        assert_eq!(off.filename, None, "{item:?}");
+                        assert_eq!(on.filename, Some(*expected), "{item:?}");
+                        assert_eq!(on.container_kind, None);
+                        assert_eq!(on.container_label, None);
+                        assert!(off_layout.bottom_left.filename.is_none());
+                        assert_eq!(
+                            on_layout.bottom_left.filename.as_ref().unwrap().text,
+                            *expected
+                        );
+                        assert!(on_layout.bottom_left.container.is_none());
+                    } else {
+                        assert_eq!(off, on, "{item:?}");
+                        assert_eq!(off_layout, on_layout, "{item:?}");
+                        if matches!(
+                            item,
+                            GridItem::PdfPage { .. }
+                                | GridItem::Stack { .. }
+                                | GridItem::SearchContainer { .. }
+                                | GridItem::CollectionPlaceholder { .. }
+                        ) {
+                            assert_eq!(on.filename, None, "{item:?}");
+                        }
+                    }
+                }
+            }
+        });
+        drop(crate::test_ui::headless_paint_output(output));
+    }
+
+    #[test]
+    fn image_names_crowded_cells_keep_placements_inside_and_share_paint_and_hit_rects() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let name = "春の旅先で撮影した桜と青空と山並みのとても長い画像のファイル名.png";
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let loaded = snapshot_thumbnail(ui.ctx(), "image-names-crowded");
+            let tags = vec!["旅行".to_owned(), "春".to_owned()];
+            for item in [
+                GridItem::Image(name.into()),
+                GridItem::ZipImage {
+                    zip_path: "book.zip".into(),
+                    entry_name: format!("photos/spring/{name}"),
+                },
+            ] {
+                for size in [96.0, 144.0, 240.0] {
+                    for prioritize_width in [false, true] {
+                        let cell = egui::Rect::from_min_size(
+                            egui::pos2(10.0, 10.0),
+                            egui::vec2(size, size),
+                        );
+                        let layout = layout_cell_overlays(
+                            ui.painter(),
+                            cell,
+                            EditBadgeFlags {
+                                page_override: true,
+                                local_adjust: true,
+                                mask: true,
+                                conceal: true,
+                                comic: true,
+                                crop: true,
+                                pin: true,
+                            },
+                            3,
+                            &item,
+                            &loaded,
+                            &tags,
+                            None,
+                            None,
+                            false,
+                            VideoThumbnailIndicator::default(),
+                            AudioThumbnailIndicator::default(),
+                            true,
+                            None,
+                            None,
+                            None,
+                            true,
+                            ThumbnailNameStyle {
+                                font_scale: 1.5,
+                                max_lines: 3,
+                                prioritize_width,
+                                include_image_names: true,
+                            },
+                            true,
+                            false,
+                        );
+                        let filename = layout
+                            .bottom_left
+                            .filename
+                            .as_ref()
+                            .expect("image name fits");
+                        assert!(filename.text.lines().count() <= 3);
+                        if size == 240.0 {
+                            assert!(filename.text.lines().count() > 1, "exercise wrapping");
+                        }
+                        let badges: Vec<_> = layout.badge_placements().collect();
+                        let mut reserved =
+                            vec![layout.check.unwrap(), layout.book_resume_meter.unwrap()];
+                        for badge in badges {
+                            assert!(
+                                cell.contains_rect(badge.rect),
+                                "{size} / {prioritize_width}: {badge:?}"
+                            );
+                            for other in &reserved {
+                                assert!(
+                                    !badge.rect.intersects(*other),
+                                    "{size} / {prioritize_width}: {badge:?} overlaps {other:?}"
+                                );
+                            }
+                            reserved.push(badge.rect);
+                        }
+                        let areas = draw_cell_with_hit_areas(
+                            ui,
+                            cell,
+                            false,
+                            true,
+                            false,
+                            &layout,
+                            &item,
+                            &loaded,
+                            crate::rotation_db::Rotation::None,
+                            None,
+                            false,
+                            VideoThumbnailIndicator::default(),
+                            AudioThumbnailIndicator::default(),
+                            false,
+                            None,
+                            &Default::default(),
+                        );
+                        assert!(areas.rects().contains(&filename.rect));
+                        assert!(areas.contains(filename.rect.center()));
+                        assert_eq!(
+                            grid_tag_badge_hit_rect(&layout),
+                            layout.top_left.tag.as_ref().map(|tag| tag.rect)
+                        );
+                        if size == 240.0 {
+                            assert!(layout.top_left.tag.is_some());
+                            assert!(layout.top_left.edit_badges.len() > 1);
+                            assert!(layout.bottom_left.rating.is_some());
+                        }
+                    }
+                }
+            }
+        });
+        drop(crate::test_ui::headless_paint_output(output));
+    }
+}
+
+#[cfg(test)]
 mod bottom_left_content_tests {
     use super::{
         BottomContainerKind, FormatBadgeKind, VIDEO_THUMBNAIL_BADGE_LABEL, bottom_left_content,
@@ -4473,6 +4852,7 @@ mod bottom_left_content_tests {
             "x",
             VideoThumbnailIndicator::PlayIcon,
             AudioThumbnailIndicator::default(),
+            false,
         );
         assert_eq!(content.container_kind, Some(BottomContainerKind::Folder));
         assert_eq!(content.container_label, Some("x"));
@@ -4493,6 +4873,7 @@ mod bottom_left_content_tests {
                 "x",
                 VideoThumbnailIndicator::PlayIcon,
                 AudioThumbnailIndicator::default(),
+                false,
             );
             assert_eq!(content.container_kind, None, "{label}");
             assert_eq!(content.filename, Some("x"), "{label}");
@@ -4526,6 +4907,7 @@ mod bottom_left_content_tests {
                         "x",
                         *indicator,
                         AudioThumbnailIndicator::default(),
+                        false,
                     );
                     assert_eq!(
                         content.container_kind,
@@ -4558,6 +4940,7 @@ mod bottom_left_content_tests {
             "comic.cbz",
             VideoThumbnailIndicator::Hidden,
             AudioThumbnailIndicator::default(),
+            false,
         );
         let rar = bottom_left_content(
             &nested_rar,
@@ -4565,6 +4948,7 @@ mod bottom_left_content_tests {
             "comic.rar",
             VideoThumbnailIndicator::Hidden,
             AudioThumbnailIndicator::default(),
+            false,
         );
         assert_eq!(
             zip.container_kind,
@@ -4597,6 +4981,7 @@ mod bottom_left_content_tests {
                 "x",
                 VideoThumbnailIndicator::PlayIcon,
                 AudioThumbnailIndicator::default(),
+                false,
             );
             assert_eq!(content.container_kind, None);
         }
@@ -4608,6 +4993,7 @@ mod bottom_left_content_tests {
             "x.mp4",
             VideoThumbnailIndicator::default(),
             AudioThumbnailIndicator::default(),
+            false,
         );
         assert_eq!(content.container_kind, None);
         assert_eq!(content.filename, Some("x.mp4"));
@@ -4628,6 +5014,7 @@ mod bottom_left_content_tests {
                 "clip.mp4",
                 indicator,
                 AudioThumbnailIndicator::default(),
+                false,
             );
             assert_eq!(parts.play_icon, play_icon, "{indicator:?}");
             assert_eq!(parts.bottom_left_badge, badge, "{indicator:?}");
@@ -4657,6 +5044,7 @@ mod bottom_left_content_tests {
             "song.flac",
             VideoThumbnailIndicator::PlayIcon,
             AudioThumbnailIndicator::default(),
+            false,
         );
         for &indicator in VideoThumbnailIndicator::all() {
             assert_eq!(
@@ -4666,6 +5054,7 @@ mod bottom_left_content_tests {
                     "song.flac",
                     indicator,
                     AudioThumbnailIndicator::default(),
+                    false,
                 ),
                 expected,
                 "{indicator:?}"
@@ -4850,6 +5239,7 @@ mod audio_indicator_tests {
                 "song.mp3",
                 VideoThumbnailIndicator::PlayIcon,
                 indicator,
+                false,
             );
             assert_eq!(
                 content.container_kind,
