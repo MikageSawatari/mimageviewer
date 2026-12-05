@@ -123,4 +123,54 @@ Driver の 1 回の処理の束の終わりに 1 回だけ描いて commit す�
 
 ## 7. 設計レビュー後の確定事項
 
-(設計担当が Sol の設計レビュー後に書く)
+Sol の設計レビュー (2026-12-05、xhigh) は ACCEPT WITH CHANGES (P2 3 件、P3 1 件)。設計担当がコードで確かめ、全部採用した。
+Sol は §2.1 の経路を確認した (試用版 eed75c30b と HEAD で同じ)。
+不整合な中間描画があることは確定しているが、利用者の報告との因果関係は未確認。
+**§3・§4 と食い違う箇所は、ここを優先する。**
+
+1. **dirty の所有者は host の描画側 1 つ。**
+   - 持つのは ItemId だけ。flush の時点で、最新の view / preview / border と、適用済みの物理寸法を読む。
+   - CloseItem・CloseAllItems・ResetRenderer では、対応する dirty を描かずに捨てる。
+   - 実際の型名は `WindowModel`。
+2. **描画を確定する点は 3 つ。**
+   1. 通常のキューを空にしたとき
+   2. **メニューに入る直前** (P2: gesture の取消の描画を dirty に回したまま TrackPopupMenu に入ると、外側の drive が終わらず、メニューの間ずっと取消前の絵が残る)
+   3. **初回の Show の直前** (P2: 今は Create の中で初期描画を終えてから Show している。描画を後に回すと、描いていない窓を先に出す)
+
+   「drive 1 回につき 1 回」ではなく、「**描画を確定する点ごとに 1 回**」と定義する。
+   Show / Position / topmost の再適用の既存の順序は変えない。
+   WM_PAINT やタイマーで flush を足さない。
+   メニューの中で再入した drive も flush できる形を保つ。外側の drive の終わりだけを待つ depth / driving フラグは足さない。
+3. **通常の flush は共通の executor を通す** (P2: `executing`、HostFailure の回収、effect_results の先行処理は `execute` にある。drive の末尾で host を直接 flush すると、この仕組みから外れる)。
+   - 専用の Action などで共通の executor を通す。engine の借用を外し、`executing = true` で描く。
+   - 同期の結果 (DPI) と HostFailure を回収する。結果が新しい dirty を作ったら処理を続け、安定してから戻る。
+   - stop / panic / cleanup では、残った dirty を無理に描かずに捨てる。
+   - 既存の作り直しの経路のほかに、再試行は足さない。
+   - WndProc から engine / host を借り直さない契約は保つ。
+4. **描画と Commit を分ける。**
+   各 dirty の付箋を 1 回ずつ描き、全部の surface の EndDraw が済んでから、共有の DComp device へ 1 回だけ Commit する。
+   同じ device の保留中の変更は 1 つのトランザクションになるので、境界をここにそろえる。
+5. **変えないもの**: surface の方式・gesture・座標・capture・保存の規則。
+   Win32 の rect と DComp の同時反映までは保証しない (§2.2 は残り得る)。
+6. **§3.2 (surface を作り直さない) は今回は見送る。**
+   まず確定している中間描画を除き、既存の perf で surface の作成時間と見え方を確かめてから判断する。
+7. **§3.3 は採らない (確定)。** 主な理由は、一時的に画像全体の大きさの HWND を使うと、hit test・DPI・表示の形の規則が増え、押す・離すのずれも残ること。
+   surface の上限は理由にしない (`SurfacePlan` が描画面を上限へ縮めている)。
+8. **§2.1 の表に足す入口** (P3): `ResetCrop`、`ResetActualSize`、DPI による C 編集の取消。
+   SetBorder と画像の更新が同じ束で重なる場合も、まとめる対象。
+   `material` は Driver の Action / `sync_materials` を通って実行される。
+   `refresh_windows` は rect と画面を問い合わせるだけで、host の描画 ops は実行しない。
+   Driver の外で host を直接操作するのは cleanup の CloseAllItems だけで、ここでは描かずに捨てる。
+9. **テストは本番の Driver と、共有の描画をまとめる処理を通す。**
+   effect の列だけでなく、flush のときの実際の描画の snapshot と、Commit の順序を記録して検査する。
+   - §2.1 の表の各入口 (8 で足した入口を含む)
+   - メニューの開始時点で、取消後の絵になっている
+   - 初回の描画 → Show の順
+   - material の完了
+   - 複数の Move
+   - 同期の DPI
+   - flush 中の再入
+   - 描画の失敗の既存経路
+   - dirty の後の Close / stop
+
+   即時描画に戻すと、途中の snapshot か描画回数で落ちる構成にする。
