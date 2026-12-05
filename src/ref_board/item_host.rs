@@ -4,6 +4,7 @@ use super::*;
 use crate::ref_board::{
     display_materials::MaterialStatus,
     display_pixels::DisplayPixels,
+    draw_batch::{self, DirtyItems, Frame, Target, physical},
     geometry::{ItemWindowGeometry, Point, Rect, WindowGeometry},
     item_input::{self, InputState, Message},
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
@@ -74,6 +75,7 @@ struct NativeItem {
 }
 
 pub(super) struct NativeItemHost {
+    dirty: DirtyItems,
     model: WindowModel,
     windows: HashMap<ItemId, NativeItem>,
     device: Option<Device>,
@@ -83,6 +85,7 @@ pub(super) struct NativeItemHost {
 impl NativeItemHost {
     pub fn new() -> Self {
         Self {
+            dirty: DirtyItems::default(),
             model: WindowModel::default(),
             windows: HashMap::new(),
             device: None,
@@ -114,41 +117,41 @@ impl NativeItemHost {
             None
         };
         let mut creates = 0_usize;
-        for op in ops {
-            if timing.is_some() && matches!(&op, WindowOp::Create { .. }) {
-                creates += 1;
-            }
-            if let Err(error) = self.apply(op, driver) {
-                self.record("item window/render operation", error);
-                break;
-            }
+        let counter = if timing.is_some() {
+            Some(&mut creates)
+        } else {
+            None
+        };
+        if let Err(error) = draw_batch::run(
+            &mut Presentation {
+                host: self,
+                driver,
+                creates: counter,
+            },
+            ops,
+        ) {
+            self.record("item window/render operation", error);
         }
         if let Some(timing) = timing {
             timing.finish(|| vec![("windows", creates.into())]);
         }
     }
-    fn draw(&mut self, item: ItemId) -> WinResult<()> {
-        let Some(current) = self.model.item(item) else {
-            return Ok(());
-        };
-        let Some(native) = self.windows.get_mut(&item) else {
+    fn draw(&mut self, frame: Frame) -> WinResult<()> {
+        let Some(native) = self.windows.get_mut(&frame.item) else {
             return Ok(());
         };
         let Some(device) = &mut self.device else {
             return Ok(());
         };
         let scene = RenderScene {
-            image_hash: current.shown.image_hash,
-            view: &current.shown.view,
-            preview: current.preview,
-            border: current.border,
-            status: self.model.status(current.shown.image_hash),
-            width: native.applied.rect.width as u32,
-            height: native.applied.rect.height as u32,
-            dpi: match unsafe { GetDpiForWindow(native.window.hwnd) } {
-                0 => 96,
-                dpi => dpi,
-            },
+            image_hash: frame.image_hash,
+            view: &frame.view,
+            preview: frame.preview,
+            border: frame.border,
+            status: frame.status,
+            width: frame.window.rect.width as u32,
+            height: frame.window.rect.height as u32,
+            dpi: frame.dpi,
         };
         device.draw(&mut native.surface, scene)
     }
@@ -210,7 +213,6 @@ impl NativeItemHost {
                         applied,
                     },
                 );
-                self.draw(item)?;
             }
             WindowOp::Show(item) => {
                 if let Some(item) = self.windows.get(&item) {
@@ -293,7 +295,7 @@ impl NativeItemHost {
                     apply_style(item.window.hwnd, style)?;
                 }
             }
-            WindowOp::Redraw(item) => self.draw(item)?,
+            WindowOp::Redraw(_) => unreachable!("draw_batch owns redraw staging"),
             WindowOp::ReleaseMaterial(hash) => {
                 if let Some(device) = &mut self.device {
                     device.release(hash);
@@ -335,6 +337,9 @@ impl NativeItemHost {
         Ok(())
     }
     fn effect_with(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
+        if matches!(effect, Effect::CloseAllItems | Effect::ResetRenderer) {
+            self.dirty.clear();
+        }
         if matches!(effect, Effect::ResetRenderer) {
             self.device = None;
             return;
@@ -344,6 +349,21 @@ impl NativeItemHost {
     }
 }
 impl ItemWindowHost for NativeItemHost {
+    fn has_pending_draws(&self) -> bool {
+        self.dirty.is_dirty()
+    }
+    fn discard_draws(&mut self) {
+        self.dirty.clear();
+    }
+    fn flush_draws(&mut self, driver: &Rc<Driver>) {
+        if let Err(error) = draw_batch::flush(&mut Presentation {
+            host: self,
+            driver: Some(driver),
+            creates: None,
+        }) {
+            self.record("item drawing batch", error);
+        }
+    }
     fn item_for_window(&self, hwnd: isize) -> Option<ItemId> {
         self.windows
             .iter()
@@ -398,15 +418,40 @@ impl ItemWindowHost for NativeItemHost {
     }
 }
 
-fn physical(window: WindowGeometry) -> WindowGeometry {
-    WindowGeometry {
-        rect: Rect {
-            x: (window.rect.x.round() as i32) as f64,
-            y: (window.rect.y.round() as i32) as f64,
-            width: (window.rect.width.round().clamp(1.0, i32::MAX as f64) as i32) as f64,
-            height: (window.rect.height.round().clamp(1.0, i32::MAX as f64) as i32) as f64,
-        },
-        ..window
+struct Presentation<'a> {
+    host: &'a mut NativeItemHost,
+    driver: Option<&'a Rc<Driver>>,
+    creates: Option<&'a mut usize>,
+}
+impl Target for Presentation<'_> {
+    type Error = Error;
+    fn dirty(&mut self) -> &mut DirtyItems {
+        &mut self.host.dirty
+    }
+    fn frame(&self, item: ItemId) -> Option<Frame> {
+        let native = self.host.windows.get(&item)?;
+        let dpi = match unsafe { GetDpiForWindow(native.window.hwnd) } {
+            0 => 96,
+            dpi => dpi,
+        };
+        self.host.model.frame(item, native.applied, dpi)
+    }
+    fn apply(&mut self, op: WindowOp) -> WinResult<()> {
+        if matches!(&op, WindowOp::Create { .. })
+            && let Some(count) = &mut self.creates
+        {
+            **count += 1;
+        }
+        self.host.apply(op, self.driver)
+    }
+    fn draw(&mut self, frame: Frame) -> WinResult<()> {
+        self.host.draw(frame)
+    }
+    fn commit(&mut self) -> WinResult<()> {
+        self.host.device.as_ref().ok_or(E_UNEXPECTED)?.commit()
+    }
+    fn drawing_allowed(&self) -> bool {
+        !self.driver.is_some_and(|driver| driver.has_panicked())
     }
 }
 fn apply_style(hwnd: HWND, style: WindowStyle) -> WinResult<()> {

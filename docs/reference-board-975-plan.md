@@ -2738,6 +2738,60 @@ ref_board::board_thread::driver::contracts::clipboard_spawn_failure_drops_the_bo
 filter: `test(/ref_board::board_perf::/) | test(/ref_board::board_thread::driver::contracts::(clipboard_|board_perf_)/)`。
 実装担当の cargo は引数なし fmt のみ。ビルド・テスト・コミットは行わない。今回 UI 文言・Win32 定数 / import の変更なし。
 
+### 14.16 切り抜きドラッグ中の中間描画の除去 (2026-12-05)
+
+`brief-fusen-975-crop-flicker.md` §7 に従う実装記録。利用者の「cropでドラッグする際、中身がちらつく」という報告に対し、
+新 crop を旧窓サイズで描いて Commit する中間状態をコードで確認した。報告との因果関係・実機の改善は未確認。
+本対応の独立レビュー結果は未受領。
+
+変更ファイルと内部 API:
+
+- `draw_batch.rs` (新規): 描画側の `DirtyItems` は ItemId の集合だけを所有する。
+  `Target` / `run` / `flush` は native と recording host で共有し、flush 時に `Frame` の最新 snapshot を取得する。
+  `physical` は既存 native の整数化を移したもの (窓 geometry の規則は変更しない)。
+- `item_window.rs`: `WindowModel::frame` が最新 view / preview / border / 素材状態と、host から渡された適用済み物理寸法・DPI をまとめる。
+- `item_host.rs`: Redraw / Create を dirty にし、各 surface の描画をまとめる。CloseItem は当該 ID、CloseAllItems / ResetRenderer は全 dirty を破棄する。
+- `item_render.rs`: `Device::draw` は EndDraw と visual の更新まで。全 dirty の描画後に `Device::commit` を 1 回だけ呼ぶ (既存 Commit の perf はここで計測)。
+- `board_thread.rs` / `board_driver.rs`: host の `has_pending_draws` / `flush_draws` / `discard_draws` と `Action::FlushDrawing` を追加。
+  通常 flush も共通 executor を通り、engine の借用を外して `executing = true` で描画する。
+- `mod.rs` / `board_thread_tests.rs`: module 登録と既存 harness の Action 対応。
+- `board_contract_tests.rs` / 新規 `board_draw_contract_tests.rs`: 本番 Driver と WindowModel、native と同じ draw_batch を通す記録層。
+  既存 effect 列とは別に、実際の描画 snapshot・窓操作・Commit の順を記録する。
+
+§7 の各確定事項への対応:
+
+| 項目 | 実装 |
+| --- | --- |
+| 1 dirty の単一所有 | host 描画側の集合。保存するのは ID だけ。flush 時に最新状態を読み、破棄される窓は描かない |
+| 2 三つの確定点 | キュー排出後・メニュー直前・初回 Show 直前。Show / Position / topmost の既存順序は維持。WM_PAINT / timer / depth フラグは加えない |
+| 3 executor・同期結果・終端 | 通常とメニュー前の flush は共通 execute。DPI / HostFailure の結果とその効果を先に処理し、新たな dirty があれば確定点まで進める。メニュー前は OpenMenu を継続として戻す。stop / panic / cleanup は破棄 |
+| 4 Commit 分離 | 各 dirty の EndDraw 後、共有 device へ 1 回 Commit。失敗した束は捨て、既存の一度だけの再生成 / 描画停止へ渡す |
+| 5 変更しない規則 | surface・gesture・座標・capture・保存は変更しない。WndProc は host / engine を借り直さず、同期結果を報告する |
+| 6 surface 再利用 | 今回は見送り。既存の surface 作成 perf を維持 |
+| 7 窓固定案 | 不採用。全画像 HWND への切替なし。SurfacePlan の既存上限制御は維持 |
+| 8 同型の入口 | Ctrl Move / 取消 / capture 喪失、C 開始 / 枠変更 / 確定 / 取消 / DPI 取消、回転、ResetCrop、ResetActualSize、border と view の同時変更を同じ確定点へ集約。material も dirty。refresh_windows は照会のみ、cleanup は破棄のみ |
+| 9 回帰検査 | 本番 drive / execute と共有集約処理で最終 snapshot、回数、Commit 順序、再入、失敗を検査するテストを追加 (未実行) |
+
+追加テストの完全名:
+
+```text
+ref_board::board_thread::driver::contracts::drawing::ctrl_edge_moves_and_border_updates_draw_only_the_final_crop_and_applied_window
+ref_board::board_thread::driver::contracts::drawing::crop_lifecycle_rotation_reset_and_dpi_cancel_present_only_the_final_snapshot
+ref_board::board_thread::driver::contracts::drawing::initial_draw_commit_precedes_show_and_material_completion_flushes_without_showing_again
+ref_board::board_thread::driver::contracts::drawing::menu_entry_flushes_crop_cancellation_and_reentrant_menu_drive_flushes_materials
+ref_board::board_thread::driver::contracts::drawing::all_dirty_surfaces_finish_before_the_single_device_commit
+ref_board::board_thread::driver::contracts::drawing::synchronous_window_dpi_results_are_rendered_once_at_the_final_physical_size
+ref_board::board_thread::driver::contracts::drawing::flush_reentry_collects_dpi_before_queued_input_and_reaches_a_stable_frame
+ref_board::board_thread::driver::contracts::drawing::drawing_failure_uses_existing_terminal_or_single_rebuild_policy_without_commit
+ref_board::board_thread::driver::contracts::drawing::dirty_items_are_discarded_by_close_reset_stop_panic_and_cleanup_without_drawing
+```
+
+統括用 nextest filter: 追加分 `test(/ref_board::board_thread::driver::contracts::drawing::/)`、関連全体 `test(/ref_board::/)`。
+実装担当の cargo は引数なし `cargo fmt` のみ。ビルド・テスト・コミットは行わない。型・可視性・cfg・Action の match と呼出しをコードで照合。
+UI 文言・Win32 定数の追加なし。前提とコードの食い違いなし。
+未確認: コンパイル・テスト、実 GPU / DWM 上の Ctrl 切り抜き・C 編集・通常 resize の見え方と perf。
+Win32 の rect と DComp の中身の同時反映は保証しない。残るずれは今回の中間描画の除去とは分けて実機で判断する。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

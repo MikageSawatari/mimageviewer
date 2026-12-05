@@ -41,6 +41,11 @@ impl StoreReply {
 
 /// P2b-1 implements HWND/pixels here; P2b-0 retains the empty/recording hosts.
 pub(crate) trait ItemWindowHost {
+    fn has_pending_draws(&self) -> bool {
+        false
+    }
+    fn flush_draws(&mut self, _driver: &std::rc::Rc<driver::Driver>) {}
+    fn discard_draws(&mut self) {}
     fn effect(&mut self, effect: &Effect);
     fn take_failure(&mut self) -> Option<HostFailure> {
         None
@@ -202,6 +207,7 @@ impl ItemWindowHost for RecordingItemWindowHost {
 }
 
 pub(super) enum Action {
+    FlushDrawing,
     ClipboardRead(super::clipboard_read::ClipboardRead),
     WithNoticeSource(NoticeSource, Box<Action>),
     Notice(SourcedNotice),

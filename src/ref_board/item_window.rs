@@ -85,6 +85,24 @@ impl WindowModel {
     pub fn item(&self, id: ItemId) -> Option<&PresentedItem> {
         self.items.get(&id)
     }
+    pub fn frame(
+        &self,
+        id: ItemId,
+        applied: WindowGeometry,
+        dpi: u32,
+    ) -> Option<super::draw_batch::Frame> {
+        let current = self.items.get(&id)?;
+        Some(super::draw_batch::Frame {
+            item: id,
+            image_hash: current.shown.image_hash,
+            view: current.shown.view.clone(),
+            preview: current.preview,
+            border: current.border,
+            window: applied,
+            dpi,
+            status: self.status(current.shown.image_hash),
+        })
+    }
     pub fn status(&self, hash: ImageHash) -> MaterialStatus {
         self.materials
             .get(&hash)

@@ -13,6 +13,7 @@ pub(crate) mod board_thread;
 mod clipboard_read;
 pub(crate) mod display_materials;
 pub(crate) mod display_pixels;
+mod draw_batch;
 pub(crate) mod drop_input;
 pub(crate) mod geometry;
 #[cfg(windows)]

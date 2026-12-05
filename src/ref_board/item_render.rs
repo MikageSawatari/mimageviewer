@@ -291,8 +291,13 @@ impl Device {
             // One opacity covers the composed image, editor and placeholder.
             // Applying it separately to overlapping primitives changes alpha.
             item.opacity.SetOpacity2(plan.opacity)?;
-            measure(Kind::Commit, || self.composition.Commit())
+            Ok(())
         }
+    }
+
+    /// Commit only after every dirty item's EndDraw and visual updates finish.
+    pub fn commit(&self) -> Result<()> {
+        measure(Kind::Commit, || unsafe { self.composition.Commit() })
     }
 
     unsafe fn draw_commands(

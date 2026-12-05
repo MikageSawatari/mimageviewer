@@ -344,6 +344,13 @@ impl Driver {
         }
         loop {
             if self.panicked.get() {
+                self.host.borrow_mut().discard_draws();
+                return;
+            }
+            if self.engine.borrow().stop {
+                self.host.borrow_mut().discard_draws();
+                self.platform.end_menu();
+                self.platform.stop();
                 return;
             }
             let action = { self.engine.borrow_mut().actions.pop_front() };
@@ -362,12 +369,16 @@ impl Driver {
                     }
                     input
                 });
-                let Some(input) = input else {
+                if let Some(input) = input {
+                    self.engine.borrow_mut().accept(input, &self.service);
+                } else if self.host.borrow().has_pending_draws() {
+                    self.execute(Action::FlushDrawing);
+                } else {
                     break;
-                };
-                self.engine.borrow_mut().accept(input, &self.service);
+                }
             }
             if self.panicked.get() {
+                self.host.borrow_mut().discard_draws();
                 return;
             }
             let (stop, snapshot) = {
@@ -375,6 +386,7 @@ impl Driver {
                 (engine.stop, engine.snapshot.clone())
             };
             if stop {
+                self.host.borrow_mut().discard_draws();
                 self.platform.end_menu();
                 self.platform.stop();
                 return;
@@ -472,6 +484,16 @@ impl Driver {
     fn execute(self: &Rc<Self>, action: Action) {
         let (action, source) = action.into_source();
         if let Action::Effect(Effect::OpenMenu(owner)) = action {
+            if self.host.borrow().has_pending_draws() {
+                // Replay this continuation after flush results and their effects;
+                // it checks dirty again before entering the native modal loop.
+                self.engine
+                    .borrow_mut()
+                    .actions
+                    .push_front(Action::Effect(Effect::OpenMenu(owner)).with_notice_source(source));
+                self.execute(Action::FlushDrawing.with_notice_source(source));
+                return;
+            }
             self.open_menu(owner);
             return;
         }
@@ -511,6 +533,7 @@ impl Driver {
 
     fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
+            Action::FlushDrawing => self.host.borrow_mut().flush_draws(self),
             Action::ClipboardRead(read) => {
                 let id = read.request.id;
                 let current = self
@@ -1033,6 +1056,7 @@ impl Driver {
     }
 
     pub fn cleanup(&self) {
+        self.host.borrow_mut().discard_draws();
         self.service.0.preparation.cancel(true);
         {
             let mut engine = self.engine.borrow_mut();

@@ -1,8 +1,12 @@
 //! P2b-0 contracts exercised through the production driver with no native UI.
+#[path = "board_draw_contract_tests.rs"]
+mod drawing;
 use super::*;
 use crate::ref_board::{
     display_materials::{DisplayKey, MaterialStatus},
+    draw_batch::{self, DirtyItems, Frame, Target},
     geometry::{self, Point, Rect},
+    item_window::{WindowModel, WindowOp},
     model::Rotation90,
     store::{AddItemResult, DB_NAME, Store},
     store_worker::{StoreClient, StoreWorker},
@@ -533,6 +537,9 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    draw_events: RefCell<Vec<DrawEvent>>,
+    draw_callback: RefCell<Option<EffectCallback>>,
+    draw_errors: RefCell<VecDeque<RenderFailure>>,
     clipboard_start_error: RefCell<Option<String>>,
     perf_draw: Cell<bool>,
     deferred_clipboard: Cell<bool>,
@@ -575,34 +582,98 @@ struct Trace {
     dpi_transitions: RefCell<Vec<(ItemId, Monitor, Monitor)>>,
 }
 
-struct Host(Rc<Trace>);
-impl ItemWindowHost for Host {
-    fn take_failure(&mut self) -> Option<HostFailure> {
-        self.0.failure.borrow_mut().take()
-    }
-    fn material(
-        &mut self,
-        hash: ImageHash,
-        status: MaterialStatus,
-        _: Option<crate::ref_board::display_pixels::DisplayPixels>,
-    ) {
-        self.0.materials.borrow_mut().push((hash, status));
-    }
-    fn order(&mut self, items: &[ItemId]) {
-        self.0.orders.borrow_mut().push(items.to_vec());
-    }
-    fn loaded(&mut self, _: WorkspaceId, _: Ticket, rows: &[ItemRow]) {
-        self.0
-            .loads
-            .borrow_mut()
-            .push(rows.iter().map(|row| row.id).collect());
-        let mut known = self.0.rows.borrow_mut();
-        for row in rows {
-            known.retain(|old| old.id != row.id);
-            known.push(row.clone());
+#[derive(Clone, Debug, PartialEq)]
+enum DrawEvent {
+    Draw(Frame),
+    Commit,
+    Window(WindowOp),
+}
+
+struct Host(
+    Rc<Trace>,
+    WindowModel,
+    DirtyItems,
+    std::collections::HashMap<ItemId, geometry::WindowGeometry>,
+);
+impl Host {
+    fn present(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
+        if matches!(effect, Effect::CloseAllItems | Effect::ResetRenderer) {
+            self.2.clear();
+        }
+        let ops = self.1.effect(effect);
+        if let Err(kind) = draw_batch::run(&mut RecordingPresentation { host: self, driver }, ops) {
+            *self.0.failure.borrow_mut() = Some(HostFailure {
+                kind,
+                operation: "recording presentation",
+                code: -1,
+            });
         }
     }
-    fn effect(&mut self, effect: &Effect) {
+}
+struct RecordingPresentation<'a> {
+    host: &'a mut Host,
+    driver: Option<&'a Rc<Driver>>,
+}
+impl Target for RecordingPresentation<'_> {
+    type Error = RenderFailure;
+    fn dirty(&mut self) -> &mut DirtyItems {
+        &mut self.host.2
+    }
+    fn frame(&self, item: ItemId) -> Option<Frame> {
+        let window = *self.host.3.get(&item)?;
+        let dpi = Screens.monitor_for(window).unwrap().dpi;
+        self.host.1.frame(item, window, dpi)
+    }
+    fn apply(&mut self, op: WindowOp) -> Result<(), RenderFailure> {
+        match &op {
+            WindowOp::Create { item, window, .. } | WindowOp::SetWindow { item, window } => {
+                self.host.3.insert(*item, draw_batch::physical(*window));
+            }
+            WindowOp::Destroy(item) => {
+                self.host.3.remove(item);
+            }
+            _ => {}
+        }
+        self.host
+            .0
+            .draw_events
+            .borrow_mut()
+            .push(DrawEvent::Window(op));
+        Ok(())
+    }
+    fn draw(&mut self, frame: Frame) -> Result<(), RenderFailure> {
+        self.host
+            .0
+            .draw_events
+            .borrow_mut()
+            .push(DrawEvent::Draw(frame));
+        if self.host.0.perf_draw.get() {
+            crate::ref_board::board_perf::measure(
+                crate::ref_board::board_perf::Kind::BeginDraw,
+                || (),
+            );
+        }
+        if let Some(driver) = self.driver {
+            let callback = self.host.0.draw_callback.borrow_mut().take();
+            if let Some(callback) = callback {
+                callback(driver);
+            }
+        }
+        if let Some(error) = self.host.0.draw_errors.borrow_mut().pop_front() {
+            return Err(error);
+        }
+        Ok(())
+    }
+    fn commit(&mut self) -> Result<(), RenderFailure> {
+        self.host.0.draw_events.borrow_mut().push(DrawEvent::Commit);
+        Ok(())
+    }
+    fn drawing_allowed(&self) -> bool {
+        !self.driver.is_some_and(|driver| driver.has_panicked())
+    }
+}
+impl Host {
+    fn record_effect(&mut self, effect: &Effect) {
         if let Effect::SetBorder { item, visible } = effect {
             self.0.borders.borrow_mut().push((*item, *visible));
             return;
@@ -666,14 +737,69 @@ impl ItemWindowHost for Host {
             _ => {}
         }
     }
-    fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
-        self.effect(effect);
-        if self.0.perf_draw.get() && matches!(effect, Effect::SetWindow { .. }) {
-            crate::ref_board::board_perf::measure(
-                crate::ref_board::board_perf::Kind::BeginDraw,
-                || (),
-            );
+}
+impl ItemWindowHost for Host {
+    fn has_pending_draws(&self) -> bool {
+        self.2.is_dirty()
+    }
+    fn discard_draws(&mut self) {
+        self.2.clear();
+    }
+    fn flush_draws(&mut self, driver: &Rc<Driver>) {
+        if let Err(kind) = draw_batch::flush(&mut RecordingPresentation {
+            host: self,
+            driver: Some(driver),
+        }) {
+            *self.0.failure.borrow_mut() = Some(HostFailure {
+                kind,
+                operation: "recording drawing batch",
+                code: -1,
+            });
         }
+    }
+    fn take_failure(&mut self) -> Option<HostFailure> {
+        self.0.failure.borrow_mut().take()
+    }
+    fn material(
+        &mut self,
+        hash: ImageHash,
+        status: MaterialStatus,
+        _: Option<crate::ref_board::display_pixels::DisplayPixels>,
+    ) {
+        self.0.materials.borrow_mut().push((hash, status));
+        let ops = self.1.material(hash, status);
+        draw_batch::run(
+            &mut RecordingPresentation {
+                host: self,
+                driver: None,
+            },
+            ops,
+        )
+        .unwrap();
+    }
+    fn order(&mut self, items: &[ItemId]) {
+        self.1.order(items);
+        self.0.orders.borrow_mut().push(items.to_vec());
+    }
+    fn loaded(&mut self, _: WorkspaceId, _: Ticket, rows: &[ItemRow]) {
+        self.1.loaded(rows);
+        self.0
+            .loads
+            .borrow_mut()
+            .push(rows.iter().map(|row| row.id).collect());
+        let mut known = self.0.rows.borrow_mut();
+        for row in rows {
+            known.retain(|old| old.id != row.id);
+            known.push(row.clone());
+        }
+    }
+    fn effect(&mut self, effect: &Effect) {
+        self.present(effect, None);
+        self.record_effect(effect);
+    }
+    fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
+        self.present(effect, Some(driver));
+        self.record_effect(effect);
         if self.0.cross_monitor_dpi.get()
             && let Effect::SetWindow { item, window } = effect
         {
@@ -971,7 +1097,12 @@ impl Fixture {
         let driver = Driver::new(
             service.clone(),
             receiver,
-            Box::new(Host(trace.clone())),
+            Box::new(Host(
+                trace.clone(),
+                WindowModel::default(),
+                DirtyItems::default(),
+                Default::default(),
+            )),
             screens,
             Box::new(HeadlessRegistrar),
             Box::new(MenuPlatform(trace.clone())),
