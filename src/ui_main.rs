@@ -25835,8 +25835,7 @@ mod facet_filter_bar_tests {
                 egui::CentralPanel::default().show(root_ui, |ui| {
                     assert!(!app.borrow_mut().draw_facet_tag_menu(ui));
                     draw_wheel_remaining.set(ui.input(|input| {
-                        input.raw_scroll_delta != egui::Vec2::ZERO
-                            || input.smooth_scroll_delta != egui::Vec2::ZERO
+                        input.smooth_scroll_delta != egui::Vec2::ZERO
                             || input
                                 .events
                                 .iter()
