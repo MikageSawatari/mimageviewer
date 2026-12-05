@@ -28,7 +28,7 @@ use crate::app::{
     AdjustmentStandardScope, App, FavoriteDefaultClearConfirm, LocalAdjustEdgePreviewCache,
     LocalAdjustEdgePreviewKey, LocalAdjustGeneratedMask, LocalAdjustMaskColorPreset,
     LocalAdjustMaskEditTarget, LocalAdjustMaskShapeDrag, LocalAdjustMaskTool,
-    LocalAdjustRegionSegmentationScope,
+    LocalAdjustRegionSegmentationScope, PageEditTool,
 };
 use crate::displayed_image_transform::DisplayedImageTransform;
 use crate::keymap::KeyAction;
@@ -11864,6 +11864,9 @@ impl App {
     /// この境界で揃える。終了時の状態が次回起動へ漏れないよう、元画像比較は OFF、
     /// マスク表示は ON から始める。
     pub(crate) fn enter_local_adjust_mode(&mut self, ctx: &egui::Context) {
+        if !self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment) {
+            return;
+        }
         let entry_allowed = match self.fullscreen_idx {
             Some(fs_idx) => self.fullscreen_edit_mode_entry_allowed(fs_idx),
             None => self.page_edit_mode_navigation_entry_allowed(),
@@ -17363,7 +17366,9 @@ impl App {
             // adjustment_mode を Closed にしておく (enter_*_mode 内の open-state guard
             // と整合させるためにも必要)。`enter_*_mode` 自身が必要なキャッシュ初期化と
             // post_filter バイパスを行うので、ここでは owner を閉じるだけで十分。
-            if activate_local_adjust {
+            if activate_local_adjust
+                && self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment)
+            {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
                     return;
                 }
@@ -17375,7 +17380,7 @@ impl App {
                 self.enter_local_adjust_mode(child.ctx());
                 return;
             }
-            if activate_erase {
+            if activate_erase && self.page_edit_tool_entry_allowed(PageEditTool::Erase) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
                     return;
                 }
@@ -17387,7 +17392,7 @@ impl App {
                 self.enter_erase_mode(fs_root_idx);
                 return; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
             }
-            if activate_conceal {
+            if activate_conceal && self.page_edit_tool_entry_allowed(PageEditTool::Conceal) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
                     return;
                 }
@@ -17399,7 +17404,7 @@ impl App {
                 self.enter_conceal_mode(child.ctx(), fs_root_idx);
                 return;
             }
-            if activate_crop {
+            if activate_crop && self.page_edit_tool_entry_allowed(PageEditTool::Crop) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
                     return;
                 }
@@ -17411,7 +17416,7 @@ impl App {
                 self.enter_export_crop_mode(fs_root_idx);
                 return; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
             }
-            if activate_text {
+            if activate_text && self.page_edit_tool_entry_allowed(PageEditTool::Text) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
                     return;
                 }
@@ -17423,7 +17428,7 @@ impl App {
                 self.enter_text_mode(fs_root_idx);
                 return; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
             }
-            if activate_sns_split {
+            if activate_sns_split && self.page_edit_tool_entry_allowed(PageEditTool::SnsSplit) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
                     return;
                 }

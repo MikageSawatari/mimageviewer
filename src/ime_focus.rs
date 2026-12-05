@@ -514,6 +514,13 @@ pub(crate) fn show_singleline<'text>(
     output
 }
 
+/// Focus an already-drawn helper-managed field after accepting a layout-based click.
+pub(crate) fn request_singleline_focus(response: &egui::Response) {
+    begin_pass_diagnostics(&response.ctx);
+    egui_ime::request_singleline_focus(response);
+    observe_helper_widget(&response.ctx, response.id);
+}
+
 /// Transfer the already-admitted pending owner to the helper's actual focus.
 pub(crate) fn activate_reserved_focus(ui: &egui::Ui, id: egui::Id) -> bool {
     begin_pass_diagnostics(ui.ctx());

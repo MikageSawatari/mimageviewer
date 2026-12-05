@@ -162,7 +162,7 @@ use crate::app::{
     FsNavigationPurpose, FsNavigationSequence, FsNavigationSequenceTarget,
     FsNavigationStillChromeInputs, FsNavigationTargetPhase, FsOpenMaterialization,
     FsOpenPerfRecorder, FsOpenPerfSpan, FsOverflowPanelState, FsPageLoadState, FsPrefetchIndicator,
-    FsPrefetchPageState, FsPrefetchSideDisplay, PassthroughRenditionPerfCall,
+    FsPrefetchPageState, FsPrefetchSideDisplay, PageEditTool, PassthroughRenditionPerfCall,
     PassthroughRenditionPerfRecorder, PassthroughRenditionPerfSpan, PollPrefetchOrigin,
     ViewerPresentation, build_fs_prefetch_indicator,
 };
@@ -27335,13 +27335,28 @@ impl App {
         target_idx: usize,
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
     ) {
+        self.seek_to_continuous_page_with_contract_and_slice(ctx, target_idx, load_contract, None);
+    }
+
+    pub(crate) fn seek_to_continuous_page_with_contract_and_slice(
+        &mut self,
+        ctx: &egui::Context,
+        target_idx: usize,
+        load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
+        slice: Option<crate::page_split::PageSlice>,
+    ) {
         self.finish_rating_picker_for_manual_navigation();
         self.cancel_rating_membership_restore();
         let Some(target_idx) = self.poll_and_remap_book_target(ctx, target_idx) else {
             return;
         };
         let purpose = self.book_target_navigation_purpose(target_idx, load_contract);
-        if self.defer_book_composition_continuous_seek(target_idx, load_contract, purpose) {
+        if self.defer_book_composition_continuous_seek_with_slice(
+            target_idx,
+            load_contract,
+            purpose,
+            slice,
+        ) {
             ctx.request_repaint();
             return;
         }
@@ -27379,6 +27394,7 @@ impl App {
             self.refresh_fullscreen_pdf_promotion();
         }
         self.ensure_fs_display_page_load_with_contract(target_idx, load_contract);
+        self.finish_book_navigation_slice(target_idx, slice);
         ctx.request_repaint();
     }
 
@@ -27397,6 +27413,7 @@ impl App {
             load_contract,
             fs_navigation_perf,
             None,
+            None,
         );
     }
 
@@ -27408,6 +27425,7 @@ impl App {
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         if self.continuous_reading_active_for_idx(current_idx)
             && self.continuous_reading_supported_idx(target_idx)
@@ -27415,7 +27433,12 @@ impl App {
             // A discrete page-unit command inside one continuous stream changes
             // its anchor; it is not a fresh fullscreen file open.
             let seek_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
-            self.seek_to_continuous_page_with_contract(ctx, target_idx, load_contract);
+            self.seek_to_continuous_page_with_contract_and_slice(
+                ctx,
+                target_idx,
+                load_contract,
+                slice,
+            );
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandSeekContinuous,
@@ -27430,12 +27453,27 @@ impl App {
                 load_contract,
                 fs_navigation_perf,
                 landing,
+                slice,
             );
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandOpen,
                 open_perf_t0,
             );
+            self.finish_book_navigation_slice(target_idx, slice);
+        }
+    }
+
+    /// A resolved half belongs to this accepted target, including permission resume.
+    fn finish_book_navigation_slice(
+        &mut self,
+        target: usize,
+        slice: Option<crate::page_split::PageSlice>,
+    ) {
+        if self.fullscreen_idx == Some(target)
+            && let Some(slice) = slice
+        {
+            self.set_fullscreen_page_slice_for_display_unit(slice);
         }
     }
 
@@ -35793,6 +35831,7 @@ impl App {
                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                 crate::app::book_composition_permission::BookTargetPurpose::Explicit,
                 landing,
+                None,
             ) {
                 ctx.request_repaint();
                 return;
@@ -39976,6 +40015,7 @@ impl App {
         if key_e
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
+            && self.page_edit_tool_entry_allowed(PageEditTool::Erase)
             && !self.fs_entry_is_animated(fs_idx)
         {
             if self.erase_mode {
@@ -39999,9 +40039,7 @@ impl App {
         if key_ctrl_g
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40025,7 +40063,7 @@ impl App {
         if key_ctrl_m
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Conceal)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40048,8 +40086,7 @@ impl App {
         if key_ctrl_t
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Text)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40068,10 +40105,7 @@ impl App {
         if key_sns_split
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
-            && !self.local_adjust_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::SnsSplit)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -46747,6 +46781,7 @@ impl App {
         target: usize,
         purpose: Option<crate::app::book_composition_permission::BookTargetPurpose>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) -> Option<usize> {
         // Capture before polling: adopting a new projection can remap pages and
         // change their pairing while this request still owns its original unit.
@@ -46762,12 +46797,13 @@ impl App {
                 purpose,
                 navigation_origin,
                 landing,
+                slice,
             )
         } else if self
             .fullscreen_idx
             .is_some_and(|current| self.continuous_reading_active_for_idx(current))
         {
-            self.defer_book_composition_continuous_seek(target, contract, purpose)
+            self.defer_book_composition_continuous_seek_with_slice(target, contract, purpose, slice)
         } else {
             self.defer_book_composition_navigation_open_with_landing(
                 target,
@@ -46776,6 +46812,7 @@ impl App {
                 contract,
                 purpose,
                 landing,
+                slice,
             )
         };
         if deferred {
@@ -46792,6 +46829,7 @@ impl App {
         contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         purpose: crate::app::book_composition_permission::BookTargetPurpose,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         use crate::app::book_composition_permission::BookTargetPurpose;
         let Some(target) = self.poll_and_remap_book_target(ctx, target) else {
@@ -46800,8 +46838,9 @@ impl App {
         if purpose == BookTargetPurpose::Explicit {
             let mut perf = None;
             self.open_fullscreen_from_fs_navigation_with_contract_and_landing(
-                ctx, target, history, contract, &mut perf, landing,
+                ctx, target, history, contract, &mut perf, landing, slice,
             );
+            self.finish_book_navigation_slice(target, slice);
             return;
         }
         if self.defer_book_composition_navigation_open_with_landing(
@@ -46811,6 +46850,7 @@ impl App {
             contract,
             purpose,
             landing,
+            slice,
         ) {
             return;
         }
@@ -46822,7 +46862,7 @@ impl App {
         if self.begin_fs_page_navigation_sequence(ctx, current, target, accept_rendition) {
             let mut perf = None;
             self.land_still_page_navigation_target_with_landing(
-                ctx, current, target, contract, &mut perf, landing,
+                ctx, current, target, contract, &mut perf, landing, slice,
             );
         }
     }
@@ -46842,6 +46882,7 @@ impl App {
             load_contract,
             fs_navigation_perf,
             None,
+            None,
         );
     }
 
@@ -46853,6 +46894,7 @@ impl App {
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         if self.remote_session_blocks_local_control() {
             crate::logger::log(
@@ -46875,6 +46917,7 @@ impl App {
             load_contract,
             purpose,
             landing,
+            slice,
         ) {
             ctx.request_repaint();
             return;
@@ -48405,6 +48448,7 @@ impl App {
                             crate::app::book_composition_permission::BookTargetPurpose::Previous
                         }),
                         landing,
+                        target.slice,
                     )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48428,12 +48472,8 @@ impl App {
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
                             landing,
+                            target.slice,
                         );
-                        if self.fullscreen_idx == Some(new_idx)
-                            && let Some(slice) = target.slice
-                        {
-                            self.set_fullscreen_page_slice_for_display_unit(slice);
-                        }
                     }
                 }
             } else if let FsPageNav::Split(step) = page_nav {
@@ -48459,6 +48499,7 @@ impl App {
                             step.source_idx,
                             None,
                             landing,
+                            Some(step.slice),
                         )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48496,17 +48537,13 @@ impl App {
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
                             landing,
+                            Some(step.slice),
                         );
                         finish_fs_navigation_perf_span(
                             &mut fs_navigation_perf,
                             FsNavigationPerfSpan::LandTarget,
                             land_perf_t0,
                         );
-                    }
-                    // **着地できたときだけ**左右を確定する。遷移が断られた場合に
-                    // 左右だけ動くと、今見えているページの反対側が出る。
-                    if self.fullscreen_idx == Some(step.source_idx) {
-                        self.set_fullscreen_page_slice_for_display_unit(step.slice);
                     }
                 }
             } else if let FsPageNav::Target(new_idx) = page_nav {
@@ -48539,7 +48576,7 @@ impl App {
                     if (!moved || !self.fs_navigation_sequence_blocks_new_target())
                         && let Some(new_idx) = self
                             .admit_book_page_navigation_with_purpose_and_landing(
-                                ctx, new_idx, None, landing,
+                                ctx, new_idx, None, landing, None,
                             )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48598,6 +48635,7 @@ impl App {
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
                                 landing,
+                                None,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,
@@ -48680,6 +48718,7 @@ impl App {
                                 crate::app::book_composition_permission::BookTargetPurpose::Previous
                             }),
                             landing,
+                            None,
                         )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48744,6 +48783,7 @@ impl App {
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
                                 landing,
+                                None,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,

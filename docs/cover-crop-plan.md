@@ -368,7 +368,8 @@ ZipPlaFork (commit 07955f52、**AGPL v3**) の公開コードを読んだ結果�
 3. **外周の余白**: 辺ごとに独立に、その行 (列) の 97% 以上の画素が端の色 (中央値) から距離 40 以内なら余白として内へ進む。各辺 20% まで。
    対称化しない (片側だけの余白に対応)。余白を除いた比 `s` が `1.25 r` 未満なら切らない (背が付いただけの画像など)。
 4. **面の境目**: 隣の列との色の差が大きい行が高さの 90% 以上を占める列。スキャンの傾きは左右 3 列 (解析用 raster で約 0.7°) の
-   近傍の最大で吸収する。近すぎる境目は強いほうを残す。境目で区切った帯を「面」とする。
+   近傍の最大で吸収する。同じ support の連続区間は中央の 1 列を候補にする (偶数長は左の中央列)。
+   近すぎる境目は強いほうを残し、離れた同点区間は従来どおり右を優先する。境目で区切った帯を「面」とする (§33)。
 5. **カバーである証拠**: 背 (幅 `r·H` の 4〜16%、印刷の密度 60% 以上の細い面) か、平らな面 (幅 `0.15 r·H` 以上で、印刷の密度 35% 未満、
    または明るさの標準偏差 14 未満) が 1 つも無ければ切らない。横長・見開きのイラストは絵の中の縦の線が境目に見えることがあるが、
    背や平らな面を持たないのでここで止まる。
@@ -2755,8 +2756,9 @@ cargo nextest run -p mimageviewer --lib -E 'test(=app::search_nav_book_tests::se
   既存の selection proof により選び直される (§29.6 と同じ)。表示中の親の texture の即時の更新はしない。明示のピンは §31.5・§31.6 の対象。
 - **回転・編集の引き継ぎ**: 直接読みと変換済みで viewer のページキーが違い、片方で付けた回転・編集はもう片方に出ない (出荷済み、§28.3)。今回は変えない。
   照合後の素材は今の読み取り元のキーで回転を引くので、タイルと viewer の表示は一致する。
-- **既存の idle upgrade の対象外の印**: `Pending` の間に `CacheOnly` で出た素材は idle upgrade の対象外の印が付き、確定後も一致していれば残る (調査で判明、既存)。
-  今回の照合で退避したタイルは印が外れる。一致しているタイルの印は今回は扱わない (別件として §31.10 に記録する)。
+- **既存の idle upgrade の対象外の印 (§1.820 で対応した、2026-12-05、未取り込み・実行未確認)**: `Pending` の間の `CacheOnly` による対象外判定は、読み取り元表で利用可能な読み取り元 (`load_path()` がある状態) を公開したときに失効させる。
+  公開 key と項目の書庫 key (`ConvertibleArchive` / `ZipDir`)・素材の binding の `archive_key` のどちらかが一致する印だけを外す。Legacy の binding が無い行も項目で照合し、一致する Loaded の texture は残す。
+  `Unavailable` の公開では印を保つ。要求生成が `None` を返して印を再登録しないため、ここで解除すると idle のたびに同じ評価を繰り返す (独立レビュー r1 P2 に対応)。
 
 ### 31.8 複数の context・detached の扱い
 
@@ -2843,8 +2845,13 @@ cargo nextest run -p mimageviewer --lib -E 'test(=app::search_nav_book_tests::se
   元からの画素はbindingを運び、CPU画像待ち行列はThumbPixelsをそのまま保持する。
   stale判定は待ち行列への受信時ではなく、取り出した画像の採用直前に行う。
   PinRootResolvedでは`entry(...).or_insert(Pending)`だけを使い、既存の確定候補を戻さない。
-- 既存の制約: PendingのCacheOnlyで付いたidle-upgrade対象外の印は、一致しているLoadedには
-  今回も残る。不一致を退避する場合は既存helperが外す。一致時の印の解除は別件。
+- §1.803 時点の制約だった、一致する Loaded に Pending/CacheOnly の idle-upgrade 対象外の印が残る件は、§1.820 で対応した (2026-12-05、`fix-820-idle-upgrade-after-cover`、未取り込み・実行未確認)。
+  最終要求の判定が依存する読み取り元表の公開点 `reconcile_converted_archive_bindings` で、項目または binding が利用可能な読み取り元の公開 key に依存する印を解除する。既存の 1 回の走査にまとめ、無関係な印と一致する texture は維持する。
+  判定中の毎フレームの再評価・perf event の反復を避けるため、`enqueue_idle_upgrades` の CacheOnly の記憶は残す。一覧の再作成やモーダル化は不要で、表の公開点で判定キャッシュを失効させるだけとした。
+  回帰テストは `converted_sources_{direct,cached,legacy}_resolution_restores_idle_upgrade` と `converted_sources_publication_invalidates_only_dependent_idle_upgrade_memos`。修正前は確定後の印の解除で失敗する構成。ビルド・テスト・実機での確認は実施しておらず、設計担当へ引き継ぐ。
+- 追補 (2026-12-05、独立レビュー r1 P2 への対応、未取り込み・実行未確認): `Pending` → `Unavailable` も公開されるが、`make_load_request` は要求を作れず `None` を返すため、対象外の印を外すと再登録されず idle ごとに評価される。
+  解除対象の key は公開集合のうち `load_path()` があるものだけとし、利用不可の間は記憶を保ち、後の `Direct` / `CachedZip` の公開で再評価を可能にする。要求生成側の `None` 全般への記憶や retry は足さない。
+  `converted_sources_unavailable_preserves_idle_upgrade_memo_until_cached_resolution` を先に追加し、binding の有無それぞれで Pending → Unavailable (複数回の idle 評価でも印と同じ texture を保持、要求なし) → CachedZip (印を解除し cache を迂回する要求 1 件) を検査する。実行での確認は設計担当が行う。
 - テスト: `archive_cache.rs`の変更列テスト、`app/converted_source_tests.rs`のhandler/contextテスト、
   `app/converted_source_transition_tests.rs`の双方向の通し、`snapshot_ops.rs`の子一覧→固定一覧→解除、
   `smart_folder.rs`の準備・統合・移譲、`thumb_loader/converted_source_tests.rs`の各画素・置換経路を追加。
@@ -2988,10 +2995,36 @@ cargo nextest run -p mimageviewer --lib -E 'test(/converted_source_factory_/) | 
 
 - 本体 lib 全件 (`test-lib-full.ps1`): `e80f78a65` で 18,849 件成功・0 失敗、`a3a797ca9` で **18,859 件成功・0 失敗** (86 skipped、receipt `target/test-lib-full/b5473e10f7d96264297c339b35f64838284ae3fb3e1511d63fbc4fe318a0c896.json`)。
 - 実機の挙動は未確認 (エージェントは製品を起動しない)。
-- 別件として記録: `Pending` の間に `CacheOnly` で出た素材に付く idle upgrade の対象外の印は、確定後も一致していれば残る (§31.7、既存)。番号は未取得。
+- 別件として記録した、`Pending` の間の `CacheOnly` による idle upgrade の対象外の印が確定後も残る件は、§1.820 で対応した (§31.7、2026-12-05、未取り込み・実行未確認)。上の 2026-11-19 の検証結果はこの修正の検証を含まない。
 
 ## 32. お気に入りごとの自動切り出し (§1.787)
 
 設計の正本は [cover-crop-per-favorite-plan.md](cover-crop-per-favorite-plan.md) 第3版。
 「お気に入り > 編集」で全体に従う/切り出す/切り出さないを選び、アイテムの論理パスで解決する。
 入れ子の優先規則、K2 の子のキーと親の反映の遅れ、既存の一覧読み直し、保持中の別 context の範囲外は同書を参照する。
+
+## 33. 境目の同点区間の中央を採る (§1.891)
+
+- 利用者判断 (2026-12-05、統括経由): 同点の連続区間の中央を採る。出荷済みの切り出し結果が少し変わることは承認済み。
+- 原因: `src/cover_auto_crop.rs::panel_edges` は行ごとの列差を前後 3 列の窓で数える。
+  鋭い境目 1 本でも 7 列が同じ support になり、旧来の右優先で境目 + 3 列を選んでいた。
+  最小間隔が 6 列以下なら、同じ区間から複数の境目も作っていた。
+- 修正: support が同じ値で連続する区間を 1 候補にまとめ、中央を採る。偶数長は左の中央列へ丸める。
+  区間同士は従来どおり support の大きい順、同点は右の区間順に選び、既存の最小間隔で間引く。
+  窓幅・90% の条件・最小間隔の値は変えない。
+- 経路の棚卸し (コード読み): `panel_edges` の結果は `v5_candidate` と `two_panel_candidate` が共用し、
+  左綴じは既存の `Raster::region` の左右反転を通る。worker (`thumb_loader.rs`)・範囲指定画面
+  (`ui_dialogs/cover_crop/automatic.rs`)・評価器 (`cover_auto_crop/evaluation/fallback.rs`) は
+  `detect_cover_crops_with_photo_detailed_report` に合流し、保存回転の 4 方向も同じ判定を使う。
+  Remote・MCP のサムネイル取得・AI 説明文の一括作成は自動切り出しを使わない (§32 の正本 §1)。
+  ゲームパッドなどの入力入口や別 viewer context に同じ窓の別実装は無く、detached 述語・viewport 経路は変更しない。
+  `layout.rs::ColumnEdges` の 3 列平均や `two_panel_candidate` の帯平均は別の判定なので変更しない。
+- 状態・検証: `fix-891-cover-crop-center` で実装、未取り込み。先に追加した回帰テストは
+  `panel_edges_centers_single_sharp_boundary_on_either_side`、`panel_edges_centers_two_boundaries_without_changing_spine_width`、
+  `panel_edges_even_plateau_rounds_to_left_center`、`panel_edges_keeps_rightmost_disjoint_tied_plateau`、
+  `panel_edges_keeps_stronger_plateau_ahead_of_rightmost`。既存の解析 raster・平滑化のテスト 2 件は
+  旧位置の期待値を理由付きで更新。ビルド・テストは利用者の指示により未実行で、実行での確認は設計担当が行う。
+  設計担当の焦点 nextest 式: `test(/cover_auto_crop::|auto_crop_scale_tests|cover_auto_material::/)`。
+- 公開文書: `htdocs/mimageviewer/manual/grid.html#cover-auto-crop` と製品ページの該当説明を確認。
+  切り出し位置の数値や同点時の選び方の記載はなく、今回の修正との食い違いはないため変更不要。
+  保存済み素材のキー・失効・再生成の条件は変えず、既存素材は従来の再生成まで保持する。

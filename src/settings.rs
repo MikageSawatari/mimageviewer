@@ -1410,6 +1410,22 @@ impl FacetTagMode {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FacetTagSort {
+    #[default]
+    Name,
+    Count,
+}
+
+impl FacetTagSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "名前順",
+            Self::Count => "数の多い順",
+        }
+    }
+}
+
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
 )]
@@ -5471,6 +5487,9 @@ pub struct Settings {
     /// タグ検索結果だけに適用する並び順。通常一覧とは独立して保存する。
     #[serde(default)]
     pub tag_view_sort: crate::tag_view::TagViewSort,
+    /// 絞り込みバーのタグ候補の並び順。絞り込み条件とは独立して保存する。
+    #[serde(default)]
+    pub facet_tag_sort: FacetTagSort,
     #[serde(default)]
     pub rating_sort_unrated_position: crate::rating_sort::RatingSortUnratedPosition,
     /// サブフォルダ展開ビューでフォルダ境界を優先するか。
@@ -8800,6 +8819,7 @@ impl Default for Settings {
             sort_order: SortOrder::default(),
             rating_view_sort: crate::rating_view::RatingViewSort::default(),
             tag_view_sort: crate::tag_view::TagViewSort::default(),
+            facet_tag_sort: FacetTagSort::default(),
             rating_sort_unrated_position: Default::default(),
             subfolder_expansion_order: SubfolderExpansionOrder::default(),
             subfolder_expansion_max_depth: default_subfolder_expansion_max_depth(),
@@ -11823,6 +11843,7 @@ impl Settings {
         self.sort_order = src.sort_order;
         self.rating_view_sort = src.rating_view_sort;
         self.tag_view_sort = src.tag_view_sort;
+        self.facet_tag_sort = src.facet_tag_sort;
         self.subfolder_expansion_order = src.subfolder_expansion_order;
         self.subfolder_expansion_max_depth = src.subfolder_expansion_max_depth;
         self.subfolder_expansion_filter_kinds = src.subfolder_expansion_filter_kinds.clone();
@@ -13290,6 +13311,37 @@ mod tests {
                 live.thumbnail_source_discovery_snapshot().tag_view_sort,
                 sort
             );
+        }
+    }
+
+    #[test]
+    fn facet_tag_sort_defaults_roundtrips_and_survives_preferences_merge() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.facet_tag_sort, FacetTagSort::Name);
+        assert_eq!(Settings::default().facet_tag_sort, FacetTagSort::Name);
+
+        for sort in [FacetTagSort::Name, FacetTagSort::Count] {
+            let mut live = Settings {
+                facet_tag_sort: sort,
+                ..Settings::default()
+            };
+            live.facet_filter.tags.insert("selected".into());
+            let restored: Settings =
+                serde_json::from_value(serde_json::to_value(&live).unwrap()).unwrap();
+            assert_eq!(restored.facet_tag_sort, sort);
+            assert_eq!(restored.facet_filter, live.facet_filter);
+
+            let mut draft = Settings {
+                facet_tag_sort: if sort == FacetTagSort::Name {
+                    FacetTagSort::Count
+                } else {
+                    FacetTagSort::Name
+                },
+                ..Settings::default()
+            };
+            draft.overwrite_non_preferences_from(&mut live);
+            assert_eq!(draft.facet_tag_sort, sort);
+            assert_eq!(draft.facet_filter, live.facet_filter);
         }
     }
 
@@ -22105,6 +22157,37 @@ mod tests {
             assert_eq!(missing.tag_view_sort, TagViewSort::PathOrder);
             assert_eq!(missing.sort_order, SortOrder::DateDesc);
         }
+        #[test]
+        fn facet_tag_sort_db_roundtrip_and_missing_key_defaults_to_name() {
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            for sort in [FacetTagSort::Name, FacetTagSort::Count] {
+                let settings = Settings {
+                    facet_tag_sort: sort,
+                    ..Settings::default()
+                };
+                settings.save();
+                reset_backup_state_for_test();
+                assert_eq!(Settings::load().facet_tag_sort, sort);
+
+                let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+                let raw: String = conn
+                    .query_row(
+                        "SELECT value FROM settings_kv WHERE key='facet_tag_sort'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(serde_json::from_str::<FacetTagSort>(&raw).unwrap(), sort);
+            }
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute("DELETE FROM settings_kv WHERE key='facet_tag_sort'", [])
+                .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            assert_eq!(Settings::load().facet_tag_sort, FacetTagSort::Name);
+        }
+
         fn db_bak_path(env: &BackupTestEnv, n: usize) -> PathBuf {
             let _ = env;
             crate::data_dir::get().join(format!("settings.db.bak{n}"))

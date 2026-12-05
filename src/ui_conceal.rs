@@ -19,7 +19,7 @@
 use eframe::egui;
 use std::sync::Arc;
 
-use crate::app::{App, ConcealSnapshot, MaskDirtyRect};
+use crate::app::{App, ConcealSnapshot, MaskDirtyRect, PageEditTool};
 use crate::conceal::ConcealTool;
 use crate::displayed_image_transform::DisplayedImageTransform;
 use crate::keymap::KeyAction;
@@ -62,6 +62,32 @@ fn conceal_panel_outer_height(full_rect: egui::Rect, panel_pos: egui::Pos2) -> f
 }
 
 impl App {
+    /// Read the existing mode fields at the point of admission, not once per pass.
+    pub(crate) fn active_page_edit_tool(&self) -> Option<PageEditTool> {
+        if self.erase_mode {
+            Some(PageEditTool::Erase)
+        } else if self.local_adjust_mode {
+            Some(PageEditTool::LocalAdjustment)
+        } else if self.conceal_mode {
+            Some(PageEditTool::Conceal)
+        } else if self.export_crop_mode {
+            Some(PageEditTool::Crop)
+        } else if self.text_mode {
+            Some(PageEditTool::Text)
+        } else if self.sns_split.is_some() {
+            Some(PageEditTool::SnsSplit)
+        } else {
+            None
+        }
+    }
+
+    /// Re-entering the same tool is necessary when changing the target page in a spread.
+    /// A pending material worker does not reserve a mode; completion must recheck admission.
+    pub(crate) fn page_edit_tool_entry_allowed(&self, tool: PageEditTool) -> bool {
+        self.active_page_edit_tool()
+            .is_none_or(|active| active == tool)
+    }
+
     pub(crate) fn apply_mask_detect_to_conceal(
         &mut self,
         shapes: Vec<Shape>,
@@ -90,12 +116,7 @@ impl App {
     /// 将来別の overlay edit mode (例: 切り抜き / ワイヤフレーム) を追加するときも
     /// この 1 箇所を拡張するだけで済む。
     pub(crate) fn is_overlay_edit_mode_active(&self) -> bool {
-        self.erase_mode
-            || self.local_adjust_mode
-            || self.conceal_mode
-            || self.export_crop_mode
-            || self.sns_split.is_some()
-            || self.text_mode
+        self.active_page_edit_tool().is_some()
     }
 
     // ── モード入退場 ────────────────────────────────────────────────
@@ -110,7 +131,10 @@ impl App {
     /// (消しゴムと同じ振る舞い、`conceal_spread_ctx` に元状態を保存)、
     /// `reset_conceal_mode` で復元する。
     pub(crate) fn enter_conceal_mode(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        if !self.fullscreen_edit_mode_entry_allowed(fs_idx) {
+        // Both LocalReady and LocalInactive EnterConceal continuations re-enter here.
+        if !self.page_edit_tool_entry_allowed(PageEditTool::Conceal)
+            || !self.fullscreen_edit_mode_entry_allowed(fs_idx)
+        {
             return;
         }
         let (target_idx, _) = self.plan_page_edit_pivot(fs_idx);
@@ -169,7 +193,9 @@ impl App {
         loaded_mask: Vec<bool>,
         loaded_shapes: Vec<crate::mask_db::Shape>,
     ) -> bool {
-        if !self.fullscreen_edit_mode_entry_allowed(requested_fs_idx) {
+        if !self.page_edit_tool_entry_allowed(PageEditTool::Conceal)
+            || !self.fullscreen_edit_mode_entry_allowed(requested_fs_idx)
+        {
             return false;
         }
         let (target_idx, pivot) = self.plan_page_edit_pivot(requested_fs_idx);
