@@ -920,6 +920,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - レビュー対応 2026-12-05 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 独立レビューREVISEの3件をコードで確認。captionのDirectory期待と旧hint補正fixtureを分離し、固定解除・通常close・同型のtray closeを採用済み種別へ接続。
   固定解除の記録あり/なし、通常終了・tray終了の戻り先、旧caption hintの回帰を追加/拡張。拡張子判定を再検索し、残す形式hint・worker分類・PathOnly入口の理由を本の構成設計書に記録。
   cargo・製品は実行せず、commitもしない。実行での確認は設計担当が行う。再レビュー未実施。
+- テスト修正 2026-12-05 (担当: 確認セッション、fix-418-extension-folders、未取り込み): 設計担当報告のHEAD 00a44cabd・626件中6失敗を確認。5件は種類判定後のhistory/direct scanが未採用のまま検査していたテスト側の問題。既存の全stage処理を再利用し、採用先一致も検査する。
+  Remoteの1件は通常フォルダにも既存のcanonical_image_book既定を使う仕様（web-remote-plan §12.27）とSingle期待の不一致。通常名を基準にmode/directionを比較し、sort lock・行順・本物ZIP対照は維持。6件ごとの原因とコード参照はbook-composition-plan §3.1。
+  製品コード・待ち時間・retry・sleepは変更しない。修正後のcargo・テスト・製品起動・commitは未実施。実行での確認は設計担当が行う。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子

@@ -350,6 +350,26 @@ workerが補正する検査は別fixtureへ分離した。P2の固定一覧の�
 既存workerで読み直して採用する順序を維持する。grepで見つけたtray closeの同型も同じ種別を使う。
 detached述語・viewport・入力handlerは変更しない。実行での確認は設計担当が行う。
 
+2026-12-05関連テスト失敗への対応（HEAD `00a44cabd`、設計担当報告626件中620成功・6失敗）:
+失敗出力を確認し、製品の状態遷移を先に追跡した。今回の差分はテスト側だけで、製品コードは変更しない。
+`load_folder_and_finish_for_test` はdirect scanとhydrationだけを処理する。拡張子付きパスは
+`start_physical_navigation_owned` / `poll_open_path_classification` からhistory preflightへ続き、旧一覧を
+保ったまま返る。既存の `finish_staged_physical_history_for_test` はこの種類判定・history/direct scan・
+hydrationの順をすべて処理するため、test-onlyの `finish_physical_navigation_for_test` から再利用する。
+新しい待ち時間・sleep・retryは追加せず、終端後のowner不在と採用先の一致をassertする。
+
+| 失敗テスト | 原因・修正（コード追跡による判定） |
+| --- | --- |
+| `extension_named_mixed_directory_tray_close_keeps_plain_folder_destination_418` | テスト側。採用前のitemsで画像行を探してNone。全stageの完了とcurrent_folder一致を確認してから行とtray closeを検査する |
+| `folder_order_unlocking_snapshot_child_reads_before_normal_listing_adoption` | テスト側。history完了helperをclassificationより先に呼び、その時点ではhistory ownerが無い。classificationが後から始めるhistory scanを処理せずNotApplicableを検査していた。`start_physical_history_preflight_with_password` のFolder分岐はactorのReadを取得するため、製品の読取を省く変更はしない。既存のRead・順序・世代・旧surface保持の全assertを維持して全stageを処理する |
+| `extension_named_directory_defaults_match_plain_folder_418` | テスト側。次の書庫名ディレクトリが未採用で、直前のplainのImageFolder scopeを比較。採用先一致を先にassertし、recipe・mode/flow/directionの期待は維持する |
+| `extension_named_directory_close_keeps_plain_folder_destination_418` | テスト側。採用前の一覧でopenしfullscreenを要求。採用先と全stageの完了を確認し、実画像fixtureで同じopen/close handler・ClosedNow・帰路なしを検査する |
+| `stack_projection_keeps_extension_named_directory_kind_418` | テスト側。種類判定前のSpreadPresentationSourceを検査。実採用後に同じDirectory由来保持・集約/flatの両assertを実施する |
+| `remote_extension_named_directories_follow_plain_folder_policy_418` | テストの期待の誤り。`spread_payload_with_read` はbook_lockedでなくcanonical_image_bookで既定を選ぶ既存仕様（web-remote-plan §12.27）。通常名plainも画像のみならRtlCover。PCのSingle期待を持ち込まず、plainの既定を明示確認した上で拡張子付き全ケースとのmode/direction一致を検査する。sort lock・行順・Folder種別・本物ZIP対照は維持する |
+
+修正後のcargo・テスト・製品起動・commitは未実施。上の6失敗の実行観測は設計担当のものとし、
+この差分が成功したとの記録にはしない。実行での確認は設計担当が行う。
+
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:
 - `PhysicalSourceKind::PathOnly` とsnapshotのPathOnly分岐、Remoteのtest-only `spread_payload` は

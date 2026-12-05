@@ -2589,8 +2589,9 @@ mod tests {
         image::RgbaImage::new(8, 16).save(&page).unwrap();
         app.settings.auto_fullscreen_zip_pdf = true;
         app.settings.auto_fullscreen_image_folders = false;
-        app.load_folder_and_finish_for_test(folder.clone());
-        app.finish_page_identity_preparation_for_test();
+        app.load_folder(folder.clone());
+        app.finish_physical_navigation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
         let source = app.spread_presentation_source.clone();
         assert!(
             matches!(&source, crate::app::SpreadPresentationSource::PhysicalDirectory { key } if key == &folder)

@@ -1089,13 +1089,14 @@ fn extension_named_mixed_directory_tray_close_keeps_plain_folder_destination_418
         std::fs::create_dir_all(folder.join("child")).unwrap();
         let page = folder.join("page.png");
         image::RgbImage::new(2, 3).save(&page).unwrap();
-        app.load_folder_and_finish_for_test(folder.clone());
-        app.finish_page_identity_preparation_for_test();
+        app.load_folder(folder.clone());
+        app.finish_physical_navigation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
         let index = app
             .items
             .iter()
             .position(|item| matches!(item, GridItem::Image(path) if path == &page))
-            .unwrap();
+            .expect("accepted directory must contain its image row");
         app.open_fullscreen(index, HistoryTrigger::UserChosen);
         assert!(app.fullscreen_idx.is_some());
         let items = app.items.clone();

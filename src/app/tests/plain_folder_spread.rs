@@ -89,8 +89,9 @@ fn extension_named_directory_defaults_match_plain_folder_418() {
             let mut expected = None;
             for name in ["plain", "a.zip", "a.cbz", "a.pdf", "a.epub", "a.rar"] {
                 let folder = make_folder(app.tmp.path(), &format!("{enabled}-{book}-{name}"));
-                app.load_folder_and_finish_for_test(folder.clone());
-                app.finish_page_identity_preparation_for_test();
+                app.load_folder(folder.clone());
+                app.finish_physical_navigation_for_test();
+                assert_eq!(app.current_folder.as_ref(), Some(&folder));
                 assert_eq!(app.page_order_locked_for_current_view(), book);
                 assert_eq!(
                     app.projection_recipe,
@@ -344,10 +345,14 @@ fn extension_named_directory_close_keeps_plain_folder_destination_418() {
         app.settings.auto_fullscreen_zip_pdf = true;
         app.settings.auto_fullscreen_image_folders = false;
         let folder = make_folder(app.tmp.path(), name);
-        app.load_folder_and_finish_for_test(folder.clone());
-        app.finish_page_identity_preparation_for_test();
+        for name in ["001.jpg", "002.jpg"] {
+            image::RgbImage::new(8, 16).save(folder.join(name)).unwrap();
+        }
+        app.load_folder(folder.clone());
+        app.finish_physical_navigation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
         app.open_fullscreen(0, HistoryTrigger::UserChosen);
-        assert!(app.fullscreen_idx.is_some());
+        assert!(app.fullscreen_idx.is_some(), "name={name}");
         assert!(!app.auto_open_for_current_container(), "{name}");
         assert_eq!(
             app.handle_fullscreen_close_request(),

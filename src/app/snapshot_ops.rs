@@ -4079,11 +4079,11 @@ mod tests {
             app.top_level_grid_view.surface(),
             crate::app::top_level_grid_view::TopLevelGridSurface::Snapshot
         ));
-        app.finish_history_restore_preparation_for_test();
-        app.settle_open_path_classification_for_test();
-        app.finish_page_identity_preparation_for_test();
+        // A suffix first classifies the path, then starts the history scan.
+        // Drive that complete production flow before checking its accepted Read.
+        app.finish_physical_navigation_for_test();
         assert_eq!(app.current_folder.as_deref(), Some(child.as_path()));
-        assert!(app.folder_order.input.is_read());
+        assert!(app.folder_order.input.is_read(), "child={child_name}");
         assert!(app.folder_order.order_revision > fixed_order.order_revision);
         assert!(matches!(
             app.top_level_grid_view.surface(),

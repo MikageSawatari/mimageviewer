@@ -13471,6 +13471,7 @@ pub(super) mod tests {
                 ..Default::default()
             });
             engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
+            let mut plain_reading = None;
             for name in ["plain", "a.zip", "a.cbz", "a.pdf", "a.epub", "a.rar"] {
                 let folder = data_dir.path().join(name);
                 std::fs::create_dir_all(&folder).unwrap();
@@ -13496,14 +13497,17 @@ pub(super) mod tests {
                 }) else {
                     panic!("directory enumeration failed: {name}");
                 };
-                assert_eq!(
-                    payload.configured_spread_mode,
-                    if auto_book {
-                        RemoteSpreadMode::RtlCover
-                    } else {
-                        RemoteSpreadMode::Single
-                    }
-                );
+                assert_eq!(payload.kind, ContainerKind::Folder);
+                let reading = (payload.configured_spread_mode, payload.reading_direction);
+                if let Some(expected) = plain_reading {
+                    assert_eq!(reading, expected, "auto_book={auto_book}, name={name}");
+                } else {
+                    assert_eq!(name, "plain");
+                    // Remote's released all-image folder default uses canonical_image_book,
+                    // independently of the automatic-book setting (web-remote-plan 12.27).
+                    assert_eq!(payload.configured_spread_mode, RemoteSpreadMode::RtlCover);
+                    plain_reading = Some(reading);
+                }
             }
             let file_parent = data_dir.path().join("files");
             std::fs::create_dir_all(&file_parent).unwrap();

@@ -1334,6 +1334,24 @@ impl App {
         }
     }
 
+    /// Complete the real classification -> history/direct scan -> hydration flow.
+    /// The narrower finish helpers intentionally do not drive the other owners.
+    pub(crate) fn finish_physical_navigation_for_test(&mut self) {
+        phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(self);
+        assert!(
+            self.top_level_grid_view
+                .open_path_classification()
+                .is_none()
+        );
+        assert!(
+            self.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        assert!(!self.direct_navigation_scan_pending());
+        assert!(!self.sidecar_restore_active());
+    }
+
     pub(crate) fn finish_history_restore_preparation_for_test(&mut self) {
         let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
