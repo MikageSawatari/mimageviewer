@@ -1,6 +1,6 @@
 # 未変換の EPUB から表紙サムネイルを作る (§1.794) 設計
 
-- 状態: **設計中 (第 2 版、2026-12-05)**。独立設計レビュー第 1 回 REVISE を反映、第 2 回待ち。実装は未着手 (収録版は見積もりを見て利用者が決める)。
+- 状態: **設計中 (第 3 版、2026-12-05)**。独立設計レビュー第 2 回 REVISE を反映、第 3 回待ち。実装は未着手 (収録版は見積もりを見て利用者が決める)。
 - 正本のバックログ: [next-release-backlog.md §1.794](next-release-backlog.md)。
 - 前提の設計: [EPUB → PDF 組み込み設計](epub-pdf-integration-plan.md) (以下「組み込み設計」)。
 - 行番号は master `2a97505b3` のもの。
@@ -57,7 +57,10 @@
   今の変換済みの本のタイルは、ページ 0 の編集 (補正・隠蔽加工など) を描かず生の先頭ページを出している。
 - 画像のデコード: ZIP 内画像の一般経路 (`image_decode::decode`) は明示のメモリ予算を持たず WIC・Susie へ代わり得る
   (`image_decode.rs:126,294`)。音声のジャケット画像は `decode_picture_checked` (`audio_thumbnail.rs:339-`) で、
-  `image` crate の `max_alloc`・4,000 万画素・JPEG の割当前検査の上限付きでデコードする。
+  `image` crate の `max_alloc`・4,000 万画素・JPEG の割当前検査の上限付きでデコードする。対応形式は **JPEG と PNG だけ**
+  (`audio_thumbnail.rs:367-369`。それ以外は `Ok(None)`)。
+- 子プロセスの待ち: 既存の `WorkerChild::wait(cancel, timeout)` は、待ち時間が満了すると **Job を終了して `Timeout` を返す**
+  (`epub_convert.rs:1167-1195`)。取消は `CancelToken` の event だけを見る。満了しても子を残す待ち方は今の trait (`:318-322`) に無い。
 - サムネイルの origin: `UpgradeableCache` と `SourceGenerated` は余暇の画質上げで再要求され得る (`app.rs:61786` 付近)。
   `FinalCache` は再要求されない (`thumb_loader.rs:798`)。
 - サムネイルキャッシュの削除後に「画像なし / 失敗」の終端を再要求できる状態へ戻す処理は `GridItem::Audio` 専用
@@ -110,7 +113,7 @@ worker の新関数 `package::select_cover(file)` が、次の順に**最初に�
 
 | 段 | 候補 | 受け入れ条件 |
 | --- | --- | --- |
-| 1 | EPUB3: manifest の `properties` に `cover-image` を含む item | ローカルのメンバー、`media-type` が `image/*` (SVG を除く)、両辺 ≥ 64 px |
+| 1 | EPUB3: manifest の `properties` に `cover-image` を含む item | ローカルのメンバー、**中身が JPEG か PNG** (先頭のバイトで判定し、`media-type` は信じない)、両辺 ≥ 64 px |
 | 2 | EPUB2: `<meta name="cover" content="X">` の X と `id` が一致する manifest item (一致しなければ `href` か正規化パスが X と一致する item) | 段 1 と同じ |
 | 3 | spine の**先頭 1 項目** (`linear` の値は問わない。表紙ページは `linear="no"` のことがある)。画像の項目ならそれ、XHTML なら既存の `xhtml_info` の「画像 1 枚だけのページ」の画像 | 段 1 に加え、両辺 ≥ 200 px かつ 長辺 / 短辺 ≤ 2.5 |
 
@@ -120,9 +123,12 @@ worker の新関数 `package::select_cover(file)` が、次の順に**最初に�
 - **装飾画像との区別**: 段 3 はページに画像が 1 枚だけで本文・他の要素が無い場合に限る (既存の `xhtml_info` の
   `images == 1 && !other`)。飾り罫や出版社ロゴのような小さい・極端に横長の画像は寸法の条件で外す。
   ZIP 内で最初に見つかった画像を採ることはしない。spine を先頭より奥へは探さない (本文中の挿絵を表紙にしない)。
-- SVG の表紙 (`image/svg+xml`) は本体にラスタライザが無いので候補にしない (次の段へ)。SVG ページの中の
+- **形式は JPEG と PNG だけ**: 本体の上限付きデコーダ (§4.4) が JPEG と PNG しか扱わないので、worker の受け入れ条件で
+  同じ形式に絞る。GIF・WebP・AVIF・SVG などの候補は条件外として次の段へ進む (本体で拒否して「表紙なし」を保存し、
+  下の段の表示できる候補を逃す、という形を作らない)。デコーダの対応を広げるのは今回の範囲外。
+  SVG の表紙 (`image/svg+xml`) は本体にラスタライザが無いことからも候補にしない。SVG ページの中の
   `<image>` を採るのは既存の `direct_image` と同じ扱い (SVG ページそのものは `direct_image` を持たない、`package.rs:669-673`)。
-- 寸法はヘッダだけで読む (既存の `image_size`、AVIF は既存の `libavif_sys::dimensions`)。
+- 寸法はヘッダだけで読む (既存の `image_size` の JPEG・PNG の分。`image_size` 自体の対応形式は変換用にそのまま残す)。
 - 段の数値 (64 px・200 px・2.5) は worker の定数にし、テストで固定する。値を変えたら §4.5 の鍵の版を上げる。
 
 ### 4.3 worker の `cover` モード (CLI の契約)
@@ -170,7 +176,8 @@ mimageviewer-epub-pdf cover <in.epub>
    (`inspect_at` と同じ起動・Job・環境変数の除去・受信上限。時間切れは 10 秒)。
 5. `found` → base64 のバイト列を**上限付きのデコード**で画素にする。音声の `decode_picture_checked`
    (`image` crate の `max_alloc` = `DECODE_BUDGET`、4,000 万画素、JPEG の割当前検査) を音声と EPUB の共通関数へ移して使う。
-   WIC・Susie などの上限の無いデコーダへは代えない。デコードの失敗・上限超過・非対応形式は「表紙なし」として保存する
+   WIC・Susie などの上限の無いデコーダへは代えない。worker が JPEG・PNG に絞っているので非対応形式は通常来ないが、
+   デコードの失敗・上限超過・非対応形式は「表紙なし」として保存する
    (同じバイト列なら同じ結果)。→ 縮小 → WebP 化して保存 → 表示用の画素を返す。
    `none` → 「表紙なし」を保存して `Ok(None)`。
 6. 保存と返却の直前に元 EPUB の `source_state` を取り直し、1. と違えば保存も表示もせず失敗にする
@@ -292,9 +299,14 @@ mimageviewer-epub-pdf cover <in.epub>
 - 取消: 一覧の切り替え・スクロールは通常の操作なので、起動中の子プロセスも取り消す。
   - I/O 許可の待ちは一覧の取消フラグで `acquire_cancellable` する。許可を得た直後と起動の直前に、表示範囲
     (`thumbnail_request_in_current_keep`) と取消フラグを確かめ、範囲外なら許可を返して取消の終端にする。
-  - 子プロセスの待ちは、既存の `WorkerChild::wait` の Job 終了の経路を使う。`extract_cover_at` は `should_cancel`
-    (取消フラグ + 表示範囲) を受け取り、短い間隔 (100 ms) の待ちを繰り返して `should_cancel` を確かめ、真なら Job を終了して
-    取消を返す (`inspect_at` の `CancelToken` の event 待ちと違い、表示範囲は event を持たないため)。全体の時間切れは 10 秒。
+  - 子プロセスの待ち: 既存の `wait` は満了で Job を終了するので (§2)、100 ms ごとに呼ぶ形には使えない。
+    `WorkerChild` に**満了しても子を残す待ち** `wait_slice(&mut self, cancel, slice) -> SliceWait` (`Exited(code)` /
+    `Cancelled` / `Elapsed`。`Cancelled` のときは今の `wait` と同じく Job を終了する) と、明示の `kill(&mut self)` を足す。
+    `extract_cover_at` は `should_cancel` (取消フラグ + 表示範囲) を受け取り、`wait_slice(.., 100 ms)` が `Elapsed` を返すたびに
+    `should_cancel` と全体の期限 (10 秒) を確かめ、取消なら `kill` して取消、期限切れなら `kill` して時間切れを返す。
+    正常に処理中の子は 100 ms の区切りでは終了しない (表示範囲は event を持たないので、`inspect_at` の event 待ちだけでは足りない)。
+  - 既存の `wait` (inspect・convert が使う) の動作は変えない。native 実装は `wait_slice` と共通の内部関数で書いてよいが、
+    満了で Job を終了して `Timeout` を返す契約は今のまま。偽の spawner にも `wait_slice` と `kill` を実装する。
   - これで、取り消された抽出が I/O 許可と worker を最大 10 秒抱える状態を作らない。
 - 計装: `epub_cover/extract` に起動〜終了の ms・結果 (`found` の段 / `none` の理由 / 失敗の種類)・画像のバイト数、
   `epub_cover/cache` に hit / absence / miss を記録する。初回表示の費用はサブ PC の perf ログで計る (§8)。
@@ -334,7 +346,8 @@ mimageviewer-epub-pdf cover <in.epub>
 試験用 EPUB はテスト内で合成する (外部の EPUB は取得しない)。
 
 - worker (`crates/epub-pdf-worker`):
-  - `select_cover`: 段 1〜3 のそれぞれで採られる、上の段が条件外 (SVG・メンバー欠落・外部 href・小さい・暗号化メンバー) なら
+  - `select_cover`: 段 1〜3 のそれぞれで採られる、上の段が条件外 (SVG・GIF・WebP・AVIF・`media-type` と中身の食い違い・
+    メンバー欠落・外部 href・小さい・暗号化メンバー) なら
     次の段へ進む、meta cover が href を指す場合、spine 先頭の `linear="no"`、本文付きページ・2 枚画像のページは段 3 で採らない、
     小さいロゴ・横長の飾りを外す、spine の 2 項目目以降の画像を採らない、候補なし。
   - 上限: エントリ数・container.xml / `encryption.xml` / OPF / XHTML の大きさ (宣言サイズを偽った ZIP を含む)・画像 16 MiB 超・
@@ -345,12 +358,15 @@ mimageviewer-epub-pdf cover <in.epub>
   - 既存の `inspect` の結果が変わらないこと (OPF 解析の切り出しの回帰。既存テスト群)。
 - 本体:
   - `epub_convert::extract_cover_at`: 偽の spawner で found / none / 非 0 / JSON 不正 / 時間切れ / 受信上限、
-    待ちの途中で `should_cancel` が真になったら Job を終了して取消を返す (表示範囲外への移動を含む)。
+    待ちの途中で `should_cancel` が真になったら Job を終了して取消を返す (表示範囲外への移動を含む)、
+    **100 ms を超えて動いてから正常に終わる子が終了されず `found` を返す**、全体の期限で `kill` して時間切れを返す。
+    既存の `wait` が満了で Job を終了して `Timeout` を返すこと、`inspect_at`・変換の待ちの結果が変わらないこと (既存テスト群)。
   - `epub_cover_thumbnail`: カタログ hit・表紙なし hit・miss で抽出・保存、スタンプ不一致で再抽出 (同じ秒・同じサイズでも
     FILETIME が違えば再抽出)、生成中の元変更で保存しない、一時的な失敗を保存しない、`CacheOnly` で起動しない、
     キャッシュ無効で保存しない、I/O 許可の取得後に範囲外なら起動しない。
-  - 上限付きデコード: 音声と共通にした関数で、4,000 万画素超・予算超過・非対応形式を拒否し、WIC・Susie へ代えないこと
-    (音声の既存テストが同じ結果のままであること)。
+  - 上限付きデコード: 音声と共通にした関数で、4,000 万画素超・予算超過・非対応形式を拒否し、WIC・Susie へ代えないこと。
+    出荷済みの MP3 のジャケット画像の経路を動かすので、`audio_thumbnail` と `audio_album_art` (metadata を含む) の既存テストを
+    ブランチで流し、同じ結果のままであることを確かめる。
   - `catalog`: `epub1` 鍵の保存・参照・表紙なしの切り替え、mp3 の行と共存、一般処理 (`load_all`・`delete_missing`) から除外、
     在庫の掃除で EPUB の行が残る / 消えた EPUB の行が消える、フォルダ単位の削除で消える。
   - `folder_scan`: 在庫に `.epub` が入る。
@@ -379,21 +395,24 @@ mimageviewer-epub-pdf cover <in.epub>
 | 範囲 | 変えるファイル | 本体コードの見当 | テストの見当 |
 | --- | --- | --- | --- |
 | worker の表紙選択と `cover` モード | `crates/epub-pdf-worker/src/package.rs`・`main.rs` (+ CLI テスト) | 350〜450 行 (OPF 解析と `encryption.xml` 判定の切り出し、上限付き読み取りを含む) | 25〜35 件 |
-| 起動・受信・取消 | `src/epub_convert.rs` | 130〜180 行 | 8〜11 件 |
+| 起動・受信・取消 (`wait_slice`・`kill` を含む) | `src/epub_convert.rs` | 170〜230 行 | 11〜14 件 |
 | 生成器と上限付きデコードの共通化 | `src/epub_cover_thumbnail.rs` (新規)、`src/audio_thumbnail.rs` (デコード関数の移動)、`src/lib.rs` | 280〜350 行 | 10〜14 件 |
 | 保存先の流用 | `src/catalog.rs`・`src/app/folder_scan.rs`・`src/cache_maintenance.rs` (名前の整理) | 60〜100 行 | 6〜8 件 |
 | サムネイル worker・要求の印・本のピンの代替要求 | `src/thumb_loader.rs`・`src/app.rs` | 150〜250 行 | 10〜14 件 |
 | Remote | `src/remote_ipc/container.rs` | 50〜80 行 | 3〜4 件 |
 | 文書 | 上の §7 | — | — |
 
-- 合計: 本体コード **約 1,000〜1,400 行、テスト 65〜85 件** (テストのコードを含めると 2,500 行前後)。規模は「中」。
+- 合計: 本体コード **約 1,050〜1,450 行、テスト 70〜90 件** (テストのコードを含めると 2,600 行前後)。規模は「中」。
   画面の追加・設定の追加はない。
 - Codex の往復の見込み: 実装 1 回 (段を分けない。worker → 本体の順で 1 つのブランチ)、独立レビューは **3〜4 回**。
   指摘が出やすいのは thumb_loader の本のピンの代替要求・親行の書き戻し・取消と I/O 許可 (§4.4・§4.9)、
   worker の上限付き読み取りの漏れ (§4.3)。
   所要は、実装とレビューで 2〜3 日の見込み (他の作業と runner を分け合う前提)。
-- テスト: ブランチでは worker の crate、`epub_convert`・`epub_cover_thumbnail`・`catalog`・`thumb_loader`・`remote_ipc` の
-  関連 filter だけを流す (共有の土台を変えないので本体 lib 全件は master 取り込みの後に統括が 1 回)。
+- テスト: ブランチでは次の関連 filter を流す (共有の土台を変えないので本体 lib 全件は master 取り込みの後に統括が 1 回)。
+  - worker の crate 全件 (`cargo nextest run -p epub-pdf-worker`)。
+  - 新規・変更モジュール: `epub_convert`・`epub_cover_thumbnail`・`catalog`・`thumb_loader`・`remote_ipc`・`folder_scan`。
+  - 出荷済み経路の回帰: `audio_thumbnail`・`audio_album_art` (デコードの共通化)、`app` の要求の生成とピンの試験
+    (`make_load_request`・`apply_folder_thumb_pin`・EPUB の本自身のピン / 親フォルダのピン / full-path 鍵の filter)。
 - サブ PC で確かめること (合成 EPUB のフォルダを渡す。実機の観測はサブ PC の Claude が行う):
   1. 段 1〜3 の各 EPUB・表紙なし (文字だけ)・DRM の印付き・巨大な表紙・壊れた ZIP が入ったフォルダで、表紙 / アイコンが期待どおり。
      変換済みのときに本の代表を設定 → 変換結果を削除した本で抽出画像 (例外 B)、フォルダの代表に未変換 EPUB を固定したフォルダは今と同じ (例外 A)。
@@ -434,3 +453,14 @@ mimageviewer-epub-pdf cover <in.epub>
 
 あわせて、利用者の決定 (§1) と手動指定の例外 A・B (§4.7) を反映し、表紙の選び方を 3 段に絞った (guide を読まない)。
 Remote の 60 秒の HTTP キャッシュを §4.8 に記録した。
+
+### 第 2 回 (2026-12-05、GPT-6.1 Sol / xhigh、読み取り専用) — REVISE
+
+第 1 回の 8 件のうち 7 件は解消と判定 (#4 の取消だけ未解消)。例外 A・B と変換済み優先は利用者の決定の範囲に合う、
+見積もりの規模は妥当、との判定。
+
+| # | 指摘 | 判断 | 対応 |
+| --- | --- | --- | --- |
+| 1 [P1] | 既存の `WorkerChild::wait` は満了で Job を終了するので、100 ms 刻みの待ちに使えない (`epub_convert.rs:1186`) | 正しい (コードで確認) | §2 に事実を追加。§4.9 で満了しても子を残す `wait_slice` と明示の `kill` を足し、既存の `wait` の契約は変えない。§6 に「100 ms を超えて正常に終わる子」の試験 |
+| 2 [P2] | 候補は `image/*` を受け入れるのに、共通化するデコーダは JPEG・PNG 専用 (`audio_thumbnail.rs:367`)。上の段の GIF 等で「表紙なし」になり下の段へ進めない | 正しい | §4.2 で worker の受け入れ条件を中身が JPEG・PNG のものに絞り、他の形式は次の段へ |
+| 3 [P2] | ブランチの検証対象に、共通化するデコーダ (出荷済みの MP3) と要求の生成・ピンの回帰試験が無い | 正しい | §6・§8 に `audio_thumbnail`・`audio_album_art`・`app` の要求生成とピン・`folder_scan` の filter を追加 (lib 全件は求めない) |
