@@ -367,7 +367,7 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 
 ### 1.831 本の構成の確認で保留された Split / slice 付きの Wrap が、再開すると slice を失う — §1.823〜1.826 の作業から (2026-11-20)
 
-- 状態: **未着手・原因未確認、収録版未定**。scroll-823 (§1.823〜1.826) の作業中に、範囲外の既存の問題として報告された。通常のページ送りでも同じ形で起きるとのこと (scroll-823 の報告、コードからの見立てで実機未確認)。
+- 状態: **修正済み・未取り込み (ブランチ fix-831-deferred-slice、2026-12-05)**。以前の状態: 未着手・原因未確認、収録版未定。scroll-823 (§1.823〜1.826) の作業中に、範囲外の既存の問題として報告された。通常のページ送りでも同じ形で起きるとのこと (scroll-823 の報告、コードからの見立てで実機未確認)。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。同期の Split / Wrap (`ui_fullscreen.rs` の FsPageNav::Split・Wrap の処理) は着地の後に slice を設定するが、確認待ちの保持者 (`book_composition_permission.rs` の OpenIntent と BookTargetRoute::FullscreenNavigation) は slice を持たず、再開 (`complete_book_navigation_target_with_landing`) も slice を設定しない。open の受理が Full に戻し、`reconcile_fullscreen_page_slice` が先頭の側を選ぶので、前のページの後半へ戻る送りが前半に入る (推論、設計書 `fullscreen-scroll-page-turn-plan.md` §4.4.1 の 7 と一致)。Slideshow とページめくりのバリアは slice を保持している。直し方は FullscreenNavigation に slice を持たせ、着地後の slice の確定を 1 か所にまとめる形。確認待ちを挟んだ送りの入る側が変わる (待たない送りと同じになる) ので相談。テストの骨子は `src/app/tests/manual_nav_wrap_book.rs` の helper で作れる。
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-831-deferred-slice、未取り込み): 原因は `book_composition_permission.rs::BookTargetRoute` の FullscreenNavigation / ContinuousSeek が slice を持たず、`resume_qualified_book_target` が側を復元しないこと (コード読み)。
   両経路へ `Option<PageSlice>` を載せ、同期 Split / Wrap と再開の着地を `ui_fullscreen.rs::finish_book_navigation_slice` に集約。Hidden の読み飛ばし・要求の置換・取消・世代変更は既存 owner と一緒に slice を破棄する。
