@@ -313,9 +313,9 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 
 ### 1.865 コレクションを冷えた状態から開き直すテストが、全件の並列実行のときだけ 30 秒の待ちで落ちることがある — v5.6.0 の公開前の全件から (2026-11-23)
 
-- 状態: **未着手、収録版未定 (テストの不安定さ、原因未確定)**。`app::search_nav_book_tests::search_nav_book_cold_collection_catalog_reenters_the_shared_prepared_open` が `src/app/search_nav_book_tests.rs:570` の「saved-group target not adopted」で落ちる。通知は「コレクション 1 は未登録です」、現在地は検索結果のまま。
+- 状態: **対応 2026-12-05 (ブランチ fix-865-cold-collection-fixture、未取り込み)。原因: actor が Create の返事を改訂の公開より先に送り、テストの組み立てが返事 = 公開済みと仮定していた**。`app::search_nav_book_tests::search_nav_book_cold_collection_catalog_reenters_the_shared_prepared_open` が「saved-group target not adopted」で落ちる。通知は「コレクション 1 は未登録です」、現在地は検索結果のまま。
 - 観測: 2026-11-23 の test-script 版の lib 全件 (master b00613feb、20,050 件中この 1 件だけ失敗) と、2026-11-18 の §1.778 の焦点テスト (786 件中この 1 件、docs/cover-crop-plan.md の該当節)。どちらも、同じソースで単独に流すと通った (11-23 は統括が test-script 版で 5 回とも成功、11-18 は実装担当が 1 回成功)。既定 feature の全件 (11-23 の master d3858cfc1、19,890 件) では通っている。 2026-11-30 にも、test-script 版の lib 全件 (master e106359ef、22,504 件中この 1 件だけ、同じ「saved-group target not adopted」と通知) で落ちた。同じソースの既定版の全件 (22,342 件) は全成功、test-script 版で単独に 5 回流すと 5 回とも成功 (統括)。
-- 見立て (未確認): 並列で混んだときに、冷えたコレクションの一覧の読み込みが 30 秒の待ちに間に合わない、または読み込みの前に未登録と判定している。直すなら、待ちを延ばす前に、どちらなのかをログで確かめる (§1.814 (g) のように、テストの組み立てが本番と違う経路を通していないかも見る)。
+- 原因と対応 (2026-12-05、コードで確認): Create の返事の後で actor が catalog を読み、revision hub の latest を更新する。公開前に App が Ready (作成前の空の一覧) を消費して subscribe すると、watch の latest も作成前であるため、空の一覧を最新と判断して未登録になる。fixture の共通 helper は作成前に private watch を購読し、返事の `catalog_revision` 以上の通知を上限 5 秒の wake 待ちで観測してから App に渡す。Ready のイベントは消費せず、App 自身が初回の読み込みを担う意図を保つ。冷えた一覧のテストと同じファイルの `configure_target` に適用。製品の actor の順序、既存の settle の期限は変更しない。ビルド・テストは利用者指定により未実施、設計担当が別途検証する。独立レビューは未実施。
 
 ### 1.854 テストの組み立てで edit_preview_repaint_ctx が未設定のため、本番と違う経路を通る箇所がある — §1.828 の調査から (2026-11-22)
 
