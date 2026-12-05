@@ -43152,8 +43152,10 @@ impl App {
             let current_foreign_foreground = target.foreground_hwnd != 0
                 && target.target_hwnd != 0
                 && target.foreground_hwnd != target.target_hwnd;
-            let vst_gui_visible =
-                cfg!(windows) && self.settings.vst3_enabled && self.settings.vst3_gui_visible;
+            #[cfg(windows)]
+            let vst_gui_visible = self.dsp_bridge.has_visible_editor();
+            #[cfg(not(windows))]
+            let vst_gui_visible = false;
             let focus_restore_click = previous_foreign_foreground || vst_gui_visible;
             let should_claim_native_focus = focus_restore_click && current_foreign_foreground;
             let claim_debounced = self

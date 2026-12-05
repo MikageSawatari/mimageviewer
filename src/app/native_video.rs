@@ -16870,7 +16870,7 @@ impl App {
         let moved_sq = dx.saturating_mul(dx) + dy.saturating_mul(dy);
         let click_like =
             moved_sq <= 36 && started_at.elapsed() <= std::time::Duration::from_millis(500);
-        if !click_like || self.settings.vst3_gui_visible {
+        if !click_like || self.dsp_bridge.has_visible_editor() {
             return;
         }
         self.handle_native_video_toggle_play_command(ctx, fs_idx);
