@@ -9548,6 +9548,18 @@ pub(crate) enum OriginalMaterialEntry {
     },
 }
 
+/// Identity for page-edit admission, projected from the existing mode fields.
+/// This is not another stored mode: entry and asynchronous completion share this decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageEditTool {
+    Erase,
+    LocalAdjustment,
+    Conceal,
+    Crop,
+    Text,
+    SnsSplit,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PageEditTargetSwitchTool {
     Erase,
@@ -85044,6 +85056,13 @@ impl App {
             OriginalMaterialEntry::ViewTrim { .. } => unreachable!(),
             OriginalMaterialEntry::Switch { .. } => unreachable!(),
         };
+        let entry_tool = match entry {
+            OriginalMaterialEntry::Erase { .. } => PageEditTool::Erase,
+            OriginalMaterialEntry::Conceal { .. } => PageEditTool::Conceal,
+            OriginalMaterialEntry::LocalAdjustment { .. } => PageEditTool::LocalAdjustment,
+            OriginalMaterialEntry::AutoCrop => PageEditTool::Crop,
+            _ => unreachable!(), // Non-entry continuations returned above.
+        };
         // A request survives only while its original entry is still admissible. Keyboard focus
         // is irrelevant to completion, but modal, viewer capability and tool exclusions are not.
         if self.any_modal_dialog_open_for_fullscreen_keys()
@@ -85060,12 +85079,7 @@ impl App {
             )
             || self.analysis_mode
             || self.adjustment_mode.is_open()
-            || self.erase_mode
-            || self.conceal_mode
-            || self.text_mode
-            || self.local_adjust_mode
-            || self.sns_split.is_some()
-            || (self.export_crop_mode && entry != OriginalMaterialEntry::AutoCrop)
+            || !self.page_edit_tool_entry_allowed(entry_tool)
         {
             return;
         }
