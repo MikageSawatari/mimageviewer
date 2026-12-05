@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
     ClipboardRead,
+    HistorySave,
     DisplayPremultiply,
     BitmapUpload,
     DeviceNew,
@@ -40,6 +41,7 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::ClipboardRead => "clipboard_read",
+            Self::HistorySave => "history_save",
             Self::DisplayPremultiply => "display_premultiply",
             Self::BitmapUpload => "bitmap_upload",
             Self::DeviceNew => "device_new",

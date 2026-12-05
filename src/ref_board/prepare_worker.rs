@@ -17,7 +17,19 @@ use crate::materializer::{EditRenderer, MaterializePageEdits, MaterializeSource}
 pub(crate) enum PlacementMaterial {
     Edited(EditedPlacementMaterial),
     File(PathBuf),
-    Clipboard(Weak<RawClipboardData>),
+    Clipboard(ClipboardMaterial),
+}
+
+#[derive(Clone)]
+pub(crate) struct ClipboardMaterial {
+    bytes: Weak<RawClipboardData>,
+    history: Option<super::image_history::Request>,
+}
+impl std::ops::Deref for ClipboardMaterial {
+    type Target = Weak<RawClipboardData>;
+    fn deref(&self) -> &Self::Target {
+        &self.bytes
+    }
 }
 
 /// Captured by App without database reads. MergedSpread carries both pages and
@@ -37,7 +49,25 @@ impl PlacementMaterial {
     }
 
     pub fn clipboard(bytes: &Arc<RawClipboardData>) -> Self {
-        Self::Clipboard(Arc::downgrade(bytes))
+        Self::Clipboard(ClipboardMaterial {
+            bytes: Arc::downgrade(bytes),
+            history: None,
+        })
+    }
+
+    pub(super) fn with_history(mut self, history: Option<super::image_history::Request>) -> Self {
+        if let Self::Clipboard(material) = &mut self {
+            material.history = history;
+        }
+        self
+    }
+    /// Future confirmed Capture material adds its request here. Edited and File
+    /// are deliberately excluded regardless of any original source's filename.
+    fn history(&self) -> Option<&super::image_history::Request> {
+        match self {
+            Self::Clipboard(material) => material.history.as_ref(),
+            Self::Edited(_) | Self::File(_) => None,
+        }
     }
 
     fn resource_alive(&self) -> bool {
@@ -241,7 +271,7 @@ impl PreparationToken {
 pub(super) struct PreparedPlacement {
     pub placement: AcceptedPlacement,
     pub token: PreparationToken,
-    pub result: Result<image::RgbaImage, String>,
+    pub result: Result<Arc<image::RgbaImage>, String>,
     pub source_label: String,
     pub budget_bytes: u64,
     /// Dropping this on cancellation is also an acknowledgement.
@@ -274,7 +304,7 @@ pub(super) fn prepared_for_test(
         PreparedPlacement {
             placement,
             token: control.token(),
-            result: Ok(image::RgbaImage::new(1, 1)),
+            result: Ok(Arc::new(image::RgbaImage::new(1, 1))),
             source_label: "test".into(),
             budget_bytes: 4,
             acknowledge,
@@ -289,7 +319,7 @@ pub(super) struct PrepareWorker {
     control: PreparationControl,
 }
 
-type Render = Box<
+pub(super) type Render = Box<
     dyn FnMut(&PlacementMaterial, &PreparationToken) -> Result<image::RgbaImage, String> + Send,
 >;
 
@@ -388,22 +418,57 @@ fn material_renderer(raw: Option<crate::raw::RawDecodeContext>, mut file: FileDe
 }
 
 impl PrepareWorker {
+    pub(super) fn default_renderer(raw: Option<crate::raw::RawDecodeContext>) -> Render {
+        material_renderer(raw, Box::new(decode_file))
+    }
     pub fn start(
         control: PreparationControl,
         raw: Option<crate::raw::RawDecodeContext>,
         deliver: impl Fn(PreparedPlacement) + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_with(
+        Self::start_reporting(control, raw, deliver, |_| {})
+    }
+    pub fn start_reporting(
+        control: PreparationControl,
+        raw: Option<crate::raw::RawDecodeContext>,
+        deliver: impl Fn(PreparedPlacement) + Send + 'static,
+        history_failed: impl Fn(String) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_with_history(
             control,
-            material_renderer(raw, Box::new(decode_file)),
+            Self::default_renderer(raw),
             deliver,
+            Box::new(move |job| {
+                if let Err(error) = super::image_history::save(job) {
+                    crate::logger::log(format!("[RefBoard] Image history save failed: {error}"));
+                    history_failed(error);
+                }
+            }),
         )
     }
 
     pub(super) fn start_with(
         control: PreparationControl,
+        render: Render,
+        deliver: impl Fn(PreparedPlacement) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_with_history(
+            control,
+            render,
+            deliver,
+            Box::new(|job| {
+                if let Err(error) = super::image_history::save(job) {
+                    crate::logger::log(format!("[RefBoard] Image history save failed: {error}"));
+                }
+            }),
+        )
+    }
+
+    pub(super) fn start_with_history(
+        control: PreparationControl,
         mut render: Render,
         deliver: impl Fn(PreparedPlacement) + Send + 'static,
+        mut history: Box<dyn FnMut(super::image_history::Job) + Send>,
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::channel::<Job>();
         let thread = thread::Builder::new()
@@ -447,10 +512,26 @@ impl PrepareWorker {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         render(&job.material, &job.token)
                     }))
-                    .unwrap_or_else(|_| Err("付箋の画像の準備に失敗しました".into()));
-                    if job.token.ensure_current().is_err() || !job.material.resource_alive() {
+                    .unwrap_or_else(|_| Err("付箋の画像の準備に失敗しました".into()))
+                    .map(Arc::new);
+                    // This short adoption is the history commit point. Only
+                    // metadata and an Arc clone are captured under the token.
+                    let adopted = job
+                        .token
+                        .with_current(|| {
+                            job.material.resource_alive().then(|| {
+                                job.material.history().zip(result.as_ref().ok()).map(
+                                    |(request, pixels)| super::image_history::Job {
+                                        request: request.clone(),
+                                        pixels: pixels.clone(),
+                                    },
+                                )
+                            })
+                        })
+                        .flatten();
+                    let Some(history_job) = adopted else {
                         continue;
-                    }
+                    };
                     let (acknowledge, ack) = mpsc::channel();
                     deliver(PreparedPlacement {
                         placement: job.placement,
@@ -460,6 +541,10 @@ impl PrepareWorker {
                         budget_bytes: job.budget_bytes,
                         acknowledge,
                     });
+                    // No token lock, ACK clone or read permit crosses this I/O.
+                    if let Some(job) = history_job {
+                        history(job);
+                    }
                     // Worker-side only. At most one result (including one RGBA) is
                     // outstanding, through board and store, until its reply arrives.
                     let _ = ack.recv();
@@ -523,6 +608,57 @@ mod placement_pixels_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_clipboard_material_creates_history_and_excluded_jobs_do_not_create_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("history");
+        let history = super::super::image_history::Request {
+            destination: super::super::image_history::Destination::Explicit(root.clone()),
+            kind: super::super::image_history::Kind::Paste,
+            timestamp: mimageviewer_capture_file::CaptureTimestamp {
+                month: "2026-12".into(),
+                stamp: "20261201-000000-000".into(),
+            },
+        };
+        let control = PreparationControl::default();
+        let (send, receive) = mpsc::channel();
+        let (saved, files) = mpsc::channel();
+        let mut worker = PrepareWorker::start_with_history(
+            control,
+            Box::new(|_, _| Ok(image::RgbaImage::new(1, 1))),
+            move |result| send.send(result).unwrap(),
+            Box::new(move |job| saved.send(super::super::image_history::save(job)).unwrap()),
+        )
+        .unwrap();
+        for (index, material) in [material(), PlacementMaterial::file("not-read.bmp".into())]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(worker.send(
+                placement(index as u64 + 1),
+                material.with_history(Some(history.clone())),
+                4
+            ));
+            drop(receive.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        let bytes = clipboard_bytes();
+        assert!(!root.exists());
+        assert!(worker.send(
+            placement(3),
+            PlacementMaterial::clipboard(&bytes).with_history(Some(history)),
+            4
+        ));
+        drop(receive.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(
+            files
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap()
+                .exists()
+        );
+        worker.shutdown_and_join();
+        assert!(files.try_recv().is_err());
+    }
     use super::super::board_state::*;
     use super::super::model::WorkspaceId;
     use super::*;

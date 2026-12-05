@@ -31,20 +31,20 @@ enum DestinationState {
 }
 
 #[derive(Default)]
-struct DestinationResolution {
+pub(crate) struct DestinationResolution {
     state: Mutex<DestinationState>,
     ready: Condvar,
 }
 
 impl DestinationResolution {
-    fn resolved(&self) -> Option<PathBuf> {
+    pub(crate) fn resolved(&self) -> Option<PathBuf> {
         match &*self.state.lock().unwrap_or_else(|p| p.into_inner()) {
             DestinationState::Ready(Ok(path)) => Some(path.clone()),
             _ => None,
         }
     }
 
-    fn start(
+    pub(crate) fn start(
         self: &Arc<Self>,
         resolve: impl FnOnce() -> PathBuf + Send + 'static,
         repaint: impl FnOnce() + Send + 'static,
@@ -95,7 +95,7 @@ impl DestinationResolution {
 
     // Only save workers wait here. A settings change or stop invalidates the
     // request and wakes it without waiting for the external Shell call.
-    fn wait(&self, current: impl Fn() -> bool) -> Option<Result<PathBuf, String>> {
+    pub(crate) fn wait(&self, current: impl Fn() -> bool) -> Option<Result<PathBuf, String>> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         loop {
             if !current() {

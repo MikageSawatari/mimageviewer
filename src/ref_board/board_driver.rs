@@ -105,9 +105,12 @@ impl Driver {
         registrar: Box<dyn HotkeyRegistrar>,
         platform: Box<dyn Platform>,
     ) -> Rc<Self> {
+        let history_owner = service.clone();
+        let mut engine = Engine::new();
+        engine.history = Box::new(move || history_owner.history_request());
         Rc::new(Self {
             clipboard_reads: Default::default(),
-            engine: RefCell::new(Engine::new()),
+            engine: RefCell::new(engine),
             receiver: RefCell::new(receiver),
             host: RefCell::new(host),
             screens: RefCell::new(screens),
@@ -819,11 +822,12 @@ impl Driver {
                     }
                 }
             }
-            Action::Effect(Effect::ReadClipboard {
+            Action::ReadClipboard {
                 request,
                 origin,
                 position,
-            }) => {
+                history,
+            } => {
                 if self
                     .engine
                     .borrow()
@@ -858,6 +862,7 @@ impl Driver {
                     origin: Some(origin),
                 };
                 let completion = super::super::clipboard_read::Completion {
+                    history,
                     request,
                     token: self.service.0.preparation.token(),
                     control: self.service.0.preparation.clone(),

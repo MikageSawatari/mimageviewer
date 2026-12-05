@@ -43,6 +43,7 @@ pub(crate) enum ServiceCommand {
         topmost: bool,
     },
     ApplyHotkeys(Hotkeys),
+    ApplyHistory(super::image_history::Config),
     Place {
         request: PlaceRequest,
         material: PlacementMaterial,
@@ -164,6 +165,7 @@ impl RefBoardSnapshot {
 pub(crate) enum RefBoardNotification {
     FirstItemHint,
     SettingsSaveFailed,
+    HistorySaveFailed(String),
     Board(board_state::Notification),
     HotkeyFailed {
         action: HotkeyAction,
@@ -252,6 +254,7 @@ enum Lifecycle {
 struct Admission {
     lifecycle: Lifecycle,
     hotkeys: Hotkeys,
+    history: super::image_history::Config,
     board: Option<JoinHandle<()>>,
 }
 
@@ -308,6 +311,8 @@ pub(super) struct Shared {
     pub queued_inputs: AtomicUsize,
     #[cfg(test)]
     sent_commands: Mutex<Vec<ServiceCommand>>,
+    #[cfg(test)]
+    history_time: Mutex<Option<mimageviewer_capture_file::CaptureTimestamp>>,
 }
 
 #[derive(Clone, Copy)]
@@ -325,6 +330,14 @@ pub(crate) struct RefBoardService(pub(super) Arc<Shared>);
 #[derive(Clone)]
 pub(super) struct BoardReply(Weak<Shared>);
 impl BoardReply {
+    pub(super) fn history_failed(&self, error: String) {
+        if let Some(shared) = self.0.upgrade() {
+            RefBoardService(shared).notify_from(
+                RefBoardNotification::HistorySaveFailed(error),
+                NoticeSource::Board,
+            );
+        }
+    }
     pub fn enqueue(&self, input: Input) -> bool {
         let Some(shared) = self.0.upgrade() else {
             return false;
@@ -354,6 +367,9 @@ impl RefBoardService {
             admission: Mutex::new(Admission {
                 lifecycle: Lifecycle::Dormant(commands),
                 hotkeys,
+                // Test/inert constructors never write into the real Pictures folder.
+                // The process owner installs initial preferences before startup.
+                history: super::image_history::Config::Disabled,
                 board: None,
             }),
             sender,
@@ -376,6 +392,8 @@ impl RefBoardService {
             queued_inputs: AtomicUsize::new(0),
             #[cfg(test)]
             sent_commands: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            history_time: Mutex::new(None),
         }))
     }
 
@@ -385,6 +403,43 @@ impl RefBoardService {
     }
     pub fn inert_with_hotkeys(keys: Hotkeys) -> Self {
         Self::new(None, keys, None, StartMode::Inert)
+    }
+    pub fn inert_with_preferences(keys: Hotkeys, history: super::image_history::Config) -> Self {
+        let service = Self::inert_with_hotkeys(keys);
+        service.0.admission.lock().unwrap().history = history;
+        service
+    }
+    pub(super) fn history_request(&self) -> Option<super::image_history::Request> {
+        let admission = self.0.admission.lock().unwrap();
+        if matches!(admission.history, super::image_history::Config::Disabled) {
+            return None;
+        }
+        #[cfg(test)]
+        let timestamp = self
+            .0
+            .history_time
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(mimageviewer_capture_file::CaptureTimestamp::now);
+        #[cfg(not(test))]
+        let timestamp = mimageviewer_capture_file::CaptureTimestamp::now();
+        super::image_history::Request::capture(
+            &admission.history,
+            timestamp,
+            super::image_history::Kind::Paste,
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn set_history_time_for_test(
+        &self,
+        timestamp: mimageviewer_capture_file::CaptureTimestamp,
+    ) {
+        *self.0.history_time.lock().unwrap() = Some(timestamp);
+    }
+    #[cfg(test)]
+    pub(crate) fn requested_history_for_test(&self) -> super::image_history::Config {
+        self.0.admission.lock().unwrap().history.clone()
     }
 
     fn start_locked(&self, admission: &mut Admission, source: NoticeSource) {
@@ -455,6 +510,11 @@ impl RefBoardService {
         }
         #[cfg(test)]
         self.0.sent_commands.lock().unwrap().push(command.clone());
+        if let ServiceCommand::ApplyHistory(history) = &command {
+            admission.history = history.clone();
+            // History alone never starts a Dormant board, even when enabled.
+            return true;
+        }
         if let ServiceCommand::ApplyHotkeys(keys) = &command {
             if admission.hotkeys == *keys {
                 return true;
@@ -745,10 +805,12 @@ impl RefBoardService {
         let mut worker = self.0.prepare_worker.lock().unwrap();
         if worker.is_none() {
             let service = self.clone();
-            match PrepareWorker::start(
+            let history_reply = self.reply();
+            match PrepareWorker::start_reporting(
                 self.0.preparation.clone(),
                 self.0.raw.clone(),
                 move |result| service.enqueue(Input::Prepared(result)),
+                move |error| history_reply.history_failed(error),
             ) {
                 Ok(started) => *worker = Some(started),
                 Err(error) => {
@@ -799,6 +861,59 @@ pub(super) fn test_channel(store: StoreClient) -> (RefBoardService, mpsc::Receiv
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_preferences_are_installed_before_start_and_never_start_a_hidden_dormant_board() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(DB_NAME);
+        let mut store = Store::open_at(&path).unwrap();
+        let ws = store.create_workspace("hidden").unwrap().id;
+        store.set_display_state(DisplayState::Hidden(ws)).unwrap();
+        drop(store);
+        let history = super::super::image_history::Config::Enabled(
+            super::super::image_history::Destination::Explicit(temp.path().join("initial")),
+        );
+        let mut owner = RefBoardProcessOwner::with_store_history(
+            StoreWorker::start_at(path),
+            none(),
+            None,
+            StartMode::Headless,
+            NotificationDuration::Standard,
+            history.clone(),
+        );
+        let service = owner.client();
+        let (tx, rx) = mpsc::channel();
+        service
+            .0
+            .store
+            .as_ref()
+            .unwrap()
+            .send(Request::LoadSummary, tx, Box::new(|| {}))
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(service.requested_history_for_test(), history);
+        for history in [
+            super::super::image_history::Config::Disabled,
+            super::super::image_history::Config::Enabled(
+                super::super::image_history::Destination::Default,
+            ),
+            super::super::image_history::Config::Enabled(
+                super::super::image_history::Destination::Explicit(temp.path().join("new")),
+            ),
+        ] {
+            assert!(service.send(ServiceCommand::ApplyHistory(history.clone())));
+            assert_eq!(service.requested_history_for_test(), history);
+            assert!(matches!(
+                service.0.admission.lock().unwrap().lifecycle,
+                Lifecycle::Dormant(_)
+            ));
+            assert!(!service.started_for_test());
+            assert_eq!(service.0.queued_inputs.load(Ordering::Acquire), 0);
+        }
+        assert!(service.0.prepare_worker.lock().unwrap().is_none());
+        assert!(!temp.path().join("initial").exists());
+        assert!(!temp.path().join("new").exists());
+        owner.shutdown_and_join();
+    }
     use super::super::store::{DB_NAME, Store};
     use super::*;
     use std::time::Duration;
@@ -1203,15 +1318,17 @@ pub(crate) struct RefBoardProcessOwner {
 impl RefBoardProcessOwner {
     pub fn start(
         keys: Hotkeys,
+        history: super::image_history::Config,
         raw: Option<crate::raw::RawDecodeContext>,
         notification_duration: NotificationDuration,
     ) -> Self {
-        Self::with_store(
+        Self::with_store_history(
             StoreWorker::start(),
             keys,
             raw,
             StartMode::Native,
             notification_duration,
+            history,
         )
     }
 
@@ -1222,9 +1339,27 @@ impl RefBoardProcessOwner {
         mode: StartMode,
         notification_duration: NotificationDuration,
     ) -> Self {
+        Self::with_store_history(
+            store,
+            keys,
+            raw,
+            mode,
+            notification_duration,
+            super::image_history::Config::Disabled,
+        )
+    }
+    fn with_store_history(
+        store: std::io::Result<StoreWorker>,
+        keys: Hotkeys,
+        raw: Option<crate::raw::RawDecodeContext>,
+        mode: StartMode,
+        notification_duration: NotificationDuration,
+        history: super::image_history::Config,
+    ) -> Self {
         match store {
             Ok(store) => {
                 let service = RefBoardService::new(Some(store.client()), keys, raw, mode);
+                service.0.admission.lock().unwrap().history = history;
                 // Set before the startup read's callback can create the board.
                 service.set_notification_duration(notification_duration);
                 let (reply, result) = mpsc::channel();

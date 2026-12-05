@@ -300,6 +300,10 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 ### 6.2 付箋へのドロップ・貼り付け
 
+- 元ファイルのない Clipboard は、§14.19 の履歴設定が有効なら、展開結果を現在の token 下で採用した点で履歴保存が成立する。
+  元寸法の RGBA を store と共有し、deliver → 履歴 PNG の保存 → ACK 待ちの順。同点より後の配置取消・store の通常拒否は履歴を取り消さない。
+  Edited / File / Duplicate は対象外。範囲の取り込み A は未実装で、History Kind の Capture だけを予約する。
+
 - エクスプローラーからの画像ファイルのドロップ: board スレッドの drop target がパスだけを準備 worker へ渡す。
   ファイル属性と対応拡張子は準備 worker で検査し、画像ごとの Place を reducer が最終受付した後、同じ worker が
   `image_decode::decode` (RAW は worker の RAW 文脈) で読む。既存の一覧・全画面の素材と同じ FIFO・世代取消・store への ACK を使う。
@@ -2685,6 +2689,7 @@ perf はカテゴリ `ref_board`。個別 kind 一覧 (すべて ms、0 ms も�
 | `drop_release_medium` | ReleaseStgMedium |
 | `drop_paths` | HGLOBAL の検証・DragQueryFileW・パス一覧の取り出し |
 | `notice_show` | フォント・計測・配置・表示の合計 |
+| `history_save` | §14.19。prepare worker での保存開始→公開。encode_ms / write_ms / publish_ms / pixels / result を個別に記録 |
 
 高頻度の kind は `board_window` 1 つ。`stages` の各段に count / sum_ms / max_ms を記録し、`final` は通常終了時の端数を示す。
 段の名前は `surface`、`begin_draw` (DComp / D2D 両方)、`d2d_end_draw`、`dcomp_end_draw`、`commit`、`notice_paint`、`hint_measure`、`hint_paint`、`memo_paint` (§14.17 で追加)。
@@ -3176,6 +3181,84 @@ nextest filter: `test(/ref_board/) | test(/settings_transfer::/)`。
 型・可視性・cfg・呼出し元を静的に照合。新しい Win32 定数/Cargo features はなし。
 実装担当は引数なし cargo fmt と UI glyph 検査だけを実行し、ビルド・テスト・製品起動・コミットは行わない。
 未確認: コンパイルと自動試験、実機での保存失敗通知・画面の表示。レビュー判定はここでは記録しない。
+
+### 14.19 元ファイルのない付箋画像の履歴保存 D (2026-12-06)
+
+正本 `brief-fusen-975-image-history.md` 全文と設計レビュー原文を読み、§9 を優先した。
+A の取り込み・履歴の自動削除・undo は実装しない。前提の食い違いは見つからなかった。
+
+| §9 | 実装と所有境界 |
+| --- | --- |
+| 9.1 対象 | ClipboardMaterial は従来の Weak<RawClipboardData> と受付 metadata を持つ。PlacementMaterial::history の一か所で対象を選ぶ。Edited / File は常に None、Duplicate は prepare 自体を通らない。Capture の種類は予約済みで、A の素材を作るときにこの対象選択へ足す |
+| 9.2 画素 | decode は従来の RGBA を返し、採用前に Arc 化。PreparedPlacement → store Request::AddItem まで同じ Arc<RgbaImage>。store は Borrow で小さい画像を借り、8192 超だけ既存と同じ FIR Lanczos3 で縮小する。コピー用/表示用の型と画素は変更しない。履歴は常に RGBA PNG とし、RGB 変換用の全画素コピーを作らない |
+| 9.3 成立点 | token.with_current の短い判定で、資源が生存し render が成功したときだけ History Job を作る。Job は request と Arc だけで token / ACK / 読み取り permit を持たない。ロック解放後に deliver → 履歴保存 → 元の ACK receiver 待ち → 次の仕事。成立前の取消は保存せず、成立後の retire・配置取消・通常拒否は履歴に影響しない |
+| 9.4 設定と固定 | Config::Disabled / Enabled(Destination::Default または Explicit) で未解決と無効を区別。ReadClipboard の受付効果で snapshot と地方時を捕捉し、Completion → Clipboard material → Place → prepare へ同じ metadata を運ぶ。App は非同期 cache のみ参照。既存 DestinationResolution を別 instance として共有し、待つのは prepare の保存部分だけ。ApplyHistory は service の metadata 更新で、Dormant を起動しない。process owner は初期 Summary callback より先に設定。環境設定/MCP/復元は既存 install_preferences_settings で ApplyHistory → ApplyHotkeys |
+| 9.5 ファイル | 既定は capture の既定フォルダ / 付箋。受付日時から月 YYYY-MM と YYYYMMDD-HHMMSS-mmm-paste.png を作る。保存時の時刻の再取得はしない。月内に .miv-ref-board-history-*.part を一意に作成し、PNG stream.finish・writer.finish (IEND)・flush の成功後に persist_noclobber。衝突時だけ同じ part で -2 / -3… を試す。他の失敗では戻り、自分の tempfile の Drop だけで消す。Clipboard の .miv-clipboard- 清掃とは分離 |
+| 9.6 失敗 | prepare worker が製品 logger に記録し、Weak の BoardReply から HistorySaveFailed を Source::Board で一度通知。配置の Result / ChangesStopped には変換しない。終了後の通知先消失は無視して終端。新しい待機/再試行/巻戻し/履歴清掃は追加しない |
+| 9.7 FIFO / perf | 履歴の完了と ACK の両方を終えるまで Clipboard・Edited・File・drop 検査の次の仕事は始めない。遅い保存先では小さい画像でも後続を遅らせる初版の選択。board は I/O を行わず通常の入力を処理できる。個別 perf event ref_board / history_save は ms (保存開始→公開)、encode_ms (PNG 処理から write 時間を引いたもの)、write_ms (write/flush)、publish_ms、元 pixels、result を記録。無効時は clock / extras を作らない |
+| 9.8 UI / 保存 | draft は RefBoardPreferences { hotkeys, history_enabled, history_dir }。既定は履歴 true / dir None。選択・既定に戻す・フォルダを開くを追加し、テキストでパスを入力させない。open は既存 Clipboard と同様に worker で is_dir → Explorer、無ければ作らず画面内で案内する。OK の部分保存は 3 項目を同じ transaction で保存する RefBoardPreferencesSaveJob。C の write gate / revision / full-save 世代 / family epoch / バックアップ / 失敗通知の規則を維持する。キャンセルと再要求で draft を取り違えない |
+| 9.9 検査 | 下記の本番 Driver・実 prepare/store・ファイル・設定画面の試験を追加。時刻とディスク境界を差替え、実入力・sleep・実際のピクチャへの保存は使わない |
+
+圧縮の選択: png 0.18.1 の Fast は fdeflate 0.3.7 の finish の write error を unwrap する経路へ届くため、
+streaming DEFLATE level 1 を明示する。速さ優先を保ち、末尾書込みの失敗を Result として伝える。
+メモリ上の PNG Vec は作らず、64 KiB 単位でファイルへ流す。
+
+最大保持量 (既存上限を変更しない):
+
+- board Clipboard read の入力は優先された一形式だけで最大 **256 MiB**。受付は一件、キューの material は Weak のまま。
+- Clipboard の展開上限は縦横 **32768**、RGBA 合計 **1 GiB**。履歴と store は一つの Arc を共有するので、この元画素の全体コピーはない。
+- store の縮小画像は最大 **8192×8192×4 = 256 MiB**。小さい画像なら追加の縮小画素はゼロ。
+- 履歴 PNG encoder は 3 行 (元画像の幅×4×3、最大 **384 KiB**) と **64 KiB** の chunk、DEFLATE の固定作業域を持つ。
+  PNG 全体分の buffer や RGB 全画素は持たない。入力+保有 raster の上限は **1.5 GiB**、これに上記 **448 KiB + DEFLATE 作業域**が加わる。
+  デコーダ内部 (RGB→RGBA などの既存の一時領域)、既存 FIR の中間 buffer、WebP codec の作業領域/圧縮出力、通常の表示 cache/DB は別。
+  これは保有画素と本機能の buffer の上限であり、プロセス全体のピーク実測値ではない。元画素は履歴と store の最終参照がなくなった時点で解放する。
+
+設定転送: enabled は転送対象、dir は他の保存先と同じ PC 固有パスとして自動転送しない。MCP は絶対パスを指定できる。
+MCP の保存先 anchor は環境設定の撤去済みページに戻さず、独立画面の実際の `ref-board/history-folder` UI scope を所有先にする。
+Stage1 の全 anchor 検査も、その 1 項目だけ独立画面のソースを照合する。分類は 550 項目 (転送対象 188 / 対象外 362)。
+
+変更ファイル:
+
+- 新設 `src/ref_board/image_history.rs` / `image_history_tests.rs`、`preferences.rs`、`board_history_contract_tests.rs`。
+- `src/ref_board/prepare_worker.rs`、`clipboard_read.rs`、`service.rs`、`board_driver.rs`、`board_thread.rs`、`store.rs`、`store_worker.rs`、`board_perf.rs`、`notices.rs`、`mod.rs`。
+- `src/ref_board/board_contract_tests.rs`、`board_thread_tests.rs`、`placement_pixels_tests.rs`: 元画素 Arc の受渡し・fake clock / store observer。
+- `src/settings.rs`、`settings_db.rs`、`settings_transfer.rs`、`settings_transfer/stage1.rs`: 2 設定の追加と 3 項目の順序付き部分保存、分類と MCP。
+- `src/clipboard_capture/mod.rs`: 既存の非同期 DestinationResolution の可視性だけを広げ、read/capture/clean の動作は維持。
+- `src/app.rs`、`src/lib.rs`、`src/ui_dialogs/preferences.rs`、`ref_board_settings.rs` / `_tests.rs`、`src/known_folders.rs`: 起動前適用、共通確定、draft/場所/存在確認と UI。
+- 本計画書 §6.2 / §14.19。Cargo.toml の features 追加なし。htdocs・detached・A の実装は変更しない。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::image_history::tests::streaming_png_preserves_original_dimensions_alpha_and_accepted_month
+ref_board::image_history::tests::collisions_protect_existing_files_and_history_parts_are_not_clipboard_cleanup_targets
+ref_board::image_history::tests::png_finish_and_publication_errors_remove_only_the_owned_part
+ref_board::image_history::tests::disabled_and_unresolved_default_are_distinct_and_capture_kind_is_reserved
+ref_board::image_history::tests::default_resolution_is_shared_but_only_worker_waits_without_touching_real_pictures
+ref_board::image_history::tests::history_perf_event_contains_total_encode_write_publish_time_and_pixel_count
+ref_board::board_thread::driver::contracts::histories::history_metadata_is_frozen_at_reducer_acceptance_before_the_read_action_executes
+ref_board::board_thread::driver::contracts::histories::disabled_history_skips_io_and_enabled_history_survives_normal_store_budget_refusal
+ref_board::board_thread::driver::contracts::histories::paste_history_keeps_acceptance_destination_time_and_original_pixels_through_read_and_prepare
+ref_board::board_thread::driver::contracts::histories::history_blocks_next_prepare_even_after_ack_but_board_commands_stay_responsive
+ref_board::board_thread::driver::contracts::histories::completed_history_still_waits_for_store_ack_before_the_next_prepare
+ref_board::board_thread::driver::contracts::histories::cancellation_before_adoption_never_saves_but_retire_after_adoption_keeps_the_history_job
+ref_board::board_thread::driver::contracts::histories::history_failure_is_one_board_notice_and_does_not_fail_the_placed_item_or_stop_changes
+ref_board::prepare_worker::tests::only_clipboard_material_creates_history_and_excluded_jobs_do_not_create_directories
+ref_board::store::tests::shared_small_raster_is_borrowed_and_only_oversize_allocates_resize_pixels
+ref_board::service::tests::history_preferences_are_installed_before_start_and_never_start_a_hidden_dormant_board
+known_folders::tests::board_history_locations_require_enabled_and_resolved_destination_and_never_change_remote
+ui_dialogs::ref_board_settings::tests::history_folder_ui_distinguishes_unresolved_default_from_nonexistent_explicit_folder_without_creating_it
+ui_dialogs::ref_board_settings::tests::history_preferences_cancel_and_ok_apply_all_fields_without_starting_board_and_queue_partial_save
+settings::tests::board_preferences_partial_save_orders_all_three_fields_and_rolls_back_together_on_failure
+settings_transfer::stage1::tests::board_history_mcp_updates_use_the_common_preferences_merge_and_keep_path_local_to_transfer
+```
+
+nextest filter: `test(/ref_board/) | test(/known_folders::/) | test(/settings_transfer::/) | test(/settings::tests::board_preferences_/)`。
+既存の分類・Stage1 件数/anchor・C の部分保存・原画比較・store AddItem 試験も新しい契約へ合わせた。
+UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hotkeys_preferences_dark`、
+`ref_board_hotkeys_preferences_registration_result_light`。更新は設計担当、実装担当は PNG を生成しない。
+未確認: コンパイル・テスト実行・snapshot 更新、実機のフォルダ選択/Explorer/既定フォルダ、遅い保存先での待ち時間とプロセスピークメモリ。
+実装担当は引数なし cargo fmt と UI glyph 検査だけを実行し、製品起動・ビルド・テスト・コミットは行わない。レビュー判定は記録しない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

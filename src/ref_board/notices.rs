@@ -61,7 +61,9 @@ impl NoticeSource {
         match input {
             Input::WithNoticeSource { source, .. } => *source,
             Input::Service(ServiceCommand::Place { request, .. }) => Self::placement(request),
-            Input::Service(ServiceCommand::ApplyHotkeys(_)) => Self::Background,
+            Input::Service(ServiceCommand::ApplyHotkeys(_) | ServiceCommand::ApplyHistory(_)) => {
+                Self::Background
+            }
             Input::Service(_) => Self::MainWindow,
             Input::Event(event) => Self::event(event),
             Input::Prepared(result) => Self::placement(&result.placement.request),
@@ -197,6 +199,7 @@ impl RefBoardNotification {
     /// The single owner of both App toast and native notice wording.
     pub(crate) fn app_message(&self) -> Option<String> {
         Some(match self {
+            Self::HistorySaveFailed(error) => format!("取り込んだ画像を履歴に保存できませんでした: {error}"),
             Self::SettingsSaveFailed => "付箋ボードの設定を保存できませんでした".into(),
             Self::FirstItemHint => "ホットキーを設定すると、ほかのソフトの上からも付箋ボードを操作できます。mIV のメニューの「設定 > 付箋ボードの設定…」で設定できます".into(),
             Self::Board(Notification::OverBudget) => {

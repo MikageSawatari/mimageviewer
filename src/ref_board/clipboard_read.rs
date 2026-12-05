@@ -43,10 +43,15 @@ pub(super) struct Completion {
     pub control: PreparationControl,
     pub reply: BoardReply,
     pub source: NoticeSource,
+    pub history: Option<super::image_history::Request>,
 }
 impl Completion {
     pub fn finish(&self, result: Result<crate::clipboard_capture::data::RawClipboardData, String>) {
-        let result = result.map(|bytes| self.control.store_clipboard(self.request.id, bytes));
+        let result = result.map(|bytes| {
+            self.control
+                .store_clipboard(self.request.id, bytes)
+                .map(|material| material.with_history(self.history.clone()))
+        });
         if !self.reply.enqueue(
             Input::ClipboardRead(ClipboardRead {
                 request: self.request.clone(),

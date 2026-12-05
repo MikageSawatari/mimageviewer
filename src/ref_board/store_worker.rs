@@ -44,10 +44,10 @@ pub(crate) enum Request {
         topmost: bool,
     },
     DeleteWorkspace(WorkspaceId),
-    /// Raster ownership transfers here; limit/hash/encode all run on the actor.
+    /// Shares the original with history; limit/hash/encode run on the actor.
     AddItem {
         workspace: WorkspaceId,
-        image: RgbaImage,
+        image: std::sync::Arc<RgbaImage>,
         source_label: String,
         item: NewItem,
         budget_bytes: u64,
@@ -649,7 +649,7 @@ mod tests {
         )));
         let request = |workspace, budget_bytes| Request::AddItem {
             workspace,
-            image: RgbaImage::new(1, 1),
+            image: RgbaImage::new(1, 1).into(),
             source_label: "source".into(),
             item: NewItem::default(),
             budget_bytes,
@@ -819,7 +819,7 @@ mod tests {
                 &client,
                 Request::AddItem {
                     workspace: ws,
-                    image: image.clone(),
+                    image: image.clone().into(),
                     source_label: "label".into(),
                     item: NewItem::default(),
                     budget_bytes: 8
@@ -850,7 +850,7 @@ mod tests {
         )));
         let add = || Request::AddItem {
             workspace: ws,
-            image: RgbaImage::new(1, 1),
+            image: RgbaImage::new(1, 1).into(),
             source_label: "test".into(),
             item: NewItem::default(),
             budget_bytes: 4,
@@ -916,7 +916,7 @@ mod tests {
             &client,
             Request::AddItem {
                 workspace: ws,
-                image: source.clone(),
+                image: source.clone().into(),
                 source_label: "pixels".into(),
                 item: NewItem::default(),
                 budget_bytes: 12,
@@ -1136,7 +1136,7 @@ mod tests {
                 &client,
                 Request::AddItem {
                     workspace: ws,
-                    image: source.clone(),
+                    image: source.clone().into(),
                     source_label: "copy".into(),
                     item: NewItem::default(),
                     budget_bytes: 80,

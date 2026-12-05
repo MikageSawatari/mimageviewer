@@ -569,6 +569,7 @@ preferences_policy! {
         music_open_resume: ResumeMode => ("音声を開くときの位置復元", |_, _| true, plain, plain);
         music_nav_resume: ResumeMode => ("移動時の音声の位置復元", |_, _| true, plain, plain);
         ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys => ("付箋ボードのホットキー", |v, _| v.is_valid(), plain, plain);
+        ref_board_history_enabled: bool => ("付箋画像の履歴を保存する", |_, _| true, plain, plain);
     }
     prefs_export {
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -763,6 +764,7 @@ preferences_policy! {
         capture_output_dir => @prefs("キャプチャの保存先", "capture/folder", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
         book_root => @prefs("本棚フォルダ", "book/root", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
         clipboard_capture_output_dir => @prefs("クリップボード取り込みの保存先", "clipboard-capture/folder", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
+        ref_board_history_dir => @prefs("付箋画像の履歴の保存先", "ref-board/history-folder", |_, _| true, plain, plain) "起動・保存・整理先の PC 固有パス";
         browser_view_output_dir => "起動・保存・整理先の PC 固有パス";
         browser_integration_enabled => "ブラウザ連携の登録は PC ごとの状態で、移行先を維持";
         active_book_name => "利用データ・登録先・履歴・検索対象";
@@ -3283,20 +3285,20 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 548); // §1.975 C also adds the internal first-hotkey-hint mark.
+        assert_eq!(entries.len(), 550); // §1.975 D adds the history switch and local directory.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            187 // Includes the video margin color, seek page label position, application icon color and board hotkeys; §1.873 adds folder_thumb_layout.
+            188 // D adds the history switch; its directory remains local.
         );
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            361 // Includes the environment-specific values and the non-editable first-hotkey-hint mark.
+            362 // Includes the local history directory and the non-editable hint mark.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -3370,7 +3372,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 185); // §1.873 adds the folder thumbnail layout export; §1.970 adds the application icon color; §1.975 adds the board hotkeys.
+        assert_eq!(wire.len(), 186); // §1.873 adds the folder thumbnail layout export; §1.970 adds the application icon color; §1.975 adds the board hotkeys and the image-history switch.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

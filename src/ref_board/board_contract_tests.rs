@@ -1,6 +1,8 @@
 //! P2b-0 contracts exercised through the production driver with no native UI.
 #[path = "board_draw_contract_tests.rs"]
 mod drawing;
+#[path = "board_history_contract_tests.rs"]
+mod histories;
 #[path = "board_memo_contract_tests.rs"]
 mod memos;
 use super::*;
@@ -539,6 +541,7 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    original_rasters: Arc<std::sync::Mutex<Vec<std::sync::Weak<image::RgbaImage>>>>,
     before_memo_begin: RefCell<Option<EffectCallback>>,
     memo_editor_rects: RefCell<Vec<(crate::ref_board::memo::Edit, Rect, Monitor)>>,
     memo_start_menu_finish: RefCell<Vec<Vec<&'static str>>>,
@@ -1231,6 +1234,7 @@ impl Fixture {
         let raises = trace.store_raise_requests.clone();
         let raise_gate = trace.store_raise_gate.clone();
         let add_gate = trace.store_add_gate.clone();
+        let original_rasters = trace.original_rasters.clone();
         let worker = StoreWorker::start_at_observing_requests(path, move |request| {
             if matches!(request, Request::RaiseItem(_)) {
                 raises.fetch_add(1, AtomicOrdering::SeqCst);
@@ -1240,7 +1244,8 @@ impl Fixture {
                     let _ = resume.recv();
                 }
             }
-            if matches!(request, Request::AddItem { .. }) {
+            if let Request::AddItem { image, .. } = request {
+                original_rasters.lock().unwrap().push(Arc::downgrade(image));
                 let gate = { add_gate.lock().unwrap().take() };
                 if let Some((entered, resume)) = gate {
                     let _ = entered.send(());
@@ -2432,7 +2437,7 @@ fn crop_editor_press_after_async_added_raises_and_preserves_drag() {
         &fixture.driver.service,
         Request::AddItem {
             workspace: fixture.workspace,
-            image: image::RgbaImage::from_pixel(2, 2, image::Rgba([30, 40, 50, 255])),
+            image: image::RgbaImage::from_pixel(2, 2, image::Rgba([30, 40, 50, 255])).into(),
             source_label: "accepted drop completed during crop".into(),
             item: NewItem::default(),
             budget_bytes: 1_000_000,
@@ -3134,6 +3139,7 @@ fn detached_clipboard_read_does_not_keep_shared_alive_and_releases_bytes_without
     let request = job.completion.request.clone();
     assert!(control.begin_clipboard(request.id, |_| ()));
     let completion = crate::ref_board::clipboard_read::Completion {
+        history: None,
         request,
         token: control.token(),
         control: control.clone(),
@@ -5164,7 +5170,8 @@ fn deferred_add_and_duplicate_rows_are_delivered_only_on_adoption_and_then_relea
                     (
                         Request::AddItem {
                             workspace,
-                            image: image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255])),
+                            image: image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255]))
+                                .into(),
                             source_label: "menu reply".into(),
                             item: NewItem::default(),
                             budget_bytes: 1_000_000,
@@ -5631,7 +5638,7 @@ fn queued_add_and_raises_keep_store_and_host_in_the_same_confirmed_z_order() {
         &fixture.driver.service,
         Request::AddItem {
             workspace: fixture.workspace,
-            image: image::RgbaImage::new(1, 1),
+            image: image::RgbaImage::new(1, 1).into(),
             source_label: "pending".into(),
             item: NewItem::default(),
             budget_bytes: 1_000_000,

@@ -5195,6 +5195,10 @@ pub struct Settings {
     /// OS-global board shortcuts are preferences, separate from the application keymap.
     #[serde(default)]
     pub(crate) ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+    #[serde(default = "default_true")]
+    pub(crate) ref_board_history_enabled: bool,
+    #[serde(default)]
+    pub(crate) ref_board_history_dir: Option<PathBuf>,
     #[serde(default)]
     pub(crate) ref_board_hotkey_hint_shown: bool,
     #[serde(default = "default_grid_cols")]
@@ -8689,6 +8693,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             ref_board_hotkeys: Default::default(),
+            ref_board_history_enabled: true,
+            ref_board_history_dir: None,
             ref_board_hotkey_hint_shown: false,
             grid_cols: default_grid_cols(),
             grid_view_mode: GridViewMode::default(),
@@ -9330,27 +9336,37 @@ static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 // only hold this during persistence, never during registration, picking or copy.
 static SETTINGS_WRITE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-static REF_BOARD_HOTKEY_SAVE_REVISION: AtomicU64 = AtomicU64::new(0);
+static REF_BOARD_PREFERENCES_SAVE_REVISION: AtomicU64 = AtomicU64::new(0);
 
-/// An accepted hotkey-only commit, never an old copy of the whole Settings.
+/// An accepted board-preferences commit, never an old copy of the whole Settings.
 /// The UI captures metadata only. The worker uses the ordinary write gate and
 /// backup policy. A later full save already contains the live commit (or its
 /// replacement); a newer partial request supersedes an older queued request.
-pub(crate) struct RefBoardHotkeySaveJob {
-    hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+pub(crate) struct RefBoardPreferencesSaveJob {
+    preferences: crate::ref_board::preferences::RefBoardPreferences,
     revision: u64,
     full_save_generation: u64,
     data_dir: PathBuf,
     family: crate::settings_db::SettingsFamilyEpoch,
 }
 
-impl RefBoardHotkeySaveJob {
+impl RefBoardPreferencesSaveJob {
+    #[cfg(test)]
     pub(crate) fn capture(
         hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
     ) -> Result<Self, crate::settings_db::SettingsDbError> {
-        Ok(Self {
+        Self::capture_preferences(crate::ref_board::preferences::RefBoardPreferences {
             hotkeys,
-            revision: REF_BOARD_HOTKEY_SAVE_REVISION.fetch_add(1, Ordering::Relaxed) + 1,
+            history_enabled: true,
+            history_dir: None,
+        })
+    }
+    pub(crate) fn capture_preferences(
+        preferences: crate::ref_board::preferences::RefBoardPreferences,
+    ) -> Result<Self, crate::settings_db::SettingsDbError> {
+        Ok(Self {
+            preferences,
+            revision: REF_BOARD_PREFERENCES_SAVE_REVISION.fetch_add(1, Ordering::Relaxed) + 1,
             full_save_generation: save_generation(),
             data_dir: crate::data_dir::get(),
             family: crate::settings_db::SettingsFamilyEpoch::capture()?,
@@ -9371,7 +9387,7 @@ impl RefBoardHotkeySaveJob {
             .map_err(|_| "設定の書き込みを開始できません。")?;
         if !self.family.is_current()
             || self.data_dir != crate::data_dir::get()
-            || self.revision != REF_BOARD_HOTKEY_SAVE_REVISION.load(Ordering::Relaxed)
+            || self.revision != REF_BOARD_PREFERENCES_SAVE_REVISION.load(Ordering::Relaxed)
             || self.full_save_generation != save_generation()
         {
             return Ok(false);
@@ -9388,7 +9404,7 @@ impl RefBoardHotkeySaveJob {
                     "settings: rotate_backups failed (continuing with board hotkey save): {error}"
                 ));
             }
-            db.save_ref_board_hotkeys(&self.hotkeys)
+            db.save_ref_board_preferences(&self.preferences)
         })
         .map_err(|e| e.to_string())?;
         // A partial write never certifies unrelated fields as fully saved.
@@ -12257,6 +12273,67 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn board_preferences_partial_save_orders_all_three_fields_and_rolls_back_together_on_failure() {
+        use crate::ref_board::preferences::RefBoardPreferences;
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        reset_backup_state_for_test();
+        let db =
+            std::sync::Arc::new(crate::settings_db::SettingsDb::create_new(guard.path()).unwrap());
+        let mut live = Settings::default();
+        db.save_full(&live).unwrap();
+        crate::settings_db::set_global_db(guard.path(), Some(db.clone()));
+        let older = RefBoardPreferencesSaveJob::capture_preferences(
+            RefBoardPreferences::from_settings(&live),
+        )
+        .unwrap();
+        live.ref_board_hotkeys.menu.enabled = true;
+        live.ref_board_history_enabled = false;
+        live.ref_board_history_dir = Some(guard.path().join("history"));
+        let newest = RefBoardPreferencesSaveJob::capture_preferences(
+            RefBoardPreferences::from_settings(&live),
+        )
+        .unwrap();
+        assert!(newest.run().unwrap());
+        assert!(!older.run().unwrap());
+        assert_eq!(
+            RefBoardPreferences::from_settings(&db.load_into_settings().unwrap()),
+            RefBoardPreferences::from_settings(&live)
+        );
+        let stale = RefBoardPreferencesSaveJob::capture_preferences(
+            RefBoardPreferences::from_settings(&live),
+        )
+        .unwrap();
+        live.ref_board_history_enabled = true;
+        live.ref_board_history_dir = Some(guard.path().join("after"));
+        live.grid_cols = 7;
+        assert!(live.save_checked());
+        assert!(!stale.run().unwrap());
+        let expected = RefBoardPreferences::from_settings(&live);
+        assert_eq!(
+            RefBoardPreferences::from_settings(&db.load_into_settings().unwrap()),
+            expected
+        );
+        let conn = rusqlite::Connection::open(guard.path().join("settings.db")).unwrap();
+        conn.execute_batch("CREATE TRIGGER refuse_board_directory BEFORE UPDATE ON settings_kv WHEN OLD.key='ref_board_history_dir' BEGIN SELECT RAISE(ABORT,'injected last field failure'); END;").unwrap();
+        live.ref_board_hotkeys.menu.set("F13".parse().unwrap());
+        live.ref_board_history_enabled = false;
+        live.ref_board_history_dir = None;
+        assert!(
+            RefBoardPreferencesSaveJob::capture_preferences(RefBoardPreferences::from_settings(
+                &live
+            ))
+            .unwrap()
+            .run()
+            .is_err()
+        );
+        assert_eq!(
+            RefBoardPreferences::from_settings(&db.load_into_settings().unwrap()),
+            expected
+        );
+        assert_eq!(db.load_into_settings().unwrap().grid_cols, 7);
+        reset_backup_state_for_test();
+    }
+    #[test]
     fn app_icon_color_settings_default_missing_unknown_and_roundtrip() {
         use super::{AppIconColor, Settings};
         use serde_json::json;
@@ -12473,9 +12550,9 @@ mod tests {
         live.ref_board_hotkeys.menu.enabled = true;
         // Capture does not acquire the disk-write gate, even when it is busy.
         let write = SETTINGS_WRITE_GATE.lock().unwrap();
-        let older = RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
+        let older = RefBoardPreferencesSaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
         live.ref_board_hotkeys.menu.set("F13".parse().unwrap());
-        let newer = RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
+        let newer = RefBoardPreferencesSaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
         drop(write);
         let before = save_generation();
         assert!(newer.run().unwrap());
@@ -12487,7 +12564,7 @@ mod tests {
         );
         assert!(guard.path().join("settings.db.bak1").exists());
 
-        let stale = RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
+        let stale = RefBoardPreferencesSaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
         live.ref_board_hotkeys.menu.set("F14".parse().unwrap());
         live.grid_cols = 7;
         assert!(live.save_checked());
@@ -12502,7 +12579,7 @@ mod tests {
         live.grid_cols = 8;
         let generation = save_generation();
         assert!(
-            RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone())
+            RefBoardPreferencesSaveJob::capture(live.ref_board_hotkeys.clone())
                 .unwrap()
                 .run()
                 .unwrap()
@@ -12527,11 +12604,11 @@ mod tests {
         crate::settings_db::set_global_db(guard.path(), Some(db.clone()));
         let mut hotkeys = initial.ref_board_hotkeys.clone();
         hotkeys.menu.enabled = true;
-        let suppressed = RefBoardHotkeySaveJob::capture(hotkeys.clone()).unwrap();
+        let suppressed = RefBoardPreferencesSaveJob::capture(hotkeys.clone()).unwrap();
         crate::settings_db::set_save_suppressed(true);
         assert!(suppressed.run().is_err());
         crate::settings_db::set_save_suppressed(false);
-        let stale = RefBoardHotkeySaveJob::capture(hotkeys).unwrap();
+        let stale = RefBoardPreferencesSaveJob::capture(hotkeys).unwrap();
         let permit = crate::settings_db::quiesce_settings_family().unwrap();
         permit.resume_local().unwrap();
         assert!(!stale.run().unwrap());

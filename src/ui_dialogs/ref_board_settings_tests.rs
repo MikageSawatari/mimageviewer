@@ -14,6 +14,152 @@ fn settings_harness() -> egui_kittest::Harness<'static, crate::app::AppTestEnvFo
         .build_ui_state(|ui, app| app.show_ref_board_settings(ui.ctx()), app)
 }
 
+#[test]
+fn history_folder_ui_distinguishes_unresolved_default_from_nonexistent_explicit_folder_without_creating_it()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    let absent = temp.path().join("absent");
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(
+            |ui, state: &mut (SettingsDraft, FolderUi)| {
+                draw_history(ui, &mut state.0, None, &mut state.1)
+            },
+            (
+                SettingsDraft::from_settings(&crate::settings::Settings::default()),
+                FolderUi::Idle,
+            ),
+        );
+    harness.run_steps(2);
+    assert!(harness.query_by_label("保存先: 確認中").is_some());
+    assert!(
+        harness
+            .get_by_label("フォルダを開く")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.state_mut().0.history_dir = Some(absent.clone());
+    harness.run_steps(2);
+    assert!(
+        !harness
+            .get_by_label("フォルダを開く")
+            .accesskit_node()
+            .is_disabled()
+    );
+    let error = open_existing_folder(&absent, |_| {
+        panic!("a missing folder must not open Explorer")
+    })
+    .err()
+    .unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    harness.state_mut().1 = FolderUi::Pending(receive);
+    send.send(Err(error)).unwrap();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label(crate::known_folders::CAPTURE_DESTINATION_NOT_FOUND)
+            .is_some()
+    );
+    assert!(!absent.exists());
+    let opened = std::cell::Cell::new(false);
+    assert!(matches!(
+        open_existing_folder(temp.path(), |_| {
+            opened.set(true);
+            Ok(())
+        }),
+        Ok(FolderResult::Opened)
+    ));
+    assert!(opened.get());
+    harness.get_by_label("既定に戻す").click();
+    harness.run_steps(2);
+    assert!(harness.state().0.history_dir.is_none());
+    assert!(
+        harness
+            .get_by_label("フォルダを開く")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn history_preferences_cancel_and_ok_apply_all_fields_without_starting_board_and_queue_partial_save()
+ {
+    let mut harness = settings_harness();
+    assert!(harness.state().settings.save_checked());
+    let initial = SettingsDraft::from_settings(&harness.state().settings);
+    assert!(initial.history_enabled);
+    let directory = harness.state().tmp.path().join("history-not-created");
+    let jobs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = jobs.clone();
+    harness.state_mut().ref_board_settings_writer =
+        std::rc::Rc::new(move |job, _| recorded.borrow_mut().push(job));
+    for cancel in [true, false] {
+        harness.state_mut().open_ref_board_settings();
+        let (send, receive) = std::sync::mpsc::channel();
+        harness.state_mut().ref_board_history_folder = FolderUi::Pending(receive);
+        send.send(Ok(FolderResult::Selected(Some(directory.clone()))))
+            .unwrap();
+        harness.run_steps(2);
+        let label = "元ファイルのない画像 (貼り付け・範囲の取り込み) を履歴フォルダに保存する";
+        harness.get_by_label(label).scroll_to_me();
+        harness.run_steps(8);
+        harness.get_by_label(label).click();
+        harness.run_steps(2);
+        assert!(
+            !harness
+                .state()
+                .ref_board_settings
+                .as_ref()
+                .unwrap()
+                .history_enabled
+        );
+        assert_eq!(
+            SettingsDraft::from_settings(&harness.state().settings),
+            initial
+        );
+        harness
+            .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+            .click();
+        harness.run_steps(2);
+        if cancel {
+            assert_eq!(
+                SettingsDraft::from_settings(&harness.state().settings),
+                initial
+            );
+            assert!(jobs.borrow().is_empty());
+        }
+    }
+    assert!(!harness.state().settings.ref_board_history_enabled);
+    assert_eq!(
+        harness.state().settings.ref_board_history_dir,
+        Some(directory.clone())
+    );
+    assert_eq!(
+        harness
+            .state()
+            .ref_board_service
+            .requested_history_for_test(),
+        crate::ref_board::image_history::Config::Disabled
+    );
+    assert!(!harness.state().ref_board_service.started_for_test());
+    assert!(
+        !harness
+            .state()
+            .ref_board_service
+            .requested_hotkeys_for_test()
+            .any_enabled()
+    );
+    assert_eq!(jobs.borrow().len(), 1);
+    assert!(jobs.borrow_mut().pop().unwrap().run().unwrap());
+    let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(
+        SettingsDraft::from_settings(&saved),
+        SettingsDraft::from_settings(&harness.state().settings)
+    );
+    assert!(!directory.exists());
+}
+
 fn assert_save_failure_toast_once(app: &mut crate::app::App, ctx: &egui::Context) {
     app.poll_ref_board_notifications(ctx, true);
     assert_eq!(app.feedback_toasts_for_test.len(), 1);
@@ -51,9 +197,10 @@ fn save_worker_spawn_failure_notifies_app_once_without_running_job() {
     let ctx = egui::Context::default();
     let mut app = crate::app::setup_app_for_test();
     app.feedback_toasts_for_test.clear();
-    let job =
-        crate::settings::RefBoardHotkeySaveJob::capture(app.settings.ref_board_hotkeys.clone())
-            .unwrap();
+    let job = crate::settings::RefBoardPreferencesSaveJob::capture(
+        app.settings.ref_board_hotkeys.clone(),
+    )
+    .unwrap();
     start_save_worker_with(job, app.ref_board_service.clone(), |body| {
         drop(body);
         Err(std::io::Error::other("injected worker spawn failure"))
@@ -72,9 +219,10 @@ fn save_worker_database_write_failure_notifies_app_once_and_keeps_live_commit() 
         "CREATE TRIGGER refuse_board_hotkeys BEFORE UPDATE ON settings_kv WHEN OLD.key='ref_board_hotkeys' BEGIN SELECT RAISE(ABORT, 'injected hotkey write failure'); END;"
     ).unwrap();
     app.settings.ref_board_hotkeys.menu.enabled = true;
-    let job =
-        crate::settings::RefBoardHotkeySaveJob::capture(app.settings.ref_board_hotkeys.clone())
-            .unwrap();
+    let job = crate::settings::RefBoardPreferencesSaveJob::capture(
+        app.settings.ref_board_hotkeys.clone(),
+    )
+    .unwrap();
     start_save_worker_with(job, app.ref_board_service.clone(), |body| {
         body();
         Ok(())
@@ -90,7 +238,7 @@ fn save_worker_database_write_failure_notifies_app_once_and_keeps_live_commit() 
 
 #[test]
 fn save_success_supersession_and_restore_invalidation_do_not_notify() {
-    use crate::settings::RefBoardHotkeySaveJob;
+    use crate::settings::RefBoardPreferencesSaveJob;
     let ctx = egui::Context::default();
     let mut app = crate::app::setup_app_for_test();
     app.feedback_toasts_for_test.clear();
@@ -103,29 +251,29 @@ fn save_success_supersession_and_restore_invalidation_do_not_notify() {
             Ok(())
         })
     };
-    let superseded = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
-    let _newer = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    let superseded = RefBoardPreferencesSaveJob::capture(keys.clone()).unwrap();
+    let _newer = RefBoardPreferencesSaveJob::capture(keys.clone()).unwrap();
     run_inline(superseded, service.clone());
-    let fully_saved = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    let fully_saved = RefBoardPreferencesSaveJob::capture(keys.clone()).unwrap();
     assert!(app.settings.save_checked());
     run_inline(fully_saved, service.clone());
-    let invalidated = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    let invalidated = RefBoardPreferencesSaveJob::capture(keys.clone()).unwrap();
     crate::settings_db::quiesce_settings_family()
         .unwrap()
         .resume_local()
         .unwrap();
     run_inline(invalidated, service.clone());
-    let during_restore = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    let during_restore = RefBoardPreferencesSaveJob::capture(keys.clone()).unwrap();
     let permit = crate::settings_db::quiesce_settings_family().unwrap();
     // Both pre-worker capture and lease admission are invalidation boundaries.
     submit_save(
-        RefBoardHotkeySaveJob::capture(keys.clone()),
+        RefBoardPreferencesSaveJob::capture(keys.clone()),
         service.clone(),
         &|_, _| panic!("quiescing capture must not start a worker"),
     );
     run_inline(during_restore, service.clone());
     permit.resume_local().unwrap();
-    run_inline(RefBoardHotkeySaveJob::capture(keys).unwrap(), service);
+    run_inline(RefBoardPreferencesSaveJob::capture(keys).unwrap(), service);
     app.poll_ref_board_notifications(&ctx, true);
     assert!(app.feedback_toasts_for_test.is_empty());
 }

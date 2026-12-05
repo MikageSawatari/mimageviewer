@@ -65,6 +65,7 @@ pub(crate) fn main_capture_locations(
         settings,
         main_clipboard_capture_location(settings),
         browser_default,
+        crate::ref_board::image_history::default_destination(),
     )
 }
 
@@ -91,11 +92,20 @@ fn main_capture_locations_from(
     settings: &Settings,
     clipboard_default: Option<PathBuf>,
     browser_default: Option<PathBuf>,
+    history_default: Option<PathBuf>,
 ) -> Vec<QuickLocation> {
     let mut rows = Vec::new();
     if let Some(path) = main_clipboard_capture_location_from(settings, clipboard_default) {
         rows.push(QuickLocation {
             label: "クリップボード取り込み",
+            path,
+        });
+    }
+    if settings.ref_board_history_enabled
+        && let Some(path) = settings.ref_board_history_dir.clone().or(history_default)
+    {
+        rows.push(QuickLocation {
+            label: "付箋ボードの取り込み",
             path,
         });
     }
@@ -411,6 +421,60 @@ pub fn available_drives() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn board_history_locations_require_enabled_and_resolved_destination_and_never_change_remote() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("not-created");
+        let mut settings = Settings::default();
+        let remote =
+            super::location_menu_entries_from(&settings, None, None, None, None, None, vec![]);
+        for clipboard in [false, true] {
+            for browser in [false, true] {
+                for history in [false, true] {
+                    settings.clipboard_capture_image_enabled = clipboard;
+                    settings.browser_integration_enabled = browser;
+                    settings.ref_board_history_enabled = history;
+                    let rows = super::main_capture_locations_from(
+                        &settings,
+                        Some(path.clone()),
+                        Some(path.clone()),
+                        Some(path.clone()),
+                    );
+                    let expected: Vec<_> = [
+                        (clipboard, "クリップボード取り込み"),
+                        (history, "付箋ボードの取り込み"),
+                        (browser, "ブラウザ閲覧"),
+                    ]
+                    .into_iter()
+                    .filter_map(|(enabled, label)| enabled.then_some(label))
+                    .collect();
+                    assert_eq!(rows.iter().map(|r| r.label).collect::<Vec<_>>(), expected);
+                    assert_eq!(
+                        super::location_menu_entries_from(
+                            &settings,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            vec![]
+                        ),
+                        remote
+                    );
+                }
+            }
+        }
+        settings.clipboard_capture_image_enabled = false;
+        settings.browser_integration_enabled = false;
+        settings.ref_board_history_enabled = true;
+        assert!(super::main_capture_locations_from(&settings, None, None, None).is_empty());
+        settings.ref_board_history_dir = Some(path.clone());
+        assert_eq!(
+            super::main_capture_locations_from(&settings, None, None, None)[0].path,
+            path
+        );
+        assert!(!path.exists());
+    }
+    #[test]
     fn browser818_location_main_rows_keep_clipboard_then_browser_and_remote_unchanged() {
         let root = tempfile::tempdir().unwrap();
         let mut settings = crate::settings::Settings::default();
@@ -424,6 +488,7 @@ mod tests {
                     &settings,
                     Some(root.path().join("clipboard")),
                     Some(root.path().join("browser")),
+                    None,
                 );
                 let expected: Vec<_> = [
                     (clipboard, "クリップボード取り込み"),
@@ -451,11 +516,11 @@ mod tests {
             }
         }
         settings.browser_view_output_dir = Some(root.path().join("explicit"));
-        let rows = super::main_capture_locations_from(&settings, None, None);
+        let rows = super::main_capture_locations_from(&settings, None, None, None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].path, root.path().join("explicit"));
         settings.browser_view_output_dir = None;
-        assert!(super::main_capture_locations_from(&settings, None, None).is_empty());
+        assert!(super::main_capture_locations_from(&settings, None, None, None).is_empty());
         assert!(!root.path().join("explicit").exists());
         assert!(!root.path().join("browser").exists());
     }

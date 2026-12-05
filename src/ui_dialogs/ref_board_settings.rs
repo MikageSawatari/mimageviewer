@@ -5,7 +5,7 @@ use crate::ref_board::{
 use eframe::egui;
 
 pub(crate) fn start_save_worker(
-    job: crate::settings::RefBoardHotkeySaveJob,
+    job: crate::settings::RefBoardPreferencesSaveJob,
     service: crate::ref_board::service::RefBoardService,
 ) {
     start_save_worker_with(job, service, |body| {
@@ -20,12 +20,12 @@ fn save_failed(
     service: &crate::ref_board::service::RefBoardService,
     error: impl std::fmt::Display,
 ) {
-    crate::logger::log(format!("[RefBoard] Hotkey settings save failed: {error}"));
+    crate::logger::log(format!("[RefBoard] Board settings save failed: {error}"));
     service.notify_settings_save_failed();
 }
 
 fn start_save_worker_with(
-    job: crate::settings::RefBoardHotkeySaveJob,
+    job: crate::settings::RefBoardPreferencesSaveJob,
     service: crate::ref_board::service::RefBoardService,
     spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
 ) {
@@ -40,10 +40,10 @@ fn start_save_worker_with(
 }
 
 fn submit_save(
-    job: Result<crate::settings::RefBoardHotkeySaveJob, crate::settings_db::SettingsDbError>,
+    job: Result<crate::settings::RefBoardPreferencesSaveJob, crate::settings_db::SettingsDbError>,
     service: crate::ref_board::service::RefBoardService,
     writer: &dyn Fn(
-        crate::settings::RefBoardHotkeySaveJob,
+        crate::settings::RefBoardPreferencesSaveJob,
         crate::ref_board::service::RefBoardService,
     ),
 ) {
@@ -55,9 +55,148 @@ fn submit_save(
     }
 }
 
-/// This is the entire draft owner; future board preferences extend this value.
-pub(crate) struct SettingsDraft {
-    pub hotkeys: RefBoardHotkeys,
+pub(crate) type SettingsDraft = crate::ref_board::preferences::RefBoardPreferences;
+
+#[derive(Default)]
+pub(crate) enum FolderUi {
+    #[default]
+    Idle,
+    Pending(std::sync::mpsc::Receiver<Result<FolderResult, String>>),
+    Message(String),
+}
+pub(crate) enum FolderResult {
+    Selected(Option<std::path::PathBuf>),
+    Opened,
+}
+fn open_existing_folder(
+    path: &std::path::Path,
+    open: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<FolderResult, String> {
+    if !path.is_dir() {
+        return Err(crate::known_folders::CAPTURE_DESTINATION_NOT_FOUND.into());
+    }
+    open(path)?;
+    Ok(FolderResult::Opened)
+}
+impl FolderUi {
+    fn poll(&mut self, draft: &mut SettingsDraft) {
+        let Self::Pending(receiver) = self else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(FolderResult::Selected(Some(path)))) => {
+                draft.history_dir = Some(path);
+                *self = Self::Idle;
+            }
+            Ok(Ok(_)) => *self = Self::Idle,
+            Ok(Err(message)) => *self = Self::Message(message),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                *self = Self::Message("保存先の操作を完了できませんでした".into())
+            }
+        }
+    }
+    fn start(&mut self, choose: bool, path: Option<std::path::PathBuf>, ctx: &egui::Context) {
+        let (send, receive) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let result = std::thread::Builder::new()
+            .name("ref-board-history-folder".into())
+            .spawn(move || {
+                let result = if choose {
+                    let mut dialog = rfd::FileDialog::new();
+                    if let Some(path) = &path {
+                        dialog = dialog.set_directory(path);
+                    }
+                    Ok(FolderResult::Selected(dialog.pick_folder()))
+                } else if let Some(path) = &path {
+                    open_existing_folder(path, |path| {
+                        #[cfg(windows)]
+                        {
+                            std::process::Command::new("explorer.exe")
+                                .arg(path)
+                                .spawn()
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let _ = path;
+                            Err("Windows が必要です".into())
+                        }
+                    })
+                } else {
+                    Err("保存先を確認中です".into())
+                };
+                if let Err(error) = &result {
+                    crate::logger::log(format!(
+                        "[RefBoard] History folder operation failed: {error}"
+                    ));
+                }
+                let _ = send.send(result);
+                ctx.request_repaint();
+            });
+        *self = match result {
+            Ok(_detached) => Self::Pending(receive),
+            Err(error) => {
+                crate::logger::log(format!(
+                    "[RefBoard] Cannot start history folder operation: {error}"
+                ));
+                Self::Message(format!("保存先の操作を開始できませんでした: {error}"))
+            }
+        };
+    }
+}
+
+fn draw_history(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    default: Option<std::path::PathBuf>,
+    folder: &mut FolderUi,
+) {
+    ui.push_id("ref-board/history-folder", |ui| {
+        draw_history_controls(ui, draft, default, folder)
+    });
+}
+fn draw_history_controls(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    default: Option<std::path::PathBuf>,
+    folder: &mut FolderUi,
+) {
+    folder.poll(draft);
+    ui.separator();
+    ui.checkbox(
+        &mut draft.history_enabled,
+        "元ファイルのない画像 (貼り付け・範囲の取り込み) を履歴フォルダに保存する",
+    );
+    let effective = draft.history_dir.clone().or(default);
+    let label = effective
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "確認中".into());
+    ui.add(egui::Label::new(format!("保存先: {label}")).truncate())
+        .on_hover_text(label);
+    let mut choose = false;
+    let mut open = false;
+    ui.add_enabled_ui(!matches!(folder, FolderUi::Pending(_)), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            choose = ui.button("変更…").clicked();
+            if ui.button("既定に戻す").clicked() {
+                draft.history_dir = None;
+                *folder = FolderUi::Idle;
+            }
+            open = ui
+                .add_enabled(effective.is_some(), egui::Button::new("フォルダを開く"))
+                .clicked();
+        });
+    });
+    ui.weak("月ごとのフォルダに保存します。最初の保存で作成し、自動では削除しません。");
+    if let FolderUi::Message(message) = folder {
+        ui.label(message.as_str());
+    }
+    if choose || open {
+        folder.start(choose, effective, ui.ctx());
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,9 +241,8 @@ impl crate::app::App {
         {
             return;
         }
-        self.ref_board_settings = Some(SettingsDraft {
-            hotkeys: self.settings.ref_board_hotkeys.clone(),
-        });
+        self.ref_board_settings = Some(SettingsDraft::from_settings(&self.settings));
+        self.ref_board_history_folder = FolderUi::Idle;
     }
     pub(crate) fn show_ref_board_settings(&mut self, ctx: &egui::Context) {
         if self.ref_board_settings.is_none() {
@@ -122,11 +260,12 @@ impl crate::app::App {
         let mut cancelled = false;
         let snapshot = self.ref_board_service.snapshot();
         let draft = self.ref_board_settings.as_mut().unwrap();
+        let folder = &mut self.ref_board_history_folder;
         egui::Window::new("付箋ボードの設定")
             .open(&mut open)
             .collapsible(false)
             .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
-            .default_size(egui::vec2(760.0, 440.0))
+            .default_size(egui::vec2(760.0, 520.0))
             .max_size(
                 (ctx.content_rect().size() - egui::vec2(120.0, 90.0)).max(egui::vec2(260.0, 180.0)),
             )
@@ -139,6 +278,12 @@ impl crate::app::App {
                     .max_height(height)
                     .show(ui, |ui| {
                         child_owns_keys = draw_settings(ui, &mut draft.hotkeys, &snapshot);
+                        draw_history(
+                            ui,
+                            draft,
+                            crate::ref_board::image_history::default_destination(),
+                            folder,
+                        );
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -156,14 +301,16 @@ impl crate::app::App {
             });
         if !open || cancelled || (escape && !popup_open_before) {
             self.ref_board_settings = None;
+            self.ref_board_history_folder = FolderUi::Idle;
         } else if accept {
             let draft = self.ref_board_settings.take().unwrap();
+            self.ref_board_history_folder = FolderUi::Idle;
             let mut edited = self.settings.preferences_snapshot();
-            edited.ref_board_hotkeys = draft.hotkeys;
+            draft.install(&mut edited);
             self.install_preferences_settings(edited);
             submit_save(
-                crate::settings::RefBoardHotkeySaveJob::capture(
-                    self.settings.ref_board_hotkeys.clone(),
+                crate::settings::RefBoardPreferencesSaveJob::capture_preferences(
+                    SettingsDraft::from_settings(&self.settings),
                 ),
                 self.ref_board_service.clone(),
                 &*self.ref_board_settings_writer,
@@ -260,6 +407,12 @@ pub fn draw_ref_board_hotkeys_snapshot_fixture(ui: &mut egui::Ui) {
         &mut RefBoardHotkeys::default(),
         &RefBoardSnapshot::default(),
     );
+    draw_history(
+        ui,
+        &mut SettingsDraft::from_settings(&crate::settings::Settings::default()),
+        None,
+        &mut FolderUi::Idle,
+    );
 }
 #[doc(hidden)]
 pub fn draw_ref_board_hotkeys_registration_result_snapshot_fixture(ui: &mut egui::Ui) {
@@ -275,6 +428,12 @@ pub fn draw_ref_board_hotkeys_registration_result_snapshot_fixture(ui: &mut egui
         ..Default::default()
     };
     draw_settings(ui, &mut keys, &snapshot);
+    draw_history(
+        ui,
+        &mut SettingsDraft::from_settings(&crate::settings::Settings::default()),
+        None,
+        &mut FolderUi::Idle,
+    );
 }
 
 #[cfg(test)]

@@ -256,7 +256,8 @@ fn run_pixels_case(case: PixelsCase) {
             assert_eq!(prepared.placement.request.id, RequestId(request_id));
             let actual = prepared.result.as_ref().unwrap();
             assert_eq!(
-                actual, &expected,
+                actual.as_ref(),
+                &expected,
                 "{case:?}, {stage:?}, fullscreen={fullscreen}"
             );
             let factor = if case.upscale() && stage.includes_ai() {

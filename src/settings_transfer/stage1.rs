@@ -965,6 +965,7 @@ pub(super) fn stage1_absolute_paths(
             "clipboard_capture_output_dir",
             &settings.clipboard_capture_output_dir,
         ),
+        ("ref_board_history_dir", &settings.ref_board_history_dir),
     ] {
         if changes.contains_key(key) && path.as_ref().is_some_and(|p| !absolute(p)) {
             return Err(format!("{key}: 絶対パスを指定してください"));
@@ -1080,6 +1081,36 @@ fn external_tool_lines(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_history_mcp_updates_use_the_common_preferences_merge_and_keep_path_local_to_transfer()
+    {
+        let mut settings = default_settings();
+        assert!(settings.ref_board_history_enabled);
+        let directory = std::env::temp_dir().join("miv-board-history-mcp");
+        let changes = Map::from_iter([
+            ("ref_board_history_enabled".into(), json!(false)),
+            ("ref_board_history_dir".into(), json!(directory)),
+        ]);
+        let candidate = stage1_validate(&settings, &changes).unwrap();
+        assert!(!candidate.ref_board_history_enabled);
+        assert_eq!(candidate.ref_board_history_dir, Some(directory));
+        assert!(
+            stage1_validate(
+                &settings,
+                &change("ref_board_history_dir", json!("relative/path"))
+            )
+            .is_err()
+        );
+        let exported = export_preferences(&candidate).unwrap();
+        let wire: Value = serde_json::from_str(&exported.json).unwrap();
+        assert_eq!(wire["preferences"]["ref_board_history_enabled"], false);
+        assert!(wire["preferences"].get("ref_board_history_dir").is_none());
+        parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut settings);
+        assert!(!settings.ref_board_history_enabled);
+        assert!(settings.ref_board_history_dir.is_none());
+    }
     #[test]
     fn ref_board_hotkeys_stage1_normalizes_legacy_without_relaxing_new_entries() {
         let settings = default_settings();
@@ -1245,9 +1276,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 185); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color; §1.975 adds the board hotkeys.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
-        assert_eq!(rows.len(), 244); // §1.873 adds the exported layout row, without a marked anchor; §1.970 adds the icon color row; §1.975 adds the board hotkeys row.
+        assert_eq!(export.len(), 186); // D: history switch is portable; its path is local.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
+        assert_eq!(rows.len(), 246); // D: switch and standalone board directory.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1267,7 +1298,12 @@ mod tests {
         let index = include_str!("../ui_dialogs/preferences/search_index.rs");
         for (key, anchor) in STAGE1_MARKED_ANCHORS {
             assert!(keys.contains(key), "{key}");
-            assert!(index.contains(&format!("\"{anchor}\"")), "{key}: {anchor}");
+            let owner = if *key == "ref_board_history_dir" {
+                include_str!("../ui_dialogs/ref_board_settings.rs")
+            } else {
+                index
+            };
+            assert!(owner.contains(&format!("\"{anchor}\"")), "{key}: {anchor}");
         }
     }
     #[test]

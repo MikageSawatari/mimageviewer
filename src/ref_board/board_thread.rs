@@ -217,6 +217,12 @@ impl ItemWindowHost for RecordingItemWindowHost {
 }
 
 pub(super) enum Action {
+    ReadClipboard {
+        request: RequestId,
+        origin: Origin,
+        position: PlacePosition,
+        history: Option<super::image_history::Request>,
+    },
     FlushDrawing,
     ClipboardRead(super::clipboard_read::ClipboardRead),
     WithNoticeSource(NoticeSource, Box<Action>),
@@ -257,6 +263,9 @@ impl Action {
 }
 
 pub(super) struct Engine {
+    // Execution adapter only: freeze metadata while adopting the reducer's
+    // accepted effect, before publication/reentry or remaining actions.
+    history: Box<dyn Fn() -> Option<super::image_history::Request> + Send + Sync>,
     pub state: Option<BoardState>,
     pub snapshot: RefBoardSnapshot,
     pub actions: VecDeque<Action>,
@@ -273,6 +282,7 @@ pub(super) struct Engine {
 impl Engine {
     pub fn new() -> Self {
         Self {
+            history: Box::new(|| None),
             state: None,
             snapshot: RefBoardSnapshot::default(),
             actions: VecDeque::new(),
@@ -289,9 +299,20 @@ impl Engine {
 
     fn transition(&mut self, transition: Transition, source: NoticeSource) {
         self.state = Some(transition.state);
+        let history = &self.history;
         self.actions
             .extend(transition.effects.into_iter().map(|effect| {
                 (match effect {
+                    Effect::ReadClipboard {
+                        request,
+                        origin,
+                        position,
+                    } => Action::ReadClipboard {
+                        request,
+                        origin,
+                        position,
+                        history: history(),
+                    },
                     // Reserve in the acceptance adapter, before publishing/returning to
                     // the driver and before any later main-body copy can overtake it.
                     Effect::CopyImage { image_hash, view } => Action::CopyImage {
@@ -490,6 +511,7 @@ impl Engine {
 
     fn command(&mut self, command: ServiceCommand, source: NoticeSource) {
         let command = match command {
+            ServiceCommand::ApplyHistory(_) => return, // service owns the acceptance metadata
             ServiceCommand::EnsureStarted => return,
             ServiceCommand::Show => Command::Show,
             ServiceCommand::Hide => Command::Hide,

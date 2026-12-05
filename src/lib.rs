@@ -2210,6 +2210,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let depth_export_workers = depth_export_owner.client();
     let mut ref_board_owner = ref_board::service::RefBoardProcessOwner::start(
         saved.ref_board_hotkeys.resolved(),
+        ref_board::preferences::RefBoardPreferences::from_settings(&saved).history(),
         Some(raw::RawDecodeContext::new(
             Arc::clone(&raw_develop_executor),
             saved.raw_brightness,

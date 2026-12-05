@@ -19833,8 +19833,12 @@ pub struct App {
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
     pub(crate) ref_board_manager: crate::ui_dialogs::ref_board::ManagerState,
     pub(crate) ref_board_settings: Option<crate::ui_dialogs::ref_board_settings::SettingsDraft>,
+    pub(crate) ref_board_history_folder: crate::ui_dialogs::ref_board_settings::FolderUi,
     pub(crate) ref_board_settings_writer: std::rc::Rc<
-        dyn Fn(crate::settings::RefBoardHotkeySaveJob, crate::ref_board::service::RefBoardService),
+        dyn Fn(
+            crate::settings::RefBoardPreferencesSaveJob,
+            crate::ref_board::service::RefBoardService,
+        ),
     >,
     #[cfg(windows)]
     pub(crate) folder_target_request: Option<Box<folder_targets::FolderTargetRequest>>,
@@ -20852,6 +20856,7 @@ impl App {
     #[cfg(windows)]
     fn sync_clipboard_capture(&mut self, ctx: &egui::Context) {
         crate::clipboard_capture::start_default_destination_resolution(ctx);
+        crate::ref_board::image_history::start_default_destination_resolution(ctx);
         let Some(hwnd) = self.main_hwnd else {
             return;
         };
@@ -21071,6 +21076,8 @@ impl App {
         settings.raw_develop_parallelism = settings.raw_develop_parallelism.clamp(1, 10);
         let raw_brightness_for_materializer = settings.raw_brightness;
         let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
+        let ref_board_history_for_service =
+            crate::ref_board::preferences::RefBoardPreferences::from_settings(&settings).history();
         // ポータブル配布物の VST3 bridge host が欠けている場合は
         // VST3 を強制 OFF にする。設定 DB に true が残っていても (例: 通常版の設定を流用)
         // ここで落とすことで、bridge 起動・動画 VST 経路・設定 UI のすべてが OFF に揃う。
@@ -22708,11 +22715,13 @@ impl App {
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
-            ref_board_service: crate::ref_board::service::RefBoardService::inert_with_hotkeys(
+            ref_board_service: crate::ref_board::service::RefBoardService::inert_with_preferences(
                 ref_board_hotkeys_for_service,
+                ref_board_history_for_service,
             ),
             ref_board_manager: Default::default(),
             ref_board_settings: None,
+            ref_board_history_folder: Default::default(),
             ref_board_settings_writer: std::rc::Rc::new(
                 crate::ui_dialogs::ref_board_settings::start_save_worker,
             ),

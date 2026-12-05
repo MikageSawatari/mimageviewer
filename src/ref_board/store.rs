@@ -303,7 +303,7 @@ impl Store {
     pub fn add_rgba_item(
         &mut self,
         ws: WorkspaceId,
-        image: image::RgbaImage,
+        image: impl std::borrow::Borrow<image::RgbaImage>,
         source_label: String,
         item: &NewItem,
         budget_bytes: u64,
@@ -316,13 +316,30 @@ impl Store {
     fn add_rgba_with_encoder(
         &mut self,
         ws: WorkspaceId,
-        image: image::RgbaImage,
+        image: impl std::borrow::Borrow<image::RgbaImage>,
         source_label: String,
         item: &NewItem,
         budget_bytes: u64,
         encode: impl FnOnce(&image::RgbaImage) -> StoreResult<Vec<u8>>,
     ) -> StoreResult<AddItemResult> {
-        let image = super::image_codec::limit_long_edge(image, MAX_LONG_EDGE);
+        let original = image.borrow();
+        let resized;
+        let image = if original.width().max(original.height()) > MAX_LONG_EDGE {
+            let (width, height) = super::image_codec::limited_dimensions(
+                original.width(),
+                original.height(),
+                MAX_LONG_EDGE,
+            );
+            resized = crate::fast_resize::resize_rgba8_exact(
+                original,
+                width,
+                height,
+                crate::fast_resize::Quality::Lanczos3,
+            );
+            &resized
+        } else {
+            original
+        };
         let meta = ImageMeta {
             hash: super::image_codec::image_hash(image.width(), image.height(), image.as_raw()),
             width: image.width(),
@@ -811,6 +828,57 @@ fn read_mode(conn: &Connection) -> StoreResult<OperationMode> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_small_raster_is_borrowed_and_only_oversize_allocates_resize_pixels() {
+        let (_temp, mut store) = fixture();
+        let ws = store.create_workspace("board").unwrap().id;
+        let original = std::sync::Arc::new(image::RgbaImage::from_pixel(
+            3,
+            2,
+            image::Rgba([1, 2, 3, 4]),
+        ));
+        let pointer = original.as_raw().as_ptr();
+        let result = store
+            .add_rgba_with_encoder(
+                ws,
+                original.clone(),
+                "small".into(),
+                &NewItem::default(),
+                u64::MAX,
+                |image| {
+                    assert_eq!(image.as_raw().as_ptr(), pointer);
+                    Ok(encode_lossless_webp_for_test(image))
+                },
+            )
+            .unwrap();
+        assert!(matches!(result, AddItemResult::Added(_)));
+        assert_eq!(std::sync::Arc::strong_count(&original), 1);
+        let large = std::sync::Arc::new(image::RgbaImage::from_pixel(
+            8193,
+            1,
+            image::Rgba([3, 4, 5, 6]),
+        ));
+        let pointer = large.as_raw().as_ptr();
+        store
+            .add_rgba_with_encoder(
+                ws,
+                large.clone(),
+                "large".into(),
+                &NewItem::default(),
+                u64::MAX,
+                |image| {
+                    assert_eq!(image.dimensions(), (8192, 1));
+                    assert_ne!(image.as_raw().as_ptr(), pointer);
+                    Ok(encode_lossless_webp_for_test(image))
+                },
+            )
+            .unwrap();
+        assert_eq!(large.dimensions(), (8193, 1));
+        assert_eq!(std::sync::Arc::strong_count(&large), 1);
+    }
+    fn encode_lossless_webp_for_test(image: &image::RgbaImage) -> Vec<u8> {
+        super::super::image_codec::encode_lossless_webp(image).unwrap()
+    }
     use super::super::{
         board_state::{
             BoardState, Command, Effect, Event, RunState, RuntimeDisplayState, ShownPhase,

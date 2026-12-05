@@ -1105,22 +1105,36 @@ impl SettingsDb {
         Ok(())
     }
 
-    /// Worker-only one-key write. Never replace unrelated live settings from a draft.
-    pub(crate) fn save_ref_board_hotkeys(
+    /// One accepted board commit is atomic; never replace unrelated settings.
+    pub(crate) fn save_ref_board_preferences(
         &self,
-        hotkeys: &crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+        preferences: &crate::ref_board::preferences::RefBoardPreferences,
     ) -> Result<(), SettingsDbError> {
-        let inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
+        let mut inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
         if !existing_bootstrap_marker_present(&inner.conn)?
             || !singleton_endpoint_marker_present(&inner.conn)?
         {
             return Err(SettingsDbError::SaveSuppressed);
         }
         read_singleton_endpoint_settings(&inner.conn)?;
-        inner.conn.execute(
-            "INSERT INTO settings_kv(key, value) VALUES ('ref_board_hotkeys', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![serde_json::to_string(hotkeys)?],
-        )?;
+        let tx = inner.conn.transaction()?;
+        for (key, value) in [
+            (
+                "ref_board_hotkeys",
+                serde_json::to_string(&preferences.hotkeys)?,
+            ),
+            (
+                "ref_board_history_enabled",
+                serde_json::to_string(&preferences.history_enabled)?,
+            ),
+            (
+                "ref_board_history_dir",
+                serde_json::to_string(&preferences.history_dir)?,
+            ),
+        ] {
+            tx.execute("INSERT INTO settings_kv(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

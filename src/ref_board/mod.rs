@@ -23,6 +23,7 @@ pub(crate) mod hotkey;
 pub(crate) mod hotkey_preferences;
 mod hotkey_runtime;
 pub(crate) mod image_codec;
+pub(crate) mod image_history;
 pub(crate) mod item_input;
 #[cfg(windows)]
 mod item_render;
@@ -36,6 +37,7 @@ pub(crate) mod notice_input;
 mod notice_native;
 pub(crate) mod notices;
 pub(crate) mod pointer_feedback;
+pub(crate) mod preferences;
 pub(crate) mod prepare_worker;
 pub(crate) mod render_plan;
 pub(crate) mod service;

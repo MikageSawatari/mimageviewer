@@ -177,6 +177,19 @@ impl Harness {
                     }
                     self.refresh_windows(notification);
                 }
+                Action::ReadClipboard {
+                    request,
+                    origin,
+                    position,
+                    ..
+                } => {
+                    self.host.effect(&Effect::ReadClipboard {
+                        request,
+                        origin,
+                        position,
+                    });
+                    self.refresh_windows(false);
+                }
                 Action::Loaded(workspace, ticket, items) => {
                     self.host.loaded(workspace, ticket, &items)
                 }
@@ -616,7 +629,7 @@ fn shutdown_after_add_and_drag_commit_keeps_both_writes() {
         &h.service,
         Request::AddItem {
             workspace: ws,
-            image: image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])),
+            image: image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])).into(),
             source_label: "second".into(),
             item: NewItem::default(),
             budget_bytes: 16,
