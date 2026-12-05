@@ -468,10 +468,12 @@
 
 ### 1.799 既存の「1 ページずらし」がコレクションの最上位で、ずらした意味どおりに着地しない可能性 (2026-11-16)
 
-- 状態: **未着手・コード読みのみ・未確認** (実機での観測は無い)。§1.796 の設計レビュー (独立レビュー担当 GPT-6.1 Sol / xhigh のコード読み) で見つかった。
+- 状態: **閉じた (2026-12-05、利用者判断: 今のまま。前提の誤りのため不具合ではない)**。以前の状態: 未着手・コード読みのみ・未確認 (実機での観測は無い)。§1.796 の設計レビュー (独立レビュー担当 GPT-6.1 Sol / xhigh のコード読み) で見つかった。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) コードで原因確定 + (d) 相談。`queue_spread_shift_action` がずらしを確定して Target(new_idx) を出し、`handle_fs_navigation` がコレクション最上位では ±1 の表示単位送りへ変換する。起点の相方はずらす前に描いた組から取るので (`resolve_visible_spread_pair`)、actor は前方を max(primary, partner)+1 から探し、1 ページ行き過ぎる (推論)。多くは同じ組が出るだけだが、末尾では境界表示で前の組へ戻って見え、次が横長なら 1 ページ飛ばす。演出中に保留されたずらしは直接着地するので経路で結果が違う。案 1: ずらしを型付きの意図で運び最上位でも直接着地 (`handle_fs_navigation` は detached の最上位も通るので凍結の決まりの 2 者合意が要る)。案 2: 最上位では受け付けない (§1.796 と同じ、退行)。
 - 見立て (コード): 既存の `queue_spread_shift_action` は見開き調整を設定してから `FsPageNav::Target(new_idx)` で送る。コレクションの最上位では、`handle_fs_navigation` (src/ui_fullscreen.rs、`start_collection_manual_display_unit_navigation` の分岐) がこの `Target` を「次の表示単位へ進む」コレクション専用の送りへ乗り換えるため、`[1,2]` から 1 ページずらすと、ずらした組 `[2,3]` ではなく先の組へ進む可能性がある。
 - 次に調べること: コレクションの最上位で見開きを表示し、Ctrl+→ (既定) で 1 ページずらしたときの着地を、テストまたはサブ PC で確かめる。§1.796 の新しい操作はコレクションの最上位では受け付けない設計なので、この項目とは独立。
+- 判断 2026-12-05 (利用者、統括経由): **今のまま閉じる**。最上位でずらせない今の挙動 (警告) を残し、ブランチ fix-799-spread-shift-intent は取り込まない。先に選んだ「最上位でもずらして着地・演出も出す」(案 1) は、下の誤った前提の上での判断だったので無効とする。`Realigned` の型の整理なども残さない。必要になったら別項目で起票する。
+- 前提の誤り (2026-12-05、実装担当の再調査と設計担当のコード読み。製品の実行時の観測なし): コレクションの最上位の一覧は `ProjectionRecipe::ExtractedResult(ExtractedSurface::Collection)` で登録され (`src/app/collection_grid.rs` の `install_collection_grid_items_with_thumbnail_sources`、8c0bf79a6 から)、`queue_spread_shift_action` (`src/ui_fullscreen.rs`) は `pairing_edit_availability` が `ExtractedResult` のとき `admit_pairing_action` で Nudge を拒否し、警告を出して戻る。このため上の見立ての `handle_fs_navigation` の ±1 送りへの乗り換えには届かない。マニュアル (`htdocs/mimageviewer/manual/fullscreen.html`) にも「コレクションの最上位では使えません」とある (§1.796、v5.3.0 から)。設計書 r6 は「最上位では受け付けない案はリリース済みの操作の退行」として退けていたが、この前提も誤り。経緯と失敗 15 件の分類はブランチの docs/spread-shift-intent-799-plan.md (未取り込み) にある。
 - 規模 / 優先度: 調査次第 / P3。
 
 ### 1.784 音声 decoder の pkt_timebase と encoder delay / pre-skip の PTS — コード調査 (2026-11-14)
