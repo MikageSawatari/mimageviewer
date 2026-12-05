@@ -2967,6 +2967,42 @@ nextest filter: `test(/ref_board::board_thread::driver::contracts::memos::/) | t
 関連全体は `test(/ref_board::/)`。cargo は引数なし fmt のみ。型・関数・import・cfg と既存の右 Down / UP テストをソースで照合した。
 未確認: コンパイル・自動テスト、実 HWND の入力 / capture 喪失とメニュー、実機のメモ編集 / IME。コミットなし。
 
+#### 押下先の削除と ItemId 再利用への対応 (2026-12-06)
+
+`items.id` は AUTOINCREMENT なしの INTEGER PRIMARY KEY なので、最大 ID を削除すると次の追加で再利用される。
+削除は board の ticket を変えず、受付済みの paste も継続するため、UP 時の origin・ID 存在検査だけでは別の付箋への引継ぎを防げなかった。
+`RemoveItem` の受付時、削除対象と一致する `RightMenuPress::Accepted` を、shown からの除去と store / host 効果より前に Idle へ戻す。
+他の付箋を削除した場合は、その押下の記録を保つ。状態・世代・待機・再試行は追加しない。
+
+ItemId を持つ一時状態の終了経路も確認した。追加の同型欠陥は見つからず、右押下以外の本番コードは変更しない。
+
+| 一時状態 | RemoveItem | ボード切替・ワークスペース削除 |
+| --- | --- | --- |
+| メニュー用の右押下 | 本対応で、削除を受理した押下先だけ失効 | 表示先の退役時の既存 next_ticket で失効。未表示の workspace の削除では現在の付箋を退役させない |
+| MemoEdit / MemoCommitClick / ConsumedClick | 外部 RemoveItem は既存 cancel_memo で先に session / click を終了し、EndMemoEdit / ReleaseCapture を出す。編集中の新しい内部削除操作は拒否する | 外部 Switch / DeleteWorkspace なども既存 cancel_memo を通る。古い focus は単調増加する session、capture 通知は token で区別 |
+| 移動・拡縮・切り抜きの gesture / capture | 削除の受付は can_edit (= Gesture::Idle) の時だけなので、保持中の gesture を残して削除する経路はない | 既存 cancel_gesture が窓の退役前に状態を終了する |
+| hover / 端のヒントの pointer.item | reduce 共通処理が、shown に存在しなくなった ID の観測を同じ遷移で消す | Loading / Hidden / Empty への遷移でも共通処理で消す |
+| host の編集・画像・メモの資源 | CloseItem で当該 ItemId の WindowModel / 窓 / 編集資源を破棄 | CloseAllItems で破棄。古い編集 session を新しい同 ID の窓へ採用しない |
+
+回帰テストは、受付済み clipboard read を保留 → 右 Down → native Delete → 実 store の削除 → read を完了 → 実 prepare / store で同じ ID を追加、
+の順に進める。実際の ID 再利用・異なる画像 hash・ticket 不変を確認し、遅い UP ではメニューなし、次の通常クリックでメニューありを検査する。
+同じテストで MemoEdit / ConsumedClick を外部削除した後の ID 再利用と古い focus / capture 通知も検査する。
+既存の確定クリックの終了テストには、外部 RemoveItem / Switch / DeleteWorkspace を追加した。
+
+変更ファイル: `board_state.rs`、`board_memo_contract_tests.rs`、本計画書 §14.17。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::board_thread::driver::contracts::memos::removed_item_owners_do_not_follow_reused_store_id_into_late_paste
+ref_board::board_thread::driver::contracts::memos::removing_another_item_preserves_the_accepted_right_press
+```
+
+拡張テスト: `ref_board::board_thread::driver::contracts::memos::consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu`。
+既存の `external_cancel_and_focus_loss_follow_fifo_without_resurrecting_closed_resources` も session の取消と focus 到着の両順序を検査する。
+nextest filter: `test(/ref_board::board_thread::driver::contracts::memos::/)`。関連全体: `test(/ref_board::/)`。
+cargo は引数なし fmt のみ。ビルド・テスト・実機確認・コミットは行わない。追加の型・関数・可視性・cfg・入力定数は定義と照合する。
+
 ## 15. 実装前のスパイク (未確認事項)
 
 | ID | 確かめること | 判断 |

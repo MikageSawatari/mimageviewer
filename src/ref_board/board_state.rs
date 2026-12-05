@@ -2273,6 +2273,12 @@ impl BoardState {
             }
             Command::RemoveItem(item) => {
                 if self.can_edit() && self.item(item).is_some() {
+                    // SQLite may reuse this ID before the held button is released.
+                    // Retire the accepted press with the item, before any effects.
+                    if matches!(self.right_menu_press, RightMenuPress::Accepted { item: down, .. } if down == item)
+                    {
+                        self.right_menu_press = RightMenuPress::Idle;
+                    }
                     self.shown.retain(|shown| shown.id != item);
                     effects.push(Effect::RemoveItem(item));
                     effects.push(Effect::CloseItem(item));

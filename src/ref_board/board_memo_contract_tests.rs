@@ -962,7 +962,7 @@ fn memo_editor_is_visible_at_bottom_narrow_and_mixed_dpi_starts_without_moving_s
 fn consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu()
 {
     use crate::ref_board::item_input::{RIGHT_DOWN, RIGHT_UP};
-    for exit in 0..4 {
+    for exit in 0..7 {
         let f = Fixture::new();
         begin(&f);
         *f.trace.memo_draft.borrow_mut() = "kept".into();
@@ -985,7 +985,18 @@ fn consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_witho
             ),
             1 => f.driver.dispatch_event(Event::CaptureLost { token }),
             2 => f.driver.post_event(Event::ExternalCommand(Command::Hide)),
-            _ => f.driver.cleanup(),
+            3 => f.driver.cleanup(),
+            4 => f
+                .driver
+                .post_event(Event::ExternalCommand(Command::RemoveItem(f.item))),
+            5 => f
+                .driver
+                .post_event(Event::ExternalCommand(Command::Switch(f.other))),
+            _ => f
+                .driver
+                .post_event(Event::ExternalCommand(Command::DeleteWorkspace(
+                    f.workspace,
+                ))),
         }
         f.driver.drive();
         f.settle();
@@ -1005,7 +1016,12 @@ fn consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_witho
         );
         assert!(f.trace.effects.borrow().contains(&Effect::ReleaseCapture));
         assert!(f.trace.menu_owners.borrow().is_empty());
-        assert_eq!(rows(&f, f.workspace)[0].memo, "kept");
+        let saved = rows(&f, f.workspace);
+        if matches!(exit, 4 | 6) {
+            assert!(saved.is_empty());
+        } else {
+            assert_eq!(saved[0].memo, "kept");
+        }
         // Capture loss is not an UP. The later UP must still have no accepted
         // menu down, including when the modal/capture owner has been cleared.
         translated_pointer(&f, RIGHT_UP, Point { x: 120.0, y: 120.0 }, false);
@@ -1036,6 +1052,172 @@ fn menu_mouse(f: &Fixture, item: ItemId, id: u32, point: Point) {
     {
         f.command(command);
     }
+}
+
+#[test]
+fn removed_item_owners_do_not_follow_reused_store_id_into_late_paste() {
+    use crate::ref_board::item_input::{
+        InputState, KEY_DOWN, MOUSE_MOVE, Message, RIGHT_DOWN, RIGHT_UP,
+    };
+    // All variants keep a real accepted paste alive across item retirement.
+    // The ordinary press variant reproduces right Down -> Delete -> reused ID -> Up.
+    for owner in 0..3 {
+        let f = Fixture::new();
+        let preparation = ExternalPreparation::install(&f);
+        let read = delayed_read(&f);
+        let request = read.completion.request.id;
+        let origin = read.completion.request.origin;
+        let original = f.saved();
+        assert_eq!(rows(&f, f.workspace).len(), 1);
+        assert!(
+            rows(&f, f.other).is_empty(),
+            "fixture item is the global maximum ID"
+        );
+        let point = Point { x: 140.0, y: 120.0 };
+        let old_edit = if owner == 0 { None } else { Some(begin(&f)) };
+        *f.trace.memo_draft.borrow_mut() = "old item draft".into();
+        if owner != 1 {
+            menu_mouse(&f, f.item, MOUSE_MOVE, point);
+            menu_mouse(&f, f.item, RIGHT_DOWN, point);
+        }
+        let old_capture = f
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .capture_token();
+        if owner == 0 {
+            assert_eq!(
+                f.driver
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .pointer_presentation()
+                    .0,
+                Some(f.item)
+            );
+        } else if owner == 1 {
+            assert_eq!(f.trace.memo_edit.get(), old_edit);
+        } else {
+            assert!(old_capture.is_some());
+            assert!(matches!(
+                f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+                ModalState::Reject(memo::RejectModal::ConsumedClick(click)) if click.item == f.item
+            ));
+        }
+        if owner == 0 {
+            // Use the same input translation and production driver as native Delete.
+            for command in InputState::default()
+                .commands(
+                    f.item,
+                    Message {
+                        id: KEY_DOWN,
+                        wparam: 0x2e,
+                        point,
+                        modifiers: Modifiers::default(),
+                    },
+                )
+                .unwrap()
+            {
+                f.command(command);
+            }
+        } else {
+            // User Delete is rejected during editing; external deletion cancels it.
+            f.driver
+                .post_event(Event::ExternalCommand(Command::RemoveItem(f.item)));
+            f.driver.drive();
+        }
+        f.settle();
+        assert!(rows(&f, f.workspace).is_empty());
+        assert!(f.trace.windows.borrow().is_empty());
+        assert_eq!(f.trace.memo_edit.get(), None);
+        {
+            let engine = f.driver.engine.borrow();
+            let state = engine.state.as_ref().unwrap();
+            assert_eq!(
+                state.origin(),
+                origin,
+                "deletion does not change the board ticket"
+            );
+            assert_eq!(state.paste_request(), Some(request));
+            assert_eq!(state.modal(), &ModalState::None);
+            assert_eq!(state.capture_token(), None);
+            assert_eq!(state.pointer_presentation(), (None, None));
+        }
+
+        read.finish(Ok(clipboard_dib()));
+        f.driver.drive();
+        preparation.wait(&f);
+        let replacement = f.saved();
+        assert_eq!(
+            replacement.id, original.id,
+            "real SQLite reused the deleted maximum ID"
+        );
+        assert_ne!(replacement.image_hash, original.image_hash);
+        assert_eq!(replacement.memo, "");
+        assert_eq!(f.trace.windows.borrow().len(), 1);
+        assert_eq!(paste_request(&f), None);
+        // Old edit/capture callbacks must not acquire the replacement's identity.
+        if let Some(edit) = old_edit {
+            f.driver.post_event(Event::MemoFinished {
+                session: edit.session,
+                text: Some("late old focus".into()),
+            });
+        }
+        if let Some(token) = old_capture {
+            f.driver.post_event(Event::CaptureLost { token });
+        }
+        f.driver.drive();
+        let rect = f.shown().window.rect;
+        let point = Point {
+            x: rect.x + rect.width / 2.0,
+            y: rect.y + rect.height / 2.0,
+        };
+        menu_mouse(&f, replacement.id, RIGHT_UP, point);
+        f.settle();
+        assert!(
+            f.trace.menu_owners.borrow().is_empty(),
+            "old UP cannot open the replacement's menu"
+        );
+        assert_eq!(f.saved().memo, "");
+        assert_eq!(f.gesture(), Gesture::Idle);
+        // No permanent suppression: the next complete click is independent.
+        menu_mouse(&f, replacement.id, RIGHT_DOWN, point);
+        menu_mouse(&f, replacement.id, RIGHT_UP, point);
+        f.settle();
+        assert!(
+            matches!(f.trace.menu_owners.borrow().as_slice(), [MenuOwner::Item { item, .. }] if *item == replacement.id)
+        );
+    }
+}
+
+#[test]
+fn removing_another_item_preserves_the_accepted_right_press() {
+    use crate::ref_board::item_input::{RIGHT_DOWN, RIGHT_UP};
+    let f = Fixture::new();
+    f.command(Command::Duplicate(f.item));
+    f.settle();
+    let other = rows(&f, f.workspace)
+        .into_iter()
+        .find(|row| row.id != f.item)
+        .unwrap()
+        .id;
+    let point = Point { x: 140.0, y: 120.0 };
+    menu_mouse(&f, f.item, RIGHT_DOWN, point);
+    f.driver
+        .post_event(Event::ExternalCommand(Command::RemoveItem(other)));
+    f.driver.drive();
+    f.settle();
+    assert_eq!(rows(&f, f.workspace).len(), 1);
+    menu_mouse(&f, f.item, RIGHT_UP, point);
+    f.settle();
+    assert!(
+        matches!(f.trace.menu_owners.borrow().as_slice(), [MenuOwner::Item { item, .. }] if *item == f.item)
+    );
 }
 
 #[test]
