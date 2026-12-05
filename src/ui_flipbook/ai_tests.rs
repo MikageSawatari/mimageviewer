@@ -507,14 +507,16 @@ fn flipbook_ai_replacements_free_old_ids_and_share_upload_budget_across_passes()
     assert!(!state.poll(&ctx, now).fatal);
     assert_eq!(state.upload.count, UPLOAD_FRAMES);
     assert_eq!(state.upload.bytes, UPLOAD_FRAMES * 4);
-    let delta = ctx.tex_manager().write().take_delta();
-    assert_eq!(delta.set.len(), UPLOAD_FRAMES);
-    assert_eq!(delta.free.len(), UPLOAD_FRAMES);
-    assert!(
-        old_ids[..UPLOAD_FRAMES]
-            .iter()
-            .all(|id| delta.free.contains(id))
-    );
+    let mut delta = ctx.tex_manager().write().take_delta();
+    let uploaded = delta.set.len();
+    let freed = delta.free.len();
+    let old_ids_freed = old_ids[..UPLOAD_FRAMES]
+        .iter()
+        .all(|id| delta.free.contains(id));
+    delta.clear(); // This headless test inspects deltas without a renderer.
+    assert_eq!(uploaded, UPLOAD_FRAMES);
+    assert_eq!(freed, UPLOAD_FRAMES);
+    assert!(old_ids_freed);
     assert_eq!(
         ctx.tex_manager().read().allocated().count(),
         allocated_before
@@ -522,7 +524,10 @@ fn flipbook_ai_replacements_free_old_ids_and_share_upload_budget_across_passes()
     assert!(ctx.tex_manager().read().allocated().count() <= allocated_before + state.upload.count);
     state.poll(&ctx, now); // Discard/retry poll shares the same output-frame budget.
     assert_eq!(state.upload.count, UPLOAD_FRAMES);
-    assert!(ctx.tex_manager().write().take_delta().is_empty());
+    let mut delta = ctx.tex_manager().write().take_delta();
+    let no_uploads_or_frees = delta.is_empty();
+    delta.clear();
+    assert!(no_uploads_or_frees);
     assert!(matches!(
         state.preparation,
         Preparation::Loading {
@@ -535,6 +540,8 @@ fn flipbook_ai_replacements_free_old_ids_and_share_upload_budget_across_passes()
 #[test]
 fn flipbook_ai_byte_budget_has_only_the_first_frame_exception() {
     let ctx = egui::Context::default();
+    // Exercise a >32 MiB upload without hitting the default 2048-side limit.
+    ctx.input_mut(|input| input.max_texture_side = 4096);
     let now = Instant::now();
     let mut state = ready_session_for_test(&ctx, 3, now);
     state.request_switch(FrameVariant::AiUpscaled, now);
