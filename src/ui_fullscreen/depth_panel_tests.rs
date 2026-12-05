@@ -344,21 +344,24 @@ fn depth_panel_bar_snapshot_visible_and_hidden() {
     for visible in [true, false] {
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(340.0, 80.0))
-            .build(move |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    draw_bar(
-                        ui,
-                        ctx,
-                        &Keymap::default(),
-                        ctx.content_rect(),
-                        &mut FsDepthBarControls {
-                            active: true,
-                            allowed: true,
-                            panel_visible: visible,
-                            ..Default::default()
-                        },
-                        &mut FsPageNavRequest::default(),
-                    );
+            .build_ui(move |root_ui| {
+                crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                    let ctx = &root_ui.ctx().clone();
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        draw_bar(
+                            ui,
+                            ctx,
+                            &Keymap::default(),
+                            ctx.content_rect(),
+                            &mut FsDepthBarControls {
+                                active: true,
+                                allowed: true,
+                                panel_visible: visible,
+                                ..Default::default()
+                            },
+                            &mut FsPageNavRequest::default(),
+                        );
+                    });
                 });
             });
         harness.run();
