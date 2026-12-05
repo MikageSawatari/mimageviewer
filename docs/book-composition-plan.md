@@ -419,6 +419,39 @@ physical-history preflight、Remote `enumerate` は既存workerがmetadata.is_di
 後者のテストを製品修正前に記述したが、cargo禁止のためred/greenの実行確認はしていない。
 今回のcargo・ビルド・テスト・製品起動・commitは未実施。実行での確認は設計担当が行う。
 
+2026-12-06追加調査（HEAD `384180545`、設計担当報告689件中686成功・3失敗）:
+r6で対応した4件は設計担当が成功を報告した。今回の3件はすべて
+`load_pdf_as_folder_owned` に実在しない `C:/books/*.pdf` を渡すfixtureで、
+Fileを確定できず `Classifying` を返していた。D10は方向追従を明示OFF、stale Smart/Collectionは
+既定OFFなので、実ファイルのmetadataが取れればcatalog cache missでも
+`prepare_pdf_open_source_kind` は `PdfFile(warm: None)` を返し、同じ呼出しで列挙を開始する。
+今回の差分は実在一時Fileと偽PDF poolへfixtureを変更するもの。Loaded・pending・添付・履歴・
+方向policy呼出回数の期待は維持し、分類ownerが無いことも検査する。偽poolのenqueueを観測してから
+guardを破棄し、stale ownerの操作中は応答を保留する。実PDFの内容解析やnative processは使わない設計。
+
+| 失敗テスト | fixture修正の目的 |
+| --- | --- |
+| `epub_d10_off_pdf_open_policy_skips_spread_lookup` | 一時PDF Fileを作り、warm catalogが無いことを確認して即時Loaded・分類なし・spread DB未照会を維持 |
+| `epub_published_stale_smart_owner_does_not_reopen_current_view` | 実在Fileで現在のPDF列挙を開始し、stale EPUBの公開が既存pendingを置換しないという本来の検査を維持 |
+| `epub_published_stale_collection_reopen_preserves_other_pending_attachments` | 同じ実在Fileで列挙を開始し、stale collection ownerでlogical/adoption attachmentと履歴を失わないことを維持 |
+
+**別の未解決退行（製品変更は保留）**:
+r4前 `98fc1e905` の低位PDF入口はplaceholder不可でも直ちにenumerate handleを作った。
+現在はFile証拠の無いPDFで方向追従ON・保存済みbinding/directionなしの場合、
+`UnclassifiedPdf` → open-path分類worker → UI poll → PDF列挙という往復が一つ増える。
+これは実在Fileでも起こり、初動を遅らせ得るリリース済み挙動の退行である。実測時間や追加操作は未確認。
+cache missだけでは起こらず、startup resolver/physical-historyが渡すFileや、r6の変換PDF再開は追加分類不要。
+直接の未知パス入口、Smartの未知Pdf source、legacy password再開、型付きPdf descriptorから
+Fileを渡さず再開する経路を棚卸しした。descriptor再開はdetached経路の変更禁止に触れるため変更しない。
+
+今回3fixtureを直しても、この未解決条件は解消しない。テストだけの問題として完了扱いにしない。
+既知Fileの追加伝播は既存のproducer証拠を持つ入口だけに適用でき、未知パスをFileと推測する方法は不可。
+未知パスまで余分なUI往復を除く案は、種類確定を既存PDF admission/enumeration workerへ統合し、
+Fileはそのまま列挙、Directoryは型付き結果として通常走査へ渡す構造である。元intent・incumbent・取消・
+失敗・別contextの所有を揃える設計変更が必要。UIで新しい同期metadataを足す案は採用しない。
+利用者の「避けられない場合は直さず報告」に従い、今回製品コードは変更せず設計担当へ報告する。
+cargo・ビルド・テスト・製品起動・commitは未実施。旧revisionとの比較もコード読みだけである。
+
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:
 - `PhysicalSourceKind::PathOnly` とsnapshotのPathOnly分岐、Remoteのtest-only `spread_payload` は

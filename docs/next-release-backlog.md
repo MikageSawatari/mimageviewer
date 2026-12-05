@@ -929,6 +929,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 対応 2026-12-06 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告7ba14e2a2の364件中4失敗を切り分け。r4の変換PDF再開は `supply_smart_saved_epub_pdf` から既知Fileを渡さず未分類へ戻す退行。File証拠を渡し、任意warm probe失敗でも保持する。観測したDirectory/Otherは優先する。
   新規2件は設定登録不足と自動完了fixtureの誤用を修正。既存collectionのZIP本fixtureへDirectoryを渡す誤りは63857f7fe由来でr4前にも存在し、ContainerFileへ修正する。既存のBook/順序/EPUB再開期待は弱めない。比較根拠はbook-composition-plan §3.1。
   追加テスト: `known_pdf_file_cache_miss_preserves_type_and_directory_override_418`、`saved_epub_pdf_without_placeholders_keeps_pdf_preflight_418`。今回cargo・製品起動・commitは未実施。実行での確認は設計担当が行う。
+- 対応 2026-12-06 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告384180545の689件中3失敗は、方向追従OFFで実在しないPDFを渡すfixture。実在File・偽poolへ直し、即時Loadedと分類ownerなし、stale Smart/Collectionのpending/添付/履歴の期待を維持する。製品コードは変更しない。
+  対象: `epub_d10_off_pdf_open_policy_skips_spread_lookup`、`epub_published_stale_smart_owner_does_not_reopen_current_view`、`epub_published_stale_collection_reopen_preserves_other_pending_attachments`。実行での確認は設計担当が行う。
+  残課題: File証拠なし・方向追従ON・保存済み方向なしの実PDFは、r4で列挙前の分類往復が増える退行を確認（コード読み、時間未測定）。既知File伝播だけでは未知パスを解消できない。既存PDF workerへ種類確定を統合する構造案と所有境界をbook-composition-plan §3.1へ記録し、利用者指示に従い修正せず報告する。今回の3fixture修正で完了扱いにしない。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子

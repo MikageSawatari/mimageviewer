@@ -4741,12 +4741,25 @@ fn epub_d10_restore_keeps_single_direction_and_saved_spread() {
     );
 }
 
+// These open-policy tests need File evidence, not a nonexistent archive-looking path.
+// Keep the real filesystem fixture separate from the fake PDF enumeration response.
+fn pdf_open_policy_file_fixture_418(
+    filename: &str,
+) -> (TempDir, PathBuf, crate::pdf_loader::TestPdfEnumeratePool) {
+    let directory = TempDir::new().unwrap();
+    let pdf = directory.path().join(filename);
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    (directory, pdf, pool)
+}
+
 #[test]
 fn epub_d10_off_pdf_open_policy_skips_spread_lookup() {
-    let pdf = Path::new("C:/books/book.pdf");
+    let (_directory, pdf, pool) = pdf_open_policy_file_fixture_418("book.pdf");
     let mut app = setup_app_for_test();
     app.settings.follow_document_reading_direction = false;
     app.spread_db = Err("この経路では参照しない".into());
+    assert!(app.peek_warm_catalog(pdf.parent().unwrap()).is_none());
     assert_eq!(
         app.load_pdf_as_folder_owned(
             pdf.to_path_buf(),
@@ -4755,25 +4768,28 @@ fn epub_d10_off_pdf_open_policy_skips_spread_lookup() {
         ),
         FolderOpenOutcome::Loaded
     );
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
     assert!(
         app.pdf_enumerate_pending
             .as_deref()
             .is_some_and(|pending| pending.0 == pdf)
     );
 
+    let job = pool.take();
     let mut calls = 0;
-    let policy = pdf_open_direction_policy(pdf, false, || {
+    let policy = pdf_open_direction_policy(&pdf, false, || {
         calls += 1;
         false
     });
     assert_eq!(policy, (false, true));
     assert_eq!(calls, 0);
-    let policy = pdf_open_direction_policy(pdf, true, || {
+    let policy = pdf_open_direction_policy(&pdf, true, || {
         calls += 1;
         false
     });
     assert_eq!(policy, (true, false));
     assert_eq!(calls, 1);
+    job.complete(1);
 }
 
 #[test]
@@ -4856,8 +4872,9 @@ fn epub_modal_rejects_second_direct_open_and_cancel_preserves_history() {
 
 #[test]
 fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
+    let (_directory, other, pool) = pdf_open_policy_file_fixture_418("current.pdf");
     let mut app = setup_app_for_test();
-    let other = PathBuf::from("C:/books/current.pdf");
+    assert!(!app.settings.follow_document_reading_direction);
     assert_eq!(
         app.load_pdf_as_folder_owned(
             other.clone(),
@@ -4866,6 +4883,8 @@ fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
         ),
         FolderOpenOutcome::Loaded
     );
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    let job = pool.take();
     let path = PathBuf::from("C:/books/stale.epub");
     let owner = OpenRequestOwner::MainGridArchive(MainGridArchiveTransitionIntent {
         source_path: path.clone(),
@@ -4892,6 +4911,7 @@ fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
         .drop_without_applying_deltas();
     assert!(app.epub_convert.is_none());
     assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, other);
+    job.complete(1);
 }
 
 #[test]
@@ -5274,9 +5294,10 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         CollectionGridPhysicalLoadOrigin, CollectionGridPhysicalLoadOwner,
         CollectionGridRequestStamp, CollectionGridViewportAnchor,
     };
+    let (_directory, other, pool) = pdf_open_policy_file_fixture_418("current.pdf");
     let mut app = setup_app_for_test();
+    assert!(!app.settings.follow_document_reading_direction);
     let baseline = app.folder_nav_history_snapshot();
-    let other = PathBuf::from("C:/books/current.pdf");
     assert_eq!(
         app.load_pdf_as_folder_owned(
             other.clone(),
@@ -5285,6 +5306,8 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         ),
         FolderOpenOutcome::Loaded
     );
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    let job = pool.take();
     let path = PathBuf::from("C:/books/stale.epub");
     let source_key = crate::collection_store::CollectionSourcePath::from_trusted(&path)
         .unwrap()
@@ -5343,6 +5366,7 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         baseline.forward_stack
     );
     assert!(app.fs_nav_after_pdf_enumerate.is_none());
+    job.complete(1);
 }
 
 #[test]
