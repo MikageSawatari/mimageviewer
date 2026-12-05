@@ -116,7 +116,7 @@ fn assert_checking(env: &App, idx: usize, purpose: BookTargetPurpose) {
     assert_eq!(intent.purpose, purpose);
     assert!(matches!(
         intent.route,
-        BookTargetRoute::FullscreenNavigation
+        BookTargetRoute::FullscreenNavigation { .. }
     ));
     assert!(
         candidates
@@ -161,6 +161,305 @@ fn complete_current(env: &mut App, ctx: &egui::Context) {
         deliver.send(reply).unwrap();
     }
     run_pass(ctx, |ctx| env.poll_book_presentation_permission(ctx));
+}
+
+fn split_halves(mode: SpreadMode) -> (PageSlice, PageSlice) {
+    match mode {
+        SpreadMode::SplitLtr => (PageSlice::Left, PageSlice::Right),
+        SpreadMode::SplitRtl => (PageSlice::Right, PageSlice::Left),
+        _ => unreachable!(),
+    }
+}
+
+fn assert_checking_slice(env: &App, slice: PageSlice) {
+    let OpenPermission::Checking { intent, candidates } = &env.book_composition_permission.open
+    else {
+        panic!("expected a pending half-page request");
+    };
+    let expected = match slice {
+        PageSlice::Full => PresentationSlice::Full,
+        PageSlice::Left => PresentationSlice::Left,
+        PageSlice::Right => PresentationSlice::Right,
+    };
+    let slices: Vec<_> = candidates
+        .iter()
+        .map(OpenCandidate::occurrence)
+        .filter(|occurrence| {
+            occurrence.item_index == intent.idx && occurrence.role == PresentationRole::Navigation
+        })
+        .map(|occurrence| occurrence.slice)
+        .collect();
+    assert_eq!(slices, vec![expected]);
+}
+
+#[test]
+fn manual_nav_split_previous_keeps_last_slice_after_checking_and_without_wait() {
+    for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+        for checking in [false, true] {
+            let (mut env, ctx, owner) = fixture(mode, &[], None);
+            let (first, last) = split_halves(mode);
+            env.fullscreen_idx = Some(2);
+            env.selected = Some(2);
+            env.fullscreen_page_slice = first;
+            if !checking {
+                // Permission-free control uses the identical cached PDF pages.
+                env.book_composition_service = None;
+            }
+            assert_eq!(
+                navigate(&mut env, &ctx, 2, -1),
+                FsPageNav::Split(crate::page_split::PresentationStep {
+                    source_idx: 1,
+                    slice: last,
+                })
+            );
+            if checking {
+                assert_checking(&env, 1, BookTargetPurpose::Previous);
+                assert_checking_slice(&env, last);
+                assert_eq!(env.fullscreen_idx, Some(2));
+                assert_eq!(env.fullscreen_page_slice, first);
+                complete_current(&mut env, &ctx);
+            }
+            assert_eq!(env.fullscreen_idx, Some(1));
+            assert_eq!(env.selected, Some(1));
+            assert_eq!(env.fullscreen_page_slice, last);
+            owner.shutdown_and_join();
+        }
+    }
+}
+
+#[test]
+fn manual_nav_wrap_keeps_slice_after_checking_and_without_wait() {
+    for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+        for forward in [false, true] {
+            for checking in [false, true] {
+                let (mut env, ctx, owner) = fixture(mode, &[], None);
+                let (first, last) = split_halves(mode);
+                let current = if forward { 3 } else { 0 };
+                let target = 3 - current;
+                let original = if forward { last } else { first };
+                let expected = if forward { first } else { last };
+                env.fullscreen_idx = Some(current);
+                env.selected = Some(current);
+                env.fullscreen_page_slice = original;
+                if !checking {
+                    env.book_composition_service = None;
+                }
+                assert!(matches!(
+                    navigate(&mut env, &ctx, current, if forward { 1 } else { -1 }),
+                    FsPageNav::Wrap(step) if step.idx == target && step.slice == Some(expected)
+                ));
+                if checking {
+                    assert_checking(
+                        &env,
+                        target,
+                        if forward {
+                            BookTargetPurpose::Next
+                        } else {
+                            BookTargetPurpose::Previous
+                        },
+                    );
+                    assert_checking_slice(&env, expected);
+                    assert_eq!(env.fullscreen_idx, Some(current));
+                    assert_eq!(env.fullscreen_page_slice, original);
+                    complete_current(&mut env, &ctx);
+                }
+                assert_eq!(env.fullscreen_idx, Some(target));
+                assert_eq!(env.selected, Some(target));
+                assert_eq!(env.fullscreen_page_slice, expected);
+                owner.shutdown_and_join();
+            }
+        }
+    }
+}
+
+#[test]
+fn manual_nav_continuous_split_and_wrap_keep_slice_after_checking_and_without_wait() {
+    for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+        for flow in [
+            crate::settings::ReadingFlow::Vertical,
+            crate::settings::ReadingFlow::Horizontal,
+        ] {
+            for (current, target, forward, wrap) in [
+                (2, 1, false, false),
+                (0, 3, false, true),
+                (3, 0, true, true),
+            ] {
+                for checking in [false, true] {
+                    let (mut env, ctx, owner) = fixture(mode, &[], None);
+                    let (first, last) = split_halves(mode);
+                    let original = if forward { last } else { first };
+                    let expected = if forward { first } else { last };
+                    env.reading_flow = flow;
+                    env.fullscreen_idx = Some(current);
+                    env.selected = Some(current);
+                    env.fullscreen_page_slice = original;
+                    if !checking {
+                        env.book_composition_service = None;
+                    }
+                    let nav = navigate(&mut env, &ctx, current, if forward { 1 } else { -1 });
+                    if wrap {
+                        assert!(
+                            matches!(nav, FsPageNav::Wrap(step) if step.idx == target && step.slice == Some(expected))
+                        );
+                    } else {
+                        assert!(
+                            matches!(nav, FsPageNav::Split(step) if step.source_idx == target && step.slice == expected)
+                        );
+                    }
+                    if checking {
+                        let OpenPermission::Checking { intent, .. } =
+                            &env.book_composition_permission.open
+                        else {
+                            panic!("expected a pending continuous seek");
+                        };
+                        assert_eq!(intent.idx, target);
+                        assert_eq!(
+                            intent.purpose,
+                            if forward {
+                                BookTargetPurpose::Next
+                            } else {
+                                BookTargetPurpose::Previous
+                            }
+                        );
+                        assert_checking_slice(&env, expected);
+                        assert_eq!(env.fullscreen_idx, Some(current));
+                        assert_eq!(env.fullscreen_page_slice, original);
+                        complete_current(&mut env, &ctx);
+                    }
+                    assert_eq!(env.fullscreen_idx, Some(target));
+                    assert_eq!(env.selected, Some(target));
+                    assert_eq!(env.fullscreen_page_slice, expected);
+                    owner.shutdown_and_join();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn manual_nav_deferred_slice_is_discarded_on_replacement_or_generation_retirement() {
+    for retire_generation in [false, true] {
+        let (mut env, ctx, owner) = fixture(SpreadMode::SplitLtr, &[], None);
+        env.fullscreen_idx = Some(2);
+        env.selected = Some(2);
+        env.fullscreen_page_slice = PageSlice::Left;
+        navigate(&mut env, &ctx, 2, -1);
+        assert_checking(&env, 1, BookTargetPurpose::Previous);
+        let retired = hold_current_completion(&mut env);
+        if retire_generation {
+            env.items_generation += 1;
+            env.bind_book_presentation_demand();
+            assert!(matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Idle
+            ));
+        }
+        // A seek to the same source supersedes the old half-page request.
+        run_pass(&ctx, |ctx| {
+            env.handle_fs_navigation(
+                ctx,
+                false,
+                false,
+                None,
+                None,
+                None,
+                FsPageNav::Target(1),
+                None,
+                2,
+            );
+        });
+        assert_checking(&env, 1, BookTargetPurpose::Previous);
+        for (deliver, reply) in retired {
+            assert!(
+                deliver.send(reply).is_err(),
+                "the old episode must be cancelled"
+            );
+        }
+        complete_current(&mut env, &ctx);
+        assert_eq!(env.fullscreen_idx, Some(1));
+        assert_eq!(env.fullscreen_page_slice, PageSlice::Full);
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn manual_nav_deferred_slice_survives_stale_permission_recheck() {
+    for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+        for wrap in [false, true] {
+            let (mut env, ctx, owner) = fixture(mode, &[], None);
+            let (first, last) = split_halves(mode);
+            let current = if wrap { 0 } else { 2 };
+            let target = if wrap { 3 } else { 1 };
+            env.fullscreen_idx = Some(current);
+            env.selected = Some(current);
+            env.fullscreen_page_slice = first;
+            navigate(&mut env, &ctx, current, -1);
+            assert_checking(&env, target, BookTargetPurpose::Previous);
+            let replies = hold_current_completion(&mut env);
+            let OpenPermission::Checking {
+                intent,
+                mut candidates,
+            } = std::mem::take(&mut env.book_composition_permission.open)
+            else {
+                unreachable!();
+            };
+            for (candidate, (_, reply)) in candidates.iter_mut().zip(replies) {
+                candidate.state = OpenCandidateState::Complete(reply.status.unwrap());
+            }
+            env.publish_qualified_book_candidates(&candidates);
+            env.book_composition_permission.open = OpenPermission::Resuming {
+                intent: intent.clone(),
+                candidates,
+            };
+            // Change the scope token after qualification, keeping the target visible.
+            let GridItem::PdfPage { pdf_path, .. } = &env.items[target] else {
+                unreachable!();
+            };
+            let scope = crate::book_scope::BookScopeKey::document(pdf_path).unwrap();
+            let mut record =
+                BookComposition::new(ReadingDirection::Ltr, (0..4).map(document_page).collect());
+            record.hidden_pages = vec![document_page(0)];
+            env.book_composition_service
+                .as_ref()
+                .unwrap()
+                .save(scope, PageDomain::Document, record)
+                .recv_timeout(WAIT)
+                .unwrap()
+                .status
+                .unwrap();
+            run_pass(&ctx, |ctx| env.resume_qualified_book_target(ctx, &intent));
+            assert_checking(&env, target, BookTargetPurpose::Previous);
+            assert_checking_slice(&env, last);
+            assert_eq!(env.fullscreen_idx, Some(current));
+            assert_eq!(env.fullscreen_page_slice, first);
+            complete_current(&mut env, &ctx);
+            assert_eq!(env.fullscreen_idx, Some(target));
+            assert_eq!(env.fullscreen_page_slice, last);
+            owner.shutdown_and_join();
+        }
+    }
+}
+
+#[test]
+fn manual_nav_deferred_slice_is_discarded_on_close() {
+    let (mut env, ctx, owner) = fixture(SpreadMode::SplitLtr, &[], None);
+    env.fullscreen_idx = Some(2);
+    env.selected = Some(2);
+    env.fullscreen_page_slice = PageSlice::Left;
+    navigate(&mut env, &ctx, 2, -1);
+    assert_checking(&env, 1, BookTargetPurpose::Previous);
+    let retired = hold_current_completion(&mut env);
+    env.close_fullscreen();
+    for (deliver, reply) in retired {
+        assert!(deliver.send(reply).is_err());
+    }
+    run_pass(&ctx, |ctx| env.poll_book_presentation_permission(ctx));
+    assert_eq!(env.fullscreen_idx, None);
+    assert!(matches!(
+        env.book_composition_permission.open,
+        OpenPermission::Idle
+    ));
+    owner.shutdown_and_join();
 }
 
 #[test]
@@ -255,10 +554,16 @@ fn manual_nav_wrap_hidden_split_skips_sources_for_ltr_rtl_and_nonwrapped_steps()
                     assert_checking(&env, hidden, purpose);
                     complete_current(&mut env, &ctx);
                     assert_checking(&env, expected, purpose);
+                    assert!(matches!(
+                        &env.book_composition_permission.open,
+                        OpenPermission::Checking { intent, .. }
+                            if matches!(intent.route, BookTargetRoute::FullscreenNavigation { slice: None })
+                    ));
                     assert_eq!(env.fullscreen_idx, Some(current));
                     complete_current(&mut env, &ctx);
                     assert_eq!(env.fullscreen_idx, Some(expected));
                     assert_eq!(env.selected, Some(expected));
+                    assert_eq!(env.fullscreen_page_slice, PageSlice::Full);
                     owner.shutdown_and_join();
                 }
             }
@@ -299,8 +604,9 @@ fn assert_unit_checking(env: &mut App, idx: usize, purpose: BookTargetPurpose) {
     assert_eq!(intent.purpose, purpose);
     assert!(matches!(
         intent.route,
-        BookTargetRoute::FullscreenNavigation
+        BookTargetRoute::FullscreenNavigation { .. }
     ));
+    let demand = intent.presentation_demand(demand);
     assert!(candidates.iter().map(OpenCandidate::occurrence).eq(demand));
 }
 
@@ -628,7 +934,7 @@ fn manual_nav_wrap_continuous_inline_permission_keeps_origin_until_commit() {
                 origin
             ));
             assert!(
-                matches!(&env.book_composition_permission.open, OpenPermission::Resuming { intent, .. } if intent.navigation_origin.len() == 1 && intent.route == BookTargetRoute::ContinuousSeek)
+                matches!(&env.book_composition_permission.open, OpenPermission::Resuming { intent, .. } if intent.navigation_origin.len() == 1 && matches!(intent.route, BookTargetRoute::ContinuousSeek { slice: None }))
             );
             // The existing seek commit consumes this proof, without starting a
             // new episode or changing the ordinary empty-origin path.
