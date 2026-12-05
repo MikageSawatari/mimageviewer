@@ -299,17 +299,20 @@ fn script_997_restore_source_assets(app: &mut App, sources: &[Script997Source]) 
     // files/loader, so retain the accepted sources outside that cache and make
     // missing sources available before paint/seek. Never seed layout or proof.
     for source in sources {
-        app.fs_cache
-            .entry(source.idx)
-            .or_insert_with(|| FsCacheEntry::Static {
-                tex: source.tex.clone(),
-                pixels: Arc::clone(&source.pixels),
-                source_dims: source.dims,
-                load_seq: source.load_seq,
-                pdf_rerender_failures: Vec::new(),
-                pdf_metadata: None,
-                animation: crate::fs_animation::StaticAnimationState::Still,
-            });
+        if !app.fs_cache.contains_key(&source.idx) {
+            app.fs_cache.insert(
+                source.idx,
+                FsCacheEntry::Static {
+                    tex: source.tex.clone(),
+                    pixels: Arc::clone(&source.pixels),
+                    source_dims: source.dims,
+                    load_seq: source.load_seq,
+                    pdf_rerender_failures: Vec::new(),
+                    pdf_metadata: None,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+        }
     }
 }
 
