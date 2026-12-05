@@ -1139,6 +1139,33 @@ pub enum EpubCoverRequest {
     },
 }
 
+/// A book's extracted art cannot re-enter PDF resolution after NotConverted.
+#[derive(Clone)]
+pub enum PinFallback {
+    /// Folder/archive automatic selection retains the ordinary thumbnail route.
+    Automatic(Box<LoadRequest>),
+    /// An EPUB book pin can fall back only to unrotatable embedded art.
+    EpubBookCover(Box<LoadRequest>),
+}
+
+// Recursive request facts (scope, context, cancellation identity) apply to both
+// kinds. Execution dispatch must match the enum, not infer it from those facts.
+impl std::ops::Deref for PinFallback {
+    type Target = LoadRequest;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Automatic(request) | Self::EpubBookCover(request) => request,
+        }
+    }
+}
+impl std::ops::DerefMut for PinFallback {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Automatic(request) | Self::EpubBookCover(request) => request,
+        }
+    }
+}
+
 impl LoadRequest {
     pub(crate) fn prepare_epub_cover(
         &mut self,
@@ -1778,9 +1805,8 @@ pub struct LoadRequest {
     /// 明示ピンだけを解決する特殊要求。未解決 / Folder leaf はアイコン fallback
     /// に倒し、通常フォルダ代表探索には進ませない。
     pub pinned_only: Option<PinnedOnlyRequest>,
-    /// Original automatic request for worker-resolved EPUB or policy-excluded archive pins.
-    /// The pin registration remains intact; only its effective representative changes.
-    pub epub_pin_fallback: Option<Box<LoadRequest>>,
+    /// The typed fallback retains the pin registration and outer request identity.
+    pub epub_pin_fallback: Option<PinFallback>,
     /// CachePolicy に関係なく、このリクエストの結果を catalog に保存する。
     /// ドライブ直下フォルダの明示ピン代表など、後段の cache-only 表示がユーザーの
     /// 明示操作に依存する場合だけ UI 側で true にする。
@@ -3787,6 +3813,94 @@ fn observe_parent_stamp(req: &mut LoadRequest) {
 #[cfg(test)]
 thread_local! { static PARENT_STAT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+/// Terminal embedded-art route. Deliberately receives no PDF/catalog provider
+/// or cache_map: neither ordinary resolution nor PDF/parent writes belong here.
+#[allow(clippy::too_many_arguments)]
+fn process_epub_cover_request(
+    req: &LoadRequest,
+    tx: &mpsc::Sender<ThumbMsg>,
+    thumb_px: u32,
+    thumb_quality: u8,
+    display_px: u32,
+    cache_decision: CacheDecision,
+    gen_done: &Arc<AtomicUsize>,
+    cancel: Option<&Arc<AtomicBool>>,
+    keep_start: &Arc<AtomicUsize>,
+    keep_end: &Arc<AtomicUsize>,
+    still_seek_thumbnail_pages: Option<&Arc<std::sync::RwLock<std::collections::HashSet<usize>>>>,
+) {
+    let EpubCoverRequest::Prepared {
+        cache_dir,
+        admission,
+        io_sem,
+    } = &req.epub_cover
+    else {
+        send_thumb_failed(req, tx, gen_done);
+        return;
+    };
+    let should_cancel = || {
+        cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || !thumbnail_request_in_current_keep(
+                req,
+                still_seek_thumbnail_pages.map(|pages| pages.as_ref()),
+                keep_start.load(Ordering::Relaxed),
+                keep_end.load(Ordering::Relaxed),
+            )
+    };
+    let options = crate::epub_cover_thumbnail::EpubCoverThumbnailOptions {
+        thumb_px,
+        thumb_quality: thumb_quality as f32,
+        cache_dir: cache_dir.clone(),
+        cache_decision,
+        io_sem: Arc::clone(io_sem),
+    };
+    let payload = match crate::epub_cover_thumbnail::generate_with_options(
+        &req.path,
+        &options,
+        req.source_policy,
+        *admission,
+        display_px,
+        &should_cancel,
+    ) {
+        Ok(Some(pixels)) => ThumbMsgPayload::Pixels(ThumbPixels {
+            composite_rotation: None,
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: CoverIdentity::Unrotatable,
+            converted_source_binding: None,
+            image: pixels.image,
+            origin: ThumbLoadOrigin::FinalCache,
+            from_edit_preview: false,
+            edit_preview_adjustment: None,
+            source_coverage: crate::source_coverage::SourceCoverage::FullSource,
+            source_dims: Some(pixels.source_dims),
+            layout_dims: None,
+        }),
+        Ok(None) => {
+            send_thumb_failed(req, tx, gen_done);
+            return;
+        }
+        Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Canceled) => {
+            ThumbMsgPayload::Canceled
+        }
+        Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Failed(error)) => {
+            crate::logger::log(format!(
+                "epub cover thumbnail failed {}: {error}",
+                req.path.display()
+            ));
+            send_thumb_failed(req, tx, gen_done);
+            return;
+        }
+    };
+    let _ = tx.send(ThumbMsg {
+        idx: req.idx,
+        input_seq: req.input_seq,
+        items_gen: req.items_gen,
+        request_id: req.request_id,
+        payload,
+    });
+    gen_done.fetch_add(1, Ordering::Relaxed);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_load_request_with_provider(
     req: &mut LoadRequest,
@@ -4031,7 +4145,7 @@ fn process_load_request_with_provider(
 
     if !req.file_type_visibility.is_all_visible()
         && req.source_policy.allows_source()
-        && req.epub_pin_fallback.is_some()
+        && matches!(req.epub_pin_fallback, Some(PinFallback::Automatic(_)))
         && req
             .cache_key_override
             .as_deref()
@@ -4078,8 +4192,8 @@ fn process_load_request_with_provider(
     }
 
     let fallback_or_fail = || {
-        if let Some(fallback) = req.epub_pin_fallback.as_deref() {
-            let mut fallback = fallback.clone();
+        if let Some(PinFallback::Automatic(fallback)) = req.epub_pin_fallback.as_ref() {
+            let mut fallback = fallback.as_ref().clone();
             fallback.inherit_request_identity_from(req);
             if req.cover_crop.is_none() && req.auto_cover_crop.is_some() {
                 fallback.cache_key_override = req.cache_key_override.clone();
@@ -4112,78 +4226,45 @@ fn process_load_request_with_provider(
 
     let resolved_request = match prepare_load_request_stamp(req) {
         Ok(prepared) => prepared,
-        Err(PrepareRequestError::NotConverted)
-            if matches!(req.epub_cover, EpubCoverRequest::Prepared { .. }) =>
-        {
-            let EpubCoverRequest::Prepared {
-                cache_dir,
-                admission,
-                io_sem,
-            } = &req.epub_cover
-            else {
-                unreachable!();
-            };
-            let should_cancel = || {
-                cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
-                    || !thumbnail_request_in_current_keep(
+        Err(PrepareRequestError::NotConverted) => {
+            match req.epub_pin_fallback.as_ref() {
+                Some(PinFallback::EpubBookCover(fallback)) => {
+                    let mut fallback = fallback.as_ref().clone();
+                    fallback.inherit_request_identity_from(req);
+                    // NotConverted is the completed resolution decision for
+                    // this request. A newly published generation must not turn
+                    // the unrotatable substitute into ordinary PDF page 0.
+                    process_epub_cover_request(
+                        &fallback,
+                        tx,
+                        thumb_px,
+                        thumb_quality,
+                        display_px,
+                        cache_decision,
+                        gen_done,
+                        cancel,
+                        keep_start,
+                        keep_end,
+                        still_seek_thumbnail_pages,
+                    );
+                }
+                _ if matches!(req.epub_cover, EpubCoverRequest::Prepared { .. }) => {
+                    process_epub_cover_request(
                         req,
-                        still_seek_thumbnail_pages.map(|pages| pages.as_ref()),
-                        keep_start.load(Ordering::Relaxed),
-                        keep_end.load(Ordering::Relaxed),
-                    )
-            };
-            let options = crate::epub_cover_thumbnail::EpubCoverThumbnailOptions {
-                thumb_px,
-                thumb_quality: thumb_quality as f32,
-                cache_dir: cache_dir.clone(),
-                cache_decision,
-                io_sem: Arc::clone(io_sem),
-            };
-            let payload = match crate::epub_cover_thumbnail::generate_with_options(
-                &req.path,
-                &options,
-                req.source_policy,
-                *admission,
-                display_px,
-                &should_cancel,
-            ) {
-                Ok(Some(pixels)) => ThumbMsgPayload::Pixels(ThumbPixels {
-                    composite_rotation: None,
-                    auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
-                    cover: CoverIdentity::Unrotatable,
-                    converted_source_binding: None,
-                    image: pixels.image,
-                    origin: ThumbLoadOrigin::FinalCache,
-                    from_edit_preview: false,
-                    edit_preview_adjustment: None,
-                    source_coverage: crate::source_coverage::SourceCoverage::FullSource,
-                    source_dims: Some(pixels.source_dims),
-                    layout_dims: None,
-                }),
-                Ok(None) => {
-                    send_thumb_failed(req, tx, gen_done);
-                    return;
+                        tx,
+                        thumb_px,
+                        thumb_quality,
+                        display_px,
+                        cache_decision,
+                        gen_done,
+                        cancel,
+                        keep_start,
+                        keep_end,
+                        still_seek_thumbnail_pages,
+                    );
                 }
-                Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Canceled) => {
-                    ThumbMsgPayload::Canceled
-                }
-                Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Failed(error)) => {
-                    crate::logger::log(format!(
-                        "epub cover thumbnail failed {}: {error}",
-                        req.path.display()
-                    ));
-                    send_thumb_failed(req, tx, gen_done);
-                    return;
-                }
-            };
-            let _ = tx.send(ThumbMsg {
-                idx: req.idx,
-                input_seq: req.input_seq,
-                items_gen: req.items_gen,
-                request_id: req.request_id,
-                payload,
-            });
-            gen_done.fetch_add(1, Ordering::Relaxed);
+                _ => fallback_or_fail(),
+            }
             return;
         }
         Err(_) => {
@@ -8973,7 +9054,7 @@ mod tests {
                 cache_key_override: Some("folderthumb:root#pin:pdf|updated.epub||0|1|2".into()),
                 source_policy: LoadSourcePolicy::SourceOnly,
                 force_cache: true,
-                epub_pin_fallback: Some(Box::new(fallback)),
+                epub_pin_fallback: Some(PinFallback::Automatic(Box::new(fallback))),
                 ..Default::default()
             };
             request.set_auto_cover_crop(enabled.then(|| {
@@ -9012,7 +9093,7 @@ mod tests {
         let mut request = LoadRequest {
             path: tmp.path().join("missing.epub"),
             pdf_stamp_policy: PdfStampPolicy::ResolveInWorker,
-            epub_pin_fallback: Some(Box::new(fallback)),
+            epub_pin_fallback: Some(PinFallback::Automatic(Box::new(fallback))),
             input_seq: 12,
             items_gen: 19,
             pdf_render_validity: crate::pdf_loader::PdfRenderValidity::Viewer(pdf_owner.snapshot()),
@@ -11954,7 +12035,7 @@ mod tests {
         excluded.zip_entry = Some("missing.gif".into());
         excluded.file_type_visibility = fallback.file_type_visibility.clone();
         excluded.cache_key_override = Some("zipthumb:book.zip#pin:excluded-page".into());
-        excluded.epub_pin_fallback = Some(Box::new(fallback));
+        excluded.epub_pin_fallback = Some(PinFallback::Automatic(Box::new(fallback)));
         excluded.set_auto_cover_crop(request.auto_cover_crop);
         let pinned_key = cache_key_for_request(&excluded).unwrap().into_owned();
         let messages = run_cover_crop_request(&mut excluded, &catalog, None);
@@ -12759,7 +12840,7 @@ mod tests {
             file_type_visibility: policy,
             force_cache: true,
             source_policy: LoadSourcePolicy::SourceOnly,
-            epub_pin_fallback: Some(Box::new(fallback)),
+            epub_pin_fallback: Some(PinFallback::Automatic(Box::new(fallback))),
             ..Default::default()
         };
         target.assign_to_load_request(&mut request, "folderthumb:root", PinKeyMode::Exact, None);
@@ -13131,7 +13212,7 @@ mod tests {
             source_policy: LoadSourcePolicy::SourceOnly,
             force_cache: true,
             folder_thumb_provenance: Some(P::Seeded),
-            epub_pin_fallback: Some(Box::new(fallback)),
+            epub_pin_fallback: Some(PinFallback::Automatic(Box::new(fallback))),
             ..Default::default()
         };
         let (tx, rx) = mpsc::channel();
@@ -15338,10 +15419,133 @@ mod tests {
         let req = LoadRequest {
             epub_cover: EpubCoverRequest::Disabled,
             pdf_page: Some(7),
-            epub_pin_fallback: Some(Box::new(fallback.clone())),
+            epub_pin_fallback: Some(PinFallback::EpubBookCover(Box::new(fallback.clone()))),
             ..fallback
         };
         assert!(run_epub_cover_request(&req).0.pixels().is_some());
+    }
+
+    #[test]
+    fn epub_book_pin_fallback_stays_embedded_when_next_resolve_is_converted() {
+        for no_art in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut fallback = cached_epub_cover_request(root.path(), no_art);
+            let source = fallback.path.clone();
+            let EpubCoverRequest::Prepared {
+                cache_dir,
+                admission,
+                ..
+            } = &fallback.epub_cover
+            else {
+                unreachable!()
+            };
+            let cache_dir = cache_dir.clone();
+            let work = crate::catalog::CatalogWork::with_admission(&cache_dir, *admission);
+            // The first result is NotConverted. If a caller resolves again,
+            // publication is observable as this converted generation instead.
+            let _generation = crate::pdf_loader::pin_epub_for_test(&source, 981, 4096);
+            let _first_failure = crate::pdf_loader::fail_epub_once_for_test(
+                &source,
+                crate::pdf_loader::PdfReadError::NotConverted,
+            );
+            let resolves = crate::pdf_loader::RemoteResolveTestCounter::for_path(&source);
+            fallback.idx = 99; // Only the outer request belongs to keep 0..1.
+            let key = "pdfthumb:book.epub#pin:cover-race".to_owned();
+            let req = LoadRequest {
+                idx: 0,
+                request_id: ThumbnailRequestId::Registered(501),
+                input_seq: 12,
+                items_gen: 19,
+                pdf_page: Some(7),
+                epub_cover: EpubCoverRequest::Disabled,
+                cache_key_override: Some(key.clone()),
+                catalog_target: RequestCatalog::Parent {
+                    row: ParentRow {
+                        source: source.clone(),
+                        folder: root.path().to_path_buf(),
+                        row_key: key.clone(),
+                    },
+                    work,
+                },
+                epub_pin_fallback: Some(PinFallback::EpubBookCover(Box::new(fallback.clone()))),
+                ..fallback
+            };
+            let (message, map) = run_epub_cover_request(&req);
+            assert_eq!(
+                resolves.take(),
+                1,
+                "book art must not resolve PDF page 0 again"
+            );
+            assert_eq!(
+                (
+                    message.idx,
+                    message.request_id,
+                    message.input_seq,
+                    message.items_gen
+                ),
+                (0, req.request_id, 12, 19)
+            );
+            if no_art {
+                assert!(message.pixels().is_none());
+                assert!(!message.is_canceled());
+            } else {
+                let pixels = message.pixels().expect("the cached embedded cover");
+                assert_eq!(pixels.cover, CoverIdentity::Unrotatable);
+                assert_eq!(pixels.origin, ThumbLoadOrigin::FinalCache);
+                assert!(pixels.origin.blocks_idle_upgrade());
+                assert_eq!(pixels.source_dims, Some((640, 960)));
+                assert!(matches!(
+                    pixels.auto_material,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic
+                ));
+            }
+            assert!(map.is_empty());
+            let catalog = crate::catalog::CatalogDb::open(&cache_dir, root.path()).unwrap();
+            assert!(catalog.load_one(&key).unwrap().is_none());
+            assert!(catalog.load_one("pdfthumb:book.epub").unwrap().is_none());
+            assert!(catalog.load_all().unwrap().is_empty());
+            // Confirm the one-shot seam did not leave a permanent failure: a
+            // second resolution really would have entered the converted route.
+            let read = crate::pdf_loader::resolve_read_target(&source).unwrap();
+            assert_eq!(read.stamp.generation_catalog_pair(), Some((981, 4096)));
+        }
+    }
+
+    #[test]
+    fn epub_book_pin_cover_fallback_cancels_outside_outer_keep() {
+        let root = tempfile::tempdir().unwrap();
+        let (fallback, _unconverted) = unconverted_epub_cover_request(root.path(), false);
+        let req = LoadRequest {
+            idx: 1,
+            pdf_page: Some(7),
+            epub_cover: EpubCoverRequest::Disabled,
+            epub_pin_fallback: Some(PinFallback::EpubBookCover(Box::new(fallback.clone()))),
+            ..fallback
+        };
+        assert!(run_epub_cover_request(&req).0.is_canceled());
+    }
+
+    #[test]
+    fn epub_book_pin_cover_fallback_does_not_extract_when_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let fallback = cached_epub_cover_request(root.path(), false);
+        let _unavailable = crate::pdf_loader::fail_epub_for_test(
+            &fallback.path,
+            crate::pdf_loader::PdfReadError::EpubUnavailable {
+                reason: "test startup gate".into(),
+            },
+        );
+        let resolves = crate::pdf_loader::RemoteResolveTestCounter::for_path(&fallback.path);
+        let req = LoadRequest {
+            pdf_page: Some(7),
+            epub_cover: EpubCoverRequest::Disabled,
+            epub_pin_fallback: Some(PinFallback::EpubBookCover(Box::new(fallback.clone()))),
+            ..fallback
+        };
+        let (message, map) = run_epub_cover_request(&req);
+        assert!(message.pixels().is_none());
+        assert_eq!(resolves.take(), 1);
+        assert!(map.is_empty());
     }
 
     #[test]
@@ -15360,7 +15564,7 @@ mod tests {
         let req = LoadRequest {
             pdf_page: Some(7),
             epub_cover: EpubCoverRequest::Disabled,
-            epub_pin_fallback: Some(Box::new(automatic.clone())),
+            epub_pin_fallback: Some(PinFallback::EpubBookCover(Box::new(automatic.clone()))),
             cache_key_override: Some("pdfthumb:book.epub#pin:pdfpage".into()),
             ..automatic
         };

@@ -200,8 +200,12 @@ mimageviewer-epub-pdf cover <in.epub>
   変換済みならピンが今までどおり効く。**ピンの記録・切り抜きの記録は変えない**。
   `ContainerKindForPin::PdfFile` の代替要求は、生成時に `cover_scope = None` とする。
   抽出画像は回転不可なので、自動 page 0 の回転範囲を本自身の正確なピンの範囲へ union しない。
+  種類は `PinFallback::EpubBookCover` に保持する。固定ページの解決で `NotConverted` を得たら、
+  代替要求を `process_epub_cover_request` の抽出処理へ直接渡す。通常の `process_load_request` へ
+  再投入せず、PDF の変換状態を解決し直さない。途中で変換結果が公開されても抽出画像 / 表紙なしで完了する。
   フォルダのピン (コンテナがフォルダ) の代替要求はフォルダの自動の代表の要求で、印を持たない (例外 A は今のまま)。
   `ContainerKindForPin::Folder` の代替要求は回転可能な画像を含み得るため、既存の `cover_scope` と再帰 union を維持する。
+  Folder / 除外された書庫内ピンの代替は `PinFallback::Automatic` とし、従来どおり通常の worker へ再投入する。
 - worker は印のある要求で `NotConverted` のとき、生成器へ進む。結果は:
   - 画像 → `ThumbMsgPayload::Pixels`。`cover: CoverIdentity::Unrotatable` (回転・切り抜きの対象外、§4.7)、
     `auto_material: NotAutomatic`、`source_dims` は表紙画像の寸法。
@@ -509,11 +513,11 @@ cover 起動だけ Job のプロセスメモリ上限 512 MiB と既存 10 秒�
 | 通常フォルダの `PdfFile(.epub)` | `make_load_request_with_visibility` が `Automatic` を付ける |
 | 検索・コレクション・履歴・タグ・スマートフォルダの本 | 同じ生成関数。full-path 鍵でも同じ印。`make_load_request_marks_only_epub_book_tiles_at_every_key_entry` で検査 |
 | priority / prefetch / idle upgrade の通常 pool への投入 | すべて `attach_pool_thumbnail_context` → `prepare_epub_cover`。既存の共有 I/O owner と cache admission を `Prepared` に捕捉 |
-| EPUB 本自身のピン | ピン要求は `Disabled`、元の自動要求を `epub_pin_fallback` に保存。共通 pool 入口で代替も準備 |
-| フォルダの EPUB ページピン | ピン・フォルダ自動代替とも `Disabled`。未変換の内部画像をフォルダ代表へ採らない |
+| EPUB 本自身のピン | ピン要求は `Disabled`、元の自動要求を `PinFallback::EpubBookCover` に保存。共通 pool 入口で代替も準備。`NotConverted` では共通抽出へ直行し PDF 再解決なし |
+| フォルダの EPUB ページピン | ピン・フォルダ自動代替とも `Disabled`、代替の種類は `PinFallback::Automatic`。通常の処理へ再投入し、未変換の内部画像をフォルダ代表へ採らない |
 | `PdfPage`、通常 PDF、ZIP、画像、フォルダ | `Disabled`。ページ・他の種類に抽出を適用しない |
 | サイズ標本の要求キー計算 | pool へ投入しない。印の準備・抽出なし |
-| `color_filter` の色抽出、`book_cover` の AI 表紙 | タイルとは別用途。印を準備せず、既存の未変換拒否を維持。`book_cover` は型付きエラーへの match 追従のみ |
+| `color_filter` の色抽出、`book_cover` の AI 表紙 | タイルとは別用途。印を準備せず、既存の未変換拒否を維持。`book_cover` が通常の代替として消費するのは `PinFallback::Automatic` だけ |
 | Remote の本の表紙 | `load_image_timed` の既存 PDF 解決境界で `NotConverted` + Thumbnail + File + EPUB の場合だけ生成器へ進む。ページは従来どおり |
 
 ### 検証条件
@@ -561,7 +565,7 @@ cover 起動だけ Job のプロセスメモリ上限 512 MiB と既存 10 秒�
 | `docs/architecture-overview.md` | 新モジュールと責務の説明 |
 | `docs/epub-cover-thumbnail-794-plan.md` | 実装済み(レビュー待ち)・入口表・検証引き継ぎ |
 
-### 追加テストの全一覧 (92 件、今回追加 2 件は未実行。共有 runner の結果は §13)
+### 追加テストの全一覧 (95 件、共有 runner の結果と今回の再検証待ちは §13)
 
 worker の3件の CLI 試験は `cover_cli` integration test binary。以下は crate 名を除くモジュールパス。
 
@@ -644,6 +648,9 @@ worker の3件の CLI 試験は `cover_cli` integration test binary。以下は 
 - `thumb_loader::tests::unmarked_epub_page_does_not_use_saved_cover`
 - `thumb_loader::tests::marked_epub_unavailable_does_not_use_saved_cover`
 - `thumb_loader::tests::epub_book_pin_uses_automatic_cover_only_after_not_converted`
+- `thumb_loader::tests::epub_book_pin_fallback_stays_embedded_when_next_resolve_is_converted`
+- `thumb_loader::tests::epub_book_pin_cover_fallback_cancels_outside_outer_keep`
+- `thumb_loader::tests::epub_book_pin_cover_fallback_does_not_extract_when_unavailable`
 - `thumb_loader::tests::marked_epub_out_of_keep_uses_cancel_terminal`
 - `thumb_loader::tests::converted_epub_pin_keeps_page_and_does_not_use_automatic_fallback`
 - `thumb_loader::tests::marked_epub_no_cover_keeps_existing_icon_terminal`
@@ -696,7 +703,7 @@ native_test_args の試験用 PowerShell 子で 512 MiB を超える確保を試
 共有 runner の対象は worker 全件と `epub_convert`・`job_process` (§11 の filter)。利用者の指定により、
 実装担当はコンパイル・試験・製品起動を行わず、最後に引数なしの `cargo fmt` を実行して引き継ぐ。
 
-## 13. 共有 runner の失敗修正 (第 4 回)
+## 13. 共有 runner の失敗修正と本の代替要求 (第 4〜5 回)
 
 設計担当の実行報告: HEAD `cc278ed59` はコンパイル成功、worker 96 件すべて成功。
 本体 lib の関連 filter は 1,315 件中 1,306 成功・9 失敗。以下はその報告と source inspection に基づく
@@ -711,15 +718,45 @@ native_test_args の試験用 PowerShell 子で 512 MiB を超える確保を試
   `cover_auto_epub_fallback_off_keeps_stage_one_base_row`・`epub_fallback_worker_uses_outer_request_correlation_and_completes_once`・
   `missing_epub_page_pin_falls_back_to_folder_representative_in_worker` も未変換の原因を明示する。
   利用不可・変換済みのピン・Remote の既存エラー区別は、既にそれぞれ専用 seam を使うため維持する。
-- B: `apply_folder_thumb_pin` が代替要求を生成する境界で、既存の `ContainerKindForPin::PdfFile` にだけ
+- B (第 4 回): `apply_folder_thumb_pin` が代替要求を生成する境界で、既存の `ContainerKindForPin::PdfFile` にだけ
   `cover_scope = None` を指定する。新たな bool は追加せず、`Folder` の代替要求は変更しない。
   共通の `prepare_cover_refresh` の union 処理と既存の `app/cover_scope_tests.rs` は変更しない。
   本自身のページ 0・2・3 の回転範囲と Folder 自動表紙の union を、通常鍵・full-path 鍵で追加検査する (§11 の新規 2 件)。
 
+### 第 5 回: 独立レビュー第 4 回 P2 の対応
+
+HEAD `93b767e10` の本用代替要求は scope を外していたが、通常 worker への再投入が PDF の状態を
+再解決するため、その間の変換公開で page 0 を scope なしで読む経路が残っていた。
+これは通常の操作で起こる状態遷移なので、まれな失敗の割り切りでは扱わない。
+
+- `epub_pin_fallback` は `Option<PinFallback>` とし、`Automatic(Box<LoadRequest>)` と
+  `EpubBookCover(Box<LoadRequest>)` を区別する。scope の有無を種類の印にはしない。
+  `Deref` / `DerefMut` は共通の要求属性の参照・再帰準備に使い、実行入口は enum で分岐する。
+- 本自身のピンが `NotConverted` になったら `EpubBookCover` の要求へ outer の相関・keep 属性を引き継ぎ、
+  共通の `process_epub_cover_request` へ直接渡す。再解決・通常 PDF 処理への再投入はしない。
+  共通関数は PDF provider / `cache_map` を受け取らず、既存の取消・keep・計装・`FinalCache`・
+  `Unrotatable` と画像なし終端をそのまま返す。`pdfthumb:` / 親行へ保存する経路を持たない。
+- Folder / 除外された書庫ピンの `Automatic` は既存の再投入・scope union を維持する。
+  AI の `book_cover` も通常の代替だけを消費し、本用抽出要求から PDF page 0 へ戻らない。
+  未変換 EPUB の AI 表紙を扱わない既存の仕様は維持する。
+- `pdf_loader` のテスト専用失敗 seam に `Once` を加えた。最初だけ `NotConverted`、次は既存の
+  `pin_epub_for_test` の変換済み世代を返す条件で、解決回数 1 回・抽出画像 / 表紙なし・outer の相関と keep・
+  PDF / 親行 / map 非保存を検査する。検査後の明示的な解決が実際に変換済みになることも確認する。
+  本用代替の範囲外取消と `EpubUnavailable` の拒否も追加した (§11 の新規 3 件)。
+- 既存の Folder / 書庫代替・catalog provider の試験用要求は `Automatic` に型を追従。
+  `epub_fallback_worker_uses_outer_request_correlation_and_completes_once` と
+  `cover_auto_epub_fallback_off_keeps_stage_one_base_row` が通常経路への再投入を引き続き検査する。
+  `app/cover_scope_tests.rs` の既存アサーションは変更しない。
+
+第 5 回の変更ファイル: `src/thumb_loader.rs`、`src/app.rs`、`src/app/book_cover.rs`、
+`src/pdf_loader.rs` (テスト専用 seam)、`src/thumb_loader/converted_source_tests.rs`、
+`src/thumb_loader/catalog_provider.rs` (既存試験の型追従)、本設計書、`docs/async-architecture.md`。
+実装担当のコンパイル・テスト・製品起動は引き続き未実施。共有 runner の再実行待ち。
+
 今回の関連 filter (共有 runner で実行):
 
 ```powershell
-cargo nextest run -p mimageviewer --lib -E 'test(/thumb_loader::/) + test(/remote_ipc::container::tests::remote_.*epub/) + test(/app::epub_cover_request_tests::/) + test(/app::cover_scope_tests::/) + test(/missing_epub_page_pin_falls_back_to_folder_representative_in_worker/)'
+cargo nextest run -p mimageviewer --lib -E 'test(/thumb_loader::/) + test(/pdf_loader::/) + test(/remote_ipc::container::tests::remote_.*epub/) + test(/app::epub_cover_request_tests::/) + test(/app::cover_scope_tests::/) + test(/app::book_cover::/) + test(/missing_epub_page_pin_falls_back_to_folder_representative_in_worker/)'
 ```
 
 既存の `nested_archive_pin_fallback_unions_folder_cover_and_propagates_refresh` も Folder の union の回帰対象として維持する。

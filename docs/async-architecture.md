@@ -1161,6 +1161,10 @@ mainの成功したitems置換とQuick Folder切替で退役し、遅延結果�
 `PdfFile(.epub)` の自動タイル要求だけを型付きの印で識別し、サムネイル worker が
 `NotConverted` を得た場合に `epub_cover_thumbnail` を呼ぶ。変換済み・本の中のページ・
 フォルダの自動代表は既存 PDF 経路を維持する。Remote の表紙も同じ生成器を使う。
+本自身のピンの代替は `PinFallback::EpubBookCover` とし、固定ページの `NotConverted` から
+共通の `process_epub_cover_request` へ直行する。通常 worker へ再投入して変換状態を解決し直さない。
+途中で変換が公開されても、抽出画像が PDF page 0 に替わらない。Folder / 書庫の `Automatic` は
+従来どおり再投入し、scope の再帰 union を維持する。共通抽出は PDF provider と `cache_map` を受け取らない。
 キャッシュは元 EPUB の FILETIME/サイズによる `audioart:<hash>:epub1:<basename>` で、
 画像と表紙なしを保存する。mp3 と epub の完全在庫で既存の掃除を行う。
 DB lookup は I/O 許可の外、miss 後の子プロセス起動とデコードだけ既存プロセス共有

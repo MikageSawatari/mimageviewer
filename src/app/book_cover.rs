@@ -8,7 +8,7 @@ use crate::cover_auto_crop::CoverAutoCropScope;
 use crate::folder_thumb_pins::{
     CoverCrop, FileKind, FolderPin, FolderPinSource, PinKeyMode, ResolvedKind, ResolvedPinTarget,
 };
-use crate::thumb_loader::{ReadLocation, ResolveStrategy};
+use crate::thumb_loader::{PinFallback, ReadLocation, ResolveStrategy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BookKind {
@@ -524,7 +524,7 @@ impl CoverResolver<'_> {
             request.cover_auto_crop_scope = self.env.cover_auto_crop_scope.clone();
             request.set_auto_cover_crop(self.env.cover_auto_crop_scope.identity_for(path));
             if !request.file_type_visibility.is_all_visible()
-                && request.epub_pin_fallback.is_some()
+                && matches!(request.epub_pin_fallback, Some(PinFallback::Automatic(_)))
                 && (request.zip_entry.is_some()
                     || matches!(
                         request.resolve_override,
@@ -534,13 +534,16 @@ impl CoverResolver<'_> {
                     ))
                 && !crate::thumb_loader::policy_archive_pin_visible(&request, None)
             {
-                request = *request.epub_pin_fallback.take().unwrap();
-                continue;
+                if let Some(PinFallback::Automatic(fallback)) = request.epub_pin_fallback.take() {
+                    request = *fallback;
+                    continue;
+                }
             }
             let prepared = match crate::thumb_loader::prepare_load_request_stamp(&request) {
                 Ok(prepared) => prepared,
                 Err(_) => {
-                    if let Some(fallback) = request.epub_pin_fallback.take() {
+                    if let Some(PinFallback::Automatic(fallback)) = request.epub_pin_fallback.take()
+                    {
                         request = *fallback;
                         continue;
                     }

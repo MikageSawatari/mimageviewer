@@ -114,7 +114,7 @@ fn converted_source_factory_fallback_dispatch(zipdir: bool, stamp_failure: bool)
                 // ZipDir's factory does not currently create epub_pin_fallback.
                 // Compose a factory-generated ZipDir base with the real outer pin
                 // to exercise the handler's source-fact transport independently.
-                request.epub_pin_fallback = Some(Box::new(
+                request.epub_pin_fallback = Some(PinFallback::Automatic(Box::new(
                     crate::app::converted_fallback_request_for_test(
                         &GridItem::ZipDir {
                             zip_path: original.clone(),
@@ -127,7 +127,7 @@ fn converted_source_factory_fallback_dispatch(zipdir: bool, stamp_failure: bool)
                         None,
                         &policy,
                     ),
-                ));
+                )));
             }
             let fallback = request.epub_pin_fallback.as_ref().unwrap();
             assert_eq!(fallback.path, *current);

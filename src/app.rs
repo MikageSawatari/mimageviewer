@@ -110212,13 +110212,13 @@ fn apply_folder_thumb_pin(
         .then(|| {
             let mut fallback = base_req.clone();
             if matches!(container_kind, ContainerKindForPin::PdfFile) {
-                // A book's unresolved EPUB pin falls back to unrotatable
-                // extracted art. Its automatic page-0 scope is not a rotation
-                // dependency of the exact pin. Folder fallbacks keep their
-                // automatic cover scope for the existing recursive union.
+                // Execution of this typed fallback never resolves PDF again.
+                // The extracted art has no page-0 rotation dependency.
                 fallback.cover_scope = None;
+                crate::thumb_loader::PinFallback::EpubBookCover(Box::new(fallback))
+            } else {
+                crate::thumb_loader::PinFallback::Automatic(Box::new(fallback))
             }
-            Box::new(fallback)
         });
     let cover_scope = {
         use crate::cover_source_scope::CoverSourceScope as S;
@@ -114565,7 +114565,7 @@ mod depth_slideshow_folder_tests {
 #[cfg(test)]
 mod epub_cover_request_tests {
     use super::*;
-    use crate::thumb_loader::EpubCoverRequest;
+    use crate::thumb_loader::{EpubCoverRequest, PinFallback};
 
     fn request(
         item: &GridItem,
@@ -114654,6 +114654,7 @@ mod epub_cover_request_tests {
                         .epub_pin_fallback
                         .as_ref()
                         .expect("EPUB automatic request");
+                    assert!(matches!(fallback, PinFallback::EpubBookCover(_)));
                     assert!(matches!(fallback.epub_cover, EpubCoverRequest::Automatic));
                     assert_eq!(fallback.pdf_page, Some(0));
                     assert!(fallback.cover_crop.is_none());
@@ -114679,6 +114680,10 @@ mod epub_cover_request_tests {
         )]);
         let req = request(&GridItem::Folder(root.path().to_path_buf()), false, &pins);
         assert!(matches!(req.epub_cover, EpubCoverRequest::Disabled));
+        assert!(matches!(
+            req.epub_pin_fallback.as_ref(),
+            Some(PinFallback::Automatic(_))
+        ));
         assert!(matches!(
             req.epub_pin_fallback
                 .as_ref()
@@ -114736,6 +114741,7 @@ mod epub_cover_request_tests {
         for full_path in [false, true] {
             let req = request(&GridItem::PdfFile(source.clone()), full_path, &pins);
             let fallback = req.epub_pin_fallback.as_ref().expect("book fallback");
+            assert!(matches!(fallback, PinFallback::EpubBookCover(_)));
             assert!(matches!(fallback.epub_cover, EpubCoverRequest::Automatic));
             assert!(fallback.cover_scope.is_none());
             for (page, expected) in [(0, false), (2, true), (3, false)] {
@@ -114780,6 +114786,7 @@ mod epub_cover_request_tests {
         for full_path in [false, true] {
             let req = request(&GridItem::Folder(folder.clone()), full_path, &pins);
             let fallback = req.epub_pin_fallback.as_ref().expect("folder fallback");
+            assert!(matches!(fallback, PinFallback::Automatic(_)));
             assert!(matches!(fallback.epub_cover, EpubCoverRequest::Disabled));
             assert!(fallback.cover_scope.is_some());
             for (key, expected) in [
