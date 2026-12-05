@@ -714,6 +714,8 @@ thread_local! {
 }
 #[cfg(windows)]
 mod native_video;
+#[cfg(all(test, windows))]
+pub(crate) use native_video::context_menu_tests as native_video_context_menu_tests;
 #[cfg(windows)]
 mod presentation_transition;
 #[cfg(windows)]

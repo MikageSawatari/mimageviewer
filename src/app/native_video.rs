@@ -1,6 +1,9 @@
 #[cfg(windows)]
 use super::*;
 
+#[cfg(all(test, windows))]
+pub(crate) mod context_menu_tests;
+
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeVideoTargetAdmission {

@@ -249,9 +249,12 @@
 
 ### 1.896 メインウィンドウの native 動画の全画面で、長押しの右クリックメニューが出ない可能性 — §1.363 段 3 の作業から (2026-11-25)
 
-- 状態: **未着手・未確認 (コード読み、実行時の観測なし)、収録版未定**。script-363 の担当の報告: 描画の関数が、唯一のメニュー表示の呼び出しより前に return する。リングが無効のときに長押しでメニューを開く状態にする経路はあるが、それを表示する経路がコード上見当たらない。
+- 状態: **実装済み・自動検証とサブ PC の実機確認は未実施、未取り込み・収録版未定** (2026-12-05、ブランチ `fix-896-native-video-menu`)。利用者判断に従い、メインの native 動画の長押しと短押し=メニューの表示経路を追加。detached の述語・viewport 経路と §1.363 のスロット実行の保留は維持。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) コードで確定 + (c) 実機確認が要る。メインウィンドウの native 動画は、唯一のメニュー表示の呼び出し `show_fs_context_menu` (`ui_fullscreen.rs` 31801 行付近) より前に return する (29254-29278 行、`native_video_backdrop_target_for_fs && !detached`)。`fs_context_menu_idx` を立てる経路 (`native_video.rs` 16638 行付近、短押しを右クリックメニューにした場合 46342 行付近) はあるが表示に届かず、立った状態が残って次の左クリック・右押しが消費される (推論)。マニュアル (`manual/fullscreen.html` 107 行) は長押しでメニューが出ると書いている。直し方: メニュー表示を関数に切り出し、native backdrop の分岐 (メイン専用、detached の述語は変えない) からも呼ぶ。メニューが presenter の上に出るかは実機確認が要る。§1.363 のスクリプト実行との順番があるので、着手は相談。
-- 次: 実機で長押しの右クリックがメニューを出すかを確かめる (サブ PC)。出なければ表示の経路を足す。§1.363 の native 動画の右クリックメニューからのスクリプト実行はこの件の後。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ `fix-896-native-video-menu`、未取り込み): 原因は `src/ui_fullscreen.rs::render_fullscreen_viewport_with_root_input` のメイン native backdrop 早期 return が `show_fs_context_menu` に届かないこと。
+  `present_fs_context_menu_for_frame` に表示と結果の処理を集約し、既存描画末尾とメイン専用分岐から呼ぶ。native 完了時の要求解除は既存 consumer を共用し、長押しの離し時の受付と detached の経路を維持。
+  回帰テスト: `native_video_menu_896_long_press_release_is_presented_once_and_retires_request` / `native_video_menu_896_short_tap_is_presented_once_and_retires_request` ほか同 prefix 計6件 (表示回数・要求解除・次の左クリック・detached・閉じる・スロット保留)。実行での確認は設計担当が行う。
+- 次: 設計担当の自動検証後、サブ PC で長押しと短押し=メニュー、owner 窓・座標・presenter の上への表示、メニューを閉じた後の左クリックを確認する。§1.363 の native 動画のメニューからのスロット実行は引き続き保留。
 
 ### 1.892 mIV Remote で見開きの設定を変えた直後、☰ が 1 回目で開かないことがある — v5.8.0 のサブ PC 確認から (2026-11-25)
 
