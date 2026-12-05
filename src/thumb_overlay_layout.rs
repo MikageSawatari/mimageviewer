@@ -288,6 +288,9 @@ pub struct ThumbnailOverlayLayoutInput<'a> {
     pub bottom_container: Option<BottomContainerInput<'a>>,
     pub rating_text: Option<&'a str>,
     pub filename: Option<&'a str>,
+    /// Image names enabled by the image-name setting have no legacy placement to preserve.
+    /// Always reserve the central bookmark title for them, as for width-prioritized names.
+    pub filename_avoids_bookmark_title: bool,
 }
 
 /// Per-name multiplier, applied after the existing cell-dependent font calculation.
@@ -964,10 +967,13 @@ fn layout_badges(
     });
     // Folder-name badges retain their entire legacy layout. For filenames, an enabled width
     // preference also reserves the existing central title rather than painting through it.
+    // New image filenames always reserve it: they have no legacy placement to preserve.
     let prioritize_filename = input.name_style.prioritize_width
         && !input
             .bottom_container
             .is_some_and(|c| c.kind == BottomContainerKind::Folder);
+    let avoid_bookmark_title =
+        prioritize_filename || input.show_type_icon || input.filename_avoids_bookmark_title;
     let bottom_reserve = if input.book_resume_meter {
         BOOK_RESUME_METER_RESERVE
     } else {
@@ -985,7 +991,7 @@ fn layout_badges(
             || top_left
                 .placements()
                 .any(|badge| badge.rect.intersects(rect))
-            || ((prioritize_filename || input.show_type_icon)
+            || (avoid_bookmark_title
                 && bookmark_title
                     .as_ref()
                     .is_some_and(|title| title.rect.intersects(rect)))
@@ -1148,7 +1154,7 @@ fn layout_badges(
         .chain(
             bookmark_title
                 .iter()
-                .filter(|_| prioritize_filename || input.show_type_icon)
+                .filter(|_| avoid_bookmark_title)
                 .map(|title| title.rect),
         )
         .collect();
@@ -1411,6 +1417,58 @@ fn fit_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_filename_reserves_bookmark_title_and_legacy_names_keep_their_placements() {
+        let mut legacy_overlap = false;
+        let mut right_badge_checked = false;
+        for size in [96.0, 120.0, 160.0] {
+            let (cell, inner) = square_cell(size);
+            let mut input = duration_input(cell, inner);
+            input.name_style.font_scale = 2.0;
+            input.name_style.max_lines = 3;
+            input.filename = Some("長い画像の名前と中央タイトルの重なりを確認する画像.png");
+            input.rating_text = Some("★★★");
+            input.filter_match_count = Some(42);
+            input.page_count = Some("123P");
+            let no_title = layout_thumbnail_overlays(input.clone(), measure);
+            input.bookmark_title = Some("場面");
+            let mut legacy = layout_thumbnail_overlays(input.clone(), measure);
+            let title = legacy.bookmark_title.take().expect("bookmark title fits");
+            legacy_overlap |= legacy
+                .bottom_left
+                .filename
+                .as_ref()
+                .is_some_and(|name| name.rect.intersects(title.rect));
+            // A false flag preserves the pre-existing video-name geometry, including its
+            // historical lack of a central-title reservation when both settings are OFF.
+            assert_eq!(legacy, no_title);
+
+            input.filename_avoids_bookmark_title = true;
+            let layout = layout_thumbnail_overlays(input, measure);
+            assert_eq!(layout.bookmark_title.as_ref(), Some(&title));
+            for badge in layout
+                .badge_placements()
+                .filter(|badge| badge.kind != BadgeKind::BookmarkTitle)
+            {
+                assert!(!badge.rect.intersects(title.rect), "{size}: {badge:?}");
+            }
+            if let Some(name) = &layout.bottom_left.filename {
+                assert!(name.text.lines().count() < 3, "{size}: {name:?}");
+            }
+            right_badge_checked |= layout.filter_match_count.is_some()
+                || layout.page_count.is_some()
+                || layout.media_duration.is_some();
+        }
+        assert!(
+            legacy_overlap,
+            "the fixture exercises the original name overlap"
+        );
+        assert!(
+            right_badge_checked,
+            "exercise visible right-side placements"
+        );
+    }
 
     #[test]
     fn bookmark_title_fits_across_type_slot_bottom_boundary() {
@@ -2823,6 +2881,7 @@ mod tests {
 
     fn duration_input(cell: egui::Rect, inner: egui::Rect) -> ThumbnailOverlayLayoutInput<'static> {
         ThumbnailOverlayLayoutInput {
+            filename_avoids_bookmark_title: false,
             show_type_icon: false,
             cell,
             inner,
@@ -3218,6 +3277,7 @@ mod tests {
             let (cell, inner) = square_cell(width);
             let layout = layout_thumbnail_overlays(
                 ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     cell,
                     inner,
@@ -3282,6 +3342,7 @@ mod tests {
             let (cell, inner) = square_cell(width);
             let layout = layout_thumbnail_overlays(
                 ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     cell,
                     inner,
@@ -3321,6 +3382,7 @@ mod tests {
         let (cell, inner) = square_cell(100.0);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell,
                 inner,
@@ -3354,6 +3416,7 @@ mod tests {
             let (cell, inner) = square_cell(width);
             let layout = layout_thumbnail_overlays(
                 ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     cell,
                     inner,
@@ -3399,6 +3462,7 @@ mod tests {
             let (cell, inner) = square_cell(width);
             let layout = layout_thumbnail_overlays(
                 ThumbnailOverlayLayoutInput {
+                    filename_avoids_bookmark_title: false,
                     show_type_icon: false,
                     cell,
                     inner,
@@ -3463,6 +3527,7 @@ mod tests {
         let tags = tags(&["#風景", "旅行"]);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell,
                 inner,
@@ -3502,6 +3567,7 @@ mod tests {
         let tags = tags(&["#tag"]);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell,
                 inner,
@@ -3551,6 +3617,7 @@ mod tests {
         let tags = tags(&["#very-long-tag"]);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell,
                 inner,
@@ -3588,6 +3655,7 @@ mod tests {
         let tags = tags(&["#同時表示"]);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell,
                 inner,
@@ -3629,6 +3697,7 @@ mod tests {
         let (cell_rect, inner) = cell(240.0);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell: cell_rect,
                 inner,
@@ -3667,6 +3736,7 @@ mod tests {
         let (cell_rect, inner) = cell(240.0);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell: cell_rect,
                 inner,
@@ -3705,6 +3775,7 @@ mod tests {
         let (cell_rect, inner) = cell(240.0);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell: cell_rect,
                 inner,
@@ -3743,6 +3814,7 @@ mod tests {
         let tags = tags(&["#非常に長い日本語タグ名がここに入ります"]);
         let layout = layout_thumbnail_overlays(
             ThumbnailOverlayLayoutInput {
+                filename_avoids_bookmark_title: false,
                 show_type_icon: false,
                 cell,
                 inner,

@@ -528,6 +528,11 @@ pub(crate) fn layout_cell_overlays(
             bottom_container,
             rating_text: rating_text.as_deref(),
             filename,
+            filename_avoids_bookmark_title: image_thumbnail_filename(
+                item,
+                name_style.include_image_names,
+            )
+            .is_some(),
             name_style,
         },
         |text, style| crate::ui_helpers::measure_thumbnail_badge_text(painter, text, style),
@@ -4693,6 +4698,87 @@ mod thumbnail_image_names_tests {
     }
 
     #[test]
+    fn image_names_avoid_bookmark_titles_without_type_icon_or_width_priority() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let name = "春の旅先で撮影した桜と青空と山並みのとても長い名前";
+        let cases = [
+            (GridItem::Image(format!("{name}.png").into()), true),
+            (
+                GridItem::ZipImage {
+                    zip_path: "book.zip".into(),
+                    entry_name: format!("photos/spring/{name}.png"),
+                },
+                true,
+            ),
+            (GridItem::Video(format!("{name}.mp4").into()), false),
+        ];
+        let mut legacy_video_overlap = false;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            for size in [96.0, 120.0, 160.0] {
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(size, size));
+                for (item, image_name) in &cases {
+                    let make_layout = |bookmark_title| {
+                        layout_cell_overlays(
+                            ui.painter(),
+                            cell,
+                            EditBadgeFlags::default(),
+                            3,
+                            item,
+                            &ThumbnailState::Pending,
+                            &[],
+                            None,
+                            bookmark_title,
+                            false,
+                            VideoThumbnailIndicator::PlayIcon,
+                            AudioThumbnailIndicator::default(),
+                            false,
+                            Some(42),
+                            Some("1:02:03"),
+                            Some("123P"),
+                            false,
+                            ThumbnailNameStyle {
+                                font_scale: 2.0,
+                                max_lines: 3,
+                                prioritize_width: false,
+                                include_image_names: true,
+                            },
+                            false,
+                            false,
+                        )
+                    };
+                    let mut layout = make_layout(Some("場面"));
+                    let title = layout.bookmark_title.as_ref().expect("bookmark title fits");
+                    if *image_name {
+                        for badge in layout.badge_placements().filter(|badge| {
+                            badge.kind != crate::thumb_overlay_layout::BadgeKind::BookmarkTitle
+                        }) {
+                            assert!(
+                                !badge.rect.intersects(title.rect),
+                                "{size} / {item:?}: {badge:?}"
+                            );
+                        }
+                    } else {
+                        legacy_video_overlap |= layout
+                            .bottom_left
+                            .filename
+                            .as_ref()
+                            .is_some_and(|name| name.rect.intersects(title.rect));
+                        layout.bookmark_title = None;
+                        assert_eq!(layout, make_layout(None), "legacy video at {size}");
+                    }
+                }
+            }
+        });
+        drop(crate::test_ui::headless_paint_output(output));
+        assert!(
+            legacy_video_overlap,
+            "exercise the preserved legacy video geometry"
+        );
+    }
+
+    #[test]
     fn image_names_crowded_cells_keep_placements_inside_and_share_paint_and_hit_rects() {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -4707,100 +4793,105 @@ mod thumbnail_image_names_tests {
                     entry_name: format!("photos/spring/{name}"),
                 },
             ] {
-                for size in [96.0, 144.0, 240.0] {
-                    for prioritize_width in [false, true] {
-                        let cell = egui::Rect::from_min_size(
-                            egui::pos2(10.0, 10.0),
-                            egui::vec2(size, size),
-                        );
-                        let layout = layout_cell_overlays(
-                            ui.painter(),
-                            cell,
-                            EditBadgeFlags {
-                                page_override: true,
-                                local_adjust: true,
-                                mask: true,
-                                conceal: true,
-                                comic: true,
-                                crop: true,
-                                pin: true,
-                            },
-                            3,
-                            &item,
-                            &loaded,
-                            &tags,
-                            None,
-                            None,
-                            false,
-                            VideoThumbnailIndicator::default(),
-                            AudioThumbnailIndicator::default(),
-                            true,
-                            None,
-                            None,
-                            None,
-                            true,
-                            ThumbnailNameStyle {
-                                font_scale: 1.5,
-                                max_lines: 3,
-                                prioritize_width,
-                                include_image_names: true,
-                            },
-                            true,
-                            false,
-                        );
-                        let filename = layout
-                            .bottom_left
-                            .filename
-                            .as_ref()
-                            .expect("image name fits");
-                        assert!(filename.text.lines().count() <= 3);
-                        if size == 240.0 {
-                            assert!(filename.text.lines().count() > 1, "exercise wrapping");
-                        }
-                        let badges: Vec<_> = layout.badge_placements().collect();
-                        let mut reserved =
-                            vec![layout.check.unwrap(), layout.book_resume_meter.unwrap()];
-                        for badge in badges {
-                            assert!(
-                                cell.contains_rect(badge.rect),
-                                "{size} / {prioritize_width}: {badge:?}"
+                for bookmark_title in [None, Some("scene")] {
+                    for size in [96.0, 144.0, 240.0] {
+                        for prioritize_width in [false, true] {
+                            let cell = egui::Rect::from_min_size(
+                                egui::pos2(10.0, 10.0),
+                                egui::vec2(size, size),
                             );
-                            for other in &reserved {
-                                assert!(
-                                    !badge.rect.intersects(*other),
-                                    "{size} / {prioritize_width}: {badge:?} overlaps {other:?}"
-                                );
+                            let layout = layout_cell_overlays(
+                                ui.painter(),
+                                cell,
+                                EditBadgeFlags {
+                                    page_override: true,
+                                    local_adjust: true,
+                                    mask: true,
+                                    conceal: true,
+                                    comic: true,
+                                    crop: true,
+                                    pin: true,
+                                },
+                                3,
+                                &item,
+                                &loaded,
+                                &tags,
+                                None,
+                                bookmark_title,
+                                false,
+                                VideoThumbnailIndicator::default(),
+                                AudioThumbnailIndicator::default(),
+                                true,
+                                None,
+                                None,
+                                None,
+                                true,
+                                ThumbnailNameStyle {
+                                    font_scale: 1.5,
+                                    max_lines: 3,
+                                    prioritize_width,
+                                    include_image_names: true,
+                                },
+                                true,
+                                false,
+                            );
+                            let filename = layout.bottom_left.filename.as_ref();
+                            if bookmark_title.is_none() {
+                                assert!(filename.is_some(), "image name fits without a title");
                             }
-                            reserved.push(badge.rect);
-                        }
-                        let areas = draw_cell_with_hit_areas(
-                            ui,
-                            cell,
-                            false,
-                            true,
-                            false,
-                            &layout,
-                            &item,
-                            &loaded,
-                            crate::rotation_db::Rotation::None,
-                            None,
-                            false,
-                            VideoThumbnailIndicator::default(),
-                            AudioThumbnailIndicator::default(),
-                            false,
-                            None,
-                            &Default::default(),
-                        );
-                        assert!(areas.rects().contains(&filename.rect));
-                        assert!(areas.contains(filename.rect.center()));
-                        assert_eq!(
-                            grid_tag_badge_hit_rect(&layout),
-                            layout.top_left.tag.as_ref().map(|tag| tag.rect)
-                        );
-                        if size == 240.0 {
-                            assert!(layout.top_left.tag.is_some());
-                            assert!(layout.top_left.edit_badges.len() > 1);
-                            assert!(layout.bottom_left.rating.is_some());
+                            if let Some(filename) = filename {
+                                assert!(filename.text.lines().count() <= 3);
+                                if size == 240.0 && bookmark_title.is_none() {
+                                    assert!(filename.text.lines().count() > 1, "exercise wrapping");
+                                }
+                            }
+                            let badges: Vec<_> = layout.badge_placements().collect();
+                            let mut reserved =
+                                vec![layout.check.unwrap(), layout.book_resume_meter.unwrap()];
+                            for badge in badges {
+                                assert!(
+                                    cell.contains_rect(badge.rect),
+                                    "{size} / {prioritize_width}: {badge:?}"
+                                );
+                                for other in &reserved {
+                                    assert!(
+                                        !badge.rect.intersects(*other),
+                                        "{size} / {prioritize_width}: {badge:?} overlaps {other:?}"
+                                    );
+                                }
+                                reserved.push(badge.rect);
+                            }
+                            let areas = draw_cell_with_hit_areas(
+                                ui,
+                                cell,
+                                false,
+                                true,
+                                false,
+                                &layout,
+                                &item,
+                                &loaded,
+                                crate::rotation_db::Rotation::None,
+                                None,
+                                false,
+                                VideoThumbnailIndicator::default(),
+                                AudioThumbnailIndicator::default(),
+                                false,
+                                None,
+                                &Default::default(),
+                            );
+                            if let Some(filename) = filename {
+                                assert!(areas.rects().contains(&filename.rect));
+                                assert!(areas.contains(filename.rect.center()));
+                            }
+                            assert_eq!(
+                                grid_tag_badge_hit_rect(&layout),
+                                layout.top_left.tag.as_ref().map(|tag| tag.rect)
+                            );
+                            if size == 240.0 && bookmark_title.is_none() {
+                                assert!(layout.top_left.tag.is_some());
+                                assert!(layout.top_left.edit_badges.len() > 1);
+                                assert!(layout.bottom_left.rating.is_some());
+                            }
                         }
                     }
                 }
