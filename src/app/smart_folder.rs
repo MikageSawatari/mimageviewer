@@ -3803,7 +3803,7 @@ impl App {
                     })
                 {
                     reconcile_smart_directory_entry(
-                        Arc::make_mut(&mut target.navigation_entries),
+                        Arc::make_mut(&mut target.navigation_entries).as_mut_slice(),
                         path,
                     );
                 }
@@ -5067,7 +5067,7 @@ impl App {
                                 }
                             }
                         } else {
-                            match &transition.target {
+                            match &mut transition.target {
                                 SmartFolderTransitionTarget::Root(_) => {
                                     let history_ready = self
                                         .main_list_navigation_is_current(&transition.navigation);
