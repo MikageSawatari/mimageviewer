@@ -1,6 +1,6 @@
 # 未変換の EPUB から表紙サムネイルを作る (§1.794) 設計
 
-- 状態: **設計中 (第 3 版、2026-12-05)**。独立設計レビュー第 2 回 REVISE を反映、第 3 回待ち。実装は未着手 (収録版は見積もりを見て利用者が決める)。
+- 状態: **設計済み (第 3 版、2026-12-05)**。独立設計レビュー第 3 回で ACCEPT。実装は未着手 (収録版は見積もりを見て利用者が決める)。
 - 正本のバックログ: [next-release-backlog.md §1.794](next-release-backlog.md)。
 - 前提の設計: [EPUB → PDF 組み込み設計](epub-pdf-integration-plan.md) (以下「組み込み設計」)。
 - 行番号は master `2a97505b3` のもの。
@@ -346,10 +346,10 @@ mimageviewer-epub-pdf cover <in.epub>
 試験用 EPUB はテスト内で合成する (外部の EPUB は取得しない)。
 
 - worker (`crates/epub-pdf-worker`):
-  - `select_cover`: 段 1〜3 のそれぞれで採られる、上の段が条件外 (SVG・GIF・WebP・AVIF・`media-type` と中身の食い違い・
+  - `select_cover`: 段 1〜3 のそれぞれで採られる、上の段が条件外 (SVG・GIF・WebP・AVIF・宣言は PNG で中身が WebP・
     メンバー欠落・外部 href・小さい・暗号化メンバー) なら
     次の段へ進む、meta cover が href を指す場合、spine 先頭の `linear="no"`、本文付きページ・2 枚画像のページは段 3 で採らない、
-    小さいロゴ・横長の飾りを外す、spine の 2 項目目以降の画像を採らない、候補なし。
+    小さいロゴ・横長の飾りを外す、宣言は WebP で中身が正常な PNG なら採る (中身を優先)、spine の 2 項目目以降の画像を採らない、候補なし。
   - 上限: エントリ数・container.xml / `encryption.xml` / OPF / XHTML の大きさ (宣言サイズを偽った ZIP を含む)・画像 16 MiB 超・
     DRM (rights.xml・LCP は中身を読まずに判定、`encryption.xml` の DRM アルゴリズム)・パスの不正。
   - `encryption.xml` の解析: DRM 判定が既存の `encryption_is_drm` と同じ結果になること、暗号化メンバーの一覧を返すこと。
@@ -464,3 +464,12 @@ Remote の 60 秒の HTTP キャッシュを §4.8 に記録した。
 | 1 [P1] | 既存の `WorkerChild::wait` は満了で Job を終了するので、100 ms 刻みの待ちに使えない (`epub_convert.rs:1186`) | 正しい (コードで確認) | §2 に事実を追加。§4.9 で満了しても子を残す `wait_slice` と明示の `kill` を足し、既存の `wait` の契約は変えない。§6 に「100 ms を超えて正常に終わる子」の試験 |
 | 2 [P2] | 候補は `image/*` を受け入れるのに、共通化するデコーダは JPEG・PNG 専用 (`audio_thumbnail.rs:367`)。上の段の GIF 等で「表紙なし」になり下の段へ進めない | 正しい | §4.2 で worker の受け入れ条件を中身が JPEG・PNG のものに絞り、他の形式は次の段へ |
 | 3 [P2] | ブランチの検証対象に、共通化するデコーダ (出荷済みの MP3) と要求の生成・ピンの回帰試験が無い | 正しい | §6・§8 に `audio_thumbnail`・`audio_album_art`・`app` の要求生成とピン・`folder_scan` の filter を追加 (lib 全件は求めない) |
+
+### 第 3 回 (2026-12-05、GPT-6.1 Sol / xhigh、読み取り専用) — ACCEPT
+
+第 2 回の 3 件はすべて解消と判定。新しい P1・P2 は無し。見積もり (中規模・本体約 1,050〜1,450 行・テスト 70〜90 件) は妥当、
+2〜3 日は実装・検証の環境しだいの目安、との判定。
+
+| # | 指摘 | 判断 | 対応 |
+| --- | --- | --- | --- |
+| 1 [P3] | `media-type` と中身の食い違いの試験の期待値が、中身を優先する §4.2 と合わない | 正しい | §6 で「宣言は WebP・中身は PNG → 採る」「宣言は PNG・中身は WebP → 次の段へ」に分けた |
