@@ -1160,7 +1160,8 @@ native 動画の右クリックメニューからのスクリプトの実行は�
   受け付けたフレームでは D 自体を行わず、スクリプトも実行しない。残りの押下の排出は update の D の位置の直後の 1 か所。
   回帰 `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` を、ROOT にフォーカス、子に無し、native edge と
   egui event をともに入れる共有 Context の形で追加した。通常時の `operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfocused_child`
-  の期待は維持した。実行確認と実装の独立レビューは未実施。
+  の期待は維持した。f673f0830 の独立実装レビューは AGREE / REVISE。3716aa76a の関連 nextest では既存回帰は成功したが、上記の新規 R2 は継続が登録されず失敗した (2026-12-06、設計担当の実行)。
+  ソース照合ではスクリプトの navigation_operation=None と、非キーの fact を要求する共有 barrier の受付が一致しない。製品の修正や期待の変更は行わず、識別子 / 受付規則の設計判断待ちとする ([§1.897 の切り分け §10.6](page-turn-root-keys-897-plan.md#106-関連-nextest-の失敗の切り分けと-fixture-の修正-2026-12-06))。修正後の実行・再レビューは未実施。
 
 採らなかった代案:
 

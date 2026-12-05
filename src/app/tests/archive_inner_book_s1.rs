@@ -139,7 +139,6 @@ fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_key
         app.record_page_dims_for_spread(idx, (400, 600));
     }
     let shared = SharedImmediateFrame::install(&ctx);
-    shared.seed_turn(&mut app);
     app.settings.fullscreen_primary_click =
         crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
     app.settings.fullscreen_navigator_visible = false;
@@ -150,7 +149,8 @@ fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_key
         .child_events
         .borrow_mut()
         .insert(viewport, vec![egui::Event::PointerMoved(pos)]);
-    shared.root(&mut app, vec![], vec![]);
+    shared.prime_without_root_keys(&mut app);
+    shared.seed_turn(&mut app);
     let mut clicks = vec![egui::Event::PointerMoved(pos)];
     clicks.extend([true, false, true, false].into_iter().map(|pressed| {
         egui::Event::PointerButton {
@@ -161,7 +161,12 @@ fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_key
         }
     }));
     shared.child_events.borrow_mut().insert(viewport, clicks);
-    let requests = app.book_bookmark_request_seq;
+    assert!(
+        app.page_turn_barrier_active(),
+        "ROOT keys must arrive during the turn"
+    );
+    // The shared sequence also counts list_for_container reads from the panel.
+    // Observe the actual add entry, so a read cannot masquerade as ROOT B.
     let key = |key| egui::Event::Key {
         key,
         physical_key: Some(key),
@@ -169,11 +174,13 @@ fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_key
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     };
-    let outcome = shared.root(
-        &mut app,
-        vec![key(egui::Key::B), key(egui::Key::ArrowRight)],
-        vec![],
-    );
+    let (outcome, mutations) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+        shared.root(
+            &mut app,
+            vec![key(egui::Key::B), key(egui::Key::ArrowRight)],
+            vec![],
+        )
+    });
     assert!(outcome.ran && outcome.exit_accepted);
     assert!(
         app.fullscreen_idx.is_some(),
@@ -183,7 +190,10 @@ fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_key
         app.pending_return_to_parent.state,
         FullscreenCloseState::LiveZipListReturn(_)
     ));
-    assert_eq!(app.book_bookmark_request_seq, requests);
+    assert!(
+        mutations.is_empty(),
+        "ROOT B must not add a bookmark: {mutations:?}"
+    );
     assert!(
         app.page_turn_presentation
             .continuation_operation_for_test()
@@ -223,11 +233,7 @@ fn page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft() {
         modifiers: egui::Modifiers::NONE,
     };
     for pinned in [false, true] {
-        let (mut app, shared) = SharedImmediateFrame::turning();
-        app.close_fullscreen();
-        app.initialized = true;
-        app.settings.update_check_enabled = false;
-        app.settings.minimize_to_tray_on_close = false;
+        let (mut app, shared) = SharedImmediateFrame::physical_listing();
         app.settings.show_toolbar_search_local = pinned;
         app.indexer_init = IndexerInit::Unavailable;
         app.search_target =

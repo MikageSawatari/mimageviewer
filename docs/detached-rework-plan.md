@@ -1492,6 +1492,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 追加のビルドエラーへの対応: de6dd9e14 は App のテストから private の page_turn_has_continuation を呼び E0624 (実行 0 件)。`archive_inner_book_s1.rs` の assertion を既存の cfg(test) の `continuation_operation_for_test().is_none()` へ変更し、製品の公開範囲は変えていない。
   呼び出しの可視性・引数・型・借用のソース照合と、detached 演出中の ROOT が A / D / 排出の対象外であることのコード確認は正本 §10.5。別窓の bundle は復元され、main が一覧なら ROOT の frame 入力は None なので検索欄の入力は今回の排出に届かない。製品コード・述語・viewport 経路は未変更。cargo・commit・再レビューは未実施。
 
+- 2026-12-06 関連テスト実行後の追補: 設計担当の 3716aa76a の nextest 1849 件では既存回帰は成功、新規 §1.897 は 7 件失敗・1 件タイムアウト。入力の準備を最初から子非フォーカスに統一し、通常側の手動 state 解除を新しい fixture に変更し、全 update は実フォルダ公開と起動完了の準備を使う。R16 は読込と共通の連番でなく、既存の cfg(test) probe で add_current_book_bookmark の入口が 0 回であることを観測する。製品ビルドにはこの hook は無い。
+  R20(g) は AppTestEnv の data-dir lock の入れ子を撤去し、純粋な Ordinary 全列挙と代表 2 組の handler 比較へ分割。延長・retry・製品 guard は追加しない。R2 はスクリプトの operation=None と共有 barrier の非キー fact の要求が一致せず、継続を作らない製品の不足。識別子 / 受付規則の設計判断が必要なため実装・期待を変更せず返す。全件の切り分け・変更ファイル・テスト名は正本 §10.6。今回の修正後の cargo・独立レビュー・commit は未実施。
+
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 
 - 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。

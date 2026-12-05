@@ -56035,6 +56035,10 @@ impl App {
     }
 
     pub(crate) fn add_current_book_bookmark(&mut self, idx: usize) {
+        #[cfg(test)]
+        if crate::ui_fullscreen::root_key_effect_probe::record(format!("bookmark_add:{idx}")) {
+            return;
+        }
         let Some(entry) = self.current_book_bookmark_draft(idx) else {
             self.show_feedback_warning("この画像は本のブックマーク対象ではありません".to_string());
             return;
