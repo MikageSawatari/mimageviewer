@@ -276,7 +276,6 @@ impl PreparedBookSide {
         &self.pages
     }
 
-    #[cfg(test)]
     pub(crate) fn distinctive_slots(&self) -> &[usize] {
         &self.distinctive_slots
     }
