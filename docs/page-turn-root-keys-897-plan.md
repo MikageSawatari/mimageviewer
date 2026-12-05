@@ -1,12 +1,15 @@
 # §1.897 紙めくりの演出中に ROOT に届いたキーを、ROOT の pass の中で処理する — 設計
 
-- 状態: 設計の下書き r8 (2026-12-05、設計の下書き担当。作業ツリー `G:\home\mimageviewer-triagefix18`、
+- 状態: 設計の下書き r9 (2026-12-05、設計の下書き担当。作業ツリー `G:\home\mimageviewer-triagefix18`、
   ブランチ `fix-897-root-keys-as-values`、master 2a97505b3 から)。r1 (fcb2bd195)・r2 (145bb47ac) は案 A の版で、
-  r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r7 とも
-  「構造的修正への合意: AGREE、判定: REVISE」。r7 (8296fcc44) への再レビュー (P1 2 件・P2 1 件) に対し、統括の方針
-  (消費の順の再現に手を広げず、もう一段減らす) で、r8 は全画面の受付があるフレームの ROOT の D を丸ごと行わない形 (S1')
-  に戻し、終了の操作の専用 / 共有の判定に keymap の外の固定キーの一覧を加え、同じフレームの F12 と Enter の順を明記した
-  (末尾の対応表)。r8 はまだ独立レビューを受けていない。実装・テストは未着手。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
+  r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r8 とも
+  「構造的修正への合意: AGREE、判定: REVISE」。r8 (64006ff10) は全画面の受付があるフレームの ROOT の D を丸ごと行わない形 (S1')
+  と、終了の操作の専用 / 共有の判定に keymap の外の固定キーの一覧を加えた版で、再レビューは S1' と R22 の優先順に合意した。
+  r8 への再レビュー (P1 2 件・P3 1 件) に対し、r9 は (1) 固定キーの一覧に FX3 (固定の Ctrl+Y・Ctrl+Shift+Z) を加え、一覧の作り方を
+  handler と呼び出す helper の全体をたどる手順で書き直し、A が終了キーを判定する文脈を通常の静止画 (`Continue(Ordinary)`) に絞り、
+  (2) D を行わないフレームの ROOT のキーを「全画面が所有して捨てた」扱いにして後段のアプリ操作 (検索バーの Esc など) へ流さない
+  形を決め (テキスト入力・モーダルの所有は除く)、(3) フォルダペインの説明を直した (末尾の対応表)。r9 はまだ独立レビューを受けて
+  いない。実装・テストは未着手。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
   消費したら、同じ viewport の native の押下も claim する) を通す (§3.3)。今のブランチの基点 2a97505b3 は §1.723 より前なので、
@@ -41,15 +44,21 @@
   まで含めた「終了を受け付けたか」「移動を受け付けたか」を表す (r4、§3.1)。
 - A と handler は、handler の前段の状態による振り分けを、副作用の無い 1 つの resolver (`FsKeyPrefixRoute`) で共有する。
   resolver は「前処理」(オーバーフローのパネルを閉じるか) と「行き先」(そのフレームの処理を終える所有者か、処理を続ける文脈か)
-  を別々に持つ (r6、§3.3)。A が終了キーを判定するのは、行き先が「処理を続ける文脈」で、その終了の操作が**専用** (割当の設定でも、
-  本書で確定する keymap の外の固定キーの一覧でも、handler でその操作より前に消費される chord と重ならない) のときだけ。**共有**
-  の終了の操作は A では受けず、D の handler (演出の無いときと同じ順) に任せる。押された chord は見ない。keymap は変えない
-  (r7・r8、§2.1 の S3、§3.3)。
+  を別々に持つ (r6、§3.3)。A が終了キーを判定するのは、行き先が通常の静止画の文脈 (`Continue(Ordinary)`、r9) で、その終了の操作が
+  **専用** (割当の設定でも、本書で確定する keymap の外の固定キーの一覧でも、handler でその操作より前に消費される chord と重ならない)
+  のときだけ。**共有**の終了の操作と、メディアの文脈 (`Continue(Media)`) の終了の操作は A では受けず、D の handler (演出の無いときと
+  同じ順) に任せる。押された chord は見ない。keymap は変えない (r7〜r9、§2.1 の S3、§3.3)。
 - 全画面の pass が移動を受け付けたか (`outcome.navigation_accepted`) は、今のスクリプトの検査 (36117-36122) と同じ集合に、
   「全画面の pass の間に継続の枠が子によって埋まった」事実 (r7) を足して、全画面の側だけで求める (§3.1)。それが真のフレームでは、
-  ROOT の D を丸ごと行わない (handler を呼ばない。ROOT のキーは消費せず、前面 UI のときに読まれなかったキーと同じ扱い。r8、
-  §2.1 の S1')。一部の consumer だけを止めて後段の consumer にキーが流れる組み合わせは起きない。失うのは、そのフレームに ROOT
-  で押した移動以外のキーと共有の終了の操作の 1 回分 (§2.1 の表)。r5 の予算と r6・r7 の S1 (移動の入力だけを読まない) は撤去した。
+  ROOT の D を丸ごと行わない (handler を呼ばない。r8、§2.1 の S1')。一部の consumer だけを止めて後段の consumer にキーが流れる
+  組み合わせは起きない。失うのは、そのフレームに ROOT で押した移動以外のキーと共有の終了の操作の 1 回分 (§2.1 の表)。r5 の予算と
+  r6・r7 の S1 (移動の入力だけを読まない) は撤去した。
+- D を行わないフレーム (上の受付のほか、全画面の終了の受付・描画の経路の変化・宛先の不一致・全画面の pass が走らない場合) では、
+  そのフレームの ROOT のキーの押下を**全画面が所有して捨てる** (r9、§3.4 の「D を行わないフレームの ROOT のキー」)。演出の無い
+  経路で handler がキーを消費したときと同じく、egui の event と同じ viewport の native の押下を既存の `claim_local_key` で取り除き、
+  後段のアプリ操作 (フォーカスの無い検索バーを Esc で閉じる `route_search_escape` など) へ流さない。グリッドのキー処理は今どおり
+  `fullscreen_root_key_handled` で止まる。ROOT のテキスト入力 (IME を含む)・モーダルが所有するときは捨てない (handler もそのキーを
+  取らないので、演出の無い経路と同じくその部品へ届く)。新しいフラグ・状態は足さない。
 - ROOT のキーの判定は、D では演出の無いときの ROOT 経路が使う handler そのもので行う。r1 のレビューの指摘 (ROOT の popup に
   よるナビゲーションの止め、自動繰り返し、非テキストの `FocusedUi`) は、D では今の ROOT 経路のコードがそのまま満たし、
   A では resolver と終了キーの判定関数の共用で満たす (§3.6)。
@@ -83,9 +92,12 @@
 3. 同じキーを ROOT と全画面で 2 回処理しない。1 フレームの移動は 1 回: 全画面の pass が移動を受け付けたフレーム (今の
    スクリプトの検査と同じ集合 + 全画面の継続の登録、§3.1) では、ROOT の D を行わない (r8、§3.4)。D を行うフレームでは、
    handler は演出の無い経路と同じ引数で呼ばれ、ROOT 内の要求の選択 (上書きの順・先に消費する consumer) は変わらない。
+3b. (r9) 演出中に ROOT へ届いたキーは全画面が所有する。D を行わないフレームでも、そのフレームの ROOT のキーの押下は全画面が
+   消費したものとして扱い、update の後段のアプリ操作 (検索バーの Esc、一覧の部品) へ流さない。ROOT のテキスト入力 (IME を含む)・
+   モーダルが所有するキーは不変条件 4 のとおり全画面の操作にせず、捨てもしない。
 3a. ROOT の終了キーは、演出の無いときの ROOT 経路の handler と同じ前段の振り分け・同じ優先順を通る。処理を終える所有者が
    キーを持つときは受けず、キーを持たない UI (オーバーフローのパネル) は閉じてから終了へ進み、共有の終了の操作 (設定で
-   ほかの操作と chord が重なるもの) は handler の優先順に任せる (r7)。
+   ほかの操作と chord が重なるもの) と、メディアの文脈の終了の操作は handler の優先順に任せる (r7、r9)。
 4. ROOT の所有 (ROOT のテキスト入力・IME・モーダル) が持つキーは、全画面の操作にしない。
 5. ROOT の前面 UI (popup・メニュー) が開いているとき、ROOT のナビゲーションのキーは拒否し、それ以外の今許可されて
    いる操作は許可する (r1 P1-1)。
@@ -193,7 +205,7 @@ mIV 側の経路:
 | ROOT の pass の中で ROOT のキーを全部、全画面を描く前に処理する | しない | ROOT の B が全画面の × より先にブックマークを作り、§17.2 の「× が先」と「D は commit の後の状態」に反する |
 
 まれな失敗は既定の割り切り。本件で該当するのは「全画面の pass が走らなかったフレーム」(§3.4) だけで、ログを出して
-D を行わない (キーは今と同じく次の `begin_frame` で捨てられる)。
+D を行わない (そのフレームの ROOT のキーは、ほかの D を行わない場合と同じく全画面が所有して捨てる、r9)。
 
 ### 2.1 r6〜r8: 仕組みを減らす案の比較 (再レビューと統括の指示)
 
@@ -215,19 +227,27 @@ r5 は再レビューの指摘に仕組みを足して応え、移動の予算 (
 
 **S1' の形** (r8): D の入口 (`handle_fullscreen_root_keys_after_viewer`、§3.4) で、`outcome.navigation_accepted` が真なら
 `exit_accepted`・`path_changed`・`!ran` と同じく D を行わず、1 行ログ (`[fs-key] source=root deferred keys dropped
-reason=viewer_navigation_accepted`) を出す。handler は呼ばない。ROOT のキーは消費されない (読まれないだけ)。
+reason=viewer_navigation_accepted`) を出す。handler は呼ばない。そのフレームの ROOT のキーの押下は、全画面が所有して捨てる
+(r9、§3.4 の「D を行わないフレームの ROOT のキー」。ROOT のテキスト入力・モーダルが所有するときは捨てない)。
 `outcome.navigation_accepted` の意味は §3.1 (今のスクリプトの検査の集合 + r7 の `continuation_filled_by_pass`)。
 
 - handler を呼ばないので、ある consumer だけが止まって後段の consumer にキーが流れる組み合わせ (r7 への P1-1) は構造上起きない。
   全画面の受付が無いフレームの D は、演出の無い ROOT 経路と同じ関数を同じ引数で通る。
-- 読まれなかったキーの扱いは、前面 UI (popup・メニュー) が出ているときに handler が読まなかったキーと同じ: ROOT の入力に残り、
-  update の続き (`render_main_bars`、`src/app.rs:106493`) を通り、次の `begin_frame` で捨てられる。グリッドのキー処理
-  (`handle_keyboard`) とクリップボードの操作 (`handle_clipboard_shortcuts`) は、A の戻り値 `fullscreen_root_key_handled = true` で
-  今どおり止まる (`src/app/update_phases.rs:2533-2545`)。`render_main_bars` (2556-2597) は検索バー・お気に入り検索・グローバル
-  検索・タグビュー・ファセット・情報バー・フォルダペインを描くだけで、keymap の操作を消費する処理は無い (コードの読み)。
-  キーを受け取り得るのはフォーカスを持つ部品だけで、ROOT のテキスト入力にフォーカスがあれば ROOT の owner が A / D の処理を
-  止めるので演出の無い経路と同じ。非テキストの部品 (例: フォルダペイン) にフォーカスがある場合、そのフレームの矢印がその部品に
-  届き得る点は、前面 UI が出ているときに読まれなかった矢印と同じ (R23 で固める)。
+- r8 では、読まれなかったキーを ROOT の入力に残し、前面 UI のときに読まれなかったキーと同じ扱いだとしていた。これは誤りだった
+  (r8 への P1-2): 残った Esc は update の後段の `route_search_escape` (`src/app.rs:106494`) に届き、テキストにフォーカスが無くても
+  `closable_owner()` (`src/app/pinned_search.rs:1421-1423`) で検索バーを閉じる (`FsBackToList = Esc` で固定の Esc を共有にし、
+  継続の commit のフレームに ROOT で Esc、のとき)。popup が出ているときは `app_escape_allowed` (`src/keyboard_input.rs:207`) で
+  この経路が止まるので、前面 UI のときと同じではなかった。r9 では、D を行わないフレームの ROOT のキーを「全画面が所有して捨てた」
+  扱いにする (不変条件 3b、§3.4)。演出の無い経路で handler がキーを処理したときに後段がそのキーを見ないのは、`route_search_escape`
+  と一覧の部品については handler の消費 (egui の event の除去と native の押下の claim) によるもので、フラグで止めているのではない
+  (グリッドのキー処理とクリップボードの操作だけが `fullscreen_root_key_handled` で止まる)。D を行わないフレームでも同じ消費の形を
+  使う。
+- フォルダペイン (r8 への P3): ツリーの矢印の操作 (カーソル移動) は描画の側ではなく、`handle_keyboard` から呼ぶ
+  `handle_folder_pane_keyboard` (`src/app.rs:62265`) にある。演出中は A が `fullscreen_root_key_handled = true` を返すので
+  `handle_keyboard` ごと呼ばれず (`src/app/update_phases.rs:2542-2546`)、D の有無に関わらずツリーのカーソルは動かない。
+  egui の部品のフォーカスの移動は別の仕組みで、egui が pass の始め (`begin_pass`) に入力から決める。Tab によるフォーカスの移動は
+  mIV の方針で全体に無効 (`src/egui_focus_policy.rs:1-16`)。矢印で部品のフォーカスが移るかは egui と部品の event filter による
+  (未確認)。どちらも D の処理より前に決まるので、本書の変更 (D の有無・捨てる処理) の影響を受けず、演出の無い経路と同じ。
 
 **S1' で失うもの** (r7 の S1 の表を置き換える):
 
@@ -236,8 +256,10 @@ reason=viewer_navigation_accepted`) を出す。handler は呼ばない。ROOT �
 | 移動のキー (ページ送り・大きな移動・Home / End・コンテキストの移動・スタック移動・見開きずらし / ステップ・マウスとブラウザの戻る / 進む・動画のファイル移動) | 効かない | `page_nav` と `jump_to` だけを捨てていた |
 | ページ内スクロール・移動を含むスクリプト・移動を含まないスクリプト | 効かない (スクリプトは実行されない) | ページ内スクロールとスクリプトは捨てていなかった |
 | 移動でないキー (ブックマーク・評価・ズーム・回転など) | 効かない | 捨てていなかった |
-| 共有の終了の操作 (§3.3) | 効かない | 捨てていなかった (旧規則では終了は止めない) |
-| 専用の終了の操作 (固定の Esc・`FsClose`・`FsBackToList` のうち専用のもの) | 効く (A が描画の前に処理) | — |
+| 共有の終了の操作 (§3.3)・メディアの文脈の終了の操作 (r9) | 効かない | 捨てていなかった (旧規則では終了は止めない) |
+| 専用の終了の操作 (通常の静止画の文脈で、固定の Esc・`FsClose`・`FsBackToList` のうち専用のもの) | 効く (A が描画の前に処理) | — |
+| (r9) 全画面の操作に割り当たっていないキーで、update の後段のアプリ操作に届き得たもの (フォーカスの無い検索バーを閉じる Esc、ROOT の非テキストの部品へのキー) | 効かない (全画面が所有して捨てる) | 旧規則では ROOT の pass のキーが子の pass で読まれず、ROOT に残っていた (§1.3) |
+| (r9) ROOT のテキスト入力 (IME を含む)・モーダルが所有するキー | 今どおりその部品へ届く (捨てない) | — |
 
 - `ViewerAccepted` のフレームは、演出中は主に (1) 継続の commit のフレーム (演出 1 回の終わりに 1 フレーム)、(2) 全画面が継続を
   登録したフレーム (全画面にもキーが届くフォーカスの移るフレームか、全画面へのホイール・クリックの移動)、(3) ROOT にフォーカスが
@@ -257,7 +279,12 @@ reason=viewer_navigation_accepted`) を出す。handler は呼ばない。ROOT �
   `reserved_kind == Some(EscapeNavigation)` の conflict のうち、その `action` が全画面の今の文脈で有効なものがあれば共有。
   修飾付きの Esc (Shift / Alt) との重なりは、§1.723 の取り込みを前提に同じ conflict で検出できる (r7 の再レビューの確認)。
   修飾なしの矢印は予約 (`PlainArrowNavigation`、8816 以下) なので、ここに出る。
-- (2) 固定キーの一覧は keymap の外の chord で、handler が終了の操作より前に消費するもの (§3.3 の表)。警告は出ない。
+- (2) 固定キーの一覧は keymap の外の chord で、handler が終了の操作より前に消費するもの (§3.3 の表)。警告は出ない。r9 で
+  FX3 (固定の Ctrl+Y・Ctrl+Shift+Z) を加え、handler と呼び出す helper の全体をたどる手順で一覧を作り直した。
+- (r9) 判定するのは行き先が `Continue(Ordinary)` のときだけ。メディアの文脈 (`Continue(Media)`) には、動画の
+  `handle_video_input` (38286 から呼ぶ) の固定の Esc (シーク列・タイル表示のとき、63955-63963) と固定の Ctrl / Shift 付きの左右
+  (タイル表示のとき、63785-63830)、音楽ビューの固定の左右 (38625・38634) など、状態で変わる固定の消費が多い。これらを一覧に
+  加える代わりに、メディアの文脈では終了の操作を 3 つとも A で受けず、D の handler に任せる (§9.2 Q17)。
 - 既定の割当では、(1) は空 (既定どうしは警告しない、9325-9329)、(2) とも重ならない (既定の `FsClose` = Enter、
   `FsBackToList` = Backspace、固定の Esc は一覧の chord と別)。したがって既定の割当では 3 つとも専用 (R20 (e))。
 - 使う関数は `binding_conflicts()`・`effective_chords()` (`pub`) と `actions_can_overlap` (8595、`pub(crate)`) だけで、
@@ -373,10 +400,12 @@ if self.fullscreen_idx.is_some() && !self.viewer_session_is_detached() && self.p
    - `route.disposition` が `Terminal(..)` (別の UI・モードがそのフレームのキーを持ち、handler はそこで処理を終える) なら、終了キーを
      判定しない。前処理も行わない。キーは ROOT に残り、D の handler が同じ振り分けで前処理とその UI への引き渡しを行う
      (演出の無い経路でも、そのフレームではその UI がキーを持つ)。
-   - `route.disposition` が `Continue(..)` (処理を続ける文脈) なら、`share = self.fs_exit_binding_share(&route)` (下の「専用と共有」)
+   - `route.disposition` が `Continue(Media(..))` (r9) なら、終了キーを判定しない。前処理も行わない。キーは ROOT に残り、D の
+     handler が演出の無い経路と同じ順で扱う (§2.1 の S3 の形、§9.2 Q17)。
+   - `route.disposition` が `Continue(Ordinary)` なら、`share = self.fs_exit_binding_share()` (下の「専用と共有」)
      を求める。共有の終了の操作 (固定の Esc 経路・`FsClose`・`FsBackToList` のうち共有のもの) は判定しない。キーは ROOT に残り、
      D の handler が演出の無い経路と同じ順で扱う。
-   - それ以外 (行き先が `Continue` で、その終了の操作が専用) は終了キーを判定する。判定は、今の `begin_page_turn_viewer_frame` の終了キーのループの本体 (37133-37176) を
+   - それ以外 (行き先が `Continue(Ordinary)` で、その終了の操作が専用) は終了キーを判定する。判定は、今の `begin_page_turn_viewer_frame` の終了キーのループの本体 (37133-37176) を
      新しい関数 `resolve_page_turn_exit_key(&mut self, input, fs_idx) -> Option<PageTurnExitKey>` に切り出し、全画面自身の
      判定と共用する。終了キーを消費したら、`route.prelude.dismiss_overflow_panel` のときはパネルを閉じてから (handler 37821-37831
      と同じ順) 結果を適用する。閉じる結果なら `Closed`。静止画の Esc が閉じずに表示の状態だけを戻した
@@ -430,8 +459,9 @@ enum FsKeyContext {
 }
 // App のメソッド
 fn resolve_fs_key_prefix_route(&self, ctx: &egui::Context, fs_idx: usize) -> FsKeyPrefixRoute;
-/// 終了の操作ごとの専用 / 共有 (r7、下の「専用と共有」)。keymap の `binding_conflicts()` を読むだけ。
-fn fs_exit_binding_share(&self, route: &FsKeyPrefixRoute) -> FsExitBindingShare;
+/// 通常の静止画の文脈 (`Continue(Ordinary)`) での、終了の操作ごとの専用 / 共有 (r7、r9 で文脈を Ordinary に限った。
+/// 下の「専用と共有」)。keymap の `binding_conflicts()` と固定キーの一覧の定数を読むだけ。
+fn fs_exit_binding_share(&self) -> FsExitBindingShare;
 ```
 
 - 振り分けの順は handler の今の順と同じ。37821 より前の `Terminal` に当たったら、前処理は無し (`dismiss_overflow_panel = false`)。
@@ -443,10 +473,10 @@ fn fs_exit_binding_share(&self, route: &FsKeyPrefixRoute) -> FsExitBindingShare;
   先頭で 1 回求めた値と食い違わない (実装担当が確かめる。食い違う分岐があれば設計担当へ返す)。
 - `Terminal` に入れるのは、その分岐が実際に早い return をするものだけ。実装担当は各値について handler の分岐が戻ることを確かめ、
   戻らずに終了キーの判定へ進み得る分岐が見つかれば、`Continue` の文脈として扱い設計担当へ返す。
-- `Media` は `Continue` なので、A は専用の終了の操作を判定し得る。動画・音声の Enter は
-  `should_close_fullscreen_on_enter` が閉じる対象から外す (36900-36909) ので、A と handler で同じ判定になる。紙めくりの演出が
-  メディアの項目で起きるか (アニメーションの項目がページになる本など) は実装担当が確かめる。起きないなら、`Media` は
-  handler の振り分けとしてだけ働く。
+- `Media` は `Continue` だが、r9 では A は `Media` の終了の操作を判定しない (r8 までは専用なら判定していた)。動画の
+  `handle_video_input` と音楽ビューは、状態 (シーク列・タイル表示・音楽ビュー) で変わる固定の Esc・左右を終了の操作より前に
+  消費する (§2.1 の S3 の形)。`Media` は handler の振り分けとしてだけ働き、A は前処理も行わない。紙めくりの演出がメディアの
+  項目で起きるか (アニメーションの項目がページになる本など) は実装担当が確かめる (起きても起きなくても A の扱いは同じ)。
 - r4 の表にあった「ROOT の前面 UI」「コンテキストメニュー」「IME」は、handler の前段の早い return ではない。終了キーの
   判定関数 (`consume_still_reader_close_key`) の中の条件 (`should_close_fullscreen_on_enter` の IME とコンテキストメニュー、
   `fullscreen_raw_key_permit` の owner) として A と handler で共用されるので、resolver には入れない。
@@ -466,28 +496,43 @@ struct FsExitBindingShare {
 }
 ```
 
-**固定キーの一覧** (r8、r7 への P1-2。handler (37727-39860) の中で、行き先が `Continue` のときに終了の操作より前に消費される、
-keymap の外の chord。`Terminal` の行き先 (範囲選択の Esc 37857、編集モードの矢印・括弧・Esc 38064-38126) は A が判定しないので
-入れない):
+**固定キーの一覧** (r8、r7 への P1-2。r9 で FX3 を加え、作り方を書き直した (r8 への P1-1)。handler (37727-39860) とそこから呼ぶ
+helper の中で、行き先が `Continue(Ordinary)` のときに終了の操作より前に消費される、keymap の外 (`KeyAction` でない) の chord。
+`Terminal` の行き先 (範囲選択の Esc 37857、編集モードの矢印・括弧・Esc・Ctrl+Z 37951・38064-38126) と `Continue(Media)` (動画・
+音楽ビューの固定の消費、§2.1 の S3 の形) は A が判定しないので入れない):
 
 | 記号 | chord | 消費する所 | 消費の位置 | 重なりを見る終了の操作 | 予約一覧 (`binding_conflicts`) で検出されるか |
 | --- | --- | --- | --- | --- | --- |
 | FX1 | Ctrl+Alt+Shift+D (修飾は 3 つを全部含む。`pipeline_debug.rs:104-118` は `ctrl && alt && shift` の egui event を消費) | パイプラインのデバッグキー (37851) | 38694 より前 | `FsClose`・`FsBackToList` (固定の Esc は chord が別なので重ならない) | されない (`RESERVED_BINDINGS` 8816 以下に無い) |
 | FX2 | Shift+← / Shift+→ / Shift+↓ / Shift+↑ (`Chord::shift(矢印)`) | `consume_fixed_page_turn_chord` の Shift の別名 (38902-38977。←→ は常に、↓↑ はフラット読書でないとき。修飾なしの矢印で送れなかったときに試す) | 38694 より後、39860 より前 | `FsBackToList` だけ (`FsClose` は 38694 で先に消費される) | されない (予約の `GridRangeSelection` は一覧の文脈で、全画面の操作とは重ならない) |
-| (参考) 修飾なしの矢印 ←→↓↑ | `Chord::key(矢印)` | 同じ 38907-38911、メディアの固定の左右 (38625・38634) | 38694 より前 / 後 | — | される (予約 `PlainArrowNavigation`)。一覧に入れない |
-| (参考) F12 | 既定の `ToggleDetachedViewerMode` | keymap の操作 (37904-37916) | 38694 より前 | — | される (keymap の操作なので conflict に出る)。一覧に入れない |
+| FX3 (r9) | Ctrl+Y / Ctrl+Shift+Z (`Chord::ctrl(Y)`・`Chord::ctrl_shift(Z)`。修飾の完全一致、`consume_owned_chord` 10875 と `matches_key_edge` 1272) | メタデータの Redo (`handle_meta_undo_keys` 39441 → `undo_ops.rs:369-377` → `EditHistoryKey::MetaRedo`、`keymap.rs:9827-9830`)。`edit_history_key_permit` が許せば、履歴が空でも消費する (消費の後に履歴を見る) | 38694 より後、39860 より前 | `FsBackToList` だけ | されない (`MetaRedo` は `KeyAction` ではない) |
+| (参考) 修飾なしの矢印 ←→↓↑ | `Chord::key(矢印)` | 同じ 38907-38911 | 38694 より後 | — | される (予約 `PlainArrowNavigation`)。一覧に入れない |
+| (参考) F12 など keymap の操作 | 既定の `ToggleDetachedViewerMode` (37904-37916)、`HelpShowContextShortcuts` (35886・`keymap.rs:9146`)、`FsZoomMode` の押し続けの edge (`update_fs_zoom_mode_keys` 37849) | keymap の操作 | 38694 より前 | — | される (`KeyAction` なので conflict に出る)。一覧に入れない |
+| (参考) `FsCopyExif` の後の Copy / Cut | `handle_exif_copy_key` (39040、`ui_metadata_panel.rs:3315-3326`) は `FsCopyExif` (`KeyAction`) を消費したときだけ、egui の意味の event (`Copy` / `Cut`) を取り除く | — | 38694 より後 | — | chord の消費ではない (キーの event・native の押下は `FsCopyExif` の消費が扱う)。一覧に入れない |
+| (参考) マウス・ブラウザの戻る / 進む | `take_pending_mouse_nav` (37740、`lib.rs:1054`) | — | 38694 より前 | — | keymap の chord ではない (process 全体の押下の溜め。`KeyName` にブラウザのキーは無い)。一覧に入れない |
 
 - 判定は chord の一致で行う。FX1 は「キーが D で、修飾に Ctrl・Alt・Shift をすべて含む」chord を重なりとする (ほかの修飾が増えても
-  消費されるので)。FX2 は `Chord::shift(←→↓↑)` と等しい chord を重なりとする。発火の条件 (フラット読書か、音楽ビューか、動画の
-  左右か) は見ずに、重なれば共有とする (共有の側に倒しても、D で演出の無い経路と同じ順になるだけ)。
+  消費されるので)。FX2・FX3 はその chord と等しい chord を重なりとする。発火の条件 (フラット読書か、編集履歴の許可があるか、履歴が
+  空か) は見ずに、重なれば共有とする (共有の側に倒しても、D で演出の無い経路と同じ順になるだけ)。
 - 一覧の正本は本書のこの表。実装では `FsExitBindingShare` を求める関数の中に 1 つの定数として置き、handler に keymap の外の
-  固定の消費を足すときは、この表と定数を同時に直す (コメントで相互に参照する)。R20 (f) が、表の各行で「警告が空なのに共有に
-  なる」ことを検査し、handler の該当箇所を消すか移すと落ちるようにする (実装担当が、handler の消費の結果と照らす形で書く)。
-- r8 で handler を 37727 から 39860 までたどった結果、keymap の外で終了の操作より前に消費する chord は上の FX1・FX2 と、予約で
-  検出される修飾なしの矢印・修飾付きの Esc だけだった (`consume_key` / `consume_fixed_*` / `input_mut` / egui event の直接の除去を
-  検索。メディアの 38270 は矢印の event の読み取りで、予約の矢印に含まれる)。実装の時点でたどり直して増えていたら、一覧へ足す
-  (設計担当へ報告する)。
-- 既定の割当では FX1・FX2 と重ならない (既定の `FsClose` = Enter、`FsBackToList` = Backspace、`src/keymap.rs:7869-7870`)。
+  固定の消費を足すときは、この表と定数を同時に直す (コメントで相互に参照する)。R20 (f) が定数の各行について「警告が空なのに共有に
+  なり、D の handler で演出の無い経路と同じ結果になる」ことを検査する。R20 (g) は `KeyAction` の列挙なので、FX3 のような
+  `KeyAction` でない消費は捉えられない。一覧に無い固定の消費は、R20 (h) の chord の総当たり (専用と判定した chord が、演出の無い
+  経路の handler で実際にその終了の操作に届くか) で捉える。
+- 一覧の作り方 (r9。r8 は handler の本体の検索だけで、helper の中の FX3 を見落とした):
+  1. handler の本体 (37727-39860) で、`consume_key`・`key_pressed`・`consume_fixed_*`・`consume_owned_chord`・`consume_edit_history_key`・
+     `input_mut`・`.events`・`claim_local_key`・`keys_down` を検索した。
+  2. 同じ範囲で `ctx` を渡して呼ぶ App のメソッド (約 40 種) と keymap のメソッド (`consume_action` 系・`consume_first_action`・
+     `consume_page_turn_action`・`consume_fixed_page_turn_chord`・`consume_edit_history_key`) を列挙し、各 helper の本体を 1 の語と
+     `consume_action` 系・`pressed_action` で検索した。helper から先の呼び出しは、キーを消費した後の操作の本体で、キーを読む関数は
+     見当たらなかった (2 段目以降は名前と本体の部分的な検索で、網羅はしていない。R20 (h) で補う)。
+  3. 分類: `KeyAction` の消費 (conflict に出る)・固定の消費 (一覧へ)・読むだけ (38266 の矢印の有無、39220 のログ) に分けた。
+     `Continue(Ordinary)` の経路で固定の消費は FX1・FX2・FX3 と予約の修飾なしの矢印だけだった。メディアの経路の固定の消費
+     (`handle_video_input` 63785-63830・63884・63894・63955-63963、音楽ビュー 38625・38634) と `Terminal` の経路の固定の消費は、
+     A が判定しないので一覧の外。handler の前の D の本体 (`handle_fullscreen_root_key_input_staged`) の `consume_context_shortcuts_help_key`
+     (35886) は `KeyAction`。
+  実装の時点でたどり直して増えていたら、一覧へ足す (設計担当へ報告する)。
+- 既定の割当では FX1・FX2・FX3 と重ならない (既定の `FsClose` = Enter、`FsBackToList` = Backspace、`src/keymap.rs:7869-7870`)。
   既定の割当で共有になる終了の操作は無い。
 
 - 求め方は §2.1 の「S3 の形」。`self.keymap.binding_conflicts()` を 1 回読み、`action` / `other_action` / `reserved_kind` を見る。
@@ -505,7 +550,8 @@ keymap の外の chord。`Terminal` の行き先 (範囲選択の Esc 37857、�
   「終了を描画の前に先に解決する」から導かれる優先順で、利用者の方針として受け入れる (統括、2026-12-05)。R22 で固定する
   (§3.7 の 3、§9.2 Q16)。
 - 例: `FsClose` と `ToggleAlwaysOnTop` を F24 に重ねた設定では `FsClose` だけが共有。`FsBackToList` を評価のキー (F6) に重ねると
-  `FsBackToList` が共有。`FsBackToList` を Shift+← にすると、警告は出ないが FX2 と重なるので共有。どれも D の handler が今の順で扱う。
+  `FsBackToList` が共有。`FsBackToList` を Shift+← にすると、警告は出ないが FX2 と重なるので共有。`FsBackToList` を Ctrl+Y に
+  すると、警告は出ないが FX3 と重なるので共有 (r9)。どれも D の handler が今の順で扱う。
 - 残る差は §9.2 Q13。
 
 ROOT の終了キーの判定は ROOT の owner で行う: `consume_still_reader_close_key` は
@@ -548,14 +594,17 @@ self.handle_fullscreen_root_keys_after_viewer(ctx, fullscreen_root_input, viewer
 
 1. `deferred` が `None` なら何もしない。
 2. `!outcome.ran`・`outcome.exit_accepted`・`outcome.path_changed`・`outcome.navigation_accepted` のどれかなら、D を行わない
-   (handler を呼ばず、ROOT のキーは消費しない)。1 行ログ `[fs-key] source=root deferred keys dropped reason=...` を出す。
+   (handler を呼ばない)。そのフレームの ROOT のキーの押下は、下の「D を行わないフレームの ROOT のキー」で全画面が所有して捨てる
+   (r9)。1 行ログ `[fs-key] source=root deferred keys dropped reason=... kept_for=...` を出す (`kept_for` は捨てなかった場合の
+   所有者。テキスト入力・モーダル)。
    - `exit_accepted`: 全画面の × などで閉じた、または終了を受け付けた (親一覧へ戻る受付で `fullscreen_idx` が残る場合を含む)。
      ROOT の B などは捨てる (「× が先」、不変条件 2)。
    - `path_changed`: 描画の経路が変わった。今の全画面の pass も同じ場合は以降のキーを処理せずに戻る (29633-29636)。
    - `navigation_accepted` (r8、§2.1 の S1'): 全画面の pass が移動を受け付けた (継続の commit・全画面の移動・全画面の継続の登録)。
      commit と追加の移動を重ねないため、そのフレームの ROOT のキーは読まない。失うものは §2.1 の表。
    - `!ran`: 演出中・非 detached・非 embedded で全画面の pass が走らないのは、まれな場合 (§2 の割り切り)。
-3. `deferred.destination != self.page_turn_destination()` なら D を行わない (今の宛先の照合、29643 と同じ意味)。
+3. `deferred.destination != self.page_turn_destination()` なら D を行わない (今の宛先の照合、29643 と同じ意味)。2 と同じく、
+   そのフレームの ROOT のキーの押下は全画面が所有して捨てる (r9)。
 4. D の本体を呼ぶ: `handle_fullscreen_root_key_input_staged(ctx, RootKeyStage::AfterViewer)`。
 5. D で ROOT のキーを処理したら (本体が true を返し、キーの要約があった場合)、`ctx.request_repaint()` を 1 回要求する
    (§3.5)。
@@ -576,6 +625,55 @@ r3 の「`continuation_committed` なら `page_nav` と `jump_to` だけを捨�
 規則) から、r4 で「全画面の pass が受け付けた移動なら、ROOT の移動を全部捨てる」に広げた (§9.2 Q11、r4 の再レビューが方針に合意)。
 r5 は受付箇所の予算で行って ROOT 内の優先順を変え、r6・r7 は handler の移動の入力だけを止めて後段の consumer へキーを流した。
 r8 は、そのフレームの D を丸ごと行わない。
+
+**D を行わないフレームの ROOT のキー** (r9、r8 への P1-2、統括の方針「演出中に ROOT へ届いたキーは全画面が所有する」):
+
+D の入口の 2・3 で D を行わないとき、そのフレームの ROOT のキーは「全画面が所有して捨てた」扱いにし、update の後段のアプリ操作へ
+流さない (不変条件 3b)。演出の無い経路で handler がキーを処理したとき、後段がそのキーを見ない仕組みは後段ごとに次のとおりで、
+D を行わないフレームでも同じ仕組みを使う。新しいフラグ・状態は足さない。
+
+| update の後段 (D より後に ROOT のキーを読み得るもの) | 演出の無い経路で handler がキーを処理したときに止めているもの | D を行わないフレーム |
+| --- | --- | --- |
+| グリッドのキー処理 `handle_keyboard` (フォルダペインのツリーの操作 `handle_folder_pane_keyboard`、`src/app.rs:62265` を含む) とクリップボードの操作 `handle_clipboard_shortcuts` | `fullscreen_root_key_handled = true` (`src/app/update_phases.rs:2536`・2542)。どちらも D より前 (入力の段) に呼ばれる | 同じ。演出中は A が常に true を返す (§3.3) ので、D の有無に関わらず呼ばれない |
+| 一覧のショートカット `input_main_grid_shortcuts` (`src/app.rs:106486`) | 全画面の間は `main_viewer_blocked` (`viewer_session_blocks_main_window`、`src/app.rs:67683`) で各分岐が止まる (`src/app/update_phases.rs:947-1200` の読み。modal のときは全体が止まる) | 同じ (全画面の間は止まる) |
+| フォーカスの無い検索バーを Esc で閉じる `route_search_escape` (`src/app.rs:106494` → `src/app/pinned_search.rs:1400-1440`) | handler が Esc を消費する (固定の Esc は `consume_fixed_escape`、`FsClose` / `FsBackToList` は `consume_action`)。`dialog_escape_pressed` (`src/app.rs:24791`) が egui の `key_pressed(Escape)` を読むので、消費された Esc は見えない | 捨てる (下の手順で egui の event と native の押下を取り除く) |
+| 一覧の部品のうちフォーカスを持つもの (`render_main_bars`、`src/app/update_phases.rs:2556-2597`) | テキスト入力: ROOT の owner が `TextInput` で、handler はキーを取らない (`fullscreen_raw_key_permit` も keymap の操作も止まる)。非テキストの部品: handler が固定の Esc・矢印を消費する (`FocusedUi` で `fullscreen_raw_key_permit` が通る、`src/keyboard_input.rs:494-509`) | テキスト入力・モーダル: 捨てない (演出の無い経路と同じく部品へ届く)。それ以外: 捨てる |
+| テキストの欄の履歴の一覧の Esc `ui_history_field::take_escape` (`src/app.rs:106367`、`src/ui_history_field.rs:173-190`) と、フォーカスのある検索の欄の Esc `capture_search_escape_input` (`src/app.rs:106377`、`src/app/pinned_search.rs:1367-1378`) | 欄にフォーカスがあれば ROOT の owner は `TextInput` で、handler は Esc を取らない。欄にフォーカスが無ければ (履歴の一覧だけが残る場合)、handler の固定の Esc が先に消費し得る | owner が `TextInput` なら捨てない (演出の無い経路と同じく欄が受ける)。それ以外は捨てる |
+
+表の外: D と `route_search_escape` の間のメニューバーの描画 (`render_menubar`、`src/ui_main.rs:10850`) は、読みの範囲 (先頭から
+約 550 行) でキーを読まない。ダイアログの描画はダイアログが開いているときだけ Esc などを読み、そのときは所有者が `Modal` なので
+捨てない。実装担当は §7 の 6 (e) で表の網羅を確かめる。
+
+捨てる手順 (D の入口の中の 1 つの関数。名前は案 `drop_root_keys_owned_by_fullscreen(ctx, reason)`):
+
+1. ROOT の所有者を、handler が使うのと同じ判定で見る。`self.any_modal_dialog_open_for_fullscreen_keys()` (全画面の pass の中で
+   開いたモーダルを含む、今の値) が真か、`self.keyboard_owner_for_pass(ctx)` (ROOT の pass で A のときに決まった値) が `Modal` か
+   `TextInput { .. }` (`Focused`・`FocusRecovery`・`ImeComposing`・`PendingFocus` のどれでも) なら、捨てない。キーはその所有者
+   (テキストの欄・IME・ダイアログ) のもので、演出の無い経路でも handler はそれらを取らない (不変条件 4)。
+2. それ以外 (`ApplicationShortcut`・非テキストの `FocusedUi`・`Unclaimed`) なら、ROOT の `InputState.events` にある
+   `egui::Event::Key { pressed: true, .. }` のキーごとに、既存の `crate::keyboard_input::claim_local_key(ctx, key, false)`
+   (`src/keyboard_input.rs:232-249`、`pub(crate)`) を呼ぶ。これは egui の押下の event (修飾を問わない) と、同じ viewport (ここでは
+   ROOT) の native の押下の edge を両方取り除く既存の部品で、popup・履歴・メニューが自分のキーを claim するのに使っている
+   (`src/ui_flipbook.rs:828`・952 など)。keyboard_input は変えない。
+3. 文字の event (`Text`)・意味の event (`Copy` / `Cut` / `Paste`)・離しの event は触らない。読むのはテキスト入力 (1 で除いた所有者)
+   と、`handle_clipboard_shortcuts` (`fullscreen_root_key_handled` で止まっている) だけ。
+4. egui の event の無い native だけの押下は 2 で取り除けない。そのフレームの後段で ROOT の native の押下を読むのは `handle_keyboard`
+   と一覧のショートカット (どちらも上の表で止まっている) と popup の `popup_escape_pressed` (`src/keyboard_input.rs:217-227`) で、
+   popup については下に書く。実装担当は、後段に native の押下だけを読む consumer がほかに無いことを確かめ、あれば設計担当へ返す。
+
+- 非テキストの `FocusedUi` (例: ROOT の検索バーのボタンやフォルダペインに egui のフォーカスがある) では、演出の無い経路の handler は
+  固定の Esc・矢印だけを消費し、keymap の操作 (Enter など) は `blocks_legacy_keymap_shortcuts` で止まって部品へ届く。D を行わない
+  フレームではそれらも捨てるので、その部品への Enter / Space などが 1 回分効かない。統括の方針 (演出中の ROOT のキーは全画面が
+  所有する) に従う。§2.1 の「S1' で失うもの」に載せた。
+- ROOT の popup・メニューが開いている場合: 1 の所有者は `Modal` にならない (`keyboard_ownership_snapshot` の modal は ROOT では
+  ダイアログとフォルダペインの貼り付けメニューだけ、`src/app.rs:24681-24688`) ので捨てる。popup の Esc は 2 で native の押下も
+  claim されるので、そのフレームの popup の Esc は効かない。演出の無い経路でも、固定の Esc は handler (入力の段) が popup の描画より
+  前に `consume_fixed_escape` で消費し得る (`fullscreen_raw_key_permit` は popup を見ない、`src/keyboard_input.rs:135-139`) ので、
+  ROOT の popup が開いている間の Esc の扱いは大きくは変わらない (コードの読み、未確認)。差が出れば実装担当が設計担当へ返す。
+- D を行うフレーム (全画面の受付が無く、宛先が一致する) では捨てる処理をしない。handler が消費しなかったキーは、演出の無い経路と
+  同じく後段へ流れる (handler が処理したキーは handler の消費で後段から見えない)。
+- A が `Closed` を返したフレーム (専用の終了キーで閉じた) は、演出の無い経路で handler が終了キーを消費して閉じたときと同じで、
+  捨てる処理をしない (終了キーは A の消費で後段から見えない)。A の `Swallowed` (モーダル) も今どおり捨てない。
 
 ### 3.5 1 フレームの遅れと repaint
 
@@ -637,10 +735,11 @@ ROOT で押し続けた場合は演出の有無に関わらず働かない (コ�
 | 新 `handle_fullscreen_root_keys_before_viewer` | §3.3 (A) |
 | 新 `resolve_page_turn_exit_key` | 終了キーのループの本体 (37133-37176) を切り出し、ROOT の A と全画面の A で共用 |
 | 新 `FsKeyPrefixRoute` と `resolve_fs_key_prefix_route` | §3.3 の前段の resolver (r5、r6 で前処理 `FsKeyPrelude` と行き先 `Terminal` / `Continue` に分けた)。handler の前段の分岐もこの結果で分かれる |
-| 新 `fs_exit_binding_share` と `FsExitBindingShare` | §3.3 の専用と共有 (r7、r8 で固定キーの一覧を加えた)。keymap の公開の `binding_conflicts()` と、本書の固定キーの一覧 (関数の中の 1 つの定数) を読むだけ |
+| 新 `fs_exit_binding_share` と `FsExitBindingShare` | §3.3 の専用と共有 (r7、r8 で固定キーの一覧を加え、r9 で FX3 を加えて文脈を `Continue(Ordinary)` に限った)。keymap の公開の `binding_conflicts()` と、本書の固定キーの一覧 (関数の中の 1 つの定数) を読むだけ |
 | スクリプトの検査 (36117-36122) | 式を 1 つの helper に移し、`outcome.navigation_accepted` と共用する (§3.1) |
 | `handle_fullscreen_root_key_input` (35851) | 本体を `handle_fullscreen_root_key_input_staged(ctx, stage)` へ移す。今の関数は `Full` で呼ぶだけ |
-| 新 `handle_fullscreen_root_keys_after_viewer` | §3.4 (D の入口。`navigation_accepted` を含む取りやめの条件、r8) |
+| 新 `handle_fullscreen_root_keys_after_viewer` | §3.4 (D の入口。`navigation_accepted` を含む取りやめの条件、r8。r9 で、取りやめたフレームの ROOT のキーを捨てる処理を加えた) |
+| 新 `drop_root_keys_owned_by_fullscreen` (名前は案) | §3.4 の「D を行わないフレームの ROOT のキー」(r9)。所有者の判定 (モーダル・テキスト入力なら何もしない) と、既存の `keyboard_input::claim_local_key` の呼び出しだけ。状態を持たない |
 | `render_fullscreen_viewport_with_root_input` (29195) | `render_fullscreen_viewport_with_outcome(ui) -> FullscreenViewerPassOutcome`。ROOT の引数を消す |
 | `render_fs_body` の 29642-29691 | 消す |
 | `begin_page_turn_viewer_frame` (37039) | ROOT の引数を消す。`root_permitted` と `&& !root_permitted` を消す。終了キーのループと `page_turn_pre_draw` は ctx の 1 回 |
@@ -689,6 +788,10 @@ BA との対応: 「viewport の identity を別のもの (Context の clone) �
 - 判定の正本を 1 つにする: 演出中と演出の無いときで、ROOT のキーの所有・押し続け・前面 UI の判定が同じ関数になる。
 - 判定の仕組みを足さない (r8): 全画面の受付による ROOT の移動の止めは、D の入口の取りやめの条件に 1 項を加えるだけで、
   handler の中に判定や記録を置かない。「全画面の受付」の意味は今のスクリプトの検査の集合を共用する。
+- 所有者を 1 つにする (r9): 演出中に ROOT へ届いたキーは全画面が所有する。D を行わないフレームのキーを捨てる処理は、その
+  所有の帰結としての消費で、演出の無い経路で handler がキーを消費したときに後段がそのキーを見ないのと同じ形 (既存の
+  `claim_local_key`) を使う。後段の consumer ごとに条件を足す (例: `route_search_escape` に「演出中なら」を加える) ことはしない。
+  捨てたこととその理由はログに出す (黙った fallback ではない)。
 - guard・遅延・再試行・一括 reset・silent fallback を足さない。D の `request_repaint` は、利用者が了承した
   「結果は次のフレームに描かれる」構造の一部 (結果を描画の後に適用するので、次のフレームが要る) で、症状を隠す
   追加の repaint ではない。全画面の pass が走らなかった場合の D の取りやめは、ログを出す割り切り (§2) で、黙った
@@ -709,9 +812,14 @@ BA との対応: 「viewport の identity を別のもの (Context の clone) �
   ただし別の UI がキーを持つ状態 (ROOT のシーク列の popup・ページ一覧・編集モードなど) では、A は受けず D の handler が
   その UI へ渡す (演出の無いときも、そのキーでは閉じない)。オーバーフローのパネルは閉じてから閉じる。終了の操作が共有 (割当の設定か固定キーの一覧で
   ほかの操作と chord が重なる) のときは、D の handler の優先順に任せる (結果は演出の無い経路と同じで、処理されるのが継続の
-  commit の後になる。r7、§9.2 Q13)。重複していない終了の操作は常に A で処理する。
+  commit の後になる。r7、§9.2 Q13)。メディアの項目 (動画・音楽ビュー・アニメーション) では、終了の操作も D の handler が扱う
+  (r9、§9.2 Q17)。通常の静止画で重複していない終了の操作は常に A で処理する。
 - 全画面の pass が移動を受け付けたフレーム (主に継続の commit のフレームと、全画面が継続を登録したフレーム) に ROOT で押した
   キーは、専用の終了の操作 (A で処理) を除いて効かない (移動以外のキーも 1 回分。r8、§2.1 の S1'、§9.2 Q15)。
+- D を行わないフレーム (上の受付のフレームと、全画面の終了の受付など) に ROOT で押したキーは、全画面が所有して捨てる。後段の
+  アプリ操作には届かない (例: 検索バーを残して閲覧中に、そのフレームの Esc で検索バーが閉じることは無い)。ROOT のテキストの欄・IME・
+  ダイアログが持つキーは今どおりそこへ届く。ROOT の非テキストの部品 (ボタンなど) にフォーカスがある場合の Enter などは 1 回分効かない
+  (r9、§3.4)。
 - ROOT の残りのキーの結果は 1 フレーム遅れて描かれる (了承済み)。
 - ROOT で押したキーで、演出が終わる・切り替わる (`page_turn_pre_draw(ROOT)` が ROOT の押下を事実として見る)。
 - ROOT で押し続けたページ送りは、演出の無いときの ROOT 経路と同じく自動繰り返しで進む。
@@ -849,7 +957,8 @@ r1 の指摘の回帰:
 順・回数・寿命:
 
 - R6 1 回だけ: 演出中に ROOT の→ 1 回で移動はちょうど 1 回。同じフレームで全画面の pass が継続を commit したら
-  (`outcome.navigation_accepted`)、ROOT の→は読まれない (ROOT の edge と event に残り、次の `begin_frame` で捨てられる)。
+  (`outcome.navigation_accepted`)、ROOT の→は読まれず、D の入口で全画面が所有して捨てる (r9。D の後に ROOT の `InputState.events`
+  と ROOT の edge に→が無い)。
 - R7 子のやり直しの pass: 子の最初の pass に `request_discard` を出させる (`discard_first_child_pass`)。`outcome` の
   `navigation_accepted` は 1 回目で立ったまま。ROOT の D は 1 回だけ走り、ROOT の移動は読まれない。
 - R8 × が先: 演出中に ROOT の B (ブックマーク) と全画面の HUD の × が同じフレーム。`outcome.exit_accepted`、D は走らず、
@@ -857,7 +966,7 @@ r1 の指摘の回帰:
 - R9 混在するフレーム: ROOT の→押下、表示先の B 押下 (表示先の edge + event)、ROOT の→離しを到着の順に 1 本で入れる。
   表示先の B は全画面の pass で 1 回、ROOT の→は D で 1 回。全画面の pass の後も ROOT の edge と event が残っている
   (全画面の pass が ROOT のキーを消費しない) ことを、D の直前の検査点で確かめる。
-- R10 宛先の不一致: 全画面の pass の入力で F12 へ移る (宛先が変わる) 場合は D を行わない。ROOT のキーはどの viewer にも効かない。
+- R10 宛先の不一致: 全画面の pass の入力で F12 へ移る (宛先が変わる) 場合は D を行わない。ROOT のキーはどの viewer にも効かず、D の入口で全画面が所有して捨てる (r9)。
 - R11 全画面の pass が走らない場合: `outcome.ran == false` で D を行わず、ログを 1 行出す。
 - R12 次のフレーム: D でページ送りした後、`ctx.has_requested_repaint()` が真。次のフレームの全画面の描画が新しいページを
   描く (`draw_current` の receipt で確かめる)。
@@ -882,7 +991,7 @@ r1 の指摘の回帰:
 - R17b 移動の入力の組み合わせ (r6、r5 への P1。(iv) を足した。r8 で S1' に合わせて期待を直した)。入力の種類: 通常のページ送り
   (→)・見開きずらし・見開きステップ・スタック移動 (フラット読書ビューの Shift+↓)・Home。
   (i) 全画面の pass がこれらのどれかを `page_nav` などの欄で受け付けた (継続の commit は無い) 同じフレームに、ROOT がこれらのどれか:
-  `outcome.navigation_accepted`。ROOT の D は行われず、ROOT のキーは読まれない (ROOT の `InputState.events` と ROOT の edge に残る)。継続の登録、
+  `outcome.navigation_accepted`。ROOT の D は行われず、ROOT のキーは読まれずに捨てられる (r9。D の後に ROOT の `InputState.events` と ROOT の edge に無い)。継続の登録、
   見開きの組み合わせ (spread shift の anchor・`adjust_spread_target`・spread step の開始位置)、スタックの位置、`fullscreen_idx`、
   履歴が、全画面の移動だけを反映している。
   (ii) 全画面の pass の commit で演出が終わったフレーム (`continuation_committed`) に、ROOT が同じ入力: `set_live_spread_shift`・
@@ -918,8 +1027,9 @@ A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え、r6 で前�
   操作をした結果と一致する。
 - R19 resolver の各振り分け: `FsKeyPrefixOwner` の各値の状態 (ページ一覧・範囲選択・各編集モード・スライドショー設定のフォーカス・
   シーク列の popup) で、演出中に ROOT の Esc。A は終了キーを消費しない。D の handler の結果が、演出の無いときの ROOT 経路で同じ
-  操作をした結果と一致する。`Continue(Media)` の状態 (動画・音楽ビュー・アニメーションの項目、演出が起きる範囲で) では、A の
-  終了キーの判定と D の handler の結果が、演出の無い経路と一致する。さらに、handler と A が同じ状態で同じ `FsKeyPrefixRoute`
+  操作をした結果と一致する。`Continue(Media)` の状態 (動画・音楽ビュー・アニメーションの項目、演出が起きる範囲で) では、A は
+  終了キーを判定せず (r9、§9.2 Q17)、全画面の受付が無いフレームの D の handler の結果が、演出の無い経路と一致する (動画のタイル
+  表示の Esc はタイル表示を解除し、閉じない、など)。さらに、handler と A が同じ状態で同じ `FsKeyPrefixRoute`
   (前処理と行き先の両方) を得ることを、各状態で直接確かめる。
 - R19b オーバーフローのパネル (r5、r4 への P1-2): commit できる継続がある演出中に、オーバーフローのパネル (スライドショー設定
   以外) を開き、ROOT に Esc。期待: A がパネルを閉じてから全画面を閉じる。継続は commit されない (継続の移動の履歴の更新と、
@@ -938,34 +1048,70 @@ A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え、r6 で前�
   設定で Esc: 演出の無い経路と一致。どれも commit できる継続があるが、そのフレームでは commit が起きない状態で行う。
   (d) 共有の操作と `ViewerAccepted` (r8、r7 への P1-1): `FsBackToList` と `FsPageNext` を F24 に重ね (`FsBackToList` は共有)、
   全画面の pass が継続を commit するフレームに ROOT で F24。期待: A は受けず、D は行われず、ページ送りも一覧へ戻る操作も起きない
-  (F24 は ROOT の入力に残って捨てられる)。r7 の S1 では F24 が一覧へ戻る操作に流れた。全画面の受付が無いフレームでは、演出の無い
+  (F24 は D の入口で全画面が所有して捨てる、r9)。r7 の S1 では F24 が一覧へ戻る操作に流れた。全画面の受付が無いフレームでは、演出の無い
   経路と同じくページ送りになる。
   (e) 既定の割当: `binding_conflicts()` は空で、固定キーの一覧とも重ならず、3 つとも専用。静止画への単一の Enter・Esc・Backspace は
-  A で処理され、演出の無い経路の結果と一致する (owner・IME・Enter の抑止は共用の判定)。アニメーションの項目の Enter は閉じない
-  (`should_close_fullscreen_on_enter`)。比べるのは単一の終了の入力に限る (同じフレームの別のキーとの順は R22)。
+  A で処理され、演出の無い経路の結果と一致する (owner・IME・Enter の抑止は共用の判定)。アニメーションの項目 (`Continue(Media)`)
+  では A は受けず、D の handler で Enter は閉じない (`should_close_fullscreen_on_enter`、r9)。比べるのは単一の終了の入力に限る (同じフレームの別のキーとの順は R22)。
   (f) 警告の出ない固定キーとの衝突 (r8、r7 への P1-2): (f1) `FsBackToList = Shift+←` (`FsFixedJumpPrev` と `VideoSeekBackSmall` は
   割当なし): `binding_conflicts()` は空なのに `back_to_list_shared`。演出中に ROOT で Shift+← を押すと A は受けず、D の handler が
   固定の Shift+← を先に消費し (38916-38920)、一覧へ戻らない。演出の無い経路と一致する。(f2) `FsClose = Ctrl+Alt+Shift+D`:
   警告は空で `fs_close_shared`。D の handler でパイプラインのデバッグキー (37851) が先に消費し、閉じない。演出の無い経路と一致する
-  (デバッグの書き出しは差し替え関数で数え、実ファイルは書かない)。(f3) 固定キーの一覧の各行について、警告が空で共有になることを
-  確かめる。
+  (デバッグの書き出しは差し替え関数で数え、実ファイルは書かない)。(f3) 固定キーの一覧の定数の各行 (FX1〜FX3 の各 chord と、
+  その行の「重なりを見る終了の操作」の組) について、割り当てたときに警告が空で共有になり、全画面の受付の無いフレームの演出中の結果が
+  演出の無い経路と一致することを、定数から生成して確かめる (表の行を足せば検査も増える)。(f4) (r9、r8 への P1-1) `FsBackToList = Ctrl+Y`、
+  および `FsBackToList = Ctrl+Shift+Z` (ほかは既定): `binding_conflicts()` は空なのに `back_to_list_shared`。メタデータの履歴が
+  **空**の状態と、Redo できる履歴がある状態の両方で、演出中に ROOT でその chord を押すと A は受けず、D の handler でメタデータの Redo
+  (39441、`MetaRedo`) が先に消費し、一覧へ戻らない (履歴が空なら Redo も何もしない。履歴があれば Redo が 1 回)。演出の無い経路と
+  一致する。`MetaRedo` は `KeyAction` ではないので (g) の列挙には現れず、この (f3)・(f4) と (h) で捉える。
   (g) 一覧での確認: フルスクリーンで有効な Press の全操作 `X` (`ALL_ACTIONS` から作る) について、`X` を `FsClose` と同じキーに
   割り当てたとき、および `FsBackToList` と同じキーに割り当てたときの両方で、全画面の受付の無いフレームの演出中の結果 (実行された
   操作・閉じたか・一覧へ戻ったか) が演出の無い経路と一致する。
+  (h) chord の総当たり (r9、一覧に無い固定の消費を捉える): `Continue(Ordinary)` の代表の状態 (通常の画像フォルダの静止画、
+  メタデータの履歴が空) で、候補の chord (`KeyName` の全キー × 修飾の組 {なし, Shift, Ctrl, Alt, Ctrl+Shift, Ctrl+Alt, Alt+Shift,
+  Ctrl+Alt+Shift}) を 1 つずつ `FsBackToList` に、別に `FsClose` に割り当てる。`fs_exit_binding_share()` が専用と判定した chord に
+  ついてだけ、演出の無い経路の handler にその chord を 1 回入れ、その終了の操作が実際に起きる (一覧へ戻る / 閉じる) ことを確かめる
+  (共有と判定した chord は D の handler に任せるので確かめない。割当として無効な chord は飛ばす)。専用なのに終了が起きない chord が
+  あれば、一覧に無い固定の消費があるので、失敗の表示に chord を出す。1 つの App を状態の reset で使い回し、時間が長い (目安 30 秒超)
+  場合は設計担当へ返す。状態で変わる固定の消費 (FX2 の発火の条件など) は代表の状態では現れないことがあるので、(h) は一覧の
+  正本の代わりではなく、たどり直しの補助とする。
 - R21 前処理と行き先の共存 (r6、r5 への P2): (a) オーバーフローのパネルを開いたまま範囲選択中、および各編集モードで、演出中に
   ROOT の Esc: route は `{ dismiss_overflow_panel: true, Terminal(..) }`。A は終了キーもパネルも扱わない。D の handler がパネルを
   閉じてから、その UI へ Esc を渡す (範囲選択の取り消しなど)。演出の無い経路の結果と一致する。(b) パネルを開いたまま
-  アニメーションの項目 (`Continue(Media)`、演出が起きる範囲で) で ROOT の Esc: A がパネルを閉じてから閉じる。演出の無い経路と
-  一致する。(c) 同じ状態で `VideoPlayPause` のキーを押す: A は終了キーを判定しない (終了キーが押されていない)。D の handler が
-  パネルを閉じてから再生を切り替え、処理を続ける。演出の無い経路と一致する。演出がメディアの項目で起きない場合は、(b)・(c) を
+  アニメーションの項目 (`Continue(Media)`、演出が起きる範囲で) で ROOT の Esc: A は終了キーもパネルも扱わない (r9)。全画面の受付の
+  無いフレームの D の handler がパネルを閉じてから閉じる。演出の無い経路と一致する。(c) 同じ状態で `VideoPlayPause` のキーを押す:
+  A は判定しない。D の handler がパネルを閉じてから再生を切り替え、処理を続ける。演出の無い経路と一致する。演出がメディアの項目で起きない場合は、(b)・(c) を
   resolver の値と handler の分岐の単体の検査で行う。
 - R22 同じフレームの F12 と Enter (r8、r7 への P2、§3.7 の 3): 既定の割当で、演出中に ROOT へ F12 (`ToggleDetachedViewerMode`) と
   Enter (`FsClose`、専用) が同じフレームに届く。期待: A が Enter で閉じ、F12 は処理されない (別窓へ切り替わらない)。演出の無い経路
   では F12 が先に処理されて閉じない。この差を Q5 の「終了を先に解決する」優先順として固定する (§9.2 Q16)。
-- R23 `ViewerAccepted` のフレームで読まれなかった ROOT のキー (r8): 全画面の pass が継続を commit するフレームに、ROOT で→と B。
-  期待: D は行われず、ROOT の→と B は ROOT の `InputState.events` と edge に残る。グリッドのキー処理 (`handle_keyboard`) と
-  クリップボードの操作は呼ばれない (`fullscreen_root_key_handled`)。次のフレームの `begin_frame` で捨てられ、次のフレームの D で
-  処理されない。ROOT の前面 UI (popup) が出ているときに handler が読まなかった→の扱いと同じであることを、同じ fixture で比べる。
+- R23 D を行わないフレームの ROOT のキーの所有 (r8 で追加、**r9 で書き直し**、r8 への P1-2)。update の後段の処理まで本番の経路で
+  通す: そのフレームを `App::update` で回し (§6.1 の共有 Context の fixture。update を通せない部分があれば、D から
+  `route_search_escape` までを update と同じ順で本番の関数を呼ぶ形にし、順が update と同じことを実装担当が確かめる)、入力の
+  キューの残りではなく、後段が変えたはずの状態を見る。
+  (a) 主の経路 (再レビューの例): 現在地フィルタの検索バーを開いて条件を適用し、下書きの文字列も入れ、テキストの欄にはフォーカスを
+  置かずに画像を全画面で閲覧する。`FsBackToList = Esc` (固定の Esc と共有)。全画面の pass が継続を commit するフレーム
+  (`navigation_accepted`) に ROOT で Esc。期待: A は受けず、D は行われず、ROOT の Esc は D の入口で捨てられる (D の後に ROOT の
+  `InputState.events` に Esc が無く、ROOT の native の Esc の edge も claim 済み)。update を最後まで通した後、検索バーが開いたまま、
+  適用中の条件・下書き・`closable_owner()` の結果が変わらない。全画面は閉じず、一覧へ戻らない。ログに
+  `reason=viewer_navigation_accepted` が 1 行。
+  (b) 同じ準備で、D を行わない他の理由: 全画面の HUD の × で閉じるフレーム (`exit_accepted`) と、宛先が変わるフレームに ROOT で
+  Esc。期待: 検索バー・条件・下書きが (a) と同じく変わらない。
+  (c) 対照 (全画面の受付が無いフレーム): 同じ準備で、commit の起きないフレームに ROOT で Esc。D の handler が演出の無い経路と
+  同じ順で Esc を扱い (固定の Esc の経路が先)、結果 (閉じる / 一覧へ戻る) と検索バー・条件・下書きが、演出の無い経路で同じ操作を
+  した結果と一致する。
+  (d) テキスト入力の所有: 同じ検索バーのテキストの欄にフォーカスを置いた状態 (ROOT の owner が `TextInput`) で、(a) と同じ
+  commit のフレームに ROOT で Esc、続けて文字キー。期待: D の入口は捨てない (ログの `kept_for` がテキスト入力)。Esc は
+  `capture_search_escape_input` → `route_search_escape` に届き、検索の入力の終わり方 (固定の検索バーか一時の検索バーか) が演出の
+  無い経路で同じ操作をした結果と一致する。文字キーは欄に入る (下書きが演出の無い経路と同じに変わる)。IME で変換中
+  (`ImeComposing`) の場合も、ROOT のキーの event は残る。
+  (e) 所有者ごとの単体の検査: 捨てる関数に対し、`ApplicationShortcut`・非テキストの `FocusedUi`・`Unclaimed` では捨て、`Modal`・
+  `TextInput` の各 phase と `any_modal_dialog_open_for_fullscreen_keys()` が真のときは捨てない。捨てるときも文字・意味・離しの
+  event は残る。
+  (f) グリッドとフォルダペイン (r8 への P3): フォルダペインを開いて egui のフォーカスを置き、(a) と同じ commit のフレームに ROOT で
+  →と B。期待: `handle_keyboard` は呼ばれず (`fullscreen_root_key_handled`)、ツリーのカーソル (`handle_folder_pane_keyboard` が動かす
+  選択) と一覧の選択が変わらない。ブックマークは作られない。D の後に ROOT の→・B の event が無い。egui の部品のフォーカスの移動
+  (pass の始めに egui が決めるもの) は、演出の無い経路で同じ入力をした場合と同じであることだけを確かめる (本書の変更の対象外)。
 
 兄弟の context の不変:
 
@@ -1040,12 +1186,20 @@ A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え、r6 で前�
    早い return をする分岐だけを入れる。終了の操作の専用 / 共有は `binding_conflicts()` から求め、先取りの操作の一覧は作らない (r7)。実行 (リセット・パネルを閉じる・専用の handler) は今の場所に残す。
    keymap・key_input・keyboard_input・`consume_key` の仕組みに手を入れないと成り立たない点が出たら、止めて設計担当へ返す。
 5c. 全画面の受付による ROOT の移動の止めは、D の入口の取りやめ (§3.4 の 2) の 1 か所だけで行う。handler・スクリプトの枠の
-   引数や受付箇所に判定を足さない (r8)。固定キーの一覧 (§3.3) は実装の時点で handler をたどり直し、増えていたら設計担当へ報告する。
+   引数や受付箇所に判定を足さない (r8)。固定キーの一覧 (§3.3) は実装の時点で、handler の本体と呼び出す helper を §3.3 の「一覧の作り方」
+   の手順でたどり直し、増えていたら設計担当へ報告する (r9。helper の中の消費を見落とさない)。A が終了キーを判定するのは
+   `Continue(Ordinary)` だけにする (r9)。
+5d. (r9) D を行わないフレームの ROOT のキーの捨て方は §3.4 の「D を行わないフレームの ROOT のキー」の 1 つの関数だけで行う。後段の
+   consumer (`route_search_escape`・一覧の部品・履歴の欄など) に「演出中なら」の条件を足さない。新しいフラグ・状態を足さない。
+   所有者の判定は handler と同じもの (`keyboard_owner_for_pass`・`any_modal_dialog_open_for_fullscreen_keys`) を使う。後段に native の
+   押下だけを読む consumer が見つかったら、設計担当へ返す。
 5b. 終了キーの Esc の native の押下は、§1.723 の `consume_fixed_escape` に任せる。本件で native の claim を別に書かない。
 6. 指示の前提をコードで確かめる: (a) 全画面の pass が ROOT を送り元とする edge と ROOT の `InputState.events` を消費・
    変更しないこと (R9 の検査点)、(b) `page_turn_pre_draw` を同じ viewport で 2 回呼んでいた今の重複を 1 回にしても
    全画面自身の挙動が変わらないこと、(c) D の本体が `AfterViewer` で `page_turn_pre_draw` を呼ばないこと以外は `Full` と
-   同じ順で同じ関数を呼ぶこと、(d) 全画面の受付があるフレームで D を行わないことが、§1.363 の「移動は 1 回」の規則に合うこと。矛盾があれば設計担当へ返す。
+   同じ順で同じ関数を呼ぶこと、(d) 全画面の受付があるフレームで D を行わないことが、§1.363 の「移動は 1 回」の規則に合うこと、(e) (r9) update の D より後で ROOT の
+   キーを読む処理が §3.4 の表の 5 つ (グリッド・一覧のショートカット・`route_search_escape`・一覧の部品・履歴と検索の欄の Esc) だけで
+   あること。矛盾があれば設計担当へ返す。
 7. 既存の detached テストは消さない・弱くしない。§6.3 以外で期待値が変わるテストが出たら止めて報告する。
 8. 独立レビューを受けていないのに「ACCEPT」と書かない (誰のレビューかを書く)。
 
@@ -1112,7 +1266,8 @@ r1・r2 で挙げた Q1〜Q6 は残し、r3・r4 で変わる点を追記する�
   運ばないので、配送先も送り元の扱いも変えない。
 - Q2 使われなかった ROOT のキーの行き先。r2 は描画の後に ROOT へ戻す案。**r3 で置換**: キーは ROOT から取り出さないので、
   D で使われなかったキーは演出の無いときと同じく ROOT に残り、D の後に描かれる ROOT の部品 (`render_main_bars`、
-  `src/app.rs:106493` 以降) から見える。戻す処理は要らない。
+  `src/app.rs:106493` 以降) から見える。戻す処理は要らない。**r9 で補足**: これは D を行うフレームの話。D を行わないフレームでは、
+  ROOT のキーは全画面が所有して捨てる (テキスト入力・モーダルの所有を除く、§3.4)。
 - Q3 全画面側の owner がキーを止める状態での ROOT のキー。r2 で撤回 (ROOT の owner で判定)。**r3 で置換**: ROOT のキーは
   ROOT の pass で ROOT の owner により判定されるので、全画面の owner は関係しない。App 全体のモーダルは D の本体の
   モーダルの検査で、編集の取り込み・範囲選択・副画面の復元は A の検査 (§3.3-3) と D の本体で今どおり扱う。
@@ -1152,7 +1307,8 @@ r1・r2 で挙げた Q1〜Q6 は残し、r3・r4 で変わる点を追記する�
   で終了の chord が先行の consumer と重なる場合に限る。** 固定キーとの重なりは警告が出ないので、警告の有無では範囲を限れない
   (r7 への P1-2)。既定の割当では、割当の重なりも固定キーとの重なりも無い (§3.3)。**残る差**: 共有の終了の操作は、演出中は (1)
   全画面の受付が無いフレームでは継続の commit の後に、演出の無い経路と同じ handler の順で処理され、(2) 全画面の受付があるフレーム
-  では S1' により処理されない (その 1 回が効かない)。案: これを割り切りとして受け入れる。r6 の Q13 にあった no-repeat の説明は誤りで
+  では S1' により処理されない (その 1 回が効かない)。メディアの文脈では r9 から終了の操作がすべて D に回る (Q17)。案: これを割り切り
+  として受け入れる。r6 の Q13 にあった no-repeat の説明は誤りで
   (`consume_action_no_repeat` は繰り返しを実行しないが edge を消費する、`key_input.rs:5222`・`keymap.rs:10884`・10927)、r7 で記述ごと
   消した。
 - Q14 (r5 で追加、**r6 で置換**) 全画面の pass の handler は今のまま呼ぶ。今は、全画面の pass が継続を commit した後でも、
@@ -1166,9 +1322,18 @@ r1・r2 で挙げた Q1〜Q6 は残し、r3・r4 で変わる点を追記する�
   (commit のときの `page_nav` と `jump_to`) より広い。r6 では「移動以外のキーまで捨てる」ことを理由に S1' を退けたが、移動だけを
   止める S1 は、先に消費する consumer を止めて後段の consumer へキーを流す (r7 への P1-1)。S1 のまま直すには消費した後の副作用を
   受付箇所ごとに止める必要があり、r5 の予算の形に戻る (§2.1 の表)。案: S1' を受け入れる (統括の方針、2026-12-05)。
+  **r9 で追記**: D を行わないフレームの ROOT のキーは、読まないだけでなく全画面が所有して捨てる (統括の方針)。失うものに、全画面の
+  操作に割り当たっていないキーで後段のアプリ操作に届き得たもの (フォーカスの無い検索バーを閉じる Esc、ROOT の非テキストの部品への
+  Enter など) の 1 回分が加わる (§2.1 の表)。テキスト入力・IME・モーダルが持つキーは失わない。
 - Q16 (r8 で追加) 同じフレームに ROOT へ届いた、専用の終了キーと、handler で終了キーより先に処理される別のキー (例: 既定の F12 と
   Enter)。演出の無い経路では F12 が先に処理されて閉じないが、演出中は A が終了を先に解決して閉じる (§3.3、§3.7 の 3)。**統括の判断
   (2026-12-05): Q5 の「終了を先に解決する」から導かれる結果として受け入れる。** R22 で固定する。
+- Q17 (r9 で追加) メディアの文脈 (`Continue(Media)`: 動画・音楽ビュー・アニメーションの項目) では、A は終了キーを判定しない。
+  メディアの handler は状態で変わる固定の消費 (動画のタイル表示・シーク列の Esc、タイル表示の Ctrl / Shift 付きの左右、音楽ビューの
+  左右) を終了の操作より前に持つ (§2.1 の S3 の形)。これを固定キーの一覧に加えて状態ごとに専用 / 共有を決めるより、メディアの
+  文脈では 3 つとも D に回すほうが組み合わせが減る (CLAUDE.md「設計の簡素化」)。費用: メディアの項目で紙めくりの演出が起きる
+  場合 (起きるかは実装担当が確かめる)、終了キーは継続の commit の後に処理され、全画面の受付があるフレームでは 1 回分効かない
+  (共有の終了の操作と同じ扱い)。案: 受け入れる。
 
 ---
 
@@ -1208,6 +1373,10 @@ r1 (fcb2bd195) への独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) 
 | r7 再レビュー P1-2 | `binding_conflicts()` だけでは専用を証明できない。予約一覧の外の固定キー (Ctrl+Alt+Shift+D、`consume_fixed_page_turn_chord` の Shift+矢印の別名) があり、警告の出ない設定でも共有になり得る。固定一覧と判定方法を設計で確定し、Q13 の「警告を見て作った設定に限る」を直す。R20 に警告が空の固定キー衝突を足す | **r8**: handler (37727-39860) をたどり、`Continue` の行き先で終了の操作より前に消費される keymap の外の chord を §3.3 の表に確定した (FX1 Ctrl+Alt+Shift+D は 38694 より前で `FsClose`・`FsBackToList` に、FX2 Shift+矢印は 38694 と 39860 の間で `FsBackToList` に効く。修飾なしの矢印と修飾付きの Esc と F12 は予約・keymap の操作として conflict に出る)。専用 / 共有は `binding_conflicts()` とこの表の両方で決める。既定の割当では重ならないことを確かめた。Q13 を「設定 (割当または固定キー) で先行の consumer と重なる場合に限る」に書き直した。R20(f) を追加 |
 | r7 再レビュー P2 | 既定の F12 と Enter が同じフレームに届くと、通常の handler は F12 を処理して戻る (37908) が、S3 の A は専用の Enter で先に閉じる。警告設定に限らない差。Q5 の帰結として採るなら優先順を明記し回帰に固定する | **r8 (統括の判断で受け入れ)**: Q5 の「終了を先に解決する」から導かれる優先順として §3.3・§3.7 の 3 に明記し、Q16 と R22 で固定した。R20(e) の既定の同等性は単一の終了の入力に限ると書いた |
 | r7 再レビューで確認された点 | r6 の直接登録の集計、no-repeat の期待、複数割当の再現例、Q15 の範囲表は修正済み。構造的合意を維持。修飾付きの Esc の予約衝突は §1.723 の取り込みを前提に検出できる | 変更なし (§2.1 の S3 の形に、§1.723 を前提に修飾付きの Esc を検出できると書いた) |
+| r8 再レビュー P1-1 (64006ff10 へ) | 固定のメタデータ Redo が一覧から漏れている。`handle_meta_undo_keys` (39441) は `FsBackToList` より前に固定の Ctrl+Y / Ctrl+Shift+Z を消費し (keymap.rs:9827)、履歴が空でも消費する。`FsBackToList = Ctrl+Y` は警告が空で専用と判定され A が閉じるが、通常の handler は Redo が先に消費して閉じない。FX3 として加え (影響は `FsBackToList` だけ)、R20(f) に警告が空・履歴が空でも一致する回帰を足す。`MetaRedo` は `KeyAction` でないので R20(g) では捉えられない | **r9**: §3.3 の表に FX3 (Ctrl+Y・Ctrl+Shift+Z、39441 → `undo_ops.rs:369-377` → `keymap.rs:9827-9830`、`FsBackToList` だけ、`binding_conflicts` で検出されない) を加えた。一覧の作り方を、handler の本体だけでなく `ctx` を渡して呼ぶ helper (約 40 種) の本体まで検索する手順で書き直した (§3.3 の「一覧の作り方」)。たどり直しで、`Continue(Media)` の経路に状態で変わる固定の消費 (動画のタイル表示・シーク列の Esc 63955-63963、タイル表示の Ctrl / Shift 付きの左右 63785-63830、音楽ビューの左右 38625・38634) が多いことが分かったので、一覧を広げる代わりに A が終了キーを判定する文脈を `Continue(Ordinary)` に絞った (§9.2 Q17)。R20(f) を定数から生成する (f3) と、履歴が空 / ありの両方の (f4) に書き直し、`KeyAction` でない消費を捉える chord の総当たり (h) を加えた |
+| r8 再レビュー P1-2 | S1' で残した Esc が後段の検索終了へ流れる。現在地フィルタのバーを残しテキストにフォーカスを置かずに閲覧、`FsBackToList = Esc` で固定の Esc を共有、commit のフレームに ROOT で Esc → A は受けず、S1' は D を省いて Esc を残し、`route_search_escape` (app.rs:106494) がフォーカス無しでも `closable_owner()` (pinned_search.rs:1421) で検索を終了する。popup の場合は `app_escape_allowed` で遮断されるので R23 の比較では保証できない。D 省略後の入力所有を後段まで確定し、R23 は後段まで通して検索状態の保持を検査する | **r9 (統括の方針)**: 演出中に ROOT へ届いたキーは全画面が所有する (不変条件 3b)。D を行わないフレーム (受付・終了の受付・経路の変化・宛先の不一致・走らない) では、そのフレームの ROOT のキーの押下を全画面が所有して捨てる (§3.4 の「D を行わないフレームの ROOT のキー」)。演出の無い経路で後段がキーを見ないのは、グリッドとクリップボードは `fullscreen_root_key_handled`、`route_search_escape` と一覧の部品は handler の消費によるもので、D を行わないフレームでは既存の `keyboard_input::claim_local_key` で同じ形の消費をする (新しいフラグ・状態は無し)。ROOT のテキスト入力 (IME を含む)・モーダルが所有するときは捨てない (handler も取らない)。後段の 5 つの consumer を表にした。R23 を `App::update` の後段まで通し、検索バー・条件・下書き・`closable_owner()` が変わらないことと、テキスト入力の所有では演出の無い経路と一致することを検査する形に書き直した。r8 の「前面 UI のときと同じ」の記述は誤りとして消した |
+| r8 再レビュー P3 | フォルダペインの矢印の操作は描画の側ではなく `handle_folder_pane_keyboard` (app.rs:62265) にあり、`handle_keyboard` ごと省略されるのでツリーのカーソル移動は起きない。egui 部品のフォーカス操作とツリー操作の期待を分けて書く | **r9**: §2.1 で、ツリーのカーソル移動は `handle_keyboard` → `handle_folder_pane_keyboard` にあり、演出中は `fullscreen_root_key_handled` で D の有無に関わらず動かないこと、egui の部品のフォーカスの移動は pass の始めに egui が決める別の仕組み (Tab は mIV の方針で無効、矢印は未確認) で本書の変更の影響を受けないことを分けて書いた。R23 (f) で固める |
+| r8 再レビューで確認された点 | r7 の P1-1 は S1' で解消、P2 は Q16・R22 で優先順が明確になった。S1' の簡素化と R22 の優先順に合意。構造的合意 (AGREE) を維持 | 変更なし |
 
 r1・r2 (退けた版) の要約:
 
@@ -1259,3 +1428,17 @@ r1・r2 (退けた版) の要約:
 - **固定キーの一覧を設計で確定する**: 専用 / 共有は `binding_conflicts()` と §3.3 の固定キーの一覧の両方で決める。既定の割当では
   重ならない。Q13 は「設定 (割当または固定キー) で終了の chord が先行の consumer と重なる場合に限り D に回る」とする。
 - **同じフレームの F12 と Enter**: Q5 の「終了を先に解決する」から導かれる結果として受け入れ、R22 で固定する (Q16)。
+
+## 設計担当 (ClaudeCode) の判断 r9 (2026-12-05、r8 への再レビューを受けて)
+
+- **FX3 を加え、一覧の作り方を直す**: r8 は handler の本体だけを検索し、helper (`handle_meta_undo_keys`) の中の固定の消費を見落とした。
+  r9 は helper の本体まで検索する手順を §3.3 に書き、網羅の主張はその手順の範囲に限る (2 段目以降は網羅していない)。一覧に無い
+  消費は R20 (h) の chord の総当たりで捉える。
+- **A が判定する文脈を `Continue(Ordinary)` に絞る**: たどり直しで、メディアの文脈には状態で変わる固定の消費が多いと分かった。
+  一覧を状態ごとに広げる代わりに、メディアの文脈では終了の操作を D に回す (組み合わせを減らす側。§9.2 Q17)。
+- **D を行わないフレームのキーは全画面が所有して捨てる** (統括の方針): 演出の無い経路で後段がキーを見ないのは handler の消費による
+  ので、D を行わないフレームでも既存の `claim_local_key` で同じ形の消費をする。新しいフラグ・状態、後段の consumer ごとの条件は
+  足さない。テキスト入力・IME・モーダルの所有は除く。非テキストの部品への Enter などの 1 回分を失うことは、統括の方針に従って
+  受け入れる (§2.1 の表、Q15)。
+- **フォルダペインの記述を直す**: ツリーの操作 (`handle_keyboard` の中、演出中は呼ばれない) と egui の部品のフォーカス (pass の始めに
+  egui が決める、本書の対象外) を分けた。
