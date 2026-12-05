@@ -100,6 +100,11 @@ fn cancelled_offscreen_flat_resumes_navigation(discard_first_flat: bool) {
             app.page_turn_presentation.state,
             PresentationState::Turning { .. }
         ));
+        let tracker = match &app.page_turn_presentation.state {
+            PresentationState::Turning { offer, .. } => offer.submission.clone(),
+            _ => unreachable!(),
+        };
+        take_test_events();
         clock.set(origin + Duration::from_millis(100));
         let mut flat_passes = Vec::new();
         let next_operation = ViewerOperationId::Pad {
@@ -198,6 +203,13 @@ fn cancelled_offscreen_flat_resumes_navigation(discard_first_flat: bool) {
             resumed,
             "adopted offscreen flat must release the queued navigation"
         );
+        assert_eq!(tracker.status(), SubmissionStatus::Cancelled);
+        assert!(!tracker.ledger.lock().unwrap().canonical_visible);
+        assert!(!take_test_events().iter().any(|(fact, kind, reason)| {
+            same_operation(fact, &tracker.fact)
+                && (*kind == "finish"
+                    || (*kind == "fully_visible" && *reason == "canonical_after_cancel"))
+        }));
     }
 }
 

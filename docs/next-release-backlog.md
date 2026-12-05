@@ -232,8 +232,12 @@
 
 ### 1.915 同じ入力のまとまりに Ctrl+G と Ctrl+M が入ると、補正レイヤーと隠蔽加工のモードが両方立ち得る — §1.914 の設計から (2026-11-26)
 
-- 状態: **未着手・未確認 (コード読み、実機では未観測)、収録版未定**。出典: §1.914 の設計担当の報告 (独立設計レビュー R4 の指摘)。
-- 中身: `ui_fullscreen.rs` の隠蔽加工の開始条件に `!local_adjust_mode` が無いため、同じフレームの入力に Ctrl+G (補正レイヤー) と Ctrl+M (隠蔽加工) が両方あると、両方のモードが立ち得る。直すなら、編集モードを 1 つの状態で持つ形 (相互排他を型で表す) を先に検討する (CLAUDE.md「バグ修正の一般原則」)。
+- 状態: **対応済み・未取り込み、ビルド・テスト未実行、実機では未観測、収録版未定**。出典: §1.914 の設計担当の報告 (独立設計レビュー R4 の指摘)。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-915-edit-mode-exclusion、未取り込み): `handle_fs_key_input_with_operation` の Ctrl+M / Ctrl+T の開始条件と `complete_conceal_mode_entry` / `EnterConceal` の継続に他ツールの排他が無かった。
+  既存フラグを読む `active_page_edit_tool` / `page_edit_tool_entry_allowed` に判断を集約し、キー・補正パネル・各ツールの入口・非同期完了 (`resume_original_material_entry` を含む) で自分以外を拒否する。同じツールでの見開きページ切替は許可し、保存する状態・detached の述語・viewport 経路は変えない。
+  回帰テスト: `section1915_same_pass_local_adjust_and_conceal_are_exclusive`、`section1915_same_pass_local_adjust_and_text_are_exclusive`、`section1915_conceal_completion_rejects_another_active_tool`。
+  関連テスト: `section1915_all_edit_entries_reject_a_different_active_tool`、`section1915_local_materialize_continuations_recheck_conceal_admission`、`section1915_original_material_resume_rechecks_tool_and_allows_same_tool`、`section1915_same_tool_spread_page_switch_still_reenters`。実行での確認は設計担当が行う。
+- 中身 (修正前): `ui_fullscreen.rs` の隠蔽加工の開始条件に `!local_adjust_mode` が無いため、同じフレームの入力に Ctrl+G (補正レイヤー) と Ctrl+M (隠蔽加工) が両方あると、両方のモードが立ち得た。編集モード自体の enum 化も検討し、今回は context bundle の交換を保って判断だけを共通化した (上記の対応と `local-adjustment-layer-v1.1.0-plan.md` を参照)。
 
 ### 1.901 VST の編集画面を出している間は、全画面のクリックがすべてフォーカス復帰の扱いになり、従来のクリック送りが効かない可能性 — §1.899 の設計から (2026-11-25)
 
@@ -245,6 +249,7 @@
 
 - 状態: **未着手・未確認 (コード読みとテストでの判断、実行時の観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) 原因はコードで確定 + (d) detached 凍結。egui の Context は Arc 共有で `viewport_id()` は viewport stack の先頭なので (vendor/egui `context.rs` 751 行)、immediate viewport の子 pass の中では ROOT の比較 (`ui_fullscreen.rs` 29656 行付近) は常に偽。`input()` も子の入力を読むので、`begin_page_turn_viewer_frame` のループも ROOT のキーを見ていない。演出中に ROOT にフォーカスがあると ROOT pass は handled を返し、キー (Esc を含む) はどこにも消費されない (推論)。既存の転送テストは別々の Context を 2 つ作っていて本番の形と違う。直し方は ROOT のキーを値として運ぶ形だが、描画 / viewport の経路が detached と共有なので、凍結の決まり (ClaudeCode と Codex の構造修正への合意 + detached-rework-plan.md への記録) が要る。見え方は変わらない (落ちていたキーが処理される)。
+- 判断 2026-12-05 (利用者、統括経由): **Q5 で直す**。演出中も ROOT のキーは ROOT の pass の中で処理する (全画面を描く前に終了キー、描いた後に残りのキー。全画面の結果は戻り値で受ける)。ROOT で処理したキーの結果が 1 フレーム遅れて描かれることは了承済み。案 A (ROOT のキーを値として運び、全画面の pass で処理する) の、キー入力の共通部品への変更は行わない。設計は docs/page-turn-root-keys-897-plan.md (ブランチ fix-897-root-keys-as-values)。
 - 次: 紙めくりの演出中のキーの取りこぼしを、実機の記録かテストで確かめてから直し方を決める (detached の凍結の決まりに注意)。
 
 ### 1.896 メインウィンドウの native 動画の全画面で、長押しの右クリックメニューが出ない可能性 — §1.363 段 3 の作業から (2026-11-25)
@@ -294,9 +299,9 @@
 
 ### 1.871 別ウィンドウがあると宛先なしの通知が窓ごとに 2 つ出る / native の通知が文字数に関係なく約 2 秒で消える — §1.843 のサブ PC 確認から (2026-11-23)
 
-- 状態: **後半 (native の通知の時間) は v5.7.0 で出荷 (49cd154c4)。残りは前半 (窓ごとに 2 つ出る件) で、未着手、収録版未定。後半はサブ PC で確認 OK (2026-11-24、master 1d0433e84、観測はサブ PC 担当の Claude。長い通知が約 4.2〜4.9 秒見える。結果 v570c
+- 状態: **後半 (native の通知の時間) は v5.7.0 で出荷 (49cd154c4)。残りは前半 (窓ごとに 2 つ出る件) で、未着手、収録版未定。後半はサブ PC で確認 OK (2026-11-24、master 1d0433e84、観測はサブ PC 担当の Claude。長い通知が約 4.2〜4.9 秒見える。結果 v570c\results-871)**。既存の通知の仕組みで、§1.843 の変更が原因ではない見込み。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 前半 (窓ごとに 2 つ出る) の分類 (d) 相談。原因はコード読みで既知 (宛先なしの通知を egui 側が窓ごとに描く)。宛先の設計は `docs/toast-destination-871-plan.md` の r1 で退けられていて (§8)、§9 の決定どおり窓の identity に依存しない解決で設計し直す必要がある。detached の描画経路にかかり、どの窓に出すかは利用者の決定が要る。今回は手を付けていない。
-esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因ではない見込み。
+- 判断 2026-12-05 (利用者、統括経由): **v5.14.0 から外す**。宛先の再設計 (操作した窓に出す。時間のかかる処理の完了の通知は、完了した時点で前面にある窓に出す) と独立設計レビューは進めるが、実装は v5.14.0 の後に回す。設計は docs/toast-destination-871-plan.md §10 (ブランチ fix-871-toast-destination)。
   - v5.7.0 では、動画の通知の時間だけを直した。長い通知も、文字数で決めた時間まで見える。
   - 窓ごとに 2 つ出る件 (宛先の作り直し) は v5.7.0 の後に回す。設計書は `docs/toast-destination-871-plan.md` (§9)。
 - 観測 (サブ PC 担当、§1.843 第 1 段の確認、ビルド 047b20c7b): 閲覧表示から F12 で別ウィンドウを出した状態で AI から設定を変えると、同じ文の通知が本体の窓と別ウィンドウに 1 つずつ出た。通知は約 2 秒で消え、3 行あるお気に入りの通知は読み切るには短く感じた。
@@ -312,9 +317,9 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 
 ### 1.865 コレクションを冷えた状態から開き直すテストが、全件の並列実行のときだけ 30 秒の待ちで落ちることがある — v5.6.0 の公開前の全件から (2026-11-23)
 
-- 状態: **未着手、収録版未定 (テストの不安定さ、原因未確定)**。`app::search_nav_book_tests::search_nav_book_cold_collection_catalog_reenters_the_shared_prepared_open` が `src/app/search_nav_book_tests.rs:570` の「saved-group target not adopted」で落ちる。通知は「コレクション 1 は未登録です」、現在地は検索結果のまま。
+- 状態: **対応 2026-12-05 (ブランチ fix-865-cold-collection-fixture、未取り込み)。原因: actor が Create の返事を改訂の公開より先に送り、テストの組み立てが返事 = 公開済みと仮定していた**。`app::search_nav_book_tests::search_nav_book_cold_collection_catalog_reenters_the_shared_prepared_open` が「saved-group target not adopted」で落ちる。通知は「コレクション 1 は未登録です」、現在地は検索結果のまま。
 - 観測: 2026-11-23 の test-script 版の lib 全件 (master b00613feb、20,050 件中この 1 件だけ失敗) と、2026-11-18 の §1.778 の焦点テスト (786 件中この 1 件、docs/cover-crop-plan.md の該当節)。どちらも、同じソースで単独に流すと通った (11-23 は統括が test-script 版で 5 回とも成功、11-18 は実装担当が 1 回成功)。既定 feature の全件 (11-23 の master d3858cfc1、19,890 件) では通っている。 2026-11-30 にも、test-script 版の lib 全件 (master e106359ef、22,504 件中この 1 件だけ、同じ「saved-group target not adopted」と通知) で落ちた。同じソースの既定版の全件 (22,342 件) は全成功、test-script 版で単独に 5 回流すと 5 回とも成功 (統括)。
-- 見立て (未確認): 並列で混んだときに、冷えたコレクションの一覧の読み込みが 30 秒の待ちに間に合わない、または読み込みの前に未登録と判定している。直すなら、待ちを延ばす前に、どちらなのかをログで確かめる (§1.814 (g) のように、テストの組み立てが本番と違う経路を通していないかも見る)。
+- 原因と対応 (2026-12-05、コードで確認): Create の返事の後で actor が catalog を読み、revision hub の latest を更新する。公開前に App が Ready (作成前の空の一覧) を消費して subscribe すると、watch の latest も作成前であるため、空の一覧を最新と判断して未登録になる。fixture の共通 helper は作成前に private watch を購読し、返事の `catalog_revision` 以上の通知を上限 5 秒の wake 待ちで観測してから App に渡す。Ready のイベントは消費せず、App 自身が初回の読み込みを担う意図を保つ。冷えた一覧のテストと同じファイルの `configure_target` に適用。製品の actor の順序、既存の settle の期限は変更しない。ビルド・テストは利用者指定により未実施、設計担当が別途検証する。独立レビューは未実施。
 
 ### 1.854 テストの組み立てで edit_preview_repaint_ctx が未設定のため、本番と違う経路を通る箇所がある — §1.828 の調査から (2026-11-22)
 
@@ -326,7 +331,7 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 
 ### 1.847 リモートの取得のテスト 2 件が、混んでいると 1 回の処理で完了せず落ちる — v5.5.1 の配布ビルドから (2026-11-22)
 
-- 状態: **未着手、収録版未定 (テストの組み方、製品の挙動は変わらない見込み)**。観測 (統括、v5.5.1 の build-dist の test-full、aa6f06685): `app::tests::still_window_mode_key_tests::remote_acquire_cancels_archive_open_before_direct_or_converted_completion` と `remote_acquire_cancels_main_epub_modal_before_published_completion` が、取得を始めた直後の 1 回の poll の後で `AcquiringRemote` (期待は `RemoteActive`) になり落ちた。同じソースの lib 全件 2 本 (既定・test-script) では通っている。
+- 状態: 対応 2026-12-05 (ブランチ fix-847-remote-acquire-startup-read、未取り込み)。原因: App 作成時に読書位置の全件読み込み (BookResumeWriter::read_all) が書き込み担当へ入り、Remote 取得の barrier はその完了を待つ。テストは 1 回の poll で完了を前提にしていた。動画開始のテスト 2 件も同じ前提で要求を送り、取得中に消費・拒否されると後続の poll では再送されないため、取得前の起動時 I/O 完了待ちを追加した (コードで確認、今回差分のビルド・テストは未実行)。観測 (統括、v5.5.1 の build-dist の test-full、aa6f06685): `app::tests::still_window_mode_key_tests::remote_acquire_cancels_archive_open_before_direct_or_converted_completion` と `remote_acquire_cancels_main_epub_modal_before_published_completion` が、取得を始めた直後の 1 回の poll の後で `AcquiringRemote` (期待は `RemoteActive`) になり落ちた。同じソースの lib 全件 2 本 (既定・test-script) では通っている。
 - 追加の観測 (2026-11-26、deps-903 の担当、ブランチ deps-903 の lib 全件): 同じ群の `remote_acquire_retires_startup_resolves_and_rejects_new_activations` と `remote_session_acquire_closes_mounted_active_and_parked_live_media_at_position` が `AcquiringRemote` のまま落ちた (20,784 件中 2 件)。同じ群 14 件の単独実行は 3 回とも成功、直前の master の全件も成功。
 - 推論 (コードから、未確認): 取得の完了 (`src/remote_ipc/ui.rs` の acquire barrier) は、本の位置の書き込み担当 (`spread_shift_service` の `is_ready()`・`book_resume_writer` の watermark) などの準備を待つ。テストはそれが 1 回目の poll までに終わる前提。製品は次のフレームで完了する。`docs/egui-0.37-stage1a-verification.md` に同型の `remote_acquire_retires_startup_resolves_and_rejects_new_activations` の記録がある。直し方は、テストが barrier の待ち対象の準備完了を観測してから取得する形 (回数や時間の待ちにしない)。
 
@@ -376,7 +381,11 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 
 ### 1.820 表紙の判定中に保存済みの行から出したタイルが、読み取り元が決まった後も高画質での作り直しの対象から外れたまま — §1.803 の調査から (2026-11-19)
 
-- 状態: **未着手・コード読みのみ・未確認** (実機での観測は無い)。§1.803 の実装担当が調査中に見つけた既存の不具合 (担当の報告、番号は 2026-11-19 に統括が付けた)。
+- 状態: **対応した (2026-12-05、未取り込み・実行未確認)**。以前の状態: **未着手・コード読みのみ・未確認** (実機での観測は無い)。§1.803 の実装担当が調査中に見つけた既存の不具合 (担当の報告、番号は 2026-11-19 に統括が付けた)。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-820-idle-upgrade-after-cover、未取り込み): `make_load_request` の Pending → CacheOnly を `enqueue_idle_upgrades` が対象外と記憶し、一致する Loaded を残す確定経路では失効しなかった。
+  `src/app/converted_archive_sources.rs::reconcile_converted_archive_bindings` で、利用可能な読み取り元を公開した key に項目の書庫 key または素材の binding が依存する印だけを解除し、texture を残して次の idle 判定へ戻す。
+  テスト: `converted_sources_direct_resolution_restores_idle_upgrade`、`converted_sources_cached_resolution_restores_idle_upgrade`、`converted_sources_legacy_resolution_restores_idle_upgrade`、`converted_sources_publication_invalidates_only_dependent_idle_upgrade_memos`。実行での確認は設計担当が行う。
+- 追補 2026-12-05 (独立レビュー r1 P2 への対応、未取り込み・実行未確認): `Unavailable` の公開でも印を外すと、要求生成が `None` を返して印を再登録せず、idle のたびに評価される。解除を `load_path()` がある公開 key に限定し、利用不可の間は印を維持する。回帰テスト `converted_sources_unavailable_preserves_idle_upgrade_memo_until_cached_resolution` は binding の有無それぞれで Pending → Unavailable → CachedZip を検査する。実行での確認は設計担当が行う。
 - 内容: 直接読む RAR などで表紙の読み取り元を判定している間に、保存済みの行から出したタイルは、読み取り元が決まった後も idle upgrade (高画質での作り直し) の対象に戻らない。目に見える影響は「そのタイルが粗いまま残る」ことと推定 (未確認)。
 - 着手時: `docs/cover-crop-plan.md` §31 と §1.803 の変更 (66a462628) を読む。
 
@@ -559,7 +568,10 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 
 ### 1.749 ページめくり演出を取り消した着地で、画面外のページも「見えた」と診断ログに記録される (2026-11-09)
 
-- 状態: **未着手**。§1.726 の独立再レビュー (GPT-6.1 Sol / xhigh) の P3。診断だけで、操作には影響しない。
+- 状態: **対応済み・実行確認待ち (未取り込み)**。§1.726 の独立再レビュー (GPT-6.1 Sol / xhigh) の P3。診断だけで、操作には影響しない。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-749-cancel-visible-mask、未取り込み): 原因は `src/ui_fullscreen/page_turn.rs` の canonical completion event が全ページの bit を渡し、`SubmissionPlugin::output_hook` が面積 0 も可視と記録していたこと。採用 receipt の面積 > 0 と event mask の積から可視 mask を求め、取消後の `fully_visible` はその提出で全ページが見えた場合だけにした。正常完走の通知・操作の完了条件は維持。
+  テスト: `canceled_spread_visibility_uses_adopted_canonical_page_areas`、`canonical_finish_preserves_completion_with_offscreen_spread_page` を追加し、`completion_placement_tests` のナビゲーション再開 2 件にも診断の assertion を追加。
+  実行での確認は設計担当が行う。cargo のビルド・テストは未実行。解析器は正しい可視 receipt をそのまま集計できるため変更なし。
 - 内容: §1.726 で canonical flat の完了を画面外ページ (可視面積 0) でも認めるようにした結果、演出開始直後に拡大・パンで片側を画面外へ出して取り消すと、まだ見えていないページにも `first_visible` (`visible_area=0`) と `fully_visible` が出る。直すなら可視性イベントの mask を receipt の実面積から求め、全ページが見えていない取消着地では `fully_visible` を出さない ([計画 §9.7](fullscreen-page-start-position-plan.md))。
 - 規模 / 優先度: Small / P3。
 
@@ -726,9 +738,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.667 ReleaseChecks の起動直後 frame 1→2 の判定が、ログ時刻の 1ms 丸めで成り立たないことがある (2026-10-31)
 
-- 状態: **未着手** (v4.10.1 の ReleaseChecks で判明。製品の不具合ではなく判定スクリプトの不具合)。
+- 状態: **対応 2026-12-05 (ブランチ fix-1667-startup-gap-precision、未取り込み)** (v4.10.1 の ReleaseChecks で判明。製品の不具合ではなく判定スクリプトの不具合)。
 - 内容: `scripts/release_check_analysis.py` の `startup_first_frame_gap` は、起動時の初期化 (`startup/indexer_manager_new`) の完了が frame 1 の update 終了より 1ms 以上後であることを、既知の起動直後の間隔の条件にしている。perf event の `t` は 1ms 単位に丸められるので、完了が update 終了の直後 (1ms 未満) だと順序を示せず、同じ形の間隔が `unexplained` で FAIL になる。証跡: run `release-checks-20261031-014232-5895a34d/perf-cached` で frame 1→2 が 112ms、update 終了 0.8235728、`indexer_manager_new` の `t`=0.824 (`ms`=3.46)。同じ run の perf-uncached は 120ms で既知と判定された (完了 0.811、update 終了 0.8076)。
-- 直し方: 判定に使う完了時刻を丸めない値で出す (例: `indexer_manager_new` に `end_t` を高精度で載せる) か、初期化が frame 1 の後まで未完了だったことを UI スレッド側の観測 (startup overlay の early return) で直接記録する。margin を広げて通すだけにはしない。
+- 直し方: `indexer_manager_new` に初期化直後の丸めない完了時刻 `end_t` を載せ、`end_t > update終了` で判定する。`end_t` のない旧ログは従来の `t > update終了 + 0.001` を維持する。非数値の `end_t` と `end_t > t + 0.0005` (1ms丸めの上限) の矛盾は既知と判定しないが、`t` は後続で採時するため、worker の中断による出力の遅れは許容する。margin を広げて通すだけにはしない。
 - 関連: [release-check-automation-plan.md](release-check-automation-plan.md)、`scripts/test_release_check_analysis.py`。規模: Small。
 
 ### 1.487 旧二指touchの第二指のMoveが、新しく始めたmouse dragへ混ざる — >>661の統合確認から (2026-10-30)
@@ -768,17 +780,19 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.630 開いておいた環境設定の OK と mIV Remote の接続が同じ frame に重なると、全体設定の変更が Remote session の境界をまたがない — §1.216 の独立設計レビューで判明 (2026-10-28)
 
-- 状態: **未着手**。コード上の競合経路で、実機での発生は未確認。
+- 状態: **対応 2026-12-05 (ブランチ fix-630-prefs-remote-admission、未取り込み)**。コード上の競合経路で、実機での発生は未確認。
 - 内容: Remote は本体と排他で使い、本体側の設定変更は Remote の取得 (session の切り替わり) をまたぐ前提で、
   画素を変える全体設定 (末尾に表紙を添える、§1.216 の「自動余白カットを標準で有効にする」など) を
-  generation に入れていない ([web-remote-plan.md](web-remote-plan.md) §12.16)。ところが Remote の取得完了
-  (`src/remote_ipc/ui.rs` ~1252) と環境設定の描画 (`src/app.rs` ~97907) は、Remote の modal 登録
-  (`src/app.rs` ~98484) より前に処理され、環境設定の OK と確定 (`src/ui_dialogs/preferences.rs` ~3363 / ~2693) には
-  Remote の受付 guard がない。同じ frame に重なると、取得後に設定が確定し得る。
+  generation に入れていない ([web-remote-plan.md](web-remote-plan.md) §12.16)。修正前は Remote の取得完了
+  (`service_remote_session_requests`) と環境設定の描画が Remote の modal 登録より前に処理され、
+  環境設定の OK と確定 (`apply_preferences_dialog`) に Remote の受付確認がなかった。
+  同じ frame に重なると、取得後に設定が確定し得た。
 - 影響: その session で取得済みのページは旧設定の画素のまま端末の cache に残る。データは失われず、次の session で直る。
-- 直し方の案 (レビューの提案): 環境設定の確定を既存の `try_local_modal_lease` (`src/remote_ipc/session.rs` ~1473) で
-  Remote 取得と排他にし、取れなければ下書きを残して確定しない。phase の確認だけでは確認後の取得と競合する。
-  取得と OK の両方の順序を headless 回帰に足す。全体設定すべてに共通する修正なので、個別機能では閉じない。
+- 原因と修正: logic での取得完了後、初回の Remote modal が入力を止める前に環境設定の OK が通っていた。
+  環境設定と MCP は共通の `admit_global_settings_commit` で Local のときだけ 1 回受け付け、環境設定の拒否時は下書きを残す。
+  UI は受付つきの `apply_preferences_dialog`、MCP は先頭の受付後に確認なしの `commit_preferences_dialog` を呼び、既存の下書き消費 assertion を維持する。
+- 受付後の BeginAcquire: IPC スレッドから AcquiringRemote が始まっても、受付から確定と `finish_acquire` は同じ UI スレッドなので、確定は RemoteActive より前に終わる。2 回目の受付確認は行わない。
+- 回帰: Local の OK と取得の両順序・取得中の拒否・MCP の受付後に BeginAcquire が入った場合の確定と下書き消費を headless テストに追加。Rust のビルド・テスト、実機確認は未実施。
 
 ### 1.640 一覧で未表示のページを焼き込むと、旧形式の切り取りと PDF ページの注釈の基準寸法が表示時とずれることがある — §1.261 の設計レビューで判明 (2026-10-28)
 
@@ -807,7 +821,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.455 全件テストで、毎回違うテストが 1 件だけ落ちる (プロセスが終わらない / 音声ワーカーの終了待ち) — 3 ブランチ取り込み後の master で観測 (2026-10-27)
 
-- 状態: **未着手**。テストの問題か製品の問題かは未切り分け。§1.447・§1.449 と同じく、全件実行のときだけ起き、単独では起きない。
+- 状態: **2 件目のテストの順序競合を修正・実行未確認、1 件目は未特定のまま対象外**。確認 2026-12-05 (担当: 確認セッション)、コードから:
+  `src/video/decoder.rs::recv_audio_decode_input` は control/packet だけを待ち、出力の切断は `emit_audio_samples` の送信で検出する。`assert_audio_only_loss_fails_actor` は demux 停止中に最初の PCM 送信が drop より先に終わると、ワーカーが次の入力待ちに残る。
+  `src/video/clock.rs` に既存と同型の `cfg(test)` の送信直前 gate を追加し、受信側の drop → gate 解除 → 送信失敗の順を固定。同型の `exited_audio_worker_rejects_pending_switch_and_keeps_video_seek_alive` も修正した。製品挙動・既存の待機期限は変更せず、実行・レビューによる確認は未実施。
 - 観測 (ClaudeCode、2026-10-27、master `3dbd94a6e` = §1.340・§1.450/1.451・§1.454 の取り込み直後、`test-lib-full.ps1` 通常版):
   - 1 回目: `app::close_return_tests::close_return_changed_bookmark_poll_preserves_live_main_position_before_consumer` が TIMEOUT (300 秒)。
     テスト自体は 4.34 秒で `ok` を出しており、その後プロセスが終了しなかった。ログ `target/test-lib-full/runs/20261027T081520212Z-5ed0da0b/`。
@@ -823,7 +839,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.449 リモート取得と初回表示のテストが、全件実行の高負荷時だけ落ちる — §1.445 の全件テストで観測 (2026-10-26)
 
-- 状態: **未着手**。テストの問題か製品の問題かは未切り分け。
+- 状態: 対応 2026-12-05 (ブランチ fix-847-remote-acquire-startup-read、未取り込み)。原因: App 作成時に読書位置の全件読み込み (BookResumeWriter::read_all) が書き込み担当へ入り、Remote 取得の barrier はその完了を待つ。テストは 1 回の poll で完了を前提にしていた。同じ前提の assert がある。3 秒の待ちは残る。
 - 観測 (ClaudeCode): 2026-10-26、`gpuslider-1445` (v4.8.2 + §1.445) の `test-lib-full.ps1` で
   `app::tests::still_window_mode_key_tests::remote_acquire_before_initial_display_opens_startup_path_after_local_return` が 1 回失敗。
   同時に別の作業ツリーで Codex がビルドしていて負荷が高かった。単独で 3 回流すと 3 回とも通った。同じ実行で §1.447 のページめくりのテストも落ちた。
@@ -833,7 +849,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.447 ページめくりの描画テストが、全件実行の高負荷時だけ落ちる — master の全件テストで観測 (2026-10-26)
 
-- 状態: **未着手**。テストの問題か製品の問題かは未切り分け。
+- 状態: **テストの時計を固定する修正済み・実行未確認**。確認 2026-12-05 (担当: 確認セッション)、コードから:
+  `src/ui_fullscreen/page_turn/{draw_submit_tests,permission_service_regression_tests}.rs` の `start_at = Instant::now() - duration.mul_f32(progress)` は、`page_turn.rs::presentation_now` で描くまでの実時間も進捗へ加算する。既定 200ms の p=0.75 は 50ms の遅れで完了に達し、途中の描画を検査する前提が崩れる。
+  該当 2 箇所で既存 `clock_tests::TestClock` を使い、受理から途中の描画までの now と start_at の基準を一致させた。完了用の duration + 1ms は遅延でも完了条件を保つため対象外とし、その前に固定時計を解除する。製品挙動・待機期限は変更せず、実行・レビューによる確認は未実施。
 - 観測 (ClaudeCode): 2026-10-26、master (`7dfc52b2f` 時点) の `test-lib-full.ps1` で
   `ui_fullscreen::page_turn::draw_submit_tests::page_turn_mainwindow_submits_visible_vacant_leaf_both_directions` が 1 回失敗
   (`draw_submit_tests.rs:462`「old9 must remain visible outside the growing black leaf」、p=0.75)。

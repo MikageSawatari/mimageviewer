@@ -162,7 +162,7 @@ use crate::app::{
     FsNavigationPurpose, FsNavigationSequence, FsNavigationSequenceTarget,
     FsNavigationStillChromeInputs, FsNavigationTargetPhase, FsOpenMaterialization,
     FsOpenPerfRecorder, FsOpenPerfSpan, FsOverflowPanelState, FsPageLoadState, FsPrefetchIndicator,
-    FsPrefetchPageState, FsPrefetchSideDisplay, PassthroughRenditionPerfCall,
+    FsPrefetchPageState, FsPrefetchSideDisplay, PageEditTool, PassthroughRenditionPerfCall,
     PassthroughRenditionPerfRecorder, PassthroughRenditionPerfSpan, PollPrefetchOrigin,
     ViewerPresentation, build_fs_prefetch_indicator,
 };
@@ -39976,6 +39976,7 @@ impl App {
         if key_e
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
+            && self.page_edit_tool_entry_allowed(PageEditTool::Erase)
             && !self.fs_entry_is_animated(fs_idx)
         {
             if self.erase_mode {
@@ -39999,9 +40000,7 @@ impl App {
         if key_ctrl_g
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40025,7 +40024,7 @@ impl App {
         if key_ctrl_m
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Conceal)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40048,8 +40047,7 @@ impl App {
         if key_ctrl_t
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Text)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40068,10 +40066,7 @@ impl App {
         if key_sns_split
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
-            && !self.local_adjust_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::SnsSplit)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
