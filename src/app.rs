@@ -34926,7 +34926,20 @@ impl App {
                     Some(hook),
                     skip_offline_change_scan,
                 );
-                crate::perf::emit_ms("startup", "indexer_manager_new", 0, t);
+                let ended = std::time::Instant::now();
+                crate::perf::event(
+                    "startup",
+                    "indexer_manager_new",
+                    None,
+                    0,
+                    &[
+                        (
+                            "ms",
+                            (ended.duration_since(t).as_secs_f64() * 1000.0).into(),
+                        ),
+                        ("end_t", crate::perf::stall::seconds(ended).into()),
+                    ],
+                );
                 trace.finish(
                     if matches!(
                         &outcome,
