@@ -1157,7 +1157,7 @@ pub(super) fn render_frame(
             ..Default::default()
         },
         |ctx| {
-            ctx.root_ui(|ui| app.render_fullscreen_viewport_with_root_input(ui, None));
+            ctx.root_ui(|ui| app.render_fullscreen_viewport(ui));
         },
     );
     crate::test_ui::headless_paint_output(output).drop_without_applying_deltas();

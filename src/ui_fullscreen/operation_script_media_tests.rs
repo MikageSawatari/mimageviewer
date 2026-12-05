@@ -2,6 +2,50 @@
 use super::*;
 use crate::operation_script::{CompiledOperationScript, OperationScriptState};
 
+// §1.897 R2: restored with the real shared Context and ROOT native edges.
+#[test]
+fn operation_script_media_same_context_root_keys_run_script_after_viewer_pass() {
+    let _serial = crate::key_input::lock_test_input();
+    let (mut app, shared) = super::page_turn::SharedImmediateFrame::turning();
+    app.settings.operation_script_enabled = true;
+    app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot1 = F17\n");
+    let source = r#"fn slots() { [#{slot:1,label:"root D",run:"entry"}] }
+        fn entry(s) { #{run:["FsNavigatorToggle","FsPageNext"],notice:"ROOT D once"} }"#;
+    app.operation_script.state =
+        OperationScriptState::Ready(Box::new(CompiledOperationScript::compile(source).unwrap()));
+    let before = app.settings.fullscreen_navigator_visible;
+    let idx = app.fullscreen_idx;
+    let root_edge = |repeat| crate::key_input::KeyEdge {
+        operation_id: crate::key_input::KeyOperationId::unassigned(),
+        source_hwnd: 1,
+        source_viewport: egui::ViewportId::ROOT,
+        virtual_key: 0x80,
+        scan_code: 0,
+        extended: false,
+        pressed: true,
+        repeat,
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+    let outcome = shared.root(&mut app, vec![key(true)], vec![root_edge(false)]);
+    assert!(outcome.ran && !outcome.navigation_accepted);
+    assert_eq!(app.settings.fullscreen_navigator_visible, !before);
+    assert_eq!(app.fullscreen_idx, idx);
+    assert!(app.page_turn_has_continuation());
+    assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "ROOT D once");
+    let mut repeated = key(true);
+    if let egui::Event::Key { repeat, .. } = &mut repeated {
+        *repeat = true;
+    }
+    shared.root(&mut app, vec![repeated], vec![root_edge(true)]);
+    assert_eq!(
+        app.settings.fullscreen_navigator_visible, !before,
+        "no repeat execution"
+    );
+    crate::key_input::clear_test_frame();
+}
+
 fn raw(events: Vec<egui::Event>) -> egui::RawInput {
     egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -340,7 +384,7 @@ fn operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfoc
                     before_navigator
                 }
             );
-            app.render_fullscreen_viewport_with_root_input(ui, forwarded);
+            app.render_fullscreen_viewport(ui);
         })
         .drop_without_applying_deltas();
         let after_passes = child_passes.load(std::sync::atomic::Ordering::Relaxed);

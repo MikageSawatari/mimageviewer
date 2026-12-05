@@ -1607,7 +1607,7 @@ fn regression_1750_owning_resize_rebinds_before_adoption_and_commits_after_adopt
                     "a new resized draw cannot claim the old geometry's proof"
                 );
             }
-            let entry = app.begin_page_turn_viewer_frame(ctx, false, None);
+            let entry = app.begin_page_turn_viewer_frame(ctx, false);
             assert!(
                 matches!(entry, PageTurnFrameEntry::Continue { committed, .. } if committed == adopted),
                 "adopted={adopted}: {}",
@@ -1649,7 +1649,7 @@ fn regression_1750_owning_resize_rebinds_before_adoption_and_commits_after_adopt
         });
         assert!(replacement.unwrap().was_accepted());
         sized_unit_frame(&ctx, viewport, size, 1.0, |_, ctx| {
-            let entry = app.begin_page_turn_viewer_frame(ctx, false, None);
+            let entry = app.begin_page_turn_viewer_frame(ctx, false);
             assert!(
                 matches!(entry, PageTurnFrameEntry::Continue { committed, .. } if committed == !adopted)
             );

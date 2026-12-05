@@ -71,7 +71,7 @@ fn started_and_finished(ctx: &egui::Context, app: &mut App, from: usize, to: usi
     for anchor in [to, from] {
         app.fullscreen_idx = Some(anchor);
         frame(ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             draw_observed(app, ui, ctx);
         });
     }
@@ -82,7 +82,7 @@ fn started_and_finished(ctx: &egui::Context, app: &mut App, from: usize, to: usi
         .pages_in_reading_order()
         .len();
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         app.page_turn_external_operation(
             ctx,
             operation,
@@ -159,7 +159,7 @@ fn started_and_finished(ctx: &egui::Context, app: &mut App, from: usize, to: usi
         _ => panic!("started turn"),
     };
     frame(ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let sources = draw_observed(app, ui, ctx);
         let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
             panic!("canonical flat")
@@ -189,7 +189,7 @@ fn started_and_finished(ctx: &egui::Context, app: &mut App, from: usize, to: usi
     );
     // Complete the ordinary target latch before preparing another test boundary.
     frame(ctx, |_, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
     });
 }
 
@@ -313,7 +313,7 @@ fn page_turn_duration_preferences_change_cancels_through_existing_flat_completio
     assert_eq!(tracker.status(), SubmissionStatus::Cancelled);
     assert!(app.page_turn_completion_active());
     frame(&ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let sources = draw_observed(&mut app, ui, ctx);
         let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
             panic!("canonical flat");
@@ -321,7 +321,7 @@ fn page_turn_duration_preferences_change_cancels_through_existing_flat_completio
         assert!(!receipt.curl);
     });
     frame(&ctx, |_, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
     });
     assert!(!app.page_turn_completion_active());
     started_and_finished(&ctx, &mut app, 1, 2, true);
@@ -340,7 +340,7 @@ fn page_turn_shape_gutter_difference_with_current_content_starts_and_completes()
             for anchor in [from, to] {
                 app.fullscreen_idx = Some(anchor);
                 frame(&ctx, |ui, ctx| {
-                    app.begin_page_turn_viewer_frame(ctx, false, None);
+                    app.begin_page_turn_viewer_frame(ctx, false);
                     draw_observed(&mut app, ui, ctx);
                 });
                 let PresentationState::Flat(unit) = &app.page_turn_presentation.state else {
@@ -376,7 +376,7 @@ fn page_turn_gap_setting_change_before_repaint_skips_stale_outgoing_at_acceptanc
                     for anchor in [to, from] {
                         app.fullscreen_idx = Some(anchor);
                         frame(&ctx, |ui, ctx| {
-                            app.begin_page_turn_viewer_frame(ctx, false, None);
+                            app.begin_page_turn_viewer_frame(ctx, false);
                             draw_observed(&mut app, ui, ctx);
                         });
                     }
@@ -391,7 +391,7 @@ fn page_turn_gap_setting_change_before_repaint_skips_stale_outgoing_at_acceptanc
                     take_test_events();
                     let operation = ViewerOperationId::Slideshow(next_operation_batch());
                     frame(&ctx, |ui, ctx| {
-                        app.begin_page_turn_viewer_frame(ctx, false, None);
+                        app.begin_page_turn_viewer_frame(ctx, false);
                         // Settings can change before the saved outgoing is repainted.
                         app.settings.spread_page_gap_px = new_gap;
                         app.page_turn_external_operation(

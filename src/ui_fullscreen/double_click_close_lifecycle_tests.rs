@@ -129,7 +129,7 @@ fn double_click_close_after_committed_continuation_leaves_no_navigation() {
     adopt_interrupted_target(&ctx, &mut app);
     frame(&ctx, double_click(), |ui| {
         assert!(matches!(
-            app.begin_page_turn_viewer_frame(ui.ctx(), false, None),
+            app.begin_page_turn_viewer_frame(ui.ctx(), false),
             PageTurnFrameEntry::Continue {
                 committed: true,
                 ..

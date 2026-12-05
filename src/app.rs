@@ -106399,8 +106399,17 @@ impl App {
                 should_render_main_fullscreen_viewport
             ),
         );
-        if should_render_main_fullscreen_viewport {
-            self.render_fullscreen_viewport_with_root_input(ui, fullscreen_root_input);
+        let viewer_outcome = if should_render_main_fullscreen_viewport {
+            self.render_fullscreen_viewport_with_outcome(ui)
+        } else {
+            crate::ui_fullscreen::FullscreenViewerPassOutcome::default()
+        };
+        // Back in the ROOT pass, before any downstream grid/search consumers.
+        if let Some(root_turn) = fullscreen_root_input {
+            if let Some(destination) = root_turn.after_viewer {
+                self.handle_fullscreen_root_keys_after_viewer(ctx, destination, viewer_outcome);
+            }
+            self.drain_root_turn_keys(ctx);
         }
         // This span is the whole of `pre_grid` while a video plays in a detached
         // window (backlog 1.122). Name the call that owns it.

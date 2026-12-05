@@ -114,7 +114,9 @@ nativeは実行完了の受付可否だけを返し、eguiの動画・音楽は�
 nativeのキー・Browserキー・マウス・リングはその場で実行し、音楽表示は描画の所有passの経路を保つ。
 native overlayの文字入力は保持済みの入力snapshotで判断し、動画の状態欄はplayerの保持値だけを読む。
 通常native動画の右クリックメニューの実行は設計担当の判断で段3から外し、共通モデルと選択後のスロット返却を保持する。
-ROOTにフォーカスがある全画面のキーは既存のROOT側予備経路で実行する。共有Contextの転送分岐は変更しない。
+ROOT にフォーカスがある全画面のキーは ROOT の pass で実行する。§1.897 で共有 Context の転送を撤去し、演出中は専用の終了キーを描画前、残りを描画後に同じ ROOT handler で処理する。
+描画は `FullscreenViewerPassOutcome` で受付を返し、終了・経路変更・移動の受付時は ROOT の後段を省く。残りの ROOT の押下の排出は update の 1 か所 (テキスト入力・モーダルを除外、離しは保持)。
+App/bundle の状態と detached の述語・viewport 配送は変えない。実装・未検証の記録は [設計](page-turn-root-keys-897-plan.md) を参照。
 段4では `operation_script_runtime::events` がmain専用のbaseline・ROOT frame番号・rolling実行上限をbundle外で所有する。
 一覧ROOT、egui viewerの所有pass、native ROOTでキーより前に1frame1回検出し、利用資格を満たす時だけ評価する。
 入れ物は表示項目のtyped identityから導出し、pageは段2bと共用するscalarとstrong composition Arcを比較する。

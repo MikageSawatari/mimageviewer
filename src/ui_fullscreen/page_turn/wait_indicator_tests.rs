@@ -85,13 +85,13 @@ fn cached_original_navigation_retires(
     app.reconcile_fullscreen_page_slice(0);
     app.request_fs_initial_placement(0);
     frame(&ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         draw_position_current(&mut app, ui, ctx);
     });
     if manual_pan_before_navigation {
         app.set_fs_pan_from_input(1.0, egui::vec2(-500.0, 310.0));
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             draw_position_current(&mut app, ui, ctx);
         });
     }
@@ -168,7 +168,7 @@ fn cached_original_navigation_retires(
         app.edit_result_cache.clear();
         app.final_composite_cache.clear();
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             app.page_turn_pre_draw(ctx);
             let sources = draw_position_current(&mut app, ui, ctx);
             assert_eq!(sources.pages.len(), target_pages.len());
@@ -196,7 +196,7 @@ fn cached_original_navigation_retires(
     for n in 1..=6 {
         clock.set(origin + Duration::from_secs(n));
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             app.page_turn_pre_draw(ctx);
             last_sources = Some(draw_position_current(&mut app, ui, ctx));
             assert!(
@@ -521,7 +521,7 @@ fn page_wait_indicator_appears_while_initial_spread_output_is_unaccepted_and_inc
     });
     clock.set(first_output_at + Duration::from_millis(1));
     frame(&ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let sources = draw(&mut app, ui, ctx);
         assert!(receipt(&sources).curl);
         assert!(matches!(app.page_turn_presentation.state,
@@ -568,7 +568,7 @@ fn page_wait_indicator_hidden_during_600ms_turn_without_retiring_navigation_unti
         });
         clock.set(origin + Duration::from_millis(550));
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(
                 indicator_visible(&app, ctx, first.as_ref().unwrap(), waiting_at),
                 "old frame is not current output"
@@ -599,7 +599,7 @@ fn page_wait_indicator_hidden_during_600ms_turn_without_retiring_navigation_unti
         let mut landing = None;
         clock.set(origin + Duration::from_millis(601));
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let sources = draw(&mut app, ui, ctx);
             assert!(!receipt(&sources).curl);
             assert!(!receipt(&sources).was_accepted(), "output hook has not run");
@@ -615,7 +615,7 @@ fn page_wait_indicator_hidden_during_600ms_turn_without_retiring_navigation_unti
         });
         assert!(receipt(landing.as_ref().unwrap()).was_accepted());
         frame(&ctx, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(
                 app.fs_holdover_tex.is_none(),
                 "canonical flat retires sequence"
@@ -649,7 +649,7 @@ fn page_wait_indicator_keeps_unpresented_targets_visible_and_tracks_cancelled_pr
     });
     clock.set(origin + Duration::from_millis(550));
     frame(&ctx, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let sources = draw(&mut app, ui, ctx);
         assert!(!indicator_visible(&app, ctx, &sources, waiting_at));
         let holdover = app.fs_holdover_tex.as_deref().cloned().unwrap();

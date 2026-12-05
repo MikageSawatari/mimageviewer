@@ -5,12 +5,12 @@
   案 A の版で、r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r9 が
   「構造的修正への合意: AGREE、判定: REVISE」、r10 (d28e96a46) が「構造的修正への合意: AGREE、判定: ACCEPT WITH CHANGES」。
   r10 への指摘 (P2: 排出の egui 側で native の離しまで消える、P3: 意味の event の説明と後段の一覧の訂正) は本版で反映した
-  (末尾の対応表)。反映後の版は独立レビューを受けていない。実装・テストは未着手で、別の担当が §1.723 の master への取り込みの後に
-  新しいブランチで始める。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
+  (末尾の対応表)。反映後の設計と実装は独立レビューを受けていない。承認時点では実装・テストは未着手だった。
+  実装は §1.723 取り込み後の指定 HEAD 53d457ada から本ブランチで行った (下の §10、実行検証は未実施)。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
-  消費したら、同じ viewport の native の押下も claim する) を通す (§3.3)。今のブランチの基点 2a97505b3 は §1.723 より前なので、
-  実装は新しいブランチで始める。
+  消費したら、同じ viewport の native の押下も claim する) を通す (§3.3)。設計時の基点 2a97505b3 は §1.723 より前だった。
+  今回の実装の基点は指定 HEAD 53d457ada (§1.723 取り込み済み、master bf0be2e01 に設計を合わせたもの)。
 - **利用者の判断 (2026-12-05、統括経由、利用者本人の回答): Q5 を採る。演出中も ROOT のキーは ROOT の pass の中で
   ROOT の ctx のまま処理する。全画面を描く前に終了キー (A)、描いた後に残りのキー (D)。全画面の pass の commit の
   有無などは戻り値で受ける。ROOT で処理したキーの結果が 1 フレーム遅れて描かれることは了承済み。案 A の、キー入力の
@@ -870,8 +870,9 @@ BA との対応: 「viewport の identity を別のもの (Context の clone) �
 
 リリース済みの永続データ: 影響なし (設定・DB・キャッシュの形も意味も変えない)。
 
-公開文書: マニュアルは演出中のキーについて特別な説明をしていない見込み (未確認。実装担当が
-`htdocs/mimageviewer/manual/` を「めくり」「アニメーション」で検索して確かめる)。設計文書は §7 の一覧を更新する。
+公開文書: `htdocs/mimageviewer/manual/fullscreen.html` と `settings.html` の演出の説明を照合した。
+従来は演出中にメインへ届くキーの説明が無かったため、`fullscreen.html` に専用終了キーの優先、残りの操作の 1 コマの遅れ、
+同時に切り替えが確定した瞬間の入力の省略、文字入力・ダイアログの保持を追記した。版番号と実装用語は書かない。
 
 ---
 
@@ -1185,6 +1186,7 @@ A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え、r6 で前�
 
 | テスト | 今 | 直し方 |
 | --- | --- | --- |
+| `operation_script_event_hook_is_before_forwarded_overview_and_normal_key_paths` (`src/ui_fullscreen/operation_script_event_tests.rs`) | 削除する ROOT 転送の分岐を文字列で探している | 設計担当の追加判断 (2026-12-05): 分岐の削除に伴い、その assertion だけを外して `operation_script_event_hook_is_before_overview_and_normal_key_paths` へ改名する。検出が描画本体で 1 回、ページ一覧と通常のキー処理より前という残りの期待は維持する |
 | `page_turn_actual_root_close_is_resolved_before_continuation_capture` (`src/ui_fullscreen.rs:105283-105305`) | 2 つの Context。手で作った値を `begin_page_turn_viewer_frame(..., Some(&forwarded))` へ | §6.1 の形。ROOT の Esc が A で閉じ、継続が commit されない。期待 (閉じる、`fullscreen_idx == None`) は同じ |
 | `page_turn_merge_rating_key_rebases_root_forwarded_root_and_viewer_before_navigation` の route 1 (`src/ui_fullscreen/page_turn/merge_tests.rs:82-148`) | `root` の Context で値を手で作る | §6.1 の形 (ROOT に F6 と→)。r3 では ROOT の F6 と→は D で処理される。期待 (評価 0、`fullscreen_idx == Some(2)`) を D の後で確かめる。期待が変わるなら止めて報告 |
 | `page_turn_merge_rating_empty_exits_all_key_routes_and_preserves_rating_history` の route 1 (同 151-210) | 同上 | 同上。期待 (`fullscreen_idx == None` 等) は同じ |
@@ -1537,3 +1539,80 @@ r1・r2 (退けた版) の要約:
   無い経路で `Terminal` の所有者が残したキーが後段へ流れ得る点は、本件の範囲外として別件で報告する。
 - **Q17 の説明を直し、対象外の範囲を記録する**: 終了キーを D が処理するのは全画面の pass が移動を受け付けなかったフレームだけ。
   通常の新しい演出はメディアの項目では始まらない (`page_turn_view_eligible`)。既存の barrier が残る遷移は未確認として分けた。
+
+## 10. 実装の記録 (2026-12-05、未検証・未取り込み)
+
+- 作業ツリーと基点: `G:\home\mimageviewer-triagefix18`、`fix-897-root-keys-as-values`、HEAD 53d457ada。着手時は clean。
+  利用者指示により cargo のビルド・テスト・検証バイナリ作成・commit は行っていない。再現テスト R1 を製品コードより先に追加したが、
+  修正前の失敗も修正後の成功も実行では確認していない。実装の独立レビューは未実施。
+- `src/ui_fullscreen.rs`: `FullscreenRootFrameInput` から Context を除去し、A / D と残りの押下の排出を ROOT の pass に置いた。
+  D は `handle_fullscreen_root_key_input_staged` の `AfterViewer` で、通常経路は `Full`。`page_turn_pre_draw` の有無だけを分け、
+  handler とスクリプトの実行・finisher の引数と順は共通。終了キーの消費と適用は `resolve_page_turn_exit_key` / `apply_page_turn_exit_key` で共用する。
+  handler の前段は副作用の無い `resolve_fs_key_prefix_route` に集約し、前処理と Terminal / Continue を別々に保持する。
+- `fs_exit_binding_share` は keymap の既存の conflict と FX1〜FX3 の定数を読む。通常の静止画の専用終了だけを A で扱い、Media の終了は D へ回す。
+  handler の前段と helper (`consume_pipeline_debug_shortcut`、`consume_fixed_page_turn_chord`、`handle_meta_undo_keys` ほか) を照合し、
+  Ordinary の固定の消費に FX1〜FX3 以外を追加する変更はしていない。`perf::event("ui", "fs_exit_binding_share", ..)` に経過時間を記録するが、
+  上書きの多い設定での計測は実行禁止のため未実施。Q17 の通常の新規演出の対象外は `page_turn_view_eligible` と一致し、
+  既存 barrier と Media の残存遷移の実行確認は未実施。
+- `render_fullscreen_viewport_with_outcome` は子 pass の再実行を論理和で集計し、途中の終了・描画経路変更と footer の終了要求、
+  dispatcher 後の親一覧への帰還、スクリプトと共用する移動の集合を返す。`page_turn_has_continuation` (page_turn.rs) は局所比較のための read-only helper。
+  `continuation_filled_by_pass` の観測を加える先は outcome だけで、子のスクリプトの既存の受付集合は変えない。
+- `src/app.rs` の描画直後の 1 か所で D の有無を判断し、その後に `drain_root_turn_keys` を呼ぶ。テキスト入力・モーダルは保持し、
+  native の押下と egui の押下の Key event だけを排出する。後段の検索終了・一覧ショートカット・部品・削除には guard を足していない。
+  embedded の全画面キーと footer は排出より前に終わり、その後の親一覧への帰還は押下とは別の既存状態のまま配送する。
+- 同型の入口: main の専用全画面だけが A / D の対象。embedded の静止画は従来の本体で処理し D は無し。active detached は ROOT を拒否する既存条件のまま。
+  passive/pinned の別窓・Remote・ゲームパッドは ROOT の clone を受け取らず、既存の入力・継続の経路を保持する。
+  open / switch / close / cancel の宛先・所有の判定を追加状態へ移さず、既存の宛先と当該 pass の受付を用いる。
+  `page_turn_pre_draw` の旧同一 viewport 二重呼び出しは、同じ frame/source の fact と同じ pointer delivery の観測だった。
+  子の 1 回へ整理し、ROOT の fact は ROOT で 1 回観測する。ROOT の focus_lost で子を取り消さない条件は変えていない。
+
+### 10.1 回帰と既存テスト
+
+- R1: `root_escape_during_turn_closes_the_viewport_viewer_in_shared_context` (Esc / Enter、A の終了と native claim)。
+- R2: `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` (D でスクリプトと後処理、no-repeat)。
+- `page_turn_root_897_*`: 共有 Context の子 pass から戻った時点の ROOT の入力、popup とナビゲーション、初回 / repeat / release / unfocused と通常経路の比較、
+  commit と再 pass、子が直接継続を登録する場合、HUD と footer の終了、専用終了とパネル、共有の割当と FX1〜FX3、全 Press 操作の重複判定、
+  全 KeySlot × 8 修飾 × 2 終了操作の専用 chord の handler 到達性、Terminal と前処理の共存、D の取りやめとスクリプト、宛先の不一致、
+  全所有者の押下の排出 (native-only / repeat / 同じキーの離し / 文字・意味の event)、兄弟 context と active detached、App 全体での Enter と F12 の優先を追加。
+  fixture は native の列を 1 回だけ設定し、子自身の egui event は viewport ごとの map から渡す。新しい pass の破棄では textures_delta を clear する。
+- §6.3 の既存テストは共有 Context と A → viewer → D の順へ移行した。`ForwardedKey` の列挙は生成元の撤去に合わせて外した。
+  `section1676` の期待は利用者が指定した `after_viewer.is_none()` に変更し、その他の状態の期待を維持した。
+  ソースを検索するイベント検出テストの更新は、設計担当の追加判断を §6.3 に追記した上で行った。
+- cargo のビルドとテストはすべて未実施。`rustfmt --check` (直接実行) と `git diff --check` は成功。
+  ソース上で旧 API の残存無し、全呼び出しの引数、イベント検出の位置と回数、update の排出が 1 か所であること、変更禁止の製品ファイルが未変更であることを確認した。
+  型の確認は参照先と所有権をソースで照合した範囲であり、コンパイラでの確認はしていない。設計担当の nextest の式 (変更した既存テストの名前も含める):
+
+  ```text
+  test(page_turn) | test(operation_script) | test(in_page_scroll) | test(still_window_mode_key_tests) | test(fullscreen_root) | test(archive_inner_book_s1) | test(double_click_close) | test(depth_main_window) | test(initial_placement)
+  ```
+
+### 10.2 操作スクリプトのイベントと A の順 (追加の確認依頼への回答)
+
+- `on_event` はキー action の消費を契機に直接呼ぶ仕組みではない。`OperationScriptEvents::observe`
+  (`src/app/operation_script_runtime/events.rs:146`) が表示状態の識別から Open / View / Page / Select を作る。
+  終了キーと ScriptSlot の割当が重なる場合は `fs_exit_binding_share` によって共有となり、A はその終了操作を消費しない。
+- ROOT の専用終了の順は通常時と同じ。`input_root_keyboard` (`src/app/update_phases.rs:2511`) から入力の段で処理し、
+  `src/app.rs:106251` の入力は `106402` の全画面描画より前。通常時も `fullscreen_root_input_for_frame`
+  (`src/ui_fullscreen.rs:35964`) が `handle_fullscreen_root_key_input_staged(..., Full)` を呼び、終了の dispatcher まで処理してから描画する。
+  A もこの同じ入力の段で専用終了を処理するので、描画本体のイベント検出 (`src/ui_fullscreen.rs:29768`) を新たに横取りする順序差は無い。
+- ROOT のキー起動で変わった状態の検出が同じフレームか次のフレームかには、もともと順序の保証は無い
+  ([operation-script-plan.md §イベントの検出位置](operation-script-plan.md)、ROOT の予備経路の説明)。D の変更が次の検出へ入ることは本書 §3.5・§3.7 の変更と一致する。
+  この確認のためにイベントの検出位置や実行経路は変更していない。
+
+### 10.3 変更ファイルと理由
+
+| ファイル | 理由 |
+| --- | --- |
+| `src/ui_fullscreen.rs`、`src/app.rs`、`src/ui_fullscreen/page_turn.rs` | A / D、共通 resolver、描画の結果、継続の有無の読み取り、update の 1 か所の排出 |
+| `src/ui_fullscreen/page_turn/input_regression_tests.rs`、`src/ui_fullscreen/operation_script_media_tests.rs` | 再現と回帰 (新規 21 本)、共有 Context fixture、既存の ROOT focus_loss の組み立てを移行 |
+| `src/ui_fullscreen/page_turn/merge_tests.rs` | 評価と移動の既存期待を保って ROOT fixture を移行 |
+| `src/ui_fullscreen/operation_script_event_tests.rs` | 設計担当の追加判断どおり、消した分岐への assertion だけを外し、検出回数と位置の期待を維持 |
+| `src/ui_fullscreen/operation_script_owner_tests.rs` | 生成元を消した `ForwardedKey` の列挙を外す |
+| `src/app/tests/archive_inner_book_s1.rs` | 指定の `section1676` の `after_viewer.is_none()` へ変更 |
+| `src/app/depth_main_window_tests.rs`、`src/ui_fullscreen/double_click_close_lifecycle_tests.rs`、`src/ui_fullscreen/initial_placement/tests/viewport_input.rs` | 旧描画 API または旧 frame 入口の引数の機械的な移行 |
+| `src/ui_fullscreen/in_page_scroll/drag_bound_handler_tests.rs`、`smooth_render_tests.rs`、`src/ui_fullscreen/next_final_demand_tests.rs`、`overview_page_turn_tests.rs` | 同上 (in_page_scroll の製品コードは変更無し) |
+| `src/ui_fullscreen/page_turn/` の `clock_tests.rs`、`completion_placement_tests.rs`、`cover_tests.rs`、`coverage_lifecycle_tests.rs`、`crop_order_tests.rs`、`draw_submit_tests.rs` | frame 入口の第 3 引数の機械的な除去 |
+| 同ディレクトリの `landscape_tests.rs`、`layout_epoch_tests.rs`、`merge_master_tests.rs`、`page_edit_admission_tests.rs`、`permission_service_regression_tests.rs`、`plain_folder_regression_tests.rs`、`roi_tests.rs`、`slide_tests.rs`、`slideshow_regression_tests.rs`、`wait_indicator_tests.rs` | 同上、既存の状態の期待は変更無し |
+| 本書、`docs/page-turn-animation-plan.md`、`keymap-spec.md`、`architecture-overview.md`、`operation-script-plan.md` | 現在の ROOT 処理とイベントの位置、テストの変更理由、未検証の記録 |
+| `docs/detached-rework-plan.md`、`docs/next-release-backlog.md` | 設計の構造的合意と実装範囲、未レビュー・未実行の明記、対応行 (既存行の改行を保持) |
+| `htdocs/mimageviewer/manual/fullscreen.html` | 演出中にメインへ届くキー、終了の優先、1 コマの遅れと入力の省略を説明 |

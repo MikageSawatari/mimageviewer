@@ -3,6 +3,1327 @@
 use super::*;
 use crate::ui_fullscreen::page_turn_submission_tests::{draw_current, ready_app};
 
+/// Production-shaped immediate passes. Native edges are installed once, in
+/// arrival order; egui events stay in the viewport that originally received them.
+#[cfg(windows)]
+pub(crate) struct SharedImmediateFrame {
+    pub(crate) ctx: egui::Context,
+    pub(crate) child_events:
+        std::rc::Rc<std::cell::RefCell<HashMap<egui::ViewportId, Vec<egui::Event>>>>,
+    pub(crate) discard_first_child_pass: std::rc::Rc<std::cell::Cell<bool>>,
+    pub(crate) child_passes: std::rc::Rc<std::cell::RefCell<Vec<egui::ViewportId>>>,
+    root_focused: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+#[cfg(windows)]
+impl SharedImmediateFrame {
+    pub(crate) fn turning() -> (crate::app::AppTestEnvForTest, Self) {
+        root_897::turning()
+    }
+    pub(crate) fn install(ctx: &egui::Context) -> Self {
+        let child_events = std::rc::Rc::new(std::cell::RefCell::new(HashMap::<
+            egui::ViewportId,
+            Vec<egui::Event>,
+        >::new()));
+        let discard = std::rc::Rc::new(std::cell::Cell::new(false));
+        let passes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let root_focused = std::rc::Rc::new(std::cell::Cell::new(true));
+        let root_focus = root_focused.clone();
+        let events = child_events.clone();
+        let replay = discard.clone();
+        let observed = passes.clone();
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let child = viewport.ids.this;
+            let mut raw = Self::raw(events.borrow_mut().remove(&child).unwrap_or_default());
+            raw.viewport_id = child;
+            raw.focused = false;
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .focused = Some(root_focus.get());
+            raw.viewports.insert(
+                child,
+                egui::ViewportInfo {
+                    parent: Some(viewport.ids.parent),
+                    focused: Some(false),
+                    ..Default::default()
+                },
+            );
+            let mut output = ctx.run_ui(raw, |ui| {
+                observed.borrow_mut().push(ui.ctx().viewport_id());
+                assert_eq!(ui.input(|i| i.viewport().focused), Some(false));
+                if replay.replace(false) {
+                    ui.ctx().request_discard("§1.897 replay child pass");
+                }
+                (viewport.viewport_ui_cb)(ui);
+            });
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+        });
+        Self {
+            ctx: ctx.clone(),
+            child_events,
+            discard_first_child_pass: discard,
+            child_passes: passes,
+            root_focused,
+        }
+    }
+
+    pub(crate) fn raw(events: Vec<egui::Event>) -> egui::RawInput {
+        let mut raw = egui::RawInput {
+            focused: true,
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        raw
+    }
+
+    pub(crate) fn root(
+        &self,
+        app: &mut App,
+        events: Vec<egui::Event>,
+        edges: Vec<crate::key_input::KeyEdge>,
+    ) -> FullscreenViewerPassOutcome {
+        self.root_observe(app, events, edges, |_, _, _| {}, |_, _| {})
+    }
+
+    fn root_observe(
+        &self,
+        app: &mut App,
+        events: Vec<egui::Event>,
+        edges: Vec<crate::key_input::KeyEdge>,
+        mut before_d: impl FnMut(&mut App, &egui::Context, FullscreenViewerPassOutcome),
+        mut after_d: impl FnMut(&mut App, &egui::Context),
+    ) -> FullscreenViewerPassOutcome {
+        crate::key_input::set_test_routed_frame(edges);
+        let mut outcome = FullscreenViewerPassOutcome::default();
+        let mut raw = Self::raw(events);
+        raw.focused = self.root_focused.get();
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(raw.focused);
+        let mut output = self.ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx().clone();
+            assert_eq!(ctx.viewport_id(), egui::ViewportId::ROOT);
+            let (handled, root_turn) = app.fullscreen_root_input_for_frame(&ctx);
+            assert!(handled);
+            outcome = app.render_fullscreen_viewport_with_outcome(ui);
+            assert_eq!(ctx.viewport_id(), egui::ViewportId::ROOT);
+            before_d(app, &ctx, outcome);
+            if let Some(root_turn) = root_turn {
+                if let Some(destination) = root_turn.after_viewer {
+                    app.handle_fullscreen_root_keys_after_viewer(&ctx, destination, outcome);
+                }
+                app.drain_root_turn_keys(&ctx);
+            }
+            after_d(app, &ctx);
+        });
+        output.textures_delta.clear();
+        output.drop_without_applying_deltas();
+        outcome
+    }
+}
+
+#[cfg(windows)]
+mod root_897 {
+    use super::*;
+    use crate::key_input::{KeyEdge, KeyOperationId};
+    use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
+
+    pub(super) fn edge(
+        viewport: egui::ViewportId,
+        key: KeyName,
+        pressed: bool,
+        repeat: bool,
+        mods: egui::Modifiers,
+    ) -> KeyEdge {
+        KeyEdge {
+            operation_id: KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: viewport,
+            virtual_key: key.to_vk(),
+            scan_code: match key {
+                KeyName::JisCaret => 0x0d,
+                KeyName::JisAt => 0x1a,
+                KeyName::IntlYen => 0x7d,
+                KeyName::IntlRo => 0x73,
+                _ => 0,
+            },
+            extended: key == KeyName::NumpadEnter,
+            pressed,
+            repeat,
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+            alt: mods.alt,
+        }
+    }
+    fn event(
+        key: egui::Key,
+        pressed: bool,
+        repeat: bool,
+        modifiers: egui::Modifiers,
+    ) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat,
+            modifiers,
+        }
+    }
+    fn press(key: egui::Key) -> egui::Event {
+        event(key, true, false, egui::Modifiers::NONE)
+    }
+    pub(super) fn turning() -> (crate::app::AppTestEnvForTest, SharedImmediateFrame) {
+        crate::key_input::clear_test_frame();
+        let ctx = egui::Context::default();
+        let (mut app, viewport) = ready_wheel_viewer(&ctx, false, SpreadMode::Single);
+        app.settings.video_in_window_mode = false;
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        viewer_frame(
+            &ctx,
+            viewport,
+            raw_wheel(egui::vec2(0.0, -120.0)),
+            |ui, ctx| {
+                app.begin_page_turn_viewer_frame(ctx, false);
+                accept_actual_wheel(&mut app, ui, ctx);
+                draw_current(&mut app, ui, ctx);
+            },
+        );
+        assert!(app.page_turn_barrier_active());
+        assert!(!app.fullscreen_embedded_still_active());
+        assert_eq!(app.page_turn_destination().viewport, viewport);
+        (app, SharedImmediateFrame::install(&ctx))
+    }
+    fn root_edge(key: KeyName) -> KeyEdge {
+        edge(
+            egui::ViewportId::ROOT,
+            key,
+            true,
+            false,
+            egui::Modifiers::NONE,
+        )
+    }
+
+    fn install_navigation_script(app: &mut App) {
+        app.settings.operation_script_enabled = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot1 = F17\n");
+        app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+            crate::operation_script::CompiledOperationScript::compile(
+                r#"fn slots() { [#{slot:1,label:"navigation",run:"entry"}] }
+                fn entry(s) { #{run:["FsNavigatorToggle","FsPageNext"],notice:"root script ran"} }"#,
+            ).unwrap(),
+        ));
+    }
+
+    fn canonical_continuation(app: &mut App, shared: &SharedImmediateFrame) {
+        let viewport = app.fullscreen_viewport_id();
+        viewer_frame(
+            &shared.ctx,
+            viewport,
+            raw_wheel(egui::vec2(0.0, -120.0)),
+            |ui, ctx| {
+                app.begin_page_turn_viewer_frame(ctx, false);
+                accept_actual_wheel(app, ui, ctx);
+                let (composition, sources) = draw_current(app, ui, ctx);
+                let FsDisplayUnitSubmission::Paged(receipt) = &sources.submission else {
+                    panic!("canonical flat");
+                };
+                assert!(!receipt.curl);
+                app.emit_fs_page_turn_ready_for_display_unit(
+                    ctx,
+                    &composition,
+                    FsPageTurnDecision::normal(),
+                    &sources,
+                );
+                assert!(!app.commit_page_turn_continuation(ctx));
+            },
+        );
+        assert!(app.page_turn_has_continuation());
+    }
+
+    // R6/R7/R17b/R20d/R23a: real canonical adoption and child replay. ROOT's
+    // whole handler is omitted when the child commits, so a shared exit cannot
+    // fall through into search cancellation or execute the second navigation.
+    #[test]
+    fn page_turn_root_897_commit_and_child_replay_drop_root_keys_and_preserve_search() {
+        let _serial = crate::key_input::lock_test_input();
+        for replay in [false, true] {
+            let (mut app, shared) = turning();
+            canonical_continuation(&mut app, &shared);
+            app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsBackToList = Esc\n");
+            app.show_search_bar = true;
+            app.search_focus_request = false;
+            app.search_query = "draft retained".into();
+            let owner = app.closable_owner();
+            assert!(owner.is_some());
+            shared.discard_first_child_pass.set(replay);
+            let before = shared.child_passes.borrow().len();
+            let outcome = shared.root_observe(
+                &mut app,
+                vec![
+                    press(egui::Key::Escape),
+                    press(egui::Key::ArrowRight),
+                    press(egui::Key::B),
+                ],
+                vec![
+                    root_edge(KeyName::Esc),
+                    root_edge(KeyName::Right),
+                    root_edge(KeyName::B),
+                ],
+                |app, _, outcome| {
+                    assert!(outcome.navigation_accepted);
+                    assert_eq!(app.fullscreen_idx, Some(2));
+                },
+                |app, ctx| {
+                    assert_drained(ctx);
+                    let mut claim = Default::default();
+                    app.route_search_escape(ctx, None, &mut claim);
+                    assert!(app.show_search_bar);
+                    assert_eq!(app.search_query, "draft retained");
+                    assert_eq!(app.closable_owner(), owner);
+                    assert!(!app.page_turn_has_continuation());
+                },
+            );
+            assert!(outcome.ran && outcome.navigation_accepted);
+            assert_eq!(
+                shared.child_passes.borrow().len() - before,
+                if replay { 2 } else { 1 }
+            );
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    // R17b(iii): direct continuation registration belongs to the child pass;
+    // a previously occupied slot does not count as a new acceptance.
+    #[test]
+    fn page_turn_root_897_child_continuation_registration_blocks_root_and_preserves_first_owner() {
+        let _serial = crate::key_input::lock_test_input();
+        let (mut app, shared) = turning();
+        let viewport = app.fullscreen_viewport_id();
+        shared
+            .child_events
+            .borrow_mut()
+            .insert(viewport, vec![press(egui::Key::ArrowRight)]);
+        let requests = app.book_bookmark_request_seq;
+        let outcome = shared.root(
+            &mut app,
+            vec![press(egui::Key::B)],
+            vec![
+                root_edge(KeyName::B),
+                edge(viewport, KeyName::Right, true, false, egui::Modifiers::NONE),
+            ],
+        );
+        assert!(outcome.navigation_accepted);
+        assert_eq!(app.book_bookmark_request_seq, requests);
+        let operation = app.page_turn_presentation.continuation_operation_for_test();
+        assert!(operation.is_some());
+        // No new child input; the existing canonical flat is not yet committed
+        // unless its receipt was adopted. The prior slot is never a new fill.
+        assert_eq!(app.fullscreen_idx, Some(1));
+        crate::key_input::clear_test_frame();
+    }
+
+    // R8/R23b: the real HUD close widget wins before ROOT's B; native-only
+    // F12 cannot become a grid setting toggle after fullscreen_idx is cleared.
+    #[test]
+    fn page_turn_root_897_hud_close_wins_and_drains_native_only_f12() {
+        let _serial = crate::key_input::lock_test_input();
+        let (mut app, shared) = turning();
+        app.settings.fullscreen_top_bar_locked = true;
+        let viewport = app.fullscreen_viewport_id();
+        let pos = egui::pos2(
+            600.0 - BAR_BUTTON_MARGIN - BAR_BUTTON_SIZE * 0.5,
+            BAR_BUTTON_MARGIN + BAR_BUTTON_SIZE * 0.5,
+        );
+        shared.root(&mut app, vec![], vec![]);
+        shared.child_events.borrow_mut().insert(
+            viewport,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        shared.root(&mut app, vec![], vec![]);
+        shared.child_events.borrow_mut().insert(
+            viewport,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let requests = app.book_bookmark_request_seq;
+        let setting = app.settings.detached_viewer_enabled;
+        let outcome = shared.root_observe(
+            &mut app,
+            vec![press(egui::Key::B)],
+            vec![root_edge(KeyName::B), root_edge(KeyName::F12)],
+            |_, _, _| {},
+            |app, ctx| {
+                assert_drained(ctx);
+                assert_eq!(app.fullscreen_idx, None);
+                assert!(
+                    !app.keymap
+                        .pressed_action(ctx, KeyAction::ToggleDetachedViewerMode)
+                );
+            },
+        );
+        assert!(outcome.exit_accepted);
+        assert_eq!(app.book_bookmark_request_seq, requests);
+        assert_eq!(app.settings.detached_viewer_enabled, setting);
+        crate::key_input::clear_test_frame();
+    }
+
+    // R4a–e: synthetic current level, never the real keyboard. Acceptance and
+    // operation phase agree with the unanimated ROOT route for all four cases.
+    #[test]
+    fn page_turn_root_897_repeat_admission_matches_ordinary_root_route() {
+        let _serial = crate::key_input::lock_test_input();
+        for case in 0..4 {
+            let mut accepted = Vec::new();
+            for during_turn in [false, true] {
+                let (mut app, shared) = turning();
+                if !during_turn {
+                    app.page_turn_presentation.state = PresentationState::Inactive;
+                }
+                let from = app.fullscreen_idx.unwrap();
+                let repeat = case != 0;
+                let focused = case != 3;
+                shared.root_focused.set(focused);
+                let now = Instant::now();
+                crate::key_input::arm_test_synthetic_input(1, egui::ViewportId::ROOT);
+                crate::key_input::enqueue_test_synthetic_command(
+                    crate::key_input::SyntheticKeyCommand::down(
+                        now,
+                        crate::key_input::SyntheticNavigationKey::Right,
+                        crate::key_input::SyntheticModifiers::default(),
+                    ),
+                );
+                crate::key_input::advance_test_synthetic_input(now);
+                let mut events = vec![event(
+                    egui::Key::ArrowRight,
+                    true,
+                    repeat,
+                    egui::Modifiers::NONE,
+                )];
+                let mut edges = vec![edge(
+                    egui::ViewportId::ROOT,
+                    KeyName::Right,
+                    true,
+                    repeat,
+                    egui::Modifiers::NONE,
+                )];
+                if case == 2 {
+                    events.push(event(
+                        egui::Key::ArrowRight,
+                        false,
+                        false,
+                        egui::Modifiers::NONE,
+                    ));
+                    edges.push(edge(
+                        egui::ViewportId::ROOT,
+                        KeyName::Right,
+                        false,
+                        false,
+                        egui::Modifiers::NONE,
+                    ));
+                }
+                shared.root(&mut app, events, edges);
+                let moved =
+                    app.fullscreen_idx == Some(from + 1) || app.page_turn_has_continuation();
+                accepted.push(moved);
+                assert_eq!(moved, case < 2, "case={case}, during_turn={during_turn}");
+                crate::key_input::clear_test_synthetic_input();
+                crate::key_input::clear_test_frame();
+            }
+            assert_eq!(accepted[0], accepted[1], "case={case}");
+        }
+    }
+
+    // R16: canvas primary-button close reaches the footer without frame_exited.
+    #[test]
+    fn page_turn_root_897_footer_primary_close_reports_exit_before_root_bookmark() {
+        let _serial = crate::key_input::lock_test_input();
+        let (mut app, shared) = turning();
+        app.settings.fullscreen_primary_click =
+            crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+        app.settings.fullscreen_navigator_visible = false;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        let viewport = app.fullscreen_viewport_id();
+        let pos = egui::pos2(300.0, 200.0);
+        shared
+            .child_events
+            .borrow_mut()
+            .insert(viewport, vec![egui::Event::PointerMoved(pos)]);
+        shared.root(&mut app, vec![], vec![]);
+        let mut clicks = vec![egui::Event::PointerMoved(pos)];
+        clicks.extend([true, false, true, false].into_iter().map(|pressed| {
+            egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }));
+        shared.child_events.borrow_mut().insert(viewport, clicks);
+        let requests = app.book_bookmark_request_seq;
+        let outcome = shared.root(
+            &mut app,
+            vec![press(egui::Key::B)],
+            vec![root_edge(KeyName::B)],
+        );
+        assert!(outcome.ran && outcome.exit_accepted);
+        assert_eq!(app.fullscreen_idx, None);
+        assert_eq!(app.book_bookmark_request_seq, requests);
+        crate::key_input::clear_test_frame();
+    }
+
+    // R19b/R20b: even with an unrelated shared binding, dedicated Escape
+    // dismisses overflow and closes before an adopted continuation can commit.
+    #[test]
+    fn page_turn_root_897_dedicated_escape_dismisses_overflow_before_commit() {
+        let _serial = crate::key_input::lock_test_input();
+        let (mut app, shared) = turning();
+        canonical_continuation(&mut app, &shared);
+        app.fs_overflow_panel_state = FsOverflowPanelState::Root;
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsImage]\nFsClose = F24\n[Global]\nToggleAlwaysOnTop = F24\n",
+        );
+        let requests = app.book_bookmark_request_seq;
+        let outcome = shared.root(
+            &mut app,
+            vec![press(egui::Key::Escape)],
+            vec![root_edge(KeyName::Esc)],
+        );
+        assert!(!outcome.ran);
+        assert_eq!(app.fullscreen_idx, None);
+        assert!(!app.fs_overflow_panel_state.is_open());
+        assert_eq!(app.book_bookmark_request_seq, requests);
+        assert!(!app.page_turn_has_continuation());
+        crate::key_input::clear_test_frame();
+    }
+
+    // R5a/R13: the fixed Escape permit is the same in A and the viewer resolver.
+    #[test]
+    fn page_turn_root_897_shared_exit_resolver_obeys_each_pass_owner() {
+        let _serial = crate::key_input::lock_test_input();
+        for text in [false, true] {
+            let (mut app, shared) = turning();
+            let mut output = shared.ctx.run_ui(
+                SharedImmediateFrame::raw(vec![press(egui::Key::Escape)]),
+                |ui| {
+                    let root = egui::ViewportId::ROOT;
+                    let widget_id = egui::Id::unique("897-owner");
+                    let owner = if text {
+                        KeyboardOwner::TextInput {
+                            viewport: root,
+                            widget_id,
+                            phase: TextInputPhase::ImeComposing,
+                        }
+                    } else {
+                        KeyboardOwner::FocusedUi {
+                            viewport: root,
+                            widget_id,
+                        }
+                    };
+                    crate::keyboard_input::cache_keyboard_owner(ui.ctx(), owner);
+                    let idx = app.fullscreen_idx.unwrap();
+                    let key = app.resolve_page_turn_exit_key(
+                        ui.ctx(),
+                        idx,
+                        FsExitBindingShare::default(),
+                    );
+                    assert_eq!(key.is_some(), !text);
+                    if text {
+                        app.drain_root_turn_keys(ui.ctx());
+                        assert!(ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    // R20f4: Redo consumes before BackToList, including an empty history.
+    #[test]
+    fn page_turn_root_897_fixed_redo_remains_in_d_with_empty_history() {
+        let _serial = crate::key_input::lock_test_input();
+        for (name, key, mods) in [
+            ("Ctrl+Y", egui::Key::Y, egui::Modifiers::CTRL),
+            (
+                "Ctrl+Shift+Z",
+                egui::Key::Z,
+                egui::Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let (mut app, shared) = turning();
+            app.keymap =
+                crate::keymap::Keymap::from_ini_str(&format!("[FsImage]\nFsBackToList = {name}\n"));
+            assert!(app.keymap.binding_conflicts().is_empty());
+            let before = app.fullscreen_idx;
+            let slot = KeyName::from_egui(key).unwrap();
+            shared.root(
+                &mut app,
+                vec![event(key, true, false, mods)],
+                vec![edge(egui::ViewportId::ROOT, slot, true, false, mods)],
+            );
+            assert_eq!(
+                app.fullscreen_idx, before,
+                "{name}: Redo owns the chord even with empty history"
+            );
+        }
+        crate::key_input::clear_test_frame();
+    }
+    fn assert_drained(ctx: &egui::Context) {
+        assert!(!ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        }));
+        assert!(
+            !crate::key_input::native_operation_key_edges(egui::ViewportId::ROOT)
+                .iter()
+                .any(|e| e.pressed)
+        );
+    }
+
+    // R3, R4a, R6, R9, R12: the child cannot consume ROOT, D runs once,
+    // navigation respects both front-UI owners, and the next draw is requested.
+    #[test]
+    fn page_turn_root_897_shared_pass_keeps_root_until_d_and_requests_next_draw() {
+        let _serial = crate::key_input::lock_test_input();
+        let (mut app, shared) = turning();
+        let sibling = egui::ViewportId::from_hash_of("897-sibling");
+        let sibling_edge = edge(sibling, KeyName::F24, true, false, egui::Modifiers::NONE);
+        let from = app.fullscreen_idx;
+        shared.root_observe(
+            &mut app,
+            vec![press(egui::Key::ArrowRight)],
+            vec![root_edge(KeyName::Right), sibling_edge],
+            |_, ctx, outcome| {
+                assert!(outcome.ran && !outcome.navigation_accepted && !outcome.exit_accepted);
+                assert!(ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)));
+                assert!(
+                    crate::key_input::native_operation_key_edges(egui::ViewportId::ROOT)
+                        .iter()
+                        .any(|e| e.pressed)
+                );
+            },
+            |app, ctx| {
+                assert_drained(ctx);
+                assert!(ctx.has_requested_repaint());
+                assert_eq!(
+                    crate::key_input::native_operation_key_edges(sibling).len(),
+                    1
+                );
+                assert!(app.page_turn_has_continuation());
+                assert_eq!(
+                    app.fullscreen_idx, from,
+                    "the turn owns deferred navigation"
+                );
+            },
+        );
+        crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn page_turn_root_897_popup_blocks_navigation_but_allows_non_navigation() {
+        let _serial = crate::key_input::lock_test_input();
+        for popup_in_root in [true, false] {
+            let (mut app, shared) = turning();
+            let popup = egui::Id::unique("897-front-ui");
+            let popup_viewport = if popup_in_root {
+                egui::ViewportId::ROOT
+            } else {
+                app.fullscreen_viewport_id()
+            };
+            viewer_frame(&shared.ctx, popup_viewport, vec![], |_, ctx| {
+                egui::Popup::open_id(ctx, popup)
+            });
+            let idx = app.fullscreen_idx;
+            let pan = app.fs_pan;
+            shared.root(
+                &mut app,
+                vec![press(egui::Key::ArrowRight)],
+                vec![root_edge(KeyName::Right)],
+            );
+            assert_eq!(app.fullscreen_idx, idx);
+            assert_eq!(app.fs_pan, pan);
+            assert!(!app.page_turn_has_continuation());
+            let zoom = app.fs_zoom;
+            shared.root(
+                &mut app,
+                vec![press(egui::Key::Period)],
+                vec![root_edge(KeyName::Period)],
+            );
+            assert!(app.fs_zoom > zoom);
+            viewer_frame(&shared.ctx, popup_viewport, vec![], |_, ctx| {
+                egui::Popup::close_id(ctx, popup)
+            });
+            shared.root(
+                &mut app,
+                vec![press(egui::Key::ArrowRight)],
+                vec![root_edge(KeyName::Right)],
+            );
+            assert!(app.page_turn_has_continuation());
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    // R5c/R23e: all owner phases, native-only presses, repeat and same-key Up.
+    #[test]
+    fn page_turn_root_897_drain_preserves_releases_text_and_semantic_events_for_every_owner() {
+        let _serial = crate::key_input::lock_test_input();
+        let root = egui::ViewportId::ROOT;
+        let widget_id = egui::Id::unique("897-text");
+        let owners = [
+            KeyboardOwner::Unclaimed,
+            KeyboardOwner::ApplicationShortcut {
+                scope: crate::keyboard_input::ShortcutScope::new(
+                    root,
+                    crate::keyboard_input::ShortcutSurface::Fullscreen,
+                ),
+            },
+            KeyboardOwner::FocusedUi {
+                viewport: root,
+                widget_id,
+            },
+            KeyboardOwner::Modal,
+            KeyboardOwner::TextInput {
+                viewport: root,
+                widget_id,
+                phase: TextInputPhase::PendingFocus,
+            },
+            KeyboardOwner::TextInput {
+                viewport: root,
+                widget_id,
+                phase: TextInputPhase::Focused,
+            },
+            KeyboardOwner::TextInput {
+                viewport: root,
+                widget_id,
+                phase: TextInputPhase::FocusRecovery,
+            },
+            KeyboardOwner::TextInput {
+                viewport: root,
+                widget_id,
+                phase: TextInputPhase::ImeComposing,
+            },
+        ];
+        for owner in owners {
+            for repeat in [false, true] {
+                let ctx = egui::Context::default();
+                let app = ready_app(&ctx, SpreadMode::Single);
+                crate::key_input::set_test_routed_frame(vec![
+                    edge(root, KeyName::B, true, repeat, egui::Modifiers::NONE),
+                    edge(root, KeyName::B, false, false, egui::Modifiers::NONE),
+                    root_edge(KeyName::F12),
+                ]);
+                let mut output = ctx.run_ui(
+                    SharedImmediateFrame::raw(vec![
+                        event(egui::Key::B, true, repeat, egui::Modifiers::NONE),
+                        event(egui::Key::B, false, false, egui::Modifiers::NONE),
+                        egui::Event::Text("文字".into()),
+                        egui::Event::Copy,
+                        egui::Event::Cut,
+                        egui::Event::Paste("貼付".into()),
+                    ]),
+                    |ui| {
+                        let ctx = ui.ctx();
+                        crate::keyboard_input::cache_keyboard_owner(ctx, owner);
+                        app.drain_root_turn_keys(ctx);
+                        let kept = matches!(
+                            owner,
+                            KeyboardOwner::Modal | KeyboardOwner::TextInput { .. }
+                        );
+                        let native = crate::key_input::native_operation_key_edges(root);
+                        assert_eq!(
+                            native.iter().filter(|e| e.pressed).count(),
+                            if kept { 2 } else { 0 }
+                        );
+                        assert_eq!(native.iter().filter(|e| !e.pressed).count(), 1);
+                        ctx.input(|i| {
+                            assert_eq!(
+                                i.events
+                                    .iter()
+                                    .filter(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+                                    .count(),
+                                usize::from(kept)
+                            );
+                            assert!(
+                                i.events
+                                    .iter()
+                                    .any(|e| matches!(e, egui::Event::Key { pressed: false, .. }))
+                            );
+                            assert_eq!(
+                                i.events
+                                    .iter()
+                                    .filter(|e| matches!(
+                                        e,
+                                        egui::Event::Text(_)
+                                            | egui::Event::Copy
+                                            | egui::Event::Cut
+                                            | egui::Event::Paste(_)
+                                    ))
+                                    .count(),
+                                4
+                            );
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                output.drop_without_applying_deltas();
+            }
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    // R20a/e/f: the fixed list closes the holes outside binding_conflicts.
+    #[test]
+    fn page_turn_root_897_exit_binding_share_covers_conflicts_and_fx1_fx2_fx3() {
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx, SpreadMode::Single);
+        assert_eq!(app.fs_exit_binding_share(), FsExitBindingShare::default());
+        for (ini, expected) in [
+            (
+                "FsClose = F24\nToggleAlwaysOnTop = F24",
+                FsExitBindingShare {
+                    fs_close_shared: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "FsBackToList = F6",
+                FsExitBindingShare {
+                    back_to_list_shared: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "FsBackToList = Esc",
+                FsExitBindingShare {
+                    fixed_escape_shared: true,
+                    back_to_list_shared: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "FsClose = Ctrl+Alt+Shift+D",
+                FsExitBindingShare {
+                    fs_close_shared: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "FsBackToList = Ctrl+Y",
+                FsExitBindingShare {
+                    back_to_list_shared: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "FsBackToList = Ctrl+Shift+Z",
+                FsExitBindingShare {
+                    back_to_list_shared: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!("[FsImage]\n{ini}\n"));
+            assert_eq!(app.fs_exit_binding_share(), expected, "{ini}");
+        }
+        for arrow in ["Left", "Right", "Up", "Down"] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsImage]\nFsBackToList = Shift+{arrow}\nFsFixedJumpPrev = none\nFsFixedJumpNext = none\n[FsVideo]\nVideoSeekBackSmall = none\nVideoSeekForwardSmall = none\n"
+            ));
+            assert!(app.fs_exit_binding_share().back_to_list_shared, "{arrow}");
+        }
+    }
+
+    // R20g: generate the conflict side from the real action inventory rather
+    // than maintaining a second list of shortcut consumers in the test.
+    #[test]
+    fn page_turn_root_897_all_overlapping_press_actions_make_exit_shared() {
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx, SpreadMode::Single);
+        for exit in [KeyAction::FsClose, KeyAction::FsBackToList] {
+            for action in KeyAction::all().iter().copied().filter(|action| {
+                action.trigger() == crate::keymap::KeyTrigger::Press
+                    && *action != exit
+                    && crate::keymap::actions_can_overlap(*action, exit)
+            }) {
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = F24\n[{}]\n{} = F24\n",
+                    exit.context().ini_name(),
+                    exit.ini_name(),
+                    action.context().ini_name(),
+                    action.ini_name()
+                ));
+                let share = app.fs_exit_binding_share();
+                assert!(
+                    if exit == KeyAction::FsClose {
+                        share.fs_close_shared
+                    } else {
+                        share.back_to_list_shared
+                    },
+                    "{exit:?} must stay in the ordinary handler with {action:?}"
+                );
+            }
+        }
+    }
+
+    // R20h: if A calls a chord dedicated, the ordinary handler must actually
+    // reach that exit. This also catches fixed consumers absent from FX1–FX3.
+    #[test]
+    fn page_turn_root_897_dedicated_chord_inventory_reaches_ordinary_exit_handler() {
+        let _serial = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx, SpreadMode::Single);
+        let source = include_str!("../../keymap.rs");
+        let keys: Vec<_> = source
+            .split_once("pub enum KeySlot {")
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0
+            .lines()
+            .map(|line| {
+                line.split("//")
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .trim_end_matches(',')
+            })
+            .filter(|name| !name.is_empty())
+            .map(|name| KeyName::parse(name).expect(name))
+            .collect();
+        assert!(keys.len() > 90, "inventory includes all physical slots");
+        for exit in [KeyAction::FsClose, KeyAction::FsBackToList] {
+            for key in keys.iter().copied() {
+                for bits in 0..8 {
+                    let chord = Chord::new(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, key);
+                    let label = chord.display_name();
+                    if crate::keymap::parse_chord_for_action(exit, &label)
+                        .ok()
+                        .flatten()
+                        != Some(chord)
+                    {
+                        continue;
+                    }
+                    app.keymap = crate::keymap::Keymap::default();
+                    app.keymap.set_override_chords(exit, vec![chord]);
+                    let share = app.fs_exit_binding_share();
+                    if if exit == KeyAction::FsClose {
+                        share.fs_close_shared
+                    } else {
+                        share.back_to_list_shared
+                    } {
+                        continue;
+                    }
+                    let mods = egui::Modifiers {
+                        ctrl: bits & 1 != 0,
+                        shift: bits & 2 != 0,
+                        alt: bits & 4 != 0,
+                        ..Default::default()
+                    };
+                    crate::key_input::set_test_routed_frame(vec![edge(
+                        egui::ViewportId::ROOT,
+                        key,
+                        true,
+                        false,
+                        mods,
+                    )]);
+                    let events = key
+                        .to_egui()
+                        .map(|key| vec![event(key, true, false, mods)])
+                        .unwrap_or_default();
+                    let mut output = ctx.run_ui(SharedImmediateFrame::raw(events), |ui| {
+                        app.fullscreen_idx = Some(0);
+                        app.fs_suppress_enter_close_until_release = false;
+                        let mut operation = None;
+                        let action = app.handle_fs_key_input_with_operation(
+                            ui.ctx(),
+                            0,
+                            false,
+                            &mut operation,
+                        );
+                        assert!(
+                            if exit == KeyAction::FsClose {
+                                action.close
+                            } else {
+                                action.close || action.close_to_page_list
+                            },
+                            "{exit:?}={label}: dedicated chord must reach the exit"
+                        );
+                    });
+                    output.textures_delta.clear();
+                    output.drop_without_applying_deltas();
+                }
+            }
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    // R18/R19/R21: prefix state is resolved without side effects, and terminal
+    // owners coexist with overflow dismissal instead of being collapsed into it.
+    #[test]
+    fn page_turn_root_897_prefix_resolver_preserves_prelude_and_terminal_owner() {
+        let _serial = crate::key_input::lock_test_input();
+        for edit in [
+            None,
+            Some(FsKeyOverlayEdit::Erase),
+            Some(FsKeyOverlayEdit::Text),
+            Some(FsKeyOverlayEdit::Conceal),
+            Some(FsKeyOverlayEdit::LocalAdjust),
+            Some(FsKeyOverlayEdit::ExportCrop),
+        ] {
+            let (mut app, shared) = turning();
+            app.fs_overflow_panel_state = FsOverflowPanelState::Slideshow;
+            app.erase_mode = edit == Some(FsKeyOverlayEdit::Erase);
+            app.text_mode = edit == Some(FsKeyOverlayEdit::Text);
+            app.conceal_mode = edit == Some(FsKeyOverlayEdit::Conceal);
+            app.local_adjust_mode = edit == Some(FsKeyOverlayEdit::LocalAdjust);
+            app.export_crop_mode = edit == Some(FsKeyOverlayEdit::ExportCrop);
+            let mut output = shared.ctx.run_ui(
+                SharedImmediateFrame::raw(vec![press(egui::Key::Escape)]),
+                |ui| {
+                    let ctx = ui.ctx();
+                    let idx = app.fullscreen_idx.unwrap();
+                    let route = app.resolve_fs_key_prefix_route(ctx, idx);
+                    assert!(route.prelude.dismiss_overflow_panel);
+                    let expected = edit
+                        .map(|edit| FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(edit)))
+                        .unwrap_or(FsKeyDisposition::Continue(FsKeyContext::Ordinary));
+                    assert_eq!(route.disposition, expected);
+                    assert!(
+                        app.fs_overflow_panel_state.is_open(),
+                        "resolver has no side effects"
+                    );
+                    if edit.is_some() {
+                        assert!(matches!(
+                            app.handle_fullscreen_root_keys_before_viewer(ctx),
+                            RootKeysBeforeViewer::Deferred
+                        ));
+                        assert!(
+                            app.fs_overflow_panel_state.is_open(),
+                            "A leaves terminal owner's prelude to D"
+                        );
+                        assert!(ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    // R10/R11/R17: every D rejection uses the same downstream drain, including
+    // native-only F12 and shared Escape. No handler-specific navigation guard.
+    #[test]
+    fn page_turn_root_897_viewer_acceptance_skips_entire_d_including_scripts() {
+        let _serial = crate::key_input::lock_test_input();
+        for outcome in [
+            FullscreenViewerPassOutcome::default(),
+            FullscreenViewerPassOutcome {
+                ran: true,
+                exit_accepted: true,
+                ..Default::default()
+            },
+            FullscreenViewerPassOutcome {
+                ran: true,
+                path_changed: true,
+                ..Default::default()
+            },
+            FullscreenViewerPassOutcome {
+                ran: true,
+                navigation_accepted: true,
+                ..Default::default()
+            },
+        ] {
+            let (mut app, shared) = turning();
+            install_navigation_script(&mut app);
+            let navigator = app.settings.fullscreen_navigator_visible;
+            let zoom = app.fs_zoom;
+            let idx = app.fullscreen_idx;
+            crate::key_input::set_test_routed_frame(vec![
+                root_edge(KeyName::Right),
+                root_edge(KeyName::F12),
+                root_edge(KeyName::F17),
+            ]);
+            let mut output = shared.ctx.run_ui(
+                SharedImmediateFrame::raw(vec![
+                    press(egui::Key::ArrowRight),
+                    press(egui::Key::B),
+                    press(egui::Key::F17),
+                ]),
+                |ui| {
+                    let destination = app.page_turn_destination();
+                    let requests = app.book_bookmark_request_seq;
+                    app.handle_fullscreen_root_keys_after_viewer(ui.ctx(), destination, outcome);
+                    assert_eq!(app.book_bookmark_request_seq, requests);
+                    app.drain_root_turn_keys(ui.ctx());
+                    assert_drained(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+            assert_eq!(app.fs_zoom, zoom);
+            assert_eq!(app.settings.fullscreen_navigator_visible, navigator);
+            assert_eq!(app.fullscreen_idx, idx);
+            assert!(!app.page_turn_has_continuation());
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    // R10: a frame-local destination cannot be reused for a different viewer.
+    #[test]
+    fn page_turn_root_897_destination_mismatch_skips_d_before_single_drain() {
+        let _serial = crate::key_input::lock_test_input();
+        let (mut app, shared) = turning();
+        let idx = app.fullscreen_idx;
+        let mut destination = app.page_turn_destination();
+        destination.viewport = egui::ViewportId::from_hash_of("897-replaced-destination");
+        crate::key_input::set_test_routed_frame(vec![root_edge(KeyName::Right)]);
+        let mut output = shared.ctx.run_ui(
+            SharedImmediateFrame::raw(vec![press(egui::Key::ArrowRight)]),
+            |ui| {
+                app.handle_fullscreen_root_keys_after_viewer(
+                    ui.ctx(),
+                    destination,
+                    FullscreenViewerPassOutcome {
+                        ran: true,
+                        ..Default::default()
+                    },
+                );
+                assert!(!app.page_turn_has_continuation());
+                app.drain_root_turn_keys(ui.ctx());
+                assert_drained(ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        output.drop_without_applying_deltas();
+        assert_eq!(app.fullscreen_idx, idx);
+        crate::key_input::clear_test_frame();
+    }
+
+    // R14/R15: main ingress/drain and an active detached mount cannot spend or
+    // reset the other context's index, presentation state or native edges.
+    #[test]
+    fn page_turn_root_897_sibling_context_and_active_detached_keep_their_input_owners() {
+        let _serial = crate::key_input::lock_test_input();
+        let (mut app, shared) = turning();
+        let sibling = app.build_window_context_for_test(89701, |owner| {
+            owner.items = (0..4)
+                .map(|i| GridItem::Image(PathBuf::from(format!("c:/897-sibling/{i}.png"))))
+                .collect();
+            owner.visible_indices = vec![0, 1, 2, 3];
+            owner.fullscreen_idx = Some(3);
+            owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+            owner.reading_flow = ReadingFlow::Paged;
+            owner.fs_zoom = 3.0;
+        });
+        let sibling_viewport =
+            app.with_window_context_for_test(sibling, |owner| owner.fullscreen_viewport_id());
+        let sibling_edge = edge(
+            sibling_viewport,
+            KeyName::F24,
+            true,
+            false,
+            egui::Modifiers::NONE,
+        );
+        shared.root(
+            &mut app,
+            vec![press(egui::Key::ArrowRight)],
+            vec![root_edge(KeyName::Right), sibling_edge],
+        );
+        app.with_window_context_for_test(sibling, |owner| {
+            assert_eq!(owner.fullscreen_idx, Some(3));
+            assert_eq!(owner.fs_zoom, 3.0);
+            assert!(!owner.page_turn_barrier_active());
+            assert_eq!(
+                crate::key_input::native_operation_key_edges(sibling_viewport).len(),
+                1
+            );
+        });
+        let main_idx = app.fullscreen_idx;
+        let main_operation = app.page_turn_presentation.continuation_operation_for_test();
+        crate::key_input::set_test_routed_frame(vec![root_edge(KeyName::Right)]);
+        app.with_window_context_for_test(sibling, |owner| {
+            let mut output = shared.ctx.run_ui(
+                SharedImmediateFrame::raw(vec![press(egui::Key::ArrowRight)]),
+                |ui| {
+                    assert!(owner.viewer_session_is_detached());
+                    let (handled, root_turn) = owner.fullscreen_root_input_for_frame(ui.ctx());
+                    assert!(!handled);
+                    assert!(root_turn.is_none());
+                    assert_eq!(owner.fullscreen_idx, Some(3));
+                    assert!(ui.input(|i| i.key_pressed(egui::Key::ArrowRight)));
+                },
+            );
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+        });
+        assert_eq!(app.fullscreen_idx, main_idx);
+        assert_eq!(
+            app.page_turn_presentation.continuation_operation_for_test(),
+            main_operation
+        );
+        crate::key_input::clear_test_frame();
+    }
+
+    // R22: run the actual full App update, through all later grid/search phases.
+    #[test]
+    fn page_turn_root_897_update_enter_wins_f12_and_does_not_change_detached_setting() {
+        let _serial = crate::key_input::lock_test_input();
+        for native_only in [false, true] {
+            let (mut app, shared) = turning();
+            app.initialized = true;
+            app.settings.update_check_enabled = false;
+            let before = app.settings.detached_viewer_enabled;
+            for key in [KeyName::F12, KeyName::Enter] {
+                crate::key_input::enqueue_test_pending_edge(root_edge(key));
+            }
+            let mut events = vec![press(egui::Key::Enter)];
+            if !native_only {
+                events.push(press(egui::Key::F12));
+            }
+            let mut backend = eframe::HeadlessEpiIntegration::new(shared.ctx.clone());
+            let mut output = backend.update(&mut *app, SharedImmediateFrame::raw(events));
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+            assert_eq!(app.fullscreen_idx, None);
+            assert_eq!(app.settings.detached_viewer_enabled, before);
+            assert!(!app.viewer_session_is_detached());
+        }
+        crate::key_input::clear_test_frame();
+    }
+}
+
+// §1.897 R1: one Context, with the child pass nested inside the ROOT pass,
+// just like the native immediate renderer. The old Context-clone forwarding
+// cannot see ROOT's input while the child is current.
+#[cfg(windows)]
+#[test]
+fn root_escape_during_turn_closes_the_viewport_viewer_in_shared_context() {
+    let _serial = crate::key_input::lock_test_input();
+    for (key, vk) in [(egui::Key::Escape, 0x1b), (egui::Key::Enter, 0x0d)] {
+        crate::key_input::clear_test_frame();
+        let ctx = egui::Context::default();
+        let (mut app, viewport) = ready_wheel_viewer(&ctx, false, SpreadMode::Single);
+        app.settings.video_in_window_mode = false;
+        app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        viewer_frame(
+            &ctx,
+            viewport,
+            raw_wheel(egui::vec2(0.0, -120.0)),
+            |ui, ctx| {
+                app.begin_page_turn_viewer_frame(ctx, false);
+                accept_actual_wheel(&mut app, ui, ctx);
+                draw_current(&mut app, ui, ctx);
+            },
+        );
+        assert!(app.page_turn_barrier_active());
+        assert!(!app.fullscreen_embedded_still_active());
+        assert_eq!(app.page_turn_destination().viewport, viewport);
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+            let mut raw = egui::RawInput {
+                viewport_id: viewport.ids.this,
+                focused: false,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .focused = Some(true);
+            raw.viewports.insert(
+                viewport.ids.this,
+                egui::ViewportInfo {
+                    parent: Some(viewport.ids.parent),
+                    focused: Some(false),
+                    ..Default::default()
+                },
+            );
+            let mut output = ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui));
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+        });
+        crate::key_input::set_test_routed_frame(vec![crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: egui::ViewportId::ROOT,
+            virtual_key: vk,
+            scan_code: 0,
+            extended: false,
+            pressed: true,
+            repeat: false,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        }]);
+        let mut raw = egui::RawInput {
+            focused: true,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        let mut output = ctx.run_ui(raw, |ui| {
+            let (handled, forwarded) = app.fullscreen_root_input_for_frame(ui.ctx());
+            assert!(handled);
+            // A must close before any child commit/capture is allowed.
+            assert_eq!(app.fullscreen_idx, None, "{key:?}");
+            assert!(
+                crate::key_input::native_operation_key_edges(egui::ViewportId::ROOT).is_empty()
+            );
+            assert!(forwarded.is_some_and(|f| f.after_viewer.is_none()));
+            assert!(!app.render_fullscreen_viewport_with_outcome(ui).ran);
+            app.drain_root_turn_keys(ui.ctx());
+            assert_eq!(ui.ctx().viewport_id(), egui::ViewportId::ROOT);
+        });
+        output.textures_delta.clear();
+        output.drop_without_applying_deltas();
+    }
+    crate::key_input::clear_test_frame();
+}
+
 #[test]
 fn native_unknown_pointer_release_clears_only_its_page_turn_delivery() {
     use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
@@ -199,15 +1520,15 @@ fn viewer_frame_with_focus(
             ..Default::default()
         },
     );
-    let _ = ctx
-        .run_pass(raw, |ctx| {
-            ctx.root_ui(|root_ui| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(root_ui, |ui| run(ui, ctx))
-            });
-        })
-        .drop_without_applying_deltas();
+    let mut output = ctx.run_pass(raw, |ctx| {
+        ctx.root_ui(|root_ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(root_ui, |ui| run(ui, ctx))
+        });
+    });
+    output.textures_delta.clear();
+    output.drop_without_applying_deltas();
 }
 
 fn neutral_gamepad_poll(app: &mut App, ctx: &egui::Context) {
@@ -254,7 +1575,7 @@ fn assert_neutral_polls_preserve_turn(
     assert_eq!(tracker.status(), SubmissionStatus::Started);
     viewer_frame(ctx, viewport, Vec::new(), |ui, ctx| {
         neutral_gamepad_poll(app, ctx);
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let (_, sources) = draw_current(app, ui, ctx);
         let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
             panic!("paged output")
@@ -376,7 +1697,7 @@ fn keyboard_turn_with_resident_quality(route: InputRoute, mode: SpreadMode, thum
                 assert!(app.handle_fullscreen_root_key_input(ctx));
             } else {
                 assert!(matches!(
-                    app.begin_page_turn_viewer_frame(ctx, false, None),
+                    app.begin_page_turn_viewer_frame(ctx, false),
                     PageTurnFrameEntry::Continue {
                         committed: false,
                         ..
@@ -447,7 +1768,7 @@ fn keyboard_turn_with_resident_quality(route: InputRoute, mode: SpreadMode, thum
     let mut flat_receipt = None;
     viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
         neutral_gamepad_poll(&mut app, ctx);
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let (_, sources) = draw_current(&mut app, ui, ctx);
         let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
             panic!("paged output")
@@ -545,7 +1866,7 @@ fn first_pointer_click_reaches_started_and_finished(root: bool, mode: SpreadMode
         app.fullscreen_idx = Some(anchor);
         viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
             neutral_gamepad_poll(&mut app, ctx);
-            app.begin_page_turn_viewer_frame(ctx, root, None);
+            app.begin_page_turn_viewer_frame(ctx, root);
             let (nav, close, _) = actual_pointer_handler(&mut app, ui, ctx);
             assert!(nav.is_none());
             assert!(!close);
@@ -559,7 +1880,7 @@ fn first_pointer_click_reaches_started_and_finished(root: bool, mode: SpreadMode
         vec![egui::Event::PointerMoved(point)],
         |ui, ctx| {
             neutral_gamepad_poll(&mut app, ctx);
-            app.begin_page_turn_viewer_frame(ctx, root, None);
+            app.begin_page_turn_viewer_frame(ctx, root);
             actual_pointer_handler(&mut app, ui, ctx);
             draw_current(&mut app, ui, ctx);
         },
@@ -571,7 +1892,7 @@ fn first_pointer_click_reaches_started_and_finished(root: bool, mode: SpreadMode
         vec![pointer_button(point, true)],
         |ui, ctx| {
             neutral_gamepad_poll(&mut app, ctx);
-            app.begin_page_turn_viewer_frame(ctx, root, None);
+            app.begin_page_turn_viewer_frame(ctx, root);
             press_operation = app.page_turn_pointer_navigation_operation(ctx, "pointer");
             assert!(matches!(
                 press_operation,
@@ -590,7 +1911,7 @@ fn first_pointer_click_reaches_started_and_finished(root: bool, mode: SpreadMode
         vec![egui::Event::PointerMoved(release_point)],
         |ui, ctx| {
             neutral_gamepad_poll(&mut app, ctx);
-            app.begin_page_turn_viewer_frame(ctx, root, None);
+            app.begin_page_turn_viewer_frame(ctx, root);
             let (nav, close, _) = actual_pointer_handler(&mut app, ui, ctx);
             assert!(nav.is_none());
             assert!(!close);
@@ -604,7 +1925,7 @@ fn first_pointer_click_reaches_started_and_finished(root: bool, mode: SpreadMode
         vec![pointer_button(release_point, false)],
         |ui, ctx| {
             neutral_gamepad_poll(&mut app, ctx);
-            app.begin_page_turn_viewer_frame(ctx, root, None);
+            app.begin_page_turn_viewer_frame(ctx, root);
             let (nav, close, operation) = actual_pointer_handler(&mut app, ui, ctx);
             assert!(!nav.is_none(), "the real fs_click release must navigate");
             assert!(!close);
@@ -645,7 +1966,7 @@ fn first_pointer_click_reaches_started_and_finished(root: bool, mode: SpreadMode
     let mut flat_receipt = None;
     viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
         neutral_gamepad_poll(&mut app, ctx);
-        app.begin_page_turn_viewer_frame(ctx, root, None);
+        app.begin_page_turn_viewer_frame(ctx, root);
         let (_, sources) = draw_current(&mut app, ui, ctx);
         let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
             panic!("paged output")
@@ -736,7 +2057,7 @@ fn child_boundary_navigation_skips_once_with_original_fact_after_outer_root_hand
         viewport,
         vec![key_event(true), key_event(false)],
         |_, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let mut operation = None;
             let action = app.handle_fs_key_input_with_operation(ctx, from, false, &mut operation);
             assert!(!action.page_nav.is_none());
@@ -815,7 +2136,7 @@ fn child_repeat_navigation_skips_once_with_original_repeat_fact_on_outer_root() 
                 alt: false,
             }],
         );
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let mut operation = None;
         let action = app.handle_fs_key_input_with_operation(ctx, 0, false, &mut operation);
         assert!(
@@ -886,7 +2207,7 @@ fn child_key_handler_hands_off_fresh_press_id_after_same_batch_repeat_and_releas
                 })
                 .collect();
             crate::key_input::set_test_frame_for_viewport(viewport, edges);
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let snapshot = crate::key_input::native_operation_key_edges(viewport);
             let initial = ViewerOperationId::Key(snapshot[2].operation_id);
             let mut operation = None;
@@ -954,7 +2275,7 @@ fn child_key_and_wheel_navigation_start_and_complete_after_outer_root_acceptance
         let mut handoff = None;
         let mut child_frame = 0;
         viewer_frame(&ctx, viewport, input, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let (nav, operation) = if wheel {
                 let (nav, close, operation) = actual_pointer_handler(&mut app, ui, ctx);
                 assert!(!close);
@@ -988,7 +2309,7 @@ fn child_key_and_wheel_navigation_start_and_complete_after_outer_root_acceptance
         });
         assert_eq!(app.fullscreen_idx, Some(1));
         viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let (_, sources) = draw_current(&mut app, ui, ctx);
             let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
                 panic!("paged output")
@@ -1007,7 +2328,7 @@ fn child_key_and_wheel_navigation_start_and_complete_after_outer_root_acceptance
             _ => panic!("the child input must start its own turn after ROOT acceptance"),
         };
         viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let (_, sources) = draw_current(&mut app, ui, ctx);
             let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
                 panic!("paged output")
@@ -1042,7 +2363,7 @@ fn mixed_key_and_wheel_batch_skips_once_for_the_actual_accepted_key_navigation()
     let mut accepted_operation = None;
     viewer_frame(&ctx, viewport, events, |ui, ctx| {
         neutral_gamepad_poll(&mut app, ctx);
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let original_key_edges = crate::key_input::operation_key_edges(ctx, viewport);
         let action = app.handle_fs_key_input_with_operation(ctx, 0, false, &mut accepted_operation);
         assert!(!action.page_nav.is_none());
@@ -1096,7 +2417,7 @@ fn actual_navigation_without_ingress_fact_skips_once_without_delaying_the_target
     let (mut app, viewport) = ready_single_viewer(&ctx);
     viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
         neutral_gamepad_poll(&mut app, ctx);
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         app.handle_fs_navigation_with_operation(
             ctx,
             false,
@@ -1182,7 +2503,7 @@ fn ready_wheel_viewer(
     for anchor in [3, 2, 1, 0] {
         app.fullscreen_idx = Some(anchor);
         viewer_frame(ctx, viewport, Vec::new(), |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, root, None);
+            app.begin_page_turn_viewer_frame(ctx, root);
             draw_current(&mut app, ui, ctx);
         });
     }
@@ -1240,7 +2561,7 @@ fn unfocused_viewer_and_root_wheels_start_and_finish_without_focus_level_cancell
                             .current_level
                             .is_none()
                     );
-                    app.begin_page_turn_viewer_frame(ctx, root, None);
+                    app.begin_page_turn_viewer_frame(ctx, root);
                     operation = Some(accept_actual_wheel(&mut app, ui, ctx));
                     assert_eq!(app.fullscreen_idx, Some(target));
                     let (_, sources) = draw_current(&mut app, ui, ctx);
@@ -1263,7 +2584,7 @@ fn unfocused_viewer_and_root_wheels_start_and_finish_without_focus_level_cancell
             for _ in 0..2 {
                 viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
                     neutral_gamepad_poll(&mut app, ctx);
-                    app.begin_page_turn_viewer_frame(ctx, root, None);
+                    app.begin_page_turn_viewer_frame(ctx, root);
                     let (nav, close, _) = actual_pointer_handler(&mut app, ui, ctx);
                     assert!(nav.is_none());
                     assert!(!close);
@@ -1281,7 +2602,7 @@ fn unfocused_viewer_and_root_wheels_start_and_finish_without_focus_level_cancell
                 panic!("an unfocused level without a loss edge must preserve the turn");
             }
             viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, root, None);
+                app.begin_page_turn_viewer_frame(ctx, root);
                 let (_, sources) = draw_current(&mut app, ui, ctx);
                 let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
                     panic!("paged output")
@@ -1309,7 +2630,7 @@ fn real_focus_loss_edge_cancels_the_existing_turn_once() {
         viewport,
         raw_wheel(egui::vec2(0.0, -120.0)),
         |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             operation = Some(accept_actual_wheel(&mut app, ui, ctx));
             draw_current(&mut app, ui, ctx);
         },
@@ -1324,7 +2645,7 @@ fn real_focus_loss_edge_cancels_the_existing_turn_once() {
         false,
         vec![egui::Event::WindowFocused(false)],
         |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(app.page_turn_completion_active());
             draw_current(&mut app, ui, ctx);
         },
@@ -1332,7 +2653,7 @@ fn real_focus_loss_edge_cancels_the_existing_turn_once() {
     assert_eq!(tracker.status(), SubmissionStatus::Cancelled);
     for _ in 0..2 {
         viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             draw_current(&mut app, ui, ctx);
         });
     }
@@ -1364,7 +2685,7 @@ fn unfocused_focus_edge_and_wheel_in_either_raw_order_retain_the_wheel_fact() {
             input.push(egui::Event::WindowFocused(false));
         }
         viewer_frame_with_focus(&ctx, viewport, false, input, |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             let operation = accept_actual_wheel(&mut app, ui, ctx);
             let fact = app.page_turn_presentation.transaction.facts[0];
             assert_eq!(fact.operation_id, operation);
@@ -1374,7 +2695,7 @@ fn unfocused_focus_edge_and_wheel_in_either_raw_order_retain_the_wheel_fact() {
             draw_current(&mut app, ui, ctx);
         });
         viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             draw_current(&mut app, ui, ctx);
         });
         assert!(matches!(
@@ -1399,7 +2720,7 @@ fn unfocused_wheel_continuation_commits_after_adopted_flat_without_keyboard_perm
         false,
         raw_wheel(egui::vec2(0.0, -120.0)),
         |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             accept_actual_wheel(&mut app, ui, ctx);
             draw_current(&mut app, ui, ctx);
         },
@@ -1415,7 +2736,7 @@ fn unfocused_wheel_continuation_commits_after_adopted_flat_without_keyboard_perm
         |ui, ctx| {
             let permits = crate::keyboard_input::keyboard_input_permits(ctx);
             assert!(permits.discrete.is_none() && permits.current_level.is_none());
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             operation = Some(accept_actual_wheel(&mut app, ui, ctx));
             assert_eq!(
                 app.fullscreen_idx,
@@ -1453,7 +2774,7 @@ fn unfocused_wheel_continuation_commits_after_adopted_flat_without_keyboard_perm
     viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
         let permits = crate::keyboard_input::keyboard_input_permits(ctx);
         assert!(permits.discrete.is_none() && permits.current_level.is_none());
-        let entry = app.begin_page_turn_viewer_frame(ctx, false, None);
+        let entry = app.begin_page_turn_viewer_frame(ctx, false);
         assert!(matches!(
             entry,
             PageTurnFrameEntry::Continue {
@@ -1465,7 +2786,7 @@ fn unfocused_wheel_continuation_commits_after_adopted_flat_without_keyboard_perm
         draw_current(&mut app, ui, ctx);
     });
     viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert_eq!(app.fullscreen_idx, Some(2));
         draw_current(&mut app, ui, ctx);
     });
@@ -1499,7 +2820,7 @@ fn horizontal_wheel_and_sibling_delivery_do_not_turn_the_owner_page() {
         false,
         raw_wheel(egui::vec2(-120.0, 0.0)),
         |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             assert!(
                 app.page_turn_pointer_navigation_operation(ctx, "wheel")
                     .is_some()
@@ -1539,7 +2860,7 @@ fn horizontal_wheel_and_sibling_delivery_do_not_turn_the_owner_page() {
         },
     );
     viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert!(
             app.page_turn_pointer_navigation_operation(ctx, "wheel")
                 .is_none()
@@ -1571,7 +2892,7 @@ fn replayed_focus_loss_does_not_cancel_the_wheel_accepted_after_that_delivery() 
     let mut operation = None;
     let mut passes = 0;
     viewer_frame_with_focus(&ctx, viewport, false, input, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         if operation.is_none() {
             operation = Some(accept_actual_wheel(&mut app, ui, ctx));
         }
@@ -1621,15 +2942,13 @@ fn root_focus_loss_forwarding_cannot_cancel_the_child_turn() {
     crate::key_input::clear_test_frame();
     take_test_events();
     let ctx = egui::Context::default();
-    let root_ctx = egui::Context::default();
-    install(&root_ctx);
     let (mut app, viewport) = ready_wheel_viewer(&ctx, false, SpreadMode::Single);
     viewer_frame(
         &ctx,
         viewport,
         raw_wheel(egui::vec2(0.0, -120.0)),
         |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             accept_actual_wheel(&mut app, ui, ctx);
             draw_current(&mut app, ui, ctx);
         },
@@ -1639,25 +2958,36 @@ fn root_focus_loss_forwarding_cannot_cancel_the_child_turn() {
         _ => panic!("the child must own its started turn"),
     };
     viewer_frame_with_focus(
-        &root_ctx,
+        &ctx,
         egui::ViewportId::ROOT,
         false,
         vec![egui::Event::WindowFocused(false)],
         |_, root| {
-            app.handle_fullscreen_root_key_input(root);
+            let (handled, input) = app.fullscreen_root_input_for_frame(root);
+            assert!(handled);
             assert_eq!(tracker.status(), SubmissionStatus::Started);
-            let input = FullscreenRootFrameInput {
-                context: root.clone(),
-                destination: app.page_turn_destination(),
-            };
             viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
-                app.begin_page_turn_viewer_frame(ctx, false, Some(&input));
+                app.begin_page_turn_viewer_frame(ctx, false);
                 let (_, sources) = draw_current(&mut app, ui, ctx);
                 let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
                     panic!("child paged output")
                 };
                 assert!(receipt.curl);
             });
+            assert_eq!(root.viewport_id(), egui::ViewportId::ROOT);
+            if let Some(input) = input {
+                if let Some(destination) = input.after_viewer {
+                    app.handle_fullscreen_root_keys_after_viewer(
+                        root,
+                        destination,
+                        FullscreenViewerPassOutcome {
+                            ran: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                app.drain_root_turn_keys(root);
+            }
         },
     );
     assert_eq!(tracker.status(), SubmissionStatus::Started);
@@ -1683,7 +3013,7 @@ fn mounted_sibling_focus_loss_cancels_only_its_own_turn() {
         main_viewport,
         raw_wheel(egui::vec2(0.0, -120.0)),
         |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, true, None);
+            app.begin_page_turn_viewer_frame(ctx, true);
             accept_actual_wheel(&mut app, ui, ctx);
             draw_current(&mut app, ui, ctx);
         },
@@ -1744,7 +3074,7 @@ fn mounted_sibling_focus_loss_cancels_only_its_own_turn() {
         for anchor in [1, 0] {
             owner.fullscreen_idx = Some(anchor);
             viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
-                owner.begin_page_turn_viewer_frame(ctx, false, None);
+                owner.begin_page_turn_viewer_frame(ctx, false);
                 draw_current(owner, ui, ctx);
             });
         }
@@ -1753,7 +3083,7 @@ fn mounted_sibling_focus_loss_cancels_only_its_own_turn() {
             viewport,
             raw_wheel(egui::vec2(0.0, -120.0)),
             |ui, ctx| {
-                owner.begin_page_turn_viewer_frame(ctx, false, None);
+                owner.begin_page_turn_viewer_frame(ctx, false);
                 sibling_operation = Some(accept_actual_wheel(owner, ui, ctx));
                 draw_current(owner, ui, ctx);
             },
@@ -1773,7 +3103,7 @@ fn mounted_sibling_focus_loss_cancels_only_its_own_turn() {
             false,
             vec![egui::Event::WindowFocused(false)],
             |ui, ctx| {
-                owner.begin_page_turn_viewer_frame(ctx, false, None);
+                owner.begin_page_turn_viewer_frame(ctx, false);
                 draw_current(owner, ui, ctx);
             },
         );
@@ -1785,7 +3115,7 @@ fn mounted_sibling_focus_loss_cancels_only_its_own_turn() {
     assert_eq!(main_tracker.status(), SubmissionStatus::Started);
     motion_clock.set(origin + Duration::from_millis(100));
     viewer_frame(&ctx, main_viewport, Vec::new(), |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, true, None);
+        app.begin_page_turn_viewer_frame(ctx, true);
         draw_current(&mut app, ui, ctx);
     });
     let PresentationState::Turning { clock, .. } = &app.page_turn_presentation.state else {
@@ -1820,7 +3150,7 @@ fn accepted_unfocused_nonpointer_continuation_commits_once(native_key: bool) {
         false,
         raw_wheel(egui::vec2(0.0, -120.0)),
         |ui, ctx| {
-            app.begin_page_turn_viewer_frame(ctx, false, None);
+            app.begin_page_turn_viewer_frame(ctx, false);
             accept_actual_wheel(&mut app, ui, ctx);
             draw_current(&mut app, ui, ctx);
         },
@@ -1837,7 +3167,7 @@ fn accepted_unfocused_nonpointer_continuation_commits_once(native_key: bool) {
         if native_key {
             install_native_press(viewport);
         }
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         if native_key {
             let mut id = None;
             let action = app.handle_fs_key_input_with_operation(ctx, 1, false, &mut id);
@@ -1884,7 +3214,7 @@ fn accepted_unfocused_nonpointer_continuation_commits_once(native_key: bool) {
         viewer_frame_with_focus(&ctx, viewport, false, Vec::new(), |ui, ctx| {
             let permits = crate::keyboard_input::keyboard_input_permits(ctx);
             assert!(permits.discrete.is_none() && permits.current_level.is_none());
-            let entry = app.begin_page_turn_viewer_frame(ctx, false, None);
+            let entry = app.begin_page_turn_viewer_frame(ctx, false);
             assert!(
                 matches!(entry, PageTurnFrameEntry::Continue { committed, .. } if committed == first)
             );

@@ -258,7 +258,7 @@ fn run_coverage_lifecycle(empty: bool) {
     clock.set(tracker.started_at().unwrap() + Duration::from_secs(1));
     let mut flat = None;
     frame(&ctx, false, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         let receipt = draw(&mut app, ui, ctx);
         assert!(!receipt.curl);
         assert!(!receipt.was_accepted());
@@ -280,7 +280,7 @@ fn run_coverage_lifecycle(empty: bool) {
     // key must then leave the old target and confirm page 2 without a stuck presentation wait.
     let mut next_curl = None;
     frame(&ctx, true, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert!(!app.page_turn_barrier_active());
         assert!(!app.fs_navigation_sequence_blocks_new_target());
         assert!(app.pending_fs_page_turn_ready.is_none());
@@ -293,11 +293,11 @@ fn run_coverage_lifecycle(empty: bool) {
     assert!(next_curl.unwrap().was_accepted());
     clock.set(origin + Duration::from_secs(2));
     frame(&ctx, false, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         assert!(!draw(&mut app, ui, ctx).curl);
     });
     frame(&ctx, false, |ui, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, false, None);
+        app.begin_page_turn_viewer_frame(ctx, false);
         draw(&mut app, ui, ctx);
         assert_eq!(app.fullscreen_idx, Some(2));
         assert!(!app.page_turn_barrier_active());

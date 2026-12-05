@@ -2669,8 +2669,8 @@ fn section1676_embedded_page_turn_barrier_keeps_pending_close_for_update_deliver
             "embedded barrier must suppress the grid keyboard consumer"
         );
         assert!(
-            forwarded.is_none(),
-            "embedded presentation owns input in its main Context"
+            forwarded.is_some_and(|f| f.after_viewer.is_none()),
+            "embedded presentation owns input in its main Context and has no D"
         );
         assert!(app.pending_return_to_parent.is_pending());
     })

@@ -84,7 +84,6 @@ fn page_turn_merge_rating_key_rebases_root_forwarded_root_and_viewer_before_navi
     let _serial = crate::key_input::lock_test_input();
     for route in 0..3 {
         let ctx = egui::Context::default();
-        let root = egui::Context::default();
         let mut app = rated_book(&ctx, 4);
         let events = vec![pressed(egui::Key::F6), pressed(egui::Key::ArrowRight)];
         if route == 0 {
@@ -95,25 +94,11 @@ fn page_turn_merge_rating_key_rebases_root_forwarded_root_and_viewer_before_navi
                 assert!(app.handle_fullscreen_root_key_input(ctx));
             });
         } else if route == 1 {
-            input_frame(&root, egui::ViewportId::ROOT, events, |root| {
-                let destination = app.page_turn_destination();
-                input_frame(
-                    &ctx,
-                    egui::ViewportId::from_hash_of("merge-forwarded"),
-                    vec![],
-                    |ctx| {
-                        ctx.root_ui(|root_ui| {
-                            app.render_fullscreen_viewport_with_root_input(
-                                root_ui,
-                                Some(FullscreenRootFrameInput {
-                                    context: root.clone(),
-                                    destination,
-                                }),
-                            )
-                        });
-                    },
-                );
-            });
+            app.settings.video_in_window_mode = false;
+            app.native_video_in_window_active = false;
+            app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+            let shared = super::input_regression_tests::SharedImmediateFrame::install(&ctx);
+            shared.root(&mut app, events, vec![]);
         } else {
             input_frame(&ctx, egui::ViewportId::ROOT, events, |ctx| {
                 ctx.root_ui(|root_ui| app.render_fullscreen_viewport(root_ui));
@@ -153,7 +138,6 @@ fn page_turn_merge_rating_empty_exits_all_key_routes_and_preserves_rating_histor
     let _serial = crate::key_input::lock_test_input();
     for route in 0..3 {
         let ctx = egui::Context::default();
-        let root = egui::Context::default();
         let mut app = rated_book(&ctx, 1);
         let events = vec![pressed(egui::Key::F6), pressed(egui::Key::ArrowRight)];
         if route == 0 {
@@ -164,25 +148,11 @@ fn page_turn_merge_rating_empty_exits_all_key_routes_and_preserves_rating_histor
                 assert!(app.handle_fullscreen_root_key_input(ctx));
             });
         } else if route == 1 {
-            input_frame(&root, egui::ViewportId::ROOT, events, |root| {
-                let destination = app.page_turn_destination();
-                input_frame(
-                    &ctx,
-                    egui::ViewportId::from_hash_of("merge-empty"),
-                    vec![],
-                    |ctx| {
-                        ctx.root_ui(|root_ui| {
-                            app.render_fullscreen_viewport_with_root_input(
-                                root_ui,
-                                Some(FullscreenRootFrameInput {
-                                    context: root.clone(),
-                                    destination,
-                                }),
-                            )
-                        });
-                    },
-                );
-            });
+            app.settings.video_in_window_mode = false;
+            app.native_video_in_window_active = false;
+            app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+            let shared = super::input_regression_tests::SharedImmediateFrame::install(&ctx);
+            shared.root(&mut app, events, vec![]);
         } else {
             input_frame(&ctx, egui::ViewportId::ROOT, events, |ctx| {
                 ctx.root_ui(|root_ui| app.render_fullscreen_viewport(root_ui));
@@ -316,7 +286,7 @@ fn page_turn_merge_manual_defer_cancels_rating_restore_before_the_flat_barrier()
     assert_eq!(app.fullscreen_idx, Some(1));
     adopt_interrupted_target(&ctx, &mut app);
     frame(&ctx, |_, ctx| {
-        app.begin_page_turn_viewer_frame(ctx, true, None);
+        app.begin_page_turn_viewer_frame(ctx, true);
     });
     assert_eq!(app.fullscreen_idx, Some(2));
 }

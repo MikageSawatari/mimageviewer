@@ -1458,6 +1458,32 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-05: 紙めくりの演出中に ROOT に届いたキーを ROOT の pass の中で処理する (§1.897)
+
+- 正本: [設計 r10 と実装記録](page-turn-root-keys-897-plan.md)。共有 Context の clone を ROOT の入力の代わりに子 pass へ渡しており、
+  子 pass の中では子の入力を読んでいた (原因はコードの読みで確認、今回のテスト・製品の実行確認は未実施)。転送を撤去し、
+  ROOT の入力の段で専用の終了キー (A)、全画面の描画の後で残りのキー (D) を ROOT の ctx のまま処理する。
+  利用者判断 Q5 により D の表示は次のフレーム。終了・移動の受付があるフレームは D を省き、残りの ROOT の押下を D の位置の直後の 1 か所で排出する。
+- 触れた範囲: `src/ui_fullscreen.rs` の `fullscreen_root_input_for_frame`、`handle_fullscreen_root_key_input_staged`、
+  `handle_fullscreen_root_keys_before_viewer` / `after_viewer`、`drain_root_turn_keys`、`resolve_fs_key_prefix_route`、
+  `fs_exit_binding_share`、`resolve_page_turn_exit_key` / `apply_page_turn_exit_key`、`render_fullscreen_viewport_with_outcome`、
+  `begin_page_turn_viewer_frame`。後者 2 つから ROOT の引数と、共有 Context の比較に頼った 3 か所を撤去した。
+  `src/app.rs` の update は描画結果を受け、ROOT の D と排出を描画直後に行う。`src/ui_fullscreen/page_turn.rs` は継続の有無を読む helper を公開する。
+- 変えないもの: detached の述語、viewport の生成・配送・寿命、placement、root→detached を拒否する routing、
+  key_input・keyboard_input・keymap・in_page_scroll の製品コード。App・bundle・context に bool / Option / pending を追加していない。
+  F12 の従来の描画 wrapper は ROOT 入力を渡さず、結果を捨てる。Remote・ゲームパッド・passive/pinned の別窓は ROOT キー転送の入口ではなく既存経路のまま。
+- 合意: **設計担当と独立設計レビュー r10 (Sol / xhigh) の合意 (2026-12-05)**。ROOT の pass に入力の所有を戻し、
+  clone の identity 比較を撤去する構造的修正であり、症状パッチではないことへの合意 (設計担当 AGREE、独立設計レビュー AGREE / ACCEPT WITH CHANGES、指摘は設計へ反映済み)。
+  **実装の独立レビューはまだ受けていない**。実装に対する ACCEPT の記録ではない。
+- 回帰を追加: `root_escape_during_turn_closes_the_viewport_viewer_in_shared_context`、`page_turn_root_897_*`
+  (共有 pass・commit/replay・終了と native-only F12・押し続け・所有者別の押下/離し・専用/共有・兄弟 context)、
+  `operation_script_media_same_context_root_keys_run_script_after_viewer_pass`。
+  既存の `section1676_embedded_page_turn_barrier_keeps_pending_close_for_update_delivery` は利用者・設計担当の判断どおり
+  `forwarded.is_some_and(|f| f.after_viewer.is_none())` へ変更。`operation_script_event_hook_is_before_overview_and_normal_key_paths`
+  は削除した転送分岐への assertion だけを外し、検出回数とページ一覧・通常キーより前の期待を保持した。
+- 検証: cargo のビルド・テストと検証バイナリの build は利用者指示により未実施。整形は `rustfmt` を直接実行。
+  実行による確認と実装の独立レビューは設計担当へ引き継ぐ。commit・他 worktree の変更は行っていない。
+
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 
 - 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。

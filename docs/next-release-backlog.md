@@ -268,10 +268,13 @@
 
 ### 1.897 紙めくりの演出中に ROOT にフォーカスがあると、全画面のキーが処理されない可能性 (§1.341 の転送の分岐が子 viewport の描画中は常に偽) — §1.363 段 3 の作業から (2026-11-25)
 
-- 状態: **未着手・未確認 (コード読みとテストでの判断、実行時の観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
+- 状態: **実装済み・未検証・未取り込み (ブランチ fix-897-root-keys-as-values、実行時の観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) 原因はコードで確定 + (d) detached 凍結。egui の Context は Arc 共有で `viewport_id()` は viewport stack の先頭なので (vendor/egui `context.rs` 751 行)、immediate viewport の子 pass の中では ROOT の比較 (`ui_fullscreen.rs` 29656 行付近) は常に偽。`input()` も子の入力を読むので、`begin_page_turn_viewer_frame` のループも ROOT のキーを見ていない。演出中に ROOT にフォーカスがあると ROOT pass は handled を返し、キー (Esc を含む) はどこにも消費されない (推論)。既存の転送テストは別々の Context を 2 つ作っていて本番の形と違う。直し方は ROOT のキーを値として運ぶ形だが、描画 / viewport の経路が detached と共有なので、凍結の決まり (ClaudeCode と Codex の構造修正への合意 + detached-rework-plan.md への記録) が要る。見え方は変わらない (落ちていたキーが処理される)。
 - 判断 2026-12-05 (利用者、統括経由): **Q5 で直す**。演出中も ROOT のキーは ROOT の pass の中で処理する (全画面を描く前に終了キー、描いた後に残りのキー。全画面の結果は戻り値で受ける)。ROOT で処理したキーの結果が 1 フレーム遅れて描かれることは了承済み。案 A (ROOT のキーを値として運び、全画面の pass で処理する) の、キー入力の共通部品への変更は行わない。設計は docs/page-turn-root-keys-897-plan.md (ブランチ fix-897-root-keys-as-values)。
-- 次: 紙めくりの演出中のキーの取りこぼしを、実機の記録かテストで確かめてから直し方を決める (detached の凍結の決まりに注意)。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ `fix-897-root-keys-as-values`、未取り込み): 原因は `src/ui_fullscreen.rs::fullscreen_root_input_for_frame` が共有 Context の clone を子 pass へ渡し、`begin_page_turn_viewer_frame` と描画中の ROOT 分岐が子の入力を読んでいたこと。
+  ROOT の pass で専用終了キーを描画前、残りを描画後に同じ handler で処理し、全画面の受付は戻り値で受ける。演出中の残りの押下は D の位置の直後の 1 か所で排出し、テキスト入力・モーダルと離しは保つ。設計の正本と detached §11 に記録。
+  回帰: `root_escape_during_turn_closes_the_viewport_viewer_in_shared_context`、`page_turn_root_897_*`、`operation_script_media_same_context_root_keys_run_script_after_viewer_pass`。実行での確認は設計担当が行う。
+- 次: 設計担当が関連 nextest と実行時の確認を行い、実装の独立レビューを受ける。検証バイナリの build も未実施。
 
 ### 1.896 メインウィンドウの native 動画の全画面で、長押しの右クリックメニューが出ない可能性 — §1.363 段 3 の作業から (2026-11-25)
 
