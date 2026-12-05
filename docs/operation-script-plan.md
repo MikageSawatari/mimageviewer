@@ -1144,7 +1144,7 @@ native 動画の右クリックメニューからのスクリプトの実行は�
 以下の「表示する経路が見当たらない」は段3時点の記録で、表示経路だけを別件で修正した。
 共通モデルとスロット返却は保持し、main native 分岐ではスロットを収集・実行しない。
 スロット実行を含めるかは引き続きサブ PC の実機確認後の判断を待つ。
-`native_video_menu_896_script_slot_execution_remains_deferred` を追加 (未実行)。
+`native_video_menu_896_script_slot_execution_remains_deferred` を追加 (設計担当が 43b74d34a で関連テストとともに実行し成功、2026-12-05)。
 
 - **native 動画の右クリックメニュー**: メインウィンドウの native 動画の全画面では、`render_fullscreen_viewport` の
   native backdrop の分岐が、唯一の `show_fs_context_menu` の呼び出しより前に戻る。長押しで `fs_context_menu_idx` を
