@@ -1521,14 +1521,82 @@ ON の実ディレクトリだけ、mode を実効 `default_spread_mode` へ置�
 
 実ディレクトリの証拠は、directory scan が生成して既存 loader/Stack が運ぶ
 `FolderScanSignature`。Physical 分類や拡張子、UI での stat から推定しない。
-メタ情報取り込み後の既存復元で新 resolver を使うのは、設定 ON・非本の実フォルダだけとする。
-同 context の source/世代が一致する `FolderObservation` を使って対象を確認し、既定を再解決する。
-OFF・本扱い・その他の対象は §1.425 導入前の計算を維持する（通常 open との既存不整合も今回の修正対象外）。
+§1.425 の導入時は取り込み後の新 resolver を設定 ON・非本の実フォルダに限定し、
+`FolderObservation` から対象を確認していた。§1.872 / §1.430 ではこの不整合を解消し、
+取り込みで spread 行が実際に変わった context を、設定 OFF・本扱い・文書も含めて通常 open と同じ解決へ通す。
+採用済み source を使い、分類／方向が不明なら通常 reload を再利用する（詳細は次節）。
 main/detached は共通 loader を使い、兄弟の読書状態を変更しない。
 抽出結果の early-return と保存 flow の優先順、書庫・文書の専用 `for_book` 経路は保つ。
 
 簡素化として、新しい pending/worker/live rebuild は設けず、既存の一覧採用と取り込み後復元へ
 純粋 resolver を接続する。設定変更を理由に表示中の全窓を組み直す経路は追加しない。
+
+
+#### §1.872 / §1.430 の保存・復元規則（2026-12-05、実装済み・未検証）
+
+`fix-872-430-spread-persist` で両件を同時に修正。利用者・設計担当の追加判断に基づく。
+ビルド・テストの実行での確認は設計担当が行う。DB の列・保存値の意味・転送形式は変更しない。
+
+- `SpreadRestoreDefaults` が保存行と既定から mode/flow/direction を解決し、旧 Vertical の読み替えも担当する。
+  行なしの解決は `Option` を返す。分類や文書方向が未取得なら `None`。
+  **冗長だと証明できる行だけ消す**：保存する構成が `Some(既定)` と一致した場合だけ削除する。
+  `None` は明示行を保存する。症状を隠す guard ではなく削除の証明条件であり、
+  保存のために PDF の方向取得・PDFium open・フォルダ走査を追加しない。
+- 初回 open と取り込み後は同じ保存値優先・埋め込み方向優先の解決を使う。
+  本体保存は同じ source から行なしを解決し、書庫内では exact 行を除いた fallback 行も考慮する。
+  Remote の nested fallback ありで明示行を消さない従来契約は維持する。
+- `SpreadPresentationSource` が採用済みの実フォルダ／未走査一覧／既知の文書方向を保持する。
+  本扱いの判定には採用時の値と、その入力の book_root・画像のみフォルダの本扱い設定を一緒に持つ。
+  採用後の items_generation にも結び付け、設定入力や項目の世代が変われば分類の証明は無効となり `None`。
+  項目削除後も実ディレクトリの fact/key は残すため、ブラウザ保存先の「保存しない」は維持する。
+  保存操作から本棚の既定パスを照会しない。
+  非 main に `folder_observation` がない場合も、この既存 context-owned source を使う。
+  既定値そのものの保持欄・viewer context registry・detached の述語／viewport は増減しない。
+- 文書方向は実際に得た `Some(direction)` だけを source へ記録する。
+  `pages.direction=None` は取得省略とも区別できないので、取得済み無指定とは推定しない。
+  同じ `Book(Document(path))` の再投影で key と current_folder が一致する場合だけ既知方向を保つ。
+  Search／Collection など別 aggregate の source 退役は従来どおり。
+  方向が未取得の PDF、方向指定のない結果、別の source 退役で証明を失った場合は `None` として明示行を残す。
+- `metadata_transfer` は対象 source/cache 両 family の `spreads(mode,flow,direction)` の前後差だけを集め、
+  item の SAVEPOINT 成功・batch commit 後に `ImportCommittedChanges::spread_keys` へ公開する。
+  exact／fallback のどちらも変更キーと照合する。無関係・同値・final-cover 等だけの変更では、
+  refresh 結果の spread を `None` にし、現在の表示を変えない。
+  変更があるときは `Some(StoredSpreadState)` を返し、行なしも通常 open と同じ既定で復元する。
+- 変更後の行と既知の入力だけで解決できる場合は、追加の文書照会なしで適用する。
+  完全な明示行は分類の証明がなくても適用できる。行の削除や分類の設定／世代の変化などで
+  分類・方向を証明できず解決できない場合は、他の取り込み結果を適用した後、
+  既存 `reload_current_folder_preserving_override` に一度渡す。
+  通常 open の方向取得条件・読書位置等の既存 refresh を再利用し、新しい再計算 worker／待ち／retry を作らない。
+- Remote reader の OFF の画像だけのフォルダ＝全体既定、混在フォルダ＝Single/Ltr、
+  ON の非本・画像だけのフォルダ＝physical-folder resolver という分類は変更しない。
+  分類からの既定選択を `SpreadDefaultSource::restore_defaults` にまとめる。
+  書込み検証は実フォルダかどうかまでしか持たないため、画像だけか不明のフォルダは保存比較も `None`。
+  文書方向も保存目的では取得しない。既知の書庫等の既定だけ worker から内部 queue で渡す。
+  queue に入れた既定は UI の現在設定の既定とも一致する場合だけ削除の証明に使う。
+  方向・mode 保存時の flow 補完は、正規化した比較値とは分け、従来の default_reading_flow を維持する。
+  IPC wire は変更しない。
+
+producer はページ構成ポップアップ・キー・スクリプトの共通操作とゲームパッドの両 picker。
+`apply_fullscreen_spread_mode` / `set_reading_flow_for_fullscreen` /
+`set_reading_direction_for_fullscreen` が `persist_spread_presentation` に合流する。
+Remote の通常 `SetSpread` は別の保存入口。構成所有の `SetViewMode` / legacy mode-only は、
+既定比較で削除せず、既存の表示分類だけを保存する契約を維持する。
+consumer は物理一覧、書庫の初回・階層切り替え、文書列挙、取り込み完了。
+context 切り替え・snapshot/fork は既存 source の移譲・複製を使い、兄弟 context の表示を変えない。
+取消・失敗・stale な取り込みは従来の終端処理を使い、未 commit の変更キーは通知しない。
+
+簡素化は設計担当の決定どおり、入力不明時の保存は行を残し、取り込みで必要になった方向は通常 open へ戻して取得する。
+追加の完了待ちや全 interleaving を管理する状態は作らない。
+マニュアルの「保存済みの構成が優先」「ページ構成と連結方式は自動保存」の記載
+(`manual/fullscreen.html`、`manual/settings.html`) と照合し、矛盾はない。
+
+回帰は `spread1872_` / `spread1430_` / `remote_spread1872_`。
+OFF/ON の再開、flow/direction、未知 PDF 保存、設定変更・項目削除、nested fallback、同文書再投影、
+取り込みの行あり／なし・変更なし・通常 reopen、source/cache family の実変更通知、
+既存の兄弟 context 保持、Remote の queued 設定変更・旧 Vertical の flow 継承を対象にする。
+既存 `plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_context` は、
+旧計算の不整合を固定していたため、承認された通常 open 一致の期待へ変更した（テスト内にも理由を記載）。
+コンパイル・実行での確認は未実施。
 
 ### 2.2 ロードスレッド
 

@@ -235,12 +235,12 @@ fn spread_step_context_imported_container_rules_retire_after_current_generation_
         video_items: None,
         shift_read: None,
         container_state: Some(ContainerStateResult {
-            spread: crate::spread_db::StoredSpreadState {
+            spread: Some(crate::spread_db::StoredSpreadState {
                 mode: Some(crate::settings::SpreadMode::Ltr),
                 flow: Some(crate::settings::ReadingFlow::Paged),
                 direction: Some(crate::settings::ReadingDirection::Ltr),
                 ..Default::default()
-            },
+            }),
             final_cover_spread_preference: Default::default(),
             singleton_spread_endpoint_preferences: Default::default(),
             page_alone_preferences: crate::settings::PageAlonePreferences {

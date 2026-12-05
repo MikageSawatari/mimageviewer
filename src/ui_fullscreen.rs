@@ -50191,19 +50191,10 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return Err("本への追加を取り消しています".to_owned());
         }
+        let defaults = self.current_spread_row_free_defaults();
         let db = self.spread_db.as_ref().map_err(Clone::clone)?;
-        db.set_presentation_state(
-            &key,
-            mode,
-            flow,
-            direction,
-            (
-                self.settings.default_spread_mode,
-                self.settings.default_reading_flow,
-                self.settings.default_reading_direction,
-            ),
-        )
-        .map_err(|error| error.to_string())?;
+        db.set_presentation_state(&key, mode, flow, direction, defaults)
+            .map_err(|error| error.to_string())?;
         self.record_current_container_content_identity(
             crate::content_identity::ContentIdentityTrigger::Edit,
         );

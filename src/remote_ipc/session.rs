@@ -1157,6 +1157,11 @@ pub(crate) enum RemoteWritePayload {
     ReadingSettings {
         request: RemoteWriteRequest,
         is_directory: bool,
+        spread_defaults: Option<(
+            crate::settings::SpreadMode,
+            crate::settings::ReadingFlow,
+            crate::settings::ReadingDirection,
+        )>,
     },
     ReadingProgress {
         request: RemoteWriteRequest,
@@ -1180,6 +1185,20 @@ impl RemoteWritePayload {
                 ..
             }
         )
+    }
+    pub(crate) fn spread_defaults(
+        &self,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        match self {
+            Self::ReadingSettings {
+                spread_defaults, ..
+            } => *spread_defaults,
+            _ => None,
+        }
     }
     pub(crate) fn reading_progress(&self) -> Option<&ValidatedRemoteReadingProgress> {
         match self {
@@ -1386,6 +1405,15 @@ enum UiRequestEnqueueError {
 impl ClaimedRemoteWrite {
     pub(crate) fn reading_target_is_directory(&self) -> bool {
         self.request.reading_target_is_directory()
+    }
+    pub(crate) fn spread_defaults(
+        &self,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        self.request.spread_defaults()
     }
     pub(crate) fn composition_admission(
         &self,

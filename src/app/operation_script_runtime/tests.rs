@@ -1295,6 +1295,11 @@ fn page_identity_tracks_in_memory_unit_policy_inputs() {
             app.spread_presentation_source =
                 super::super::SpreadPresentationSource::PhysicalDirectory {
                     key: "C:/browser".into(),
+                    classification: crate::app::SpreadBookClassification::new(
+                        false,
+                        &Default::default(),
+                        0,
+                    ),
                 }
         }),
         ("browser root", |app| {

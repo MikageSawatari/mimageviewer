@@ -14457,6 +14457,38 @@ pub(crate) fn physical_page_order_locked_with_still_images(
         || settings.auto_fullscreen_image_folders_enabled() && still_images_only
 }
 
+/// Classification proof from adoption, including the settings inputs it depends on.
+/// Checking this proof on save performs no known-folder lookup or filesystem query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpreadBookClassification {
+    book_locked: bool,
+    book_root: Option<PathBuf>,
+    image_folders: bool,
+    items_generation: u64,
+}
+
+impl SpreadBookClassification {
+    pub(crate) fn new(
+        book_locked: bool,
+        settings: &crate::settings::Settings,
+        items_generation: u64,
+    ) -> Self {
+        Self {
+            book_locked,
+            book_root: settings.book_root.clone(),
+            image_folders: settings.auto_fullscreen_image_folders_enabled(),
+            items_generation,
+        }
+    }
+
+    fn current(&self, settings: &crate::settings::Settings, items_generation: u64) -> Option<bool> {
+        (self.items_generation == items_generation
+            && self.book_root == settings.book_root
+            && self.image_folders == settings.auto_fullscreen_image_folders_enabled())
+        .then_some(self.book_locked)
+    }
+}
+
 /// Accepted listing provenance, owned and transferred with its viewer context.
 /// The browser root is deliberately resolved from live settings, never cached here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -14465,12 +14497,23 @@ pub(crate) enum SpreadPresentationSource {
     Other,
     PhysicalDirectory {
         key: PathBuf,
+        classification: SpreadBookClassification,
+    },
+    /// An accepted listing without a directory-scan proof.
+    PhysicalListing {
+        key: PathBuf,
+        classification: SpreadBookClassification,
+    },
+    /// A positively observed document direction, never inferred from the displayed mode.
+    Document {
+        key: PathBuf,
+        direction: crate::pdf_loader::PdfReadingDirection,
     },
 }
 
 impl SpreadPresentationSource {
     fn is_browser_directory(&self, key: &Path, settings: &crate::settings::Settings) -> bool {
-        matches!(self, Self::PhysicalDirectory { key: source }
+        matches!(self, Self::PhysicalDirectory { key: source, .. }
             if crate::folder_tree::path_eq(source, key))
             && crate::browser_view_policy::is_browser_view_directory(
                 key,
@@ -14501,11 +14544,13 @@ impl FinalCoverSharedInputChange<'_> {
         match self {
             Self::GlobalDefault => true,
             Self::BrowserRoot { old, new } => match source {
-                SpreadPresentationSource::PhysicalDirectory { key } => {
+                SpreadPresentationSource::PhysicalDirectory { key, .. } => {
                     crate::browser_view_policy::is_browser_view_directory(key, true, *old)
                         != crate::browser_view_policy::is_browser_view_directory(key, true, *new)
                 }
-                SpreadPresentationSource::Other => false,
+                SpreadPresentationSource::Other
+                | SpreadPresentationSource::Document { .. }
+                | SpreadPresentationSource::PhysicalListing { .. } => false,
             },
         }
     }
@@ -14569,6 +14614,74 @@ impl SpreadRestoreDefaults {
 
     pub(crate) fn reading_direction(self) -> crate::settings::ReadingDirection {
         self.reading_direction
+    }
+
+    /// The outer None means document direction was not acquired. Some(None) proves
+    /// there is no document override. Only delete a row proved redundant by Some;
+    /// unknown inputs keep the explicit choice, without opening a PDF to prove it.
+    pub(crate) fn resolve_row_free(
+        self,
+        follow: bool,
+        document_direction: Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        self.resolve_stored(Default::default(), follow, document_direction)
+    }
+
+    pub(crate) fn resolve_stored(
+        self,
+        stored: crate::spread_db::StoredSpreadState,
+        follow: bool,
+        document_direction: Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        Self::resolve_optional(Some(self), stored, follow, document_direction)
+    }
+
+    fn resolve_optional(
+        defaults: Option<Self>,
+        stored: crate::spread_db::StoredSpreadState,
+        follow: bool,
+        document_direction: Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        let defaults = match defaults {
+            Some(defaults) => defaults,
+            None => {
+                // A complete explicit row is independent of a missing source proof.
+                if stored.mode.is_none() || stored.flow.is_none() || stored.direction.is_none() {
+                    return None;
+                }
+                Self::NON_BOOK
+            }
+        };
+        if stored.needs_document_direction(follow) && document_direction.is_none() {
+            return None;
+        }
+        let resolved = stored.resolve_reading(
+            defaults.spread_mode,
+            defaults.reading_direction,
+            follow,
+            document_direction.flatten(),
+        );
+        let (mode, flow) = if resolved.mode == crate::settings::SpreadMode::Vertical {
+            (
+                crate::settings::SpreadMode::Single,
+                crate::settings::ReadingFlow::Vertical,
+            )
+        } else {
+            (resolved.mode, stored.flow.unwrap_or(defaults.reading_flow))
+        };
+        Some((mode, flow, resolved.direction))
     }
 }
 
@@ -29907,6 +30020,7 @@ impl App {
             current_rating_key: None,
             spread_container_path: None,
             spread_container_fallback: None,
+            spread_changed: false,
             shift_read: None,
             // The producer has already removed an unpinned key from the mounted map. Include
             // the visible container keys so removal also invalidates its previous materialization.
@@ -30260,6 +30374,102 @@ impl App {
         }
     }
 
+    fn current_spread_restore_inputs(
+        &self,
+    ) -> (
+        Option<SpreadRestoreDefaults>,
+        Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) {
+        let key = self.spread_container_key();
+        let document = self.zip_nav.is_none()
+            && key.as_deref().is_some_and(|path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub")
+                    })
+                    && !matches!(&self.spread_presentation_source,
+                SpreadPresentationSource::PhysicalDirectory { key: source, .. }
+                    if crate::folder_tree::path_eq(source, path))
+            });
+        let direction = if document {
+            match &self.spread_presentation_source {
+                SpreadPresentationSource::Document {
+                    key: source,
+                    direction,
+                } if key
+                    .as_deref()
+                    .is_some_and(|key| crate::folder_tree::path_eq(key, source)) =>
+                {
+                    Some(Some(*direction))
+                }
+                _ => None,
+            }
+        } else {
+            Some(None)
+        };
+        let defaults = if self.zip_nav.is_some() || document {
+            Some(SpreadRestoreDefaults::for_book(&self.settings))
+        } else {
+            match &self.spread_presentation_source {
+                SpreadPresentationSource::PhysicalDirectory {
+                    key: source,
+                    classification,
+                }
+                | SpreadPresentationSource::PhysicalListing {
+                    key: source,
+                    classification,
+                } if key
+                    .as_deref()
+                    .is_some_and(|key| crate::folder_tree::path_eq(key, source)) =>
+                {
+                    classification
+                        .current(&self.settings, self.items_generation)
+                        .map(|book_locked| {
+                            SpreadRestoreDefaults::for_physical_folder(
+                                book_locked,
+                                matches!(
+                                    &self.spread_presentation_source,
+                                    SpreadPresentationSource::PhysicalDirectory { .. }
+                                ),
+                                self.settings.apply_default_spread_to_plain_folders,
+                                self.settings.default_spread_mode,
+                                self.settings.default_reading_flow,
+                                self.settings.default_reading_direction,
+                            )
+                        })
+                }
+                _ => None,
+            }
+        };
+        (defaults, direction)
+    }
+
+    pub(crate) fn current_spread_row_free_defaults(
+        &self,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        let (defaults, direction) = self.current_spread_restore_inputs();
+        let key = self.spread_container_key_with_fallback()?;
+        let inherited = match key.fallback.as_deref() {
+            Some(fallback) => self
+                .spread_db
+                .as_ref()
+                .ok()?
+                .get_state_with_fallback(fallback, None),
+            None => Default::default(),
+        };
+        SpreadRestoreDefaults::resolve_optional(
+            defaults,
+            inherited,
+            self.settings.follow_document_reading_direction,
+            direction,
+        )
+    }
+
     pub(crate) fn browser_directory_presentation_for_key(&self, key: &Path) -> bool {
         self.spread_presentation_source
             .is_browser_directory(key, &self.settings)
@@ -30445,20 +30655,32 @@ impl App {
         self.final_cover_spread_preference = final_cover_preference;
         self.singleton_spread_endpoint_preferences = endpoint_preferences;
         self.page_alone_preferences = page_alone_preferences;
-        let resolved = stored.resolve_reading(
-            defaults.spread_mode,
-            defaults.reading_direction,
-            self.settings.follow_document_reading_direction,
-            document_direction,
-        );
-        let stored_spread = resolved.mode;
-        self.reading_flow = stored.flow.unwrap_or(defaults.reading_flow);
-        self.reading_direction = resolved.direction;
-        if stored_spread == crate::settings::SpreadMode::Vertical {
-            self.spread_mode = crate::settings::SpreadMode::Single;
-            self.reading_flow = crate::settings::ReadingFlow::Vertical;
-        } else {
-            self.spread_mode = stored_spread;
+        let (mode, flow, direction) = defaults
+            .resolve_stored(
+                stored,
+                self.settings.follow_document_reading_direction,
+                Some(document_direction),
+            )
+            .expect("normal open supplies its document-direction result");
+        self.spread_mode = mode;
+        self.reading_flow = flow;
+        self.reading_direction = direction;
+        if let Some(direction) = document_direction
+            && self
+                .current_folder
+                .as_deref()
+                .is_some_and(|source| crate::folder_tree::path_eq(source, key))
+            && key
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub")
+                })
+        {
+            self.spread_presentation_source = SpreadPresentationSource::Document {
+                key: key.to_path_buf(),
+                direction,
+            };
         }
         // Base-rule hydration preserves the accepted shift owner; open adoption resolves it.
         Ok(())
@@ -46848,12 +47070,28 @@ impl App {
         // `install_new_items_inner` は view flags と `self.items` を差し替えるため、今回の
         // 読み込みが本かどうかは、確定済みの target source/items から先に決める。
         let page_order_view_kind = PageOrderViewKind::for_loading_source(&source_path);
+        let spread_book_locked =
+            self.page_order_locked_for_items(&source_path, &items, page_order_view_kind);
         // A signature comes from an accepted directory scan (also retained by Stack).
         // Physical view kind or the path extension alone does not prove a directory.
         let spread_presentation_source =
             if folder_signature.is_some() && page_order_view_kind == PageOrderViewKind::Physical {
                 SpreadPresentationSource::PhysicalDirectory {
                     key: source_path.clone(),
+                    classification: SpreadBookClassification::new(
+                        spread_book_locked,
+                        &self.settings,
+                        self.items_generation,
+                    ),
+                }
+            } else if page_order_view_kind == PageOrderViewKind::Physical {
+                SpreadPresentationSource::PhysicalListing {
+                    key: source_path.clone(),
+                    classification: SpreadBookClassification::new(
+                        spread_book_locked,
+                        &self.settings,
+                        self.items_generation,
+                    ),
                 }
             } else {
                 SpreadPresentationSource::Other
@@ -46864,7 +47102,7 @@ impl App {
             SpreadRestoreDefaults::NON_BOOK
         } else {
             SpreadRestoreDefaults::for_physical_folder(
-                self.page_order_locked_for_items(&source_path, &items, page_order_view_kind),
+                spread_book_locked,
                 folder_signature.is_some() && page_order_view_kind == PageOrderViewKind::Physical,
                 self.settings.apply_default_spread_to_plain_folders,
                 self.settings.default_spread_mode,
@@ -46908,6 +47146,12 @@ impl App {
         }
         self.install_new_items_inner(items, image_metas, !has_prepared_aggregate);
         self.spread_presentation_source = spread_presentation_source;
+        if let SpreadPresentationSource::PhysicalDirectory { classification, .. }
+        | SpreadPresentationSource::PhysicalListing { classification, .. } =
+            &mut self.spread_presentation_source
+        {
+            classification.items_generation = self.items_generation;
+        }
         // Downstream Stack installs retain the physical scan record. Bind it only after
         // the row install advances the owning generation; ordinary preparation replaces it
         // with its new record after this same install boundary.
@@ -48179,7 +48423,28 @@ impl App {
         {
             self.retire_folder_order_for_listing();
         }
+        // Only a same-document book reprojection retains direction evidence. Other
+        // aggregate owners (Search/Collection) keep their existing source retirement.
+        let retained_source = match (&recipe, &self.spread_presentation_source) {
+            (
+                book_materialization::ProjectionRecipe::Book(
+                    book_materialization::BookScope::Document(path),
+                ),
+                SpreadPresentationSource::Document { key, .. },
+            ) if crate::folder_tree::path_eq(path, key)
+                && self
+                    .current_folder
+                    .as_deref()
+                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, key)) =>
+            {
+                Some(self.spread_presentation_source.clone())
+            }
+            _ => None,
+        };
         self.install_new_items_inner(items, image_metas, false);
+        if let Some(source) = retained_source {
+            self.spread_presentation_source = source;
+        }
         self.projection_recipe = recipe;
         let previous = std::mem::replace(&mut self.page_identity_index, page_identity_index);
         self.retire_smart_folder_payloads([
@@ -52321,6 +52586,19 @@ impl App {
         }
     }
 
+    fn imported_spread_changed(
+        key: Option<&crate::spread_db::SpreadContainerKey>,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        key.is_some_and(|key| {
+            changed.contains(&crate::path_key::normalize(&key.exact))
+                || key
+                    .fallback
+                    .as_deref()
+                    .is_some_and(|path| changed.contains(&crate::path_key::normalize(path)))
+        })
+    }
+
     fn take_metadata_import_refresh_requests_state(
         &mut self,
         _changed: crate::metadata_transfer::ImportChangedSections,
@@ -52344,6 +52622,8 @@ impl App {
                     return;
                 };
                 if index.complete && index.affected {
+                    let spread_changed =
+                        Self::imported_spread_changed(spread_key.as_ref(), &committed.spread_keys);
                     let (spread_container_path, spread_container_fallback) = spread_key
                         .map(|key| (Some(key.exact), key.fallback))
                         .unwrap_or_default();
@@ -52355,6 +52635,7 @@ impl App {
                         current_rating_key: index.current_rating_key,
                         spread_container_path,
                         spread_container_fallback,
+                        spread_changed,
                         shift_read,
                         old_folder_pin_keys,
                         folder_pin_paths: index.folder_pin_paths,
@@ -52634,6 +52915,7 @@ impl App {
             index: &mut Option<MetadataImportRefreshState>,
             context_id: ViewerContextId,
             spread_container_key: Option<crate::spread_db::SpreadContainerKey>,
+            changed_spread_keys: &std::collections::BTreeSet<String>,
             shift_read: Option<(
                 crate::book_scope::BookScopeKey,
                 std::sync::mpsc::Receiver<crate::spread_shift::ShiftReadReply>,
@@ -52643,6 +52925,8 @@ impl App {
             let MetadataImportRefreshState::Collecting(index) = index.take()? else {
                 return None;
             };
+            let spread_changed =
+                App::imported_spread_changed(spread_container_key.as_ref(), changed_spread_keys);
             let (spread_container_path, spread_container_fallback) = spread_container_key
                 .map(|key| (Some(key.exact), key.fallback))
                 .unwrap_or_default();
@@ -52654,6 +52938,7 @@ impl App {
                 current_rating_key: index.current_rating_key,
                 spread_container_path,
                 spread_container_fallback,
+                spread_changed,
                 shift_read,
                 old_folder_pin_keys,
                 folder_pin_paths: index.folder_pin_paths,
@@ -52679,6 +52964,7 @@ impl App {
                         &mut app.metadata_import_refresh_index,
                         context_id,
                         spread_key,
+                        &committed.spread_keys,
                         shift_read,
                         old_folder_pin_keys,
                     ) {
@@ -52705,6 +52991,7 @@ impl App {
                 &mut self.metadata_import_refresh_index,
                 context_id,
                 spread_key,
+                &committed.spread_keys,
                 shift_read,
                 old_folder_pin_keys,
             ) {
@@ -53146,6 +53433,7 @@ impl App {
         {
             return false;
         }
+        let mut reload_presentation = false;
         let rating_cache_replaced = result.rating_cache.is_some();
         let tags_cache_replaced = result.tags_cache.is_some();
         let virtual_page_reprepare =
@@ -53218,64 +53506,23 @@ impl App {
                 .as_deref()
                 .is_some_and(|key| self.browser_directory_presentation_for_key(key))
                 && !self.composition_owns_view_settings();
-            if !preserve_presentation {
-                // Limit the opt-in to plain directories. Keep the pre-1.425 import calculation
-                // for OFF, books and other sources, including its existing differences from open.
-                // Reuse this context's accepted directory scan, without another stat or scan.
-                let physical_folder_defaults = self.folder_observation.as_ref().and_then(|scan| {
-                    (self.settings.apply_default_spread_to_plain_folders
-                        && scan.generation == self.items_generation
-                        && self.current_folder.as_ref() == Some(&scan.source)
-                        && self.extracted_result_surface().is_none()
-                        && !self.page_order_locked_for_items(
-                            &scan.source,
-                            &self.items,
-                            PageOrderViewKind::Physical,
-                        ))
-                    .then(|| {
-                        SpreadRestoreDefaults::for_physical_folder(
-                            false,
-                            true,
-                            self.settings.apply_default_spread_to_plain_folders,
-                            self.settings.default_spread_mode,
-                            self.settings.default_reading_flow,
-                            self.settings.default_reading_direction,
-                        )
-                    })
-                });
-                let (stored_spread, preferred_direction, default_flow) =
-                    if let Some(defaults) = physical_folder_defaults {
-                        let resolved = container.spread.resolve_reading(
-                            defaults.spread_mode,
-                            defaults.reading_direction,
-                            false,
-                            None,
-                        );
-                        (resolved.mode, resolved.direction, defaults.reading_flow)
-                    } else {
-                        let direction = container
-                            .spread
-                            .direction
-                            .unwrap_or(self.settings.default_reading_direction);
-                        let mode = container.spread.resolve_mode(
-                            self.settings
-                                .default_spread_mode
-                                .with_reading_direction(direction),
-                            direction,
-                        );
-                        (mode, direction, self.settings.default_reading_flow)
-                    };
-                retire_spread_step(&mut self.spread_step);
-                self.reading_flow = container.spread.flow.unwrap_or(default_flow);
-                self.reading_direction = preferred_direction;
-                if stored_spread == crate::settings::SpreadMode::Vertical {
-                    self.spread_mode = crate::settings::SpreadMode::Single;
-                    self.reading_flow = crate::settings::ReadingFlow::Vertical;
+            if !preserve_presentation && let Some(stored) = container.spread {
+                let (defaults, document_direction) = self.current_spread_restore_inputs();
+                if let Some((mode, flow, direction)) = SpreadRestoreDefaults::resolve_optional(
+                    defaults,
+                    stored,
+                    self.settings.follow_document_reading_direction,
+                    document_direction,
+                ) {
+                    retire_spread_step(&mut self.spread_step);
+                    self.spread_mode = mode;
+                    self.reading_flow = flow;
+                    self.reading_direction = direction;
                 } else {
-                    self.spread_mode = stored_spread;
+                    // Classification or document direction cannot be proved from this source.
+                    // Reuse normal open; no extra metadata state machine or PDF probe.
+                    reload_presentation = true;
                 }
-                // 読み順の対応表は `SpreadMode::reading_direction` が正本 (上と同じ理由)。
-                self.update_reading_direction_from_spread_mode(self.spread_mode);
             }
             // Base-rule hydration preserves the accepted shift owner; open adoption resolves it.
             self.final_cover_spread_preference = container.final_cover_spread_preference;
@@ -53378,6 +53625,9 @@ impl App {
         // cacheを適用したcontextをmountしている間に一体で再計算する。
         if rebuild_display {
             self.rebuild_visible_indices_preserving_facet_scope();
+        }
+        if reload_presentation {
+            self.reload_current_folder_preserving_override();
         }
         true
     }
