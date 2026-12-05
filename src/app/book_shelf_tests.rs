@@ -2,6 +2,33 @@
 use super::*;
 use crate::book_order::{BookOrderPolicy, BookOrderWriteError, BookShelfCompletion};
 
+impl App {
+    /// Await this List worker, then let the production poll validate its scope
+    /// and deliver its result. The timeout only diagnoses a missing completion.
+    pub(super) fn wait_for_book_list_for_test(&mut self, ctx: &egui::Context) {
+        let pending = self
+            .book_op_pending
+            .as_mut()
+            .expect("pending bookshelf List");
+        assert!(matches!(
+            pending.intent,
+            crate::books::BookOpIntent::List { .. }
+        ));
+        let result = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("bookshelf List worker completion");
+        let (send, receive) = mpsc::channel();
+        send.send(result).unwrap();
+        pending.rx = receive;
+        self.poll_book_op_pending(ctx);
+        assert!(
+            self.book_op_pending.is_none(),
+            "List must complete in one reply"
+        );
+    }
+}
+
 fn shelf(names: &[&str]) -> AppTestEnvForTest {
     let mut app = setup_app_for_test();
     let root = app.tmp.path().join("ordered-shelf");
@@ -804,15 +831,7 @@ fn book_shelf_returned_book_append_then_order_conflict_reloads_and_next_save_suc
             "conflict must not resend the old desired order"
         );
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.book_list_refresh_pending() {
-            app.poll_book_op_pending(&ctx);
-            assert!(
-                std::time::Instant::now() < deadline,
-                "conflict reload timed out"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        app.wait_for_book_list_for_test(&ctx);
         assert_eq!(app.book_order_status(), None);
         assert_eq!(
             app.book_shelf
