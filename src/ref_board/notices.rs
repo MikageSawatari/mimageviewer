@@ -197,6 +197,7 @@ impl RefBoardNotification {
     /// The single owner of both App toast and native notice wording.
     pub(crate) fn app_message(&self) -> Option<String> {
         Some(match self {
+            Self::SettingsSaveFailed => "付箋ボードの設定を保存できませんでした".into(),
             Self::FirstItemHint => "ホットキーを設定すると、ほかのソフトの上からも付箋ボードを操作できます。mIV のメニューの「設定 > 付箋ボードの設定…」で設定できます".into(),
             Self::Board(Notification::OverBudget) => {
                 "画像が多すぎるため、付箋を追加できません".into()
@@ -492,6 +493,7 @@ mod tests {
             assert_eq!(source, expected, "{producer}");
             for visible in [false, true] {
                 for notice in [
+                    RefBoardNotification::SettingsSaveFailed,
                     RefBoardNotification::DropFilesSkipped,
                     RefBoardNotification::PreparationFailed("failure".into()),
                     RefBoardNotification::PlacementFailed,

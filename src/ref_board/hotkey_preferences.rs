@@ -76,11 +76,6 @@ impl HotkeyEntry {
     }
     fn read(value: Option<&serde_json::Value>, default: Self) -> Self {
         match value {
-            Some(serde_json::Value::String(text)) if text == "none" => default,
-            Some(value @ serde_json::Value::String(_)) => Self {
-                enabled: true,
-                key: StoredHotkey::from_raw(value.clone()),
-            },
             Some(serde_json::Value::Object(map)) => {
                 match (map.get("enabled").and_then(|v| v.as_bool()), map.get("key")) {
                     (Some(enabled), Some(key)) => Self {
@@ -107,7 +102,7 @@ pub(crate) struct RefBoardHotkeys {
 
 impl<'de> Deserialize<'de> for RefBoardHotkeys {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let value = Self::normalize_legacy(serde_json::Value::deserialize(deserializer)?);
         let defaults = Self::default();
         // Read each entry independently; a malformed sibling must not reset Settings.
         Ok(Self {
@@ -135,6 +130,38 @@ impl Default for RefBoardHotkeys {
 }
 
 impl RefBoardHotkeys {
+    /// The single legacy conversion for ordinary load, transfer and MCP.
+    /// Only the complete old five-string layout may omit capture_region in
+    /// strict writers. New incomplete objects remain incomplete for validation.
+    pub(crate) fn normalize_legacy(mut value: serde_json::Value) -> serde_json::Value {
+        const OLD: [&str; 5] = [
+            "menu",
+            "toggle_display",
+            "toggle_mode",
+            "next_board",
+            "previous_board",
+        ];
+        let defaults = serde_json::to_value(Self::default()).expect("hotkey defaults serialize");
+        let Some(map) = value.as_object_mut() else {
+            return value;
+        };
+        let complete_old = OLD
+            .iter()
+            .all(|key| map.get(*key).is_some_and(|v| v.is_string()));
+        for key in OLD.into_iter().chain(["capture_region"]) {
+            if let Some(raw @ serde_json::Value::String(_)) = map.get_mut(key) {
+                *raw = if raw.as_str() == Some("none") {
+                    defaults[key].clone()
+                } else {
+                    serde_json::json!({"enabled":true, "key":raw.clone()})
+                };
+            }
+        }
+        if complete_old && !map.contains_key("capture_region") {
+            map.insert("capture_region".into(), defaults["capture_region"].clone());
+        }
+        value
+    }
     pub fn is_valid(&self) -> bool {
         [
             &self.menu,

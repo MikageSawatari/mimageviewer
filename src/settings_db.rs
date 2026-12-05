@@ -1105,6 +1105,25 @@ impl SettingsDb {
         Ok(())
     }
 
+    /// Worker-only one-key write. Never replace unrelated live settings from a draft.
+    pub(crate) fn save_ref_board_hotkeys(
+        &self,
+        hotkeys: &crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+    ) -> Result<(), SettingsDbError> {
+        let inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
+        if !existing_bootstrap_marker_present(&inner.conn)?
+            || !singleton_endpoint_marker_present(&inner.conn)?
+        {
+            return Err(SettingsDbError::SaveSuppressed);
+        }
+        read_singleton_endpoint_settings(&inner.conn)?;
+        inner.conn.execute(
+            "INSERT INTO settings_kv(key, value) VALUES ('ref_board_hotkeys', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![serde_json::to_string(hotkeys)?],
+        )?;
+        Ok(())
+    }
+
     /// `Settings` を全テーブルに書き出す。
     ///
     /// rotation には触れない (= bootstrap save と user save 両方が共有)。
@@ -4484,6 +4503,30 @@ thread_local! {
 pub(crate) struct SettingsFamilyReadLease {
     /// TLS depth must be released on the acquiring thread.
     _not_send: PhantomData<std::rc::Rc<()>>,
+}
+
+/// Identity of the admitted settings family, including same-path restore/reset.
+/// Capture is metadata-only; acquire the actual read lease on the worker thread.
+#[derive(Clone, Copy)]
+pub(crate) struct SettingsFamilyEpoch(u64);
+
+impl SettingsFamilyEpoch {
+    pub(crate) fn capture() -> Result<Self, SettingsDbError> {
+        let state = settings_family_access()
+            .0
+            .lock()
+            .map_err(|_| SettingsDbError::Poisoned)?;
+        if state.phase != SettingsFamilyAccessPhase::Active {
+            return Err(SettingsDbError::SettingsFamilyQuiescing);
+        }
+        Ok(Self(state.next_generation))
+    }
+
+    pub(crate) fn is_current(self) -> bool {
+        settings_family_access().0.lock().is_ok_and(|state| {
+            state.phase == SettingsFamilyAccessPhase::Active && state.next_generation == self.0
+        })
+    }
 }
 
 impl Drop for SettingsFamilyReadLease {

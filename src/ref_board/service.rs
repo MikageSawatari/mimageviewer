@@ -163,6 +163,7 @@ impl RefBoardSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RefBoardNotification {
     FirstItemHint,
+    SettingsSaveFailed,
     Board(board_state::Notification),
     HotkeyFailed {
         action: HotkeyAction,
@@ -650,6 +651,12 @@ impl RefBoardService {
     }
     pub(super) fn notify(&self, notice: RefBoardNotification) {
         self.notify_from(notice, NoticeSource::Background);
+    }
+    pub(crate) fn notify_settings_save_failed(&self) {
+        self.notify_from(
+            RefBoardNotification::SettingsSaveFailed,
+            NoticeSource::MainWindow,
+        );
     }
     pub(super) fn notify_from(&self, notice: RefBoardNotification, source: NoticeSource) {
         let notice = SourcedNotice { notice, source };

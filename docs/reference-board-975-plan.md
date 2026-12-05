@@ -3036,7 +3036,7 @@ cargo は引数なし fmt のみ。ビルド・テスト・実機確認・コミ
 
 印は Settings::overwrite_non_preferences_from と install_preferences_settings で live 側を保ち、転送/MCP の網羅的な分類でも内部記録として編集対象外にする。
 終了は既存 on_exit_inner → persist_window_state_and_flush(ProcessIsStopping) → Settings::save の通常保存を通る。
-新しい保存 worker・保存待ち・再試行は加えない。強制終了で未保存なら次回もう一度だけ案内する。
+案内の印には新しい保存 worker・保存待ち・再試行を加えない。強制終了で未保存なら次回もう一度だけ案内する。
 MCP/設定転送のキー値の検証は従来の完全な値の検証を維持し、新しい entry 形式のテストへ更新した。
 
 変更ファイル:
@@ -3090,6 +3090,92 @@ UI snapshot の更新対象: `ref_board_hotkeys_preferences_light` / `ref_board_
 未確認: コンパイル・自動テスト・snapshot の更新、実 RegisterHotKey の競合理由、実 HWND の activate/可視化/前面復帰、
 小画面・高倍率・IME・native/egui メニューの実表示と通知。cargo は引数なし fmt のみ、製品起動・ビルド・テスト・コミットなし。
 UI glyph lint と型・可視性・cfg・呼出し元・登録定数の静的な照合を行う。レビュー結果は記録しない。
+
+#### C のコンパイルエラー・独立レビュー指摘・画面調整への対応 (2026-12-06)
+
+- `search_nav_entry_inventory_tests` の網羅的 match に `SettingsRefBoard = NoLocationChange` を追加した。
+  `MenuCommandId::ALL`、stable name の保存/読戻し、catalog、メニューの描画/dispatch、関連一覧を検索し、他の欠落は見つからなかった。
+- 旧文字列の変換は `RefBoardHotkeys::normalize_legacy` 一つへ集約し、通常ロードと転送/MCP の厳密検証の前で共用する。
+  旧 5 操作が全て文字列のときだけ、旧形式にない capture_region を既定で補う。新 object の欠落/不正な enabled/key は従来どおり拒否し、
+  invalid な旧キーも厳密検証では拒否する。通常ロードでの原文保持・操作単位の既定化は維持する。
+- 独立設定の OK は RAM の共通確定と ApplyHotkeys の要求後、`RefBoardHotkeySaveJob` を worker へ渡す。
+  Settings 全体は渡さず hotkeys 1 キーだけを保存し、既存 `SETTINGS_WRITE_GATE`・初回バックアップ・保存抑止を共用する。
+  新しい partial 要求があれば旧要求を捨て、後続の通常の全設定保存が成功済みなら、その保存が live の確定値 (またはその後の値) を含むため旧 partial を捨てる。
+  どちらの判定も書込み gate 内で行う。partial は full-save 世代を進めず、無関係の未保存項目を保存済みと扱わない。
+  data_dir と既存 settings-family の世代も捕捉し、worker が read lease を取った後で照合する。同じパスへの復元後にも古い要求は書かない。
+  UI は disk の gate を取らず、worker の待ち合わせ/再試行をしない。生成/起動/書込みの失敗は製品 logger と既存 App 通知へ一度だけ返して終端する。
+  App の書込み実行 adapter を試験で差し替え、実 job と DB の処理を待機なしで検査する。
+- ComboBox の描画前の focus と popup の開始/終了 pass を観測し、その Enter を親の OK に使わない。
+  ポインターでの明示 OK と OK 自身に focus を移した後の Enter は適用する。popup の Escape はダイアログの取消へ重ねない。
+- 無効行の状態文は空にし、状態行は常に同じ 1 行分を確保する。狭い幅では省略し hover で全文を出す。
+  1409 は「ほかのソフトが同じキーを使っています」、他のコードは「登録できません (エラー N)」。
+  元の「競合は検出しません」は keymap との比較を行わない意味だったため「mIV のキー操作との重なりは確かめません」へ限定した。
+  操作名は左揃えの固定幅列とする。
+
+今回の変更ファイル: `src/app.rs`、`src/app/search_nav_entry_inventory_tests.rs`、`src/ref_board/hotkey_preferences.rs`、
+`src/settings.rs`、`src/settings_db.rs`、`src/settings_transfer.rs`、`src/settings_transfer/stage1.rs`、
+`src/ui_dialogs/ref_board_settings.rs`、`src/ui_dialogs/ref_board_settings_tests.rs`、本節。
+Cargo.toml の feature 変更なし。新しい Win32 定数・native 呼出し・detached への変更なし。
+
+追加テスト (完全名、実行は設計担当):
+
+```text
+app::search_nav_entry_inventory_tests::ref_board_settings_menu_inventory_does_not_change_location
+settings_transfer::tests::ref_board_hotkeys_transfer_normalizes_legacy_without_relaxing_new_entries
+settings_transfer::stage1::tests::ref_board_hotkeys_stage1_normalizes_legacy_without_relaxing_new_entries
+settings::tests::ref_board_hotkey_worker_orders_partial_commits_against_newer_partial_and_full_saves
+settings::tests::ref_board_hotkey_worker_rejects_suppression_and_invalidated_settings_family
+ui_dialogs::ref_board_settings::tests::keyboard_combo_open_select_and_close_keep_draft_until_explicit_ok
+ui_dialogs::ref_board_settings::tests::settings_ok_commits_ram_and_registration_then_queues_hotkey_only_worker_save
+ui_dialogs::ref_board_settings::tests::registration_messages_and_fixed_left_columns_keep_disabled_rows_stable
+```
+
+nextest filter: `test(/ref_board/) | test(/settings_transfer::/) | test(/app::search_nav_entry_inventory_tests::/)`。
+既存の独立設定 UI 試験は保存実行 adapter だけを差し替え、RAM/ApplyHotkeys の検査を維持する。
+更新が必要な snapshot は `ref_board_hotkeys_preferences_light`、`ref_board_hotkeys_preferences_dark`、
+`ref_board_hotkeys_preferences_registration_result_light`。PNG の更新は設計担当へ引継ぐ。
+未確認: コンパイル・テスト実行・実際の OS 登録失敗表示・IME・小画面/高 DPI の実表示。
+実装担当の cargo 実行は引数なし fmt だけ。レビューの判定は本対応で記録しない。
+
+#### C 再確認: 保存失敗の通知と関連テストの修正 (2026-12-06)
+
+- 実際の保存要求生成・worker 起動・書込みの失敗は、共通 `save_failed` →
+  `RefBoardService::notify_settings_save_failed` → 既存の App 通知 poll へ返す。
+  文言「付箋ボードの設定を保存できませんでした」は notices.rs だけが持ち、出どころは MainWindow。
+  RAM/登録の巻き戻し・再試行・途中状態の保持は加えない。要求は各終端で一度だけ通知する。
+- `RefBoardHotkeySaveJob::capture` は元の SettingsDbError を返す。設定復元中の capture と worker の lease 受付拒否は
+  世代不一致と同じ失効として無通知で終える。正常保存・新要求による置換・後続の全設定保存済みも無通知のまま。
+  thread spawn だけを差し替えられる境界で、実際の起動失敗分岐と worker の DB 書込み失敗から App の toast までを検査する。
+  mutex の poison は共有テスト状態を壊さず、実 OK と同じ submit_save へ型付きエラーを注入して検査する。
+
+報告された失敗の判断:
+
+| テスト/箇所 | 判断と修正 |
+| --- | --- |
+| successful_added_facts… | 試験の補助 worker を途中で Drop すると PreparationControl が永久 retire する。再利用できるという試験の準備が誤り。一つの live worker で最初に予算拒否、次に二つの成功を処理する。Loaded/複製/失敗の除外・App poll 遅延・成功の coalesce の検査は維持 |
+| production_driver_handles_modal… | runtime 既定の menu=None は §9.1 どおり。試験の設定不足。開始時と modal 内の ApplyHotkeys の両方で menu/toggle_mode を明示的に有効にし、同じ登録→解除→再登録の列を検査 |
+| all_settings_fields_are_classified | 新しい印は既に内部記録として分類済みで、分類漏れではない。固定期待値が古い。総数 548、転送対象外 361 に更新し、印が対象外で wire に含まれないことも明示して検査 |
+| registration_messages… | 空行の min_size だけでは Label のフォント丸めによる高さ増加を防げず、0.2px でも後続行が動く実装の不具合。親へ固定矩形を先に確保し、独立した子 Ui 内に状態文を描く。矩形の厳密比較は緩めない |
+| open_main_both_kinds… | 明示トレイ hide はそれ自身の既存契約で plain still fullscreen を閉じる。OpenMain が取消されたら必ず保持、という試験の期待が誤り。hide の場合だけ終了を期待し、modal/Remote/activate 失敗/retire の保持・Focus を出さない検査は維持。FullOutput は post-assert 前に処理し、失敗時の TexturesDelta の二重 panic を防ぐ |
+
+今回の変更ファイル: `src/ui_dialogs/ref_board_settings.rs` / `_tests.rs`、`src/ui_dialogs/ref_board_tests.rs`、
+`src/app.rs`、`src/settings.rs`、`src/settings_transfer.rs`、`src/ref_board/service.rs` / `notices.rs`、
+`src/ref_board/board_contract_tests.rs` / `board_driver_tests.rs`、本節。既存の担当者による PNG 更新は変更しない。
+
+追加テスト (完全名、未実行):
+
+```text
+ui_dialogs::ref_board_settings::tests::save_job_creation_failure_notifies_app_once_without_starting_worker
+ui_dialogs::ref_board_settings::tests::save_worker_spawn_failure_notifies_app_once_without_running_job
+ui_dialogs::ref_board_settings::tests::save_worker_database_write_failure_notifies_app_once_and_keeps_live_commit
+ui_dialogs::ref_board_settings::tests::save_success_supersession_and_restore_invalidation_do_not_notify
+```
+
+上表の 5 件と `ref_board::notices::tests::producer_classification_and_delivery_table_matches_operation_origin` も更新。
+nextest filter: `test(/ref_board/) | test(/settings_transfer::/)`。
+型・可視性・cfg・呼出し元を静的に照合。新しい Win32 定数/Cargo features はなし。
+実装担当は引数なし cargo fmt と UI glyph 検査だけを実行し、ビルド・テスト・製品起動・コミットは行わない。
+未確認: コンパイルと自動試験、実機での保存失敗通知・画面の表示。レビュー判定はここでは記録しない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

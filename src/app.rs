@@ -19833,6 +19833,9 @@ pub struct App {
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
     pub(crate) ref_board_manager: crate::ui_dialogs::ref_board::ManagerState,
     pub(crate) ref_board_settings: Option<crate::ui_dialogs::ref_board_settings::SettingsDraft>,
+    pub(crate) ref_board_settings_writer: std::rc::Rc<
+        dyn Fn(crate::settings::RefBoardHotkeySaveJob, crate::ref_board::service::RefBoardService),
+    >,
     #[cfg(windows)]
     pub(crate) folder_target_request: Option<Box<folder_targets::FolderTargetRequest>>,
     #[cfg(windows)]
@@ -22710,6 +22713,9 @@ impl App {
             ),
             ref_board_manager: Default::default(),
             ref_board_settings: None,
+            ref_board_settings_writer: std::rc::Rc::new(
+                crate::ui_dialogs::ref_board_settings::start_save_worker,
+            ),
             #[cfg(windows)]
             folder_target_request: None,
             #[cfg(windows)]

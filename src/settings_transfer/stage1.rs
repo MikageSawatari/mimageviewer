@@ -1081,6 +1081,47 @@ fn external_tool_lines(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn ref_board_hotkeys_stage1_normalizes_legacy_without_relaxing_new_entries() {
+        let settings = default_settings();
+        let legacy = json!({"menu":"Ctrl+Shift+Alt+Z", "toggle_display":"none", "toggle_mode":"F13", "next_board":"F14", "previous_board":"none"});
+        let expected: crate::ref_board::hotkey_preferences::RefBoardHotkeys =
+            serde_json::from_value(legacy.clone()).unwrap();
+        let candidate = stage1_validate(&settings, &change("ref_board_hotkeys", legacy)).unwrap();
+        assert_eq!(candidate.ref_board_hotkeys, expected);
+        let canonical = serde_json::to_value(expected).unwrap();
+        for malformed in [
+            {
+                let mut raw = canonical.clone();
+                raw.as_object_mut().unwrap().remove("capture_region");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"key":"F13"});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"enabled":true});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["enabled"] = json!("true");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["key"] = json!("F12");
+                raw
+            },
+            json!({"menu":"F12", "toggle_display":"none", "toggle_mode":"none", "next_board":"none", "previous_board":"none"}),
+        ] {
+            assert!(stage1_validate(&settings, &change("ref_board_hotkeys", malformed)).is_err());
+        }
+    }
+
+    #[test]
     fn ref_board_hotkeys_stage1_accepts_valid_values_and_rejects_invalid_values() {
         let settings = default_settings();
         let mut hotkeys = serde_json::to_value(&settings.ref_board_hotkeys).unwrap();

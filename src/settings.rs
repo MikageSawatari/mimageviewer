@@ -9330,6 +9330,72 @@ static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 // only hold this during persistence, never during registration, picking or copy.
 static SETTINGS_WRITE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+static REF_BOARD_HOTKEY_SAVE_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// An accepted hotkey-only commit, never an old copy of the whole Settings.
+/// The UI captures metadata only. The worker uses the ordinary write gate and
+/// backup policy. A later full save already contains the live commit (or its
+/// replacement); a newer partial request supersedes an older queued request.
+pub(crate) struct RefBoardHotkeySaveJob {
+    hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+    revision: u64,
+    full_save_generation: u64,
+    data_dir: PathBuf,
+    family: crate::settings_db::SettingsFamilyEpoch,
+}
+
+impl RefBoardHotkeySaveJob {
+    pub(crate) fn capture(
+        hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+    ) -> Result<Self, crate::settings_db::SettingsDbError> {
+        Ok(Self {
+            hotkeys,
+            revision: REF_BOARD_HOTKEY_SAVE_REVISION.fetch_add(1, Ordering::Relaxed) + 1,
+            full_save_generation: save_generation(),
+            data_dir: crate::data_dir::get(),
+            family: crate::settings_db::SettingsFamilyEpoch::capture()?,
+        })
+    }
+
+    /// Worker-only. false means superseded/invalidation, not a persistence error.
+    pub(crate) fn run(self) -> Result<bool, String> {
+        let _lease = match crate::settings_db::acquire_settings_family_read_lease() {
+            Ok(lease) => lease,
+            // Restore/reset owns the family now; this request is invalidated,
+            // just like an epoch mismatch after admission, not a failed write.
+            Err(crate::settings_db::SettingsDbError::SettingsFamilyQuiescing) => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        };
+        let _write = SETTINGS_WRITE_GATE
+            .lock()
+            .map_err(|_| "設定の書き込みを開始できません。")?;
+        if !self.family.is_current()
+            || self.data_dir != crate::data_dir::get()
+            || self.revision != REF_BOARD_HOTKEY_SAVE_REVISION.load(Ordering::Relaxed)
+            || self.full_save_generation != save_generation()
+        {
+            return Ok(false);
+        }
+        if MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed)
+            || crate::settings_db::save_suppressed()
+        {
+            return Err("設定の保存が抑止されています。".into());
+        }
+        let rotate = !BACKUP_DONE_THIS_SESSION.swap(true, Ordering::Relaxed);
+        crate::settings_db::with_db_result(|db| {
+            if rotate && let Err(error) = db.rotate_backups(&self.data_dir) {
+                settings_diag_log(&format!(
+                    "settings: rotate_backups failed (continuing with board hotkey save): {error}"
+                ));
+            }
+            db.save_ref_board_hotkeys(&self.hotkeys)
+        })
+        .map_err(|e| e.to_string())?;
+        // A partial write never certifies unrelated fields as fully saved.
+        Ok(true)
+    }
+}
+
 /// Worker-only partial save, after root has adopted the registration result.
 /// Retains the ordinary first-user-save backup and save-suppression policy.
 pub(crate) fn save_browser_integration_worker(
@@ -12394,6 +12460,88 @@ mod tests {
         crate::settings_db::set_save_suppressed(false);
         reset_backup_state_for_test();
     }
+
+    #[test]
+    fn ref_board_hotkey_worker_orders_partial_commits_against_newer_partial_and_full_saves() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        reset_backup_state_for_test();
+        let db =
+            std::sync::Arc::new(crate::settings_db::SettingsDb::create_new(guard.path()).unwrap());
+        let mut live = Settings::default();
+        db.save_full(&live).unwrap();
+        crate::settings_db::set_global_db(guard.path(), Some(db.clone()));
+        live.ref_board_hotkeys.menu.enabled = true;
+        // Capture does not acquire the disk-write gate, even when it is busy.
+        let write = SETTINGS_WRITE_GATE.lock().unwrap();
+        let older = RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
+        live.ref_board_hotkeys.menu.set("F13".parse().unwrap());
+        let newer = RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
+        drop(write);
+        let before = save_generation();
+        assert!(newer.run().unwrap());
+        assert!(!older.run().unwrap());
+        assert_eq!(save_generation(), before);
+        assert_eq!(
+            db.load_into_settings().unwrap().ref_board_hotkeys,
+            live.ref_board_hotkeys
+        );
+        assert!(guard.path().join("settings.db.bak1").exists());
+
+        let stale = RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone()).unwrap();
+        live.ref_board_hotkeys.menu.set("F14".parse().unwrap());
+        live.grid_cols = 7;
+        assert!(live.save_checked());
+        assert!(!stale.run().unwrap());
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.ref_board_hotkeys, live.ref_board_hotkeys);
+        assert_eq!(loaded.grid_cols, 7);
+
+        // The partial job only owns hotkeys; an unrelated dirty live field is
+        // not persisted or certified by its write.
+        live.ref_board_hotkeys.menu.set("F15".parse().unwrap());
+        live.grid_cols = 8;
+        let generation = save_generation();
+        assert!(
+            RefBoardHotkeySaveJob::capture(live.ref_board_hotkeys.clone())
+                .unwrap()
+                .run()
+                .unwrap()
+        );
+        assert_eq!(save_generation(), generation);
+        assert_eq!(db.load_into_settings().unwrap().grid_cols, 7);
+        assert_eq!(
+            db.load_into_settings().unwrap().ref_board_hotkeys,
+            live.ref_board_hotkeys
+        );
+        reset_backup_state_for_test();
+    }
+
+    #[test]
+    fn ref_board_hotkey_worker_rejects_suppression_and_invalidated_settings_family() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        reset_backup_state_for_test();
+        let db =
+            std::sync::Arc::new(crate::settings_db::SettingsDb::create_new(guard.path()).unwrap());
+        let initial = Settings::default();
+        db.save_full(&initial).unwrap();
+        crate::settings_db::set_global_db(guard.path(), Some(db.clone()));
+        let mut hotkeys = initial.ref_board_hotkeys.clone();
+        hotkeys.menu.enabled = true;
+        let suppressed = RefBoardHotkeySaveJob::capture(hotkeys.clone()).unwrap();
+        crate::settings_db::set_save_suppressed(true);
+        assert!(suppressed.run().is_err());
+        crate::settings_db::set_save_suppressed(false);
+        let stale = RefBoardHotkeySaveJob::capture(hotkeys).unwrap();
+        let permit = crate::settings_db::quiesce_settings_family().unwrap();
+        permit.resume_local().unwrap();
+        assert!(!stale.run().unwrap());
+        assert_eq!(
+            db.load_into_settings().unwrap().ref_board_hotkeys,
+            initial.ref_board_hotkeys
+        );
+        reset_backup_state_for_test();
+    }
+
     #[test]
     fn physical_parent_button_defaults_off_and_survives_settings_roundtrip() {
         assert!(!Settings::default().show_toolbar_physical_parent_button);

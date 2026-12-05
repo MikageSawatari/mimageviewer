@@ -337,6 +337,9 @@ macro_rules! preferences_policy {
         fn parse_items(items: &Map<String, Value>) -> ParsedPreferences {
             let mut result = ParsedPreferences { accepted: Vec::new(), issues: Vec::new(), unknown_count: 0 };
             let mut items = items.clone();
+            if let Some(raw) = items.get_mut("ref_board_hotkeys") {
+                *raw = crate::ref_board::hotkey_preferences::RefBoardHotkeys::normalize_legacy(raw.take());
+            }
             if canonicalize_container_icon_kinds(&mut items).is_err() {
                 result.issues.push(issue("種類のアイコンで表示する項目"));
             }
@@ -1090,6 +1093,68 @@ pub fn write_preferences(path: &Path, json: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ref_board_hotkeys_transfer_normalizes_legacy_without_relaxing_new_entries() {
+        let legacy = json!({"menu":"Ctrl+Shift+Alt+Z", "toggle_display":"none", "toggle_mode":"F13", "next_board":"F14", "previous_board":"none"});
+        let expected: crate::ref_board::hotkey_preferences::RefBoardHotkeys =
+            serde_json::from_value(legacy.clone()).unwrap();
+        let mut destination = Settings::default();
+        let report = parse_preferences(&document(json!({"ref_board_hotkeys":legacy})))
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert_eq!(report.accepted_count, 1);
+        assert_eq!(destination.ref_board_hotkeys, expected);
+        assert!(destination.ref_board_hotkeys.menu.enabled);
+        assert!(!destination.ref_board_hotkeys.toggle_display.enabled);
+        assert_eq!(
+            destination
+                .ref_board_hotkeys
+                .toggle_display
+                .effective()
+                .to_string(),
+            "Ctrl+Shift+Alt+X"
+        );
+        assert!(!destination.ref_board_hotkeys.capture_region.enabled);
+        let canonical = serde_json::to_value(expected).unwrap();
+        for malformed in [
+            {
+                let mut raw = canonical.clone();
+                raw.as_object_mut().unwrap().remove("capture_region");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"key":"F13"});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"] = json!({"enabled":true});
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["enabled"] = json!("true");
+                raw
+            },
+            {
+                let mut raw = canonical.clone();
+                raw["menu"]["key"] = json!("F12");
+                raw
+            },
+            json!({"menu":"F12", "toggle_display":"none", "toggle_mode":"none", "next_board":"none", "previous_board":"none"}),
+        ] {
+            let before = destination.ref_board_hotkeys.clone();
+            let report = parse_preferences(&document(json!({"ref_board_hotkeys": malformed})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 0);
+            assert_eq!(report.issues.len(), 1);
+            assert_eq!(destination.ref_board_hotkeys, before);
+        }
+    }
+
     #[test]
     fn ref_board_hotkeys_transfer_roundtrip_and_rejects_invalid_values() {
         let mut source = Settings::default();
@@ -3218,7 +3283,7 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 547); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color; §1.975 adds the board hotkeys.
+        assert_eq!(entries.len(), 548); // §1.975 C also adds the internal first-hotkey-hint mark.
         assert_eq!(
             entries
                 .iter()
@@ -3231,10 +3296,16 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            360 // Includes the environment-specific AI upscale resident limit and the AI sidecar permission.
+            361 // Includes the environment-specific values and the non-editable first-hotkey-hint mark.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
+        assert!(
+            entries
+                .iter()
+                .any(|(key, reason)| *key == "ref_board_hotkey_hint_shown" && reason.is_some())
+        );
+        assert!(!wire_keys().contains(&"ref_board_hotkey_hint_shown"));
         assert!(
             entries
                 .iter()

@@ -781,6 +781,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | SettingsRestoreSettings
         | SettingsOperationCustomize
         | SettingsPreferences
+        | SettingsRefBoard
         | SettingsRemoteConnection
         | SettingsAgentIntegration
         | HelpAskAi
@@ -844,6 +845,19 @@ fn ask_ai_menu_inventory_does_not_change_location() {
         menu_entry(MenuCommandId::HelpAskAi),
         MenuEntry::NoLocationChange
     );
+}
+
+#[test]
+fn ref_board_settings_menu_inventory_does_not_change_location() {
+    assert_eq!(
+        menu_entry(MenuCommandId::SettingsRefBoard),
+        MenuEntry::NoLocationChange
+    );
+    assert_eq!(
+        MenuCommandId::parse_stable_name("SettingsRefBoard"),
+        Some(MenuCommandId::SettingsRefBoard)
+    );
+    assert!(crate::keymap::menu_command_spec(MenuCommandId::SettingsRefBoard).is_some());
 }
 
 // Each partition still starts from the complete registry and each action creates

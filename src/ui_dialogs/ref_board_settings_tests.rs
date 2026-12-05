@@ -4,11 +4,300 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 fn settings_harness() -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
     let mut app = crate::app::setup_app_for_test();
+    // The execution adapter is replaced, not the production commit/job path.
+    // Tests explicitly run captured jobs before the disposable family is dropped.
+    app.ref_board_settings_writer = std::rc::Rc::new(|_, _| {});
     app.open_ref_board_settings();
     crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1093.0, 614.0))
         .build_ui_state(|ui, app| app.show_ref_board_settings(ui.ctx()), app)
+}
+
+fn assert_save_failure_toast_once(app: &mut crate::app::App, ctx: &egui::Context) {
+    app.poll_ref_board_notifications(ctx, true);
+    assert_eq!(app.feedback_toasts_for_test.len(), 1);
+    assert_eq!(
+        app.feedback_toasts_for_test[0].0,
+        crate::ref_board::service::RefBoardNotification::SettingsSaveFailed
+            .app_message()
+            .unwrap()
+    );
+    app.poll_ref_board_notifications(ctx, true);
+    assert_eq!(
+        app.feedback_toasts_for_test.len(),
+        1,
+        "a terminal failure is shown once"
+    );
+}
+
+#[test]
+fn save_job_creation_failure_notifies_app_once_without_starting_worker() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    app.feedback_toasts_for_test.clear();
+    // Inject the metadata error, without poisoning the process-wide family
+    // mutex shared by other tests. This is the same submission used by OK.
+    submit_save(
+        Err(crate::settings_db::SettingsDbError::Poisoned),
+        app.ref_board_service.clone(),
+        &|_, _| panic!("failed capture must not start a worker"),
+    );
+    assert_save_failure_toast_once(&mut app, &ctx);
+}
+
+#[test]
+fn save_worker_spawn_failure_notifies_app_once_without_running_job() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    app.feedback_toasts_for_test.clear();
+    let job =
+        crate::settings::RefBoardHotkeySaveJob::capture(app.settings.ref_board_hotkeys.clone())
+            .unwrap();
+    start_save_worker_with(job, app.ref_board_service.clone(), |body| {
+        drop(body);
+        Err(std::io::Error::other("injected worker spawn failure"))
+    });
+    assert_save_failure_toast_once(&mut app, &ctx);
+}
+
+#[test]
+fn save_worker_database_write_failure_notifies_app_once_and_keeps_live_commit() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    app.feedback_toasts_for_test.clear();
+    assert!(app.settings.save_checked());
+    let before = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    rusqlite::Connection::open(app.tmp.path().join("settings.db")).unwrap().execute_batch(
+        "CREATE TRIGGER refuse_board_hotkeys BEFORE UPDATE ON settings_kv WHEN OLD.key='ref_board_hotkeys' BEGIN SELECT RAISE(ABORT, 'injected hotkey write failure'); END;"
+    ).unwrap();
+    app.settings.ref_board_hotkeys.menu.enabled = true;
+    let job =
+        crate::settings::RefBoardHotkeySaveJob::capture(app.settings.ref_board_hotkeys.clone())
+            .unwrap();
+    start_save_worker_with(job, app.ref_board_service.clone(), |body| {
+        body();
+        Ok(())
+    });
+    assert_save_failure_toast_once(&mut app, &ctx);
+    assert!(
+        app.settings.ref_board_hotkeys.menu.enabled,
+        "a failed write does not roll back the accepted RAM value"
+    );
+    let after = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(after.ref_board_hotkeys, before.ref_board_hotkeys);
+}
+
+#[test]
+fn save_success_supersession_and_restore_invalidation_do_not_notify() {
+    use crate::settings::RefBoardHotkeySaveJob;
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    app.feedback_toasts_for_test.clear();
+    assert!(app.settings.save_checked());
+    let keys = app.settings.ref_board_hotkeys.clone();
+    let service = app.ref_board_service.clone();
+    let run_inline = |job, service| {
+        start_save_worker_with(job, service, |body| {
+            body();
+            Ok(())
+        })
+    };
+    let superseded = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    let _newer = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    run_inline(superseded, service.clone());
+    let fully_saved = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    assert!(app.settings.save_checked());
+    run_inline(fully_saved, service.clone());
+    let invalidated = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    crate::settings_db::quiesce_settings_family()
+        .unwrap()
+        .resume_local()
+        .unwrap();
+    run_inline(invalidated, service.clone());
+    let during_restore = RefBoardHotkeySaveJob::capture(keys.clone()).unwrap();
+    let permit = crate::settings_db::quiesce_settings_family().unwrap();
+    // Both pre-worker capture and lease admission are invalidation boundaries.
+    submit_save(
+        RefBoardHotkeySaveJob::capture(keys.clone()),
+        service.clone(),
+        &|_, _| panic!("quiescing capture must not start a worker"),
+    );
+    run_inline(during_restore, service.clone());
+    permit.resume_local().unwrap();
+    run_inline(RefBoardHotkeySaveJob::capture(keys).unwrap(), service);
+    app.poll_ref_board_notifications(&ctx, true);
+    assert!(app.feedback_toasts_for_test.is_empty());
+}
+
+#[test]
+fn keyboard_combo_open_select_and_close_keep_draft_until_explicit_ok() {
+    let mut harness = settings_harness();
+    let jobs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = jobs.clone();
+    harness.state_mut().ref_board_settings_writer =
+        std::rc::Rc::new(move |job, _| recorded.borrow_mut().push(job));
+    harness
+        .state_mut()
+        .ref_board_settings
+        .as_mut()
+        .unwrap()
+        .hotkeys
+        .menu
+        .set("none".parse().unwrap());
+    harness.run_steps(2);
+    harness.get_by_label("メニュー 有効").click();
+    harness.run_steps(2);
+    harness.get_by_label("メニュー キー").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(egui::Popup::is_any_open(&harness.ctx));
+    assert!(harness.state().ref_board_settings.is_some());
+    harness
+        .get_by_role(egui::accesskit::Role::ListBox)
+        .get_by_role_and_label(egui::accesskit::Role::Button, "B")
+        .focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(2);
+    assert!(
+        harness
+            .get_by_role(egui::accesskit::Role::ListBox)
+            .get_by_role_and_label(egui::accesskit::Role::Button, "C")
+            .is_focused()
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(
+        harness
+            .state()
+            .ref_board_settings
+            .as_ref()
+            .unwrap()
+            .hotkeys
+            .menu
+            .effective(),
+        "Ctrl+C".parse().unwrap()
+    );
+    assert!(jobs.borrow().is_empty());
+    assert!(!harness.state().settings.ref_board_hotkeys.menu.enabled);
+    assert!(
+        harness
+            .state()
+            .ref_board_service
+            .take_commands_for_test()
+            .is_empty()
+    );
+    if egui::Popup::is_any_open(&harness.ctx) {
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+    }
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    assert!(harness.state().ref_board_settings.is_some());
+    // A keyboard OK is explicit only after moving focus to OK itself.
+    harness.get_by_label("  OK  ").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.state().ref_board_settings.is_none());
+    assert!(harness.state().settings.ref_board_hotkeys.menu.enabled);
+    assert_eq!(
+        harness
+            .state()
+            .ref_board_service
+            .requested_hotkeys_for_test()
+            .menu
+            .to_string(),
+        "Ctrl+C"
+    );
+    assert_eq!(jobs.borrow().len(), 1);
+}
+
+#[test]
+fn settings_ok_commits_ram_and_registration_then_queues_hotkey_only_worker_save() {
+    let mut harness = settings_harness();
+    assert!(harness.state().settings.save_checked());
+    let initial = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    let jobs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = jobs.clone();
+    harness.state_mut().ref_board_settings_writer =
+        std::rc::Rc::new(move |job, _| recorded.borrow_mut().push(job));
+    harness.run_steps(2);
+    harness.get_by_label("メニュー 有効").click();
+    harness.run_steps(2);
+    harness.get_by_label("  OK  ").click();
+    harness.run_steps(2);
+    assert!(harness.state().settings.ref_board_hotkeys.menu.enabled);
+    assert_ne!(
+        harness
+            .state()
+            .ref_board_service
+            .requested_hotkeys_for_test()
+            .menu,
+        Hotkey::None
+    );
+    let before_worker = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(before_worker.ref_board_hotkeys, initial.ref_board_hotkeys);
+    assert_eq!(jobs.borrow().len(), 1);
+    assert!(jobs.borrow_mut().pop().unwrap().run().unwrap());
+    let after_worker = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(
+        after_worker.ref_board_hotkeys,
+        harness.state().settings.ref_board_hotkeys
+    );
+    assert_eq!(after_worker.grid_cols, initial.grid_cols);
+}
+
+#[test]
+fn registration_messages_and_fixed_left_columns_keep_disabled_rows_stable() {
+    assert_eq!(registration_text(RegistrationStatus::Disabled), None);
+    assert_eq!(
+        registration_text(RegistrationStatus::Failed(Some(1409))).as_deref(),
+        Some("ほかのソフトが同じキーを使っています")
+    );
+    assert_eq!(
+        registration_text(RegistrationStatus::Failed(Some(1234))).as_deref(),
+        Some("登録できません (エラー 1234)")
+    );
+    assert_eq!(
+        registration_text(RegistrationStatus::Failed(None)).as_deref(),
+        Some("登録できません")
+    );
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(760.0, 480.0))
+        .build_ui_state(
+            |ui, state: &mut (RefBoardHotkeys, RefBoardSnapshot)| {
+                draw_settings(ui, &mut state.0, &state.1);
+            },
+            (RefBoardHotkeys::default(), RefBoardSnapshot::default()),
+        );
+    harness.run_steps(2);
+    assert!(harness.query_by_label("無効").is_none());
+    let before = harness.get_by_label("次のボード キー").rect();
+    assert_eq!(
+        harness.get_by_label("メニュー").rect().left(),
+        harness.get_by_label("次のボード").rect().left()
+    );
+    harness.get_by_label("メニュー 有効").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("OK で登録します").is_some());
+    assert_eq!(harness.get_by_label("次のボード キー").rect(), before);
+    let key = harness.state().0.menu.effective();
+    harness.state_mut().1.hotkeys = vec![crate::ref_board::service::HotkeyRegistration {
+        action: HotkeyAction::Menu,
+        key,
+        registered: Some(false),
+        error_code: Some(1409),
+    }];
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("ほかのソフトが同じキーを使っています")
+            .is_some()
+    );
+    assert_eq!(harness.get_by_label("次のボード キー").rect(), before);
 }
 
 #[test]

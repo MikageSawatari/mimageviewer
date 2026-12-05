@@ -2727,7 +2727,18 @@ fn successful_added_facts_survive_delayed_app_poll_and_exclude_load_duplicate_an
     fixture.command(Command::Duplicate(fixture.item));
     fixture.settle();
     assert!(!fixture.driver.service.take_item_added());
-    let preparation = ExternalPreparation::install(&fixture);
+    // Keep one live preparation owner throughout. Dropping it retires the
+    // control permanently; reinstalling on that retired board cannot paste.
+    let preparation = ExternalPreparation::with_first_budget(&fixture, Some(0));
+    let read = delayed_read(&fixture);
+    read.finish(Ok(clipboard_dib()));
+    fixture.driver.drive();
+    preparation.wait(&fixture);
+    assert_eq!(fixture.trace.windows.borrow().len(), 2);
+    assert!(
+        !fixture.driver.service.take_item_added(),
+        "budget refusal is not successful Added"
+    );
     for _ in 0..2 {
         let read = delayed_read(&fixture);
         read.finish(Ok(clipboard_dib()));
@@ -2740,17 +2751,6 @@ fn successful_added_facts_survive_delayed_app_poll_and_exclude_load_duplicate_an
         "App may poll after several Adds"
     );
     assert!(!fixture.driver.service.take_item_added());
-    drop(preparation);
-    let preparation = ExternalPreparation::with_first_budget(&fixture, Some(0));
-    let read = delayed_read(&fixture);
-    read.finish(Ok(clipboard_dib()));
-    fixture.driver.drive();
-    preparation.wait(&fixture);
-    assert_eq!(fixture.trace.windows.borrow().len(), 4);
-    assert!(
-        !fixture.driver.service.take_item_added(),
-        "budget refusal is not successful Added"
-    );
 }
 
 struct ExternalPreparation {

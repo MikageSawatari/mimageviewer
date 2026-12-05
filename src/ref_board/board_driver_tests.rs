@@ -277,6 +277,7 @@ impl Platform for TestPlatform {
 
         // Registration also uses production execute with a fake registrar.
         assert!(driver.service.send(ServiceCommand::ApplyHotkeys(Hotkeys {
+            menu: "F15".parse().unwrap(),
             toggle_mode: "F14".parse().unwrap(),
             ..Hotkeys::default()
         })));
@@ -372,6 +373,9 @@ impl Fixture {
             Ok(Response::Summary(summary)),
         ));
         service.enqueue(Input::Service(ServiceCommand::ApplyHotkeys(Hotkeys {
+            // Runtime defaults intentionally register nothing. Enable both
+            // operations explicitly so modal suspension/restoration is covered.
+            menu: "F14".parse().unwrap(),
             toggle_mode: "F13".parse().unwrap(),
             ..Hotkeys::default()
         })));

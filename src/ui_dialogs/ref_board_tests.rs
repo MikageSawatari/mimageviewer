@@ -104,6 +104,15 @@ fn open_main_both_kinds_share_visibility_hide_modal_remote_and_fullscreen_rules(
                 }
                 app.poll_ref_board_main_request_with_visibility(ctx, true);
             });
+            let requested_focus = output.viewport_output.values().any(|viewport| {
+                viewport
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::Focus))
+            });
+            // Dispose before assertions so a failed assertion cannot double
+            // panic while dropping epaint's unapplied texture deltas.
+            output.drop_without_applying_deltas();
             let accepted = matches!(route, 0 | 5);
             assert_eq!(
                 app.ref_board_manager_visible(),
@@ -113,15 +122,19 @@ fn open_main_both_kinds_share_visibility_hide_modal_remote_and_fullscreen_rules(
                 app.ref_board_settings.is_some(),
                 accepted && kind == OpenMain::Settings
             );
-            assert_eq!(app.fullscreen_idx, if accepted { None } else { Some(0) });
+            // Explicit tray hide closes a plain still fullscreen by its own
+            // existing contract, regardless of the cancelled OpenMain request.
+            assert_eq!(
+                app.fullscreen_idx,
+                if accepted || route == 3 {
+                    None
+                } else {
+                    Some(0)
+                },
+                "kind={kind:?}, route={route}"
+            );
             assert!(!service.open_main_requested());
-            assert!(output.viewport_output.values().all(|viewport| {
-                !viewport
-                    .commands
-                    .iter()
-                    .any(|c| matches!(c, egui::ViewportCommand::Focus))
-            }));
-            output.drop_without_applying_deltas();
+            assert!(!requested_focus);
         }
     }
 }
