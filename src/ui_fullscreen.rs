@@ -10681,6 +10681,19 @@ impl ContinuousReadingUnitSpec {
     fn is_step(&self, idx: usize, slice: crate::page_split::PageSlice) -> bool {
         self.anchor_idx == idx && self.slice == slice
     }
+
+    /// Split halves share an item index. All consumers must prefer the exact
+    /// step before falling back to a navigation page inside a spread unit.
+    fn position_for(
+        units: &[Self],
+        idx: usize,
+        slice: crate::page_split::PageSlice,
+    ) -> Option<usize> {
+        units
+            .iter()
+            .position(|unit| unit.is_step(idx, slice))
+            .or_else(|| units.iter().position(|unit| unit.contains_idx(idx)))
+    }
 }
 
 fn continuous_reading_source_set_for_positions(
@@ -22345,10 +22358,12 @@ impl App {
         {
             return None;
         }
-        if !nav.contains(&anchor_idx) {
+        // The installed inverse index covers exactly this token's nav. Cover
+        // supplements are composed later and do not add navigation positions.
+        let Some(unit_pos) = cache.unit_position(anchor_idx) else {
             self.peek_rotation(anchor_idx)?;
             return Some(self.facet_outside_composition(anchor_idx));
-        }
+        };
         let final_cover = self.final_cover_spread_enabled_for_current_book();
         let placement = self.spread_singleton_display_endpoint_settings();
         let alone = self.page_alone_enabled_for_current_book();
@@ -22363,7 +22378,7 @@ impl App {
         }
         self.spread_display_composition_for_cached_unit(
             &cache.units,
-            cache.unit_position(anchor_idx)?,
+            unit_pos,
             anchor_idx,
             final_cover,
             placement,
@@ -35355,18 +35370,24 @@ impl App {
             return FsPageNav::Delta(base_delta);
         }
         let units = self.build_spread_display_units_for_nav(nav);
-        Self::spread_page_nav_from_units(&units, fs_idx, base_delta, wrap)
+        Self::spread_page_nav_from_position(
+            &units,
+            self.spread_display_units_cache.unit_position(fs_idx),
+            base_delta,
+            wrap,
+        )
     }
 
-    /// Shared ordinal lookup for manual navigation and read-only script boundaries.
-    fn spread_page_nav_from_units(
+    /// Resolve manual navigation and script boundaries from the same installed
+    /// inverse unit position, without scanning the navigation or unit lists.
+    fn spread_page_nav_from_position(
         units: &[SpreadDisplayUnit],
-        fs_idx: usize,
+        unit_pos: Option<usize>,
         base_delta: i32,
         wrap: bool,
     ) -> FsPageNav {
         let dir = base_delta.signum();
-        let Some((unit_pos, _)) = find_spread_display_unit(units, fs_idx) else {
+        let Some(unit_pos) = unit_pos else {
             return FsPageNav::Delta(base_delta);
         };
         let target_unit_pos = unit_pos as i32 + dir;
@@ -51265,11 +51286,8 @@ impl App {
 
         // 同じ元ページの段が 2 つ並ぶので、まず左右まで一致する段を探す。
         // 見つからない (分割していない / 見開きで idx が 2 ページ目) 場合だけ元 index で拾う。
-        let slice = self.fullscreen_page_slice;
-        let pos = image_units
-            .iter()
-            .position(|unit| unit.is_step(idx, slice))
-            .or_else(|| image_units.iter().position(|unit| unit.contains_idx(idx)))?;
+        let pos =
+            ContinuousReadingUnitSpec::position_for(&image_units, idx, self.fullscreen_page_slice)?;
         image_units[pos] = image_units[pos]
             .clone()
             .with_navigation_anchor(idx)
@@ -52263,7 +52281,9 @@ impl App {
         }
         let current_pos = self
             .fullscreen_idx
-            .and_then(|idx| units.iter().position(|unit| unit.contains_idx(idx)))
+            .and_then(|idx| {
+                ContinuousReadingUnitSpec::position_for(units, idx, self.fullscreen_page_slice)
+            })
             .unwrap_or_else(|| visible_positions.first().copied().unwrap_or(0))
             .min(units.len() - 1);
         let mut visible_positions = visible_positions
@@ -52964,10 +52984,9 @@ impl App {
             };
         };
         let continuous_boundary_owner = self.capture_continuous_boundary_owner();
-        let current_pos = units
-            .iter()
-            .position(|unit| unit.contains_idx(fs_idx))
-            .unwrap_or(0);
+        let current_pos =
+            ContinuousReadingUnitSpec::position_for(&units, fs_idx, self.fullscreen_page_slice)
+                .unwrap_or(0);
         let admitted_sources = pages.iter().map(|page| page.idx()).collect::<HashSet<_>>();
         let pass_through_target_pages = matches!(
             page_turn_decision.paint_source(),
@@ -108616,6 +108635,12 @@ mod operation_script_fullscreen_tests {
         assert_eq!(last, Some(true));
 
         app.spread_mode = SpreadMode::SplitLtr;
+        // The source pages are portrait. A retained quarter-turn makes them
+        // genuinely split-capable; a stale half alone must not establish that.
+        for idx in 0..4 {
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::Cw90);
+        }
         app.fullscreen_idx = Some(0);
         app.fullscreen_page_slice = crate::page_split::PageSlice::Left;
         assert_eq!(

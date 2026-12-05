@@ -3497,10 +3497,12 @@ HTMLの雛形と同梱ファイル、§4.2の関数の写しの一致をPython�
 先頭も対称。ページ送り・スクロール・スライドショーの操作の挙動は変更しない。
 
 スクリプトの読取をNative用residentから分離した。見開きの手動送りのordinal解決を共通の
-`spread_page_nav_from_units`へ抽出し、通常navに属する採用済み単位の読取と共有する。
+`spread_page_nav_from_position`へ抽出し、通常navに属する採用済み単位の読取と共有する。
+通常見開きのmembershipと位置は、同じtokenの`unit_position`逆引き索引から取得する。navやunit列の線形探索は重ねない。
 nav外は描画のfacet外単独ページを読み、送りのDelta consumerと同じ`adjacent_page_navigation_idx_wrapping`
 で前後の有無を判断する。単ページも同じconsumerを使い、音声を含む既存の対象を保つ。
-分割は`page_split::current_step_position`を送りと共用し、現在の半分と隣項目の有無だけを読む。
+分割は保持済みの回転・寸法から現在の分割可否を判断し、`page_split::current_step_position`を送りと共用する。
+描画前に旧sliceが半分のまま残っていても、それだけでは分割中と判断しない。
 全ページの寸法取得やステップ列の再構築はしない。Nativeのslideshow/still topology拒否契約は維持する。
 
 連結読みの境界は「最後に完了した描画で、利用者が見ていた画面」に対して判定する。
@@ -3513,10 +3515,13 @@ nav外は描画のfacet外単独ページを読み、送りのDelta consumerと�
 nearestのpresentationが空の場合は未確定。レイアウト時のownerだけは軽量なローカル値で保持し、記録時に別context/世代/navへ変わっていないことを確かめる。
 
 読取ではこれらの安い所有者・入力値とArcのptr_eqだけを照合し、不一致なら次の描画まで`()`とする。
+保存viewportの生存・矩形・pppだけでなく、既存の読取helperが返す現在のviewer表示先viewportとの一致も必須とする。
+埋め込み表示から専用窓へ移り旧ROOTが生存していても、新しい表示先の初回描画までは旧記録を返さない。
 回転・素材・寸法・切り取り・自動余白・表示許可・fit設定などページ側の全件収集と比較は行わない。
 これらが描画後に変わっても次の描画までは見えていた画面の判定を保つ。利用者はその画面に対してスロットを押すため、
 1フレームの遅れを許容できる。全件比較だけに必要だったpermissionのpeek関数も削除した。
-記録と読取の追加費用・追加保持量はページ数によらずO(1)。navの実体は既存ownerのArcを共有し、表示ページは現在単位の1〜2ページだけを持つ。
+連結境界の記録とその読取の追加費用・追加保持量はページ数によらずO(1)。navの実体は既存ownerのArcを共有し、表示ページは現在単位の1〜2ページだけを持つ。
+snapshot全体のnav取得・位置探索や、単ページ・分割・nav外の隣接探索までO(1)とする説明ではない。
 snapshot収集でI/O・レイアウト再構築・追加repaintは行わず、スクリプト機能が無効なら記録しない。
 
 実App・headless描画を通す回帰を7本追加した。`script_997_continuous_`は縦横×単ページ/左右見開き/左右分割、
@@ -3532,3 +3537,33 @@ scroll端より内側でもnearestが端ならtrueとなるORのもう一方を�
 描画済みsnapshotは不変Arcとして保持し、layoutのcloneで実体を複製しない。全件照合は撤去したが、実時間の計測は未実施。
 続きの差分も`cargo fmt` (引数なし)、`git diff --check`、UIグリフ検査はexit 0。
 HTMLの雛形と同梱ファイルの一致・公開18例の維持を軽量なPython検査で確認した。コミットは行っていない。
+
+### 21.2 関連範囲の失敗とレビュー指摘の修正 (2026-12-05)
+
+統括が`e0e64f00b`に対してrun-heavyで関連1,036件を実行し、1,031成功・5失敗を報告した。
+開発側ではログとソースを確認し、今回の修正後のcargo実行はしていない。
+
+- 通常の連結prefetchはkeep外の`fs_cache`をevictする。旧fixtureは架空パスの素材を最初にseedしただけなので、
+  後からseek/scrollした項目を再ロードできず、描画transformが無かった。fixtureでitem固有のsource assetsを保持し、
+  次の描画前に必要なsourceを再供給する。レイアウトや境界記録は実描画経路から作り、evict自体は止めない。
+- 500ページのfixtureはidx0のテクスチャを別itemへ流用し、表示identity検査で失敗した。各itemに固有のテクスチャを用意する。
+- 連結分割のsecond halfを表示していても、描画・prefetchはidxだけでfirst halfの位置を選んでいた。
+  描画末尾で同じsecond halfへ再アンカーし続け、range cacheの破棄とrepaintが反復していた。
+  `ContinuousReadingUnitSpec::position_for`にslice一致→idx一致の規則を集約し、builder・描画・prefetchで共有した。
+  またテストは、再アンカーで消えるslideshow用range cacheを必須扱いせず、完了した描画の端boolと位置を検査する。
+- viewport拡大では、保持しているscrollが新しい先頭端より内側になる場合がある。その状態で`is_first=false`は正しい。
+  viewport変更直後の未確定を確認した後、既存のscroll操作で先頭へ戻して期待する画面を検査する。
+- 分割の古い半分と表示先viewport切替のP2は§21.1の読取規則を修正し、再描画前に手動送りと比較する回帰と、
+  旧ROOTを生かしたまま表示先を変える回帰で覆う。既存の表示先helperを読むだけで、述語やviewportの生成・切替処理は変更しない。
+
+追加の回帰は次の4本 (未実行)。
+
+- `script_997_paged_split_rotation_retires_half_for_boundaries_before_next_paint`
+- `script_997_continuous_destination_change_rejects_live_old_viewport_paint`
+- `script_997_continuous_reanchor_records_boundaries_in_the_same_paint`
+- `script_997_continuous_split_second_half_stays_stable_on_next_paint`
+
+再アンカー直後の回帰は1回の描画で実sourceのmesh提出・アンカー変更・境界記録を検査する。
+安定した後半の回帰は次の描画で位置・slice・scrollを維持し、不要な再アンカーがrange cacheを消していないことを確認する。
+旧来のwrapping回帰の分割部分も、縦長素材に半分を直接指定する不正なfixtureから、保存回転で実際に横長になるfixtureへ修正した。期待値は変更しない。
+統括の再実行対象はまず`test(/script_997/)`、関連範囲は§21.1末尾と同じ指定を使う。

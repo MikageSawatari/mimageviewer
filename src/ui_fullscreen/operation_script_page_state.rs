@@ -45,6 +45,14 @@ impl ContinuousReadingBoundarySnapshot {
     pub(super) fn owned_storage_bytes_for_test(&self) -> usize {
         std::mem::size_of_val(self) + self.pages.capacity() * std::mem::size_of::<usize>()
     }
+
+    pub(super) fn scroll_edges_for_test(&self) -> (bool, bool) {
+        (self.at_start, self.at_end)
+    }
+
+    pub(super) fn unit_position_for_test(&self) -> (usize, usize) {
+        (self.position, self.count)
+    }
 }
 
 impl App {
@@ -120,9 +128,10 @@ impl App {
     fn continuous_boundary_is_current(&self, saved: &ContinuousReadingBoundarySnapshot) -> bool {
         // input_for would create a missing viewport. Inspect only a live input
         // owner, never create one as a side effect of script collection.
-        saved
-            .ctx
-            .input(|input| input.raw.viewports.contains_key(&saved.viewport))
+        saved.viewport == self.fs_page_scroll_destination_viewport()
+            && saved
+                .ctx
+                .input(|input| input.raw.viewports.contains_key(&saved.viewport))
             && saved.ctx.input_for(saved.viewport, |input| {
                 (input.content_rect(), input.pixels_per_point)
             }) == saved.viewport_input
@@ -169,9 +178,9 @@ impl App {
         self.items.get(idx)?;
         if self.spread_mode.is_spread() {
             self.peek_spread_display_composition_for_anchor(idx)?;
-            return match Self::spread_page_nav_from_units(
+            return match Self::spread_page_nav_from_position(
                 &self.spread_display_units_cache.units,
-                idx,
+                self.spread_display_units_cache.unit_position(idx),
                 direction,
                 false,
             ) {
@@ -185,17 +194,13 @@ impl App {
             if !nav.contains(&idx) {
                 return Some(self.operation_script_delta_boundary(idx, direction));
             }
-            let split = if self.fullscreen_page_slice.is_half() {
-                Some(true)
-            } else {
-                self.peek_rotation(idx).and_then(|rotation| {
-                    match self.split_decision(idx, rotation) {
-                        SplitDecision::DimensionsUnknown => None,
-                        SplitDecision::Split { .. } => Some(true),
-                        _ => Some(false),
-                    }
-                })
-            };
+            let split = self.peek_rotation(idx).and_then(|rotation| {
+                match self.split_decision(idx, rotation) {
+                    SplitDecision::DimensionsUnknown => None,
+                    SplitDecision::Split { .. } => Some(true),
+                    _ => Some(false),
+                }
+            });
             let neighbor = crate::ui_helpers::adjacent_idx_in_order(&nav, idx, direction).is_some();
             if neighbor {
                 return Some(false);

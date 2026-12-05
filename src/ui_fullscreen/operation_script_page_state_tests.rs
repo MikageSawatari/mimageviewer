@@ -175,8 +175,22 @@ fn script_997_continuous_fixture(
     ctx: &egui::Context,
     flow: ReadingFlow,
     mode: SpreadMode,
-) -> (crate::app::AppTestEnvForTest, egui::Rect) {
+) -> (
+    crate::app::AppTestEnvForTest,
+    egui::Rect,
+    Vec<Script997Source>,
+) {
     let mut app = fixture(ctx, mode);
+    #[cfg(windows)]
+    {
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.native_video_in_window_active = true;
+        app.settings.video_in_window_mode = true;
+        assert_eq!(
+            app.fs_page_scroll_destination_viewport(),
+            egui::ViewportId::ROOT
+        );
+    }
     let (dims, viewport) = if mode.is_split() {
         (
             [240, 120],
@@ -239,36 +253,131 @@ fn script_997_continuous_fixture(
         app.record_page_dims_for_spread(idx, (dims[0] as u32, dims[1] as u32));
     }
     app.reconcile_fullscreen_page_slice(0);
-    (app, egui::Rect::from_min_size(egui::Pos2::ZERO, viewport))
+    let sources = script_997_source_assets(&app);
+    (
+        app,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, viewport),
+        sources,
+    )
 }
 
-fn script_997_draw_continuous(app: &mut App, ctx: &egui::Context, rect: egui::Rect) {
+struct Script997Source {
+    idx: usize,
+    tex: egui::TextureHandle,
+    pixels: Arc<egui::ColorImage>,
+    dims: Option<[usize; 2]>,
+    load_seq: u64,
+}
+
+fn script_997_source_assets(app: &App) -> Vec<Script997Source> {
+    app.fs_cache
+        .iter()
+        .map(|(&idx, entry)| {
+            let FsCacheEntry::Static {
+                tex,
+                pixels,
+                source_dims,
+                load_seq,
+                ..
+            } = entry
+            else {
+                panic!("the fixture uses accepted still source assets");
+            };
+            Script997Source {
+                idx,
+                tex: tex.clone(),
+                pixels: Arc::clone(pixels),
+                dims: *source_dims,
+                load_seq: *load_seq,
+            }
+        })
+        .collect()
+}
+
+fn script_997_restore_source_assets(app: &mut App, sources: &[Script997Source]) {
+    // Production prefetch legitimately evicts distant pages. The fixture has no
+    // files/loader, so retain the accepted sources outside that cache and make
+    // missing sources available before paint/seek. Never seed layout or proof.
+    for source in sources {
+        app.fs_cache
+            .entry(source.idx)
+            .or_insert_with(|| FsCacheEntry::Static {
+                tex: source.tex.clone(),
+                pixels: Arc::clone(&source.pixels),
+                source_dims: source.dims,
+                load_seq: source.load_seq,
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            });
+    }
+}
+
+fn script_997_destination_input(
+    app: &App,
+    ctx: &egui::Context,
+    rect: egui::Rect,
+) -> egui::RawInput {
+    let viewport = app.fs_page_scroll_destination_viewport();
+    if viewport != egui::ViewportId::ROOT {
+        // Context::input outside a pass reads ROOT. Keep that real input's
+        // viewport inventory current while the dedicated viewer stays alive.
+        let mut root = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        root.viewports
+            .insert(viewport, egui::ViewportInfo::default());
+        crate::test_ui::headless_paint_output(ctx.run_pass(root, |_| {}))
+            .drop_without_applying_deltas();
+    }
+    let mut raw = egui::RawInput {
+        viewport_id: viewport,
+        screen_rect: Some(rect),
+        ..Default::default()
+    };
+    raw.viewports
+        .insert(viewport, egui::ViewportInfo::default());
+    raw
+}
+
+fn script_997_continuous_pass(
+    app: &mut App,
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    sources: &[Script997Source],
+) -> egui::FullOutput {
+    script_997_restore_source_assets(app, sources);
+    let raw = script_997_destination_input(app, ctx, rect);
+    crate::test_ui::headless_paint_output(ctx.run_pass(raw, |ctx| {
+        ctx.root_ui(|root_ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(root_ui, |ui| {
+                    app.draw_fs_continuous_reading(
+                        ui,
+                        ctx,
+                        rect,
+                        app.fullscreen_idx.unwrap(),
+                        true,
+                        FsPageTurnDecision::normal(),
+                    );
+                })
+        });
+    }))
+}
+
+fn script_997_draw_continuous(
+    app: &mut App,
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    sources: &[Script997Source],
+) {
     // The first pass may reanchor; later passes adopt the new anchor normally.
     // Only source pixels/dimensions are seeded, never layout or boundary proof.
     let mut previous = None;
     for pass in 0..4 {
-        let _output = crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(rect),
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|root_ui| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(root_ui, |ui| {
-                            app.draw_fs_continuous_reading(
-                                ui,
-                                ctx,
-                                rect,
-                                app.fullscreen_idx.unwrap(),
-                                true,
-                                FsPageTurnDecision::normal(),
-                            );
-                        })
-                });
-            },
-        ));
+        script_997_continuous_pass(app, ctx, rect, sources);
         let current = (
             app.fullscreen_idx,
             app.fullscreen_page_slice,
@@ -289,9 +398,9 @@ fn script_997_draw_continuous(app: &mut App, ctx: &egui::Context, rect: egui::Re
 
 fn script_997_continuous_boundary_case(flow: ReadingFlow, mode: SpreadMode) {
     let ctx = egui::Context::default();
-    let (mut app, rect) = script_997_continuous_fixture(&ctx, flow, mode);
+    let (mut app, rect, sources) = script_997_continuous_fixture(&ctx, flow, mode);
     script_997_assert_boundaries(&mut app, None, None);
-    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
     script_997_assert_boundaries(&mut app, Some(true), Some(false));
     let anchor = app.fullscreen_idx.unwrap();
     let (units, _) = app.continuous_reading_units_and_pos(anchor).unwrap();
@@ -301,21 +410,40 @@ fn script_997_continuous_boundary_case(flow: ReadingFlow, mode: SpreadMode) {
             "exercise real spreads"
         );
     }
-    let (_, min, max) = app.slideshow_scroll_range_cache.unwrap();
-    assert!(max > min + 1.0, "the stream must really scroll");
-    let middle_delta = (min + max) * 0.5 - app.fs_vertical_scroll;
-    app.scroll_vertical_reading_by(&ctx, middle_delta, crate::app::HistoryTrigger::UserChosen);
+    let record = app
+        .fullscreen_page_layout
+        .continuous_boundary
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        record.scroll_edges_for_test(),
+        (true, false),
+        "the stream must really scroll"
+    );
+    // Select a real interior unit through ordinary seeking; the stream's
+    // origin can move on reanchor, so do not use an earlier cache's offsets.
+    script_997_restore_source_assets(&mut app, &sources);
+    app.seek_to_continuous_page_with_contract(
+        &ctx,
+        6,
+        crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
+    );
     script_997_assert_boundaries(&mut app, None, None);
-    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
     script_997_assert_boundaries(&mut app, Some(false), Some(false));
 
     app.scroll_vertical_reading_by(&ctx, 1_000_000.0, crate::app::HistoryTrigger::UserChosen);
     script_997_assert_boundaries(&mut app, None, None);
-    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
     script_997_assert_boundaries(&mut app, Some(false), Some(true));
-    let (_, _, max) = app.slideshow_scroll_range_cache.unwrap();
-    assert!(
-        (app.fs_vertical_scroll - max).abs() < 0.01,
+    let record = app
+        .fullscreen_page_layout
+        .continuous_boundary
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        record.scroll_edges_for_test(),
+        (false, true),
         "paint clamped to scroll end"
     );
     let anchor = app.fullscreen_idx.unwrap();
@@ -330,10 +458,15 @@ fn script_997_continuous_boundary_case(flow: ReadingFlow, mode: SpreadMode) {
 
     app.scroll_vertical_reading_by(&ctx, -1_000_000.0, crate::app::HistoryTrigger::UserChosen);
     script_997_assert_boundaries(&mut app, None, None);
-    script_997_draw_continuous(&mut app, &ctx, rect);
-    let (_, min, _) = app.slideshow_scroll_range_cache.unwrap();
-    assert!(
-        (app.fs_vertical_scroll - min).abs() < 0.01,
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
+    let record = app
+        .fullscreen_page_layout
+        .continuous_boundary
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        record.scroll_edges_for_test(),
+        (true, false),
         "paint clamped to scroll start"
     );
     script_997_assert_boundaries(&mut app, Some(true), Some(false));
@@ -362,8 +495,9 @@ fn script_997_continuous_input_changes_need_another_paint() {
     for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
         for change in ["scroll", "zoom", "pan", "rotation", "flow", "anchor", "nav"] {
             let ctx = egui::Context::default();
-            let (mut app, rect) = script_997_continuous_fixture(&ctx, flow, SpreadMode::Ltr);
-            script_997_draw_continuous(&mut app, &ctx, rect);
+            let (mut app, rect, sources) =
+                script_997_continuous_fixture(&ctx, flow, SpreadMode::Ltr);
+            script_997_draw_continuous(&mut app, &ctx, rect, &sources);
             script_997_assert_boundaries(&mut app, Some(true), Some(false));
             match change {
                 "scroll" => app.scroll_vertical_reading_by(
@@ -390,7 +524,7 @@ fn script_997_continuous_input_changes_need_another_paint() {
                 _ => unreachable!(),
             }
             script_997_assert_boundaries(&mut app, None, None);
-            script_997_draw_continuous(&mut app, &ctx, rect);
+            script_997_draw_continuous(&mut app, &ctx, rect, &sources);
             let snapshot = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
             assert!(snapshot.page.is_first.is_some(), "{flow:?} {change}");
             assert!(snapshot.page.is_last.is_some(), "{flow:?} {change}");
@@ -401,9 +535,9 @@ fn script_997_continuous_input_changes_need_another_paint() {
 #[test]
 fn script_997_continuous_page_changes_keep_last_painted_boundaries() {
     let ctx = egui::Context::default();
-    let (mut app, rect) =
+    let (mut app, rect, sources) =
         script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
-    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
     let before = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
     let idx = app.fullscreen_idx.unwrap();
     let dims = match app.fs_cache.get_mut(&idx).unwrap() {
@@ -424,7 +558,7 @@ fn script_997_continuous_page_changes_keep_last_painted_boundaries() {
         (pending.page.is_first, pending.page.is_last),
         (before.page.is_first, before.page.is_last)
     );
-    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
     let painted = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
     assert!(painted.page.is_first.is_some());
     assert!(painted.page.is_last.is_some());
@@ -434,21 +568,18 @@ fn script_997_continuous_page_changes_keep_last_painted_boundaries() {
 fn script_997_continuous_viewport_change_waits_for_another_paint() {
     for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
         let ctx = egui::Context::default();
-        let (mut app, rect) = script_997_continuous_fixture(&ctx, flow, SpreadMode::Ltr);
-        script_997_draw_continuous(&mut app, &ctx, rect);
+        let (mut app, rect, sources) = script_997_continuous_fixture(&ctx, flow, SpreadMode::Ltr);
+        script_997_draw_continuous(&mut app, &ctx, rect, &sources);
         script_997_assert_boundaries(&mut app, Some(true), Some(false));
         let resized = egui::Rect::from_min_size(rect.min, rect.size() + egui::vec2(40.0, 30.0));
         // Adopt a real viewport input pass, without drawing or clearing the old
         // page layout. Snapshot validation itself must reject that stale paint.
-        let _output = crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(resized),
-                ..Default::default()
-            },
-            |_| {},
-        ));
+        let raw = script_997_destination_input(&app, &ctx, resized);
+        let _output = crate::test_ui::headless_paint_output(ctx.run_pass(raw, |_| {}));
         script_997_assert_boundaries(&mut app, None, None);
-        script_997_draw_continuous(&mut app, &ctx, resized);
+        script_997_draw_continuous(&mut app, &ctx, resized, &sources);
+        app.scroll_vertical_reading_by(&ctx, -1_000_000.0, crate::app::HistoryTrigger::UserChosen);
+        script_997_draw_continuous(&mut app, &ctx, resized, &sources);
         script_997_assert_boundaries(&mut app, Some(true), Some(false));
     }
 }
@@ -568,7 +699,7 @@ fn script_997_paged_outside_nav_boundaries_match_delta_fallback_destinations() {
 #[test]
 fn script_997_continuous_current_endpoint_is_boundary_before_scroll_edge() {
     let ctx = egui::Context::default();
-    let (mut app, rect) =
+    let (mut app, rect, _) =
         script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
     let last = app.items.len() - 1;
     let dims = [120, 480];
@@ -596,17 +727,25 @@ fn script_997_continuous_current_endpoint_is_boundary_before_scroll_edge() {
         app.record_page_dims_for_spread(idx, (dims[0] as u32, dims[1] as u32));
     }
 
+    let sources = script_997_source_assets(&app);
+
     // Width fit gives each endpoint a 2400-point height in a 400-point
     // viewport. Centering the selected endpoint is strictly inside its range.
-    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
     script_997_assert_boundaries(&mut app, Some(true), Some(false));
     assert_eq!(app.fullscreen_idx, Some(0));
     assert_eq!(app.fs_vertical_scroll, 0.0);
-    let (_, min, _) = app.slideshow_scroll_range_cache.unwrap();
-    assert!(app.fs_vertical_scroll > min + 1.0);
+    let record = app
+        .fullscreen_page_layout
+        .continuous_boundary
+        .as_ref()
+        .unwrap();
+    assert_eq!(record.scroll_edges_for_test(), (false, false));
+    assert_eq!(record.unit_position_for_test().0, 0);
     let (_, position) = app.continuous_reading_units_and_pos(0).unwrap();
     assert_eq!(position, 0, "the nearest selected unit is the first");
 
+    script_997_restore_source_assets(&mut app, &sources);
     app.seek_to_continuous_page_with_contract(
         &ctx,
         last,
@@ -619,12 +758,18 @@ fn script_997_continuous_current_endpoint_is_boundary_before_scroll_edge() {
     );
     assert_eq!(app.fs_vertical_scroll, 0.0);
     script_997_assert_boundaries(&mut app, None, None);
-    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
     script_997_assert_boundaries(&mut app, Some(false), Some(true));
     assert_eq!(app.fullscreen_idx, Some(last));
     assert_eq!(app.fs_vertical_scroll, 0.0);
-    let (_, _, max) = app.slideshow_scroll_range_cache.unwrap();
-    assert!(app.fs_vertical_scroll < max - 1.0);
+    let record = app
+        .fullscreen_page_layout
+        .continuous_boundary
+        .as_ref()
+        .unwrap();
+    assert_eq!(record.scroll_edges_for_test(), (false, false));
+    let (painted_position, painted_count) = record.unit_position_for_test();
+    assert_eq!(painted_position + 1, painted_count);
     let (units, position) = app.continuous_reading_units_and_pos(last).unwrap();
     assert_eq!(
         position,
@@ -638,12 +783,11 @@ fn script_997_continuous_boundary_storage_is_independent_of_book_size() {
     let mut storage = Vec::new();
     for count in [12, 500] {
         let ctx = egui::Context::default();
-        let (mut app, rect) =
+        let (mut app, rect, _) =
             script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Ltr);
         // Seed accepted source assets only. Layout, units and boundary record
         // are all built by the same real painter as the small-book cases.
         let FsCacheEntry::Static {
-            tex,
             pixels,
             source_dims,
             ..
@@ -651,7 +795,7 @@ fn script_997_continuous_boundary_storage_is_independent_of_book_size() {
         else {
             unreachable!()
         };
-        let (tex, pixels, dims) = (tex.clone(), Arc::clone(pixels), source_dims.unwrap());
+        let (pixels, dims) = (Arc::clone(pixels), source_dims.unwrap());
         for idx in app.items.len()..count {
             app.items.push(GridItem::Image(PathBuf::from(format!(
                 "C:/script-997/{idx}.png"
@@ -661,10 +805,15 @@ fn script_997_continuous_boundary_storage_is_independent_of_book_size() {
             app.image_metas.push(None);
             app.rotation_cache
                 .insert(idx, crate::rotation_db::Rotation::None);
+            let tex = ctx.load_texture(
+                format!("script-997-large-book-{idx}"),
+                Arc::clone(&pixels),
+                crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            );
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
-                    tex: tex.clone(),
+                    tex,
                     pixels: Arc::clone(&pixels),
                     source_dims: Some(dims),
                     load_seq: 1,
@@ -679,7 +828,8 @@ fn script_997_continuous_boundary_storage_is_independent_of_book_size() {
         app.visible_indices = (0..count).collect();
         app.details_order = app.visible_indices.clone();
         app.viewer_navigation_caches.invalidate();
-        script_997_draw_continuous(&mut app, &ctx, rect);
+        let sources = script_997_source_assets(&app);
+        script_997_draw_continuous(&mut app, &ctx, rect, &sources);
         script_997_assert_boundaries(&mut app, Some(true), Some(false));
         let record = app
             .fullscreen_page_layout
@@ -692,4 +842,156 @@ fn script_997_continuous_boundary_storage_is_independent_of_book_size() {
         storage[0], storage[1],
         "only the current two-page unit is owned by the record"
     );
+}
+
+#[test]
+fn script_997_paged_split_rotation_retires_half_for_boundaries_before_next_paint() {
+    for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+        for idx in [0, 5] {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx, mode);
+            app.settings.fullscreen_manual_nav_wrap = false;
+            app.fullscreen_idx = Some(idx);
+            app.reconcile_fullscreen_page_slice(idx);
+            let direction = app.split_direction_now().unwrap();
+            let old_half = if idx == 0 {
+                direction.second()
+            } else {
+                direction.first()
+            };
+            app.set_fullscreen_page_slice_for_display_unit(old_half);
+            assert_page_state(&mut app, &ctx, idx, false, false);
+            assert_eq!(app.fullscreen_page_slice, old_half);
+
+            // Accept the new rotation metadata without another reconciliation
+            // or paint. The previous half remains in the UI state for now.
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::Cw90);
+            app.reconcile_spread_landscape_for_idx(idx);
+            assert_eq!(app.fullscreen_page_slice, old_half);
+            assert_eq!(
+                app.peek_rotation(idx),
+                Some(crate::rotation_db::Rotation::Cw90)
+            );
+            assert!(!app.page_is_landscape(idx, crate::rotation_db::Rotation::Cw90));
+            let snapshot = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+            assert_eq!(snapshot.page.is_first, Some(idx == 0), "{mode:?} idx={idx}");
+            assert_eq!(snapshot.page.is_last, Some(idx == 5), "{mode:?} idx={idx}");
+            for (delta, expected) in [(-1, snapshot.page.is_first), (1, snapshot.page.is_last)] {
+                assert_eq!(
+                    Some(matches!(
+                        app.spread_page_nav(delta),
+                        FsPageNav::Boundary { .. }
+                    )),
+                    expected,
+                    "snapshot and manual navigation must share the accepted dimensions"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn script_997_continuous_destination_change_rejects_live_old_viewport_paint() {
+    let ctx = egui::Context::default();
+    let (mut app, rect, sources) =
+        script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
+    app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+    app.native_video_in_window_active = true;
+    app.settings.video_in_window_mode = true;
+    assert_eq!(
+        app.fs_page_scroll_destination_viewport(),
+        egui::ViewportId::ROOT
+    );
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
+    script_997_assert_boundaries(&mut app, Some(true), Some(false));
+
+    app.native_video_in_window_active = false;
+    app.settings.video_in_window_mode = false;
+    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+    let destination = app.fs_page_scroll_destination_viewport();
+    assert_ne!(destination, egui::ViewportId::ROOT);
+    let mut raw = egui::RawInput {
+        screen_rect: Some(rect),
+        ..Default::default()
+    };
+    raw.viewports
+        .insert(destination, egui::ViewportInfo::default());
+    let _output = crate::test_ui::headless_paint_output(ctx.run_pass(raw, |_| {}));
+    assert!(ctx.input(|input| input.raw.viewports.contains_key(&egui::ViewportId::ROOT)));
+    assert!(app.fullscreen_page_layout.continuous_boundary.is_some());
+    script_997_assert_boundaries(&mut app, None, None);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
+    script_997_assert_boundaries(&mut app, Some(true), Some(false));
+}
+
+#[test]
+fn script_997_continuous_reanchor_records_boundaries_in_the_same_paint() {
+    let ctx = egui::Context::default();
+    let (mut app, rect, sources) =
+        script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
+    script_997_draw_continuous(&mut app, &ctx, rect, &sources);
+    let before = app.fullscreen_idx;
+    app.scroll_vertical_reading_by(&ctx, rect.height(), crate::app::HistoryTrigger::UserChosen);
+    script_997_assert_boundaries(&mut app, None, None);
+    let output = script_997_continuous_pass(&mut app, &ctx, rect, &sources);
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::epaint::Shape::Mesh(mesh)
+            if !mesh.indices.is_empty() && sources.iter().any(|source| source.tex.id() == mesh.texture_id))
+    }), "the same paint actually submitted a source image mesh");
+    assert_ne!(app.fullscreen_idx, before, "the actual paint must reanchor");
+    assert!(
+        app.fullscreen_page_layout
+            .displayed_pages()
+            .next()
+            .is_some(),
+        "the paint retains its displayed transforms"
+    );
+    assert!(app.fullscreen_page_layout.continuous_boundary.is_some());
+    script_997_assert_boundaries(&mut app, Some(false), Some(false));
+}
+
+#[test]
+fn script_997_continuous_split_second_half_stays_stable_on_next_paint() {
+    for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+        for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+            let ctx = egui::Context::default();
+            let (mut app, rect, sources) = script_997_continuous_fixture(&ctx, flow, mode);
+            app.fullscreen_idx = Some(6);
+            app.reconcile_fullscreen_page_slice(6);
+            let second = app.split_direction_now().unwrap().second();
+            app.set_fullscreen_page_slice_for_display_unit(second);
+            script_997_continuous_pass(&mut app, &ctx, rect, &sources);
+            script_997_assert_boundaries(&mut app, Some(false), Some(false));
+            assert_eq!(app.fullscreen_page_slice, second);
+            let before = (
+                app.fullscreen_idx,
+                app.fullscreen_page_slice,
+                app.fs_vertical_scroll,
+            );
+            script_997_continuous_pass(&mut app, &ctx, rect, &sources);
+            assert_eq!(
+                (
+                    app.fullscreen_idx,
+                    app.fullscreen_page_slice,
+                    app.fs_vertical_scroll
+                ),
+                before
+            );
+            script_997_assert_boundaries(&mut app, Some(false), Some(false));
+            // An unnecessary same-half reanchor clears this cache even though
+            // its index/slice/scroll remain unchanged. A stable paint retains it.
+            assert!(
+                app.slideshow_scroll_range_cache.is_some(),
+                "{flow:?} {mode:?}"
+            );
+            assert!(
+                app.fullscreen_page_layout
+                    .displayed_pages()
+                    .next()
+                    .is_some()
+            );
+        }
+    }
 }
