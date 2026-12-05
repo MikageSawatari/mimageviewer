@@ -81,6 +81,7 @@
 - 再発防止: 段 1・段 2 が片付いたら、新しい warning を増やさない検査を足す。たとえば pre-push や CI で、件数が基準を超えたら止める。今の pre-push は clippy を流すだけで、warning では止まらない。
   - 2026-12-05 夜の利用者判断: 統括へ出した案 A で実装する。既存の pre-push に、`cargo check --all-targets --features test-script` の警告を「ファイル + lint 名 + 項目名」で数え、基準ファイル (detached 凍結の 54 件と vendor の分) に無いものが出たら push を止める検査を足す。ブランチ `warn-gate-996` で進める。
   - 同じ判断で、dev-tools の bin 4 本は 1 本ずつ使う意味を調べて直すか消す。疑い 2 件 (`CacheMaintPending.cancel`・旧 AudioTap) は続けて調べ、実害があれば原因を直し、使われていないだけなら整理する。
+  - 続きの実装 (2026-12-05、`warn-gate-996`、共有 runner 検証待ち): pre-push の rustc warning 増加検査と合成 fixture テスト、dev-tools の bin 3 本の現行 API 追従、旧 Lanczos spike bin の撤去、未使用の `CacheMaintPending.cancel` と旧 AudioTap 一式の撤去。spike の lib module は内部テスト 4 件が使うため保持し、製品使用の WGSL も維持した。warning 基準はコメントだけを用意し、設計担当が実ビルドの `python scripts/check_rust_warnings.py --update` で生成する。コンパイル・Rust テストは実装担当では実行しない。
 - 注意: 大きな機械的変更になるので、master 取り込みの前後で関連ブランチとの衝突を確かめる。共有の土台 (App 全体) を変えるので、本体 lib 全件の対象にする。
 
 ### 1.995 選んだ複数の静止画を、パラパラ漫画のように動画として再生する — 利用者要望 (2026-12-04)

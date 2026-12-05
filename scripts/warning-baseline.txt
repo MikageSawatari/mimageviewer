@@ -1,0 +1,3 @@
+# rustc warning baseline v1 (not populated yet).
+# The design lead must run: python scripts/check_rust_warnings.py --update
+# Only explicitly accepted warnings belong here; explain them in the commit message.

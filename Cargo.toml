@@ -237,13 +237,6 @@ bench = false
 required-features = ["dev-tools"]
 
 [[bin]]
-name = "gpu_lanczos_spike"
-path = "src/bin/gpu_lanczos_spike.rs"
-test = false
-bench = false
-required-features = ["dev-tools"]
-
-[[bin]]
 name = "gen_bucket_figures"
 path = "src/bin/gen_bucket_figures.rs"
 test = false

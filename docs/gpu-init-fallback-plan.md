@@ -65,6 +65,8 @@ OpenGL は入れない (WGL の初期化を全利用者に足すことになり�
 - 動画 HUD の別 Instance (`src/video/native_presenter/overlay_gpu.rs` 約 31、DX12 専用) も同じく FXC にする。
 - テストの `ui_harness` も製品と同じ設定にする。独自に Instance を作る GPU fixture (§3 のテスト用の項に列挙) も明示的に FXC にし、
   shader の回帰が製品と同じ compiler で走るようにする。`src/bin/gpu_lanczos_spike.rs` (開発用) は対象外。
+  後記 (§1.996): 製品統合済みで製品側にも計測テストがあるため、この bin と Cargo 登録は撤去した。
+  spike の lib module は内部テスト 4 件が使うため残し、製品でも使う WGSL も維持した。
 - 理由: 実行環境にたまたまある DLL で挙動を変えない (v4.7 と同じ・開発機とテストで確かめている構成に揃える)。
   知らない `dxcompiler.dll` を読み込まない。mIV は追加の GPU 機能を要求しておらず、SM 6 は要らない (Codex 確認)。
 - 効果の見込み: 報告者の環境に `dxcompiler.dll` が無ければ効果は無い。原因の候補を 1 つ消すための変更で、直すとは主張しない。

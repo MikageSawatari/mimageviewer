@@ -1906,8 +1906,9 @@ source swap 中の受動表示なのでカーソル idle をリセットせず�
 `open_fullscreen` / `start_fs_load` 経路で扱う。
 
 mIV Remote の動画ストリーミングは fullscreen cache / native presenter を使わず、remote session
-state が headless `VideoPlayer` を所有して UI frame ごとに tick する。decoder と video/audio tap
-は継続するが、folder load、`open_fullscreen`、detached presentation は要求しない。そのため本体の
+state が headless `VideoPlayer` を所有して UI frame ごとに tick する。配信の映像・音声は独立した
+時計なし worker が生成し、ローカル再生の audio tap は使わない (旧 tap は §1.996 で撤去)。
+folder load、`open_fullscreen`、detached presentation は要求しない。そのため本体の
 既存表示を変更せず、「リモート接続中」modal を表示したまま配信できる。音声モードの `Music`
 surface は従来の music-only predicate のままで、remote streaming 専用 surface は持たない。
 
