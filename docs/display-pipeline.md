@@ -1598,6 +1598,21 @@ OFF/ON の再開、flow/direction、未知 PDF 保存、設定変更・項目削
 旧計算の不整合を固定していたため、承認された通常 open 一致の期待へ変更した（テスト内にも理由を記載）。
 コンパイル・実行での確認は未実施。
 
+設計担当の関連検証（`fd2d49384`）は 270 件中 268 件成功、以下の追加テスト 2 件が失敗した。
+両件ともテスト fixture を修正し、製品コード・文書方向の期待値は変更していない。修正後の再実行は設計担当が行う。
+
+- `spread1430_document_import_and_spread1872_save_use_open_direction`：
+  `sidecar_restore::begin_sidecar_restore_with_search_index` は sidecar OFF でも非空一覧のページ識別準備 owner を登録する。
+  旧テストは未完了の PDF owner を残して同じ App で EPUB を開き、
+  `App::prepare_visible_install` → `admit_visible_install_busy_state` で拒否されていた。
+  保存は引き続き PDF キー、最後の復元は未保存の EPUB キーだったため R2L になった。
+  文書ごとに App を独立させ、current_folder・保存キー・Saved・そのキーの DB 列も確認する。
+  行なしの既定は R2L、明示保存後は LtrCover/Paged/Ltr という期待を維持し、待ち・retry は追加しない。
+- `spread1430_import_reports_only_actual_spread_row_changes`：
+  新規ディレクトリへコピーする `copy_sidecar_bundle`（`fs::create_dir`）を同じ destination に 2 回呼んでいた。
+  再 export 後は、この fixture の TempDir 内にある古い転送 bundle だけを削除してから再コピーする。
+  取り込み先 DB は残すため、保存行の削除通知・同値取り込みの期待は変更しない。
+
 ### 2.2 ロードスレッド
 
 `App::start_fs_load` (app.rs) が 1 枚ごとに worker を spawn し、worker は

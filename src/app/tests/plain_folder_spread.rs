@@ -430,12 +430,17 @@ fn spread1430_plain_folder_without_passive_observation_uses_adopted_source() {
 #[cfg(windows)]
 #[test]
 fn spread1430_document_import_and_spread1872_save_use_open_direction() {
-    let mut app = phase_c_support::setup_app();
-    configure(&mut app, false, true);
-    app.settings.default_spread_mode = Mode::LtrCover;
-    app.settings.default_reading_flow = Flow::Paged;
-    app.settings.follow_document_reading_direction = true;
     for extension in ["pdf", "epub"] {
+        // Nonempty start_loading_items begins page-identity hydration even with
+        // sidecars disabled (sidecar_restore::begin_sidecar_restore_with_search_index).
+        // prepare_visible_install rejects a second open while that owner is active.
+        // Isolate the document fixtures instead of saving the previous PDF's key
+        // after a rejected EPUB open; no added polling, sleep, or timeout is needed.
+        let mut app = phase_c_support::setup_app();
+        configure(&mut app, false, true);
+        app.settings.default_spread_mode = Mode::LtrCover;
+        app.settings.default_reading_flow = Flow::Paged;
+        app.settings.follow_document_reading_direction = true;
         let key = app.tmp.path().join(format!("spread1430.{extension}"));
         app.start_loading_items(
             key.clone(),
@@ -449,6 +454,12 @@ fn spread1430_document_import_and_spread1872_save_use_open_direction() {
             Vec::new(),
             None,
         );
+        assert_eq!(
+            app.current_folder.as_ref(),
+            Some(&key),
+            "{extension} was not adopted"
+        );
+        assert_eq!(app.spread_container_key().as_ref(), Some(&key));
         let defaults = SpreadRestoreDefaults::for_book(&app.settings);
         app.apply_spread_for_key_with_document_direction(
             &key,
@@ -477,8 +488,28 @@ fn spread1430_document_import_and_spread1872_save_use_open_direction() {
             },
         ));
         assert_eq!(reading(&app), expected);
-        app.persist_spread_presentation(Mode::LtrCover, Flow::Paged, Direction::Ltr)
-            .unwrap();
+        assert_eq!(
+            app.current_spread_row_free_defaults(),
+            Some((Mode::RtlCover, Flow::Paged, Direction::Rtl)),
+            "the row-free default must follow the {extension} document direction"
+        );
+        assert_eq!(
+            app.persist_spread_presentation(Mode::LtrCover, Flow::Paged, Direction::Ltr)
+                .unwrap(),
+            crate::ui_fullscreen::SpreadPresentationPersistence::Saved
+        );
+        let stored = app
+            .spread_db
+            .as_ref()
+            .unwrap()
+            .get_state_with_fallback(&key, None);
+        assert_eq!(
+            stored.mode,
+            Some(Mode::LtrCover),
+            "explicit {extension} binding must be stored"
+        );
+        assert_eq!(stored.flow, Some(Flow::Paged));
+        assert_eq!(stored.direction, Some(Direction::Ltr));
         app.apply_spread_for_key_with_document_direction(
             &key,
             None,
@@ -486,7 +517,11 @@ fn spread1430_document_import_and_spread1872_save_use_open_direction() {
             Some(crate::pdf_loader::PdfReadingDirection::R2L),
         )
         .unwrap();
-        assert_eq!(reading(&app), (Mode::LtrCover, Flow::Paged, Direction::Ltr));
+        assert_eq!(
+            reading(&app),
+            (Mode::LtrCover, Flow::Paged, Direction::Ltr),
+            "stored {extension} binding must override document direction"
+        );
     }
 }
 

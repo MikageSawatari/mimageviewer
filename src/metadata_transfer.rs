@@ -14690,6 +14690,10 @@ mod tests {
             )
             .unwrap();
         export_at(&source_data, &source, false, &cancel, no_progress).unwrap();
+        // copy_sidecar_bundle creates a fresh destination with create_dir. Replace
+        // only this TempDir-owned transfer bundle before copying the new export;
+        // keep the imported DB intact so the removal notification is still tested.
+        fs::remove_dir_all(destination.join(SIDECAR_FILENAME)).unwrap();
         copy_sidecar_bundle(&source, &destination);
         let removed = import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
         assert_eq!(
