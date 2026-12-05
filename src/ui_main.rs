@@ -25888,7 +25888,8 @@ mod facet_filter_bar_tests {
             !wheel_remaining.get(),
             "popup wheel must not reach the grid"
         );
-        harness.run();
+        // Advance wheel smoothing and delayed tooltip passes before checking geometry.
+        harness.run_steps(8);
         let after = facet_choice_scroll_layout(&harness.ctx, "facet_choice_scroll_layout").unwrap();
         after.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
         after.assert_scrolled_to_end(before, pixels_per_point);
@@ -25967,7 +25968,8 @@ mod facet_filter_bar_tests {
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Unknown,
         });
-        harness.run();
+        // Wheel smoothing needs more passes than the default idle-settle budget.
+        harness.run_steps(8);
         let after =
             facet_choice_scroll_layout(&harness.ctx, "ai_facet_choice_scroll_layout").unwrap();
         after.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
