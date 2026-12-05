@@ -5,7 +5,7 @@
   案 A の版で、r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r9 が
   「構造的修正への合意: AGREE、判定: REVISE」、r10 (d28e96a46) が「構造的修正への合意: AGREE、判定: ACCEPT WITH CHANGES」。
   r10 への指摘 (P2: 排出の egui 側で native の離しまで消える、P3: 意味の event の説明と後段の一覧の訂正) は本版で反映した
-  (末尾の対応表)。承認時点では実装・テストは未着手だった。実装 f673f0830 の独立レビュー (同じ Sol / xhigh 担当) は構造的合意 AGREE、判定 REVISE。指摘の対応と設計担当の判断は §10.4、追加のビルドエラーへの対応と静的照合・detached の確認は §10.5。
+  (末尾の対応表)。承認時点では実装・テストは未着手だった。実装 f673f0830 の独立レビュー (同じ Sol / xhigh 担当) は構造的合意 AGREE、判定 REVISE。指摘の対応と設計担当の判断は §10.4、追加のビルドエラーへの対応と静的照合・detached の確認は §10.5。再レビューは構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。関連 1851 件の成功と残る P2 / P3 への対応は §10.9 (追加分は未実行)。
   実装は §1.723 取り込み後の指定 HEAD 53d457ada から本ブランチで行った (下の §10、実行検証は未実施)。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
@@ -983,7 +983,7 @@ impl SharedImmediateFrame {
   だけで入れていたので、本番の形 (ROOT にフォーカス、全画面に無し、edge あり) に直す。r3 ではスクリプトが ROOT の D で
   走るので、名前と期待を「ROOT の D と子フォーカスで、スクリプトの実行が各 1 回、後処理と移動の扱いが一致」に合わせる (名前の案:
   `operation_script_media_same_context_root_keys_run_script_after_viewer_pass`)。
-  設計担当の判断 2026-12-06: 子フォーカスの master でも同じ移動が消える既存問題があるため、R2 は ROOT と子の結果の一致を検査する。共有 barrier とスクリプトの識別子の問題の修正は §1.897 の範囲外で、別項目として起票が要る (ここでは番号を付けない)。根拠は §10.7。
+  設計担当の判断 2026-12-06: 子フォーカスの master でも同じ移動が消える既存問題があるため、R2 は ROOT と子の結果の一致を検査する。共有 barrier とスクリプトの識別子の問題の修正は §1.897 の範囲外で、master の §1.1003 (275b9a7c9) として起票済み。根拠は §10.7。
 
 r1 の指摘の回帰:
 
@@ -1157,10 +1157,11 @@ A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え、r6 で前�
   割り当たっていないキー。期待: ページ送りが 1 回、割り当たっていないキーは排出され、後段に届かない。同じ準備で Esc を押した場合、
   D の handler が演出の無い経路と同じ順で Esc を扱い (固定の Esc の経路が先)、結果 (閉じる / 一覧へ戻る) と検索バー・条件・下書きが、
   演出の無い経路で同じ操作をした結果と一致する。
-  (d) **設計担当の判断 2026-12-06: 前提の誤りのため外す。** main の全画面中は既存の
-  `viewer_session_blocks_main_window` → `pinned_search_availability_including_context_menu` により検索欄が無効で、
-  演出中の ROOT の検索欄で文字を入力する場面は起きない。この TextEdit の文字入力を全体の update で検査する要求を外す。
-  排出が `TextInput` の所有を除くこと (各 phase・IME の変換中を含む) は (e) の単体回帰で維持する。
+  (d) **設計担当の判断 1 の訂正 2026-12-06: 一時検索欄について「前提の誤りのため外す」を撤回し、全 update の回帰を戻す。**
+  main 全画面中、一時欄の `Local.temporary_id()` の TextEdit は有効。availability は履歴 popup と ▼ だけを止める。
+  実際に描いた一時欄をクリックしてフォーカスを取得し、演出の有無それぞれで文字入力・矢印によるカーソル移動・Esc を全 update へ配送する。
+  ROOT の TextInput の所有とフォーカスを保って文字を挿入でき、Esc は検索欄を閉じて viewer を閉じないこと、および通常経路との一致を検査する。
+  固定欄は TextEdit 全体が無効なので対象を分ける (§10.4)。TextInput の各 phase・IME の変換中の排出除外は (e) の単体回帰も維持する。
   detached の演出中に有効な main の検索欄は、A / D / 排出の対象外である (§10.5 のコード確認)。
   (e) 所有者ごとの単体の検査: 排出の関数に対し、`ApplicationShortcut`・非テキストの `FocusedUi`・`Unclaimed` では egui の押下の
   event と native の押下 (egui の event の無いものを含む、自動繰り返しを含む) を全部取り除き、`Modal`・`TextInput` の各 phase と
@@ -1541,7 +1542,7 @@ r1・r2 (退けた版) の要約:
 - **Q17 の説明を直し、対象外の範囲を記録する**: 終了キーを D が処理するのは全画面の pass が移動を受け付けなかったフレームだけ。
   通常の新しい演出はメディアの項目では始まらない (`page_turn_view_eligible`)。既存の barrier が残る遷移は未確認として分けた。
 
-## 10. 実装の記録 (2026-12-05、未検証・未取り込み)
+## 10. 実装の記録 (2026-12-05 着手、08eda063a の関連 1851 件成功・追加分は未実行・未取り込み)
 
 - 作業ツリーと基点: `G:\home\mimageviewer-triagefix18`、`fix-897-root-keys-as-values`、HEAD 53d457ada。着手時は clean。
   利用者指示により cargo のビルド・テスト・検証バイナリ作成・commit は行っていない。再現テスト R1 を製品コードより先に追加したが、
@@ -1579,7 +1580,8 @@ r1・r2 (退けた版) の要約:
 - 実装レビューへの追補 (2026-12-06):
   `page_turn_root_897_direct_shift_step_stack_registration_skips_root_ctrl_folder_navigation` は見開きずらし・ステップ・スタックの実 handler で移動欄を立てずに継続が登録されることと、子の描画結果によって ROOT の Ctrl+Down / B が D を通らず排出されることを検査する。
   `page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys` は実 ZIP の選択した本を開き、キャンバスの終了から親一覧への保留を作り、fullscreen_idx が残っていても ROOT の B / →が動かず、保留を 1 回配送して親一覧へ帰ることを検査する。
-  `page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft` は固定 / 一時の実 TextEdit で入力し、Enter で条件を適用し、別の未送信 draft を入力してから R23(a) の commit + ROOT Esc を全 update で通す。適用条件・draft・バー・closable_owner と押下の排出を検査する。R23(d) の演出中の TextEdit の全 update 要求は、設計担当の判断 2026-12-06 により前提の誤りとして外した (§10.4)。TextInput の保持は所有者ごとの単体回帰で維持する。
+  `page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft` は固定 / 一時の実 TextEdit で入力し、Enter で条件を適用し、別の未送信 draft を入力してから R23(a) の commit + ROOT Esc を全 update で通す。適用条件・draft・バー・closable_owner と押下の排出を検査する。
+  R23(d) は一時欄について回帰を戻した。新規 `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary` は全画面中の実 TextEdit をクリックし、演出あり / なしの両方で TextInput の所有、1 字ずつの入力・矢印でのカーソル移動後の挿入、Esc による一時欄だけの終了を全 update で比較する。固定欄が無効となる根拠とは分ける (§10.4・§10.9)。各 phase の排出除外の単体回帰も維持。追加分は未実行。
   R20(g) は `FS_IMAGE_ACTIVE_SCOPES` と `is_user_facing()` で Ordinary の集合を全列挙し、App を作らない 1 個の Keymap の conflict 表で終了操作との全組を検査する (2026-12-06 の実行後の修正)。実 Full handler と A→D の結果の比較は代表 2 組を別テストに分けた (§10.6)。両者の初期 barrier 条件を同じにして、受付条件と順序の比較を混同しない。
   `page_turn_root_897_fixed_debug_and_shift_arrows_match_ordinary_execution_and_exit` は FX1 の出力要求 1 回と非終了、FX2 の送りの登録と非終了を同じ比較で検査する。デバッグ出力・キャプチャ保存・OS コピーの要求は明示的な cfg(test) の記録先へ差し替え、実ファイル出力・OS clipboard I/O を行わない。キャプチャは既存の pixel work の準備に成功してから要求を記録する。
 - §6.3 の既存テストは共有 Context と A → viewer → D の順へ移行した。`ForwardedKey` の列挙は生成元の撤去に合わせて外した。
@@ -1633,7 +1635,10 @@ r1・r2 (退けた版) の要約:
 - P1: `native_operation_key_edges` は消費されない配送履歴。R1、assert_drained、所有者ごと・兄弟 viewport の押下を現キューの `pressed_key_down` で検査し、離しは `consume_key_edges` の結果で残存と 1 回だけの消費を検査する。操作 ID の元の配送を照合する既存の履歴の使用は残した。
 - P2: R20(g) の Ordinary の集合への限定、Full と A→D の結果の比較、FX1 / FX2 の実消費、R17b(iii) / R16 / R23(a) の追加範囲は §10.1 の実テスト名のとおり。既存の期待を弱める変更はしない。
 - P3: `drain_root_turn_keys` の native 件数は `consume_all_key_down_with_result(...).matched_count`。A / D が消費済みの Enter 等を排出件数へ含めない。保持する所有者のログの有無も現キューを読む。排出の場所と保持対象は変えていない。
-- **設計担当の判断 2026-12-06: R23(d) は前提の誤りのため外す。** `App::viewer_session_blocks_main_window` (`src/app.rs:67960`) と `pinned_search_availability_including_context_menu` (`src/app/pinned_search.rs:1066-1080`) により、main の全画面中は固定 / 一時の検索欄が無効で、演出中の ROOT の検索欄への文字入力は起きない。演出中の TextEdit の文字入力を全体の update で検査する要求を外し、排出が TextInput の所有を除くことは単体回帰のまま維持する。検索欄を有効にする述語・viewport 経路は変えない。R23(a) の実入力は全画面を開く前の検索欄で行う。detached 中の main の入力をこの除外判断の対象にせず、A / D / 排出が作用しないことを §10.5 で確認した。
+- **設計担当の判断 1 の訂正 2026-12-06: R23(d) を外す判断を一時検索欄について撤回する。** 初回判断は availability が TextEdit も無効にすると解釈したが、一時欄では誤りだった。
+  一時欄 (`Local.temporary_id()`) は `src/ui_main.rs:19621-19640` で show_singleline に availability を渡すだけで、`src/ui_history_field.rs:207-210` の enabled は履歴 popup / ▼ 用。TextEdit 自体は `323-331` で有効のまま描く。`src/app/main_chrome.rs:21-35` の gate はモーダル等によるもので、全画面そのものを条件にしない (`src/app.rs:25040-25043`)。従って全画面中にも実フォーカスと文字入力が成立し得る。
+  固定欄は別で、`src/app/pinned_search.rs:1478` の availability が `src/ui_pinned_search.rs:207` の add_enabled_ui(enabled.is_ok()) を通して TextEdit 全体を無効にする。main 全画面の拒否は `src/app.rs:67964-67972` / `src/app/pinned_search.rs:1079-1080` による。固定欄に対する判断は維持する。
+  一時欄の R23(d) は実 TextEdit と全 update の回帰へ戻した (§10.1・§10.9)。所有者の直接 cache では代用しない。製品の入力順・述語・viewport 経路は変更しない。R23(a) の実入力は従来どおり全画面を開く前に行う。detached の対象外の根拠 (§10.5) も変わらない。
 - 今回は製品の入力の順・detached 述語・viewport 経路・待ち時間を変えていない。追加 hook は cfg(test) で明示的な記録中だけ有効。利用者指示により cargo・commit は実行せず、設計担当が上の nextest 式でビルドと実行を行う。
 - 静的確認: 修正した Rust 7 ファイルへの直接の `rustfmt --check --edition 2024 --config skip_children=true` と `git diff --check` は成功。新規 hook を含む。型・実行結果の確認は上記のとおり設計担当へ引き継ぐ。
 
@@ -1665,7 +1670,7 @@ r1・r2 (退けた版) の要約:
 | --- | --- |
 | R16 `page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys` | 観測と fixture の誤り。book_bookmark_request_seq は追加以外の ensure_current_book_bookmarks_loaded の読込要求でも増える。cfg(test) の既存 effect probe で add_current_book_bookmark の入口そのものを数え、0 回を要求する。B が呼ばれたら有効な本かどうかにかかわらず失敗し、期待を弱めない。ROOT 入力の直前の barrier 有効も明示的に検査する |
 | R23(a) `page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft` | fixture の誤り。描画用 ready_app は items / fs_cache だけを作り thumbnails が無い。これを全 update の一覧へ流して ui_main の添字参照が失敗した。既存の typing / plain-folder 回帰と同じく、実在する小さな PNG 4 枚を load_folder_and_finish_for_test で一覧へ公開する physical_listing fixture に変更。thumbnails と items の長さ、一覧であることを検査する |
-| R2 `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` | **master の子フォーカスにもある既存問題 (§1.897 の対象外)**。merge_script_action はスクリプト移動の navigation_operation を None にし、共有 barrier は非キーの fact だけを選ぶため、ScriptSlot のキー fact では command が作られず、移動が消える。設計担当の判断 2026-12-06 に従い、ROOT と子を同じスクリプト・実 turn・native / egui 配送で比較する R2 へ変更した。両経路で初回のスクリプト評価 1 回、repeat は 0 回、後処理・idx・継続先・barrier の状態の一致を検査する。共有問題の修正は行わず、別項目として起票が要る (番号は設計担当が master で取る)。master の根拠は §10.7 |
+| R2 `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` | **master の子フォーカスにもある既存問題 (§1.897 の対象外)**。merge_script_action はスクリプト移動の navigation_operation を None にし、共有 barrier は非キーの fact だけを選ぶため、ScriptSlot のキー fact では command が作られず、移動が消える。設計担当の判断 2026-12-06 に従い、ROOT と子を同じスクリプト・実 turn・native / egui 配送で比較する R2 へ変更した。両経路で初回のスクリプト評価 1 回、repeat は 0 回、後処理・idx・継続先・barrier の状態の一致を検査する。共有問題の修正は行わず、master の §1.1003 (275b9a7c9) として起票済み。master の根拠は §10.7 |
 | R8 `page_turn_root_897_hud_close_wins_and_drains_native_only_f12` | fixture の誤り。UI の準備・押下・離しを別フレームにして、その間に終了 / flat 完了しても最後の ROOT キーが演出中に届くと仮定していた。空入力で barrier が無い Full handler、または終了後は handled=false が正当。実 widget の矩形を演出前に prime_without_root_keys で作り、新しい実 turn のフレームに HUD の押下・離しと ROOT の B / F12 をまとめる。キーのフレームで barrier 有効を要求し、handled の assertion は維持。子の focus の準備も renderer と一致させる (フラグ差だけから WindowFocused event の発生は主張しない) |
 | R3 `page_turn_root_897_popup_blocks_navigation_but_allows_non_navigation` | fixture / 状態の期待の誤り。止めた押下の後の継続無しの flat は、後の begin_page_turn_viewer_frame で正当に完了する。閉じた後の通常の送りを古い barrier の継続だと決めつけていた。popup の ROOT / 子それぞれで「開いている矢印」「許可されたズーム」「閉じた後の矢印」を新しい実 turn から検査する。最後は正確な継続先 idx+1 を要求し、単なる no-op を成功にしない。popup の準備も子のフォーカスを変えない |
 | R4 `page_turn_root_897_repeat_admission_matches_ordinary_root_route` | fixture の誤り。state=Inactive の代入だけでは古い navigation sequence が残り、新しい target を拒否する。通常側を wheel 未受付の新しい ready fixture にして sequence が空であることを検査する。離したケースは egui / native Up に加えて合成タイムラインにも Up を入れ、current level と配送の前提を一致させる。4 ケースの受付の期待と通常 / 演出中の一致は維持 |
@@ -1674,7 +1679,7 @@ r1・r2 (退けた版) の要約:
 
 - 共通の焦点の前提: `ready_wheel_viewer_with_focus` を追加し、既存の ready_wheel_viewer の focused=true は維持する。§1.897 の ROOT フォーカス fixture だけを最初から子 focused=false にする。ROOT の focus_lost で別の子を取り消さない製品の条件は変更していない。physical_listing は実データ公開を使い、全 update 前に表の長さをそろえる guard を製品へ追加しない。
 - R20(g) の純粋な全列挙は 1 秒程度を目標にした構成 (1 回の conflict scan)。新規 `page_turn_root_897_shared_global_predecessor_matches_ordinary_execution_and_exit` は FsClose と Global の ToggleAlwaysOnTop、`page_turn_root_897_shared_navigation_predecessor_matches_ordinary_execution_and_exit` は FsBackToList と FsPageNext を実 Full / A→D で比較する。各テストは同時に AppTestEnv を 1 つだけ持ち、終了・実行結果・継続先を要求する。FX1 / FX2 の代表比較も維持。所要時間は未計測。
-- 変更範囲: input_regression_tests.rs の fixture / 上記テスト、archive_inner_book_s1.rs の一覧 fixture と追加の入口の観測、app.rs::add_current_book_bookmark の cfg(test) の明示的 capture 中だけの記録。製品の公開範囲・detached 述語・viewport 経路・barrier の実装・待ち時間は変更していない。共有 barrier とスクリプト移動の既存問題は §1.897 の対象外とし、別項目として起票が要る (番号はここで付けない)。
+- 変更範囲: input_regression_tests.rs の fixture / 上記テスト、archive_inner_book_s1.rs の一覧 fixture と追加の入口の観測、app.rs::add_current_book_bookmark の cfg(test) の明示的 capture 中だけの記録。製品の公開範囲・detached 述語・viewport 経路・barrier の実装・待ち時間は変更していない。共有 barrier とスクリプト移動の既存問題は §1.897 の対象外とし、master の §1.1003 (275b9a7c9) として起票済み。
 - 再実行の絞り込み (R2 は ROOT / 子の結果の一致を検査): `test(page_turn_root_897) | test(operation_script_media_same_context_root_keys_run_script_after_viewer_pass)`。共有 fixture の既存回帰も含む確認は、§10.1 の広い式を使う。cargo・commit は実行しない。
 - 静的確認: 変更した Rust 3 ファイルの直接の rustfmt --check と git diff --check は成功。新 helper の公開範囲は cfg(test, windows) の pub(crate) のまま、一覧公開 / IndexerInit / 合成 Up / KeymapSettings の引数と型を宣言へ照合した。backlog は状態 1 行と次の 1 行だけを置換 / 追記し、その他のバイト・改行を保持した。修正後の成功と 1 秒の所要時間は未確認。R2 は後掲の設計担当判断により、ROOT / 子の結果を比較する assertion へ変更した。
 
@@ -1685,7 +1690,7 @@ r1・r2 (退けた版) の要約:
 - master の barrier は operation=None なら同じ destination の非キー fact だけを探す (barrier.rs:267-278)。新しい子の F17 キーは `page_turn_pre_draw` (master page_turn.rs:1864) / observe_for_frame (1490) でキー fact として観測され、同時の pointer / pad / slideshow 入力は無い。従って子のスクリプトでも fact=None、command=None のまま true を返し、dispatcher は idx を進めずに戻る。master の子フォーカスにもある問題とコードで確認した。F17 は終了キーでなく、begin_page_turn_viewer_frame の ROOT 転送関連の差がこの結論を変える経路ではない。finish_fs_script_frame の master の受付の式と本ブランチの fs_frame_navigation_accepted は同じ集合で、この入力ではいずれもスクリプトを許可する。
 - `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` は同一テストで子側を先に測り、その結果を ROOT 側と比較する。スクリプトの操作列は同じ FsNavigatorToggle / FsPageNext。各経路は別の同形の App を順次作り、viewport ごとの元の native edge と egui event だけを配送する。子の場合は子 focused=true / ROOT=false、ROOT の場合はその逆。実行後と repeat 後の idx・継続先・barrier 状態を比較し、navigator の 1 回の反転と notice、reader が閉じないことも維持する。継続を無条件に要求する期待から §1.897 の一致の保証へ置き換え、既存の移動消失を固定の期待にはしていない。
 - 厳密な回数は実際の script.evaluate_slot の直前を既存の cfg(test) の effect probe へ記録する。両経路で初回に script_slot:1 が 1 件、repeat は 0 件を要求し、toggle の偶奇だけで回数を推測しない。評価・validation・実行は通常のまま続ける。SharedImmediateFrame は R2 用の明示的な focus_script_input_on_root を追加し、他の fixture は ROOT の既存の設定と子 false の既定値を維持する。前の 6 件の修正と R20(g) の分割は変更しない。
-- **別項目として起票が要る**: 演出中のスクリプト移動が navigation_operation=None と共有 barrier の識別子の扱いにより消える、master 既存の問題。§1.897 の範囲外。番号は設計担当が master で取るため、本ブランチでは番号や新しい項目を作らない。barrier・識別子・製品の公開範囲・detached 述語・viewport 経路は修正していない。
+- **master の §1.1003 (275b9a7c9) として起票済み**: 演出中のスクリプト移動が navigation_operation=None と共有 barrier の識別子の扱いにより消える、master 既存の問題。§1.897 の範囲外として扱う。barrier・識別子・製品の公開範囲・detached 述語・viewport 経路は修正していない。
 - master / 作業ブランチのテストの実行、cargo、commit、修正後の独立レビューは未実施。コードでの確認と比較回帰の追加であり、実行成功を主張しない。再実行の式は §10.6 の R2 を含む式のまま。
 - 静的確認: 変更した Rust 3 ファイルの直接の rustfmt --check と git diff --check は成功。focus helper と既存の effect probe の可視性・引数、比較する Option / Vec / tuple と FnOnce の借用を宣言と照合した。backlog は該当の「次」の 1 行を R2 の判断と次の 2 行へ置き換えた以外、既存のバイト・改行を維持した。
 
@@ -1704,3 +1709,13 @@ r1・r2 (退けた版) の要約:
 - 新しいテスト名は追加せず、上記 3 件の準備と前提の assertion を修正した。既存の pass helper が出力を捨てる前に textures_delta を clear する手順も維持。再実行: `test(page_turn_root_897_book_parent_return) | test(page_turn_root_897_hud_close) | test(page_turn_root_897_popup)`。共有 fixture を含む広い確認は §10.1 の式。
 - cargo・commit・修正後の実行と独立レビューは未実施。設計の合意と実装レビュー AGREE / REVISE の記録は変更しない。
 - 静的確認: 変更した Rust 1 ファイルの直接の rustfmt --check と git diff --check は成功。呼出先の可視性・引数と Popup callback の Send / Sync、close_response の参照と矩形の Copy を宣言へ照合した。backlog は既存の「次」1 行を対応と次の 2 行へ置き換え、それ以外のバイト・改行を保持した。
+
+### 10.9 08eda063a の成功・再レビューと一時検索欄の R23(d) の復帰 (2026-12-06)
+
+- 設計担当の実行結果: **08eda063a の関連 nextest 1851 件すべて成功**。独立実装再レビュー (Sol / xhigh) は構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。今回の追加分は未実行で、追加差分のレビュー結果は未受領。
+- P2 / 設計担当の判断 1 の訂正: 固定と一時では無効化の範囲が異なることを呼出先までコードで確認した (§10.4)。一時欄は全画面中も文字を受け付け得るため R23(d) を戻す。製品の入力順・述語・viewport 経路は変更しない。
+- 新規 `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary`: 実 PNG を公開する physical_listing と HeadlessEpiIntegration::update を使う。既存の fullscreen_keep_on_app_switch 設定を両経路で使って viewer を保ち、ROOT の入力配送での TextInput の所有を、main のフォーカスによる終了の方針と分けて検査する。wall-time の grace に依存せず、OS による Focus 要求の反映はこの headless 回帰の対象にしない。演出側は実 wheel から seed し、既存 TestClock で motion 時刻を固定する (待ち時間や製品の演出時間は延長しない)。通常側は新しい App で演出を無効にして同じページを描く。
+- 全画面中に描いた実 TextEdit の有効な矩形をクリックしてフォーカスを取得し、native の押下 / 離しと egui の Key / Text を配送する。a → b → ← → x が axb となること、Esc が一時欄 / 下書き / 検索 owner を終了して viewer の idx は保つことを比較する。入力の各フレームで実 child pass、演出側の barrier の継続、継続送り無しを要求する。TextInput の所有は同じ ROOT pass の end callback で製品の cache を読み取るだけで、テストからは設定しない。既存の effect probe は viewer action の漏出が無いことを検査し、出力を捨てる前に textures_delta を clear する。
+- P3: backlog の状態は関連 1851 件成功・追加分は未実行へ更新。R2 の既存問題は master の §1.1003 (275b9a7c9) として起票済み。設計 r10 の承認と、実装の今回の判定を区別して記録する。
+- 変更は input_regression_tests.rs の新規回帰と正本・detached §11・backlog・operation-script-plan.md の記録。製品コードは変更しない。cargo・commit・追加回帰の実行は未実施。再実行: `test(page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary)`、関連範囲は §10.1 の式。
+- 静的確認: 追加した Rust 回帰の直接の rustfmt --check と git diff --check は成功。TestClock::at の pub(super) は page_turn の子孫である回帰から参照可能で、App の各入口・effect probe・native pending API・backend.update の公開範囲と引数を宣言へ照合した。owner の記録は Send / Sync の Arc<Mutex<Vec<Option<KeyboardOwner>>>> で読み取りだけを行い、AppTestEnv は同時に 1 個だけ持つ。backlog は §1.897 の既存 4 行を置換した以外のバイト・改行を保持した。コンパイラによる型・借用検査は未実施。

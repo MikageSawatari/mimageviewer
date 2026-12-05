@@ -268,17 +268,18 @@
 
 ### 1.897 紙めくりの演出中に ROOT にフォーカスがあると、全画面のキーが処理されない可能性 (§1.341 の転送の分岐が子 viewport の描画中は常に偽) — §1.363 段 3 の作業から (2026-11-25)
 
-- 状態: **修正中・未取り込み (関連回帰で失敗、修正後の再実行待ち) (ブランチ fix-897-root-keys-as-values、実行時の観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
+- 状態: **修正済み・未取り込み (08eda063a の関連 nextest 1851 件すべて成功、追加分は未実行) (ブランチ fix-897-root-keys-as-values、実機での観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) 原因はコードで確定 + (d) detached 凍結。egui の Context は Arc 共有で `viewport_id()` は viewport stack の先頭なので (vendor/egui `context.rs` 751 行)、immediate viewport の子 pass の中では ROOT の比較 (`ui_fullscreen.rs` 29656 行付近) は常に偽。`input()` も子の入力を読むので、`begin_page_turn_viewer_frame` のループも ROOT のキーを見ていない。演出中に ROOT にフォーカスがあると ROOT pass は handled を返し、キー (Esc を含む) はどこにも消費されない (推論)。既存の転送テストは別々の Context を 2 つ作っていて本番の形と違う。直し方は ROOT のキーを値として運ぶ形だが、描画 / viewport の経路が detached と共有なので、凍結の決まり (ClaudeCode と Codex の構造修正への合意 + detached-rework-plan.md への記録) が要る。見え方は変わらない (落ちていたキーが処理される)。
 - 判断 2026-12-05 (利用者、統括経由): **Q5 で直す**。演出中も ROOT のキーは ROOT の pass の中で処理する (全画面を描く前に終了キー、描いた後に残りのキー。全画面の結果は戻り値で受ける)。ROOT で処理したキーの結果が 1 フレーム遅れて描かれることは了承済み。案 A (ROOT のキーを値として運び、全画面の pass で処理する) の、キー入力の共通部品への変更は行わない。設計は docs/page-turn-root-keys-897-plan.md (ブランチ fix-897-root-keys-as-values)。
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ `fix-897-root-keys-as-values`、未取り込み): 原因は `src/ui_fullscreen.rs::fullscreen_root_input_for_frame` が共有 Context の clone を子 pass へ渡し、`begin_page_turn_viewer_frame` と描画中の ROOT 分岐が子の入力を読んでいたこと。
   ROOT の pass で専用終了キーを描画前、残りを描画後に同じ handler で処理し、全画面の受付は戻り値で受ける。演出中の残りの押下は D の位置の直後の 1 か所で排出し、テキスト入力・モーダルと離しは保つ。設計の正本と detached §11 に記録。
   回帰: `root_escape_during_turn_closes_the_viewport_viewer_in_shared_context`、`page_turn_root_897_*`、`operation_script_media_same_context_root_keys_run_script_after_viewer_pass`。実行での確認は設計担当が行う。
-- 追補 2026-12-06: f673f0830 は E0599、de6dd9e14 は E0624 で関連テストのビルド失敗 (ともに実行 0 件)。上書きと継続の検査を既存の API へ変更。独立実装レビューは構造的合意 AGREE / REVISE、修正後は未受領。R23(d) は設計担当の判断 2026-12-06 により前提の誤りのため外し、TextInput の排出除外の単体回帰を維持。detached 中の ROOT は A / D / 排出の対象外とコードで確認 (正本 §10.5)。
+- 追補 2026-12-06: f673f0830 は E0599、de6dd9e14 は E0624 で関連テストのビルド失敗 (ともに実行 0 件)。上書きと継続の検査を既存の API へ変更。初回の独立実装レビューは構造的合意 AGREE / REVISE。その後の判定は ACCEPT WITH CHANGES (08eda063a)。R23(d) を外す初回判断は一時欄について撤回し、実 TextEdit と全 update の回帰を復帰 (追加分は未実行)。固定欄の無効化と各 phase の排出除外の単体回帰は維持。detached 中の ROOT は A / D / 排出の対象外とコードで確認 (正本 §10.5・§10.9)。
 - 実行後の対応 2026-12-06: 3716aa76a の関連 nextest 1849 件では既存回帰は成功、新規 7 件失敗・1 件タイムアウト。fixture のフォーカス・一覧公開・通常側の状態・起動完了を修正し、追加の観測は実際の入口を数える。総当たりの App のロックの入れ子を純粋な全列挙と代表比較へ分割 (正本 §10.6)。
-- R2 の判断 2026-12-06 (設計担当): master 77afaff59 の子フォーカスでも同じスクリプト移動が消える既存問題とコードで確認。§1.897 は ROOT / 子の実行回数・移動結果の一致を検査する R2 へ変更。共有 barrier とスクリプトの識別子の問題は範囲外として別項目として起票が要る (番号は設計担当が master で取るため、ここでは付けない)。根拠と変更は正本 §10.7。
+- R2 の判断 2026-12-06 (設計担当): master 77afaff59 の子フォーカスでも同じスクリプト移動が消える既存問題とコードで確認。§1.897 は ROOT / 子の実行回数・移動結果の一致を検査する R2 へ変更。共有 barrier とスクリプトの識別子の問題は範囲外で、master の §1.1003 (275b9a7c9) として起票済み。根拠と変更は正本 §10.7。
 - 関連テスト後の対応 2026-12-06: ceaaa13b6 は設計担当の nextest 1851 件中 1848 件成功、R2・R20(g) 成功、タイムアウト解消。残りの R16 / R8 / R3 は fixture の begin-pass 登録遅れ・HUD の直前 pass の hit-test 準備不足・popup の実描画不足と切り分け、input_regression_tests.rs で修正 (正本 §10.8)。製品の不変条件と期待値は維持。
-- 次: 設計担当が残り 3 件と共有 fixture の関連 nextest、再レビューを行う。今回差分の実行確認と検証バイナリの build は未実施。
+- 再レビュー対応 2026-12-06: 08eda063a は関連 nextest 1851 件すべて成功。独立実装再レビュー (Sol / xhigh) は構造的合意 AGREE、判定 ACCEPT WITH CHANGES (08eda063a)。一時検索欄は全画面中も TextEdit が有効なため R23(d) を戻し、`page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary` を追加 (正本 §10.9)。製品コードは未変更。
+- 次: 設計担当が追加分の nextest と指摘対応の確認を行う。追加分は未実行で、追加差分のレビュー結果は未受領。検証バイナリの build は未実施。
 
 ### 1.896 メインウィンドウの native 動画の全画面で、長押しの右クリックメニューが出ない可能性 — §1.363 段 3 の作業から (2026-11-25)
 

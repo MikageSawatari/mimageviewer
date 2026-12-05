@@ -1719,6 +1719,175 @@ mod root_897 {
         crate::key_input::clear_test_frame();
     }
 
+    // R23(d): the temporary bar's availability disables history, not TextEdit.
+    // Exercise its real focus and the complete A/viewer/D/drain/search update,
+    // against the ordinary fullscreen route, without injecting a keyboard owner.
+    #[test]
+    fn page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary() {
+        use crate::ime_focus::typing_probe as probe;
+        use crate::ui_pinned_search::PinnedSearchKind as Kind;
+
+        let _serial = crate::key_input::lock_test_input();
+        let _observations = probe::Session::new();
+        let _clock = clock_tests::TestClock::at(Instant::now());
+        let root = egui::ViewportId::ROOT;
+        let id = Kind::Local.temporary_id();
+        let mut results = Vec::new();
+        for during_turn in [false, true] {
+            crate::key_input::clear_test_frame();
+            let (mut app, shared) = SharedImmediateFrame::physical_listing();
+            app.settings.show_toolbar_search_local = false;
+            // Keep the viewer open in both paths while delivering ROOT frames;
+            // isolate text ownership from the main-focus close policy without
+            // depending on the wall-time grace of a newly opened viewer.
+            app.settings.fullscreen_keep_on_app_switch = true;
+            crate::ime_focus::install_ime_input_policy(&shared.ctx);
+            crate::key_input::install_operation_input_plugin(&shared.ctx);
+            let owners = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = owners.clone();
+            shared.ctx.on_end_pass(
+                "897 temporary search actual owner",
+                std::sync::Arc::new(move |ui| {
+                    if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+                        observed
+                            .lock()
+                            .unwrap()
+                            .push(crate::keyboard_input::cached_keyboard_owner(ui.ctx()));
+                    }
+                }),
+            );
+            let mut backend = eframe::HeadlessEpiIntegration::new(shared.ctx.clone());
+            let mut tick = |app: &mut App, events: Vec<egui::Event>| {
+                probe::begin_frame();
+                owners.lock().unwrap().clear();
+                shared.child_passes.borrow_mut().clear();
+                let (mut output, effects) =
+                    crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+                        backend.update(app, SharedImmediateFrame::raw(events))
+                    });
+                output.textures_delta.clear();
+                output.drop_without_applying_deltas();
+                assert!(
+                    effects.is_empty(),
+                    "text input ran viewer actions: {effects:?}"
+                );
+            };
+            app.open_search_shortcut(&shared.ctx, Kind::Local);
+            for _ in 0..3 {
+                tick(&mut app, vec![]);
+            }
+            assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
+            app.finish_text_input_submit(&shared.ctx, id);
+            tick(&mut app, vec![]);
+            assert!(!shared.ctx.memory(|memory| memory.has_focus(id)));
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+            for idx in 0..4 {
+                app.cancel_fs_page_load(idx);
+                crate::app::source_texture_test_support::seed(&mut app, &shared.ctx, idx);
+                app.record_page_dims_for_spread(idx, (400, 600));
+            }
+            if during_turn {
+                shared.seed_turn(&mut app);
+            } else {
+                app.settings.page_turn_animation_enabled = false;
+                app.fullscreen_idx = Some(1);
+            }
+            tick(&mut app, vec![]);
+            assert_eq!(app.fullscreen_idx, Some(1));
+            assert!(app.viewer_session_blocks_main_window());
+            assert!(app.pinned_search_availability(Kind::Local).is_err());
+            assert_eq!(app.page_turn_barrier_active(), during_turn);
+            let field = probe::fields()
+                .into_iter()
+                .find(|field| field.id == id)
+                .expect("the actual temporary TextEdit must be drawn during fullscreen");
+            assert!(
+                field.enabled,
+                "history availability must not disable TextEdit"
+            );
+            let pos = field.rect.center();
+            let mut click = vec![egui::Event::PointerMoved(pos)];
+            click.extend([true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            tick(&mut app, click);
+            assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
+            assert_eq!(crate::ime_focus::focused_text_input(&shared.ctx), Some(id));
+            let expected_owner = Some(KeyboardOwner::TextInput {
+                viewport: root,
+                widget_id: id,
+                phase: TextInputPhase::Focused,
+            });
+            let mut trace = Vec::new();
+            for (key, native_key, text, expected) in [
+                (egui::Key::A, KeyName::A, Some("a"), "a"),
+                (egui::Key::B, KeyName::B, Some("b"), "ab"),
+                (egui::Key::ArrowLeft, KeyName::Left, None, "ab"),
+                (egui::Key::X, KeyName::X, Some("x"), "axb"),
+                (egui::Key::Escape, KeyName::Esc, None, ""),
+            ] {
+                assert_eq!(app.page_turn_barrier_active(), during_turn);
+                assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
+                for pressed in [true, false] {
+                    crate::key_input::enqueue_test_pending_edge(edge(
+                        root,
+                        native_key,
+                        pressed,
+                        false,
+                        egui::Modifiers::NONE,
+                    ));
+                }
+                let mut events = vec![press(key), event(key, false, false, egui::Modifiers::NONE)];
+                if let Some(text) = text {
+                    events.push(egui::Event::Text(text.into()));
+                }
+                tick(&mut app, events);
+                // Read the production cache after the real update, in that same
+                // pass. Esc may close the bar before a subsequent layout pass.
+                assert_eq!(
+                    owners.lock().unwrap().first().copied(),
+                    Some(expected_owner)
+                );
+                assert!(!shared.child_passes.borrow().is_empty());
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(1),
+                    "{key:?} closed or moved the viewer"
+                );
+                assert_eq!(app.page_turn_barrier_active(), during_turn);
+                assert!(!app.page_turn_has_continuation());
+                assert_eq!(app.search_query, expected);
+                assert!(app.search_filter.is_none());
+                let editing = key != egui::Key::Escape;
+                assert_eq!(app.show_search_bar, editing);
+                assert_eq!(app.closable_owner(), editing.then_some(Kind::Local));
+                assert_eq!(shared.ctx.memory(|memory| memory.has_focus(id)), editing);
+                if editing {
+                    assert!(probe::fields().iter().any(|field| {
+                        field.id == id && field.enabled && field.focused_when_drawn
+                    }));
+                } else {
+                    assert!(
+                        !shared
+                            .ctx
+                            .input(|input| input.key_pressed(egui::Key::Escape))
+                    );
+                }
+                trace.push((
+                    app.search_query.clone(),
+                    app.show_search_bar,
+                    app.fullscreen_idx,
+                ));
+            }
+            results.push(trace);
+            crate::key_input::clear_test_frame();
+        }
+        assert_eq!(results[0], results[1]);
+    }
+
     // R22: run the actual full App update, through all later grid/search phases.
     #[test]
     fn page_turn_root_897_update_enter_wins_f12_and_does_not_change_detached_setting() {

@@ -1487,7 +1487,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 追補: `input_regression_tests.rs` の上書きは既存の KeymapSettings の API へ、未消費キューの検査は pressed_key_down / consume_key_edges へ変更。`drain_root_turn_keys` の native 排出件数は消費 API の matched_count から得る。
   R20(g) の Ordinary の公開操作の列挙と Full / A→D の実行・終了の比較、FX1 / FX2、R17b(iii) の直接登録 + ROOT Ctrl、実 ZIP の親一覧への帰還、検索条件と未送信 draft を伴う全 update の回帰を追加した (実テスト名は正本 §10.1)。
   `pipeline_debug.rs::start_pipeline_debug_export`、`ui_dialogs/context_menu.rs::execute_copy_key_action`、`ui_fullscreen.rs::try_save_image_capture_to_file` は `ui_fullscreen/root_key_effect_probe.rs` の cfg(test) の明示的な記録中だけ外部出力を受ける。共有 fixture の再公開も cfg(test, windows) のみ。製品の処理順・detached 述語・viewport 経路は変えていない。
-  R23(d) は設計担当の判断 2026-12-06 により「前提の誤りのため外す」。main 全画面中の検索欄は既存の述語で無効のため、演出中の TextEdit の全 update 要求を外し、TextInput の所有を排出しない単体回帰は維持する (正本 §10.4)。
+  R23(d) を外す初回判断は、一時欄にも TextEdit の無効化が及ぶと解釈していた。その後、08eda063a への再レビュー P2 を設計担当が受け入れ、一時欄について撤回した。固定欄だけが無効で、一時欄の実 TextEdit と全 update の回帰を戻す (正本 §10.4・§10.9)。各 phase の排出除外の単体回帰も維持する。
 
 - 2026-12-06 追加のビルドエラーへの対応: de6dd9e14 は App のテストから private の page_turn_has_continuation を呼び E0624 (実行 0 件)。`archive_inner_book_s1.rs` の assertion を既存の cfg(test) の `continuation_operation_for_test().is_none()` へ変更し、製品の公開範囲は変えていない。
   呼び出しの可視性・引数・型・借用のソース照合と、detached 演出中の ROOT が A / D / 排出の対象外であることのコード確認は正本 §10.5。別窓の bundle は復元され、main が一覧なら ROOT の frame 入力は None なので検索欄の入力は今回の排出に届かない。製品コード・述語・viewport 経路は未変更。cargo・commit・再レビューは未実施。
@@ -1495,11 +1495,14 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 関連テスト実行後の追補: 設計担当の 3716aa76a の nextest 1849 件では既存回帰は成功、新規 §1.897 は 7 件失敗・1 件タイムアウト。入力の準備を最初から子非フォーカスに統一し、通常側の手動 state 解除を新しい fixture に変更し、全 update は実フォルダ公開と起動完了の準備を使う。R16 は読込と共通の連番でなく、既存の cfg(test) probe で add_current_book_bookmark の入口が 0 回であることを観測する。製品ビルドにはこの hook は無い。
   R20(g) は AppTestEnv の data-dir lock の入れ子を撤去し、純粋な Ordinary 全列挙と代表 2 組の handler 比較へ分割。延長・retry・製品 guard は追加しない。R2 はスクリプトの operation=None と共有 barrier の非キー fact の要求が一致せず、継続を作らない製品の不足。識別子 / 受付規則の設計判断が必要なため実装・期待を変更せず返す。全件の切り分け・変更ファイル・テスト名は正本 §10.6。今回の修正後の cargo・独立レビュー・commit は未実施。
 
-- 2026-12-06 R2 の設計担当判断の反映: master 77afaff59 の子フォーカスでも、スクリプト移動の operation=None と共有 barrier の非キー fact の要求により移動が消える既存問題とコードで確認した。§1.897 の範囲は ROOT / 子の規則と結果の一致なので、R2 を同じテストで両経路の結果を比較する形へ変更 (正本 §10.7)。前の記録で返した R2 の検査範囲は、この判断で ROOT / 子の一致に確定した。共有の移動消失は §1.897 の範囲外として別項目として起票が要る。番号はここで付けない。
+- 2026-12-06 R2 の設計担当判断の反映: master 77afaff59 の子フォーカスでも、スクリプト移動の operation=None と共有 barrier の非キー fact の要求により移動が消える既存問題とコードで確認した。§1.897 の範囲は ROOT / 子の規則と結果の一致なので、R2 を同じテストで両経路の結果を比較する形へ変更 (正本 §10.7)。前の記録で返した R2 の検査範囲は、この判断で ROOT / 子の一致に確定した。共有の移動消失は §1.897 の範囲外で、master の §1.1003 (275b9a7c9) として起票済み。
   変更は operation_script_media_tests.rs の比較、SharedImmediateFrame の R2 用 focus の指定 (既定値は不変)、operation_script_runtime.rs の evaluate_slot 直前の cfg(test) の回数の記録と文書。スクリプトは通常どおり評価・実行する。製品の barrier / 識別子 / 公開範囲・detached 述語・viewport 経路は変更せず、他の 6 件の fixture と R20(g) の分割も維持。cargo・commit・修正後の実行 / 独立レビューは未実施。
 
 - 2026-12-06 ceaaa13b6 の関連テスト後の追補: 設計担当の nextest は 1851 件中 1848 件成功、残りは R16 / R8 / R3 の 3 件。R2 と R20(g) は成功、タイムアウトも解消した。残りの fixture は `input_regression_tests.rs` だけを変更した。SharedImmediateFrame::install で最初の実描画より前に既存の begin-pass 追跡を登録し、R8 は seed の後の直前の子 pass で実 close_response の矩形を登録する。R3 は popup を実描画して所有 pass ごとに表示を継続し、D 直前の開閉状態も検査する。
   テスト名・切り分け・再実行の式は正本 §10.8。製品の不変条件・処理順・detached 述語・viewport の製品経路・公開範囲と従来の期待値は変更しない。cargo・commit・今回差分の実行 / 独立レビューは未実施。
+
+- 2026-12-06 08eda063a の検証・再レビューへの追補: 設計担当の関連 nextest は 1851 件すべて成功。独立実装再レビュー (Sol / xhigh) は構造的合意 AGREE、判定 ACCEPT WITH CHANGES (08eda063a)。一時検索欄は履歴だけが無効で TextEdit は有効とコードで確認し、設計担当の判断 1 を一時欄について撤回した。固定欄は TextEdit 全体が無効となるため区別する。
+  新規回帰は `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary`。実 TextEdit を全画面中にクリックし、全 update で TextInput の所有・文字と矢印・Esc による検索欄の終了を通常経路と比較する (正本 §10.9)。製品の入力順・述語・viewport 経路・公開範囲は未変更。追加分は未実行で、追加差分のレビュー結果は未受領。cargo・commit は実行していない。
 
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 
