@@ -466,16 +466,7 @@ fn restore_focus_for_ime_key(
     }
 
     if ctx.memory(|memory| memory.has_focus(response.id)) {
-        ctx.memory_mut(|memory| {
-            memory.set_focus_lock_filter(
-                response.id,
-                egui::EventFilter {
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    ..Default::default()
-                },
-            );
-        });
+        lock_singleline_arrows(ctx, response.id);
     }
 
     let restored = response.lost_focus() && may_restore;
@@ -508,6 +499,38 @@ pub fn activate_reserved_focus(ui: &egui::Ui, id: egui::Id) -> bool {
         memory.request_focus(id);
     });
     true
+}
+
+fn lock_singleline_arrows(ctx: &egui::Context, id: egui::Id) {
+    ctx.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+}
+
+/// Apply an accepted focus request after a helper-managed field's layout is known.
+/// Install the arrow filter atomically with focus: set_focus_lock_filter requires
+/// focus in the previous pass and cannot lock a release-time acquisition yet.
+/// Keep the viewport focus contract and cursor state without a settling pass.
+pub fn request_singleline_focus(response: &egui::Response) {
+    let ctx = &response.ctx;
+    ctx.memory_mut(|memory| {
+        memory.request_focus_with_filter(
+            response.id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+    remember_text_focus(ctx, response.id, TextInputDiagnosticKeyPolicy::Standard);
 }
 
 pub fn show_singleline<'text>(

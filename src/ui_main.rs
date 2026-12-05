@@ -1046,6 +1046,33 @@ fn show_checked_selection_overlay(
     clear_clicked
 }
 
+struct AddressBarOutput {
+    navigation: Option<AddressBarNav>,
+    input_band: Option<(egui::Response, egui::Rect)>,
+}
+
+/// Extend only vertically, using the completed input row and section geometry.
+/// Only the first/last row inherits the section's outer padding when wrapped.
+fn address_input_band_rect(
+    input: egui::Rect,
+    row: egui::Rect,
+    controls: egui::Rect,
+    section: egui::Rect,
+) -> egui::Rect {
+    egui::Rect::from_x_y_ranges(
+        input.x_range(),
+        (if row.top() <= controls.top() {
+            section.top()
+        } else {
+            row.top()
+        })..=(if row.bottom() >= controls.bottom() {
+            section.bottom()
+        } else {
+            row.bottom()
+        }),
+    )
+}
+
 /// 📌 ボタン描画用の状態スナップショット。`render_address_bar` 入口で 1 度算出する。
 pub(crate) struct FolderPinButtonState {
     /// ボタンを enable にして良いか (false なら disabled + tooltip 表示)
@@ -13710,6 +13737,7 @@ impl App {
         let current_toolbar_drive_key = self.current_toolbar_drive_key();
         let mut toolbar_drive_action = None;
         let mut toolbar_address_nav = None;
+        let mut address_input_band = None;
         let mut toolbar_smart_folder_open: Option<uuid::Uuid> = None;
         let mut toolbar_sort_changed = false;
         let mut toolbar_sort_reload_requested = false;
@@ -14870,7 +14898,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     ui.set_style(folder_style.clone());
                     let response = self.render_address_bar(ui, toolbar_new_row.contains(&section), &last_section_anchors);
                     ui.set_style(toolbar_style);
-                    toolbar_address_nav = response.inner;
+                    toolbar_address_nav = response.inner.navigation;
+                    address_input_band = response.inner.input_band;
                     current_section_anchors.push((section, response.response.rect));
                 }
                 TS::Unknown => {}
@@ -14899,6 +14928,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             });
             // テスト等から参照する、今 pass のツールバー本体の矩形。
             self.toolbar_content_rect = Some(scope_resp.response.rect);
+            // §1.748: only a primary click owned by the background may focus the
+            // address band's vertical padding. Child controls keep their hits.
+            if scope_resp.response.clicked_by(egui::PointerButton::Primary)
+                && let Some((field, band)) = address_input_band.as_ref()
+                && field.enabled()
+                && scope_resp.response.interact_pointer_pos().is_some_and(|pos| band.contains(pos))
+            {
+                crate::ime_focus::request_singleline_focus(field);
+                self.address_has_focus = field.has_focus();
+            }
             // 全行の空白でセクション表示メニューを開く。「既定に戻す」は出さない。
             show_sticky_context_menu(&scope_resp.response, |ui| {
                 self.draw_toolbar_visibility_menu(ui, false, true);
@@ -18425,7 +18464,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         ui: &mut egui::Ui,
         new_row: bool,
         last_anchors: &[(crate::settings::ToolbarSectionId, egui::Rect)],
-    ) -> egui::InnerResponse<Option<AddressBarNav>> {
+    ) -> egui::InnerResponse<AddressBarOutput> {
         let ctx = &ui.ctx().clone();
 
         let enter_pressed = self.dialog_enter_pressed(ctx);
@@ -18668,6 +18707,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 former_toolbar_frame.fill,
             );
         }
+        let mut input_response = None;
+        let mut input_row = egui::Rect::NOTHING;
+        let mut controls_rect = egui::Rect::NOTHING;
         let result = crate::ui_toolbar_layout::flexible_section(
             ui,
             minimum_width,
@@ -18684,7 +18726,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let mut subfolder_expansion_button_clicked = false;
                 // 検索中の ⬆ ボタン (検索仮想階層を 1 段ドリルアップ) を closure 後に適用。
                 let mut search_drill_up = false;
-                crate::ui_toolbar_layout::folder_controls(ui, compact, |ui| {
+                let controls = crate::ui_toolbar_layout::folder_controls(ui, compact, |ui| {
                     // 左端のラベルを右クリックすると、フォルダバーの設定メニューを開く
                     // (他のツールバーセクションと操作を揃える。実機フィードバック 2026-06-20)。
                     let folder_label_response = ui
@@ -19368,6 +19410,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, &mut self.address);
                                             }
                                             let resp = output.response.response;
+                                            input_response = Some(resp.clone());
                                             if let Some(index) = picked {
                                                 self.finish_text_input_submit(ctx, resp.id);
                                                 if let Some(path) =
@@ -19434,11 +19477,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             }
                                         },
                                     );
+                                    // The RTL tail owns this actual row, including
+                                    // taller neighboring controls, even in compact layouts.
+                                    input_row = ui.cursor();
                                 }
                             }
                         },
                     );
                 });
+                controls_rect = controls.response.rect;
                 ui.add_space(3.0);
                 // pin ボタンクリックは closure 抜けてから処理する (App ミュータブル借用が必要)
                 match pin_click {
@@ -19504,7 +19551,21 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if let Some(request) = open_preferences {
             self.open_preferences_request(request);
         }
-        result
+        egui::InnerResponse {
+            inner: AddressBarOutput {
+                navigation: result.inner,
+                input_band: input_response.map(|field| {
+                    let band = address_input_band_rect(
+                        field.rect,
+                        input_row,
+                        controls_rect,
+                        result.response.rect,
+                    );
+                    (field, band)
+                }),
+            },
+            response: result.response,
+        }
     }
 
     // ── 検索バー ─────────────────────────────────────────────────────
