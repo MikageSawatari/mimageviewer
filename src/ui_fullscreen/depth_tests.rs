@@ -37,10 +37,10 @@ fn depth_wait_overlay_repaint_stops_for_ready_failed_hidden_and_minimized() {
     for _ in 0..8 {
         frame(&app, false, false);
     }
+    app.settings.depth_parallax.panel_hidden = true;
     let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
         unreachable!()
     };
-    state.panel_visible = false;
     state.wait_started_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
     assert_eq!(
         frame(&app, false, true),

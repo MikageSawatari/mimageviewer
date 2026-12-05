@@ -356,7 +356,6 @@ pub enum FsExclusiveView {
 
 ```rust
 pub struct DepthViewState {
-    pub panel_visible: bool,
     pub started_at: Instant,                 // 自動の動きの時刻原点
     pub mouse: MouseFollow,                  // 目標と現在の offset
     pub source: DepthSourcePhase,            // 下
@@ -462,7 +461,7 @@ pub enum DepthSourcePhase {
 | 待機表示 | `ui_fullscreen.rs::draw_depth_wait_indicator`、`app/depth_view.rs::depth_wait_status` | 現在の page transform / content rect から領域を求め、上部160pt・下部48pt・表示中パネルを避ける。専用 viewport ID 固定ではない。小窓の実描画でパネルとの非交差・取消表示を検証 |
 | キー・リング・pointer | `ui_fullscreen.rs::handle_fullscreen_root_key_input`:33766、`handle_fs_key_input_with_operation`、`gamepad_input.rs::apply_ring_action` | embedded では root 側 shortcut probe は処理を委譲し、viewer 本体が同じ ROOT のキーを処理する。Grid 用入力へ落とさない。Viewer の surface / owner gate を維持し、F11・D・I/Tab・Shift+B・ページ送りを各1回だけ受理 |
 | マウス追従 | `depth_view.rs::try_paint_depth`:284、`depth_parallax.rs::MouseFollow::update`:116 | 現在 ctx の `hover_pos` と `transform.paint_rect` は同じ論理座標。OS screen 座標や専用 fullscreen rect に変換しない。パネル上で凍結、窓外では中央へ戻す。リサイズ後は新しい fit rect を使う |
-| カーソル自動非表示 | `ui_fullscreen.rs::fs_ui_is_clean`:51284、`update_fullscreen_cursor_visibility`:33615、呼出し:30079 | 現行 MainWindow 閲覧も同じ仕組みで現在の `ctx.viewport_id()` を対象にする。modalはcleanを偽にするが、`DepthViewState.panel_visible` はこの関数で直接参照していない。パネル表示だけで非表示を止めるとは断定せず、実効挙動を検証する。今回の案では独自の非表示規則を加えず、既存入力境界を維持 |
+| カーソル自動非表示 | `ui_fullscreen.rs::fs_ui_is_clean`:51284、`update_fullscreen_cursor_visibility`:33615、呼出し:30079 | 現行 MainWindow 閲覧も同じ仕組みで現在の `ctx.viewport_id()` を対象にする。modalはcleanを偽にするが、パネルの表示設定はこの関数で直接参照していない。パネル表示だけで非表示を止めるとは断定せず、実効挙動を検証する。今回の案では独自の非表示規則を加えず、既存入力境界を維持 |
 | 書き出しの表示と前面 | `viewer_chrome.rs::draw_viewer_shared_dialogs`:396 → `depth_export.rs::draw_depth_export_dialog`:793、`ui_fullscreen.rs`:29868、`ui_depth_export.rs::draw`:66 | canvas 描画後に capture・open・dialog 描画までを同じ viewer ctx で実行。MainWindow も ROOT 内でここを通る。root tail は embedded 時 early return (`app.rs`:99967) するため、tail に追加してはいけない。backdrop と Foreground Window の `set_sublayer` / `move_to_top` を維持し、パネルより前面にする |
 | modal の止め方 | `app.rs::common_modal_dialog_open`:23988 / `modal_dialog_block_reason` の depth_export、`document_open_modal_admission_blocked`:42338、`depth_export.rs::admit_depth_export`:670 | Settings〜Finished の operation がある間は共通 modal。キー・wheel・canvas・リングの既存 modal gate を使う。Remote の local modal lease は窓によらず取得〜dismiss まで保持。関連付け・D&D・単一起動等の開く要求も受付停止。外クリックは backdrop が所有し、背面へ渡さない |
 
@@ -470,8 +469,8 @@ pub enum DepthSourcePhase {
 
 | 案 | 資源・状態と利点 | 失われる使い勝手／費用 |
 | --- | --- | --- |
-| 1: MainWindow ⇔ Fullscreen の実際の切替で Depth を終了し、D で再入場 | 共通確定点で既存 setter を通して終了。推論取消・slot 破棄・旧 viewport の wake の移管を扱わずに済む。終了後は通常2Dの既存 F11 経路だけになる | 切替後に D がもう1回必要。**深度 LRU は DepthViewState 所有で Drop される** (`depth_parallax.rs`:283 / 294 / 488)。新しい D は `new` で空 LRU、readback と推論をやり直す。表示側の色テクスチャが残っていても「キャッシュで即復帰」とは言えない。動きの時刻・mouse offset・panel の開閉も新規状態になる（Settings の値は残る） |
-| 2: 同じ Depth を継続 | context が同じで renderer も共通なので、Ready の色・深度・LRU、Settings、panel_visible、動きの時刻を保持できる。fit / UV / aspect は次 pass の transform から再計算。切替のための再推論と D の手間が無い | ReadingBack / Estimating での切替も普通に起きる。worker 完了の repaint 宛先が旧 viewport に固定されており、現在は移管が無い。パネル rect・pointer・表示 snapshot は新 viewport で描き直す必要がある。Ready だけを扱って継続できたとする実装にはできない |
+| 1: MainWindow ⇔ Fullscreen の実際の切替で Depth を終了し、D で再入場 | 共通確定点で既存 setter を通して終了。推論取消・slot 破棄・旧 viewport の wake の移管を扱わずに済む。終了後は通常2Dの既存 F11 経路だけになる | 切替後に D がもう1回必要。**深度 LRU は DepthViewState 所有で Drop される** (`depth_parallax.rs`:283 / 294 / 488)。新しい D は `new` で空 LRU、readback と推論をやり直す。表示側の色テクスチャが残っていても「キャッシュで即復帰」とは言えない。動きの時刻・mouse offset は新規状態になる（パネルの表示・折りたたみを含む Settings の値は残る） |
+| 2: 同じ Depth を継続 | context が同じで renderer も共通なので、Ready の色・深度・LRU、Settings (パネルの表示設定を含む)、動きの時刻を保持できる。fit / UV / aspect は次 pass の transform から再計算。切替のための再推論と D の手間が無い | ReadingBack / Estimating での切替も普通に起きる。worker 完了の repaint 宛先が旧 viewport に固定されており、現在は移管が無い。パネル rect・pointer・表示 snapshot は新 viewport で描き直す必要がある。Ready だけを扱って継続できたとする実装にはできない |
 
 **採択したのは案1**。表示切替中の pending 推論の宛先移管を新設せず、既存の終了経路で組合せを減らせる。
 現行 Fullscreen → MainWindow も Depth を終了するので、その方向の挙動を悪化させない。
@@ -1211,6 +1210,20 @@ BA-1 / BA-7 / BA-5の所有境界を直す設計とし、設計担当の検収�
 - 配色は `os_theme` の helper、文字色は `ui.visuals()`。固定文言に絵文字を使わない
   (`scripts/check_ui_glyphs.py`)。
 - 上部ホバーバーに 3D ボタンを足す (360° ボタンの隣)。入口条件で弾かれる画像では無効表示。
+- §1.1002: 3D 中だけ、その隣に painter で描く設定パネルのアイコンボタンを表示する。表示中は active。
+  ツールチップの「3D 写真の設定パネルを隠す / 表示」に `FsToggleMetadata` の実効キーを全て添え、未割当なら括弧を付けない。
+  I / Tab、リングの同操作、上部ボタンは `App::toggle_depth_panel(ctx)` に合流する。
+- 完全非表示は `DepthParallaxSettings.panel_hidden` の 1 か所で保存する (既定 false = 表示)。
+  リリース済みの設定 JSON は `#[serde(default)]` により値なしを false として読む。未知フィールドは拒否しないので旧版も新しい欄を無視できる。
+  `panel_collapsed` とは独立し、3D の終了・再開始では両方を変えない。3D 自体の開始状態は保存しない。
+  隠したときだけ、実効キーと上部バーのボタンから戻せる通知を出す。隠した状態での開始・表示への復帰は通知しない。
+- 旧 `DepthViewState.panel_visible` は撤去する。同じ意味を設定とセッションの 2 か所に持たせず、次回の 3D 開始にもそのまま反映するため。
+  **簡素化の検討**: 開始時に設定をセッションへコピーする案を採らず、設定だけを持ち主として同期すべき状態の組をなくした。
+- すべての範囲読み手は `visible_depth_panel_rect` を使い、非表示または 3D 終了中なら None。
+  切替時は所有 ctx の `depth_panel_rect_id()` の temp data を消す (表示へ戻した最初の pass でも旧矩形を使わない)。
+  `request_discard("depth panel hidden/shown")` で、前 pass の Area の hit target も同じ frame 内で退役・再配置する (§17.12 決定 4 と同じ理由)。
+  再入場時も所有 ctx の旧矩形を消す。保存は折りたたみと同じ normalize → `Settings::save()`、操作 1 回につき 1 回。
+  この既存経路は同期 DB 保存であり、本件では設計担当の指定どおり操作時保存を維持する。毎 frame の保存や別の同期 I/O は追加しない。
 - UI スナップショット (`tests/ui_snapshot.rs`) にパネルを足す。
 
 ## 9. キー
@@ -2939,6 +2952,9 @@ snapshotの成功結果は検証方針どおり再利用した。
 
 ### 17.10 操作の案内: パネルを隠す・出す (§1.760、5ch >>755) と Ctrl+クリック (2026-11-11)
 
+§1.1002 で上部バーのボタンを追加し、隠す通知は実効キー全件とボタンを案内する形へ変更した。
+以下は当時の案内・レビューの記録。現在の仕様は §8 / §17.20。
+
 利用者の判断 (2026-11-11): §1.751 は左 Ctrl+クリックのままとする。そのうえで、パネルを隠せることと
 Ctrl+クリックで止まる深さを決められることを、画面上から分かるようにする。
 
@@ -3054,7 +3070,10 @@ ScrollArea の外に見え、本文が末尾まで届く高さ検査。UI スナ
 設計: ClaudeCode Opus 5.5。worktree `G:\home\mimageviewer-depth2`、ブランチ `feat-766-767-depth-ui`、基点 `62de527fb`。
 要望: `Tab` で完全に隠せることは確認済み。パネルを小さくしておき、マウスで開き直したい。
 
-**現状 (コード確認)**
+**当時の現状 (コード確認)**
+
+§1.1002 で完全非表示の持ち主と寿命を変更した。現行仕様は §8、実装と検証待ちは §17.20。
+以下は折りたたみ導入時の判断記録で、当時の `panel_visible` は現在撤去している。
 
 - パネルの表示・非表示は `DepthViewState::panel_visible` (3D に入るたびに `true`) を `App::toggle_depth_panel` だけが切り替える。
 - パネルは `App::draw_depth_panel` が描き、返された矩形を同じ ctx の一時データ `depth_panel_rect` に書く。
@@ -4040,3 +4059,63 @@ Building の保持条件で用いた `viewer_session_is_detached()` は `fullscr
 実機Aの入力欠落の瞬間は通常ログから未確定であり、再現できるcallback欠落の機構と区別する。
 既存3テストファイルへ5件の失敗回帰を追加し、製品・ログ・vendorは変更しない。
 失敗出力・コマンド・件数・exit code、BA分類、修正案、次段のscope判断、未確認点は正本§1〜8に記録する。
+
+
+### 17.20 §1.1002 上部バーから設定パネルを表示切替・記憶 (実装差分、検証待ち)
+
+2026-12-05、`depth-panel-1002`。設計担当 ClaudeCode Opus の指定に沿って実装。
+ビルド・テスト・UI スナップショットの生成・独立レビューは未実施。cargo の build / test / check は指示により実行しない。
+
+- 設定の持ち主は §8 の `panel_hidden` のみ。書き出しの描画パラメータには使わない。
+  設定転送は `depth_parallax` 全体が既存の対象外。宣言の静的照合では分類は引き続き 551 個 (重複のない最上位フィールド)。
+  実テストの件数確認は共有 runner 待ち。JSON の既定・往復・折りたたみ独立、転送での非移入をテストに追加した。
+- バーは右端から `next_x` を `BAR_BUTTON_SIZE + BAR_BUTTON_GAP` ずつ減らす既存配置へ追加。
+  別の固定ボタン数・幅合計・狭幅での overflow 振り分けはない。3D 中は通常の「…」等を出さない既存の縮小構成で、
+  360° ボタンも含め、窓切替ありの主窓は 7 個、窓切替なしの別ウィンドウは 6 個。主窓構成は 640 / 1093pt、別ウィンドウ構成は 200 / 218 / 240 / 320 / 450 / 1093pt で非重複・hover・実クリックと、各構成の最小幅以上での画面内配置を検査し、200pt の別ウィンドウ構成ではパネルだけが左に出て既存 5 個は収まることを確かめる。
+  既知の制限（設計担当が了承）: 別ウィンドウは窓切替なしの 6 個構成で、約218pt（6×32 + 5×4 + 右余白6）未満ではパネルボタンが窓の外へ出る。上部バーに畳む仕組みはないが、I / Tab・ゲームパッドのリングでは引き続き切り替えられる。
+  主窓は 7 個構成で約254pt（7×32 + 6×4 + 右余白6）が必要だが、最小幅640ptのため、この制限は起きない。
+- Remote IPC / Remote UI に Depth の設定パネル表示は載っていないため変更しない。
+- パネル矩形の全読み手 (共通 helper 経由):
+  - `try_paint_depth`: マウス追従の凍結。非表示なら旧パネル位置も画像として追従。
+  - `handle_middle_drag_zoom`: 中ボタンドラッグ開始の除外。
+  - `handle_fs_wheel_and_click_frame`: カーソルのパネル判定、middle press / overflow の所有判定、ホイール消費、
+    ドラッグと左 Ctrl+クリック / 通常クリックの分類・ナビゲーション。非表示ならすべてパネル除外なし。
+  - `apply_fs_wheel_frame_proposal_in_phase`: タッチへのパネル除外。非表示なら渡さない。
+  - `fs_side_panel_click_chrome`: クリックとダブルクリックの除外・カーソル等が使う共通 chrome。非表示なら渡さない。
+  - `draw_depth_wait_indicator`: 待機表示の配置。非表示なら旧パネルを避けない。
+  生の temp data 読取は `visible_depth_panel_rect` に 1 か所だけ残す。テストの観測用読取は別。
+- 共有 runner への依頼: lib の nextest filter は `test(depth_) | test(all_settings_fields_are_classified) | test(close_mode_popup_and_chrome_clicks_cannot_start_a_close_pair) | test(settings_normalize_nonfinite_and_unknown)`。
+  `depth_panel_tests::depth_panel_bar_snapshot_visible_and_hidden` の新規 baseline
+  `depth_panel_bar_visible.png` / `depth_panel_bar_hidden.png` (各 340×80) を生成・目視し、更新指定なしでも比較する。
+  既存の右パネル単体 snapshot は本文を変えていない。上部バー入りの snapshot があれば、3D 中だけ 1 ボタン増える。
+  その後の全体 gate・検証用ビルドと実機確認は設計担当へ引き継ぐ。
+
+
+§1.1002 の追加・変更テスト名 (いずれも本作業では未実行):
+
+- 追加:
+  - `depth_panel_hidden_defaults_for_old_json_and_roundtrips_independently`
+  - `depth_panel_toggle_clears_stale_bounds_on_hide_and_show_and_ignores_non_depth`
+  - `depth_panel_bar_presence_active_geometry_and_pointer_requests`
+  - `depth_panel_bar_and_keys_share_saved_toggle_and_close_preserves_preference`
+  - `depth_panel_hidden_next_frame_routes_old_body_to_mouse_follow_and_ctrl_focus`
+  - `depth_panel_bar_snapshot_visible_and_hidden`
+- 既存の検査を拡張・変更:
+  - `depth_i_and_tab_toggle_only_the_depth_panel_through_the_shared_key_handler`
+  - `depth_panel_preferences_survive_d_exit_and_reentry_without_startup_toast` (旧名 `depth_collapsed_preference_survives_d_exit_and_reentry`)
+  - `depth_panel_hide_toast_uses_all_chords_and_bar_hint_once_and_show_is_silent_through_key_and_ring` (旧名は `uses_first_chord_once...`)
+  - `depth_parallax_transfer_excludes_panel_settings_and_preserves_destination`
+  - `depth_actual_touch_page_navigation_ignores_suspended_committed_z_zoom`
+  - `depth_linked_child_entry_panel_keys_and_dpi_use_the_current_pass_geometry`
+  - `depth_ring_dispatch_preserves_transforms_and_conflicting_modes`
+  - `depth_wait_actual_viewer_box_obeys_delay_and_panel_visibility`
+  - `depth_wait_actual_viewer_caption_uses_effective_binding_and_hides_while_not_visible`
+  - `depth_actual_mouse_clicks_wait_for_shared_transform_reset_before_navigation`
+  - `depth_collapsed_panel_next_pass_routes_mouse_ctrl_hover_and_touch_in_both_presentations`
+  - `depth_slideshow_progress_ring_ignores_stale_bounds_when_panel_is_not_drawn`
+  - `depth_slideshow_progress_ring_actual_draw_uses_header_or_corner_once`
+  - `depth_wait_overlay_repaint_stops_for_ready_failed_hidden_and_minimized`
+  - `close_mode_popup_and_chrome_clicks_cannot_start_a_close_pair`
+  - `settings_normalize_nonfinite_and_unknown` (設定リテラルに既定値を追加)
+- 既存共通 fixture の移行: `depth_export_main_window_tests::background`、`depth_view_transform_tests::hide_panel`。
+  テストの状態・画像処理・入力の検査は保ち、旧セッションフィールドを設定へ移した。

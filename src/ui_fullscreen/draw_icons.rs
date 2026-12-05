@@ -299,6 +299,29 @@ pub(crate) fn draw_more_icon(painter: &egui::Painter, center: egui::Pos2, _r: f3
     }
 }
 
+/// Image frame with a distinct right-hand settings pane (no font glyph).
+pub(super) fn draw_depth_panel_icon(painter: &egui::Painter, center: egui::Pos2, r: f32) {
+    let rect = egui::Rect::from_center_size(center, egui::vec2(r * 2.2, r * 1.8));
+    let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+    painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+    let divider = rect.right() - rect.width() * 0.35;
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(divider, rect.top() + 2.0),
+            rect.right_bottom() - egui::vec2(2.0, 2.0),
+        ),
+        0.0,
+        egui::Color32::from_white_alpha(100),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(divider, rect.top()),
+            egui::pos2(divider, rect.bottom()),
+        ],
+        stroke,
+    );
+}
+
 /// 指定された実矩形でバーボタンを描画する。
 ///
 /// 静止画の極小ウィンドウでは下端バー自体が 32pt 未満へ fit する。同じ矩形を paint、

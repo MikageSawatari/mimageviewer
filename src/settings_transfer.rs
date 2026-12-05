@@ -4411,6 +4411,8 @@ mod tests {
         let mut source = Settings::default();
         source.depth_parallax.motion = crate::depth_parallax::MotionKind::Circle;
         source.depth_parallax.strength = 0.04;
+        source.depth_parallax.panel_hidden = true;
+        source.depth_parallax.panel_collapsed = true;
         let exported = export_preferences(&source).unwrap();
         let mut document: Value = serde_json::from_str(&exported.json).unwrap();
         assert!(document["preferences"].get("depth_parallax").is_none());
