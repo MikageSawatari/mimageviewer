@@ -2105,6 +2105,22 @@ mod tests {
                 plan.decode = None;
                 plan.frames_per_segment = None;
                 plan.output_fps = None;
+                // v5.12.0 completion required a non-empty plan matching the Done entries.
+                plan.segments = legacy
+                    .segments
+                    .iter()
+                    .map(|segment| super::super::manifest::PlannedSegment {
+                        index: segment.index,
+                        target_start_frame: segment.output_frame_start,
+                        target_end_frame_exclusive: segment.output_frame_start
+                            + segment.output_frame_count,
+                        target_start_pts: segment.source_start_pts,
+                        target_end_pts: segment.source_last_pts,
+                        seek_start_frame: segment.output_frame_start,
+                        seek_start_pts: segment.source_start_pts,
+                    })
+                    .collect();
+                assert!(!plan.segments.is_empty());
             } else {
                 legacy.plan = None;
             }

@@ -1469,9 +1469,31 @@ fn rewrite_manifest_as_v5_12(job: &VideoUpscaleJob, strategy: Option<&str>) {
     let mut value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     if let Some(strategy) = strategy {
+        // v5.12.0 completion required a non-empty plan matching the Done entries.
+        let planned: Vec<_> = value["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|segment| {
+                assert_eq!(segment["state"], "done");
+                let start = segment["output_frame_start"].as_u64().unwrap();
+                let count = segment["output_frame_count"].as_u64().unwrap();
+                serde_json::json!({
+                    "index": segment["index"],
+                    "target_start_frame": start,
+                    "target_end_frame_exclusive": start + count,
+                    "target_start_pts": segment["source_start_pts"],
+                    "target_end_pts": segment["source_last_pts"],
+                    "seek_start_frame": start,
+                    "seek_start_pts": segment["source_start_pts"],
+                })
+            })
+            .collect();
+        assert!(!planned.is_empty());
         let plan = value["plan"].as_object_mut().unwrap();
         plan.insert("strategy".to_owned(), serde_json::json!(strategy));
         plan.insert("state".to_owned(), serde_json::json!("complete"));
+        plan.insert("segments".to_owned(), serde_json::json!(planned));
         for key in ["decode", "frames_per_segment", "output_fps"] {
             plan.remove(key);
         }
@@ -1489,6 +1511,7 @@ fn rewrite_manifest_as_v5_12(job: &VideoUpscaleJob, strategy: Option<&str>) {
         let plan = reloaded.plan.as_ref().unwrap();
         assert_ne!(plan.strategy, SegmentPlanStrategy::SequentialDecode);
         assert!(plan.decode.is_none());
+        assert_eq!(plan.segments.len(), reloaded.segments.len());
     } else {
         assert!(reloaded.plan.is_none());
     }
