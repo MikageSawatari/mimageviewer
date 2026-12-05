@@ -166,3 +166,89 @@ impl Drop for EditorWindow {
         let _ = unsafe { DestroyWindow(self.0) };
     }
 }
+
+#[test]
+fn vst_visible_901_show_all_publishes_first_editor_before_later_attach_finishes() {
+    // Exercise the production show-all and attach pipeline. Do not publish a
+    // snapshot from the fixture: only the real HWND registration may do that.
+    for pending_command in ["query_gui_size", "show_gui"] {
+        let bridge = Arc::new(DspBridge::new());
+        let (host, commands, events) =
+            Bridge::fake_host_with_process_id_for_test(std::process::id());
+        bridge.install_fake_host_for_test(Arc::clone(&host));
+        bridge.install_fake_host_for_test(host);
+        bridge.inner.lock().unwrap().slots[1].slot_id = 1;
+        let owner = EditorWindow::new();
+        let first = EditorWindow::new();
+        let second = EditorWindow::new();
+        bridge.register_fullscreen_owner(owner.0.0 as u64);
+        let worker_bridge = Arc::clone(&bridge);
+        let worker = std::thread::spawn(move || worker_bridge.set_all_guis_visible(true));
+        let receive = |expected: &str, slot_id: u64| loop {
+            let command = commands.recv_timeout(Duration::from_secs(5)).unwrap();
+            if command["cmd"] == expected {
+                assert_eq!(command["slot_id"], slot_id);
+                break;
+            }
+            assert_eq!(command["cmd"], "set_gui_topmost");
+        };
+        let gui_size = || Event::GuiSize {
+            width: 1,
+            height: 1,
+            resizable: false,
+        };
+        receive("query_gui_size", 0);
+        events.emit(gui_size());
+        receive("show_gui", 0);
+        first.set_visible(true);
+        events.emit(Event::GuiAttached {
+            width: 1,
+            height: 1,
+            slot_id: 0,
+            container_hwnd: first.0.0 as u64,
+            normal_rect: None,
+        });
+        receive("query_gui_size", 1);
+        if pending_command == "show_gui" {
+            events.emit(gui_size());
+            receive("show_gui", 1);
+        }
+
+        // Slot 1 cannot finish until this thread supplies its missing reply.
+        // Capture observations, then release/join before asserting, including
+        // on the pre-fix tree where the visible registration is missing.
+        let first_registered = read_editor_ui_snapshot(&bridge.editor_ui_snapshot)
+            .registered_hwnd_pids
+            .contains_key(&(first.0.0 as u64));
+        let visible_while_pending = bridge.has_visible_editor();
+        let inner_is_free = bridge.inner.try_lock().is_ok();
+        let snapshot_is_free = bridge.editor_ui_snapshot.try_write().is_ok();
+        let later_hwnd_is_unregistered = bridge.inner.lock().unwrap().slots[1].gui_hwnd == 0;
+        let still_pending = !worker.is_finished();
+        if pending_command == "query_gui_size" {
+            events.emit(gui_size());
+            receive("show_gui", 1);
+        }
+        events.emit(Event::GuiAttached {
+            width: 1,
+            height: 1,
+            slot_id: 1,
+            container_hwnd: second.0.0 as u64,
+            normal_rect: None,
+        });
+        worker.join().unwrap();
+        assert!(still_pending && later_hwnd_is_unregistered);
+        assert!(
+            first_registered,
+            "first HWND must be published before slot 1 {pending_command} completes"
+        );
+        assert!(
+            visible_while_pending,
+            "a shown editor must suppress background clicks during slot 1 {pending_command}"
+        );
+        assert!(
+            inner_is_free && snapshot_is_free,
+            "native visibility reads must leave locks released"
+        );
+    }
+}

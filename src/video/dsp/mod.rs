@@ -5,8 +5,8 @@
 //! - **C++ bridge プロセス** (`mimageviewer-vst3-host.exe`) を `include_bytes!` で
 //!   メイン exe に埋め込み、初回 VST3 enable 時に
 //!   `%APPDATA%\mimageviewer\vst3\` に展開する (PDFium / Susie ワーカーと同パターン)。
-//! - **DspBridge** は 1 本のチェーンを所有する。ローカル再生ではアプリ lifetime の
-//!   singleton、時計なしリモート配信ではセッション lifetime の別インスタンスを使う。
+//! - **DspBridge** は 1 本のチェーンを所有する。ユーザー VST のアプリ lifetime の
+//!   singleton をローカル再生と時計なしリモート配信で共有し、音響調整は別インスタンスを持つ。
 //! - **プラグインチェーン**: 全スロットを 1 bridge プロセス内で順番に処理する。
 //!   bypass=true のスロットはスキップし、チェーン全体の音声 IPC は 1 roundtrip。
 //! - 音声経路への結線は [`super::audio`] の audio-pump スレッドで行う。
@@ -2456,6 +2456,11 @@ impl DspBridge {
             slot.gui_resize_session_active = false;
         }
         drop(inner);
+        // Publish each attached container before any later IPC (including the
+        // next slot's attach). A show-all worker may already have shown this
+        // editor while the remainder of the chain is still being attached.
+        // Both the IPC guard and inner lock are released before publication.
+        self.refresh_editor_hwnds_snapshot();
         // 新規作成時も「現在の topmost desired state」を反映
         // (= フルスクリーン中に作った HWND にも TOPMOST が必ず付く、Codex P3 対応)。
         if visible {
