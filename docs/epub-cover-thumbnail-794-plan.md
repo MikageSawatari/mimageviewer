@@ -1,6 +1,6 @@
 # 未変換の EPUB から表紙サムネイルを作る (§1.794) 設計
 
-- 状態: **実装済み (再検証待ち)**。第 3 版の設計を実装。独立設計レビュー第 3 回で ACCEPT。設計担当の共有 runner で HEAD `cc278ed59` はコンパイル成功・worker 96 件成功。関連 lib の 9 件の失敗への修正を反映し、再実行待ち (§13)。収録版は利用者が決める。
+- 状態: **実装済み (独立実装レビュー第 5 回で ACCEPT、関連テスト成功、master 未取り込み)**。第 3 版の設計を実装。独立設計レビュー第 3 回で ACCEPT。設計担当の共有 runner で HEAD `df7b6fe10` の関連 lib 1,365 件と epub-pdf-worker 96 件 (worker は `cc278ed59` で実行、以後 worker の変更なし) が成功。実機確認 (各種 EPUB での表示) は未実施。収録版は利用者が決める。
 - 正本のバックログ: [next-release-backlog.md §1.794](next-release-backlog.md)。
 - 前提の設計: [EPUB → PDF 組み込み設計](epub-pdf-integration-plan.md) (以下「組み込み設計」)。
 - 行番号は master `2a97505b3` のもの。
