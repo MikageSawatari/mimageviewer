@@ -153,6 +153,169 @@ fn assert_no_background_menu(harness: &Harness<'_, State>) {
     ));
 }
 
+fn address_band_harness(width: f32, new_row: bool) -> Harness<'static, State> {
+    let mut harness = harness(width);
+    {
+        let app = &mut harness.state_mut().app;
+        app.settings.show_toolbar_cols = false;
+        app.settings.show_toolbar_tags = false;
+        app.settings.show_toolbar_folder = true;
+        app.settings.toolbar_section_order = vec![TS::Sort, TS::Folder];
+        app.settings.toolbar_section_new_row = if new_row { vec![TS::Folder] } else { vec![] };
+        app.address = "C:\\section1748\\folder".into();
+    }
+    harness.run();
+    harness
+}
+
+fn address_rect(harness: &Harness<'_, State>) -> egui::Rect {
+    let id = egui::Id::unique("folder_address_input");
+    widgets(harness)
+        .iter()
+        .find(|widget| widget.id == id)
+        .unwrap()
+        .rect
+}
+
+fn primary_click(harness: &mut Harness<'_, State>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    for pressed in [true, false] {
+        harness.event(pointer_button(pos, egui::PointerButton::Primary, pressed));
+        harness.step();
+    }
+}
+
+#[test]
+fn section1748_address_band_primary_click_focuses_field_above_and_below() {
+    for (width, new_row) in [(1576.0, true), (2400.0, false)] {
+        for above in [true, false] {
+            let mut harness = address_band_harness(width, new_row);
+            let rect = address_rect(&harness);
+            let pos = egui::pos2(
+                rect.center().x,
+                if above {
+                    rect.top() - 1.0
+                } else {
+                    rect.bottom() + 1.0
+                },
+            );
+            assert!(!rect.contains(pos));
+            assert!(background(&harness).interact_rect.contains(pos));
+            assert!(child_rects(&harness).iter().all(|rect| !rect.contains(pos)));
+            let id = egui::Id::unique("folder_address_input");
+            assert!(!harness.ctx.memory(|memory| memory.has_focus(id)));
+            primary_click(&mut harness, pos);
+            // Check the click's pass, before another settling/render pass.
+            assert!(harness.ctx.memory(|memory| memory.has_focus(id)));
+            assert!(harness.state().app.address_has_focus);
+            assert_eq!(egui_ime::focused_text_input(&harness.ctx), Some(id));
+            assert_no_background_menu(&harness);
+        }
+    }
+}
+
+#[test]
+fn section1748_address_band_does_not_extend_into_neighbor_gaps() {
+    for right in [false, true] {
+        let mut harness = address_band_harness(1576.0, true);
+        let rect = address_rect(&harness);
+        let pos = egui::pos2(
+            if right {
+                rect.right() + 1.0
+            } else {
+                rect.left() - 1.0
+            },
+            rect.center().y,
+        );
+        assert!(background(&harness).interact_rect.contains(pos));
+        assert!(child_rects(&harness).iter().all(|rect| !rect.contains(pos)));
+        primary_click(&mut harness, pos);
+        assert!(
+            !harness
+                .ctx
+                .memory(|memory| memory.has_focus(egui::Id::unique("folder_address_input")))
+        );
+        assert!(!harness.state().app.address_has_focus);
+        assert_no_background_menu(&harness);
+    }
+}
+
+#[test]
+fn section1748_address_band_secondary_click_keeps_background_menu() {
+    let mut harness = address_band_harness(1576.0, true);
+    let rect = address_rect(&harness);
+    let pos = egui::pos2(rect.center().x, rect.top() - 1.0);
+    secondary_click(&mut harness, pos);
+    assert!(harness.query_by_label("表示するセクション").is_some());
+    assert!(
+        !harness
+            .ctx
+            .memory(|memory| memory.has_focus(egui::Id::unique("folder_address_input")))
+    );
+    assert!(!harness.state().app.address_has_focus);
+}
+
+#[test]
+fn section1748_address_band_long_touch_keeps_background_menu_without_focus() {
+    let mut harness = address_band_harness(1576.0, true);
+    let rect = address_rect(&harness);
+    let pos = egui::pos2(rect.center().x, rect.top() - 1.0);
+    let touch = |phase| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(1),
+        phase,
+        pos,
+        force: None,
+    };
+    harness.input_mut().events.extend([
+        touch(egui::TouchPhase::Start),
+        egui::Event::PointerMoved(pos),
+        pointer_button(pos, egui::PointerButton::Primary, true),
+    ]);
+    harness.step();
+    let duration = harness
+        .ctx
+        .options(|options| options.input_options.max_click_duration);
+    let held_until = harness.ctx.input(|input| input.time + duration + 0.1);
+    harness.input_mut().time = Some(held_until);
+    harness.step();
+    harness.input_mut().time = None;
+    harness.run();
+    assert!(harness.query_by_label("表示するセクション").is_some());
+    assert!(
+        !harness
+            .ctx
+            .memory(|memory| memory.has_focus(egui::Id::unique("folder_address_input")))
+    );
+    harness.input_mut().events.extend([
+        touch(egui::TouchPhase::End),
+        pointer_button(pos, egui::PointerButton::Primary, false),
+        egui::Event::PointerGone,
+    ]);
+    harness.step();
+    assert!(
+        !harness
+            .ctx
+            .memory(|memory| memory.has_focus(egui::Id::unique("folder_address_input")))
+    );
+}
+
+#[test]
+fn section1748_address_band_geometry_excludes_other_wrapped_rows() {
+    let section = egui::Rect::from_x_y_ranges(0.0..=500.0, 7.0..=103.0);
+    let controls = egui::Rect::from_x_y_ranges(0.0..=500.0, 10.0..=100.0);
+    let row = egui::Rect::from_x_y_ranges(0.0..=500.0, 48.0..=74.0);
+    let input = egui::Rect::from_x_y_ranges(150.0..=450.0, 50.0..=70.0);
+    assert_eq!(
+        address_input_band_rect(input, row, controls, section),
+        egui::Rect::from_x_y_ranges(150.0..=450.0, 48.0..=74.0)
+    );
+    assert_eq!(
+        address_input_band_rect(input, controls, controls, section),
+        egui::Rect::from_x_y_ranges(150.0..=450.0, 7.0..=103.0)
+    );
+}
+
 #[test]
 fn section1876_empty_right_ends_open_visibility_menu_at_both_widths() {
     for width in [1576.0, 2400.0] {

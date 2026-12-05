@@ -22,6 +22,56 @@ fn key_event_state(key: egui::Key, pressed: bool) -> egui::Event {
 }
 
 #[test]
+fn section1748_post_layout_focus_request_records_contract_and_locks_arrows() {
+    let ctx = test_context();
+    let mut text = "address".to_owned();
+    let mut other = "neighbor".to_owned();
+    let id = egui::Id::unique("section1748_address");
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let output = show_singleline(ui, &mut text, None, |edit| edit.id(id));
+        assert!(!output.response.has_focus());
+        let cursor = egui::TextEdit::load_state(&ctx, id)
+            .unwrap()
+            .cursor
+            .char_range();
+        request_singleline_focus(&output.response);
+        assert!(output.response.has_focus());
+        assert_eq!(focused_text_input(&ctx), Some(id));
+        assert_eq!(
+            egui::TextEdit::load_state(&ctx, id)
+                .unwrap()
+                .cursor
+                .char_range(),
+            cursor
+        );
+        add_singleline(ui, &mut other, None, |edit| edit.id_salt("neighbor"));
+    });
+    output.textures_delta.clear();
+    // As with show_singleline's explicit request, the following draw installs
+    // the lock once egui considers this a previously focused widget.
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        show_singleline(ui, &mut text, None, |edit| edit.id(id));
+        add_singleline(ui, &mut other, None, |edit| edit.id_salt("neighbor"));
+    });
+    output.textures_delta.clear();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![key_event(egui::Key::ArrowDown)],
+            ..Default::default()
+        },
+        |ui| {
+            // Assert before rendering: begin_pass must not move focus away.
+            assert!(ctx.memory(|memory| memory.has_focus(id)));
+            let output = show_singleline(ui, &mut text, None, |edit| edit.id(id));
+            assert!(output.response.has_focus());
+            add_singleline(ui, &mut other, None, |edit| edit.id_salt("neighbor"));
+        },
+    );
+    output.textures_delta.clear();
+    assert!(ctx.memory(|memory| memory.has_focus(id)));
+}
+
+#[test]
 fn drag_value_focus_records_recovers_escape_and_forgets_without_restoring() {
     let ctx = test_context();
     let mut value = 17;
