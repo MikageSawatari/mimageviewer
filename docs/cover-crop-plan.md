@@ -368,7 +368,8 @@ ZipPlaFork (commit 07955f52、**AGPL v3**) の公開コードを読んだ結果�
 3. **外周の余白**: 辺ごとに独立に、その行 (列) の 97% 以上の画素が端の色 (中央値) から距離 40 以内なら余白として内へ進む。各辺 20% まで。
    対称化しない (片側だけの余白に対応)。余白を除いた比 `s` が `1.25 r` 未満なら切らない (背が付いただけの画像など)。
 4. **面の境目**: 隣の列との色の差が大きい行が高さの 90% 以上を占める列。スキャンの傾きは左右 3 列 (解析用 raster で約 0.7°) の
-   近傍の最大で吸収する。近すぎる境目は強いほうを残す。境目で区切った帯を「面」とする。
+   近傍の最大で吸収する。同じ support の連続区間は中央の 1 列を候補にする (偶数長は左の中央列)。
+   近すぎる境目は強いほうを残し、離れた同点区間は従来どおり右を優先する。境目で区切った帯を「面」とする (§33)。
 5. **カバーである証拠**: 背 (幅 `r·H` の 4〜16%、印刷の密度 60% 以上の細い面) か、平らな面 (幅 `0.15 r·H` 以上で、印刷の密度 35% 未満、
    または明るさの標準偏差 14 未満) が 1 つも無ければ切らない。横長・見開きのイラストは絵の中の縦の線が境目に見えることがあるが、
    背や平らな面を持たないのでここで止まる。
@@ -3001,3 +3002,29 @@ cargo nextest run -p mimageviewer --lib -E 'test(/converted_source_factory_/) | 
 設計の正本は [cover-crop-per-favorite-plan.md](cover-crop-per-favorite-plan.md) 第3版。
 「お気に入り > 編集」で全体に従う/切り出す/切り出さないを選び、アイテムの論理パスで解決する。
 入れ子の優先規則、K2 の子のキーと親の反映の遅れ、既存の一覧読み直し、保持中の別 context の範囲外は同書を参照する。
+
+## 33. 境目の同点区間の中央を採る (§1.891)
+
+- 利用者判断 (2026-12-05、統括経由): 同点の連続区間の中央を採る。出荷済みの切り出し結果が少し変わることは承認済み。
+- 原因: `src/cover_auto_crop.rs::panel_edges` は行ごとの列差を前後 3 列の窓で数える。
+  鋭い境目 1 本でも 7 列が同じ support になり、旧来の右優先で境目 + 3 列を選んでいた。
+  最小間隔が 6 列以下なら、同じ区間から複数の境目も作っていた。
+- 修正: support が同じ値で連続する区間を 1 候補にまとめ、中央を採る。偶数長は左の中央列へ丸める。
+  区間同士は従来どおり support の大きい順、同点は右の区間順に選び、既存の最小間隔で間引く。
+  窓幅・90% の条件・最小間隔の値は変えない。
+- 経路の棚卸し (コード読み): `panel_edges` の結果は `v5_candidate` と `two_panel_candidate` が共用し、
+  左綴じは既存の `Raster::region` の左右反転を通る。worker (`thumb_loader.rs`)・範囲指定画面
+  (`ui_dialogs/cover_crop/automatic.rs`)・評価器 (`cover_auto_crop/evaluation/fallback.rs`) は
+  `detect_cover_crops_with_photo_detailed_report` に合流し、保存回転の 4 方向も同じ判定を使う。
+  Remote・MCP のサムネイル取得・AI 説明文の一括作成は自動切り出しを使わない (§32 の正本 §1)。
+  ゲームパッドなどの入力入口や別 viewer context に同じ窓の別実装は無く、detached 述語・viewport 経路は変更しない。
+  `layout.rs::ColumnEdges` の 3 列平均や `two_panel_candidate` の帯平均は別の判定なので変更しない。
+- 状態・検証: `fix-891-cover-crop-center` で実装、未取り込み。先に追加した回帰テストは
+  `panel_edges_centers_single_sharp_boundary_on_either_side`、`panel_edges_centers_two_boundaries_without_changing_spine_width`、
+  `panel_edges_even_plateau_rounds_to_left_center`、`panel_edges_keeps_rightmost_disjoint_tied_plateau`、
+  `panel_edges_keeps_stronger_plateau_ahead_of_rightmost`。既存の解析 raster・平滑化のテスト 2 件は
+  旧位置の期待値を理由付きで更新。ビルド・テストは利用者の指示により未実行で、実行での確認は設計担当が行う。
+  設計担当の焦点 nextest 式: `test(/cover_auto_crop::|auto_crop_scale_tests|cover_auto_material::/)`。
+- 公開文書: `htdocs/mimageviewer/manual/grid.html#cover-auto-crop` と製品ページの該当説明を確認。
+  切り出し位置の数値や同点時の選び方の記載はなく、今回の修正との食い違いはないため変更不要。
+  保存済み素材のキー・失効・再生成の条件は変えず、既存素材は従来の再生成まで保持する。
