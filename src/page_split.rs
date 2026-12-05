@@ -193,6 +193,19 @@ pub fn landing_step(steps: &[PresentationStep], source_idx: usize) -> Option<usi
     steps.iter().position(|s| s.source_idx == source_idx)
 }
 
+/// Resolve the displayed half, adopting the ordinary first step when the
+/// remembered slice is no longer present after dimensions or mode changed.
+pub(crate) fn current_step_position(
+    steps: &[PresentationStep],
+    source_idx: usize,
+    slice: PageSlice,
+) -> Option<usize> {
+    steps
+        .iter()
+        .position(|step| step.source_idx == source_idx && step.slice == slice)
+        .or_else(|| landing_step(steps, source_idx))
+}
+
 /// 表示を 1 つ進める。
 pub fn step_forward(steps: &[PresentationStep], at: usize) -> StepMove {
     step_to(steps, at, at.checked_add(1))

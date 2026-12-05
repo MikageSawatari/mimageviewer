@@ -143,6 +143,7 @@ mod display_basis_tests;
 mod final_demand_topology_tests;
 #[cfg(test)]
 mod next_final_demand_tests;
+pub(crate) mod operation_script_page_state;
 #[cfg(test)]
 mod operation_script_page_state_tests;
 use std::collections::{HashMap, HashSet};
@@ -23210,10 +23211,8 @@ impl App {
         dir: i32,
         wrap: bool,
     ) -> FsPageNav {
-        let at = steps
-            .iter()
-            .position(|step| step.source_idx == fs_idx && step.slice == self.fullscreen_page_slice)
-            .or_else(|| crate::page_split::landing_step(steps, fs_idx));
+        let at =
+            crate::page_split::current_step_position(steps, fs_idx, self.fullscreen_page_slice);
         let Some(at) = at else {
             return FsPageNav::Delta(dir);
         };
@@ -35356,7 +35355,18 @@ impl App {
             return FsPageNav::Delta(base_delta);
         }
         let units = self.build_spread_display_units_for_nav(nav);
-        let Some((unit_pos, _)) = find_spread_display_unit(&units, fs_idx) else {
+        Self::spread_page_nav_from_units(&units, fs_idx, base_delta, wrap)
+    }
+
+    /// Shared ordinal lookup for manual navigation and read-only script boundaries.
+    fn spread_page_nav_from_units(
+        units: &[SpreadDisplayUnit],
+        fs_idx: usize,
+        base_delta: i32,
+        wrap: bool,
+    ) -> FsPageNav {
+        let dir = base_delta.signum();
+        let Some((unit_pos, _)) = find_spread_display_unit(units, fs_idx) else {
             return FsPageNav::Delta(base_delta);
         };
         let target_unit_pos = unit_pos as i32 + dir;
@@ -37691,75 +37701,6 @@ impl App {
         } else {
             build_nav_indices(&self.items, self.current_reader_order())
         }
-    }
-
-    /// Read the adopted display-unit proof without hydrating or repairing it.
-    fn operation_script_display_unit_indices(&self, idx: usize) -> Option<Vec<usize>> {
-        self.items.get(idx)?;
-        if !self.spread_mode.is_spread() {
-            return Some(vec![idx]);
-        }
-        self.resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Current)
-            .flatten()
-            .map(|composition| {
-                composition
-                    .pages_in_screen_order(self.spread_mode)
-                    .iter()
-                    .map(|page| page.idx)
-                    .collect()
-            })
-    }
-
-    pub(crate) fn operation_script_image_page_state(
-        &self,
-        idx: usize,
-    ) -> (Option<Vec<usize>>, Option<bool>, Option<bool>) {
-        if self.spread_mode.is_spread() {
-            // The existing resident proof validates context, nav, topology and rotation
-            // epochs without loading or repairing anything. Missing proof stays unknown.
-            let pages = self.operation_script_display_unit_indices(idx);
-            let first = self
-                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Previous)
-                .map(|previous| previous.is_none());
-            let last = self
-                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Next)
-                .map(|next| next.is_none());
-            return (pages, first, last);
-        }
-        let nav = self.operation_script_navigation_indices();
-        let first_item = nav.first().copied() == Some(idx);
-        let last_item = nav.last().copied() == Some(idx);
-        let (first, last) = if let Some(direction) = self.split_direction_now() {
-            let slice = self.fullscreen_page_slice;
-            let split = if slice.is_half() {
-                Some(true)
-            } else {
-                self.rotation_cache
-                    .get(&idx)
-                    .copied()
-                    .or_else(|| self.prepared_composed_rotation(idx))
-                    .and_then(|rotation| match self.split_decision(idx, rotation) {
-                        SplitDecision::DimensionsUnknown => None,
-                        SplitDecision::Split { .. } => Some(true),
-                        _ => Some(false),
-                    })
-            };
-            (
-                if !first_item {
-                    Some(false)
-                } else {
-                    split.map(|split| !split || slice == direction.first())
-                },
-                if !last_item {
-                    Some(false)
-                } else {
-                    split.map(|split| !split || slice == direction.second())
-                },
-            )
-        } else {
-            (Some(first_item), Some(last_item))
-        };
-        (Some(vec![idx]), first, last)
     }
 
     fn handle_fs_key_input_with_operation(
@@ -53022,6 +52963,7 @@ impl App {
                 ContinuousPresentationResult::Display(FsNavigatorTextureSources::default())
             };
         };
+        let continuous_boundary_owner = self.capture_continuous_boundary_owner();
         let current_pos = units
             .iter()
             .position(|unit| unit.contains_idx(fs_idx))
@@ -53342,9 +53284,18 @@ impl App {
             // timed auto advance は必ず上の typed transition を経由する。
             None => Some(crate::app::HistoryTrigger::UserChosen),
         };
+        // Reuse the drawing owner's existing nearest lookup. While an animated
+        // scroll defers adoption, the boundary stays unknown rather than adding
+        // another whole-book lookup for scripts.
+        let nearest_position = reanchor_trigger
+            .as_ref()
+            .and_then(|_| vertical_reading_nearest_position(&offsets, self.fs_vertical_scroll));
+        let boundary_edges = (
+            self.fs_vertical_scroll <= scroll_range.0,
+            self.fs_vertical_scroll >= scroll_range.1,
+        );
         if let Some(history_trigger) = reanchor_trigger
-            && let Some(new_pos) =
-                vertical_reading_nearest_position(&offsets, self.fs_vertical_scroll)
+            && let Some(new_pos) = nearest_position
             && new_pos != current_pos
             && let Some(unit) = units.get(new_pos)
             && !unit.presentation.is_empty()
@@ -53358,6 +53309,20 @@ impl App {
                 new_idx,
                 new_slice,
                 history_trigger,
+            );
+        }
+        if let Some(owner) = continuous_boundary_owner
+            && let Some(position) = nearest_position
+            && let Some(unit) = units.get(position)
+        {
+            self.record_continuous_boundary(
+                ctx,
+                owner,
+                unit,
+                position,
+                units.len(),
+                boundary_edges.0,
+                boundary_edges.1,
             );
         }
         if continuous_reading_needs_repaint(

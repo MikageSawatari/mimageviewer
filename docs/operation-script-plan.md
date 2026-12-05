@@ -890,7 +890,7 @@ fn on_event(s) {
 | `book.path` / `book.kind` | string | 開いている場所 (フォルダ・ZIP・PDF・EPUB 等)。**全画面の viewer の面では、`"open"` と同じ「表示中の項目の入れ物」** (r11。キー起動でもイベント起動でも同じ値)。一覧の面では今までどおり一覧の場所 |
 | `container.rating` | int / () | 今のフォルダ・ZIP・PDF などの入れ物全体の評価 (0〜5)。`RatingContainer*` と同じ対象。保存待ちの値 → 現在のキーに一致する `ContainerRatingState::Ready` の順で読む。未取得の値は表示 context の poll が worker へ要求するが、snapshot 自身は DB を読まない。対象なし・未取得は `()`、未評価は 0 (§1.945、§20) |
 | `page.index` / `page.count` | int | 全画面の現在位置と総数 (一覧では選択位置と件数) |
-| `page.is_first` / `page.is_last` | bool / () | 先頭・最後か。見開きでは採用済みの表示単位の位置から判断する。完全な一覧の証明は、それを要する設定のときだけ必要。未確定は `()` (§1.997: 表紙なし見開きにも不要な証明を要求していた読取条件を共通化) |
+| `page.is_first` / `page.is_last` | bool / () | 同じ本の中で、手動で前・次に新しく見られるものが無いか。ページ単位は手動送りの位置、連結読みは採用済みの単位位置またはスクロール端で判定。完全な一覧の証明は必要な設定のときだけ要求する。未確定は `()` (§1.997、§21) |
 | `view.spread` / `view.direction` / `view.background` | string | 単ページ / 見開きなど、左から右 / 右から左、全画面の背景 |
 | `video.playing` / `video.position_sec` / `video.duration_sec` | bool / float | 動画・音声のとき |
 | `grid.selected_count` | int | 一覧で選んでいる数 |
@@ -3436,7 +3436,7 @@ stop・retire・drop は受信口を破棄する。park 時の `ContextAsyncOwne
 必要な証明の未採用、token・回転・構成の不一致は従来どおり未確定とする。
 キャッシュの所有者、生成・失効・採用順序は変えず、追加の保留状態や回復処理は作らない。
 
-resident の製品コード上の直接の利用箇所は次の4系統 (スクリプトの前後判定は2呼出箇所)。
+初回修正時点のresidentの製品コード上の直接の利用箇所は次の4系統 (スクリプトの前後判定は2呼出箇所)。
 
 - `previous_final_prepare_occurrences`: backward keep 内の前unitの包含証明。通常の final topology と同じ構成を照合する。
   証明不要の設定では eligible=false が通常描画と一致するので再利用してよい。
@@ -3450,7 +3450,7 @@ CPU の current/next demand、prefetch、`observe_next_final_unit_demand` は別
 `Complete` / `Incomplete` を読み、欠けた optional な完全一覧証明を無条件に要求する同じ抜けはない。
 `page_turn_resolved_layout` も必要な場合にだけ optional な証明を読む。
 
-その他の未確定の調査 (ソース上の所見、実行未確認):
+初回修正時点のその他の未確定の調査 (ソース上の所見、実行未確認。続きの対応は§21.1):
 
 - 通常のページ単位・画像だけの閲覧では、token / composed の変更は通常builderで再採用され、
   回転の再確認は `take_rotation_rechecks` で取り出して照合される。これらに永続する条件は見つからなかった。
@@ -3486,3 +3486,49 @@ CPU の current/next demand、prefetch、`observe_next_final_unit_demand` は別
 コンパイルとテストの合否、実機改善は未確認。
 `cargo fmt` (引数なし)、`git diff --check`、UIグリフ検査はexit 0。
 HTMLの雛形と同梱ファイル、§4.2の関数の写しの一致をPythonでも確認した。
+
+### 21.1 手動送りと連結描画の境界 (続き、2026-12-05)
+
+統括の修正定義は「同じ本の中で、利用者が手動で前・次に進めて新しく見られるものが無い」。
+ページ単位の単ページ・見開き・分割は、スライドショー中も通常の手動送りの混在一覧を使う。
+自動スライドショーのstill一覧では判断しない。巻き戻り先は新しい対象とは数えず、従来どおりラップ設定によらず端を返す。
+連結読みは、中央に最も近い単位が端であるか、その向きのスクロール端に達していればtrueとする。
+末尾の短い単位が中央へ届かなくても、それらは既に見えているため、次単位へのアンカー移動ができる`FsPageNext`とは境界定義を分ける。
+先頭も対称。ページ送り・スクロール・スライドショーの操作の挙動は変更しない。
+
+スクリプトの読取をNative用residentから分離した。見開きの手動送りのordinal解決を共通の
+`spread_page_nav_from_units`へ抽出し、通常navに属する採用済み単位の読取と共有する。
+nav外は描画のfacet外単独ページを読み、送りのDelta consumerと同じ`adjacent_page_navigation_idx_wrapping`
+で前後の有無を判断する。単ページも同じconsumerを使い、音声を含む既存の対象を保つ。
+分割は`page_split::current_step_position`を送りと共用し、現在の半分と隣項目の有無だけを読む。
+全ページの寸法取得やステップ列の再構築はしない。Nativeのslideshow/still topology拒否契約は維持する。
+
+連結読みの境界は「最後に完了した描画で、利用者が見ていた画面」に対して判定する。
+`ContinuousReadingBoundarySnapshot`は`FullscreenPageLayout`が所有し、`begin/clear`で描画とともに退役する。
+再アンカー後、viewport ID・context・items世代・reading_flow・still navのArc・アンカーidx/slice、
+現在単位の表示ページだけ、position/count、先頭/末尾のscroll端bool、scroll/zoom/pan/free_rotation、content rect/pppを記録する。
+境界boolは通常clampと同じ`scroll <= range.0` / `scroll >= range.1`から得る。
+再アンカー前に求めるこのboolは原点の平行移動で変わらず、保存するアンカーとscrollは再アンカー後の値とする。
+通常描画のnearest走査結果を共用し、追加の単位列走査はしない。演出中でnearestの採用を保留している間や、
+nearestのpresentationが空の場合は未確定。レイアウト時のownerだけは軽量なローカル値で保持し、記録時に別context/世代/navへ変わっていないことを確かめる。
+
+読取ではこれらの安い所有者・入力値とArcのptr_eqだけを照合し、不一致なら次の描画まで`()`とする。
+回転・素材・寸法・切り取り・自動余白・表示許可・fit設定などページ側の全件収集と比較は行わない。
+これらが描画後に変わっても次の描画までは見えていた画面の判定を保つ。利用者はその画面に対してスロットを押すため、
+1フレームの遅れを許容できる。全件比較だけに必要だったpermissionのpeek関数も削除した。
+記録と読取の追加費用・追加保持量はページ数によらずO(1)。navの実体は既存ownerのArcを共有し、表示ページは現在単位の1〜2ページだけを持つ。
+snapshot収集でI/O・レイアウト再構築・追加repaintは行わず、スクリプト機能が無効なら記録しない。
+
+実App・headless描画を通す回帰を7本追加した。`script_997_continuous_`は縦横×単ページ/左右見開き/左右分割、
+短い末尾unit・中央位置と端の相違、scroll/zoom/pan/free_rotation・flow・アンカー・nav・viewportの変更後の未確定を検査する。
+`script_997_continuous_current_endpoint_is_boundary_before_scroll_edge`は大きな先頭/末尾unitを使い、
+scroll端より内側でもnearestが端ならtrueとなるORのもう一方を検査する。末尾選択は通常seek経路を通す。
+`script_997_paged_slideshow_boundaries_use_manual_mixed_navigation`はstill末尾から動画へ進めること、
+`script_997_paged_outside_nav_boundaries_match_delta_fallback_destinations`は絞り込み後の送り先と境界の一致を検査する。
+いずれもレイアウト・境界キャッシュを直接作らない。cargoのビルド・テストと実機は未実施で、合否は未確認。
+統括の対象指定は`test(/script_997|operation_script|script_363|canonical_native|back_resolvers|continuous|page_split|navigation_topology|in_page_scroll|displayed_image_transform/)`。
+簡素化時に`script_997_continuous_page_changes_keep_last_painted_boundaries`を追加し、ページ側の変更は次の描画まで旧画面の値を保つことを検査する。
+`script_997_continuous_boundary_storage_is_independent_of_book_size`は12ページと500ページを実描画し、記録自身と現在単位の追加保持量が同じことを検査する。
+描画済みsnapshotは不変Arcとして保持し、layoutのcloneで実体を複製しない。全件照合は撤去したが、実時間の計測は未実施。
+続きの差分も`cargo fmt` (引数なし)、`git diff --check`、UIグリフ検査はexit 0。
+HTMLの雛形と同梱ファイルの一致・公開18例の維持を軽量なPython検査で確認した。コミットは行っていない。

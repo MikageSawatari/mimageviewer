@@ -155,3 +155,541 @@ fn script_997_snapshot_required_complete_proof_stays_unknown_until_normal_adopti
         Some(true)
     );
 }
+
+fn script_997_assert_boundaries(app: &mut App, first: Option<bool>, last: Option<bool>) {
+    let snapshot = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+    assert_eq!(snapshot.context, ScriptContext::FsImage);
+    assert_eq!(
+        snapshot.page.is_first, first,
+        "{:?} {:?}",
+        app.reading_flow, app.spread_mode
+    );
+    assert_eq!(
+        snapshot.page.is_last, last,
+        "{:?} {:?}",
+        app.reading_flow, app.spread_mode
+    );
+}
+
+fn script_997_continuous_fixture(
+    ctx: &egui::Context,
+    flow: ReadingFlow,
+    mode: SpreadMode,
+) -> (crate::app::AppTestEnvForTest, egui::Rect) {
+    let mut app = fixture(ctx, mode);
+    let (dims, viewport) = if mode.is_split() {
+        (
+            [240, 120],
+            if flow.is_horizontal() {
+                egui::vec2(1200.0, 400.0)
+            } else {
+                egui::vec2(600.0, 1600.0)
+            },
+        )
+    } else if flow.is_horizontal() {
+        ([24, 120], egui::vec2(600.0, 400.0))
+    } else if mode.is_spread() {
+        // Portrait sources really form pairs. Their width-fitted height is
+        // shorter than half this viewport, including the final two units.
+        ([80, 90], egui::vec2(600.0, 1000.0))
+    } else {
+        ([120, 24], egui::vec2(600.0, 400.0))
+    };
+    app.items_generation += 1;
+    app.items = (0..12)
+        .map(|idx| GridItem::Image(PathBuf::from(format!("C:/script-997/{idx}.png"))))
+        .collect();
+    app.visible_indices = (0..12).collect();
+    app.details_order = app.visible_indices.clone();
+    app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 12];
+    app.image_metas = vec![None; 12];
+    app.reading_flow = flow;
+    app.settings.operation_script_enabled = true;
+    app.settings.fullscreen_fit_mode = if flow.is_horizontal() {
+        FullscreenFitMode::Height
+    } else {
+        FullscreenFitMode::Width
+    };
+    app.settings.fullscreen_fit_no_upscale = false;
+    app.settings.fullscreen_fit_no_downscale = false;
+    app.settings.continuous_reading_gap_px = 0;
+    app.settings.spread_page_gap_px = 0;
+    app.settings.fullscreen_manual_nav_wrap = false;
+    for idx in 0..12 {
+        let pixels = Arc::new(egui::ColorImage::filled(dims, egui::Color32::LIGHT_BLUE));
+        let tex = ctx.load_texture(
+            format!("script-997-continuous-{idx}"),
+            pixels.clone(),
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        app.fs_cache.insert(
+            idx,
+            FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex,
+                pixels,
+                source_dims: Some(dims),
+                load_seq: 1,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        app.rotation_cache
+            .insert(idx, crate::rotation_db::Rotation::None);
+        app.record_page_dims_for_spread(idx, (dims[0] as u32, dims[1] as u32));
+    }
+    app.reconcile_fullscreen_page_slice(0);
+    (app, egui::Rect::from_min_size(egui::Pos2::ZERO, viewport))
+}
+
+fn script_997_draw_continuous(app: &mut App, ctx: &egui::Context, rect: egui::Rect) {
+    // The first pass may reanchor; later passes adopt the new anchor normally.
+    // Only source pixels/dimensions are seeded, never layout or boundary proof.
+    let mut previous = None;
+    for pass in 0..4 {
+        let _output = crate::test_ui::headless_paint_output(ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.root_ui(|root_ui| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root_ui, |ui| {
+                            app.draw_fs_continuous_reading(
+                                ui,
+                                ctx,
+                                rect,
+                                app.fullscreen_idx.unwrap(),
+                                true,
+                                FsPageTurnDecision::normal(),
+                            );
+                        })
+                });
+            },
+        ));
+        let current = (
+            app.fullscreen_idx,
+            app.fullscreen_page_slice,
+            app.fs_vertical_scroll,
+        );
+        if pass == 3 {
+            assert_eq!(Some(current), previous, "reanchor must have settled");
+        }
+        previous = Some(current);
+    }
+    assert!(
+        app.fullscreen_page_layout
+            .displayed_pages()
+            .next()
+            .is_some()
+    );
+}
+
+fn script_997_continuous_boundary_case(flow: ReadingFlow, mode: SpreadMode) {
+    let ctx = egui::Context::default();
+    let (mut app, rect) = script_997_continuous_fixture(&ctx, flow, mode);
+    script_997_assert_boundaries(&mut app, None, None);
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_assert_boundaries(&mut app, Some(true), Some(false));
+    let anchor = app.fullscreen_idx.unwrap();
+    let (units, _) = app.continuous_reading_units_and_pos(anchor).unwrap();
+    if mode.is_spread() {
+        assert!(
+            units.iter().all(|unit| unit.presentation.len() == 2),
+            "exercise real spreads"
+        );
+    }
+    let (_, min, max) = app.slideshow_scroll_range_cache.unwrap();
+    assert!(max > min + 1.0, "the stream must really scroll");
+    let middle_delta = (min + max) * 0.5 - app.fs_vertical_scroll;
+    app.scroll_vertical_reading_by(&ctx, middle_delta, crate::app::HistoryTrigger::UserChosen);
+    script_997_assert_boundaries(&mut app, None, None);
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_assert_boundaries(&mut app, Some(false), Some(false));
+
+    app.scroll_vertical_reading_by(&ctx, 1_000_000.0, crate::app::HistoryTrigger::UserChosen);
+    script_997_assert_boundaries(&mut app, None, None);
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_assert_boundaries(&mut app, Some(false), Some(true));
+    let (_, _, max) = app.slideshow_scroll_range_cache.unwrap();
+    assert!(
+        (app.fs_vertical_scroll - max).abs() < 0.01,
+        "paint clamped to scroll end"
+    );
+    let anchor = app.fullscreen_idx.unwrap();
+    let (units, pos) = app.continuous_reading_units_and_pos(anchor).unwrap();
+    assert!(
+        pos < units.len() - 1,
+        "nearest unit is deliberately not the last unit"
+    );
+    if !mode.is_split() {
+        assert_ne!(app.fullscreen_idx, Some(units.last().unwrap().anchor_idx));
+    }
+
+    app.scroll_vertical_reading_by(&ctx, -1_000_000.0, crate::app::HistoryTrigger::UserChosen);
+    script_997_assert_boundaries(&mut app, None, None);
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    let (_, min, _) = app.slideshow_scroll_range_cache.unwrap();
+    assert!(
+        (app.fs_vertical_scroll - min).abs() < 0.01,
+        "paint clamped to scroll start"
+    );
+    script_997_assert_boundaries(&mut app, Some(true), Some(false));
+}
+
+#[test]
+fn script_997_continuous_single_and_spread_boundaries_include_scroll_edges() {
+    for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+        for mode in [SpreadMode::Single, SpreadMode::Ltr, SpreadMode::Rtl] {
+            script_997_continuous_boundary_case(flow, mode);
+        }
+    }
+}
+
+#[test]
+fn script_997_continuous_split_boundaries_include_scroll_edges() {
+    for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+        for mode in [SpreadMode::SplitLtr, SpreadMode::SplitRtl] {
+            script_997_continuous_boundary_case(flow, mode);
+        }
+    }
+}
+
+#[test]
+fn script_997_continuous_input_changes_need_another_paint() {
+    for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+        for change in ["scroll", "zoom", "pan", "rotation", "flow", "anchor", "nav"] {
+            let ctx = egui::Context::default();
+            let (mut app, rect) = script_997_continuous_fixture(&ctx, flow, SpreadMode::Ltr);
+            script_997_draw_continuous(&mut app, &ctx, rect);
+            script_997_assert_boundaries(&mut app, Some(true), Some(false));
+            match change {
+                "scroll" => app.scroll_vertical_reading_by(
+                    &ctx,
+                    40.0,
+                    crate::app::HistoryTrigger::UserChosen,
+                ),
+                "zoom" => app.fs_zoom *= 1.25,
+                "pan" => app.fs_pan += egui::vec2(1.0, 2.0),
+                "rotation" => app.fs_free_rotation = 0.125,
+                "flow" => {
+                    app.reading_flow = if flow.is_horizontal() {
+                        ReadingFlow::Vertical
+                    } else {
+                        ReadingFlow::Horizontal
+                    }
+                }
+                "anchor" => app.fullscreen_idx = Some(6),
+                "nav" => {
+                    app.visible_indices = (0..10).collect();
+                    app.details_order = app.visible_indices.clone();
+                    app.viewer_navigation_caches.invalidate();
+                }
+                _ => unreachable!(),
+            }
+            script_997_assert_boundaries(&mut app, None, None);
+            script_997_draw_continuous(&mut app, &ctx, rect);
+            let snapshot = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+            assert!(snapshot.page.is_first.is_some(), "{flow:?} {change}");
+            assert!(snapshot.page.is_last.is_some(), "{flow:?} {change}");
+        }
+    }
+}
+
+#[test]
+fn script_997_continuous_page_changes_keep_last_painted_boundaries() {
+    let ctx = egui::Context::default();
+    let (mut app, rect) =
+        script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    let before = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+    let idx = app.fullscreen_idx.unwrap();
+    let dims = match app.fs_cache.get_mut(&idx).unwrap() {
+        FsCacheEntry::Static { source_dims, .. } => {
+            let mut dims = source_dims.unwrap();
+            dims[0] += 1;
+            *source_dims = Some(dims);
+            dims
+        }
+        _ => unreachable!(),
+    };
+    app.record_page_dims_for_spread(idx, (dims[0] as u32, dims[1] as u32));
+    app.settings.fullscreen_fit_mode = FullscreenFitMode::Original;
+    app.settings.continuous_reading_gap_px += 1;
+    app.fs_info_panel.locked = !app.fs_info_panel.locked;
+    let pending = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+    assert_eq!(
+        (pending.page.is_first, pending.page.is_last),
+        (before.page.is_first, before.page.is_last)
+    );
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    let painted = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+    assert!(painted.page.is_first.is_some());
+    assert!(painted.page.is_last.is_some());
+}
+
+#[test]
+fn script_997_continuous_viewport_change_waits_for_another_paint() {
+    for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+        let ctx = egui::Context::default();
+        let (mut app, rect) = script_997_continuous_fixture(&ctx, flow, SpreadMode::Ltr);
+        script_997_draw_continuous(&mut app, &ctx, rect);
+        script_997_assert_boundaries(&mut app, Some(true), Some(false));
+        let resized = egui::Rect::from_min_size(rect.min, rect.size() + egui::vec2(40.0, 30.0));
+        // Adopt a real viewport input pass, without drawing or clearing the old
+        // page layout. Snapshot validation itself must reject that stale paint.
+        let _output = crate::test_ui::headless_paint_output(ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(resized),
+                ..Default::default()
+            },
+            |_| {},
+        ));
+        script_997_assert_boundaries(&mut app, None, None);
+        script_997_draw_continuous(&mut app, &ctx, resized);
+        script_997_assert_boundaries(&mut app, Some(true), Some(false));
+    }
+}
+
+#[test]
+fn script_997_paged_slideshow_boundaries_use_manual_mixed_navigation() {
+    for mode in [
+        SpreadMode::Single,
+        SpreadMode::Ltr,
+        SpreadMode::Rtl,
+        SpreadMode::SplitLtr,
+        SpreadMode::SplitRtl,
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx, mode);
+        app.items[5] = GridItem::Video(PathBuf::from("C:/script-997/5.mp4"));
+        app.items_generation += 1;
+        app.settings.fullscreen_manual_nav_wrap = false;
+        app.fullscreen_idx = Some(4);
+        app.reconcile_fullscreen_page_slice(4);
+        if let Some(direction) = app.split_direction_now() {
+            app.set_fullscreen_page_slice_for_display_unit(direction.second());
+        }
+        assert_eq!(app.get_still_image_indices().last(), Some(&4));
+        for playing in [true, false] {
+            app.slideshow_playing = playing;
+            frame(&ctx, |ui, ctx| {
+                draw_current_without_sources(&mut app, ui, ctx)
+            });
+            script_997_assert_boundaries(&mut app, Some(false), Some(false));
+            let target = match app.spread_page_nav(1) {
+                FsPageNav::Delta(delta) => crate::ui_helpers::adjacent_page_navigation_idx(
+                    &app.items,
+                    app.current_reader_order(),
+                    4,
+                    delta,
+                    false,
+                ),
+                FsPageNav::Target(idx) => Some(idx),
+                FsPageNav::Split(step) => Some(step.source_idx),
+                other => panic!("manual next must reach the video: {other:?}"),
+            };
+            assert_eq!(target, Some(5));
+        }
+    }
+}
+
+#[test]
+fn script_997_paged_outside_nav_boundaries_match_delta_fallback_destinations() {
+    for mode in [
+        SpreadMode::Single,
+        SpreadMode::Ltr,
+        SpreadMode::Rtl,
+        SpreadMode::SplitLtr,
+        SpreadMode::SplitRtl,
+    ] {
+        for visible in [vec![0, 4, 5], vec![4, 5], vec![0, 1], vec![]] {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx, mode);
+            app.settings.fullscreen_manual_nav_wrap = false;
+            app.fullscreen_idx = Some(2);
+            app.reconcile_fullscreen_page_slice(2);
+            frame(&ctx, |ui, ctx| {
+                draw_current_without_sources(&mut app, ui, ctx)
+            });
+            app.visible_indices = visible;
+            app.details_order = app.visible_indices.clone();
+            app.viewer_navigation_caches.invalidate();
+            if mode.is_spread() {
+                // Spread boundaries need normally adopted units; Single/Split
+                // can resolve the Delta fallback directly from current memory.
+                script_997_assert_boundaries(&mut app, None, None);
+            }
+            frame(&ctx, |ui, ctx| {
+                draw_current_without_sources(&mut app, ui, ctx)
+            });
+            let snapshot = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+            assert_eq!(snapshot.context, ScriptContext::FsImage);
+            assert!(!app.get_nav_indices().contains(&2));
+            let mut boundary = [false; 2];
+            for (slot, delta) in [-1, 1].into_iter().enumerate() {
+                let FsPageNav::Delta(actual_delta) = app.spread_page_nav(delta) else {
+                    panic!("outside-nav manual operation must take Delta fallback");
+                };
+                assert_eq!(actual_delta, delta);
+                let target = crate::ui_helpers::adjacent_page_navigation_idx(
+                    &app.items,
+                    app.current_reader_order(),
+                    2,
+                    actual_delta,
+                    false,
+                );
+                assert_eq!(
+                    target,
+                    if delta < 0 {
+                        app.visible_indices
+                            .iter()
+                            .copied()
+                            .filter(|&idx| idx < 2)
+                            .max()
+                    } else {
+                        app.visible_indices
+                            .iter()
+                            .copied()
+                            .filter(|&idx| idx > 2)
+                            .min()
+                    }
+                );
+                boundary[slot] = target.is_none();
+            }
+            assert_eq!(snapshot.page.is_first, Some(boundary[0]), "{mode:?}");
+            assert_eq!(snapshot.page.is_last, Some(boundary[1]), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn script_997_continuous_current_endpoint_is_boundary_before_scroll_edge() {
+    let ctx = egui::Context::default();
+    let (mut app, rect) =
+        script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
+    let last = app.items.len() - 1;
+    let dims = [120, 480];
+    for idx in [0, last] {
+        let pixels = Arc::new(egui::ColorImage::filled(dims, egui::Color32::LIGHT_BLUE));
+        let tex = ctx.load_texture(
+            format!("script-997-tall-endpoint-{idx}"),
+            pixels.clone(),
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        let FsCacheEntry::Static {
+            tex: previous_tex,
+            pixels: previous_pixels,
+            source_dims,
+            load_seq,
+            ..
+        } = app.fs_cache.get_mut(&idx).unwrap()
+        else {
+            panic!("the fixture uses still image assets");
+        };
+        *previous_tex = tex;
+        *previous_pixels = pixels;
+        *source_dims = Some(dims);
+        *load_seq += 1;
+        app.record_page_dims_for_spread(idx, (dims[0] as u32, dims[1] as u32));
+    }
+
+    // Width fit gives each endpoint a 2400-point height in a 400-point
+    // viewport. Centering the selected endpoint is strictly inside its range.
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_assert_boundaries(&mut app, Some(true), Some(false));
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert_eq!(app.fs_vertical_scroll, 0.0);
+    let (_, min, _) = app.slideshow_scroll_range_cache.unwrap();
+    assert!(app.fs_vertical_scroll > min + 1.0);
+    let (_, position) = app.continuous_reading_units_and_pos(0).unwrap();
+    assert_eq!(position, 0, "the nearest selected unit is the first");
+
+    app.seek_to_continuous_page_with_contract(
+        &ctx,
+        last,
+        crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
+    );
+    assert_eq!(
+        app.fullscreen_idx,
+        Some(last),
+        "ordinary image seek was accepted"
+    );
+    assert_eq!(app.fs_vertical_scroll, 0.0);
+    script_997_assert_boundaries(&mut app, None, None);
+    script_997_draw_continuous(&mut app, &ctx, rect);
+    script_997_assert_boundaries(&mut app, Some(false), Some(true));
+    assert_eq!(app.fullscreen_idx, Some(last));
+    assert_eq!(app.fs_vertical_scroll, 0.0);
+    let (_, _, max) = app.slideshow_scroll_range_cache.unwrap();
+    assert!(app.fs_vertical_scroll < max - 1.0);
+    let (units, position) = app.continuous_reading_units_and_pos(last).unwrap();
+    assert_eq!(
+        position,
+        units.len() - 1,
+        "the nearest selected unit is the last"
+    );
+}
+
+#[test]
+fn script_997_continuous_boundary_storage_is_independent_of_book_size() {
+    let mut storage = Vec::new();
+    for count in [12, 500] {
+        let ctx = egui::Context::default();
+        let (mut app, rect) =
+            script_997_continuous_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Ltr);
+        // Seed accepted source assets only. Layout, units and boundary record
+        // are all built by the same real painter as the small-book cases.
+        let FsCacheEntry::Static {
+            tex,
+            pixels,
+            source_dims,
+            ..
+        } = app.fs_cache.get(&0).unwrap()
+        else {
+            unreachable!()
+        };
+        let (tex, pixels, dims) = (tex.clone(), Arc::clone(pixels), source_dims.unwrap());
+        for idx in app.items.len()..count {
+            app.items.push(GridItem::Image(PathBuf::from(format!(
+                "C:/script-997/{idx}.png"
+            ))));
+            app.thumbnails
+                .push(crate::grid_item::ThumbnailState::Pending);
+            app.image_metas.push(None);
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::None);
+            app.fs_cache.insert(
+                idx,
+                FsCacheEntry::Static {
+                    tex: tex.clone(),
+                    pixels: Arc::clone(&pixels),
+                    source_dims: Some(dims),
+                    load_seq: 1,
+                    pdf_rerender_failures: Vec::new(),
+                    pdf_metadata: None,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+            app.record_page_dims_for_spread(idx, (dims[0] as u32, dims[1] as u32));
+        }
+        app.items_generation += 1;
+        app.visible_indices = (0..count).collect();
+        app.details_order = app.visible_indices.clone();
+        app.viewer_navigation_caches.invalidate();
+        script_997_draw_continuous(&mut app, &ctx, rect);
+        script_997_assert_boundaries(&mut app, Some(true), Some(false));
+        let record = app
+            .fullscreen_page_layout
+            .continuous_boundary
+            .as_ref()
+            .unwrap();
+        storage.push(record.owned_storage_bytes_for_test());
+    }
+    assert_eq!(
+        storage[0], storage[1],
+        "only the current two-page unit is owned by the record"
+    );
+}

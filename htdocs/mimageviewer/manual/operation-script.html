@@ -164,7 +164,7 @@ fn rate3_next(s) {
       <tr><td><code>book.path</code> / <code>book.kind</code></td><td>文字列 / ()</td><td>画像・動画表示では項目の入っているフォルダ・ZIP・PDF・EPUB。一覧では一覧の場所。kind は <code>folder</code> / <code>zip</code> / <code>pdf</code> / <code>epub</code></td></tr>
       <tr><td><code>container.rating</code></td><td>整数 / ()</td><td>今のフォルダ・ZIP・PDF などの入れ物全体のレーティング（0〜5）。入れ物の評価の操作（<code>RatingContainer*</code>）と同じ対象。検索結果などの一覧や、まだ読み込んでいないときは ()。0 は未評価</td></tr>
       <tr><td><code>page.index</code> / <code>page.count</code></td><td>整数 / ()</td><td>現在位置（先頭が 0）と総数。一覧では選択位置と件数</td></tr>
-      <tr><td><code>page.is_first</code> / <code>page.is_last</code></td><td>真偽値 / ()</td><td>先頭・末尾か。見開き・分割では表示するページのまとまりで判断。未確定なら ()</td></tr>
+      <tr><td><code>page.is_first</code> / <code>page.is_last</code></td><td>真偽値 / ()</td><td>同じ本の中で、手動のページ送りで前・次に新しく見られるものが無いか。連結読みでは先頭・末尾までスクロールした状態も含む。スライドショー中も手動の送り先で判断。未確定なら ()</td></tr>
       <tr><td><code>view.spread</code></td><td>文字列</td><td><code>single</code> / <code>ltr</code> / <code>ltr_cover</code> / <code>rtl</code> / <code>rtl_cover</code> / <code>vertical</code> / <code>split_ltr</code> / <code>split_rtl</code></td></tr>
       <tr><td><code>view.direction</code> / <code>view.background</code></td><td>文字列</td><td>読み方向 <code>ltr</code> / <code>rtl</code>、透過画像の背景 <code>black</code> / <code>white</code> / <code>checker</code></td></tr>
       <tr><td><code>view.depth</code> / <code>view.slideshow</code></td><td>真偽値 / ()</td><td>3D 写真の表示中か・スライドショーが動いているか。画像・動画／音声の表示で渡し、一覧では ()。3D の奥行きの計算待ちも true、初回の準備の確認中は false</td></tr>

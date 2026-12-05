@@ -1109,6 +1109,11 @@ pub(crate) struct FullscreenPageLayout {
     kind: FullscreenPageLayoutKind,
     pages: Vec<DisplayedPage>,
     pub(crate) drawn_unit: Option<crate::ui_fullscreen::in_page_scroll::FsDrawnUnitStamp>,
+    pub(crate) continuous_boundary: Option<
+        std::sync::Arc<
+            crate::ui_fullscreen::operation_script_page_state::ContinuousReadingBoundarySnapshot,
+        >,
+    >,
     /// Accepted material geometry, paired with the displayed page rather than viewer state.
     pub(crate) plane_cover: Option<Box<PlaneCoverRecord>>,
 }
@@ -1157,6 +1162,7 @@ impl FullscreenPageLayout {
     pub(crate) fn begin(&mut self, kind: FullscreenPageLayoutKind) {
         self.pages.clear();
         self.drawn_unit = None;
+        self.continuous_boundary = None;
         self.plane_cover = None;
         self.kind = kind;
     }

@@ -125,6 +125,12 @@ r13は再生/ループ/全シーク9操作をイベント不可にし、共用�
 `script/event_execute`が評価・検査・全操作と同frame取り直しの費用を記録する。後方3種の追加除外と残る動画4操作の監査は計画§16に記す。
 詳細は [設計](operation-script-plan.md)。
 
+§1.997の境界読取は`ui_fullscreen/operation_script_page_state.rs`で手動送りと連結描画を分ける。
+最後に完了した連結描画の単位位置・端boolは既存の`FullscreenPageLayout`が所有する。
+所有者・位置・倍率・viewportなどの軽量な値だけを照合し、ページ側の変更は次の描画で反映する1フレームの遅れを許容する。
+記録と読取の追加費用・保持量はページ数によらずO(1)で、`begin/clear`で描画とともに退役する。
+Native demandのresident読取、viewer contextやviewportの配送は変更しない。定義と未実施の検証は設計§21.1を参照。
+
 ## 魚眼ズームと写真の板の傾け (PlaneView)
 
 - `plane_view.rs`: レンズの設定型、単ページ/slice・左右のページと役割を持つ表示単位anchor、純粋なホイール遷移、魚眼と遠近のCPU参照式、四元数の傾き、パン/レンズ/傾けの排他的なドラッグ所有型。
