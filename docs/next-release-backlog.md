@@ -287,7 +287,7 @@
 
 ### 1.872 「通常フォルダにも既定のページ構成を使う」が OFF のとき、ふつうのフォルダで全体の既定と同じ見開きを選ぶと保存行が消え、開き直すと単ページに戻る (推測) — §1.870 の設計から (2026-11-23)
 
-- 状態: **実装済み・ビルド／テスト未実行・未取り込み (2026-12-05、ブランチ fix-872-430-spread-persist)**。当初の状態: **未着手・未確認 (コード読みだけ)、収録版未定**。§1.870 の設計 (browser-818 の担当、ブランチ browser-870-single-page の `docs/browser-view-single-page-plan.md`) の途中で見つけた別件。
+- 状態: **修正済み・未取り込み (ブランチ fix-872-430-spread-persist、2026-12-05)。設計担当が c7eca887d で nextest の関連 270 件を実行し全件成功**。当初の状態: **未着手・未確認 (コード読みだけ)、収録版未定**。§1.870 の設計 (browser-818 の担当、ブランチ browser-870-single-page の `docs/browser-view-single-page-plan.md`) の途中で見つけた別件。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) + (d) 相談。テストで再現: 調査ブランチ triage-1205 (a1b4a8ca6) の `triage1872_off_plain_folder_choice_equal_to_global_default_survives_reopen` が、OFF の通常フォルダで全体の既定と同じ LtrCover を選ぶと保存行が空 (StoredSpreadState の全項目 None) になり、開き直すと Single になって落ちる (確認セッションが 2026-12-05 に実行)。推測どおり: 保存 (`persist_spread_presentation`、`spread_db.rs` 660 行の DELETE) は全体の既定と比べ、読み込み (app.rs 47025 行付近) は `SpreadRestoreDefaults::for_physical_folder` (OFF の通常フォルダ = 単ページ・ページ送り・Ltr) を使う。ON でも連結方式・縦書き・方向で同型、Remote の保存も同型。§1.430 と連動していて、保存の比較だけ直すと OFF で明示した単ページの行が消え、取り込み後に §1.430 の計算で見開きへ変わる。2 件を同時に、読み込みと保存が同じ既定を使う形に揃える必要がある。選んだ構成が残るようになる (見え方が変わる) ので相談。
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-872-430-spread-persist、未取り込み): `ui_fullscreen.rs::persist_spread_presentation` と `remote_ipc/ui.rs::persist_remote_spread` の全体既定との比較を、`SpreadRestoreDefaults` による行なしの復元の証明へ変更。Some の一致だけ削除、分類・文書方向が不明の None は明示行を残す（保存のための追加走査・PDF open はしない）。
   採用済み source と分類の設定入力、既知方向を使用。書庫内 fallback と同文書再投影も対応し、Remote 固有の既定・flow 継承を維持。DB の列・保存値の意味は不変。設計・残る保守的な None の範囲は display-pipeline.md §2.1.2。
@@ -872,7 +872,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.430 本でない通常フォルダが、メタ情報の取り込み後に既定のページ構成へ変わり得る — §1.425 の独立レビューで判明 (2026-10-25)
 
-- 状態: **実装済み・ビルド／テスト未実行・未取り込み (2026-12-05、ブランチ fix-872-430-spread-persist)**。当初の状態: **未着手・起票 (2026-10-25)**。§1.425 では直さず、取り込み後の経路は「通常フォルダにも既定のページ構成を使う」が ON の通常フォルダだけを新しい解決に通した (OFF と本は従来の計算のまま)。
+- 状態: **修正済み・未取り込み (ブランチ fix-872-430-spread-persist、2026-12-05)。設計担当が c7eca887d で nextest の関連 270 件を実行し全件成功**。当初の状態: **未着手・起票 (2026-10-25)**。§1.425 では直さず、取り込み後の経路は「通常フォルダにも既定のページ構成を使う」が ON の通常フォルダだけを新しい解決に通した (OFF と本は従来の計算のまま)。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) + (d) 相談。`apply_current_metadata_import_terminal_result` (app.rs 53300 行付近) の container 分岐は、ON の通常フォルダ (`folder_observation` あり) だけ `for_physical_folder` を使い、ほかは全体の既定を全体の方向へ向け直した値。worker は行が無くても既定の状態を返し、`container_state` は書き出しの既定で true なので、開いているフォルダが取り込み対象外でも再計算が走る。既存テスト `plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_context` が今の食い違いを期待値として固定している。変わる組み合わせ: OFF の通常フォルダ、本扱いで全体の構成の向きと方向設定が食い違う場合、follow ON の PDF/EPUB で文書の方向が違う場合。context に既定を持たせる案は viewer context の切り替え対象になり detached 凍結にかかる。§1.872 と一緒に相談。
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-872-430-spread-persist、未取り込み): `app.rs::apply_current_metadata_import_terminal_result` の独自の既定計算を通常 open と同じ解決へ変更。`metadata_transfer` が commit 済みの spread 行の実変更キーだけを通知し、取り込み対象外・同値の行では表示を変えない。
   exact/fallback と source/cache 両 family を照合し、変更後の行を分類・方向の証明不足で解決できないときだけ既存の通常 reload を使う。非 main も既存 source の分類を使い、detached の述語・viewport と registry は不変。既存 import テストは通常 open と一致する期待へ変更（旧計算の不整合を固定していたため。理由はコメントにも記載）。
