@@ -63,9 +63,10 @@ try {
     $ErrorActionPreference = 'Continue'
     # Native stderr must remain visible without becoming a terminating PS5 error.
     # Leave failure set if Cargo cannot start and LASTEXITCODE is not updated.
-    $LASTEXITCODE = 1
+    # Do not create a script-local variable hiding native global exit updates.
+    $global:LASTEXITCODE = 1
     & cargo @nonTestCheckArgs
-    $checkExit = $LASTEXITCODE
+    $checkExit = $global:LASTEXITCODE
 } catch { Write-Host "[test-lib-full] Cannot complete non-test check: $_" }
 finally {
     $ErrorActionPreference = $savedErrorActionPreference
@@ -84,7 +85,7 @@ catch {
     try {
         $ErrorActionPreference = 'Continue'
         & cargo nextest run @selection @featureArgs --cargo-profile $CargoProfile --profile $NextestProfile --no-tests fail --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast
-        exit $LASTEXITCODE
+        exit $global:LASTEXITCODE
     } finally { Pop-Location }
 }
 $result = Invoke-MivNextest $RepoRoot $selection $featureArgs $CargoProfile $NextestProfile $run

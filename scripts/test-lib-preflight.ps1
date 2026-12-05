@@ -66,13 +66,22 @@ function Invoke-MivNextest {
 '@
 Fixture-Text (Join-Path $scripts 'test-tools-common.ps1') $common
 function Run-Wrapper {
-    param([hashtable] $Settings = @{}, [string[]] $Arguments = @())
+    param([hashtable] $Settings = @{}, [string[]] $Arguments = @(), [switch] $ChildScope)
     $values = @{ CheckExit = 0; NextestExit = 0; SourceFailure = $false; LedgerFailure = $false; CheckThrows = $false }
     foreach ($key in $Settings.Keys) { $values[$key] = $Settings[$key] }
     Fixture-Text (Join-Path $fixture 'settings.json') ($values | ConvertTo-Json)
     Fixture-Text $log ''
     $childArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
         (Join-Path $scripts 'test-lib-full.ps1'), '-RepoRoot', $fixture, '-MinimumTests', '1') + $Arguments
+    if ($ChildScope) {
+        # Like run-heavy's -Command invocation: the wrapper has a child script
+        # scope instead of being the process's top-level -File script. Force
+        # ensures these probes actually check, even after an earlier success.
+        $wrapperQuoted = (Join-Path $scripts 'test-lib-full.ps1').Replace("'", "''")
+        $fixtureQuoted = $fixture.Replace("'", "''")
+        $command = "& '$wrapperQuoted' -RepoRoot '$fixtureQuoted' -MinimumTests 1 -Force; exit `$global:LASTEXITCODE"
+        $childArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $command)
+    }
     return Invoke-MivTool 'powershell.exe' $childArgs $fixture
 }
 function Read-Calls { return @([IO.File]::ReadAllLines($log)) }
@@ -134,6 +143,15 @@ try {
     $nextestFailure = Run-Wrapper -Settings @{ NextestExit = 100 } -Arguments @('-Features', 'nextest-error')
     Assert-That ($nextestFailure.ExitCode -eq 100 -and (Receipt-Count) -eq $before) 'nextest failure code or receipt behavior changed'
     Write-Host '[test-lib-preflight] no source key, launch failure and nextest failure PASS'
+
+    $scopedSuccess = Run-Wrapper -ChildScope
+    $calls = @(Read-Calls)
+    Assert-That ($scopedSuccess.ExitCode -eq 0 -and $calls.Count -eq 3 -and $calls[0] -eq 'check -p mimageviewer --lib --bins' -and $calls[2].StartsWith('nextest run ')) "child-scope check success did not reach nextest: $($scopedSuccess.StdOut) $($scopedSuccess.StdErr)"
+    $scopedFailure = Run-Wrapper -ChildScope -Settings @{ CheckExit = 37 }
+    Assert-That ($scopedFailure.ExitCode -eq 6 -and @(Read-Calls).Count -eq 1) 'child-scope check failure did not stop before nextest with exit 6'
+    $scopedFallback = Run-Wrapper -ChildScope -Settings @{ LedgerFailure = $true; NextestExit = 100 }
+    Assert-That ($scopedFallback.ExitCode -eq 100 -and @(Read-Calls).Count -eq 3) 'child-scope fallback hid nextest exit code'
+    Write-Host '[test-lib-preflight] -Command child-scope success, check failure and fallback exit PASS'
     Write-Host "[test-lib-preflight] PASS; fixture/logs: $fixture"
 } catch {
     Write-Host "[test-lib-preflight] FAIL: $_"
