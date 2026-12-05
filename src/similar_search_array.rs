@@ -8,6 +8,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -60,17 +61,147 @@ const BASE_FORMAT_VERSION: u32 = 1;
 const BASE_HEADER_LEN: usize = 96;
 const BASE_RECORD_LEN: usize = 48;
 const IO_RECORDS: usize = 16 * 1024;
+const CONVERT_CANCEL_INTERVAL: usize = 1 << 10;
 const MAX_CHANGES_BEFORE_COMPACTION: usize = 65_536;
 const MIN_CHANGES_BEFORE_COMPACTION: usize = 1_024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) type SearchRecord = BaseSearchRow;
 
+/// Immutable SoA base, also returned by SQLite as `similar_db::BaseSearchRows`.
 #[derive(Debug)]
-pub(crate) struct BaseArray {
-    pub(crate) records: Box<[SearchRecord]>,
-    pub(crate) store_id: [u8; 16],
-    pub(crate) applied_seq: u64,
+pub struct BaseArray {
+    // Only this owner stores signatures; MIH keeps row indices, never a copy.
+    signatures: Box<[[u8; 32]]>,
+    metadata: Box<[SearchRecordMeta]>,
+    pub store_id: [u8; 16],
+    pub applied_seq: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub(crate) struct SearchRecordMeta {
+    pub(crate) item_id: u64,
+    pub(crate) revision: u32,
+    pub(crate) quality: u8,
+}
+
+// 32-byte signature + 16-byte metadata, including padding, replaces each
+// 48-byte record. The additional Box header is a fixed cost per BaseArray.
+const _: () =
+    assert!(size_of::<[u8; 32]>() + size_of::<SearchRecordMeta>() <= size_of::<SearchRecord>());
+
+impl BaseArray {
+    pub(crate) fn from_records(
+        records: impl IntoIterator<Item = SearchRecord>,
+        store_id: [u8; 16],
+        applied_seq: u64,
+    ) -> Self {
+        match Self::from_records_checked(
+            records,
+            store_id,
+            applied_seq,
+            || Ok::<(), Infallible>(()),
+        ) {
+            Ok(base) => base,
+            Err(error) => match error {},
+        }
+    }
+
+    fn from_records_checked<E>(
+        records: impl IntoIterator<Item = SearchRecord>,
+        store_id: [u8; 16],
+        applied_seq: u64,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let records = records.into_iter();
+        let mut builder = BaseArrayBuilder::with_capacity(records.size_hint().0);
+        for (row, record) in records.enumerate() {
+            if row % CONVERT_CANCEL_INTERVAL == 0 {
+                check()?;
+            }
+            builder.push(record);
+        }
+        check()?;
+        Ok(builder.finish(store_id, applied_seq))
+    }
+
+    pub fn len(&self) -> usize {
+        self.signatures.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.signatures.is_empty()
+    }
+
+    pub(crate) fn signatures(&self) -> &[[u8; 32]] {
+        &self.signatures
+    }
+
+    pub(crate) fn signature(&self, row: usize) -> Option<&[u8; 32]> {
+        self.signatures.get(row)
+    }
+
+    pub(crate) fn meta(&self, row: usize) -> Option<&SearchRecordMeta> {
+        self.metadata.get(row)
+    }
+
+    pub fn record(&self, row: usize) -> Option<BaseSearchRow> {
+        Some(Self::join_record(*self.signature(row)?, *self.meta(row)?))
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = BaseSearchRow> + DoubleEndedIterator + '_ {
+        self.signatures
+            .iter()
+            .zip(self.metadata.iter())
+            .map(|(&signature, &meta)| Self::join_record(signature, meta))
+    }
+
+    pub(crate) fn binary_search_item_id(&self, item_id: u64) -> Result<usize, usize> {
+        self.metadata
+            .binary_search_by_key(&item_id, |meta| meta.item_id)
+    }
+
+    fn join_record(signature: [u8; 32], meta: SearchRecordMeta) -> SearchRecord {
+        SearchRecord {
+            signature,
+            item_id: meta.item_id,
+            revision: meta.revision,
+            quality: meta.quality,
+        }
+    }
+}
+
+pub(crate) struct BaseArrayBuilder {
+    signatures: Vec<[u8; 32]>,
+    metadata: Vec<SearchRecordMeta>,
+}
+
+impl BaseArrayBuilder {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            signatures: Vec::with_capacity(capacity),
+            metadata: Vec::with_capacity(capacity),
+        }
+    }
+
+    pub(crate) fn push(&mut self, record: SearchRecord) {
+        self.signatures.push(record.signature);
+        self.metadata.push(SearchRecordMeta {
+            item_id: record.item_id,
+            revision: record.revision,
+            quality: record.quality,
+        });
+    }
+
+    pub(crate) fn finish(self, store_id: [u8; 16], applied_seq: u64) -> BaseArray {
+        BaseArray {
+            signatures: self.signatures.into_boxed_slice(),
+            metadata: self.metadata.into_boxed_slice(),
+            store_id,
+            applied_seq,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,7 +269,7 @@ impl Drop for SearchSnapshot {
 
 impl SearchSnapshot {
     pub(crate) fn from_base(base: BaseArray) -> Self {
-        let words = base.records.len().div_ceil(64);
+        let words = base.len().div_ceil(64);
         let applied_seq = base.applied_seq;
         Self {
             base: Arc::new(base),
@@ -155,7 +286,7 @@ impl SearchSnapshot {
     }
 
     pub(crate) fn record_count(&self) -> usize {
-        self.base.records.len()
+        self.base.len()
             + self
                 .delta
                 .iter()
@@ -170,8 +301,7 @@ impl SearchSnapshot {
     }
 
     pub(crate) fn compaction_threshold(&self) -> usize {
-        (self.base.records.len() / 20)
-            .clamp(MIN_CHANGES_BEFORE_COMPACTION, MAX_CHANGES_BEFORE_COMPACTION)
+        (self.base.len() / 20).clamp(MIN_CHANGES_BEFORE_COMPACTION, MAX_CHANGES_BEFORE_COMPACTION)
     }
 }
 
@@ -274,14 +404,9 @@ pub(crate) fn load_for_owner(
             persistence: BasePersistence::Reused,
         }),
         Err(reason) => {
-            let rows = db
+            let base = db
                 .load_base_search_rows(current_hash_version())
                 .map_err(db_error)?;
-            let base = BaseArray {
-                records: rows.records.into_boxed_slice(),
-                store_id: rows.store_id,
-                applied_seq: rows.applied_seq,
-            };
             write_base(path, &base)?;
             let cutoff = crate::similar_db::StoreWatermark {
                 store_id: base.store_id,
@@ -307,14 +432,9 @@ pub(crate) fn rebuild_for_owner(
     db: &SimilarDb,
     path: &Path,
 ) -> Result<SearchSnapshot, String> {
-    let rows = db
+    let base = db
         .load_base_search_rows(current_hash_version())
         .map_err(db_error)?;
-    let base = BaseArray {
-        records: rows.records.into_boxed_slice(),
-        store_id: rows.store_id,
-        applied_seq: rows.applied_seq,
-    };
     write_base(path, &base)?;
     Ok(SearchSnapshot::from_base(base))
 }
@@ -381,11 +501,7 @@ fn apply_change_batch_checked<CheckError>(
     }
     for change in batch.changes {
         check().map_err(ApplyChangeError::Check)?;
-        if let Ok(index) = snapshot
-            .base
-            .records
-            .binary_search_by_key(&change.item_id, |record| record.item_id)
-        {
+        if let Ok(index) = snapshot.base.binary_search_item_id(change.item_id) {
             superseded[index / 64] |= 1u64 << (index % 64);
         }
         let record = match change.op {
@@ -476,26 +592,22 @@ fn private_snapshot_for_book_read(
     read: &BookReadSnapshot<'_>,
 ) -> rusqlite::Result<Arc<SearchSnapshot>> {
     read.check_cancelled()?;
-    let rows = read.load_base_search_rows(current_hash_version())?;
+    let base = read.load_base_search_rows(current_hash_version())?;
     read.check_cancelled()?;
-    Ok(Arc::new(SearchSnapshot::from_base(BaseArray {
-        records: rows.records.into_boxed_slice(),
-        store_id: rows.store_id,
-        applied_seq: rows.applied_seq,
-    })))
+    Ok(Arc::new(SearchSnapshot::from_base(base)))
 }
 
 pub(crate) fn compacted_base(snapshot: &SearchSnapshot) -> BaseArray {
-    let mut records = Vec::with_capacity(snapshot.record_count());
+    let mut records = BaseArrayBuilder::with_capacity(snapshot.record_count());
     let mut base_index = 0usize;
     let mut delta_index = 0usize;
-    while base_index < snapshot.base.records.len() || delta_index < snapshot.delta.len() {
-        let base = snapshot.base.records.get(base_index);
+    while base_index < snapshot.base.len() || delta_index < snapshot.delta.len() {
+        let base = snapshot.base.record(base_index);
         let delta = snapshot.delta.get(delta_index);
         match (base, delta) {
             (Some(base), Some(delta)) if base.item_id < delta.item_id => {
                 if !snapshot.base_record_is_superseded(base_index) {
-                    records.push(*base);
+                    records.push(base);
                 }
                 base_index += 1;
             }
@@ -514,18 +626,14 @@ pub(crate) fn compacted_base(snapshot: &SearchSnapshot) -> BaseArray {
             }
             (Some(base), None) => {
                 if !snapshot.base_record_is_superseded(base_index) {
-                    records.push(*base);
+                    records.push(base);
                 }
                 base_index += 1;
             }
             (None, None) => break,
         }
     }
-    BaseArray {
-        records: records.into_boxed_slice(),
-        store_id: snapshot.base.store_id,
-        applied_seq: snapshot.applied_seq,
-    }
+    records.finish(snapshot.base.store_id, snapshot.applied_seq)
 }
 
 #[cfg(test)]
@@ -559,12 +667,9 @@ pub(crate) fn snapshot_on_new_base(
         .filter(|entry| entry.seq > base.applied_seq)
         .copied()
         .collect::<Vec<_>>();
-    let mut superseded = vec![0u64; base.records.len().div_ceil(64)];
+    let mut superseded = vec![0u64; base.len().div_ceil(64)];
     for entry in &retained {
-        if let Ok(index) = base
-            .records
-            .binary_search_by_key(&entry.item_id, |record| record.item_id)
-        {
+        if let Ok(index) = base.binary_search_item_id(entry.item_id) {
             superseded[index / 64] |= 1u64 << (index % 64);
         }
     }
@@ -659,7 +764,7 @@ fn read_base(path: &Path, expected_store_id: [u8; 16]) -> Result<BaseArray, Base
         return Err(BaseRejectReason::RecordCount);
     }
     let count = usize::try_from(record_count).map_err(|_| BaseRejectReason::RecordCount)?;
-    let mut records = Vec::with_capacity(count);
+    let mut records = BaseArrayBuilder::with_capacity(count);
     let mut digest = Sha256::new();
     let mut buffer = Vec::with_capacity(IO_RECORDS * BASE_RECORD_LEN);
     let mut previous = 0u64;
@@ -693,11 +798,7 @@ fn read_base(path: &Path, expected_store_id: [u8; 16]) -> Result<BaseArray, Base
     if actual_checksum != expected_checksum {
         return Err(BaseRejectReason::Checksum);
     }
-    Ok(BaseArray {
-        records: records.into_boxed_slice(),
-        store_id,
-        applied_seq,
-    })
+    Ok(records.finish(store_id, applied_seq))
 }
 
 #[cfg(feature = "dev-tools")]
@@ -733,10 +834,11 @@ fn write_base(path: &Path, base: &BaseArray) -> Result<(), String> {
             .map_err(|error| format!("base header reserve failed: {error}"))?;
         let mut digest = Sha256::new();
         let mut buffer = Vec::with_capacity(IO_RECORDS * BASE_RECORD_LEN);
-        for chunk in base.records.chunks(IO_RECORDS) {
+        let mut records = base.iter();
+        while records.len() > 0 {
             buffer.clear();
-            for record in chunk {
-                buffer.extend_from_slice(&encode_record(*record));
+            for record in records.by_ref().take(IO_RECORDS) {
+                buffer.extend_from_slice(&encode_record(record));
             }
             writer
                 .write_all(&buffer)
@@ -746,7 +848,7 @@ fn write_base(path: &Path, base: &BaseArray) -> Result<(), String> {
         let header = BaseHeader {
             hash_version: current_hash_version(),
             proxy_version: dupe::PROXY_VERSION,
-            record_count: base.records.len() as u64,
+            record_count: base.len() as u64,
             applied_seq: base.applied_seq,
             store_id: base.store_id,
             body_sha256: digest.finalize().into(),
@@ -855,11 +957,7 @@ mod tests {
 
     fn empty_snapshot(base_seq: u64, applied_seq: u64, store_id: [u8; 16]) -> SearchSnapshot {
         SearchSnapshot {
-            base: Arc::new(BaseArray {
-                records: Box::new([]),
-                store_id,
-                applied_seq: base_seq,
-            }),
+            base: Arc::new(BaseArray::from_records([], store_id, base_seq)),
             delta: Arc::from([]),
             superseded: Arc::from([]),
             applied_seq,
@@ -898,15 +996,11 @@ mod tests {
         let db = SimilarDb::open_at(&path).unwrap();
         db.upsert_loose_item(&db_item("one", 1)).unwrap();
         let base_rows = db.load_base_search_rows(current_hash_version()).unwrap();
-        let base = Arc::new(BaseArray {
-            records: base_rows.records.into_boxed_slice(),
-            store_id: base_rows.store_id,
-            applied_seq: base_rows.applied_seq,
-        });
+        let base = Arc::new(base_rows);
         let candidate = Arc::new(SearchSnapshot {
             base: Arc::clone(&base),
             delta: Arc::from([]),
-            superseded: vec![0; base.records.len().div_ceil(64)].into(),
+            superseded: vec![0; base.len().div_ceil(64)].into(),
             applied_seq: base.applied_seq,
         });
         db.upsert_loose_item(&db_item("two", 2)).unwrap();
@@ -939,7 +1033,8 @@ mod tests {
         let expected = db
             .load_base_search_rows(current_hash_version())
             .unwrap()
-            .records;
+            .iter()
+            .collect::<Vec<_>>();
         assert_eq!(before_seq, 3);
 
         // Highest rank (base 1, snapshot 1) needs pruned seq 2. The lower-ranked candidate could
@@ -959,7 +1054,7 @@ mod tests {
 
         assert_eq!(selected.base.applied_seq, before_seq);
         assert_eq!(selected.applied_seq, before_seq);
-        assert_eq!(selected.base.records.as_ref(), expected.as_slice());
+        assert_eq!(selected.base.iter().collect::<Vec<_>>(), expected);
         assert!(!Arc::ptr_eq(&selected.base, &highest.base));
         assert!(!Arc::ptr_eq(&selected.base, &lower_followable.base));
         assert!(!base_path(temp.path()).exists());
@@ -1037,11 +1132,7 @@ mod tests {
 
     #[test]
     fn published_parts_are_replaced_without_mutation() {
-        let base = BaseArray {
-            records: vec![record(1, 1, 1)].into(),
-            store_id: [2; 16],
-            applied_seq: 1,
-        };
+        let base = BaseArray::from_records(vec![record(1, 1, 1)], [2; 16], 1);
         let first = Arc::new(SearchSnapshot::from_base(base));
         let batch = ItemChangeBatch {
             latest_seq: 2,
@@ -1056,7 +1147,7 @@ mod tests {
             }],
         };
         let second = apply_change_batch(&first, batch).unwrap().unwrap();
-        assert_eq!(first.base.records[0], record(1, 1, 1));
+        assert_eq!(first.base.record(0), Some(record(1, 1, 1)));
         assert!(first.delta.is_empty());
         assert!(!first.base_record_is_superseded(0));
         assert_eq!(second.delta[0].record.unwrap(), record(1, 9, 2));
@@ -1065,11 +1156,7 @@ mod tests {
 
     #[test]
     fn delete_hides_base_record() {
-        let base = BaseArray {
-            records: vec![record(1, 1, 1)].into(),
-            store_id: [2; 16],
-            applied_seq: 1,
-        };
+        let base = BaseArray::from_records(vec![record(1, 1, 1)], [2; 16], 1);
         let snapshot = SearchSnapshot::from_base(base);
         let batch = ItemChangeBatch {
             latest_seq: 2,
@@ -1086,16 +1173,12 @@ mod tests {
         let updated = apply_change_batch(&snapshot, batch).unwrap().unwrap();
         assert!(updated.base_record_is_superseded(0));
         assert!(updated.delta[0].record.is_none());
-        assert!(compacted_base(&updated).records.is_empty());
+        assert!(compacted_base(&updated).is_empty());
     }
 
     #[test]
     fn missing_history_is_detected() {
-        let base = BaseArray {
-            records: Vec::new().into_boxed_slice(),
-            store_id: [2; 16],
-            applied_seq: 3,
-        };
+        let base = BaseArray::from_records(Vec::new(), [2; 16], 3);
         let snapshot = SearchSnapshot::from_base(base);
         let batch = ItemChangeBatch {
             latest_seq: 5,
@@ -1119,17 +1202,166 @@ mod tests {
     fn base_round_trips_and_stale_content_is_still_accepted() {
         let temp = tempfile::tempdir().unwrap();
         let path = base_path(temp.path());
-        let base = BaseArray {
-            records: vec![record(1, 3, 4), record(8, 9, 2)].into(),
-            store_id: [7; 16],
-            applied_seq: 12,
-        };
+        let base = BaseArray::from_records(vec![record(1, 3, 4), record(8, 9, 2)], [7; 16], 12);
         write_base(&path, &base).unwrap();
 
         let loaded = read_base(&path, [7; 16]).unwrap();
-        assert_eq!(loaded.records.as_ref(), base.records.as_ref());
+        assert_eq!(
+            loaded.iter().collect::<Vec<_>>(),
+            base.iter().collect::<Vec<_>>()
+        );
         assert_eq!(loaded.applied_seq, 12);
         assert_eq!(loaded.store_id, [7; 16]);
+    }
+
+    #[test]
+    fn book_query_base_soa_preserves_legacy_bytes_across_io_chunks() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = base_path(temp.path());
+        let records = (0..IO_RECORDS + 3)
+            .map(|row| SearchRecord {
+                item_id: (1u64 << 40) + row as u64 * 3,
+                signature: std::array::from_fn(|byte| (row + byte * 17) as u8),
+                quality: if row % 2 == 0 { 0 } else { u8::MAX },
+                revision: u32::MAX - row as u32,
+            })
+            .collect::<Vec<_>>();
+        let base =
+            BaseArray::from_records(records.iter().copied(), [0xa5; 16], 0x1234_5678_9abc_def0);
+
+        // Independent encoding of the pre-SoA v1 layout: 96-byte header,
+        // followed by 48-byte AoS records, including the three reserved zeros.
+        let mut body = Vec::new();
+        for record in &records {
+            body.extend_from_slice(&record.item_id.to_le_bytes());
+            body.extend_from_slice(&record.signature);
+            body.push(record.quality);
+            body.extend_from_slice(&[0; 3]);
+            body.extend_from_slice(&record.revision.to_le_bytes());
+        }
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"MIVSIMB1");
+        expected.extend_from_slice(&1u32.to_le_bytes());
+        expected.extend_from_slice(&96u32.to_le_bytes());
+        expected.extend_from_slice(&current_hash_version().to_le_bytes());
+        expected.extend_from_slice(&dupe::PROXY_VERSION.to_le_bytes());
+        expected.extend_from_slice(&48u32.to_le_bytes());
+        expected.extend_from_slice(&(records.len() as u64).to_le_bytes());
+        expected.extend_from_slice(&base.applied_seq.to_le_bytes());
+        expected.extend_from_slice(&base.store_id);
+        expected.extend_from_slice(&Sha256::digest(&body));
+        expected.extend_from_slice(&body);
+
+        write_base(&path, &base).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+        let loaded = read_base(&path, base.store_id).unwrap();
+        assert_eq!(loaded.iter().collect::<Vec<_>>(), records);
+        assert_eq!(loaded.store_id, base.store_id);
+        assert_eq!(loaded.applied_seq, base.applied_seq);
+        write_base(&path, &loaded).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn book_query_base_soa_accessors_and_row_memory_match_records() {
+        assert_eq!(size_of::<[u8; 32]>(), 32);
+        assert_eq!(size_of::<SearchRecordMeta>(), 16);
+        assert!(size_of::<[u8; 32]>() + size_of::<SearchRecordMeta>() <= 48);
+        let records = [record(1, 0, u32::MAX), record(7, 255, 0)];
+        let base = BaseArray::from_records(records, [4; 16], 9);
+        assert_eq!(base.len(), records.len());
+        assert!(!base.is_empty());
+        assert_eq!(base.iter().collect::<Vec<_>>(), records);
+        assert_eq!(
+            base.iter().rev().collect::<Vec<_>>(),
+            records.into_iter().rev().collect::<Vec<_>>()
+        );
+        for (row, record) in records.iter().enumerate() {
+            assert_eq!(base.signature(row), Some(&record.signature));
+            assert_eq!(&base.signatures()[row], &record.signature);
+            assert_eq!(base.record(row), Some(*record));
+            assert_eq!(base.meta(row).unwrap().item_id, record.item_id);
+            assert_eq!(base.meta(row).unwrap().revision, record.revision);
+            assert_eq!(base.meta(row).unwrap().quality, record.quality);
+            assert_eq!(base.binary_search_item_id(record.item_id), Ok(row));
+        }
+        assert_eq!(base.signature(records.len()), None);
+        assert_eq!(base.meta(records.len()), None);
+        assert_eq!(base.record(records.len()), None);
+        assert_eq!(base.binary_search_item_id(2), Err(1));
+        let empty = BaseArray::from_records([], [0; 16], 0);
+        assert!(empty.is_empty());
+        assert_eq!(empty.iter().len(), 0);
+        assert_eq!(empty.record(0), None);
+    }
+
+    #[test]
+    fn book_query_base_soa_conversion_checks_cancellation_before_publication() {
+        let checks = AtomicUsize::new(0);
+        let result = BaseArray::from_records_checked(
+            (1..=4000).map(|id| record(id, id as u8, 1)),
+            [4; 16],
+            9,
+            || {
+                if checks.fetch_add(1, Ordering::Relaxed) >= 2 {
+                    Err("cancelled")
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(result, Err("cancelled")));
+        assert_eq!(checks.load(Ordering::Relaxed), 3);
+        let retry =
+            BaseArray::from_records((1..=4000).map(|id| record(id, id as u8, 1)), [4; 16], 9);
+        assert_eq!(retry.len(), 4000);
+        assert_eq!(retry.record(3999), Some(record(4000, 4000u64 as u8, 1)));
+    }
+
+    #[test]
+    fn book_query_sqlite_soa_readers_mount_without_copying_rows() {
+        fn mount(base: BaseArray) -> SearchSnapshot {
+            let signatures = base.signatures().as_ptr();
+            let metadata = base.meta(0).map(std::ptr::from_ref);
+            let store_id = base.store_id;
+            let applied_seq = base.applied_seq;
+            let snapshot = SearchSnapshot::from_base(base);
+            assert_eq!(snapshot.base.signatures().as_ptr(), signatures);
+            assert_eq!(snapshot.base.meta(0).map(std::ptr::from_ref), metadata);
+            assert_eq!(snapshot.base.store_id, store_id);
+            assert_eq!(snapshot.applied_seq, applied_seq);
+            snapshot
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("similar.db");
+        let db = SimilarDb::open_at(&path).unwrap();
+        for index in 0..7 {
+            let mut item = db_item(&format!("item-{index}"), index as u8);
+            item.quality = if index == 0 { 0 } else { 50 };
+            db.upsert_loose_item(&item).unwrap();
+        }
+        let rows = db.load_base_search_rows(current_hash_version()).unwrap();
+        let expected = rows.iter().collect::<Vec<_>>(); // Small fixture oracle only.
+        let direct = mount(rows);
+        assert_eq!(direct.record_count(), 7);
+
+        let mut reader = SimilarBookReader::open_at(&path).unwrap().unwrap();
+        reader
+            .with_snapshot(Arc::new(AtomicBool::new(false)), |read| {
+                let rows = read.load_base_search_rows(current_hash_version())?;
+                let mounted = mount(rows);
+                assert_eq!(mounted.base.iter().collect::<Vec<_>>(), expected);
+                assert_eq!(mounted.base.store_id, read.metadata().store_id);
+                assert_eq!(mounted.applied_seq, read.metadata().read_seq);
+                let private = private_snapshot_for_book_read(read)?;
+                assert_eq!(private.base.iter().collect::<Vec<_>>(), expected);
+                assert_eq!(private.base.store_id, mounted.base.store_id);
+                assert_eq!(private.applied_seq, mounted.applied_seq);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!base_path(temp.path()).exists());
     }
 
     #[test]
@@ -1147,18 +1379,14 @@ mod tests {
         let path = base_path(temp.path());
         let db = SimilarDb::open_at(&SimilarDb::db_path_at(temp.path())).unwrap();
         let store_id = db.search_store_id().unwrap();
-        let base = BaseArray {
-            records: vec![record(1, 3, 4)].into(),
-            store_id,
-            applied_seq: 12,
-        };
+        let base = BaseArray::from_records(vec![record(1, 3, 4)], store_id, 12);
         write_base(&path, &base).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         mutate(&mut bytes);
         std::fs::write(&path, bytes).unwrap();
         let loaded = load_or_rebuild(&db, &path).unwrap();
         assert_eq!(loaded.source, LoadSource::Sqlite);
-        assert!(loaded.snapshot.base.records.is_empty());
+        assert!(loaded.snapshot.base.is_empty());
         loaded.rejected.unwrap()
     }
 
@@ -1190,11 +1418,7 @@ mod tests {
 
     #[test]
     fn compaction_keeps_changes_that_arrived_after_its_cutoff() {
-        let old_base = BaseArray {
-            records: vec![record(1, 1, 1)].into(),
-            store_id: [2; 16],
-            applied_seq: 1,
-        };
+        let old_base = BaseArray::from_records(vec![record(1, 1, 1)], [2; 16], 1);
         let first = SearchSnapshot::from_base(old_base);
         let through_two = apply_change_batch(
             &first,
@@ -1237,21 +1461,14 @@ mod tests {
         assert_eq!(published.applied_seq, 3);
         assert_eq!(published.delta.len(), 1);
         assert_eq!(published.delta[0].item_id, 3);
-        assert_eq!(compacted_base(&published).records.len(), 3);
+        assert_eq!(compacted_base(&published).len(), 3);
     }
 
     #[test]
     fn older_compaction_cannot_replace_a_newer_base() {
-        let current = SearchSnapshot::from_base(BaseArray {
-            records: vec![record(1, 1, 2)].into(),
-            store_id: [2; 16],
-            applied_seq: 8,
-        });
-        let stale = Arc::new(BaseArray {
-            records: vec![record(1, 1, 1)].into(),
-            store_id: [2; 16],
-            applied_seq: 7,
-        });
+        let current =
+            SearchSnapshot::from_base(BaseArray::from_records(vec![record(1, 1, 2)], [2; 16], 8));
+        let stale = Arc::new(BaseArray::from_records(vec![record(1, 1, 1)], [2; 16], 7));
         assert!(matches!(
             snapshot_on_new_base(&current, stale),
             Err(MissingHistory)
@@ -1429,7 +1646,7 @@ mod tests {
 
         let mut unique = std::collections::BTreeSet::new();
         let mut seeds = Vec::with_capacity(4_096);
-        for record in baseline.base.records.iter().copied() {
+        for record in baseline.base.iter() {
             if record.quality > 0 && unique.insert(record.signature) {
                 seeds.push(record);
                 if seeds.len() == 4_096 {
@@ -1527,7 +1744,7 @@ mod tests {
         assert!(published.delta.is_empty());
         assert!(!published.should_compact());
         let final_seq = published.applied_seq;
-        let final_records = published.base.records.len();
+        let final_records = published.base.len();
         drop(db);
         finish_scale_database(&db_path);
         let final_inputs = [

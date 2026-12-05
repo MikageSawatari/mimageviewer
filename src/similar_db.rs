@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
+use crate::similar_search_array::BaseArrayBuilder;
+
 pub(crate) const SCHEMA_VERSION: i64 = 5;
 pub const HASH_ALGORITHM_VERSION: u32 = 1;
 
@@ -124,12 +126,9 @@ pub struct SearchRow {
     pub item: StoredItem,
 }
 
-#[derive(Debug)]
-pub struct BaseSearchRows {
-    pub store_id: [u8; 16],
-    pub applied_seq: u64,
-    pub records: Vec<BaseSearchRow>,
-}
+// SQLite builds the immutable SoA directly. Consumers move this owner into a
+// snapshot instead of allocating and copying a second full set of records.
+pub use crate::similar_search_array::BaseArray as BaseSearchRows;
 
 /// Immutable-array publication target captured after a reconcile's final write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -739,13 +738,25 @@ pub(crate) enum BookHitEligibility {
     ContainerNotComplete,
 }
 
+/// Only facts consumed by MIH validation, book eligibility, and private ZIP page ordering.
+/// Navigation metadata continues to come from full-book SearchRows, never from this projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BookHitRow {
+    pub(crate) item_id: u64,
+    pub(crate) revision: u32,
+    pub(crate) pdq256: [u8; 32],
+    pub(crate) quality: u8,
+    pub(crate) container_key: Option<String>,
+    pub(crate) page_index: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BookHitResolution {
     Missing {
         item_id: u64,
     },
     Present {
-        row: SearchRow,
+        row: BookHitRow,
         eligibility: BookHitEligibility,
     },
 }
@@ -936,11 +947,8 @@ impl BookReadSnapshot<'_> {
         &self,
         hash_version: i64,
     ) -> rusqlite::Result<BaseSearchRows> {
-        Ok(BaseSearchRows {
-            store_id: self.metadata.store_id,
-            applied_seq: self.metadata.read_seq,
-            records: load_base_search_records(self.conn, hash_version, Some(self.cancel))?,
-        })
+        let records = load_base_search_records(self.conn, hash_version, Some(self.cancel))?;
+        Ok(records.finish(self.metadata.store_id, self.metadata.read_seq))
     }
 
     pub(crate) fn load_item_changes_after(
@@ -1101,11 +1109,11 @@ where
             else {
                 continue;
             };
-            let Some(container_key) = row.item.container_key.as_deref() else {
+            let Some(container_key) = row.container_key.as_deref() else {
                 continue;
             };
             if let Some(order) = self.effective_zip_order(container_key)? {
-                row.item.page_index = Some(order.get(&row.item_id).copied().ok_or_else(|| {
+                row.page_index = Some(order.get(&row.item_id).copied().ok_or_else(|| {
                     rusqlite::Error::ToSqlConversionFailure(
                         "eligible book hit was absent from its complete ZIP order".into(),
                     )
@@ -1121,13 +1129,13 @@ where
     /// MIH hits do not populate the bounded page-order cache.
     pub(crate) fn apply_eligible_book_hit_order(
         &mut self,
-        row: &mut SearchRow,
+        row: &mut BookHitRow,
     ) -> rusqlite::Result<()> {
-        let Some(container_key) = row.item.container_key.as_deref() else {
+        let Some(container_key) = row.container_key.as_deref() else {
             return Ok(());
         };
         if let Some(order) = self.effective_zip_order(container_key)? {
-            row.item.page_index = Some(order.get(&row.item_id).copied().ok_or_else(|| {
+            row.page_index = Some(order.get(&row.item_id).copied().ok_or_else(|| {
                 rusqlite::Error::ToSqlConversionFailure(
                     "eligible book hit was absent from its complete ZIP order".into(),
                 )
@@ -1879,11 +1887,7 @@ impl SimilarDb {
         let applied_seq = latest_change_seq(&transaction)?;
         let records = load_base_search_records(&transaction, hash_version, None)?;
         transaction.commit()?;
-        Ok(BaseSearchRows {
-            store_id,
-            applied_seq,
-            records,
-        })
+        Ok(records.finish(store_id, applied_seq))
     }
 
     pub fn search_store_id(&self) -> rusqlite::Result<[u8; 16]> {
@@ -4417,7 +4421,7 @@ fn load_base_search_records(
     conn: &Connection,
     hash_version: i64,
     cancel: Option<&AtomicBool>,
-) -> rusqlite::Result<Vec<BaseSearchRow>> {
+) -> rusqlite::Result<BaseArrayBuilder> {
     check_book_read_cancelled(cancel)?;
     let count_i64 = conn.query_row(
         "SELECT COUNT(*) FROM item i
@@ -4431,7 +4435,7 @@ fn load_base_search_records(
         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, count_i64))?;
     check_book_read_cancelled(cancel)?;
 
-    let mut records = Vec::with_capacity(count);
+    let mut records = BaseArrayBuilder::with_capacity(count);
     let mut statement = conn.prepare(
         "SELECT i.item_id, i.pdq256, i.quality, i.revision
          FROM item i
@@ -4509,7 +4513,7 @@ fn load_container_page_keys(
     cancel: Option<&AtomicBool>,
 ) -> rusqlite::Result<Vec<ContainerPageKey>> {
     check_book_read_cancelled(cancel)?;
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare_cached(
         "SELECT item_id, item_key FROM item WHERE container_key = ?1
          ORDER BY page_index, item_id",
     )?;
@@ -4534,18 +4538,17 @@ fn load_complete_zip_page_keys(
     cancel: Option<&AtomicBool>,
 ) -> rusqlite::Result<Option<Vec<ContainerPageKey>>> {
     check_book_read_cancelled(cancel)?;
-    let kind_and_state = conn
-        .query_row(
-            "SELECT kind, scan_state FROM container WHERE container_key = ?1",
-            [container_key],
-            |row| {
-                Ok((
-                    ContainerKind::from_i64(row.get(0)?)?,
-                    ScanState::from_i64(row.get(1)?)?,
-                ))
-            },
-        )
+    let mut statement =
+        conn.prepare_cached("SELECT kind, scan_state FROM container WHERE container_key = ?1")?;
+    let kind_and_state = statement
+        .query_row([container_key], |row| {
+            Ok((
+                ContainerKind::from_i64(row.get(0)?)?,
+                ScanState::from_i64(row.get(1)?)?,
+            ))
+        })
         .optional()?;
+    drop(statement);
     check_book_read_cancelled(cancel)?;
     if kind_and_state != Some((ContainerKind::Zip, ScanState::Complete)) {
         return Ok(None);
@@ -4645,7 +4648,7 @@ fn load_book_pages_connection(
     cancel: Option<&AtomicBool>,
 ) -> rusqlite::Result<Vec<SearchRow>> {
     check_book_read_cancelled(cancel)?;
-    let mut statement = conn.prepare(&format!(
+    let mut statement = conn.prepare_cached(&format!(
         "{SEARCH_ROW_SELECT} JOIN container c ON c.container_key = i.container_key
          WHERE i.container_key = ?1 AND i.hash_version = ?2 AND c.scan_state = ?3
          ORDER BY i.page_index"
@@ -4673,9 +4676,11 @@ fn count_book_pages_connection(
     cancel: Option<&AtomicBool>,
 ) -> rusqlite::Result<u64> {
     check_book_read_cancelled(cancel)?;
-    let count = conn.query_row(
+    let mut statement = conn.prepare_cached(
         "SELECT COUNT(*) FROM item i JOIN container c ON c.container_key = i.container_key
          WHERE i.container_key = ?1 AND i.hash_version = ?2 AND c.scan_state = ?3",
+    )?;
+    let count = statement.query_row(
         params![container_key, hash_version, ScanState::Complete as i64],
         |row| row.get(0),
     )?;
@@ -4707,10 +4712,9 @@ fn resolve_book_hits_raw_connection(
     cancel: Option<&AtomicBool>,
 ) -> rusqlite::Result<Vec<BookHitResolution>> {
     check_book_read_cancelled(cancel)?;
-    let mut statement = conn.prepare(
-        "SELECT i.item_id, i.revision, i.item_key, i.kind, i.container_key, i.page_index,
-                i.mtime, i.file_size, i.hash_version, i.pdq256, i.quality,
-                i.width, i.height, i.format, c.scan_state
+    let mut statement = conn.prepare_cached(
+        "SELECT i.item_id, i.revision, i.pdq256, i.quality, i.container_key,
+                i.page_index, i.hash_version, c.scan_state
          FROM item i LEFT JOIN container c ON c.container_key = i.container_key
          WHERE i.item_id = ?1",
     )?;
@@ -4719,14 +4723,37 @@ fn resolve_book_hits_raw_connection(
         check_book_read_cancelled(cancel)?;
         let hit = statement
             .query_row([i64::try_from(item_id).unwrap_or(i64::MAX)], |row| {
-                let search_row = row_to_search_row(row)?;
+                let item_id = i64_to_u64(row.get(0)?, 0)?;
+                let revision = i64_to_u32(row.get(1)?, 1)?;
+                let pdq = row.get_ref(2)?.as_blob()?;
+                let pdq256 = pdq.try_into().map_err(|_| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        pdq.len(),
+                        rusqlite::types::Type::Blob,
+                        "pdq256 must contain 32 bytes".into(),
+                    )
+                })?;
+                let quality = row.get::<_, i64>(3)?;
+                let search_row = BookHitRow {
+                    item_id,
+                    revision,
+                    pdq256,
+                    quality: u8::try_from(quality)
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, quality))?,
+                    container_key: row.get(4)?,
+                    page_index: row
+                        .get::<_, Option<i64>>(5)?
+                        .map(|value| i64_to_u32(value, 5))
+                        .transpose()?,
+                };
+                let stored_hash_version = row.get::<_, i64>(6)?;
                 let scan_state = row
-                    .get::<_, Option<i64>>(14)?
+                    .get::<_, Option<i64>>(7)?
                     .map(ScanState::from_i64)
                     .transpose()?;
-                let eligibility = if search_row.item.hash_version != hash_version {
+                let eligibility = if stored_hash_version != hash_version {
                     BookHitEligibility::HashMismatch
-                } else if search_row.item.container_key.is_some()
+                } else if search_row.container_key.is_some()
                     && scan_state != Some(ScanState::Complete)
                 {
                     BookHitEligibility::ContainerNotComplete
@@ -5338,7 +5365,10 @@ mod tests {
         assert_eq!(metadata.page_order_version, PAGE_ORDER_VERSION);
         assert_eq!(base.store_id, old_base.store_id);
         assert_eq!(base.applied_seq, old_base.applied_seq);
-        assert_eq!(base.records, old_base.records);
+        assert_eq!(
+            base.iter().collect::<Vec<_>>(),
+            old_base.iter().collect::<Vec<_>>()
+        );
         assert_eq!(changes, old_changes);
         assert_eq!(pages, old_pages);
         assert_eq!(targets, old_pages);
@@ -5363,7 +5393,7 @@ mod tests {
     }
 
     #[test]
-    fn book_reader_raw_hit_resolution_preserves_order_duplicates_and_ineligibility() {
+    fn similar_book_reader_raw_hit_resolution_preserves_order_duplicates_and_ineligibility() {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("similar.db");
         let db = SimilarDb::open_at(&path).unwrap();
@@ -5392,7 +5422,7 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "UPDATE container SET scan_state = ?1 WHERE container_key = 'building'",
+                "UPDATE container SET scan_state = ?1 WHERE container_key IN ('building', 'stale')",
                 [ScanState::Building as i64],
             )
             .unwrap();
@@ -5402,22 +5432,64 @@ mod tests {
         let requested = [eligible_id, missing_id, stale_id, building_id, eligible_id];
 
         let mut reader = SimilarBookReader::open_at(&path).unwrap().unwrap();
-        let (raw, filtered) = reader
+        let (raw, filtered, reference) = reader
             .with_snapshot(Arc::new(AtomicBool::new(false)), |snapshot| {
+                // Retain the old full projection as a test oracle. The stale row also has an
+                // incomplete container: hash mismatch must still take precedence.
+                let mut full = snapshot.conn.prepare(
+                    "SELECT i.item_id, i.revision, i.item_key, i.kind, i.container_key, i.page_index,
+                            i.mtime, i.file_size, i.hash_version, i.pdq256, i.quality,
+                            i.width, i.height, i.format, c.scan_state
+                     FROM item i LEFT JOIN container c ON c.container_key = i.container_key
+                     WHERE i.item_id = ?1",
+                )?;
+                let mut reference = Vec::new();
+                for &item_id in &requested {
+                    reference.push(full.query_row(
+                        [i64::try_from(item_id).unwrap_or(i64::MAX)],
+                        |row| {
+                            let full = row_to_search_row(row)?;
+                            let scan_state = row.get::<_, Option<i64>>(14)?
+                                .map(ScanState::from_i64).transpose()?;
+                            let eligibility = if full.item.hash_version != current_hash_version() {
+                                BookHitEligibility::HashMismatch
+                            } else if full.item.container_key.is_some()
+                                && scan_state != Some(ScanState::Complete)
+                            {
+                                BookHitEligibility::ContainerNotComplete
+                            } else {
+                                BookHitEligibility::Eligible
+                            };
+                            Ok(BookHitResolution::Present {
+                                row: BookHitRow {
+                                    item_id: full.item_id,
+                                    revision: full.revision,
+                                    pdq256: full.item.pdq256,
+                                    quality: full.item.quality,
+                                    container_key: full.item.container_key,
+                                    page_index: full.item.page_index,
+                                },
+                                eligibility,
+                            })
+                        },
+                    ).optional()?.unwrap_or(BookHitResolution::Missing { item_id }));
+                }
                 Ok((
                     snapshot.resolve_book_hits_raw(&requested, current_hash_version())?,
                     snapshot.resolve_pages_by_item_id(&requested, current_hash_version())?,
+                    reference,
                 ))
             })
             .unwrap();
 
+        assert_eq!(raw, reference);
         assert_eq!(raw.len(), requested.len());
         assert!(matches!(
             &raw[0],
             BookHitResolution::Present {
                 row,
                 eligibility: BookHitEligibility::Eligible,
-            } if row.item_id == eligible_id && row.item.item_key == "eligible/page"
+            } if row.item_id == eligible_id && row.container_key.as_deref() == Some("eligible")
         ));
         assert_eq!(
             raw[1],
@@ -5430,14 +5502,14 @@ mod tests {
             BookHitResolution::Present {
                 row,
                 eligibility: BookHitEligibility::HashMismatch,
-            } if row.item_id == stale_id && row.item.item_key == "stale/page"
+            } if row.item_id == stale_id && row.container_key.as_deref() == Some("stale")
         ));
         assert!(matches!(
             &raw[3],
             BookHitResolution::Present {
                 row,
                 eligibility: BookHitEligibility::ContainerNotComplete,
-            } if row.item_id == building_id && row.item.item_key == "building/page"
+            } if row.item_id == building_id && row.container_key.as_deref() == Some("building")
         ));
         assert_eq!(raw[4], raw[0]);
         assert_eq!(
@@ -5573,21 +5645,21 @@ mod tests {
             BookHitResolution::Present {
                 row,
                 eligibility: BookHitEligibility::Eligible,
-            } if row.item.item_key.ends_with("same-a") && row.item.page_index == Some(2)
+            } if row.item_id == same_a_id && row.page_index == Some(2)
         ));
         assert!(matches!(
             &private_raw_targets[1],
             BookHitResolution::Present {
                 row,
                 eligibility: BookHitEligibility::HashMismatch,
-            } if row.item.item_key.ends_with("old") && row.item.page_index == Some(99)
+            } if row.item_id == old_id && row.page_index == Some(99)
         ));
         assert!(matches!(
             &private_raw_targets[2],
             BookHitResolution::Present {
                 row,
                 eligibility: BookHitEligibility::Eligible,
-            } if row.item.item_key.ends_with('a') && row.item.page_index == Some(0)
+            } if row.item_id == private_pages[0].item_id && row.page_index == Some(0)
         ));
         assert_eq!(db.page_order_version().unwrap(), 0);
         assert_eq!(
@@ -6003,23 +6075,22 @@ mod tests {
 
         // 再デコードしていたら署名は同じでも「移行できた」ことにならないので、行が残って
         // いること自体を先に確かめる。索引ジョブはこのテストでは一度も走っていない。
-        assert_eq!(base.records.len(), 2);
+        assert_eq!(base.len(), 2);
         let signatures = base
-            .records
             .iter()
             .map(|record| record.signature[0])
             .collect::<Vec<_>>();
         assert_eq!(signatures, vec![0x11, 0x22]);
         assert_eq!(
-            base.records.iter().map(|r| r.quality).collect::<Vec<_>>(),
+            base.iter().map(|r| r.quality).collect::<Vec<_>>(),
             vec![40, 60]
         );
         // item_id は採番され、重複しない。revision は 1 から始まる。
         assert_eq!(
-            base.records.iter().map(|r| r.item_id).collect::<Vec<_>>(),
+            base.iter().map(|r| r.item_id).collect::<Vec<_>>(),
             vec![1, 2]
         );
-        assert!(base.records.iter().all(|record| record.revision == 1));
+        assert!(base.iter().all(|record| record.revision == 1));
         assert_eq!(base.store_id, store_id);
         assert_eq!(base.applied_seq, 0);
 
@@ -6079,10 +6150,9 @@ mod tests {
             .expect("v1 migration opener did not return a terminal result after writer release")
             .unwrap();
 
-        assert_eq!(base.records.len(), 2);
+        assert_eq!(base.len(), 2);
         assert_eq!(
-            base.records
-                .iter()
+            base.iter()
                 .map(|record| record.signature[0])
                 .collect::<Vec<_>>(),
             vec![0x11, 0x22]
@@ -6141,7 +6211,7 @@ mod tests {
             for _ in 0..2 {
                 let db = SimilarDb::open_at(&path).unwrap();
                 let base = db.load_base_search_rows(current_hash_version()).unwrap();
-                assert_eq!(base.records.len(), 2);
+                assert_eq!(base.len(), 2);
                 assert_eq!(base.store_id, expected_store);
                 let summary = db
                     .load_index_summary(current_hash_version())
@@ -6359,7 +6429,7 @@ mod tests {
         println!(
             "migrated {expected_rows} rows in {:.1}s, {} searchable",
             elapsed.as_secs_f64(),
-            base.records.len()
+            base.len()
         );
 
         let migrated = db
@@ -6383,7 +6453,7 @@ mod tests {
 
         let db = SimilarDb::open_at(&path).unwrap();
         let base = db.load_base_search_rows(current_hash_version()).unwrap();
-        assert!(base.records.is_empty());
+        assert!(base.is_empty());
     }
 
     #[test]
@@ -6403,7 +6473,6 @@ mod tests {
         assert!(
             db.load_base_search_rows(current_hash_version())
                 .unwrap()
-                .records
                 .is_empty()
         );
         assert_eq!(db.count_staged(), 1);
@@ -6735,8 +6804,8 @@ mod tests {
             .unwrap();
         db.complete_container("book", first).unwrap();
         let compact = db.load_base_search_rows(current_hash_version()).unwrap();
-        assert_eq!(compact.records.len(), 1);
-        let old_item_id = compact.records[0].item_id;
+        assert_eq!(compact.len(), 1);
+        let old_item_id = compact.record(0).unwrap().item_id;
         assert_eq!(
             db.load_item_by_id(old_item_id, current_hash_version())
                 .unwrap()
