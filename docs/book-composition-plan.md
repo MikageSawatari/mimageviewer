@@ -324,6 +324,25 @@ facet/検索欄でさらに減った列やRemoteの件数/bytes制限による�
 
 ### 3.1 本・通常一覧・抽出一覧を生成ownerで確定する
 
+§1.418追補（2026-12-05、fix-418-extension-folders、未取り込み・実行未確認）:
+物理列採用は受理した `folder_signature` を根拠に `PhysicalSourceKind::Directory` を渡す。
+名前に書庫・文書の拡張子がある実フォルダも `OrdinaryList` / `ImageFolder` / `CompiledFolder` の
+通常の資格に従い、`Archive` / `Document` へ推測で変換しない。既存の由来情報とrecipeを保持するため、
+別の状態フィールド・非同期要求・modal化は不要。固定一覧からの復帰や既存contextの移管は変更しない。
+本優先評価のresolverと構成保存資格は変更せず、入口で誤ったscopeを生成しない。
+再現は `physical_extension_named_directories_use_folder_scope_418` と
+`extension_named_directory_defaults_match_plain_folder_418`。実行での確認は設計担当が行う。
+
+入口と利用先の棚卸し: 通常open・ツリー・履歴・検索/Collection/Smartの物理子・更新/並べ替えの
+directory scanは共通installへ入る。Stackも走査signatureを引き継ぎ、同sourceの集約/flat投影では
+既存の `SpreadPresentationSource` を行と一緒に保持する（`swap_stack_view_items`）。見開き既定と一覧/パッドの
+並べ替え資格は同じ判定を使い、本優先評価は採用recipeを読む。snapshot復帰とviewer contextの移管は
+既存のrecipe/由来情報の転送を再利用し、観測recordの不在から種類を推測しない。
+Remoteはmetadataでdirectoryを確定してからrecomputeへ入り、手動順もphysical-directory専用入口から判定する。
+未確定入口はsignatureなしの共通install、採用済み由来もBook scopeもないcurrent-viewの判定、
+Remoteのtest-only `spread_payload`（旧snapshot fixture）。これらは `PathOnly` で従来の拡張子判定を保つ。
+走査前openの実体分類は既存workerのmetadataを使用し、新しいUI同期I/Oを足さない。
+
 `ProjectionRecipe::Book(scope, manifest) | OrdinaryList(surface, membership, order_policy)
 | ExtractedResult(surface, membership, order_policy)` の排他的な列種別を使う。
 構成の有無をleafごとに継ぎ接ぎするlayoutは作らない。現在anchorやsynthetic pathだけで分類しない。

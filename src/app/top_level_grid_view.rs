@@ -1556,8 +1556,7 @@ impl super::App {
             && self.zip_enumerate_pending.is_none()
             && self.pdf_enumerate_pending.is_none()
             && self.zip_nav.is_none()
-            // Empty document rows cannot distinguish an empty suffix-named
-            // directory; keep that name-based classification deferred to §1.418.
+            // The accepted recipe distinguishes empty documents from directories.
             && !(self.items.is_empty() && matches!(
                 self.projection_recipe,
                 super::book_materialization::ProjectionRecipe::Book(

@@ -14430,15 +14430,44 @@ impl GridSortLockReason {
     }
 }
 
+/// Source kind supplied by enumeration, never inferred again for a scanned directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PhysicalSourceKind {
+    Directory,
+    ContainerFile,
+    /// Path-only callers retain the legacy policy until enumeration proves the kind.
+    PathOnly,
+}
+
+impl PhysicalSourceKind {
+    pub(crate) fn from_directory_scan(has_signature: bool) -> Self {
+        if has_signature {
+            Self::Directory
+        } else {
+            Self::PathOnly
+        }
+    }
+
+    fn is_container(self, path: &Path) -> bool {
+        match self {
+            Self::Directory => false,
+            Self::ContainerFile => true,
+            Self::PathOnly => crate::folder_tree::is_open_as_container(path),
+        }
+    }
+}
+
 /// 物理一覧を本として扱い、ページ順を固定するか。本体 UI と Remote が共有する判定境界。
 pub(crate) fn physical_page_order_locked(
     settings: &crate::settings::Settings,
     source_path: &Path,
+    source_kind: PhysicalSourceKind,
     items: &[GridItem],
 ) -> bool {
     physical_page_order_locked_with_still_images(
         settings,
         source_path,
+        source_kind,
         !items.is_empty() && items.iter().all(|item| matches!(item, GridItem::Image(_))),
     )
 }
@@ -14450,10 +14479,11 @@ pub(crate) fn physical_page_order_locked(
 pub(crate) fn physical_page_order_locked_with_still_images(
     settings: &crate::settings::Settings,
     source_path: &Path,
+    source_kind: PhysicalSourceKind,
     still_images_only: bool,
 ) -> bool {
     crate::books::is_direct_book_folder(&settings.books_root_path(), source_path)
-        || crate::folder_tree::is_open_as_container(source_path)
+        || source_kind.is_container(source_path)
         || settings.auto_fullscreen_image_folders_enabled() && still_images_only
 }
 
@@ -46848,6 +46878,8 @@ impl App {
         // `install_new_items_inner` は view flags と `self.items` を差し替えるため、今回の
         // 読み込みが本かどうかは、確定済みの target source/items から先に決める。
         let page_order_view_kind = PageOrderViewKind::for_loading_source(&source_path);
+        let physical_source_kind =
+            PhysicalSourceKind::from_directory_scan(folder_signature.is_some());
         // A signature comes from an accepted directory scan (also retained by Stack).
         // Physical view kind or the path extension alone does not prove a directory.
         let spread_presentation_source =
@@ -46864,7 +46896,12 @@ impl App {
             SpreadRestoreDefaults::NON_BOOK
         } else {
             SpreadRestoreDefaults::for_physical_folder(
-                self.page_order_locked_for_items(&source_path, &items, page_order_view_kind),
+                self.page_order_locked_for_items(
+                    &source_path,
+                    &items,
+                    page_order_view_kind,
+                    physical_source_kind,
+                ),
                 folder_signature.is_some() && page_order_view_kind == PageOrderViewKind::Physical,
                 self.settings.apply_default_spread_to_plain_folders,
                 self.settings.default_spread_mode,
@@ -46886,6 +46923,7 @@ impl App {
                 &self.settings,
                 &source_path,
                 smart_open_path.as_deref().unwrap_or(&source_path),
+                physical_source_kind,
                 &items,
             ),
         };
@@ -53231,6 +53269,7 @@ impl App {
                             &scan.source,
                             &self.items,
                             PageOrderViewKind::Physical,
+                            PhysicalSourceKind::Directory,
                         ))
                     .then(|| {
                         SpreadRestoreDefaults::for_physical_folder(
@@ -55600,15 +55639,16 @@ impl App {
         source_path: &Path,
         items: &[GridItem],
         view_kind: PageOrderViewKind,
+        source_kind: PhysicalSourceKind,
     ) -> bool {
         if view_kind == PageOrderViewKind::ReadingHistory {
             return true;
         }
         if view_kind == PageOrderViewKind::Physical {
-            return physical_page_order_locked(&self.settings, source_path, items);
+            return physical_page_order_locked(&self.settings, source_path, source_kind, items);
         }
         crate::books::is_direct_book_folder(&self.book_root_path(), source_path)
-            || crate::folder_tree::is_open_as_container(source_path)
+            || source_kind.is_container(source_path)
     }
 
     /// 現在のビュー用ラッパー。判定本体は読み込み前にも使える items 引数付き述語へ集約する。
@@ -55638,7 +55678,27 @@ impl App {
         } else {
             PageOrderViewKind::for_loading_source(current_folder)
         };
-        self.page_order_locked_for_items(current_folder, &self.items, view_kind)
+        let source_kind = match (&self.spread_presentation_source, &self.projection_recipe) {
+            (SpreadPresentationSource::PhysicalDirectory { key }, _) if key == current_folder => {
+                PhysicalSourceKind::Directory
+            }
+            (
+                _,
+                book_materialization::ProjectionRecipe::Book(
+                    book_materialization::BookScope::ImageFolder(_)
+                    | book_materialization::BookScope::CompiledFolder(_),
+                ),
+            ) => PhysicalSourceKind::Directory,
+            (
+                _,
+                book_materialization::ProjectionRecipe::Book(
+                    book_materialization::BookScope::Archive { .. }
+                    | book_materialization::BookScope::Document(_),
+                ),
+            ) => PhysicalSourceKind::ContainerFile,
+            _ => PhysicalSourceKind::PathOnly,
+        };
+        self.page_order_locked_for_items(current_folder, &self.items, view_kind, source_kind)
     }
 
     fn book_bookmark_view_is_synthetic(&self) -> bool {

@@ -376,6 +376,7 @@ pub(crate) fn physical_folder_order_eligible(
         && !crate::app::physical_page_order_locked_with_still_images(
             settings,
             path,
+            crate::app::PhysicalSourceKind::Directory,
             still_images_only,
         )
 }
@@ -626,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn section1911_physical_directory_suffix_keeps_manual_order_locked() {
+    fn section1911_physical_directory_suffix_allows_manual_order_418() {
         use crate::grid_item::GridItem;
         let mut settings = crate::settings::Settings::default();
         settings.book_root = Some(PathBuf::from(r"C:\shelf"));
@@ -634,11 +635,13 @@ mod tests {
         for suffix in ["epub", "pdf", "zip", "cbz", "rar", "cbr"] {
             let path = PathBuf::from(format!(r"C:\ordinary.{suffix}"));
             let items = [GridItem::Image(path.join("a.jpg"))];
-            // Manual order retains the same suffix lock as ordinary sorting,
-            // including a physical directory with a container-looking name.
-            assert!(!physical_folder_order_eligible(&settings, &path, &items));
-            assert!(crate::app::physical_page_order_locked(
-                &settings, &path, &items
+            // A directory scan is authoritative; its suffix cannot lock sorting.
+            assert!(physical_folder_order_eligible(&settings, &path, &items));
+            assert!(!crate::app::physical_page_order_locked(
+                &settings,
+                &path,
+                crate::app::PhysicalSourceKind::Directory,
+                &items
             ));
         }
     }
@@ -685,6 +688,7 @@ mod tests {
         assert!(!crate::app::physical_page_order_locked(
             &settings,
             path,
+            crate::app::PhysicalSourceKind::Directory,
             &[stack.clone()]
         ));
         settings.auto_fullscreen_image_folders = false;

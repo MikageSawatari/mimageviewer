@@ -96,6 +96,14 @@ PDFのwarm placeholder/collection/smart-folder preflightも同じ取得要否を
 
 ## 本の列生成と抽出一覧（§1.242 G1）
 
+名前が `a.zip` / `a.pdf` / `a.epub` 等でも実ディレクトリは通常フォルダと同じ規則で扱う
+（§1.418、2026-12-05実装、未取り込み・実行未確認）。採用時の走査済み種別を
+`PhysicalSourceKind` で投影・ページ順固定へ渡し、拡張子から書庫・文書へ分類し直さない。
+画像本の自動設定・製本の資格は従来どおり。Remoteのdirectory走査と手動順も同じ判定を使う。
+採用後は既存の `SpreadPresentationSource` / `ProjectionRecipe` が一覧・snapshot・viewer contextと
+一緒に保持する由来を使う。走査前のパスだけの入口は `PathOnly` として従来の判定を保ち、
+UIから新しい同期ファイル照会は行わない。
+
 `app/book_materialization` が、安全性・種類policy・同名除去後の本の行を生成する。
 ZIPのroot、enter/back、DFS、評価履歴、しおりとRemoteは同じ直下ページ投影を使う。
 子folder/nested archiveのカテゴリ位置は各surfaceの従来規則を保持する。

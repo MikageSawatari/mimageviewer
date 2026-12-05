@@ -45541,11 +45541,13 @@ mod favorite_adjustment_defaults_tests {
             &image_folder,
             &image_pages,
             PageOrderViewKind::for_loading_source(&image_folder),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
         assert!(!app.page_order_locked_for_items(
             &image_folder,
             &mixed_items,
             PageOrderViewKind::for_loading_source(&image_folder),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
         for container in ["book.zip", "book.cbz", "book.pdf", "converted-cache.zip"] {
             let path = app.tmp.path().join(container);
@@ -45553,6 +45555,7 @@ mod favorite_adjustment_defaults_tests {
                 &path,
                 &[],
                 PageOrderViewKind::for_loading_source(&path),
+                crate::app::PhysicalSourceKind::PathOnly,
             ));
         }
 
@@ -45563,12 +45566,14 @@ mod favorite_adjustment_defaults_tests {
             &compiled_book,
             &mixed_items,
             PageOrderViewKind::for_loading_source(&compiled_book),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
         let history = reading_history_synthetic_path();
         assert!(app.page_order_locked_for_items(
             &history,
             &mixed_items,
             PageOrderViewKind::for_loading_source(&history),
+            crate::app::PhysicalSourceKind::PathOnly,
         ));
     }
 
@@ -45590,6 +45595,7 @@ mod favorite_adjustment_defaults_tests {
                 &source,
                 &image_pages,
                 PageOrderViewKind::for_loading_source(&source),
+                crate::app::PhysicalSourceKind::PathOnly,
             ));
         }
     }

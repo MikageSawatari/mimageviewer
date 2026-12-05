@@ -2534,7 +2534,11 @@ impl crate::app::App {
             }
             None => crate::app::book_materialization::ProjectionRecipe::OrdinaryList,
         };
+        // Aggregate/flat projection replaces rows within the same accepted source.
+        // Keep its directory proof with the rows, just as the recipe is retained.
+        let presentation_source = self.spread_presentation_source.clone();
         self.install_prepared_aggregate_items(recipe, items, metas, page_identity_index);
+        self.spread_presentation_source = presentation_source;
         if retained_physical_record {
             self.folder_observation.as_mut().unwrap().generation = self.items_generation;
         }
@@ -2575,6 +2579,51 @@ impl crate::app::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_projection_keeps_extension_named_directory_kind_418() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("a.zip");
+        std::fs::create_dir(&folder).unwrap();
+        let page = folder.join("page_01.png");
+        image::RgbaImage::new(8, 16).save(&page).unwrap();
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = false;
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        let source = app.spread_presentation_source.clone();
+        assert!(
+            matches!(&source, crate::app::SpreadPresentationSource::PhysicalDirectory { key } if key == &folder)
+        );
+        for item in [
+            GridItem::Stack {
+                key: "group".into(),
+                representative: page.clone(),
+                count: 2,
+            },
+            GridItem::Image(page),
+        ] {
+            let prepared = read_stack_candidate(
+                StackCandidateOrder::new(vec![item], vec![None]),
+                Default::default(),
+                false,
+                false,
+                &AtomicBool::new(false),
+                Default::default(),
+                None,
+            )
+            .into_prepared()
+            .unwrap()
+            .unwrap();
+            app.swap_stack_view_items(prepared, &folder, Some(0));
+            assert_eq!(app.spread_presentation_source, source);
+            assert!(!app.page_order_locked_for_current_view());
+            assert_eq!(
+                app.projection_recipe,
+                crate::app::book_materialization::ProjectionRecipe::OrdinaryList
+            );
+        }
+    }
 
     #[test]
     fn caption_stack_view_adoption_clears_shared_display() {

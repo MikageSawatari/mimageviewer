@@ -1155,8 +1155,13 @@ mod tests {
             app.fullscreen_idx = Some(0);
             // Use the real accepted recipe, which classifies these directories
             // by extension. The worker must correct the hint without UI stat.
-            app.projection_recipe =
-                ProjectionRecipe::for_physical(&app.settings, &folder, &folder, &app.items);
+            app.projection_recipe = ProjectionRecipe::for_physical(
+                &app.settings,
+                &folder,
+                &folder,
+                crate::app::PhysicalSourceKind::Directory,
+                &app.items,
+            );
             assert!(matches!(
                 &app.projection_recipe,
                 ProjectionRecipe::Book(BookScope::Document(_))

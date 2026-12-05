@@ -911,9 +911,13 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.418 名前に拡張子を含む実フォルダを、本の分類が書庫 / 文書として扱う — §1.417 のコードレビューで発見 (2026-10-23)
 
-- 状態: **未着手**。コード調査 (Codex 独立レビュー、§1.417 第 1 回コードレビュー P2)。実行時の観測は未確認。
+- 状態: **実装済み、未取り込み・検証待ち**。コード調査 (Codex 独立レビュー、§1.417 第 1 回コードレビュー P2)。実行時の観測は未確認。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。`ProjectionRecipe::for_physical` (`book_materialization.rs`) と `physical_page_order_locked` (app.rs) は拡張子だけで判定し、ディレクトリかどうかを見ない。§1.849 の 77773f47a で走査済みのディレクトリを分けたが、bb8fbfe2d で「§1.418 の先送りを維持」として取り消され、`book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo` が今の挙動を固定している。直し方は採用時の走査済みの種類 (`folder_signature.is_some()`) を型で渡す形 (新しいファイル照会は不要)。直すと実フォルダ `x.zip` 等の見開きの既定・並べ替え・本を優先する評価・Remote の判定が変わるので相談。
-- 現状 (コード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 原因は `ProjectionRecipe::for_physical` / `physical_page_order_locked` の拡張子による再分類。採用済み走査の種類を `PhysicalSourceKind` で投影・並べ替え・Remoteへ渡す。
+  実フォルダは通常フォルダと同じ資格で扱い、既存の由来情報を再利用する。同期I/O・detached述語・viewport経路は追加・変更しない。
+  テスト: `physical_extension_named_directories_use_folder_scope_418`、`extension_named_directory_defaults_match_plain_folder_418`、`book_preferred_loaded_extension_named_folders_rate_page_like_plain_folders`、`remote_extension_named_directories_follow_plain_folder_policy_418`、空フォルダ再走査・手動順の回帰。
+  実行での確認は設計担当が行う。
+- 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子
   (`is_paged_document_path` / `is_open_as_container`) で `Book(Archive)` / `Book(Document)` に分類する。

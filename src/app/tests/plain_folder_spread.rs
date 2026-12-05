@@ -80,6 +80,39 @@ fn reading(app: &App) -> (Mode, Flow, Direction) {
 }
 
 #[test]
+fn extension_named_directory_defaults_match_plain_folder_418() {
+    let mut app = phase_c_support::setup_app();
+    for enabled in [false, true] {
+        for book in [false, true] {
+            configure(&mut app, enabled, book);
+            app.settings.auto_fullscreen_zip_pdf = true;
+            let mut expected = None;
+            for name in ["plain", "a.zip", "a.cbz", "a.pdf", "a.epub", "a.rar"] {
+                let folder = make_folder(app.tmp.path(), &format!("{enabled}-{book}-{name}"));
+                app.load_folder_and_finish_for_test(folder.clone());
+                app.finish_page_identity_preparation_for_test();
+                assert_eq!(app.page_order_locked_for_current_view(), book);
+                assert_eq!(
+                    app.projection_recipe,
+                    if book {
+                        book_materialization::ProjectionRecipe::Book(
+                            book_materialization::BookScope::ImageFolder(folder),
+                        )
+                    } else {
+                        book_materialization::ProjectionRecipe::OrdinaryList
+                    }
+                );
+                if let Some(expected) = expected {
+                    assert_eq!(reading(&app), expected);
+                } else {
+                    expected = Some(reading(&app));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn plain_folder_spread_install_uses_scan_and_does_not_persist_defaults() {
     let mut app = phase_c_support::setup_app();
     for (enabled, book, expected_mode, expected_flow) in [
@@ -101,7 +134,12 @@ fn plain_folder_spread_install_uses_scan_and_does_not_persist_defaults() {
             expected_mode.reading_direction().unwrap_or(Direction::Ltr)
         );
         assert_eq!(
-            app.page_order_locked_for_items(&folder, &app.items, PageOrderViewKind::Physical),
+            app.page_order_locked_for_items(
+                &folder,
+                &app.items,
+                PageOrderViewKind::Physical,
+                crate::app::PhysicalSourceKind::Directory,
+            ),
             book
         );
         assert_eq!(

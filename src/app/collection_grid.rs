@@ -8063,6 +8063,7 @@ mod tests {
             &app.settings,
             &child,
             &child,
+            crate::app::PhysicalSourceKind::Directory,
             &app.items,
         );
         assert!(matches!(
