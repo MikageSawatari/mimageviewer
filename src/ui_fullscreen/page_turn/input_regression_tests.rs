@@ -13,10 +13,17 @@ pub(crate) struct SharedImmediateFrame {
     pub(crate) discard_first_child_pass: std::rc::Rc<std::cell::Cell<bool>>,
     pub(crate) child_passes: std::rc::Rc<std::cell::RefCell<Vec<egui::ViewportId>>>,
     root_focused: std::rc::Rc<std::cell::Cell<bool>>,
+    child_focused: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 #[cfg(windows)]
 impl SharedImmediateFrame {
+    /// Opt-in focus routing for the ROOT/child comparison. Existing fixtures
+    /// retain their independent ROOT focus setting and an unfocused child.
+    pub(crate) fn focus_script_input_on_root(&self, root: bool) {
+        self.root_focused.set(root);
+        self.child_focused.set(!root);
+    }
     /// A full update needs a published listing, including thumbnail slots and
     /// page identities. ready_app is deliberately only a drawing/input fixture.
     pub(crate) fn physical_listing() -> (crate::app::AppTestEnvForTest, Self) {
@@ -99,7 +106,9 @@ impl SharedImmediateFrame {
         let discard = std::rc::Rc::new(std::cell::Cell::new(false));
         let passes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let root_focused = std::rc::Rc::new(std::cell::Cell::new(true));
+        let child_focused = std::rc::Rc::new(std::cell::Cell::new(false));
         let root_focus = root_focused.clone();
+        let child_focus = child_focused.clone();
         let events = child_events.clone();
         let replay = discard.clone();
         let observed = passes.clone();
@@ -108,7 +117,7 @@ impl SharedImmediateFrame {
             let child = viewport.ids.this;
             let mut raw = Self::raw(events.borrow_mut().remove(&child).unwrap_or_default());
             raw.viewport_id = child;
-            raw.focused = false;
+            raw.focused = child_focus.get();
             raw.viewports
                 .entry(egui::ViewportId::ROOT)
                 .or_default()
@@ -117,13 +126,13 @@ impl SharedImmediateFrame {
                 child,
                 egui::ViewportInfo {
                     parent: Some(viewport.ids.parent),
-                    focused: Some(false),
+                    focused: Some(child_focus.get()),
                     ..Default::default()
                 },
             );
             let mut output = ctx.run_ui(raw, |ui| {
                 observed.borrow_mut().push(ui.ctx().viewport_id());
-                assert_eq!(ui.input(|i| i.viewport().focused), Some(false));
+                assert_eq!(ui.input(|i| i.viewport().focused), Some(child_focus.get()));
                 if replay.replace(false) {
                     ui.ctx().request_discard("§1.897 replay child pass");
                 }
@@ -138,6 +147,7 @@ impl SharedImmediateFrame {
             discard_first_child_pass: discard,
             child_passes: passes,
             root_focused,
+            child_focused,
         }
     }
 

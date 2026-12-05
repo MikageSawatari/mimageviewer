@@ -1161,7 +1161,7 @@ native 動画の右クリックメニューからのスクリプトの実行は�
   回帰 `operation_script_media_same_context_root_keys_run_script_after_viewer_pass` を、ROOT にフォーカス、子に無し、native edge と
   egui event をともに入れる共有 Context の形で追加した。通常時の `operation_script_media_root_fallback_runs_script_and_postprocessing_for_unfocused_child`
   の期待は維持した。f673f0830 の独立実装レビューは AGREE / REVISE。3716aa76a の関連 nextest では既存回帰は成功したが、上記の新規 R2 は継続が登録されず失敗した (2026-12-06、設計担当の実行)。
-  ソース照合ではスクリプトの navigation_operation=None と、非キーの fact を要求する共有 barrier の受付が一致しない。製品の修正や期待の変更は行わず、識別子 / 受付規則の設計判断待ちとする ([§1.897 の切り分け §10.6](page-turn-root-keys-897-plan.md#106-関連-nextest-の失敗の切り分けと-fixture-の修正-2026-12-06))。修正後の実行・再レビューは未実施。
+  設計担当の判断 2026-12-06 に従って master 77afaff59 の子フォーカスの経路を照合し、navigation_operation=None と共有 barrier の非キー fact の要求によって、子でも移動が消える既存問題とコードで確認した。R2 は両経路のスクリプト評価が各 1 回、後処理と移動結果が一致する比較へ変更する。移動消失は §1.897 の範囲外として別項目として起票が要る (番号はここでは付けない)。製品は修正せず、比較回帰の実行・再レビューも未実施 ([根拠 §10.7](page-turn-root-keys-897-plan.md#107-r2-の-root--子フォーカスの比較と-master-の既存問題-2026-12-06))。
 
 採らなかった代案:
 
