@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 import uuid
 
 import check_rust_warnings as gate
@@ -41,9 +42,9 @@ def warning(file="src/lib.rs", position=10, lint="dead_code", text="method `labe
                                    "line_start": position, "column_start": 1}]}}
 
 
-def collect(*records):
+def collect(*records, root=ROOT):
     return gate.collect_warnings([json.dumps(row) for row in records] +
-                                 ['{"reason":"build-finished","success":true}'], ROOT)
+                                 ['{"reason":"build-finished","success":true}'], root)
 
 
 class WarningGateTests(unittest.TestCase):
@@ -75,6 +76,44 @@ class WarningGateTests(unittest.TestCase):
         self.assertEqual(next(iter(collect(row)))[0:2], ("src/lib.rs", ""))
         row["message"]["spans"] = []
         self.assertEqual(sum(collect(row, row).values()), 1)
+
+    def test_parentheses_spaces_and_symbols_in_current_and_legacy_package_ids(self):
+        roots = ("G:/repo (2)", "G:/repo (outer (2)) +!&@;$=,[]'",
+                 "G:/repo (open", "G:/repo close)", "/tmp/repo (2)?probe")
+        for root in roots:
+            for encoded in (root, quote(root, safe="/:")):
+                source = "path+file://" + ("/" if root.startswith("G:") else "") + encoded
+                for package in (source + "#mimageviewer@5.13.0",
+                                "mimageviewer 5.13.0 (" + source + ")"):
+                    with self.subTest(root=root, package=package):
+                        self.assertEqual(gate.package_directory(package), root)
+                        counts = collect(warning(package=package), root=root)
+                        self.assertEqual(counts, Counter({("src/lib.rs", "dead_code", "method `label` is never used"): 1}))
+
+    def test_registry_and_git_package_ids_remain_excluded(self):
+        for kind in ("registry", "git"):
+            source = kind + "+https://example.invalid/repo"
+            for package in (source + "#dependency@1.0.0",
+                            "dependency 1.0.0 (" + source + ")"):
+                with self.subTest(package=package):
+                    self.assertIsNone(gate.package_directory(package))
+                    self.assertEqual(collect(warning(package=package)), Counter())
+
+    def test_unparseable_package_ids_fail_closed_without_updating_baseline(self):
+        for package in ("", "mimageviewer", "unknown+file:///G:/repo#name@1",
+                        "path+file:///G:/repo", "path+file:///G:/repo#",
+                        "mimageviewer 5.13.0 (path+file:///G:/repo", "path+file://#name@1"):
+            with self.subTest(package=package):
+                result = type("Result", (), {"returncode": 0, "stdout":
+                    json.dumps(warning(package=package)) + '\n{"reason":"build-finished","success":true}\n'})()
+                with patch.object(gate, "load_baseline", return_value=Counter()), \
+                        patch.object(gate.subprocess, "run", return_value=result), \
+                        patch.object(gate, "write_baseline") as write, \
+                        contextlib.redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(gate.main(["--update"]), 1)
+                    write.assert_not_called()
+                self.assertIn("Unsupported Cargo package ID", output.getvalue())
+                self.assertIn("Push stopped", output.getvalue())
 
     def test_path_boundaries(self):
         self.assertIsNone(gate.relative_path("G:/repo with spaces-other/src/lib.rs", ROOT))

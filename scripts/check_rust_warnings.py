@@ -50,11 +50,32 @@ def relative_path(raw, root, base=None):
 
 def package_directory(package_id):
     # Cargo >=1.77: path+file:///...#name@version; older Cargo: name version (path+file:///...).
-    match = re.search(r"path\+file://[^\s)#]+", package_id)
-    if not match:
+    if not isinstance(package_id, str):
+        raise ValueError(f"Unsupported Cargo package ID: {package_id!r}")
+    if package_id.startswith(("registry+", "git+")):
         return None
-    url = urlsplit(match.group()[5:])
-    path = unquote(url.path)
+    if package_id.startswith("path+"):
+        source, separator, fragment = package_id.partition("#")
+        if not separator or not fragment or "#" in fragment:
+            raise ValueError(f"Unsupported Cargo package ID: {package_id!r}")
+    else:
+        # Only the final ')' closes the old source wrapper. Inner parentheses
+        # (including unmatched ones) and spaces are legal directory characters.
+        match = re.fullmatch(r"\S+ \S+ \((.+)\)", package_id)
+        if not match:
+            raise ValueError(f"Unsupported Cargo package ID: {package_id!r}")
+        source = match.group(1)
+        if source.startswith(("registry+", "git+")):
+            return None
+    if not source.startswith("path+file://") or any(char in source for char in "\r\n\t"):
+        raise ValueError(f"Unsupported Cargo package ID: {package_id!r}")
+    url = urlsplit(source[5:])
+    if not url.path.startswith("/") or url.fragment:
+        raise ValueError(f"Unsupported Cargo package ID: {package_id!r}")
+    # Cargo file sources have no query; an unescaped '?' belongs to the path.
+    # Decode only after isolating the source, so encoded delimiters stay intact.
+    raw_path = url.path + ("?" + url.query if "?" in source else "")
+    path = unquote(raw_path, errors="strict")
     if re.match(r"^/[A-Za-z]:/", path):
         path = path[1:]
     if url.netloc and url.netloc != "localhost":
