@@ -886,6 +886,23 @@ impl App {
 }
 
 #[cfg(test)]
+impl App {
+    pub(super) fn wait_for_saved_book_scan_for_test(&mut self, ctx: &egui::Context) {
+        let request = self.saved_group_open.as_mut().expect("saved-book request");
+        let SavedGroupOpenPhase::ScanningBook { receiver, .. } = &mut request.phase else {
+            panic!("expected saved-book scan worker");
+        };
+        let result = receiver
+            .recv_timeout(Duration::from_secs(60))
+            .expect("saved-book scan worker completion");
+        let (send, receive) = mpsc::channel();
+        send.send(result).unwrap();
+        *receiver = receive;
+        self.poll_saved_group_open(ctx);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
         SavedGroupOpenPhase, book_action_target, collection_action_target, ordered_target_index,
@@ -893,6 +910,18 @@ mod tests {
     };
     use crate::keymap::KeyAction;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn saved_group_book_worker_fixtures_do_not_sleep_poll() {
+        // These fixtures must await worker completion, not assume that a worker
+        // finishes within a fixed number of short polling intervals under load.
+        let source = include_str!("saved_group_actions.rs");
+        let fixtures = source.split_once("mod tests {").unwrap().1;
+        assert!(
+            !fixtures.contains(concat!("std::thread::", "sleep(")),
+            "saved-group fixtures must receive worker completion before polling"
+        );
+    }
 
     #[test]
     fn saved_group_ring_collection_from_grid_returns_the_shared_navigation() {
@@ -1298,17 +1327,9 @@ mod tests {
                 navigation: Some(owner)
             } if *owner == id
         ));
-        for _ in 0..100 {
-            app.poll_book_op_pending(&ctx);
-            app.poll_saved_group_open(&ctx);
-            if matches!(
-                app.saved_group_open.as_ref().map(|request| &request.phase),
-                Some(SavedGroupOpenPhase::ReadyBook { .. })
-            ) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        app.wait_for_book_list_for_test(&ctx);
+        app.poll_saved_group_open(&ctx);
+        app.wait_for_saved_book_scan_for_test(&ctx);
         assert!(matches!(
             app.saved_group_open.as_ref().map(|request| &request.phase),
             Some(SavedGroupOpenPhase::ReadyBook { path, .. }) if path == &alpha
@@ -1386,22 +1407,9 @@ mod tests {
             // A late result can no longer reach the App or cancel this new id.
             assert!(old_reply.send(Err("retired old reader".into())).is_err());
             assert_eq!(app.saved_group_open_request_id_for_test(), Some(id));
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                app.poll_book_op_pending(&ctx);
-                app.poll_saved_group_open(&ctx);
-                if matches!(
-                    app.saved_group_open.as_ref().map(|request| &request.phase),
-                    Some(SavedGroupOpenPhase::ReadyBook { .. })
-                ) {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "current shelf numbered open did not complete"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            app.wait_for_book_list_for_test(&ctx);
+            app.poll_saved_group_open(&ctx);
+            app.wait_for_saved_book_scan_for_test(&ctx);
             assert!(
                 matches!(app.saved_group_open.as_ref().map(|request| &request.phase), Some(SavedGroupOpenPhase::ReadyBook { path, .. }) if path == &expected)
             );
@@ -1467,16 +1475,7 @@ mod tests {
         let history = app.folder_nav_back_stack.len();
         app.apply_saved_group_key_action(&ctx, KeyAction::GridOpenActiveBook);
         let id = app.saved_group_open_request_id_for_test().unwrap();
-        for _ in 0..100 {
-            app.poll_saved_group_open(&ctx);
-            if matches!(
-                app.saved_group_open.as_ref().map(|request| &request.phase),
-                Some(SavedGroupOpenPhase::ReadyBook { .. })
-            ) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        app.wait_for_saved_book_scan_for_test(&ctx);
         assert!(app.saved_group_ready_nav().is_some());
 
         app.activate_sidecar_restore_modal_for_test(temp.path().to_path_buf());
@@ -1535,13 +1534,7 @@ mod tests {
         app.settings.active_book_name = "First".into();
         let ctx = egui::Context::default();
         app.apply_saved_group_key_action(&ctx, KeyAction::GridOpenActiveBook);
-        for _ in 0..100 {
-            app.poll_saved_group_open(&ctx);
-            if app.saved_group_ready_nav().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        app.wait_for_saved_book_scan_for_test(&ctx);
         assert!(app.saved_group_ready_nav().is_some());
         let history = app.folder_nav_back_stack.len();
         app.start_folder_pane_open(later);
@@ -1572,13 +1565,7 @@ mod tests {
             &app.book_op_pending.as_ref().unwrap().intent,
             crate::books::BookOpIntent::List { navigation: None }
         ));
-        for _ in 0..100 {
-            app.poll_book_op_pending(&ctx);
-            if app.book_op_pending.is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        app.wait_for_book_list_for_test(&ctx);
         app.poll_saved_group_open(&ctx);
         assert!(app.book_shelf.snapshot.is_some());
         assert!(app.saved_group_ready_nav().is_none());
