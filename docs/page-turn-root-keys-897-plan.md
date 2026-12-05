@@ -1,14 +1,12 @@
 # §1.897 紙めくりの演出中に ROOT に届いたキーを、ROOT の pass の中で処理する — 設計
 
-- 状態: 設計の下書き r10 (2026-12-05、設計の下書き担当。作業ツリー `G:\home\mimageviewer-triagefix18`、
-  ブランチ `fix-897-root-keys-as-values`、master 2a97505b3 から)。r1 (fcb2bd195)・r2 (145bb47ac) は案 A の版で、
-  r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r9 とも
-  「構造的修正への合意: AGREE、判定: REVISE」。r8 (64006ff10) の S1' と R22 の優先順、r9 (508c8acc3) の FX3・R20(f)/(h)・
-  フォルダペインの説明・Q17 の方向は再レビューの合意を得た。r9 への再レビューの P1 2 件 (native だけの押下と、A が閉じたフレームの
-  キーが後段へ流れる) に対し、r10 は統括の方針で、演出中のフレームの ROOT の残りの押下を、A・D がどう処理したかに関わらず
-  D の位置の後の 1 か所で全部排出する形にした (egui の event と native の押下の両方、テキスト入力・モーダルの所有は除く)。
-  あわせて Q17 の説明を直し、通常の新しい演出の対象外の範囲を記録した (末尾の対応表)。r10 はまだ独立レビューを受けていない。
-  実装・テストは未着手。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
+- 状態: **設計 承認 (r10 ACCEPT WITH CHANGES、P2・P3 反映済み)** (2026-12-05、設計の下書き担当。作業ツリー
+  `G:\home\mimageviewer-triagefix18`、ブランチ `fix-897-root-keys-as-values`、master 2a97505b3 から)。r1 (fcb2bd195)・r2 (145bb47ac) は
+  案 A の版で、r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r9 が
+  「構造的修正への合意: AGREE、判定: REVISE」、r10 (d28e96a46) が「構造的修正への合意: AGREE、判定: ACCEPT WITH CHANGES」。
+  r10 への指摘 (P2: 排出の egui 側で native の離しまで消える、P3: 意味の event の説明と後段の一覧の訂正) は本版で反映した
+  (末尾の対応表)。反映後の版は独立レビューを受けていない。実装・テストは未着手で、別の担当が §1.723 の master への取り込みの後に
+  新しいブランチで始める。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
   消費したら、同じ viewport の native の押下も claim する) を通す (§3.3)。今のブランチの基点 2a97505b3 は §1.723 より前なので、
@@ -54,8 +52,8 @@
   r6・r7 の S1 (移動の入力だけを読まない) は撤去した。
 - 演出中のフレーム (A が演出中の分岐に入ったフレーム) では、A・D がどう処理したか (A で閉じた、D を省いた、D が走った) に関わらず、
   ROOT の pass の中で D の位置が終わった時点で、ROOT に残っているキーの押下を**全部、全画面が所有して排出する** (r10、§3.4 の
-  「演出中のフレームの ROOT のキーの排出」)。native の押下は既存の `key_input::consume_all_key_down_with_result`、egui の押下の
-  event は既存の `keyboard_input::claim_local_key` で取り除き、後段のアプリ操作 (フォーカスの無い検索バーを閉じる Esc、全画面を
+  「演出中のフレームの ROOT のキーの排出」)。native の押下は既存の `key_input::consume_all_key_down_with_result` で、egui の押下の
+  event は ROOT の `InputState.events` から `Key { pressed: true, .. }` だけを取り除いて排出し (離しは両系統とも残す)、後段のアプリ操作 (フォーカスの無い検索バーを閉じる Esc、全画面を
   閉じた後の一覧の F12 など) へ流さない。ROOT のテキスト入力 (IME を含む)・モーダルが所有するときは排出しない。排出の場所は
   1 か所、規則は 1 つで、理由ごとの分岐は無い。共有の部品は変えず、App に状態は足さない。
 - ROOT のキーの判定は、D では演出の無いときの ROOT 経路が使う handler そのもので行う。r1 のレビューの指摘 (ROOT の popup に
@@ -669,13 +667,21 @@ if let Some(root_turn) = fullscreen_root_input {
    - native: 既存の `crate::key_input::consume_all_key_down_with_result(egui::ViewportId::ROOT, true, |_| true)`
      (`src/key_input.rs:5182-5191`、`pub`) で、ROOT を送り元とするそのフレームの押下の edge (自動繰り返しを含む) を全部取り除く。
      離しの edge は残る。
-   - egui: ROOT の `InputState.events` にある `egui::Event::Key { pressed: true, .. }` のキーごとに、既存の
-     `crate::keyboard_input::claim_local_key(ctx, key, false)` (`src/keyboard_input.rs:232-249`、`pub(crate)`) を呼ぶ。
-   どちらも共有の部品を変えずに使える既存の入口 (key_input・keyboard_input は変えない)。native を egui の event の有無に依存せず
-   排出するので、native だけの押下も残らない。
-3. 文字の event (`Text`)・意味の event (`Copy` / `Cut` / `Paste`)・離しの event・押下中の状態 (`keys_down`) は触らない。文字と意味の
-   event を読むのはテキスト入力 (1 で除いた所有者) と `handle_clipboard_shortcuts` (演出中は `fullscreen_root_key_handled` で止まる)
-   だけ。
+   - egui: `ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { pressed: true, .. })))` で、ROOT の
+     `InputState.events` から押下の `Key` event だけを取り除く。離しの `Key` event は残す。
+   - (r10 の再レビューの P2) r10 の下書きでは egui 側に `keyboard_input::claim_local_key` を使っていたが、これは同じキーの native の
+     edge を押下・離しとも取り除く (`src/keyboard_input.rs:245`、`consume_key_edges` の述語が押下 / 離しを区別しない) ので、
+     native の離しまで消えていた。egui 側は上の `retain` に替え、`claim_local_key` は使わない。
+   native は `key_input` の既存の公開関数、egui は egui の `InputState` の直接の操作で、key_input・keyboard_input は変えない。
+   native を egui の event の有無に依存せず排出するので、native だけの押下も残らない。
+3. 排出しないもの (仕様): 文字の event (`Text`)・意味の event (`Copy` / `Cut` / `Paste`)・離しの event (egui の `Key { pressed: false }`
+   と native の離しの edge)・押下中の状態 (`keys_down`) は触らない。
+   - 意味の event を読むのは、テキスト入力 (1 で除いた所有者)、`handle_clipboard_shortcuts` (演出中は `fullscreen_root_key_handled`
+     で止まる)、egui のラベルの文字選択 (`vendor/egui/src/text_selection/label_text_selection.rs:351`、選択中のラベルの文字を
+     コピーする) (r10 の再レビューの P3 で訂正)。ラベルの文字選択がそのフレームの Copy / Cut を受けるのは、演出の無い経路と同じで、
+     本書はそれを変えない (意味の event は全画面の操作ではなく、全画面の handler も取らない)。
+   - これと別に、**押下の排出の保証**は「排出の後、update の後段で ROOT のキーの押下 (egui の押下の `Key` event と native の押下の
+     edge) を読む処理は何も受け取らない」ことに限る (下の表)。意味の event を読む処理は、この保証の対象ではない。
 4. 1 行ログ `[fs-key] source=root turn keys drained count=<n> kept_for=<所有者>` を出す (キーが無いフレームでは出さない)。
 
 排出の後、update の後段で ROOT のキーの押下を読む処理 (下の表) は何も受け取らない。全画面の終了の後に `main_viewer_blocked` が偽に
@@ -686,9 +692,10 @@ if let Some(root_turn) = fullscreen_root_input {
 | グリッドのキー処理 `handle_keyboard` (フォルダペインのツリーの操作 `handle_folder_pane_keyboard`、`src/app.rs:62265`) とクリップボードの操作 | 排出より前 (入力の段) にあり、A が `fullscreen_root_key_handled = true` を返すので呼ばれない (`src/app/update_phases.rs:2536`・2542) |
 | 一覧のショートカット `input_main_grid_shortcuts` (`src/app.rs:106486`、F12 は `src/app/update_phases.rs:1022`) | 排出の後なので押下が無い。全画面の終了の後 (`main_viewer_blocked` が偽) でも同じ |
 | フォーカスの無い検索バーを Esc で閉じる `route_search_escape` (`src/app.rs:106494`、`src/app/pinned_search.rs:1400-1440`) | 押下が無い |
+| 一覧の削除キー `handle_delete_key` (`src/app.rs:106567`、`pressed_action(GridDelete)` を読む) (r10 の再レビューの P3 で追加) | 押下が無いので止まる。全画面の終了の後でも同じ。追加の guard は要らない |
 | 一覧の部品のうちフォーカスを持つもの (`render_main_bars`、`src/app/update_phases.rs:2556-2597`) | テキスト入力: 排出しないので届く。非テキストの部品: 押下が無い |
 | テキストの欄の履歴の一覧の Esc (`take_escape`、`src/app.rs:106367`) とフォーカスのある検索の欄の Esc (`capture_search_escape_input`、106377) | 欄にフォーカスがあれば owner が `TextInput` なので排出せず届く。それ以外は押下が無い |
-| メニューバーの描画 (`render_menubar`、`src/ui_main.rs:10850`)・ダイアログ | メニューバーは読みの範囲 (先頭から約 550 行) でキーを読まない。ダイアログが開いていれば所有者が `Modal` なので排出しない |
+| メニューバーの描画 (`render_menubar`、`src/ui_main.rs:10850`)・ダイアログ | メニューバーはキーの押下を読まず、排出の後に押下を別の経路から戻す処理も無い (関数の末尾まで、r10 の再レビューが確認)。ダイアログが開いていれば所有者が `Modal` なので排出しない |
 
 実装担当は、排出の位置から update の終わりまでに ROOT のキーの押下を読む処理がこの表のほかに無いこと (§7 の 6 (e))、embedded の
 静止画のフレームで、排出の位置から embedded の早い return (`src/app.rs:106340` 付近) までに、embedded の全画面が読むべき ROOT の
@@ -774,7 +781,7 @@ ROOT で押し続けた場合は演出の有無に関わらず働かない (コ�
 | スクリプトの検査 (36117-36122) | 式を 1 つの helper に移し、`outcome.navigation_accepted` と共用する (§3.1) |
 | `handle_fullscreen_root_key_input` (35851) | 本体を `handle_fullscreen_root_key_input_staged(ctx, stage)` へ移す。今の関数は `Full` で呼ぶだけ |
 | 新 `handle_fullscreen_root_keys_after_viewer` | §3.4 (D の入口。`navigation_accepted` を含む取りやめの条件、r8。r9 で加えた捨てる処理は r10 で外し、update の排出の 1 か所へ移した) |
-| 新 `drain_root_turn_keys` (名前は案) | §3.4 の「演出中のフレームの ROOT のキーの排出」(r9 の `drop_root_keys_owned_by_fullscreen` を r10 で置き換え)。所有者の判定 (モーダル・テキスト入力なら何もしない) と、既存の `key_input::consume_all_key_down_with_result`・`keyboard_input::claim_local_key` の呼び出しだけ。状態を持たない。update の D の位置の直後の 1 か所から呼ぶ |
+| 新 `drain_root_turn_keys` (名前は案) | §3.4 の「演出中のフレームの ROOT のキーの排出」(r9 の `drop_root_keys_owned_by_fullscreen` を r10 で置き換え)。所有者の判定 (モーダル・テキスト入力なら何もしない) と、既存の `key_input::consume_all_key_down_with_result` の呼び出しと、ROOT の `InputState.events` からの押下の `Key` event の除去だけ (離しは残す)。状態を持たない。update の D の位置の直後の 1 か所から呼ぶ |
 | `render_fullscreen_viewport_with_root_input` (29195) | `render_fullscreen_viewport_with_outcome(ui) -> FullscreenViewerPassOutcome`。ROOT の引数を消す |
 | `render_fs_body` の 29642-29691 | 消す |
 | `begin_page_turn_viewer_frame` (37039) | ROOT の引数を消す。`root_permitted` と `&& !root_permitted` を消す。終了キーのループと `page_turn_pre_draw` は ctx の 1 回 |
@@ -824,7 +831,7 @@ BA との対応: 「viewport の identity を別のもの (Context の clone) �
 - 判定の仕組みを足さない (r8): 全画面の受付による ROOT の移動の止めは、D の入口の取りやめの条件に 1 項を加えるだけで、
   handler の中に判定や記録を置かない。「全画面の受付」の意味は今のスクリプトの検査の集合を共用する。
 - 所有者を 1 つにする (r9、r10 で 1 か所に): 演出中に ROOT へ届いたキーは全画面が所有する。演出中のフレームの残りの押下の排出は、
-  その所有の帰結としての消費で、既存の消費の入口 (`consume_all_key_down_with_result`・`claim_local_key`) を使う。排出は update の
+  その所有の帰結としての消費で、既存の入口 (`consume_all_key_down_with_result`) と egui の押下の event の除去を使う。排出は update の
   1 か所・1 つの規則で、A・D の結果ごとの分岐を持たない。後段の consumer ごとに条件を足す (例: `route_search_escape` に「演出中なら」を加える) ことはしない。
   捨てたこととその理由はログに出す (黙った fallback ではない)。
 - guard・遅延・再試行・一括 reset・silent fallback を足さない。D の `request_repaint` は、利用者が了承した
@@ -1156,6 +1163,9 @@ A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え、r6 で前�
   (e) 所有者ごとの単体の検査: 排出の関数に対し、`ApplicationShortcut`・非テキストの `FocusedUi`・`Unclaimed` では egui の押下の
   event と native の押下 (egui の event の無いものを含む、自動繰り返しを含む) を全部取り除き、`Modal`・`TextInput` の各 phase と
   `any_modal_dialog_open_for_fullscreen_keys()` が真のときは何もしない。取り除くときも文字・意味・離しの event と離しの edge は残る。
+  (r10 の再レビューの P2) 同じフレームに、同じキー (例: B) の **native の押下と離しの edge** と **egui の押下と離しの `Key` event**
+  が両方ある場合を明記して確かめる: 排出の後、native は押下の edge が無く離しの edge が残り、egui は押下の event が無く離しの event
+  が残る。自動繰り返しの押下と離しが同じフレームにある場合も同じ。
   (f) グリッドとフォルダペイン (r8 への P3): フォルダペインを開いて egui のフォーカスを置き、(a) と同じ commit のフレームに ROOT で
   →と B。期待: `handle_keyboard` は呼ばれず (`fullscreen_root_key_handled`)、ツリーのカーソル (`handle_folder_pane_keyboard` が動かす
   選択) と一覧の選択が変わらない。ブックマークは作られない。排出の後に ROOT の→・B の押下が無い。egui の部品のフォーカスの移動
@@ -1244,8 +1254,9 @@ A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え、r6 で前�
    1 つの関数を update の D の位置の直後の 1 か所から呼ぶだけで行う。A・D の結果 (閉じた・省いた・走った) ごとに排出の有無や方法を
    分けない。後段の consumer (`route_search_escape`・一覧のショートカット・一覧の部品・履歴の欄など) に「演出中なら」の条件を
    足さない。新しいフラグ・状態を足さない。所有者の判定は handler と同じもの (`keyboard_owner_for_pass`・
-   `any_modal_dialog_open_for_fullscreen_keys`) を使う。排出には既存の入口 (`key_input::consume_all_key_down_with_result` と
-   `keyboard_input::claim_local_key`) だけを使い、key_input・keyboard_input は変えない。
+   `any_modal_dialog_open_for_fullscreen_keys`) を使う。排出は native を既存の `key_input::consume_all_key_down_with_result`、egui を
+   `InputState.events` からの押下の `Key` event の除去で行い、離しは両系統とも残す。`claim_local_key` は使わない (native の離しまで
+   消えるため、r10 の再レビューの P2)。key_input・keyboard_input は変えない。
 5b. 終了キーの Esc の native の押下は、§1.723 の `consume_fixed_escape` に任せる。本件で native の claim を別に書かない。
 6. 指示の前提をコードで確かめる: (a) 全画面の pass が ROOT を送り元とする edge と ROOT の `InputState.events` を消費・
    変更しないこと (R9 の検査点)、(b) `page_turn_pre_draw` を同じ viewport で 2 回呼んでいた今の重複を 1 回にしても
@@ -1446,6 +1457,9 @@ r1 (fcb2bd195) への独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) 
 | r9 再レビュー P1-2 | A が閉じたフレーム (`Closed`) を捨てる処理から外しているので、R22 の既定の F12 + Enter で A が Enter で閉じても F12 が残り、後段の `input_main_grid_shortcuts` が実行し、`app.rs:98125` で設定を反転・保存する。A で終了が成立したフレームの残りのキーも同じ所有境界で扱い、R22 を update の後段まで通して設定値が変わらないことを検査する | **r10**: `Closed`・モーダル・embedded の静止画を含め、A が演出中の分岐に入ったフレームはすべて「演出中のフレーム」として `FullscreenRootFrameInput { after_viewer }` を返し (A で閉じた等は `after_viewer: None`)、update の 1 か所で排出する。除外の分岐と、理由ごとに捨て方を分ける r9 の表は無くし、1 つの規則にした。D が走ったフレームでも D が読まなかったキーは排出されるので、演出の無い経路との差を §3.4 の表に書いた (失うのは ROOT の非テキストの部品へのキーで、まれな組み合わせなので止めずに進めた)。R22 に、update の後段まで通し F12 が一覧のショートカットにも届かず `detached_viewer_enabled` が変わらず保存も起きないことを、egui の event 付きと native だけの両方で確かめる検査を足した。R23(g) で排出がどのフレームでもちょうど 1 回であることを確かめる |
 | r9 再レビューの Q17 への指摘 | Q17 の方向には合意。ただし commit が成立したフレームでは D 自体を省くので、終了キーはそのフレームには処理されない。子が移動を受け付けなかったフレームだけ、D が終了を処理する。通常の新しい演出では動画・音声 (`has_page_data`) と既知のアニメーション (page_turn.rs:2004) とアニメーションの先頭フレームだけを保持する状態は対象外。既存の barrier が残る遷移とは分けて記録する | **r10**: Q17 の費用の説明を「D が走るフレーム (全画面の pass が移動を受け付けなかったフレーム) でだけ D が終了を処理し、commit が成立したフレームでは処理されず排出される」に直した。通常の新しい演出の対象外の範囲 (`page_turn_view_eligible`、2004-2023) を Q17 に記録し、既存の barrier が残る遷移で `Continue(Media)` になり得るかは未確認として分けて書いた。§3.3 の `Media` の記述も合わせた |
 | r9 再レビューで確認された点 | FX3・R20(f)/(h)・フォルダペインの説明は r8 の指摘に対応。Q17 の方向に合意。ROOT の pass / ctx に入力の所有を戻す本体への構造的合意 (AGREE) を維持 | 変更なし |
+| r10 再レビュー P2 (d28e96a46 へ、判定 ACCEPT WITH CHANGES) | `consume_all_key_down_with_result` は離しを残すが、その後の `claim_local_key` が同じキーの native の edge を押下・離しとも除去する (keyboard_input.rs:245)。同じフレームに native と egui の B の押下・離しがあれば native の離しも消え、R23(e) の期待と矛盾する。egui 側は `InputState.events` の `Key { pressed: true, .. }` だけを除去する形にし、R23(e) に両系統の押下・離しの組を明記する | **反映**: egui 側を `InputState.events` からの押下の `Key` event の `retain` による除去に替え、`claim_local_key` は使わないと明記した (§0、§3.4 の手順 2、§3.8、§4、§7 の 5d)。共有の部品は変えない。R23(e) に、native の押下・離しの edge と egui の押下・離しの event が同じフレームに両方ある場合 (自動繰り返しを含む) を足した |
+| r10 再レビュー P3 | `Copy` / `Cut` はテキスト入力とクリップボード処理以外に egui のラベル選択も読む (label_text_selection.rs:351)。意味の event を残す仕様と押下を排出する保証を分けて書く。後段の一覧に `handle_delete_key` (app.rs:106567、`pressed_action(GridDelete)`) が抜けている。排出で止まるので guard は不要だが一覧に足す | **反映**: §3.4 の手順 3 を「排出しないもの (仕様)」と「押下の排出の保証」に分け、意味の event を読む処理にラベルの文字選択を加えた (演出の無い経路と同じで、本書は変えない)。後段の表に `handle_delete_key` を足した (押下が無いので止まる、guard は要らない) |
+| r10 再レビューで確認された点 | r9 の P1 2 件は解消。新しい P1 は無い。メニューバーは関数の末尾まで確かめ、排出の後に押下を別の経路から戻す処理は無い。embedded でも全画面のキー処理と footer は排出より前に終わり、親一覧への帰還の要求は押下とは別の状態なので残る。`section1676` の検査を `after_viewer.is_none()` へ変える判断に合意。Q17 の説明と対象外の範囲は妥当。排出は明示したフレーム単位の入力の所有を完結させる処理で、症状を隠す一括 reset ではない。構造的合意 (AGREE) を維持 | 変更なし (§3.4 の「メニューバーは読みの範囲 (先頭から約 550 行)」を、再レビューが末尾まで確かめた旨に直した) |
 
 r1・r2 (退けた版) の要約:
 
