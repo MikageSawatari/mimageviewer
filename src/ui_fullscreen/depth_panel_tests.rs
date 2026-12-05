@@ -6,6 +6,7 @@ fn draw_bar(
     ctx: &egui::Context,
     keymap: &Keymap,
     full_rect: egui::Rect,
+    show_window_toggle: bool,
     controls: &mut FsDepthBarControls,
     page_nav: &mut FsPageNavRequest,
 ) {
@@ -71,7 +72,7 @@ fn draw_bar(
         &mut false,
         &mut false,
         &mut false,
-        true,
+        show_window_toggle,
         true,
         &mut false,
         true,
@@ -122,105 +123,125 @@ fn depth_panel_bar_presence_active_geometry_and_pointer_requests() {
             _ => false,
         }
     }
-    let min_depth_bar_width = BAR_BUTTON_MARGIN + 7.0 * BAR_BUTTON_SIZE + 6.0 * BAR_BUTTON_GAP;
-    assert_eq!(min_depth_bar_width, 254.0);
-    for width in [240.0, min_depth_bar_width, 320.0, 450.0, 1093.0] {
-        for active in [false, true] {
-            for visible in [false, true] {
-                let ctx = egui::Context::default();
-                crate::ui_fonts::configure_fonts(&ctx);
-                let full_rect =
-                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0));
-                let mut controls = FsDepthBarControls {
-                    active,
-                    allowed: true,
-                    panel_visible: visible,
-                    ..Default::default()
-                };
-                let mut nav = FsPageNavRequest::default();
-                let mut panel_rect = None;
-                let mut buttons = Vec::new();
-                let mut frame = |events| {
-                    nav = FsPageNav::Delta(1).into();
-                    let output = ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(full_rect),
-                            events,
-                            ..Default::default()
-                        },
-                        |ui| {
-                            draw_bar(
-                                ui,
-                                &ctx,
-                                &Keymap::default(),
-                                full_rect,
-                                &mut controls,
-                                &mut nav,
-                            );
-                            // Capture this pass, before Context::run can select an older response.
-                            panel_rect = ctx
-                                .read_response(egui::Id::unique("fs_depth_panel_btn"))
-                                .map(|r| r.rect);
-                            buttons = [
-                                "fs_close_btn",
-                                "fs_top_bar_lock_btn",
-                                "fs_window_mode_btn",
-                                "fs_play_btn",
-                                "fs_panorama_btn",
-                                "fs_depth_parallax_btn",
-                                "fs_depth_panel_btn",
-                            ]
-                            .into_iter()
-                            .filter_map(|id| {
-                                ctx.read_response(egui::Id::unique(id)).map(|r| r.rect)
-                            })
-                            .collect();
-                        },
-                    );
-                    let shapes = output.shapes.clone();
-                    output.drop_without_applying_deltas();
-                    (panel_rect, buttons.clone(), shapes, nav)
-                };
-                let (panel, buttons, shapes, _) = frame(vec![]);
-                assert_eq!(panel.is_some(), active, "width={width}");
-                if let Some(panel) = panel {
-                    assert_eq!(buttons.len(), 7);
-                    for (i, rect) in buttons.iter().enumerate() {
-                        if width >= min_depth_bar_width || *rect != panel {
-                            assert!(full_rect.contains_rect(*rect), "width={width}, {rect:?}");
-                        }
-                        for other in &buttons[i + 1..] {
-                            assert!(!rect.intersects(*other));
-                        }
-                    }
-                    if width == 240.0 {
-                        // Accepted narrow-window limit: no overflow folding, so only the seventh (panel) button protrudes left.
-                        assert!(panel.left() < full_rect.left());
-                        assert!(panel.right() > full_rect.left());
-                        assert_eq!(
-                            buttons
-                                .iter()
-                                .filter(|rect| full_rect.contains_rect(**rect))
-                                .count(),
-                            6
+    for show_window_toggle in [true, false] {
+        let button_count = if show_window_toggle { 7 } else { 6 };
+        let min_depth_bar_width = BAR_BUTTON_MARGIN
+            + button_count as f32 * BAR_BUTTON_SIZE
+            + (button_count - 1) as f32 * BAR_BUTTON_GAP;
+        assert_eq!(
+            min_depth_bar_width,
+            if show_window_toggle { 254.0 } else { 218.0 }
+        );
+        let widths: &[f32] = if show_window_toggle {
+            &[640.0, 1093.0]
+        } else {
+            &[200.0, min_depth_bar_width, 240.0, 320.0, 450.0, 1093.0]
+        };
+        for &width in widths {
+            for active in [false, true] {
+                for visible in [false, true] {
+                    let ctx = egui::Context::default();
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    let full_rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0));
+                    let mut controls = FsDepthBarControls {
+                        active,
+                        allowed: true,
+                        panel_visible: visible,
+                        ..Default::default()
+                    };
+                    let mut nav = FsPageNavRequest::default();
+                    let mut panel_rect = None;
+                    let mut buttons = Vec::new();
+                    let mut frame = |events| {
+                        nav = FsPageNav::Delta(1).into();
+                        let output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(full_rect),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                draw_bar(
+                                    ui,
+                                    &ctx,
+                                    &Keymap::default(),
+                                    full_rect,
+                                    show_window_toggle,
+                                    &mut controls,
+                                    &mut nav,
+                                );
+                                assert_eq!(
+                                    ctx.read_response(egui::Id::unique("fs_window_mode_btn"))
+                                        .is_some(),
+                                    show_window_toggle
+                                );
+                                // Capture this pass, before Context::run can select an older response.
+                                panel_rect = ctx
+                                    .read_response(egui::Id::unique("fs_depth_panel_btn"))
+                                    .map(|r| r.rect);
+                                buttons = [
+                                    "fs_close_btn",
+                                    "fs_top_bar_lock_btn",
+                                    "fs_window_mode_btn",
+                                    "fs_play_btn",
+                                    "fs_panorama_btn",
+                                    "fs_depth_parallax_btn",
+                                    "fs_depth_panel_btn",
+                                ]
+                                .into_iter()
+                                .filter_map(|id| {
+                                    ctx.read_response(egui::Id::unique(id)).map(|r| r.rect)
+                                })
+                                .collect();
+                            },
                         );
+                        let shapes = output.shapes.clone();
+                        output.drop_without_applying_deltas();
+                        (panel_rect, buttons.clone(), shapes, nav)
+                    };
+                    let (panel, buttons, shapes, _) = frame(vec![]);
+                    assert_eq!(panel.is_some(), active, "width={width}");
+                    if let Some(panel) = panel {
+                        assert_eq!(buttons.len(), button_count);
+                        for (i, rect) in buttons.iter().enumerate() {
+                            if width >= min_depth_bar_width || *rect != panel {
+                                assert!(full_rect.contains_rect(*rect), "width={width}, {rect:?}");
+                            }
+                            for other in &buttons[i + 1..] {
+                                assert!(!rect.intersects(*other));
+                            }
+                        }
+                        if width < min_depth_bar_width {
+                            // Detached windows have no minimum width or overflow folding; only the sixth (panel) button protrudes left.
+                            assert!(!show_window_toggle);
+                            assert!(panel.left() < full_rect.left());
+                            assert!(panel.right() > full_rect.left());
+                            assert_eq!(
+                                buttons
+                                    .iter()
+                                    .filter(|rect| full_rect.contains_rect(**rect))
+                                    .count(),
+                                button_count - 1
+                            );
+                        }
+                        assert!(shapes.iter().any(|shape| filled(
+                            &shape.shape,
+                            panel,
+                            bar_button_bg(false, visible)
+                        )));
+                        let pos = panel.intersect(full_rect).center();
+                        let (_, _, _, nav) = frame(vec![egui::Event::PointerMoved(pos)]);
+                        assert!(
+                            nav.is_none(),
+                            "hovering the panel button must cancel page navigation"
+                        );
+                        frame(vec![pointer(pos, true, false)]);
+                        frame(vec![pointer(pos, false, false)]);
+                        drop(frame);
+                        assert!(controls.panel_pressed, "width={width}, visible={visible}");
+                        assert!(!controls.pressed, "panel click must not stop 3D");
                     }
-                    assert!(shapes.iter().any(|shape| filled(
-                        &shape.shape,
-                        panel,
-                        bar_button_bg(false, visible)
-                    )));
-                    let pos = panel.intersect(full_rect).center();
-                    let (_, _, _, nav) = frame(vec![egui::Event::PointerMoved(pos)]);
-                    assert!(
-                        nav.is_none(),
-                        "hovering the panel button must cancel page navigation"
-                    );
-                    frame(vec![pointer(pos, true, false)]);
-                    frame(vec![pointer(pos, false, false)]);
-                    drop(frame);
-                    assert!(controls.panel_pressed, "width={width}, visible={visible}");
-                    assert!(!controls.pressed, "panel click must not stop 3D");
                 }
             }
         }
@@ -371,6 +392,7 @@ fn depth_panel_bar_snapshot_visible_and_hidden() {
                             ctx,
                             &Keymap::default(),
                             ctx.content_rect(),
+                            true,
                             &mut FsDepthBarControls {
                                 active: true,
                                 allowed: true,
