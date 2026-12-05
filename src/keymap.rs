@@ -8692,7 +8692,7 @@ pub(crate) fn reserved_labels_for_screen(chord: Chord, screen: Option<&str>) -> 
     RESERVED_BINDINGS
         .iter()
         .filter(|binding| {
-            binding.chord == chord
+            binding.matches_chord(chord)
                 && screen.is_none_or(|screen| {
                     OPERATION_SCREENS
                         .iter()
@@ -8811,6 +8811,29 @@ struct ReservedBinding {
     trigger: KeyTrigger,
     chord: Chord,
     kind: ReservedBindingKind,
+}
+
+impl ReservedBinding {
+    fn matches_chord(self, chord: Chord) -> bool {
+        if self.kind == ReservedBindingKind::EscapeNavigation {
+            let Chord::Key {
+                ctrl,
+                shift,
+                alt,
+                key: KeyName::Esc,
+            } = chord
+            else {
+                return false;
+            };
+            return crate::keyboard_input::fixed_escape_modifiers_match(egui::Modifiers {
+                ctrl,
+                shift,
+                alt,
+                ..Default::default()
+            });
+        }
+        self.chord == chord
+    }
 }
 
 const RESERVED_BINDINGS: &[ReservedBinding] = &[
@@ -9372,7 +9395,7 @@ impl Keymap {
             .filter(|binding| binding.customized && binding.action.is_user_facing())
         {
             for reserved in RESERVED_BINDINGS {
-                if binding.chord == reserved.chord
+                if reserved.matches_chord(binding.chord)
                     && reserved_binding_overlaps_scope(binding.scope, reserved.scope)
                 {
                     conflicts.push(BindingConflict {
@@ -18200,6 +18223,54 @@ mod tests {
                 && conflict.chord == Chord::key(KeyName::Esc)
                 && conflict.reserved_kind == Some(ReservedBindingKind::EscapeNavigation)
         }));
+    }
+
+    #[test]
+    fn section1723_reserved_escape_warnings_and_screen_labels_use_logical_modifiers() {
+        for text in [
+            "Esc",
+            "Shift+Esc",
+            "Alt+Esc",
+            "Shift+Alt+Esc",
+            "Ctrl+Esc",
+            "Ctrl+Shift+Esc",
+            "Ctrl+Alt+Esc",
+            "Ctrl+Shift+Alt+Esc",
+        ] {
+            let chord = parse_chord(text).unwrap();
+            let expected = !text.contains("Ctrl");
+            let keymap = Keymap::from_ini_str(&format!("[Global]\nUndoLastAction = {text}\n"));
+            assert_eq!(
+                keymap.binding_conflicts().iter().any(|conflict| {
+                    conflict.kind == BindingConflictKind::Reserved
+                        && conflict.action == KeyAction::UndoLastAction
+                        && conflict.chord == chord
+                        && conflict.reserved_kind == Some(ReservedBindingKind::EscapeNavigation)
+                }),
+                expected,
+                "{text}"
+            );
+            assert_eq!(
+                keymap.warnings().iter().any(|warning| {
+                    warning.contains("UndoLastAction") && warning.contains("reserved shortcut")
+                }),
+                expected,
+                "{text}"
+            );
+            for screen in std::iter::once(None)
+                .chain(OPERATION_SCREENS.iter().map(|screen| Some(screen.name)))
+            {
+                assert_eq!(
+                    reserved_labels_for_screen(chord, screen)
+                        .iter()
+                        .any(|label| label == ReservedBindingKind::EscapeNavigation.label()),
+                    expected,
+                    "{text}, {screen:?}"
+                );
+            }
+        }
+        // The broader Escape reservation must not broaden plain-arrow matching.
+        assert!(reserved_labels_for_screen(parse_chord("Alt+Left").unwrap(), None).is_empty());
     }
 
     #[test]

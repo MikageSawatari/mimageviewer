@@ -389,7 +389,9 @@ impl App {
     /// Single ページへ pivot し、退場時に spread 状態を復元する。crop は表示 overlay
     /// のみで重い合成が無いため、post_filter バイパスや base cache 準備は行わない。
     pub(crate) fn enter_export_crop_mode(&mut self, fs_idx: usize) {
-        if !self.fullscreen_edit_mode_entry_allowed(fs_idx) {
+        if !self.page_edit_tool_entry_allowed(crate::app::PageEditTool::Crop)
+            || !self.fullscreen_edit_mode_entry_allowed(fs_idx)
+        {
             return;
         }
         self.finish_export_crop_drag(OverlayDragEnd::ModeExit);

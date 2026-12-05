@@ -261,6 +261,7 @@ fn browser870_non_directory_and_replacement_do_not_inherit_directory_provenance(
     );
     app.spread_presentation_source = SpreadPresentationSource::PhysicalDirectory {
         key: folder.clone(),
+        classification: crate::app::SpreadBookClassification::new(false, &Default::default(), 0),
     };
     app.current_folder = Some(root.join("different"));
     assert!(
@@ -297,12 +298,12 @@ fn browser870_metadata_completion_preserves_live_presentation_and_imports_other_
         };
         let result = metadata_import_refresh::ContextResult {
             container_state: Some(metadata_import_refresh::ContainerStateResult {
-                spread: crate::spread_db::StoredSpreadState {
+                spread: Some(crate::spread_db::StoredSpreadState {
                     mode: Some(Mode::RtlCover),
                     flow: Some(Flow::Vertical),
                     direction: Some(Direction::Rtl),
                     ..Default::default()
-                },
+                }),
                 final_cover_spread_preference: final_cover,
                 singleton_spread_endpoint_preferences: endpoints,
                 page_alone_preferences: alone,
@@ -347,6 +348,7 @@ fn browser870_composition_owner_and_extracted_policy_keep_existing_contracts() {
     // Even if the same path has a directory fact, an actual composition owner wins.
     app.spread_presentation_source = SpreadPresentationSource::PhysicalDirectory {
         key: document.clone(),
+        classification: crate::app::SpreadBookClassification::new(false, &Default::default(), 0),
     };
     app.book_composition = book_composition_runtime::ViewerBookComposition::Blocked {
         scope: crate::book_scope::BookScopeKey::document(&document).unwrap(),
@@ -501,6 +503,7 @@ fn browser870_final_cover_zip_composition_and_extracted_keep_existing_policy() {
     app.projection_recipe = ProjectionRecipe::Book(BookScope::Document(document.clone()));
     app.spread_presentation_source = SpreadPresentationSource::PhysicalDirectory {
         key: document.clone(),
+        classification: crate::app::SpreadBookClassification::new(false, &Default::default(), 0),
     };
     app.book_composition = book_composition_runtime::ViewerBookComposition::Blocked {
         scope: crate::book_scope::BookScopeKey::document(&document).unwrap(),

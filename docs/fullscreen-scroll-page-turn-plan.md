@@ -213,11 +213,11 @@ r2 の形 (案 B): **着地 `FsPageLanding { Start | End }` を、送りの要�
    一致すれば歩数を足して同じ着地のまま、違えば既存の「新しい意図」の経路に乗る (着地なしの通常の送りと §1.824 の送りは蓄積されない)。
    開くときは保持した着地で入場する。新しい置き換え規則は作らず、保持者の既存の規則に従う。蓄積された 2 歩の §1.824 の次への送りは、
    2 つ先の表示単位の読み始めに着地する。
-7. **保留での分割の側 (既存の問題、範囲外)**: 別画像への `Split` / slice 付きの `Wrap` は、同期の入場の後で呼び出し元が slice を決める。
-   本の構成の確認で保留されると、再開は idx だけで開くので、分割の側 (例: 前のページの後半) が失われる (r2 P1、コード読み)。
-   これは今の ← / ↑ / ホイールのページ送りでも同じで、§1.824 で新しく生じるものではない。§1.824 の着地は「実際に入った表示単位」の
-   読み始め / 読み終わりに付く (側が失われたときは、入った側の読み終わり)。保持者に解決済みの表示先 (idx + slice) を持たせて既存の送りごと直すのは、
-   出荷済みの送りの挙動を変えるので別項目にする (バックログ §1.831)。
+7. **保留での分割の側 (§1.831、2026-12-05 利用者判断で修正)**: 旧実装では同期 Split / slice 付き Wrap だけが入場後に側を設定し、
+   本の構成の確認で保留すると再開で側を失っていた (r2 P1、当時は §1.824 の範囲外)。確認待ちも待ちなしと同じ側へ着地させる。
+   `BookTargetRoute::FullscreenNavigation` と、同じ Split / Wrap が通る `ContinuousSeek` に `Option<PageSlice>` を保持し、
+   同期・再開とも `finish_book_navigation_slice` で受理済み target の側を確定する。許可需要にも同じ側を載せ、Hidden で別 source へ進む場合は破棄する。
+   §1.824 の読み始め / 読み終わりは、その着地先の表示単位に付く。実装記録と未実行の検証は §11 末尾を参照。
 
 これで着地は「その送りの要求が起こした入場」だけに付き、別の移動・スライドショー・別の context・別の items 世代 (保持者と入場の要求の
 既存の照合) へ残らない。保持者の取り消しと着地の組み合わせは、保持者の既存の取り消しにそのまま従う (新しい取り消し規則を作らない)。
@@ -1041,3 +1041,33 @@ App生成・素材寸法・navigation・描画・assertの本体は変えず、f
 変更ファイルは `src/ui_fullscreen/in_page_scroll/landing_tests.rs` と本書のみ。製品コードは変更していない。
 開始時に存在したsnapshot PNG4件（うち2件はステージ済み）は維持した。
 実装担当はコンパイル・テスト・check・nextest・製品起動・コミットを行っていない。
+
+### §1.831: 確認待ちを挟む送りの分割の側 (2026-12-05、fix-831-deferred-slice、未取り込み)
+
+利用者判断: 確認待ちも待ちなしと同じ側に着地させる。コード上の原因は、同期 Split / Wrap の着地後 setter にだけ slice が渡り、
+`BookTargetRoute::FullscreenNavigation` / `ContinuousSeek` とその再開には渡らないこと。前の source の後半へ戻る要求が先頭の側になる。
+連結読みも `spread_page_nav` が同じ split step 列を作り、`continuous_reading_units_and_pos` が slice から着地する段を選ぶため同型。
+
+変更と経路の棚卸し (ソース確認):
+
+- キー・ホイール・クリック・リング・ゲームパッドは `FsPageNav` → 共通 handler → admit を共有。Split は `Some(step.slice)`、Wrap は `target.slice`、Target / Delta は None。
+- admit → 通常 / wrapped の defer → OpenIntent 内の FullscreenNavigation / ContinuousSeek に `Option<PageSlice>` を保持。Slideshow と同じ型・需要への反映・Hidden skip 時の消去を使う。
+- 再開 → complete / seek → 内部の再照合にも同じ slice を渡す。同期 Split / Wrap の後置 setter は撤去し、受理済み target の `finish_book_navigation_slice` に集約。
+- FullscreenOpen の内部 callback は既存の intent 捕捉、古い許可の再照合は同じ typed route を使う。論理 identity を保った投影 remap は側を保持し、Hidden で別 source へ移る remap / skip は側を破棄する。
+- 置換・取消・close・世代 / context の交代は既存の OpenPermission 退役に従う。ViewerPresentationPermission の fork は従来どおり open を Idle にし、兄弟 context の要求へ側を渡さない。detached の述語・viewport 経路は変更しない。
+- Remote は remote_ipc の独自の要求 / worker 照合で、ローカルの OpenIntent を使わない。Slideshow、紙めくりの継続、連結の可視需要、コレクションの外側への送りは既存の保持・表示規則を維持する。
+
+簡素化: 既存の単一 OpenIntent に解決済みの側を載せるため、新たな pending field、待機・retry・modal 制限は不要。通常操作を止める全体 modal 化は採らない。
+公開マニュアル `fullscreen.html` の横長分割の説明を照合し、半分ずつ送る操作・明示 open の最初の半分からの表示という記述と矛盾しないため変更しない。
+
+先に再現テストを追加し、その後に製品コードを修正した。追加テスト (`app::book_composition_permission::manual_nav_wrap_book`):
+
+- `manual_nav_split_previous_keeps_last_slice_after_checking_and_without_wait`
+- `manual_nav_wrap_keeps_slice_after_checking_and_without_wait`
+- `manual_nav_continuous_split_and_wrap_keep_slice_after_checking_and_without_wait`
+- `manual_nav_deferred_slice_is_discarded_on_replacement_or_generation_retirement`
+- `manual_nav_deferred_slice_survives_stale_permission_recheck`
+- `manual_nav_deferred_slice_is_discarded_on_close`
+
+既存の Hidden skip テストにも slice の消去と着地後の Full を追加。egui pass の出力破棄は既存の `drop_without_applying_deltas` (内部で textures_delta.clear) を使う。
+ビルド・テスト・アプリ起動は利用者指示により未実施。実行での確認は設計担当が行う。

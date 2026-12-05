@@ -1000,6 +1000,11 @@ fn browser870_browser818_linked_and_multiple_open_single_with_context_owned_savi
         let sibling_window = app.allocate_detached_viewer_window_id();
         let sibling_source = SpreadPresentationSource::PhysicalDirectory {
             key: app.tmp.path().join("outside"),
+            classification: crate::app::SpreadBookClassification::new(
+                false,
+                &Default::default(),
+                0,
+            ),
         };
         let expected_sibling_source = sibling_source.clone();
         let sibling = app.build_window_context_for_test(sibling_window, |viewer| {

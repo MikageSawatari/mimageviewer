@@ -162,7 +162,7 @@ use crate::app::{
     FsNavigationPurpose, FsNavigationSequence, FsNavigationSequenceTarget,
     FsNavigationStillChromeInputs, FsNavigationTargetPhase, FsOpenMaterialization,
     FsOpenPerfRecorder, FsOpenPerfSpan, FsOverflowPanelState, FsPageLoadState, FsPrefetchIndicator,
-    FsPrefetchPageState, FsPrefetchSideDisplay, PassthroughRenditionPerfCall,
+    FsPrefetchPageState, FsPrefetchSideDisplay, PageEditTool, PassthroughRenditionPerfCall,
     PassthroughRenditionPerfRecorder, PassthroughRenditionPerfSpan, PollPrefetchOrigin,
     ViewerPresentation, build_fs_prefetch_indicator,
 };
@@ -27335,13 +27335,28 @@ impl App {
         target_idx: usize,
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
     ) {
+        self.seek_to_continuous_page_with_contract_and_slice(ctx, target_idx, load_contract, None);
+    }
+
+    pub(crate) fn seek_to_continuous_page_with_contract_and_slice(
+        &mut self,
+        ctx: &egui::Context,
+        target_idx: usize,
+        load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
+        slice: Option<crate::page_split::PageSlice>,
+    ) {
         self.finish_rating_picker_for_manual_navigation();
         self.cancel_rating_membership_restore();
         let Some(target_idx) = self.poll_and_remap_book_target(ctx, target_idx) else {
             return;
         };
         let purpose = self.book_target_navigation_purpose(target_idx, load_contract);
-        if self.defer_book_composition_continuous_seek(target_idx, load_contract, purpose) {
+        if self.defer_book_composition_continuous_seek_with_slice(
+            target_idx,
+            load_contract,
+            purpose,
+            slice,
+        ) {
             ctx.request_repaint();
             return;
         }
@@ -27379,6 +27394,7 @@ impl App {
             self.refresh_fullscreen_pdf_promotion();
         }
         self.ensure_fs_display_page_load_with_contract(target_idx, load_contract);
+        self.finish_book_navigation_slice(target_idx, slice);
         ctx.request_repaint();
     }
 
@@ -27397,6 +27413,7 @@ impl App {
             load_contract,
             fs_navigation_perf,
             None,
+            None,
         );
     }
 
@@ -27408,6 +27425,7 @@ impl App {
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         if self.continuous_reading_active_for_idx(current_idx)
             && self.continuous_reading_supported_idx(target_idx)
@@ -27415,7 +27433,12 @@ impl App {
             // A discrete page-unit command inside one continuous stream changes
             // its anchor; it is not a fresh fullscreen file open.
             let seek_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
-            self.seek_to_continuous_page_with_contract(ctx, target_idx, load_contract);
+            self.seek_to_continuous_page_with_contract_and_slice(
+                ctx,
+                target_idx,
+                load_contract,
+                slice,
+            );
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandSeekContinuous,
@@ -27430,12 +27453,27 @@ impl App {
                 load_contract,
                 fs_navigation_perf,
                 landing,
+                slice,
             );
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandOpen,
                 open_perf_t0,
             );
+            self.finish_book_navigation_slice(target_idx, slice);
+        }
+    }
+
+    /// A resolved half belongs to this accepted target, including permission resume.
+    fn finish_book_navigation_slice(
+        &mut self,
+        target: usize,
+        slice: Option<crate::page_split::PageSlice>,
+    ) {
+        if self.fullscreen_idx == Some(target)
+            && let Some(slice) = slice
+        {
+            self.set_fullscreen_page_slice_for_display_unit(slice);
         }
     }
 
@@ -29048,7 +29086,7 @@ impl App {
             && ctx.input(|i| i.viewport().close_requested());
         let escape_pressed = !self.sidecar_restore_blocks_projected_context()
             && !self.ime_input_active(ctx)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         let cancel = close_requested || escape_pressed;
 
         egui::CentralPanel::default()
@@ -29188,6 +29226,25 @@ impl App {
         0
     }
 
+    /// Consume the fullscreen menu request through the shared native/fallback
+    /// lifecycle. Only the existing egui drawing owner collects script slots;
+    /// execution from the main native video menu remains deferred (1.363).
+    fn present_fs_context_menu_for_frame(
+        &mut self,
+        ctx: &egui::Context,
+        script_frame: Option<&mut FsScriptFrame>,
+    ) -> bool {
+        let result = self.show_fs_context_menu(ctx);
+        if let Some(script_frame) = script_frame {
+            self.collect_fs_script_slot(
+                script_frame,
+                result.script_slot,
+                FsScriptEntry::ContextMenu,
+            );
+        }
+        result.close
+    }
+
     pub(crate) fn render_fullscreen_viewport(&mut self, root_ui: &mut egui::Ui) {
         self.render_fullscreen_viewport_with_root_input(root_ui, None);
     }
@@ -29253,6 +29310,9 @@ impl App {
                 self.show_native_video_black_backdrop(ctx, fs_idx);
             } else {
                 self.hide_native_video_black_backdrop_if_shown(ctx);
+            }
+            if self.present_fs_context_menu_for_frame(ctx, None) {
+                self.handle_fullscreen_close_request_immediate();
             }
             finish_fs_render_perf(
                 &mut fs_render_perf,
@@ -31789,10 +31849,7 @@ impl App {
                         if state.is_video {
                             self.maybe_open_native_video_secondary_long_press_menu(ctx, fs_idx);
                         }
-                        let menu_result = self.show_fs_context_menu(ctx);
-                        self.collect_fs_script_slot(&mut script_frame, menu_result.script_slot,
-                            FsScriptEntry::ContextMenu);
-                        if menu_result.close {
+                        if self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame)) {
                             close_fs = true;
                         }
 
@@ -34868,7 +34925,7 @@ impl App {
                 && ctx.input(|i| i.viewport().close_requested());
             let escape_pressed = !self.sidecar_restore_blocks_projected_context()
                 && !self.ime_input_active(ctx)
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
             if (close_requested || escape_pressed) && !normalize_cancelled_this_frame {
                 close_fs = true;
             }
@@ -35793,6 +35850,7 @@ impl App {
                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                 crate::app::book_composition_permission::BookTargetPurpose::Explicit,
                 landing,
+                None,
             ) {
                 ctx.request_repaint();
                 return;
@@ -37854,7 +37912,7 @@ impl App {
         }
 
         if self.capture_region_selection.is_some() {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id()) {
                 self.capture_region_selection = None;
                 self.show_feedback_toast("範囲コピーをキャンセルしました".to_string());
                 ctx.request_repaint();
@@ -38123,7 +38181,7 @@ impl App {
                     return action;
                 }
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id()) {
                 if self.cancel_local_adjust_canvas_edit_from_shortcut() {
                     self.show_feedback_toast("編集中の図形操作を解除しました".to_string());
                     ctx.request_repaint();
@@ -39976,6 +40034,7 @@ impl App {
         if key_e
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
+            && self.page_edit_tool_entry_allowed(PageEditTool::Erase)
             && !self.fs_entry_is_animated(fs_idx)
         {
             if self.erase_mode {
@@ -39999,9 +40058,7 @@ impl App {
         if key_ctrl_g
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40025,7 +40082,7 @@ impl App {
         if key_ctrl_m
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Conceal)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40048,8 +40105,7 @@ impl App {
         if key_ctrl_t
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Text)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40068,10 +40124,7 @@ impl App {
         if key_sns_split
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
-            && !self.local_adjust_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::SnsSplit)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -43152,8 +43205,10 @@ impl App {
             let current_foreign_foreground = target.foreground_hwnd != 0
                 && target.target_hwnd != 0
                 && target.foreground_hwnd != target.target_hwnd;
-            let vst_gui_visible =
-                cfg!(windows) && self.settings.vst3_enabled && self.settings.vst3_gui_visible;
+            #[cfg(windows)]
+            let vst_gui_visible = self.dsp_bridge.has_visible_editor();
+            #[cfg(not(windows))]
+            let vst_gui_visible = false;
             let focus_restore_click = previous_foreign_foreground || vst_gui_visible;
             let should_claim_native_focus = focus_restore_click && current_foreign_foreground;
             let claim_debounced = self
@@ -46747,6 +46802,7 @@ impl App {
         target: usize,
         purpose: Option<crate::app::book_composition_permission::BookTargetPurpose>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) -> Option<usize> {
         // Capture before polling: adopting a new projection can remap pages and
         // change their pairing while this request still owns its original unit.
@@ -46762,12 +46818,13 @@ impl App {
                 purpose,
                 navigation_origin,
                 landing,
+                slice,
             )
         } else if self
             .fullscreen_idx
             .is_some_and(|current| self.continuous_reading_active_for_idx(current))
         {
-            self.defer_book_composition_continuous_seek(target, contract, purpose)
+            self.defer_book_composition_continuous_seek_with_slice(target, contract, purpose, slice)
         } else {
             self.defer_book_composition_navigation_open_with_landing(
                 target,
@@ -46776,6 +46833,7 @@ impl App {
                 contract,
                 purpose,
                 landing,
+                slice,
             )
         };
         if deferred {
@@ -46792,6 +46850,7 @@ impl App {
         contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         purpose: crate::app::book_composition_permission::BookTargetPurpose,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         use crate::app::book_composition_permission::BookTargetPurpose;
         let Some(target) = self.poll_and_remap_book_target(ctx, target) else {
@@ -46800,8 +46859,9 @@ impl App {
         if purpose == BookTargetPurpose::Explicit {
             let mut perf = None;
             self.open_fullscreen_from_fs_navigation_with_contract_and_landing(
-                ctx, target, history, contract, &mut perf, landing,
+                ctx, target, history, contract, &mut perf, landing, slice,
             );
+            self.finish_book_navigation_slice(target, slice);
             return;
         }
         if self.defer_book_composition_navigation_open_with_landing(
@@ -46811,6 +46871,7 @@ impl App {
             contract,
             purpose,
             landing,
+            slice,
         ) {
             return;
         }
@@ -46822,7 +46883,7 @@ impl App {
         if self.begin_fs_page_navigation_sequence(ctx, current, target, accept_rendition) {
             let mut perf = None;
             self.land_still_page_navigation_target_with_landing(
-                ctx, current, target, contract, &mut perf, landing,
+                ctx, current, target, contract, &mut perf, landing, slice,
             );
         }
     }
@@ -46842,6 +46903,7 @@ impl App {
             load_contract,
             fs_navigation_perf,
             None,
+            None,
         );
     }
 
@@ -46853,6 +46915,7 @@ impl App {
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         if self.remote_session_blocks_local_control() {
             crate::logger::log(
@@ -46875,6 +46938,7 @@ impl App {
             load_contract,
             purpose,
             landing,
+            slice,
         ) {
             ctx.request_repaint();
             return;
@@ -48405,6 +48469,7 @@ impl App {
                             crate::app::book_composition_permission::BookTargetPurpose::Previous
                         }),
                         landing,
+                        target.slice,
                     )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48428,12 +48493,8 @@ impl App {
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
                             landing,
+                            target.slice,
                         );
-                        if self.fullscreen_idx == Some(new_idx)
-                            && let Some(slice) = target.slice
-                        {
-                            self.set_fullscreen_page_slice_for_display_unit(slice);
-                        }
                     }
                 }
             } else if let FsPageNav::Split(step) = page_nav {
@@ -48459,6 +48520,7 @@ impl App {
                             step.source_idx,
                             None,
                             landing,
+                            Some(step.slice),
                         )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48496,17 +48558,13 @@ impl App {
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
                             landing,
+                            Some(step.slice),
                         );
                         finish_fs_navigation_perf_span(
                             &mut fs_navigation_perf,
                             FsNavigationPerfSpan::LandTarget,
                             land_perf_t0,
                         );
-                    }
-                    // **着地できたときだけ**左右を確定する。遷移が断られた場合に
-                    // 左右だけ動くと、今見えているページの反対側が出る。
-                    if self.fullscreen_idx == Some(step.source_idx) {
-                        self.set_fullscreen_page_slice_for_display_unit(step.slice);
                     }
                 }
             } else if let FsPageNav::Target(new_idx) = page_nav {
@@ -48539,7 +48597,7 @@ impl App {
                     if (!moved || !self.fs_navigation_sequence_blocks_new_target())
                         && let Some(new_idx) = self
                             .admit_book_page_navigation_with_purpose_and_landing(
-                                ctx, new_idx, None, landing,
+                                ctx, new_idx, None, landing, None,
                             )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48598,6 +48656,7 @@ impl App {
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
                                 landing,
+                                None,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,
@@ -48680,6 +48739,7 @@ impl App {
                                 crate::app::book_composition_permission::BookTargetPurpose::Previous
                             }),
                             landing,
+                            None,
                         )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48744,6 +48804,7 @@ impl App {
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
                                 landing,
+                                None,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,
@@ -50191,19 +50252,10 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return Err("本への追加を取り消しています".to_owned());
         }
+        let defaults = self.current_spread_row_free_defaults();
         let db = self.spread_db.as_ref().map_err(Clone::clone)?;
-        db.set_presentation_state(
-            &key,
-            mode,
-            flow,
-            direction,
-            (
-                self.settings.default_spread_mode,
-                self.settings.default_reading_flow,
-                self.settings.default_reading_direction,
-            ),
-        )
-        .map_err(|error| error.to_string())?;
+        db.set_presentation_state(&key, mode, flow, direction, defaults)
+            .map_err(|error| error.to_string())?;
         self.record_current_container_content_identity(
             crate::content_identity::ContentIdentityTrigger::Edit,
         );
@@ -63954,13 +64006,13 @@ impl App {
         // (タイルモード = video_tile_* は native presenter 前提の Windows 専用機能)
         #[cfg(windows)]
         let escape_for_seek_strip = self.video_seek_strip_is_open()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         #[cfg(not(windows))]
         let escape_for_seek_strip = false;
         #[cfg(windows)]
         let escape_for_tile = !escape_for_seek_strip
             && self.video_tile_mode_active
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         #[cfg(not(windows))]
         let escape_for_tile = false;
 

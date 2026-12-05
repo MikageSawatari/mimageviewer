@@ -534,6 +534,7 @@ native D&Dはその押下時の所属を使い、読込み完了後の矩形で�
      通常は `App::update` 末尾の `requested_nonempty` と同じ役割だが、フルスクリーン中の
      early return で末尾まで到達しないフレームでも worker 結果を入力待ちにしないため。
 4. **アイドル時品質アップグレード**: 入力・スクロールが500ms静止し、既存要求が完了したら、`UpgradeableCache`のLoadedを`LoadSourcePolicy::SourceOnly`で再要求する。`SourceGenerated`は実寸が`min(source_long_edge, current_display_px)`の80%未満、かつ現在の要求サイズがその画像の`evaluated_display_px`より大きい場合だけ再要求する。編集プレビュー、`FinalCache`、動画Shell等の`SourceIntrinsic`は対象外。ただし、`make_load_request`が親コンテナや手動ピンを最終targetへ解決した後も`SourceOnly`を保つ要求だけをupgrade queueへ入れる。動画ピン要求は`apply_folder_thumb_pin`が意図的に`CacheOrSource`へ変換し、フォルダ自動代表画像による上書きと無限再投入を防ぐ。対象外と確定したidxは現在のLoadedサムネイル/viewer contextに紐づけて記憶し、repaintごとのpin解決も行わない。この記憶は新しいitems世代、サムネイルの退去・再ロード、編集プレビュー更新で破棄する。`--perf-log`時は最終判定を`thumb.idle_upgrade_enqueue` / `thumb.idle_upgrade_ineligible`として記録し、同一key/idx/items世代の反復をリリース前`idle-health`検査で拒否する。
+   - **読み取り元の確定 (§1.820)**: 対象外の記憶は `make_load_request` の最終判定のキャッシュでもある。変換アーカイブの表を公開する `reconcile_converted_archive_bindings` で、利用可能な読み取り元 (`load_path()` がある状態) の公開 key に項目の書庫 key または素材の binding が依存する記憶を解除する。Legacy の binding が無い行も含み、一致する Loaded の texture は維持して次の idle 判定で再評価する。Pending 中の CacheOnly と Unavailable 中の記憶は残し、毎フレームの評価を繰り返さない。
    - **同一要求の収束 (§1.198)**: 整数寸法選択は比率精度を優先するため、884×444への374px要求が247×124になる場合がある。実寸だけで不足判定すると同じ生成を永久に繰り返す。生成に使った要求サイズを画像と共に保持し、同一/縮小要求では再投入しない。374→400pxのような拡大要求では不足を再評価する。生成画素・0.05%の比率精度契約は変更せず、「十分な実解像度」ではなく「同一生成要求の完了」を保証する。
    - 要求サイズはworkerが実際に生成へ使った値を載せ、送信時やUI受信時の最新値に置き換えない。texture backlogもoriginをそのまま保持し、過去要求の最大値と合成しない。世代不一致・keep外で捨てた画像から完了coverageを公開しない。
    - 一覧ロード直後は `start_loading_items` が履歴スクロール復元後の位置で idle 判定をリセットし、
@@ -1521,14 +1522,97 @@ ON の実ディレクトリだけ、mode を実効 `default_spread_mode` へ置�
 
 実ディレクトリの証拠は、directory scan が生成して既存 loader/Stack が運ぶ
 `FolderScanSignature`。Physical 分類や拡張子、UI での stat から推定しない。
-メタ情報取り込み後の既存復元で新 resolver を使うのは、設定 ON・非本の実フォルダだけとする。
-同 context の source/世代が一致する `FolderObservation` を使って対象を確認し、既定を再解決する。
-OFF・本扱い・その他の対象は §1.425 導入前の計算を維持する（通常 open との既存不整合も今回の修正対象外）。
+§1.425 の導入時は取り込み後の新 resolver を設定 ON・非本の実フォルダに限定し、
+`FolderObservation` から対象を確認していた。§1.872 / §1.430 ではこの不整合を解消し、
+取り込みで spread 行が実際に変わった context を、設定 OFF・本扱い・文書も含めて通常 open と同じ解決へ通す。
+採用済み source を使い、分類／方向が不明なら通常 reload を再利用する（詳細は次節）。
 main/detached は共通 loader を使い、兄弟の読書状態を変更しない。
 抽出結果の early-return と保存 flow の優先順、書庫・文書の専用 `for_book` 経路は保つ。
 
 簡素化として、新しい pending/worker/live rebuild は設けず、既存の一覧採用と取り込み後復元へ
 純粋 resolver を接続する。設定変更を理由に表示中の全窓を組み直す経路は追加しない。
+
+
+#### §1.872 / §1.430 の保存・復元規則（2026-12-05、実装済み・未検証）
+
+`fix-872-430-spread-persist` で両件を同時に修正。利用者・設計担当の追加判断に基づく。
+ビルド・テストの実行での確認は設計担当が行う。DB の列・保存値の意味・転送形式は変更しない。
+
+- `SpreadRestoreDefaults` が保存行と既定から mode/flow/direction を解決し、旧 Vertical の読み替えも担当する。
+  行なしの解決は `Option` を返す。分類や文書方向が未取得なら `None`。
+  **冗長だと証明できる行だけ消す**：保存する構成が `Some(既定)` と一致した場合だけ削除する。
+  `None` は明示行を保存する。症状を隠す guard ではなく削除の証明条件であり、
+  保存のために PDF の方向取得・PDFium open・フォルダ走査を追加しない。
+- 初回 open と取り込み後は同じ保存値優先・埋め込み方向優先の解決を使う。
+  本体保存は同じ source から行なしを解決し、書庫内では exact 行を除いた fallback 行も考慮する。
+  Remote の nested fallback ありで明示行を消さない従来契約は維持する。
+- `SpreadPresentationSource` が採用済みの実フォルダ／未走査一覧／既知の文書方向を保持する。
+  本扱いの判定には採用時の値と、その入力の book_root・画像のみフォルダの本扱い設定を一緒に持つ。
+  採用後の items_generation にも結び付け、設定入力や項目の世代が変われば分類の証明は無効となり `None`。
+  項目削除後も実ディレクトリの fact/key は残すため、ブラウザ保存先の「保存しない」は維持する。
+  保存操作から本棚の既定パスを照会しない。
+  非 main に `folder_observation` がない場合も、この既存 context-owned source を使う。
+  既定値そのものの保持欄・viewer context registry・detached の述語／viewport は増減しない。
+- 文書方向は実際に得た `Some(direction)` だけを source へ記録する。
+  `pages.direction=None` は取得省略とも区別できないので、取得済み無指定とは推定しない。
+  同じ `Book(Document(path))` の再投影で key と current_folder が一致する場合だけ既知方向を保つ。
+  Search／Collection など別 aggregate の source 退役は従来どおり。
+  方向が未取得の PDF、方向指定のない結果、別の source 退役で証明を失った場合は `None` として明示行を残す。
+- `metadata_transfer` は対象 source/cache 両 family の `spreads(mode,flow,direction)` の前後差だけを集め、
+  item の SAVEPOINT 成功・batch commit 後に `ImportCommittedChanges::spread_keys` へ公開する。
+  exact／fallback のどちらも変更キーと照合する。無関係・同値・final-cover 等だけの変更では、
+  refresh 結果の spread を `None` にし、現在の表示を変えない。
+  変更があるときは `Some(StoredSpreadState)` を返し、行なしも通常 open と同じ既定で復元する。
+- 変更後の行と既知の入力だけで解決できる場合は、追加の文書照会なしで適用する。
+  完全な明示行は分類の証明がなくても適用できる。行の削除や分類の設定／世代の変化などで
+  分類・方向を証明できず解決できない場合は、他の取り込み結果を適用した後、
+  既存 `reload_current_folder_preserving_override` に一度渡す。
+  通常 open の方向取得条件・読書位置等の既存 refresh を再利用し、新しい再計算 worker／待ち／retry を作らない。
+- Remote reader の OFF の画像だけのフォルダ＝全体既定、混在フォルダ＝Single/Ltr、
+  ON の非本・画像だけのフォルダ＝physical-folder resolver という分類は変更しない。
+  分類からの既定選択を `SpreadDefaultSource::restore_defaults` にまとめる。
+  書込み検証は実フォルダかどうかまでしか持たないため、画像だけか不明のフォルダは保存比較も `None`。
+  文書方向も保存目的では取得しない。既知の書庫等の既定だけ worker から内部 queue で渡す。
+  queue に入れた既定は UI の現在設定の既定とも一致する場合だけ削除の証明に使う。
+  方向・mode 保存時の flow 補完は、正規化した比較値とは分け、従来の default_reading_flow を維持する。
+  IPC wire は変更しない。
+
+producer はページ構成ポップアップ・キー・スクリプトの共通操作とゲームパッドの両 picker。
+`apply_fullscreen_spread_mode` / `set_reading_flow_for_fullscreen` /
+`set_reading_direction_for_fullscreen` が `persist_spread_presentation` に合流する。
+Remote の通常 `SetSpread` は別の保存入口。構成所有の `SetViewMode` / legacy mode-only は、
+既定比較で削除せず、既存の表示分類だけを保存する契約を維持する。
+consumer は物理一覧、書庫の初回・階層切り替え、文書列挙、取り込み完了。
+context 切り替え・snapshot/fork は既存 source の移譲・複製を使い、兄弟 context の表示を変えない。
+取消・失敗・stale な取り込みは従来の終端処理を使い、未 commit の変更キーは通知しない。
+
+簡素化は設計担当の決定どおり、入力不明時の保存は行を残し、取り込みで必要になった方向は通常 open へ戻して取得する。
+追加の完了待ちや全 interleaving を管理する状態は作らない。
+マニュアルの「保存済みの構成が優先」「ページ構成と連結方式は自動保存」の記載
+(`manual/fullscreen.html`、`manual/settings.html`) と照合し、矛盾はない。
+
+回帰は `spread1872_` / `spread1430_` / `remote_spread1872_`。
+OFF/ON の再開、flow/direction、未知 PDF 保存、設定変更・項目削除、nested fallback、同文書再投影、
+取り込みの行あり／なし・変更なし・通常 reopen、source/cache family の実変更通知、
+既存の兄弟 context 保持、Remote の queued 設定変更・旧 Vertical の flow 継承を対象にする。
+既存 `plain_folder_spread_import_refresh_limits_opt_in_and_preserves_sibling_context` は、
+旧計算の不整合を固定していたため、承認された通常 open 一致の期待へ変更した（テスト内にも理由を記載）。
+コンパイル・実行での確認は未実施。
+
+設計担当の関連検証（`fd2d49384`）は 270 件中 268 件成功、以下の追加テスト 2 件が失敗した。
+両件ともテスト fixture を修正し、製品コード・文書方向の期待値は変更していない。修正後の再実行は設計担当が行う。
+
+- `spread1430_document_import_and_spread1872_save_use_open_direction`：
+  `sidecar_restore::begin_sidecar_restore_with_search_index` は sidecar OFF でも非空一覧のページ識別準備 owner を登録する。
+  旧テストは未完了の PDF owner を残して同じ App で EPUB を開き、
+  `App::prepare_visible_install` → `admit_visible_install_busy_state` で拒否されていた。
+  保存は引き続き PDF キー、最後の復元は未保存の EPUB キーだったため R2L になった。
+  文書ごとに App を独立させ、current_folder・保存キー・Saved・そのキーの DB 列も確認する。
+  行なしの既定は R2L、明示保存後は LtrCover/Paged/Ltr という期待を維持し、待ち・retry は追加しない。
+- `spread1430_import_reports_only_actual_spread_row_changes`：
+  新規ディレクトリへコピーする `copy_sidecar_bundle`（`fs::create_dir`）を同じ destination に 2 回呼んでいた。
+  再 export 後は、この fixture の TempDir 内にある古い転送 bundle だけを削除してから再コピーする。
+  取り込み先 DB は残すため、保存行の削除通知・同値取り込みの期待は変更しない。
 
 ### 2.2 ロードスレッド
 

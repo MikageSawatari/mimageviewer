@@ -1,5 +1,21 @@
 # egui 0.37.0 のローカル変更（段2a-1／2a-2／2a-3）
 
+## §1.748: Post-layout focus with an initial filter (2026-12-05)
+
+`Memory::request_focus_with_filter` は、新しくフォーカスを取る widget と初期の
+`EventFilter` を同じ操作で設定する。既存の `set_focus_lock_filter` は前 pass でも
+フォーカスを持つ widget にだけ適用されるため、release 後の欄への要求では次の入力が
+矢印だった場合の focus navigation を防げなかった (独立レビュー REVISE の P2 をコードで確認)。
+既存の `request_focus` は変更せず、default filter と IME の中断を含む従来の動作を保つ。
+`set_focus_lock_filter` の前 pass 条件は緩めない。明示の初期 filter を指定する製品側の
+呼出しは `egui-ime::request_singleline_focus` だけで、帯の release 時の取得を維持する。
+press 時点で取る案は、長押しでメニューを開く際にも欄へフォーカスを移すため採らない。
+待ち・retry・追加の状態は増やさない。上流移植時は本体の helper と一緒に扱う。
+回帰は `section1748_focus_request_with_filter_locks_the_next_input_pass`、
+`egui-ime` の `section1748_post_layout_focus_request_records_contract_and_locks_arrows`、
+本体の `section1748_address_band_next_pass_left_arrow_keeps_focus`。
+今回の cargo・テスト・実機確認と再レビューは未実施。
+
 ## §1.919: Native button time (2026-11-27)
 
 `PointerButtonTime` と `RawInput.input_clock` で入力時刻を pass の時計へ変換する。

@@ -3152,6 +3152,7 @@ mod tests {
                 hwnds: std::collections::HashSet::from([editor_hwnd]),
                 hwnd_pids: std::collections::HashMap::from([(editor_hwnd, editor_pid)]),
                 bridge_pids: std::collections::HashSet::from([editor_pid]),
+                ..Default::default()
             },
         )));
         window.set_editor_ui_snapshot(Some(Arc::clone(&editor_snapshot)));
@@ -3282,6 +3283,7 @@ mod tests {
                     (unregistered_owned_hwnd, editor_pid),
                 ]),
                 bridge_pids: std::collections::HashSet::from([editor_pid]),
+                ..Default::default()
             };
             staged_tx.send(()).expect("publisher staged");
             publish_rx.recv().expect("release publisher");

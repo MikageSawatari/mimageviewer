@@ -1983,7 +1983,9 @@ impl App {
     /// テキスト編集モードに入る。見開き中は読む順の最初のページへ Single ピボットする
     /// (消しゴム / 隠蔽の enter と同じ作法)。`comic_docs` に作業セットをロードする。
     pub(crate) fn enter_text_mode(&mut self, fs_idx: usize) {
-        if !self.fullscreen_edit_mode_entry_allowed(fs_idx) {
+        if !self.page_edit_tool_entry_allowed(crate::app::PageEditTool::Text)
+            || !self.fullscreen_edit_mode_entry_allowed(fs_idx)
+        {
             return;
         }
         let (target_idx, pivot) = self.plan_page_edit_pivot(fs_idx);

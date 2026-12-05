@@ -21,8 +21,21 @@ nativeの前後移動・閉じるは既存の即時経路で完了し、スク�
 eguiは既存の `FsKeyAction` を所有者へ返す。レーティングは共通の結果付き実行関数で適用し、
 native側のログ対象・HUD更新とegui側のRebased/Closedをそれぞれ既存の形へ戻す。
 音楽表示には既存のキー操作がないキャプチャ・シークストリップ切替を広げない。
-通常native動画の右クリックメニューは、main描画がメニュー処理前に戻る現行経路を変更せず、
-設計担当の判断で段3の実行対象から外す。共通モデルのスクリプト行と選択後のスロット返却は保持する。
+通常 native 動画のメニュー表示は §1.896 の修正で `present_fs_context_menu_for_frame` に集約し、
+main の native backdrop 分岐の return 前からも呼ぶ (2026-12-05、未取り込み・実行未確認)。
+右ドラッグ無効時の長押しの離し、短押し=メニュー設定、リング / ジェスチャーの短押しは
+既存の `fs_context_menu_idx` producer と native menu consumer を共用する。native の完了・取消は
+`show_fs_context_menu` が要求を解除し、egui fallback の表示中だけは既存どおり保持する。
+保持中の長押し判定は既存の egui 描画末尾だけに残し、main の受付タイミングは変えない。
+入口の棚卸し: native は離し時の長押し・短押し・リング / ジェスチャーの ShortTap、
+egui は `apply_fs_secondary_input`、受動窓の受付後は `gamepad_input` の
+`RightDragCommand::ViewerShortRightClick` から同じ要求を作る。Remote の headless player は
+このローカルメニュー要求を作らない。close / snapshot 交換時の要求破棄と、表示中の入力消費は変更しない。
+メニューの閉じる要求は既存の即時 close 経路へ渡す。detached の述語と viewport 経路は変更しない。
+スクリプト行と選択後のスロット返却は保持するが、main native 分岐ではスロットを実行しない。
+§1.363 の実行対象に含める判断は、サブ PC での確認後まで保留を維持する。
+headless 回帰は `app::native_video::context_menu_tests::native_video_menu_896_*` (6件、未実行)。
+owner HWND・画面座標・presenter より前面への表示はサブ PC で確認する。
 画像専用のコピーKeyActionも動画スクリプトの許可表には加えない。
 詳細は [操作スクリプト設計 §5.2](operation-script-plan.md#52-実行方法-キーと共用の実行関数を同じフレームで呼ぶ)。
 
@@ -828,6 +841,9 @@ raise 経路で **allowlist 判定**):
 - **skip**: VST plugin の右クリックメニュー / file dialog / 独自 popup (`GetLastActivePopup(editor)`
   で検出)、mIV の設定ダイアログ等の未登録 mIV HWND、別 process
 
+背景クリックの VST による抑止は静止画と native 動画の両方で `DspBridge::has_visible_editor()` を使う (§1.901、未取り込み・実行未確認)。
+保存トグルでなく、既存 snapshot の全登録 container HWND→PID と OS の現在の可視・非最小化を読む。
+DSP inner lock・同期 IPC は入力側へ足さず、既存 foreground 判定・detached 述語/viewport と、編集画面が見えている間の抑止は維持する。
 詳細は [vst3-integration.md](vst3-integration.md) の "Fullscreen focus handoff" 節を参照。
 
 **Geometry / DPI / UI 表示倍率の同期**: presenter HWND の `WM_WINDOWPOSCHANGED` →
