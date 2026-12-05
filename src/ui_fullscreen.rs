@@ -27329,6 +27329,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn seek_to_continuous_page_with_contract(
         &mut self,
         ctx: &egui::Context,

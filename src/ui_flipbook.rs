@@ -14,7 +14,7 @@ const UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 const UPLOAD_FRAMES: usize = 8;
 
 fn canvas_layer() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("flipbook_canvas"))
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("flipbook_canvas"))
 }
 
 fn own_control_popup(ctx: &egui::Context, response: &egui::Response, open: bool) {
@@ -198,8 +198,11 @@ impl App {
                 if count == 0 {
                     continue;
                 }
-                result.count = result.count.saturating_add(count).min(1001);
-                if result.count > 1000 {
+                result.count = result
+                    .count
+                    .saturating_add(count)
+                    .min(FLIPBOOK_MAX_FRAMES + 1);
+                if result.count > FLIPBOOK_MAX_FRAMES {
                     break;
                 }
                 result.indices.push(idx);
@@ -233,9 +236,9 @@ impl App {
             Some("一覧の準備中です".into())
         } else if count < 2 {
             Some("2 枚以上選んでください".into())
-        } else if count > 1000 {
+        } else if count > FLIPBOOK_MAX_FRAMES {
             Some(format!(
-                "パラパラ再生できるのは 1000 枚までです ({count} 枚以上選択中)"
+                "パラパラ再生できるのは {FLIPBOOK_MAX_FRAMES} 枚までです ({count} 枚以上選択中)"
             ))
         } else {
             None
@@ -846,7 +849,7 @@ fn ui_flipbook(
             },
         );
     });
-    let canvas = egui::Area::new(egui::Id::new("flipbook_controls"))
+    let canvas = egui::Area::new(egui::Id::unique("flipbook_controls"))
         .order(egui::Order::Foreground)
         .fade_in(false)
         .fixed_pos(screen.min)
@@ -857,7 +860,8 @@ fn ui_flipbook(
             } else {
                 screen
             };
-            let response = ui.interact(image_input, ui.id().with("image"), egui::Sense::CLICK);
+            let response =
+                ui.interact(image_input, ui.scope_id().with("image"), egui::Sense::CLICK);
             if ready && !popup_at_start && response.clicked() {
                 ctx.memory_mut(|memory| {
                     if let Some(id) = memory.focused() {
