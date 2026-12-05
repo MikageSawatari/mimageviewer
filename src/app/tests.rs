@@ -3,6 +3,33 @@ use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, Pre
 use super::*;
 use crate::ui_dialogs::context_menu::DeleteTarget;
 
+/// Establish startup book-I/O readiness before tests require a single acquire poll.
+/// Observe the same conditions as the acquire barrier without driving UI polls or
+/// admitting extra writer commands. Only the test thread waits here.
+pub(crate) fn wait_startup_book_io_settled_for_test(app: &App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let watermarks = app
+            .book_resume_writer
+            .as_ref()
+            .map(|writer| writer.watermarks());
+        let resume_ready =
+            watermarks.is_none_or(|watermarks| watermarks.admitted == watermarks.completed_through);
+        let shift_ready = app
+            .spread_shift_service
+            .as_ref()
+            .is_none_or(|service| service.is_ready() && !service.is_busy());
+        if resume_ready && shift_ready {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup book I/O did not settle: resume={watermarks:?}, spread_shift_ready={shift_ready}"
+        );
+        std::thread::yield_now();
+    }
+}
+
 impl App {
     pub(crate) fn refresh_keyboard_owner_for_flipbook_test(
         &self,
@@ -13933,6 +13960,7 @@ fn remote_video_opening_accepts_paused_metadata_player_with_clock_seek_pending()
 
     let handle = crate::remote_ipc::session::SessionHandle::new();
     app.set_remote_session_handle(handle.clone());
+    wait_startup_book_io_settled_for_test(&app);
     handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "phone".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
@@ -14076,6 +14104,7 @@ fn remote_video_stream_keeps_remote_dialog_without_entering_fullscreen() {
     let original_presentation = app.viewer_presentation;
     let handle = crate::remote_ipc::session::SessionHandle::new();
     app.set_remote_session_handle(handle.clone());
+    wait_startup_book_io_settled_for_test(&app);
     handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "phone".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81059,6 +81088,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81282,6 +81312,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.items = vec![GridItem::Image(app.tmp.path().join("page.jpg"))];
         app.fullscreen_idx = Some(0);
         app.pending_auto_fs_open = true;
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81378,6 +81409,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 assert!(!cancel.load(Ordering::Acquire));
                 let handle = crate::remote_ipc::session::SessionHandle::new();
                 app.set_remote_session_handle(handle.clone());
+                wait_startup_book_io_settled_for_test(&app);
                 handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                     client_id: "phone".to_owned(),
                     peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81414,6 +81446,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81455,6 +81488,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81493,6 +81527,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 let handle = crate::remote_ipc::session::SessionHandle::new();
                 app.set_remote_session_handle(handle.clone());
                 let lease = app.local_ai_activity_lease();
+                wait_startup_book_io_settled_for_test(&app);
                 handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                     client_id: "phone".to_owned(),
                     peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81577,6 +81612,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         std::fs::create_dir(&accepted).unwrap();
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81666,6 +81702,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.set_remote_session_handle(handle.clone());
             let lease = app.local_ai_activity_lease();
             send_activation_open_path(&app, target.clone());
+            wait_startup_book_io_settled_for_test(&app);
             handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                 client_id: "phone".to_owned(),
                 peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81765,6 +81802,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             }));
             let handle = crate::remote_ipc::session::SessionHandle::new();
             app.set_remote_session_handle(handle.clone());
+            wait_startup_book_io_settled_for_test(&app);
             handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
                 client_id: "phone".to_owned(),
                 peer: mimageviewer_ipc::SessionPeerInfo {
@@ -81905,6 +81943,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
 
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
@@ -82140,6 +82179,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        wait_startup_book_io_settled_for_test(&app);
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "phone".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {

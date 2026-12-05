@@ -342,6 +342,7 @@ fn egui037_continuation_viewport_retirement_remote_close_retains_pin_dirty_for_g
     let sequence = app.input_seq;
     let session = SessionHandle::new();
     app.set_remote_session_handle(session.clone());
+    crate::app::tests::wait_startup_book_io_settled_for_test(&app);
     session.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "retirement-pin-dirty".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
@@ -374,6 +375,7 @@ fn viewport_retirement_remote_logic_waits_for_command_delivery_and_existing_save
     let complete = app.sent_composition_save_for_lifecycle_test();
     let session = SessionHandle::new();
     app.set_remote_session_handle(session.clone());
+    crate::app::tests::wait_startup_book_io_settled_for_test(&app);
     session.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "retirement-logic".to_owned(),
         peer: mimageviewer_ipc::SessionPeerInfo {
@@ -543,6 +545,7 @@ fn viewport_retirement_remote_full_and_discard_wait_for_outer_delivery() {
         let registration = register(&mut app, &ctx, &[93010])[0];
         let session = SessionHandle::new();
         app.set_remote_session_handle(session.clone());
+        crate::app::tests::wait_startup_book_io_settled_for_test(&app);
         session.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "retirement-full".to_owned(),
             peer: mimageviewer_ipc::SessionPeerInfo {
