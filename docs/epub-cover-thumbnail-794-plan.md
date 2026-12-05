@@ -148,6 +148,10 @@ mimageviewer-epub-pdf cover <in.epub>
   既存の `maybe_member` / `read_member` (上限なしの `read_to_end`) は `cover` では使わない。
   上限 (超えたら「候補なし」の理由付き): ZIP のエントリ数 200,000、container.xml・`encryption.xml` は各 1 MiB、
   OPF・XHTML は各 4 MiB、画像の候補は各 16 MiB。寸法はヘッダから読み、§4.2 の条件で判定する。
+  エントリ数は `ZipArchive::new` より前に EOCD と ZIP64 の宣言数 (このディスクと総数の大きい方) で確認する。
+  EOCD 探索は末尾 65,535 + 22 バイト、ZIP64 は locator と record の固定長ヘッダだけを読む。
+  `zip.len()` は重複名をまとめた後の数なので、この事前確認の代わりにはならない。
+  footer が読めない・不正なら既存の ZIP 解析へ委ね、別のエラー判定は作らない。
 - DRM: `rights.xml`・`license.lcpl` は**名前の有無だけ**を見る (中身を読まない)。`encryption.xml` は上限付きで読み、
   DRM アルゴリズムの有無に加えて**暗号化されたメンバーのパスの一覧**を返す関数にする (既存の `encryption_is_drm` は
   真偽値しか返さないので、判定の規則を共有したまま一覧も返す形へ切り出す)。DRM に当たれば候補なし (理由 `drm`)。
@@ -649,3 +653,23 @@ cargo nextest run -p mimageviewer --lib -E 'test(/app::epub_cover_request_tests:
 `mimageviewer-epub-pdf.exe` を指定する。lib 全件と実機の確認は §8 の分担を維持する。
 設計と異なる利用者向け挙動は無し。型・借用・全 trait 実装と移動したデコード本体は静的確認済みだが、
 コンパイル・nextest・Windows Job/実workerの実行結果はこの作業では未確認。
+
+## 12. 独立実装レビュー第 1 回 P2 対応
+
+重複名があると `zip.len()` が宣言エントリ数より小さくなるため、中央ディレクトリ解析前の
+EOCD / ZIP64 確認を追加した。宣言数の上限を内部関数の引数にし、3 件の小さな ZIP で
+重複名・ZIP64・上限ちょうどを検査する。既存の 200,001 件を実際に書く試験も、小さな ZIP64 の
+宣言数で事前拒否を検査する形へ変更した。解析後の `zip.len()` 検査は維持する。
+
+追加テスト (すべて `package::cover::tests`、未実行):
+
+- `duplicate_names_cannot_bypass_declared_entry_limit`
+- `declared_entry_count_exactly_at_limit_is_accepted`
+- `declared_entry_limit_uses_larger_classic_disk_or_total_count`
+- `zip64_declared_entry_limit_uses_larger_disk_or_total_count`
+- `zip64_declared_entry_count_exactly_at_limit_is_accepted`
+- `declared_entry_check_reads_maximum_comment_with_bounded_footer_io`
+- `malformed_footer_keeps_existing_zip_error_path`
+
+共有 runner の対象は `cargo nextest run -p epub-pdf-worker`。利用者の指定により、実装担当は
+コンパイル・試験・製品起動を行わず、最後に引数なしの `cargo fmt` を実行して引き継ぐ。

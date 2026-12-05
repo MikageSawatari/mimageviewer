@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io;
 
 const MAX_ENTRIES: usize = 200_000;
+const EOCD_SEARCH_LIMIT: usize = 65_535 + 22;
 const SMALL_XML_LIMIT: usize = 1024 * 1024;
 const DOCUMENT_LIMIT: usize = 4 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
@@ -281,12 +282,83 @@ fn finish(result: Result<CoverSelection, CoverError>) -> io::Result<CoverSelecti
         Err(CoverError::Io(error)) => Err(error),
     }
 }
-fn select_reader<R: Read + Seek>(reader: R) -> io::Result<CoverSelection> {
+fn read_at<const N: usize>(reader: &mut (impl Read + Seek), offset: u64) -> Option<[u8; N]> {
+    reader.seek(io::SeekFrom::Start(offset)).ok()?;
+    let mut bytes = [0; N];
+    reader.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn zip64_declared_entries(reader: &mut (impl Read + Seek), eocd_offset: u64) -> Option<u64> {
+    let locator_offset = eocd_offset.checked_sub(20)?;
+    let locator = read_at::<20>(reader, locator_offset)?;
+    if &locator[..4] != b"PK\x06\x07" {
+        return None;
+    }
+    let record_offset = u64::from_le_bytes(locator[8..16].try_into().ok()?);
+    let record = read_at::<56>(reader, record_offset)?;
+    if &record[..4] != b"PK\x06\x06" {
+        return None;
+    }
+    let record_size = u64::from_le_bytes(record[4..12].try_into().ok()?);
+    if record_size < 44
+        || record_offset.checked_add(record_size)?.checked_add(12)? != locator_offset
+    {
+        return None;
+    }
+    let on_disk = u64::from_le_bytes(record[24..32].try_into().ok()?);
+    let total = u64::from_le_bytes(record[32..40].try_into().ok()?);
+    Some(on_disk.max(total))
+}
+
+/// Inspect only bounded footer data, before ZipArchive parses and deduplicates names.
+/// Unreadable/malformed footers retain the existing ZipArchive error handling.
+fn declared_entries(reader: &mut (impl Read + Seek)) -> Option<u64> {
+    let end = reader.seek(io::SeekFrom::End(0)).ok()?;
+    let length = usize::try_from(end.min(EOCD_SEARCH_LIMIT as u64)).ok()?;
+    if length < 22 {
+        return None;
+    }
+    let start = end - length as u64;
+    reader.seek(io::SeekFrom::Start(start)).ok()?;
+    let mut tail = vec![0; length];
+    reader.read_exact(&mut tail).ok()?;
+    for offset in (0..=length - 22).rev() {
+        if &tail[offset..offset + 4] != b"PK\x05\x06" {
+            continue;
+        }
+        let comment_length =
+            u16::from_le_bytes(tail[offset + 20..offset + 22].try_into().ok()?) as usize;
+        if offset + 22 + comment_length > length {
+            continue;
+        }
+        let on_disk = u16::from_le_bytes(tail[offset + 8..offset + 10].try_into().ok()?);
+        let total = u16::from_le_bytes(tail[offset + 10..offset + 12].try_into().ok()?);
+        return Some(
+            zip64_declared_entries(reader, start + offset as u64)
+                .unwrap_or(u64::from(on_disk.max(total))),
+        );
+    }
+    None
+}
+
+fn select_reader_with_entry_limit<R: Read + Seek>(
+    mut reader: R,
+    max_entries: usize,
+) -> io::Result<CoverSelection> {
+    if declared_entries(&mut reader).is_some_and(|count| count > max_entries as u64) {
+        return Ok(CoverSelection::None {
+            reason: CoverNoneReason::TooManyEntries,
+        });
+    }
     finish(
         ZipArchive::new(reader)
             .map_err(CoverError::from)
             .and_then(|mut zip| select_from_archive(&mut zip)),
     )
+}
+fn select_reader<R: Read + Seek>(reader: R) -> io::Result<CoverSelection> {
+    select_reader_with_entry_limit(reader, MAX_ENTRIES)
 }
 /// Open the EPUB read-only and keep all member expansion bounded.
 /// I/O failures remain transient errors; properties of the book are JSON `none`.
@@ -889,22 +961,144 @@ mod tests {
     #[test]
     fn entry_count_limit_is_enforced_before_member_reads() {
         assert_eq!(MAX_ENTRIES, 200_000);
-        let mut output = Cursor::new(Vec::new());
-        {
-            let mut writer = ZipWriter::new(&mut output);
-            for i in 0..=MAX_ENTRIES {
-                writer
-                    .start_file(
-                        format!("x{i}"),
-                        SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
-                    )
-                    .unwrap();
-            }
-            writer.finish().unwrap();
+        // Only three records exist: rejecting the much larger declared count
+        // must happen before ZipArchive attempts to parse those records.
+        let declared = MAX_ENTRIES as u64 + 1;
+        let bytes = with_zip64_footer(duplicate_name_archive(3), declared, declared);
+        assert_none(select(&bytes), CoverNoneReason::TooManyEntries);
+    }
+
+    // Duplicate central-directory records pointing to the same local member are
+    // valid input for zip::ZipArchive, but its public len() counts the name once.
+    fn duplicate_name_archive(count: u16) -> Vec<u8> {
+        let bytes = archive(&[("META-INF/rights.xml", b"")], CompressionMethod::Stored);
+        let eocd_offset = bytes.len() - 22;
+        let directory_offset = u32::from_le_bytes(
+            bytes[eocd_offset + 16..eocd_offset + 20]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let directory = &bytes[directory_offset..eocd_offset];
+        let mut output = bytes[..directory_offset].to_vec();
+        for _ in 0..count {
+            output.extend_from_slice(directory);
         }
+        let mut eocd = bytes[eocd_offset..].to_vec();
+        eocd[8..10].copy_from_slice(&count.to_le_bytes());
+        eocd[10..12].copy_from_slice(&count.to_le_bytes());
+        eocd[12..16].copy_from_slice(&(directory.len() as u32 * u32::from(count)).to_le_bytes());
+        output.extend(eocd);
+        output
+    }
+
+    fn with_zip64_footer(mut bytes: Vec<u8>, on_disk: u64, total: u64) -> Vec<u8> {
+        let record_offset = bytes.len() - 22;
+        let mut eocd = bytes.split_off(record_offset);
+        let directory_size = u32::from_le_bytes(eocd[12..16].try_into().unwrap());
+        let directory_offset = u32::from_le_bytes(eocd[16..20].try_into().unwrap());
+        bytes.extend_from_slice(b"PK\x06\x06");
+        bytes.extend_from_slice(&44u64.to_le_bytes());
+        bytes.extend_from_slice(&45u16.to_le_bytes());
+        bytes.extend_from_slice(&45u16.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&on_disk.to_le_bytes());
+        bytes.extend_from_slice(&total.to_le_bytes());
+        bytes.extend_from_slice(&u64::from(directory_size).to_le_bytes());
+        bytes.extend_from_slice(&u64::from(directory_offset).to_le_bytes());
+        bytes.extend_from_slice(b"PK\x06\x07");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&(record_offset as u64).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        eocd[8..12].fill(0xff);
+        bytes.extend(eocd);
+        bytes
+    }
+
+    #[test]
+    fn duplicate_names_cannot_bypass_declared_entry_limit() {
+        let bytes = duplicate_name_archive(3);
+        assert_eq!(ZipArchive::new(Cursor::new(&bytes)).unwrap().len(), 1);
         assert_none(
-            select(&output.into_inner()),
+            select_reader_with_entry_limit(Cursor::new(bytes), 2).unwrap(),
             CoverNoneReason::TooManyEntries,
+        );
+    }
+
+    #[test]
+    fn declared_entry_count_exactly_at_limit_is_accepted() {
+        // Reaching the DRM check proves construction and selection passed the gate.
+        assert_none(
+            select_reader_with_entry_limit(Cursor::new(duplicate_name_archive(3)), 3).unwrap(),
+            CoverNoneReason::Drm,
+        );
+    }
+
+    #[test]
+    fn declared_entry_limit_uses_larger_classic_disk_or_total_count() {
+        for (on_disk, total) in [(4u16, 3u16), (3, 4)] {
+            let mut bytes = duplicate_name_archive(3);
+            let eocd = bytes.len() - 22;
+            bytes[eocd + 8..eocd + 10].copy_from_slice(&on_disk.to_le_bytes());
+            bytes[eocd + 10..eocd + 12].copy_from_slice(&total.to_le_bytes());
+            assert_none(
+                select_reader_with_entry_limit(Cursor::new(bytes), 3).unwrap(),
+                CoverNoneReason::TooManyEntries,
+            );
+        }
+    }
+
+    #[test]
+    fn zip64_declared_entry_limit_uses_larger_disk_or_total_count() {
+        for (on_disk, total) in [(4, 3), (3, 4), (u64::MAX, u64::MAX)] {
+            let bytes = with_zip64_footer(duplicate_name_archive(3), on_disk, total);
+            assert_none(
+                select_reader_with_entry_limit(Cursor::new(bytes), 3).unwrap(),
+                CoverNoneReason::TooManyEntries,
+            );
+        }
+    }
+
+    #[test]
+    fn zip64_declared_entry_count_exactly_at_limit_is_accepted() {
+        let bytes = with_zip64_footer(duplicate_name_archive(3), 3, 3);
+        assert_eq!(declared_entries(&mut Cursor::new(&bytes)), Some(3));
+        assert_none(
+            select_reader_with_entry_limit(Cursor::new(bytes), 3).unwrap(),
+            CoverNoneReason::Drm,
+        );
+    }
+
+    #[test]
+    fn declared_entry_check_reads_maximum_comment_with_bounded_footer_io() {
+        let mut bytes = duplicate_name_archive(3);
+        let eocd = bytes.len() - 22;
+        bytes[eocd + 20..eocd + 22].copy_from_slice(&u16::MAX.to_le_bytes());
+        bytes.resize(bytes.len() + usize::from(u16::MAX), b'x');
+        let count = Rc::new(Cell::new(0));
+        let mut reader = CountingReader {
+            inner: Cursor::new(bytes),
+            count: count.clone(),
+        };
+        assert_eq!(declared_entries(&mut reader), Some(3));
+        assert!(count.get() <= EOCD_SEARCH_LIMIT + 20 + 56);
+    }
+
+    #[test]
+    fn malformed_footer_keeps_existing_zip_error_path() {
+        let bytes = b"not a ZIP";
+        assert_eq!(declared_entries(&mut Cursor::new(bytes)), None);
+        assert_none(
+            select_reader_with_entry_limit(Cursor::new(bytes), 2).unwrap(),
+            CoverNoneReason::Invalid,
+        );
+        let mut bytes = duplicate_name_archive(3);
+        let eocd = bytes.len() - 22;
+        bytes[eocd + 20..eocd + 22].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(declared_entries(&mut Cursor::new(&bytes)), None);
+        assert_none(
+            select_reader_with_entry_limit(Cursor::new(bytes), 2).unwrap(),
+            CoverNoneReason::Invalid,
         );
     }
     struct CountingReader<R> {
