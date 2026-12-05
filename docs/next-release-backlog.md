@@ -810,7 +810,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.455 全件テストで、毎回違うテストが 1 件だけ落ちる (プロセスが終わらない / 音声ワーカーの終了待ち) — 3 ブランチ取り込み後の master で観測 (2026-10-27)
 
-- 状態: **未着手**。テストの問題か製品の問題かは未切り分け。§1.447・§1.449 と同じく、全件実行のときだけ起き、単独では起きない。
+- 状態: **2 件目のテストの順序競合を修正・実行未確認、1 件目は未特定のまま対象外**。確認 2026-12-05 (担当: 確認セッション)、コードから:
+  `src/video/decoder.rs::recv_audio_decode_input` は control/packet だけを待ち、出力の切断は `emit_audio_samples` の送信で検出する。`assert_audio_only_loss_fails_actor` は demux 停止中に最初の PCM 送信が drop より先に終わると、ワーカーが次の入力待ちに残る。
+  `src/video/clock.rs` に既存と同型の `cfg(test)` の送信直前 gate を追加し、受信側の drop → gate 解除 → 送信失敗の順を固定。同型の `exited_audio_worker_rejects_pending_switch_and_keeps_video_seek_alive` も修正した。製品挙動・既存の待機期限は変更せず、実行・レビューによる確認は未実施。
 - 観測 (ClaudeCode、2026-10-27、master `3dbd94a6e` = §1.340・§1.450/1.451・§1.454 の取り込み直後、`test-lib-full.ps1` 通常版):
   - 1 回目: `app::close_return_tests::close_return_changed_bookmark_poll_preserves_live_main_position_before_consumer` が TIMEOUT (300 秒)。
     テスト自体は 4.34 秒で `ok` を出しており、その後プロセスが終了しなかった。ログ `target/test-lib-full/runs/20261027T081520212Z-5ed0da0b/`。
@@ -836,7 +838,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.447 ページめくりの描画テストが、全件実行の高負荷時だけ落ちる — master の全件テストで観測 (2026-10-26)
 
-- 状態: **未着手**。テストの問題か製品の問題かは未切り分け。
+- 状態: **テストの時計を固定する修正済み・実行未確認**。確認 2026-12-05 (担当: 確認セッション)、コードから:
+  `src/ui_fullscreen/page_turn/{draw_submit_tests,permission_service_regression_tests}.rs` の `start_at = Instant::now() - duration.mul_f32(progress)` は、`page_turn.rs::presentation_now` で描くまでの実時間も進捗へ加算する。既定 200ms の p=0.75 は 50ms の遅れで完了に達し、途中の描画を検査する前提が崩れる。
+  該当 2 箇所で既存 `clock_tests::TestClock` を使い、受理から途中の描画までの now と start_at の基準を一致させた。完了用の duration + 1ms は遅延でも完了条件を保つため対象外とし、その前に固定時計を解除する。製品挙動・待機期限は変更せず、実行・レビューによる確認は未実施。
 - 観測 (ClaudeCode): 2026-10-26、master (`7dfc52b2f` 時点) の `test-lib-full.ps1` で
   `ui_fullscreen::page_turn::draw_submit_tests::page_turn_mainwindow_submits_visible_vacant_leaf_both_directions` が 1 回失敗
   (`draw_submit_tests.rs:462`「old9 must remain visible outside the growing black leaf」、p=0.75)。

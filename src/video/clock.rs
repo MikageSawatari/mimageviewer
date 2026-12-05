@@ -172,6 +172,8 @@ pub struct AvClock {
         )>,
     >,
     #[cfg(test)]
+    audio_before_output_gate: DecoderTestGate<()>,
+    #[cfg(test)]
     audio_full_output_gate: DecoderTestGate<()>,
     #[cfg(test)]
     demux_audio_backpressure_gate: DecoderTestGate<usize>,
@@ -356,6 +358,8 @@ impl AvClock {
             fail_next_demux_seek: AtomicBool::new(false),
             #[cfg(test)]
             demux_seek_gate: Mutex::new(None),
+            #[cfg(test)]
+            audio_before_output_gate: Mutex::new(None),
             #[cfg(test)]
             audio_full_output_gate: Mutex::new(None),
             #[cfg(test)]
@@ -843,6 +847,30 @@ impl AvClock {
         if let Some((_, entered_tx, release_rx)) = gate {
             let _ = entered_tx.send(());
             let _ = release_rx.recv();
+        }
+    }
+
+    /// Hold the next PCM send so a test can close its receiver first.
+    /// Release/disconnect always unblocks the real audio worker.
+    #[cfg(test)]
+    pub(super) fn gate_before_audio_output_for_test(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+        *self.audio_before_output_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_before_audio_output_for_test(&self) {
+        let gate = self.audio_before_output_gate.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.recv();
         }
     }
 

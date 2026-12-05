@@ -388,6 +388,9 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                 assert!(!draw(&mut app, ui, ctx));
             });
             for target in [single_idx, pair_idx] {
+                // Freeze admission and intermediate renders, independently of egui time.
+                let now = Instant::now();
+                let test_clock = clock_tests::TestClock::at(now);
                 take_test_events();
                 let from = app.fullscreen_idx.unwrap();
                 let PresentationState::Flat(outgoing) = &app.page_turn_presentation.state else {
@@ -481,7 +484,7 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                         panic!("effect remains active");
                     };
                     *clock = MotionClock::Running {
-                        start_at: Instant::now() - offer.duration.mul_f32(progress),
+                        start_at: now - offer.duration.mul_f32(progress),
                     };
                     viewport_frame(&ctx, size, ppp, |ui, ctx| {
                         app.begin_page_turn_viewer_frame(ctx, false, None);
@@ -489,6 +492,8 @@ fn page_turn_permission_service_vacant_composed_handler_starts_and_completes_bot
                     });
                     assert_eq!(tracker.status(), SubmissionStatus::Started);
                 }
+                // Restore real time for the deliberately expired completion clock below.
+                drop(test_clock);
                 let PresentationState::Turning { clock, offer, .. } =
                     &mut app.page_turn_presentation.state
                 else {
