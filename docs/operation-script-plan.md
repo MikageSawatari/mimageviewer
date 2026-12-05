@@ -842,7 +842,7 @@ fn slots() {
 }
 
 fn next_or_next_book(s) {
-    if s.context != "fs_image" { return []; }
+    if s.context != "fs_image" || s.page.is_last == () { return []; }
     if s.page.is_last { ["FsSiblingNext"] } else { ["FsPageNext"] }
 }
 
@@ -853,7 +853,7 @@ fn rate3_next(s) {
 
 // 本を開いたとき、パスに \manga\ を含むなら読む向きを右→左にします。
 fn on_event(s) {
-    if s.context != "fs_image" { return []; }
+    if s.context != "fs_image" || s.book.path == () { return []; }
     if "open" in s.events && s.book.path.contains("\\manga\\") {
         if s.view.direction != "rtl" { return ["FsReadingDirectionToggle"]; }
     }
@@ -890,7 +890,7 @@ fn on_event(s) {
 | `book.path` / `book.kind` | string | 開いている場所 (フォルダ・ZIP・PDF・EPUB 等)。**全画面の viewer の面では、`"open"` と同じ「表示中の項目の入れ物」** (r11。キー起動でもイベント起動でも同じ値)。一覧の面では今までどおり一覧の場所 |
 | `container.rating` | int / () | 今のフォルダ・ZIP・PDF などの入れ物全体の評価 (0〜5)。`RatingContainer*` と同じ対象。保存待ちの値 → 現在のキーに一致する `ContainerRatingState::Ready` の順で読む。未取得の値は表示 context の poll が worker へ要求するが、snapshot 自身は DB を読まない。対象なし・未取得は `()`、未評価は 0 (§1.945、§20) |
 | `page.index` / `page.count` | int | 全画面の現在位置と総数 (一覧では選択位置と件数) |
-| `page.is_first` / `page.is_last` | bool | 先頭・最後か (見開きでは表示単位で判断。既存の判定を使う) |
+| `page.is_first` / `page.is_last` | bool / () | 先頭・最後か。見開きでは採用済みの表示単位の位置から判断する。完全な一覧の証明は、それを要する設定のときだけ必要。未確定は `()` (§1.997: 表紙なし見開きにも不要な証明を要求していた読取条件を共通化) |
 | `view.spread` / `view.direction` / `view.background` | string | 単ページ / 見開きなど、左から右 / 右から左、全画面の背景 |
 | `video.playing` / `video.position_sec` / `video.duration_sec` | bool / float | 動画・音声のとき |
 | `grid.selected_count` | int | 一覧で選んでいる数 |
@@ -3423,3 +3423,66 @@ stop・retire・drop は受信口を破棄する。park 時の `ContextAsyncOwne
 成功・失敗の双方と、受信口が破棄されて送信できない場合を含める。回帰は計13本。
 `container_rating_945_reload_and_key_change_discard_obsolete_receivers` は、読み取り中に同じフォルダを通常ロードし、次の poll より前に旧受信口の破棄・旧返信の送信失敗を確かめる形に変更した。
 製品の動作変更はなく、完了通知の共有以外の製品コードは変更していない。追加・変更したテストのコンパイルと実行は、引き続き統括側で行う。
+
+## 21. 見開きの先頭・最後の読取条件 (§1.997、2026-12-05)
+
+報告者は画像の全画面で `page.is_last` が常に `()` になることを観測した。開発側の実機観測はない。
+コード上では、resident 読取が見開きのフォルダ文脈で無条件に完全一覧の証明を要求する一方、
+通常の描画は最終表紙・端の配置・単独ページなどの設定が必要とするときだけ証明を作っていた。
+表紙なし見開きの既定設定では証明が作られず、読取が永久に未確定になる。
+
+`spread_display_composition_requires_complete_book()` に設定と文脈の条件をまとめ、
+通常の描画 policy・peek・resident の3経路で共有した。不要なときの `eligible` は false。
+必要な証明の未採用、token・回転・構成の不一致は従来どおり未確定とする。
+キャッシュの所有者、生成・失効・採用順序は変えず、追加の保留状態や回復処理は作らない。
+
+resident の製品コード上の直接の利用箇所は次の4系統 (スクリプトの前後判定は2呼出箇所)。
+
+- `previous_final_prepare_occurrences`: backward keep 内の前unitの包含証明。通常の final topology と同じ構成を照合する。
+  証明不要の設定では eligible=false が通常描画と一致するので再利用してよい。
+- `canonical_demand::collect_canonical_demand`: Native の前後 demand、callback の再照合と観測。
+  ページめくり有効時は端の配置が強制されるため、必要な証明の条件は引き続き満たされる。不要な設定でだけ要求を外してもよい。
+- `operation_script_display_unit_indices`: 表示ページの読取。採用済みの位置・構成があれば不要な証明で拒否する理由はない。
+- `operation_script_image_page_state`: 前後の unit の有無を先頭・最後へ投影する。同じ採用済みの位置を読むため同様。
+
+CPU の current/next demand、prefetch、`observe_next_final_unit_demand` は別の
+`final_unit_composition_from_snapshot` を使う。この経路は採用済み `FinalDemandTopology` の
+`Complete` / `Incomplete` を読み、欠けた optional な完全一覧証明を無条件に要求する同じ抜けはない。
+`page_turn_resolved_layout` も必要な場合にだけ optional な証明を読む。
+
+その他の未確定の調査 (ソース上の所見、実行未確認):
+
+- 通常のページ単位・画像だけの閲覧では、token / composed の変更は通常builderで再採用され、
+  回転の再確認は `take_rotation_rechecks` で取り出して照合される。これらに永続する条件は見つからなかった。
+- **連結見開きは別の永続未確定経路がある。** 描画は静止画専用の `still_image_indices` の Arc を採用するが、
+  resident の `owns_nav` はスライドショーOFFでは通常の `nav_indices` の Arc しか許さない。
+  両 install は別々に Arc を生成するので、内容が同一でも解消しない。今回この所有者判定は変更していない。
+  Native 側にはスライドショー停止後の still topology を拒否する既存テストがあり、単に still の許可を広げる修正はできない。
+- 画像・動画混在のページ単位スライドショーでは、通常描画で混在unitへ戻ると resident の still-only 条件で未確定になる。
+  静止画専用unitを採用しても次の通常描画で混在unitに戻り、未確定が続き得る。今回変更していない。
+- 絞り込み等で表示中の項目が nav 外に残る場合、描画は facet 外単独ページを作れるが、resident は
+  `unit_position` が得られず未確定のまま。今回 fallback は追加していない。
+- 分割表示の寸法不明は、正常な画像のロード・寸法採用後に解消し、描画前の
+  `reconcile_fullscreen_page_slice` が最初の半分へ合わせる。一時的とする前提に矛盾は見つからなかった。
+
+雛形の `next_or_next_book` に未確定の確認を入れ、HTMLと§4.2にも反映した。
+全optional未確定の検査対象から、雛形on_eventの `book.path` と固定列数の公開例の
+`grid.details` / `columns` にも確認が必要と分かったため同時に追加した。既存利用者のファイルは書き換えない。
+
+追加テスト (未実行):
+
+- `script_997_all_published_scripts_accept_unknown_values_in_every_context_slot_and_event`:
+  HTMLの全例を自動抽出し、雛形と合わせて3 context・全登録slot・on_eventを全optional=Noneで評価する。
+  イベントは空も含む全16組合せ。既存の雛形テストにも is_last=None → 空配列を追加した。
+- `script_997_snapshot_page_boundaries_follow_drawn_single_and_spread_units`:
+  実Appの通常builderとheadless painterを通し、左右方向の表紙なし/あり・単ページの先頭/途中/末尾をsnapshotから読む。
+  表紙なしの完全一覧証明は None のまま。修正前は resident の `?` で落ちるため Some の期待値を満たせない。
+- `script_997_snapshot_split_boundaries_follow_known_dimensions_and_half`: 左右両方向の分割、寸法既知、半分の位置を検査する。
+- `script_997_snapshot_required_complete_proof_stays_unknown_until_normal_adoption`:
+  表紙あり・最終表紙ONで通常unitだけ作り、policyの証明未採用時はNone、描画後はSomeになることを検査する。
+
+統括のrun-heavy対象: `test(/operation_script|script_363|script_997|canonical_native|back_resolvers|d3_5|final_cover|page_alone/)`。
+利用者の負荷制約によりcargo build/check/test・アプリ起動・確認用build・コミットは実施しない。
+コンパイルとテストの合否、実機改善は未確認。
+`cargo fmt` (引数なし)、`git diff --check`、UIグリフ検査はexit 0。
+HTMLの雛形と同梱ファイル、§4.2の関数の写しの一致をPythonでも確認した。

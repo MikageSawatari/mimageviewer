@@ -143,6 +143,8 @@ mod display_basis_tests;
 mod final_demand_topology_tests;
 #[cfg(test)]
 mod next_final_demand_tests;
+#[cfg(test)]
+mod operation_script_page_state_tests;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22349,9 +22351,7 @@ impl App {
         let final_cover = self.final_cover_spread_enabled_for_current_book();
         let placement = self.spread_singleton_display_endpoint_settings();
         let alone = self.page_alone_enabled_for_current_book();
-        let needs_complete =
-            spread_composition_requires_complete(self.spread_mode, final_cover, placement, alone);
-        let eligible = if needs_complete && self.spread_complete_book_context_eligible() {
+        let eligible = if self.spread_display_composition_requires_complete_book() {
             cache.complete_page_permutation?
         } else {
             false
@@ -22477,13 +22477,22 @@ impl App {
     ) -> (bool, crate::settings::SingletonSpreadEndpointSettings, bool) {
         let final_cover_enabled = self.final_cover_spread_enabled_for_current_book();
         let singleton_placement_enabled = self.spread_singleton_display_endpoint_settings();
-        let eligible = spread_composition_requires_complete(
-            self.spread_mode,
-            final_cover_enabled,
-            singleton_placement_enabled,
-            self.page_alone_enabled_for_current_book(),
-        ) && self.spread_complete_book_eligible(nav);
+        let eligible = self.spread_display_composition_requires_complete_book()
+            && self.spread_complete_book_eligible(nav);
         (final_cover_enabled, singleton_placement_enabled, eligible)
+    }
+
+    /// Only policies that depend on the whole book need a complete-list proof.
+    /// Keep cold composition and resident readers on the same eligibility gate.
+    fn spread_display_composition_requires_complete_book(&self) -> bool {
+        self.spread_mode.is_spread()
+            && spread_composition_requires_complete(
+                self.spread_mode,
+                self.final_cover_spread_enabled_for_current_book(),
+                self.spread_singleton_display_endpoint_settings(),
+                self.page_alone_enabled_for_current_book(),
+            )
+            && self.spread_complete_book_context_eligible()
     }
 
     pub(crate) fn page_turn_prefetch_targets(
@@ -22922,19 +22931,18 @@ impl App {
         if self.slideshow_playing && cache.image_unit_positions.len() != cache.units.len() {
             return None;
         }
-        // Single has no endpoint/cover composition policy. For spreads, absence
-        // of the installed complete-list proof is unknown, never assumed false.
-        let eligible =
-            if self.spread_mode.is_spread() && self.spread_complete_book_context_eligible() {
-                cache.complete_page_permutation?
-            } else {
-                false
-            };
-        let page_alone = if self.spread_mode.has_cover() && eligible {
-            self.page_alone_enabled_for_current_book()
+        // Missing proof is unknown only when the active composition needs it.
+        // Ordinary spreads can reuse their installed units without this proof.
+        let eligible = if self.spread_display_composition_requires_complete_book() {
+            cache.complete_page_permutation?
         } else {
-            Default::default()
+            false
         };
+        let page_alone = effective_spread_page_alone(
+            self.spread_mode,
+            self.page_alone_enabled_for_current_book(),
+            eligible,
+        );
         if token.page_alone != page_alone {
             return None;
         }

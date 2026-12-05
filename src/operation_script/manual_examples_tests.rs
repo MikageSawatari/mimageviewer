@@ -48,12 +48,61 @@ fn script_363_published_template_matches_builtin_and_evaluates_both_slots_and_ev
         script.evaluate_slot(1, &image).unwrap().actions,
         ["FsSiblingNext"]
     );
+    image.page.is_last = None;
+    assert!(script.evaluate_slot(1, &image).unwrap().actions.is_empty());
     assert_eq!(
         script.evaluate_slot(2, &image).unwrap().actions,
         ["RatingItem3", "FsPageNext"]
     );
     image.book.path = Some("C:\\manga\\book".into());
     check(&script, &image, 1, &["FsReadingDirectionToggle"]);
+}
+
+#[test]
+fn script_997_all_published_scripts_accept_unknown_values_in_every_context_slot_and_event() {
+    let mut scripts = examples();
+    scripts.push((
+        "builtin-template",
+        CompiledOperationScript::compile(DEFAULT_SCRIPT).unwrap(),
+    ));
+    for (id, script) in scripts {
+        for context in [
+            ScriptContext::Grid,
+            ScriptContext::FsImage,
+            ScriptContext::FsVideo,
+        ] {
+            // new() leaves every optional field unknown. Exercise every event
+            // combination too, so an empty event list cannot hide an unsafe read.
+            for mask in 0..16 {
+                let mut snapshot = StateSnapshot::new(context);
+                snapshot.events = [
+                    ScriptEvent::Open,
+                    ScriptEvent::View,
+                    ScriptEvent::Page,
+                    ScriptEvent::Select,
+                ]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(bit, event)| (mask & (1 << bit) != 0).then_some(event))
+                .collect();
+                for slot in &script.slots {
+                    script
+                        .evaluate_slot(slot.number, &snapshot)
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "{id}, {context:?}, slot={}, events={mask}: {error}",
+                                slot.number
+                            )
+                        });
+                }
+                if script.has_on_event {
+                    script.evaluate_event(&snapshot).unwrap_or_else(|error| {
+                        panic!("{id}, {context:?}, on_event, events={mask}: {error}")
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn state(context: ScriptContext) -> StateSnapshot {
