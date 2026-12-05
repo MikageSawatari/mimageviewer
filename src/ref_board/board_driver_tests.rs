@@ -173,6 +173,35 @@ struct TestPlatform {
     workspace: WorkspaceId,
 }
 impl Platform for TestPlatform {
+    fn start_capture_read(
+        &self,
+        job: crate::ref_board::capture_read::ReadJob,
+        driver: &Rc<Driver>,
+    ) {
+        if job.completion.menu {
+            assert!(
+                matches!(
+                    driver.engine.borrow().state.as_ref().unwrap().modal(),
+                    ModalState::Open { .. }
+                ),
+                "the admitted menu already owns deferred input during acquisition"
+            );
+        }
+        job.finish(Ok(std::sync::Arc::new(
+            crate::ref_board::capture_pixels::Desktop {
+                outputs: vec![crate::ref_board::capture_pixels::Output {
+                    rect: crate::ref_board::capture_pixels::CaptureRect {
+                        x: 0,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    },
+                    bgra: vec![0, 0, 0, 255],
+                }],
+            },
+        )));
+    }
+
     fn show_menu(
         &self,
         _: &[MenuEntry],

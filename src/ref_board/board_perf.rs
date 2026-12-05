@@ -17,6 +17,8 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
     ClipboardRead,
+    CaptureAcquire,
+    CaptureMenu,
     HistorySave,
     DisplayPremultiply,
     BitmapUpload,
@@ -41,6 +43,8 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::ClipboardRead => "clipboard_read",
+            Self::CaptureAcquire => "capture_acquire",
+            Self::CaptureMenu => "capture_menu",
             Self::HistorySave => "history_save",
             Self::DisplayPremultiply => "display_premultiply",
             Self::BitmapUpload => "bitmap_upload",
@@ -236,6 +240,17 @@ impl Drop for Span {
 pub(super) fn measure<T>(kind: Kind, work: impl FnOnce() -> T) -> T {
     let _span = Span::new(kind);
     work()
+}
+/// Acquisition start to the real menu display boundary, including menu setup.
+pub(super) fn capture_menu_opened(started: Option<Instant>) {
+    if let (Some(started), Some(runtime)) = (started, runtime()) {
+        runtime.record(
+            Kind::CaptureMenu,
+            (runtime.now)(),
+            started.elapsed(),
+            vec![],
+        );
+    }
 }
 pub(super) fn tick() {
     if let Some(runtime) = runtime() {

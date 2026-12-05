@@ -201,7 +201,6 @@ fn draw_history_controls(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RegistrationStatus {
-    Unimplemented,
     Disabled,
     Invalid,
     Pending,
@@ -210,12 +209,9 @@ pub(crate) enum RegistrationStatus {
 }
 pub(crate) fn registration_status(
     entry: &HotkeyEntry,
-    action: Option<HotkeyAction>,
+    action: HotkeyAction,
     snapshot: &RefBoardSnapshot,
 ) -> RegistrationStatus {
-    let Some(action) = action else {
-        return RegistrationStatus::Unimplemented;
-    };
     if !entry.enabled {
         return RegistrationStatus::Disabled;
     }
@@ -327,32 +323,35 @@ fn draw_settings(
     let mut child_owns_keys = false;
     ui.label("使いたい操作の「有効」にチェックを入れてください。OS 全体で効き、mIV の操作より優先します。mIV のキー操作との重なりは確かめません。");
     ui.small("全画面のゲームなど、フォーカスが移ると困る場合は、メニューを出さない直接のキーを使ってください。");
+    ui.small(
+        "範囲の取り込みでは選択画面を前面に出します。全画面のゲームが最小化されることがあります。",
+    );
     ui.small("英数字には Ctrl / Shift / Alt が 1 つ以上必要です。数字は上段のキーです。");
     for (label, entry, action) in [
-        ("メニュー", &mut keys.menu, Some(HotkeyAction::Menu)),
+        ("メニュー", &mut keys.menu, HotkeyAction::Menu),
         (
             "付箋を出す / 隠す",
             &mut keys.toggle_display,
-            Some(HotkeyAction::ToggleDisplay),
+            HotkeyAction::ToggleDisplay,
         ),
-        ("範囲を取り込む", &mut keys.capture_region, None),
+        (
+            "範囲を取り込む",
+            &mut keys.capture_region,
+            HotkeyAction::CaptureRegion,
+        ),
         (
             "見るだけ / 動かせる",
             &mut keys.toggle_mode,
-            Some(HotkeyAction::ToggleMode),
+            HotkeyAction::ToggleMode,
         ),
         (
             "前のボード",
             &mut keys.previous_board,
-            Some(HotkeyAction::PreviousBoard),
+            HotkeyAction::PreviousBoard,
         ),
-        (
-            "次のボード",
-            &mut keys.next_board,
-            Some(HotkeyAction::NextBoard),
-        ),
+        ("次のボード", &mut keys.next_board, HotkeyAction::NextBoard),
     ] {
-        ui.add_enabled_ui(action.is_some(), |ui| {
+        ui.scope(|ui| {
             child_owns_keys |= draw_hotkey_row(ui, label, entry);
             let status = registration_status(entry, action, snapshot);
             // Reserve one line for every status, including disabled rows. A
@@ -390,7 +389,6 @@ fn draw_settings(
 fn registration_text(status: RegistrationStatus) -> Option<String> {
     Some(match status {
         RegistrationStatus::Disabled => return None,
-        RegistrationStatus::Unimplemented => "取り込みはまだ使えません".into(),
         RegistrationStatus::Invalid => "キーを確認してください".into(),
         RegistrationStatus::Pending => "OK で登録します".into(),
         RegistrationStatus::Registered => "登録済み".into(),

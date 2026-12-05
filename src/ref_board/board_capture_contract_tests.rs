@@ -1,0 +1,1160 @@
+//! Production Driver -> fake native acquisition -> real prepare FIFO/store.
+//! Every pixel and database here is disposable; no desktop or Pictures access.
+use super::*;
+use crate::ref_board::{
+    board_menu::BoardMenuAction,
+    capture_pixels::{CapturePoint, CaptureRect, Desktop, Output},
+    capture_read::ReadJob,
+    capture_state::Stage,
+    image_history::{self, Config, Destination},
+    prepare_worker::PrepareWorker,
+};
+
+#[derive(Clone, Copy, Debug)]
+enum Entrance {
+    DirectHotkey,
+    NativeMenu,
+    ToolsMenu,
+}
+
+fn pixels(width: u32, height: u32) -> Arc<Desktop> {
+    Arc::new(Desktop {
+        outputs: vec![Output {
+            rect: CaptureRect {
+                x: -9000,
+                y: -10,
+                width,
+                height,
+            },
+            bgra: (0..height)
+                .flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, 90, 255]))
+                .collect(),
+        }],
+    })
+}
+
+fn capture_request(f: &Fixture) -> Option<RequestId> {
+    f.driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .capture_request()
+}
+
+fn issue(f: &Fixture, entrance: Entrance) {
+    f.trace.capture_test.set(true);
+    match entrance {
+        Entrance::DirectHotkey => f.driver.dispatch_hotkey(HotkeyAction::CaptureRegion),
+        Entrance::ToolsMenu => {
+            let command = BoardMenuAction::CaptureRegion.service_command().unwrap();
+            assert!(f.driver.service.send(command));
+            f.driver.drive();
+        }
+        Entrance::NativeMenu => {
+            *f.trace.menu.borrow_mut() = Some(Box::new(|entries, _| {
+                entries
+                    .iter()
+                    .find(|entry| entry.command() == Some(&Command::CaptureRegion))
+                    .expect("capture is selectable from native menu")
+                    .id
+            }));
+            f.command(Command::MenuKey);
+        }
+    }
+    assert!(!f.driver.has_panicked());
+}
+
+fn start(f: &Fixture, entrance: Entrance) -> ReadJob {
+    issue(f, entrance);
+    // Empty-board capture first creates its destination on the real store.
+    f.settle();
+    f.trace
+        .capture_jobs
+        .borrow_mut()
+        .pop()
+        .expect("one native acquisition")
+}
+
+fn show(f: &Fixture, entrance: Entrance, desktop: Arc<Desktop>) -> RequestId {
+    let job = start(f, entrance);
+    let read_request = job.completion.id;
+    assert_eq!(
+        job.completion.menu,
+        matches!(entrance, Entrance::NativeMenu)
+    );
+    assert!(f.trace.capture_shown.borrow().is_empty());
+    assert!(job.finish(Ok(desktop)));
+    assert!(
+        f.trace.capture_shown.borrow().is_empty(),
+        "worker only enqueues"
+    );
+    f.driver.drive();
+    // A selected native-menu snapshot creates the empty destination only now.
+    f.settle();
+    // A menu read belongs to the menu; selecting Capture reserves a new item
+    // request and adopts those pixels without another physical acquisition.
+    let request = capture_request(f).expect("capture selection is active");
+    if !matches!(entrance, Entrance::NativeMenu) {
+        assert_eq!(request, read_request);
+    }
+    assert!(f.trace.capture_jobs.borrow().is_empty());
+    assert_eq!(f.trace.capture_shown.borrow().last().unwrap().0, request);
+    assert!(matches!(
+        f.driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .capture_session()
+            .unwrap()
+            .stage,
+        Stage::Selecting { .. }
+    ));
+    request
+}
+
+fn select(f: &Fixture, request: RequestId, rect: CaptureRect) {
+    f.driver.dispatch_event(Event::CaptureDown {
+        request,
+        output: 0,
+        point: CapturePoint {
+            x: rect.x,
+            y: rect.y,
+        },
+    });
+    f.driver.dispatch_event(Event::CaptureUp {
+        request,
+        point: CapturePoint {
+            x: rect.right() as i32,
+            y: rect.bottom() as i32,
+        },
+    });
+}
+
+struct SavedHistory {
+    request: image_history::Request,
+    path: std::path::PathBuf,
+    original: std::sync::Weak<image::RgbaImage>,
+}
+
+fn install_history(f: &Fixture) -> (ExternalPreparation, mpsc::Receiver<SavedHistory>) {
+    let service = f.driver.service.clone();
+    let (send, delivered) = mpsc::channel();
+    let (saved, history) = mpsc::channel();
+    let worker = PrepareWorker::start_with_history(
+        service.0.preparation.clone(),
+        PrepareWorker::default_renderer(None),
+        move |result| {
+            let placement = result.placement.clone();
+            service.enqueue(Input::Prepared(result));
+            send.send(placement).unwrap();
+        },
+        // All callers enable an Explicit destination under Fixture::temp. This
+        // executes the production saver on the prepare FIFO, never Shell/Pictures.
+        Box::new(move |job| {
+            let request = job.request.clone();
+            let original = Arc::downgrade(&job.pixels);
+            let path = image_history::save(job).unwrap();
+            saved
+                .send(SavedHistory {
+                    request,
+                    path,
+                    original,
+                })
+                .unwrap();
+        }),
+    )
+    .unwrap();
+    assert!(
+        f.driver
+            .service
+            .replace_prepare_worker_for_test(Some(worker))
+            .is_none()
+    );
+    (
+        ExternalPreparation {
+            driver: f.driver.clone(),
+            delivered,
+        },
+        history,
+    )
+}
+
+#[test]
+fn all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_selection() {
+    for entrance in [
+        Entrance::DirectHotkey,
+        Entrance::NativeMenu,
+        Entrance::ToolsMenu,
+    ] {
+        let f = Fixture::new();
+        let (preparation, history) = install_history(&f);
+        let root = f.temp.path().join("history-at-confirmation");
+        let unused = f.temp.path().join("history-after-confirmation");
+        let request = show(&f, entrance, pixels(8195, 4));
+        // Capture's history policy is frozen at confirmation, after acquisition.
+        f.driver
+            .service
+            .send(ServiceCommand::ApplyHistory(Config::Enabled(
+                Destination::Explicit(root.clone()),
+            )));
+        f.driver
+            .service
+            .set_history_time_for_test(mimageviewer_capture_file::CaptureTimestamp {
+                month: "2026-12".into(),
+                stamp: "20261206-123456-789".into(),
+            });
+        let rect = CaptureRect {
+            x: -8999,
+            y: -9,
+            width: 8193,
+            height: 2,
+        };
+        select(&f, request, rect);
+        f.driver
+            .service
+            .send(ServiceCommand::ApplyHistory(Config::Enabled(
+                Destination::Explicit(unused.clone()),
+            )));
+        let accepted = preparation.wait(&f);
+        assert_eq!(accepted.workspace, f.workspace, "{entrance:?}");
+        assert_eq!(accepted.request.source, PlaceSource::Capture);
+        let PlacePosition::ExactRect {
+            rect: exact,
+            monitor,
+        } = accepted.request.position
+        else {
+            panic!("capture must keep its exact physical rectangle");
+        };
+        assert_eq!(
+            exact,
+            Rect {
+                x: -8999.0,
+                y: -9.0,
+                width: 8193.0,
+                height: 2.0
+            }
+        );
+        assert!(
+            !monitor.device.is_empty(),
+            "driver resolves the actual monitor"
+        );
+        let history_file = history.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(history_file.request.kind, image_history::Kind::Capture);
+        assert_eq!(
+            history_file.request.destination,
+            Destination::Explicit(root.clone())
+        );
+        assert_eq!(history_file.request.timestamp.stamp, "20261206-123456-789");
+        assert_eq!(
+            history_file.path,
+            root.join("2026-12/20261206-123456-789-capture.png")
+        );
+        let png = image::open(&history_file.path).unwrap().into_rgba8();
+        assert_eq!(png.dimensions(), (8193, 2));
+        assert_eq!(png.get_pixel(0, 0).0, [90, 1, 1, 255]);
+        assert_eq!(png.get_pixel(8192, 1).0, [90, 2, 1, 255]);
+        let store = Store::open_at(&f.temp.path().join(DB_NAME)).unwrap();
+        let row = store
+            .load_items(f.workspace)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id != f.item)
+            .unwrap();
+        let stored = store.load_image(row.image_hash).unwrap().unwrap();
+        assert_eq!((stored.meta.width, stored.meta.height), (8192, 2));
+        assert_eq!((row.placement.x, row.placement.y), (-8999, -9));
+        assert!((row.placement.scale * 8192.0 - 8193.0).abs() < 1e-8);
+        assert!(
+            std::sync::Weak::ptr_eq(
+                f.trace.original_rasters.lock().unwrap().last().unwrap(),
+                &history_file.original,
+            ),
+            "history and real store share the original selected RGBA"
+        );
+        assert!(history_file.original.upgrade().is_none());
+        assert_eq!(capture_request(&f), None);
+        assert!(
+            f.trace
+                .capture_shown
+                .borrow()
+                .last()
+                .unwrap()
+                .1
+                .upgrade()
+                .is_none()
+        );
+        assert!(root.exists() && !unused.exists());
+        f.command(Command::Duplicate(row.id));
+        f.settle();
+        assert!(
+            history.try_recv().is_err(),
+            "Duplicate never saves capture history"
+        );
+    }
+}
+
+#[test]
+fn native_menu_waits_for_the_acquired_frame_and_discards_unused_pixels_on_exit() {
+    for choice in 0..4 {
+        let f = Fixture::new();
+        f.trace.capture_test.set(true);
+        if choice >= 2 {
+            f.driver.service.register_main_window(MainWindowTarget {
+                hwnd: 1,
+                placement: crate::tray::new_placement_slot(),
+                context: egui::Context::default(),
+            });
+        }
+        let perf = crate::ref_board::board_perf::TestSession::new();
+        *f.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
+            if choice >= 2 {
+                let kind = if choice == 2 {
+                    OpenMain::Manager
+                } else {
+                    OpenMain::Settings
+                };
+                entries.iter().find(|entry| matches!(entry.action,
+                    crate::ref_board::hotkey_runtime::MenuAction::OpenMain(selected) if selected == kind
+                )).expect("requested main window choice").id
+            } else if choice == 1 {
+                entries
+                    .iter()
+                    .find(|entry| entry.command() == Some(&Command::ToggleMode))
+                    .expect("another native menu command")
+                    .id
+            } else {
+                0
+            }
+        }));
+        f.command(Command::MenuKey);
+        assert!(
+            f.trace.menu_owners.borrow().is_empty(),
+            "menu cannot appear before capture"
+        );
+        let job = f.trace.capture_jobs.borrow_mut().pop().unwrap();
+        assert!(job.completion.menu);
+        assert!(
+            job.completion.started.is_some(),
+            "perf retains acquire-to-menu start"
+        );
+        let desktop = pixels(4, 3);
+        let weak = Arc::downgrade(&desktop);
+        // A physical worker may still be unwinding after publishing completion.
+        // Keep this ReadJob (and its permit) alive through the complete menu.
+        assert!(job.completion.finish(Ok(desktop)));
+        assert!(f.trace.menu_owners.borrow().is_empty());
+        f.driver.drive();
+        assert_eq!(f.trace.menu_owners.borrow().len(), 1);
+        assert!(f.trace.capture_shown.borrow().is_empty());
+        assert!(
+            weak.upgrade().is_none(),
+            "menu/FIFO/deferred retain no unused snapshot"
+        );
+        assert_eq!(capture_request(&f), None);
+        assert!(f.trace.capture_jobs.borrow().is_empty());
+        if choice >= 2 {
+            assert_eq!(
+                f.driver.service.take_open_main_request(),
+                Some(if choice == 2 {
+                    OpenMain::Manager
+                } else {
+                    OpenMain::Settings
+                })
+            );
+        }
+        drop(job);
+        drop(perf);
+    }
+}
+
+#[test]
+fn selection_rejects_new_input_without_replaying_it_after_cancel() {
+    let f = Fixture::new();
+    let desktop = pixels(4, 3);
+    let weak = Arc::downgrade(&desktop);
+    let request = show(&f, Entrance::DirectHotkey, desktop);
+    let reads = f.trace.clipboard_reads.get();
+    paste_key(&f);
+    f.command(Command::CaptureRegion);
+    f.command(Command::Hide);
+    f.command(Command::Switch(f.other));
+    f.command(Command::MenuKey);
+    assert_eq!(capture_request(&f), Some(request));
+    assert_eq!(f.trace.clipboard_reads.get(), reads);
+    assert!(f.trace.capture_jobs.borrow().is_empty());
+    assert!(f.trace.menu_owners.borrow().is_empty());
+    f.driver.dispatch_event(Event::CaptureCancel(request));
+    f.settle();
+    assert_eq!(capture_request(&f), None);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(
+        f.driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .display()
+            .selected(),
+        Some(f.workspace)
+    );
+    assert_eq!(
+        f.trace.windows.borrow().len(),
+        1,
+        "rejected inputs never replay"
+    );
+}
+
+#[test]
+fn canceled_acquisition_keeps_physical_permit_and_late_reply_cannot_restore_selection() {
+    let f = Fixture::new();
+    let old = start(&f, Entrance::DirectHotkey);
+    let old_request = old.completion.id;
+    f.driver
+        .dispatch_event(Event::ExternalCommand(Command::Hide));
+    f.driver
+        .dispatch_event(Event::ExternalCommand(Command::Show));
+    f.settle();
+    assert_eq!(capture_request(&f), None);
+    f.command(Command::CaptureRegion);
+    assert!(
+        f.trace.capture_jobs.borrow().is_empty(),
+        "cancellation does not free physical permit"
+    );
+    assert_eq!(capture_request(&f), None);
+    f.driver.service.drain_notifications();
+    let desktop = pixels(4, 3);
+    let weak = Arc::downgrade(&desktop);
+    assert!(!old.finish(Ok(desktop)));
+    f.driver.drive();
+    assert!(weak.upgrade().is_none());
+    assert!(f.trace.capture_shown.borrow().is_empty());
+    assert!(
+        f.driver.service.drain_notifications().is_empty(),
+        "stale read is silent"
+    );
+    let next = start(&f, Entrance::DirectHotkey);
+    assert_ne!(next.completion.id, old_request);
+    next.finish(Err("fake acquisition failure".into()));
+    f.driver.drive();
+    assert_eq!(capture_request(&f), None);
+}
+
+#[test]
+fn paste_and_capture_share_admission_and_retirement_drops_late_pixels() {
+    {
+        let f = Fixture::new();
+        f.trace.capture_test.set(true);
+        let clipboard = delayed_read(&f);
+        let paste = paste_request(&f);
+        f.command(Command::CaptureRegion);
+        assert!(f.trace.capture_jobs.borrow().is_empty());
+        assert_eq!(paste_request(&f), paste);
+        assert_eq!(capture_request(&f), None);
+        clipboard.finish(Err("fake clipboard failure".into()));
+        f.driver.drive();
+        assert_eq!(paste_request(&f), None);
+    }
+    {
+        let f = Fixture::new();
+        let job = start(&f, Entrance::DirectHotkey);
+        f.driver.service.retire();
+        let desktop = pixels(4, 3);
+        let weak = Arc::downgrade(&desktop);
+        assert!(!job.finish(Ok(desktop)));
+        f.driver.drive();
+        assert!(weak.upgrade().is_none());
+        assert!(f.trace.capture_shown.borrow().is_empty());
+        assert!(!f.driver.has_panicked());
+    }
+}
+
+#[test]
+fn external_switch_cancels_selecting_snapshot_and_stale_coordinates_are_ignored() {
+    let f = Fixture::new();
+    let desktop = pixels(4, 3);
+    let weak = Arc::downgrade(&desktop);
+    let request = show(&f, Entrance::DirectHotkey, desktop);
+    f.driver
+        .dispatch_event(Event::ExternalCommand(Command::Switch(f.other)));
+    f.settle();
+    assert_eq!(capture_request(&f), None);
+    assert!(weak.upgrade().is_none());
+    select(
+        &f,
+        request,
+        CaptureRect {
+            x: -8999,
+            y: -9,
+            width: 2,
+            height: 1,
+        },
+    );
+    f.settle();
+    let store = Store::open_at(&f.temp.path().join(DB_NAME)).unwrap();
+    assert_eq!(store.load_items(f.workspace).unwrap().len(), 1);
+    assert!(store.load_items(f.other).unwrap().is_empty());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Admission {
+    Empty,
+    Hidden,
+    ViewOnly,
+    ChangesStopped,
+}
+
+#[test]
+fn capture_admission_table_is_shared_by_hotkey_native_menu_and_tools() {
+    for entrance in [
+        Entrance::DirectHotkey,
+        Entrance::NativeMenu,
+        Entrance::ToolsMenu,
+    ] {
+        for admission in [
+            Admission::Empty,
+            Admission::Hidden,
+            Admission::ViewOnly,
+            Admission::ChangesStopped,
+        ] {
+            let f = Fixture::new();
+            match admission {
+                Admission::Empty => {
+                    f.command(Command::DeleteWorkspace(f.other));
+                    f.command(Command::DeleteWorkspace(f.workspace));
+                    f.settle();
+                    assert_eq!(
+                        f.driver.engine.borrow().state.as_ref().unwrap().display(),
+                        RuntimeDisplayState::Empty
+                    );
+                }
+                Admission::Hidden => {
+                    f.command(Command::Hide);
+                    f.settle();
+                }
+                Admission::ViewOnly => f.command(Command::SetMode(OperationMode::ViewOnly)),
+                Admission::ChangesStopped => f.driver.dispatch_event(Event::ChangesStopped),
+            }
+            let preparation = ExternalPreparation::install(&f);
+            if matches!(admission, Admission::ChangesStopped) {
+                issue(&f, entrance);
+                if matches!(entrance, Entrance::NativeMenu) {
+                    // Native menu still prefetches its snapshot on every open,
+                    // but this shared admission table disables Capture itself.
+                    *f.trace.menu.borrow_mut() = Some(Box::new(|entries, _| {
+                        assert!(
+                            !entries
+                                .iter()
+                                .any(|entry| entry.command() == Some(&Command::CaptureRegion))
+                        );
+                        0
+                    }));
+                    let job = f.trace.capture_jobs.borrow_mut().pop().unwrap();
+                    job.finish(Ok(pixels(4, 3)));
+                    f.driver.drive();
+                }
+                assert!(f.trace.capture_jobs.borrow().is_empty());
+                assert!(f.trace.capture_shown.borrow().is_empty());
+                assert_eq!(capture_request(&f), None);
+                assert!(preparation.delivered.try_recv().is_err());
+                assert_eq!(
+                    Store::open_at(&f.temp.path().join(DB_NAME))
+                        .unwrap()
+                        .load_items(f.workspace)
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                continue;
+            }
+            let request = show(&f, entrance, pixels(4, 3));
+            let selected = f
+                .driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .display()
+                .selected()
+                .unwrap();
+            if matches!(admission, Admission::Empty) {
+                assert_ne!(selected, f.workspace);
+                assert_ne!(selected, f.other);
+                let summary = Store::open_at(&f.temp.path().join(DB_NAME))
+                    .unwrap()
+                    .load_summary()
+                    .unwrap();
+                assert_eq!(
+                    summary.workspaces.len(),
+                    1,
+                    "empty capture creates exactly one destination"
+                );
+                assert_eq!(summary.workspaces[0].id, selected);
+            } else {
+                assert_eq!(selected, f.workspace);
+            }
+            select(
+                &f,
+                request,
+                CaptureRect {
+                    x: -8999,
+                    y: -9,
+                    width: 2,
+                    height: 1,
+                },
+            );
+            let accepted = preparation.wait(&f);
+            assert_eq!(accepted.workspace, selected, "{entrance:?}/{admission:?}");
+            let rows = Store::open_at(&f.temp.path().join(DB_NAME))
+                .unwrap()
+                .load_items(selected)
+                .unwrap();
+            assert_eq!(
+                rows.len(),
+                if matches!(admission, Admission::Empty) {
+                    1
+                } else {
+                    2
+                }
+            );
+            assert_eq!(capture_request(&f), None);
+            if matches!(admission, Admission::ViewOnly) {
+                assert_eq!(
+                    f.driver.engine.borrow().state.as_ref().unwrap().mode(),
+                    OperationMode::ViewOnly
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_size_capture_selection_and_acquisition_failure_never_add_or_save() {
+    for entrance in [
+        Entrance::DirectHotkey,
+        Entrance::NativeMenu,
+        Entrance::ToolsMenu,
+    ] {
+        for fail_acquire in [false, true] {
+            let f = Fixture::new();
+            let (preparation, saved) = install_history(&f);
+            let root = f.temp.path().join("must-not-be-created");
+            f.driver
+                .service
+                .send(ServiceCommand::ApplyHistory(Config::Enabled(
+                    Destination::Explicit(root.clone()),
+                )));
+            let job = start(&f, entrance);
+            if fail_acquire {
+                if matches!(entrance, Entrance::NativeMenu) {
+                    *f.trace.menu.borrow_mut() = Some(Box::new(|entries, _| {
+                        assert!(
+                            !entries
+                                .iter()
+                                .any(|entry| entry.command() == Some(&Command::CaptureRegion))
+                        );
+                        0
+                    }));
+                }
+                job.finish(Err("fake acquisition failure".into()));
+                f.driver.drive();
+            } else {
+                job.finish(Ok(pixels(4, 3)));
+                f.driver.drive();
+                let request = capture_request(&f).unwrap();
+                let point = CapturePoint { x: -8999, y: -9 };
+                f.driver.dispatch_event(Event::CaptureDown {
+                    request,
+                    output: 0,
+                    point,
+                });
+                f.driver.dispatch_event(Event::CaptureUp { request, point });
+            }
+            f.settle();
+            assert_eq!(capture_request(&f), None);
+            assert!(preparation.delivered.try_recv().is_err());
+            assert!(saved.try_recv().is_err());
+            assert!(!root.exists());
+            assert_eq!(
+                Store::open_at(&f.temp.path().join(DB_NAME))
+                    .unwrap()
+                    .load_items(f.workspace)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(
+                f.trace
+                    .capture_shown
+                    .borrow()
+                    .iter()
+                    .all(|(_, weak)| weak.upgrade().is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn external_hide_and_switch_during_menu_acquisition_or_selection_drop_the_snapshot() {
+    for switch in [false, true] {
+        for selecting in [false, true] {
+            let f = Fixture::new();
+            let control = if switch {
+                Command::Switch(f.other)
+            } else {
+                Command::Hide
+            };
+            let desktop = pixels(4, 3);
+            let weak = Arc::downgrade(&desktop);
+            let job = if selecting {
+                show(&f, Entrance::NativeMenu, desktop);
+                None
+            } else {
+                Some((start(&f, Entrance::NativeMenu), desktop))
+            };
+            f.driver.dispatch_event(Event::ExternalCommand(control));
+            if let Some((job, desktop)) = job {
+                // Menu keeps its existing deferred-control semantics. Returning
+                // pixels may close that owner, but must never display its menu.
+                job.finish(Ok(desktop));
+                f.driver.drive();
+                assert!(f.trace.menu_owners.borrow().is_empty());
+            }
+            f.settle();
+            assert_eq!(capture_request(&f), None);
+            assert!(weak.upgrade().is_none());
+            let display = f.driver.engine.borrow().state.as_ref().unwrap().display();
+            if switch {
+                assert_eq!(display.selected(), Some(f.other));
+            } else {
+                assert_eq!(display, RuntimeDisplayState::Hidden(f.workspace));
+            }
+            let store = Store::open_at(&f.temp.path().join(DB_NAME)).unwrap();
+            assert_eq!(store.load_items(f.workspace).unwrap().len(), 1);
+            assert!(store.load_items(f.other).unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn hidden_board_is_not_shown_until_the_first_frame_is_owned() {
+    let f = Fixture::new();
+    f.command(Command::Hide);
+    f.settle();
+    let job = start(&f, Entrance::DirectHotkey);
+    assert_eq!(
+        f.driver.engine.borrow().state.as_ref().unwrap().display(),
+        RuntimeDisplayState::Hidden(f.workspace)
+    );
+    assert!(f.trace.windows.borrow().is_empty());
+    assert!(f.trace.capture_shown.borrow().is_empty());
+    job.finish(Ok(pixels(4, 3)));
+    f.driver.drive();
+    f.settle();
+    assert!(matches!(
+        f.driver.engine.borrow().state.as_ref().unwrap().display(),
+        RuntimeDisplayState::Shown { .. }
+    ));
+    assert_eq!(f.trace.capture_shown.borrow().len(), 1);
+    let id = capture_request(&f).unwrap();
+    f.driver.dispatch_event(Event::CaptureCancel(id));
+}
+
+#[test]
+fn display_changes_before_menu_display_inside_menu_and_during_selection_invalidate_capture() {
+    for stage in 0..3 {
+        let f = Fixture::new();
+        if stage == 2 {
+            show(&f, Entrance::NativeMenu, pixels(4, 3));
+            f.driver.display_changed();
+            f.settle();
+        } else {
+            let job = start(&f, Entrance::NativeMenu);
+            if stage == 0 {
+                f.driver.display_changed();
+            } else {
+                *f.trace.menu.borrow_mut() = Some(Box::new(|entries, driver| {
+                    let id = entries
+                        .iter()
+                        .find(|e| e.command() == Some(&Command::CaptureRegion))
+                        .unwrap()
+                        .id;
+                    driver.display_changed();
+                    id
+                }));
+            }
+            let desktop = pixels(4, 3);
+            let weak = Arc::downgrade(&desktop);
+            job.finish(Ok(desktop));
+            f.driver.drive();
+            f.settle();
+            assert!(weak.upgrade().is_none());
+        }
+        assert_eq!(capture_request(&f), None);
+        assert!(f.driver.engine.borrow().capture_seeds.is_empty());
+        assert_eq!(
+            Store::open_at(&f.temp.path().join(DB_NAME))
+                .unwrap()
+                .load_items(f.workspace)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn accepted_main_placement_store_reply_progresses_during_capture_selection() {
+    let f = Fixture::new();
+    let preparation = ExternalPreparation::install(&f);
+    let path = f.temp.path().join("already-accepted.bmp");
+    write_drop_bmp(&path);
+    let gate = StoreAddGate::arm(&f);
+    f.driver.service.send(ServiceCommand::Place {
+        request: PlaceRequest {
+            id: f.driver.service.next_request_id(),
+            source: PlaceSource::Main,
+            position: PlacePosition::CursorMonitor(primary()),
+            origin: None,
+        },
+        material: PlacementMaterial::file(path),
+        budget_bytes: 1_000_000,
+    });
+    f.driver.drive();
+    preparation
+        .delivered
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    f.driver.drive();
+    gate.wait();
+    issue(&f, Entrance::DirectHotkey);
+    let job = f.trace.capture_jobs.borrow_mut().pop().unwrap();
+    job.finish(Ok(pixels(4, 3)));
+    f.driver.drive();
+    let request = capture_request(&f).unwrap();
+    assert_eq!(f.trace.capture_shown.borrow().len(), 1);
+    drop(gate);
+    f.settle();
+    assert_eq!(
+        f.trace.windows.borrow().len(),
+        2,
+        "accepted Added is not rejected or deferred by CaptureSelect"
+    );
+    assert_eq!(capture_request(&f), Some(request));
+    f.driver.dispatch_event(Event::CaptureCancel(request));
+}
+
+#[test]
+fn capture_select_hides_feedback_and_native_failure_notifies_once_but_stale_failure_is_silent() {
+    let f = Fixture::new();
+    f.trace.record_notices.set(true);
+    f.trace.notice_visible.set(true);
+    let job = start(&f, Entrance::DirectHotkey);
+    assert!(f.trace.capture_feedback_hidden.get());
+    assert!(!f.trace.notice_visible.get());
+    let id = job.completion.id;
+    f.driver.service.notify_from(
+        RefBoardNotification::Board(Notification::InputRejected),
+        NoticeSource::Board,
+    );
+    f.driver.drive();
+    assert!(
+        !f.trace.notice_visible.get(),
+        "new notices do not cover CaptureSelect"
+    );
+    job.finish(Ok(pixels(4, 3)));
+    f.driver.drive();
+    f.driver.service.drain_notifications();
+    f.driver.dispatch_event(Event::CaptureFailed {
+        request: id,
+        error: "injected overlay failure".into(),
+    });
+    assert_eq!(capture_request(&f), None);
+    assert!(f.trace.notice_visible.get());
+    assert_eq!(
+        f.driver
+            .service
+            .drain_notifications()
+            .iter()
+            .filter(|n| matches!(n, RefBoardNotification::PreparationFailed(_)))
+            .count(),
+        1
+    );
+    f.driver.dispatch_event(Event::CaptureFailed {
+        request: id,
+        error: "stale duplicate failure".into(),
+    });
+    assert!(f.driver.service.drain_notifications().is_empty());
+}
+
+#[test]
+fn capture_worker_spawn_failure_or_panic_finishes_once_and_allows_the_next_request() {
+    for panic_read in [false, true] {
+        let f = Fixture::new();
+        let job = start(&f, Entrance::DirectHotkey);
+        if panic_read {
+            job.run(|_| panic!("injected acquisition panic"));
+        } else {
+            job.spawn_with(|body| {
+                drop(body);
+                Err(std::io::Error::other("injected spawn failure"))
+            });
+        }
+        f.driver.drive();
+        assert_eq!(capture_request(&f), None);
+        assert_eq!(
+            f.driver
+                .service
+                .drain_notifications()
+                .iter()
+                .filter(|n| matches!(n, RefBoardNotification::PreparationFailed(_)))
+                .count(),
+            1
+        );
+        let next = start(&f, Entrance::DirectHotkey);
+        let id = next.completion.id;
+        next.finish(Ok(pixels(4, 3)));
+        f.driver.drive();
+        assert_eq!(capture_request(&f), Some(id));
+        assert_eq!(f.trace.capture_shown.borrow().len(), 1);
+        f.driver.dispatch_event(Event::CaptureCancel(id));
+    }
+}
+
+#[test]
+fn confirmed_capture_placement_and_store_reply_continue_when_memo_edit_opens_before_delivery() {
+    let f = Fixture::new();
+    let preparation = ExternalPreparation::install(&f);
+    let id = show(&f, Entrance::DirectHotkey, pixels(4, 3));
+    f.driver.dispatch_event(Event::CaptureDown {
+        request: id,
+        output: 0,
+        point: CapturePoint { x: -8999, y: -9 },
+    });
+    // Commit selection without executing effects, then adopt another edit.
+    // This exercises an accepted Capture Place reaching a rejecting Memo modal.
+    f.driver.accept(Input::Event(Event::CaptureUp {
+        request: id,
+        point: CapturePoint { x: -8997, y: -8 },
+    }));
+    f.driver
+        .accept(Input::Event(Event::Command(Command::EditMemo(f.item))));
+    let edit = f
+        .driver
+        .engine
+        .borrow()
+        .state
+        .as_ref()
+        .unwrap()
+        .memo_edit()
+        .unwrap();
+    f.driver.drive();
+    preparation.wait(&f);
+    assert_eq!(f.trace.windows.borrow().len(), 2);
+    assert_eq!(capture_request(&f), None);
+    assert_eq!(
+        f.driver.engine.borrow().state.as_ref().unwrap().memo_edit(),
+        Some(edit)
+    );
+    f.driver.dispatch_event(Event::MemoFinished {
+        session: edit.session,
+        text: None,
+    });
+}
+
+#[test]
+fn capture_acquisition_failure_preserves_tools_or_board_notice_source_across_worker_reply() {
+    for entrance in [
+        Entrance::DirectHotkey,
+        Entrance::NativeMenu,
+        Entrance::ToolsMenu,
+    ] {
+        let f = Fixture::new();
+        let job = start(&f, entrance);
+        if matches!(entrance, Entrance::NativeMenu) {
+            *f.trace.menu.borrow_mut() = Some(Box::new(|_, _| 0));
+        }
+        job.finish(Err("injected acquisition failure".into()));
+        f.driver.drive();
+        let notices = f.driver.service.drain_notices();
+        let notices: Vec<_> = notices
+            .iter()
+            .filter(|n| matches!(n.notice, RefBoardNotification::PreparationFailed(_)))
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            notices[0].source,
+            if matches!(entrance, Entrance::ToolsMenu) {
+                NoticeSource::MainWindow
+            } else {
+                NoticeSource::Board
+            }
+        );
+    }
+}
+
+/// The real overlay WndProc uses these same two translations and only posts;
+/// pumping the Driver here represents its later control-window wakeup.
+fn overlay_pointer_message(
+    f: &Fixture,
+    request: RequestId,
+    message: u32,
+    point: CapturePoint,
+) -> bool {
+    let Some(input) = crate::ref_board::capture_input::pointer_message(message) else {
+        return false;
+    };
+    if let Some(fact) = input.fact(0, point) {
+        f.driver
+            .post_event(crate::ref_board::capture_input::event(request, fact));
+    }
+    true
+}
+
+#[test]
+fn right_cancel_message_translation_keeps_overlays_through_down_and_destroys_after_up() {
+    use crate::ref_board::capture_input::{RIGHT_DOWN, RIGHT_UP};
+    let f = Fixture::new();
+    let desktop = pixels(4, 3);
+    let weak = Arc::downgrade(&desktop);
+    let request = show(&f, Entrance::DirectHotkey, desktop);
+    let ends = f.trace.capture_ends.get();
+    let point = CapturePoint { x: -8999, y: -9 };
+    assert!(overlay_pointer_message(&f, request, RIGHT_DOWN, point));
+    f.driver.drive();
+    assert_eq!(capture_request(&f), Some(request));
+    assert_eq!(f.trace.capture_ends.get(), ends);
+    assert!(
+        weak.upgrade().is_some(),
+        "DOWN cannot destroy the overlay/desktop owner"
+    );
+    assert!(overlay_pointer_message(&f, request, RIGHT_UP, point));
+    assert_eq!(
+        f.trace.capture_ends.get(),
+        ends,
+        "WndProc only posts after consuming UP"
+    );
+    f.driver.drive();
+    assert_eq!(capture_request(&f), None);
+    assert_eq!(f.trace.capture_ends.get(), ends + 1);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(
+        Store::open_at(&f.temp.path().join(DB_NAME))
+            .unwrap()
+            .load_items(f.workspace)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn left_confirm_and_zero_area_message_translation_keep_overlays_until_up() {
+    use crate::ref_board::capture_input::{LEFT_DOWN, LEFT_UP};
+    for empty in [false, true] {
+        let f = Fixture::new();
+        let preparation = ExternalPreparation::install(&f);
+        let request = show(&f, Entrance::DirectHotkey, pixels(4, 3));
+        let ends = f.trace.capture_ends.get();
+        let down = CapturePoint { x: -8999, y: -9 };
+        assert!(overlay_pointer_message(&f, request, LEFT_DOWN, down));
+        f.driver.drive();
+        assert_eq!(f.trace.capture_ends.get(), ends);
+        assert!(
+            f.driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .capture_session()
+                .is_some()
+        );
+        assert!(preparation.delivered.try_recv().is_err());
+        let up = if empty {
+            down
+        } else {
+            CapturePoint { x: -8997, y: -8 }
+        };
+        assert!(overlay_pointer_message(&f, request, LEFT_UP, up));
+        assert_eq!(f.trace.capture_ends.get(), ends);
+        f.driver.drive();
+        assert_eq!(f.trace.capture_ends.get(), ends + 1);
+        if empty {
+            assert!(preparation.delivered.try_recv().is_err());
+        } else {
+            preparation.wait(&f);
+        }
+        assert_eq!(capture_request(&f), None);
+        assert_eq!(
+            Store::open_at(&f.temp.path().join(DB_NAME))
+                .unwrap()
+                .load_items(f.workspace)
+                .unwrap()
+                .len(),
+            if empty { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn prefetch_wait_keeps_menu_open_defers_input_and_applies_write_stop_immediately() {
+    for stop in [false, true] {
+        let f = Fixture::new();
+        f.trace.capture_test.set(true);
+        f.command(Command::MenuKey);
+        let job = f.trace.capture_jobs.borrow_mut().pop().unwrap();
+        assert!(matches!(
+            f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+            ModalState::Open { .. }
+        ));
+        assert!(f.trace.menu_owners.borrow().is_empty());
+        f.command(Command::SetMode(OperationMode::ViewOnly));
+        assert_eq!(
+            f.driver.engine.borrow().state.as_ref().unwrap().mode(),
+            OperationMode::Movable
+        );
+        assert!(
+            matches!(f.driver.engine.borrow().state.as_ref().unwrap().modal(), ModalState::Open { deferred, .. } if deferred.iter().any(|e| matches!(e.unsourced(), Event::Command(Command::SetMode(OperationMode::ViewOnly)))))
+        );
+        if stop {
+            f.driver.service.enqueue(Input::Store(
+                StoreReply::Saved,
+                Err(crate::ref_board::store_worker::WorkerError::Store(
+                    crate::ref_board::store::StoreError::Database(
+                        "injected during prefetch".into(),
+                    ),
+                )),
+            ));
+            f.driver.drive();
+            assert_eq!(
+                f.driver.engine.borrow().state.as_ref().unwrap().changes(),
+                ChangeState::Stopped
+            );
+            assert!(matches!(
+                f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+                ModalState::Open { .. }
+            ));
+        }
+        let desktop = pixels(4, 3);
+        let weak = Arc::downgrade(&desktop);
+        job.finish(Ok(desktop));
+        f.driver.drive();
+        assert_eq!(
+            f.driver.engine.borrow().state.as_ref().unwrap().mode(),
+            OperationMode::ViewOnly
+        );
+        assert_eq!(
+            f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+            &ModalState::None
+        );
+        assert_eq!(f.trace.menu_owners.borrow().len(), if stop { 0 } else { 1 });
+        assert!(weak.upgrade().is_none());
+        assert!(f.trace.capture_shown.borrow().is_empty());
+    }
+}

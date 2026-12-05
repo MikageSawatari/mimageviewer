@@ -150,7 +150,7 @@ impl BoardState {
             && self.changes == ChangeState::Writable
             && self.can_edit()
             && self.modal == ModalState::None
-            && (kind != ExternalInputKind::Paste || self.paste_request().is_none())
+            && (kind != ExternalInputKind::Paste || self.resource_request().is_none())
         {
             self.origin()
         } else {

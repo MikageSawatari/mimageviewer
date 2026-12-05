@@ -18,6 +18,7 @@ pub(crate) struct Click {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RejectModal {
+    CaptureSelect(super::capture_state::Session),
     MemoEdit(Edit),
     /// One owner from the outside down through its matching captured up.
     MemoCommitClick {

@@ -279,6 +279,7 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
         Box::new(screens::NativeScreens),
         Box::new(NativeRegistrar(control.0)),
         Box::new(NativePlatform {
+            capture: RefCell::new(None),
             menu: menu.0,
             hint: RefCell::new(
                 super::super::hint_native::HintWindow::new().map_err(|error| error.to_string())?,
@@ -330,11 +331,51 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
 }
 
 struct NativePlatform {
+    capture: RefCell<Option<super::super::capture_overlay::CaptureOverlay>>,
     menu: HWND,
     hint: RefCell<super::super::hint_native::HintWindow>,
     notice: RefCell<super::super::notice_native::NoticeWindow>,
 }
 impl Platform for NativePlatform {
+    fn hide_capture_feedback(&self) {
+        self.notice.borrow().hide();
+        self.hint.borrow().hide();
+    }
+    fn start_capture_read(&self, job: super::super::capture_read::ReadJob, _: &Rc<Driver>) {
+        job.spawn();
+    }
+    fn show_capture(
+        &self,
+        desktop: std::sync::Arc<super::super::capture_pixels::Desktop>,
+        request: RequestId,
+        driver: &Rc<Driver>,
+    ) -> Result<(), String> {
+        self.notice.borrow().hide();
+        self.hint.borrow().hide();
+        let weak = Rc::downgrade(driver);
+        let overlay = super::super::capture_overlay::CaptureOverlay::show(
+            desktop,
+            Box::new(move |fact| {
+                if let Some(driver) = weak.upgrade() {
+                    let event = super::super::capture_input::event(request, fact);
+                    // Enqueue only: native callback never destroys its own overlay.
+                    driver.post_event(event);
+                }
+            }),
+        )?;
+        *self.capture.borrow_mut() = Some(overlay);
+        Ok(())
+    }
+    fn draw_capture(&self, rect: Option<super::super::capture_pixels::CaptureRect>) {
+        if let Some(overlay) = self.capture.borrow().as_ref() {
+            overlay.set_selection(rect);
+        }
+    }
+    fn end_capture(&self) {
+        let overlay = self.capture.borrow_mut().take();
+        drop(overlay);
+    }
+
     fn start_clipboard_read(&self, job: super::super::clipboard_read::ReadJob, _: &Rc<Driver>) {
         job.spawn();
     }
@@ -366,6 +407,10 @@ impl Platform for NativePlatform {
         true
     }
     fn keep_notice_on_top(&self) {
+        if let Some(capture) = self.capture.borrow().as_ref() {
+            capture.keep_on_top();
+            return;
+        }
         for overlay in super::super::pointer_feedback::overlay_order(
             self.hint.borrow().visible(),
             self.notice.borrow().visible(),
@@ -396,6 +441,15 @@ impl Platform for NativePlatform {
         driver: &Rc<Driver>,
         resolve: &mut dyn FnMut(u32) -> MenuSelection,
     ) -> Result<MenuSelection, String> {
+        self.show_menu_timed(entries, driver, resolve, None)
+    }
+    fn show_menu_timed(
+        &self,
+        entries: &[MenuEntry],
+        driver: &Rc<Driver>,
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+        started: Option<std::time::Instant>,
+    ) -> Result<MenuSelection, String> {
         let anchor = match driver.menu_owner() {
             Some(MenuOwner::Item { point, .. }) => Some(point),
             _ => None,
@@ -404,6 +458,7 @@ impl Platform for NativePlatform {
             owner: self.menu,
             anchor,
             driver,
+            started,
         }
         .show(entries, resolve)
     }
@@ -418,6 +473,7 @@ impl Platform for NativePlatform {
 }
 
 struct NativeMenu<'a> {
+    started: Option<std::time::Instant>,
     driver: &'a Rc<Driver>,
     owner: HWND,
     anchor: Option<super::super::geometry::Point>,
@@ -498,6 +554,7 @@ impl MenuLoop for NativeMenu<'_> {
             }
         }
         // No engine/host/registrations borrow spans this native modal loop.
+        super::super::board_perf::capture_menu_opened(self.started);
         let selected = unsafe {
             TrackPopupMenu(
                 menu.0,

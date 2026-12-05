@@ -68,6 +68,7 @@ impl NoticeSource {
             Input::Event(event) => Self::event(event),
             Input::Prepared(result) => Self::placement(&result.placement.request),
             Input::ClipboardRead(result) => Self::placement(&result.request),
+            Input::CaptureRead { .. } | Input::MenuCapture { .. } => Self::Board,
             Input::Store(super::board_thread::StoreReply::Added(placement), _) => {
                 Self::placement(&placement.request)
             }
@@ -83,10 +84,16 @@ impl NoticeSource {
     pub fn placement(request: &PlaceRequest) -> Self {
         match request.source {
             PlaceSource::Main => Self::MainWindow,
-            PlaceSource::Drop | PlaceSource::Paste => match &request.position {
-                PlacePosition::Drop { point, .. } => Self::Placement(*point),
-                PlacePosition::CursorMonitor(_) => Self::Board,
-            },
+            PlaceSource::Drop | PlaceSource::Paste | PlaceSource::Capture => {
+                match &request.position {
+                    PlacePosition::Drop { point, .. } => Self::Placement(*point),
+                    PlacePosition::ExactRect { rect, .. } => Self::Placement(Point {
+                        x: rect.x,
+                        y: rect.y,
+                    }),
+                    PlacePosition::CursorMonitor(_) => Self::Board,
+                }
+            }
         }
     }
 
@@ -126,11 +133,17 @@ impl NoticeSource {
                 Command::BeginCrop(edit) => Self::Item(edit.item),
                 Command::ReadClipboard { position, .. } => match position {
                     PlacePosition::Drop { point, .. } => Self::Placement(*point),
+                    PlacePosition::ExactRect { rect, .. } => Self::Placement(Point {
+                        x: rect.x,
+                        y: rect.y,
+                    }),
                     PlacePosition::CursorMonitor(_) => Self::Board,
                 },
                 // Native board commands or gesture continuations without an
                 // item payload. Service translation carries an explicit source.
-                Command::PointerMove { .. }
+                Command::CaptureRegion
+                | Command::BeginCapture { .. }
+                | Command::PointerMove { .. }
                 | Command::PointerLeave(_)
                 | Command::PointerUp
                 | Command::Show
@@ -162,6 +175,12 @@ impl NoticeSource {
             },
             Event::Added { placement, .. } => Self::placement(&placement.request),
             Event::DpiChanged { item, .. } => Self::Item(*item),
+            Event::CaptureReady { .. }
+            | Event::CaptureDown { .. }
+            | Event::CaptureMove { .. }
+            | Event::CaptureUp { .. }
+            | Event::CaptureCancel(_)
+            | Event::CaptureFailed { .. } => Self::Board,
             Event::MemoFailed { .. }
             | Event::MemoFinished { .. }
             | Event::PasteFinished(_)

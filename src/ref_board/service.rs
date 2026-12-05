@@ -21,6 +21,7 @@ use std::{
 pub(crate) enum ServiceCommand {
     /// Start the board owner and its initial read without changing any state.
     EnsureStarted,
+    CaptureRegion,
     Show,
     Hide,
     ToggleDisplay,
@@ -66,15 +67,17 @@ pub(crate) enum HotkeyAction {
     ToggleMode,
     NextBoard,
     PreviousBoard,
+    CaptureRegion,
 }
 
 impl HotkeyAction {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Menu,
         Self::ToggleDisplay,
         Self::ToggleMode,
         Self::NextBoard,
         Self::PreviousBoard,
+        Self::CaptureRegion,
     ];
     pub fn from_id(id: usize) -> Option<Self> {
         id.checked_sub(1)
@@ -84,6 +87,7 @@ impl HotkeyAction {
     pub fn command(self) -> Command {
         use board_state::DirectHotkey as D;
         match self {
+            Self::CaptureRegion => Command::CaptureRegion,
             Self::Menu => Command::MenuKey,
             Self::ToggleDisplay => Command::Direct(D::ToggleDisplay),
             Self::ToggleMode => Command::Direct(D::ToggleMode),
@@ -93,13 +97,14 @@ impl HotkeyAction {
     }
 }
 
-pub(super) fn hotkey_entries(keys: Hotkeys) -> [(HotkeyAction, Hotkey); 5] {
+pub(super) fn hotkey_entries(keys: Hotkeys) -> [(HotkeyAction, Hotkey); 6] {
     let values = [
         keys.menu,
         keys.toggle_display,
         keys.toggle_mode,
         keys.next_board,
         keys.previous_board,
+        keys.capture_region,
     ];
     std::array::from_fn(|index| (HotkeyAction::ALL[index], values[index]))
 }
@@ -127,6 +132,7 @@ pub(crate) struct RefBoardSnapshot {
     pub mode: OperationMode,
     pub hotkeys: Vec<HotkeyRegistration>,
     pub availability: Availability,
+    pub capture_available: bool,
     pub shown_item_count: usize,
     pub offscreen_item_count: usize,
 }
@@ -139,6 +145,7 @@ impl Default for RefBoardSnapshot {
             mode: OperationMode::Movable,
             hotkeys: Vec::new(),
             availability: Availability::Unloaded,
+            capture_available: false,
             shown_item_count: 0,
             offscreen_item_count: 0,
         }
@@ -209,6 +216,16 @@ pub(super) enum Input {
     },
     Prepared(PreparedPlacement),
     ClipboardRead(super::clipboard_read::ClipboardRead),
+    CaptureRead {
+        id: board_state::RequestId,
+        menu: bool,
+        started: Option<std::time::Instant>,
+        result: Result<Arc<super::capture_pixels::Desktop>, String>,
+    },
+    MenuCapture {
+        request: board_state::RequestId,
+        desktop: Arc<super::capture_pixels::Desktop>,
+    },
     DropPathsReady(DropPathsReady),
     RefreshWindows {
         notify: bool,
@@ -330,6 +347,25 @@ pub(crate) struct RefBoardService(pub(super) Arc<Shared>);
 #[derive(Clone)]
 pub(super) struct BoardReply(Weak<Shared>);
 impl BoardReply {
+    pub(super) fn capture_read(
+        &self,
+        id: board_state::RequestId,
+        menu: bool,
+        started: Option<std::time::Instant>,
+        source: NoticeSource,
+        result: Result<Arc<super::capture_pixels::Desktop>, String>,
+    ) -> bool {
+        self.enqueue(
+            Input::CaptureRead {
+                id,
+                menu,
+                started,
+                result,
+            }
+            .with_notice_source(source),
+        )
+    }
+
     pub(super) fn history_failed(&self, error: String) {
         if let Some(shared) = self.0.upgrade() {
             RefBoardService(shared).notify_from(
@@ -410,6 +446,12 @@ impl RefBoardService {
         service
     }
     pub(super) fn history_request(&self) -> Option<super::image_history::Request> {
+        self.history_request_kind(super::image_history::Kind::Paste)
+    }
+    pub(super) fn history_request_kind(
+        &self,
+        kind: super::image_history::Kind,
+    ) -> Option<super::image_history::Request> {
         let admission = self.0.admission.lock().unwrap();
         if matches!(admission.history, super::image_history::Config::Disabled) {
             return None;
@@ -424,11 +466,7 @@ impl RefBoardService {
             .unwrap_or_else(mimageviewer_capture_file::CaptureTimestamp::now);
         #[cfg(not(test))]
         let timestamp = mimageviewer_capture_file::CaptureTimestamp::now();
-        super::image_history::Request::capture(
-            &admission.history,
-            timestamp,
-            super::image_history::Kind::Paste,
-        )
+        super::image_history::Request::capture(&admission.history, timestamp, kind)
     }
     #[cfg(test)]
     pub(crate) fn set_history_time_for_test(
@@ -749,8 +787,11 @@ impl RefBoardService {
         material: PlacementMaterial,
         budget_bytes: u64,
     ) {
-        let paste = (placement.request.source == board_state::PlaceSource::Paste)
-            .then_some(placement.request.id);
+        let paste = matches!(
+            placement.request.source,
+            board_state::PlaceSource::Paste | board_state::PlaceSource::Capture
+        )
+        .then_some(placement.request.id);
         let source = NoticeSource::placement(&placement.request);
         match self.with_prepare_worker(source, |worker| {
             worker.send(placement, material, budget_bytes)

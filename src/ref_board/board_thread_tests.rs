@@ -93,6 +93,7 @@ impl Harness {
             };
             let (action, source) = action.into_source();
             match action {
+                Action::CaptureRead { .. } | Action::PrepareCapture { .. } => unreachable!(),
                 Action::WithNoticeSource(..) => unreachable!(),
                 Action::Notice(_) => {}
                 Action::RefreshWindows { notify } => self.refresh_windows(notify),

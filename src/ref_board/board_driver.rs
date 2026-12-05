@@ -12,6 +12,20 @@ use std::{
 };
 
 pub(super) trait Platform {
+    fn start_capture_read(&self, job: super::super::capture_read::ReadJob, _: &Rc<Driver>) {
+        job.finish(Err("Screen capture is unavailable".into()));
+    }
+    fn show_capture(
+        &self,
+        _: std::sync::Arc<super::super::capture_pixels::Desktop>,
+        _: RequestId,
+        _: &Rc<Driver>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn draw_capture(&self, _: Option<super::super::capture_pixels::CaptureRect>) {}
+    fn end_capture(&self) {}
+    fn hide_capture_feedback(&self) {}
     fn observe_pointer(&self, _driver: &Driver) -> Result<PointerObservation, String> {
         Ok(PointerObservation {
             item: None,
@@ -27,6 +41,16 @@ pub(super) trait Platform {
         driver: &Rc<Driver>,
         resolve: &mut dyn FnMut(u32) -> MenuSelection,
     ) -> Result<MenuSelection, String>;
+    fn show_menu_timed(
+        &self,
+        entries: &[MenuEntry],
+        driver: &Rc<Driver>,
+        resolve: &mut dyn FnMut(u32) -> MenuSelection,
+        started: Option<std::time::Instant>,
+    ) -> Result<MenuSelection, String> {
+        super::super::board_perf::capture_menu_opened(started);
+        self.show_menu(entries, driver, resolve)
+    }
     fn activate_main(&self, target: &MainWindowTarget, _: &Rc<Driver>) -> bool {
         target.activate()
     }
@@ -82,6 +106,7 @@ pub(super) trait Platform {
 
 pub(crate) struct Driver {
     clipboard_reads: super::super::clipboard_read::ReadGate,
+    capture_reads: super::super::capture_read::ReadGate,
     pub engine: RefCell<Engine>,
     receiver: RefCell<mpsc::Receiver<Input>>,
     host: RefCell<Box<dyn ItemWindowHost>>,
@@ -108,8 +133,13 @@ impl Driver {
         let history_owner = service.clone();
         let mut engine = Engine::new();
         engine.history = Box::new(move || history_owner.history_request());
+        let capture_owner = service.clone();
+        engine.capture_history = Box::new(move || {
+            capture_owner.history_request_kind(super::super::image_history::Kind::Capture)
+        });
         Rc::new(Self {
             clipboard_reads: Default::default(),
+            capture_reads: Default::default(),
             engine: RefCell::new(engine),
             receiver: RefCell::new(receiver),
             host: RefCell::new(host),
@@ -153,6 +183,20 @@ impl Driver {
             })
     }
     pub fn display_changed(self: &Rc<Self>) {
+        // A prefetched menu frame must not survive a display reconfiguration.
+        // Close this menu through the existing owner, even before native show.
+        if self.menu_owner() == Some(MenuOwner::Hotkey) {
+            self.dispatch_event(Event::Command(Command::MenuKey));
+        }
+        let request = self
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .and_then(BoardState::capture_request);
+        if let Some(id) = request {
+            self.service.enqueue(Input::Event(Event::CaptureCancel(id)));
+        }
         self.service.enqueue(Input::RefreshWindows { notify: true });
         self.drive();
     }
@@ -267,7 +311,13 @@ impl Driver {
     }
 
     fn show_notice(&self, notice: &SourcedNotice) {
-        if !self.platform.notices_enabled() {
+        if !self.platform.notices_enabled()
+            || self.engine.try_borrow().is_ok_and(|e| {
+                e.state
+                    .as_ref()
+                    .is_some_and(|s| s.capture_session().is_some())
+            })
+        {
             return;
         }
         let snapshot = self
@@ -515,6 +565,40 @@ impl Driver {
 
     fn execute(self: &Rc<Self>, action: Action) {
         let (action, source) = action.into_source();
+        // A native menu pumps this Driver recursively, exactly like OpenMenu.
+        // Never enter it under the synchronous-effect executing guard.
+        let action = match action {
+            Action::CaptureRead {
+                id: _,
+                menu: true,
+                started,
+                result,
+            } => {
+                if !self
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .is_some_and(BoardState::menu_capture_is_current)
+                {
+                    self.accept(Input::Event(Event::MenuClosed(MenuOwner::Hotkey)));
+                    return;
+                }
+                let desktop = result
+                    .map_err(|error| {
+                        crate::logger::log(format!("[RefBoard] capture menu: {error}"));
+                        self.service.notify_from(
+                            RefBoardNotification::PreparationFailed(error.clone()),
+                            NoticeSource::Board,
+                        );
+                        error
+                    })
+                    .ok();
+                self.open_menu(MenuOwner::Hotkey, desktop, started);
+                return;
+            }
+            action => action,
+        };
         if let Action::Effect(Effect::OpenMenu(owner)) = action {
             if self.host.borrow().has_pending_draws() {
                 // Replay this continuation after flush results and their effects;
@@ -526,7 +610,11 @@ impl Driver {
                 self.execute(Action::FlushDrawing.with_notice_source(source));
                 return;
             }
-            self.open_menu(owner);
+            if owner == MenuOwner::Hotkey {
+                self.start_capture_read(self.service.next_request_id(), true, NoticeSource::Board);
+            } else {
+                self.open_menu(owner, None, None);
+            }
             return;
         }
         self.executing.set(true);
@@ -565,6 +653,145 @@ impl Driver {
 
     fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
+            Action::CaptureRead {
+                id,
+                menu: false,
+                result,
+                ..
+            } => {
+                if self
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .and_then(BoardState::capture_request)
+                    != Some(id)
+                {
+                    return;
+                }
+                match result {
+                    Ok(desktop) => {
+                        if let Err(error) = desktop.validate() {
+                            self.capture_failure(id, error);
+                            return;
+                        }
+                        let outputs = desktop.outputs.iter().map(|o| o.rect).collect();
+                        if self.service.0.preparation.store_capture(id, desktop) {
+                            self.effect_results
+                                .borrow_mut()
+                                .push_back(Event::CaptureReady {
+                                    request: id,
+                                    outputs,
+                                });
+                        }
+                    }
+                    Err(error) => self.capture_failure(id, error),
+                }
+            }
+            Action::CaptureRead { menu: true, .. } => unreachable!(),
+            Action::PrepareCapture {
+                request,
+                origin,
+                output,
+                rect,
+                history,
+            } => {
+                if self
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .and_then(BoardState::capture_request)
+                    != Some(request)
+                {
+                    return;
+                }
+                let point = super::super::geometry::Point {
+                    x: f64::from(rect.x) + f64::from(rect.width) / 2.0,
+                    y: f64::from(rect.y) + f64::from(rect.height) / 2.0,
+                };
+                let monitor = match self.monitor_at(point) {
+                    Ok(m) => m,
+                    Err(error) => {
+                        self.capture_failure(request, error);
+                        return;
+                    }
+                };
+                let position = PlacePosition::ExactRect {
+                    rect: super::super::geometry::Rect {
+                        x: f64::from(rect.x),
+                        y: f64::from(rect.y),
+                        width: f64::from(rect.width),
+                        height: f64::from(rect.height),
+                    },
+                    monitor,
+                };
+                if let Some(material) = self
+                    .service
+                    .0
+                    .preparation
+                    .capture_material(request, output, rect, history)
+                {
+                    self.place_material_from(
+                        PlaceRequest {
+                            id: request,
+                            source: PlaceSource::Capture,
+                            origin: Some(origin),
+                            position,
+                        },
+                        material,
+                        source,
+                    );
+                } else {
+                    self.capture_failure(request, "Captured pixels are unavailable".into());
+                }
+            }
+            Action::Effect(Effect::ReserveCapture) => {
+                self.effect_results
+                    .borrow_mut()
+                    .push_back(Event::Command(Command::BeginCapture {
+                        request: self.service.next_request_id(),
+                        preloaded: false,
+                    }))
+            }
+            Action::Effect(Effect::SuspendCaptureFeedback) => self.platform.hide_capture_feedback(),
+            Action::Effect(Effect::NotifyCaptureFailure(error)) => self
+                .service
+                .notify_from(RefBoardNotification::PreparationFailed(error), source),
+            Action::Effect(Effect::AcquireDesktop { request, preloaded }) => {
+                let reply = self.service.reply();
+                if !self
+                    .service
+                    .0
+                    .preparation
+                    .begin_capture(request, move |id| {
+                        reply.enqueue(Input::Event(Event::PasteFinished(id)));
+                    })
+                {
+                    self.capture_failure(request, "Cannot begin screen capture".into());
+                    return;
+                }
+                if preloaded {
+                    let desktop = self.engine.borrow_mut().capture_seeds.remove(&request.0);
+                    self.accept(Input::CaptureRead {
+                        id: request,
+                        menu: false,
+                        started: None,
+                        result: desktop.ok_or_else(|| "No captured desktop is available".into()),
+                    });
+                } else {
+                    self.start_capture_read(request, false, source);
+                }
+            }
+            Action::Effect(Effect::ShowCapture(request)) => {
+                if let Some(desktop) = self.service.0.preparation.capture_desktop(request) {
+                    if let Err(error) = self.platform.show_capture(desktop, request, self) {
+                        self.capture_failure(request, error);
+                    }
+                }
+            }
+            Action::Effect(Effect::DrawCapture(rect)) => self.platform.draw_capture(rect),
+            Action::Effect(Effect::EndCapture) => self.platform.end_capture(),
             Action::FlushDrawing => self.host.borrow_mut().flush_draws(self),
             Action::Effect(Effect::BeginMemoEdit { edit, text }) => {
                 let window = self
@@ -757,7 +984,10 @@ impl Driver {
                 let material = { self.engine.borrow_mut().take_material(&placement) };
                 if let Some((material, budget)) = material {
                     self.service.prepare(placement, material, budget);
-                } else if placement.request.source == PlaceSource::Paste {
+                } else if matches!(
+                    placement.request.source,
+                    PlaceSource::Paste | PlaceSource::Capture
+                ) {
                     self.effect_results
                         .borrow_mut()
                         .push_back(Event::PasteFinished(placement.request.id));
@@ -1074,9 +1304,41 @@ impl Driver {
         }
     }
 
-    fn open_menu(self: &Rc<Self>, owner: MenuOwner) {
+    fn start_capture_read(self: &Rc<Self>, id: RequestId, menu: bool, source: NoticeSource) {
+        let completion = super::super::capture_read::Completion {
+            id,
+            menu,
+            source,
+            started: super::super::board_perf::enabled().then(std::time::Instant::now),
+            token: self.service.0.preparation.token(),
+            reply: self.service.reply(),
+        };
+        if let Some(permit) = self.capture_reads.acquire() {
+            self.platform.start_capture_read(
+                super::super::capture_read::ReadJob::new(completion, permit),
+                self,
+            );
+        } else {
+            completion.finish(Err("Screen capture worker is still active".into()));
+        }
+    }
+    fn capture_failure(&self, id: RequestId, error: String) {
+        crate::logger::log(format!("[RefBoard] capture: {error}"));
+        self.effect_results
+            .borrow_mut()
+            .push_back(Event::CaptureFailed { request: id, error });
+    }
+    fn open_menu(
+        self: &Rc<Self>,
+        owner: MenuOwner,
+        desktop: Option<std::sync::Arc<super::super::capture_pixels::Desktop>>,
+        started: Option<std::time::Instant>,
+    ) {
         self.refresh_windows(false);
-        let snapshot = { self.engine.borrow().snapshot.clone() };
+        let mut snapshot = { self.engine.borrow().snapshot.clone() };
+        if owner == MenuOwner::Hotkey && desktop.is_none() {
+            snapshot.capture_available = false;
+        }
         let entries = match owner {
             MenuOwner::Hotkey => menu_entries(&snapshot),
             MenuOwner::Item { item, .. } => self
@@ -1091,7 +1353,7 @@ impl Driver {
             self.accept(Input::Event(Event::MenuClosed(owner)));
             return;
         }
-        let result = DriverMenu(self, NoticeSource::menu(owner))
+        let result = DriverMenu(self, NoticeSource::menu(owner), started)
             .show(&entries, &mut |id| menu_selection(&entries, id));
         // Pumped input and channel replies precede the menu's selection, even
         // if the last wake was still queued when the native loop returned.
@@ -1099,7 +1361,21 @@ impl Driver {
         if self.panicked.get() {
             return;
         }
+        let capture_selection_valid = self
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .is_some_and(BoardState::menu_capture_is_current);
         match result {
+            Ok(MenuSelection::Board(Command::CaptureRegion)) => {
+                if let Some(desktop) = desktop.filter(|_| capture_selection_valid) {
+                    self.accept(Input::MenuCapture {
+                        request: self.service.next_request_id(),
+                        desktop,
+                    });
+                }
+            }
             Ok(MenuSelection::Board(command)) => {
                 self.accept(Input::Event(
                     Event::Command(command).with_notice_source(NoticeSource::menu(owner)),
@@ -1116,10 +1392,11 @@ impl Driver {
             .request_open_main_with(kind, |target| self.platform.activate_main(target, self));
     }
 
-    pub fn cleanup(&self) {
+    pub fn cleanup(self: &Rc<Self>) {
+        self.platform.end_capture();
         self.host.borrow_mut().discard_draws();
         self.service.0.preparation.cancel(true);
-        {
+        let release_mouse_capture = {
             let mut engine = self.engine.borrow_mut();
             if let Some(edit) = engine.state.as_ref().and_then(BoardState::memo_edit) {
                 engine.accept(
@@ -1136,9 +1413,26 @@ impl Driver {
                     &self.service,
                 );
             }
-            if let Some(request) = engine.state.as_ref().and_then(BoardState::paste_request) {
+            if let Some(request) = engine.state.as_ref().and_then(BoardState::resource_request) {
                 engine.accept(Input::Event(Event::PasteFinished(request)), &self.service);
             }
+            engine.cancel_preparation();
+            // Discard ordinary work, but perform the reducer's native mouse
+            // capture teardown before CloseAllItems destroys its HWND owner.
+            let release = engine.actions.drain(..).any(|action| {
+                matches!(
+                    action.into_source().0,
+                    Action::Effect(Effect::ReleaseCapture)
+                )
+            });
+            engine.pending.clear();
+            release
+        };
+        if release_mouse_capture {
+            // ReleaseCapture may synchronously reenter WndProc while the host
+            // is borrowed. Use the production execute guard for this teardown.
+            self.execute(Action::Effect(Effect::ReleaseCapture));
+            self.engine.borrow_mut().actions.clear();
         }
         self.registrations
             .borrow_mut()
@@ -1149,14 +1443,17 @@ impl Driver {
     }
 }
 
-struct DriverMenu<'a>(&'a Rc<Driver>, NoticeSource);
+struct DriverMenu<'a>(&'a Rc<Driver>, NoticeSource, Option<std::time::Instant>);
 impl MenuLoop for DriverMenu<'_> {
     fn show(
         &mut self,
         entries: &[MenuEntry],
         resolve: &mut dyn FnMut(u32) -> MenuSelection,
     ) -> Result<MenuSelection, String> {
-        let result = self.0.platform.show_menu(entries, self.0, resolve);
+        let result = self
+            .0
+            .platform
+            .show_menu_timed(entries, self.0, resolve, self.2);
         if result.is_err() {
             self.0
                 .service

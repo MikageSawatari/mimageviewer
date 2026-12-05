@@ -9,15 +9,25 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 
 use super::board_state::{AcceptedPlacement, RequestId};
+use super::capture_pixels::{CaptureRect, Desktop, checked_pixel_bytes};
 use crate::clipboard_capture::data::RawClipboardData;
 use crate::materializer::{EditRenderer, MaterializePageEdits, MaterializeSource};
 
-/// Clipboard jobs borrow the control's resource; queued jobs never retain bytes.
+/// Raster jobs borrow the control's resource; queued jobs never retain pixels.
 #[derive(Clone)]
 pub(crate) enum PlacementMaterial {
     Edited(EditedPlacementMaterial),
     File(PathBuf),
     Clipboard(ClipboardMaterial),
+    Capture(CaptureMaterial),
+}
+
+#[derive(Clone)]
+pub(crate) struct CaptureMaterial {
+    desktop: Weak<Desktop>,
+    output: usize,
+    rect: CaptureRect,
+    history: Option<super::image_history::Request>,
 }
 
 #[derive(Clone)]
@@ -56,16 +66,18 @@ impl PlacementMaterial {
     }
 
     pub(super) fn with_history(mut self, history: Option<super::image_history::Request>) -> Self {
-        if let Self::Clipboard(material) = &mut self {
-            material.history = history;
+        match &mut self {
+            Self::Clipboard(material) => material.history = history,
+            Self::Capture(material) => material.history = history,
+            Self::Edited(_) | Self::File(_) => {}
         }
         self
     }
-    /// Future confirmed Capture material adds its request here. Edited and File
-    /// are deliberately excluded regardless of any original source's filename.
+    /// Edited and File are excluded regardless of an original source's filename.
     fn history(&self) -> Option<&super::image_history::Request> {
         match self {
             Self::Clipboard(material) => material.history.as_ref(),
+            Self::Capture(material) => material.history.as_ref(),
             Self::Edited(_) | Self::File(_) => None,
         }
     }
@@ -73,6 +85,7 @@ impl PlacementMaterial {
     fn resource_alive(&self) -> bool {
         match self {
             Self::Clipboard(bytes) => bytes.strong_count() != 0,
+            Self::Capture(material) => material.desktop.strong_count() != 0,
             Self::Edited(_) | Self::File(_) => true,
         }
     }
@@ -86,6 +99,7 @@ impl PlacementMaterial {
                 .to_string_lossy()
                 .into_owned(),
             Self::Clipboard(_) => "クリップボード".into(),
+            Self::Capture(_) => "範囲の取り込み".into(),
         }
     }
 
@@ -103,7 +117,7 @@ impl PlacementMaterial {
             // Actual format support is resolved by InspectDrop on this worker;
             // the board's admission query must never wait for the Susie pool.
             Self::File(path) => super::drop_input::accepts_file(path, false, true),
-            Self::Clipboard(_) => true,
+            Self::Clipboard(_) | Self::Capture(_) => true,
         }
     }
 }
@@ -112,18 +126,20 @@ struct Epoch {
     generation: u64,
     cancel: Arc<AtomicBool>,
     retired: bool,
-    clipboard: Option<PasteResource>,
+    resource: Option<RasterResource>,
 }
 
-struct PasteResource {
+struct RasterResource {
     id: RequestId,
-    payload: PastePayload,
+    payload: RasterPayload,
     on_invalidated: Box<dyn FnOnce(RequestId) + Send>,
 }
 
-enum PastePayload {
-    Reading,
+enum RasterPayload {
+    ReadingClipboard,
     Bytes(Arc<RawClipboardData>),
+    ReadingCapture,
+    Desktop(Arc<Desktop>),
 }
 
 #[derive(Clone)]
@@ -135,7 +151,7 @@ impl Default for PreparationControl {
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             retired: false,
-            clipboard: None,
+            resource: None,
         })))
     }
 }
@@ -155,14 +171,31 @@ impl PreparationControl {
         id: RequestId,
         on_invalidated: impl FnOnce(RequestId) + Send + 'static,
     ) -> bool {
+        self.begin_resource(id, RasterPayload::ReadingClipboard, on_invalidated)
+    }
+
+    pub fn begin_capture(
+        &self,
+        id: RequestId,
+        on_invalidated: impl FnOnce(RequestId) + Send + 'static,
+    ) -> bool {
+        self.begin_resource(id, RasterPayload::ReadingCapture, on_invalidated)
+    }
+
+    fn begin_resource(
+        &self,
+        id: RequestId,
+        payload: RasterPayload,
+        on_invalidated: impl FnOnce(RequestId) + Send + 'static,
+    ) -> bool {
         let mut epoch = self.0.lock().unwrap();
         if epoch.retired {
             return false;
         }
-        assert!(epoch.clipboard.is_none(), "clipboard request already owned");
-        epoch.clipboard = Some(PasteResource {
+        assert!(epoch.resource.is_none(), "raster request already owned");
+        epoch.resource = Some(RasterResource {
             id,
-            payload: PastePayload::Reading,
+            payload,
             on_invalidated: Box::new(on_invalidated),
         });
         true
@@ -174,14 +207,64 @@ impl PreparationControl {
         bytes: RawClipboardData,
     ) -> Option<PlacementMaterial> {
         let mut epoch = self.0.lock().unwrap();
-        let resource = epoch.clipboard.as_mut()?;
-        if resource.id != id || !matches!(&resource.payload, PastePayload::Reading) {
+        let resource = epoch.resource.as_mut()?;
+        if resource.id != id || !matches!(&resource.payload, RasterPayload::ReadingClipboard) {
             return None;
         }
         let bytes = Arc::new(bytes);
         let material = PlacementMaterial::clipboard(&bytes);
-        resource.payload = PastePayload::Bytes(bytes);
+        resource.payload = RasterPayload::Bytes(bytes);
         Some(material)
+    }
+
+    pub fn store_capture(&self, id: RequestId, desktop: Arc<Desktop>) -> bool {
+        let mut epoch = self.0.lock().unwrap();
+        let Some(resource) = epoch.resource.as_mut() else {
+            return false;
+        };
+        if resource.id != id || !matches!(&resource.payload, RasterPayload::ReadingCapture) {
+            return false;
+        }
+        resource.payload = RasterPayload::Desktop(desktop);
+        true
+    }
+
+    /// A short-lived borrow for creating native selection surfaces. Native
+    /// windows must not retain this CPU snapshot after the modal is dismissed.
+    pub fn capture_desktop(&self, id: RequestId) -> Option<Arc<Desktop>> {
+        let epoch = self.0.lock().unwrap();
+        let resource = epoch.resource.as_ref()?;
+        if resource.id != id {
+            return None;
+        }
+        match &resource.payload {
+            RasterPayload::Desktop(desktop) => Some(desktop.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn capture_material(
+        &self,
+        id: RequestId,
+        output: usize,
+        rect: CaptureRect,
+        history: Option<super::image_history::Request>,
+    ) -> Option<PlacementMaterial> {
+        let epoch = self.0.lock().unwrap();
+        let resource = epoch.resource.as_ref()?;
+        if resource.id != id {
+            return None;
+        }
+        let RasterPayload::Desktop(desktop) = &resource.payload else {
+            return None;
+        };
+        capture_crop_bounds(desktop, output, rect).ok()?;
+        Some(PlacementMaterial::Capture(CaptureMaterial {
+            desktop: Arc::downgrade(desktop),
+            output,
+            rect,
+            history,
+        }))
     }
 
     /// A terminal reducer event has already finished this request. Stale
@@ -190,11 +273,11 @@ impl PreparationControl {
         let resource = {
             let mut epoch = self.0.lock().unwrap();
             if epoch
-                .clipboard
+                .resource
                 .as_ref()
                 .is_some_and(|resource| resource.id == id)
             {
-                epoch.clipboard.take()
+                epoch.resource.take()
             } else {
                 None
             }
@@ -205,10 +288,12 @@ impl PreparationControl {
     #[cfg(test)]
     pub(super) fn clipboard_bytes_for_test(&self) -> Option<(RequestId, Weak<RawClipboardData>)> {
         let epoch = self.0.lock().unwrap();
-        let resource = epoch.clipboard.as_ref()?;
+        let resource = epoch.resource.as_ref()?;
         match &resource.payload {
-            PastePayload::Reading => None,
-            PastePayload::Bytes(bytes) => Some((resource.id, Arc::downgrade(bytes))),
+            RasterPayload::Bytes(bytes) => Some((resource.id, Arc::downgrade(bytes))),
+            RasterPayload::ReadingClipboard
+            | RasterPayload::ReadingCapture
+            | RasterPayload::Desktop(_) => None,
         }
     }
 
@@ -231,9 +316,9 @@ impl PreparationControl {
                 .expect("preparation generation exhausted");
             epoch.cancel = Arc::new(AtomicBool::new(retire || epoch.retired));
             epoch.retired |= retire;
-            epoch.clipboard.take()
+            epoch.resource.take()
         };
-        if let Some(PasteResource {
+        if let Some(RasterResource {
             id,
             payload,
             on_invalidated,
@@ -249,6 +334,18 @@ impl PreparationControl {
 }
 
 impl PreparationToken {
+    /// A capture read also belongs to the one typed resource reservation. A
+    /// logical cancel releases that reservation without freeing its OS permit.
+    pub(super) fn capture_is_current(&self, id: RequestId) -> bool {
+        let epoch = self.control.0.lock().unwrap();
+        !epoch.retired
+            && epoch.generation == self.generation
+            && !self.cancel.load(Ordering::Acquire)
+            && epoch
+                .resource
+                .as_ref()
+                .is_some_and(|r| r.id == id && matches!(r.payload, RasterPayload::ReadingCapture))
+    }
     pub fn ensure_current(&self) -> Result<(), String> {
         self.with_current(|| ())
             .ok_or_else(|| "付箋の取り込みを取り消しました".into())
@@ -374,6 +471,57 @@ fn recognizes_file(path: &Path, is_directory: bool) -> bool {
     super::drop_input::accepts_file(path, is_directory, supports_image)
 }
 
+/// Validate physical coordinates and the allocation before touching any pixels.
+fn capture_crop_bounds(
+    desktop: &Desktop,
+    output: usize,
+    rect: CaptureRect,
+) -> Result<(usize, usize, usize, usize), String> {
+    let invalid = || "取り込む範囲が不正です".to_owned();
+    desktop.validate()?;
+    rect.validate()?;
+    let source = desktop.outputs.get(output).ok_or_else(invalid)?;
+    let x = i64::from(rect.x) - i64::from(source.rect.x);
+    let y = i64::from(rect.y) - i64::from(source.rect.y);
+    if !source.rect.contains_rect(rect) {
+        return Err(invalid());
+    }
+    let stride = source.rect.width as usize * 4;
+    let bytes = checked_pixel_bytes(rect.width, rect.height)?;
+    Ok((x as usize, y as usize, stride, bytes))
+}
+
+fn render_capture(
+    material: &CaptureMaterial,
+    token: &PreparationToken,
+) -> Result<image::RgbaImage, String> {
+    token.ensure_current()?;
+    let desktop = material
+        .desktop
+        .upgrade()
+        .ok_or_else(|| "付箋の取り込みを取り消しました".to_owned())?;
+    let (x, y, stride, bytes) = capture_crop_bounds(&desktop, material.output, material.rect)?;
+    let source = &desktop.outputs[material.output];
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(bytes)
+        .map_err(|_| "取り込む画像のメモリを確保できませんでした".to_owned())?;
+    rgba.resize(bytes, 0);
+    let row_bytes = material.rect.width as usize * 4;
+    for (row, target) in rgba.chunks_exact_mut(row_bytes).enumerate() {
+        token.ensure_current()?;
+        let start = (y + row) * stride + x * 4;
+        for (bgra, rgba) in source.bgra[start..start + row_bytes]
+            .chunks_exact(4)
+            .zip(target.chunks_exact_mut(4))
+        {
+            rgba.copy_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
+        }
+    }
+    token.ensure_current()?;
+    image::RgbaImage::from_raw(material.rect.width, material.rect.height, rgba)
+        .ok_or_else(|| "取り込む範囲が不正です".into())
+}
+
 /// All material variants share the worker's cancellation and ACK boundary.
 fn material_renderer(raw: Option<crate::raw::RawDecodeContext>, mut file: FileDecoder) -> Render {
     let mut renderer = EditRenderer::new(raw.clone());
@@ -396,6 +544,7 @@ fn material_renderer(raw: Option<crate::raw::RawDecodeContext>, mut file: FileDe
                     .ok_or_else(|| "付箋の取り込みを取り消しました".to_owned())?;
                 crate::clipboard_capture::data::decode_image_rgba(&bytes)
             }
+            PlacementMaterial::Capture(material) => render_capture(material, token),
             PlacementMaterial::Edited(material) => {
                 let pixels = renderer.render(
                     &material.source,
@@ -605,6 +754,10 @@ impl PrepareWorker {
 #[cfg(test)]
 #[path = "placement_pixels_tests.rs"]
 mod placement_pixels_tests;
+
+#[cfg(test)]
+#[path = "capture_resource_tests.rs"]
+mod capture_resource_tests;
 
 #[cfg(test)]
 mod tests {

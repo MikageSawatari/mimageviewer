@@ -3,7 +3,7 @@ use crate::settings::Settings;
 use serde_json::json;
 
 #[test]
-fn defaults_disabled_candidates_roundtrip_and_unimplemented_capture_never_resolves() {
+fn defaults_disabled_candidates_roundtrip_and_enabled_capture_resolves() {
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
     let defaults = settings.ref_board_hotkeys.clone();
     assert!(!defaults.resolved().any_enabled());
@@ -17,7 +17,11 @@ fn defaults_disabled_candidates_roundtrip_and_unimplemented_capture_never_resolv
         "Ctrl+Shift+Alt+C"
     );
     settings.ref_board_hotkeys.capture_region.enabled = true;
-    assert!(!settings.ref_board_hotkeys.resolved().any_enabled());
+    assert!(settings.ref_board_hotkeys.resolved().any_enabled());
+    assert_eq!(
+        settings.ref_board_hotkeys.resolved().capture_region,
+        defaults.capture_region.effective()
+    );
     settings.ref_board_hotkeys.menu.enabled = true;
     assert!(settings.ref_board_hotkeys.resolved().any_enabled());
     settings.ref_board_hotkeys.menu.enabled = false;

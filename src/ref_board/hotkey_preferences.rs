@@ -179,6 +179,7 @@ impl RefBoardHotkeys {
         Hotkeys {
             menu: self.menu.active(),
             toggle_display: self.toggle_display.active(),
+            capture_region: self.capture_region.active(),
             toggle_mode: self.toggle_mode.active(),
             next_board: self.next_board.active(),
             previous_board: self.previous_board.active(),

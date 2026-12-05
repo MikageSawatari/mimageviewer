@@ -248,12 +248,14 @@ pub(crate) enum PlaceSource {
     Main,
     Paste,
     Drop,
+    Capture,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PlacePosition {
     CursorMonitor(Monitor),
     Drop { point: Point, monitor: Monitor },
+    ExactRect { rect: Rect, monitor: Monitor },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,6 +295,7 @@ enum DisplayIntent {
 pub(crate) enum CreationReason {
     Management,
     Placement(Ticket),
+    Capture(RequestId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -336,6 +339,11 @@ pub(crate) struct ArrangementContext {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Command {
+    CaptureRegion,
+    BeginCapture {
+        request: RequestId,
+        preloaded: bool,
+    },
     PointerDown {
         item: ItemId,
         point: Point,
@@ -460,6 +468,28 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
+    CaptureReady {
+        request: RequestId,
+        outputs: Vec<super::capture_pixels::CaptureRect>,
+    },
+    CaptureDown {
+        request: RequestId,
+        output: usize,
+        point: super::capture_pixels::CapturePoint,
+    },
+    CaptureMove {
+        request: RequestId,
+        point: super::capture_pixels::CapturePoint,
+    },
+    CaptureUp {
+        request: RequestId,
+        point: super::capture_pixels::CapturePoint,
+    },
+    CaptureCancel(RequestId),
+    CaptureFailed {
+        request: RequestId,
+        error: String,
+    },
     /// Service/App boundary, distinct from new item-window input.
     ExternalCommand(Command),
     MemoFailed {
@@ -566,6 +596,22 @@ pub(crate) enum Notification {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
+    ReserveCapture,
+    SuspendCaptureFeedback,
+    NotifyCaptureFailure(String),
+    AcquireDesktop {
+        request: RequestId,
+        preloaded: bool,
+    },
+    ShowCapture(RequestId),
+    DrawCapture(Option<super::capture_pixels::CaptureRect>),
+    EndCapture,
+    PrepareCapture {
+        request: RequestId,
+        origin: Origin,
+        output: usize,
+        rect: super::capture_pixels::CaptureRect,
+    },
     ItemAdded,
     NotifyMemoFailure {
         error: String,
@@ -740,6 +786,7 @@ enum PasteState {
     #[default]
     Idle,
     InFlight(RequestId),
+    Capture(RequestId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -960,13 +1007,14 @@ impl BoardState {
 
     pub fn paste_request(&self) -> Option<RequestId> {
         match self.paste {
-            PasteState::Idle => None,
+            PasteState::Idle | PasteState::Capture(_) => None,
             PasteState::InFlight(request) => Some(request),
         }
     }
 
     fn finish_paste(&mut self, request: RequestId, effects: &mut Vec<Effect>) {
-        if self.paste == PasteState::InFlight(request) {
+        if matches!(self.paste, PasteState::InFlight(id) | PasteState::Capture(id) if id == request)
+        {
             self.paste = PasteState::Idle;
             effects.push(Effect::ReleaseClipboard(request));
         }
@@ -1054,6 +1102,7 @@ impl BoardState {
     }
 
     fn next_ticket(&mut self, effects: &mut Vec<Effect>) -> Ticket {
+        self.cancel_region_capture(effects);
         self.right_menu_press = RightMenuPress::Idle;
         self.cancel_paste(effects);
         // Exhaustion is impossible in a process lifetime; never recycle tickets.
@@ -1225,6 +1274,9 @@ impl BoardState {
         source: super::notices::NoticeSource,
         effects: &mut Vec<Effect>,
     ) {
+        if self.handle_region_capture(&event, effects) {
+            return;
+        }
         if let Event::MemoFailed { session, error } = event {
             if self.memo_edit().is_some_and(|edit| edit.session == session) {
                 self.finish_memo(session, None, effects);
@@ -1302,7 +1354,7 @@ impl BoardState {
                 {
                     self.release_memo_click(effects);
                 } else if matches!(&event, Event::Command(command) if !matches!(command,
-                    Command::Place(PlaceRequest { source:PlaceSource::Paste,.. }) |
+                    Command::Place(PlaceRequest { source:PlaceSource::Paste | PlaceSource::Capture,.. }) |
                     Command::CompletePreparation(_) | Command::SaveCurrentPlacement { .. }))
                 {
                     return;
@@ -1337,7 +1389,7 @@ impl BoardState {
                 // These are continuations of requests already accepted, never new input.
                 Event::Command(
                     Command::Place(PlaceRequest {
-                        source: PlaceSource::Paste,
+                        source: PlaceSource::Paste | PlaceSource::Capture,
                         ..
                     })
                     | Command::CompletePreparation(_)
@@ -1379,7 +1431,7 @@ impl BoardState {
         if self.run == RunState::Stopped {
             return;
         }
-        if self.paste_request().is_some()
+        if self.resource_request().is_some()
             && matches!(
                 &event,
                 Event::Command(
@@ -1395,13 +1447,19 @@ impl BoardState {
             return;
         }
         if let Event::Added { placement, .. } = &event
-            && placement.request.source == PlaceSource::Paste
+            && matches!(
+                placement.request.source,
+                PlaceSource::Paste | PlaceSource::Capture
+            )
         {
             self.finish_paste(placement.request.id, effects);
         }
         if let Event::Command(Command::CompletePreparation(placement)) = &event
-            && placement.request.source == PlaceSource::Paste
-            && self.paste_request() != Some(placement.request.id)
+            && matches!(
+                placement.request.source,
+                PlaceSource::Paste | PlaceSource::Capture
+            )
+            && self.resource_request() != Some(placement.request.id)
         {
             return;
         }
@@ -1602,6 +1660,12 @@ impl BoardState {
             return;
         }
         match event {
+            Event::CaptureReady { .. }
+            | Event::CaptureDown { .. }
+            | Event::CaptureMove { .. }
+            | Event::CaptureUp { .. }
+            | Event::CaptureCancel(_)
+            | Event::CaptureFailed { .. } => unreachable!(),
             Event::ExternalCommand(_) | Event::MemoFailed { .. } | Event::MemoFinished { .. } => {
                 unreachable!()
             }
@@ -2098,6 +2162,16 @@ impl BoardState {
                     });
                 }
             }
+            Command::CaptureRegion => {
+                if self.capture_available() {
+                    effects.push(Effect::ReserveCapture);
+                } else {
+                    effects.push(Effect::Notify(Notification::InputRejected));
+                }
+            }
+            Command::BeginCapture { request, preloaded } => {
+                self.begin_region_capture(request, preloaded, effects)
+            }
             Command::Place(request) => self.place(request, effects),
             Command::CompletePreparation(placement) => {
                 effects.push(Effect::StorePreparedPlacement(placement.request.id))
@@ -2370,6 +2444,19 @@ impl BoardState {
         if request.source == PlaceSource::Paste && self.paste_request() != Some(request.id) {
             return;
         }
+        if request.source == PlaceSource::Capture {
+            if self.capture_request() == Some(request.id) && request.origin == self.origin() {
+                if let Some(workspace) = self.display.selected() {
+                    effects.push(Effect::PreparePlacement(AcceptedPlacement {
+                        request,
+                        workspace,
+                    }));
+                }
+            } else {
+                self.finish_paste(request.id, effects);
+            }
+            return;
+        }
         if request.source != PlaceSource::Main
             && (request.origin != self.origin() || request.origin.is_none() || !self.can_edit())
         {
@@ -2427,6 +2514,9 @@ impl BoardState {
             self.workspaces.push(workspace);
         }
         match reason {
+            CreationReason::Capture(request) => {
+                self.capture_workspace_created(request, workspace, effects);
+            }
             CreationReason::Management => {
                 if self.display == RuntimeDisplayState::Empty {
                     self.display = RuntimeDisplayState::Hidden(workspace);
@@ -2515,3 +2605,6 @@ impl BoardState {
         }
     }
 }
+
+#[path = "board_capture.rs"]
+mod region_capture;

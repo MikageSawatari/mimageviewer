@@ -302,7 +302,7 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 - 元ファイルのない Clipboard は、§14.19 の履歴設定が有効なら、展開結果を現在の token 下で採用した点で履歴保存が成立する。
   元寸法の RGBA を store と共有し、deliver → 履歴 PNG の保存 → ACK 待ちの順。同点より後の配置取消・store の通常拒否は履歴を取り消さない。
-  Edited / File / Duplicate は対象外。範囲の取り込み A は未実装で、History Kind の Capture だけを予約する。
+  Edited / File / Duplicate は対象外。範囲の取り込み A は確定時の設定・日時を Kind::Capture として同じ履歴経路へ渡す (§14.20)。
 
 - エクスプローラーからの画像ファイルのドロップ: board スレッドの drop target がパスだけを準備 worker へ渡す。
   ファイル属性と対応拡張子は準備 worker で検査し、画像ごとの Place を reducer が最終受付した後、同じ worker が
@@ -461,7 +461,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 
 `board_menu_items(snapshot)` が native / ツール両メニューの項目・順・条件・登録結果由来のキー表示を一括で決める。
 ツール側は見出しだけ省き、native 側はボード名の & を && にエスケープしてキーをタブ右寄せにする。
-未読込・利用不可でも設定は常に表示し、board の操作部分だけを状態表示に置き換える。範囲の取り込みは A 実装まで両メニューに出さない。
+未読込・利用不可でも設定は常に表示し、board の操作部分だけを状態表示に置き換える。「範囲を取り込む」は共通定義に出し、reducer の受付表で有効・無効を決める (§14.20)。選択キーは付けない。capture_region は既定無効、保存候補 Ctrl+Shift+Alt+C、有効なら OS 登録する。
 
 #### メニューの窓と前面
 - メニューは前面化が必要なので、出している間は前面のアプリからフォーカスが移る。排他的な全画面のゲームはフォーカスの移動で最小化されることがあるので、
@@ -2385,6 +2385,7 @@ board スレッドの同期処理 (修正 4 実装後、2026-12-05。実機の�
 | 10. 通知のフォント・DrawText の計測 / paint | `notice_native.rs::show` / `paint` | GDI 窓所有の board に残す。show は `notice_show`、paint は `notice_paint` の 1 秒集計 |
 | 11. ヒント窓のフォント計測・paint | `hint_native.rs` | GDI 窓所有の board に残す。DPI ごとの計測を `hint_measure`、描画を `hint_paint` の 1 秒窓へ集計 |
 | 12. メモのフォント・折り返し・paint | `memo_native.rs` / `memo::LayoutCache` | GDI 窓所有の board に残す。本文・幅・DPI の変更時だけ最大 1000 UTF-16 単位を計測、paint を `memo_paint` の 1 秒窓へ集計 (§14.17) |
+| 13. 範囲の取り込み | `capture_read.rs` / `capture_acquire.rs` / `capture_overlay.rs` | DXGI の作成・取得・Map・回転を短命 worker で行う。board は結果を待たず、静止 DIB とモニターごとの窓を一度準備して使い回す。取得の内訳とメニュー表示までを個別計測 (§14.20) |
 
 store・準備・デコードは worker で、board スレッドでファイル I/O・DB 処理を行わず、worker の完了を待たない (外部の COM 呼び出しは表のとおり)。
 
@@ -3259,6 +3260,154 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 `ref_board_hotkeys_preferences_registration_result_light`。更新は設計担当、実装担当は PNG を生成しない。
 未確認: コンパイル・テスト実行・snapshot 更新、実機のフォルダ選択/Explorer/既定フォルダ、遅い保存先での待ち時間とプロセスピークメモリ。
 実装担当は引数なし cargo fmt と UI glyph 検査だけを実行し、製品起動・ビルド・テスト・コミットは行わない。レビュー判定は記録しない。
+
+### 14.20 画面の一部を取り込む A (2026-12-06)
+
+正本 capture-and-memo §9、entry-and-hotkeys §9、image-history §9 の順で適用した。
+前提の食い違いは見つからなかった。B/C/D の実装記録は当時の記録として残す。
+本節により C の capture_region の未登録・未実装表示と、D の Capture 予約を実装済みに更新する。
+
+| 契約 | 実装 |
+| --- | --- |
+| 9.0.1 / 9.2 入口 | 直接ホットキーは取得完了後に初めて重ね窓を前面化する。Hidden の画像窓も最初のフレームを所有するまで表示しない。native メニューは毎回取得してから表示し、選択時に限りその画像を使う。Tools は ServiceCommand::CaptureRegion の採用後に取得する。共通 board_menu_items が項目・有効状態・登録済みショートカットを作る。runtime hotkey ID 1〜5 は維持し、CaptureRegion を 6 とした |
+| 9.1 モーダル | RejectModal::CaptureSelect(Session) は Menu の deferred と別。Session は要求 ID・固定した Origin・取得元・Destination/Acquiring/Selecting と選択の anchor/output を持つ。利用者の新しい入力は再実行せず拒否し、受付済みの Place / CompletePreparation / Added / 保存応答は FIFO を通す。MemoEdit / 消費済みクリック中も確定済み Capture の Place を継続として通す |
+| 9.2 受付 | 下表の capture_available が直接入口・両メニューの共通判断。Service の要求 ID を効果結果として予約し、開始時の宛先を固定。Empty では store worker に作成を依頼してその応答の board だけを採用する。外部 Hide/Switch/終了等では状態を先に取消し、遅い取得・座標・失敗を捨てる。メニューは取得待ちから native 表示中まで論理的に Open。外部 Hide/Switch は従来どおり deferred に保持し、取得結果到着時・Capture 選択時に共通の reducer 観測で画像を失効させ、MenuClosed 後に外部操作を適用する |
+| 9.3 画素・所有 | PreparationControl の一枠を RasterResource とし、Clipboard の読取/bytes と Capture の読取/Desktop を型で分ける。確定した material は Weak Desktop・output・物理 rect・履歴 metadata のみ。要求 ID が一致する終端だけが資源を解放する。取得 worker は別の単一 permit・Weak BoardReply・現在性 token。論理取消では permit を解放せず、worker の終了で解放する |
+| メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
+| 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。AcquireNextFrame は一度、250ms の有限待ち。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
+| 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、暗い全面と明るい選択領域を描く。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で Capture overlay を最上位へ戻す (focus は変更しない)。終了時に全 overlay を破棄する |
+| 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が対象の現モニター情報を収集し、ExactRect は初期縮小/clamp を通さず物理位置を保つ。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
+| D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
+| 失敗 | 取得・overlay 作成/描画・prepare の失敗は製品 logger と既存 PreparationFailed 通知を一度出して終端。取消と失効は無通知。新しい再試行・遅延・board/App の待機・方式の fallback は加えない。失効した native callback の失敗も新しい要求へ通知しない。取得返信も既存の NoticeSource を運び、Tools の取得失敗は MainWindow、ホットキー/選択画面の失敗は Board へ通知する |
+
+受付表 (メニューは表示用の snapshot へ写し、採用時にも reducer が再判定):
+
+| 状態 | Capture の受付 |
+| --- | --- |
+| Empty | 受理。宛先を一つ作成して固定 |
+| Hidden | 受理。取得後に同じ board を表示 |
+| Shown / Loading / Ready | 受理。同じ選択先と ticket を固定 |
+| ViewOnly | 受理。付箋にする Main Place と同じ。操作モードは変えない |
+| ChangesStopped / 描画不可 / 終了済み | 拒否 |
+| Clipboard/Capture の共有資源が使用中、別の拒否モーダル、gesture 中、board 作成中 | 拒否。追加キューは作らない |
+
+メモリ上限 (確保前に寸法・乗算・全出力の合計を検査):
+
+- 取得する各辺は最大 32768、全出力の CPU BGRA 合計は **256 MiB**。
+- 追加作業域は **256 MiB**。GPU staging は一出力ずつ作り、論理寸法を事前検査する。driver の RowPitch は Map 後に判明するため、Mapped slice を作る前に pitch×height が 256 MiB 以下か検査する。GPU driver 自体の内部確保量をこの値で保証するものではない。
+- overlay の静止 DIB の合計は最大 **256 MiB**。暗色の全画素コピーを作らない。選択の確定では overlay を先に破棄する。
+- 切出し RGBA は最大 **256 MiB**、store の縮小画素は最大 **256 MiB**。元 RGBA は履歴と store で同じ Arc。Capture 自身の保有 raster は prepare/store/history の重なりで最大 **768 MiB** (Desktop + 選択 RGBA + 縮小)。PNG の最大 384 KiB 行 buffer + 64 KiB chunk + DEFLATE 作業域は §14.19 と同じ。
+- メニュー事前取得は Clipboard と共存できるため、D の上限に CPU Desktop と一出力の staging が加わり得る。通常の表示 cache・DB・decoder/FIR/WebP・GPU driver 内部領域を含むプロセス全体のピークではない。実測は未実施。
+
+perf (category `ref_board`、無効時に時計を取得しない):
+
+| kind | 値 / 区間 |
+| --- | --- |
+| capture_acquire | ReadJob 全体、ms / result |
+| capture_acquire_total | DXGI 関数全体、elapsed_us |
+| capture_enumerate / capture_device_new / capture_duplication_new | 列挙 / adapter device / output duplication の elapsed_us |
+| capture_frame_acquire / capture_readback | 有限取得 / staging・Map・回転読出しの elapsed_us |
+| capture_menu | 取得開始 → TrackPopupMenu 直前 (メニュー作成・前面化を含む) の ms。取得の各内訳と併読する |
+| history_save | D と共通。確定した選択 RGBA の保存時間・画素数 |
+
+変更ファイルは新設 capture_state.rs / board_capture.rs / capture_pixels.rs / capture_acquire.rs /
+capture_overlay.rs / capture_read.rs / capture_resource_tests.rs / board_capture_contract_tests.rs、
+既存の reducer・Driver・Engine・PreparationControl・service・geometry・notices・perf・hotkey・共通メニュー、
+設定画面/Tools とそのテスト、keymap-spec、本計画書。Cargo features は追加しない。
+既存の Win32_Graphics_Direct3D / Direct3D11 / Dxgi / Dxgi_Common / Gdi を使う。
+
+追加/更新テストの完全名は下記。テストは未実行。
+
+```text
+ref_board::capture_pixels::tests::rotations_remove_row_padding_and_preserve_channels
+ref_board::capture_pixels::tests::desktop_and_staging_caps_are_checked_before_copy
+ref_board::capture_pixels::tests::negative_monitor_coordinates_and_half_open_selection
+ref_board::capture_read::tests::canceled_capture_retains_permit_until_worker_body_exits
+ref_board::capture_read::tests::stale_completion_drops_pixels_and_does_not_notify
+ref_board::capture_read::tests::capture_spawn_failure_drops_body_and_its_permit
+ref_board::prepare_worker::capture_resource_tests::capture_resource_is_one_typed_owner_and_release_is_request_scoped
+ref_board::prepare_worker::capture_resource_tests::capture_cancel_releases_pixels_before_callback_and_callback_runs_outside_lock
+ref_board::prepare_worker::capture_resource_tests::capture_crops_physical_negative_coordinates_directly_to_rgba
+ref_board::prepare_worker::capture_resource_tests::queued_capture_releases_pixels_while_an_older_store_ack_is_blocked
+ref_board::prepare_worker::capture_resource_tests::confirmed_capture_history_shares_only_the_selected_rgba
+ref_board::board_thread::driver::contracts::captures::all_three_capture_entrances_use_the_real_prepare_and_store_with_exact_large_selection
+ref_board::board_thread::driver::contracts::captures::native_menu_waits_for_the_acquired_frame_and_discards_unused_pixels_on_exit
+ref_board::board_thread::driver::contracts::captures::selection_rejects_new_input_without_replaying_it_after_cancel
+ref_board::board_thread::driver::contracts::captures::canceled_acquisition_keeps_physical_permit_and_late_reply_cannot_restore_selection
+ref_board::board_thread::driver::contracts::captures::paste_and_capture_share_admission_and_retirement_drops_late_pixels
+ref_board::board_thread::driver::contracts::captures::external_switch_cancels_selecting_snapshot_and_stale_coordinates_are_ignored
+ref_board::board_thread::driver::contracts::captures::capture_admission_table_is_shared_by_hotkey_native_menu_and_tools
+ref_board::board_thread::driver::contracts::captures::zero_size_capture_selection_and_acquisition_failure_never_add_or_save
+ref_board::board_thread::driver::contracts::captures::external_hide_and_switch_during_menu_acquisition_or_selection_drop_the_snapshot
+ref_board::board_thread::driver::contracts::captures::hidden_board_is_not_shown_until_the_first_frame_is_owned
+ref_board::board_thread::driver::contracts::captures::display_changes_before_menu_display_inside_menu_and_during_selection_invalidate_capture
+ref_board::board_thread::driver::contracts::captures::accepted_main_placement_store_reply_progresses_during_capture_selection
+ref_board::board_thread::driver::contracts::captures::capture_select_hides_feedback_and_native_failure_notifies_once_but_stale_failure_is_silent
+ref_board::board_thread::driver::contracts::captures::capture_worker_spawn_failure_or_panic_finishes_once_and_allows_the_next_request
+ref_board::geometry::capture_tests::exact_capture_keeps_negative_physical_position_without_initial_clamp
+ref_board::geometry::capture_tests::capture_store_resize_retains_uniform_scale_and_allows_rounding_of_the_other_edge
+ref_board::board_menu::tests::shortcuts_use_only_successful_snapshot_registrations_including_capture
+ref_board::board_menu::tests::only_enabled_capture_reaches_os_registration
+ref_board::board_menu::tests::capture_row_uses_shared_admission_and_service_command_after_settings_separator
+ref_board::hotkey_runtime::tests::native_capture_selection_uses_snapshot_admission_and_successful_shortcut
+ref_board::hotkey_runtime::tests::manager_menu_separators_zero_boards_and_access_keys_are_unambiguous
+ref_board::hotkey_runtime::tests::menu_models_cover_visibility_modes_zero_one_nine_and_ten_boards
+ref_board::hotkey_runtime::tests::menu_filter_routes_only_board_hotkeys_in_menu_context
+ref_board::hotkey_runtime::tests::recovery_menu_entries_use_counts_g_a_and_stable_command_ids_in_both_modes
+ref_board::hotkey_preferences::tests::defaults_disabled_candidates_roundtrip_and_enabled_capture_resolves
+ui_dialogs::ref_board::tests::capture_tools_entry_uses_shared_admission_and_dispatches_service_intent
+ui_dialogs::ref_board::tests::ref_board_menu_commands_and_counts_are_derived_from_snapshot
+ui_dialogs::ref_board_settings::tests::capture_hotkey_settings_cancel_preserves_live_and_ok_registers_enabled_candidate
+ui_dialogs::ref_board_settings::tests::registration_results_follow_draft_key_enabled_and_attempted_operation
+ui_dialogs::ref_board_settings::tests::registration_messages_and_fixed_left_columns_keep_disabled_rows_stable
+ref_board::board_thread::driver::contracts::captures::confirmed_capture_placement_and_store_reply_continue_when_memo_edit_opens_before_delivery
+ref_board::board_thread::driver::contracts::captures::capture_acquisition_failure_preserves_tools_or_board_notice_source_across_worker_reply
+```
+
+nextest filter: `test(/ref_board/)`。
+UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hotkeys_preferences_dark`、
+`ref_board_hotkeys_preferences_registration_result_light`。更新は設計担当が行い、実装担当は PNG を生成しない。
+
+未確認: コンパイル・テスト実行、実機 DXGI (GPU/ゲーム/保護された内容/HDR/回転/混在 DPI)、
+実際のメニュー遅延・選択の focus/Z 順・GDI 描画・メモリのピーク。
+HDR の色/明るさは保証しない。保護された内容は黒くなる場合がある。複数出力の取得時刻は同期しない。
+重ね窓の前面化で排他全画面ゲームが最小化され得る旨を設定画面にも明記した。
+公開マニュアル・privacy 等は別担当の公開文書更新時に反映する。htdocs と detached は変更しない。
+実装担当は引数なし cargo fmt、glyph 検査、ソース/差分の静的確認だけを行い、ビルド・テスト・製品起動・コミットは行わない。
+
+#### 独立レビュー第1回への対応・関連テスト失敗の修正
+
+- 右 DOWN の Cancel post が通常の右 UP を下の窓へ漏らす指摘は実装の不具合だった。
+  `capture_input::pointer_message` / `PointerMessage::fact` / `event` を本番 WndProc と契約テストで共有する。
+  右 DOWN は処理済みとして返すだけ、右 UP で Cancel を post し、双方を DefWindowProc に渡さない。
+  左 DOWN は anchor の事実だけ、左 UP が確定またはゼロ面積取消の事実であり、この順序も同じ共通経路で検査する。
+- 失敗1はテストの fixture 前提の誤り。store が作る board は topmost=true のため BringToFront は存在しない。
+  常にある ToggleMode を「取り込み以外の選択」とし、未使用画像の最後の参照がメニュー終了で消える検査は維持した。
+- 失敗2は cleanup の実装の退行。mouse capture と画面取り込みの名前の衝突ではなく、
+  reducer が生成した ReleaseCapture まで actions.clear で捨てたことが原因。
+  通常の作業は破棄しつつ、その解放効果は本番 execute (同期通知の収集 guard 付き) で一度実行してから窓を閉じる。
+  既存メモテストの cleanup 経路へ WM_CAPTURECHANGED 相当を注入し、解放の実行回数も検査する。
+- 失敗3/4は外部 Hide を一律に Closing へ変えた実装の退行。
+  §9.1 の既存 Menu 契約を維持し、取得待ちも native 表示中も Open として入力・応答を deferred に保持する。
+  `menu_capture_is_current` は deferred の外部終了を読む reducer の共通観測であり、追加 pending フラグはない。
+  表示前なら画像を捨てて MenuClosed へ、表示中ならメニュー終了時に画像と Capture 選択を捨て、既存 deferred の外部操作を適用する。
+  ChangesStopped は取得待ちでも即座に適用し、失効した返信で MenuClosed を配送して既存 deferred を終える。
+  既存2テストの Open/deferred/書込み停止の期待は変更していない。
+- 設計担当の board_menu.rs の matches! 修正と、更新済み3スナップショットを保持した。
+  新しい UI 文言・Cargo feature はない。引数なし cargo fmt とソース確認のみで、ビルド・テスト・コミットは行わない。
+
+追加テストの完全名 (未実行):
+
+```text
+ref_board::capture_input::tests::button_downs_are_handled_without_finishing_and_ups_produce_terminal_facts
+ref_board::capture_input::tests::pointer_message_constants_match_the_wndproc_user32_messages
+ref_board::board_thread::driver::contracts::captures::right_cancel_message_translation_keeps_overlays_through_down_and_destroys_after_up
+ref_board::board_thread::driver::contracts::captures::left_confirm_and_zero_area_message_translation_keep_overlays_until_up
+ref_board::board_thread::driver::contracts::captures::prefetch_wait_keeps_menu_open_defers_input_and_applies_write_stop_immediately
+```
+
+既存の失敗4件と併せて `test(/ref_board/)` で検査する。
+型・名前・cfg と Win32 定数の import をソースで照合。実 Win32 のクリック配送・窓の寿命は実機未確認。
 
 ## 15. 実装前のスパイク (未確認事項)
 

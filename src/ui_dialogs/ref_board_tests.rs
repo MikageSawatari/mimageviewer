@@ -509,7 +509,7 @@ fn tools_menu_uses_shared_rows_for_availability_loading_modes_and_literal_ampers
             };
             state.shown_item_count = 3;
             state.offscreen_item_count = 1;
-            let rows = board_menu_items(&state);
+            let rows = board_menu_items(&state, state.capture_available);
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .build_ui(move |ui| {
@@ -1137,6 +1137,39 @@ fn ref_board_bring_to_front_tools_entry_matches_snapshot_and_sends_service_inten
                 assert!(harness.query_by_label("付箋を手前に出す").is_none());
                 assert!(commands.borrow().is_empty());
             }
+        }
+    }
+}
+
+#[test]
+fn capture_tools_entry_uses_shared_admission_and_dispatches_service_intent() {
+    for available in [false, true] {
+        let mut state = snapshot();
+        state.capture_available = available;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let recorded = commands.clone();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                draw_board_menu(ui, &state, |command| recorded.borrow_mut().push(command));
+            });
+        harness.run_steps(2);
+        assert_eq!(
+            harness
+                .get_by_label("範囲を取り込む")
+                .accesskit_node()
+                .is_disabled(),
+            !available
+        );
+        harness.get_by_label("範囲を取り込む").click();
+        harness.run();
+        if available {
+            assert!(matches!(
+                commands.borrow().as_slice(),
+                [ServiceCommand::CaptureRegion]
+            ));
+        } else {
+            assert!(commands.borrow().is_empty());
         }
     }
 }

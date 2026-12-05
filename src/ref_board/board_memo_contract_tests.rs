@@ -973,6 +973,14 @@ fn consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_witho
             ModalState::Reject(memo::RejectModal::ConsumedClick(_))
         ));
         f.trace.effects.borrow_mut().clear();
+        if exit == 3 {
+            f.inject(Trigger::Release, move |driver| {
+                assert!(driver.engine.try_borrow_mut().is_ok());
+                // Model ReleaseCapture's synchronous WM_CAPTURECHANGED. It
+                // must be collected, not inline-drive the borrowed host.
+                driver.window_event(Event::CaptureLost { token });
+            });
+        }
         match exit {
             0 => translated_pointer(
                 &f,
@@ -1015,6 +1023,18 @@ fn consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_witho
             &ModalState::None
         );
         assert!(f.trace.effects.borrow().contains(&Effect::ReleaseCapture));
+        if exit == 3 {
+            assert_eq!(
+                f.trace
+                    .effects
+                    .borrow()
+                    .iter()
+                    .filter(|effect| matches!(effect, Effect::ReleaseCapture))
+                    .count(),
+                1,
+                "cleanup must execute mouse capture release exactly once before discarding work"
+            );
+        }
         assert!(f.trace.menu_owners.borrow().is_empty());
         let saved = rows(&f, f.workspace);
         if matches!(exit, 4 | 6) {

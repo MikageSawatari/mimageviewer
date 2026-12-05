@@ -71,7 +71,7 @@ fn draw_board_menu(
         BoardMenuAction as A, BoardMenuKind as K, board_menu_items,
     };
     let mut open = None;
-    for row in board_menu_items(snapshot) {
+    for row in board_menu_items(snapshot, snapshot.capture_available) {
         match row.kind {
             K::Header => continue,
             K::Separator => {

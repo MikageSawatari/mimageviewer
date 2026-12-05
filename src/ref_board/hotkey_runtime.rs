@@ -164,7 +164,7 @@ impl MenuEntry {
 
 pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
     use super::board_menu::{BoardMenuAction as A, BoardMenuKind as K, board_menu_items};
-    board_menu_items(snapshot)
+    board_menu_items(snapshot, snapshot.capture_available)
         .into_iter()
         .map(|row| {
             let action = match row.kind {
@@ -172,6 +172,7 @@ pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
                 K::Separator => MenuAction::Separator,
                 K::Action(A::OpenMain(kind)) => MenuAction::OpenMain(kind),
                 K::Action(action) => MenuAction::Command(match action {
+                    A::CaptureRegion => Command::CaptureRegion,
                     A::Recall => Command::RecallOffscreen,
                     A::Gather => Command::GatherAll,
                     A::BringToFront => Command::BringToFront,
@@ -340,7 +341,7 @@ mod tests {
                 None
             );
         }
-        for id in [0, 6, usize::MAX] {
+        for id in [0, 7, usize::MAX] {
             assert_eq!(
                 menu_hotkey_input(MENU_MESSAGE_CONTEXT, control, control, HOTKEY_MESSAGE, id),
                 None
@@ -387,14 +388,14 @@ mod tests {
                 assert_eq!(menu_command(&entries, gather.id), Some(Command::GatherAll));
                 if offscreen == 0 {
                     assert_eq!(menu_command(&entries, 3), None);
-                    assert_eq!(entries[3].id, 4);
+                    assert_eq!(entries[4].id, 4);
                 } else {
                     assert_eq!(
-                        entries[3].label,
+                        entries[4].label,
                         format!("画面外の付箋を引き寄せる ({offscreen} 枚)")
                     );
                     assert_eq!(
-                        menu_command(&entries, entries[3].id),
+                        menu_command(&entries, entries[4].id),
                         Some(Command::RecallOffscreen)
                     );
                 }
@@ -443,6 +444,34 @@ mod tests {
             let entries = menu_entries(&snapshot);
             assert_eq!(menu_command(&entries, 3), None);
             assert_eq!(menu_command(&entries, 4), None);
+        }
+    }
+
+    #[test]
+    fn native_capture_selection_uses_snapshot_admission_and_successful_shortcut() {
+        let mut snapshot = RefBoardSnapshot {
+            availability: Availability::Available,
+            hotkeys: vec![HotkeyRegistration {
+                action: HotkeyAction::CaptureRegion,
+                key: "Ctrl+Shift+Alt+C".parse().unwrap(),
+                registered: Some(true),
+                error_code: None,
+            }],
+            ..Default::default()
+        };
+        for available in [false, true] {
+            snapshot.capture_available = available;
+            let entries = menu_entries(&snapshot);
+            let capture = &entries[3];
+            assert_eq!(capture.label, "範囲を取り込む\tCtrl+Shift+Alt+C");
+            assert_eq!(
+                menu_selection(&entries, capture.id),
+                if available {
+                    MenuSelection::Board(Command::CaptureRegion)
+                } else {
+                    MenuSelection::None
+                }
+            );
         }
     }
 
@@ -570,9 +599,9 @@ mod tests {
                         ..Default::default()
                     };
                     let entries = menu_entries(&snapshot);
-                    let rows = board_menu_items(&snapshot);
+                    let rows = board_menu_items(&snapshot, snapshot.capture_available);
                     assert_eq!(entries.len(), rows.len());
-                    assert_eq!(entries.len(), 8 + (count as usize).max(1));
+                    assert_eq!(entries.len(), 9 + (count as usize).max(1));
                     for (entry, row) in entries.iter().zip(rows) {
                         assert_eq!(entry.id, row.id);
                         assert_eq!(entry.label, row.label.replace('&', "&&"));

@@ -171,6 +171,7 @@ impl FromStr for Hotkey {
 pub(crate) struct Hotkeys {
     pub menu: Hotkey,
     pub toggle_display: Hotkey,
+    pub capture_region: Hotkey,
     pub toggle_mode: Hotkey,
     pub next_board: Hotkey,
     pub previous_board: Hotkey,
@@ -181,6 +182,7 @@ impl Default for Hotkeys {
         Self {
             menu: Hotkey::None,
             toggle_display: Hotkey::None,
+            capture_region: Hotkey::None,
             toggle_mode: Hotkey::None,
             next_board: Hotkey::None,
             previous_board: Hotkey::None,
@@ -193,6 +195,7 @@ impl Hotkeys {
         [
             self.menu,
             self.toggle_display,
+            self.capture_region,
             self.toggle_mode,
             self.next_board,
             self.previous_board,
@@ -214,11 +217,12 @@ mod tests {
         assert_eq!(
             [
                 defaults.toggle_display,
+                defaults.capture_region,
                 defaults.toggle_mode,
                 defaults.next_board,
                 defaults.previous_board
             ],
-            [Hotkey::None; 4]
+            [Hotkey::None; 5]
         );
         assert!(
             !Hotkeys {

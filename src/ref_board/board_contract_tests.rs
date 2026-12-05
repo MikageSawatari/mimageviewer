@@ -541,6 +541,16 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    capture_test: Cell<bool>,
+    capture_feedback_hidden: Cell<bool>,
+    capture_jobs: RefCell<Vec<crate::ref_board::capture_read::ReadJob>>,
+    capture_shown: RefCell<
+        Vec<(
+            RequestId,
+            std::sync::Weak<crate::ref_board::capture_pixels::Desktop>,
+        )>,
+    >,
+    capture_ends: Cell<usize>,
     original_rasters: Arc<std::sync::Mutex<Vec<std::sync::Weak<image::RgbaImage>>>>,
     before_memo_begin: RefCell<Option<EffectCallback>>,
     memo_editor_rects: RefCell<Vec<(crate::ref_board::memo::Edit, Rect, Monitor)>>,
@@ -1042,6 +1052,44 @@ impl ScreenSource for Screens {
 
 struct MenuPlatform(Rc<Trace>);
 impl Platform for MenuPlatform {
+    fn hide_capture_feedback(&self) {
+        self.0.capture_feedback_hidden.set(true);
+        self.0.notice_visible.set(false);
+        self.0.hints.borrow_mut().push(None);
+    }
+    fn start_capture_read(&self, job: crate::ref_board::capture_read::ReadJob, _: &Rc<Driver>) {
+        if self.0.capture_test.get() {
+            self.0.capture_jobs.borrow_mut().push(job);
+        } else {
+            job.finish(Ok(Arc::new(crate::ref_board::capture_pixels::Desktop {
+                outputs: vec![crate::ref_board::capture_pixels::Output {
+                    rect: crate::ref_board::capture_pixels::CaptureRect {
+                        x: 0,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    },
+                    bgra: vec![0, 0, 0, 255],
+                }],
+            })));
+        }
+    }
+    fn show_capture(
+        &self,
+        desktop: Arc<crate::ref_board::capture_pixels::Desktop>,
+        request: RequestId,
+        _: &Rc<Driver>,
+    ) -> Result<(), String> {
+        self.0
+            .capture_shown
+            .borrow_mut()
+            .push((request, Arc::downgrade(&desktop)));
+        Ok(())
+    }
+    fn end_capture(&self) {
+        self.0.capture_ends.set(self.0.capture_ends.get() + 1);
+    }
+
     fn observe_pointer(&self, driver: &Driver) -> Result<PointerObservation, String> {
         self.0.pointer_surveys.set(self.0.pointer_surveys.get() + 1);
         if let Some(probe) = self.0.pointer_probe.borrow().as_ref() {
@@ -6322,3 +6370,6 @@ fn non_device_loss_render_failure_does_not_attempt_a_rebuild() {
     );
     assert_eq!(fixture.trace.loads.borrow().len(), 1);
 }
+
+#[path = "board_capture_contract_tests.rs"]
+mod captures;

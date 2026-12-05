@@ -2042,3 +2042,75 @@ mod tests {
         );
     }
 }
+
+/// Preserve physical capture position/extent. A single uniform scale uses the
+/// longest original edge; the other edge may round after the 8192 store resize.
+pub(crate) fn exact_capture_placement(image: ImageSize, rect: Rect) -> Option<WindowGeometry> {
+    if image.width == 0
+        || image.height == 0
+        || !rect.x.is_finite()
+        || !rect.y.is_finite()
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+        || rect.width < 1.0
+        || rect.height < 1.0
+    {
+        return None;
+    }
+    let scale = rect.width.max(rect.height) / f64::from(image.width.max(image.height));
+    window_geometry(
+        image,
+        &crate::ref_board::model::ItemView::default(),
+        Point {
+            x: rect.x,
+            y: rect.y,
+        },
+        scale,
+    )
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    #[test]
+    fn exact_capture_keeps_negative_physical_position_without_initial_clamp() {
+        let rect = Rect {
+            x: -2300.0,
+            y: -700.0,
+            width: 1500.0,
+            height: 900.0,
+        };
+        let geometry = exact_capture_placement(
+            ImageSize {
+                width: 1500,
+                height: 900,
+            },
+            rect,
+        )
+        .unwrap();
+        assert_eq!(geometry.rect, rect);
+        assert_eq!(geometry.scale, 1.0);
+    }
+    #[test]
+    fn capture_store_resize_retains_uniform_scale_and_allows_rounding_of_the_other_edge() {
+        let rect = Rect {
+            x: -30.0,
+            y: 10.0,
+            width: 8193.0,
+            height: 2.0,
+        };
+        let geometry = exact_capture_placement(
+            ImageSize {
+                width: 8192,
+                height: 2,
+            },
+            rect,
+        )
+        .unwrap();
+        assert_eq!(geometry.rect.x, rect.x);
+        assert_eq!(geometry.rect.y, rect.y);
+        assert_eq!(geometry.rect.width, rect.width);
+        assert!((geometry.rect.height - rect.height).abs() < 1.0);
+        assert!((geometry.scale - 8193.0 / 8192.0).abs() < 1e-12);
+    }
+}

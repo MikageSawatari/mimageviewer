@@ -462,32 +462,28 @@ fn registration_results_follow_draft_key_enabled_and_attempted_operation() {
         ..Default::default()
     };
     assert_eq!(
-        registration_status(&entry, Some(HotkeyAction::Menu), &snapshot),
+        registration_status(&entry, HotkeyAction::Menu, &snapshot),
         RegistrationStatus::Disabled
     );
     entry.enabled = true;
     assert_eq!(
-        registration_status(&entry, Some(HotkeyAction::Menu), &snapshot),
+        registration_status(&entry, HotkeyAction::Menu, &snapshot),
         RegistrationStatus::Failed(Some(1409))
     );
     entry.set("F13".parse().unwrap());
     assert_eq!(
-        registration_status(&entry, Some(HotkeyAction::Menu), &snapshot),
+        registration_status(&entry, HotkeyAction::Menu, &snapshot),
         RegistrationStatus::Pending
     );
     snapshot.hotkeys[0].key = entry.effective();
     snapshot.hotkeys[0].registered = Some(true);
     assert_eq!(
-        registration_status(&entry, Some(HotkeyAction::Menu), &snapshot),
+        registration_status(&entry, HotkeyAction::Menu, &snapshot),
         RegistrationStatus::Registered
     );
     assert_eq!(
-        registration_status(&entry, Some(HotkeyAction::NextBoard), &snapshot),
+        registration_status(&entry, HotkeyAction::NextBoard, &snapshot),
         RegistrationStatus::Pending
-    );
-    assert_eq!(
-        registration_status(&entry, None, &snapshot),
-        RegistrationStatus::Unimplemented
     );
 }
 
@@ -524,7 +520,7 @@ fn settings_open_preserves_draft_and_does_not_start_board_cancel_does_not_apply(
     );
     harness.run_steps(2);
     assert!(
-        harness
+        !harness
             .get_by_label("範囲を取り込む 有効")
             .accesskit_node()
             .is_disabled()
@@ -546,6 +542,65 @@ fn settings_open_preserves_draft_and_does_not_start_board_cancel_does_not_apply(
             .ref_board_service
             .take_commands_for_test()
             .is_empty()
+    );
+}
+
+#[test]
+fn capture_hotkey_settings_cancel_preserves_live_and_ok_registers_enabled_candidate() {
+    let mut harness = settings_harness();
+    harness.run_steps(2);
+    harness.get_by_label("範囲を取り込む 有効").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("取り込みはまだ使えません").is_none());
+    assert!(
+        !harness
+            .state()
+            .settings
+            .ref_board_hotkeys
+            .capture_region
+            .enabled
+    );
+    harness.get_by_label("キャンセル").click();
+    harness.run_steps(2);
+    assert!(
+        !harness
+            .state()
+            .settings
+            .ref_board_hotkeys
+            .capture_region
+            .enabled
+    );
+    assert_eq!(
+        harness
+            .state()
+            .ref_board_service
+            .requested_hotkeys_for_test()
+            .capture_region,
+        Hotkey::None
+    );
+
+    harness.state_mut().open_ref_board_settings();
+    harness.run_steps(2);
+    harness.get_by_label("範囲を取り込む 有効").click();
+    harness.run_steps(2);
+    harness.get_by_label("  OK  ").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .settings
+            .ref_board_hotkeys
+            .capture_region
+            .enabled
+    );
+    assert_eq!(
+        harness
+            .state()
+            .ref_board_service
+            .requested_hotkeys_for_test()
+            .capture_region
+            .to_string(),
+        "Ctrl+Shift+Alt+C"
     );
 }
 

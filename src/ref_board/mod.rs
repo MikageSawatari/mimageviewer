@@ -50,3 +50,12 @@ pub(crate) const DISPLAY_BUDGET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[cfg(test)]
 mod logging_tests;
+
+#[cfg(windows)]
+mod capture_acquire;
+mod capture_input;
+#[cfg(windows)]
+mod capture_overlay;
+pub(crate) mod capture_pixels;
+mod capture_read;
+pub(crate) mod capture_state;

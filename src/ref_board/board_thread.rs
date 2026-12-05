@@ -217,6 +217,19 @@ impl ItemWindowHost for RecordingItemWindowHost {
 }
 
 pub(super) enum Action {
+    CaptureRead {
+        id: RequestId,
+        menu: bool,
+        started: Option<std::time::Instant>,
+        result: Result<std::sync::Arc<super::capture_pixels::Desktop>, String>,
+    },
+    PrepareCapture {
+        request: RequestId,
+        origin: Origin,
+        output: usize,
+        rect: super::capture_pixels::CaptureRect,
+        history: Option<super::image_history::Request>,
+    },
     ReadClipboard {
         request: RequestId,
         origin: Origin,
@@ -266,6 +279,8 @@ pub(super) struct Engine {
     // Execution adapter only: freeze metadata while adopting the reducer's
     // accepted effect, before publication/reentry or remaining actions.
     history: Box<dyn Fn() -> Option<super::image_history::Request> + Send + Sync>,
+    capture_history: Box<dyn Fn() -> Option<super::image_history::Request> + Send + Sync>,
+    capture_seeds: HashMap<u64, std::sync::Arc<super::capture_pixels::Desktop>>,
     pub state: Option<BoardState>,
     pub snapshot: RefBoardSnapshot,
     pub actions: VecDeque<Action>,
@@ -283,6 +298,8 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             history: Box::new(|| None),
+            capture_history: Box::new(|| None),
+            capture_seeds: HashMap::new(),
             state: None,
             snapshot: RefBoardSnapshot::default(),
             actions: VecDeque::new(),
@@ -300,9 +317,22 @@ impl Engine {
     fn transition(&mut self, transition: Transition, source: NoticeSource) {
         self.state = Some(transition.state);
         let history = &self.history;
+        let capture_history = &self.capture_history;
         self.actions
             .extend(transition.effects.into_iter().map(|effect| {
                 (match effect {
+                    Effect::PrepareCapture {
+                        request,
+                        origin,
+                        output,
+                        rect,
+                    } => Action::PrepareCapture {
+                        request,
+                        origin,
+                        output,
+                        rect,
+                        history: capture_history(),
+                    },
                     Effect::ReadClipboard {
                         request,
                         origin,
@@ -374,6 +404,7 @@ impl Engine {
         if let Some(state) = &self.state {
             self.snapshot.display = Some(state.display());
             self.snapshot.mode = state.mode();
+            self.snapshot.capture_available = state.capture_available();
             if state.changes() == ChangeState::Stopped {
                 self.snapshot.availability = Availability::ChangesStopped;
             }
@@ -461,6 +492,30 @@ impl Engine {
             return;
         }
         match input {
+            Input::CaptureRead {
+                id,
+                menu,
+                started,
+                result,
+            } => self.actions.push_back(
+                Action::CaptureRead {
+                    id,
+                    menu,
+                    started,
+                    result,
+                }
+                .with_notice_source(source),
+            ),
+            Input::MenuCapture { request, desktop } => {
+                self.capture_seeds.insert(request.0, desktop);
+                self.event_from(
+                    source,
+                    Event::Command(Command::BeginCapture {
+                        request,
+                        preloaded: true,
+                    }),
+                );
+            }
             Input::WithNoticeSource { .. } => unreachable!(),
             Input::Notice(notice) => self.actions.push_back(Action::Notice(notice)),
             Input::ClipboardRead(result) => self
@@ -475,8 +530,16 @@ impl Engine {
             Input::Service(command) => self.command(command, source),
             Input::Event(event) => self.event_from(source, event),
             Input::Prepared(result) => {
-                if result.placement.request.source == PlaceSource::Paste
-                    && (result.result.is_err() || result.token.ensure_current().is_err())
+                if result.placement.request.source == PlaceSource::Capture
+                    && self.state.as_ref().and_then(BoardState::capture_request)
+                        != Some(result.placement.request.id)
+                {
+                    return;
+                }
+                if matches!(
+                    result.placement.request.source,
+                    PlaceSource::Paste | PlaceSource::Capture
+                ) && (result.result.is_err() || result.token.ensure_current().is_err())
                 {
                     // Terminal failures cannot wait behind a native menu.
                     prepared(service, result);
@@ -513,6 +576,7 @@ impl Engine {
         let command = match command {
             ServiceCommand::ApplyHistory(_) => return, // service owns the acceptance metadata
             ServiceCommand::EnsureStarted => return,
+            ServiceCommand::CaptureRegion => Command::CaptureRegion,
             ServiceCommand::Show => Command::Show,
             ServiceCommand::Hide => Command::Hide,
             ServiceCommand::ToggleDisplay => Command::ToggleDisplay,
@@ -542,8 +606,9 @@ impl Engine {
                 material,
                 budget_bytes,
             } => {
-                if request.source == PlaceSource::Paste
-                    && self.state.as_ref().and_then(BoardState::paste_request) != Some(request.id)
+                if matches!(request.source, PlaceSource::Paste | PlaceSource::Capture)
+                    && self.state.as_ref().and_then(BoardState::resource_request)
+                        != Some(request.id)
                 {
                     crate::logger::log(format!(
                         "[RefBoard] stale paste placement skipped: {:?}",
@@ -552,14 +617,14 @@ impl Engine {
                     return;
                 }
                 if !material.is_image() {
-                    if request.source == PlaceSource::Paste {
+                    if matches!(request.source, PlaceSource::Paste | PlaceSource::Capture) {
                         self.event_from(source, Event::PasteFinished(request.id));
                     }
                     self.event_from(source, Event::Command(Command::RejectInput));
                     return;
                 }
                 if self.materials.contains_key(&request.id.0) {
-                    if request.source == PlaceSource::Paste {
+                    if matches!(request.source, PlaceSource::Paste | PlaceSource::Capture) {
                         self.event_from(source, Event::PasteFinished(request.id));
                     }
                     self.event_from(source, Event::Command(Command::RejectInput));
@@ -590,7 +655,10 @@ impl Engine {
             Ok(response) => response,
             Err(error) => {
                 if let StoreReply::Added(placement) = &kind
-                    && placement.request.source == PlaceSource::Paste
+                    && matches!(
+                        placement.request.source,
+                        PlaceSource::Paste | PlaceSource::Capture
+                    )
                 {
                     self.event_from(source, Event::PasteFinished(placement.request.id));
                 }
@@ -731,9 +799,39 @@ impl Engine {
     pub fn cancel_preparation(&mut self) {
         self.materials.clear();
         self.prepared.clear();
+        self.capture_seeds.clear();
     }
 
     pub fn discard_unused_materials(&mut self) {
+        let mut captures: Vec<RequestId> = self
+            .state
+            .as_ref()
+            .and_then(BoardState::capture_request)
+            .into_iter()
+            .collect();
+        if let Some(state) = &self.state {
+            if let ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } =
+                state.modal()
+            {
+                captures.extend(deferred.iter().filter_map(|e| match e.unsourced() {
+                    Event::Command(Command::BeginCapture { request, .. }) => Some(*request),
+                    _ => None,
+                }));
+            }
+        }
+        captures.extend(
+            self.pending
+                .iter()
+                .filter_map(|input| match input.unsourced() {
+                    Input::Event(event) => match event.unsourced() {
+                        Event::Command(Command::BeginCapture { request, .. }) => Some(*request),
+                        _ => None,
+                    },
+                    _ => None,
+                }),
+        );
+        self.capture_seeds
+            .retain(|id, _| captures.iter().any(|r| r.0 == *id));
         if let Some(state) = &self.state {
             let mut pending = state.pending_placements();
             pending.extend(
@@ -809,7 +907,10 @@ pub(super) fn submit_from(
 ) {
     let Some(store) = service.0.store.as_ref() else {
         if let StoreReply::Added(placement) = &kind
-            && placement.request.source == PlaceSource::Paste
+            && matches!(
+                placement.request.source,
+                PlaceSource::Paste | PlaceSource::Capture
+            )
         {
             service.paste_finished(placement.request.id);
         }
@@ -939,7 +1040,11 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
         budget_bytes,
         acknowledge,
     } = prepared;
-    let paste = (placement.request.source == PlaceSource::Paste).then_some(placement.request.id);
+    let paste = matches!(
+        placement.request.source,
+        PlaceSource::Paste | PlaceSource::Capture
+    )
+    .then_some(placement.request.id);
     let admitted = token.with_current(|| match result {
         Ok(image) => {
             let (width, height) = super::image_codec::limited_dimensions(
@@ -948,16 +1053,25 @@ pub(super) fn prepared(service: &RefBoardService, prepared: PreparedPlacement) {
                 super::image_codec::MAX_LONG_EDGE,
             );
             let monitor = match &placement.request.position {
-                PlacePosition::CursorMonitor(monitor) | PlacePosition::Drop { monitor, .. } => {
-                    monitor
-                }
+                PlacePosition::CursorMonitor(monitor)
+                | PlacePosition::Drop { monitor, .. }
+                | PlacePosition::ExactRect { monitor, .. } => monitor,
             };
             let view = ItemView::default();
-            let Some(mut geometry) = super::geometry::initial_placement(
-                super::geometry::ImageSize { width, height },
-                &view,
-                monitor.work_area(),
-            ) else {
+            let initial = if let PlacePosition::ExactRect { rect, .. } = &placement.request.position
+            {
+                super::geometry::exact_capture_placement(
+                    super::geometry::ImageSize { width, height },
+                    *rect,
+                )
+            } else {
+                super::geometry::initial_placement(
+                    super::geometry::ImageSize { width, height },
+                    &view,
+                    monitor.work_area(),
+                )
+            };
+            let Some(mut geometry) = initial else {
                 if let Some(id) = paste {
                     service.paste_finished(id);
                 }
