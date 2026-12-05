@@ -40,6 +40,12 @@
 
 ## 1. 優先候補
 
+### 1.1003 紙めくりの演出中に操作スクリプトでページを移動すると、移動が消える (共有の barrier がスクリプトの移動から継続を作れない) — §1.897 の実装の調査から (2026-12-06)
+
+- 状態: **未着手・コード読みのみ、収録版未定**。実行時の観測なし。§1.897 の実装担当 (Codex) のコード読み (master 77afaff59)。全画面 (子) にフォーカスがあるときも ROOT からでも同じで、§1.897 の変更とは独立の既存の問題。
+- 見立て (コード): `merge_script_action` がスクリプトの移動の `navigation_operation` を `None` にする (`src/ui_fullscreen.rs` 21158 付近)。`page_turn/barrier.rs` の `page_turn_defer_navigation_intent` は operation が None のとき非キーの fact (pointer / pad / slideshow) だけを探すので (267 付近)、キーから起動したスクリプトでは継続の command を作れない。それでも受理扱いで戻るので (`ui_fullscreen.rs` 48217 付近)、idx も継続も更新されずに移動が消える。
+- 次: スクリプトの移動に barrier が使える識別子を与えるか、barrier の受付の規則を変えるかを設計する (detached の凍結の決まりに注意)。§1.897 の R2 (`operation_script_media_same_context_root_keys_run_script_after_viewer_pass`) は、子フォーカスと ROOT の結果の一致だけを確かめている。
+
 ### 1.1002 3D 写真の設定パネルを上部バーから表示切替し、表示状態を記憶する — 新スレ >>17・19 (2026-12-05)
 
 - 状態: **実装差分作成、共有 runner での検証・独立レビュー待ち、収録版未定** (利用者 2026-12-05)。[新スレ >>17](https://egg.5ch.io/test/read.cgi/software/1796204217/17) の、I / Tab 以外にマウスでパネルを出し入れする入口と、前回非表示なら隠したまま 3D を開始したい要望。[>>19](https://egg.5ch.io/test/read.cgi/software/1796204217/19) で、上部バーの表示切替ボタンと表示状態の記憶を検討すると返信済み。
