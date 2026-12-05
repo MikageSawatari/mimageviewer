@@ -570,6 +570,15 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 - 直し方の方向: クリックの資格と、そのクリック自身の解放点での hit-test を結び付ける。batch 全体の取消にはしない。実 `egui_winit::State` から通す回帰を足す。詳細はブランチ `feat-767-stage2` の docs/positionless-release-consumer-audit.md 「既知の残り」。
 - 経緯 2026-12-05 (担当: 確認セッション。コード読みとテスト、製品の実行時の観測なし): raw click を各クリックの解放点で判定し、popup のトグルボタン (動画 HUD の速度ボタンなど) へのクリックを外側で閉じる判定から除くため、`src/ui_helpers.rs` の helper が押下の所有 (前の pass の `pointer_button_targets()` の owner) を Held(Button / Other) として自前で追う形で実装した (vendor/egui は不変)。独立レビュー (Sol xhigh) の r2〜r5 で、毎回 helper の所有と egui のクリックの資格が食い違う別の入力の列が見つかった: r2 現在の rect での再判定、r3 secondary 始点の集約捕捉を primary が引き継ぐ、r4 移動で資格を失った primary が別ボタンの押下で復活する、r5 集約 owner の不一致を資格の失効として扱い、隣り合うボタンの間の 5px の移動で pass のまとめ方だけで開く / 開かないが変わる (r5 で構造への合意が DISAGREE)。いずれもレビュー担当のソース照合で、実行の観測なし。
 - Astra の結論 (2026-12-05、gpt-6-astra / medium の追加確認): helper に条件を足し続ける方式は入力判定の実質的な複製になるので勧めない。「同じ pass でトグルが成立したら外側判定をしない」案は状態が最小だが、承認済みの「外側で押してボタンへ動いただけでは開かない」を撤回し、同じ pass の別の外側クリックも無視する。推奨は、押下の所有とクリックの資格 (移動・時間の超過、取消、終端による不可逆の失効) を 1 つの gesture として vendor/egui の producer で一元管理し、解放ごとに公開する形。原文は確認セッションの scratchpad (codex-astra788.txt)。
+- agy の意見 (2026-12-05、gemini-4-neon-high、読み取り専用。Astra の結論は伏せて、課題・r2〜r5・ブランチ 93e42035d のコードだけを渡した。コード読みで、実行の観測なし): 結論は Astra と同じ方向。
+  - 今の方式は塞ぎ切れない。helper は押下の帰属 (`pointer_button_targets`)・ボタン間で共有のクリックの資格 (`button_edges().click`)・集約 owner という 3 つの信号を合成している。r4 の対策 `retain_egui_owner` (`src/ui_helpers.rs:133`) は pass 末尾の判定を持ち込むことになり、r5 の原因になった。
+  - egui の `PointerState` は押下の位置・時刻・「動きすぎ」の印をボタン間で 1 つしか持たない (`vendor/egui/src/input_state/mod.rs:1117-1125`、統括がコードで確認)。
+  - 推奨 案 A: vendor/egui がボタンごとの押下の位置・時刻・移動超過を持ち、集約に混ざらない押下判定と結んだ読み取り専用の記録を解放ごとに出す。`PopupButtonCapture` は廃止する。
+  - 比べた案 B: 集約 clicked が消費した解放の ID だけ公開する。差分は小さいが、外で押してボタンへ動いたときに開いてしまう。
+  - 比べた案 C: vendor を変えず、解放点だけで判定する。状態は増えないが、ボタン端の 2px の許容がなくなる。Astra に無かった案。
+  - 状態を減らす手 (1 pass の 2 個目以降の解放を捨てる) は効かない。r3〜r5 はどれも 1 pass に解放 1 つの列だから。
+  - 最初の回帰 3 本の案: (1) 端から隣のボタン上へ 5px 動かす列を、1 pass と 2 pass に分けて同じ結果になる。(2) 別ボタンの資格を借りない・失効を復活させない (r3・r4 の列)。(3) [Down(外), Up(外), Move(ボタン)] では開かない。[ボタン内で押し 1px 外で離す, Down(外), Up(外)] は開いた後の 2 個目で閉じる。
+  - 原文は統括の scratchpad (agy788-out.json、消えることがある)。
 - 次: v5.14.0 の公開後に、vendor/egui で押下の所有とクリックの資格を一元化する形で設計からやり直す (設計書の独立レビューから。vendor の変更なので本体 lib 全件の対象)。今のブランチの設計書 docs/release-point-click-788-plan.md と r2〜r5 の入力の列は、回帰テストの材料として使う。
 - 関連: §1.767 第 2 段 (位置なしの release、81406ab92)。規模 / 優先度: Small〜Medium / P3。
 
