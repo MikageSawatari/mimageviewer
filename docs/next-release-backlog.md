@@ -769,17 +769,19 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.630 開いておいた環境設定の OK と mIV Remote の接続が同じ frame に重なると、全体設定の変更が Remote session の境界をまたがない — §1.216 の独立設計レビューで判明 (2026-10-28)
 
-- 状態: **未着手**。コード上の競合経路で、実機での発生は未確認。
+- 状態: **対応 2026-12-05 (ブランチ fix-630-prefs-remote-admission、未取り込み)**。コード上の競合経路で、実機での発生は未確認。
 - 内容: Remote は本体と排他で使い、本体側の設定変更は Remote の取得 (session の切り替わり) をまたぐ前提で、
   画素を変える全体設定 (末尾に表紙を添える、§1.216 の「自動余白カットを標準で有効にする」など) を
-  generation に入れていない ([web-remote-plan.md](web-remote-plan.md) §12.16)。ところが Remote の取得完了
-  (`src/remote_ipc/ui.rs` ~1252) と環境設定の描画 (`src/app.rs` ~97907) は、Remote の modal 登録
-  (`src/app.rs` ~98484) より前に処理され、環境設定の OK と確定 (`src/ui_dialogs/preferences.rs` ~3363 / ~2693) には
-  Remote の受付 guard がない。同じ frame に重なると、取得後に設定が確定し得る。
+  generation に入れていない ([web-remote-plan.md](web-remote-plan.md) §12.16)。修正前は Remote の取得完了
+  (`service_remote_session_requests`) と環境設定の描画が Remote の modal 登録より前に処理され、
+  環境設定の OK と確定 (`apply_preferences_dialog`) に Remote の受付確認がなかった。
+  同じ frame に重なると、取得後に設定が確定し得た。
 - 影響: その session で取得済みのページは旧設定の画素のまま端末の cache に残る。データは失われず、次の session で直る。
-- 直し方の案 (レビューの提案): 環境設定の確定を既存の `try_local_modal_lease` (`src/remote_ipc/session.rs` ~1473) で
-  Remote 取得と排他にし、取れなければ下書きを残して確定しない。phase の確認だけでは確認後の取得と競合する。
-  取得と OK の両方の順序を headless 回帰に足す。全体設定すべてに共通する修正なので、個別機能では閉じない。
+- 原因と修正: logic での取得完了後、初回の Remote modal が入力を止める前に環境設定の OK が通っていた。
+  環境設定と MCP は共通の `admit_global_settings_commit` で Local のときだけ 1 回受け付け、環境設定の拒否時は下書きを残す。
+  UI は受付つきの `apply_preferences_dialog`、MCP は先頭の受付後に確認なしの `commit_preferences_dialog` を呼び、既存の下書き消費 assertion を維持する。
+- 受付後の BeginAcquire: IPC スレッドから AcquiringRemote が始まっても、受付から確定と `finish_acquire` は同じ UI スレッドなので、確定は RemoteActive より前に終わる。2 回目の受付確認は行わない。
+- 回帰: Local の OK と取得の両順序・取得中の拒否・MCP の受付後に BeginAcquire が入った場合の確定と下書き消費を headless テストに追加。Rust のビルド・テスト、実機確認は未実施。
 
 ### 1.640 一覧で未表示のページを焼き込むと、旧形式の切り取りと PDF ページの注釈の基準寸法が表示時とずれることがある — §1.261 の設計レビューで判明 (2026-10-28)
 

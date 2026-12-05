@@ -173,7 +173,8 @@ Web の AI は同じ worker で案内の文をコピーし、共通の App 受�
 本体への接続なしで処理する。閲覧中の場所・設定値は `agent_ipc` から本体の UI 所有状態を読む。
 `agent_show_current_view` / `agent_allow_settings` は既定 OFF で、Read レベル以上と個別のチェックで許可する。
 `settings_transfer` の項目表を設定の取得・検査・変更行に共有し、`app/agent_settings` は
-表示専用の初期化を省いた下書きを既存の `apply_preferences_dialog` へ渡す。
+`admit_agent_settings_write` で受け付けた後、表示専用の初期化を省いた下書きを共通の確定本体
+`commit_preferences_dialog` へ直接渡す。UI は受付つきの `apply_preferences_dialog` を使い、MCP は受付を繰り返さない。
 `app/agent_favorite` はフォルダの検査を worker に任せ、ダイアログと共有の `fav_add` の確定処理を通す。
 変更の応答は確定前に予算を検査し、通知と「AI による変更」に記録する。AI が外部ツールを起動する経路は持たない。
 `operation_customize_agent` は App に依存しない割り当ての投影・検査・bundle 更新を持ち、
