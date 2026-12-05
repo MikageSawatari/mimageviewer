@@ -11,6 +11,8 @@ pre-push の雛形は `scripts/git-hooks/pre-push`、導入は `.\scripts\instal
 3. `python scripts/check_rust_warnings.py` (内部で `cargo check -p mimageviewer --all-targets --features test-script --message-format=json`)
 4. `cargo check --bin mimageviewer-core --features portable`
 
+所要時間 (2026-12-05、§1.996 で warning の検査を足したときに設計担当が共有 runner で計測。`src/lib.rs` を 1 つ触った直後、依存はビルド済み、2 回): fmt 43.2 秒・35.6 秒、clippy 98.7 秒・91.1 秒、warning の検査 69.2 秒・61.1 秒、portable 19.2 秒・19.8 秒。検査を足す前の 3 段 (約 147〜161 秒) に対して約 61〜69 秒 (約 4 割) 増え、合計は約 3.5〜4 分。
+
 木が違えば検査せず停止するので、その commit の checkout から push するか、木の違う ref を分ける。削除と木・blob を指すタグだけなら検査を省き、検査済みの中身は `PUSH_SKIP_CHECKS=1` でも省ける。通す経路では元の ref 一覧を git-lfs に渡す。共有 hooks は 2026-12-02 に統括が導入済み。雛形の更新後も、導入は master を checkout した本体の作業場所から統括が流す (`core.hooksPath` が全 worktree 共通の `C:\home\mimageviewer\.git\hooks` を指すので、入れた時点で全セッションに効く。`-DryRun` で写し先と退避名だけを表示できる)。Python の検査スクリプトと基準は各 checkout の `scripts/` を使い、hooks へはコピーしない。
 
 warning の検査は Python 3.10 以降 (標準ライブラリだけ) を使う。hook は `python3`・`python`・`py -3` を順に確認し、使える Python がなければ停止する。対象は本体と、その check で出たリポジトリ内の path 依存 (vendor の tantivy・egui-winit 等) の rustc warning。registry 依存と `clippy::` の lint は数えない。基準 `scripts/warning-baseline.txt` はコメントと JSON の行で、「リポジトリ相対のファイル (`/` 区切り)・lint 名 (無ければ空)・message 本文」ごとの件数を持つ。1 つの警告に複数の primary source span が含まれていれば、span ごとに 1 件と数える。同じ span の lib / lib test・再出力は 1 件、同じキーでも別の位置なら別件と数える (位置がない診断は target の source に割り当て、同じキーの再出力は 1 件)。行・列・byte offset は重複除去だけに使い、基準のキーには入れない。新しいキーまたは件数増加で停止し、減少だけなら更新可能と知らせる。

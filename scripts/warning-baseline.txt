@@ -1,3 +1,50 @@
-# rustc warning baseline v1 (not populated yet).
-# The design lead must run: python scripts/check_rust_warnings.py --update
-# Only explicitly accepted warnings belong here; explain them in the commit message.
+# rustc warning baseline v2: JSON object per line; positions are not keys.
+# Command: python scripts/check_rust_warnings.py --update
+# Scope: mimageviewer and repository-local path dependencies, not registry/clippy.
+# Count: distinct primary source spans, deduplicated across targets and replays.
+# Update only warnings explicitly accepted by the design lead (e.g. detached freeze).
+# Explain retained warnings and baseline changes in the commit message.
+{"file": "src/app.rs", "lint": "dead_code", "message": "associated items `from_host_visibility` and `label` are never used", "count": 2}
+{"file": "src/app.rs", "lint": "dead_code", "message": "enum `DetachedPlacementObservationAuthority` is never used", "count": 1}
+{"file": "src/app.rs", "lint": "dead_code", "message": "field `pixels_per_point` is never read", "count": 1}
+{"file": "src/app.rs", "lint": "dead_code", "message": "method `label` is never used", "count": 1}
+{"file": "src/app.rs", "lint": "dead_code", "message": "method `origin_grid_mut` is never used", "count": 1}
+{"file": "src/app.rs", "lint": "dead_code", "message": "methods `execute_detached_grid_item_open_plan` and `active_detached_placement_observation_authority` are never used", "count": 2}
+{"file": "src/app.rs", "lint": "dead_code", "message": "multiple methods are never used", "count": 11}
+{"file": "src/app.rs", "lint": "dead_code", "message": "variant `PrimaryButtonPressed` is never constructed", "count": 1}
+{"file": "src/app.rs", "lint": "dead_code", "message": "variant `ScannedFolder` is never constructed", "count": 1}
+{"file": "src/app.rs", "lint": "unused_imports", "message": "unused import: `DetachedActivationTargetState`", "count": 1}
+{"file": "src/app/depth_view.rs", "lint": "dead_code", "message": "method `commit_viewer_presentation_deferred_feedback` is never used", "count": 1}
+{"file": "src/app/detached_activation.rs", "lint": "deprecated", "message": "use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead", "count": 2}
+{"file": "src/app/detached_activation_gesture.rs", "lint": "dead_code", "message": "variants `Native` and `CancelAfterPressed` are never constructed", "count": 2}
+{"file": "src/app/detached_activation_gesture.rs", "lint": "deprecated", "message": "use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead", "count": 2}
+{"file": "src/app/detached_placement.rs", "lint": "dead_code", "message": "method `observe_detached_window_host_placement` is never used", "count": 1}
+{"file": "src/app/detached_window_manager.rs", "lint": "dead_code", "message": "methods `set_host_awaiting_unzoom` and `claimed_hwnds` are never used", "count": 2}
+{"file": "src/app/detached_window_manager.rs", "lint": "dead_code", "message": "methods `set_host_awaiting_unzoom`, `registered_hwnds`, and `claimed_hwnds` are never used", "count": 3}
+{"file": "src/app/gamepad_input.rs", "lint": "dead_code", "message": "method `apply_ring_picker_state` is never used", "count": 1}
+{"file": "src/app/multiwindow_scenario_tests.rs", "lint": "deprecated", "message": "use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead", "count": 3}
+{"file": "src/app/multiwindow_scenario_tests.rs", "lint": "unused_must_use", "message": "unused `EventResponse` that must be used", "count": 1}
+{"file": "src/app/native_video.rs", "lint": "dead_code", "message": "method `apply_video_presentation_switched` is never used", "count": 1}
+{"file": "src/app/startup_ops.rs", "lint": "dead_code", "message": "method `open_bookmark_book_in_detached_context` is never used", "count": 1}
+{"file": "src/app/tests.rs", "lint": "unused_must_use", "message": "unused return value of `egui::Context::retire_viewport` that must be used", "count": 1}
+{"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "method `close_and_retire_context` is never used", "count": 1}
+{"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "method `fs_lanczos_cache` is never used", "count": 1}
+{"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "method `panorama_state` is never used", "count": 1}
+{"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "method `send_thumbnail_for_test` is never used", "count": 1}
+{"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "methods `epub_convert` and `fs_lanczos_cache` are never used", "count": 2}
+{"file": "src/app/viewer_context_registry.rs", "lint": "dead_code", "message": "methods `split_current_context_preserving_main_grid` and `split_materialized_physical_context_for_detached_scope` are never used", "count": 2}
+{"file": "src/displayed_image_transform.rs", "lint": "dead_code", "message": "associated function `full` is never used", "count": 1}
+{"file": "src/key_input.rs", "lint": "dead_code", "message": "field `hwnd` is never read", "count": 1}
+{"file": "src/key_input.rs", "lint": "dead_code", "message": "field `sequence` is never read", "count": 1}
+{"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variant `Manager` is never constructed", "count": 1}
+{"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variant `Relink` is never constructed", "count": 1}
+{"file": "src/ui_dialogs/collections.rs", "lint": "dead_code", "message": "variants `Name` and `ExportSnapshot` are never constructed", "count": 2}
+{"file": "vendor/egui-winit/src/pointer_input_observer.rs", "lint": "deprecated", "message": "use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead", "count": 1}
+{"file": "vendor/tantivy/src/collector/sort_key/sort_by_score.rs", "lint": "dead_code", "message": "associated items `new`, `push`, and `into_vec` are never used", "count": 3}
+{"file": "vendor/tantivy/src/collector/sort_key/sort_by_score.rs", "lint": "dead_code", "message": "struct `ScoreHeapEntry` is never constructed", "count": 1}
+{"file": "vendor/tantivy/src/collector/sort_key/sort_by_score.rs", "lint": "dead_code", "message": "struct `TopNHeap` is never constructed", "count": 1}
+{"file": "vendor/tantivy/src/postings/block_segment_postings.rs", "lint": "dead_code", "message": "methods `freq_output_array` and `has_remaining_docs` are never used", "count": 2}
+{"file": "vendor/tantivy/src/postings/skip.rs", "lint": "dead_code", "message": "method `has_remaining_docs` is never used", "count": 1}
+{"file": "vendor/tantivy/src/query/boolean_query/block_wand_intersection.rs", "lint": "dead_code", "message": "function `block_wand_intersection` is never used", "count": 1}
+{"file": "vendor/tantivy/src/query/boolean_query/mod.rs", "lint": "unused_imports", "message": "unused import: `self::block_wand_intersection::block_wand_intersection`", "count": 1}
+{"file": "vendor/tantivy/src/query/term_query/term_scorer.rs", "lint": "dead_code", "message": "methods `block_cursor`, `fieldnorm_reader`, and `bm25_weight` are never used", "count": 3}

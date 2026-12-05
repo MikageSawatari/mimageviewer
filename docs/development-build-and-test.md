@@ -392,7 +392,8 @@ nextest対象外のworkspace doctestは同じfeatureで別段の `cargo test --d
   出力をそのまま表示し、終了時に `[test-lib-full] non-test check: <秒>s` を表示する。
   check失敗（起動できない場合も含む）は**終了コード6**で止め、nextestを始めない。
   台帳・ログの準備に失敗して通常実行へ進む経路でも、このcheckを先に通す。
-  非テストcheckの所要時間実測（§1.996追加依頼）: 設計担当が共有runnerで追記予定。
+  非テストcheckの所要時間実測（§1.996、2026-12-05、設計担当が共有runnerで計測）: `src/lib.rs` を1つ触った直後（依存は
+  ビルド済み）で17.3秒・17.8秒（2回）。全件の約17分に対して1分未満の追加。cleanや依存の作り直しが要る状態ではもっと掛かる。
 - 台帳と各実行のcommand・JUnit・stdout/stderrは `target/test-lib-full/`。
   同じworktreeの読み取り専用レビューから参照可能。別worktreeとの共有はしない。
   JUnitの件数整合・exit 0・閾値を検査し、失敗・0件・実行中の入力変更を再利用しない。
