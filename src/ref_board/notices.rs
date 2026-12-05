@@ -100,6 +100,7 @@ impl NoticeSource {
             Event::WithNoticeSource { source, .. } => *source,
             Event::Command(command) | Event::ExternalCommand(command) => match command {
                 Command::PointerDown { item, .. }
+                | Command::PointerReleased { item, .. }
                 | Command::Wheel { item, .. }
                 | Command::Key { item, .. }
                 | Command::ItemMenu { item, .. }

@@ -186,7 +186,11 @@ impl NativeItemHost {
     }
     fn memo_operation(&mut self, op: WindowOp, driver: Option<&Rc<Driver>>) -> WinResult<()> {
         match op {
-            WindowOp::BeginMemo { edit, text } => {
+            WindowOp::BeginMemo {
+                edit,
+                text,
+                monitor,
+            } => {
                 let driver = driver.ok_or(E_UNEXPECTED)?;
                 let result = (|| -> WinResult<()> {
                     let native = self.windows.get(&edit.item).ok_or(E_UNEXPECTED)?;
@@ -197,14 +201,20 @@ impl NativeItemHost {
                         0 => 96,
                         dpi => dpi,
                     };
-                    editor.sync(&text, native.applied.rect, dpi, shown.shown.view.opacity)?;
+                    editor.sync(
+                        &text,
+                        native.applied.rect,
+                        dpi,
+                        shown.shown.view.opacity,
+                        Some(monitor.work_area()),
+                    )?;
                     if let Some(memo) = &native.memo {
                         memo.hide();
                     }
                     // Install owner before focus can synchronously send notifications.
                     self.editor = Some(editor);
                     self.editor.as_mut().unwrap().begin_editor(&text)?;
-                    self.restore_pair(edit.item)
+                    self.position_pair(edit.item, self.model.front_band().into())
                 })();
                 if let Err(error) = result {
                     crate::logger::log(format!("[RefBoard] memo editor: {error}"));
@@ -212,29 +222,31 @@ impl NativeItemHost {
                 }
             }
             WindowOp::ReadMemo(session) => {
-                if let Some(editor) = self
-                    .editor
-                    .as_ref()
-                    .filter(|editor| editor.session().is_some_and(|edit| edit.session == session))
-                {
-                    if let Some(driver) = driver {
-                        let edit = editor.session().unwrap();
-                        match editor.text() {
-                            Ok(text) => driver.window_event(
-                                Event::MemoFinished {
-                                    session,
-                                    text: Some(text),
-                                }
-                                .with_notice_source(
-                                    crate::ref_board::notices::NoticeSource::Item(edit.item),
-                                ),
-                            ),
-                            Err(error) => {
-                                crate::logger::log(format!("[RefBoard] memo read text: {error}"));
-                                driver.memo_failed(edit, &error.to_string());
+                if let Some(driver) = driver {
+                    let result: WinResult<String> = self
+                        .editor
+                        .as_ref()
+                        .filter(|editor| {
+                            editor.session().is_some_and(|edit| edit.session == session)
+                        })
+                        .ok_or(E_UNEXPECTED.into())
+                        .and_then(MemoWindow::text);
+                    // This bounded effect always returns a synchronous terminal
+                    // result, ahead of any queued up. WndProc focus facts still post.
+                    let event = match result {
+                        Ok(text) => Event::MemoFinished {
+                            session,
+                            text: Some(text),
+                        },
+                        Err(error) => {
+                            crate::logger::log(format!("[RefBoard] memo read text: {error}"));
+                            Event::MemoFailed {
+                                session,
+                                error: error.to_string(),
                             }
                         }
-                    }
+                    };
+                    driver.window_event(event);
                 }
             }
             WindowOp::EndMemo(session) => {
@@ -274,6 +286,7 @@ impl NativeItemHost {
                 frame.window.rect,
                 frame.dpi,
                 frame.view.opacity,
+                None,
             )?;
             if !editing && unsafe { IsWindowVisible(native.window.hwnd) }.as_bool() {
                 changed_pair |= memo.show();
@@ -282,13 +295,21 @@ impl NativeItemHost {
             }
         }
         if let Some(editor) = self.editor.as_mut().filter(|_| editing) {
-            // Never replace the EDIT's draft with the reducer's committed text.
-            editor.sync(
-                &frame.memo,
-                frame.window.rect,
-                frame.dpi,
-                frame.view.opacity,
-            )?;
+            // Query the same ScreenSource as creation; no saved/editor position.
+            let driver = unsafe { (*native.window.data.0).driver.upgrade() }.ok_or(E_UNEXPECTED)?;
+            match driver.monitor_for(frame.window) {
+                Ok(monitor) => editor.sync(
+                    &frame.memo,
+                    frame.window.rect,
+                    frame.dpi,
+                    frame.view.opacity,
+                    Some(monitor.work_area()),
+                )?,
+                Err(error) => {
+                    crate::logger::log(format!("[RefBoard] memo monitor: {error}"));
+                    driver.memo_failed(editor.session().unwrap(), &error);
+                }
+            }
         }
         if changed_pair {
             self.restore_pair(frame.item)?;
@@ -406,7 +427,7 @@ impl NativeItemHost {
                             "[RefBoard] SetForegroundWindow item {item:?} failed"
                         ));
                     }
-                    self.restore_pair(item)?;
+                    self.position_pair(item, self.model.front_band().into())?;
                 }
             }
             WindowOp::NormalBand(item) => self.position_pair(item, PairAfter::NormalBand)?,
@@ -512,6 +533,16 @@ impl ItemWindowHost for NativeItemHost {
     }
     fn execute(&mut self, effect: &Effect, driver: &Rc<Driver>) {
         self.effect_with(effect, Some(driver));
+    }
+    fn begin_memo(
+        &mut self,
+        edit: crate::ref_board::memo::Edit,
+        text: String,
+        monitor: Monitor,
+        driver: &Rc<Driver>,
+    ) {
+        let ops = self.model.begin_memo(edit, text, monitor);
+        self.run(ops, Some(driver));
     }
     fn take_failure(&mut self) -> Option<HostFailure> {
         self.failure.take()
@@ -700,6 +731,7 @@ unsafe extern "system" fn item_proc(
                     | item_input::MOUSE_LEAVE
                     | WM_LBUTTONUP
                     | WM_RBUTTONUP
+                    | WM_MBUTTONUP
                     | WM_MOUSEWHEEL
                     | WM_KEYDOWN
             )

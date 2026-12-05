@@ -229,6 +229,17 @@ pub(crate) enum ModalState {
     },
 }
 
+/// One reducer-owned right-button sequence. No release can invent acceptance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RightMenuPress {
+    #[default]
+    Idle,
+    Accepted {
+        origin: Origin,
+        item: ItemId,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RequestId(pub u64);
 
@@ -338,6 +349,11 @@ pub(crate) enum Command {
     },
     PointerLeave(ItemId),
     PointerUp,
+    PointerReleased {
+        item: ItemId,
+        point: Point,
+        button: PointerButton,
+    },
     Wheel {
         item: ItemId,
         notches: i32,
@@ -741,6 +757,7 @@ pub(crate) struct BoardState {
     topmost: std::collections::HashMap<WorkspaceId, bool>,
     capture_serial: u64,
     memo_serial: u64,
+    right_menu_press: RightMenuPress,
     pointer: PointerObservation,
     paste: PasteState,
 }
@@ -791,6 +808,7 @@ impl BoardState {
             topmost: std::collections::HashMap::new(),
             capture_serial: 0,
             memo_serial: 0,
+            right_menu_press: RightMenuPress::Idle,
             pointer: PointerObservation {
                 item: None,
                 point: Point { x: 0.0, y: 0.0 },
@@ -961,7 +979,10 @@ impl BoardState {
 
     pub fn memo_edit(&self) -> Option<super::memo::Edit> {
         match self.modal {
-            ModalState::Reject(super::memo::RejectModal::MemoEdit(edit)) => Some(edit),
+            ModalState::Reject(
+                super::memo::RejectModal::MemoEdit(edit)
+                | super::memo::RejectModal::MemoCommitClick { edit, .. },
+            ) => Some(edit),
             _ => None,
         }
     }
@@ -974,7 +995,12 @@ impl BoardState {
         let Some(edit) = self.memo_edit().filter(|edit| edit.session == session) else {
             return;
         };
-        self.modal = ModalState::None;
+        self.modal = match self.modal {
+            ModalState::Reject(super::memo::RejectModal::MemoCommitClick { click, .. }) => {
+                ModalState::Reject(super::memo::RejectModal::ConsumedClick(click))
+            }
+            _ => ModalState::None,
+        };
         effects.push(Effect::EndMemoEdit(session));
         if let Some(text) = text.filter(|text| super::memo::valid_text(text)) {
             if self.changes == ChangeState::Writable {
@@ -991,15 +1017,43 @@ impl BoardState {
                 }
             }
         }
-        effects.push(Effect::CollectPointer);
+        if self.modal == ModalState::None {
+            effects.push(Effect::CollectPointer);
+        }
     }
     fn cancel_memo(&mut self, effects: &mut Vec<Effect>) {
+        let click = self.memo_click();
         if let Some(edit) = self.memo_edit() {
             self.finish_memo(edit.session, None, effects);
         }
+        if matches!(self.modal, ModalState::Reject(_)) {
+            self.modal = ModalState::None;
+        }
+        if click.is_some() {
+            effects.push(Effect::ReleaseCapture);
+        }
+    }
+    pub fn memo_click(&self) -> Option<super::memo::Click> {
+        match self.modal {
+            ModalState::Reject(
+                super::memo::RejectModal::MemoCommitClick { click, .. }
+                | super::memo::RejectModal::ConsumedClick(click),
+            ) => Some(click),
+            _ => None,
+        }
+    }
+    fn release_memo_click(&mut self, effects: &mut Vec<Effect>) {
+        self.modal = match self.modal {
+            ModalState::Reject(super::memo::RejectModal::MemoCommitClick { edit, .. }) => {
+                ModalState::Reject(super::memo::RejectModal::MemoEdit(edit))
+            }
+            _ => ModalState::None,
+        };
+        effects.push(Effect::ReleaseCapture);
     }
 
     fn next_ticket(&mut self, effects: &mut Vec<Effect>) -> Ticket {
+        self.right_menu_press = RightMenuPress::Idle;
         self.cancel_paste(effects);
         // Exhaustion is impossible in a process lifetime; never recycle tickets.
         self.ticket.0 = self
@@ -1155,6 +1209,7 @@ impl BoardState {
     }
 
     fn open_menu(&mut self, owner: MenuOwner, effects: &mut Vec<Effect>) {
+        self.right_menu_press = RightMenuPress::Idle;
         self.cancel_gesture(effects);
         self.modal = ModalState::Open {
             owner,
@@ -1183,7 +1238,7 @@ impl BoardState {
         if matches!(event, Event::Command(Command::Shutdown)) {
             self.cancel_memo(effects);
         }
-        let event = match event {
+        let mut event = match event {
             Event::ExternalCommand(command)
                 if !matches!(
                     self.modal,
@@ -1209,10 +1264,73 @@ impl BoardState {
             }
             event => event,
         };
+        // Defer menu input as facts, then adopt once when replayed. A new
+        // right down always retires any unmatched previous sequence, even when
+        // this new down is rejected by a memo/view-only/other input gate.
+        if !matches!(
+            self.modal,
+            ModalState::Open { .. } | ModalState::Closing { .. }
+        ) && matches!(
+            &event,
+            Event::Command(Command::PointerDown {
+                button: PointerButton::Right,
+                ..
+            })
+        ) {
+            self.right_menu_press = RightMenuPress::Idle;
+        }
+        // A release remains an input fact until reducer adoption. Capture
+        // makes the up return even when the cursor leaves the original image.
+        let released = match &event {
+            Event::Command(Command::PointerReleased { button, .. }) => Some(*button),
+            Event::Command(Command::PointerUp) => Some(PointerButton::Left),
+            _ => None,
+        };
+        if let Some(click) = self.memo_click() {
+            if released == Some(click.button)
+                || matches!(&event, Event::CaptureLost { token } if *token == click.token)
+            {
+                self.release_memo_click(effects);
+                return;
+            }
+            if matches!(
+                self.modal,
+                ModalState::Reject(super::memo::RejectModal::ConsumedClick(_))
+            ) {
+                if matches!(&event, Event::Command(Command::PointerDown { button, .. }) if *button == click.button)
+                {
+                    self.release_memo_click(effects);
+                } else if matches!(&event, Event::Command(command) if !matches!(command,
+                    Command::Place(PlaceRequest { source:PlaceSource::Paste,.. }) |
+                    Command::CompletePreparation(_) | Command::SaveCurrentPlacement { .. }))
+                {
+                    return;
+                }
+            }
+        }
         if let Some(edit) = self.memo_edit() {
             match &event {
-                Event::Command(Command::PointerDown { .. }) => {
-                    effects.push(Effect::CollectMemoText(edit.session));
+                Event::Command(Command::PointerDown { item, button, .. }) => {
+                    if matches!(
+                        self.modal,
+                        ModalState::Reject(super::memo::RejectModal::MemoEdit(_))
+                    ) {
+                        let click = super::memo::Click {
+                            item: *item,
+                            button: *button,
+                            token: self.next_capture(),
+                        };
+                        self.modal =
+                            ModalState::Reject(super::memo::RejectModal::MemoCommitClick {
+                                edit,
+                                click,
+                            });
+                        effects.push(Effect::AcquireCapture {
+                            item: *item,
+                            token: click.token,
+                        });
+                        effects.push(Effect::CollectMemoText(edit.session));
+                    }
                     return;
                 }
                 // These are continuations of requests already accepted, never new input.
@@ -1338,10 +1456,72 @@ impl BoardState {
             }
             return;
         }
+        let menu_open = matches!(
+            self.modal,
+            ModalState::Open { .. } | ModalState::Closing { .. }
+        );
+        if !menu_open {
+            match &event {
+                Event::Command(Command::PointerDown {
+                    item,
+                    point,
+                    button: PointerButton::Right,
+                    ..
+                }) => {
+                    if self.item_menu_available(*item) && point.x.is_finite() && point.y.is_finite()
+                    {
+                        if let Some(origin) = self.origin() {
+                            self.right_menu_press = RightMenuPress::Accepted {
+                                origin,
+                                item: *item,
+                            };
+                        }
+                    }
+                    // Copy menus remain available after stop, without Raise or
+                    // a mutation-rejected notice for their right down.
+                    if self.changes == ChangeState::Stopped {
+                        return;
+                    }
+                }
+                Event::Command(Command::PointerReleased {
+                    item,
+                    point,
+                    button: PointerButton::Right,
+                }) => {
+                    let press = std::mem::take(&mut self.right_menu_press);
+                    if !matches!(press, RightMenuPress::Accepted {origin,item:down} if self.origin() == Some(origin) && self.item(down).is_some())
+                        || !self.item_menu_available(*item)
+                    {
+                        return;
+                    }
+                    // Normalize before ChangesStopped: it already admits the
+                    // read-only item menu, not a new mutation-shaped UP type.
+                    event = Event::Command(Command::ItemMenu {
+                        item: *item,
+                        point: *point,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let deferred_right_fact = menu_open
+            && matches!(
+                &event,
+                Event::Command(
+                    Command::PointerDown {
+                        button: PointerButton::Right,
+                        ..
+                    } | Command::PointerReleased {
+                        button: PointerButton::Right,
+                        ..
+                    }
+                )
+            );
         // One admission rule for App/tray, native keys/menus, gesture handlers
         // and async preparation continuations. Deferred commands pass it again
         // when replayed, so a modal loop cannot preserve obsolete admission.
         if self.changes == ChangeState::Stopped
+            && !deferred_right_fact
             && let Event::Command(command) = &event
             && !matches!(
                 command,
@@ -1594,6 +1774,7 @@ impl BoardState {
                 if self.modal == ModalState::None && self.can_edit() {
                     if let Some(shown) = self.item(item) {
                         let text = shown.memo.clone();
+                        self.right_menu_press = RightMenuPress::Idle;
                         self.command(Command::Raise(item), effects);
                         self.memo_serial = self
                             .memo_serial
@@ -1623,6 +1804,13 @@ impl BoardState {
                     }
                 }
             }
+            Command::PointerReleased { button, .. } => match button {
+                PointerButton::Left => self.command(Command::PointerUp, effects),
+                PointerButton::Right => {
+                    unreachable!("right release must be adopted before command gates")
+                }
+                _ => {}
+            },
             Command::Show => {
                 if let CreationState::Placing { intent, .. } = &mut self.creation {
                     *intent = DisplayIntent::Show;
@@ -1673,6 +1861,7 @@ impl BoardState {
             }
             Command::SetMode(mode) => {
                 if mode != self.mode {
+                    self.right_menu_press = RightMenuPress::Idle;
                     if mode == OperationMode::ViewOnly {
                         self.cancel_gesture(effects);
                     }
@@ -1946,13 +2135,7 @@ impl BoardState {
                 // Reject the same other-item crop interaction as activation,
                 // before open_menu can cancel the editor. Do not reuse full
                 // press admission: read-only Copy must survive ChangesStopped.
-                if self.ready()
-                    && self.mode == OperationMode::Movable
-                    && self.item(item).is_some()
-                    && !matches!(&self.gesture, Gesture::Cropping { edit, .. } if edit.item != item)
-                    && point.x.is_finite()
-                    && point.y.is_finite()
-                {
+                if self.item_menu_available(item) && point.x.is_finite() && point.y.is_finite() {
                     self.open_menu(MenuOwner::Item { item, point }, effects);
                 }
             }

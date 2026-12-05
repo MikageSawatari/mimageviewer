@@ -153,6 +153,12 @@ impl Driver {
         self.service.enqueue(Input::RefreshWindows { notify: true });
         self.drive();
     }
+    pub fn monitor_for(
+        &self,
+        window: super::super::geometry::WindowGeometry,
+    ) -> Result<Monitor, String> {
+        self.screens.borrow_mut().monitor_for(window)
+    }
     pub fn monitor_at(&self, point: super::super::geometry::Point) -> Result<Monitor, String> {
         self.screens
             .borrow_mut()
@@ -557,6 +563,29 @@ impl Driver {
     fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
             Action::FlushDrawing => self.host.borrow_mut().flush_draws(self),
+            Action::Effect(Effect::BeginMemoEdit { edit, text }) => {
+                let window = self
+                    .host
+                    .borrow()
+                    .current_windows()
+                    .into_iter()
+                    .find(|window| window.item == edit.item);
+                let monitor = window
+                    .ok_or_else(|| "memo image window unavailable".to_string())
+                    .and_then(|window| self.monitor_for(window.window));
+                match monitor {
+                    Ok(monitor) => self.host.borrow_mut().begin_memo(edit, text, monitor, self),
+                    Err(error) => {
+                        crate::logger::log(format!("[RefBoard] memo monitor: {error}"));
+                        self.effect_results
+                            .borrow_mut()
+                            .push_back(Event::MemoFailed {
+                                session: edit.session,
+                                error,
+                            });
+                    }
+                }
+            }
             Action::Effect(Effect::NotifyMemoFailure { error }) => self
                 .service
                 .notify_from(RefBoardNotification::PreparationFailed(error), source),
@@ -1092,6 +1121,12 @@ impl Driver {
                         session: edit.session,
                         text: None,
                     }),
+                    &self.service,
+                );
+            }
+            if let Some(click) = engine.state.as_ref().and_then(BoardState::memo_click) {
+                engine.accept(
+                    Input::Event(Event::CaptureLost { token: click.token }),
                     &self.service,
                 );
             }

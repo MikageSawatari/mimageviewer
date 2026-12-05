@@ -63,6 +63,16 @@ pub(crate) trait ItemWindowHost {
     fn execute(&mut self, effect: &Effect, _driver: &std::rc::Rc<driver::Driver>) {
         self.effect(effect);
     }
+    /// Monitor facts are resolved by Driver from the applied image rectangle.
+    fn begin_memo(
+        &mut self,
+        edit: super::memo::Edit,
+        text: String,
+        _monitor: Monitor,
+        driver: &std::rc::Rc<driver::Driver>,
+    ) {
+        self.execute(&Effect::BeginMemoEdit { edit, text }, driver);
+    }
     fn maximum_bitmap_size(&self) -> u32 {
         8192
     }
@@ -538,7 +548,13 @@ impl Engine {
                 Command::Place(request)
             }
         };
-        self.event_from(source, Event::ExternalCommand(command));
+        // Place is an accepted material continuation, not an external control.
+        // Its canonical event is also the adapter's deferred-resource identity.
+        let event = match command {
+            Command::Place(request) => Event::Command(Command::Place(request)),
+            command => Event::ExternalCommand(command),
+        };
+        self.event_from(source, event);
     }
 
     fn reply(

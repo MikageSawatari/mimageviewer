@@ -539,6 +539,8 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    before_memo_begin: RefCell<Option<EffectCallback>>,
+    memo_editor_rects: RefCell<Vec<(crate::ref_board::memo::Edit, Rect, Monitor)>>,
     memo_start_menu_finish: RefCell<Vec<Vec<&'static str>>>,
     memo_layouts: RefCell<std::collections::HashMap<ItemId, crate::ref_board::memo::LayoutCache>>,
     memo_measures: Cell<usize>,
@@ -662,7 +664,11 @@ impl Target for RecordingPresentation<'_> {
     }
     fn apply(&mut self, op: WindowOp) -> Result<(), RenderFailure> {
         match &op {
-            WindowOp::BeginMemo { edit, text } => {
+            WindowOp::BeginMemo {
+                edit,
+                text,
+                monitor,
+            } => {
                 self.host
                     .0
                     .memo_start_menu_finish
@@ -670,6 +676,15 @@ impl Target for RecordingPresentation<'_> {
                     .push(self.host.0.menu_finish.borrow().clone());
                 self.host.0.memo_edit.set(Some(*edit));
                 *self.host.0.memo_draft.borrow_mut() = text.clone();
+                let image = self.host.3[&edit.item].rect;
+                let height = (80.0 * f64::from(monitor.dpi) / 96.0).round() as i32;
+                let rect = crate::ref_board::memo::editor_rect(image, height, monitor.work_area());
+                self.host
+                    .0
+                    .memo_editor_rects
+                    .borrow_mut()
+                    .push((*edit, rect, monitor.clone()));
+                self.record_pair(edit.item, self.host.1.front_band().into());
             }
             WindowOp::ReadMemo(session) => {
                 if let Some(driver) = self.driver {
@@ -709,11 +724,7 @@ impl Target for RecordingPresentation<'_> {
             WindowOp::NormalBand(item) => {
                 self.record_pair(*item, crate::ref_board::window_order::PairAfter::NormalBand)
             }
-            WindowOp::Focus(item) => {
-                if let Some(after) = self.host.1.insertion(*item) {
-                    self.record_pair(*item, after.into());
-                }
-            }
+            WindowOp::Focus(item) => self.record_pair(*item, self.host.1.front_band().into()),
             WindowOp::Create { item, window, .. } | WindowOp::SetWindow { item, window } => {
                 self.host.3.insert(*item, draw_batch::physical(*window));
             }
@@ -858,6 +869,32 @@ impl Host {
     }
 }
 impl ItemWindowHost for Host {
+    fn begin_memo(
+        &mut self,
+        edit: crate::ref_board::memo::Edit,
+        text: String,
+        monitor: Monitor,
+        driver: &Rc<Driver>,
+    ) {
+        let before = self.0.before_memo_begin.borrow_mut().take();
+        if let Some(before) = before {
+            before(driver);
+        }
+        let effect = Effect::BeginMemoEdit {
+            edit,
+            text: text.clone(),
+        };
+        let ops = self.1.begin_memo(edit, text, monitor);
+        draw_batch::run(
+            &mut RecordingPresentation {
+                host: self,
+                driver: Some(driver),
+            },
+            ops,
+        )
+        .unwrap();
+        self.record_effect(&effect);
+    }
     fn has_pending_draws(&self) -> bool {
         self.2.is_dirty()
     }
@@ -2987,11 +3024,25 @@ fn clipboard_completion_during_menu_uses_the_common_deferred_placement_path() {
     let fixture = Fixture::new();
     let preparation = ExternalPreparation::install(&fixture);
     let job = delayed_read(&fixture);
+    let id = job.completion.request.id;
     *fixture.trace.menu.borrow_mut() = Some(Box::new(move |_, driver| {
         job.finish(Ok(clipboard_dib()));
         driver.drive();
         assert!(
             matches!(driver.engine.borrow().state.as_ref().unwrap().modal(), ModalState::Open { deferred, .. } if deferred.iter().any(|event| matches!(event.unsourced(), Event::Command(Command::Place(_)))))
+        );
+        let engine = driver.engine.borrow();
+        assert!(
+            engine
+                .state
+                .as_ref()
+                .unwrap()
+                .pending_placements()
+                .contains(&id)
+        );
+        assert!(
+            engine.materials.contains_key(&id.0),
+            "deferred Place retains its actual material"
         );
         0
     }));

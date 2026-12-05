@@ -10,9 +10,21 @@ pub(crate) struct Edit {
     pub item: ItemId,
     pub session: Session,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Click {
+    pub button: super::board_state::PointerButton,
+    pub item: ItemId,
+    pub token: super::board_state::CaptureToken,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RejectModal {
     MemoEdit(Edit),
+    /// One owner from the outside down through its matching captured up.
+    MemoCommitClick {
+        edit: Edit,
+        click: Click,
+    },
+    ConsumedClick(Click),
 }
 
 pub(crate) fn valid_text(text: &str) -> bool {
@@ -37,6 +49,30 @@ pub(crate) fn rect(image: Rect, height: i32) -> Rect {
         y: image.y + image.height,
         width: image.width,
         height: f64::from(height),
+    }
+}
+/// Display memos may extend offscreen; interactive editors must remain usable.
+/// Prefer below, then above, finally clamp. Oversized editors fit the work area.
+pub(crate) fn editor_rect(image: Rect, height: i32, work: Rect) -> Rect {
+    let width = image.width.max(1.0).min(work.width.max(1.0));
+    let height = f64::from(height).max(1.0).min(work.height.max(1.0));
+    let bottom = work.y + work.height;
+    let below = image.y + image.height;
+    let above = image.y - height;
+    let y = if below >= work.y && below + height <= bottom {
+        below
+    } else if above >= work.y && above + height <= bottom {
+        above
+    } else {
+        below.clamp(work.y, (bottom - height).max(work.y))
+    };
+    Rect {
+        x: image
+            .x
+            .clamp(work.x, (work.x + work.width - width).max(work.x)),
+        y,
+        width,
+        height,
     }
 }
 /// Cache key excludes x/y/opacity: moves reuse measured lines and DPI font.

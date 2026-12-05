@@ -1,6 +1,7 @@
 //! Native-free translation of reducer effects into window operations. The model
 //! mirrors applied presentation values; all input and persistence decisions stay
-//! in BoardState. `order` is already confirmed, bottom to top.
+//! in BoardState. Reducer order is confirmed, bottom to top; a Focus projection
+//! temporarily follows its accepted Raise intent before the store reply.
 use super::{
     board_state::{CaptureToken, Effect, ShownItem},
     display_materials::MaterialStatus,
@@ -31,6 +32,7 @@ pub(crate) enum WindowOp {
     BeginMemo {
         edit: super::memo::Edit,
         text: String,
+        monitor: super::board_state::Monitor,
     },
     ReadMemo(super::memo::Session),
     EndMemo(super::memo::Session),
@@ -223,17 +225,40 @@ impl WindowModel {
         );
         ops
     }
+    /// Presentation follows the already accepted Raise intent immediately;
+    /// store remains the only allocator of persisted z values.
+    fn focus_intent(&mut self, item: ItemId) {
+        self.order.retain(|id| *id != item);
+        self.order.push(item);
+    }
+    pub fn front_band(&self) -> InsertAfter {
+        if self.topmost {
+            InsertAfter::Topmost
+        } else {
+            InsertAfter::Top
+        }
+    }
+    pub fn begin_memo(
+        &mut self,
+        edit: super::memo::Edit,
+        text: String,
+        monitor: super::board_state::Monitor,
+    ) -> Vec<WindowOp> {
+        self.focus_intent(edit.item);
+        self.editor = Some(edit);
+        vec![
+            WindowOp::BeginMemo {
+                edit,
+                text,
+                monitor,
+            },
+            WindowOp::Redraw(edit.item),
+        ]
+    }
     pub fn effect(&mut self, effect: &Effect) -> Vec<WindowOp> {
         match effect {
-            Effect::BeginMemoEdit { edit, text } => {
-                self.editor = Some(*edit);
-                vec![
-                    WindowOp::BeginMemo {
-                        edit: *edit,
-                        text: text.clone(),
-                    },
-                    WindowOp::Redraw(edit.item),
-                ]
+            Effect::BeginMemoEdit { .. } => {
+                unreachable!("Driver resolves memo monitor before projection")
             }
             Effect::CollectMemoText(session) => vec![WindowOp::ReadMemo(*session)],
             Effect::EndMemoEdit(session) => {
@@ -353,6 +378,7 @@ impl WindowModel {
             Effect::ApplyZOrder(item) => self.front(*item).into_iter().collect(),
             Effect::FocusItem(item) => {
                 if self.items.contains_key(item) {
+                    self.focus_intent(*item);
                     vec![WindowOp::Focus(*item)]
                 } else {
                     vec![]

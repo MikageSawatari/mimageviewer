@@ -18,6 +18,7 @@ pub(crate) const RIGHT_DOWN: u32 = 0x0204;
 pub(crate) const RIGHT_UP: u32 = 0x0205;
 pub(crate) const RIGHT_DOUBLE_CLICK: u32 = 0x0206;
 pub(crate) const MIDDLE_DOWN: u32 = 0x0207;
+pub(crate) const MIDDLE_UP: u32 = 0x0208;
 pub(crate) const MIDDLE_DOUBLE_CLICK: u32 = 0x0209;
 pub(crate) const MOUSE_WHEEL: u32 = 0x020a;
 
@@ -48,6 +49,7 @@ pub(crate) fn client_coordinates(message: u32) -> bool {
             | RIGHT_UP
             | RIGHT_DOUBLE_CLICK
             | MIDDLE_DOWN
+            | MIDDLE_UP
             | MIDDLE_DOUBLE_CLICK
     )
 }
@@ -133,8 +135,17 @@ impl InputState {
             }],
             MOUSE_MOVE => vec![Command::PointerMove { item, point }],
             MOUSE_LEAVE => vec![Command::PointerLeave(item)],
-            LEFT_UP => vec![Command::PointerUp],
-            RIGHT_UP => vec![Command::ItemMenu { item, point }],
+            LEFT_UP | RIGHT_UP | MIDDLE_UP => vec![Command::PointerReleased {
+                item,
+                point,
+                button: if id == LEFT_UP {
+                    PointerButton::Left
+                } else if id == RIGHT_UP {
+                    PointerButton::Right
+                } else {
+                    PointerButton::Middle
+                },
+            }],
             MOUSE_WHEEL => {
                 let ctrl = mouse_modifiers(wparam).ctrl;
                 let remainder = &mut self.wheel_delta[usize::from(ctrl)];
@@ -231,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn right_and_middle_presses_send_one_intent_and_only_right_up_opens_menu() {
+    fn right_and_middle_presses_and_releases_remain_facts_for_reducer_adoption() {
         let mut state = InputState::default();
         let item = ItemId(7);
         for (id, button, double_click) in [
@@ -256,9 +267,10 @@ mod tests {
         let input = message(RIGHT_UP, 0);
         assert_eq!(
             state.commands(item, input),
-            Some(vec![Command::ItemMenu {
+            Some(vec![Command::PointerReleased {
                 item,
-                point: input.point
+                point: input.point,
+                button: PointerButton::Right
             }])
         );
     }
@@ -300,19 +312,31 @@ mod tests {
         );
         assert_eq!(
             state.commands(item, message(LEFT_UP, 0)),
-            Some(vec![Command::PointerUp])
+            Some(vec![Command::PointerReleased {
+                item,
+                point: input.point,
+                button: PointerButton::Left
+            }])
         );
         assert_eq!(
             state.commands(item, message(MOUSE_LEAVE, 0)),
             Some(vec![Command::PointerLeave(item)])
         );
         // Middle-click is a discrete reset, with no owned pointer gesture.
-        assert_eq!(state.commands(item, message(0x0208, 0)), None);
+        assert_eq!(
+            state.commands(item, message(MIDDLE_UP, 0)),
+            Some(vec![Command::PointerReleased {
+                item,
+                point: input.point,
+                button: PointerButton::Middle
+            }])
+        );
         assert_eq!(
             state.commands(item, message(RIGHT_UP, 0)),
-            Some(vec![Command::ItemMenu {
+            Some(vec![Command::PointerReleased {
                 item,
-                point: input.point
+                point: input.point,
+                button: PointerButton::Right
             }])
         );
     }

@@ -55,6 +55,19 @@ fn rows(f: &Fixture, ws: WorkspaceId) -> Vec<ItemRow> {
 #[test]
 fn menu_selection_restores_previous_then_hides_before_raise_and_editor_creation() {
     let f = Fixture::new();
+    let client = f.worker.client();
+    let trace = f.trace.clone();
+    let raises = trace.store_raise_requests.load(AtomicOrdering::SeqCst);
+    *f.trace.before_memo_begin.borrow_mut() = Some(Box::new(move |_| {
+        // Only the fake host waits. The FIFO barrier proves Raise was sent
+        // before entering editor creation, rather than relying on scheduling.
+        store_barrier(&client);
+        assert_eq!(
+            trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+            raises + 1
+        );
+        assert_eq!(&*trace.menu_finish.borrow(), &["restore", "hide"]);
+    }));
     let trace = f.trace.clone();
     *f.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
         let command = entries
@@ -77,17 +90,13 @@ fn menu_selection_restores_previous_then_hides_before_raise_and_editor_creation(
         f.trace.memo_start_menu_finish.borrow().last().unwrap(),
         &["restore", "hide"]
     );
-    let effects = f.trace.effects.borrow();
-    let raise = effects
-        .iter()
-        .position(|e| matches!(e, Effect::RaiseItem { .. }))
-        .unwrap();
-    let create = effects
-        .iter()
-        .position(|e| matches!(e, Effect::BeginMemoEdit { .. }))
-        .unwrap();
-    assert!(raise < create);
-    drop(effects);
+    assert!(
+        f.trace
+            .effects
+            .borrow()
+            .iter()
+            .any(|effect| matches!(effect, Effect::BeginMemoEdit { .. }))
+    );
     let edit = f.trace.memo_edit.get().unwrap();
     finish(&f, edit, None);
 }
@@ -107,7 +116,18 @@ fn ctrl_enter_focus_loss_outside_press_escape_and_empty_commit_use_the_same_sess
             1 => finish(&f, edit, Some("new text")),
             2 => {
                 let before = f.shown().window;
-                f.down(Point { x: 120.0, y: 120.0 });
+                translated_pointer(
+                    &f,
+                    crate::ref_board::item_input::LEFT_DOWN,
+                    Point { x: 120.0, y: 120.0 },
+                    false,
+                );
+                translated_pointer(
+                    &f,
+                    crate::ref_board::item_input::LEFT_UP,
+                    Point { x: 120.0, y: 120.0 },
+                    false,
+                );
                 f.settle();
                 assert_eq!(f.shown().window, before);
                 assert_eq!(
@@ -287,12 +307,25 @@ fn clipboard_completion_deferred_by_menu_is_retained_when_the_selection_opens_me
     let f = Fixture::new();
     let preparation = ExternalPreparation::install(&f);
     let read = delayed_read(&f);
+    let id = read.completion.request.id;
     *f.trace.menu.borrow_mut() = Some(Box::new(move |entries, driver| {
         read.finish(Ok(clipboard_dib()));
         driver.drive();
         assert!(
-            matches!(driver.engine.borrow().state.as_ref().unwrap().modal(),ModalState::Open { deferred,.. } if !deferred.is_empty())
+            matches!(driver.engine.borrow().state.as_ref().unwrap().modal(),ModalState::Open { deferred,.. } if deferred.iter().any(|event|matches!(event.unsourced(),Event::Command(Command::Place(request)) if request.id == id)))
         );
+        {
+            let engine = driver.engine.borrow();
+            assert!(
+                engine
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .pending_placements()
+                    .contains(&id)
+            );
+            assert!(engine.materials.contains_key(&id.0));
+        }
         assert!(
             driver
                 .service
@@ -315,6 +348,14 @@ fn clipboard_completion_deferred_by_menu_is_retained_when_the_selection_opens_me
     let edit = f.trace.memo_edit.get().unwrap();
     assert_eq!(f.trace.windows.borrow().len(), 2);
     assert_eq!(paste_request(&f), None);
+    assert!(
+        f.driver
+            .service
+            .0
+            .preparation
+            .clipboard_bytes_for_test()
+            .is_none()
+    );
     finish(&f, edit, None);
 }
 
@@ -538,4 +579,617 @@ fn memo_read_or_create_failure_cancels_without_saving_empty_and_stale_failure_is
     assert_eq!(f.trace.memo_edit.get(), Some(next));
     assert!(f.driver.service.drain_notifications().is_empty());
     finish(&f, next, None);
+}
+
+// Resume on unwind before Fixture attempts to join a blocked store worker.
+struct HeldRaise {
+    entered: mpsc::Receiver<()>,
+    resume: Option<mpsc::Sender<()>>,
+}
+impl HeldRaise {
+    fn arm(f: &Fixture) -> Self {
+        let (entered, rx) = mpsc::channel();
+        let (tx, resume) = mpsc::channel();
+        assert!(
+            f.trace
+                .store_raise_gate
+                .lock()
+                .unwrap()
+                .replace((entered, resume))
+                .is_none()
+        );
+        Self {
+            entered: rx,
+            resume: Some(tx),
+        }
+    }
+    fn wait(&self) {
+        self.entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}
+impl Drop for HeldRaise {
+    fn drop(&mut self) {
+        if let Some(tx) = self.resume.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+#[test]
+fn focus_and_memo_place_the_accepted_raise_at_front_before_store_reply_without_old_z_restore() {
+    use crate::ref_board::item_input::{InputState, KEY_DOWN, Message, RIGHT_DOWN, RIGHT_UP};
+    for topmost in [false, true] {
+        for editing_memo in [false, true] {
+            let f = Fixture::new();
+            if editing_memo {
+                save(&f, "memo");
+            }
+            f.command(Command::Duplicate(f.item));
+            f.settle();
+            let upper = rows(&f, f.workspace)
+                .into_iter()
+                .find(|row| row.id != f.item)
+                .unwrap()
+                .id;
+            f.command(Command::Raise(upper));
+            f.settle();
+            f.command(Command::SetTopmost {
+                workspace: f.workspace,
+                topmost,
+            });
+            f.settle();
+            let before = f.driver.engine.borrow().state.as_ref().unwrap().z_order();
+            assert_eq!(before, vec![f.item, upper]);
+            f.trace.pair_ops.borrow_mut().clear();
+            f.trace.draw_events.borrow_mut().clear();
+            let hold = HeldRaise::arm(&f);
+            let mut input = InputState::default();
+            if editing_memo {
+                *f.trace.menu.borrow_mut() = Some(Box::new(|entries, _| {
+                    entries
+                        .iter()
+                        .find(|entry| {
+                            matches!(menu_command(entries, entry.id), Some(Command::EditMemo(_)))
+                        })
+                        .unwrap()
+                        .id
+                }));
+                for id in [RIGHT_DOWN, RIGHT_UP] {
+                    for command in input
+                        .commands(
+                            f.item,
+                            Message {
+                                id,
+                                wparam: 0,
+                                point: Point { x: 120.0, y: 120.0 },
+                                modifiers: Modifiers::default(),
+                            },
+                        )
+                        .unwrap()
+                    {
+                        f.command(command);
+                    }
+                }
+            } else {
+                for command in input
+                    .commands(
+                        f.item,
+                        Message {
+                            id: KEY_DOWN,
+                            wparam: 0x43,
+                            point: Point { x: 120.0, y: 120.0 },
+                            modifiers: Modifiers::default(),
+                        },
+                    )
+                    .unwrap()
+                {
+                    f.command(command);
+                }
+            }
+            hold.wait();
+            // These assertions run with Raised still held, never via begin()/settle().
+            assert_eq!(
+                f.driver.engine.borrow().state.as_ref().unwrap().z_order(),
+                before
+            );
+            let events = f.trace.draw_events.borrow();
+            assert!(events.iter().any(|event|matches!(event,DrawEvent::Window(WindowOp::Focus(item)) if *item == f.item)
+            || matches!(event,DrawEvent::Window(WindowOp::BeginMemo {edit,..}) if edit.item == f.item)));
+            drop(events);
+            let band = if topmost {
+                PairAfter::Topmost
+            } else {
+                PairAfter::Top
+            };
+            let ops = f.trace.pair_ops.borrow();
+            assert!(!ops.is_empty());
+            for (part, after) in ops.iter() {
+                assert!(
+                    !matches!(after,PairAfter::Window(Part::Image(item)) if *item == upper),
+                    "no stale z restore after foreground"
+                );
+                match part {
+                    Part::Memo(item) => {
+                        assert_eq!(*item, f.item);
+                        assert_eq!(*after, band);
+                    }
+                    Part::Image(item) => {
+                        assert_eq!(*item, f.item);
+                        assert!(*after == band || *after == PairAfter::Window(Part::Memo(f.item)));
+                    }
+                }
+            }
+            drop(ops);
+            drop(hold);
+            f.settle();
+            assert_eq!(
+                f.driver
+                    .engine
+                    .borrow()
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .z_order()
+                    .last(),
+                Some(&f.item)
+            );
+        }
+    }
+}
+
+#[test]
+fn outside_commit_consumes_left_right_and_middle_releases_across_items_then_accepts_next_click() {
+    use crate::ref_board::item_input::{
+        InputState, LEFT_DOWN, LEFT_UP, MIDDLE_DOWN, MIDDLE_UP, MOUSE_MOVE, Message, RIGHT_DOWN,
+        RIGHT_UP,
+    };
+    for (down, up, button) in [
+        (LEFT_DOWN, LEFT_UP, PointerButton::Left),
+        (RIGHT_DOWN, RIGHT_UP, PointerButton::Right),
+        (MIDDLE_DOWN, MIDDLE_UP, PointerButton::Middle),
+    ] {
+        let f = Fixture::new();
+        f.command(Command::Duplicate(f.item));
+        f.settle();
+        let other = rows(&f, f.workspace)
+            .into_iter()
+            .find(|row| row.id != f.item)
+            .unwrap();
+        let window = ShownItem::from_row(&other).unwrap().window.rect;
+        let point = Point {
+            x: window.x + window.width / 2.0,
+            y: window.y + window.height / 2.0,
+        };
+        begin(&f);
+        *f.trace.memo_draft.borrow_mut() = "outside".into();
+        let raises = f.trace.store_raise_requests.load(AtomicOrdering::SeqCst);
+        let mut input = InputState::default();
+        let send = |input: &mut InputState, item, id| {
+            for command in input
+                .commands(
+                    item,
+                    Message {
+                        id,
+                        wparam: 0,
+                        point,
+                        modifiers: Modifiers::default(),
+                    },
+                )
+                .unwrap()
+            {
+                f.command(command);
+            }
+        };
+        send(&mut input, other.id, down);
+        assert_eq!(f.trace.memo_edit.get(), None);
+        assert!(
+            matches!(f.driver.engine.borrow().state.as_ref().unwrap().modal(),ModalState::Reject(memo::RejectModal::ConsumedClick(held)) if held.button == button)
+        );
+        send(&mut input, other.id, MOUSE_MOVE);
+        send(&mut input, f.item, up); // Up may be delivered to another image.
+        f.settle();
+        assert_eq!(f.saved().memo, "outside");
+        assert_eq!(f.gesture(), Gesture::Idle);
+        assert!(f.trace.menu_owners.borrow().is_empty());
+        assert_eq!(
+            f.trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+            raises
+        );
+        assert_eq!(
+            f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+            &ModalState::None
+        );
+        send(&mut input, other.id, down);
+        if button == PointerButton::Left {
+            assert!(matches!(f.gesture(),Gesture::Moving(ref drag) if drag.item == other.id));
+        }
+        send(&mut input, other.id, up);
+        f.settle();
+        assert_eq!(
+            f.trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+            raises + 1
+        );
+        assert_eq!(
+            f.trace.menu_owners.borrow().len(),
+            usize::from(button == PointerButton::Right)
+        );
+    }
+}
+
+struct MemoScreens(Monitor);
+impl ScreenSource for MemoScreens {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        Ok(vec![self.0.clone()])
+    }
+    fn cursor_monitor(&mut self) -> Result<Monitor, String> {
+        Ok(self.0.clone())
+    }
+    fn cursor_position(&mut self) -> Result<Point, String> {
+        Ok(Point {
+            x: self.0.work_area().x,
+            y: self.0.work_area().y,
+        })
+    }
+}
+#[test]
+fn memo_editor_is_visible_at_bottom_narrow_and_mixed_dpi_starts_without_moving_saved_image_or_display_memo()
+ {
+    use crate::ref_board::item_input::{InputState, Message, RIGHT_DOWN, RIGHT_UP};
+    for (monitor, x, y, scale) in [
+        (
+            Monitor {
+                device: "work".into(),
+                work_rect: [0, 0, 800, 600],
+                dpi: 96,
+            },
+            200,
+            560,
+            1.0,
+        ),
+        (
+            Monitor {
+                device: "work".into(),
+                work_rect: [0, 0, 800, 600],
+                dpi: 96,
+            },
+            798,
+            598,
+            0.05,
+        ),
+        (
+            Monitor {
+                device: "mixed".into(),
+                work_rect: [1200, 0, 1600, 600],
+                dpi: 144,
+            },
+            1550,
+            550,
+            1.5,
+        ),
+        (
+            Monitor {
+                device: "short".into(),
+                work_rect: [1200, 0, 1400, 40],
+                dpi: 144,
+            },
+            1380,
+            10,
+            1.0,
+        ),
+    ] {
+        let f = Fixture::with_placement_and_screens(
+            Placement {
+                x,
+                y,
+                scale,
+                monitor_device: monitor.device.clone(),
+                monitor_work_rect: monitor.work_rect,
+                dpi: 96,
+            },
+            Box::new(MemoScreens(monitor.clone())),
+        );
+        save(&f, "visible memo");
+        let saved = f.saved();
+        let image = f.trace.windows.borrow()[0].window;
+        let point = Point {
+            x: image.rect.x + image.rect.width / 2.0,
+            y: image.rect.y + image.rect.height / 2.0,
+        };
+        *f.trace.menu.borrow_mut() = Some(Box::new(|entries, _| {
+            entries
+                .iter()
+                .find(|entry| matches!(menu_command(entries, entry.id), Some(Command::EditMemo(_))))
+                .unwrap()
+                .id
+        }));
+        let mut input = InputState::default();
+        for id in [RIGHT_DOWN, RIGHT_UP] {
+            for command in input
+                .commands(
+                    f.item,
+                    Message {
+                        id,
+                        wparam: 0,
+                        point,
+                        modifiers: Modifiers::default(),
+                    },
+                )
+                .unwrap()
+            {
+                f.command(command);
+            }
+        }
+        let (edit, editor, resolved) = f.trace.memo_editor_rects.borrow().last().cloned().unwrap();
+        assert_eq!(resolved, monitor);
+        let work = monitor.work_area();
+        assert!(editor.x >= work.x && editor.y >= work.y);
+        assert!(
+            editor.x + editor.width <= work.x + work.width
+                && editor.y + editor.height <= work.y + work.height
+        );
+        assert_eq!(editor.width, image.rect.width.min(work.width));
+        if monitor.work_rect[3] == 600 && scale >= 1.0 {
+            assert!(
+                editor.y < image.rect.y,
+                "place editor above when below cannot fit"
+            );
+        }
+        assert_eq!(f.shown().window, image);
+        finish(&f, edit, None);
+        let stored = f.saved();
+        assert_eq!(stored.placement, saved.placement);
+        assert_eq!(stored.view, saved.view);
+        let display = f
+            .trace
+            .memo_presentations
+            .borrow()
+            .last()
+            .cloned()
+            .unwrap()
+            .1;
+        assert_eq!(
+            (display.x, display.y, display.width),
+            (
+                image.rect.x,
+                image.rect.y + image.rect.height,
+                image.rect.width
+            )
+        );
+    }
+}
+
+#[test]
+fn consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu()
+{
+    use crate::ref_board::item_input::{RIGHT_DOWN, RIGHT_UP};
+    for exit in 0..4 {
+        let f = Fixture::new();
+        begin(&f);
+        *f.trace.memo_draft.borrow_mut() = "kept".into();
+        translated_pointer(&f, RIGHT_DOWN, Point { x: 120.0, y: 120.0 }, false);
+        let token = f.token();
+        assert!(matches!(
+            f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+            ModalState::Reject(memo::RejectModal::ConsumedClick(_))
+        ));
+        f.trace.effects.borrow_mut().clear();
+        match exit {
+            0 => translated_pointer(
+                &f,
+                RIGHT_UP,
+                Point {
+                    x: -1000.0,
+                    y: -1000.0,
+                },
+                false,
+            ),
+            1 => f.driver.dispatch_event(Event::CaptureLost { token }),
+            2 => f.driver.post_event(Event::ExternalCommand(Command::Hide)),
+            _ => f.driver.cleanup(),
+        }
+        f.driver.drive();
+        f.settle();
+        assert_eq!(
+            f.driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .capture_token(),
+            None
+        );
+        assert_eq!(
+            f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+            &ModalState::None
+        );
+        assert!(f.trace.effects.borrow().contains(&Effect::ReleaseCapture));
+        assert!(f.trace.menu_owners.borrow().is_empty());
+        assert_eq!(rows(&f, f.workspace)[0].memo, "kept");
+        // Capture loss is not an UP. The later UP must still have no accepted
+        // menu down, including when the modal/capture owner has been cleared.
+        translated_pointer(&f, RIGHT_UP, Point { x: 120.0, y: 120.0 }, false);
+        assert!(f.trace.menu_owners.borrow().is_empty());
+        f.driver.dispatch_event(Event::CaptureLost { token });
+        assert!(
+            f.trace.menu_owners.borrow().is_empty(),
+            "stale token is inert"
+        );
+    }
+}
+
+fn menu_mouse(f: &Fixture, item: ItemId, id: u32, point: Point) {
+    use crate::ref_board::item_input::{InputState, Message};
+    // Different HWNDs have different InputState instances; pairing belongs to
+    // the board reducer, never a per-window native latch.
+    for command in InputState::default()
+        .commands(
+            item,
+            Message {
+                id,
+                wparam: 0,
+                point,
+                modifiers: Modifiers::default(),
+            },
+        )
+        .unwrap()
+    {
+        f.command(command);
+    }
+}
+
+#[test]
+fn unaccepted_right_release_stays_inert_after_capture_loss_and_rejected_two_button_chord() {
+    use crate::ref_board::item_input::{LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP};
+    for chord in [false, true] {
+        let f = Fixture::new();
+        f.command(Command::Duplicate(f.item));
+        f.settle();
+        let other = rows(&f, f.workspace)
+            .into_iter()
+            .find(|row| row.id != f.item)
+            .unwrap()
+            .id;
+        begin(&f);
+        *f.trace.memo_draft.borrow_mut() = "committed".into();
+        let point = Point { x: 140.0, y: 120.0 };
+        menu_mouse(
+            &f,
+            f.item,
+            if chord { LEFT_DOWN } else { RIGHT_DOWN },
+            point,
+        );
+        let token = f.token();
+        if chord {
+            menu_mouse(&f, f.item, RIGHT_DOWN, point); // rejected while left is held
+            assert_eq!(f.token(), token);
+            menu_mouse(&f, f.item, LEFT_UP, point);
+        } else {
+            f.driver.dispatch_event(Event::CaptureLost { token });
+        }
+        menu_mouse(&f, f.item, RIGHT_UP, point);
+        f.settle();
+        assert!(f.trace.menu_owners.borrow().is_empty());
+        assert_eq!(f.saved().memo, "committed");
+        assert_eq!(f.gesture(), Gesture::Idle);
+        assert_eq!(
+            f.driver
+                .engine
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .capture_token(),
+            None
+        );
+        // The next accepted pair may be released over another image as before.
+        menu_mouse(&f, f.item, RIGHT_DOWN, point);
+        menu_mouse(&f, other, RIGHT_UP, Point { x: 164.0, y: 144.0 });
+        f.settle();
+        assert!(
+            matches!(f.trace.menu_owners.borrow().as_slice(),[MenuOwner::Item {item,..}] if *item == other)
+        );
+    }
+}
+
+#[test]
+fn missing_right_up_is_replaced_by_next_down_and_a_rejected_down_cannot_reuse_old_acceptance() {
+    use crate::ref_board::item_input::{RIGHT_DOWN, RIGHT_UP};
+    for route in 0..3 {
+        let f = Fixture::new();
+        f.command(Command::Duplicate(f.item));
+        f.settle();
+        let other = rows(&f, f.workspace)
+            .into_iter()
+            .find(|row| row.id != f.item)
+            .unwrap()
+            .id;
+        let point = Point { x: 140.0, y: 120.0 };
+        if route == 1 {
+            begin(&f);
+        }
+        menu_mouse(&f, f.item, RIGHT_DOWN, point); // deliberately no corresponding UP
+        if route == 2 {
+            f.command(Command::StartCrop(other));
+            f.settle();
+            menu_mouse(&f, f.item, RIGHT_DOWN, point); // not the crop editor: rejected
+            f.command(Command::CancelGesture);
+            menu_mouse(&f, other, RIGHT_UP, Point { x: 164.0, y: 144.0 });
+            assert!(f.trace.menu_owners.borrow().is_empty());
+        }
+        menu_mouse(&f, other, RIGHT_DOWN, Point { x: 164.0, y: 144.0 });
+        menu_mouse(&f, f.item, RIGHT_UP, point);
+        f.settle();
+        assert!(
+            matches!(f.trace.menu_owners.borrow().as_slice(),[MenuOwner::Item {item,..}] if *item == f.item)
+        );
+        assert_eq!(
+            f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+            &ModalState::None
+        );
+    }
+}
+
+#[test]
+fn stopped_right_down_up_keeps_copy_menu_and_release_target_without_raise_or_mutation_notice() {
+    use crate::ref_board::item_input::{RIGHT_DOWN, RIGHT_UP};
+    for stopped_before_down in [false, true] {
+        let f = Fixture::new();
+        f.command(Command::Duplicate(f.item));
+        f.settle();
+        let other = rows(&f, f.workspace)
+            .into_iter()
+            .find(|row| row.id != f.item)
+            .unwrap()
+            .id;
+        f.command(Command::SetView {
+            item: other,
+            view: ItemView {
+                flip_h: true,
+                ..Default::default()
+            },
+        });
+        f.settle();
+        let target = f
+            .driver
+            .engine
+            .borrow()
+            .state
+            .as_ref()
+            .unwrap()
+            .shown_items()
+            .iter()
+            .find(|item| item.id == other)
+            .unwrap()
+            .clone();
+        let raises = f.trace.store_raise_requests.load(AtomicOrdering::SeqCst);
+        if stopped_before_down {
+            f.driver.dispatch_event(Event::ChangesStopped);
+        }
+        menu_mouse(&f, f.item, RIGHT_DOWN, Point { x: 140.0, y: 120.0 });
+        if !stopped_before_down {
+            f.driver.dispatch_event(Event::ChangesStopped);
+        }
+        f.driver.service.drain_notifications();
+        *f.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
+            assert_eq!(menu_command(entries, 8), Some(Command::CopyItem(other)));
+            for id in [1, 2, 3, 4, 5, 6, 7, 9, 13, 14] {
+                assert_eq!(menu_command(entries, id), None);
+            }
+            8
+        }));
+        menu_mouse(&f, other, RIGHT_UP, Point { x: 164.0, y: 144.0 });
+        f.settle();
+        assert_eq!(f.trace.copies.borrow().len(), 1);
+        assert_eq!(f.trace.copies.borrow()[0].0, target.image_hash);
+        assert_eq!(f.trace.copies.borrow()[0].1, target.view);
+        assert_eq!(
+            f.trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+            raises + usize::from(!stopped_before_down)
+        );
+        assert!(f.driver.service.drain_notifications().is_empty());
+        assert!(
+            matches!(f.trace.menu_owners.borrow().as_slice(),[MenuOwner::Item {item,..}] if *item == other)
+        );
+    }
 }

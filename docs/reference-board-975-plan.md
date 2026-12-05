@@ -2817,7 +2817,8 @@ Win32 の rect と DComp の中身の同時反映は保証しない。残るず�
   `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、DComp / NOREDIRECTIONBITMAP はコピーしない。
   暗色 0x2b2b2b・文字 0xf5f5f5、9pt の DPI フォント、不透明度は画像 view と同じ alpha。
   `memo::LayoutCache` の本文・物理幅・DPI が変わる時だけ折り返しを計測する。最大 6 行、超過の最後の行は「…」。
-  位置は Frame の適用済み画像 rect の x / bottom / width。§14.16 の dirty / flush 境界で追従し、毎 Move の全文計測は行わない。
+  表示用メモの位置は Frame の適用済み画像 rect の x / bottom / width。編集欄は下記の第1回対応で作業領域内へ配置する。
+  §14.16 の dirty / flush 境界で追従し、毎 Move の全文計測は行わない。
   store の z は ItemId のまま。`window_order::pair` は上側の組の **画像** の直下に下側のメモ、その直下に画像を置く。
   Create / Raise / Focus / NormalBand / topmost 再適用 / BringToFront と、編集窓から表示用メモへ戻す時にも同じ組を使う。
   メモの WM_WINDOWPOSCHANGED も「ヒント → 通知」の共通置き直しへ接続する。
@@ -2881,6 +2882,90 @@ effect 列だけでなく編集資源の寿命・本文・物理 rect・計測�
 実装担当の cargo は引数なし fmt のみ。UI glyph lint は成功 (危険な UI グリフなし)。ビルド・テスト・製品起動・コミットは行わない。
 未確認: コンパイルと自動テスト、実 EDIT / 日本語 IME (focus / composition / Ctrl+Enter / Esc)、実 HWND の owned popup / topmost の組の順序、
 クリック透過、混在 DPI / 画面下端、GDI の色と折り返し、実 perf。まれな API 失敗はログ・既存通知で終端し、待機・再試行は追加しない。
+
+#### 独立レビュー指摘とコンパイル指摘への対応 (2026-12-06)
+
+Sol の P2 3 件を該当コードで確認し、コンパイル指摘と併せて対応した。本対応のビルド・テストは実装担当では未実施。
+
+- **dangerous_implicit_autorefs**: `memo_native.rs` の raw State 経由の Rc<Font> / Rc<Callbacks> 読み出しを、
+  明示的なフィールド参照にした。HFONT / Edit の copy までの短い参照で、State 全体の参照を USER32 呼出しにまたがって保持しない。
+  subclass の callback guard を clone する箇所も同様に明示した。grep で他の raw フィールド読みも照合した。
+- **Raise 未確定時の前面化**: WindowModel は Focus / メモ開始で受理済み Raise の表示意図を前へ反映する。
+  native の Focus とメモ開始は `front_band` (Top / Topmost) で組を配置し、直後に古い `insertion` へ戻さない。
+  その後のメモの表示復帰なども、この表示上の順序を使う。store の z 採番と Raised による確定は維持する。
+  メモのない C 編集も検査対象。テストは store の Raise を RAII gate で保留し、回答前の Focus / 組の配置を検査する。
+- **確定クリックの全体の消費**: native の左・右・中 UP は `PointerReleased` の事実として reducer へ渡す。
+  `RejectModal::MemoEdit → MemoCommitClick → ConsumedClick` が、確定に使った押下から対応する解放までを単一所有する。
+  Click は押下先 ItemId・button・CaptureToken を持ち、既存 AcquireCapture を使う。本文取得の効果は必ず同期の終端結果を返し、queued UP より先に採用する。
+  編集窓を閉じても UP をメニュー / ドラッグへ再利用しない。対応 UP / capture 喪失 / 外部取消 / cleanup で状態を先に進め、ReleaseCapture を出す。
+  古い token は無視する。新しい同ボタンの Down は独立の押下として扱い、read-only の activation 判断も同じ受付へ揃える。
+  通常の右 UP から ItemMenu への変換は reducer で行う。下記の再確認対応で、メニュー用に受理した右 Down と対応する UP だけを採用する。
+- **編集欄の可視位置**: Driver が host の適用済み画像 rect から ScreenSource の現在 monitor を解決し、`ItemWindowHost::begin_memo` へ渡す。
+  `memo::editor_rect` は下に収まれば下、次に上、最後に work area 内へ clamp する。幅 / 高さが作業領域より大きければ編集欄だけ収め、EDIT の autoscroll を使う。
+  描画確定点での編集欄の追従も現在 monitor を照会する。表示用メモは従来の x / bottom / width のまま。
+  付箋の rect・monitor・保存 placement は編集欄のために変えず、編集欄の配置状態も保存しない。
+
+追加テスト (本番 Driver と入力変換、未実行):
+
+```text
+ref_board::board_thread::driver::contracts::memos::focus_and_memo_place_the_accepted_raise_at_front_before_store_reply_without_old_z_restore
+ref_board::board_thread::driver::contracts::memos::outside_commit_consumes_left_right_and_middle_releases_across_items_then_accepts_next_click
+ref_board::board_thread::driver::contracts::memos::memo_editor_is_visible_at_bottom_narrow_and_mixed_dpi_starts_without_moving_saved_image_or_display_memo
+ref_board::board_thread::driver::contracts::memos::consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu
+```
+
+更新 / 改名: `ref_board::item_input::tests::right_and_middle_presses_and_releases_remain_facts_for_reducer_adoption`、
+`ref_board::item_input::tests::pointer_messages_preserve_points_and_leave_raising_to_reducer`、既存の欄外確定テスト。
+recording host も native と同じ WindowModel の前面化と monitor 付き開始、editor_rect を通す。
+下端・幅4px・保存 DPI と現在 DPI が異なる開始・狭い work area で、編集 rect の可視範囲と保存不変を検査する。
+
+filter: `test(/ref_board::board_thread::driver::contracts::memos::/) | test(/ref_board::item_input::/) | test(/ref_board::item_window::/)`。
+関連全体は `test(/ref_board::/)`。cargo は引数なし fmt のみ、コミットなし。新しい Win32 定数 WM_MBUTTONUP は WindowsAndMessaging の既存 glob import とローカル binding の定義を照合した。
+未確認: コンパイル・テスト、実 HWND の前面化と capture / 解放、実機の混在 DPI / work area / IME。
+
+#### クリック消費の再確認と関連テスト失敗への対応 (2026-12-06)
+
+- **受理した右押下だけをメニューへ変換**: reducer の `RightMenuPress` は Idle / Accepted (origin・押下先 ItemId) の二択とする。
+  消費中の状態や capture 喪失時の例外は増やさず、受理していない右 UP を捨てる構造を選んだ。
+  メモ確定に使った押下、および左を保持中に拒否した右押下は記録しない。capture 喪失後に遅れて来た UP もメニューにならない。
+  新しい右 Down は、拒否する場合も含めて以前の未解放の記録を置き換える。UP は記録を一度だけ取り出し、現在 origin と押下先の生存、解放先のメニュー受付を確認する。
+  Down=A / UP=B は B のメニューを開く既存動作を保つ。hide / switch / mode 変更 / メニュー開始 / メモ開始では記録を失効させる。
+  既存の MemoCommitClick / ConsumedClick は確定に使ったクリック全体と capture の所有者として残し、左保持中の別ボタンの押下を再配送しない。
+- **変更停止中のコピー**: 右 Down のメニュー受付と右 UP の ItemMenu への正規化を、変更停止時の命令受付より前に行う。
+  停止中の Down は Raise や拒否通知を出さず、コピー用メニューの押下だけを受理する。Down と UP の間で停止してもコピーを保つ。
+  Menu 中の押下・解放は従来どおり事実として deferred に残し、メニュー終了後に一度だけ採用する。
+- **Menu 中の貼り付けの素材保持**: `Engine::command` が素材付き Place まで ExternalCommand に包んでいたため、
+  deferred の Command::Place を所有の根拠とする adapter が素材を破棄していた。
+  Place は受付済み素材の継続なので正規の Event::Command(Command::Place) に戻し、外部の表示・取消操作とは producer で分ける。
+  FIFO と既存 pending_placements の保持規則を変えず、メニューでメモ編集を選んだ場合も準備・Added まで進める。
+  既存テストの deferred の期待は維持し、実素材の保持と最終解放も検査する。
+- **Raise 順序テストの観測先**: Raise は Driver が store に送る効果で、host の effect 記録には到達しない。
+  編集開始前の fake-host 境界から実 store の FIFO barrier で送信を確認し、previous 復帰 → hide → Raise 要求 → 編集欄作成の期待を維持した。
+  barrier の待機はテストだけで、本番への待機・遅延・再試行は追加しない。
+
+変更ファイル: `board_state.rs`、`board_input.rs`、`board_thread.rs`、`board_contract_tests.rs`、`board_memo_contract_tests.rs`、
+本計画書 §14.17、`keymap-spec.md` の固定入力の説明。新しい Win32 API / 定数・Cargo feature・UI 文言は追加しない。
+
+追加テスト (入力変換 → 本番 Driver、未実行):
+
+```text
+ref_board::board_thread::driver::contracts::memos::unaccepted_right_release_stays_inert_after_capture_loss_and_rejected_two_button_chord
+ref_board::board_thread::driver::contracts::memos::missing_right_up_is_replaced_by_next_down_and_a_rejected_down_cannot_reuse_old_acceptance
+ref_board::board_thread::driver::contracts::memos::stopped_right_down_up_keeps_copy_menu_and_release_target_without_raise_or_mutation_notice
+```
+
+更新テスト (完全名):
+
+```text
+ref_board::board_thread::driver::contracts::memos::consumed_click_capture_is_released_on_up_loss_external_hide_and_cleanup_without_reopening_menu
+ref_board::board_thread::driver::contracts::memos::menu_selection_restores_previous_then_hides_before_raise_and_editor_creation
+ref_board::board_thread::driver::contracts::memos::clipboard_completion_deferred_by_menu_is_retained_when_the_selection_opens_memo_edit
+ref_board::board_thread::driver::contracts::clipboard_completion_during_menu_uses_the_common_deferred_placement_path
+```
+
+nextest filter: `test(/ref_board::board_thread::driver::contracts::memos::/) | test(/ref_board::board_thread::driver::contracts::clipboard_completion_during_menu_uses_the_common_deferred_placement_path/)`。
+関連全体は `test(/ref_board::/)`。cargo は引数なし fmt のみ。型・関数・import・cfg と既存の右 Down / UP テストをソースで照合した。
+未確認: コンパイル・自動テスト、実 HWND の入力 / capture 喪失とメニュー、実機のメモ編集 / IME。コミットなし。
 
 ## 15. 実装前のスパイク (未確認事項)
 

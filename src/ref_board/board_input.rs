@@ -107,10 +107,21 @@ impl BoardState {
             None
         }
     }
+    /// Menu admission includes the stopped/read-only-copy exception. It is
+    /// independent of mutation/activation admission, and checked again at UP.
+    pub(super) fn item_menu_available(&self, item: ItemId) -> bool {
+        self.run == RunState::Running
+            && self.ready()
+            && self.mode == OperationMode::Movable
+            && self.modal == ModalState::None
+            && self.item(item).is_some()
+            && !matches!(&self.gesture,Gesture::Cropping {edit,..} if edit.item != item)
+    }
     fn press_admission(&self, item: ItemId, button: PointerButton) -> PressAdmission {
         if button == PointerButton::X
             || self.run != RunState::Running
-            || self.modal != ModalState::None
+            || !(self.modal == ModalState::None
+                || matches!(self.modal, ModalState::Reject(super::super::memo::RejectModal::ConsumedClick(held)) if held.button == button))
             || !self.edits_available()
             || self.item(item).is_none()
         {
@@ -198,6 +209,9 @@ impl BoardState {
         CaptureToken(self.capture_serial)
     }
     pub fn capture_token(&self) -> Option<CaptureToken> {
+        if let Some(click) = self.memo_click() {
+            return Some(click.token);
+        }
         match &self.gesture {
             Gesture::Moving(drag) | Gesture::Resizing(drag, _) => Some(drag.token),
             Gesture::Cropping {

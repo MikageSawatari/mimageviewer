@@ -138,7 +138,14 @@ impl MemoWindow {
         })
     }
     /// Recompute text only for a new (body,width,DPI) key, never merely x/y.
-    pub fn sync(&mut self, text: &str, image: Rect, dpi: u32, opacity: f32) -> Result<()> {
+    pub fn sync(
+        &mut self,
+        text: &str,
+        image: Rect,
+        dpi: u32,
+        opacity: f32,
+        editor_work: Option<Rect>,
+    ) -> Result<()> {
         let width = image.width as i32;
         let dpi = dpi.max(1);
         unsafe {
@@ -183,7 +190,7 @@ impl MemoWindow {
                 if dc.0.is_null() {
                     return Err(Error::from_win32());
                 }
-                let old = SelectObject(dc, (*state).font.0.into());
+                let old = SelectObject(dc, (&(*state).font).0.into());
                 let mut metrics = TEXTMETRICW::default();
                 let got = GetTextMetricsW(dc, &mut metrics).as_bool();
                 (*state).line_height = metrics.tmHeight.max(1);
@@ -209,15 +216,16 @@ impl MemoWindow {
 
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
-            let count = if (*state).callbacks.edit.is_some() {
+            let count = if (&(*state).callbacks).edit.is_some() {
                 memo::MAX_LINES
             } else {
                 (*state).layout.lines.len()
             };
-            let rect = memo::rect(
-                image,
-                (*state).line_height * count as i32 + 2 * (*state).padding,
-            );
+            let height = (*state).line_height * count as i32 + 2 * (*state).padding;
+            let rect = match editor_work {
+                Some(work) => memo::editor_rect(image, height, work),
+                None => memo::rect(image, height),
+            };
             SetLayeredWindowAttributes(
                 self.hwnd,
                 COLORREF(0),
@@ -292,7 +300,7 @@ impl MemoWindow {
             SendMessageW(
                 child,
                 WM_SETFONT,
-                Some(WPARAM((*self.state.0).font.0.0 as usize)),
+                Some(WPARAM((&(*self.state.0).font).0.0 as usize)),
                 Some(LPARAM(1)),
             );
             if !SetWindowSubclass(child, Some(edit_proc), 1, self.state.0 as usize).as_bool() {
@@ -309,7 +317,7 @@ impl MemoWindow {
         Ok(())
     }
     pub fn session(&self) -> Option<Edit> {
-        unsafe { (*self.state.0).callbacks.edit }
+        unsafe { (&(*self.state.0).callbacks).edit }
     }
     pub fn text(&self) -> Result<String> {
         read_text(self.child.ok_or(E_UNEXPECTED)?)
@@ -355,7 +363,7 @@ unsafe extern "system" fn edit_proc(
     _id: usize,
     data: usize,
 ) -> LRESULT {
-    let state = unsafe { (*(data as *const State)).callbacks.clone() };
+    let state = unsafe { (&(*(data as *const State)).callbacks).clone() };
     match catch_unwind(AssertUnwindSafe(|| unsafe {
         match message {
             WM_IME_STARTCOMPOSITION => state.composing.set(true),
