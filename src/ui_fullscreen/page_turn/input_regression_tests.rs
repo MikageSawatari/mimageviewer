@@ -1745,6 +1745,7 @@ mod root_897 {
         let mut results = Vec::new();
         for during_turn in [false, true] {
             crate::key_input::clear_test_frame();
+            take_test_events();
             let (mut app, shared) = SharedImmediateFrame::physical_listing();
             app.settings.show_toolbar_search_local = false;
             // Keep the viewer open in both paths while delivering ROOT frames;
@@ -1834,17 +1835,115 @@ mod root_897 {
                 crate::app::source_texture_test_support::seed(&mut app, &shared.ctx, idx);
                 app.record_page_dims_for_spread(idx, (400, 600));
             }
-            if during_turn {
-                shared.seed_turn(&mut app);
+            // First acquire the real text owner while fullscreen is already
+            // open. An unclaimed pointer press is a new operation and can
+            // legitimately cancel a turn before TextEdit receives that click.
+            // Keep the existing click during the turn below as a separate
+            // assertion that the already-owned field retains its focus.
+            app.settings.page_turn_animation_enabled = false;
+            app.fullscreen_idx = Some(1);
+            tick(&mut app, vec![]);
+            let field = probe::fields()
+                .into_iter()
+                .find(|field| field.id == id)
+                .expect("temporary TextEdit before starting the turn");
+            assert!(
+                field.enabled,
+                "during_turn={during_turn} key=None stage=pre-seed focus"
+            );
+            let pos = field.rect.center();
+            let mut click = vec![egui::Event::PointerMoved(pos)];
+            click.extend([true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            tick(&mut app, click);
+            assert!(
+                shared.ctx.memory(|memory| memory.has_focus(id)),
+                "during_turn={during_turn} key=None stage=pre-seed focus"
+            );
+            assert_eq!(
+                crate::ime_focus::focused_text_input(&shared.ctx),
+                Some(id),
+                "during_turn={during_turn} key=None stage=pre-seed focus"
+            );
+            let turn = if during_turn {
+                // Seed and continue through the same production renderer.
+                // draw_current's WHITE underlay differs from the default BLACK
+                // underlay of the full update and legitimately cancels a turn.
+                app.settings.page_turn_animation_enabled = true;
+                app.settings.page_turn_animation_duration_ms = 600;
+                for anchor in [3, 2, 1, 0] {
+                    app.fullscreen_idx = Some(anchor);
+                    tick(&mut app, vec![]);
+                }
+                shared.child_events.borrow_mut().insert(
+                    app.fullscreen_viewport_id(),
+                    raw_wheel(egui::vec2(0.0, -120.0)),
+                );
+                tick(&mut app, vec![]);
+                let expected_underlay = transparent_bg_style(
+                    app.fs_transparent_bg_mode,
+                    app.fs_checker_texture.as_ref(),
+                );
+                let PresentationState::Turning {
+                    incoming, offer, ..
+                } = &app.page_turn_presentation.state
+                else {
+                    panic!(
+                        "during_turn={during_turn} key=None stage=seed: state={} events={:?}",
+                        app.page_turn_gpu_fingerprint_for_test(),
+                        take_test_events()
+                    );
+                };
+                assert!(
+                    incoming
+                        .pages
+                        .iter()
+                        .all(|page| same_underlay(&page.underlay, &expected_underlay)),
+                    "during_turn={during_turn} key=None stage=seed: real renderer underlay"
+                );
+                assert_eq!(
+                    offer.submission.status(),
+                    SubmissionStatus::Started,
+                    "during_turn={during_turn} key=None stage=seed: accepted curl output"
+                );
+                Some(offer.submission.clone())
             } else {
                 app.settings.page_turn_animation_enabled = false;
                 app.fullscreen_idx = Some(1);
-            }
+                None
+            };
             tick(&mut app, vec![]);
-            assert_eq!(app.fullscreen_idx, Some(1));
-            assert!(app.viewer_session_blocks_main_window());
-            assert!(app.pinned_search_availability(Kind::Local).is_err());
-            assert_eq!(app.page_turn_barrier_active(), during_turn);
+            assert_eq!(
+                app.fullscreen_idx,
+                Some(1),
+                "during_turn={during_turn} key=None stage=first tick"
+            );
+            assert!(
+                app.viewer_session_blocks_main_window(),
+                "during_turn={during_turn} key=None stage=first tick"
+            );
+            assert!(
+                app.pinned_search_availability(Kind::Local).is_err(),
+                "during_turn={during_turn} key=None stage=first tick"
+            );
+            assert_eq!(
+                app.page_turn_barrier_active(),
+                during_turn,
+                "during_turn={during_turn} key=None stage=first tick: state={} events={:?}",
+                app.page_turn_gpu_fingerprint_for_test(),
+                take_test_events()
+            );
+            if let Some(turn) = &turn {
+                assert_eq!(
+                    turn.status(),
+                    SubmissionStatus::Started,
+                    "during_turn={during_turn} key=None stage=first tick: original turn must continue"
+                );
+            }
             let field = probe::fields()
                 .into_iter()
                 .find(|field| field.id == id)
@@ -1864,6 +1963,13 @@ mod root_897 {
             tick(&mut app, click);
             assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
             assert_eq!(crate::ime_focus::focused_text_input(&shared.ctx), Some(id));
+            if let Some(turn) = &turn {
+                assert_eq!(
+                    turn.status(),
+                    SubmissionStatus::Started,
+                    "during_turn={during_turn} key=None stage=click: original turn must continue"
+                );
+            }
             let mut trace = Vec::new();
             for (key, native_key, text, expected) in [
                 (egui::Key::A, KeyName::A, Some("a"), "a"),
@@ -1942,6 +2048,13 @@ mod root_897 {
                     during_turn,
                     "during_turn={during_turn} key={key:?}: after update"
                 );
+                if let Some(turn) = &turn {
+                    assert_eq!(
+                        turn.status(),
+                        SubmissionStatus::Started,
+                        "during_turn={during_turn} key={key:?}: original turn must continue"
+                    );
+                }
                 assert!(
                     !app.page_turn_has_continuation(),
                     "during_turn={during_turn} key={key:?}"

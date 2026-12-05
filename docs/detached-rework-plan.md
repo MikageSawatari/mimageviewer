@@ -1507,6 +1507,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 a14730ce0 の R23(d) の観測修正: 設計担当の関連 378 件中 377 件成功、追加回帰だけが owner の ID 比較で失敗。共通の Esc begin-pass で egui がフォーカスを外し、App が前フレームの検索 focus フラグから NULL / Focused を cache する順序は演出なしにも成立する。検索欄の実 ID は helper の recovery に残り、検索の consumer もこれを読む。製品の不足ではなく、テストが異なる役割・時点の ID を同一視した観測の誤りと判断した (正本 §10.10)。
   同じ回帰で、ROOT begin-pass の実 helper ID と end-pass の App cache を同じ pass に対応付けて厳密比較し、両経路の trace にも widget ID / owner を含める。assertion に during_turn / キーも追加。製品コード・述語・viewport 経路は未変更。cargo・commit・修正後の実行 / 独立レビューは未実施。受領済みの判定は ACCEPT WITH CHANGES (08eda063a) のまま。
 
+- 2026-12-06 3645554d8 の R23(d) の fixture 修正: 設計担当の関連 378 件中 377 件成功。通常側の全入力を通過し、演出側の最初の tick で barrier が落ちた。簡易 seed の下地 WHITE と実描画の初期下地 BLACK は prepared binding の不一致で正当に Flat へ戻る条件を満たすため、fixture の問題と切り分けた (正本 §10.11)。
+  同じ R23(d) の中で実 TextEdit の focus を先に取得し、全体 update の実描画による準備と子の実 wheel で演出を開始する。演出中のクリック・文字・矢印・Esc・barrier の期待を維持し、開始時と同じ tracker の Started が各入力後も続くことを追加検査する。共通 seed_turn・製品コード・述語・viewport 経路は未変更。cargo・commit・修正後の実行 / 独立レビューは未実施。受領済みの判定は ACCEPT WITH CHANGES (08eda063a) のまま。
+
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 
 - 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。

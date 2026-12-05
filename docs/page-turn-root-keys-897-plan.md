@@ -5,7 +5,7 @@
   案 A の版で、r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r9 が
   「構造的修正への合意: AGREE、判定: REVISE」、r10 (d28e96a46) が「構造的修正への合意: AGREE、判定: ACCEPT WITH CHANGES」。
   r10 への指摘 (P2: 排出の egui 側で native の離しまで消える、P3: 意味の event の説明と後段の一覧の訂正) は本版で反映した
-  (末尾の対応表)。承認時点では実装・テストは未着手だった。実装 f673f0830 の独立レビュー (同じ Sol / xhigh 担当) は構造的合意 AGREE、判定 REVISE。指摘の対応と設計担当の判断は §10.4、追加のビルドエラーへの対応と静的照合・detached の確認は §10.5。再レビューは構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。関連 1851 件の成功と残る P2 / P3 への対応は §10.9 (a14730ce0 の追加回帰は失敗、観測の修正は §10.10、修正後は未実行)。
+  (末尾の対応表)。承認時点では実装・テストは未着手だった。実装 f673f0830 の独立レビュー (同じ Sol / xhigh 担当) は構造的合意 AGREE、判定 REVISE。指摘の対応と設計担当の判断は §10.4、追加のビルドエラーへの対応と静的照合・detached の確認は §10.5。再レビューは構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。関連 1851 件の成功と残る P2 / P3 への対応は §10.9 (a14730ce0 の追加回帰は失敗、観測の修正は §10.10、3645554d8 の結果と fixture の修正は §10.11、修正後は未実行)。
   実装は §1.723 取り込み後の指定 HEAD 53d457ada から本ブランチで行った (下の §10、実行検証は未実施)。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
@@ -1542,7 +1542,7 @@ r1・r2 (退けた版) の要約:
 - **Q17 の説明を直し、対象外の範囲を記録する**: 終了キーを D が処理するのは全画面の pass が移動を受け付けなかったフレームだけ。
   通常の新しい演出はメディアの項目では始まらない (`page_turn_view_eligible`)。既存の barrier が残る遷移は未確認として分けた。
 
-## 10. 実装の記録 (2026-12-05 着手、08eda063a の関連 1851 件成功・R23(d) の観測修正後は未実行・未取り込み)
+## 10. 実装の記録 (2026-12-05 着手、08eda063a の関連 1851 件成功・R23(d) は 3645554d8 で演出の fixture が失敗、修正後は未実行・未取り込み)
 
 - 作業ツリーと基点: `G:\home\mimageviewer-triagefix18`、`fix-897-root-keys-as-values`、HEAD 53d457ada。着手時は clean。
   利用者指示により cargo のビルド・テスト・検証バイナリ作成・commit は行っていない。再現テスト R1 を製品コードより先に追加したが、
@@ -1581,7 +1581,7 @@ r1・r2 (退けた版) の要約:
   `page_turn_root_897_direct_shift_step_stack_registration_skips_root_ctrl_folder_navigation` は見開きずらし・ステップ・スタックの実 handler で移動欄を立てずに継続が登録されることと、子の描画結果によって ROOT の Ctrl+Down / B が D を通らず排出されることを検査する。
   `page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys` は実 ZIP の選択した本を開き、キャンバスの終了から親一覧への保留を作り、fullscreen_idx が残っていても ROOT の B / →が動かず、保留を 1 回配送して親一覧へ帰ることを検査する。
   `page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft` は固定 / 一時の実 TextEdit で入力し、Enter で条件を適用し、別の未送信 draft を入力してから R23(a) の commit + ROOT Esc を全 update で通す。適用条件・draft・バー・closable_owner と押下の排出を検査する。
-  R23(d) は一時欄について回帰を戻した。新規 `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary` は全画面中の実 TextEdit をクリックし、演出あり / なしの両方で TextInput の所有、1 字ずつの入力・矢印でのカーソル移動後の挿入、Esc による一時欄だけの終了を全 update で比較する。固定欄が無効となる根拠とは分ける (§10.4・§10.9)。各 phase の排出除外の単体回帰も維持。a14730ce0 の追加回帰は owner ID の観測で失敗。検索欄の実 ID を begin-pass の focused / recovery で比較し、App の共通保護 owner は同じ pass の cache として別に厳密比較する観測へ修正した (§10.10)。修正後は未実行。
+  R23(d) は一時欄について回帰を戻した。新規 `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary` は全画面中の実 TextEdit をクリックし、演出あり / なしの両方で TextInput の所有、1 字ずつの入力・矢印でのカーソル移動後の挿入、Esc による一時欄だけの終了を全 update で比較する。固定欄が無効となる根拠とは分ける (§10.4・§10.9)。各 phase の排出除外の単体回帰も維持。a14730ce0 の追加回帰は owner ID の観測で失敗。検索欄の実 ID を begin-pass の focused / recovery で比較し、App の共通保護 owner は同じ pass の cache として別に厳密比較する観測へ修正した (§10.10)。3645554d8 は通常側の全入力を通過後、演出側の最初の tick で barrier が落ちた。簡易描画の白い下地と実描画の黒い下地の不一致をなくすため、演出の準備・開始も全体 update の実描画に統一した (§10.11)。演出中のクリック・文字・矢印・Esc と barrier の検査は維持し、同じ演出の Started も要求する。fixture 修正後は未実行。
   R20(g) は `FS_IMAGE_ACTIVE_SCOPES` と `is_user_facing()` で Ordinary の集合を全列挙し、App を作らない 1 個の Keymap の conflict 表で終了操作との全組を検査する (2026-12-06 の実行後の修正)。実 Full handler と A→D の結果の比較は代表 2 組を別テストに分けた (§10.6)。両者の初期 barrier 条件を同じにして、受付条件と順序の比較を混同しない。
   `page_turn_root_897_fixed_debug_and_shift_arrows_match_ordinary_execution_and_exit` は FX1 の出力要求 1 回と非終了、FX2 の送りの登録と非終了を同じ比較で検査する。デバッグ出力・キャプチャ保存・OS コピーの要求は明示的な cfg(test) の記録先へ差し替え、実ファイル出力・OS clipboard I/O を行わない。キャプチャは既存の pixel work の準備に成功してから要求を記録する。
 - §6.3 の既存テストは共有 Context と A → viewer → D の順へ移行した。`ForwardedKey` の列挙は生成元の撤去に合わせて外した。
@@ -1731,3 +1731,22 @@ r1・r2 (退けた版) の要約:
 - 文字・カーソル移動・一時欄 / 下書き / owner の終了・viewer の維持・barrier / 継続の期待は維持。各キーの assertion に during_turn とキーを追加し、owner / ID の失敗には全 ROOT pass の観測も表示する。テストから owner の cache や helper contract は設定しない。出力の textures_delta を clear する手順も維持。
 - 変更は同じ回帰テストと文書だけ。製品コード・入力の順・述語・viewport 経路・公開範囲は未変更。cargo・commit・修正後の実行 / 独立レビューは未実施。レビューの記録は ACCEPT WITH CHANGES (08eda063a) のままとし、今回差分の受入を主張しない。再実行: `test(page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary)`。
 - 静的確認: 変更した Rust 1 ファイルの直接の rustfmt --check と git diff --check は成功。focused_text_input / recovering_text_input / cached_keyboard_owner の可視性・引数と read-only の実装、Context の begin / end callback の順、同じ pass 番号への対応付け、記録型の Copy / Send / Sync と Vec の借用をソースへ照合した。製品 Rust の差分は無し。backlog は §1.897 の既存 3 行の置換以外のバイト・改行を保持した。コンパイラによる確認と修正後の成功は主張しない。
+
+### 10.11 3645554d8 の R23(d) の演出 fixture (2026-12-06)
+
+- 設計担当の実行結果: 関連 378 件中 377 件成功。R23(d) だけが、during_turn=true の最初の tick の直後・クリック前の barrier の検査で false != true。ループは false → true の順なので、今回の通常側は文字・矢印・Esc・owner / helper ID の全検査を通過した。a14730ce0 のログ自体にはキー / ループの表示が無かったが、同 commit のループ順と Esc の NULL の生成条件 (§10.10) は「通常側の Esc で止まり、演出側は未実行」という見立てに一致する。今回が演出側まで到達した最初の報告。
+- **(1) fixture の描画条件の不一致**。`SharedImmediateFrame::seed_turn` は `draw_current` の簡易描画を使い、画像の underlay を Solid(WHITE) で固定していた (`src/ui_fullscreen.rs:105229`)。実 full update の単ページ描画は fs_bg_style を使う (`30784`、draw への引渡し `30817`)。App の初期 fs_transparent_bg_mode=0 (`src/app.rs:22528`) は Solid(BLACK) (`src/ui_fullscreen.rs:11592-11600`)。検索欄やフォーカスによらず、最初の実描画だけで保持したページと異なる下地になる。
+- underlay は `PageTurnPreparedBinding` の比較対象 (`src/ui_fullscreen/page_turn/binding.rs:96-103`) で、with_prepared が実際の下地を保存する (`224-229`)。`same_material_and_geometry` (`page_turn.rs:1039-1040`) → `same_prepared_output` (`binding.rs:137-142`) の比較が不一致となり、Turning の描画分岐は source_geometry_or_binding_changed として Flat に戻す (`page_turn.rs:3173-3206`)。barrier が真なのは Turning / Completing だけ (`page_turn/barrier.rs:131-137`) なので、ここで false になる。白から黒へのこの不一致だけで解除条件を満たし、検索欄による製品の不足ではない。
+
+| ライフサイクル | 条件・今回の切り分け |
+| --- | --- |
+| 開始 | `page_turn_view_eligible` (page_turn.rs:2029-2049) の paged / 静止画 / 非編集・非 zoom 等を満たし、受付済み navigation の fact と素材 / binding を持つ offer (2516-2887) を描画で Turning へ進める (3031-3144)。採用された curl output で tracker が Started / motion Running になる (712-721)。検索欄・ROOT のフォーカス・fullscreen_keep_on_app_switch は view eligibility の除外条件ではない |
+| 継続 | Turning の現在の binding / material / geometry が一致する (3173-3188) こと。下地もその一部。motion の progress が 1 未満なら projection を描く (3235-3236)。TestClock は presentation_now (1250-1255) と開始・描画の双方へ作用し、同じ時刻なら MotionClock::progress (1240-1246) は 0。今回の最初の tick は時間切れでなく描画条件の不一致で説明できる |
+| 終了 / 取消 | 材料・形・binding の不一致は Flat へ戻る (3190-3206)。時間の満了は Completing に入り (3355-3377)、canonical flat の採用を次の owning frame で確認して Flat に戻す (barrier.rs:327-393)。明示的な別 operation は cancel(new_operation) (page_turn.rs:1482-1490)、所有 viewport の focus_lost / 非表示 / loupe も既存の取消条件 (1885-1933)。演出中のクリックでまだ入力所有者が無ければ pointer の新 operation となる (185-195、1490) |
+
+- 同じ簡易 seed を使う既存の回帰との差: R8 は HUD の close を begin-frame で処理して通常の画像描画の前に退出し、R16 はキャンバス終了の受付を作る。R23(a) は canonical continuation の Completing を先に作って commit を検査する。これらの成功は、簡易描画の Turning を実 full update の画像描画に渡したまま維持できる証拠ではない。
+- fixture の修正は R23(d) の中だけ。実全画面の TextEdit にクリックで先にフォーカスを取得し、その所有を保ったまま、全体 update の実描画で [3,2,1,0] を準備し、子 viewport へ実 wheel を配送して 1 へ送る。以後も同じ全体 update で描くので、下地・geometry・素材の受け渡しが一貫する。既存の seed_turn や製品の描画条件は変更しない。600ms の設定と既存 TestClock は従来のままで、待ち時間・retry は追加しない。
+- 先に実 TextEdit の focus を作るのは、所有者未確定の pointer press が新 operation となる既存の取消規則を入力テストの準備へ混ぜないため。**演出中の既存のクリックは残し**、同じ実欄が所有を保つことを検査する。演出中の全キー・Esc・barrier の期待も維持。seed 完了時に Turning と実下地の一致、採用 curl の Started を要求し、その同じ tracker が最初の tick・クリック・全キーの後も Started のままであることを追加検査する。単なる再開始や一時的な Completing で成功にしない。
+- 製品の不足や §1.897 の設計との食い違いを示す条件ではない。ROOT の TextInput 所有がある状態でも、子の wheel で開始した実演出を継続して ROOT キーを処理する、元の R23(d) の保証を検査する。製品コード・入力の順・述語・viewport 経路・公開範囲は未変更。
+- cargo・commit・fixture 修正後の実行 / 独立レビューは未実施。受領済み判定は ACCEPT WITH CHANGES (08eda063a) のまま。再実行: `test(page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary)`。
+- 静的確認: 変更した Rust 1 ファイルの直接の rustfmt --check と git diff --check は成功。新規参照の transparent_bg_style / same_underlay / SubmissionTracker::status / fingerprint / test events の可視性と引数を宣言へ照合し、入れ子のテストから参照できること、App の incoming の借用を越えて返すものは tracker の Arc clone だけであることを確認した。backlog は §1.897 の既存 3 行の置換以外のバイト・改行を保持。コンパイラ検査と fixture 修正後の成功は未確認。
