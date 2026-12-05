@@ -1,10 +1,11 @@
 # §1.897 紙めくりの演出中に ROOT に届いたキーを、ROOT の pass の中で処理する — 設計
 
-- 状態: 設計の下書き r4 (2026-12-05、設計の下書き担当。作業ツリー `G:\home\mimageviewer-triagefix18`、
+- 状態: 設計の下書き r5 (2026-12-05、設計の下書き担当。作業ツリー `G:\home\mimageviewer-triagefix18`、
   ブランチ `fix-897-root-keys-as-values`、master 2a97505b3 から)。r1 (fcb2bd195)・r2 (145bb47ac) は案 A の版で、
   r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3 とも
-  「構造的修正への合意: AGREE、判定: REVISE」。r4 は r3 への指摘 (P1 2 件・P2 1 件) を反映した (末尾の対応表)。
-  r4 はまだ独立レビューを受けていない。実装・テストは未着手。
+  「構造的修正への合意: AGREE、判定: REVISE」。r4 は r3 への指摘 (P1 2 件・P2 1 件) を反映した。r4 への再レビューも
+  AGREE・REVISE で、r5 はその指摘 (P1 3 件・P2 1 件) を反映した (末尾の対応表)。r5 はまだ独立レビューを受けていない。
+  実装・テストは未着手。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
   消費したら、同じ viewport の native の押下も claim する) を通す (§3.3)。今のブランチの基点 2a97505b3 は §1.723 より前なので、
@@ -37,11 +38,16 @@
 - 全画面の pass は ROOT のキーを一切扱わなくなる。ROOT から全画面へ渡すものは無く、全画面から ROOT へ結果
   (`FullscreenViewerPassOutcome`) を戻り値で返す。結果は描画の末尾の dispatcher (footer、`src/ui_fullscreen.rs:32456`)
   まで含めた「終了を受け付けたか」「移動を受け付けたか」を表す (r4、§3.1)。
-- A は、ROOT 経路の handler が終了キーに届く前に通す保護 (シーク列の popup・スライドショー設定のフォーカス・編集モード
-  など) をすべて通る場合だけ終了キーを受け、それ以外は終了キーも D (ROOT 経路の handler そのもの) に任せる (r4、§3.3)。
+- A と handler は、handler の前段の状態による振り分けを、副作用の無い 1 つの resolver (`FsKeyPrefixRoute`) で共有する
+  (r5、§3.3)。別の UI がキーを持つ振り分けでは A は終了キーを受けない (そのとき演出の無い経路でも閉じない)。キーを持たない
+  オーバーフローのパネルは、A でも handler と同じく閉じてから終了へ進む。終了キーの chord が別の操作にも割り当てられて
+  いる (重複割当) ときは、A は受けず handler に任せて、演出の無い経路と同じ優先順にする。
+- 移動の予算は 1 つの値 `FsNavigationBudget` が持つ。handler の各受付箇所が、副作用 (継続の登録・組み合わせの変更・
+  直接の移動) の前に判定し、受け付けた箇所で記録する (r5、§3.4)。ROOT の D だけが「全画面の pass が受け付け済みなら止める」
+  で使い、全画面の pass と演出の無い経路は記録だけ (今の挙動のまま)。
 - ROOT のキーの判定は、D では演出の無いときの ROOT 経路が使う handler そのもので行う。r1 のレビューの指摘 (ROOT の popup に
   よるナビゲーションの止め、自動繰り返し、非テキストの `FocusedUi`) は、D では今の ROOT 経路のコードがそのまま満たし、
-  A では上の受付条件で満たす (§3.6)。
+  A では resolver と終了キーの判定関数の共用で満たす (§3.6)。
 - 共有 Context の比較に頼っていた 3 か所 (`root_permitted`、終了キーのループと `page_turn_pre_draw(&root.context)`、
   描画中の ROOT 用キー処理) は、ROOT の引数ごと消す。本番ではどれも子の値を読んでいたので、消しても全画面自身の
   キーの扱いは変わらない (§1.4)。
@@ -70,9 +76,11 @@
    全画面の pass が終了を受け付けたフレーム (本から親一覧へ戻る受付のように `fullscreen_idx` が残る場合を含む) では、
    ROOT の D を行わない (r4)。
 3. 同じキーを ROOT と全画面で 2 回処理しない。1 フレームの移動の予算を守る: 全画面の pass が移動 (継続の commit、
-   通常の入力の移動、スクリプトの移動) を受け付けたフレームでは、ROOT の D の移動を捨てる (r4、§3.4)。
-3a. ROOT の終了キーは、演出の無いときの ROOT 経路の handler が終了キーより前に行う保護 (popup が Esc / Enter を持つ等) を
-   通る (r4)。
+   通常の入力の移動、継続を直接登録する移動、スクリプトの移動) を受け付けたフレームでは、ROOT の D は移動を**行う前に**
+   止める。返った欄を後で捨てるのではなく、継続の登録・組み合わせの変更・直接の移動の副作用の前で止める (r5、§3.4)。
+3a. ROOT の終了キーは、演出の無いときの ROOT 経路の handler と同じ前段の振り分け・同じ優先順を通る。別の UI がキーを持つ
+   ときは受けず、キーを持たない UI (オーバーフローのパネル) は閉じてから終了へ進み、終了キーの chord を先に取り得る別の操作が
+   ある (重複割当) ときは handler の優先順に任せる (r5)。
 4. ROOT の所有 (ROOT のテキスト入力・IME・モーダル) が持つキーは、全画面の操作にしない。
 5. ROOT の前面 UI (popup・メニュー) が開いているとき、ROOT のナビゲーションのキーは拒否し、それ以外の今許可されて
    いる操作は許可する (r1 P1-1)。
@@ -215,22 +223,21 @@ pub(crate) struct FullscreenViewerPassOutcome {
 
 - `frame_exited` が立った (全画面の pass の中で閉じた。今の設定箇所は 29630・29639・29699・29933・30190・30331・32144)。
 - footer の dispatcher (`handle_fs_navigation_with_render_perf`、32456-32470) へ `close_fs` か `close_to_page_list` を渡した。
-  右クリック・メニュー・ホイールの提案 (32420-32453) から来る終了もここに集まる。
+  `frame_exited` を立てずに footer へ終了を渡す経路はこれだけある: 全画面のキーの終了 (`key_action.close`、30225-30227、
+  `close_to_page_list` 30228-)、主ボタンのクリックの終了 (`click_close`、30296-30298)、コンテキストメニューの「閉じる」
+  (`menu_result.close`、31795-31797)、viewport の close_requested (29886)、ページ一覧 (29925・30180・30327)、連続表示の終端
+  (30520・30563)、スクリプト (32133)、ホイールの提案 (32439・32452)。
 - pass の後に `pending_return_to_parent.is_pending()` が真。本から親一覧へ戻る終了は `pending_return_to_parent` を立てて
   `fullscreen_idx` を残す (`src/app.rs:86919-86929`、`FullscreenCloseRequestOutcome::ReturnAccepted`) ので、`fullscreen_idx` の
   有無では分からない。
 
-「移動の受付」(`navigation_accepted`) は次のどれか。今のスクリプトの移動の検査 (`src/ui_fullscreen.rs:36117-36122`) が
-「追加の移動を拒否する」条件と同じ集合にする (同じ意味を 2 か所に書かないため、実装では 1 つの helper にまとめ、
-スクリプトの検査もそれを使う):
+「移動の受付」(`navigation_accepted`) は、全画面の pass の `FsNavigationBudget` (§3.4) が記録した値をそのまま写す (r5)。
+予算は、実際に受け付けた箇所 (handler の各受付箇所、継続の commit、footer の dispatch、スクリプトの枠、リングの移動) で
+記録される。r4 の「footer に渡す欄から推す」形は、継続を直接登録する経路 (見開きずらし 35495・見開きステップ
+`spread_step.rs:124`・スタック移動 40372) が欄を立てないので漏れた (r4 への P1-1)。今のスクリプトの移動の検査
+(36117-36122) も、同じ予算の `accepted()` を読む形にする (同じ意味を 2 か所に書かない)。
 
-- `begin_page_turn_viewer_frame` が継続を commit した (`committed`)。
-- footer の dispatcher へ移動 (`page_nav` が空でない、`ctrl_nav`・`sibling_nav`・`mouse_nav`・`list_order_nav`・`jump_to` の
-  どれか) を渡した。
-- スクリプトの枠が移動を受け付けた (`script_frame.navigation_accepted`)。
-- pass の後に `mouse_ring_nav.is_some()`。
-
-- 各欄は、全画面の pass の局所変数と footer に渡す値から写すだけで、新しい判定を足さない。子の pass がやり直し
+- 各欄は、全画面の pass の局所変数・footer に渡す値・予算の記録から写すだけで、新しい判定を足さない。子の pass がやり直し
   (`request_discard`) で 2 回走っても、どれか 1 回で立った欄は立ったままにする (論理和)。footer は描画の関数で 1 回だけ。
 - 早い return (32201-32214 の `frame_path_changed || frame_exited`、`frame_snapshot` が無い場合) でも、それまでに立った欄を返す。
 - 名前は案。`FullscreenRootFrameInput` は `DeferredRootFullscreenKeys` などへの改名も可 (実装担当の判断でよい)。
@@ -270,44 +277,81 @@ if self.fullscreen_idx.is_some() && !self.viewer_session_is_detached() && self.p
 
 1. `fullscreen_idx` が無ければ `Closed`。
 2. `any_modal_dialog_open_for_fullscreen_keys()` なら `Swallowed` (ROOT 経路 35872-35874 と同じ)。
-3. 終了キーの受付条件 `root_exit_keys_admissible_before_viewer(ctx, fs_idx)` (下の表) が真なら、終了キーを判定する。
-   判定は、今の `begin_page_turn_viewer_frame` の終了キーのループの本体 (37133-37176) を新しい関数
-   `resolve_page_turn_exit_key(&mut self, input, fs_idx) -> Option<PageTurnExitKey>` に切り出し、全画面自身の判定と
-   共用する (同じ判定を 2 か所に書かない)。閉じる結果なら `Closed`。静止画の Esc が閉じずに表示の状態だけを
-   戻した (`apply_still_reader_escape` が偽) なら、そのフレームの A はそこで終わり (今のループの `Continue` と同じ)。
-   受付条件が偽なら、終了キーを判定せずに次へ進む。終了キーは ROOT に残り、D の handler (演出の無いときと同じ
-   保護を全部通る) が扱う。
+3. 前段の振り分け `route = self.resolve_fs_key_prefix_route(ctx, fs_idx)` (下の「前段の resolver」) を求める。
+   - `route` が別の UI がキーを持つ振り分け (`Owned(..)`) なら、終了キーを判定しない。キーは ROOT に残り、D の handler が
+     同じ振り分けでその UI へ渡す。演出の無い経路でも、そのフレームでは終了キーで閉じない (キーはその UI のもの)。
+   - `route` が `Proceed { dismiss_overflow_panel }` で、終了キーの chord が重複割当で争われている
+     (`exit_chord_contested`、下の「重複割当」) なら、終了キーを判定しない (D の handler が今の優先順で扱う)。
+   - それ以外は終了キーを判定する。判定は、今の `begin_page_turn_viewer_frame` の終了キーのループの本体 (37133-37176) を
+     新しい関数 `resolve_page_turn_exit_key(&mut self, input, fs_idx) -> Option<PageTurnExitKey>` に切り出し、全画面自身の
+     判定と共用する。終了キーを消費したら、`dismiss_overflow_panel` のときはパネルを閉じてから (handler 37821-37831 と同じ順)
+     結果を適用する。閉じる結果なら `Closed`。静止画の Esc が閉じずに表示の状態だけを戻した (`apply_still_reader_escape` が偽)
+     なら、そのフレームの A はそこで終わり (今のループの `Continue` と同じ)。終了キーが無ければパネルは閉じない (D の handler が
+     そのキーで閉じる。今と同じ)。
 4. 全画面の App 全体の所有 (`sidecar_restore_blocks_projected_context()`・`is_overlay_edit_mode_active()`・
    `capture_region_selection.is_some()`) が無く、ROOT の owner が keymap の操作を止めなければ `page_turn_pre_draw(ctx)`
    (前半は今の `owned_elsewhere` のうち App 全体の部分、後半は ROOT 経路 35880-35882 と同じ条件)。
 5. `Deferred` を返す。
 
-**終了キーの受付条件** (r4、r3 への P1-2): 演出の無いときの ROOT 経路の handler (`handle_fs_key_input_with_operation`、
-37727-) は、終了キーの消費 (`consume_still_reader_close_key` 38694、`FsBackToList` 39860) より前に、多くの早い return と、
-Esc / Enter を先に持つ処理を通す。A は、そのどれにも当たらないと**状態から分かる**場合だけ終了キーを受ける。どれかに当たる、
-または分からない場合は受けず、D に任せる (D は handler そのものなので、保護は全部働く)。受けない側に倒すと、その状態での
-ROOT の終了は継続の commit の後になるが、所有の判定は正しいまま。
+**前段の resolver** (r5、r4 への P1-2・P1-3): 演出の無いときの ROOT 経路の handler (`handle_fs_key_input_with_operation`、
+37727-) は、終了キーの消費 (`consume_still_reader_close_key` 38694、`FsBackToList` 39860) より前に、状態による早い return と
+振り分けを通す。r4 はそれを A 用の別の表に「受けない側に倒して」写したため、キーを持たないオーバーフローのパネルまで除外して
+終了の順を壊し (P1-2)、表と handler の二重の記述が残った (Q12)。r5 では、状態による振り分けを副作用の無い resolver に
+まとめ、handler の既存の分岐もこの resolver の結果で分かれるようにする。実行 (ズームの一時状態のリセット、パネルを閉じる、
+各モードの専用の handler) は今の場所に残す。
 
-| 条件 (A が終了キーを受けるには全部が要る) | 対応する handler の保護 |
-| --- | --- |
-| `keyboard_input_permits(ctx).discrete.is_some()` | 37783-37786 (discrete が無ければ何もしない) |
-| モーダルが無い (手順 2 で済み) | 37789-37792 |
-| ROOT のシーク列の popup が開いていない (`!fs_still_seek_strip_popup_open(ctx)`) | 37795-37802 (popup が Esc / 矢印 / Enter を持つので handler 全体が戻る) |
-| ページ一覧が無い (`page_overview.session().is_none()`) | 37804-37808 (ページ一覧のキーへ分かれる) |
-| スライドショー設定が開いていない (`fs_overflow_panel_state != Slideshow`) | 37812-37818 (フォーカスがあれば戻る。フォーカスの有無にかかわらず受けない側に倒す) |
-| オーバーフローのパネルが開いていない (`!fs_overflow_panel_state.is_open()`) | 37821-37831 (キーでパネルを閉じてから続ける。終了と同時に起きる組み合わせを作らない) |
-| 範囲選択が無い (`capture_region_selection.is_none()`) | 37856-37862 (範囲選択が Esc を持つ) |
-| 編集モードが無い (`!is_overlay_edit_mode_active()`: 消しゴム・文字・隠蔽・ローカル調整・書き出しの切り抜き・SNS 分割) | 37920-38143 (各モードの専用キーへ分かれ、Esc を持つ) |
-| 現在の項目が静止画で、動画・音楽ビュー・アニメーションでない (項目が `GridItem::Video` / `GridItem::Audio` でなく、`!fs_music_view_active(fs_idx) && !fs_entry_is_animated(fs_idx)`) | 38153-38438 (動画・音声・アニメーションのキーが Enter / Esc より先に走る) |
-| フルスクリーンのコンテキストメニューが無い (`fs_context_menu_idx.is_none()`) | 38151-38152 のコメント (メニュー側の Enter を優先) と `should_close_fullscreen_on_enter` |
-| IME 入力中でない (`!ime_input_active(ctx)`) | handler の多くの分岐の `!ime_input_active` (37865-37915) と Enter の判定 |
-| ROOT の前面 UI が無い (`!fs_front_menu_presented(ctx, ctx.content_rect())`) | popup / メニューが Esc / Enter を持ち得る。受けない側に倒す |
+```rust
+// src/ui_fullscreen.rs (fullscreen の handler の内側の整理。名前は案)
+/// handler の前段で、状態からキーの行き先が決まる振り分け。副作用なし。handler と A が同じ値で分かれる。
+enum FsKeyPrefixRoute {
+    /// 別の UI・モードがキーを持つ。handler はそこへ渡すか何もせずに戻る。A は終了キーを判定しない。
+    Owned(FsKeyPrefixOwner),
+    /// キーを持つ UI は無い。`dismiss_overflow_panel` なら、パネルを閉じてから同じキーの処理を続ける (37821-37831)。
+    Proceed { dismiss_overflow_panel: bool },
+}
+enum FsKeyPrefixOwner {
+    NoDiscreteKey,         // 37783-37786
+    Modal,                 // 37789-37792
+    SeekStripPopup,        // 37795-37802: popup が Esc / 矢印 / Enter を持つ
+    PageOverview,          // 37804-37808
+    SlideshowSettingsFocus,// 37812-37818: スライドショー設定のフォーカスがキーを持つ
+    CaptureRegion,         // 37856-37862: 範囲選択が Esc を持つ
+    OverlayEdit(OverlayEditKind), // 37920-38143: 消しゴム・文字・隠蔽・ローカル調整・書き出しの切り抜き・SNS 分割
+    Media,                 // 38153-38438: 動画・音楽ビュー・アニメーションのキーが Enter / Esc より先に走る
+}
+fn resolve_fs_key_prefix_route(&self, ctx: &egui::Context, fs_idx: usize) -> FsKeyPrefixRoute;
+```
 
-- 受付条件は 1 つの関数にまとめ、handler の早い return の並びの直前に置く。handler の終了キーより前に早い return や
-  Esc / Enter の先取りを足すときは、この関数も直す旨のコメントを両方に書く。§6.2 R18・R19 が、条件の各行について
-  「A は受けず、D の handler が今どおりに扱う」ことを検査する。
-- keymap の設定で、終了キー (`FsClose` / `FsBackToList`) と同じ chord が、handler の中で先に消費される別の操作
-  (37865-37915 の操作など) にも割り当て得るかは、実装担当が確かめる (同じ文脈で重複を許さないなら追加の条件は要らない)。
+- 振り分けの順は handler の今の順と同じにする (最初に当たったものが結果)。handler は先頭で 1 回 `resolve_fs_key_prefix_route` を
+  呼び、各分岐の今の状態の条件をこの結果との照合に置き換える。途中で状態を変える分岐 (ページ一覧の切り替え 37834-37843、
+  パイプラインのデバッグキー 37851 など) は、変えた後すぐに戻るので、先頭で 1 回求めた結果と食い違わない (実装担当が
+  確かめる。食い違う分岐があれば設計担当へ返す)。
+- r4 の表にあった「ROOT の前面 UI」「コンテキストメニュー」「IME」は、handler の前段の早い return ではない。終了キーの
+  判定関数 (`consume_still_reader_close_key`) の中の条件 (`should_close_fullscreen_on_enter` の IME とコンテキストメニュー、
+  `fullscreen_raw_key_permit` の owner) として A と handler で共用されるので、resolver には入れない。演出の無い経路でも、
+  ROOT の前面 UI が開いているだけでは Esc で閉じる (ナビゲーションの止めは `fs_navigation_front_menu_presented` が別に行う)。
+- `Media` は、演出 (紙めくり) が静止画のページの間でだけ起きるなら A では到達しない。実装担当が `page_turn_barrier_active()`
+  と現在の項目の種類の関係を確かめ、到達しないなら resolver の振り分けとしてだけ残す。
+- 共有のキー部品 (key_input・keyboard_input・keymap・`consume_key` の仕組み) には手を入れない。resolver は fullscreen の
+  handler の内側の整理で、読むのは App の状態と egui の popup / memory だけ。
+
+**重複割当** (r5、r4 への P1-3): keymap は同じ chord を複数の操作に割り当てても、警告を出すだけで割当を保持する
+(`src/keymap.rs:8928`・9396-9400、[key-customization-impl-plan.md](key-customization-impl-plan.md) 38 行)。handler の前段は、
+終了キーより前に keymap の操作を先に消費して戻る (例: `ToggleAlwaysOnTop` 37879-37887、保存位置の消去 37865-37870、色覚の
+模擬 37872-37877、スクリプトの枠 37889-37902、F12 の切り替え 37904-37916、ページ一覧の切り替え 37834-37843)。`FsClose` と
+`ToggleAlwaysOnTop` を同じキーにすると、演出の無い経路では最前面の切り替えが先に消費して閉じないが、r4 の A は先に閉じた。
+
+- 「押されたか」を消費せずに知る keymap の関数は、診断用の `diagnostic_peek_action_press` (`src/keymap.rs:9944-9965`、
+  「結果で挙動を決めてはならない」と明記) しか無い。挙動を決めるための非消費の判定を足すと keymap の変更になる。
+- そこで r5 は、押下ではなく**割当の設定**から判定する: `exit_chord_contested(&self.keymap)` は、終了キー (`FsClose`・
+  `FsBackToList` の `effective_chords`、`src/keymap.rs:9091`、と固定の Esc) の chord が、フルスクリーンで有効な**ほかの操作**の
+  `effective_chords` と重なるかを、既存の公開の読み取り関数 (`effective_chords` / `binding_conflicts`、9324) で求める。
+  重なりがあれば A は終了キーを受けず、D の handler が今の優先順で扱う (前段の操作が先に取るか、取らなければ閉じる)。
+- 先取りする操作の一覧を持たず「ほかのどの操作とでも重なれば」とするので、前段に先取りの操作が後から足されても漏れない。
+  その代わり、前段より後で消費される操作と重なっているだけでも A は受けない。その設定では、ROOT の終了は継続の commit の
+  後になる (重複割当は警告の出る設定に限る。§9.2 Q13)。
+- 重なりの判定 (修飾キーの論理一致・scope の重なり) が `binding_conflicts` の判定と食い違い、keymap に新しい関数を足さないと
+  正しく判定できない場合は、実装担当は keymap を変えずに止めて設計担当へ返す (利用者の判断「共有のキー部品は変えない」)。
 
 ROOT の終了キーの判定は ROOT の owner で行う: `consume_still_reader_close_key` は
 `keyboard_owner_for_pass(ctx).fullscreen_raw_key_permit()` と `keyboard_input_permits(ctx)` を ROOT の ctx で読む
@@ -315,7 +359,7 @@ ROOT の終了キーの判定は ROOT の owner で行う: `consume_still_reader
 通らない (`src/keyboard_input.rs:494-509`)。ROOT の IME 中の Enter は `should_close_fullscreen_on_enter` の
 `ime_input_active(ctx)` で止まる (36905-36911)。
 
-**終了キーの native の押下** (r4、r3 への P2): 今の固定の Esc の消費 (`consume_fullscreen_raw_key`、
+**終了キーの native の押下** (r4、r3 への P2。r5 でも同じ): 今の固定の Esc の消費 (`consume_fullscreen_raw_key`、
 `src/keyboard_input.rs:559-569`) は egui の event だけを取り除き、native の押下 (`source_viewport = ROOT` の edge) は残る。
 §1.723 (ce0514ada) は `consume_fixed_escape(ctx, viewport)` を足し、`consume_fullscreen_raw_key` の Esc をこれに通して、
 egui で消費した固定の Esc と同じ viewport の native の押下も claim する。本件は §1.723 の取り込み後の master から始め、
@@ -365,12 +409,55 @@ self.handle_fullscreen_root_keys_after_viewer(ctx, fullscreen_root_input, viewer
 | 段階 | `page_turn_pre_draw(ctx)` (35880-35882) | 移動の予算 |
 | --- | --- | --- |
 | `Full` (演出の無いとき、今の経路) | 行う (今と同じ) | 制限なし (今と同じ) |
-| `AfterViewer { navigation_accepted }` | 行わない (A で行った) | `navigation_accepted` なら、ROOT のキーの移動 (`page_nav`・`jump_to`・`ctrl_nav`・`sibling_nav`・`mouse_nav`・`list_order_nav`) を捨てる。スクリプトの枠 (`run_fullscreen_script_slot_for_action` の `navigation_already_accepted`、呼び出し 35939-35946、定義 35957-35980) にも `navigation_accepted` を含め、移動を含むスクリプトは今のスクリプトの検査 (36117-36122) と同じく追加の移動を拒否される。終了 (`close`・`close_to_page_list`) と移動でない操作は捨てない |
+| `AfterViewer { navigation_accepted }` | 行わない (A で行った) | `FsNavigationBudget::gate_after(navigation_accepted)` を handler に渡す。全画面の pass が移動を受け付け済みなら、ROOT のキーの移動は各受付箇所で副作用の前に止まる。スクリプトの移動も同じ予算で拒否される。終了 (`close`・`close_to_page_list`) と移動でない操作は止めない |
+
+**移動の予算 `FsNavigationBudget`** (r5、r4 への P1-1):
+
+```rust
+// src/ui_fullscreen.rs (名前は案)。1 回の handler の呼び出し、または 1 回の全画面の pass の間だけ生きる値。
+pub(crate) struct FsNavigationBudget { mode: FsNavigationBudgetMode, accepted: bool }
+enum FsNavigationBudgetMode {
+    /// 判定せず記録だけ。全画面の pass と、演出の無いときの ROOT 経路 (今の挙動を変えない)。
+    Record,
+    /// 受け付け済みなら止める。ROOT の D だけ。
+    Gate,
+}
+impl FsNavigationBudget {
+    pub(crate) fn record() -> Self;
+    pub(crate) fn gate_after(already_accepted: bool) -> Self;
+    /// 受付箇所で、副作用 (継続の登録・組み合わせの変更・直接の移動・移動の欄の設定) の前に呼ぶ。
+    /// false なら、その移動を行わない。true なら受け付けたと記録する。
+    pub(crate) fn admit(&mut self) -> bool;
+    pub(crate) fn accepted(&self) -> bool;
+}
+```
+
+- 予算は `FsKeyAction` の欄として持たせる (`handle_fs_key_input_with_operation` が作り、見開きずらし・ステップなどの helper へ
+  既に `&mut FsKeyAction` で渡っている)。handler には段階の引数 (`RootKeyStage`) から作った初期値を渡す。
+- 受付箇所 (handler 37727-40611 の中と、そこから呼ばれる helper)。実装担当は、`page_turn_defer_*`・
+  `open_fullscreen_from_fs_navigation`・`set_live_spread_shift`・`set_spread_step`・`stack_jump` の呼び出しと、`FsKeyAction` の
+  移動の欄 (`page_nav`・`jump_to`・`ctrl_nav`・`sibling_nav`・`mouse_nav`・`list_order_nav`) の設定を全部たどり、それぞれの
+  副作用の前に `admit()` を置く。今見つかっているもの:
+  - 見開きずらし `queue_spread_shift_action_for_frame` (呼び出し 40425): 演出中は `page_turn_defer_spread_shift` /
+    `page_turn_defer_navigation` (35490-35512)、演出の無いときは `set_live_spread_shift` と `adjust_spread_target` の変更
+    (35548-35553、組み合わせの変更)。
+  - 見開きステップ `queue_spread_step_action_for_frame` (呼び出し 40606、`spread_step.rs:112-138`): 演出中は
+    `page_turn_defer_spread_step`、演出の無いときは `set_spread_step` (`spread_step.rs:97-99`)。
+  - スタック移動 (40361-40400): 演出中は `page_turn_defer_navigation` (40372)、演出の無いときは `stack_jump`
+    (`filename_stack_ui.rs:2285-2300`、`open_fullscreen_from_fs_navigation` で直接移動)。
+  - 移動の欄の設定: 39876・40245・40277・40317・40448・40482・40500・40554。
+  - スクリプトの枠: `run_fullscreen_script_slot_for_action` (35957-) の `navigation_already_accepted` に `budget.accepted()` を含め、
+    スクリプトの移動を merge する前に `admit()`。
+- 全画面の pass では、pass の予算 (`record()`) を handler の呼び出し・継続の commit (`begin_page_turn_viewer_frame` の
+  `committed`)・footer の dispatch・スクリプトの枠・リングの移動の受付で共有し、`outcome.navigation_accepted` に写す。
+  `Record` は止めないので、全画面の pass の挙動は今のまま (継続の commit の後に全画面自身が直接の移動をし得る今の挙動にも
+  触れない。§9.2 Q14)。
+- commit の後は演出が終わっている場合があり、そのとき ROOT の D の見開きずらし・スタック移動は「演出の無いとき」の分岐
+  (組み合わせの変更・直接の移動) を通る。`admit()` はその分岐でも副作用の前に置くので、どちらの分岐でも止まる。
 
 r3 の「`continuation_committed` なら `page_nav` と `jump_to` だけを捨てる」(消える描画中の ROOT 用キー処理 29676-29683 の
-規則) から、r4 で「全画面の pass が受け付けた移動なら、ROOT の移動を全部捨てる」に広げた。演出中の ROOT 用キー処理は
-全画面の通常のキー処理より**前**に走る設計だったので、全画面の移動を知らなかった。r3 以降の D は**後**に走るので、全画面の
-移動を知ったうえで 1 フレーム 1 回の移動を守れる (§9.2 Q11)。
+規則) から、r4 で「全画面の pass が受け付けた移動なら、ROOT の移動を全部捨てる」に広げ、r5 で「返った欄を捨てる」のではなく
+「受付箇所で副作用の前に止める」形にした (§9.2 Q11)。
 
 ### 3.5 1 フレームの遅れと repaint
 
@@ -385,9 +472,9 @@ r3 の「`continuation_committed` なら `page_nav` と `jump_to` だけを捨�
 
 ROOT のキーは、A も D も ROOT の pass の中で ROOT の ctx を渡して処理する。D は演出の無いときの ROOT 経路の handler
 そのものなので、下の表の判定がそのまま働く。A は handler の一部 (終了キーの判定) だけを先に行うので、handler の前段の保護を
-そのままは引き継がない (r3 への P1-2)。A は §3.3 の受付条件が全部真のときだけ終了キーを受け、それ以外は D に任せることで、
-下の表の性質を A でも保つ (ROOT の popup・前面 UI があれば A は受けない。`FocusedUi` の Esc は `fullscreen_raw_key_permit` で
-判定する。自動繰り返しの Esc は `consume_fullscreen_raw_key` の今の扱いのまま)。
+そのままは引き継がない (r3 への P1-2)。r5 では、A は handler と同じ resolver (`FsKeyPrefixRoute`) で前段の振り分けを求め、
+handler と同じ終了キーの判定関数を使う (§3.3)。`FocusedUi` の Esc は `fullscreen_raw_key_permit` で、IME とコンテキストメニューの
+Enter は `should_close_fullscreen_on_enter` で、A と handler が同じ判定をする。重複割当では A は受けず handler の優先順に任せる。
 
 | r1 の指摘 | 満たす今のコード |
 | --- | --- |
@@ -428,8 +515,9 @@ ROOT で押し続けた場合は演出の有無に関わらず働かない (コ�
 | `fullscreen_root_input_for_frame` (35828) | §3.3 |
 | 新 `handle_fullscreen_root_keys_before_viewer` | §3.3 (A) |
 | 新 `resolve_page_turn_exit_key` | 終了キーのループの本体 (37133-37176) を切り出し、ROOT の A と全画面の A で共用 |
-| 新 `root_exit_keys_admissible_before_viewer` | §3.3 の受付条件 (r4)。handler の早い return の並びの直前に置き、両方にコメント |
-| 新 「移動の受付」の helper | §3.1 の移動の受付。スクリプトの検査 (36117-36122) もこれを使う (r4) |
+| 新 `FsKeyPrefixRoute` と `resolve_fs_key_prefix_route` | §3.3 の前段の resolver (r5)。handler の前段の分岐もこの結果で分かれる |
+| 新 `exit_chord_contested` | §3.3 の重複割当の判定 (r5)。keymap の既存の公開の読み取り関数だけを使う |
+| 新 `FsNavigationBudget` (`FsKeyAction` の欄) | §3.4 の移動の予算 (r5)。各受付箇所の副作用の前で `admit()`。スクリプトの検査 (36117-36122) も `accepted()` を読む |
 | `handle_fullscreen_root_key_input` (35851) | 本体を `handle_fullscreen_root_key_input_staged(ctx, stage)` へ移す。今の関数は `Full` で呼ぶだけ |
 | 新 `handle_fullscreen_root_keys_after_viewer` | §3.4 (D の入口) |
 | `render_fullscreen_viewport_with_root_input` (29195) | `render_fullscreen_viewport_with_outcome(ui) -> FullscreenViewerPassOutcome`。ROOT の引数を消す |
@@ -495,8 +583,9 @@ BA との対応: 「viewport の identity を別のもの (Context の clone) �
   判定で全画面の操作として効く。ROOT の popup が開いていればナビゲーションは効かず、ほかの操作は効く。
   ROOT の非テキストの部品にフォーカスがあれば、固定の Esc / 矢印は効き、keymap の操作は効かない。
 - ROOT の終了キーは、そのフレームで全画面を閉じる (A は描画の前)。
-  ただし §3.3 の受付条件に当たる状態 (ROOT の popup・ページ一覧・編集モードなど) では、A は受けず D の handler が扱う。
-  その状態では演出の無いときと同じ保護が働き、閉じる場合は継続の commit の後になる (r4)。
+  ただし別の UI がキーを持つ状態 (ROOT のシーク列の popup・ページ一覧・編集モードなど) では、A は受けず D の handler が
+  その UI へ渡す (演出の無いときも、そのキーでは閉じない)。オーバーフローのパネルは閉じてから閉じる。終了キーが重複割当の
+  設定では、D の handler の優先順に任せ、閉じる場合は継続の commit の後になる (r5、§9.2 Q13)。
 - ROOT の残りのキーの結果は 1 フレーム遅れて描かれる (了承済み)。
 - ROOT で押したキーで、演出が終わる・切り替わる (`page_turn_pre_draw(ROOT)` が ROOT の押下を事実として見る)。
 - ROOT で押し続けたページ送りは、演出の無いときの ROOT 経路と同じく自動繰り返しで進む。
@@ -651,17 +740,30 @@ r1 の指摘の回帰:
 
 終了の受付・移動の受付 (r4、r3 への P1-1):
 
-- R16 親一覧への終了の受付 + ROOT の B: 本 (ZIP / PDF などのコンテナ) を開いた全画面で演出中、全画面の pass が親一覧へ戻る
-  終了を受け付ける (`pending_return_to_parent` が立ち、`fullscreen_idx` は残る。例: 全画面の HUD の × か、全画面の Esc を
-  コンテナで受けた場合) のと同じフレームに、ROOT に B。期待: `outcome.exit_accepted`、D は走らず、ブックマークの要求は
-  増えない。`fullscreen_idx.is_some()` のままでも D が走らないことを確かめる。
+- R16 `frame_exited` を立てずに footer へ終了を渡す経路 + ROOT の B (r5、r4 への P2): 演出中、全画面のコンテキストメニューの
+  「閉じる」(`menu_result.close`、31795-31797) で終了する。同じフレームに ROOT に B。2 つの場合を分ける:
+  (a) 通常の画像フォルダの全画面: footer の後に `fullscreen_idx == None`、`frame_exited` は偽のまま、`outcome.exit_accepted`、
+  D は走らず、ブックマークの要求は増えない。
+  (b) 本 (ZIP / PDF などのコンテナ) の全画面で、親一覧へ戻る終了になる場合: `pending_return_to_parent.is_pending()`、
+  `fullscreen_idx.is_some()` のまま、`outcome.exit_accepted`、D は走らず、ブックマークの要求は増えない。
+  同じ (a)・(b) を、全画面のキーの終了 (`key_action.close`、30225-30227) と主ボタンのクリックの終了 (`click_close`、30296-30298)
+  でも行う (どれも `frame_exited` を立てない)。
 - R17 全画面の移動の受付 + 移動を含む ROOT のスクリプト: 全画面の pass が通常の入力で移動を受け付ける (例: 全画面のホイールか
   全画面の→で `page_nav` を footer へ渡す) のと同じフレームに、ROOT に移動を含むスクリプトのキー (例: `["FsZoomIn","FsPageNext"]`
   を割り当てた枠)。期待: `outcome.navigation_accepted`、スクリプトの移動は拒否され (今のスクリプトの検査と同じ通知)、移動は
   全画面の 1 回だけ。移動でない部分 (ズーム) の扱いは今のスクリプトの拒否の規則に従う (実装担当がスクリプトの検査の挙動で
   期待を決めて固定する)。
-- R17b 同じ形で、ROOT のキーが移動 (→) の場合: ROOT の移動は捨てられ、移動は全画面の 1 回だけ。
+- R17b 継続を直接登録する移動 (r5、r4 への P1-1): 次の組み合わせを、全画面と ROOT のそれぞれの入力として行う。
+  入力の種類: 通常のページ送り (→)・見開きずらし・見開きステップ・スタック移動 (フラット読書ビューの Shift+↓)。
+  (i) 全画面の pass がこれらのどれかで移動を受け付けた同じフレームに、ROOT がこれらのどれか: `outcome.navigation_accepted`、
+  ROOT の移動は副作用の前に止まる。継続の待ち行列 (`page_turn_defer_*` の登録)、見開きの組み合わせ (spread shift の anchor・
+  `adjust_spread_target`・spread step の開始位置)、スタックの位置、`fullscreen_idx`、履歴が、全画面の移動だけを反映している。
+  (ii) 同じ (i) を、全画面の pass の commit で演出が終わった後 (ROOT の D が「演出の無いとき」の分岐を通る) の場合でも行う。
+  `set_live_spread_shift`・`set_spread_step`・`stack_jump` が呼ばれないことを確かめる。
+  (iii) 全画面の pass が見開きずらし・ステップ・スタック移動 (移動の欄を立てない経路) で受け付けた場合も、
+  `outcome.navigation_accepted` が立つ (受付箇所で記録される) ことを確かめる。
 
+A の受付 (r4、r3 への P1-2。r5 で resolver に置き換え):
 A の受付条件 (r4、r3 への P1-2):
 
 - R18 popup が Esc / Enter を持つ場合: (a) ROOT のシーク列の popup を開いた状態で、演出中に ROOT の Esc。A は受けず
@@ -669,10 +771,19 @@ A の受付条件 (r4、r3 への P1-2):
   に Esc が残る)。全画面は閉じない。(b) 同じく Enter。(c) スライドショー設定のスライダーにフォーカスがある状態で ROOT の Esc /
   矢印: A は受けず、D の handler も 37812-37818 で戻り、全画面は閉じない・ページ送りしない。演出の無いときの ROOT 経路で同じ
   操作をした結果と一致する。
-- R19 受付条件の表の各行: 表の各条件を 1 つずつ偽にした状態 (ページ一覧・オーバーフローのパネル・範囲選択・各編集モード・
-  動画 / 音楽ビュー / アニメーションの項目・コンテキストメニュー・IME・ROOT の前面 UI) で、演出中に ROOT の Esc。A は終了キーを
-  消費しない。D の handler の結果が、演出の無いときの ROOT 経路で同じ操作をした結果と一致する (閉じるかどうか、どの状態が
-  変わるか)。条件が全部真の状態では、A が Esc で閉じる (R1)。
+- R19 resolver の各振り分け: `FsKeyPrefixOwner` の各値の状態 (ページ一覧・範囲選択・各編集モード・動画 / 音楽ビュー /
+  アニメーションの項目・スライドショー設定のフォーカス・シーク列の popup) で、演出中に ROOT の Esc。A は終了キーを消費しない。
+  D の handler の結果が、演出の無いときの ROOT 経路で同じ操作をした結果と一致する。さらに、handler と A が同じ状態で同じ
+  `FsKeyPrefixRoute` を得ることを、各状態で直接確かめる。
+- R19b オーバーフローのパネル (r5、r4 への P1-2): commit できる継続がある演出中に、オーバーフローのパネル (スライドショー設定
+  以外) を開き、ROOT に Esc。期待: A がパネルを閉じてから全画面を閉じる。継続は commit されない (継続の移動の履歴の更新と、
+  継続の行き先のページのロードが起きない)。演出の無いときの ROOT 経路で同じ操作をした結果 (パネルを閉じて閉じる) と一致する。
+- R20 重複割当 (r5、r4 への P1-3): (a) `FsClose` と `ToggleAlwaysOnTop` を同じキー (例 F24) に割り当て、演出中に ROOT で押す。
+  演出の無いときの ROOT 経路と同じく、最前面の切り替えが起き、全画面は閉じない。(b) 固定の Esc に `ToggleAlwaysOnTop` も
+  割り当てた場合も同じ。(c) `FsClose` と、前段より後で消費される操作 (例: 評価のキー) を同じキーにした場合、A は受けず、D の
+  handler の結果が演出の無い経路と一致する (このとき閉じるのは継続の commit の後)。(d) 一覧での確認: フルスクリーンで有効な
+  全操作について、`FsClose` と同じキーに割り当てたとき「閉じたか」が演出の有無で一致する (先取りの操作が後から足されても
+  検出できるように、操作の一覧は `ALL_ACTIONS` から作る)。
 
 兄弟の context の不変:
 
@@ -715,8 +826,8 @@ A の受付条件 (r4、r3 への P1-2):
 
 変更ファイル (予定):
 
-- `src/ui_fullscreen.rs` (§3.8 の表、§3.3 の受付条件 `root_exit_keys_admissible_before_viewer`、§3.1 の受付の集計と、
-  スクリプトの検査 36117-36122 と共用する「移動の受付」の helper)
+- `src/ui_fullscreen.rs` (§3.8 の表、§3.3 の resolver `FsKeyPrefixRoute` と `exit_chord_contested`、§3.1 の受付の集計、
+  §3.4 の `FsNavigationBudget` とその受付箇所)、`src/ui_fullscreen/spread_step.rs`・`src/filename_stack_ui.rs` (受付箇所の `admit()`)
 - `src/app.rs` (update の描画の後に D を呼ぶ、§3.4)
 - `src/app/update_phases.rs` (戻り値の型の名前が変わる場合だけ)
 - テスト: `src/ui_fullscreen/page_turn/input_regression_tests.rs`、`src/ui_fullscreen/page_turn/merge_tests.rs`、
@@ -742,8 +853,11 @@ A の受付条件 (r4、r3 への P1-2):
 5. `FullscreenViewerPassOutcome` の欄は今の局所変数と footer に渡す値を写すだけにし、新しい判定を足さない。子のやり直しの
    pass では論理和。「終了の受付」「移動の受付」の列挙 (§3.1) に漏れが無いかを、全画面の pass の終了・移動の入口
    (`frame_exited` の設定箇所、footer、スクリプトの枠、`pending_return_to_parent`、`mouse_ring_nav`) を全部たどって確かめる。
-5a. A の終了キーの受付条件 (§3.3 の表) は、handler の終了キーの消費 (38694・39860) より前の早い return と Esc / Enter の
-   先取りを全部たどって確かめる。表に無い保護が見つかったら、受けない側の条件として足し、設計担当へ知らせる。
+5a. 前段の resolver (§3.3) は、handler の終了キーの消費 (38694・39860) より前の状態による早い return と振り分けを全部たどって
+   作り、handler の既存の分岐もその結果で分かれるようにする。実行 (リセット・パネルを閉じる・専用の handler) は今の場所に残す。
+   keymap・key_input・keyboard_input・`consume_key` の仕組みに手を入れないと成り立たない点が出たら、止めて設計担当へ返す。
+5c. 移動の予算 (§3.4) の `admit()` は、継続の登録・組み合わせの変更・直接の移動・移動の欄の設定の**前**に置く。受付箇所を
+   全部たどり、見つけた一覧を作業記録に残す。`Record` の値で今の挙動が変わらないことを、既存のテストで確かめる。
 5b. 終了キーの Esc の native の押下は、§1.723 の `consume_fixed_escape` に任せる。本件で native の claim を別に書かない。
 6. 指示の前提をコードで確かめる: (a) 全画面の pass が ROOT を送り元とする edge と ROOT の `InputState.events` を消費・
    変更しないこと (R9 の検査点)、(b) `page_turn_pre_draw` を同じ viewport で 2 回呼んでいた今の重複を 1 回にしても
@@ -839,23 +953,31 @@ r1・r2 で挙げた Q1〜Q6 は残し、r3・r4 で変わる点を追記する�
 - Q10 (r3 で追加) 全画面の pass が走らなかったフレーム (`outcome.ran == false`)。案: D を行わず 1 行ログ (まれな失敗の割り切り)。
   演出中・非 detached・非 embedded で走らないのは、描画の入口の早い return (`fullscreen_idx` が無い・native 動画の背景
   など) で、紙めくりの演出とは通常重ならない (コードの読み)。
-- Q11 (r4 で追加) D の移動の予算の広さ。r4 では、全画面の pass が受け付けた移動 (継続の commit・通常の入力の移動・スクリプトの
+- Q11 (r4 で追加、r5 で実装の形を変更) D の移動の予算の広さ。**r5**: 方針 (全画面の移動を優先し、ROOT の移動を全部止める) は
+  r4 の再レビューが合意した。実装は、返った欄を捨てる形から、`FsNavigationBudget` を受付箇所まで渡して副作用の前で止める形に
+  した (§3.4)。以下は r4 の記述:r4 では、全画面の pass が受け付けた移動 (継続の commit・通常の入力の移動・スクリプトの
   移動・リングの移動) があれば、ROOT のキーの移動を全部捨てる (§3.4)。スクリプトについては今の検査 (36117-36122) と同じ集合。
   キーについては、消える描画中の ROOT 用キー処理の規則 (継続の commit のときだけ `page_nav` と `jump_to` を捨てる) より広い。
   案: 広い側を採る (1 フレーム 1 回の移動。演出中は 2 回目の移動がすぐ次の継続・演出になるため)。狭い側 (今の規則のまま) に
   すると、同じフレームに全画面と ROOT で別々に移動した場合に 2 回動く。どちらも同じフレームに 2 つの窓へ入力がある場合に限る。
-- Q12 (r4 で追加) A の終了キーの受付条件 (§3.3 の表) は、handler の前段の保護を「状態から分かる範囲で、受けない側に倒して」
-  写したもので、handler の早い return の並びとは別の場所にある。handler に保護を足したとき表の更新が漏れると、A が終了キーを
-  先に取る。案: 両方にコメントを置き、R19 で表の各行を検査する。handler の前段そのものを 1 つの判定関数にまとめ直す形
-  (handler もその関数で分かれる) は、早い return の多くが副作用 (キーの消費・パネルを閉じる・編集モードのキー処理) を伴う
-  ため、本件の範囲を超えると考えて採らない。受けない側に倒した状態では、ROOT の終了は継続の commit の後になる (D で処理)。
+- Q12 (r4 で追加) A の終了キーの受付条件の表と handler の二重の記述。**r5 で置換**: 前段の状態による振り分けを resolver
+  (`FsKeyPrefixRoute`) にまとめ、A と handler が同じ値で分かれる (§3.3)。r4 の「受けない側に倒す」表はやめ、キーを持たない
+  オーバーフローのパネルは閉じてから終了へ進む。
+- Q13 (r5 で追加) 重複割当での A の取りやめ。終了キーの chord が、フルスクリーンで有効なほかの操作のどれかと重なる設定では、
+  A は終了キーを受けず D の handler に任せる (§3.3)。前段で先に消費される操作との重複では、演出の無い経路と同じく先取りの操作が
+  勝つ。前段より後で消費される操作との重複では、D の handler が閉じるが、その閉じるのは継続の commit の後になる (「終了は commit
+  より前」が、警告の出る重複割当の設定に限って崩れる)。案: この割り切りを受け入れる。崩さないには「押されたか」を消費せずに
+  判定する keymap の関数が要り、利用者の判断 (共有のキー部品は変えない) に当たる。
+- Q14 (r5 で追加) 全画面の pass の予算は `Record` (記録だけ) にする。今は、全画面の pass が継続を commit した後でも、全画面自身の
+  見開きずらし・スタック移動などが直接の移動をし得る (今の挙動。コードの読み、未確認)。本件はこれを変えない (憲法 §2-7)。
+  変えるなら、全画面の pass の予算を `Gate` にする別件になる。
 
 ---
 
 ## r1 の指摘と改訂の対応
 
 r1 (fcb2bd195) への独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) の判定: 構造的修正への合意 AGREE、判定 REVISE。
-§6.1 の共有 Context の形は本番と一致と確認された。r3 (9e3d13576) への再レビュー (同) の判定も AGREE、REVISE。
+§6.1 の共有 Context の形は本番と一致と確認された。r3 (9e3d13576) と r4 への再レビュー (同) の判定も AGREE、REVISE。
 
 | 指摘 / 版 | 内容 (要約) | 対応 |
 | --- | --- | --- |
@@ -868,6 +990,11 @@ r1 (fcb2bd195) への独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) 
 | r3 再レビュー P1-2 | A は既存の ROOT handler が終了キーの前に通す保護 (シーク列の popup の早期 return 37795、スライドショー設定のフォーカスの早期 return 37812 など) を通らない。適用条件を列挙し、popup が Esc / Enter を持つ場合をテストする | **r4**: A の終了キーの受付条件を表にした (§3.3)。handler の前段の保護に当たる状態では A は終了キーを受けず、D (handler そのもの) に任せる。§3.6 に、A は受付条件で、D は handler で満たすと書き分けた。テスト R18 (シーク列の popup の Esc / Enter、スライドショー設定のフォーカス)・R19 (表の各行)。表と handler の二重の記述は Q12 |
 | r3 再レビュー P2 | R1 の「ROOT の Esc の native の押下が残らない」は、固定の Esc の消費が egui の event だけを取り除く今の処理と合わない | **r4**: 実装の基点を §1.723 (ce0514ada、`consume_fixed_escape`) の取り込み後の master にし、終了キーの Esc はその helper で egui と native の両方を消費すると書いた (冒頭・§3.3・§7)。R1 の期待はその前提で保つ |
 | r3 再レビューで確認された点 | Q9 の `request_repaint` は症状パッチではない、消す 3 か所の説明は正しい、D が ROOT の handler を通る範囲で r1 の指摘 (自動繰り返し・`FocusedUi`・送り元の popup の止め) は保てる、fixture は適切 | Q9 を「r4 で合意済み」とした。ほかは変更なし |
+| r4 再レビュー P1-1 | Q11 は戻り値の移動欄を捨てるだけでは成立しない。見開きずらし (35495)・見開きステップ (`spread_step.rs:124`)・スタック移動 (40372) は欄を立てずに継続を直接登録し、commit の後は組み合わせの変更・直接の移動が handler 内で先に走る。段階の引数から移動の可否を受付箇所まで渡して副作用の前で止め、受付の結果を実際の受付箇所から集計する。R17b にこれらを加え、継続と組み合わせの状態も検査する | **r5**: `FsNavigationBudget` を `FsKeyAction` の欄として受付箇所まで渡し、副作用の前で `admit()` する (§3.4)。`outcome.navigation_accepted` は予算の記録を写す (§3.1)。ROOT の D だけ `Gate`、全画面の pass と演出の無い経路は `Record` (Q14)。R17b を (i)〜(iii) に広げ、継続の待ち行列・見開きの組み合わせ・スタックの位置・履歴を検査する |
+| r4 再レビュー P1-2 | オーバーフローのパネルはキーを所有せず、閉じてから同じキーの処理を続ける (37821)。r4 の除外では ROOT の Esc でも子の commit が先、終了が後になる。キーを別の UI が所有する場合と、パネルを閉じて終了へ進む場合を分ける。R19 に「commit できる継続 + パネル + ROOT の Esc で commit・履歴・ロードが起きない」を加える | **r5**: resolver の `Owned(..)` と `Proceed { dismiss_overflow_panel }` に分けた (§3.3)。パネルは A でも閉じてから終了へ進む。r4 の表にあった前面 UI・コンテキストメニュー・IME は前段の早い return ではないので resolver から外し、終了キーの判定関数の中の共用の条件とした。R19b を追加 |
+| r4 再レビュー P1-3 | A より先に成立する別の操作との優先順位が決まっていない。重複割当は警告だけで割当が保持される (`keymap.rs:8928`)。`FsClose` と `ToggleAlwaysOnTop` が同じキーなら、通常の経路では最前面の操作が先に消費する (37883) が、A は先に閉じる。前段の振り分けを副作用の無い resolver にまとめ A と handler で共有する。重複割当で通常経路と結果が一致することを回帰にする。共有のキー部品との関係を確かめる | **r5**: 状態による振り分けは `FsKeyPrefixRoute` で共有した (fullscreen の handler の内側の整理で、共有のキー部品は変えない)。keymap の操作による先取りは、消費せずに押下を判定する関数が keymap に無い (診断用の peek だけ) ので、押下ではなく割当の設定から `exit_chord_contested` で判定し、重なれば A は受けない (既存の公開の読み取り関数だけを使う)。崩れる順は Q13。R20 (重複割当で演出の有無の結果が一致、`ALL_ACTIONS` の一覧での確認) を追加。正しい判定に keymap の変更が要ると分かったら実装担当は止める |
+| r4 再レビュー P2 | R16 の例 (HUD の × と Esc) は `frame_exited` で検出できる。`frame_exited == false` のまま footer に終了を渡す経路を明記し、通常の画像の終了と、`fullscreen_idx` が残る親一覧への終了で、`exit_accepted` と D の不実行を検査する | **r5**: §3.1 に footer へ終了を渡す経路を列挙した。R16 をコンテキストメニューの「閉じる」・全画面のキーの終了・主ボタンのクリックの終了で、(a) 通常の画像、(b) 親一覧へ戻る終了 に分けた |
+| r4 再レビューで確認された点 | ROOT のキーを ROOT の pass / ctx で処理する方向は構造的修正。Q9、共有 Context の fixture、消す 3 か所、§1.723 を前提にした修正は合意を維持。「全画面の移動を優先する」方針にも合意 | 変更なし |
 
 r1・r2 (退けた版) の要約:
 
