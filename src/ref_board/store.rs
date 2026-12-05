@@ -1,5 +1,5 @@
 //! Synchronous SQLite implementation, owned exclusively by the store worker.
-//! New, unreleased storage: version 1 only; never migrate or recreate a failed DB.
+//! Unreleased storage: preserve trial data with the single 1 -> 2 memo migration.
 use std::{
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -86,15 +86,16 @@ CREATE INDEX items_workspace ON items(workspace_id);
 CREATE INDEX items_image ON items(image_hash);
 CREATE TABLE state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
 INSERT INTO state VALUES ('display_state', 'empty'), ('operation_mode', 'movable');
-PRAGMA user_version=1;
+ALTER TABLE items ADD COLUMN memo TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=2;
 ";
 
 const ITEM_COLUMNS: &str = "id, workspace_id, image_hash, x, y, scale, monitor_device,
-    monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z";
+    monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, memo";
 
 const JOINED_ITEM_COLUMNS: &str = "i.id,i.workspace_id,i.image_hash,i.x,i.y,i.scale,i.monitor_device,
     i.monitor_work_rect,i.dpi,i.rotation,i.flip_h,i.flip_v,i.crop_l,i.crop_t,i.crop_r,i.crop_b,i.opacity,i.z,
-    im.width,im.height";
+    im.width,im.height,i.memo";
 
 impl Store {
     /// Worker thread only: production cold open must never run in an App/UI pass.
@@ -114,7 +115,7 @@ impl Store {
                 Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             probe.busy_timeout(Duration::from_secs(2))?;
             let version: i64 = probe.pragma_query_value(None, "user_version", |r| r.get(0))?;
-            if !matches!(version, 0 | 1) {
+            if !matches!(version, 0 | 1 | 2) {
                 return Err(StoreError::UnsupportedVersion(version));
             }
         }
@@ -125,7 +126,7 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(2))?;
         // Gate before WAL/auto_vacuum or any schema write: unknown files stay intact.
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if !matches!(version, 0 | 1) {
+        if !matches!(version, 0 | 1 | 2) {
             return Err(StoreError::UnsupportedVersion(version));
         }
         if version == 0 {
@@ -136,6 +137,11 @@ impl Store {
         if version == 0 {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
+            tx.commit()?;
+        }
+        if version == 1 {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch("ALTER TABLE items ADD COLUMN memo TEXT NOT NULL DEFAULT ''; PRAGMA user_version=2;")?;
             tx.commit()?;
         }
         // A version number alone is not proof of a usable schema. Never repair it.
@@ -425,6 +431,10 @@ impl Store {
                     view: original.view,
                 },
             )?;
+            tx.execute(
+                "UPDATE items SET memo=?1 WHERE id=?2",
+                params![original.memo, id.0],
+            )?;
             load_item(tx, id)
         })
     }
@@ -475,6 +485,18 @@ impl Store {
         }
         self.write(|tx| Ok(tx.execute("UPDATE items SET x=?1,y=?2,scale=?3,monitor_device=?4,monitor_work_rect=?5,dpi=?6,updated_ms=?7 WHERE id=?8",
             params![placement.x,placement.y,placement.scale,placement.monitor_device,rect_text(placement.monitor_work_rect),placement.dpi,now_ms(),item.0])? != 0))
+    }
+
+    pub fn update_memo(&mut self, item: ItemId, memo: &str) -> StoreResult<bool> {
+        if !super::memo::valid_text(memo) {
+            return Err(StoreError::InvalidData("invalid memo text".into()));
+        }
+        self.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE items SET memo=?1,updated_ms=?2 WHERE id=?3",
+                params![memo, now_ms(), item.0],
+            )? != 0)
+        })
     }
 
     pub fn update_view(&mut self, item: ItemId, view: &ItemView) -> StoreResult<bool> {
@@ -620,6 +642,7 @@ fn read_item(r: &Row<'_>) -> rusqlite::Result<ItemRow> {
             opacity: r.get(16)?,
         },
         z: r.get(17)?,
+        memo: r.get(20)?,
         image_size: super::geometry::ImageSize {
             width: r.get(18)?,
             height: r.get(19)?,
@@ -627,6 +650,7 @@ fn read_item(r: &Row<'_>) -> rusqlite::Result<ItemRow> {
     };
     if !item.placement.is_valid()
         || !item.view.is_valid()
+        || !super::memo::valid_text(&item.memo)
         || item.image_size.width == 0
         || item.image_size.height == 0
     {
@@ -802,6 +826,71 @@ mod tests {
         (temp, store)
     }
 
+    #[test]
+    fn memo_migration_preserves_trial_items_and_dedicated_writes_survive_late_geometry_saves() {
+        let (temp, mut store) = fixture();
+        let ws = store.create_workspace("trial").unwrap().id;
+        let AddItemResult::Added(original) = store
+            .add_rgba_item(
+                ws,
+                RgbaImage::from_pixel(17, 13, Rgba([3, 4, 5, 255])),
+                "trial".into(),
+                &NewItem::default(),
+                1_000_000,
+            )
+            .unwrap()
+        else {
+            panic!("missing trial item")
+        };
+        // The exact previous schema: no memo column and version 1. Keep all rows.
+        store
+            .conn
+            .execute_batch("ALTER TABLE items DROP COLUMN memo; PRAGMA user_version=1;")
+            .unwrap();
+        drop(store);
+        let path = temp.path().join(DB_NAME);
+        let mut store = Store::open_at(&path).unwrap();
+        assert_eq!(store.load_items(ws).unwrap(), vec![original.clone()]);
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        store.update_memo(original.id, "試用データ\n😀").unwrap();
+        // Delayed saves contain the old geometry, but have no memo column.
+        store
+            .update_placement(original.id, &original.placement)
+            .unwrap();
+        store.update_view(original.id, &original.view).unwrap();
+        store
+            .update_crop(original.id, &original.view, &original.placement)
+            .unwrap();
+        let current = store.load_items(ws).unwrap().remove(0);
+        assert_eq!(current.memo, "試用データ\n😀");
+        let duplicate = store.duplicate_item(original.id).unwrap().unwrap();
+        assert_eq!(duplicate.memo, current.memo);
+        assert_eq!(duplicate.image_hash, original.image_hash);
+        drop(store);
+        let mut store = Store::open_at(&path).unwrap();
+        assert_eq!(store.load_items(ws).unwrap().len(), 2);
+        assert!(store.update_memo(original.id, &"😀".repeat(501)).is_err());
+        store.update_memo(original.id, "").unwrap();
+        assert!(
+            store
+                .load_items(ws)
+                .unwrap()
+                .iter()
+                .find(|row| row.id == original.id)
+                .unwrap()
+                .memo
+                .is_empty()
+        );
+        store.remove_item(duplicate.id).unwrap();
+        assert_eq!(store.load_items(ws).unwrap().len(), 1);
+    }
+
     fn read_display_state(conn: &Connection) -> StoreResult<DisplayState> {
         Ok(parse_display_state(
             read_state(conn, "display_state")?.as_deref(),
@@ -837,7 +926,7 @@ mod tests {
     #[test]
     fn new_database_has_version_incremental_vacuum_wal_and_foreign_keys() {
         let (_temp, mut store) = fixture();
-        for (pragma, expected) in [("user_version", 1), ("auto_vacuum", 2), ("foreign_keys", 1)] {
+        for (pragma, expected) in [("user_version", 2), ("auto_vacuum", 2), ("foreign_keys", 1)] {
             assert_eq!(
                 store
                     .conn

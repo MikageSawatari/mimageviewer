@@ -26,6 +26,9 @@ pub(crate) mod item_input;
 #[cfg(windows)]
 mod item_render;
 pub(crate) mod item_window;
+mod memo;
+#[cfg(windows)]
+mod memo_native;
 pub(crate) mod model;
 pub(crate) mod notice_input;
 #[cfg(windows)]

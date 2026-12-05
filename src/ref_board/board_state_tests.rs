@@ -1420,6 +1420,7 @@ fn row(id: ItemId) -> ItemRow {
 }
 fn row_in(workspace_id: WorkspaceId, id: ItemId) -> ItemRow {
     ItemRow {
+        memo: String::new(),
         id,
         workspace_id,
         image_hash: ImageHash([id.0 as u8; 32]),

@@ -98,7 +98,7 @@ impl NoticeSource {
     pub fn event(event: &Event) -> Self {
         match event {
             Event::WithNoticeSource { source, .. } => *source,
-            Event::Command(command) => match command {
+            Event::Command(command) | Event::ExternalCommand(command) => match command {
                 Command::PointerDown { item, .. }
                 | Command::Wheel { item, .. }
                 | Command::Key { item, .. }
@@ -106,6 +106,8 @@ impl NoticeSource {
                 | Command::Raise(item)
                 | Command::Duplicate(item)
                 | Command::CopyItem(item)
+                | Command::EditMemo(item)
+                | Command::ClearMemo(item)
                 | Command::StartCrop(item)
                 | Command::ResetCrop(item)
                 | Command::SetOpacity { item, .. }
@@ -157,7 +159,9 @@ impl NoticeSource {
             },
             Event::Added { placement, .. } => Self::placement(&placement.request),
             Event::DpiChanged { item, .. } => Self::Item(*item),
-            Event::PasteFinished(_)
+            Event::MemoFailed { .. }
+            | Event::MemoFinished { .. }
+            | Event::PasteFinished(_)
             | Event::ReconcilePointer
             | Event::PointerObserved(_)
             | Event::RenderingFailed(_)

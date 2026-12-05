@@ -332,6 +332,9 @@ RefBoardProcessOwner (lib.rs の run が持つ)  … board スレッド・store 
 
 - 付箋は常に「見せている範囲の画像全体」と同じ形をしている (窓の中で画像を動かすパン・余白はない)。
   窓の大きさ = 見せている範囲 × 表示倍率。これにより「窓の大きさ」と「画像の表示倍率・位置」を別々に持たない。
+  メモは画像の窓を拡張せず、下側の同じ幅の owned GDI 窓に表示する。本文・幅・DPI の変更時だけ折り返しを再計測し、
+  最大 6 行 (超過時の最後の行は「…」)。画像の不透明度を引き継ぎ、常に layered / transparent / NOACTIVATE。
+  画面外判定・引き寄せ・集めるは画像の rect だけで決める。編集と組の Z 順は §14.17。
 - **切り抜きは非破壊** (PureRef・BeeRef と同じ)。保存した画像はそのままで、付箋ごとに「元画像のどの範囲を見せるか」を
   正規化座標 (回転・反転の前の元画像基準) で持つ。「切り抜きを戻す」でいつでも全体に戻せる。
 - 切り抜きの操作 (動かせる状態だけ):
@@ -399,6 +402,9 @@ hint は非有効化・クリック透過の GDI 別窓とし、表示の待ち�
 ## 9. 入力 (keymap)
 
 ### 9.1 付箋の固定入力 (動かせる状態)
+
+メモは右クリックメニューから開く。EDIT 内は Ctrl+Enter / 欄外押下 / focus 喪失で確定、Esc で取消。
+Enter 単独は改行、IME 変換中の Enter / Esc は EDIT に任せる。編集モーダルと UTF-16 上限・取消順序は §14.17。
 
 ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 
@@ -617,15 +623,15 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 
 ## 14. 永続データ
 
-- 新しい保存先 `ref_board.db` (data-dir 直下)。**未リリースの新しい保存先なので移行は不要**。`PRAGMA user_version = 1` で版を持つ。
-  - 版の確認: `user_version` が 0 (新規) なら表を作って 1 にする。1 ならそのまま使う。**それ以外 (新しい版の mIV が作った等) なら書き換えず、
+- 新しい保存先 `ref_board.db` (data-dir 直下)。未リリースだが試用データを保持するため、メモ追加は **1 → 2 の最小の ALTER** とする。
+  - 版の確認: `user_version` が 0 (新規) なら表を作って 2 にする。1 は `memo TEXT NOT NULL DEFAULT ''` の ADD COLUMN と版更新を同じ transaction で行う。2 はそのまま使う。**それ以外 (新しい版の mIV が作った等) なら書き換えず、
     読み取りもせず、そのセッションは付箋ボードを使えないと通知する** (原本を残す)。
   - `auto_vacuum = INCREMENTAL` は**表を作る前に**設定する。画像を消したあとに store worker が `PRAGMA incremental_vacuum(N)` で上限付きで領域を返す。
 - 表 (案):
   - `workspaces(id INTEGER PRIMARY KEY AUTOINCREMENT, name, sort_order, topmost, created_ms, updated_ms)` … ID は再利用しない (§5.2-1)
   - `images(hash TEXT PRIMARY KEY, width, height, has_alpha, webp BLOB, source_label, created_ms)`
   - `items(id INTEGER PRIMARY KEY, workspace_id REFERENCES workspaces(id) ON DELETE CASCADE, image_hash REFERENCES images(hash),
-    x, y, scale, monitor_device, monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, created_ms, updated_ms)`
+    x, y, scale, monitor_device, monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, created_ms, updated_ms, memo TEXT NOT NULL DEFAULT '')`
   - `state(key PRIMARY KEY, value)` … 表示・選択の希望 (`empty` / `hidden:<id>` / `shown:<id>`)、操作の状態 (動かせる / 見るだけ)
   - `PRAGMA foreign_keys = ON`。
 - **保存した表示値は「選択の希望」であり、ボードの有無を保証する値ではない**。
@@ -2174,6 +2180,7 @@ Command / Event の分類が全 variant を列挙していることも照合し�
 
 指示書: `docs/brief-fusen-975-fix3.md` §1〜§3 と第 2〜5 回。現行の通知入力は以下の第 5 回 (案 B') を正本とする。
 混在 drop 後の付箋追加だけでなく OS の有効化でも通知が全付箋より上になるようにし、通知時間を共通方式へそろえ、クリックを非透過とする。
+メモ窓の追加後は、その WM_WINDOWPOSCHANGED (SWP_NOZORDER なし) も同じ「ヒント → 通知」の置き直しへ接続する (§14.17)。
 
 #### 第 5 回: 案 B' (利用者決定、2026-12-04)
 
@@ -2365,6 +2372,7 @@ board スレッドの同期処理 (修正 4 実装後、2026-12-05。実機の�
 | 9. ドロップの QueryGetData・ReleaseStgMedium・パス取り出し | `item_drop.rs` | OLE の取り決めで board に残す。`drop_query_data` / `drop_release_medium` / `drop_paths` を個別計測 |
 | 10. 通知のフォント・DrawText の計測 / paint | `notice_native.rs::show` / `paint` | GDI 窓所有の board に残す。show は `notice_show`、paint は `notice_paint` の 1 秒集計 |
 | 11. ヒント窓のフォント計測・paint | `hint_native.rs` | GDI 窓所有の board に残す。DPI ごとの計測を `hint_measure`、描画を `hint_paint` の 1 秒窓へ集計 |
+| 12. メモのフォント・折り返し・paint | `memo_native.rs` / `memo::LayoutCache` | GDI 窓所有の board に残す。本文・幅・DPI の変更時だけ最大 1000 UTF-16 単位を計測、paint を `memo_paint` の 1 秒窓へ集計 (§14.17) |
 
 store・準備・デコードは worker で、board スレッドでファイル I/O・DB 処理を行わず、worker の完了を待たない (外部の COM 呼び出しは表のとおり)。
 
@@ -2671,7 +2679,7 @@ perf はカテゴリ `ref_board`。個別 kind 一覧 (すべて ms、0 ms も�
 | `notice_show` | フォント・計測・配置・表示の合計 |
 
 高頻度の kind は `board_window` 1 つ。`stages` の各段に count / sum_ms / max_ms を記録し、`final` は通常終了時の端数を示す。
-段の名前は `surface`、`begin_draw` (DComp / D2D 両方)、`d2d_end_draw`、`dcomp_end_draw`、`commit`、`notice_paint`、`hint_measure`、`hint_paint`。
+段の名前は `surface`、`begin_draw` (DComp / D2D 両方)、`d2d_end_draw`、`dcomp_end_draw`、`commit`、`notice_paint`、`hint_measure`、`hint_paint`、`memo_paint` (§14.17 で追加)。
 各 paint / drive を区切りとする出力はしない。段のない空窓は記録しない。API が長く timer 配送が遅れた場合も、記録時に終了時刻で窓を進めて分離し、待機や追加の retry はしない。
 
 計上規則: Runtime 作成時を T0 とする固定の半開区間 `[T0 + n秒, T0 + (n+1)秒)`。
@@ -2791,6 +2799,88 @@ ref_board::board_thread::driver::contracts::drawing::dirty_items_are_discarded_b
 UI 文言・Win32 定数の追加なし。前提とコードの食い違いなし。
 未確認: コンパイル・テスト、実 GPU / DWM 上の Ctrl 切り抜き・C 編集・通常 resize の見え方と perf。
 Win32 の rect と DComp の中身の同時反映は保証しない。残るずれは今回の中間描画の除去とは分けて実機で判断する。
+
+### 14.17 B: 付箋のメモ (2026-12-06)
+
+正本 `brief-fusen-975-capture-and-memo.md` §4・§5〜6・§9 と設計レビュー原文を読み、§9 を優先した実装記録。
+今回の範囲は B のみ。A の取得・overlay・ホットキー・CaptureSelect の処理は追加しない。
+実装担当のビルド・テストは未実施、独立レビュー結果も未受領。
+
+設計と所有:
+
+- **§9.1**: `ModalState::Open / Closing` は従来のメニュー deferred 専用のまま。
+  新しい `ModalState::Reject(RejectModal::MemoEdit(Edit { item, session }))` には deferred を持たせず、新規のキー・メニュー・ドラッグ・追加・削除を拒否する。
+  `Event::ExternalCommand` を service/App の境界に置き、Hide / Switch / ViewOnly / 削除 / 終了は先に編集を取り消す。
+  メニューで deferred になった外部命令も型を維持する。受付済み paste の Place、CompletePreparation、保存継続と応答、Added / Duplicated / Raised は既存 FIFO で進める。
+  material / row / ACK の既存 adapter 保持を変えない。失効は既存 origin / ticket / token とセッション ID で判定する。
+- **§9.4**: `memo_native::MemoWindow` は画像 HWND を owner にした GDI popup。表示用は常に
+  `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、DComp / NOREDIRECTIONBITMAP はコピーしない。
+  暗色 0x2b2b2b・文字 0xf5f5f5、9pt の DPI フォント、不透明度は画像 view と同じ alpha。
+  `memo::LayoutCache` の本文・物理幅・DPI が変わる時だけ折り返しを計測する。最大 6 行、超過の最後の行は「…」。
+  位置は Frame の適用済み画像 rect の x / bottom / width。§14.16 の dirty / flush 境界で追従し、毎 Move の全文計測は行わない。
+  store の z は ItemId のまま。`window_order::pair` は上側の組の **画像** の直下に下側のメモ、その直下に画像を置く。
+  Create / Raise / Focus / NormalBand / topmost 再適用 / BringToFront と、編集窓から表示用メモへ戻す時にも同じ組を使う。
+  メモの WM_WINDOWPOSCHANGED も「ヒント → 通知」の共通置き直しへ接続する。
+- **§9.5**: 「メモを書く… / メモを編集…」「メモを消す」は item menu の intent。
+  メニューの previous 復帰・hide が終わってから Raise の要求 → editor popup の表示 → SetForegroundWindow → EDIT の SetFocus。
+  本文の下書きは EDIT のみが所有する。高さ 6 行、ES_MULTILINE / ES_AUTOVSCROLL / ES_WANTRETURN、EM_SETLIMITTEXT = 1000 UTF-16 単位。
+  Ctrl+Enter / focus 喪失 / 欄外押下で確定、Esc は取消、空なら消去。
+  欄外押下は CollectMemoText の明示的な継続で確定し、ドラッグ命令へ再配送しない。
+  reducer は終了状態を先に確定し、EndMemoEdit で窓を閉じる。古い focus 通知は同じ付箋を開き直した場合も session 不一致で無視する。
+  EDIT の focus 通知は `Driver::post_memo_finished` → enqueue / wake のみで、WndProc 内から drive / 保存 / 破棄 / 再有効化を行わない。
+  本文の取得 / 編集窓の作成失敗も session 付き MemoFailed を post し、現行セッションだけ取消と既存の PreparationFailed 通知へ進める。
+  GetWindowTextW の正当な空文字列と API 失敗は LastError で区別し、失敗を空本文として保存しない。
+  native の登録データは Box::into_raw 由来の RAII owner。subclass と GWLP_USERDATA を外し、DestroyWindow の試行後に一度だけ解放する。
+  default procedure の再入中の取消でも参照が残らないよう、callback の不変データと paint のフォントは一時的な Rc を保持し、paint は先に行の snapshot を取る。
+- **IME 未確定文字列**: composing 中の Enter / Esc は EDIT の既定処理へ渡す。
+  focus 喪失は DefSubclassProc の後に GetWindowTextW で本文を取る。既定の IME / EDIT が本文へ反映した文字だけを保存し、
+  preedit の取得・強制確定・合成キー送信はしない。欄外確定でも EDIT 本文にまだ反映されていない preedit は保存せず、窓を閉じると破棄される。
+- **§9.6**: `items.memo TEXT NOT NULL DEFAULT ''` を ALTER で足し、user_version 1→2 を同じ store transaction で更新。
+  新規 DB も 2。readonly の事前検査は 2 を許し、未知版には従来どおり書き込まない。
+  UpdateMemo / SaveMemo は専用 SQL。遅れた UpdateView / Placement / Crop は本文を上書きしない。Duplicate は本文もコピー、削除は行ごと。
+- **perf / 表示寿命**: `memo_paint` を §14.15 と同じ 1 秒窓集計へ追加。フォントと計測は小さい上限付きの GDI 処理として board に残す。
+  Hide / 削除 / switch / cleanup では画像と同じ CloseItem / CloseAllItems で解放。見るだけでも表示は維持し入力は透過。
+  画面外判定・引き寄せ・集める・保存 placement にメモの rect を混ぜない。
+
+変更ファイル:
+
+- 新規 `memo.rs` (型・固定キー判定・折り返しと cache・rect)、`memo_native.rs` (GDI / EDIT / RAII)、`board_memo_contract_tests.rs` (本番 Driver の契約検査)。
+- `board_state.rs` / `board_driver.rs` / `board_thread.rs` / `notices.rs`: 拒否モーダル、外部入力の型、編集・通知元・保存の継続。
+- `item_window.rs` / `draw_batch.rs` / `item_host.rs` / `window_order.rs` / `board_item_menu.rs` / `board_perf.rs` / `mod.rs`: Frame と窓・組の順序・menu・perf。
+- `model.rs` / `store.rs` / `store_worker.rs`: 列、移行、読み書き、複製。
+- `board_contract_tests.rs` / `board_state_tests.rs` / `display_materials.rs`: recording の編集資源・計測・組の操作記録と既存 fixture の列追加。
+- 本計画書 §7・§14・§14.12・§14.17、`keymap-spec.md` の固定入力。Cargo.toml の feature 追加なし。detached / App / htdocs は変更しない。
+
+§9.7 / §5 の B に対する追加テスト (完全名、未実行):
+
+```text
+ref_board::memo::tests::wrapping_caps_six_lines_and_uses_ellipsis_without_splitting_unicode
+ref_board::memo::tests::ime_keys_remain_with_edit_and_geometry_uses_applied_image_only
+ref_board::window_order::tests::memo_pairs_keep_lower_memos_below_the_upper_image_in_each_band
+ref_board::store::tests::memo_migration_preserves_trial_items_and_dedicated_writes_survive_late_geometry_saves
+ref_board::board_thread::driver::contracts::memos::menu_selection_restores_previous_then_hides_before_raise_and_editor_creation
+ref_board::board_thread::driver::contracts::memos::ctrl_enter_focus_loss_outside_press_escape_and_empty_commit_use_the_same_session_owner
+ref_board::board_thread::driver::contracts::memos::rejecting_memo_modal_drops_new_commands_without_replaying_them_after_commit
+ref_board::board_thread::driver::contracts::memos::stale_focus_after_cancel_and_reopen_cannot_close_or_save_the_new_editor
+ref_board::board_thread::driver::contracts::memos::external_cancel_and_focus_loss_follow_fifo_without_resurrecting_closed_resources
+ref_board::board_thread::driver::contracts::memos::accepted_clipboard_read_and_real_prepare_continue_during_memo_edit_until_store_ack
+ref_board::board_thread::driver::contracts::memos::clipboard_completion_deferred_by_menu_is_retained_when_the_selection_opens_memo_edit
+ref_board::board_thread::driver::contracts::memos::cancelling_memo_and_switching_invalidates_old_paste_but_worker_completion_releases_resources
+ref_board::board_thread::driver::contracts::memos::memo_follows_applied_rect_crop_rotation_resize_and_dpi_with_cached_measurement
+ref_board::board_thread::driver::contracts::memos::duplicate_raise_focus_normal_band_topmost_and_bring_front_expand_image_memo_pairs
+ref_board::board_thread::driver::contracts::memos::cleanup_cancels_edit_state_before_releasing_editor_and_display_resources
+ref_board::board_thread::driver::contracts::memos::memo_read_or_create_failure_cancels_without_saving_empty_and_stale_failure_is_silent
+```
+
+Driver テストは既存の本番 drive / execute、WindowModel、共有 draw_batch / LayoutCache / pair、実 store / prepare worker を通し、
+effect 列だけでなく編集資源の寿命・本文・物理 rect・計測回数・組の操作列・ACK 中の所有を検査する。
+幅 257 のような端数と異 DPI の追従も検査する。A の 8192 縮小・取得中の検査は今回は範囲外。
+
+追加分 nextest filter: `test(/ref_board::.*memo/) | test(/ref_board::window_order::tests::memo_pairs/)`。
+関連全体: `test(/ref_board::/)`。型・関数・可視性・cfg・追加 enum と match・Win32 定数の import は grep と読みで照合した。
+実装担当の cargo は引数なし fmt のみ。UI glyph lint は成功 (危険な UI グリフなし)。ビルド・テスト・製品起動・コミットは行わない。
+未確認: コンパイルと自動テスト、実 EDIT / 日本語 IME (focus / composition / Ctrl+Enter / Esc)、実 HWND の owned popup / topmost の組の順序、
+クリック透過、混在 DPI / 画面下端、GDI の色と折り返し、実 perf。まれな API 失敗はログ・既存通知で終端し、待機・再試行は追加しない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

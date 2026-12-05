@@ -34,6 +34,7 @@ impl DirtyItems {
 pub(crate) struct Frame {
     pub item: ItemId,
     pub image_hash: ImageHash,
+    pub memo: String,
     pub view: ItemView,
     pub preview: Option<NormRect>,
     pub border: bool,

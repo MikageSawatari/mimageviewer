@@ -1,6 +1,8 @@
 //! P2b-0 contracts exercised through the production driver with no native UI.
 #[path = "board_draw_contract_tests.rs"]
 mod drawing;
+#[path = "board_memo_contract_tests.rs"]
+mod memos;
 use super::*;
 use crate::ref_board::{
     display_materials::{DisplayKey, MaterialStatus},
@@ -537,6 +539,19 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    memo_start_menu_finish: RefCell<Vec<Vec<&'static str>>>,
+    memo_layouts: RefCell<std::collections::HashMap<ItemId, crate::ref_board::memo::LayoutCache>>,
+    memo_measures: Cell<usize>,
+    memo_edit: Cell<Option<crate::ref_board::memo::Edit>>,
+    memo_draft: RefCell<String>,
+    memo_presentations: RefCell<Vec<(ItemId, Rect, f32, String)>>,
+    pair_ops: RefCell<
+        Vec<(
+            crate::ref_board::window_order::Part,
+            crate::ref_board::window_order::PairAfter,
+        )>,
+    >,
+
     draw_events: RefCell<Vec<DrawEvent>>,
     draw_callback: RefCell<Option<EffectCallback>>,
     draw_errors: RefCell<VecDeque<RenderFailure>>,
@@ -598,6 +613,7 @@ struct Host(
 impl Host {
     fn present(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
         if matches!(effect, Effect::CloseAllItems | Effect::ResetRenderer) {
+            self.0.memo_edit.set(None);
             self.2.clear();
         }
         let ops = self.1.effect(effect);
@@ -614,6 +630,26 @@ struct RecordingPresentation<'a> {
     host: &'a mut Host,
     driver: Option<&'a Rc<Driver>>,
 }
+impl RecordingPresentation<'_> {
+    fn record_pair(&self, item: ItemId, after: crate::ref_board::window_order::PairAfter) {
+        let has_memo = self
+            .host
+            .1
+            .item(item)
+            .is_some_and(|item| !item.shown.memo.is_empty())
+            || self
+                .host
+                .0
+                .memo_edit
+                .get()
+                .is_some_and(|edit| edit.item == item);
+        self.host
+            .0
+            .pair_ops
+            .borrow_mut()
+            .extend(crate::ref_board::window_order::pair(item, after, has_memo));
+    }
+}
 impl Target for RecordingPresentation<'_> {
     type Error = RenderFailure;
     fn dirty(&mut self) -> &mut DirtyItems {
@@ -626,11 +662,64 @@ impl Target for RecordingPresentation<'_> {
     }
     fn apply(&mut self, op: WindowOp) -> Result<(), RenderFailure> {
         match &op {
+            WindowOp::BeginMemo { edit, text } => {
+                self.host
+                    .0
+                    .memo_start_menu_finish
+                    .borrow_mut()
+                    .push(self.host.0.menu_finish.borrow().clone());
+                self.host.0.memo_edit.set(Some(*edit));
+                *self.host.0.memo_draft.borrow_mut() = text.clone();
+            }
+            WindowOp::ReadMemo(session) => {
+                if let Some(driver) = self.driver {
+                    if self
+                        .host
+                        .0
+                        .memo_edit
+                        .get()
+                        .is_some_and(|edit| edit.session == *session)
+                    {
+                        driver.window_event(Event::MemoFinished {
+                            session: *session,
+                            text: Some(self.host.0.memo_draft.borrow().clone()),
+                        });
+                    }
+                }
+            }
+            WindowOp::EndMemo(session) => {
+                if self
+                    .host
+                    .0
+                    .memo_edit
+                    .get()
+                    .is_some_and(|edit| edit.session == *session)
+                {
+                    self.host.0.memo_edit.set(None);
+                    // Destruction's late focus notification travels the same post-only path.
+                    if let Some(driver) = self.driver {
+                        driver.post_event(Event::MemoFinished {
+                            session: *session,
+                            text: Some("stale destroy focus".into()),
+                        });
+                    }
+                }
+            }
+            WindowOp::Position { item, after } => self.record_pair(*item, (*after).into()),
+            WindowOp::NormalBand(item) => {
+                self.record_pair(*item, crate::ref_board::window_order::PairAfter::NormalBand)
+            }
+            WindowOp::Focus(item) => {
+                if let Some(after) = self.host.1.insertion(*item) {
+                    self.record_pair(*item, after.into());
+                }
+            }
             WindowOp::Create { item, window, .. } | WindowOp::SetWindow { item, window } => {
                 self.host.3.insert(*item, draw_batch::physical(*window));
             }
             WindowOp::Destroy(item) => {
                 self.host.3.remove(item);
+                self.host.0.memo_layouts.borrow_mut().remove(item);
             }
             _ => {}
         }
@@ -642,6 +731,36 @@ impl Target for RecordingPresentation<'_> {
         Ok(())
     }
     fn draw(&mut self, frame: Frame) -> Result<(), RenderFailure> {
+        if frame.memo.is_empty() {
+            self.host.0.memo_layouts.borrow_mut().remove(&frame.item);
+        }
+        if !frame.memo.is_empty() {
+            let mut layouts = self.host.0.memo_layouts.borrow_mut();
+            let layout = layouts.entry(frame.item).or_default();
+            if layout.needs_measure(&frame.memo, frame.window.rect.width as i32, frame.dpi) {
+                self.host
+                    .0
+                    .memo_measures
+                    .set(self.host.0.memo_measures.get() + 1);
+                layout.update(
+                    &frame.memo,
+                    frame.window.rect.width as i32,
+                    frame.dpi,
+                    4,
+                    |s| s.chars().count() as i32 * 6,
+                );
+            }
+            self.host.0.memo_presentations.borrow_mut().push((
+                frame.item,
+                crate::ref_board::memo::rect(frame.window.rect, 24),
+                frame.view.opacity,
+                frame.memo.clone(),
+            ));
+            if let Some(after) = self.host.1.insertion(frame.item) {
+                self.record_pair(frame.item, after.into());
+            }
+        }
+
         self.host
             .0
             .draw_events

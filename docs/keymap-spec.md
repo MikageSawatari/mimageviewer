@@ -1208,6 +1208,11 @@ claim は backend frame 内の再 pass でも保持し、edge は消費しない
 M と一覧の間、一覧と管理の間に区切り線を置く。B は既存キーと重ならず、ボード 0 件でも管理を表示する。
 native menu 内の局所入力であり、KeyAction の対象にしない。
 
+付箋の「メモを書く… / メモを編集…」は右クリックメニューから開く。
+Unicode EDIT の固定入力として、Ctrl+Enter / 欄外クリック / focus 喪失で確定、Esc で取消とする。
+IME 変換中の Enter / Esc は EDIT に任せる。編集モーダルの局所入力なので KeyAction に追加しない。
+Enter 単独は改行、上限は 1000 UTF-16 単位。確定時に空ならメモを消す。
+
 付箋の Ctrl+辺・角の左ドラッグは、倍率と画像の位置を保って見せる範囲を変える固定入力とする。
 押した時の Ctrl で種類を決め、途中で離しても継続する。内側の Ctrl+押しは移動のまま。
 移動 / 拡大縮小 / Ctrl 切り抜きの Esc は取消。native HWND の連続 gesture と capture に従属するため KeyAction に追加しない。

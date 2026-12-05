@@ -185,6 +185,7 @@ pub(crate) struct ItemRow {
     pub placement: Placement,
     pub view: ItemView,
     pub z: i64,
+    pub memo: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

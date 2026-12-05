@@ -173,6 +173,7 @@ mod tests {
 
     fn item(id: i64, hash: u8, z: i64, width: u32, height: u32) -> ShownItem {
         ShownItem::from_row(&ItemRow {
+            memo: String::new(),
             id: ItemId(id),
             workspace_id: WorkspaceId(1),
             image_hash: ImageHash([hash; 32]),

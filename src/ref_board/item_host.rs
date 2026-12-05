@@ -9,7 +9,8 @@ use crate::ref_board::{
     item_input::{self, InputState, Message},
     item_render::{Device, ItemSurface, RenderScene, is_device_lost},
     item_window::{WindowModel, WindowOp, WindowStyle},
-    window_order::InsertAfter,
+    memo_native::MemoWindow,
+    window_order::{self, InsertAfter, PairAfter, Part},
 };
 use std::{cell::Cell, collections::HashMap, rc::Weak};
 use windows::{
@@ -69,6 +70,7 @@ impl Drop for ItemWindow {
     }
 }
 struct NativeItem {
+    memo: Option<MemoWindow>,
     surface: ItemSurface,
     window: ItemWindow,
     applied: WindowGeometry,
@@ -76,6 +78,7 @@ struct NativeItem {
 
 pub(super) struct NativeItemHost {
     dirty: DirtyItems,
+    editor: Option<MemoWindow>,
     model: WindowModel,
     windows: HashMap<ItemId, NativeItem>,
     device: Option<Device>,
@@ -86,6 +89,7 @@ impl NativeItemHost {
     pub fn new() -> Self {
         Self {
             dirty: DirtyItems::default(),
+            editor: None,
             model: WindowModel::default(),
             windows: HashMap::new(),
             device: None,
@@ -136,7 +140,160 @@ impl NativeItemHost {
             timing.finish(|| vec![("windows", creates.into())]);
         }
     }
+    fn pair_window(&self, part: Part) -> Option<HWND> {
+        match part {
+            Part::Image(item) => self.windows.get(&item).map(|native| native.window.hwnd),
+            Part::Memo(item) => self
+                .editor
+                .as_ref()
+                .filter(|editor| editor.session().is_some_and(|edit| edit.item == item))
+                .map(|editor| editor.hwnd)
+                .or_else(|| self.windows.get(&item)?.memo.as_ref().map(|memo| memo.hwnd)),
+        }
+    }
+    fn position_pair(&self, item: ItemId, after: PairAfter) -> WinResult<()> {
+        for (part, after) in
+            window_order::pair(item, after, self.pair_window(Part::Memo(item)).is_some())
+        {
+            let Some(hwnd) = self.pair_window(part) else {
+                continue;
+            };
+            let after = match after {
+                PairAfter::Window(part) => self.pair_window(part).ok_or(E_UNEXPECTED)?,
+                PairAfter::Top => HWND_TOP,
+                PairAfter::Topmost => HWND_TOPMOST,
+                PairAfter::NormalBand => HWND_NOTOPMOST,
+            };
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )?;
+            }
+        }
+        Ok(())
+    }
+    fn restore_pair(&self, item: ItemId) -> WinResult<()> {
+        let Some(after) = self.model.insertion(item) else {
+            return Ok(());
+        };
+        self.position_pair(item, after.into())
+    }
+    fn memo_operation(&mut self, op: WindowOp, driver: Option<&Rc<Driver>>) -> WinResult<()> {
+        match op {
+            WindowOp::BeginMemo { edit, text } => {
+                let driver = driver.ok_or(E_UNEXPECTED)?;
+                let result = (|| -> WinResult<()> {
+                    let native = self.windows.get(&edit.item).ok_or(E_UNEXPECTED)?;
+                    let shown = self.model.item(edit.item).ok_or(E_UNEXPECTED)?;
+                    let mut editor =
+                        MemoWindow::new(native.window.hwnd, Rc::downgrade(driver), Some(edit))?;
+                    let dpi = match unsafe { GetDpiForWindow(native.window.hwnd) } {
+                        0 => 96,
+                        dpi => dpi,
+                    };
+                    editor.sync(&text, native.applied.rect, dpi, shown.shown.view.opacity)?;
+                    if let Some(memo) = &native.memo {
+                        memo.hide();
+                    }
+                    // Install owner before focus can synchronously send notifications.
+                    self.editor = Some(editor);
+                    self.editor.as_mut().unwrap().begin_editor(&text)?;
+                    self.restore_pair(edit.item)
+                })();
+                if let Err(error) = result {
+                    crate::logger::log(format!("[RefBoard] memo editor: {error}"));
+                    driver.memo_failed(edit, &error.to_string());
+                }
+            }
+            WindowOp::ReadMemo(session) => {
+                if let Some(editor) = self
+                    .editor
+                    .as_ref()
+                    .filter(|editor| editor.session().is_some_and(|edit| edit.session == session))
+                {
+                    if let Some(driver) = driver {
+                        let edit = editor.session().unwrap();
+                        match editor.text() {
+                            Ok(text) => driver.window_event(
+                                Event::MemoFinished {
+                                    session,
+                                    text: Some(text),
+                                }
+                                .with_notice_source(
+                                    crate::ref_board::notices::NoticeSource::Item(edit.item),
+                                ),
+                            ),
+                            Err(error) => {
+                                crate::logger::log(format!("[RefBoard] memo read text: {error}"));
+                                driver.memo_failed(edit, &error.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            WindowOp::EndMemo(session) => {
+                let item = self
+                    .editor
+                    .as_ref()
+                    .and_then(|editor| editor.session())
+                    .filter(|edit| edit.session == session)
+                    .map(|edit| edit.item);
+                if let Some(item) = item {
+                    self.editor = None;
+                    self.restore_pair(item)?;
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
     fn draw(&mut self, frame: Frame) -> WinResult<()> {
+        let editing = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.session().is_some_and(|edit| edit.item == frame.item));
+        let native = self.windows.get_mut(&frame.item).ok_or(E_UNEXPECTED)?;
+        let mut changed_pair = false;
+        if frame.memo.is_empty() {
+            changed_pair = native.memo.take().is_some();
+        } else {
+            if native.memo.is_none() {
+                let driver = unsafe { (*native.window.data.0).driver.clone() };
+                native.memo = Some(MemoWindow::new(native.window.hwnd, driver, None)?);
+                changed_pair = true;
+            }
+            let memo = native.memo.as_mut().unwrap();
+            memo.sync(
+                &frame.memo,
+                frame.window.rect,
+                frame.dpi,
+                frame.view.opacity,
+            )?;
+            if !editing && unsafe { IsWindowVisible(native.window.hwnd) }.as_bool() {
+                changed_pair |= memo.show();
+            } else {
+                memo.hide();
+            }
+        }
+        if let Some(editor) = self.editor.as_mut().filter(|_| editing) {
+            // Never replace the EDIT's draft with the reducer's committed text.
+            editor.sync(
+                &frame.memo,
+                frame.window.rect,
+                frame.dpi,
+                frame.view.opacity,
+            )?;
+        }
+        if changed_pair {
+            self.restore_pair(frame.item)?;
+        }
+
         let Some(native) = self.windows.get_mut(&frame.item) else {
             return Ok(());
         };
@@ -157,6 +314,9 @@ impl NativeItemHost {
     }
     fn apply(&mut self, op: WindowOp, driver: Option<&Rc<Driver>>) -> WinResult<()> {
         match op {
+            op @ (WindowOp::BeginMemo { .. } | WindowOp::ReadMemo(_) | WindowOp::EndMemo(_)) => {
+                self.memo_operation(op, driver)?
+            }
             WindowOp::Create {
                 item,
                 window,
@@ -208,6 +368,7 @@ impl NativeItemHost {
                 self.windows.insert(
                     item,
                     NativeItem {
+                        memo: None,
                         surface,
                         window,
                         applied,
@@ -215,40 +376,29 @@ impl NativeItemHost {
                 );
             }
             WindowOp::Show(item) => {
-                if let Some(item) = self.windows.get(&item) {
-                    let _ = unsafe { ShowWindow(item.window.hwnd, SW_SHOWNOACTIVATE) };
+                if let Some(native) = self.windows.get(&item) {
+                    let _ = unsafe { ShowWindow(native.window.hwnd, SW_SHOWNOACTIVATE) };
+                    if let Some(memo) = &native.memo {
+                        if memo.show() {
+                            self.restore_pair(item)?;
+                        }
+                    }
                 }
             }
             WindowOp::Destroy(item) => {
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.session().is_some_and(|edit| edit.item == item))
+                {
+                    self.editor = None;
+                }
                 if self.capture == Some(item) {
                     self.capture = None;
                 }
                 self.windows.remove(&item);
             }
-            WindowOp::Position { item, after } => {
-                if let Some(item) = self.windows.get(&item) {
-                    let after = match after {
-                        InsertAfter::Item(above) => self
-                            .windows
-                            .get(&above)
-                            .map(|item| item.window.hwnd)
-                            .ok_or(E_UNEXPECTED)?,
-                        InsertAfter::Top => HWND_TOP,
-                        InsertAfter::Topmost => HWND_TOPMOST,
-                    };
-                    unsafe {
-                        SetWindowPos(
-                            item.window.hwnd,
-                            Some(after),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                        )
-                    }?;
-                }
-            }
+            WindowOp::Position { item, after } => self.position_pair(item, after.into())?,
             WindowOp::Focus(item) => {
                 if let Some(native) = self.windows.get(&item) {
                     if !unsafe { SetForegroundWindow(native.window.hwnd) }.as_bool() {
@@ -256,23 +406,10 @@ impl NativeItemHost {
                             "[RefBoard] SetForegroundWindow item {item:?} failed"
                         ));
                     }
+                    self.restore_pair(item)?;
                 }
             }
-            WindowOp::NormalBand(item) => {
-                if let Some(item) = self.windows.get(&item) {
-                    unsafe {
-                        SetWindowPos(
-                            item.window.hwnd,
-                            Some(HWND_NOTOPMOST),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                        )
-                    }?;
-                }
-            }
+            WindowOp::NormalBand(item) => self.position_pair(item, PairAfter::NormalBand)?,
             WindowOp::SetWindow { item, window } => {
                 if let Some(item) = self.windows.get_mut(&item) {
                     let applied = physical(window);
@@ -338,6 +475,7 @@ impl NativeItemHost {
     }
     fn effect_with(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
         if matches!(effect, Effect::CloseAllItems | Effect::ResetRenderer) {
+            self.editor = None;
             self.dirty.clear();
         }
         if matches!(effect, Effect::ResetRenderer) {

@@ -146,7 +146,7 @@ impl Driver {
             .as_ref()
             .and_then(|state| match state.modal() {
                 ModalState::Open { owner, .. } | ModalState::Closing { owner, .. } => Some(*owner),
-                ModalState::None => None,
+                ModalState::None | ModalState::Reject(_) => None,
             })
     }
     pub fn display_changed(self: &Rc<Self>) {
@@ -414,8 +414,31 @@ impl Driver {
         self.service.enqueue(Input::Event(event));
         self.drive();
     }
+    pub fn memo_failed(&self, edit: super::super::memo::Edit, error: &str) {
+        self.post_event(
+            Event::MemoFailed {
+                session: edit.session,
+                error: error.into(),
+            }
+            .with_notice_source(NoticeSource::Item(edit.item)),
+        );
+    }
+    pub fn post_memo_finished(&self, edit: super::super::memo::Edit, text: Option<String>) {
+        self.post_event(
+            Event::MemoFinished {
+                session: edit.session,
+                text,
+            }
+            .with_notice_source(NoticeSource::Item(edit.item)),
+        );
+    }
+    /// EDIT callbacks only publish; never inline-drive from focus notification.
+    pub fn post_event(&self, event: Event) {
+        self.service.enqueue(Input::Event(event));
+    }
+
     /// Call only for window events synchronously caused by a host operation.
-    /// Channel/hook/user input uses dispatch_event and stays in the FIFO.
+    /// User input stays in the FIFO; EDIT callbacks must use post_event.
     pub fn window_event(self: &Rc<Self>, event: Event) {
         if self.executing.get() {
             self.effect_results.borrow_mut().push_back(event);
@@ -534,6 +557,9 @@ impl Driver {
     fn execute_inner(self: &Rc<Self>, action: Action, source: NoticeSource) {
         match action {
             Action::FlushDrawing => self.host.borrow_mut().flush_draws(self),
+            Action::Effect(Effect::NotifyMemoFailure { error }) => self
+                .service
+                .notify_from(RefBoardNotification::PreparationFailed(error), source),
             Action::ClipboardRead(read) => {
                 let id = read.request.id;
                 let current = self
@@ -1060,6 +1086,15 @@ impl Driver {
         self.service.0.preparation.cancel(true);
         {
             let mut engine = self.engine.borrow_mut();
+            if let Some(edit) = engine.state.as_ref().and_then(BoardState::memo_edit) {
+                engine.accept(
+                    Input::Event(Event::MemoFinished {
+                        session: edit.session,
+                        text: None,
+                    }),
+                    &self.service,
+                );
+            }
             if let Some(request) = engine.state.as_ref().and_then(BoardState::paste_request) {
                 engine.accept(Input::Event(Event::PasteFinished(request)), &self.service);
             }

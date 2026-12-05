@@ -42,6 +42,7 @@ pub(crate) struct ShownItem {
     pub placement: Placement,
     pub view: ItemView,
     pub z: i64,
+    pub memo: String,
     pub monitor: Monitor,
 }
 
@@ -64,6 +65,7 @@ impl ShownItem {
             placement: p.clone(),
             view: row.view.clone(),
             z: row.z,
+            memo: row.memo.clone(),
             monitor: Monitor {
                 device: p.monitor_device.clone(),
                 work_rect: p.monitor_work_rect,
@@ -214,6 +216,8 @@ pub(crate) enum MenuOwner {
 pub(crate) enum ModalState {
     #[default]
     None,
+    /// Reject new user input; unlike menus this variant has no deferred queue.
+    Reject(super::memo::RejectModal),
     Open {
         owner: MenuOwner,
         deferred: VecDeque<Event>,
@@ -353,6 +357,8 @@ pub(crate) enum Command {
         origin: Origin,
         position: PlacePosition,
     },
+    EditMemo(ItemId),
+    ClearMemo(ItemId),
     StartCrop(ItemId),
     ResetCrop(ItemId),
     SetOpacity {
@@ -438,6 +444,16 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
+    /// Service/App boundary, distinct from new item-window input.
+    ExternalCommand(Command),
+    MemoFailed {
+        session: super::memo::Session,
+        error: String,
+    },
+    MemoFinished {
+        session: super::memo::Session,
+        text: Option<String>,
+    },
     ReconcilePointer,
     PointerObserved(PointerObservation),
     WithNoticeSource {
@@ -534,6 +550,23 @@ pub(crate) enum Notification {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
+    NotifyMemoFailure {
+        error: String,
+    },
+    BeginMemoEdit {
+        edit: super::memo::Edit,
+        text: String,
+    },
+    EndMemoEdit(super::memo::Session),
+    CollectMemoText(super::memo::Session),
+    ApplyMemo {
+        item: ItemId,
+        text: String,
+    },
+    SaveMemo {
+        item: ItemId,
+        text: String,
+    },
     CollectPointer,
     SetBorder {
         item: ItemId,
@@ -707,6 +740,7 @@ pub(crate) struct BoardState {
     shown: Vec<ShownItem>,
     topmost: std::collections::HashMap<WorkspaceId, bool>,
     capture_serial: u64,
+    memo_serial: u64,
     pointer: PointerObservation,
     paste: PasteState,
 }
@@ -756,6 +790,7 @@ impl BoardState {
             shown: Vec::new(),
             topmost: std::collections::HashMap::new(),
             capture_serial: 0,
+            memo_serial: 0,
             pointer: PointerObservation {
                 item: None,
                 point: Point { x: 0.0, y: 0.0 },
@@ -829,7 +864,7 @@ impl BoardState {
                     _ => None,
                 })
                 .collect(),
-            ModalState::None => Vec::new(),
+            ModalState::None | ModalState::Reject(_) => Vec::new(),
         }
     }
 
@@ -838,7 +873,7 @@ impl BoardState {
             ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } => {
                 deferred.iter().filter_map(item_row_id).collect()
             }
-            ModalState::None => Vec::new(),
+            ModalState::None | ModalState::Reject(_) => Vec::new(),
         }
     }
 
@@ -921,6 +956,46 @@ impl BoardState {
     fn cancel_paste(&mut self, effects: &mut Vec<Effect>) {
         if let Some(request) = self.paste_request() {
             self.finish_paste(request, effects);
+        }
+    }
+
+    pub fn memo_edit(&self) -> Option<super::memo::Edit> {
+        match self.modal {
+            ModalState::Reject(super::memo::RejectModal::MemoEdit(edit)) => Some(edit),
+            _ => None,
+        }
+    }
+    fn finish_memo(
+        &mut self,
+        session: super::memo::Session,
+        text: Option<String>,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some(edit) = self.memo_edit().filter(|edit| edit.session == session) else {
+            return;
+        };
+        self.modal = ModalState::None;
+        effects.push(Effect::EndMemoEdit(session));
+        if let Some(text) = text.filter(|text| super::memo::valid_text(text)) {
+            if self.changes == ChangeState::Writable {
+                if let Some(shown) = self.item_mut(edit.item) {
+                    shown.memo = text.clone();
+                    effects.push(Effect::ApplyMemo {
+                        item: edit.item,
+                        text: text.clone(),
+                    });
+                    effects.push(Effect::SaveMemo {
+                        item: edit.item,
+                        text,
+                    });
+                }
+            }
+        }
+        effects.push(Effect::CollectPointer);
+    }
+    fn cancel_memo(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(edit) = self.memo_edit() {
+            self.finish_memo(edit.session, None, effects);
         }
     }
 
@@ -1094,6 +1169,65 @@ impl BoardState {
         source: super::notices::NoticeSource,
         effects: &mut Vec<Effect>,
     ) {
+        if let Event::MemoFailed { session, error } = event {
+            if self.memo_edit().is_some_and(|edit| edit.session == session) {
+                self.finish_memo(session, None, effects);
+                effects.push(Effect::NotifyMemoFailure { error });
+            }
+            return;
+        }
+        if let Event::MemoFinished { session, text } = event {
+            self.finish_memo(session, text, effects);
+            return;
+        }
+        if matches!(event, Event::Command(Command::Shutdown)) {
+            self.cancel_memo(effects);
+        }
+        let event = match event {
+            Event::ExternalCommand(command)
+                if !matches!(
+                    self.modal,
+                    ModalState::Open { .. } | ModalState::Closing { .. }
+                ) =>
+            {
+                if matches!(
+                    command,
+                    Command::Hide
+                        | Command::ToggleDisplay
+                        | Command::Switch(_)
+                        | Command::NextBoard
+                        | Command::PreviousBoard
+                        | Command::SetMode(OperationMode::ViewOnly)
+                        | Command::ToggleMode
+                        | Command::RemoveItem(_)
+                        | Command::DeleteWorkspace(_)
+                        | Command::Shutdown
+                ) {
+                    self.cancel_memo(effects);
+                }
+                Event::Command(command)
+            }
+            event => event,
+        };
+        if let Some(edit) = self.memo_edit() {
+            match &event {
+                Event::Command(Command::PointerDown { .. }) => {
+                    effects.push(Effect::CollectMemoText(edit.session));
+                    return;
+                }
+                // These are continuations of requests already accepted, never new input.
+                Event::Command(
+                    Command::Place(PlaceRequest {
+                        source: PlaceSource::Paste,
+                        ..
+                    })
+                    | Command::CompletePreparation(_)
+                    | Command::SaveCurrentPlacement { .. },
+                ) => {}
+                Event::Command(_) => return,
+                _ => {}
+            }
+        }
         // A completed/cancelled paste is not a new rejected user operation,
         // including while a menu is open or changes have since stopped.
         if let Event::Command(Command::Place(request)) = &event
@@ -1163,6 +1297,7 @@ impl BoardState {
             return;
         }
         if let Event::RenderingFailed(failure) = event {
+            self.cancel_memo(effects);
             if self.rendering == RenderRecovery::Disabled {
                 return;
             }
@@ -1190,6 +1325,7 @@ impl BoardState {
             return;
         }
         if matches!(event, Event::ChangesStopped) {
+            self.cancel_memo(effects);
             self.cancel_paste(effects);
             if self.changes == ChangeState::Writable {
                 self.changes = ChangeState::Stopped;
@@ -1236,7 +1372,7 @@ impl BoardState {
         }
         if let Event::MenuClosed(closed) = event {
             let owner = match &self.modal {
-                ModalState::None => return,
+                ModalState::None | ModalState::Reject(_) => return,
                 ModalState::Open { owner, .. } | ModalState::Closing { owner, .. } => *owner,
             };
             if owner != closed {
@@ -1247,7 +1383,7 @@ impl BoardState {
                 ModalState::Open { deferred, .. } | ModalState::Closing { deferred, .. } => {
                     deferred
                 }
-                ModalState::None => unreachable!(),
+                ModalState::None | ModalState::Reject(_) => unreachable!(),
             };
             // Actions run before pending events. Put the survey in that same
             // replay queue, after the selection's effects and synchronous results.
@@ -1255,7 +1391,10 @@ impl BoardState {
             effects.push(Effect::DispatchDeferred(deferred));
             return;
         }
-        if !matches!(self.modal, ModalState::None) {
+        if matches!(
+            self.modal,
+            ModalState::Open { .. } | ModalState::Closing { .. }
+        ) {
             let interrupt = matches!(
                 event,
                 Event::Command(Command::MenuKey | Command::Direct(_) | Command::Shutdown)
@@ -1265,7 +1404,7 @@ impl BoardState {
             let (owner, mut deferred, closing) = match old {
                 ModalState::Open { owner, deferred } => (owner, deferred, false),
                 ModalState::Closing { owner, deferred } => (owner, deferred, true),
-                ModalState::None => unreachable!(),
+                ModalState::None | ModalState::Reject(_) => unreachable!(),
             };
             // MenuKey is a dismissal, never a request to reopen the same menu.
             if !menu_key {
@@ -1282,6 +1421,9 @@ impl BoardState {
             return;
         }
         match event {
+            Event::ExternalCommand(_) | Event::MemoFailed { .. } | Event::MemoFinished { .. } => {
+                unreachable!()
+            }
             Event::ReconcilePointer => effects.push(Effect::CollectPointer),
             Event::PointerObserved(_) => unreachable!(),
             Event::WithNoticeSource { .. } => unreachable!(),
@@ -1448,6 +1590,39 @@ impl BoardState {
 
     fn command(&mut self, command: Command, effects: &mut Vec<Effect>) {
         match command {
+            Command::EditMemo(item) => {
+                if self.modal == ModalState::None && self.can_edit() {
+                    if let Some(shown) = self.item(item) {
+                        let text = shown.memo.clone();
+                        self.command(Command::Raise(item), effects);
+                        self.memo_serial = self
+                            .memo_serial
+                            .checked_add(1)
+                            .expect("memo session exhausted");
+                        let edit = super::memo::Edit {
+                            item,
+                            session: super::memo::Session(self.memo_serial),
+                        };
+                        self.modal = ModalState::Reject(super::memo::RejectModal::MemoEdit(edit));
+                        effects.push(Effect::BeginMemoEdit { edit, text });
+                    }
+                }
+            }
+            Command::ClearMemo(item) => {
+                if self.can_edit() {
+                    if let Some(shown) = self.item_mut(item) {
+                        shown.memo.clear();
+                        effects.push(Effect::ApplyMemo {
+                            item,
+                            text: String::new(),
+                        });
+                        effects.push(Effect::SaveMemo {
+                            item,
+                            text: String::new(),
+                        });
+                    }
+                }
+            }
             Command::Show => {
                 if let CreationState::Placing { intent, .. } = &mut self.creation {
                     *intent = DisplayIntent::Show;

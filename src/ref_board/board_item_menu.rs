@@ -9,7 +9,11 @@ impl BoardState {
         item: ItemId,
         workspaces: &[Workspace],
     ) -> Vec<MenuEntry> {
-        if self.run != RunState::Running || !self.ready() || self.mode != OperationMode::Movable {
+        if self.run != RunState::Running
+            || !self.ready()
+            || self.mode != OperationMode::Movable
+            || matches!(self.modal, ModalState::Reject(_))
+        {
             return Vec::new();
         }
         let Some(shown) = self.item(item) else {
@@ -64,6 +68,22 @@ impl BoardState {
             leaf(6, "上下反転", shown.view.flip_v, key(ItemKey::Four)),
             MenuEntry::submenu("不透明度", opacity),
             MenuEntry::separator(),
+            leaf(
+                13,
+                if shown.memo.is_empty() {
+                    "メモを書く…"
+                } else {
+                    "メモを編集…"
+                },
+                false,
+                Command::EditMemo(item),
+            ),
+            MenuEntry::leaf(
+                14,
+                "メモを消す",
+                false,
+                (editable && !shown.memo.is_empty()).then_some(Command::ClearMemo(item)),
+            ),
             leaf(7, "複製", false, Command::Duplicate(item)),
             MenuEntry::leaf(
                 8,
@@ -114,6 +134,7 @@ mod tests {
             panic!("not loading")
         };
         let row = ItemRow {
+            memo: String::new(),
             id: ItemId(10),
             workspace_id: WorkspaceId(1),
             image_hash: ImageHash([1; 32]),
@@ -169,6 +190,7 @@ mod tests {
             (10, Command::ToggleItemTopmost(ItemId(10))),
             (11, Command::SetMode(OperationMode::ViewOnly)),
             (12, Command::Hide),
+            (13, Command::EditMemo(ItemId(10))),
             (
                 101,
                 Command::SetOpacity {
@@ -211,7 +233,7 @@ mod tests {
     fn item_menu_gates_mutations_but_preserves_copy_and_board_controls_after_changes_stop() {
         let state = state().reduce(Event::ChangesStopped).state;
         let entries = state.item_menu_entries(ItemId(10), &[]);
-        for id in [1, 2, 3, 4, 5, 6, 7, 9, 10, 101, 102, 103, 104] {
+        for id in [1, 2, 3, 4, 5, 6, 7, 9, 10, 13, 14, 101, 102, 103, 104] {
             assert_eq!(menu_command(&entries, id), None);
         }
         assert_eq!(

@@ -59,6 +59,10 @@ pub(crate) enum Request {
         item: ItemId,
         placement: Placement,
     },
+    UpdateMemo {
+        item: ItemId,
+        memo: String,
+    },
     UpdateView {
         item: ItemId,
         view: ItemView,
@@ -409,6 +413,7 @@ fn execute(
         Request::UpdatePlacement { item, placement } => {
             Response::Changed(store.update_placement(item, &placement)?)
         }
+        Request::UpdateMemo { item, memo } => Response::Changed(store.update_memo(item, &memo)?),
         Request::UpdateView { item, view } => Response::Changed(store.update_view(item, &view)?),
         Request::UpdateCrop {
             item,

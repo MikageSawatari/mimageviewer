@@ -28,6 +28,12 @@ impl WindowStyle {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WindowOp {
+    BeginMemo {
+        edit: super::memo::Edit,
+        text: String,
+    },
+    ReadMemo(super::memo::Session),
+    EndMemo(super::memo::Session),
     Create {
         item: ItemId,
         window: WindowGeometry,
@@ -71,6 +77,7 @@ pub(crate) struct WindowModel {
     items: HashMap<ItemId, PresentedItem>,
     order: Vec<ItemId>,
     topmost: bool,
+    editor: Option<super::memo::Edit>,
     mode: OperationMode,
     materials: HashMap<ImageHash, MaterialStatus>,
 }
@@ -81,6 +88,9 @@ impl WindowModel {
     }
     pub fn order(&mut self, order: &[ItemId]) {
         self.order = order.to_vec();
+    }
+    pub fn memo_edit(&self) -> Option<super::memo::Edit> {
+        self.editor
     }
     pub fn item(&self, id: ItemId) -> Option<&PresentedItem> {
         self.items.get(&id)
@@ -95,6 +105,7 @@ impl WindowModel {
         Some(super::draw_batch::Frame {
             item: id,
             image_hash: current.shown.image_hash,
+            memo: current.shown.memo.clone(),
             view: current.shown.view.clone(),
             preview: current.preview,
             border: current.border,
@@ -119,6 +130,9 @@ impl WindowModel {
                 })
             })
             .collect()
+    }
+    pub fn insertion(&self, item: ItemId) -> Option<InsertAfter> {
+        window_order::insert_after(&self.order, item, self.topmost)
     }
     fn front(&self, item: ItemId) -> Option<WindowOp> {
         window_order::insert_after(&self.order, item, self.topmost)
@@ -211,6 +225,35 @@ impl WindowModel {
     }
     pub fn effect(&mut self, effect: &Effect) -> Vec<WindowOp> {
         match effect {
+            Effect::BeginMemoEdit { edit, text } => {
+                self.editor = Some(*edit);
+                vec![
+                    WindowOp::BeginMemo {
+                        edit: *edit,
+                        text: text.clone(),
+                    },
+                    WindowOp::Redraw(edit.item),
+                ]
+            }
+            Effect::CollectMemoText(session) => vec![WindowOp::ReadMemo(*session)],
+            Effect::EndMemoEdit(session) => {
+                let edit = self.editor.filter(|edit| edit.session == *session);
+                if let Some(edit) = edit {
+                    self.editor = None;
+                    vec![WindowOp::EndMemo(*session), WindowOp::Redraw(edit.item)]
+                } else {
+                    vec![]
+                }
+            }
+            Effect::ApplyMemo { item, text } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    current.shown.memo = text.clone();
+                    vec![WindowOp::Redraw(*item)]
+                } else {
+                    vec![]
+                }
+            }
+
             Effect::SetBorder { item, visible } => {
                 if let Some(current) = self.items.get_mut(item) {
                     if current.border != *visible {
@@ -233,6 +276,7 @@ impl WindowModel {
                 ..
             } => self.create(&[*item], *mode, *topmost),
             Effect::CloseAllItems => {
+                self.editor = None;
                 let mut ops: Vec<_> = self
                     .order
                     .iter()
@@ -410,6 +454,7 @@ mod tests {
     }
     fn row(id: i64) -> ItemRow {
         ItemRow {
+            memo: String::new(),
             id: ItemId(id),
             workspace_id: WorkspaceId(1),
             image_hash: ImageHash([1; 32]),

@@ -538,7 +538,7 @@ impl Engine {
                 Command::Place(request)
             }
         };
-        self.event_from(source, Event::Command(command));
+        self.event_from(source, Event::ExternalCommand(command));
     }
 
     fn reply(
@@ -848,6 +848,13 @@ pub(super) fn execute_store_effect_from(
             Request::UpdatePlacement {
                 item: *item,
                 placement: placement.clone(),
+            },
+            StoreReply::Saved,
+        ),
+        Effect::SaveMemo { item, text } => (
+            Request::UpdateMemo {
+                item: *item,
+                memo: text.clone(),
             },
             StoreReply::Saved,
         ),

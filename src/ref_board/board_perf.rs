@@ -32,6 +32,7 @@ pub(super) enum Kind {
     DcompEndDraw,
     Commit,
     NoticePaint,
+    MemoPaint,
     HintMeasure,
     HintPaint,
 }
@@ -54,6 +55,7 @@ impl Kind {
             Self::DcompEndDraw => "dcomp_end_draw",
             Self::Commit => "commit",
             Self::NoticePaint => "notice_paint",
+            Self::MemoPaint => "memo_paint",
             Self::HintMeasure => "hint_measure",
             Self::HintPaint => "hint_paint",
         }
@@ -66,6 +68,7 @@ impl Kind {
                 | Self::D2dEndDraw
                 | Self::DcompEndDraw
                 | Self::Commit
+                | Self::MemoPaint
                 | Self::NoticePaint
                 | Self::HintMeasure
                 | Self::HintPaint
