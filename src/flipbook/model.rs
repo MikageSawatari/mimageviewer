@@ -135,6 +135,52 @@ pub(crate) fn flipbook_frame_at(
     }
 }
 
+/// Remap a paused/presented frame after compacting a preparation pass.
+/// `kept` contains the surviving old indices in their original index order.
+pub(crate) fn remap_flipbook_frame(
+    old: FlipbookFrameAt,
+    old_count: usize,
+    kept: &[usize],
+    mode: FlipbookMode,
+    order: FlipbookOrder,
+    seed: u64,
+) -> Option<FlipbookFrameAt> {
+    if kept.is_empty() {
+        return None;
+    }
+    debug_assert!(kept.iter().all(|&index| index < old_count));
+    debug_assert!(kept.windows(2).all(|pair| pair[0] < pair[1]));
+    if kept.len() == old_count {
+        return Some(old);
+    }
+
+    let mut old_to_new = vec![None; old_count];
+    for (new_index, &old_index) in kept.iter().enumerate() {
+        old_to_new[old_index] = Some(new_index);
+    }
+    let old_sequence = flipbook_sequence(old_count, order, seed, old.cycle);
+    let frame_index = old_to_new[old.frame_index].unwrap_or_else(|| {
+        // If the shown frame failed, choose the next survivor in the old
+        // sequence; after its end, use that sequence's first survivor.
+        old_sequence
+            .iter()
+            .skip(old.position + 1)
+            .chain(old_sequence.iter())
+            .find_map(|&index| old_to_new[index])
+            .expect("a nonempty preparation pass has a surviving frame")
+    });
+    let position = flipbook_sequence(kept.len(), order, seed, old.cycle)
+        .iter()
+        .position(|&index| index == frame_index)
+        .expect("the new sequence contains every surviving frame");
+    Some(FlipbookFrameAt {
+        frame_index,
+        position,
+        cycle: old.cycle,
+        reached_end: mode == FlipbookMode::Once && position == kept.len() - 1,
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FlipbookPlayback {
     Playing {
@@ -260,6 +306,95 @@ pub(crate) fn flipbook_frame_dims(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flipbook_remap_preserves_shown_frame_across_modes_orders_and_cycles() {
+        let count = 7;
+        let seed = 42;
+        for mode in FlipbookMode::ALL {
+            for order in FlipbookOrder::ALL {
+                for cycle in [0, 2] {
+                    let sequence = flipbook_sequence(count, order, seed, cycle);
+                    let old = FlipbookFrameAt {
+                        frame_index: sequence[3],
+                        position: 3,
+                        cycle,
+                        reached_end: false,
+                    };
+                    // Remove a frame before, after, or at the shown position.
+                    for removed_position in [1, 5, 3] {
+                        let removed = sequence[removed_position];
+                        let kept: Vec<_> = (0..count).filter(|&i| i != removed).collect();
+                        let actual =
+                            remap_flipbook_frame(old, count, &kept, mode, order, seed).unwrap();
+                        let expected_old_index = if removed_position == old.position {
+                            sequence[old.position + 1]
+                        } else {
+                            old.frame_index
+                        };
+                        assert_eq!(kept[actual.frame_index], expected_old_index);
+                        assert_eq!(actual.cycle, cycle);
+                        assert_eq!(
+                            flipbook_sequence(kept.len(), order, seed, cycle)[actual.position],
+                            actual.frame_index
+                        );
+                        assert_eq!(
+                            actual.reached_end,
+                            mode == FlipbookMode::Once && actual.position == kept.len() - 1
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flipbook_remap_skips_failed_successors_and_wraps_to_first_survivor() {
+        for mode in FlipbookMode::ALL {
+            for order in FlipbookOrder::ALL {
+                for cycle in [0, 2] {
+                    let sequence = flipbook_sequence(7, order, 42, cycle);
+                    for (position, survivor_position, expected_position) in [(2, 5, 5), (6, 4, 0)] {
+                        let old = FlipbookFrameAt {
+                            frame_index: sequence[position],
+                            position,
+                            cycle,
+                            reached_end: mode == FlipbookMode::Once && position == 6,
+                        };
+                        let mut kept = vec![sequence[0], sequence[survivor_position]];
+                        kept.sort_unstable();
+                        let actual = remap_flipbook_frame(old, 7, &kept, mode, order, 42).unwrap();
+                        assert_eq!(kept[actual.frame_index], sequence[expected_position]);
+                        assert_eq!(actual.cycle, cycle);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flipbook_remap_without_removals_preserves_exact_frame_including_return_leg() {
+        for mode in FlipbookMode::ALL {
+            for order in FlipbookOrder::ALL {
+                for step in 0..20 {
+                    let old = flipbook_frame_at(step, 5, mode, order, 42);
+                    assert_eq!(
+                        remap_flipbook_frame(old, 5, &[0, 1, 2, 3, 4], mode, order, 42),
+                        Some(old)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flipbook_remap_empty_pass_has_no_frame() {
+        let old = flipbook_frame_at(0, 2, FlipbookMode::Loop, FlipbookOrder::List, 42);
+        assert_eq!(
+            remap_flipbook_frame(old, 2, &[], FlipbookMode::Loop, FlipbookOrder::List, 42),
+            None
+        );
+    }
 
     #[test]
     fn flipbook_modes_orders_and_cycle_permutations() {

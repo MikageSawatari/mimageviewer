@@ -10,6 +10,8 @@ use eframe::egui;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod export;
+
 const UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 const UPLOAD_FRAMES: usize = 8;
 
@@ -43,7 +45,8 @@ fn own_control_input(response: egui::Response) -> egui::Response {
     // pre-input focus as well, without retaining another copy of UI ownership.
     let owned_focus =
         response.has_focus() || ctx.memory(|memory| memory.had_focus_last_frame(response.id));
-    if owned_focus
+    if response.enabled()
+        && owned_focus
         && crate::keyboard_input::app_escape_allowed(ctx)
         && crate::keyboard_input::popup_escape_pressed(ctx)
     {
@@ -64,13 +67,54 @@ impl FlipbookSession {
 
 pub(crate) struct FlipbookFrame {
     pub(crate) texture: egui::TextureHandle,
+    source_size: [u32; 2],
+    is_pdf: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameVariant {
+    Original,
+    AiUpscaled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreparePurpose {
+    Open,
+    Switch { target: FrameVariant, resume: bool },
+}
+
+impl PreparePurpose {
+    fn is_ai(self) -> bool {
+        matches!(
+            self,
+            Self::Switch {
+                target: FrameVariant::AiUpscaled,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PassSlot {
+    Pending,
+    Ready,
+    Failed,
 }
 
 enum Preparation {
+    // A UI transition owns the request until App snapshots worker materials.
+    Requested {
+        purpose: PreparePurpose,
+        started: Instant,
+    },
     Loading {
         worker: worker::Connection,
         completed: usize,
         failed: usize,
+        purpose: PreparePurpose,
+        pass: Vec<PassSlot>,
+        started: Instant,
     },
     Ready,
 }
@@ -79,6 +123,10 @@ struct Session {
     specs: Arc<[FlipbookFrameSpec]>,
     frames: Vec<Option<FlipbookFrame>>,
     preparation: Preparation,
+    variant: FrameVariant,
+    prepare_surface: [u32; 2],
+    prepare_texel_budget: usize,
+    ai_available: bool,
     fps: u32,
     mode: FlipbookMode,
     order: FlipbookOrder,
@@ -92,6 +140,8 @@ struct Session {
     controls_until: Instant,
     info_until: Instant,
     notice: Option<(&'static str, Instant)>,
+    export_options: crate::flipbook::export_model::ExportOptions,
+    export: Option<export::Operation>,
 }
 
 /// The output-frame boundary, rather than a UI pass, owns what was presented.
@@ -339,6 +389,8 @@ impl App {
                     self.settings.raw_brightness,
                 )),
                 pdf_passwords: passwords,
+                ai: None,
+                start_index: 0,
             },
             ctx.clone(),
         ) {
@@ -365,6 +417,7 @@ impl App {
                 memory.surrender_focus(id);
             }
         });
+        let frame_count = specs.len();
         self.flipbook = Some(FlipbookSession(Box::new(Session {
             frames: (0..specs.len()).map(|_| None).collect(),
             specs,
@@ -372,7 +425,14 @@ impl App {
                 worker: connection,
                 completed: 0,
                 failed: 0,
+                purpose: PreparePurpose::Open,
+                pass: vec![PassSlot::Pending; frame_count],
+                started: now,
             },
+            variant: FrameVariant::Original,
+            prepare_surface: surface,
+            prepare_texel_budget: budget,
+            ai_available: self.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled,
             fps: normalize_flipbook_fps(self.settings.flipbook_fps),
             mode: self.settings.flipbook_mode,
             order: self.settings.flipbook_order,
@@ -389,6 +449,8 @@ impl App {
             controls_until: now + Duration::from_secs(2),
             info_until: now + Duration::from_secs(2),
             notice: None,
+            export_options: self.flipbook_export_options.clone(),
+            export: None,
         })));
         ctx.request_repaint();
     }
@@ -453,6 +515,7 @@ impl App {
         let Some(FlipbookSession(session)) = self.flipbook.take() else {
             return;
         };
+        self.flipbook_export_options = session.export_options.clone();
         let target = session
             .presentation
             .presented
@@ -513,12 +576,25 @@ impl App {
         let Some(mut session) = self.flipbook.take() else {
             return;
         };
+        if let Some((message, failed)) = session.0.export.as_mut().and_then(export::Operation::poll)
+        {
+            if failed {
+                crate::logger::log(format!("[FlipbookExport] {message}"));
+                self.show_feedback_error(message);
+            } else {
+                self.show_feedback_toast(message);
+            }
+        }
         let now = Instant::now();
         let failed = session.0.poll(ctx, now);
+        if let Some(message) = failed.ai_error {
+            crate::logger::log(format!("flipbook: AI preparation failed: {message}"));
+            self.show_feedback_error(format!("AI 拡大できませんでした: {message}"));
+        }
         for message in failed.messages {
             self.show_feedback_warning(message);
         }
-        let reason = if failed.fatal {
+        let mut reason = if failed.fatal {
             Some(FlipbookCloseReason::PrepareFailed)
         } else {
             ui_flipbook(
@@ -530,10 +606,61 @@ impl App {
                 self.items_generation,
             )
         };
+        if session
+            .0
+            .export
+            .as_ref()
+            .is_some_and(|op| matches!(op.phase, export::Phase::ChooseOutput))
+        {
+            self.save_flipbook_export(ctx, &mut session.0);
+        }
+        if reason.is_none() && !self.start_requested_flipbook_preparation(ctx, &mut session.0) {
+            reason = Some(FlipbookCloseReason::PrepareFailed);
+        }
         self.flipbook = Some(session);
         if let Some(reason) = reason {
             self.close_flipbook(reason);
         }
+    }
+
+    fn start_requested_flipbook_preparation(
+        &mut self,
+        ctx: &egui::Context,
+        state: &mut Session,
+    ) -> bool {
+        let Preparation::Requested { purpose, started } = state.preparation else {
+            return true;
+        };
+        let paths = state.specs.iter().filter_map(|spec| match &spec.source {
+            CompositeSource::PdfPage { pdf_path, .. } => Some(pdf_path.as_path()),
+            _ => None,
+        });
+        let pdf_passwords = self.pdf_passwords.snapshot_for_paths(
+            paths,
+            self.current_folder.as_deref(),
+            self.pdf_current_password.as_deref(),
+        );
+        let options = worker::PrepareOptions {
+            surface: state.prepare_surface,
+            texel_budget: state.prepare_texel_budget,
+            raw: Some(crate::raw::RawDecodeContext::new(
+                self.raw_develop_executor.clone(),
+                self.settings.raw_brightness,
+            )),
+            pdf_passwords,
+            ai: purpose.is_ai().then(|| self.flipbook_ai_snapshot()),
+            start_index: state.presentation.presented.map_or(0, |at| at.frame_index),
+        };
+        match worker::spawn(state.specs.clone(), options, ctx.clone()) {
+            Ok(connection) => state.begin_preparation(ctx, purpose, started, connection),
+            Err(message) => {
+                crate::logger::log(format!("flipbook: preparation failed: {message}"));
+                self.show_feedback_error(message);
+                return false;
+            }
+        }
+        ctx.request_repaint();
+        true
     }
 }
 
@@ -541,6 +668,7 @@ impl App {
 struct PollResult {
     fatal: bool,
     messages: Vec<String>,
+    ai_error: Option<String>,
 }
 
 struct CounterPaint {
@@ -550,7 +678,73 @@ struct CounterPaint {
     font: egui::FontId,
 }
 
+fn ai_remaining_text(elapsed: Duration, completed: usize, total: usize) -> Option<String> {
+    if completed >= total {
+        None
+    } else {
+        Some(
+            crate::app::folder_targets::remaining_time(elapsed, completed, total)
+                .unwrap_or_else(|| "残り時間を計算中".into()),
+        )
+    }
+}
+
 impl Session {
+    fn request_switch(&mut self, target: FrameVariant, now: Instant) {
+        let resume = matches!(self.playback, FlipbookPlayback::Playing { .. });
+        self.pause_presented(now);
+        self.preparation = Preparation::Requested {
+            purpose: PreparePurpose::Switch { target, resume },
+            started: now,
+        };
+    }
+
+    fn cancel_preparation(&mut self, now: Instant) -> Option<FlipbookCloseReason> {
+        let purpose = match &self.preparation {
+            Preparation::Loading { purpose, .. } | Preparation::Requested { purpose, .. } => {
+                *purpose
+            }
+            Preparation::Ready => return Some(FlipbookCloseReason::UserClose),
+        };
+        if purpose.is_ai() {
+            self.preparation = Preparation::Requested {
+                purpose: PreparePurpose::Switch {
+                    target: FrameVariant::Original,
+                    resume: false,
+                },
+                started: now,
+            };
+            None
+        } else {
+            Some(FlipbookCloseReason::UserClose)
+        }
+    }
+
+    fn begin_preparation(
+        &mut self,
+        ctx: &egui::Context,
+        purpose: PreparePurpose,
+        started: Instant,
+        worker: worker::Connection,
+    ) {
+        self.preparation = Preparation::Loading {
+            worker,
+            purpose,
+            started,
+            completed: 0,
+            failed: 0,
+            pass: vec![PassSlot::Pending; self.specs.len()],
+        };
+        self.max_frame_bytes = (self.prepare_texel_budget / self.specs.len().max(1))
+            .min(self.prepare_surface[0] as usize * self.prepare_surface[1] as usize)
+            .saturating_mul(4);
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+    }
+
     fn poll(&mut self, ctx: &egui::Context, now: Instant) -> PollResult {
         self.upload.begin(ctx.cumulative_frame_nr());
         let mut result = PollResult::default();
@@ -558,16 +752,28 @@ impl Session {
             worker,
             completed,
             failed,
+            purpose,
+            pass,
+            ..
         } = &mut self.preparation
         else {
             return result;
         };
         while *completed < self.specs.len() && self.upload.allows(self.max_frame_bytes) {
             match worker.rx.try_recv() {
-                Ok(worker::Event::FrameReady { index, image }) => {
+                Ok(worker::Event::FrameReady {
+                    index,
+                    image,
+                    source_size,
+                }) => {
                     let bytes = image.pixels.len().saturating_mul(4);
                     let start = Instant::now();
                     self.frames[index] = Some(FlipbookFrame {
+                        source_size,
+                        is_pdf: matches!(
+                            &self.specs[index].source,
+                            CompositeSource::PdfPage { .. }
+                        ),
                         texture: ctx.load_texture(
                             format!("flipbook/{index}"),
                             image,
@@ -577,17 +783,35 @@ impl Session {
                     self.upload.count += 1;
                     self.upload.bytes += bytes;
                     self.upload.millis += start.elapsed().as_secs_f64() * 1000.0;
+                    pass[index] = PassSlot::Ready;
                     *completed += 1;
                 }
                 Ok(worker::Event::FrameFailed { index, message }) => {
                     crate::logger::log(format!("flipbook: frame {index} failed: {message}"));
                     *completed += 1;
                     *failed += 1;
+                    pass[index] = PassSlot::Failed;
+                }
+                Ok(worker::Event::AiFailed { message }) => {
+                    result.ai_error = Some(message);
+                    self.preparation = Preparation::Requested {
+                        purpose: PreparePurpose::Switch {
+                            target: FrameVariant::Original,
+                            resume: false,
+                        },
+                        started: now,
+                    };
+                    return result;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     *failed += self.specs.len() - *completed;
                     *completed = self.specs.len();
+                    for slot in pass.iter_mut() {
+                        if *slot == PassSlot::Pending {
+                            *slot = PassSlot::Failed;
+                        }
+                    }
                     crate::logger::log("flipbook: preparation worker disconnected".to_owned());
                 }
             }
@@ -600,6 +824,17 @@ impl Session {
                 return result;
             }
             let failed_count = *failed;
+            let purpose = *purpose;
+            let kept: Vec<usize> = pass
+                .iter()
+                .enumerate()
+                .filter_map(|(index, slot)| (*slot == PassSlot::Ready).then_some(index))
+                .collect();
+            let old_count = self.frames.len();
+            let paused = self
+                .presentation
+                .presented
+                .unwrap_or_else(|| self.at(self.step(now)));
             if failed_count > 0 {
                 result
                     .messages
@@ -607,8 +842,10 @@ impl Session {
             }
             let mut specs = Vec::new();
             let mut frames = Vec::new();
-            for (spec, frame) in self.specs.iter().zip(self.frames.drain(..)) {
-                if let Some(frame) = frame {
+            for (index, (spec, frame)) in self.specs.iter().zip(self.frames.drain(..)).enumerate() {
+                if kept.binary_search(&index).is_ok()
+                    && let Some(frame) = frame
+                {
                     specs.push(spec.clone());
                     frames.push(Some(frame));
                 }
@@ -618,7 +855,7 @@ impl Session {
             self.preparation = Preparation::Ready;
             // Loading paints source frame zero regardless of playback order.
             // Preserve that displayed image's position when the order becomes active.
-            if !self.frames.is_empty() {
+            if purpose == PreparePurpose::Open && !self.frames.is_empty() {
                 let position = flipbook_sequence(self.frames.len(), self.order, self.seed, 0)
                     .iter()
                     .position(|&index| index == 0)
@@ -649,6 +886,21 @@ impl Session {
             if self.frames.len() < 2 {
                 result.fatal = true;
                 result.messages.push("読み込める画像が 2 枚未満です".into());
+            } else if let PreparePurpose::Switch { target, resume } = purpose {
+                let (mode, order, seed) = (self.mode, self.order, self.seed);
+                let remap =
+                    |at| remap_flipbook_frame(at, old_count, &kept, mode, order, seed).unwrap();
+                let at = remap(paused);
+                self.presentation.presented = self.presentation.presented.map(remap);
+                self.presentation.pending_present = self.presentation.pending_present.map(remap);
+                self.playback = FlipbookPlayback::Paused {
+                    position: at.position,
+                    cycle: at.cycle,
+                };
+                self.variant = target;
+                if target == FrameVariant::AiUpscaled || resume {
+                    self.playback.resume(now, self.frames.len(), self.mode);
+                }
             } else {
                 self.playback = FlipbookPlayback::Playing {
                     anchor_step: 0,
@@ -797,6 +1049,19 @@ fn ui_flipbook(
         state.last_pointer = pointer;
     }
     let ready = matches!(state.preparation, Preparation::Ready);
+    let ai_preparing = matches!(&state.preparation,
+        Preparation::Loading { purpose, .. } | Preparation::Requested { purpose, .. } if purpose.is_ai());
+    // Preparation has no editable controls. Escape belongs to its cancellation
+    // boundary even if the Cancel button retained keyboard focus.
+    if ai_preparing
+        && !crate::ime_focus::ime_input_active(ctx)
+        && crate::keyboard_input::app_escape_allowed(ctx)
+        && local_key_pressed(ctx, egui::Key::Escape, false)
+    {
+        crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
+        let _ = state.cancel_preparation(now);
+    }
+    let export_modal_at_start = state.export.is_some();
     let plan_at_start = state.presentation.plan;
     let slider_position = plan_at_start.map_or_else(
         || {
@@ -819,6 +1084,7 @@ fn ui_flipbook(
         state.controls_until = now + Duration::from_secs(2);
     }
     let show_controls = !ready
+        || export_modal_at_start
         || popup_at_start
         || now < state.controls_until
         || pointer.is_some_and(|p| bar_rect.contains(p));
@@ -854,6 +1120,9 @@ fn ui_flipbook(
         .fade_in(false)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
+            if export_modal_at_start {
+                ui.disable();
+            }
             ui.set_min_size(screen.size());
             let image_input = if show_controls {
                 egui::Rect::from_min_max(screen.min, egui::pos2(screen.right(), bar_rect.top()))
@@ -862,7 +1131,7 @@ fn ui_flipbook(
             };
             let response =
                 ui.interact(image_input, ui.scope_id().with("image"), egui::Sense::CLICK);
-            if ready && !popup_at_start && response.clicked() {
+            if ready && !popup_at_start && !export_modal_at_start && response.clicked() {
                 ctx.memory_mut(|memory| {
                     if let Some(id) = memory.focused() {
                         memory.surrender_focus(id);
@@ -881,17 +1150,63 @@ fn ui_flipbook(
                             state,
                             now,
                             slider_position,
-                            plan_at_start.is_none(),
+                            plan_at_start.is_none() && !export_modal_at_start,
                             &mut close,
                         ));
-                    } else if let Preparation::Loading { completed, .. } = &state.preparation {
-                        ui.label(format!("準備中 {} / {}", completed, state.frames.len()));
+                    } else {
+                        let (completed, purpose, started) = match &state.preparation {
+                            Preparation::Loading {
+                                completed,
+                                purpose,
+                                started,
+                                ..
+                            } => (*completed, *purpose, *started),
+                            Preparation::Requested { purpose, started } => (0, *purpose, *started),
+                            Preparation::Ready => unreachable!(),
+                        };
+                        let title = match purpose {
+                            PreparePurpose::Open => "準備中",
+                            PreparePurpose::Switch {
+                                target: FrameVariant::AiUpscaled,
+                                ..
+                            } => "AI 拡大中",
+                            PreparePurpose::Switch {
+                                target: FrameVariant::Original,
+                                ..
+                            } => "元に戻しています",
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{title} {} / {}", completed, state.frames.len()));
+                            if purpose.is_ai()
+                                && let Some(text) = ai_remaining_text(
+                                    now.saturating_duration_since(started),
+                                    completed,
+                                    state.frames.len(),
+                                )
+                            {
+                                ui.label(text);
+                            }
+                        });
                         ui.add(egui::ProgressBar::new(
-                            *completed as f32 / state.frames.len().max(1) as f32,
+                            completed as f32 / state.frames.len().max(1) as f32,
                         ));
-                        if own_control_input(ui.button("キャンセル")).clicked() {
-                            close = Some(FlipbookCloseReason::UserClose);
-                        }
+                        ui.horizontal(|ui| {
+                            if matches!(purpose, PreparePurpose::Open) || purpose.is_ai() {
+                                if own_control_input(ui.button("キャンセル")).clicked() {
+                                    close = state.cancel_preparation(now);
+                                }
+                            } else if own_control_input(ui.button("×"))
+                                .on_hover_text("閉じる")
+                                .clicked()
+                            {
+                                close = Some(FlipbookCloseReason::UserClose);
+                            }
+                            ui.add_enabled(
+                                false,
+                                egui::Button::selectable(purpose.is_ai(), "AI 拡大"),
+                            );
+                            ui.add_enabled(false, egui::Button::new("書き出し…"));
+                        });
                     }
                 });
             }
@@ -905,6 +1220,8 @@ fn ui_flipbook(
         })
         .inner;
     let widget_owns = input_blocked
+        || export_modal_at_start
+        || state.export.is_some()
         || crate::keyboard_input::popup_owns_keyboard(ctx)
         || ctx.memory(|memory| memory.focused().is_some());
     if !widget_owns && !crate::ime_focus::ime_input_active(ctx) {
@@ -923,8 +1240,8 @@ fn ui_flipbook(
                 continue;
             }
             if key == egui::Key::Escape && crate::keyboard_input::app_escape_allowed(ctx) {
-                close = Some(FlipbookCloseReason::UserClose);
-            } else if !ready {
+                close = state.cancel_preparation(now);
+            } else if !ready || !matches!(state.preparation, Preparation::Ready) {
                 continue;
             } else {
                 match key {
@@ -957,6 +1274,8 @@ fn ui_flipbook(
         }
     }
     if ready
+        && !export_modal_at_start
+        && state.export.is_none()
         && !popup_at_start
         && !crate::keyboard_input::popup_owns_keyboard(ctx)
         && canvas.1.hovered()
@@ -980,7 +1299,19 @@ fn ui_flipbook(
     let plan = if let Some(plan) = state.presentation.plan {
         plan
     } else {
-        let at = if ready {
+        let at = if !matches!(state.preparation, Preparation::Ready)
+            && matches!(
+                &state.preparation,
+                Preparation::Loading {
+                    purpose: PreparePurpose::Switch { .. },
+                    ..
+                } | Preparation::Requested { .. }
+            ) {
+            state
+                .presentation
+                .presented
+                .unwrap_or_else(|| state.at(state.step(now)))
+        } else if ready {
             state.at(state.step(now))
         } else {
             FlipbookFrameAt {
@@ -1062,6 +1393,7 @@ fn ui_flipbook(
         );
         ctx.request_repaint_after(until.saturating_duration_since(now));
     }
+    export::draw(ctx, state);
     if !ctx.will_discard()
         && state
             .frames
@@ -1239,6 +1571,23 @@ fn draw_controls(
             state.mode = mode;
             state.order = order;
         }
+        let ai = own_control_input(ui.add_enabled(
+            state.ai_available,
+            egui::Button::selectable(state.variant == FrameVariant::AiUpscaled, "AI 拡大"),
+        ))
+        .on_disabled_hover_text("環境設定で AI 機能を有効にすると使えます");
+        if accept_slider_input && ai.clicked() {
+            ai.surrender_focus();
+            let target = if state.variant == FrameVariant::Original {
+                FrameVariant::AiUpscaled
+            } else {
+                FrameVariant::Original
+            };
+            state.request_switch(target, now);
+        }
+        if own_control_input(ui.button("書き出し…")).clicked() {
+            export::open(state, now);
+        }
     });
     counter
 }
@@ -1273,6 +1622,9 @@ mod tests;
 mod presentation_tests;
 
 #[cfg(test)]
+mod ai_tests;
+
+#[cfg(test)]
 fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Session {
     Session {
         specs: (0..n)
@@ -1289,6 +1641,8 @@ fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Sessio
         frames: (0..n)
             .map(|index| {
                 Some(FlipbookFrame {
+                    source_size: [1, 1],
+                    is_pdf: false,
                     texture: ctx.load_texture(
                         format!("flipbook-test/{index}"),
                         egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
@@ -1298,6 +1652,10 @@ fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Sessio
             })
             .collect(),
         preparation: Preparation::Ready,
+        variant: FrameVariant::Original,
+        prepare_surface: [800, 600],
+        prepare_texel_budget: n,
+        ai_available: true,
         fps: DEFAULT_FLIPBOOK_FPS,
         mode: FlipbookMode::Loop,
         order: FlipbookOrder::List,
@@ -1314,12 +1672,24 @@ fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Sessio
         controls_until: now + Duration::from_secs(2),
         info_until: now + Duration::from_secs(2),
         notice: None,
+        export_options: Default::default(),
+        export: None,
     }
 }
 
 /// Snapshot fixtures share the actual renderer, with no App, I/O or workers.
 #[doc(hidden)]
 pub fn draw_flipbook_snapshot_fixture(ctx: &egui::Context, preparing: bool) {
+    draw_flipbook_snapshot(ctx, preparing, false);
+}
+
+/// Fixed AI variants of the actual controls/preparation renderer, without inference.
+#[doc(hidden)]
+pub fn draw_flipbook_ai_snapshot_fixture(ctx: &egui::Context, preparing: bool) {
+    draw_flipbook_snapshot(ctx, preparing, true);
+}
+
+fn draw_flipbook_snapshot(ctx: &egui::Context, preparing: bool, ai: bool) {
     let now = Instant::now();
     // A snapshot fixture owns its textures in Context memory until Context drop.
     let texture = crate::ui_helpers::load_snapshot_texture(
@@ -1344,11 +1714,21 @@ pub fn draw_flipbook_snapshot_fixture(ctx: &egui::Context, preparing: bool) {
         frames: (0..40)
             .map(|_| {
                 Some(FlipbookFrame {
+                    source_size: [640, 360],
+                    is_pdf: false,
                     texture: texture.clone(),
                 })
             })
             .collect(),
         preparation: Preparation::Ready,
+        variant: if ai {
+            FrameVariant::AiUpscaled
+        } else {
+            FrameVariant::Original
+        },
+        prepare_surface: [1093, 614],
+        prepare_texel_budget: 40 * 640 * 360,
+        ai_available: true,
         fps: 12,
         mode: FlipbookMode::Loop,
         order: FlipbookOrder::List,
@@ -1365,6 +1745,8 @@ pub fn draw_flipbook_snapshot_fixture(ctx: &egui::Context, preparing: bool) {
         controls_until: now + Duration::from_secs(2),
         info_until: now + Duration::from_secs(2),
         notice: None,
+        export_options: Default::default(),
+        export: None,
     };
     if preparing {
         let (_tx, rx) = std::sync::mpsc::sync_channel(8);
@@ -1375,7 +1757,28 @@ pub fn draw_flipbook_snapshot_fixture(ctx: &egui::Context, preparing: bool) {
             },
             completed: 12,
             failed: 0,
+            purpose: if ai {
+                PreparePurpose::Switch {
+                    target: FrameVariant::AiUpscaled,
+                    resume: true,
+                }
+            } else {
+                PreparePurpose::Open
+            },
+            pass: (0..40)
+                .map(|i| {
+                    if i < 12 {
+                        PassSlot::Ready
+                    } else {
+                        PassSlot::Pending
+                    }
+                })
+                .collect(),
+            started: now - Duration::from_secs(60),
         };
+        if ai {
+            state.presentation.presented = Some(state.at(11));
+        }
     }
     ui_flipbook(
         ctx,
@@ -1385,4 +1788,10 @@ pub fn draw_flipbook_snapshot_fixture(ctx: &egui::Context, preparing: bool) {
         0,
         1,
     );
+}
+
+/// The actual export renderer with fixed data, without a job, I/O or workers.
+#[doc(hidden)]
+pub fn draw_flipbook_export_snapshot_fixture(ctx: &egui::Context, progress: bool) {
+    export::draw_snapshot(ctx, progress);
 }

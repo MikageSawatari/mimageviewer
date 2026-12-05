@@ -18036,6 +18036,7 @@ pub struct App {
     /// Grid image-combine state stays off the App stack, including menu snapshots.
     pub(crate) image_combine: Box<crate::ui_dialogs::image_combine::ImageCombineState>,
     pub(crate) flipbook: Option<crate::ui_flipbook::FlipbookSession>,
+    pub(crate) flipbook_export_options: crate::flipbook::export_model::ExportOptions,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -22127,6 +22128,7 @@ impl App {
             export_batch_dialog: None,
             image_combine: Default::default(),
             flipbook: None,
+            flipbook_export_options: Default::default(),
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,

@@ -261,7 +261,7 @@ impl DepthExportWorkers {
             )
         })
     }
-    fn spawn(
+    pub(crate) fn spawn(
         &self,
         ctx: egui::Context,
         viewport: egui::ViewportId,
@@ -317,7 +317,7 @@ impl Drop for DepthExportJob {
 }
 
 #[derive(Debug)]
-enum ExportFailure {
+pub(crate) enum ExportFailure {
     Cancelled,
     Failed(String),
 }
