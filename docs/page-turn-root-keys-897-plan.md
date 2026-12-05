@@ -5,7 +5,7 @@
   案 A の版で、r3 (9e3d13576) で Q5 の設計に書き直した。独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) は r1・r3〜r9 が
   「構造的修正への合意: AGREE、判定: REVISE」、r10 (d28e96a46) が「構造的修正への合意: AGREE、判定: ACCEPT WITH CHANGES」。
   r10 への指摘 (P2: 排出の egui 側で native の離しまで消える、P3: 意味の event の説明と後段の一覧の訂正) は本版で反映した
-  (末尾の対応表)。承認時点では実装・テストは未着手だった。実装 f673f0830 の独立レビュー (同じ Sol / xhigh 担当) は構造的合意 AGREE、判定 REVISE。指摘の対応と設計担当の判断は §10.4、追加のビルドエラーへの対応と静的照合・detached の確認は §10.5。再レビューは構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。関連 1851 件の成功と残る P2 / P3 への対応は §10.9 (追加分は未実行)。
+  (末尾の対応表)。承認時点では実装・テストは未着手だった。実装 f673f0830 の独立レビュー (同じ Sol / xhigh 担当) は構造的合意 AGREE、判定 REVISE。指摘の対応と設計担当の判断は §10.4、追加のビルドエラーへの対応と静的照合・detached の確認は §10.5。再レビューは構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。関連 1851 件の成功と残る P2 / P3 への対応は §10.9 (a14730ce0 の追加回帰は失敗、観測の修正は §10.10、修正後は未実行)。
   実装は §1.723 取り込み後の指定 HEAD 53d457ada から本ブランチで行った (下の §10、実行検証は未実施)。v5.14.0 には合わせなくてよい (統括、2026-12-05)。
 - **実装の基点**: §1.723 (ブランチ `fix-723-shift-esc-claim`、ce0514ada、レビュー ACCEPT 済み・取り込み待ち) を取り込んだ
   後の master から始める。終了キーの Esc の消費は、§1.723 が足す `consume_fixed_escape(ctx, viewport)` (固定の Esc を egui で
@@ -1542,7 +1542,7 @@ r1・r2 (退けた版) の要約:
 - **Q17 の説明を直し、対象外の範囲を記録する**: 終了キーを D が処理するのは全画面の pass が移動を受け付けなかったフレームだけ。
   通常の新しい演出はメディアの項目では始まらない (`page_turn_view_eligible`)。既存の barrier が残る遷移は未確認として分けた。
 
-## 10. 実装の記録 (2026-12-05 着手、08eda063a の関連 1851 件成功・追加分は未実行・未取り込み)
+## 10. 実装の記録 (2026-12-05 着手、08eda063a の関連 1851 件成功・R23(d) の観測修正後は未実行・未取り込み)
 
 - 作業ツリーと基点: `G:\home\mimageviewer-triagefix18`、`fix-897-root-keys-as-values`、HEAD 53d457ada。着手時は clean。
   利用者指示により cargo のビルド・テスト・検証バイナリ作成・commit は行っていない。再現テスト R1 を製品コードより先に追加したが、
@@ -1581,7 +1581,7 @@ r1・r2 (退けた版) の要約:
   `page_turn_root_897_direct_shift_step_stack_registration_skips_root_ctrl_folder_navigation` は見開きずらし・ステップ・スタックの実 handler で移動欄を立てずに継続が登録されることと、子の描画結果によって ROOT の Ctrl+Down / B が D を通らず排出されることを検査する。
   `page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_keys` は実 ZIP の選択した本を開き、キャンバスの終了から親一覧への保留を作り、fullscreen_idx が残っていても ROOT の B / →が動かず、保留を 1 回配送して親一覧へ帰ることを検査する。
   `page_turn_root_897_update_search_bar_keeps_applied_filter_and_draft` は固定 / 一時の実 TextEdit で入力し、Enter で条件を適用し、別の未送信 draft を入力してから R23(a) の commit + ROOT Esc を全 update で通す。適用条件・draft・バー・closable_owner と押下の排出を検査する。
-  R23(d) は一時欄について回帰を戻した。新規 `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary` は全画面中の実 TextEdit をクリックし、演出あり / なしの両方で TextInput の所有、1 字ずつの入力・矢印でのカーソル移動後の挿入、Esc による一時欄だけの終了を全 update で比較する。固定欄が無効となる根拠とは分ける (§10.4・§10.9)。各 phase の排出除外の単体回帰も維持。追加分は未実行。
+  R23(d) は一時欄について回帰を戻した。新規 `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary` は全画面中の実 TextEdit をクリックし、演出あり / なしの両方で TextInput の所有、1 字ずつの入力・矢印でのカーソル移動後の挿入、Esc による一時欄だけの終了を全 update で比較する。固定欄が無効となる根拠とは分ける (§10.4・§10.9)。各 phase の排出除外の単体回帰も維持。a14730ce0 の追加回帰は owner ID の観測で失敗。検索欄の実 ID を begin-pass の focused / recovery で比較し、App の共通保護 owner は同じ pass の cache として別に厳密比較する観測へ修正した (§10.10)。修正後は未実行。
   R20(g) は `FS_IMAGE_ACTIVE_SCOPES` と `is_user_facing()` で Ordinary の集合を全列挙し、App を作らない 1 個の Keymap の conflict 表で終了操作との全組を検査する (2026-12-06 の実行後の修正)。実 Full handler と A→D の結果の比較は代表 2 組を別テストに分けた (§10.6)。両者の初期 barrier 条件を同じにして、受付条件と順序の比較を混同しない。
   `page_turn_root_897_fixed_debug_and_shift_arrows_match_ordinary_execution_and_exit` は FX1 の出力要求 1 回と非終了、FX2 の送りの登録と非終了を同じ比較で検査する。デバッグ出力・キャプチャ保存・OS コピーの要求は明示的な cfg(test) の記録先へ差し替え、実ファイル出力・OS clipboard I/O を行わない。キャプチャは既存の pixel work の準備に成功してから要求を記録する。
 - §6.3 の既存テストは共有 Context と A → viewer → D の順へ移行した。`ForwardedKey` の列挙は生成元の撤去に合わせて外した。
@@ -1712,10 +1712,22 @@ r1・r2 (退けた版) の要約:
 
 ### 10.9 08eda063a の成功・再レビューと一時検索欄の R23(d) の復帰 (2026-12-06)
 
-- 設計担当の実行結果: **08eda063a の関連 nextest 1851 件すべて成功**。独立実装再レビュー (Sol / xhigh) は構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。今回の追加分は未実行で、追加差分のレビュー結果は未受領。
+- 設計担当の実行結果: **08eda063a の関連 nextest 1851 件すべて成功**。独立実装再レビュー (Sol / xhigh) は構造的合意 AGREE、判定 **ACCEPT WITH CHANGES (08eda063a)**。この追記時点の追加分は未実行で、追加差分のレビュー結果は未受領。その後の a14730ce0 の結果と観測の修正は §10.10。
 - P2 / 設計担当の判断 1 の訂正: 固定と一時では無効化の範囲が異なることを呼出先までコードで確認した (§10.4)。一時欄は全画面中も文字を受け付け得るため R23(d) を戻す。製品の入力順・述語・viewport 経路は変更しない。
 - 新規 `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary`: 実 PNG を公開する physical_listing と HeadlessEpiIntegration::update を使う。既存の fullscreen_keep_on_app_switch 設定を両経路で使って viewer を保ち、ROOT の入力配送での TextInput の所有を、main のフォーカスによる終了の方針と分けて検査する。wall-time の grace に依存せず、OS による Focus 要求の反映はこの headless 回帰の対象にしない。演出側は実 wheel から seed し、既存 TestClock で motion 時刻を固定する (待ち時間や製品の演出時間は延長しない)。通常側は新しい App で演出を無効にして同じページを描く。
 - 全画面中に描いた実 TextEdit の有効な矩形をクリックしてフォーカスを取得し、native の押下 / 離しと egui の Key / Text を配送する。a → b → ← → x が axb となること、Esc が一時欄 / 下書き / 検索 owner を終了して viewer の idx は保つことを比較する。入力の各フレームで実 child pass、演出側の barrier の継続、継続送り無しを要求する。TextInput の所有は同じ ROOT pass の end callback で製品の cache を読み取るだけで、テストからは設定しない。既存の effect probe は viewer action の漏出が無いことを検査し、出力を捨てる前に textures_delta を clear する。
 - P3: backlog の状態は関連 1851 件成功・追加分は未実行へ更新。R2 の既存問題は master の §1.1003 (275b9a7c9) として起票済み。設計 r10 の承認と、実装の今回の判定を区別して記録する。
 - 変更は input_regression_tests.rs の新規回帰と正本・detached §11・backlog・operation-script-plan.md の記録。製品コードは変更しない。cargo・commit・追加回帰の実行は未実施。再実行: `test(page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary)`、関連範囲は §10.1 の式。
 - 静的確認: 追加した Rust 回帰の直接の rustfmt --check と git diff --check は成功。TestClock::at の pub(super) は page_turn の子孫である回帰から参照可能で、App の各入口・effect probe・native pending API・backend.update の公開範囲と引数を宣言へ照合した。owner の記録は Send / Sync の Arc<Mutex<Vec<Option<KeyboardOwner>>>> で読み取りだけを行い、AppTestEnv は同時に 1 個だけ持つ。backlog は §1.897 の既存 4 行を置換した以外のバイト・改行を保持した。コンパイラによる型・借用検査は未実施。
+
+### 10.10 a14730ce0 の R23(d) の owner ID の観測 (2026-12-06)
+
+- 設計担当の実行結果: page_turn_root_897 / operation_script の 378 件中 377 件成功。追加の `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary` だけが失敗。fail897f.txt の left は ROOT / Id::NULL / Focused、right は temporary_search_input / Focused。ログにはキーと during_turn が無く、失敗ケースの実測による特定はできない。以下の切り分けはコードからの判断。
+- **(1) テストの観測の前提の誤り**。egui の `Focus::begin_pass` は未修飾 Esc で描画前に focused_widget=None にする (`vendor/egui/src/memory/mod.rs:598-600`)。TextEdit / IME helper は矢印を lock するが Esc は lock しない (`vendor/egui/src/widgets/text_edit/builder.rs:148-154`、`crates/egui-ime/src/lib.rs:504-513`)。
+- NULL の producer は App の共通 `keyboard_ownership_snapshot`。前フレームの `search_has_focus` が真なら、`src/app.rs:24783` が Memory の focused_widget=None を Id::NULL へ置換し、`24789` が TextInputClaim(Focused) を作る。`src/keyboard_input.rs:623-628` の decide_keyboard_owner は claim の ID / phase をそのまま KeyboardOwner::TextInput へ移す。別に `app.rs:24797` に IME composing 中の focused_ui=None 用の NULL fallback があるが、今回の Focused とは異なる producer。IME helper の contract の Default や診断用の NULL は、今回の Focused claim の直接の生成元ではない。
+- この owner は `input_update_begin` (`src/app/update_phases.rs:81-88`、呼出し `src/app.rs:106081`) で一度決まり、同 pass の cache を読み直す (`src/app.rs:24833-24845`、cache の作成 `24849-24851`)。A (`ui_fullscreen.rs:35989`) / 通常 Full (`36314`) を分ける前の共通処理なので、演出なしの Esc にも同じ NULL / Focused が成立する。end-pass で読む cache は「検索欄を描いた後に ID が更新された owner」ではない。演出中だけ、または全画面 ROOT だけで起きる ID 消失を示す差ではない。
+- 検索欄自身の ID は失われていない。IME helper の `focused_text_input` (`crates/egui-ime/src/lib.rs:313-325`) は Memory の現在のフォーカスを要求する一方、`recovering_text_input` (`409-422`) は直前の実描画の contract を使い、Esc の begin-pass でフォーカスが外れた場合も元の ID を返す。検索の実 consumer `capture_search_escape_input` (`src/app/pinned_search.rs:1367-1380`) もこの focused / recovery の ID を使う。全 TextInput の batch を shortcut / 排出から保護する App owner と、検索欄を識別する helper ID を取り違えていた。
+- 観測の修正: ROOT の begin-pass で Memory の focus と helper の focused / recovery ID、元のキー、pass 番号を受動的に記録する。検索欄が Esc で終了する前のこの ID を temporary_id と厳密比較し、end-pass の App cache は同じ pass に対応付けて別に厳密比較する。通常の文字 / 矢印は temporary_id / Focused、Esc は NULL / Focused を要求する。比較を単なる「TextInput なら良い」へ変更しない。両経路の最終 trace にもキー・元の widget ID・実 owner を含め、完全一致を要求する。
+- 文字・カーソル移動・一時欄 / 下書き / owner の終了・viewer の維持・barrier / 継続の期待は維持。各キーの assertion に during_turn とキーを追加し、owner / ID の失敗には全 ROOT pass の観測も表示する。テストから owner の cache や helper contract は設定しない。出力の textures_delta を clear する手順も維持。
+- 変更は同じ回帰テストと文書だけ。製品コード・入力の順・述語・viewport 経路・公開範囲は未変更。cargo・commit・修正後の実行 / 独立レビューは未実施。レビューの記録は ACCEPT WITH CHANGES (08eda063a) のままとし、今回差分の受入を主張しない。再実行: `test(page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary)`。
+- 静的確認: 変更した Rust 1 ファイルの直接の rustfmt --check と git diff --check は成功。focused_text_input / recovering_text_input / cached_keyboard_owner の可視性・引数と read-only の実装、Context の begin / end callback の順、同じ pass 番号への対応付け、記録型の Copy / Send / Sync と Vec の借用をソースへ照合した。製品 Rust の差分は無し。backlog は §1.897 の既存 3 行の置換以外のバイト・改行を保持した。コンパイラによる確認と修正後の成功は主張しない。

@@ -1504,6 +1504,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 08eda063a の検証・再レビューへの追補: 設計担当の関連 nextest は 1851 件すべて成功。独立実装再レビュー (Sol / xhigh) は構造的合意 AGREE、判定 ACCEPT WITH CHANGES (08eda063a)。一時検索欄は履歴だけが無効で TextEdit は有効とコードで確認し、設計担当の判断 1 を一時欄について撤回した。固定欄は TextEdit 全体が無効となるため区別する。
   新規回帰は `page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary`。実 TextEdit を全画面中にクリックし、全 update で TextInput の所有・文字と矢印・Esc による検索欄の終了を通常経路と比較する (正本 §10.9)。製品の入力順・述語・viewport 経路・公開範囲は未変更。追加分は未実行で、追加差分のレビュー結果は未受領。cargo・commit は実行していない。
 
+- 2026-12-06 a14730ce0 の R23(d) の観測修正: 設計担当の関連 378 件中 377 件成功、追加回帰だけが owner の ID 比較で失敗。共通の Esc begin-pass で egui がフォーカスを外し、App が前フレームの検索 focus フラグから NULL / Focused を cache する順序は演出なしにも成立する。検索欄の実 ID は helper の recovery に残り、検索の consumer もこれを読む。製品の不足ではなく、テストが異なる役割・時点の ID を同一視した観測の誤りと判断した (正本 §10.10)。
+  同じ回帰で、ROOT begin-pass の実 helper ID と end-pass の App cache を同じ pass に対応付けて厳密比較し、両経路の trace にも widget ID / owner を含める。assertion に during_turn / キーも追加。製品コード・述語・viewport 経路は未変更。cargo・commit・修正後の実行 / 独立レビューは未実施。受領済みの判定は ACCEPT WITH CHANGES (08eda063a) のまま。
+
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 
 - 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。

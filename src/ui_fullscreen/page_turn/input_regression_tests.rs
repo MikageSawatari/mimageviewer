@@ -1727,6 +1727,16 @@ mod root_897 {
         use crate::ime_focus::typing_probe as probe;
         use crate::ui_pinned_search::PinnedSearchKind as Kind;
 
+        #[derive(Clone, Copy, Debug)]
+        struct TextInputPass {
+            pass: u64,
+            key: Option<egui::Key>,
+            focused_widget: Option<egui::Id>,
+            focused_input: Option<egui::Id>,
+            recovering_input: Option<egui::Id>,
+            owner: Option<KeyboardOwner>,
+        }
+
         let _serial = crate::key_input::lock_test_input();
         let _observations = probe::Session::new();
         let _clock = clock_tests::TestClock::at(Instant::now());
@@ -1743,24 +1753,62 @@ mod root_897 {
             app.settings.fullscreen_keep_on_app_switch = true;
             crate::ime_focus::install_ime_input_policy(&shared.ctx);
             crate::key_input::install_operation_input_plugin(&shared.ctx);
-            let owners = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let observed = owners.clone();
+            let passes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<TextInputPass>::new()));
+            let observed = passes.clone();
+            shared.ctx.on_begin_pass(
+                "897 temporary search input identity",
+                std::sync::Arc::new(move |ui| {
+                    let ctx = ui.ctx();
+                    if ctx.viewport_id() == egui::ViewportId::ROOT {
+                        observed.lock().unwrap().push(TextInputPass {
+                            pass: ctx.cumulative_pass_nr(),
+                            key: ctx.input(|input| {
+                                input.events.iter().find_map(|event| match event {
+                                    egui::Event::Key {
+                                        key, pressed: true, ..
+                                    } => Some(*key),
+                                    _ => None,
+                                })
+                            }),
+                            focused_widget: ctx.memory(|memory| memory.focused()),
+                            focused_input: crate::ime_focus::focused_text_input(ctx),
+                            recovering_input: crate::ime_focus::recovering_text_input(ctx),
+                            owner: None,
+                        });
+                    }
+                }),
+            );
+            let observed = passes.clone();
             shared.ctx.on_end_pass(
                 "897 temporary search actual owner",
                 std::sync::Arc::new(move |ui| {
                     if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
-                        observed
-                            .lock()
-                            .unwrap()
-                            .push(crate::keyboard_input::cached_keyboard_owner(ui.ctx()));
+                        let mut passes = observed.lock().unwrap();
+                        let pass = passes.last_mut().expect("ROOT begin-pass observation");
+                        assert_eq!(
+                            pass.pass,
+                            ui.ctx().cumulative_pass_nr(),
+                            "during_turn={during_turn} key={:?}: paired begin/end pass",
+                            pass.key
+                        );
+                        pass.owner = crate::keyboard_input::cached_keyboard_owner(ui.ctx());
                     }
                 }),
             );
             let mut backend = eframe::HeadlessEpiIntegration::new(shared.ctx.clone());
             let mut tick = |app: &mut App, events: Vec<egui::Event>| {
                 probe::begin_frame();
-                owners.lock().unwrap().clear();
+                passes.lock().unwrap().clear();
                 shared.child_passes.borrow_mut().clear();
+                let keys = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Key {
+                            key, pressed: true, ..
+                        } => Some(*key),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
                 let (mut output, effects) =
                     crate::ui_fullscreen::root_key_effect_probe::capture(|| {
                         backend.update(app, SharedImmediateFrame::raw(events))
@@ -1769,7 +1817,7 @@ mod root_897 {
                 output.drop_without_applying_deltas();
                 assert!(
                     effects.is_empty(),
-                    "text input ran viewer actions: {effects:?}"
+                    "during_turn={during_turn} keys={keys:?}: text input ran viewer actions: {effects:?}"
                 );
             };
             app.open_search_shortcut(&shared.ctx, Kind::Local);
@@ -1816,11 +1864,6 @@ mod root_897 {
             tick(&mut app, click);
             assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
             assert_eq!(crate::ime_focus::focused_text_input(&shared.ctx), Some(id));
-            let expected_owner = Some(KeyboardOwner::TextInput {
-                viewport: root,
-                widget_id: id,
-                phase: TextInputPhase::Focused,
-            });
             let mut trace = Vec::new();
             for (key, native_key, text, expected) in [
                 (egui::Key::A, KeyName::A, Some("a"), "a"),
@@ -1829,8 +1872,15 @@ mod root_897 {
                 (egui::Key::X, KeyName::X, Some("x"), "axb"),
                 (egui::Key::Escape, KeyName::Esc, None, ""),
             ] {
-                assert_eq!(app.page_turn_barrier_active(), during_turn);
-                assert!(shared.ctx.memory(|memory| memory.has_focus(id)));
+                assert_eq!(
+                    app.page_turn_barrier_active(),
+                    during_turn,
+                    "during_turn={during_turn} key={key:?}: before update"
+                );
+                assert!(
+                    shared.ctx.memory(|memory| memory.has_focus(id)),
+                    "during_turn={during_turn} key={key:?}: before update"
+                );
                 for pressed in [true, false] {
                     crate::key_input::enqueue_test_pending_edge(edge(
                         root,
@@ -1845,47 +1895,111 @@ mod root_897 {
                     events.push(egui::Event::Text(text.into()));
                 }
                 tick(&mut app, events);
-                // Read the production cache after the real update, in that same
-                // pass. Esc may close the bar before a subsequent layout pass.
+                // Inspect the input's widget identity before the search bar can
+                // end its helper contract. egui already cleared focus for Esc;
+                // the helper's recovery contract still identifies that field.
+                let observations = passes.lock().unwrap().clone();
+                let pass = observations.first().expect("ROOT input pass");
                 assert_eq!(
-                    owners.lock().unwrap().first().copied(),
-                    Some(expected_owner)
+                    pass.key,
+                    Some(key),
+                    "during_turn={during_turn} key={key:?}: observed input pass: {observations:?}"
                 );
-                assert!(!shared.child_passes.borrow().is_empty());
+                assert_eq!(
+                    pass.focused_input.or(pass.recovering_input),
+                    Some(id),
+                    "during_turn={during_turn} key={key:?}: input widget at begin-pass: {observations:?}"
+                );
+                let escape = key == egui::Key::Escape;
+                assert_eq!(
+                    pass.focused_widget,
+                    (!escape).then_some(id),
+                    "during_turn={during_turn} key={key:?}: begin-pass focus: {observations:?}"
+                );
+                // App caches this owner before drawing. Esc's previous focus
+                // flag protects the whole text batch with a NULL ID,
+                // in both ordinary and animated updates. Compare that ID too.
+                assert_eq!(
+                    pass.owner,
+                    Some(KeyboardOwner::TextInput {
+                        viewport: root,
+                        widget_id: if escape { egui::Id::NULL } else { id },
+                        phase: TextInputPhase::Focused,
+                    }),
+                    "during_turn={during_turn} key={key:?}: cached App owner: {observations:?}"
+                );
+                assert!(
+                    !shared.child_passes.borrow().is_empty(),
+                    "during_turn={during_turn} key={key:?}: actual child pass"
+                );
                 assert_eq!(
                     app.fullscreen_idx,
                     Some(1),
-                    "{key:?} closed or moved the viewer"
+                    "during_turn={during_turn} key={key:?}: closed or moved the viewer"
                 );
-                assert_eq!(app.page_turn_barrier_active(), during_turn);
-                assert!(!app.page_turn_has_continuation());
-                assert_eq!(app.search_query, expected);
-                assert!(app.search_filter.is_none());
-                let editing = key != egui::Key::Escape;
-                assert_eq!(app.show_search_bar, editing);
-                assert_eq!(app.closable_owner(), editing.then_some(Kind::Local));
-                assert_eq!(shared.ctx.memory(|memory| memory.has_focus(id)), editing);
+                assert_eq!(
+                    app.page_turn_barrier_active(),
+                    during_turn,
+                    "during_turn={during_turn} key={key:?}: after update"
+                );
+                assert!(
+                    !app.page_turn_has_continuation(),
+                    "during_turn={during_turn} key={key:?}"
+                );
+                assert_eq!(
+                    app.search_query, expected,
+                    "during_turn={during_turn} key={key:?}"
+                );
+                assert!(
+                    app.search_filter.is_none(),
+                    "during_turn={during_turn} key={key:?}"
+                );
+                let editing = !escape;
+                assert_eq!(
+                    app.show_search_bar, editing,
+                    "during_turn={during_turn} key={key:?}"
+                );
+                assert_eq!(
+                    app.closable_owner(),
+                    editing.then_some(Kind::Local),
+                    "during_turn={during_turn} key={key:?}"
+                );
+                assert_eq!(
+                    shared.ctx.memory(|memory| memory.has_focus(id)),
+                    editing,
+                    "during_turn={during_turn} key={key:?}"
+                );
                 if editing {
-                    assert!(probe::fields().iter().any(|field| {
-                        field.id == id && field.enabled && field.focused_when_drawn
-                    }));
+                    assert!(
+                        probe::fields().iter().any(|field| {
+                            field.id == id && field.enabled && field.focused_when_drawn
+                        }),
+                        "during_turn={during_turn} key={key:?}: actual focused TextEdit"
+                    );
                 } else {
                     assert!(
                         !shared
                             .ctx
-                            .input(|input| input.key_pressed(egui::Key::Escape))
+                            .input(|input| input.key_pressed(egui::Key::Escape)),
+                        "during_turn={during_turn} key={key:?}: search must consume Escape"
                     );
                 }
                 trace.push((
                     app.search_query.clone(),
                     app.show_search_bar,
                     app.fullscreen_idx,
+                    key,
+                    pass.focused_input.or(pass.recovering_input),
+                    pass.owner,
                 ));
             }
             results.push(trace);
             crate::key_input::clear_test_frame();
         }
-        assert_eq!(results[0], results[1]);
+        assert_eq!(
+            results[0], results[1],
+            "during_turn=false vs true: per-key traces including widget IDs and owners"
+        );
     }
 
     // R22: run the actual full App update, through all later grid/search phases.
