@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Gate rustc warning growth; --update records an explicitly accepted baseline.
 
-Only local path packages under the repository are counted. Distinct primary
-source spans count as distinct occurrences; identical spans replayed for lib,
-lib-test, or cached Cargo diagnostics count once. Positions never enter the
-baseline, so moving a warning does not change its key.
+Only local path packages under the repository are counted. Each distinct primary
+source span counts separately, including spans grouped into one warning.
+Identical spans replayed for lib, lib-test, or cached Cargo diagnostics count
+once. Spanless warnings count once per key. Positions never enter the baseline,
+so moving a warning does not change its key.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from urllib.parse import unquote, urlsplit
 
 COMMAND = ["cargo", "check", "-p", "mimageviewer", "--all-targets",
            "--features", "test-script", "--message-format=json"]
-HEADER = """# rustc warning baseline v1: JSON object per line; positions are not keys.
+HEADER = """# rustc warning baseline v2: JSON object per line; positions are not keys.
 # Command: python scripts/check_rust_warnings.py --update
 # Scope: mimageviewer and repository-local path dependencies, not registry/clippy.
 # Count: distinct primary source spans, deduplicated across targets and replays.
@@ -131,26 +132,33 @@ def collect_warnings(lines, root):
                 positions.append((file, span.get("byte_start"), span.get("byte_end"),
                                   span.get("line_start"), span.get("column_start"),
                                   span.get("line_end"), span.get("column_end")))
-        if positions:
-            file = positions[0][0]
-            identity = tuple(sorted(positions, key=repr))
-        else:
+        if not positions:
             # Spanless warnings and macro diagnostics outside the tree belong to
             # the local target; indistinguishable spanless replays count once.
             file = source_file(record["target"]["src_path"], root, package)
             if file is None:
                 raise ValueError("Local warning has no repository-local source location")
-            identity = ("spanless",)
-        key = (file, lint, message["message"])
-        occurrences[key].add(identity)
+            positions = [(file, "spanless")]
+        for identity in positions:
+            key = (identity[0], lint, message["message"])
+            occurrences[key].add(identity)
     if not finished:
         raise ValueError("Cargo did not report a successful build-finished record")
     return Counter({key: len(value) for key, value in occurrences.items()})
 
 
-def load_baseline(path):
+def load_baseline(path, *, update=False):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header = HEADER.splitlines()[0]
+    supported_headers = {header}
+    if update:
+        # Explicit regeneration may read v1 rows, but never compare their counts.
+        supported_headers.add(header.replace(" v2:", " v1:"))
+    if not lines or lines[0] not in supported_headers:
+        raise ValueError("Unsupported warning baseline header (expected baseline v2); "
+                         "regenerate with python scripts/check_rust_warnings.py --update")
     counts = Counter()
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(lines, 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         row = json.loads(line)
@@ -191,7 +199,7 @@ def main(argv=None):
     baseline = root / "scripts/warning-baseline.txt"
     try:
         # Validate the baseline before compiling, even on --update.
-        accepted = load_baseline(baseline)
+        accepted = load_baseline(baseline, update=args.update)
         current = run_check(root)
         if args.update:
             write_baseline(baseline, current)

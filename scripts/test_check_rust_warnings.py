@@ -32,14 +32,17 @@ def baseline_fixture():
 
 
 def warning(file="src/lib.rs", position=10, lint="dead_code", text="method `label` is never used",
-            package="path+file:///G:/repo%20with%20spaces#mimageviewer@5.13.0", target="lib"):
+            package="path+file:///G:/repo%20with%20spaces#mimageviewer@5.13.0", target="lib",
+            positions=None):
+    positions = [position] if positions is None else positions
     return {"reason": "compiler-message", "package_id": package,
             "target": {"src_path": ROOT + "/src/lib.rs", "kind": [target]},
             "message": {"level": "warning", "message": text,
                         "code": {"code": lint} if lint else None,
                         "spans": [{"file_name": file, "is_primary": True,
                                    "byte_start": position, "byte_end": position + 1,
-                                   "line_start": position, "column_start": 1}]}}
+                                   "line_start": position, "column_start": 1}
+                                  for position in positions]}}
 
 
 def collect(*records, root=ROOT):
@@ -55,6 +58,28 @@ class WarningGateTests(unittest.TestCase):
     def test_replays_and_lib_test_deduplicate_but_distinct_calls_count(self):
         self.assertEqual(sum(collect(warning(), warning(target="test"), warning(),
                                     warning(position=20)).values()), 2)
+
+    def test_multiple_primary_spans_count_separately(self):
+        counts = collect(warning(text="methods `a` and `b` are never used", positions=[10, 20]))
+        self.assertEqual(counts, Counter({("src/lib.rs", "dead_code",
+                                         "methods `a` and `b` are never used"): 2}))
+
+    def test_grouped_spans_deduplicate_across_lib_test_and_replays(self):
+        text = "multiple methods are never used"
+        counts = collect(warning(text=text, positions=[10, 20]),
+                         warning(text=text, positions=[20, 10], target="test"),
+                         warning(text=text, positions=[10, 20]),
+                         warning(text=text, positions=[20]))
+        self.assertEqual(counts, Counter({("src/lib.rs", "dead_code", text): 2}))
+
+    def test_grouped_warning_extra_primary_span_stops_with_increase(self):
+        text = "multiple methods are never used"
+        accepted = collect(warning(text=text, positions=[10, 20]))
+        current = collect(warning(text=text, positions=[10, 20, 30]))
+        code, output, _ = self.run_main(accepted, current)
+        self.assertEqual(code, 1)
+        self.assertIn("New/increased rustc warnings", output)
+        self.assertIn("+1 src/lib.rs [dead_code] " + text, output)
 
     def test_scope_and_vendor_path_normalization(self):
         vendor = "path+file:///G:/repo%20with%20spaces/vendor/tantivy#0.26.2"
@@ -133,7 +158,7 @@ class WarningGateTests(unittest.TestCase):
             gate.write_baseline(path, counts)
             self.assertEqual(gate.load_baseline(path), counts)
             text = path.read_text(encoding="utf-8")
-            self.assertTrue(text.startswith("# rustc warning baseline v1"))
+            self.assertTrue(text.startswith("# rustc warning baseline v2"))
             self.assertNotIn("line_start", text)
             self.assertNotIn(b"\r", path.read_bytes())
             self.assertIn('"count": 2', text)
@@ -143,13 +168,60 @@ class WarningGateTests(unittest.TestCase):
             for row in ({"file": "src/lib.rs", "lint": "", "message": "x", "count": True},
                         {"file": "../outside", "lint": "", "message": "x", "count": 1},
                         {"file": "src/lib.rs", "count": 1}):
-                path.write_text(json.dumps(row), encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    gate.load_baseline(path)
+                path.write_text(gate.HEADER + json.dumps(row), encoding="utf-8")
+                for update in (False, True):
+                    with self.subTest(row=row, update=update), self.assertRaises(ValueError):
+                        gate.load_baseline(path, update=update)
             valid = json.dumps(dict(file="src/lib.rs", lint="", message="x", count=1))
-            path.write_text(valid + "\n" + valid, encoding="utf-8")
+            path.write_text(gate.HEADER + valid + "\n" + valid, encoding="utf-8")
             with self.assertRaises(ValueError):
                 gate.load_baseline(path)
+
+    def test_old_baseline_header_stops_before_check_with_regeneration_message(self):
+        with baseline_fixture() as path:
+            gate.write_baseline(path, collect(warning()))
+            old = path.read_text(encoding="utf-8").replace("baseline v2:", "baseline v1:")
+            path.write_text(old, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "regenerate.*--update"):
+                gate.load_baseline(path)
+            load_baseline = gate.load_baseline
+            with patch.object(gate, "load_baseline",
+                              side_effect=lambda *args, **kwargs: load_baseline(path, **kwargs)), \
+                    patch.object(gate, "run_check") as check, \
+                    patch.object(gate, "write_baseline") as write, \
+                    contextlib.redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(gate.main([]), 1)
+                check.assert_not_called()
+                write.assert_not_called()
+            self.assertIn("baseline v2", output.getvalue())
+            self.assertIn("regenerate", output.getvalue())
+            self.assertIn("Push stopped", output.getvalue())
+            self.assertEqual(path.read_text(encoding="utf-8"), old)
+
+    def test_explicit_update_regenerates_old_baseline_as_v2(self):
+        with baseline_fixture() as path:
+            gate.write_baseline(path, collect(warning()))
+            path.write_text(path.read_text(encoding="utf-8").replace("baseline v2:", "baseline v1:"),
+                            encoding="utf-8")
+            current = collect(warning(positions=[10, 20]))
+            load_baseline, write_baseline = gate.load_baseline, gate.write_baseline
+            with patch.object(gate, "load_baseline",
+                              side_effect=lambda *args, **kwargs: load_baseline(path, **kwargs)), \
+                    patch.object(gate, "run_check", return_value=current), \
+                    patch.object(gate, "write_baseline",
+                                 side_effect=lambda _, counts: write_baseline(path, counts)), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gate.main(["--update"]), 0)
+            self.assertEqual(gate.load_baseline(path), current)
+            self.assertTrue(path.read_text(encoding="utf-8").startswith("# rustc warning baseline v2:"))
+
+    def test_missing_or_unknown_baseline_header_is_rejected(self):
+        with baseline_fixture() as path:
+            for header in ("", "# comment only\n", gate.HEADER.replace("baseline v2:", "baseline v3:")):
+                path.write_text(header, encoding="utf-8")
+                for update in (False, True):
+                    with self.subTest(header=header, update=update), self.assertRaisesRegex(ValueError, "baseline v2"):
+                        gate.load_baseline(path, update=update)
 
     def run_main(self, accepted, current, update=False):
         output = io.StringIO()
