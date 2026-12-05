@@ -40,6 +40,11 @@
 
 ## 1. 優先候補
 
+### 1.997 操作のスクリプトで、表紙なしの見開きでは page.is_last / is_first が常に () になり、既定の雛形 next_or_next_book がエラーになる — 5ch の報告から (2026-12-05)
+
+- 状態: **番号の確保だけ (2026-12-05、統括)**。修正はブランチ `script-islast-997` で行い、利用者の確認まで master へは入れない (利用者指示「ブランチで直す」)。
+- 原因 (コード読み、実機の観測は報告者のみ): `resident_final_unit_composition_from_snapshot` が `cache.complete_page_permutation?` を必要な設定 (`spread_composition_requires_complete`) かどうかに関係なく要求する。表紙なし見開きの既定では証明が作られず、常に None → `()`。雛形 (`assets/operation_scripts.default.rhai`) は `()` を確かめていない。v5.9.0 から。
+
 ### 1.996 Rust の warning を整理する (must_use の無視・未使用コード・clippy の書き方の指摘) — v5.13.0 の push の出力から、利用者判断 (2026-12-04)
 
 - 状態: **段1・段2 は master へ取り込み (ce5983fa6、2026-12-05、統括。master be020ceed の本体 lib 全件 23,397 件成功)。ブランチ `warnings-996` で完了 (ac17e5d08・e32eb78a2・44a7347bc、独立レビューはどちらも ACCEPT、本体 lib 全件は e32eb78a2 で 23,246 件成功、残る 2 件は nextest の gpu グループの追従漏れで 44a7347bc で解消)。master への取り込みは統括。段3と再発防止の検査は未着手。v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
