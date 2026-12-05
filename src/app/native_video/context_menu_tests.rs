@@ -2,10 +2,69 @@
 use super::*;
 use crate::ui_dialogs::context_menu::FsContextMenuResult;
 use crate::video::native_window::{NativeVideoMouseButton, NativeVideoMouseButtonEvent};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static MENU_CAPTURE: RefCell<Option<CapturedMenu>> = const { RefCell::new(None) };
+    static PRESS_NOW: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Used only by cfg(test) input-clock seams; other tests retain the real clock.
+pub(crate) fn frozen_press_elapsed(started_at: Instant) -> Option<Duration> {
+    PRESS_NOW.with(|now| {
+        now.get()
+            .map(|now| now.saturating_duration_since(started_at))
+    })
+}
+
+pub(crate) struct PressTimeForTest(pub(crate) Instant);
+
+impl PressTimeForTest {
+    pub(crate) fn elapsed(&self) -> Duration {
+        frozen_press_elapsed(self.0).unwrap_or_else(|| self.0.elapsed())
+    }
+}
+
+struct FrozenPressClock(Option<Instant>);
+
+impl Drop for FrozenPressClock {
+    fn drop(&mut self) {
+        PRESS_NOW.with(|now| now.set(self.0));
+    }
+}
+
+fn freeze_press_elapsed(
+    app: &App,
+    button: NativeVideoMouseButton,
+    elapsed: Duration,
+) -> FrozenPressClock {
+    let started_at = match button {
+        NativeVideoMouseButton::Right => app
+            .native_video_secondary_press_start
+            .map(|(at, _)| at)
+            .or_else(|| app.mouse_ring_flick.as_ref().map(|flick| flick.start_time))
+            .or_else(|| app.mouse_gesture.as_ref().map(|gesture| gesture.start_time))
+            .expect("right-button down must own a recorded press"),
+        NativeVideoMouseButton::Left => {
+            let Some(NativeVideoPointerDown::PlaybackClick { at, .. }) =
+                app.native_video_pointer_down.as_ref()
+            else {
+                panic!("left-button down must own a playback click");
+            };
+            *at
+        }
+        _ => panic!("unsupported test button"),
+    };
+    // Both endpoints come from the recorded press, never the scheduler's time.
+    let clock = FrozenPressClock(PRESS_NOW.with(|now| now.replace(Some(started_at + elapsed))));
+    assert_eq!(PressTimeForTest(started_at).elapsed(), elapsed);
+    if let Some(flick) = app.mouse_ring_flick.as_ref() {
+        assert_eq!(flick.elapsed(), elapsed);
+    }
+    if let Some(gesture) = app.mouse_gesture.as_ref() {
+        assert_eq!(gesture.elapsed(), elapsed);
+    }
+    clock
 }
 
 struct CapturedMenu {
@@ -124,6 +183,7 @@ fn assert_next_left_click_toggles_playback(app: &mut App, ctx: &egui::Context) {
     let playing = app.fs_video_player(0).unwrap().intent_playing();
     app.handle_native_video_mouse_button(ctx, 0, button(NativeVideoMouseButton::Left, true));
     assert!(app.native_video_pointer_down.is_some());
+    let _clock = freeze_press_elapsed(app, NativeVideoMouseButton::Left, Duration::from_millis(10));
     app.handle_native_video_mouse_button(ctx, 0, button(NativeVideoMouseButton::Left, false));
     assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !playing);
 }
@@ -134,8 +194,11 @@ fn native_video_menu_896_long_press_release_is_presented_once_and_retires_reques
     let (mut app, ctx) = fixture();
     let menu = MenuCapture::new();
     app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, true));
-    // Move the recorded press back in time, without sleeping or running a real window.
-    app.native_video_secondary_press_start.as_mut().unwrap().0 -= Duration::from_millis(401);
+    let _clock = freeze_press_elapsed(
+        &app,
+        NativeVideoMouseButton::Right,
+        Duration::from_millis(401),
+    );
     app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, false));
     assert_eq!(app.fs_context_menu_idx, Some(0));
     render(&mut app, &ctx);
@@ -159,6 +222,11 @@ fn native_video_menu_896_short_tap_is_presented_once_and_retires_request() {
         app.settings.ring_shortcuts.short_right_click_video =
             crate::ring_shortcut::ViewerShortRightClickAction::ContextMenu;
         app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, true));
+        let _clock = freeze_press_elapsed(
+            &app,
+            NativeVideoMouseButton::Right,
+            Duration::from_millis(10),
+        );
         app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, false));
         assert_eq!(app.fs_context_menu_idx, Some(0));
         render(&mut app, &ctx);
@@ -175,7 +243,11 @@ fn native_video_menu_896_held_press_keeps_main_release_timing() {
     let (mut app, ctx) = fixture();
     let menu = MenuCapture::new();
     app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, true));
-    app.native_video_secondary_press_start.as_mut().unwrap().0 -= Duration::from_millis(401);
+    let _clock = freeze_press_elapsed(
+        &app,
+        NativeVideoMouseButton::Right,
+        Duration::from_millis(401),
+    );
     render(&mut app, &ctx);
     assert!(menu.calls().is_empty());
     assert!(app.fs_context_menu_idx.is_none());

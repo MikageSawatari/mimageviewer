@@ -16639,6 +16639,8 @@ impl App {
                 }
             }
             if let Some((start_time, start_pos)) = self.native_video_secondary_press_start.take() {
+                #[cfg(test)]
+                let start_time = context_menu_tests::PressTimeForTest(start_time);
                 if pos.distance(start_pos) < 20.0 {
                     if start_time.elapsed() >= std::time::Duration::from_millis(400) {
                         self.fs_context_menu_idx = Some(fs_idx);
@@ -16871,6 +16873,8 @@ impl App {
         let dx = event.x - start_x;
         let dy = event.y - start_y;
         let moved_sq = dx.saturating_mul(dx) + dy.saturating_mul(dy);
+        #[cfg(test)]
+        let started_at = context_menu_tests::PressTimeForTest(started_at);
         let click_like =
             moved_sq <= 36 && started_at.elapsed() <= std::time::Duration::from_millis(500);
         if !click_like || self.settings.vst3_gui_visible {
@@ -16933,6 +16937,8 @@ impl App {
         if current_pos.distance(pos) >= 20.0 {
             return;
         }
+        #[cfg(test)]
+        let start_time = context_menu_tests::PressTimeForTest(start_time);
         let remaining = std::time::Duration::from_millis(400).saturating_sub(start_time.elapsed());
         if remaining.is_zero() {
             self.native_video_secondary_press_start = None;

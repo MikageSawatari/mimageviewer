@@ -3764,6 +3764,12 @@ impl MouseGestureState {
     }
 
     pub fn elapsed(&self) -> Duration {
+        #[cfg(all(test, windows))]
+        if let Some(elapsed) =
+            crate::app::native_video_context_menu_tests::frozen_press_elapsed(self.start_time)
+        {
+            return elapsed;
+        }
         self.start_time.elapsed()
     }
 
@@ -3803,6 +3809,12 @@ impl MouseFlickState {
     }
 
     pub fn elapsed(&self) -> Duration {
+        #[cfg(all(test, windows))]
+        if let Some(elapsed) =
+            crate::app::native_video_context_menu_tests::frozen_press_elapsed(self.start_time)
+        {
+            return elapsed;
+        }
         self.start_time.elapsed()
     }
 
