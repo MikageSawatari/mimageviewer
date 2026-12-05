@@ -60,7 +60,22 @@ pub(crate) mod test_gpu_group;
 mod test_native_focus;
 #[cfg(test)]
 #[path = "../tests/support/ui_harness.rs"]
-pub(crate) mod test_ui;
+mod test_ui_harness;
+#[cfg(test)]
+pub(crate) mod test_ui {
+    pub(crate) use super::test_ui_harness::*;
+
+    /// Retain paint/platform observations from a fixture with no renderer.
+    /// Texture upload/submission tests must consume their deltas instead of using this helper.
+    pub(crate) fn headless_paint_output(mut output: egui::FullOutput) -> egui::FullOutput {
+        egui::FullOutput {
+            textures_delta: std::mem::take(&mut output.textures_delta),
+            ..Default::default()
+        }
+        .drop_without_applying_deltas();
+        output
+    }
+}
 mod wgpu_backend_policy;
 mod wheel_input;
 
@@ -129,6 +144,8 @@ pub use app::draw_collection_placeholder_snapshot_fixture;
 pub use app::draw_container_type_icon_snapshot_fixture;
 pub use app::draw_thumbnail_filename_width_snapshot_fixture;
 #[doc(hidden)]
+pub use app::draw_thumbnail_image_names_snapshot_fixture;
+#[doc(hidden)]
 pub use app::draw_thumbnail_name_style_snapshot_fixture;
 #[doc(hidden)]
 pub use app::draw_video_thumbnail_indicator_snapshot_fixture;
@@ -157,6 +174,13 @@ pub use ui_main::draw_effetune_show_only_snapshot_fixture;
 pub mod archive_cache;
 pub mod archive_converter;
 pub mod archive_origin;
+#[cfg_attr(
+    test,
+    expect(
+        dead_code,
+        reason = "The shared audio artwork fuzz targets are called by scripts/audio-art-rust-gate through its own source inclusion, but are unused in core library tests"
+    )
+)]
 pub(crate) mod audio_album_art;
 pub mod audio_decode;
 pub mod audio_normalize_db;
@@ -263,8 +287,12 @@ pub mod filename_sort;
 pub mod filename_stack;
 pub mod filename_stack_script;
 mod final_composite;
+pub(crate) mod flipbook;
 pub mod folder_cell_background;
 pub mod image_combine;
+mod ui_flipbook;
+#[doc(hidden)]
+pub use ui_flipbook::draw_flipbook_snapshot_fixture;
 mod image_folder_zip;
 mod image_folder_zip_job;
 mod image_folder_zip_metadata;
@@ -300,6 +328,10 @@ pub use global_search_ui::{
     draw_global_search_reject_snapshot_fixture,
 };
 pub mod app_icon;
+#[expect(
+    dead_code,
+    reason = "The shared palette ico_path field is consumed by both build scripts; this library inclusion uses embedded png_bytes"
+)]
 mod app_icon_palette;
 pub mod gpu_info;
 #[cfg(any(test, feature = "dev-tools"))]
@@ -427,6 +459,13 @@ pub mod rotation_db;
 #[cfg(any(not(feature = "portable"), test))]
 mod runtime_cleanup;
 #[cfg(any(not(feature = "portable"), test))]
+#[cfg_attr(
+    windows,
+    expect(
+        dead_code,
+        reason = "Handoff is used by the launcher through its own path inclusion; the core does not construct launcher handoffs, and core unit tests do not configure a spawned launcher child"
+    )
+)]
 mod runtime_locks;
 
 /// Pin the launcher runtime containing this executable for a companion process.
@@ -986,7 +1025,7 @@ impl PendingMouseNavPresses {
         // cannot leave a press's evidence attached to the next batch.
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
                 let count = (pending as u32).wrapping_add(1);
                 let initial_press = if repeat { 0 } else { Self::NON_REPEAT };
                 Some(u64::from(count) | (pending & Self::NON_REPEAT) | initial_press)

@@ -1113,25 +1113,6 @@ pub(super) fn cached_collection_landscape_flags(entries: &[RemoteEntry]) -> Vec<
     .unwrap_or_else(|| vec![false; entries.len()])
 }
 
-pub(super) fn cached_grid_item_landscape_flags(items: &[GridItem]) -> Vec<bool> {
-    cached_image_landscape_flags(
-        items.len(),
-        |index| match items.get(index)? {
-            GridItem::Image(path) => Some(path.as_path()),
-            _ => None,
-        },
-        || true,
-    )
-    .unwrap_or_else(|| vec![false; items.len()])
-}
-
-pub(super) fn cached_prepared_collection_landscape_flags(
-    entries: &[crate::collection_store::PreparedCollectionEntry],
-) -> Vec<bool> {
-    cached_prepared_collection_landscape_flags_while(entries, || true)
-        .unwrap_or_else(|| vec![false; entries.len()])
-}
-
 pub(super) fn cached_prepared_collection_landscape_flags_while(
     entries: &[crate::collection_store::PreparedCollectionEntry],
     keep_running: impl FnMut() -> bool,
@@ -1465,6 +1446,7 @@ fn include_collection_candidate_handling(settings: &Settings, candidate: &Candid
     true
 }
 
+#[cfg(test)]
 fn map_tag_item_keys(
     item_keys: Vec<String>,
     filter: TagItemKind,
@@ -1482,6 +1464,7 @@ fn map_tag_item_keys(
     )
 }
 
+#[cfg(test)]
 fn map_tag_item_keys_with_entry_limit(
     item_keys: Vec<String>,
     filter: TagItemKind,

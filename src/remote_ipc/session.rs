@@ -1157,6 +1157,11 @@ pub(crate) enum RemoteWritePayload {
     ReadingSettings {
         request: RemoteWriteRequest,
         is_directory: bool,
+        spread_defaults: Option<(
+            crate::settings::SpreadMode,
+            crate::settings::ReadingFlow,
+            crate::settings::ReadingDirection,
+        )>,
     },
     ReadingProgress {
         request: RemoteWriteRequest,
@@ -1180,6 +1185,20 @@ impl RemoteWritePayload {
                 ..
             }
         )
+    }
+    pub(crate) fn spread_defaults(
+        &self,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        match self {
+            Self::ReadingSettings {
+                spread_defaults, ..
+            } => *spread_defaults,
+            _ => None,
+        }
     }
     pub(crate) fn reading_progress(&self) -> Option<&ValidatedRemoteReadingProgress> {
         match self {
@@ -1386,6 +1405,15 @@ enum UiRequestEnqueueError {
 impl ClaimedRemoteWrite {
     pub(crate) fn reading_target_is_directory(&self) -> bool {
         self.request.reading_target_is_directory()
+    }
+    pub(crate) fn spread_defaults(
+        &self,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        self.request.spread_defaults()
     }
     pub(crate) fn composition_admission(
         &self,
@@ -2119,6 +2147,7 @@ impl SessionHandle {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_write(
         &self,
         request: RemoteWriteRequest,
@@ -2127,6 +2156,7 @@ impl SessionHandle {
         self.submit_write_with_timeout(request, operation, UI_REQUEST_ACCEPT_TIMEOUT)
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_write_with_composition(
         &self,
         request: RemoteWriteRequest,
@@ -2141,6 +2171,7 @@ impl SessionHandle {
         )
     }
 
+    #[cfg(test)]
     fn submit_write_with_timeout(
         &self,
         request: RemoteWriteRequest,
@@ -2206,6 +2237,7 @@ impl SessionHandle {
 
     /// App 所有の `book_resume_db` へ 1 件だけ問い合わせる。container worker は
     /// DB 接続を開かず、この UI request と現在の外側 session operation を使う。
+    #[cfg(test)]
     pub(crate) fn read_book_resume(
         &self,
         path: &std::path::Path,
@@ -2213,6 +2245,7 @@ impl SessionHandle {
         self.read_book_resume_with_timeout(path, UI_REQUEST_ACCEPT_TIMEOUT)
     }
 
+    #[cfg(test)]
     fn read_book_resume_with_timeout(
         &self,
         path: &std::path::Path,
@@ -2222,13 +2255,6 @@ impl SessionHandle {
             .map(|position| position.map(|position| position.page))
     }
 
-    pub(crate) fn read_book_position(
-        &self,
-        path: &std::path::Path,
-    ) -> Result<Option<crate::book_resume_db::ReadingPosition>, UiReadError> {
-        self.read_book_position_with_timeout(path, UI_REQUEST_ACCEPT_TIMEOUT)
-    }
-
     pub(crate) fn read_book_position_key(
         &self,
         key: &crate::book_resume_key::BookResumeKey,
@@ -2236,6 +2262,7 @@ impl SessionHandle {
         self.read_book_position_key_with_timeout(key, UI_REQUEST_ACCEPT_TIMEOUT)
     }
 
+    #[cfg(test)]
     fn read_book_position_with_timeout(
         &self,
         path: &std::path::Path,

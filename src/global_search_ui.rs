@@ -1250,16 +1250,6 @@ pub(crate) fn hit_rating_key(hit_path: &str) -> String {
     }
 }
 
-/// 単一の★値が rating_filter を通るかを判定 (画像系・コンテナ系の共通ルール)。
-///
-/// `passes_rating_filter` (app.rs) と同じく `s <= 5 && rf[s]`。
-/// 検索ヒットは「★絞り込み対象」のみ (動画 / セパレータは検索ヒットに上らない) なので
-/// `accepts_rating()` 分岐は不要。
-pub(crate) fn rating_passes_for_stars(stars: u8, rf: &[bool; 6]) -> bool {
-    let s = stars as usize;
-    s <= 5 && rf[s]
-}
-
 /// Ctrl+G drilled view: `current_path` の直下サブフォルダごとに、配下ヒットの
 /// per-★ 件数 (★なし..★5、6 バケット) を集計する。`folder_rating_match` から
 /// 引かれて、フォルダ右下のフィルタ件数バッジに表示される。
@@ -1524,6 +1514,7 @@ fn build_flat_items_with_recipe(
 ///
 /// 直接のヒットは表示・サムネイルにもSTORED署名を引き継ぐ。検索枝は従来のplaceholder。
 /// 並べ替えも worker が得た `GlobalHit::{mtime,file_size}` を使い、UI thread のstatは増やさない。
+#[cfg(test)]
 pub(crate) fn build_drilled_items(
     state: &GlobalSearchState,
     current_path: &Path,
@@ -1681,15 +1672,6 @@ fn fs_hit_thumbnail_meta(
     }
 }
 
-/// ZIP コンテナをドリルインしたときのアイテム構築 (v0.8.0 はフラット表示)。
-fn build_drilled_zip_items(
-    state: &GlobalSearchState,
-    zip_path: &Path,
-    rating_filter: &[bool; 6],
-) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
-    build_drilled_zip_items_with_recipe(state, zip_path, rating_filter, &Default::default())
-}
-
 fn build_drilled_zip_items_with_recipe(
     state: &GlobalSearchState,
     zip_path: &Path,
@@ -1806,6 +1788,7 @@ fn search_rating_keys_for_view(state: &GlobalSearchState, view: &GlobalSearchVie
     keys
 }
 
+#[cfg(test)]
 fn sort_search_items_by_rating(
     items: &mut Vec<GridItem>,
     image_metas: &mut Vec<Option<(i64, i64)>>,
@@ -2558,6 +2541,7 @@ impl App {
     ///
     /// catalog / folder_history / current_folder は触らない — Ctrl+G は `saved_folder` で
     /// 独自に戻り先を保持するため、実フォルダの概念は介入させない。
+    #[cfg(test)]
     pub(crate) fn replace_search_view_items(
         &mut self,
         items: Vec<GridItem>,

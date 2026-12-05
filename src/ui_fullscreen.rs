@@ -143,6 +143,9 @@ mod display_basis_tests;
 mod final_demand_topology_tests;
 #[cfg(test)]
 mod next_final_demand_tests;
+pub(crate) mod operation_script_page_state;
+#[cfg(test)]
+mod operation_script_page_state_tests;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -159,7 +162,7 @@ use crate::app::{
     FsNavigationPurpose, FsNavigationSequence, FsNavigationSequenceTarget,
     FsNavigationStillChromeInputs, FsNavigationTargetPhase, FsOpenMaterialization,
     FsOpenPerfRecorder, FsOpenPerfSpan, FsOverflowPanelState, FsPageLoadState, FsPrefetchIndicator,
-    FsPrefetchPageState, FsPrefetchSideDisplay, PassthroughRenditionPerfCall,
+    FsPrefetchPageState, FsPrefetchSideDisplay, PageEditTool, PassthroughRenditionPerfCall,
     PassthroughRenditionPerfRecorder, PassthroughRenditionPerfSpan, PollPrefetchOrigin,
     ViewerPresentation, build_fs_prefetch_indicator,
 };
@@ -3178,6 +3181,7 @@ impl FsNavigatorTextureSources {
         }
     }
 
+    #[cfg(test)]
     fn spread(
         left_idx: usize,
         left: Option<FullscreenPaintResource>,
@@ -3263,6 +3267,7 @@ impl FsNavigatorTextureSources {
             .collect();
     }
 
+    #[cfg(test)]
     fn texture_for_page<'a>(
         &'a self,
         page_idx: usize,
@@ -5088,33 +5093,39 @@ fn fs_loupe_suppressed_by_edit_mode(
 #[derive(Debug, Clone, Copy)]
 struct LoupeSampleMapping {
     uv_rect: egui::Rect,
+    #[cfg(test)]
     image_rect: egui::Rect,
 }
 
 fn loupe_sample_mapping(
     uv_center: egui::Vec2,
     half_uv: egui::Vec2,
-    loupe_rect: egui::Rect,
+    _loupe_rect: egui::Rect,
 ) -> LoupeSampleMapping {
     debug_assert!(half_uv.x > 0.0 && half_uv.y > 0.0);
     let desired_min = uv_center - half_uv;
     let desired_max = uv_center + half_uv;
     let uv_min = egui::pos2(desired_min.x.clamp(0.0, 1.0), desired_min.y.clamp(0.0, 1.0));
     let uv_max = egui::pos2(desired_max.x.clamp(0.0, 1.0), desired_max.y.clamp(0.0, 1.0));
-    let desired_size = desired_max - desired_min;
-    let image_min_fraction = egui::vec2(
-        (uv_min.x - desired_min.x) / desired_size.x,
-        (uv_min.y - desired_min.y) / desired_size.y,
-    );
-    let image_max_fraction = egui::vec2(
-        (uv_max.x - desired_min.x) / desired_size.x,
-        (uv_max.y - desired_min.y) / desired_size.y,
-    );
-    let image_min = loupe_rect.min + image_min_fraction * loupe_rect.size();
-    let image_max = loupe_rect.min + image_max_fraction * loupe_rect.size();
+    #[cfg(test)]
+    let image_rect = {
+        let desired_size = desired_max - desired_min;
+        let image_min_fraction = egui::vec2(
+            (uv_min.x - desired_min.x) / desired_size.x,
+            (uv_min.y - desired_min.y) / desired_size.y,
+        );
+        let image_max_fraction = egui::vec2(
+            (uv_max.x - desired_min.x) / desired_size.x,
+            (uv_max.y - desired_min.y) / desired_size.y,
+        );
+        let image_min = _loupe_rect.min + image_min_fraction * _loupe_rect.size();
+        let image_max = _loupe_rect.min + image_max_fraction * _loupe_rect.size();
+        egui::Rect::from_min_max(image_min, image_max)
+    };
     LoupeSampleMapping {
         uv_rect: egui::Rect::from_min_max(uv_min, uv_max),
-        image_rect: egui::Rect::from_min_max(image_min, image_max),
+        #[cfg(test)]
+        image_rect,
     }
 }
 
@@ -6710,6 +6721,7 @@ pub(crate) fn metadata_panel_rect_with_seek_height(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn metadata_panel_rect(full_rect: egui::Rect) -> egui::Rect {
     metadata_panel_rect_with_seek_height(full_rect, StillSeekGeometry::bar_only().total_height)
 }
@@ -7621,6 +7633,7 @@ fn touch_panel_handle_rect(
     )
 }
 
+#[cfg(test)]
 fn still_touch_panel_handle_rect(
     full_rect: egui::Rect,
     edge: crate::ui_helpers::PanelEdge,
@@ -7646,6 +7659,7 @@ fn still_touch_panel_handle_rect_with_seek_height(
     )
 }
 
+#[cfg(test)]
 fn still_touch_panel_handle_rects(full_rect: egui::Rect) -> [egui::Rect; 2] {
     still_touch_panel_handle_rects_with_seek_height(
         full_rect,
@@ -7724,6 +7738,7 @@ fn visible_touch_panel_handle_rects(
     ]
 }
 
+#[cfg(test)]
 fn extend_touch_excluded_with_panel_handles(
     excluded: &mut Vec<egui::Rect>,
     full_rect: egui::Rect,
@@ -8517,6 +8532,7 @@ impl FullscreenSidePanelClickChrome {
     }
 }
 
+#[cfg(test)]
 fn fullscreen_side_panel_rects(
     full_rect: egui::Rect,
     chrome_enabled: bool,
@@ -8570,6 +8586,7 @@ fn fullscreen_side_panel_rects_with_seek_height(
     }
 }
 
+#[cfg(test)]
 fn fullscreen_side_panel_contains_pointer(
     full_rect: egui::Rect,
     pos: egui::Pos2,
@@ -8867,6 +8884,7 @@ pub(crate) fn metadata_panel_hover_activation_rect(full_rect: egui::Rect) -> egu
 /// 開くときは右端トリガ、開いた後は実描画矩形 + sustain margin を使う。
 /// The primary call site now runs before navigator-consumed image input returns; panel drawing
 /// repeats the same idempotent update only for modal paths that bypass the general input handler.
+#[cfg(test)]
 pub(crate) fn metadata_panel_hover_active_at(
     full_rect: egui::Rect,
     pointer_pos: Option<egui::Pos2>,
@@ -8901,6 +8919,7 @@ pub(crate) fn metadata_panel_hover_active_at_with_seek_height(
 /// 画像用左パネルの端ホバーラッチを現在座標から更新する。
 /// 新規表示は左端の細いトリガだけ、表示後は実描画矩形の周囲にヒステリシス余白を持たせる。
 /// タブへ斜めに移動する途中でトリガを抜けても、余白内なら閉じない。
+#[cfg(test)]
 fn adjustment_panel_hover_active_at(
     full_rect: egui::Rect,
     pointer_pos: Option<egui::Pos2>,
@@ -10472,6 +10491,7 @@ impl VerticalReadingPage {
         self.occurrence.idx
     }
 
+    #[cfg(test)]
     fn navigation_anchor_idx(self) -> usize {
         self.occurrence.navigation_anchor_idx
     }
@@ -10661,6 +10681,19 @@ impl ContinuousReadingUnitSpec {
     fn is_step(&self, idx: usize, slice: crate::page_split::PageSlice) -> bool {
         self.anchor_idx == idx && self.slice == slice
     }
+
+    /// Split halves share an item index. All consumers must prefer the exact
+    /// step before falling back to a navigation page inside a spread unit.
+    fn position_for(
+        units: &[Self],
+        idx: usize,
+        slice: crate::page_split::PageSlice,
+    ) -> Option<usize> {
+        units
+            .iter()
+            .position(|unit| unit.is_step(idx, slice))
+            .or_else(|| units.iter().position(|unit| unit.contains_idx(idx)))
+    }
 }
 
 fn continuous_reading_source_set_for_positions(
@@ -10698,10 +10731,6 @@ impl ContinuousReadingPageSize {
             rotation: crate::rotation_db::Rotation::None,
             logical_scale: 1.0,
         }
-    }
-
-    fn idx(&self) -> usize {
-        self.occurrence.idx
     }
 
     /// 寸法計算に使う**表示空間**の部分矩形。
@@ -10750,11 +10779,6 @@ impl ContinuousReadingPageSize {
             max,
         );
         (lo / ppp, hi / ppp)
-    }
-
-    fn drawn_visible_len(&self, axis: ContinuousAxis, pixels_per_point: f32) -> f32 {
-        let (lo, hi) = self.drawn_band(axis, pixels_per_point);
-        (hi - lo).max(1.0 / pixels_per_point.max(1.0))
     }
 }
 
@@ -13212,6 +13236,7 @@ impl App {
         target_pages.unwrap_or_else(|| self.fs_display_unit_page_indices(fs_idx))
     }
 
+    #[cfg(test)]
     fn rebind_fs_navigation_sequence_to_pages(
         &mut self,
         anchor_idx: usize,
@@ -13255,17 +13280,6 @@ impl App {
         // to the common all-page readiness gate while the same previous unit remains held.
         target.phase = FsNavigationTargetPhase::Awaiting { demand };
         true
-    }
-
-    fn reconcile_fs_navigation_sequence_to_spread_pair(
-        &mut self,
-        anchor_idx: usize,
-        spread_pair: SpreadPair,
-    ) -> bool {
-        self.rebind_fs_navigation_sequence_to_pages(
-            anchor_idx,
-            fs_display_pages_for_spread_pair(anchor_idx, spread_pair),
-        )
     }
 
     fn reconcile_fs_navigation_sequence_to_display_composition(
@@ -15425,7 +15439,8 @@ impl App {
         if matches!(finish, crate::app::FsNavigationSequenceFinish::ViewerExited) {
             self.similar_panel.clear_book_history();
         }
-        if had_navigation_owner && viewer_ended {
+        // A loader may release its lock before reporting failure; a reader without a page has still ended.
+        if viewer_ended && (had_navigation_owner || self.fullscreen_idx.is_none()) {
             self.fs_info_panel.on_fullscreen_exit();
         }
     }
@@ -15983,6 +15998,7 @@ impl App {
     /// ZipPla 風全画面ズームモードの描画。照準中はページ全体フィット + 枠、ズーム中は cover に
     /// `fs_zoom_factor` を掛けた範囲をカーソル位置でパンして描く。既存 `draw_fs_image` を
     /// ページ全体フィット指定で再利用する (新描画パスは足さない)。単ページ画像専用。
+    #[cfg(test)]
     fn draw_fs_zoom_mode(
         &mut self,
         ui: &mut egui::Ui,
@@ -16731,7 +16747,7 @@ impl App {
         *zoom != old_zoom
     }
 
-    /// 現在のフルスクリーン画像が PDF ページなら、指定ズームで再レンダリングを要求する。
+    /// 表示中の PDF ページに、指定ズームで再レンダリングを要求する。
     pub(crate) fn maybe_rerender_pdf(&mut self, zoom: f32) {
         if self.fs_exclusive_view.is_depth() {
             self.fs_pdf_rerender_demand.suppress_for_depth();
@@ -16746,6 +16762,18 @@ impl App {
             if matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
                 // 表示中ページのズーム由来再レンダなので priority レーン (即応)。
                 self.request_pdf_rerender(idx, zoom, true);
+            }
+            // Legacy 2D / PlaneView zoom scales the whole displayed spread uniformly.
+            // Analysis owns a separate single-page zoom; SpecifiedScale owns absolute
+            // per-page demand. Z and panorama keep their existing request paths.
+            if !self.analysis_mode
+                && self.effective_fullscreen_fit_mode() != FullscreenFitMode::SpecifiedScale
+                && !self.fs_zoom_mode_effective()
+                && !self.is_panorama_mode_active(idx)
+                && let Some(partner) = self.displayed_spread_partner(idx)
+                && matches!(self.items.get(partner), Some(GridItem::PdfPage { .. }))
+            {
+                self.request_pdf_rerender(partner, zoom, true);
             }
         }
     }
@@ -17136,6 +17164,7 @@ fn adjustment_panel_rect(full_rect: egui::Rect) -> egui::Rect {
     adjustment_panel_rect_with_seek_height(full_rect, StillSeekGeometry::bar_only().total_height)
 }
 
+#[cfg(test)]
 fn fullscreen_seek_panel_rect(full_rect: egui::Rect) -> egui::Rect {
     StillSeekGeometry::bar_only().panel_rect(full_rect)
 }
@@ -17304,6 +17333,7 @@ fn fullscreen_rect_excluding_fixed_bars_with_seek_height(
     egui::Rect::from_min_max(egui::pos2(full_rect.left(), top), egui::pos2(right, bottom))
 }
 
+#[cfg(test)]
 fn fullscreen_rect_excluding_fixed_bars(
     full_rect: egui::Rect,
     top_locked: bool,
@@ -18132,6 +18162,7 @@ impl FinalUnitPosition {
 /// The unit ordinal, never an image index or physical direction, advances.
 /// Composition owns blank/vacant paper and cover supplements; only real page
 /// occurrences become pixel demand. No source lookup or preparation occurs.
+#[cfg(test)]
 fn next_final_unit_demand(
     units: &[SpreadDisplayUnit],
     current: usize,
@@ -18179,6 +18210,7 @@ impl SpreadPageOccurrence {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn final_cover_supplement(idx: usize, navigation_anchor_idx: usize) -> Self {
         Self {
             idx,
@@ -18255,29 +18287,6 @@ impl SpreadDisplayComposition {
         Some(result)
     }
 
-    fn navigation_projection(
-        &self,
-        mode: SpreadMode,
-        nav: &[usize],
-        anchor: usize,
-    ) -> Option<Self> {
-        let current_in_facet = nav.contains(&anchor);
-        self.permitted_projection(
-            mode,
-            &self
-                .pages_in_screen_order(mode)
-                .iter()
-                .map(|page| {
-                    if current_in_facet {
-                        nav.contains(&page.idx)
-                    } else {
-                        page.idx == anchor && page.role == SpreadPageRole::Navigation
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )
-    }
-
     fn from_navigation_pages(navigation_anchor_idx: usize, pages: &[usize]) -> Option<Self> {
         if pages.is_empty() || !pages.contains(&navigation_anchor_idx) {
             return None;
@@ -18327,6 +18336,7 @@ impl SpreadDisplayComposition {
         &self.pages
     }
 
+    #[cfg(test)]
     pub(crate) fn navigation_pages(&self) -> Vec<usize> {
         self.pages
             .iter()
@@ -18987,26 +18997,6 @@ impl SpreadDisplayUnitsCache {
             .map(|_| Arc::clone(&self.units))
     }
 
-    fn get(
-        &self,
-        nav: &[usize],
-        items_generation: u64,
-        spread_mode: SpreadMode,
-        shift_anchor_idx: Option<usize>,
-        exact_start: Option<usize>,
-        page_alone: crate::settings::PageAloneSettings,
-    ) -> Option<Arc<Vec<SpreadDisplayUnit>>> {
-        self.get_with_source(
-            nav,
-            items_generation,
-            spread_mode,
-            shift_anchor_idx,
-            exact_start,
-            page_alone,
-            None,
-        )
-    }
-
     fn get_with_source(
         &self,
         nav: &[usize],
@@ -19244,6 +19234,7 @@ impl SpreadDisplayUnit {
         self.pages.contains(&idx)
     }
 
+    #[cfg(test)]
     fn screen_pages(&self, spread_mode: SpreadMode) -> Vec<usize> {
         SpreadDisplayComposition::from_navigation_pages(self.anchor_idx(), &self.pages)
             .expect("spread display unit has an anchor")
@@ -22367,16 +22358,16 @@ impl App {
         {
             return None;
         }
-        if !nav.contains(&anchor_idx) {
+        // The installed inverse index covers exactly this token's nav. Cover
+        // supplements are composed later and do not add navigation positions.
+        let Some(unit_pos) = cache.unit_position(anchor_idx) else {
             self.peek_rotation(anchor_idx)?;
             return Some(self.facet_outside_composition(anchor_idx));
-        }
+        };
         let final_cover = self.final_cover_spread_enabled_for_current_book();
         let placement = self.spread_singleton_display_endpoint_settings();
         let alone = self.page_alone_enabled_for_current_book();
-        let needs_complete =
-            spread_composition_requires_complete(self.spread_mode, final_cover, placement, alone);
-        let eligible = if needs_complete && self.spread_complete_book_context_eligible() {
+        let eligible = if self.spread_display_composition_requires_complete_book() {
             cache.complete_page_permutation?
         } else {
             false
@@ -22387,7 +22378,7 @@ impl App {
         }
         self.spread_display_composition_for_cached_unit(
             &cache.units,
-            cache.unit_position(anchor_idx)?,
+            unit_pos,
             anchor_idx,
             final_cover,
             placement,
@@ -22502,13 +22493,22 @@ impl App {
     ) -> (bool, crate::settings::SingletonSpreadEndpointSettings, bool) {
         let final_cover_enabled = self.final_cover_spread_enabled_for_current_book();
         let singleton_placement_enabled = self.spread_singleton_display_endpoint_settings();
-        let eligible = spread_composition_requires_complete(
-            self.spread_mode,
-            final_cover_enabled,
-            singleton_placement_enabled,
-            self.page_alone_enabled_for_current_book(),
-        ) && self.spread_complete_book_eligible(nav);
+        let eligible = self.spread_display_composition_requires_complete_book()
+            && self.spread_complete_book_eligible(nav);
         (final_cover_enabled, singleton_placement_enabled, eligible)
+    }
+
+    /// Only policies that depend on the whole book need a complete-list proof.
+    /// Keep cold composition and resident readers on the same eligibility gate.
+    fn spread_display_composition_requires_complete_book(&self) -> bool {
+        self.spread_mode.is_spread()
+            && spread_composition_requires_complete(
+                self.spread_mode,
+                self.final_cover_spread_enabled_for_current_book(),
+                self.spread_singleton_display_endpoint_settings(),
+                self.page_alone_enabled_for_current_book(),
+            )
+            && self.spread_complete_book_context_eligible()
     }
 
     pub(crate) fn page_turn_prefetch_targets(
@@ -22947,19 +22947,18 @@ impl App {
         if self.slideshow_playing && cache.image_unit_positions.len() != cache.units.len() {
             return None;
         }
-        // Single has no endpoint/cover composition policy. For spreads, absence
-        // of the installed complete-list proof is unknown, never assumed false.
-        let eligible =
-            if self.spread_mode.is_spread() && self.spread_complete_book_context_eligible() {
-                cache.complete_page_permutation?
-            } else {
-                false
-            };
-        let page_alone = if self.spread_mode.has_cover() && eligible {
-            self.page_alone_enabled_for_current_book()
+        // Missing proof is unknown only when the active composition needs it.
+        // Ordinary spreads can reuse their installed units without this proof.
+        let eligible = if self.spread_display_composition_requires_complete_book() {
+            cache.complete_page_permutation?
         } else {
-            Default::default()
+            false
         };
+        let page_alone = effective_spread_page_alone(
+            self.spread_mode,
+            self.page_alone_enabled_for_current_book(),
+            eligible,
+        );
         if token.page_alone != page_alone {
             return None;
         }
@@ -23227,10 +23226,8 @@ impl App {
         dir: i32,
         wrap: bool,
     ) -> FsPageNav {
-        let at = steps
-            .iter()
-            .position(|step| step.source_idx == fs_idx && step.slice == self.fullscreen_page_slice)
-            .or_else(|| crate::page_split::landing_step(steps, fs_idx));
+        let at =
+            crate::page_split::current_step_position(steps, fs_idx, self.fullscreen_page_slice);
         let Some(at) = at else {
             return FsPageNav::Delta(dir);
         };
@@ -27276,6 +27273,7 @@ impl App {
         self.fullscreen_page_number_label_for_info(fs_idx, &info, continuous_reading)
     }
 
+    #[cfg(test)]
     fn draw_fullscreen_page_number_overlay(
         &mut self,
         ui: &mut egui::Ui,
@@ -27337,13 +27335,28 @@ impl App {
         target_idx: usize,
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
     ) {
+        self.seek_to_continuous_page_with_contract_and_slice(ctx, target_idx, load_contract, None);
+    }
+
+    pub(crate) fn seek_to_continuous_page_with_contract_and_slice(
+        &mut self,
+        ctx: &egui::Context,
+        target_idx: usize,
+        load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
+        slice: Option<crate::page_split::PageSlice>,
+    ) {
         self.finish_rating_picker_for_manual_navigation();
         self.cancel_rating_membership_restore();
         let Some(target_idx) = self.poll_and_remap_book_target(ctx, target_idx) else {
             return;
         };
         let purpose = self.book_target_navigation_purpose(target_idx, load_contract);
-        if self.defer_book_composition_continuous_seek(target_idx, load_contract, purpose) {
+        if self.defer_book_composition_continuous_seek_with_slice(
+            target_idx,
+            load_contract,
+            purpose,
+            slice,
+        ) {
             ctx.request_repaint();
             return;
         }
@@ -27381,6 +27394,7 @@ impl App {
             self.refresh_fullscreen_pdf_promotion();
         }
         self.ensure_fs_display_page_load_with_contract(target_idx, load_contract);
+        self.finish_book_navigation_slice(target_idx, slice);
         ctx.request_repaint();
     }
 
@@ -27399,6 +27413,7 @@ impl App {
             load_contract,
             fs_navigation_perf,
             None,
+            None,
         );
     }
 
@@ -27410,6 +27425,7 @@ impl App {
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         if self.continuous_reading_active_for_idx(current_idx)
             && self.continuous_reading_supported_idx(target_idx)
@@ -27417,7 +27433,12 @@ impl App {
             // A discrete page-unit command inside one continuous stream changes
             // its anchor; it is not a fresh fullscreen file open.
             let seek_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
-            self.seek_to_continuous_page_with_contract(ctx, target_idx, load_contract);
+            self.seek_to_continuous_page_with_contract_and_slice(
+                ctx,
+                target_idx,
+                load_contract,
+                slice,
+            );
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandSeekContinuous,
@@ -27432,12 +27453,27 @@ impl App {
                 load_contract,
                 fs_navigation_perf,
                 landing,
+                slice,
             );
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandOpen,
                 open_perf_t0,
             );
+            self.finish_book_navigation_slice(target_idx, slice);
+        }
+    }
+
+    /// A resolved half belongs to this accepted target, including permission resume.
+    fn finish_book_navigation_slice(
+        &mut self,
+        target: usize,
+        slice: Option<crate::page_split::PageSlice>,
+    ) {
+        if self.fullscreen_idx == Some(target)
+            && let Some(slice) = slice
+        {
+            self.set_fullscreen_page_slice_for_display_unit(slice);
         }
     }
 
@@ -29050,7 +29086,7 @@ impl App {
             && ctx.input(|i| i.viewport().close_requested());
         let escape_pressed = !self.sidecar_restore_blocks_projected_context()
             && !self.ime_input_active(ctx)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         let cancel = close_requested || escape_pressed;
 
         egui::CentralPanel::default()
@@ -29190,6 +29226,25 @@ impl App {
         0
     }
 
+    /// Consume the fullscreen menu request through the shared native/fallback
+    /// lifecycle. Only the existing egui drawing owner collects script slots;
+    /// execution from the main native video menu remains deferred (1.363).
+    fn present_fs_context_menu_for_frame(
+        &mut self,
+        ctx: &egui::Context,
+        script_frame: Option<&mut FsScriptFrame>,
+    ) -> bool {
+        let result = self.show_fs_context_menu(ctx);
+        if let Some(script_frame) = script_frame {
+            self.collect_fs_script_slot(
+                script_frame,
+                result.script_slot,
+                FsScriptEntry::ContextMenu,
+            );
+        }
+        result.close
+    }
+
     pub(crate) fn render_fullscreen_viewport(&mut self, root_ui: &mut egui::Ui) {
         self.render_fullscreen_viewport_with_root_input(root_ui, None);
     }
@@ -29255,6 +29310,9 @@ impl App {
                 self.show_native_video_black_backdrop(ctx, fs_idx);
             } else {
                 self.hide_native_video_black_backdrop_if_shown(ctx);
+            }
+            if self.present_fs_context_menu_for_frame(ctx, None) {
+                self.handle_fullscreen_close_request_immediate();
             }
             finish_fs_render_perf(
                 &mut fs_render_perf,
@@ -31791,10 +31849,7 @@ impl App {
                         if state.is_video {
                             self.maybe_open_native_video_secondary_long_press_menu(ctx, fs_idx);
                         }
-                        let menu_result = self.show_fs_context_menu(ctx);
-                        self.collect_fs_script_slot(&mut script_frame, menu_result.script_slot,
-                            FsScriptEntry::ContextMenu);
-                        if menu_result.close {
+                        if self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame)) {
                             close_fs = true;
                         }
 
@@ -33919,6 +33974,7 @@ impl App {
     }
 
     /// フルスクリーン描画に必要な状態を事前計算する。
+    #[cfg(test)]
     fn prepare_fullscreen_state(
         &mut self,
         ctx: &egui::Context,
@@ -34198,9 +34254,11 @@ impl App {
     }
 
     /// Stable source provenance, independent of the texture currently sampled.
+    #[cfg(test)]
     fn reconcile_specified_pdf_demand(&mut self, ctx: &egui::Context) {
         self.reconcile_specified_pdf_demand_with_single(ctx, None);
     }
+    #[cfg(test)]
     fn reconcile_specified_pdf_demand_with_single(
         &mut self,
         ctx: &egui::Context,
@@ -34867,7 +34925,7 @@ impl App {
                 && ctx.input(|i| i.viewport().close_requested());
             let escape_pressed = !self.sidecar_restore_blocks_projected_context()
                 && !self.ime_input_active(ctx)
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
             if (close_requested || escape_pressed) && !normalize_cancelled_this_frame {
                 close_fs = true;
             }
@@ -35369,7 +35427,24 @@ impl App {
             return FsPageNav::Delta(base_delta);
         }
         let units = self.build_spread_display_units_for_nav(nav);
-        let Some((unit_pos, _)) = find_spread_display_unit(&units, fs_idx) else {
+        Self::spread_page_nav_from_position(
+            &units,
+            self.spread_display_units_cache.unit_position(fs_idx),
+            base_delta,
+            wrap,
+        )
+    }
+
+    /// Resolve manual navigation and script boundaries from the same installed
+    /// inverse unit position, without scanning the navigation or unit lists.
+    fn spread_page_nav_from_position(
+        units: &[SpreadDisplayUnit],
+        unit_pos: Option<usize>,
+        base_delta: i32,
+        wrap: bool,
+    ) -> FsPageNav {
+        let dir = base_delta.signum();
+        let Some(unit_pos) = unit_pos else {
             return FsPageNav::Delta(base_delta);
         };
         let target_unit_pos = unit_pos as i32 + dir;
@@ -35560,6 +35635,7 @@ impl App {
     /// Freeze effective Automatic spread topology at Preparing admission, even
     /// when the current viewing projection is Single or LandscapeSplit. This
     /// reads accepted rules/dimensions only: no settings, cache or shift writes.
+    #[cfg(test)]
     pub(crate) fn capture_effective_automatic_compositions(
         &self,
         nav: &[usize],
@@ -35774,6 +35850,7 @@ impl App {
                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                 crate::app::book_composition_permission::BookTargetPurpose::Explicit,
                 landing,
+                None,
             ) {
                 ctx.request_repaint();
                 return;
@@ -37705,75 +37782,6 @@ impl App {
         }
     }
 
-    /// Read the adopted display-unit proof without hydrating or repairing it.
-    fn operation_script_display_unit_indices(&self, idx: usize) -> Option<Vec<usize>> {
-        self.items.get(idx)?;
-        if !self.spread_mode.is_spread() {
-            return Some(vec![idx]);
-        }
-        self.resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Current)
-            .flatten()
-            .map(|composition| {
-                composition
-                    .pages_in_screen_order(self.spread_mode)
-                    .iter()
-                    .map(|page| page.idx)
-                    .collect()
-            })
-    }
-
-    pub(crate) fn operation_script_image_page_state(
-        &self,
-        idx: usize,
-    ) -> (Option<Vec<usize>>, Option<bool>, Option<bool>) {
-        if self.spread_mode.is_spread() {
-            // The existing resident proof validates context, nav, topology and rotation
-            // epochs without loading or repairing anything. Missing proof stays unknown.
-            let pages = self.operation_script_display_unit_indices(idx);
-            let first = self
-                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Previous)
-                .map(|previous| previous.is_none());
-            let last = self
-                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Next)
-                .map(|next| next.is_none());
-            return (pages, first, last);
-        }
-        let nav = self.operation_script_navigation_indices();
-        let first_item = nav.first().copied() == Some(idx);
-        let last_item = nav.last().copied() == Some(idx);
-        let (first, last) = if let Some(direction) = self.split_direction_now() {
-            let slice = self.fullscreen_page_slice;
-            let split = if slice.is_half() {
-                Some(true)
-            } else {
-                self.rotation_cache
-                    .get(&idx)
-                    .copied()
-                    .or_else(|| self.prepared_composed_rotation(idx))
-                    .and_then(|rotation| match self.split_decision(idx, rotation) {
-                        SplitDecision::DimensionsUnknown => None,
-                        SplitDecision::Split { .. } => Some(true),
-                        _ => Some(false),
-                    })
-            };
-            (
-                if !first_item {
-                    Some(false)
-                } else {
-                    split.map(|split| !split || slice == direction.first())
-                },
-                if !last_item {
-                    Some(false)
-                } else {
-                    split.map(|split| !split || slice == direction.second())
-                },
-            )
-        } else {
-            (Some(first_item), Some(last_item))
-        };
-        (Some(vec![idx]), first, last)
-    }
-
     fn handle_fs_key_input_with_operation(
         &mut self,
         ctx: &egui::Context,
@@ -37904,7 +37912,7 @@ impl App {
         }
 
         if self.capture_region_selection.is_some() {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id()) {
                 self.capture_region_selection = None;
                 self.show_feedback_toast("範囲コピーをキャンセルしました".to_string());
                 ctx.request_repaint();
@@ -38173,7 +38181,7 @@ impl App {
                     return action;
                 }
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id()) {
                 if self.cancel_local_adjust_canvas_edit_from_shortcut() {
                     self.show_feedback_toast("編集中の図形操作を解除しました".to_string());
                     ctx.request_repaint();
@@ -40026,6 +40034,7 @@ impl App {
         if key_e
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
+            && self.page_edit_tool_entry_allowed(PageEditTool::Erase)
             && !self.fs_entry_is_animated(fs_idx)
         {
             if self.erase_mode {
@@ -40049,9 +40058,7 @@ impl App {
         if key_ctrl_g
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40075,7 +40082,7 @@ impl App {
         if key_ctrl_m
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Conceal)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40098,8 +40105,7 @@ impl App {
         if key_ctrl_t
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::Text)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -40118,10 +40124,7 @@ impl App {
         if key_sns_split
             && !self.analysis_mode
             && !self.adjustment_mode.is_open()
-            && !self.erase_mode
-            && !self.conceal_mode
-            && !self.text_mode
-            && !self.local_adjust_mode
+            && self.page_edit_tool_entry_allowed(PageEditTool::SnsSplit)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -41469,36 +41472,6 @@ impl App {
             }
         }
         ctx.request_repaint();
-    }
-
-    /// ヘッダの閉じるボタン。保持中のときだけ置く。
-    ///
-    /// 修飾キーで一時的に出ている間は消す対象が無いので、押せる見た目のまま
-    /// 何も起きないボタンにはしない。
-    fn fs_navigator_close_button_clicked(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        header_rect: egui::Rect,
-        id_prefix: &str,
-    ) -> bool {
-        if !self.settings.fullscreen_navigator_visible {
-            return false;
-        }
-        if !ui
-            .interact(
-                fs_navigator_close_button_rect(header_rect),
-                egui::Id::unique("fs_navigator_close").with(id_prefix),
-                egui::Sense::click(),
-            )
-            .on_hover_text("ナビゲータを閉じる")
-            .clicked()
-        {
-            return false;
-        }
-        self.set_fullscreen_navigator_visible(false);
-        ctx.request_repaint();
-        true
     }
 
     /// いまタップをページ送りとして解釈してよいか。
@@ -42946,6 +42919,7 @@ impl App {
         true
     }
 
+    #[cfg(test)]
     fn handle_fs_wheel_and_click(
         &mut self,
         ui: &mut egui::Ui,
@@ -42974,6 +42948,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn handle_fs_wheel_and_click_with_geometry(
         &mut self,
         ui: &mut egui::Ui,
@@ -43002,6 +42977,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn handle_fs_wheel_and_click_with_geometry_and_operation(
         &mut self,
         ui: &mut egui::Ui,
@@ -43229,8 +43205,10 @@ impl App {
             let current_foreign_foreground = target.foreground_hwnd != 0
                 && target.target_hwnd != 0
                 && target.foreground_hwnd != target.target_hwnd;
-            let vst_gui_visible =
-                cfg!(windows) && self.settings.vst3_enabled && self.settings.vst3_gui_visible;
+            #[cfg(windows)]
+            let vst_gui_visible = self.dsp_bridge.has_visible_editor();
+            #[cfg(not(windows))]
+            let vst_gui_visible = false;
             let focus_restore_click = previous_foreign_foreground || vst_gui_visible;
             let should_claim_native_focus = focus_restore_click && current_foreign_foreground;
             let claim_debounced = self
@@ -46818,25 +46796,13 @@ impl App {
         }
     }
 
-    fn admit_book_page_navigation(&mut self, ctx: &egui::Context, target: usize) -> Option<usize> {
-        self.admit_book_page_navigation_with_purpose(ctx, target, None)
-    }
-
-    fn admit_book_page_navigation_with_purpose(
-        &mut self,
-        ctx: &egui::Context,
-        target: usize,
-        purpose: Option<crate::app::book_composition_permission::BookTargetPurpose>,
-    ) -> Option<usize> {
-        self.admit_book_page_navigation_with_purpose_and_landing(ctx, target, purpose, None)
-    }
-
     fn admit_book_page_navigation_with_purpose_and_landing(
         &mut self,
         ctx: &egui::Context,
         target: usize,
         purpose: Option<crate::app::book_composition_permission::BookTargetPurpose>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) -> Option<usize> {
         // Capture before polling: adopting a new projection can remap pages and
         // change their pairing while this request still owns its original unit.
@@ -46852,12 +46818,13 @@ impl App {
                 purpose,
                 navigation_origin,
                 landing,
+                slice,
             )
         } else if self
             .fullscreen_idx
             .is_some_and(|current| self.continuous_reading_active_for_idx(current))
         {
-            self.defer_book_composition_continuous_seek(target, contract, purpose)
+            self.defer_book_composition_continuous_seek_with_slice(target, contract, purpose, slice)
         } else {
             self.defer_book_composition_navigation_open_with_landing(
                 target,
@@ -46866,25 +46833,13 @@ impl App {
                 contract,
                 purpose,
                 landing,
+                slice,
             )
         };
         if deferred {
             ctx.request_repaint();
         }
         (!deferred).then_some(target)
-    }
-
-    pub(crate) fn complete_book_navigation_target(
-        &mut self,
-        ctx: &egui::Context,
-        target: usize,
-        history: crate::app::HistoryTrigger,
-        contract: crate::fs_page_load_scheduler::FsPageLoadContract,
-        purpose: crate::app::book_composition_permission::BookTargetPurpose,
-    ) {
-        self.complete_book_navigation_target_with_landing(
-            ctx, target, history, contract, purpose, None,
-        );
     }
 
     pub(crate) fn complete_book_navigation_target_with_landing(
@@ -46895,6 +46850,7 @@ impl App {
         contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         purpose: crate::app::book_composition_permission::BookTargetPurpose,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         use crate::app::book_composition_permission::BookTargetPurpose;
         let Some(target) = self.poll_and_remap_book_target(ctx, target) else {
@@ -46903,8 +46859,9 @@ impl App {
         if purpose == BookTargetPurpose::Explicit {
             let mut perf = None;
             self.open_fullscreen_from_fs_navigation_with_contract_and_landing(
-                ctx, target, history, contract, &mut perf, landing,
+                ctx, target, history, contract, &mut perf, landing, slice,
             );
+            self.finish_book_navigation_slice(target, slice);
             return;
         }
         if self.defer_book_composition_navigation_open_with_landing(
@@ -46914,6 +46871,7 @@ impl App {
             contract,
             purpose,
             landing,
+            slice,
         ) {
             return;
         }
@@ -46925,7 +46883,7 @@ impl App {
         if self.begin_fs_page_navigation_sequence(ctx, current, target, accept_rendition) {
             let mut perf = None;
             self.land_still_page_navigation_target_with_landing(
-                ctx, current, target, contract, &mut perf, landing,
+                ctx, current, target, contract, &mut perf, landing, slice,
             );
         }
     }
@@ -46945,6 +46903,7 @@ impl App {
             load_contract,
             fs_navigation_perf,
             None,
+            None,
         );
     }
 
@@ -46956,6 +46915,7 @@ impl App {
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
         landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) {
         if self.remote_session_blocks_local_control() {
             crate::logger::log(
@@ -46978,6 +46938,7 @@ impl App {
             load_contract,
             purpose,
             landing,
+            slice,
         ) {
             ctx.request_repaint();
             return;
@@ -48508,6 +48469,7 @@ impl App {
                             crate::app::book_composition_permission::BookTargetPurpose::Previous
                         }),
                         landing,
+                        target.slice,
                     )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48531,12 +48493,8 @@ impl App {
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
                             landing,
+                            target.slice,
                         );
-                        if self.fullscreen_idx == Some(new_idx)
-                            && let Some(slice) = target.slice
-                        {
-                            self.set_fullscreen_page_slice_for_display_unit(slice);
-                        }
                     }
                 }
             } else if let FsPageNav::Split(step) = page_nav {
@@ -48562,6 +48520,7 @@ impl App {
                             step.source_idx,
                             None,
                             landing,
+                            Some(step.slice),
                         )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48599,17 +48558,13 @@ impl App {
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
                             landing,
+                            Some(step.slice),
                         );
                         finish_fs_navigation_perf_span(
                             &mut fs_navigation_perf,
                             FsNavigationPerfSpan::LandTarget,
                             land_perf_t0,
                         );
-                    }
-                    // **着地できたときだけ**左右を確定する。遷移が断られた場合に
-                    // 左右だけ動くと、今見えているページの反対側が出る。
-                    if self.fullscreen_idx == Some(step.source_idx) {
-                        self.set_fullscreen_page_slice_for_display_unit(step.slice);
                     }
                 }
             } else if let FsPageNav::Target(new_idx) = page_nav {
@@ -48642,7 +48597,7 @@ impl App {
                     if (!moved || !self.fs_navigation_sequence_blocks_new_target())
                         && let Some(new_idx) = self
                             .admit_book_page_navigation_with_purpose_and_landing(
-                                ctx, new_idx, None, landing,
+                                ctx, new_idx, None, landing, None,
                             )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48701,6 +48656,7 @@ impl App {
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
                                 landing,
+                                None,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,
@@ -48783,6 +48739,7 @@ impl App {
                                 crate::app::book_composition_permission::BookTargetPurpose::Previous
                             }),
                             landing,
+                            None,
                         )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -48847,6 +48804,7 @@ impl App {
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
                                 landing,
+                                None,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,
@@ -49142,6 +49100,7 @@ impl App {
     /// 新ホストを覆う前) にこれが透けて「別ウィンドウに違うサイズの絵が一瞬出る」チラつきに
     /// なっていた (実機 2026-07-01)。動画は native presenter が実フレームを描くので、それまでは
     /// 黒 (CentralPanel) のままにする。
+    #[cfg(test)]
     pub(crate) fn fs_display_texture_choice<'a>(
         is_video: bool,
         tex: Option<&'a egui::TextureHandle>,
@@ -49212,6 +49171,7 @@ impl App {
 
     /// 静止画 / アニメーション / サムネイル / プレースホルダーだけを扱う。
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     fn draw_fs_image(
         &mut self,
         ui: &mut egui::Ui,
@@ -50292,19 +50252,10 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return Err("本への追加を取り消しています".to_owned());
         }
+        let defaults = self.current_spread_row_free_defaults();
         let db = self.spread_db.as_ref().map_err(Clone::clone)?;
-        db.set_presentation_state(
-            &key,
-            mode,
-            flow,
-            direction,
-            (
-                self.settings.default_spread_mode,
-                self.settings.default_reading_flow,
-                self.settings.default_reading_direction,
-            ),
-        )
-        .map_err(|error| error.to_string())?;
+        db.set_presentation_state(&key, mode, flow, direction, defaults)
+            .map_err(|error| error.to_string())?;
         self.record_current_container_content_identity(
             crate::content_identity::ContentIdentityTrigger::Edit,
         );
@@ -51387,11 +51338,8 @@ impl App {
 
         // 同じ元ページの段が 2 つ並ぶので、まず左右まで一致する段を探す。
         // 見つからない (分割していない / 見開きで idx が 2 ページ目) 場合だけ元 index で拾う。
-        let slice = self.fullscreen_page_slice;
-        let pos = image_units
-            .iter()
-            .position(|unit| unit.is_step(idx, slice))
-            .or_else(|| image_units.iter().position(|unit| unit.contains_idx(idx)))?;
+        let pos =
+            ContinuousReadingUnitSpec::position_for(&image_units, idx, self.fullscreen_page_slice)?;
         image_units[pos] = image_units[pos]
             .clone()
             .with_navigation_anchor(idx)
@@ -51606,6 +51554,7 @@ impl App {
         size
     }
 
+    #[cfg(test)]
     fn prepare_continuous_specified_reference(
         &mut self,
         units: &[ContinuousReadingUnitSpec],
@@ -52356,6 +52305,7 @@ impl App {
         pages
     }
 
+    #[cfg(test)]
     fn update_continuous_reading_prefetch_window(
         &mut self,
         units: &[ContinuousReadingUnitSpec],
@@ -52383,7 +52333,9 @@ impl App {
         }
         let current_pos = self
             .fullscreen_idx
-            .and_then(|idx| units.iter().position(|unit| unit.contains_idx(idx)))
+            .and_then(|idx| {
+                ContinuousReadingUnitSpec::position_for(units, idx, self.fullscreen_page_slice)
+            })
             .unwrap_or_else(|| visible_positions.first().copied().unwrap_or(0))
             .min(units.len() - 1);
         let mut visible_positions = visible_positions
@@ -53083,10 +53035,10 @@ impl App {
                 ContinuousPresentationResult::Display(FsNavigatorTextureSources::default())
             };
         };
-        let current_pos = units
-            .iter()
-            .position(|unit| unit.contains_idx(fs_idx))
-            .unwrap_or(0);
+        let continuous_boundary_owner = self.capture_continuous_boundary_owner();
+        let current_pos =
+            ContinuousReadingUnitSpec::position_for(&units, fs_idx, self.fullscreen_page_slice)
+                .unwrap_or(0);
         let admitted_sources = pages.iter().map(|page| page.idx()).collect::<HashSet<_>>();
         let pass_through_target_pages = matches!(
             page_turn_decision.paint_source(),
@@ -53403,9 +53355,18 @@ impl App {
             // timed auto advance は必ず上の typed transition を経由する。
             None => Some(crate::app::HistoryTrigger::UserChosen),
         };
+        // Reuse the drawing owner's existing nearest lookup. While an animated
+        // scroll defers adoption, the boundary stays unknown rather than adding
+        // another whole-book lookup for scripts.
+        let nearest_position = reanchor_trigger
+            .as_ref()
+            .and_then(|_| vertical_reading_nearest_position(&offsets, self.fs_vertical_scroll));
+        let boundary_edges = (
+            self.fs_vertical_scroll <= scroll_range.0,
+            self.fs_vertical_scroll >= scroll_range.1,
+        );
         if let Some(history_trigger) = reanchor_trigger
-            && let Some(new_pos) =
-                vertical_reading_nearest_position(&offsets, self.fs_vertical_scroll)
+            && let Some(new_pos) = nearest_position
             && new_pos != current_pos
             && let Some(unit) = units.get(new_pos)
             && !unit.presentation.is_empty()
@@ -53419,6 +53380,20 @@ impl App {
                 new_idx,
                 new_slice,
                 history_trigger,
+            );
+        }
+        if let Some(owner) = continuous_boundary_owner
+            && let Some(position) = nearest_position
+            && let Some(unit) = units.get(position)
+        {
+            self.record_continuous_boundary(
+                ctx,
+                owner,
+                unit,
+                position,
+                units.len(),
+                boundary_edges.0,
+                boundary_edges.1,
             );
         }
         if continuous_reading_needs_repaint(
@@ -56623,7 +56598,6 @@ impl App {
                         }) {
                             prepared_pages = proposed_pages;
                             spread_rects = proposed_rects;
-                            zoom_pan = proposed_zoom_pan;
                             bounded_pan = Some(proposed_pan);
                         } else if select_initial_material {
                             // Only the existing entry-position path reflows after
@@ -64032,13 +64006,13 @@ impl App {
         // (タイルモード = video_tile_* は native presenter 前提の Windows 専用機能)
         #[cfg(windows)]
         let escape_for_seek_strip = self.video_seek_strip_is_open()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         #[cfg(not(windows))]
         let escape_for_seek_strip = false;
         #[cfg(windows)]
         let escape_for_tile = !escape_for_seek_strip
             && self.video_tile_mode_active
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         #[cfg(not(windows))]
         let escape_for_tile = false;
 
@@ -74207,7 +74181,7 @@ mod tests {
                         let (front, _) = app.capture_fs_front_pointer_input(&ctx, rect);
                         let response = ui.interact(
                             rect,
-                            egui::Id::new("zoom-reset-canvas"),
+                            egui::Id::unique("zoom-reset-canvas"),
                             egui::Sense::click_and_drag(),
                         );
                         app.fs_front_pointer
@@ -99824,7 +99798,7 @@ mod tests {
                 },
             );
             if complete {
-                app.ensure_final_composite_texture(&ctx, 0).unwrap();
+                let _texture = app.ensure_final_composite_texture(&ctx, 0).unwrap();
             }
             let baseline = app.displayed_final_ai_state(0, app.fs_display_stage(0, false));
             assert_eq!(matches!(baseline, D::Applied { .. }), complete);
@@ -104794,7 +104768,7 @@ pub(crate) mod page_turn_submission_tests {
         let _ = draw_current(app, ui, ctx);
     }
 
-    pub(crate) fn draw_current(
+    pub(super) fn draw_current(
         app: &mut App,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
@@ -108713,6 +108687,12 @@ mod operation_script_fullscreen_tests {
         assert_eq!(last, Some(true));
 
         app.spread_mode = SpreadMode::SplitLtr;
+        // The source pages are portrait. A retained quarter-turn makes them
+        // genuinely split-capable; a stale half alone must not establish that.
+        for idx in 0..4 {
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::Cw90);
+        }
         app.fullscreen_idx = Some(0);
         app.fullscreen_page_slice = crate::page_split::PageSlice::Left;
         assert_eq!(

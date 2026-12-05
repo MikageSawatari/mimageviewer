@@ -1110,6 +1110,13 @@ impl FolderThumbPinDb {
     }
 
     /// Clear only the crop and its binding, retaining the selected representative.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the clear side of the cover-crop binding lifecycle; the absence of a production caller for this helper is reviewed separately"
+        )
+    )]
     pub(crate) fn clear_cover_crop(&self, container: &Path) -> SqlResult<()> {
         let conn = self
             .conn
@@ -1246,6 +1253,7 @@ pub enum ResolvedKind {
 ///
 /// この関数は `std::fs::metadata` を 1 回呼ぶ (= cheap stat syscall)。
 /// UI スレッドからの呼び出しを想定。
+#[cfg(test)]
 pub(crate) fn resolve_pin_target(
     container: &Path,
     pin: &impl PinSpec,

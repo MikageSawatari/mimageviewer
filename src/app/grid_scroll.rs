@@ -359,6 +359,7 @@ impl GridScrollState {
         };
     }
 
+    #[cfg(test)]
     pub(crate) fn pending_edge(&self) -> Option<GridScrollIntent> {
         self.request.edge()
     }

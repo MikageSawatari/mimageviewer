@@ -96,7 +96,6 @@ pub(crate) enum StreamResourceError {
     NotReady,
     Failed(String),
     Stopped,
-    Timeout,
 }
 
 impl fmt::Display for StreamResourceError {
@@ -106,7 +105,6 @@ impl fmt::Display for StreamResourceError {
             Self::NotReady => formatter.write_str("stream generation is not ready"),
             Self::Failed(error) => write!(formatter, "stream generation failed: {error}"),
             Self::Stopped => formatter.write_str("stream generation stopped"),
-            Self::Timeout => formatter.write_str("stream resource request timed out"),
         }
     }
 }

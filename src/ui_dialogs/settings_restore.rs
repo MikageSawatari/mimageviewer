@@ -322,23 +322,6 @@ impl App {
             .needs_hidden_root_wake()
     }
 
-    /// Keep a destructive settings-family worker owned by the live App when a root-window close
-    /// would otherwise end the process. A plain close handled by the existing tray-hide path
-    /// remains a hide; process-exit close is replayed after the worker reaches terminal.
-    #[cfg(test)]
-    pub(crate) fn defer_settings_family_root_close(&mut self, ctx: &egui::Context) {
-        if ctx.input_for(egui::ViewportId::ROOT, |input| {
-            input.viewport().close_requested()
-        }) {
-            let intent = if self.sidecar_restore_root_lifecycle_close_requested() {
-                crate::app::root_lifecycle::RootCloseIntent::ApplicationQuit
-            } else {
-                crate::app::root_lifecycle::RootCloseIntent::WindowClose
-            };
-            self.accept_settings_family_root_close(ctx, intent);
-        }
-    }
-
     pub(crate) fn accept_settings_family_root_close(
         &mut self,
         ctx: &egui::Context,

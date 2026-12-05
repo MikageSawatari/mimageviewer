@@ -45,6 +45,7 @@ impl AutoCropIdentity {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn suffix(self) -> &'static str {
         self.suffix_for_key("")
     }
@@ -245,6 +246,7 @@ impl AutoCropSuccess {
 /// EXIF-upright source, so changing the saved angle never invalidates material.
 /// The caller supplies the shared fixed-size analysis decode, not a display
 /// thumbnail. In particular, rotate before reducing to the 256-row raster.
+#[cfg(test)]
 pub(crate) fn detect_cover_crops(
     image: &DynamicImage,
     original_dims: (u32, u32),
@@ -254,6 +256,7 @@ pub(crate) fn detect_cover_crops(
     detect_cover_crops_with_report(image, original_dims, page_aspect, binding, |_, _| {})
 }
 
+#[cfg(test)]
 pub(crate) fn detect_cover_crops_with_report(
     image: &DynamicImage,
     original_dims: (u32, u32),
@@ -266,6 +269,7 @@ pub(crate) fn detect_cover_crops_with_report(
 
 /// Worker, range dialog, and evaluation share the same metadata gates and all
 /// four saved-angle decisions. Shooting metadata comes from the existing decode.
+#[cfg(test)]
 pub(crate) fn detect_cover_crops_with_photo_report(
     image: &DynamicImage,
     original_dims: (u32, u32),
@@ -284,6 +288,7 @@ pub(crate) fn detect_cover_crops_with_photo_report(
     )
 }
 
+#[cfg(test)]
 fn detect_cover_crops_with_photo(
     image: &DynamicImage,
     original_dims: (u32, u32),
@@ -689,13 +694,24 @@ fn panel_edges(raster: &Raster) -> Vec<usize> {
             }
         }
     }
-    let mut candidates: Vec<_> = support
-        .into_iter()
-        .enumerate()
-        .filter(|&(_, n)| n as f64 / raster.height as f64 >= 0.9)
-        .map(|(i, n)| (n, i + 1))
-        .collect();
-    // Match the prototype's deterministic stronger-first, rightmost-first tie.
+    let mut candidates = Vec::new();
+    let mut start = 0;
+    while start < support.len() {
+        let n = support[start];
+        let mut end = start + 1;
+        while end < support.len() && support[end] == n {
+            end += 1;
+        }
+        if n as f64 / raster.height as f64 >= 0.9 {
+            // One candidate per equal-support plateau removes the seven-column
+            // window's rightward bias. For even lengths choose the left center.
+            // support[i] describes the boundary between columns i and i + 1.
+            let x = start + (end - start - 1) / 2 + 1;
+            candidates.push((n, x));
+        }
+        start = end;
+    }
+    // Preserve stronger-first and rightmost-first between disjoint plateaus.
     candidates.sort_unstable_by(|a, b| b.cmp(a));
     let gap = 2.max(raster.width / 50);
     let mut picked = Vec::new();

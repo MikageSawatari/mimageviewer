@@ -671,6 +671,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn capture_local_adjustment_undo(
         &mut self,
         idx: usize,
@@ -1334,25 +1335,6 @@ impl App {
             });
         }
         self.push_rating_undo_entry(changes, summary);
-    }
-
-    /// コンテナレーティング (Shift+F*) 用。現在表示中コンテナ 1 件の変更だけを積む。
-    pub(crate) fn capture_container_rating_undo(&mut self, before: u8, after: u8) {
-        let Some(crate::app::book_preferred_rating::ContainerRatingTarget {
-            key: path_key,
-            source: source_path,
-            meta,
-        }) = self.current_container_rating_target()
-        else {
-            return;
-        };
-        self.capture_container_rating_undo_for_target(
-            &path_key,
-            &source_path,
-            &meta,
-            before,
-            after,
-        );
     }
 
     /// **保存先を名指しで** Undo を積む。

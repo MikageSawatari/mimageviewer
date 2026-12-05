@@ -512,6 +512,7 @@ pub fn decode_canonical_resolved(
     decode_canonical_resolved_with_fallbacks(source, options, &SystemFallbackDecoder)
 }
 
+#[cfg(test)]
 fn decode_canonical_image_with_fallbacks(
     source: CanonicalImageSource<'_>,
     options: CanonicalDecodeOptions<'_>,

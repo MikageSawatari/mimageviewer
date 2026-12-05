@@ -1102,6 +1102,7 @@ enum WriteRequest {
 /// write, or idle-fence validation fails, [`SidecarFlushOwners::resolve`] returns
 /// the original dirty values so the App can put them back in its cache without
 /// reconstructing them from disk.
+#[cfg(test)]
 pub(crate) struct SidecarFlushOwners {
     identity: Arc<SidecarFlushIdentity>,
     sidecars: Vec<SidecarFile>,
@@ -1165,11 +1166,9 @@ impl SidecarFlushReservations {
     }
 }
 
+#[cfg(test)]
 impl SidecarFlushOwners {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.sidecars.is_empty()
-    }
-
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.sidecars.len()
     }
@@ -1178,6 +1177,7 @@ impl SidecarFlushOwners {
     ///
     /// Only a verified success clears `dirty`; every error returns the exact
     /// original values unchanged so the App can restore their ownership.
+    #[cfg(test)]
     pub(crate) fn resolve(
         mut self,
         result: Result<SidecarFlushReport, String>,
@@ -1231,7 +1231,7 @@ struct SidecarFlushRequest {
 struct SidecarFlushIdentity;
 
 /// Immutable flush work that may be moved to a worker while
-/// [`SidecarFlushOwners`] remains with the state owner.
+/// [`SidecarFlushReservations`] tracks the snapshots retained by the state owner.
 pub(crate) struct SidecarFlushBatch {
     identity: Arc<SidecarFlushIdentity>,
     requests: Vec<SidecarFlushRequest>,
@@ -1241,9 +1241,9 @@ pub(crate) struct SidecarFlushBatch {
 pub(crate) struct SidecarFlushReport {
     identity: Arc<SidecarFlushIdentity>,
     pub(crate) flushed_folders: usize,
-    pub(crate) elapsed: std::time::Duration,
 }
 
+#[cfg(test)]
 pub(crate) enum SidecarFlushCompletion {
     Flushed {
         sidecars: Vec<SidecarFile>,
@@ -1265,6 +1265,7 @@ pub(crate) enum SidecarFlushCompletion {
 /// from the batch and remains dirty after successful resolution: it represents
 /// an edit that cannot safely replace the preserved source, not pending I/O
 /// that should block recovery for an unrelated folder.
+#[cfg(test)]
 pub(crate) fn prepare_worker_flush(
     sidecars: impl IntoIterator<Item = SidecarFile>,
 ) -> (SidecarFlushOwners, SidecarFlushBatch) {
@@ -1330,16 +1331,16 @@ pub(crate) fn prepare_worker_flush_in_place<'a>(
 }
 
 impl SidecarFlushBatch {
-    /// Whether this batch has no new writable dirty snapshots to queue.
-    ///
-    /// This says nothing about the process-global writer: an earlier ordinary
-    /// `queue_flush` may still be in flight after its cache owner became clean.
-    /// The Stage 2 worker must call `run_on_worker` even for an empty batch so
-    /// the strict global idle fence is not skipped.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.requests.is_empty()
     }
 
+    /// An earlier ordinary
+    /// `queue_flush` may still be in flight after its cache owner became clean.
+    /// The Stage 2 worker must call `run_on_worker` even for an empty batch so
+    /// the strict global idle fence is not skipped.
+    ///
     /// Queue this batch and wait for the process-global sidecar writer.
     ///
     /// This is intentionally blocking and must only run on a worker.  Unlike
@@ -1358,7 +1359,6 @@ impl SidecarFlushBatch {
         writer: &SidecarWriter,
         timeout: std::time::Duration,
     ) -> Result<SidecarFlushReport, String> {
-        let started = Instant::now();
         for request in &self.requests {
             if writer.state.is_failed_for_import(&request.folder)? {
                 return Err(format!(
@@ -1399,7 +1399,6 @@ impl SidecarFlushBatch {
         Ok(SidecarFlushReport {
             identity: self.identity,
             flushed_folders: self.requests.len(),
-            elapsed: started.elapsed(),
         })
     }
 }
@@ -1447,15 +1446,6 @@ fn writer() -> &'static SidecarWriter {
 /// アプリ終了・トレイ退避の直前に呼ぶ (ここを省くと最後の編集が落ちる)。
 pub fn wait_for_pending_writes() {
     writer().wait_until_idle();
-}
-
-/// Strict, bounded idle fence for worker-owned recovery orchestration.
-///
-/// The historical exit path above deliberately keeps its forgiving contract.
-/// Sidecar import must instead distinguish timeout and poisoned state from a
-/// successful drain so it never reads stale disk bytes or advances a marker.
-pub(crate) fn wait_for_pending_writes_strict(timeout: std::time::Duration) -> Result<(), String> {
-    writer().wait_until_idle_strict(timeout)
 }
 
 impl SidecarWriter {
@@ -2195,7 +2185,6 @@ mod tests {
             owners.resolve(Ok(SidecarFlushReport {
                 identity,
                 flushed_folders: 0,
-                elapsed: std::time::Duration::ZERO,
             }))
         else {
             panic!("inconsistent worker success must fail closed");
@@ -2220,7 +2209,6 @@ mod tests {
             first_owners.resolve(Ok(SidecarFlushReport {
                 identity: Arc::clone(&second_owners.identity),
                 flushed_folders: 1,
-                elapsed: std::time::Duration::ZERO,
             }))
         else {
             panic!("a foreign worker result must not clean another batch's owners");
@@ -2300,7 +2288,6 @@ mod tests {
         Ok(SidecarFlushReport {
             identity: Arc::clone(&reservations.identity),
             flushed_folders: reservations.expected_flushes,
-            elapsed: std::time::Duration::ZERO,
         })
     }
 

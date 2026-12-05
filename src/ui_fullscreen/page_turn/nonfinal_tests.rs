@@ -562,7 +562,7 @@ fn actual_edit_or_effective_adjustment_change_releases_and_cancels_the_frozen_tu
             PresentationState::Turning { offer, .. } => offer.submission.clone(),
             _ => panic!(),
         };
-        publish_larger_raster_and_final(&mut app, &ctx);
+        let _texture = publish_larger_raster_and_final(&mut app, &ctx);
         if change_edit {
             app.bump_erase_mask_generation(1);
         } else {
@@ -893,7 +893,7 @@ fn held_thumbnail_yields_to_original_preview_and_ineligible_editor_views() {
     app.fs_cache.remove(&1);
     let accepted = install_resident_thumbnail(&mut app, &ctx, 1);
     accept_and_draw_resident_target(&ctx, &mut app, &accepted, true, |_, _| {});
-    publish_larger_raster_and_final(&mut app, &ctx);
+    let _texture = publish_larger_raster_and_final(&mut app, &ctx);
     let original = match app.fs_cache.get(&1).unwrap() {
         FsCacheEntry::Static { tex, .. } => tex.clone(),
         _ => panic!(),

@@ -64,6 +64,7 @@ impl SnsTarget {
 
     /// 投稿先の既定値を f32 で返す。現在のレイアウト値には
     /// [SnsSplitLayout::seam_ratio] を使う。
+    #[cfg(test)]
     pub fn seam_ratio(self) -> f32 {
         let (num, den) = self.seam_ratio_parts();
         num as f32 / den as f32
@@ -155,6 +156,7 @@ struct FrameMetrics {
 }
 
 impl SnsSplitLayout {
+    #[cfg(test)]
     pub fn seam_ratio_parts(self) -> (u128, u128) {
         (
             u128::from(clamped_seam_permille(self.seam_permille)),

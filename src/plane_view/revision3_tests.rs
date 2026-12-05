@@ -155,9 +155,10 @@ fn plane_revision3_cover_remainder_uses_the_configured_normal_zoom_including_dou
     ] {
         let out = run(cover, 1., Vec2::ZERO, center, &[4.], step);
         let mut expected_zoom = target_zoom;
+        let mut expected_pan = Vec2::ZERO;
         crate::app::App::apply_wheel_zoom(
             &mut expected_zoom,
-            &mut Vec2::ZERO,
+            &mut expected_pan,
             (4. - cost) as f32 * 40.,
             step,
             None,

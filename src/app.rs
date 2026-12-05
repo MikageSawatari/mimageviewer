@@ -681,9 +681,9 @@ mod gamepad_input;
 mod grid_scroll;
 mod quick_folder_missing;
 pub(crate) use gamepad_input::{GridSelectionEdge, RightDragGuide, draw_right_drag_guide};
-pub(crate) use grid_scroll::{
-    GRID_SCROLL_MIN_VIEWPORT_H, GridAspectLayout, GridScrollGeometry, GridScrollState,
-};
+#[cfg(test)]
+use grid_scroll::GridAspectLayout;
+pub(crate) use grid_scroll::{GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState};
 pub(crate) use quick_folder_missing::QuickFolderMissingPrompt;
 mod container_type_icon_fixture;
 mod folder_background_fixture;
@@ -714,6 +714,8 @@ thread_local! {
 }
 #[cfg(windows)]
 mod native_video;
+#[cfg(all(test, windows))]
+pub(crate) use native_video::context_menu_tests as native_video_context_menu_tests;
 #[cfg(windows)]
 mod presentation_transition;
 #[cfg(windows)]
@@ -778,11 +780,11 @@ mod ai_terminal_service;
 mod archive_inner_book;
 pub(crate) mod archive_root_list_fallback;
 mod close_return;
-pub(crate) use archive_inner_book::ZipDirActivationOutcome;
 pub(crate) use archive_inner_book::{
     ArchiveBookEntry, ArchiveBookOpenOutcome, ArchiveBookTarget, DetachedZipTarget,
     ZipListReturnRequest,
 };
+pub(crate) use archive_inner_book::{ZipDirActivationOutcome, ZipDirOpenRequest};
 pub(crate) mod ask_ai;
 #[cfg(all(test, windows))]
 mod context_state_tests;
@@ -887,7 +889,7 @@ mod final_prepare_cpu;
 mod mask_detect;
 mod prepared_edit;
 use final_prepare::{FinalEffectOrigin, FinalEffectReady, FinalEffectReceiver, FinalEffectState};
-pub(crate) use mask_detect::{MaskDetectPending, MaskDetectTool};
+pub(crate) use mask_detect::MaskDetectTool;
 pub(crate) use prepared_edit::{
     FinalPipelineInvalidation, PreparedEditCancel, PreparedEditDisposition, PreparedEditReject,
 };
@@ -896,7 +898,6 @@ mod depth_export;
 mod depth_progress;
 pub(crate) mod depth_view;
 mod plane_view;
-pub(crate) use depth_dialog::DepthDialogSurface;
 pub(crate) use depth_view::DepthEntryRequest;
 #[cfg(all(test, windows))]
 pub(crate) mod depth_main_window_tests;
@@ -937,6 +938,8 @@ pub use grid_paint::draw_audio_thumbnail_indicator_snapshot_fixture;
 #[doc(hidden)]
 pub use grid_paint::draw_collection_placeholder_snapshot_fixture;
 pub use grid_paint::draw_thumbnail_filename_width_snapshot_fixture;
+#[doc(hidden)]
+pub use grid_paint::draw_thumbnail_image_names_snapshot_fixture;
 #[doc(hidden)]
 pub use grid_paint::draw_thumbnail_name_style_snapshot_fixture;
 #[doc(hidden)]
@@ -1001,10 +1004,9 @@ pub(crate) enum FolderHistoryDirection {
 
 #[derive(Clone)]
 enum RatingNavigationIntent {
-    Direct {
-        from: Option<FolderNavHistoryTarget>,
-    },
+    Direct,
     Restore,
+    #[cfg(test)]
     Replay {
         direction: FolderHistoryDirection,
         target: FolderNavHistoryTarget,
@@ -1015,7 +1017,6 @@ enum RatingNavigationIntent {
 /// result; the history operation and Rating item install happen in the same UI-thread adoption.
 #[derive(Clone)]
 pub(crate) struct RatingNavigationTransition {
-    intent: RatingNavigationIntent,
     navigation: MainListNavigation,
     target_stars: u8,
     target_sort: crate::rating_view::RatingViewSort,
@@ -1105,6 +1106,7 @@ pub(crate) struct QuickFolderSwitchLoadOwner {
 }
 
 enum CollectionHistoryIntent {
+    #[cfg(test)]
     Replay {
         direction: FolderHistoryDirection,
         target: FolderNavHistoryTarget,
@@ -1182,6 +1184,10 @@ pub(crate) struct PhysicalHistoryTransition {
     restore_intent: StartupListIntent,
     intent: PhysicalHistoryIntent,
     path: PathBuf,
+    #[expect(
+        dead_code,
+        reason = "Retains the EPUB backing lease until the physical history transition is dropped"
+    )]
     path_owner: Option<crate::pdf_loader::LeasedEpubPath>,
     classified_kind: Option<OpenPathKind>,
     phase: PhysicalHistoryPhase,
@@ -1245,7 +1251,7 @@ enum PreparedSyntheticSurface {
     },
 }
 
-pub(super) enum MainListAfterHydration {
+enum MainListAfterHydration {
     ImageFolderZip {
         destination: PathBuf,
         completed: mpsc::Sender<()>,
@@ -1292,8 +1298,11 @@ enum PhysicalHistoryPhase {
 /// owner travels with that viewer bundle if the context is parked; another navigation drops it.
 pub(crate) struct CollectionHistoryTransition {
     request_id: u64,
-    intent: CollectionHistoryIntent,
     target: FolderNavHistoryTarget,
+    #[expect(
+        dead_code,
+        reason = "Retains the EPUB backing lease until the collection history transition is dropped"
+    )]
     target_owner: Option<crate::pdf_loader::LeasedEpubPath>,
     classified_kind: Option<OpenPathKind>,
     navigation: MainListNavigation,
@@ -1446,9 +1455,6 @@ pub(crate) struct FolderNavHistoryEntry {
 impl FolderNavHistoryEntry {
     pub(crate) fn new(location: FolderNavHistoryTarget, route: FacetRoute) -> Self {
         Self { location, route }
-    }
-    fn into_path(self) -> Option<PathBuf> {
-        self.location.into_path()
     }
 }
 
@@ -1882,13 +1888,6 @@ impl FolderNavHistoryTarget {
         match self {
             Self::Collection(restore) => Some(restore.identity.collection_id),
             Self::CollectionPhysical(restore) => Some(restore.root.identity.collection_id),
-            _ => None,
-        }
-    }
-
-    fn into_path(self) -> Option<PathBuf> {
-        match self {
-            Self::Path(path) => Some(path),
             _ => None,
         }
     }
@@ -2927,7 +2926,8 @@ impl App {
             if !self.guard_reading_history_open(idx) {
                 return result(Break(None), Rejected);
             }
-            let (zipdir_outcome, admission) = self.activate_main_zipdir_with_admission(idx, ctx);
+            let (zipdir_outcome, admission) =
+                self.activate_main_zipdir_with_admission(idx, ctx, ZipDirOpenRequest::Activation);
             if zipdir_outcome != ZipDirActivationOutcome::NotApplicable {
                 return result(Break(None), admission);
             }
@@ -5028,7 +5028,6 @@ enum VisibleInstallAuthority<'a> {
         logical_source: &'a Path,
     },
     SmartPhysical {
-        request_id: u64,
         definition_id: uuid::Uuid,
         logical_source: &'a Path,
         load_path: &'a Path,
@@ -5257,6 +5256,7 @@ impl IndexerInit {
     pub(crate) fn is_some(&self) -> bool {
         self.as_ref().is_some()
     }
+    #[cfg(test)]
     pub(crate) fn is_none(&self) -> bool {
         self.as_ref().is_none()
     }
@@ -5277,6 +5277,13 @@ impl IndexerInit {
     pub(crate) fn is_terminal(&self) -> bool {
         matches!(self, Self::Ready(_) | Self::Unavailable)
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Startup lifecycle guard retained for regression fixtures; production adopts explicit terminal outcomes without calling this guarded transition"
+        )
+    )]
     pub(crate) fn mark_unavailable_if_not_ready(&mut self) {
         if !matches!(self, Self::Ready(_)) {
             *self = Self::Unavailable;
@@ -5335,9 +5342,6 @@ fn retire_pending_startup_result(pending: StartupInitPending) {
 impl StartupInitPending {
     fn try_recv(&self) -> Result<crate::indexer_manager::StartupInitOutcome, mpsc::TryRecvError> {
         self.rx.try_recv()
-    }
-    fn elapsed_ms(&self) -> f64 {
-        self.started_at.elapsed().as_secs_f64() * 1000.0
     }
 }
 
@@ -6929,8 +6933,8 @@ impl ComparePreparationState {
     }
 }
 
-/// 起動オーバーレイ用の `StartupProgressHook` を作る共通ヘルパー。
-/// `IndexerManager::new` が各 sub-step の前に呼び、Mutex 内の文字列を更新する。
+// 起動オーバーレイ用の `StartupProgressHook` を作る共通ヘルパー。
+// `IndexerManager::new` が各 sub-step の前に呼び、Mutex 内の文字列を更新する。
 #[cfg(test)]
 thread_local! {
     static FORCE_INDEXER_INIT_SPAWN_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -7110,6 +7114,7 @@ pub(crate) enum UiThreadScanReason {
     TrayClose,
     ConvertedCacheReload,
     PlayTest,
+    #[cfg(any(test, feature = "test-script"))]
     ReleaseCheck,
 }
 
@@ -7632,7 +7637,7 @@ fn thumbnail_is_foreground(
         || interactive_thumbnail_pages.contains(&idx)
 }
 
-pub(crate) fn resolve_converted_archive_candidate(
+fn resolve_converted_archive_candidate(
     candidate: &ConvertedArchiveCandidate,
     db: Option<&crate::archive_cache::ArchiveCacheDb>,
     cancel: &AtomicBool,
@@ -9073,6 +9078,7 @@ impl PdfRerenderDemand {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn legacy_idx(&self) -> Option<usize> {
         match self {
             Self::Legacy { idx, .. } => Some(*idx),
@@ -9544,6 +9550,18 @@ pub(crate) enum OriginalMaterialEntry {
     Switch {
         request: PageEditTargetSwitchRequest,
     },
+}
+
+/// Identity for page-edit admission, projected from the existing mode fields.
+/// This is not another stored mode: entry and asynchronous completion share this decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageEditTool {
+    Erase,
+    LocalAdjustment,
+    Conceal,
+    Crop,
+    Text,
+    SnsSplit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10974,6 +10992,7 @@ impl std::ops::Deref for EraseBaseSource {
     }
 }
 
+#[cfg(test)]
 impl EraseBaseSource {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>) -> Self {
         let display_basis = normal_raster_material_basis(
@@ -12498,6 +12517,7 @@ fn material_sampler_size(pixels: [usize; 2]) -> [usize; 2] {
     [w as usize, h as usize]
 }
 
+#[cfg(test)]
 impl FinalCompositeEntry {
     pub(crate) fn raster(
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
@@ -12522,6 +12542,7 @@ impl FinalCompositeEntry {
     }
 }
 
+#[cfg(test)]
 impl EditResultEntry {
     pub(crate) fn raster(
         pixels: Arc<egui::ColorImage>,
@@ -12540,6 +12561,7 @@ impl EditResultEntry {
     }
 }
 
+#[cfg(test)]
 impl LocalAdjustCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
         let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
@@ -12552,6 +12574,7 @@ impl LocalAdjustCacheEntry {
     }
 }
 
+#[cfg(test)]
 impl ConcealCacheEntry {
     pub(crate) fn raster(
         pixels: Arc<egui::ColorImage>,
@@ -12569,6 +12592,7 @@ impl ConcealCacheEntry {
     }
 }
 
+#[cfg(test)]
 impl EraseResultCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
         let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
@@ -12581,6 +12605,7 @@ impl EraseResultCacheEntry {
     }
 }
 
+#[cfg(test)]
 impl ErasePreviewCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
         let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
@@ -13315,6 +13340,7 @@ pub(crate) struct FsNavigationDisplayDemand {
 }
 
 impl FsNavigationDisplayDemand {
+    #[cfg(test)]
     pub(crate) fn navigation_only(anchor_idx: usize, pages: Vec<usize>) -> Self {
         let presentation_pages = pages
             .iter()
@@ -13397,12 +13423,14 @@ pub(crate) enum FsNavigationTargetPhase {
 }
 
 impl FsNavigationTargetPhase {
+    #[cfg(test)]
     pub(crate) fn awaiting_navigation(anchor_idx: usize, pages: Vec<usize>) -> Self {
         Self::Awaiting {
             demand: FsNavigationDisplayDemand::navigation_only(anchor_idx, pages),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn ready_navigation(
         anchor_idx: usize,
         pages: Vec<usize>,
@@ -13414,6 +13442,7 @@ impl FsNavigationTargetPhase {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn presenting_navigation(
         anchor_idx: usize,
         pages: Vec<usize>,
@@ -14444,6 +14473,38 @@ pub(crate) fn physical_page_order_locked_with_still_images(
         || settings.auto_fullscreen_image_folders_enabled() && still_images_only
 }
 
+/// Classification proof from adoption, including the settings inputs it depends on.
+/// Checking this proof on save performs no known-folder lookup or filesystem query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpreadBookClassification {
+    book_locked: bool,
+    book_root: Option<PathBuf>,
+    image_folders: bool,
+    items_generation: u64,
+}
+
+impl SpreadBookClassification {
+    pub(crate) fn new(
+        book_locked: bool,
+        settings: &crate::settings::Settings,
+        items_generation: u64,
+    ) -> Self {
+        Self {
+            book_locked,
+            book_root: settings.book_root.clone(),
+            image_folders: settings.auto_fullscreen_image_folders_enabled(),
+            items_generation,
+        }
+    }
+
+    fn current(&self, settings: &crate::settings::Settings, items_generation: u64) -> Option<bool> {
+        (self.items_generation == items_generation
+            && self.book_root == settings.book_root
+            && self.image_folders == settings.auto_fullscreen_image_folders_enabled())
+        .then_some(self.book_locked)
+    }
+}
+
 /// Accepted listing provenance, owned and transferred with its viewer context.
 /// The browser root is deliberately resolved from live settings, never cached here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -14452,12 +14513,23 @@ pub(crate) enum SpreadPresentationSource {
     Other,
     PhysicalDirectory {
         key: PathBuf,
+        classification: SpreadBookClassification,
+    },
+    /// An accepted listing without a directory-scan proof.
+    PhysicalListing {
+        key: PathBuf,
+        classification: SpreadBookClassification,
+    },
+    /// A positively observed document direction, never inferred from the displayed mode.
+    Document {
+        key: PathBuf,
+        direction: crate::pdf_loader::PdfReadingDirection,
     },
 }
 
 impl SpreadPresentationSource {
     fn is_browser_directory(&self, key: &Path, settings: &crate::settings::Settings) -> bool {
-        matches!(self, Self::PhysicalDirectory { key: source }
+        matches!(self, Self::PhysicalDirectory { key: source, .. }
             if crate::folder_tree::path_eq(source, key))
             && crate::browser_view_policy::is_browser_view_directory(
                 key,
@@ -14488,11 +14560,13 @@ impl FinalCoverSharedInputChange<'_> {
         match self {
             Self::GlobalDefault => true,
             Self::BrowserRoot { old, new } => match source {
-                SpreadPresentationSource::PhysicalDirectory { key } => {
+                SpreadPresentationSource::PhysicalDirectory { key, .. } => {
                     crate::browser_view_policy::is_browser_view_directory(key, true, *old)
                         != crate::browser_view_policy::is_browser_view_directory(key, true, *new)
                 }
-                SpreadPresentationSource::Other => false,
+                SpreadPresentationSource::Other
+                | SpreadPresentationSource::Document { .. }
+                | SpreadPresentationSource::PhysicalListing { .. } => false,
             },
         }
     }
@@ -14557,6 +14631,74 @@ impl SpreadRestoreDefaults {
     pub(crate) fn reading_direction(self) -> crate::settings::ReadingDirection {
         self.reading_direction
     }
+
+    /// The outer None means document direction was not acquired. Some(None) proves
+    /// there is no document override. Only delete a row proved redundant by Some;
+    /// unknown inputs keep the explicit choice, without opening a PDF to prove it.
+    pub(crate) fn resolve_row_free(
+        self,
+        follow: bool,
+        document_direction: Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        self.resolve_stored(Default::default(), follow, document_direction)
+    }
+
+    pub(crate) fn resolve_stored(
+        self,
+        stored: crate::spread_db::StoredSpreadState,
+        follow: bool,
+        document_direction: Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        Self::resolve_optional(Some(self), stored, follow, document_direction)
+    }
+
+    fn resolve_optional(
+        defaults: Option<Self>,
+        stored: crate::spread_db::StoredSpreadState,
+        follow: bool,
+        document_direction: Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        let defaults = match defaults {
+            Some(defaults) => defaults,
+            None => {
+                // A complete explicit row is independent of a missing source proof.
+                if stored.mode.is_none() || stored.flow.is_none() || stored.direction.is_none() {
+                    return None;
+                }
+                Self::NON_BOOK
+            }
+        };
+        if stored.needs_document_direction(follow) && document_direction.is_none() {
+            return None;
+        }
+        let resolved = stored.resolve_reading(
+            defaults.spread_mode,
+            defaults.reading_direction,
+            follow,
+            document_direction.flatten(),
+        );
+        let (mode, flow) = if resolved.mode == crate::settings::SpreadMode::Vertical {
+            (
+                crate::settings::SpreadMode::Single,
+                crate::settings::ReadingFlow::Vertical,
+            )
+        } else {
+            (resolved.mode, stored.flow.unwrap_or(defaults.reading_flow))
+        };
+        Some((mode, flow, resolved.direction))
+    }
 }
 
 #[cfg(test)]
@@ -14607,6 +14749,7 @@ pub(crate) fn pdf_open_direction_policy(
     (!saved, pdf_meta_placeholder_allowed(path, follow, saved))
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SyntheticFolderHistoryDispatch {
     NotSynthetic,
@@ -16513,6 +16656,7 @@ impl GridClickPairingState {
         self.end_background_run();
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_background_press(
         &mut self,
         context: GridBackgroundClickContext,
@@ -17891,6 +18035,7 @@ pub struct App {
         Option<Box<crate::ui_dialogs::export_batch::ExportBatchDialogState>>,
     /// Grid image-combine state stays off the App stack, including menu snapshots.
     pub(crate) image_combine: Box<crate::ui_dialogs::image_combine::ImageCombineState>,
+    pub(crate) flipbook: Option<crate::ui_flipbook::FlipbookSession>,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -21981,6 +22126,7 @@ impl App {
             export_dialog: None,
             export_batch_dialog: None,
             image_combine: Default::default(),
+            flipbook: None,
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,
@@ -23861,6 +24007,7 @@ impl App {
     /// 動画は詳細表示用に `image_metas[idx]` を持つが、`make_load_request` が `None` を
     /// 返すため初期 seed では拾えない。`poll_thumbnails` 経路で動画サムネ完了通知を
     /// 受けたときに `record_aspect_sample` で集計される。
+    #[cfg(test)]
     pub(crate) fn reset_and_seed_auto_aspect(
         &mut self,
         cache_map: &Arc<
@@ -25064,6 +25211,7 @@ impl App {
             self.depth_export_dialog_open() => "depth_export",
             self.export_batch_dialog.is_some() => "export_batch_dialog",
             self.combine_dialog_modal() => "image_combine",
+            self.flipbook.is_some() => "flipbook",
             self.export_pending.is_some() => "export_pending",
             self.mask_detect_dialog_visible() => "mask_detect",
             self.local_adjust_add_layer_dialog_open => "local_adjust_add_layer",
@@ -25883,6 +26031,7 @@ impl App {
                     DirectoryScanRoute::MainWorker,
                 );
             }
+            #[cfg(test)]
             crate::ui_main::AddressBarNav::Favorite(path) => {
                 if let Some(path) = self.dispatch_favorite_navigation(path) {
                     self.dispatch_main_input_nav_immediate(
@@ -25958,16 +26107,6 @@ impl App {
                     ));
                 }
             }
-            crate::ui_main::AddressBarNav::RatingSource {
-                owner,
-                restore_intent,
-                ..
-            } => {
-                self.start_rating_physical_open(owner, restore_intent);
-                if !fullscreen_close_origin {
-                    self.clear_pending_folder_nav_steps();
-                }
-            }
             crate::ui_main::AddressBarNav::DriveList(origin) => {
                 self.enter_drive_list_from_navigation(origin);
             }
@@ -25987,9 +26126,6 @@ impl App {
                 self.return_from_everything_child(
                     crate::global_search_ui::EverythingReturn::Results,
                 );
-            }
-            crate::ui_main::AddressBarNav::BooksRoot => {
-                self.open_books_root();
             }
             crate::ui_main::AddressBarNav::Collection(restore) => {
                 self.apply_collection_input_nav(restore, fullscreen_close_origin);
@@ -27383,6 +27519,7 @@ impl App {
     /// 明示した移動元 `from` を「戻る」履歴へ積み、「進む」履歴をクリアする。
     /// `record_folder_nav_transition` の自動記録では移動元が正しく取れないケース
     /// (検索から「フォルダに移動」で抜ける等) に、呼び出し側が確定した移動元を渡す。
+    #[cfg(test)]
     pub(crate) fn push_nav_history_entry(&mut self, from: PathBuf) {
         self.push_active_folder_nav_back_stack(FolderNavHistoryTarget::Path(from).into());
         self.clear_active_folder_nav_forward_stack();
@@ -27430,26 +27567,10 @@ impl App {
     ///
     /// ここで扱う履歴はスクロール復元用の `folder_history` とは別物で、
     /// ユーザーがフォルダバーの ←/→ や履歴メニューで辿るためのもの。
+    #[cfg(test)]
     fn record_folder_nav_transition(&mut self, target: &Path) {
         self.capture_main_list_restore_cursor();
         self.record_folder_nav_transition_with_rating(target, None);
-    }
-
-    /// Record a completed transition using an origin whose ownership was transferred from a
-    /// transient view (for example smart A -> Ctrl+G results -> smart B). The result grid's
-    /// synthetic marker must never become the Back target.
-    pub(crate) fn record_folder_nav_transition_from_restore(
-        &mut self,
-        target: &Path,
-        from: &top_level_grid_view::TopLevelGridRestore,
-    ) {
-        let Some(from) = FolderNavHistoryTarget::from_restore(from) else {
-            return;
-        };
-        self.record_folder_nav_transition_from_current(
-            FolderNavHistoryTarget::path(target),
-            Some(from),
-        );
     }
 
     fn folder_nav_current_target(&self) -> Option<FolderNavHistoryTarget> {
@@ -27468,30 +27589,6 @@ impl App {
             return None;
         }
         Some(target)
-    }
-
-    /// Search is a transparent history overlay. Capture that decision while the source bundle
-    /// is still mounted: promoting detached media swaps `global_search` out of the new main.
-    pub(crate) fn collection_nav_history_source(&self) -> Option<FolderNavHistoryTarget> {
-        if !self.main_folder_history_available()
-            || self.global_search.active
-            || self.favsearch.active
-            || self.tag_view.active
-            || self.suppress_nav_record_for_search_restore
-        {
-            None
-        } else {
-            self.folder_nav_current_target()
-        }
-    }
-
-    pub(crate) fn record_collection_nav_transition(
-        &mut self,
-        restore: top_level_grid_view::CollectionGridRestore,
-        source_location: Option<FolderNavHistoryTarget>,
-    ) {
-        let target = FolderNavHistoryTarget::Collection(restore);
-        self.record_folder_nav_transition_from_current(target, source_location);
     }
 
     /// The collection session is still at `from` when its physical load reaches the visible
@@ -27753,6 +27850,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn record_folder_nav_transition_with_rating(
         &mut self,
         target: &Path,
@@ -27774,29 +27872,6 @@ impl App {
             );
         let current = self.folder_nav_current_target();
         self.record_folder_nav_transition_from_current(target, current);
-    }
-
-    /// スマートフォルダ内で root / scoped current が変わる直前の位置を履歴へ積む。
-    /// path は同じ synthetic marker のままなので、`SmartFolderViewState` の差を
-    /// 履歴地点の identity として扱う。
-    pub(crate) fn record_smart_folder_scope_transition(
-        &mut self,
-        target_state: &top_level_grid_view::SmartFolderViewState,
-    ) {
-        let Some(current_state) = self.top_level_grid_view.smart_folder().cloned() else {
-            return;
-        };
-        if current_state == *target_state {
-            return;
-        }
-        self.record_folder_nav_transition_from_current(
-            FolderNavHistoryTarget::SmartFolder(
-                self.smart_folder_restore_snapshot(target_state.clone()),
-            ),
-            Some(FolderNavHistoryTarget::SmartFolder(
-                self.smart_folder_restore_snapshot(current_state),
-            )),
-        );
     }
 
     fn record_folder_nav_transition_from_current(
@@ -27840,9 +27915,9 @@ impl App {
             return;
         }
 
-        // スマートフォルダ内部の実パスはそのまま履歴へ積まない。scope 遷移は
-        // `record_smart_folder_scope_transition` が同じ synthetic path + state metadata の
-        // 組として先に記録するため、後続の通常 load 記録はここで重複抑止する。
+        // Smart scope navigation commits its captured typed history at main-list adoption.
+        // A later physical-path observation inside that scope must not record a
+        // second destination for the same accepted navigation.
         if let (
             Some(FolderNavHistoryTarget::SmartFolder(state)),
             FolderNavHistoryTarget::Path(target_path),
@@ -28147,13 +28222,6 @@ impl App {
         None
     }
 
-    fn synthetic_folder_history_target_unavailable(&self, path: &Path) -> bool {
-        !(crate::folder_tree::path_eq(path, &drive_list_synthetic_path())
-            || crate::folder_tree::path_eq(path, &reading_history_synthetic_path())
-            || crate::folder_tree::path_eq(path, &bookmark_view_synthetic_path())
-            || crate::folder_tree::path_eq(path, &subfolder_expansion_synthetic_path()))
-    }
-
     pub(crate) fn dispatch_folder_history_entry(
         &mut self,
         target: FolderNavHistoryEntry,
@@ -28373,6 +28441,7 @@ impl App {
     ///
     /// `Unavailable` は保持 state が既に無いケース。確定履歴は変更せずno-opとし、
     /// 合成パスを `load_folder` へ流してはならない。
+    #[cfg(test)]
     pub(crate) fn dispatch_synthetic_folder_history_target(
         &mut self,
         target: &FolderNavHistoryTarget,
@@ -28551,6 +28620,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn install_synthetic_history_surface(
         &mut self,
         target: &FolderNavHistoryTarget,
@@ -28868,6 +28938,7 @@ impl App {
         Ok(watcher)
     }
 
+    #[cfg(test)]
     fn current_folder_watch_event_relevant(event: &notify::Event) -> bool {
         !matches!(event.kind, notify::EventKind::Access(_))
     }
@@ -29965,6 +30036,7 @@ impl App {
             current_rating_key: None,
             spread_container_path: None,
             spread_container_fallback: None,
+            spread_changed: false,
             shift_read: None,
             // The producer has already removed an unpinned key from the mounted map. Include
             // the visible container keys so removal also invalidates its previous materialization.
@@ -30318,6 +30390,102 @@ impl App {
         }
     }
 
+    fn current_spread_restore_inputs(
+        &self,
+    ) -> (
+        Option<SpreadRestoreDefaults>,
+        Option<Option<crate::pdf_loader::PdfReadingDirection>>,
+    ) {
+        let key = self.spread_container_key();
+        let document = self.zip_nav.is_none()
+            && key.as_deref().is_some_and(|path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub")
+                    })
+                    && !matches!(&self.spread_presentation_source,
+                SpreadPresentationSource::PhysicalDirectory { key: source, .. }
+                    if crate::folder_tree::path_eq(source, path))
+            });
+        let direction = if document {
+            match &self.spread_presentation_source {
+                SpreadPresentationSource::Document {
+                    key: source,
+                    direction,
+                } if key
+                    .as_deref()
+                    .is_some_and(|key| crate::folder_tree::path_eq(key, source)) =>
+                {
+                    Some(Some(*direction))
+                }
+                _ => None,
+            }
+        } else {
+            Some(None)
+        };
+        let defaults = if self.zip_nav.is_some() || document {
+            Some(SpreadRestoreDefaults::for_book(&self.settings))
+        } else {
+            match &self.spread_presentation_source {
+                SpreadPresentationSource::PhysicalDirectory {
+                    key: source,
+                    classification,
+                }
+                | SpreadPresentationSource::PhysicalListing {
+                    key: source,
+                    classification,
+                } if key
+                    .as_deref()
+                    .is_some_and(|key| crate::folder_tree::path_eq(key, source)) =>
+                {
+                    classification
+                        .current(&self.settings, self.items_generation)
+                        .map(|book_locked| {
+                            SpreadRestoreDefaults::for_physical_folder(
+                                book_locked,
+                                matches!(
+                                    &self.spread_presentation_source,
+                                    SpreadPresentationSource::PhysicalDirectory { .. }
+                                ),
+                                self.settings.apply_default_spread_to_plain_folders,
+                                self.settings.default_spread_mode,
+                                self.settings.default_reading_flow,
+                                self.settings.default_reading_direction,
+                            )
+                        })
+                }
+                _ => None,
+            }
+        };
+        (defaults, direction)
+    }
+
+    pub(crate) fn current_spread_row_free_defaults(
+        &self,
+    ) -> Option<(
+        crate::settings::SpreadMode,
+        crate::settings::ReadingFlow,
+        crate::settings::ReadingDirection,
+    )> {
+        let (defaults, direction) = self.current_spread_restore_inputs();
+        let key = self.spread_container_key_with_fallback()?;
+        let inherited = match key.fallback.as_deref() {
+            Some(fallback) => self
+                .spread_db
+                .as_ref()
+                .ok()?
+                .get_state_with_fallback(fallback, None),
+            None => Default::default(),
+        };
+        SpreadRestoreDefaults::resolve_optional(
+            defaults,
+            inherited,
+            self.settings.follow_document_reading_direction,
+            direction,
+        )
+    }
+
     pub(crate) fn browser_directory_presentation_for_key(&self, key: &Path) -> bool {
         self.spread_presentation_source
             .is_browser_directory(key, &self.settings)
@@ -30503,20 +30671,32 @@ impl App {
         self.final_cover_spread_preference = final_cover_preference;
         self.singleton_spread_endpoint_preferences = endpoint_preferences;
         self.page_alone_preferences = page_alone_preferences;
-        let resolved = stored.resolve_reading(
-            defaults.spread_mode,
-            defaults.reading_direction,
-            self.settings.follow_document_reading_direction,
-            document_direction,
-        );
-        let stored_spread = resolved.mode;
-        self.reading_flow = stored.flow.unwrap_or(defaults.reading_flow);
-        self.reading_direction = resolved.direction;
-        if stored_spread == crate::settings::SpreadMode::Vertical {
-            self.spread_mode = crate::settings::SpreadMode::Single;
-            self.reading_flow = crate::settings::ReadingFlow::Vertical;
-        } else {
-            self.spread_mode = stored_spread;
+        let (mode, flow, direction) = defaults
+            .resolve_stored(
+                stored,
+                self.settings.follow_document_reading_direction,
+                Some(document_direction),
+            )
+            .expect("normal open supplies its document-direction result");
+        self.spread_mode = mode;
+        self.reading_flow = flow;
+        self.reading_direction = direction;
+        if let Some(direction) = document_direction
+            && self
+                .current_folder
+                .as_deref()
+                .is_some_and(|source| crate::folder_tree::path_eq(source, key))
+            && key
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub")
+                })
+        {
+            self.spread_presentation_source = SpreadPresentationSource::Document {
+                key: key.to_path_buf(),
+                direction,
+            };
         }
         // Base-rule hydration preserves the accepted shift owner; open adoption resolves it.
         Ok(())
@@ -31694,6 +31874,7 @@ impl App {
     /// Pump the actual frame-tail arbiter without inventing another navigation input.
     /// Shared settle loops call this once per iteration and include the pending owner
     /// in their idle condition, just as they do for history/ZIP/sidecar preparation.
+    #[cfg(test)]
     pub(crate) fn poll_direct_navigation_scan_for_test(&mut self, ctx: &egui::Context) {
         if self.direct_navigation_scan_pending() {
             self.post_render_main_navigation(ctx, update_phases::MainFrameNavigation::default());
@@ -32342,6 +32523,7 @@ impl App {
         .then_some(OpenAdmissionRefusal::FileTypeExcluded)
     }
 
+    #[cfg(all(test, windows, feature = "test-script"))]
     fn load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation(
         &mut self,
         path: PathBuf,
@@ -32641,19 +32823,18 @@ impl App {
                 };
             }
         }
-        if auto_fullscreen
-            && classified_kind != Some(OpenPathKind::Directory)
-            && (classified_kind.is_some() || crate::folder_tree::navigation_path_is_file(&path))
-            && crate::folder_tree::is_virtual_folder(&path)
-        {
-            self.pending_auto_fs_open = true;
-        } else if auto_fullscreen
-            && (classified_kind == Some(OpenPathKind::Directory)
-                || (classified_kind.is_none() && crate::folder_tree::navigation_path_is_dir(&path)))
-            && self.settings.auto_fullscreen_image_folders_enabled()
-        {
-            self.pending_auto_fs_open = true;
-        }
+        // This accepted request owns the one-shot passed to the format dispatcher.
+        // Replace an older reservation even for an explicit list open: otherwise ZIP
+        // preflight or PDF enumeration turns that stale reservation into a new page open.
+        self.pending_auto_fs_open = auto_fullscreen
+            && ((classified_kind != Some(OpenPathKind::Directory)
+                && (classified_kind.is_some()
+                    || crate::folder_tree::navigation_path_is_file(&path))
+                && crate::folder_tree::is_virtual_folder(&path))
+                || ((classified_kind == Some(OpenPathKind::Directory)
+                    || (classified_kind.is_none()
+                        && crate::folder_tree::navigation_path_is_dir(&path)))
+                    && self.settings.auto_fullscreen_image_folders_enabled()));
         self.load_folder_with_scan_claimed_at_scan_route(
             path,
             pre_scan,
@@ -32732,27 +32913,6 @@ impl App {
             owner,
             None,
             restore_intent.clone(),
-        )
-    }
-
-    fn load_folder_with_scan_owned_and_effects(
-        &mut self,
-        path: PathBuf,
-        pre_scan: Option<ScannedDir>,
-        owner: OpenRequestOwner,
-        grid_effects: Option<GridVirtualOpenEffects>,
-
-        restore_intent: crate::app::StartupListIntent,
-    ) -> bool {
-        matches!(
-            self.load_folder_with_scan_owned_outcome_and_effects(
-                path,
-                pre_scan,
-                owner,
-                grid_effects,
-                restore_intent.clone(),
-            ),
-            FolderOpenOutcome::Loaded | FolderOpenOutcome::Classifying
         )
     }
 
@@ -32897,27 +33057,6 @@ impl App {
             navigation,
             stage,
             root_grid_authority,
-        )
-    }
-
-    fn load_folder_with_scan_owned_outcome_and_effects_classified(
-        &mut self,
-        path: PathBuf,
-        pre_scan: Option<ScannedDir>,
-        owner: OpenRequestOwner,
-        grid_effects: Option<GridVirtualOpenEffects>,
-        classified_kind: Option<OpenPathKind>,
-        restore_intent: StartupListIntent,
-    ) -> FolderOpenOutcome {
-        self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
-            path,
-            pre_scan,
-            owner,
-            grid_effects,
-            classified_kind,
-            restore_intent,
-            None,
-            MainListRequestStage::Admission,
         )
     }
 
@@ -33370,6 +33509,13 @@ impl App {
         claimed
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the guarded Rating adoption lifecycle in production; live prepared installs use the explicit MainListNavigation path, while regression callers still use this helper"
+        )
+    )]
     fn commit_rating_physical_load_owner(
         &mut self,
         rating: &RatingPhysicalLoadOwner,
@@ -34155,45 +34301,6 @@ impl App {
         }
         span.outcome(CloseNavOutcome::Loaded);
         FolderOpenOutcome::Loaded
-    }
-
-    /// Shared, already-admitted Folder listing tail. The request owner supplies the destination
-    /// surface explicitly, independently of the still-mounted source surface/session.
-    fn install_scanned_folder_listing(
-        &mut self,
-        path: PathBuf,
-        scan: ScannedDir,
-        authority: VisibleInstallAuthority<'_>,
-        metrics: FolderListingMetrics,
-
-        restore_intent: crate::app::StartupListIntent,
-        sort_surface: top_level_grid_view::TopLevelGridSurface,
-    ) -> bool {
-        let prepared = self.prepare_scanned_folder_listing_with_cache_keys(
-            path,
-            scan,
-            metrics,
-            restore_intent,
-            self.use_full_path_cache_keys(),
-            sort_surface,
-        );
-        let logical = match &authority {
-            VisibleInstallAuthority::StagedArchive { logical_source }
-            | VisibleInstallAuthority::SmartPhysical { logical_source, .. } => {
-                Some(*logical_source)
-            }
-            _ => None,
-        };
-        let token = match self.prepare_visible_install(&prepared.path, &prepared.items, logical) {
-            Ok(token) => token,
-            Err(reason) => {
-                self.show_open_admission_refusal(reason);
-                return false;
-            }
-        };
-        let hydration = self.install_prepared_scanned_folder_listing(prepared, authority, token);
-        self.hydrate_installed_main_list(hydration);
-        true
     }
 
     fn prepare_scanned_folder_listing(
@@ -35057,7 +35164,20 @@ impl App {
                     Some(hook),
                     skip_offline_change_scan,
                 );
-                crate::perf::emit_ms("startup", "indexer_manager_new", 0, t);
+                let ended = std::time::Instant::now();
+                crate::perf::event(
+                    "startup",
+                    "indexer_manager_new",
+                    None,
+                    0,
+                    &[
+                        (
+                            "ms",
+                            (ended.duration_since(t).as_secs_f64() * 1000.0).into(),
+                        ),
+                        ("end_t", crate::perf::stall::seconds(ended).into()),
+                    ],
+                );
                 trace.finish(
                     if matches!(
                         &outcome,
@@ -37961,6 +38081,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn install_reading_history_entries(
         &mut self,
         entries: Vec<crate::reading_history_db::ReadingHistoryEntry>,
@@ -38121,7 +38242,6 @@ impl App {
         let stars = stars.clamp(1, 5);
         crate::logger::log(format!("=== enter_rating_view stars={stars} ==="));
         let origin = self.capture_top_level_origin();
-        let from = self.folder_nav_current_target();
         let return_to = if self.items_are_rating_view {
             self.rating_view_return_to.clone()
         } else {
@@ -38131,12 +38251,13 @@ impl App {
             self.capture_main_list_navigation(history, self.copied_destination_source_proof());
         self.start_rating_navigation_owned(
             stars,
-            RatingNavigationIntent::Direct { from },
+            RatingNavigationIntent::Direct,
             return_to,
             navigation,
         );
     }
 
+    #[cfg(test)]
     fn start_rating_history_replay(
         &mut self,
         direction: FolderHistoryDirection,
@@ -38164,6 +38285,7 @@ impl App {
         true
     }
 
+    #[cfg(test)]
     fn start_collection_history_transition(
         &mut self,
         target: FolderNavHistoryTarget,
@@ -38172,6 +38294,7 @@ impl App {
     ) -> bool {
         let history = match &intent {
             CollectionHistoryIntent::Restore => MainHistoryOperation::Restore { route: None },
+            #[cfg(test)]
             CollectionHistoryIntent::Replay { direction, target } => {
                 let entry = match direction {
                     FolderHistoryDirection::Back => self.folder_history_back_entry(),
@@ -38240,7 +38363,7 @@ impl App {
     fn start_collection_history_transition_classified(
         &mut self,
         target: FolderNavHistoryTarget,
-        intent: CollectionHistoryIntent,
+        _intent: CollectionHistoryIntent,
         return_to: Option<top_level_grid_view::TopLevelGridOrigin>,
         classified_kind: Option<OpenPathKind>,
         navigation: MainListNavigation,
@@ -38315,7 +38438,6 @@ impl App {
         }
         let transition = CollectionHistoryTransition {
             request_id: NEXT_HISTORY_ARCHIVE_REQUEST_ID.fetch_add(1, Ordering::Relaxed),
-            intent,
             target,
             target_owner,
             classified_kind,
@@ -38819,6 +38941,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn start_physical_history_transition_classified(
         &mut self,
         intent: PhysicalHistoryIntent,
@@ -39321,6 +39444,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn start_ordinary_archive_history_replay(
         &mut self,
         direction: FolderHistoryDirection,
@@ -39642,7 +39766,7 @@ impl App {
                             return;
                         }
                         if matches!(payload,
-                            collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                            collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(..)
                                 | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
                                 | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen
                         ) {
@@ -39967,7 +40091,7 @@ impl App {
                             ));
                         ctx.request_repaint();
                     } else {
-                        if matches!(payload, collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                        if matches!(payload, collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(..)
                             | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
                                 | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen) {
                             if self.start_staged_archive_conversion(request.request_id, &request.path,
@@ -40659,7 +40783,7 @@ impl App {
         });
     }
 
-    pub(crate) fn prepare_physical_listing(
+    fn prepare_physical_listing(
         &mut self,
         path: PathBuf,
         payload: collection_navigation::PhysicalHistoryPreflightPayload,
@@ -40733,7 +40857,7 @@ impl App {
         Some(prepared)
     }
 
-    pub(crate) fn install_prepared_physical_listing(
+    fn install_prepared_physical_listing(
         &mut self,
         prepared: PreparedPhysicalListing,
         authority: VisibleInstallAuthority<'_>,
@@ -41132,14 +41256,13 @@ impl App {
         }
     }
 
-    fn restore_rating_without_history(&mut self, stars: u8) {
-        self.start_rating_navigation(
-            stars,
-            RatingNavigationIntent::Restore,
-            self.rating_view_return_to.clone(),
-        );
-    }
-
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the Rating close lifecycle entry for review; current runtime navigation applies the typed parent plan directly"
+        )
+    )]
     pub(crate) fn close_rating_view(&mut self) {
         let plan = self.close_rating_view_plan();
         self.apply_rating_parent_nav_plan(plan);
@@ -41186,6 +41309,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn rating_view_back(&mut self) {
         let plan = self.rating_view_back_plan();
         self.apply_rating_parent_nav_plan(plan);
@@ -41220,9 +41344,7 @@ impl App {
             RatingParentNavPlan::Back(RatingViewBackPlan::RatingRoot { opened }) => {
                 self.start_rating_navigation(
                     self.rating_view_stars.clamp(1, 5),
-                    RatingNavigationIntent::Direct {
-                        from: self.folder_nav_current_target(),
-                    },
+                    RatingNavigationIntent::Direct,
                     self.rating_view_return_to.clone(),
                 );
                 if let Some(pending) = self.rating_view_pending.as_mut()
@@ -41710,10 +41832,11 @@ impl App {
         return_to: Option<Box<top_level_grid_view::TopLevelGridOrigin>>,
     ) {
         let history = match &intent {
-            RatingNavigationIntent::Direct { .. } => {
+            RatingNavigationIntent::Direct => {
                 MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation)
             }
             RatingNavigationIntent::Restore => MainHistoryOperation::Restore { route: None },
+            #[cfg(test)]
             RatingNavigationIntent::Replay { direction, target } => {
                 let entry = match direction {
                     FolderHistoryDirection::Back => self.folder_history_back_entry(),
@@ -41736,7 +41859,7 @@ impl App {
     fn start_rating_navigation_owned(
         &mut self,
         stars: u8,
-        intent: RatingNavigationIntent,
+        _intent: RatingNavigationIntent,
         return_to: Option<Box<top_level_grid_view::TopLevelGridOrigin>>,
         navigation: MainListNavigation,
     ) {
@@ -41749,7 +41872,6 @@ impl App {
             .then(|| self.effective_folder())
             .flatten();
         let transition = RatingNavigationTransition {
-            intent,
             navigation,
             target_stars: stars,
             target_sort: self.settings.rating_view_sort.normalized_for_rating_view(),
@@ -42259,6 +42381,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn load_zip_as_folder_prepared_with_logical_source(
         &mut self,
         zip_path: PathBuf,
@@ -44229,24 +44352,6 @@ impl App {
         )
     }
 
-    pub(in crate::app) fn load_pdf_as_folder_prepared_with_password(
-        &mut self,
-        pdf_path: PathBuf,
-        pages: crate::pdf_loader::PdfEnumerateResult,
-        password_override: Option<String>,
-
-        restore_intent: crate::app::StartupListIntent,
-    ) -> FolderOpenOutcome {
-        self.load_pdf_as_folder_with_prepared_pages(
-            pdf_path,
-            Some(pages),
-            OpenRequestOwner::Navigation,
-            password_override,
-            None,
-            restore_intent.clone(),
-        )
-    }
-
     /// The adoption destination is the logical book. Smart Folder's Save PDF continuation
     /// reads the sibling PDF but remains at its EPUB child until that session is left.
     fn prepare_pdf_visible_adoption(
@@ -45735,6 +45840,7 @@ impl App {
             return true;
         }
         self.combine_dialog_modal()
+            || self.flipbook.is_some()
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
@@ -46367,25 +46473,6 @@ impl App {
         );
     }
 
-    fn start_loading_prepared_rating_items(
-        &mut self,
-        prepared: crate::rating_view::RatingViewPreparedItems,
-    ) {
-        let token = match self.prepare_visible_install(
-            &rating_view_synthetic_path(),
-            &prepared.items,
-            None,
-        ) {
-            Ok(token) => token,
-            Err(reason) => {
-                self.show_open_admission_refusal(reason);
-                return;
-            }
-        };
-        let hydration = self.install_loading_prepared_rating_items(prepared, token);
-        self.hydrate_installed_main_list(hydration);
-    }
-
     fn install_loading_prepared_rating_items(
         &mut self,
         prepared: crate::rating_view::RatingViewPreparedItems,
@@ -47012,12 +47099,28 @@ impl App {
         // `install_new_items_inner` は view flags と `self.items` を差し替えるため、今回の
         // 読み込みが本かどうかは、確定済みの target source/items から先に決める。
         let page_order_view_kind = PageOrderViewKind::for_loading_source(&source_path);
+        let spread_book_locked =
+            self.page_order_locked_for_items(&source_path, &items, page_order_view_kind);
         // A signature comes from an accepted directory scan (also retained by Stack).
         // Physical view kind or the path extension alone does not prove a directory.
         let spread_presentation_source =
             if folder_signature.is_some() && page_order_view_kind == PageOrderViewKind::Physical {
                 SpreadPresentationSource::PhysicalDirectory {
                     key: source_path.clone(),
+                    classification: SpreadBookClassification::new(
+                        spread_book_locked,
+                        &self.settings,
+                        self.items_generation,
+                    ),
+                }
+            } else if page_order_view_kind == PageOrderViewKind::Physical {
+                SpreadPresentationSource::PhysicalListing {
+                    key: source_path.clone(),
+                    classification: SpreadBookClassification::new(
+                        spread_book_locked,
+                        &self.settings,
+                        self.items_generation,
+                    ),
                 }
             } else {
                 SpreadPresentationSource::Other
@@ -47028,7 +47131,7 @@ impl App {
             SpreadRestoreDefaults::NON_BOOK
         } else {
             SpreadRestoreDefaults::for_physical_folder(
-                self.page_order_locked_for_items(&source_path, &items, page_order_view_kind),
+                spread_book_locked,
                 folder_signature.is_some() && page_order_view_kind == PageOrderViewKind::Physical,
                 self.settings.apply_default_spread_to_plain_folders,
                 self.settings.default_spread_mode,
@@ -47072,6 +47175,12 @@ impl App {
         }
         self.install_new_items_inner(items, image_metas, !has_prepared_aggregate);
         self.spread_presentation_source = spread_presentation_source;
+        if let SpreadPresentationSource::PhysicalDirectory { classification, .. }
+        | SpreadPresentationSource::PhysicalListing { classification, .. } =
+            &mut self.spread_presentation_source
+        {
+            classification.items_generation = self.items_generation;
+        }
         // Downstream Stack installs retain the physical scan record. Bind it only after
         // the row install advances the owning generation; ordinary preparation replaces it
         // with its new record after this same install boundary.
@@ -48343,7 +48452,28 @@ impl App {
         {
             self.retire_folder_order_for_listing();
         }
+        // Only a same-document book reprojection retains direction evidence. Other
+        // aggregate owners (Search/Collection) keep their existing source retirement.
+        let retained_source = match (&recipe, &self.spread_presentation_source) {
+            (
+                book_materialization::ProjectionRecipe::Book(
+                    book_materialization::BookScope::Document(path),
+                ),
+                SpreadPresentationSource::Document { key, .. },
+            ) if crate::folder_tree::path_eq(path, key)
+                && self
+                    .current_folder
+                    .as_deref()
+                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, key)) =>
+            {
+                Some(self.spread_presentation_source.clone())
+            }
+            _ => None,
+        };
         self.install_new_items_inner(items, image_metas, false);
+        if let Some(source) = retained_source {
+            self.spread_presentation_source = source;
+        }
         self.projection_recipe = recipe;
         let previous = std::mem::replace(&mut self.page_identity_index, page_identity_index);
         self.retire_smart_folder_payloads([
@@ -52485,6 +52615,19 @@ impl App {
         }
     }
 
+    fn imported_spread_changed(
+        key: Option<&crate::spread_db::SpreadContainerKey>,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        key.is_some_and(|key| {
+            changed.contains(&crate::path_key::normalize(&key.exact))
+                || key
+                    .fallback
+                    .as_deref()
+                    .is_some_and(|path| changed.contains(&crate::path_key::normalize(path)))
+        })
+    }
+
     fn take_metadata_import_refresh_requests_state(
         &mut self,
         _changed: crate::metadata_transfer::ImportChangedSections,
@@ -52508,6 +52651,8 @@ impl App {
                     return;
                 };
                 if index.complete && index.affected {
+                    let spread_changed =
+                        Self::imported_spread_changed(spread_key.as_ref(), &committed.spread_keys);
                     let (spread_container_path, spread_container_fallback) = spread_key
                         .map(|key| (Some(key.exact), key.fallback))
                         .unwrap_or_default();
@@ -52519,6 +52664,7 @@ impl App {
                         current_rating_key: index.current_rating_key,
                         spread_container_path,
                         spread_container_fallback,
+                        spread_changed,
                         shift_read,
                         old_folder_pin_keys,
                         folder_pin_paths: index.folder_pin_paths,
@@ -52798,6 +52944,7 @@ impl App {
             index: &mut Option<MetadataImportRefreshState>,
             context_id: ViewerContextId,
             spread_container_key: Option<crate::spread_db::SpreadContainerKey>,
+            changed_spread_keys: &std::collections::BTreeSet<String>,
             shift_read: Option<(
                 crate::book_scope::BookScopeKey,
                 std::sync::mpsc::Receiver<crate::spread_shift::ShiftReadReply>,
@@ -52807,6 +52954,8 @@ impl App {
             let MetadataImportRefreshState::Collecting(index) = index.take()? else {
                 return None;
             };
+            let spread_changed =
+                App::imported_spread_changed(spread_container_key.as_ref(), changed_spread_keys);
             let (spread_container_path, spread_container_fallback) = spread_container_key
                 .map(|key| (Some(key.exact), key.fallback))
                 .unwrap_or_default();
@@ -52818,6 +52967,7 @@ impl App {
                 current_rating_key: index.current_rating_key,
                 spread_container_path,
                 spread_container_fallback,
+                spread_changed,
                 shift_read,
                 old_folder_pin_keys,
                 folder_pin_paths: index.folder_pin_paths,
@@ -52843,6 +52993,7 @@ impl App {
                         &mut app.metadata_import_refresh_index,
                         context_id,
                         spread_key,
+                        &committed.spread_keys,
                         shift_read,
                         old_folder_pin_keys,
                     ) {
@@ -52869,6 +53020,7 @@ impl App {
                 &mut self.metadata_import_refresh_index,
                 context_id,
                 spread_key,
+                &committed.spread_keys,
                 shift_read,
                 old_folder_pin_keys,
             ) {
@@ -53310,6 +53462,7 @@ impl App {
         {
             return false;
         }
+        let mut reload_presentation = false;
         let rating_cache_replaced = result.rating_cache.is_some();
         let tags_cache_replaced = result.tags_cache.is_some();
         let virtual_page_reprepare =
@@ -53382,64 +53535,23 @@ impl App {
                 .as_deref()
                 .is_some_and(|key| self.browser_directory_presentation_for_key(key))
                 && !self.composition_owns_view_settings();
-            if !preserve_presentation {
-                // Limit the opt-in to plain directories. Keep the pre-1.425 import calculation
-                // for OFF, books and other sources, including its existing differences from open.
-                // Reuse this context's accepted directory scan, without another stat or scan.
-                let physical_folder_defaults = self.folder_observation.as_ref().and_then(|scan| {
-                    (self.settings.apply_default_spread_to_plain_folders
-                        && scan.generation == self.items_generation
-                        && self.current_folder.as_ref() == Some(&scan.source)
-                        && self.extracted_result_surface().is_none()
-                        && !self.page_order_locked_for_items(
-                            &scan.source,
-                            &self.items,
-                            PageOrderViewKind::Physical,
-                        ))
-                    .then(|| {
-                        SpreadRestoreDefaults::for_physical_folder(
-                            false,
-                            true,
-                            self.settings.apply_default_spread_to_plain_folders,
-                            self.settings.default_spread_mode,
-                            self.settings.default_reading_flow,
-                            self.settings.default_reading_direction,
-                        )
-                    })
-                });
-                let (stored_spread, preferred_direction, default_flow) =
-                    if let Some(defaults) = physical_folder_defaults {
-                        let resolved = container.spread.resolve_reading(
-                            defaults.spread_mode,
-                            defaults.reading_direction,
-                            false,
-                            None,
-                        );
-                        (resolved.mode, resolved.direction, defaults.reading_flow)
-                    } else {
-                        let direction = container
-                            .spread
-                            .direction
-                            .unwrap_or(self.settings.default_reading_direction);
-                        let mode = container.spread.resolve_mode(
-                            self.settings
-                                .default_spread_mode
-                                .with_reading_direction(direction),
-                            direction,
-                        );
-                        (mode, direction, self.settings.default_reading_flow)
-                    };
-                retire_spread_step(&mut self.spread_step);
-                self.reading_flow = container.spread.flow.unwrap_or(default_flow);
-                self.reading_direction = preferred_direction;
-                if stored_spread == crate::settings::SpreadMode::Vertical {
-                    self.spread_mode = crate::settings::SpreadMode::Single;
-                    self.reading_flow = crate::settings::ReadingFlow::Vertical;
+            if !preserve_presentation && let Some(stored) = container.spread {
+                let (defaults, document_direction) = self.current_spread_restore_inputs();
+                if let Some((mode, flow, direction)) = SpreadRestoreDefaults::resolve_optional(
+                    defaults,
+                    stored,
+                    self.settings.follow_document_reading_direction,
+                    document_direction,
+                ) {
+                    retire_spread_step(&mut self.spread_step);
+                    self.spread_mode = mode;
+                    self.reading_flow = flow;
+                    self.reading_direction = direction;
                 } else {
-                    self.spread_mode = stored_spread;
+                    // Classification or document direction cannot be proved from this source.
+                    // Reuse normal open; no extra metadata state machine or PDF probe.
+                    reload_presentation = true;
                 }
-                // 読み順の対応表は `SpreadMode::reading_direction` が正本 (上と同じ理由)。
-                self.update_reading_direction_from_spread_mode(self.spread_mode);
             }
             // Base-rule hydration preserves the accepted shift owner; open adoption resolves it.
             self.final_cover_spread_preference = container.final_cover_spread_preference;
@@ -53542,6 +53654,9 @@ impl App {
         // cacheを適用したcontextをmountしている間に一体で再計算する。
         if rebuild_display {
             self.rebuild_visible_indices_preserving_facet_scope();
+        }
+        if reload_presentation {
+            self.reload_current_folder_preserving_override();
         }
         true
     }
@@ -58017,6 +58132,7 @@ impl App {
         Some(format!("本棚 > {name}"))
     }
 
+    #[cfg(test)]
     pub(crate) fn book_sort_order_for_path(&self, path: &Path) -> crate::settings::SortOrder {
         if crate::books::is_direct_book_folder(&self.book_root_path(), path) {
             crate::settings::SortOrder::Numeric
@@ -58253,23 +58369,6 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_book_page_semantic_copies(
-        &mut self,
-        mappings: &[crate::books::BookPathMapping],
-    ) {
-        let mappings = Self::normalized_book_page_edit_mappings(mappings);
-        if mappings.is_empty() {
-            return;
-        }
-        let mut errors = Vec::new();
-        let rating_write = crate::rating_db::RATING_WRITES.begin();
-        for (from, to) in mappings {
-            self.copy_book_page_semantic_key(&from, &to, &mut errors);
-        }
-        drop(rating_write);
-        self.finish_book_page_semantic_mapping(errors);
-    }
-
     pub(crate) fn apply_book_page_edit_moves_with_journal(
         &mut self,
         mappings: &[crate::books::BookPathMapping],
@@ -58370,6 +58469,7 @@ impl App {
             .collect()
     }
 
+    #[cfg(test)]
     fn copy_book_page_semantic_key(&mut self, from: &str, to: &str, errors: &mut Vec<String>) {
         if let Some(db) = &self.rating_db
             && let Err(e) = db.copy_entry_key(from, to)
@@ -58381,29 +58481,6 @@ impl App {
         {
             errors.push(format!("tags: {e}"));
         }
-    }
-
-    fn finish_book_page_semantic_mapping(&mut self, errors: Vec<String>) {
-        self.rating_cache.clear();
-        self.invalidate_rating_counts_cache();
-        self.clear_tags_cache();
-        if errors.is_empty() {
-            return;
-        }
-        let preview = errors
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" / ");
-        crate::logger::log(format!(
-            "book page semantic metadata copy partially failed ({}): {preview}",
-            errors.len()
-        ));
-        self.show_feedback_warning(format!(
-            "本ページの評価・タグの引き継ぎに一部失敗しました ({} 件)",
-            errors.len()
-        ));
     }
 
     /// idx-keyed page edit state を caller が clear / rehydrate 済みのときに使う共通終端。
@@ -58714,6 +58791,7 @@ impl App {
                     summary.target_book_name, summary.pages, verb
                 ));
             }
+            #[cfg(test)]
             Ok(crate::books::BookOpResult::List(rows)) => {
                 self.book_manager_rename_inputs.clear();
                 for row in &rows {
@@ -65456,13 +65534,15 @@ impl App {
         self.open_grid_container_with_mode(ctx, idx, mode, source)
     }
 
-    /// 明示的な「ページを開く / 一覧を開く」は、メイン一覧をそのページ一覧へ
-    /// 遷移させるフル機能ウィンドウ用コマンド。複数ウィンドウモードでは本を
-    /// independent viewer に直開きする契約なので、入口で副作用なしに無効化する。
-    pub(crate) fn explicit_grid_container_open_disabled_reason(&self) -> Option<&'static str> {
-        self.settings
-            .detached_viewer_open_images_in_window
-            .then_some("「ページを開く」「一覧を開く」はフル機能ウィンドウで利用できます")
+    /// 複数ウィンドウでも明示的な一覧移動は main で行う。ページの直接表示だけを
+    /// 共通入口で副作用なしに無効化する。
+    pub(crate) fn explicit_grid_container_open_disabled_reason(
+        &self,
+        mode: GridContainerOpenMode,
+    ) -> Option<&'static str> {
+        (self.settings.detached_viewer_open_images_in_window
+            && mode == GridContainerOpenMode::PageFullscreen)
+            .then_some("「ページを開く」はフル機能ウィンドウで利用できます")
     }
 
     pub(crate) fn open_grid_container_with_mode(
@@ -65472,7 +65552,7 @@ impl App {
         mode: GridContainerOpenMode,
         source: &'static str,
     ) -> Option<crate::ui_main::AddressBarNav> {
-        if let Some(reason) = self.explicit_grid_container_open_disabled_reason() {
+        if let Some(reason) = self.explicit_grid_container_open_disabled_reason(mode) {
             crate::logger::log(format!(
                 "[input-nav] source={source} ignored explicit container open mode={mode:?} in multi-window mode"
             ));
@@ -65483,6 +65563,24 @@ impl App {
             self.show_feedback_warning("ZIP/PDF/EPUB/対応アーカイブを選択してください".into());
             return None;
         };
+        if let GridItem::ZipDir {
+            zip_path,
+            dir_prefix,
+            ..
+        } = &item
+            && mode == GridContainerOpenMode::PageList
+        {
+            if self.items_are_rating_view {
+                self.open_rating_view_zipdir(zip_path.clone(), dir_prefix.clone());
+            } else {
+                let _ = self.activate_main_zipdir_with_admission(
+                    idx,
+                    ctx,
+                    ZipDirOpenRequest::ExplicitList,
+                );
+            }
+            return None;
+        }
         if !matches!(
             item,
             GridItem::ZipFile(_) | GridItem::PdfFile(_) | GridItem::ConvertibleArchive { .. }
@@ -65499,9 +65597,11 @@ impl App {
         match item {
             GridItem::ZipFile(p) | GridItem::PdfFile(p) => {
                 #[cfg(windows)]
-                if self.open_grid_container_in_detached_book_context_with_auto_fullscreen(
-                    ctx, idx, auto_fs,
-                ) {
+                if auto_fs
+                    && self.open_grid_container_in_detached_book_context_with_auto_fullscreen(
+                        ctx, idx, auto_fs,
+                    )
+                {
                     return None;
                 }
                 #[cfg(windows)]
@@ -67655,20 +67755,10 @@ impl App {
         page
     }
 
-    fn resume_page_for_path(&mut self, folder: &Path) -> Option<usize> {
-        let (page, notice) = self.resolve_book_resume_for_path(folder).into_parts();
-        self.notify_book_resume(notice);
-        page
-    }
-
     fn resolve_book_resume_for_container(&self) -> ResolvedBookResume {
         self.current_book_resume_key()
             .map(|key| self.resolve_book_resume_for_key(&key))
             .unwrap_or_default()
-    }
-
-    fn resolve_book_resume_for_path(&self, folder: &Path) -> ResolvedBookResume {
-        self.resolve_book_resume_for_key(&crate::book_resume_key::BookResumeKey::legacy(folder))
     }
 
     fn book_resume_position_for_key(
@@ -76172,6 +76262,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn open_fullscreen_with_resume_notice(
         &mut self,
         idx: usize,
@@ -80795,6 +80886,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn details_header_sort_locked(&self) -> bool {
         self.details_header_sort_lock_reason().is_some()
     }
@@ -81893,7 +81985,7 @@ impl App {
         rotations
     }
 
-    fn rotation_key_for_idx(&self, idx: usize) -> Option<String> {
+    pub(crate) fn rotation_key_for_idx(&self, idx: usize) -> Option<String> {
         match self.items.get(idx)? {
             GridItem::Image(_) | GridItem::ZipImage { .. } | GridItem::PdfPage { .. } => {
                 self.page_path_key(idx)
@@ -82370,6 +82462,7 @@ impl App {
     /// generations and context caches are published only after the SQLite
     /// transaction commits, so callers can keep their UI/Undo state unchanged
     /// on failure.
+    #[cfg(test)]
     pub(crate) fn write_user_ratings_shared(
         &mut self,
         writes: &[(String, u8, Option<crate::rating_db::RatingMeta>)],
@@ -82379,6 +82472,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn write_user_ratings_shared_deferred(
         &mut self,
         writes: &[(String, u8, Option<crate::rating_db::RatingMeta>)],
@@ -82663,10 +82757,6 @@ impl App {
                 false
             }
         }
-    }
-
-    fn set_rating_result(&mut self, idx: usize, stars: u8) -> Result<bool, String> {
-        self.set_rating_result_inner(idx, stars, true)
     }
 
     fn set_rating_result_deferred(&mut self, idx: usize, stars: u8) -> Result<bool, String> {
@@ -83480,10 +83570,6 @@ impl App {
     /// visible_indices を rebuild する。
     pub(crate) fn set_current_folder_rating(&mut self, stars: u8) -> Result<bool, String> {
         self.set_current_folder_rating_internal(stars, true)
-    }
-
-    pub(crate) fn preview_current_folder_rating(&mut self, stars: u8) -> Result<bool, String> {
-        self.set_current_folder_rating_internal(stars, false)
     }
 
     fn set_current_folder_rating_internal(
@@ -85224,6 +85310,13 @@ impl App {
             OriginalMaterialEntry::ViewTrim { .. } => unreachable!(),
             OriginalMaterialEntry::Switch { .. } => unreachable!(),
         };
+        let entry_tool = match entry {
+            OriginalMaterialEntry::Erase { .. } => PageEditTool::Erase,
+            OriginalMaterialEntry::Conceal { .. } => PageEditTool::Conceal,
+            OriginalMaterialEntry::LocalAdjustment { .. } => PageEditTool::LocalAdjustment,
+            OriginalMaterialEntry::AutoCrop => PageEditTool::Crop,
+            _ => unreachable!(), // Non-entry continuations returned above.
+        };
         // A request survives only while its original entry is still admissible. Keyboard focus
         // is irrelevant to completion, but modal, viewer capability and tool exclusions are not.
         if self.any_modal_dialog_open_for_fullscreen_keys()
@@ -85240,12 +85333,7 @@ impl App {
             )
             || self.analysis_mode
             || self.adjustment_mode.is_open()
-            || self.erase_mode
-            || self.conceal_mode
-            || self.text_mode
-            || self.local_adjust_mode
-            || self.sns_split.is_some()
-            || (self.export_crop_mode && entry != OriginalMaterialEntry::AutoCrop)
+            || !self.page_edit_tool_entry_allowed(entry_tool)
         {
             return;
         }
@@ -86350,6 +86438,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn pdf_specified_basis_for_idx(
         &self,
         idx: usize,
@@ -86504,6 +86593,27 @@ impl App {
         )
     }
 
+    fn pdf_fit_refinement_should_defer(&self, idx: usize, target_px: u32) -> bool {
+        // Fit is a per-frame minimum refinement. A live same-source Critical
+        // rerender at least this large covers it; Normal still needs promotion.
+        // Backlog entries have no source identity: let any queued result for this
+        // idx be adopted/rejected first, then recheck the adopted raster next frame.
+        if self.fs_upload_backlog_contains(idx) {
+            return true;
+        }
+        let Some(source) = self.metadata_cache_key(idx) else {
+            return false;
+        };
+        self.fs_pending.get(&idx).is_some_and(|pending| {
+            !pending.ticket.cancel_token().load(Ordering::Relaxed)
+                && pending.pdf_rerender.as_ref().is_some_and(|identity| {
+                    identity.source == source
+                        && identity.priority
+                        && identity.target_px >= target_px
+                })
+        })
+    }
+
     pub(crate) fn ensure_pdf_display_resolution(
         &mut self,
         idx: usize,
@@ -86527,6 +86637,7 @@ impl App {
         };
         if (cached_long as f32) < (target_px as f32 * 0.9)
             && !self.pdf_raster_matches_target(idx, cached_long, target_px)
+            && !self.pdf_fit_refinement_should_defer(idx, target_px)
         {
             self.request_pdf_rerender_at_target(idx, target_px, true);
         }
@@ -86692,7 +86803,7 @@ impl App {
             idx,
             scheduler_priority,
             FsPageLoadContract::Sequential,
-            perf_key,
+            perf_key.clone(),
             perf_seq,
         );
         let cancel = ticket.cancel_token();
@@ -86746,6 +86857,21 @@ impl App {
             } else {
                 crate::pdf_loader::JobPriority::Normal
             };
+            if crate::perf::is_enabled() {
+                crate::perf::event(
+                    "pdf",
+                    "rerender_request",
+                    perf_key.as_deref(),
+                    perf_seq,
+                    &[
+                        ("target_px", serde_json::Value::from(target_px)),
+                        (
+                            "priority",
+                            serde_json::Value::from(format!("{job_priority:?}")),
+                        ),
+                    ],
+                );
+            }
             match crate::pdf_loader::render_page(
                 &pdf_path,
                 page_num,
@@ -86766,6 +86892,19 @@ impl App {
                 }) => {
                     if cancel.load(Ordering::Relaxed) {
                         return;
+                    }
+                    if crate::perf::is_enabled() {
+                        crate::perf::event(
+                            "pdf",
+                            "rerender_done",
+                            perf_key.as_deref(),
+                            perf_seq,
+                            &[
+                                ("target_px", serde_json::Value::from(target_px)),
+                                ("w", serde_json::Value::from(img.width())),
+                                ("h", serde_json::Value::from(img.height())),
+                            ],
+                        );
                     }
                     crate::logger::log(format!(
                         "  pdf rerender done: page={} target_px={target_px} {}x{}",
@@ -88123,6 +88262,7 @@ impl App {
     /// inpaint 入力は通常の表示パイプラインと同じく post-filter 込み、編集中の
     /// base 表示だけは精密に塗れるよう `include_post_filter=false` で呼ぶ。
     #[allow(dead_code)] // Legacy P2.4 removal path: edit source is raw in v1.1.0.
+    #[cfg(test)]
     pub(crate) fn apply_erase_adjustments_to_source(
         &self,
         idx: usize,
@@ -88953,30 +89093,6 @@ impl App {
         keep.extend(self.displayed_spread_partner(current_idx));
         keep.extend(self.raw_pages.demand.keys().copied());
         keep
-    }
-
-    /// AI アップスケールキャッシュの eviction（先読み範囲外を破棄）。
-    #[allow(dead_code)] // Legacy AI cache is kept until P2.4 staged deletion.
-    fn evict_ai_upscale_cache(&mut self, current_idx: usize) {
-        let keep_set = self.compute_keep_set(current_idx);
-        // 全 bg バリアントとも、idx が範囲外なら破棄
-        self.ai_upscale_cache.retain(|k, _| keep_set.contains(&k.0));
-
-        // 範囲外の pending をキャンセル
-        let to_cancel: Vec<(usize, u8)> = self
-            .ai_upscale_pending
-            .keys()
-            .filter(|k| !keep_set.contains(&k.0))
-            .cloned()
-            .collect();
-        for k in to_cancel {
-            // **cancel フラグだけ立てて pending entry は残す** (= worker が完了寸前
-            // なら Ok の結果が rx 経由で届いて cache に保存される)。entry 自体は
-            // poll_ai_upscale が channel disconnect を見たときに削除する。
-            if let Some((cancel, _)) = self.ai_upscale_pending.get(&k) {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        }
     }
 
     /// AI 先読み対象の item_idx を前方優先（+1..+pf_forward, -1..-pf_back）で返す。
@@ -90837,6 +90953,7 @@ impl App {
         self.bump_local_adjust_generation(idx);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_local_adjust_layers_for_idx_memory_only_defer_render(
         &mut self,
         idx: usize,
@@ -92703,6 +92820,7 @@ impl App {
     }
 
     /// Currently selected animation frame texture for display.
+    #[cfg(test)]
     pub(crate) fn current_animated_frame_texture(&self, idx: usize) -> Option<egui::TextureHandle> {
         match self.fs_cache.get(&idx) {
             Some(FsCacheEntry::Static {
@@ -92730,19 +92848,6 @@ impl App {
             }) => frame_pixels.get(*current_frame).cloned(),
             _ => None,
         }
-    }
-
-    /// 消しゴム編集中の表示用テクスチャを返す。
-    ///
-    /// v1.1.0 の編集パイプラインでは消しゴムは常に source 解像度で動く。
-    /// ここで AdjustParams / AI / post_filter は適用せず、最終段 composite に任せる。
-    pub(crate) fn ensure_erase_base_texture(
-        &mut self,
-        ctx: &egui::Context,
-        idx: usize,
-    ) -> Option<egui::TextureHandle> {
-        self.ensure_erase_base_material(ctx, idx)
-            .map(|material| material.source_texture().clone())
     }
 
     pub(crate) fn ensure_erase_base_material(
@@ -94006,6 +94111,7 @@ impl App {
         self.insert_retained_pdf_final_ai_with_used_upscale(idx, retained_key, pixels, true)
     }
 
+    #[cfg(test)]
     fn insert_retained_pdf_final_ai_with_used_upscale(
         &mut self,
         idx: usize,
@@ -94252,10 +94358,18 @@ impl App {
 
     /// `current` と一緒に画面へ出ている相方。単ページなら `None`。
     pub(crate) fn displayed_spread_partner(&mut self, current: usize) -> Option<usize> {
-        match self.resolve_visible_spread_pair(current) {
-            crate::ui_fullscreen::SpreadPair::Double { left, right } => {
-                Some(if left == current { right } else { left })
-            }
+        if self.spread_mode.is_spread()
+            && let Some((left, right)) = self.fullscreen_page_layout.spread_pair()
+            && (left == current || right == current)
+        {
+            return Some(if left == current { right } else { left });
+        }
+        // The topology alone can still include a permission-hidden companion.
+        // Read its permitted projection without acquiring/retaining/polling demand.
+        let composition = self.current_permitted_paged_composition(current)?;
+        match composition.pages_in_reading_order() {
+            [left, right] if left.idx == current => Some(right.idx),
+            [left, right] if right.idx == current => Some(left.idx),
             _ => None,
         }
     }
@@ -98434,6 +98548,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn show_feedback_toast_on_with_duration(
         &mut self,
         text: String,
@@ -98658,45 +98773,6 @@ impl App {
         )
     }
 
-    fn refresh_edit_rollup_keys_from_dbs(&mut self) {
-        self.adjusted_page_keys = self
-            .adjustment_db
-            .as_ref()
-            .map(crate::adjustment_db::AdjustmentDb::load_page_param_keys)
-            .unwrap_or_default();
-        self.local_adjust_page_keys = self
-            .local_adjust_db
-            .as_ref()
-            .map(crate::local_adjust_db::LocalAdjustDb::load_all_layer_keys)
-            .unwrap_or_default();
-        self.mask_page_keys = self
-            .mask_db
-            .as_ref()
-            .map(crate::mask_db::MaskDb::load_all_mask_keys)
-            .unwrap_or_default();
-        self.conceal_page_keys = self
-            .conceal_db
-            .as_ref()
-            .map(crate::conceal_db::ConcealDb::load_all_conceal_keys)
-            .unwrap_or_default();
-        self.comic_page_keys = self
-            .comic_db
-            .as_ref()
-            .map(crate::comic_db::ComicDb::load_all_comic_keys)
-            .unwrap_or_default();
-        let rotations = self
-            .rotation_db
-            .as_ref()
-            .map(crate::rotation_db::RotationDb::load_rotated_keys)
-            .unwrap_or_default();
-        self.replace_rotation_page_owner(rotations);
-        self.export_crop_page_keys = self
-            .export_crop_db
-            .as_ref()
-            .map(crate::export_crop::CropDb::load_all_keys)
-            .unwrap_or_default();
-    }
-
     pub(crate) fn set_page_key_presence(
         keys: &mut std::collections::BTreeSet<String>,
         key: &str,
@@ -98706,20 +98782,6 @@ impl App {
             keys.insert(key.to_owned());
         } else {
             keys.remove(key);
-        }
-    }
-
-    fn set_page_keys_presence(
-        keys: &mut std::collections::BTreeSet<String>,
-        page_keys: &[String],
-        present: bool,
-    ) {
-        if present {
-            keys.extend(page_keys.iter().cloned());
-        } else {
-            for key in page_keys {
-                keys.remove(key);
-            }
         }
     }
 
@@ -99960,6 +100022,13 @@ impl App {
         (existed, reload)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the favorite view-state reset lifecycle entry; favorites_editor runtime resets call reset_favorite_view_state_without_reload, then remove_favorite_view_state_deferred"
+        )
+    )]
     pub(crate) fn reset_favorite_view_state(&mut self, favorite_id: uuid::Uuid) {
         if self.remove_favorite_view_state(favorite_id) {
             self.show_feedback_toast("お気に入りの表示状態をリセットしました".to_owned());
@@ -101597,20 +101666,6 @@ impl App {
         true
     }
 
-    /// 現在のフルスクリーン idx で 360 モードがアクティブか。
-    /// フルスクリーンを開いていなければ false。フルスクリーン内の各パネル / 機能
-    /// (メタデータ / 補正 / 分析 / 比較 / 見開き / VST3 GUI) を抑止するかの判定に使う。
-    ///
-    /// 現状は ui_fullscreen 側が `is_panorama_mode_active(fs_idx)` を直接使うので
-    /// 未使用だが、App 外 (e.g. メイン update の panel 抑止) で参照する余地のため
-    /// 残しておく。
-    #[allow(dead_code)]
-    pub(crate) fn panorama_mode_active_for_current_fs(&self) -> bool {
-        self.fullscreen_idx
-            .map(|i| self.is_panorama_mode_active(i))
-            .unwrap_or(false)
-    }
-
     /// settle 高画質化では再現されない画素編集が対象ページにあるか。
     ///
     /// ステータス注意書きはこの述語を使い、消しゴム・隠蔽加工・補正レイヤーの
@@ -101886,6 +101941,13 @@ impl App {
     /// ここでは終端状態 (Static 以外の fs_cache entry) を「done」扱いにして先読みを通し、
     /// 未ロード (fs_cache 不在) のみ「一時的に未完了」(= current の load を待つ) とする。
     #[allow(dead_code)] // Legacy AI prefetch scheduler is kept until P2.4 staged deletion.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the legacy AI readiness check with its lifecycle; current final-AI demand uses its own readiness owner"
+        )
+    )]
     fn ai_prefetch_current_ready(&self, fs_idx: usize) -> bool {
         let cur_bg = self.effective_upscale_bg_mode();
         // 既に AI 結果が出来た / 恒久失敗した → done。
@@ -102894,6 +102956,7 @@ impl App {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn is_passthrough_rendition_texture(&self, texture: &egui::TextureHandle) -> bool {
         self.is_passthrough_rendition_texture_id(texture.id())
     }
@@ -103316,7 +103379,7 @@ impl App {
                         if error == crate::raw::RawError::Stale && self.raw_pages.page(key).is_some_and(|page| matches!(page.preview, RawPreviewPhase::Requested { request_id: id } if id == request_id)) {
                             self.invalidate_raw_source_for_idx(key);
                             self.discard_fs_page(key);
-                        } else { self.raw_pages.source_failed(key, request_id, error); }
+                        } else { self.raw_pages.source_failed(key, request_id); }
                     }
                     continue;
                 }
@@ -104588,6 +104651,7 @@ impl App {
                     FsPageLoadContract::Sequential,
                     &mut None,
                     page_landing,
+                    None,
                 );
             }
             #[cfg(windows)]
@@ -107216,7 +107280,7 @@ impl egui::plugin::Plugin for CvdSimIndicatorPlugin {
 
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
         let snapshot = ui.ctx().data(|data| {
-            data.get_temp::<(bool, crate::cvd_sim::CvdSimKind, u8)>(egui::Id::new(
+            data.get_temp::<(bool, crate::cvd_sim::CvdSimKind, u8)>(egui::Id::unique(
                 "miv_cvd_sim_state",
             ))
         });
@@ -107264,7 +107328,7 @@ impl App {
             self.settings.cvd_sim_severity_percent,
         );
         let changed = ctx.data_mut(|data| {
-            let id = egui::Id::new("miv_cvd_sim_state");
+            let id = egui::Id::unique("miv_cvd_sim_state");
             let changed =
                 data.get_temp::<(bool, crate::cvd_sim::CvdSimKind, u8)>(id) != Some(snapshot);
             data.insert_temp(id, snapshot);
@@ -107679,7 +107743,7 @@ mod cvd_sim_tests {
                     },
                     |ui| {
                         if ui
-                            .interact(bounds, egui::Id::new("cvd-canvas"), egui::Sense::click())
+                            .interact(bounds, egui::Id::unique("cvd-canvas"), egui::Sense::click())
                             .clicked()
                         {
                             clicks += 1;
@@ -107691,7 +107755,7 @@ mod cvd_sim_tests {
         frame(vec![]);
         frame(vec![]);
         let indicator = ctx
-            .memory(|memory| memory.area_rect(egui::Id::new("miv_cvd_sim_indicator")))
+            .memory(|memory| memory.area_rect(egui::Id::unique("miv_cvd_sim_indicator")))
             .unwrap();
         assert!(bounds.contains_rect(indicator));
         assert!(
@@ -107816,7 +107880,7 @@ mod cvd_sim_tests {
                         .run_ui(Default::default(), |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut text)
-                                    .id(egui::Id::new("cvd-text-input")),
+                                    .id(egui::Id::unique("cvd-text-input")),
                             )
                             .request_focus();
                         })
@@ -107839,7 +107903,7 @@ mod cvd_sim_tests {
                 } else {
                     KeyboardOwner::TextInput {
                         viewport: ctx.viewport_id(),
-                        widget_id: egui::Id::new("cvd-text-input"),
+                        widget_id: egui::Id::unique("cvd-text-input"),
                         phase: if blocked == "ime" {
                             TextInputPhase::ImeComposing
                         } else {
@@ -108079,6 +108143,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();
@@ -108480,10 +108545,12 @@ fn drive_list_last_folder_sentinel() -> PathBuf {
     PathBuf::new()
 }
 
+#[cfg(test)]
 fn is_drive_list_last_folder(path: &std::path::Path) -> bool {
     path.as_os_str().is_empty()
 }
 
+#[cfg(test)]
 fn should_start_in_drive_list(settings: &crate::settings::Settings) -> bool {
     settings.startup_folder_mode == crate::settings::StartupFolderMode::Drives
         || (settings.startup_folder_mode == crate::settings::StartupFolderMode::Previous
@@ -108550,6 +108617,7 @@ fn direct_pin_rel_file_name(rel: &str) -> Option<String> {
     path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
 }
 
+#[cfg(test)]
 fn make_drive_list_pin_load_request(
     item: &GridItem,
     idx: usize,
@@ -108802,6 +108870,7 @@ fn pdf_stamp_policy_for_path(path: &std::path::Path) -> crate::thumb_loader::Pdf
     }
 }
 
+#[cfg(test)]
 fn make_load_request(
     item: &GridItem,
     idx: usize,
@@ -108981,6 +109050,7 @@ fn auto_crop_leaf_allowed(request: &LoadRequest) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn make_load_request_with_crop_scope(
     item: &GridItem,
     idx: usize,
@@ -109625,6 +109695,7 @@ fn make_load_request_with_visibility(
 /// (`{base}#pin:{source_id}`) を含めないと、`apply_folder_thumb_pin` が書いた
 /// 行が毎回のフォルダロードで catalog から削除されて再生成が走り続ける
 /// (Codex Phase B P2 指摘)。
+#[cfg(test)]
 pub(crate) fn folder_thumb_existing_keys_for_with_visibility(
     item: &GridItem,
     item_meta: Option<(i64, i64)>,
@@ -114135,6 +114206,7 @@ impl App {
             entry.display_basis,
         ))
     }
+    #[cfg(test)]
     pub(crate) fn current_erase_preview_material(
         &self,
         idx: usize,
@@ -114181,6 +114253,7 @@ impl App {
             entry.display_basis,
         ))
     }
+    #[cfg(test)]
     pub(crate) fn ensure_final_composite_texture(
         &mut self,
         ctx: &egui::Context,
@@ -114197,6 +114270,7 @@ impl App {
         let _ = self.ensure_comic_composite_texture_impl(ctx, idx)?;
         self.current_comic_composite_material(idx)
     }
+    #[cfg(test)]
     pub(crate) fn ensure_comic_composite_texture(
         &mut self,
         ctx: &egui::Context,

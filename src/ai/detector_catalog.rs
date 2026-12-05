@@ -91,6 +91,7 @@ pub(crate) fn scan_detectors(folder: &Path) -> Result<Vec<DetectorEntry>, String
     })
 }
 
+#[cfg(test)]
 pub(crate) fn read_detector(path: &Path) -> Result<DetectorInfo, DetectorReadError> {
     let placement = if path.file_stem().is_some_and(|stem| stem == "model") {
         Placement::Package

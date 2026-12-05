@@ -973,7 +973,7 @@ fn saved_position_clear_egui_image_and_audio_handlers_respect_keyboard_ownership
                 } else if let Some(phase) = blocked {
                     KeyboardOwner::TextInput {
                         viewport: ctx.viewport_id(),
-                        widget_id: egui::Id::new("text"),
+                        widget_id: egui::Id::unique("text"),
                         phase,
                     }
                 } else {

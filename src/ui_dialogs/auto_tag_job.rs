@@ -209,7 +209,7 @@ fn draw_progress_with_elapsed(
 mod tests {
     use super::*;
     use crate::ai::auto_tag_job_worker::AutoTagWorker;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn auto_tag_progress_tools_menu_reopens_running_job_without_interrupting_it() {

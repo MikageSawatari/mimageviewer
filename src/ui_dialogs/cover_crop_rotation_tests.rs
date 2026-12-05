@@ -247,7 +247,9 @@ fn check_screen_crop(rotation: Rotation, displayed: [u32; 4], pdf: bool, jpeg: b
     let (canvas, body) = h
         .ctx
         .data(|data| {
-            data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::new("cover-crop-canvas-geometry"))
+            data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique(
+                "cover-crop-canvas-geometry",
+            ))
         })
         .unwrap();
     assert!(body.contains_rect(canvas));

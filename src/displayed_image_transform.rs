@@ -833,28 +833,6 @@ impl DisplayedImageGeometry {
             self.free_rotation_rad,
         )
     }
-
-    /// Paint a texture representing only `source_uv_rect` at the matching place
-    /// in this transform. This is used by visible-region upscale outputs; the
-    /// normal full-image/downscale path continues to use `paint_texture`.
-    pub(crate) fn paint_texture_source_region(
-        &self,
-        painter: &egui::Painter,
-        texture_id: egui::TextureId,
-        source_uv_rect: egui::Rect,
-        tint: egui::Color32,
-    ) {
-        paint_source_region_texture(
-            painter,
-            texture_id,
-            self.full_image_rect,
-            self.rotation,
-            self.free_rotation_rad,
-            source_uv_rect,
-            full_uv_rect(),
-            tint,
-        );
-    }
 }
 
 impl DisplayedImageTransform {
@@ -877,6 +855,7 @@ impl DisplayedImageTransform {
             .map(|geometry| Self { page_idx, geometry })
     }
 
+    #[cfg(test)]
     pub(crate) fn from_layout_rect(
         input: DisplayedImageTransformInput,
         layout_full_image_rect: egui::Rect,
@@ -930,42 +909,6 @@ fn unrotated_size_px(size: [u32; 2], rotation: Rotation) -> [u32; 2] {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_source_region_texture(
-    painter: &egui::Painter,
-    texture_id: egui::TextureId,
-    full_image_rect: egui::Rect,
-    rotation: Rotation,
-    free_rotation_rad: f32,
-    source_uv_rect: egui::Rect,
-    texture_uv_rect: egui::Rect,
-    tint: egui::Color32,
-) {
-    let Some(quad) = source_region_texture_quad(
-        full_image_rect,
-        rotation,
-        free_rotation_rad,
-        source_uv_rect,
-        source_uv_rect,
-        None,
-    ) else {
-        return;
-    };
-    let mut mesh = egui::Mesh::with_texture(texture_id);
-    for (position, texture_uv) in quad.positions.into_iter().zip(quad.uv) {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: position,
-            uv: egui::pos2(
-                texture_uv_rect.left() + texture_uv.x * texture_uv_rect.width(),
-                texture_uv_rect.top() + texture_uv.y * texture_uv_rect.height(),
-            ),
-            color: tint,
-        });
-    }
-    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
 /// One mapping boundary for partial source material and a native ROI within it.
 /// Coverage is immutable material provenance; the requested source region is
 /// display trim/split. Neither changes the full-image fit frame.
@@ -973,6 +916,7 @@ pub(crate) fn paint_source_region_texture(
 pub(crate) struct SourceRegionTextureQuad {
     pub(crate) positions: [egui::Pos2; 4],
     pub(crate) uv: [egui::Pos2; 4],
+    #[cfg(test)]
     pub(crate) source_uv_rect: egui::Rect,
 }
 
@@ -1023,6 +967,7 @@ pub(crate) fn source_region_texture_quad(
     Some(SourceRegionTextureQuad {
         positions,
         uv,
+        #[cfg(test)]
         source_uv_rect,
     })
 }
@@ -1144,10 +1089,6 @@ impl DisplayedPage {
     pub(crate) fn occurrence(self) -> crate::ui_fullscreen::SpreadPageOccurrence {
         self.occurrence
     }
-
-    pub(crate) fn navigation_anchor_idx(self) -> usize {
-        self.occurrence.navigation_anchor_idx
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1168,6 +1109,11 @@ pub(crate) struct FullscreenPageLayout {
     kind: FullscreenPageLayoutKind,
     pages: Vec<DisplayedPage>,
     pub(crate) drawn_unit: Option<crate::ui_fullscreen::in_page_scroll::FsDrawnUnitStamp>,
+    pub(crate) continuous_boundary: Option<
+        std::sync::Arc<
+            crate::ui_fullscreen::operation_script_page_state::ContinuousReadingBoundarySnapshot,
+        >,
+    >,
     /// Accepted material geometry, paired with the displayed page rather than viewer state.
     pub(crate) plane_cover: Option<Box<PlaneCoverRecord>>,
 }
@@ -1216,6 +1162,7 @@ impl FullscreenPageLayout {
     pub(crate) fn begin(&mut self, kind: FullscreenPageLayoutKind) {
         self.pages.clear();
         self.drawn_unit = None;
+        self.continuous_boundary = None;
         self.plane_cover = None;
         self.kind = kind;
     }
@@ -3995,7 +3942,7 @@ mod tests {
     /// 1.125 倍なので、ウィンドウよりわずかに小さい画像を出すだけで踏む。倍率・DPI・
     /// トリム・回転・可視範囲を掛けて走査し、**倍率で除外しない**。
     ///
-    /// 貼り先は [`paint_source_region_texture`] と同じ式で組む。あちらは `full_image_rect`
+    /// 貼り先は [`source_region_texture_quad`] と同じ式で組む。あちらは `full_image_rect`
     /// を線形に割って貼るので、ここも同じ割り方でなければ測る場所が変わる。
     #[test]
     fn every_visible_region_paints_an_integer_number_of_output_texels() {

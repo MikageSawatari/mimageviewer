@@ -357,20 +357,6 @@ pub(crate) fn remove_row_in(
         .map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
-pub(crate) fn rename_book_root(
-    connection: &mut Connection,
-    source: &str,
-    target: &str,
-) -> Result<usize, String> {
-    rename_book_root_with_collision(
-        connection,
-        source,
-        target,
-        crate::rename_key_migration::PathMigrationCollision::DestinationWins,
-    )
-}
-
 pub(crate) fn rename_book_root_with_collision(
     connection: &mut Connection,
     source: &str,

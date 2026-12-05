@@ -10,12 +10,14 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GA_PARENT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, GetWindowRect,
-    IsWindow, IsWindowVisible, SET_WINDOW_POS_FLAGS, SHOW_WINDOW_CMD, SetForegroundWindow,
-    SetWindowPos, ShowWindow,
+    DestroyWindow, GA_PARENT, GW_OWNER, GetAncestor, GetWindow, GetWindowRect, IsWindow,
+    IsWindowVisible, SET_WINDOW_POS_FLAGS, SHOW_WINDOW_CMD, SetForegroundWindow, SetWindowPos,
+    ShowWindow,
 };
 #[cfg(not(test))]
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransitionTarget {
@@ -153,6 +155,7 @@ impl Drop for TransitionScope {
     }
 }
 
+#[cfg(not(test))]
 fn class_name_for_raw(hwnd: u64) -> String {
     if hwnd == 0 {
         return "<none>".to_owned();

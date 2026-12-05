@@ -91,6 +91,8 @@ pub(crate) struct GridContextMenuOwner {
     pub(crate) items_generation: u64,
     /// Count-only admission snapshot for this menu open, capped at 101.
     pub(crate) combine_target_count: usize,
+    /// Static-image frame admission snapshot for this menu open, capped at 1001.
+    pub(crate) flipbook_target_count: usize,
 }
 
 // Derived menu snapshots do not change the existing owner identity.
@@ -1081,6 +1083,8 @@ impl crate::app::App {
                 (index != usize::MAX).then_some(index),
                 index == usize::MAX,
             ),
+            flipbook_target_count: self
+                .flipbook_target_count((index != usize::MAX).then_some(index), index == usize::MAX),
         }
     }
 
@@ -1364,6 +1368,19 @@ impl crate::app::App {
         folder_command_target: Option<PathBuf>,
         surface: ContextMenuSurface,
     ) -> NativeGridContextMenuOutcome {
+        #[cfg(all(test, windows))]
+        if surface == ContextMenuSurface::Fullscreen
+            && let Some(result) =
+                crate::app::native_video_context_menu_tests::intercept_native_fullscreen_menu(
+                    idx, pos,
+                )
+        {
+            return NativeGridContextMenuOutcome::Consumed {
+                nav: None,
+                close_fullscreen: result.close,
+                script_slot: result.script_slot,
+            };
+        }
         let Some(hwnd) = self.main_hwnd else {
             return NativeGridContextMenuOutcome::Fallback;
         };
@@ -1676,6 +1693,19 @@ impl crate::app::App {
         } else {
             0
         };
+        let flipbook_target_count = if target.surface == ContextMenuSurface::Grid {
+            self.context_menu_idx
+                .filter(|owner| {
+                    owner.index == target.item_index.unwrap_or(usize::MAX)
+                        && self.grid_context_menu_owner_is_current(*owner)
+                })
+                .map_or_else(
+                    || self.flipbook_target_count(target.item_index, target.is_folder_context),
+                    |owner| owner.flipbook_target_count,
+                )
+        } else {
+            0
+        };
         let input = ContextMenuInput {
             search_by_name,
             kind: ContextMenuItemKind::from_grid_item(&target.item),
@@ -1694,6 +1724,10 @@ impl crate::app::App {
             checked_file_operation_selection: target.checked_file_operation_selection,
             can_use_folder_commands: target.folder_command_target.is_some(),
             combine_target_count,
+            flipbook_target_count,
+            flipbook_disabled_reason: if target.surface == ContextMenuSurface::Grid {
+                self.flipbook_disabled_reason_for_count(flipbook_target_count)
+            } else { None },
             combine_disabled_reason: if target.surface == ContextMenuSurface::Grid {
                 self.combine_disabled_reason_for_count(combine_target_count)
             } else {None},
@@ -1776,6 +1810,7 @@ impl crate::app::App {
                 };
                 crate::context_menu_model::ContextMenuShortcutLabels {
                     combine: self.keymap.first_chord_label(crate::keymap::KeyAction::GridCombineSelection),
+                    flipbook: self.keymap.first_chord_label(crate::keymap::KeyAction::GridFlipbook),
                     combine_reopen: self.keymap.first_chord_label(crate::keymap::KeyAction::GridCombineReopen),
                     cut: cut.and_then(|action| self.keymap.first_chord_label(action)),
                     copy: copy.and_then(|action| self.keymap.first_chord_label(action)),
@@ -2108,6 +2143,14 @@ impl crate::app::App {
                         target.item_index,
                         target.is_folder_context,
                     );
+                }
+                None
+            }
+            MenuCommand::Flipbook => {
+                if target.surface == ContextMenuSurface::Grid {
+                    // End this menu's modal owner before admitting the session.
+                    self.context_menu_idx = None;
+                    self.open_flipbook(ctx, target.item_index, target.is_folder_context);
                 }
                 None
             }
@@ -3198,7 +3241,7 @@ pub fn copy_rgba_image_to_clipboard_async_seq(width: u32, height: u32, rgba: Vec
         .ok();
 }
 
-/// DynamicImage をクリップボードに CF_DIB として設定する。
+/// DynamicImage をクリップボードに設定する (透過ありは PNG も追加)。
 ///
 /// `my_seq` は発行時に取得した世代番号。`CLIPBOARD_WRITE_MUTEX` を保持した状態で
 /// seq が最新であることを再チェックし、古ければ何もしない。これにより
@@ -3215,9 +3258,9 @@ fn set_image_to_clipboard(img: &image::DynamicImage, my_seq: u64) {
     set_rgba_to_clipboard(width, height, rgba.as_raw(), my_seq);
 }
 
-/// RGBA8 pixels をクリップボードに CF_DIB として設定する。
+/// RGBA8 pixels をクリップボードに設定する (透過ありは PNG も追加)。
 fn set_rgba_to_clipboard(width: u32, height: u32, rgba: &[u8], my_seq: u64) {
-    let _ = write_rgba_to_clipboard(width, height, rgba, my_seq, None);
+    let _ = write_rgba_to_clipboard(width, height, rgba, my_seq, None, true);
 }
 
 /// Worker-only entry point. The caller has already flattened alpha onto its
@@ -3228,7 +3271,14 @@ pub(crate) fn write_edited_rgba_to_clipboard(
     rgba: &[u8],
     request: EditedClipboardWriteRequest,
 ) -> ClipboardImageWriteResult {
-    write_rgba_to_clipboard(width, height, rgba, request.my_seq, Some(request.baseline))
+    write_rgba_to_clipboard(
+        width,
+        height,
+        rgba,
+        request.my_seq,
+        Some(request.baseline),
+        false,
+    )
 }
 
 fn write_rgba_to_clipboard(
@@ -3237,6 +3287,7 @@ fn write_rgba_to_clipboard(
     rgba: &[u8],
     my_seq: u64,
     baseline: Option<u32>,
+    preserve_alpha: bool,
 ) -> ClipboardImageWriteResult {
     #[cfg(windows)]
     {
@@ -3253,6 +3304,21 @@ fn write_rgba_to_clipboard(
                 return ClipboardImageWriteResult::Failed(error);
             }
         };
+        if !clipboard_seq_is_latest(my_seq) {
+            return ClipboardImageWriteResult::Superseded;
+        }
+        let png = if preserve_alpha {
+            match build_transparent_clipboard_png(width, height, rgba) {
+                Ok(png) => png,
+                Err(error) => {
+                    // PNG is supplementary: CF_DIB remains the success condition.
+                    crate::logger::log(format!("Clipboard PNG encoding failed: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         // Workers alone wait for the writer mutex; UI requests never do.
         let Ok(_lock) = CLIPBOARD_WRITE_MUTEX.lock() else {
@@ -3260,20 +3326,41 @@ fn write_rgba_to_clipboard(
             crate::logger::log(error.clone());
             return ClipboardImageWriteResult::Failed(error);
         };
-        write_image_clipboard_if_latest(
+        write_clipboard_if_latest(
             &mut NativeClipboardImageApi,
             &buf,
             CF_DIB.0 as u32,
-            crate::clipboard_capture::data::process_nonce(),
+            Some(crate::clipboard_capture::data::process_nonce()),
+            png.as_deref(),
             baseline,
             || clipboard_seq_is_latest(my_seq),
         )
     }
     #[cfg(not(windows))]
     {
-        let _ = (width, height, rgba, my_seq, baseline);
+        let _ = (width, height, rgba, my_seq, baseline, preserve_alpha);
         ClipboardImageWriteResult::Failed("Image clipboard requires Windows".into())
     }
+}
+
+/// Worker-only, before CLIPBOARD_WRITE_MUTEX. The caller validates RGBA dimensions
+/// through build_clipboard_dib first. Opaque images skip PNG compression entirely.
+#[cfg(any(windows, test))]
+fn build_transparent_clipboard_png(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<Option<Vec<u8>>, image::ImageError> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+
+    if !rgba.chunks_exact(4).any(|pixel| pixel[3] < 255) {
+        return Ok(None);
+    }
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)?;
+    Ok(Some(png))
 }
 
 #[cfg(any(windows, test))]
@@ -3339,6 +3426,7 @@ trait ClipboardImageApi {
     fn empty(&mut self) -> Result<(), Self::Error>;
     fn set_data(&mut self, format: u32, memory: Self::Memory) -> Result<(), Self::Error>;
     fn register_origin(&mut self) -> Result<u32, Self::Error>;
+    fn register_png(&mut self) -> Result<u32, Self::Error>;
     fn close(&mut self) -> Result<(), Self::Error>;
     fn log(&mut self, message: String);
 }
@@ -3379,7 +3467,7 @@ fn prepare_clipboard_memory<A: ClipboardImageApi>(
 /// The worker holds CLIPBOARD_WRITE_MUTEX. Check generations again after open:
 /// a UI request can reserve a newer generation while OpenClipboard runs.
 /// Once SetClipboardData succeeds, that allocation is system-owned.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn write_image_clipboard_if_latest<A: ClipboardImageApi>(
     api: &mut A,
     dib: &[u8],
@@ -3388,7 +3476,7 @@ fn write_image_clipboard_if_latest<A: ClipboardImageApi>(
     baseline: Option<u32>,
     is_latest: impl FnMut() -> bool,
 ) -> ClipboardImageWriteResult {
-    write_clipboard_if_latest(api, dib, dib_format, Some(nonce), baseline, is_latest)
+    write_clipboard_if_latest(api, dib, dib_format, Some(nonce), None, baseline, is_latest)
 }
 
 /// Image and text writes share the same ownership and generation boundary.
@@ -3398,6 +3486,7 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
     bytes: &[u8],
     format: u32,
     nonce: Option<&[u8]>,
+    png: Option<&[u8]>,
     baseline: Option<u32>,
     mut is_latest: impl FnMut() -> bool,
 ) -> ClipboardImageWriteResult {
@@ -3409,10 +3498,25 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
         Ok(memory) => memory,
         Err(error) => return ClipboardImageWriteResult::Failed(error),
     };
+    let mut png_memory = png.and_then(|png| {
+        let format = match api.register_png() {
+            Ok(format) => format,
+            Err(error) => {
+                api.log(format!("Clipboard PNG format registration failed: {error}"));
+                return None;
+            }
+        };
+        prepare_clipboard_memory(api, png, "PNG")
+            .ok()
+            .map(|memory| (format, memory))
+    });
     if let Err(error) = api.open() {
         let message = format!("OpenClipboard for {role} failed: {error}");
         api.log(message.clone());
         free_clipboard_memory(api, memory, role);
+        if let Some((_, memory)) = png_memory.take() {
+            free_clipboard_memory(api, memory, "PNG");
+        }
         return ClipboardImageWriteResult::Failed(message);
     }
     // Both rejection paths retain the previous clipboard and close the open
@@ -3431,38 +3535,50 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
                 free_clipboard_memory(api, memory, role);
                 ClipboardImageWriteResult::Failed(message)
             }
-            Ok(()) => match api.set_data(format, memory) {
-                Err(error) => {
-                    let message = format!("SetClipboardData for {role} failed: {error}");
-                    api.log(message.clone());
-                    free_clipboard_memory(api, memory, role);
-                    ClipboardImageWriteResult::Failed(message)
+            Ok(()) => {
+                // PNG must be first for consumers that choose the first format.
+                if let Some((format, memory)) = png_memory.take()
+                    && let Err(error) = api.set_data(format, memory)
+                {
+                    api.log(format!("SetClipboardData for PNG failed: {error}"));
+                    free_clipboard_memory(api, memory, "PNG");
                 }
-                Ok(()) => {
-                    // Marker failures must never undo or prevent the saved CF_DIB.
-                    if let Some(nonce) = nonce {
-                        match api.register_origin() {
-                            Err(error) => api.log(format!(
-                                "Clipboard image origin format registration failed: {error}"
-                            )),
-                            Ok(format) => {
-                                if let Ok(marker) =
-                                    prepare_clipboard_memory(api, nonce, "image origin")
-                                    && let Err(error) = api.set_data(format, marker)
-                                {
-                                    api.log(format!(
-                                        "SetClipboardData for image origin failed: {error}"
-                                    ));
-                                    free_clipboard_memory(api, marker, "image origin");
+                match api.set_data(format, memory) {
+                    Err(error) => {
+                        let message = format!("SetClipboardData for {role} failed: {error}");
+                        api.log(message.clone());
+                        free_clipboard_memory(api, memory, role);
+                        ClipboardImageWriteResult::Failed(message)
+                    }
+                    Ok(()) => {
+                        // Marker failures must never undo or prevent the saved CF_DIB.
+                        if let Some(nonce) = nonce {
+                            match api.register_origin() {
+                                Err(error) => api.log(format!(
+                                    "Clipboard image origin format registration failed: {error}"
+                                )),
+                                Ok(format) => {
+                                    if let Ok(marker) =
+                                        prepare_clipboard_memory(api, nonce, "image origin")
+                                        && let Err(error) = api.set_data(format, marker)
+                                    {
+                                        api.log(format!(
+                                            "SetClipboardData for image origin failed: {error}"
+                                        ));
+                                        free_clipboard_memory(api, marker, "image origin");
+                                    }
                                 }
                             }
                         }
+                        ClipboardImageWriteResult::Written
                     }
-                    ClipboardImageWriteResult::Written
                 }
-            },
+            }
         }
     };
+    if let Some((_, memory)) = png_memory.take() {
+        free_clipboard_memory(api, memory, "PNG");
+    }
     if let Err(error) = api.close() {
         api.log(format!("CloseClipboard for {role} failed: {error}"));
     }
@@ -3487,6 +3603,7 @@ fn write_text_clipboard_with<A: ClipboardImageApi>(
         api,
         &bytes,
         CF_UNICODETEXT,
+        None,
         None,
         Some(request.baseline),
         is_latest,
@@ -3605,6 +3722,17 @@ impl ClipboardImageApi for NativeClipboardImageApi {
             windows::Win32::System::DataExchange::RegisterClipboardFormatW(windows::core::PCWSTR(
                 name.as_ptr(),
             ))
+        };
+        if format == 0 {
+            Err(windows::core::Error::from_win32())
+        } else {
+            Ok(format)
+        }
+    }
+
+    fn register_png(&mut self) -> Result<u32, Self::Error> {
+        let format = unsafe {
+            windows::Win32::System::DataExchange::RegisterClipboardFormatW(windows::core::w!("PNG"))
         };
         if format == 0 {
             Err(windows::core::Error::from_win32())
@@ -7323,6 +7451,7 @@ mod clipboard_image_writer_tests {
 
     const DIB_FORMAT: u32 = 8;
     const ORIGIN_FORMAT: u32 = 0xc001;
+    const PNG_FORMAT: u32 = 0xc002;
     const DIB: &[u8] = b"image bytes";
     const NONCE: &[u8] = b"process nonce";
 
@@ -7510,6 +7639,7 @@ mod clipboard_image_writer_tests {
         freed: Vec<usize>,
         transferred: Vec<(u32, usize)>,
         payloads: Vec<(usize, Vec<u8>)>,
+        png_memory: Option<usize>,
         opened: bool,
         os_sequence: Arc<AtomicU32>,
         on_open: Option<Box<dyn FnOnce() + Send>>,
@@ -7542,6 +7672,26 @@ mod clipboard_image_writer_tests {
         fn write_edited(&mut self, baseline: u32) -> ClipboardImageWriteResult {
             write_image_clipboard_if_latest(self, DIB, DIB_FORMAT, NONCE, Some(baseline), || true)
         }
+
+        fn memory_event(
+            &self,
+            memory: usize,
+            image: &'static str,
+            png: &'static str,
+            origin: &'static str,
+        ) -> &'static str {
+            if memory == 1 {
+                image
+            } else if self.png_memory == Some(memory) {
+                png
+            } else {
+                origin
+            }
+        }
+
+        fn write_with_png(&mut self, png: Option<&[u8]>) -> ClipboardImageWriteResult {
+            write_clipboard_if_latest(self, DIB, DIB_FORMAT, Some(NONCE), png, None, || true)
+        }
     }
 
     impl ClipboardImageApi for FakeClipboardImageApi {
@@ -7551,31 +7701,19 @@ mod clipboard_image_writer_tests {
         fn allocate(&mut self, _size: usize) -> Result<usize, Self::Error> {
             self.next_memory += 1;
             let memory = self.next_memory;
-            self.result(if memory == 1 {
-                "alloc_image"
-            } else {
-                "alloc_origin"
-            })?;
+            self.result(self.memory_event(memory, "alloc_image", "alloc_png", "alloc_origin"))?;
             self.allocated.push(memory);
             Ok(memory)
         }
 
         fn lock_and_copy(&mut self, memory: usize, bytes: &[u8]) -> Result<(), Self::Error> {
-            self.result(if memory == 1 {
-                "lock_image"
-            } else {
-                "lock_origin"
-            })?;
+            self.result(self.memory_event(memory, "lock_image", "lock_png", "lock_origin"))?;
             self.payloads.push((memory, bytes.to_vec()));
             Ok(())
         }
 
         fn unlock(&mut self, memory: usize) -> Result<(), Self::Error> {
-            self.result(if memory == 1 {
-                "unlock_image"
-            } else {
-                "unlock_origin"
-            })
+            self.result(self.memory_event(memory, "unlock_image", "unlock_png", "unlock_origin"))
         }
 
         fn free(&mut self, memory: usize) -> Result<(), Self::Error> {
@@ -7624,6 +7762,8 @@ mod clipboard_image_writer_tests {
             assert!(!self.transferred.iter().any(|(_, h)| *h == memory));
             self.result(if format == DIB_FORMAT {
                 "set_image"
+            } else if format == PNG_FORMAT {
+                "set_png"
             } else {
                 "set_origin"
             })?;
@@ -7634,9 +7774,15 @@ mod clipboard_image_writer_tests {
 
         fn register_origin(&mut self) -> Result<u32, Self::Error> {
             assert!(self.opened);
-            assert_eq!(self.transferred, vec![(DIB_FORMAT, 1)]);
+            assert_eq!(self.transferred.last(), Some(&(DIB_FORMAT, 1)));
             self.result("register_origin")?;
             Ok(ORIGIN_FORMAT)
+        }
+
+        fn register_png(&mut self) -> Result<u32, Self::Error> {
+            self.result("register_png")?;
+            self.png_memory = Some(self.next_memory + 1);
+            Ok(PNG_FORMAT)
         }
 
         fn close(&mut self) -> Result<(), Self::Error> {
@@ -7648,6 +7794,166 @@ mod clipboard_image_writer_tests {
 
         fn log(&mut self, message: String) {
             self.logs.push(message);
+        }
+    }
+
+    #[test]
+    fn clipboard_png_alpha_boundary_and_round_trip() {
+        let mut rgba = vec![12, 34, 56, 255, 78, 90, 123, 255];
+        assert!(
+            build_transparent_clipboard_png(2, 1, &rgba)
+                .unwrap()
+                .is_none()
+        );
+        rgba[7] = 254;
+        for alpha in [254, 0] {
+            rgba[7] = alpha;
+            let png = build_transparent_clipboard_png(2, 1, &rgba)
+                .unwrap()
+                .unwrap();
+            let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(decoded.dimensions(), (2, 1));
+            assert_eq!(decoded.as_raw(), &rgba);
+        }
+    }
+
+    #[test]
+    fn clipboard_png_transparent_writes_png_dib_marker_in_order() {
+        let rgba = [12, 34, 56, 254];
+        let png = build_transparent_clipboard_png(1, 1, &rgba)
+            .unwrap()
+            .unwrap();
+        let mut api = FakeClipboardImageApi::default();
+        assert_eq!(
+            api.write_with_png(Some(&png)),
+            ClipboardImageWriteResult::Written
+        );
+        assert_eq!(
+            api.transferred,
+            [(PNG_FORMAT, 2), (DIB_FORMAT, 1), (ORIGIN_FORMAT, 3)]
+        );
+        assert_eq!(
+            api.payloads,
+            [(1, DIB.to_vec()), (2, png), (3, NONCE.to_vec())]
+        );
+        assert!(api.freed.is_empty());
+        assert!(api.logs.is_empty());
+        assert_eq!(
+            api.events.iter().filter(|event| **event == "open").count(),
+            1
+        );
+        assert_eq!(api.events.last(), Some(&"close"));
+    }
+
+    #[test]
+    fn clipboard_png_opaque_keeps_existing_formats_and_calls() {
+        let png = build_transparent_clipboard_png(1, 1, &[1, 2, 3, 255]).unwrap();
+        let mut api = FakeClipboardImageApi::default();
+        let mut original = FakeClipboardImageApi::default();
+        assert_eq!(
+            api.write_with_png(png.as_deref()),
+            ClipboardImageWriteResult::Written
+        );
+        assert!(original.write());
+        assert_eq!(api.events, original.events);
+        assert_eq!(api.transferred, [(DIB_FORMAT, 1), (ORIGIN_FORMAT, 2)]);
+    }
+
+    #[test]
+    fn clipboard_png_optional_failures_keep_dib_and_free_owned_png() {
+        for (failure, freed, marker) in [
+            ("register_png", vec![], 2),
+            ("alloc_png", vec![], 3),
+            ("lock_png", vec![2], 3),
+            ("set_png", vec![2], 3),
+        ] {
+            let mut api = FakeClipboardImageApi::with_failures(&[failure]);
+            assert_eq!(
+                api.write_with_png(Some(b"png")),
+                ClipboardImageWriteResult::Written,
+                "{failure}"
+            );
+            assert_eq!(
+                api.transferred,
+                [(DIB_FORMAT, 1), (ORIGIN_FORMAT, marker)],
+                "{failure}"
+            );
+            assert_eq!(api.freed, freed, "{failure}");
+            assert_eq!(api.logs.len(), 1, "{failure}");
+            assert!(api.logs[0].contains(failure));
+            assert_eq!(api.events.last(), Some(&"close"));
+        }
+    }
+
+    #[test]
+    fn clipboard_png_rejected_generations_free_png_and_dib_before_empty() {
+        for superseded in [true, false] {
+            let mut api = FakeClipboardImageApi::default();
+            let mut checks = 0;
+            let result = write_clipboard_if_latest(
+                &mut api,
+                DIB,
+                DIB_FORMAT,
+                Some(NONCE),
+                Some(b"png"),
+                Some(1),
+                || {
+                    checks += 1;
+                    !superseded || checks == 1
+                },
+            );
+            assert_eq!(
+                result,
+                if superseded {
+                    ClipboardImageWriteResult::Superseded
+                } else {
+                    ClipboardImageWriteResult::ClipboardChanged
+                }
+            );
+            assert_eq!(api.freed, [1, 2]);
+            assert!(api.transferred.is_empty());
+            assert!(!api.events.contains(&"empty"));
+            assert_eq!(api.events.last(), Some(&"close"));
+        }
+        let mut api = FakeClipboardImageApi::default();
+        assert_eq!(
+            write_clipboard_if_latest(
+                &mut api,
+                DIB,
+                DIB_FORMAT,
+                Some(NONCE),
+                Some(b"png"),
+                None,
+                || false
+            ),
+            ClipboardImageWriteResult::Superseded
+        );
+        assert!(api.events.is_empty());
+    }
+
+    #[test]
+    fn clipboard_png_required_write_failures_release_only_owned_memory() {
+        for (failure, freed, transferred) in [
+            ("open", vec![1, 2], vec![]),
+            ("empty", vec![1, 2], vec![]),
+            ("set_image", vec![1], vec![(PNG_FORMAT, 2)]),
+            (
+                "set_origin",
+                vec![3],
+                vec![(PNG_FORMAT, 2), (DIB_FORMAT, 1)],
+            ),
+        ] {
+            let mut api = FakeClipboardImageApi::with_failures(&[failure]);
+            let result = api.write_with_png(Some(b"png"));
+            assert_eq!(
+                result == ClipboardImageWriteResult::Written,
+                failure == "set_origin"
+            );
+            assert_eq!(api.freed, freed, "{failure}");
+            assert_eq!(api.transferred, transferred, "{failure}");
+            assert!(!api.opened);
         }
     }
 

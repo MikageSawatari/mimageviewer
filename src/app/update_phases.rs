@@ -214,7 +214,10 @@ impl App {
             if crate::test_script::take_smoke_action(
                 crate::test_script::UiSmokeAction::CloseFullscreen,
             ) {
-                self.close_fullscreen_to_completion(ctx);
+                if let Err(error) = self.close_fullscreen_to_completion(ctx) {
+                    // The harness checks the resulting close state after this one-shot action.
+                    crate::logger::log(format!("[test-script] CloseFullscreen failed: {error:?}"));
+                }
             }
             if crate::test_script::take_smoke_action(
                 crate::test_script::UiSmokeAction::ToggleDetachedMode,
@@ -930,6 +933,7 @@ impl App {
         self.show_toolbar_reset_confirm_dialog(ctx);
         self.show_tray_enabled_notice_dialog(ctx);
         self.draw_image_combine_dialog(ctx);
+        self.draw_flipbook(ctx);
         if self.main_window_should_draw_export_dialogs() {
             self.draw_export_dialog(ctx);
             self.draw_export_batch_dialog(ctx);
@@ -1126,6 +1130,11 @@ impl App {
                     .consume_action(ctx, KeyAction::GridCombineSelection)
             {
                 self.open_image_combine_dialog(ctx);
+            }
+            if self.fullscreen_idx.is_none()
+                && self.keymap.consume_action(ctx, KeyAction::GridFlipbook)
+            {
+                self.open_flipbook(ctx, self.selected, false);
             }
             if self.fullscreen_idx.is_none()
                 && self
@@ -1482,6 +1491,7 @@ impl App {
                         None
                     }
                     crate::ui_main::AddressBarNav::RecentFolder(path) => Some(path),
+                    #[cfg(test)]
                     crate::ui_main::AddressBarNav::Favorite(path) => {
                         self.dispatch_favorite_navigation(path)
                     }
@@ -1520,14 +1530,6 @@ impl App {
                         navigate_owner = OpenRequestOwner::CollectionGridPhysical(owner);
                         Some(path)
                     }
-                    crate::ui_main::AddressBarNav::RatingSource {
-                        owner,
-                        restore_intent,
-                        ..
-                    } => {
-                        self.start_rating_physical_open(owner, restore_intent);
-                        None
-                    }
                     crate::ui_main::AddressBarNav::DriveList(origin) => {
                         self.enter_drive_list_from_navigation(origin);
                         None
@@ -1552,10 +1554,6 @@ impl App {
                         self.return_from_everything_child(
                             crate::global_search_ui::EverythingReturn::Results,
                         );
-                        None
-                    }
-                    crate::ui_main::AddressBarNav::BooksRoot => {
-                        self.open_books_root();
                         None
                     }
                     crate::ui_main::AddressBarNav::Collection(restore) => {
@@ -1608,6 +1606,7 @@ impl App {
                                 None
                             }
                             crate::ui_main::AddressBarNav::RecentFolder(path) => Some(path),
+                            #[cfg(test)]
                             crate::ui_main::AddressBarNav::Favorite(path) => {
                                 self.dispatch_favorite_navigation(path)
                             }
@@ -1646,14 +1645,6 @@ impl App {
                                 navigate_owner = OpenRequestOwner::CollectionGridPhysical(owner);
                                 Some(path)
                             }
-                            crate::ui_main::AddressBarNav::RatingSource {
-                                owner,
-                                restore_intent,
-                                ..
-                            } => {
-                                self.start_rating_physical_open(owner, restore_intent);
-                                None
-                            }
                             crate::ui_main::AddressBarNav::DriveList(origin) => {
                                 self.enter_drive_list_from_navigation(origin);
                                 None
@@ -1678,10 +1669,6 @@ impl App {
                                 self.return_from_everything_child(
                                     crate::global_search_ui::EverythingReturn::Results,
                                 );
-                                None
-                            }
-                            crate::ui_main::AddressBarNav::BooksRoot => {
-                                self.open_books_root();
                                 None
                             }
                             crate::ui_main::AddressBarNav::Collection(restore) => {
@@ -1833,6 +1820,7 @@ impl App {
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::RecentFolder(path)) => Some(path),
+                    #[cfg(test)]
                     Some(crate::ui_main::AddressBarNav::Favorite(path)) => {
                         self.dispatch_favorite_navigation(path)
                     }
@@ -1871,14 +1859,6 @@ impl App {
                         navigate_owner = OpenRequestOwner::CollectionGridPhysical(owner);
                         Some(path)
                     }
-                    Some(crate::ui_main::AddressBarNav::RatingSource {
-                        owner,
-                        restore_intent,
-                        ..
-                    }) => {
-                        self.start_rating_physical_open(owner, restore_intent);
-                        None
-                    }
                     Some(crate::ui_main::AddressBarNav::DriveList(origin)) => {
                         self.enter_drive_list_from_navigation(origin);
                         None
@@ -1903,10 +1883,6 @@ impl App {
                         self.return_from_everything_child(
                             crate::global_search_ui::EverythingReturn::Results,
                         );
-                        None
-                    }
-                    Some(crate::ui_main::AddressBarNav::BooksRoot) => {
-                        self.open_books_root();
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::Collection(restore)) => {

@@ -2991,6 +2991,7 @@ impl App {
 
     /// Open a file through the same loaded-folder selection/fullscreen seam used by startup and
     /// activation requests. The caller owns path validation and any folder load needed first.
+    #[cfg(test)]
     pub(crate) fn open_loaded_file_fullscreen(
         &mut self,
         requested: &Path,

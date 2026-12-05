@@ -2376,9 +2376,9 @@ fn label_double_click_scenario(scenario: &str) {
         .find(|row| row.path == b)
         .unwrap();
     assert_eq!(initial.expanded, ancestor || scenario == "expanded");
-    assert!(
-        initial.has_children_or_unknown,
-        "empty branches retain the arrow too"
+    assert_eq!(
+        initial.has_children_or_unknown, !empty,
+        "a confirmed empty closed branch hides its arrow without disabling label toggling"
     );
     let pos = visible_label_click_rect(&ctx, &b).center();
     pointer_tree_click(&mut app, &ctx, &mut frame, pos);
@@ -2481,6 +2481,199 @@ fn folder_pane_label_double_click_active_has_no_navigation() {
 fn folder_pane_label_double_click_confirmed_empty_branch() {
     label_double_click_scenario("empty");
 }
+
+#[test]
+fn folder_pane_confirmed_leaf_finds_external_child_from_each_recheck_entry() {
+    for entry in [
+        "active",
+        "reclick",
+        "accepted",
+        "parent-reopen",
+        "right",
+        "double-click",
+    ] {
+        let (mut app, ctx, mut frame, branch, _) = navigation_tree_fixture();
+        if entry == "reclick" {
+            app.load_folder_and_finish_for_test(branch.clone());
+            settle(&mut app, &ctx);
+        }
+        app.folder_pane.test_seed_listing(&branch, vec![], false);
+        settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
+        let row = app
+            .folder_pane
+            .visible_rows()
+            .into_iter()
+            .find(|row| row.path == branch)
+            .unwrap();
+        assert!(
+            !row.expanded && !row.has_children_or_unknown,
+            "{entry}: confirmed leaf"
+        );
+        assert!(
+            !app.folder_pane
+                .label_display
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .find(|row| row.path == branch)
+                .unwrap()
+                .arrow_rect
+                .is_positive()
+        );
+        let child = branch.join("external-child");
+        std::fs::create_dir(&child).unwrap();
+        match entry {
+            "active" => {
+                app.load_folder_and_finish_for_test(branch.clone());
+                settle(&mut app, &ctx);
+            }
+            "reclick" => {
+                let pos = visible_label_click_rect(&ctx, &branch).center();
+                pointer_tree_click(&mut app, &ctx, &mut frame, pos);
+                assert!(app.folder_pane_open_pending.is_none());
+            }
+            "accepted" => app.folder_pane.observe_accepted_folder(&branch),
+            "parent-reopen" => {
+                let parent = branch.parent().unwrap();
+                app.folder_pane.set_branch_expanded(parent, false);
+                navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+                app.folder_pane.set_branch_expanded(parent, true);
+            }
+            "right" => {
+                app.folder_pane.set_focus_tree();
+                app.folder_pane.set_cursor(branch.clone());
+                navigation_tree_frame(
+                    &mut app,
+                    &ctx,
+                    &mut frame,
+                    vec![tree_key_event(egui::Key::ArrowRight)],
+                );
+            }
+            "double-click" => {
+                let pos = visible_label_click_rect(&ctx, &branch).center();
+                pointer_tree_click(&mut app, &ctx, &mut frame, pos);
+                pointer_tree_click(&mut app, &ctx, &mut frame, pos);
+                finish_label_navigation(&mut app, &ctx, &branch);
+            }
+            _ => unreachable!(),
+        }
+        settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
+        let row = app
+            .folder_pane
+            .visible_rows()
+            .into_iter()
+            .find(|row| row.path == branch)
+            .unwrap();
+        assert!(
+            row.has_children_or_unknown,
+            "{entry}: external child restores disclosure"
+        );
+        assert_eq!(
+            row.expanded,
+            matches!(entry, "right" | "double-click"),
+            "{entry}"
+        );
+        if !row.expanded {
+            app.folder_pane.set_branch_expanded(&branch, true);
+            settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
+        }
+        assert!(
+            app.folder_pane
+                .visible_rows()
+                .iter()
+                .any(|row| row.path == child),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn folder_pane_closed_probe_hides_loading_and_error_but_expansion_preserves_them() {
+    let (mut app, ctx, mut frame, branch, _) = navigation_tree_fixture();
+    app.folder_pane.test_seed_listing(&branch, vec![], false);
+    settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
+    let release = app.folder_pane.test_hold_next_scan(branch.clone());
+    app.folder_pane.observe_accepted_folder(&branch);
+    app.sync_folder_pane_state(&ctx);
+    assert!(app.folder_pane.has_pending());
+    assert!(!app.folder_pane.has_demand_pending());
+    let row = app
+        .folder_pane
+        .visible_rows()
+        .into_iter()
+        .find(|row| row.path == branch)
+        .unwrap();
+    assert!(!row.loading && row.error.is_none() && !row.has_children_or_unknown);
+    std::fs::remove_dir(&branch).unwrap();
+    drop(release);
+    app.folder_pane.test_settle();
+    let row = app
+        .folder_pane
+        .visible_rows()
+        .into_iter()
+        .find(|row| row.path == branch)
+        .unwrap();
+    assert!(!row.expanded && !row.loading && row.error.is_none());
+    assert!(
+        row.has_children_or_unknown,
+        "failed probe is unknown, not empty"
+    );
+    app.folder_pane.set_branch_expanded(&branch, true);
+    let row = app
+        .folder_pane
+        .visible_rows()
+        .into_iter()
+        .find(|row| row.path == branch)
+        .unwrap();
+    assert!(row.expanded && row.loading);
+    app.folder_pane.test_settle();
+    let row = app
+        .folder_pane
+        .visible_rows()
+        .into_iter()
+        .find(|row| row.path == branch)
+        .unwrap();
+    assert!(row.expanded && !row.loading && row.error.is_some());
+}
+
+#[test]
+fn folder_pane_probe_only_pending_does_not_own_cursor_refresh_following() {
+    let (mut app, ctx, mut frame, branch, _) = navigation_tree_fixture();
+    app.folder_pane.test_seed_listing(&branch, vec![], false);
+    settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
+    let release = app.folder_pane.test_hold_next_scan(branch.clone());
+    app.folder_pane.observe_accepted_folder(&branch);
+    app.sync_folder_pane_state(&ctx);
+    assert!(app.folder_pane.has_pending() && !app.folder_pane.has_demand_pending());
+    app.folder_pane.set_cursor(branch.clone());
+    navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+    assert_eq!(app.folder_pane.cursor_scroll, FolderPaneCursorScroll::Idle);
+    app.folder_pane.cursor_scroll = FolderPaneCursorScroll::FollowingRefresh;
+    navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+    assert_eq!(app.folder_pane.cursor_scroll, FolderPaneCursorScroll::Idle);
+    let paths: Vec<_> = app
+        .folder_pane
+        .visible_rows()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    let scrolls = tree_scrolls(&ctx);
+    let offset = pane_scroll_state(&ctx).unclamped_offset().y;
+    drop(release);
+    app.folder_pane.test_settle();
+    navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+    assert_eq!(
+        app.folder_pane
+            .visible_rows()
+            .into_iter()
+            .map(|row| row.path)
+            .collect::<Vec<_>>(),
+        paths
+    );
+    assert_eq!(tree_scrolls(&ctx), scrolls);
+    assert_eq!(pane_scroll_state(&ctx).unclamped_offset().y, offset);
+}
 #[test]
 fn folder_pane_label_triple_click_toggles_once() {
     label_double_click_scenario("triple");
@@ -2541,11 +2734,26 @@ fn folder_pane_label_distant_row_navigates_to_second_row() {
 #[test]
 fn folder_pane_label_arrow_and_keyboard_keep_existing_behavior() {
     let (mut app, ctx, mut frame, b, _) = navigation_tree_fixture();
-    navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+    let child = b.join("child");
+    std::fs::create_dir(&child).unwrap();
+    app.folder_pane.test_seed_listing(&b, vec![child], false);
+    settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
     let label = visible_label_click_rect(&ctx, &b);
     // The arrow and label allocations are 2pt apart. These points cross the
     // arrow/label boundary within egui's double-click distance.
     let arrow_pos = egui::pos2(label.left() - 3.0, label.center().y);
+    assert!(
+        app.folder_pane
+            .label_display
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.path == b)
+            .unwrap()
+            .arrow_rect
+            .contains(arrow_pos)
+    );
     let label_pos = egui::pos2(label.left() + 0.5, label.center().y);
     pointer_tree_click(&mut app, &ctx, &mut frame, label_pos);
     let pending = app.folder_pane_open_pending.as_mut().unwrap();
@@ -3980,7 +4188,10 @@ fn folder_pane_main_return_rechecks_other_branch_even_when_list_a_is_equal() {
 #[test]
 fn folder_pane_label_ordered_arrow_then_nearby_label_is_single() {
     let (mut app, ctx, mut frame, b, _) = navigation_tree_fixture();
-    navigation_tree_frame(&mut app, &ctx, &mut frame, vec![]);
+    let child = b.join("child");
+    std::fs::create_dir(&child).unwrap();
+    app.folder_pane.test_seed_listing(&b, vec![child], false);
+    settle_navigation_tree_scans(&mut app, &ctx, &mut frame, 600.0);
     let primary_event = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -3990,6 +4201,18 @@ fn folder_pane_label_ordered_arrow_then_nearby_label_is_single() {
     ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
     let label = visible_label_click_rect(&ctx, &b);
     let arrow = egui::pos2(label.left() - 3.9, label.center().y);
+    assert!(
+        app.folder_pane
+            .label_display
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.path == b)
+            .unwrap()
+            .arrow_rect
+            .contains(arrow)
+    );
     let pos = egui::pos2(label.left() + 0.1, label.center().y);
     assert!(arrow.distance(pos) < 6.0);
     navigation_tree_frame(

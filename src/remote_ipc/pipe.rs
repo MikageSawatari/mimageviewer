@@ -597,7 +597,7 @@ pub(super) struct ServerGuard {
     write_work_tx: mpsc::SyncSender<Work>,
     stream_work_tx: mpsc::SyncSender<Work>,
     session_runtime: SessionRuntime,
-    settings_reader_control: super::live_favorites::RemoteSettingsReaderControl,
+    _settings_reader_control: super::live_favorites::RemoteSettingsReaderControl,
     raw_flights: Arc<super::raw_flights::RemoteRawFlights>,
     raw_prefetch: Option<super::raw_prefetch::RawPrefetchService>,
     _ai_jobs: Arc<super::ai_job::RemoteAiJobRegistry>,
@@ -941,7 +941,7 @@ impl ServerGuard {
             write_work_tx: started.write_work_tx,
             stream_work_tx: started.stream_work_tx,
             session_runtime,
-            settings_reader_control,
+            _settings_reader_control: settings_reader_control,
             _ai_jobs: ai_jobs,
             _archive_jobs: archive_jobs,
         })
@@ -956,12 +956,6 @@ impl ServerGuard {
             stop: Arc::clone(&self.stop),
             session: self.session_runtime.handle(),
         }
-    }
-
-    pub(super) fn settings_reader_control(
-        &self,
-    ) -> super::live_favorites::RemoteSettingsReaderControl {
-        self.settings_reader_control.clone()
     }
 }
 

@@ -85,6 +85,7 @@ impl MediaTimeline {
         (self.media_to_raw_secs(media_secs) * f64::from(ffmpeg_the_third::ffi::AV_TIME_BASE)) as i64
     }
 
+    #[cfg(test)]
     pub(crate) fn media_to_stream_ticks(self, media_secs: f64, time_base: Rational) -> i64 {
         (self.media_to_raw_secs(media_secs) * f64::from(time_base.denominator())
             / f64::from(time_base.numerator())) as i64

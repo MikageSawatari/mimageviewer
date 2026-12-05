@@ -2181,7 +2181,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         write_image(&root, "watched.jpg");
         let id = Uuid::new_v4();
-        let mut session = IngestSession::new(id, root.clone(), &meta, &fts);
+        let session = IngestSession::new(id, root.clone(), &meta, &fts);
         let stats = Mutex::new(SupervisorStats::default());
         let cancel = AtomicBool::new(false);
         let progress = ProgressReporter::new();

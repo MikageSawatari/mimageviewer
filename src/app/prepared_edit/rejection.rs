@@ -72,11 +72,14 @@ pub(crate) enum PreparedEditDisposition {
 pub(crate) struct PreparedEditEvent {
     pub request_id: u64,
     pub context: u64,
+    #[cfg(test)]
     pub key: FinalCompositeKey,
     pub state: &'static str,
+    #[cfg(test)]
     pub frame: Option<u64>,
-    pub pass: Option<usize>,
+    #[cfg(test)]
     pub entry: &'static std::panic::Location<'static>,
+    #[cfg(test)]
     pub reason: PreparedEditDisposition,
 }
 
@@ -139,15 +142,18 @@ pub(crate) fn record_pending_disposition(
             .origin
             .unit()
             .map_or(0, |unit| unit.context.serial()),
+        #[cfg(test)]
         key,
         state: match &pending.state {
             FinalEffectState::Computing(_) => "computing",
             FinalEffectState::CpuReady(_) => "cpu_ready",
             FinalEffectState::Registering(_) => "registering",
         },
+        #[cfg(test)]
         frame,
-        pass,
+        #[cfg(test)]
         entry,
+        #[cfg(test)]
         reason,
     };
     if crate::perf::is_enabled() {

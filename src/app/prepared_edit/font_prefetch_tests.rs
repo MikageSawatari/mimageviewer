@@ -30,7 +30,7 @@ fn comic_font_prefetch_plan_adoption_annotation_only_and_page_turn_material() {
     let ctx = egui::Context::default();
     install_presentation(&ctx);
     let mut app = app(&ctx);
-    app.ensure_final_composite_texture(&ctx, 1).unwrap();
+    let _texture_176 = app.ensure_final_composite_texture(&ctx, 1).unwrap();
     let base = app
         .exact_complete_final_composite_entry(1)
         .unwrap()
@@ -149,7 +149,7 @@ fn comic_font_prefetch_late_worker_cannot_replace_display_sync_fonts() {
     let ctx = egui::Context::default();
     install_presentation(&ctx);
     let mut app = app(&ctx);
-    app.ensure_final_composite_texture(&ctx, 1).unwrap();
+    let _texture_177 = app.ensure_final_composite_texture(&ctx, 1).unwrap();
     annotation(&mut app, 1);
     cold_fonts(&mut app);
     let (entered_tx, entered) = mpsc::channel();
@@ -210,7 +210,7 @@ fn comic_font_prefetch_f12_uses_shared_owner_and_survives_park() {
     cold_fonts(&mut app);
     app.with_active_viewer_context(|owner| {
         owner.activate_mounted_as_independent_detached(window);
-        owner.ensure_final_composite_texture(&ctx, 1).unwrap();
+        let _texture_178 = owner.ensure_final_composite_texture(&ctx, 1).unwrap();
         present(owner, &ctx);
         owner.prefetch_next_final_unit(&ctx, 0);
         assert!(owner.comic_fonts.pending_for_test());

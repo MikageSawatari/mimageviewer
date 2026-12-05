@@ -329,7 +329,7 @@ fn draw_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn asr_setup_small_window_actions_and_gpu_reason() {

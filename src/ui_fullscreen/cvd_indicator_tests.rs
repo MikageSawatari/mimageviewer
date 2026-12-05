@@ -18,7 +18,7 @@ impl egui::plugin::Plugin for CvdIndicatorProbePlugin {
         let mut probe = self.0.lock().unwrap();
         probe.layout = Some(crate::cvd_sim::current_indicator_layout(ui.ctx()));
         probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
-        let indicator_layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("miv_cvd_sim_indicator"));
+        let indicator_layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("miv_cvd_sim_indicator"));
         probe.painted_label_rows = ui.ctx().graphics(|graphics| {
             graphics.get(indicator_layer).map(|list| list.all_entries().filter_map(|shape| {
                 if let egui::Shape::Text(text) = &shape.shape { Some(text.galley.rows.len()) } else { None }

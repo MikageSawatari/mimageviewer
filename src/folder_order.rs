@@ -562,6 +562,7 @@ pub(crate) struct FolderOrderCompletion {
     pub owner: Option<u64>,
     pub folder_key: String,
     pub revision: u64,
+    #[cfg(test)]
     pub operation: FolderOrderOperation,
     pub result: OrderResult<()>,
 }
@@ -1020,6 +1021,7 @@ fn run_actor(queue: SharedQueue, completions: mpsc::Sender<FolderOrderCompletion
             owner,
             folder_key: folder,
             revision,
+            #[cfg(test)]
             operation,
             result,
         });

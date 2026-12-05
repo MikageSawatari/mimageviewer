@@ -44,6 +44,12 @@ pub(crate) enum ZipDirActivationOutcome {
     BookRequested,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZipDirOpenRequest {
+    Activation,
+    ExplicitList,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum ZipListReturnRequest {
     PreparedLive(crate::zip_tree::ZipListReturnPlan),
@@ -118,20 +124,22 @@ enum ArchiveLevelOpenIntent {
 }
 
 impl App {
-    /// The only producer of a chosen internal list. Programmatic ZIP navigation
-    /// keeps its explicit-list/page-continuation intent and never calls here.
+    /// Ordinary activation shares the chosen-list owner with explicit list opens.
+    /// Programmatic ZIP navigation never calls here.
     pub(crate) fn activate_main_zipdir(
         &mut self,
         idx: usize,
         ctx: &egui::Context,
     ) -> ZipDirActivationOutcome {
-        self.activate_main_zipdir_with_admission(idx, ctx).0
+        self.activate_main_zipdir_with_admission(idx, ctx, ZipDirOpenRequest::Activation)
+            .0
     }
 
     pub(crate) fn activate_main_zipdir_with_admission(
         &mut self,
         idx: usize,
         ctx: &egui::Context,
+        request: ZipDirOpenRequest,
     ) -> (ZipDirActivationOutcome, ActionAdmission) {
         if self.projected_viewer_context_id() != self.viewer_context_main()
             || self.items_are_rating_view
@@ -187,7 +195,8 @@ impl App {
         let mut destination = nav.clone();
         destination.choose_current_list(Some(self.selected_rows_below_view_top(idx)));
         destination.enter(&requested_prefix);
-        let book_candidate = self.settings.effective_auto_fullscreen_zip_pdf()
+        let book_candidate = request == ZipDirOpenRequest::Activation
+            && self.settings.effective_auto_fullscreen_zip_pdf()
             && archive_root_list_fallback::archive_level_has_direct_pages(&destination);
         let intent = if book_candidate {
             let logical = self

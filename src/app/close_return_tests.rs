@@ -716,6 +716,7 @@ fn close_return_remote_acquire_and_return_never_resurrects_main_terminal_request
     let mut backend = eframe::HeadlessEpiIntegration::new(egui::Context::default());
     let session = SessionHandle::new();
     env.set_remote_session_handle(session.clone());
+    crate::app::tests::wait_startup_book_io_settled_for_test(&env);
     session.acquire(mimageviewer_ipc::SessionAcquireRequest {
         client_id: "close-return".into(),
         peer: mimageviewer_ipc::SessionPeerInfo {

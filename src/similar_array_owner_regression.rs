@@ -105,11 +105,7 @@ fn stale_item_completion_cannot_refill_cache_after_scope_or_publication_change()
         let manager = SimilarIndexManager::new(temp.path().to_path_buf());
         let db = SimilarDb::open_at(&SimilarDb::db_path_at(temp.path())).unwrap();
         let rows = db.load_base_search_rows(current_hash_version()).unwrap();
-        let snapshot = Arc::new(SearchSnapshot::from_base(similar_search_array::BaseArray {
-            records: rows.records.into_boxed_slice(),
-            store_id: rows.store_id,
-            applied_seq: rows.applied_seq,
-        }));
+        let snapshot = Arc::new(SearchSnapshot::from_base(rows));
         manager.install_snapshot_for_test(Arc::clone(&snapshot));
         manager.query_scope.lock().unwrap().roots = Arc::new(vec!["c:/library".into()]);
         let old = manager.query_stamp_for_test();
@@ -358,13 +354,7 @@ fn configuring_and_closing_a_manager_keeps_sibling_query_stamp_and_cached_arc() 
     let manager_b = SimilarIndexManager::new(b.path().to_path_buf());
     let db = SimilarDb::open_at(&SimilarDb::db_path_at(b.path())).unwrap();
     let rows = db.load_base_search_rows(current_hash_version()).unwrap();
-    manager_b.install_snapshot_for_test(Arc::new(SearchSnapshot::from_base(
-        similar_search_array::BaseArray {
-            records: rows.records.into_boxed_slice(),
-            store_id: rows.store_id,
-            applied_seq: rows.applied_seq,
-        },
-    )));
+    manager_b.install_snapshot_for_test(Arc::new(SearchSnapshot::from_base(rows)));
     manager_b.query_scope.lock().unwrap().roots = Arc::new(vec!["c:/library".into()]);
     let key = "c:/library/missing.jpg";
     let (started, started_rx) = mpsc::channel();

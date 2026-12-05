@@ -320,6 +320,8 @@ thumbnail は従来の明示更新と同じく読み直し、ファイルやピ�
   leaf だけに効き、コンテナ/サブフォルダに入っても空にならない → ★ の `rating_filter_suppressed_at` の
   ような明示一時解除トーストは不要。フォルダのタグでの絞り込みは Ctrl+T が担う。
 - facet タグの distinct 値・一致判定は **`tags.db`** から取る (索引非依存)。
+- 候補一覧の上の「並び」で名前順と数の多い順を切り替える。手のタグと AI のタグの群ごとに並べ、同数は従来の名前順を保つ。
+  選択は絞り込み条件と別の `Settings.facet_tag_sort` に保存し、並びの変更では絞り込みを再計算しない。
 - **facet の内部表現 (Codex P2)**: `FacetFilter.tags` ([src/settings.rs:479](../src/settings.rs)) は現状
   `#原神` のような表示形を `BTreeSet<String>` で永続化している ([src/settings.rs:5449](../src/settings.rs))。
   新仕様では **`tag_key` (正規化・`#` なし) を保持**し、表示時のみ `#` を冠する。**既存の永続値は設定

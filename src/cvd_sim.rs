@@ -371,7 +371,7 @@ struct IndicatorSurface {
 }
 
 fn indicator_surfaces_id(ctx: &egui::Context) -> egui::Id {
-    egui::Id::new(("miv_cvd_sim_surfaces", ctx.viewport_id()))
+    egui::Id::unique(("miv_cvd_sim_surfaces", ctx.viewport_id()))
 }
 
 /// A fixed surface/background owner opts out of floating-UI avoidance for this
@@ -426,7 +426,7 @@ fn indicator_surfaces(ctx: &egui::Context) -> Vec<IndicatorSurface> {
 }
 
 fn indicator_layout_id(ctx: &egui::Context) -> egui::Id {
-    egui::Id::new(("miv_cvd_sim_layout", ctx.viewport_id()))
+    egui::Id::unique(("miv_cvd_sim_layout", ctx.viewport_id()))
 }
 
 /// Last publisher in a pass wins. A fullscreen surface replaces preceding list
@@ -468,7 +468,7 @@ pub fn collect_floating_indicator_obstacles(ctx: &egui::Context, layout: &mut In
     if !viewport.is_finite() || !viewport.is_positive() {
         return;
     }
-    let indicator_id = egui::Id::new("miv_cvd_sim_indicator");
+    let indicator_id = egui::Id::unique("miv_cvd_sim_indicator");
     let surfaces = indicator_surfaces(ctx);
     layout.obstacles.extend(
         surfaces
@@ -607,11 +607,11 @@ pub fn paint_indicator_label(
     layout: &IndicatorLayout,
 ) -> Option<egui::Rect> {
     #[cfg(test)]
-    let painted_key = egui::Id::new(("miv_cvd_sim_painted", ctx.viewport_id()));
+    let painted_key = egui::Id::unique(("miv_cvd_sim_painted", ctx.viewport_id()));
     #[cfg(test)]
     ctx.data_mut(|data| data.remove::<(u64, egui::Rect)>(painted_key));
     let (text, rect) = indicator_text_rect(ctx, text, short_text, layout)?;
-    let result = egui::Area::new(egui::Id::new("miv_cvd_sim_indicator"))
+    let result = egui::Area::new(egui::Id::unique("miv_cvd_sim_indicator"))
         .order(egui::Order::Tooltip)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -643,7 +643,7 @@ pub fn paint_indicator_label(
 #[cfg(test)]
 pub fn painted_indicator_rect(ctx: &egui::Context) -> Option<egui::Rect> {
     let pass = ctx.cumulative_pass_nr();
-    let id = egui::Id::new(("miv_cvd_sim_painted", ctx.viewport_id()));
+    let id = egui::Id::unique(("miv_cvd_sim_painted", ctx.viewport_id()));
     ctx.data(|data| data.get_temp::<(u64, egui::Rect)>(id))
         .filter(|(painted_pass, _)| *painted_pass == pass)
         .map(|(_, rect)| rect)
@@ -664,7 +664,7 @@ mod tests {
         pos: egui::Pos2,
         size: egui::Vec2,
     ) -> egui::Rect {
-        egui::Area::new(egui::Id::new(id))
+        egui::Area::new(egui::Id::unique(id))
             .order(order)
             .fixed_pos(pos)
             .default_size(size)
@@ -732,7 +732,7 @@ mod tests {
                         if id == "full-overlay" {
                             mark_indicator_surface(
                                 &ctx,
-                                egui::LayerId::new(order, egui::Id::new(id)),
+                                egui::LayerId::new(order, egui::Id::unique(id)),
                             );
                         }
                     }
@@ -770,7 +770,7 @@ mod tests {
         ctx.add_plugin(crate::app::CvdSimIndicatorPlugin);
         ctx.data_mut(|data| {
             data.insert_temp(
-                egui::Id::new("miv_cvd_sim_state"),
+                egui::Id::unique("miv_cvd_sim_state"),
                 (true, CvdSimKind::Deutan, 50_u8),
             )
         });
@@ -820,7 +820,10 @@ mod tests {
     #[test]
     fn cvd_indicator_surface_declaration_expires_at_the_next_pass() {
         let ctx = egui::Context::default();
-        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("declared-surface"));
+        let layer = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("declared-surface"),
+        );
         for _ in 0..3 {
             ctx.run_ui(
                 egui::RawInput {
@@ -917,7 +920,7 @@ mod tests {
             },
             |_| {
                 let layer =
-                    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("closing-popup"));
+                    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("closing-popup"));
                 assert!(
                     ctx.memory(|memory| memory.areas().visible_layer_ids().contains(&layer)),
                     "egui still retains the just-closed popup's previous-pass visibility"
@@ -969,7 +972,7 @@ mod tests {
                 );
                 mark_indicator_surface(
                     &ctx,
-                    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("root-popup")),
+                    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("root-popup")),
                 );
             })
             .drop_without_applying_deltas();

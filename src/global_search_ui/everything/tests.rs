@@ -75,7 +75,7 @@ pub(crate) fn start_fake_run(
     app.global_search.pending = Some(SearchProducer::Everything {
         intent: EverythingIntent::Query,
         request_run: app.global_search.run_sequence,
-        local_lease: None,
+        _local_lease: None,
         cancel: cancel.clone(),
         submitted: SubmittedEverything {
             query: query.into(),

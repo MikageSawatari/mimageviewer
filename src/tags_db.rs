@@ -49,6 +49,7 @@ pub(crate) struct TagViewMatch {
 pub(crate) enum TagViewQueryOrder {
     Path,
     AppliedAtDesc,
+    #[cfg(test)]
     AppliedAtAsc,
 }
 
@@ -1158,6 +1159,7 @@ impl TagsDb {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn tag_view_matches_terms_and(
         &self,
         terms: &[String],
@@ -1611,6 +1613,7 @@ fn tag_time_order_sql(
     sql.push_str(") candidate ORDER BY applied_at ");
     sql.push_str(match order {
         TagViewQueryOrder::AppliedAtDesc => "DESC",
+        #[cfg(test)]
         TagViewQueryOrder::AppliedAtAsc => "ASC",
         TagViewQueryOrder::Path => unreachable!("path queries use existing key selection"),
     });

@@ -55,6 +55,7 @@ pub(crate) struct ContextRequest {
     pub(crate) current_rating_key: Option<String>,
     pub(crate) spread_container_path: Option<PathBuf>,
     pub(crate) spread_container_fallback: Option<PathBuf>,
+    pub(crate) spread_changed: bool,
     /// UI admission captures the scope and FIFO read point; only this worker waits.
     pub(crate) shift_read: Option<(BookScopeKey, std::sync::mpsc::Receiver<ShiftReadReply>)>,
     pub(crate) old_folder_pin_keys: HashSet<String>,
@@ -78,7 +79,9 @@ pub(crate) struct ContextResult {
 }
 
 pub(crate) struct ContainerStateResult {
-    pub(crate) spread: crate::spread_db::StoredSpreadState,
+    /// None means no committed spread-row change; Some(default()) means removal.
+    /// Other container preferences are still refreshed independently.
+    pub(crate) spread: Option<crate::spread_db::StoredSpreadState>,
     pub(crate) final_cover_spread_preference: crate::settings::FinalCoverSpreadPreference,
     pub(crate) singleton_spread_endpoint_preferences:
         crate::settings::SingletonSpreadEndpointPreferences,
@@ -607,7 +610,7 @@ fn build_context_result(
                 |db| db.load_book_preference_with_fallback(path, fallback),
             );
             Some(ContainerStateResult {
-                spread: stored,
+                spread: request.spread_changed.then_some(stored),
                 final_cover_spread_preference,
                 singleton_spread_endpoint_preferences,
                 page_alone_preferences,
@@ -692,6 +695,7 @@ mod tests {
             current_rating_key: None,
             spread_container_path: None,
             spread_container_fallback: None,
+            spread_changed: true,
             shift_read: Some((scope, receiver)),
             old_folder_pin_keys: HashSet::new(),
             folder_pin_paths: Vec::new(),
@@ -882,6 +886,7 @@ mod tests {
                 current_rating_key: Some(key.clone()),
                 spread_container_path: None,
                 spread_container_fallback: None,
+                spread_changed: true,
                 shift_read: None,
                 old_folder_pin_keys: HashSet::new(),
                 folder_pin_paths: Vec::new(),
@@ -946,6 +951,7 @@ mod tests {
                 current_rating_key: None,
                 spread_container_path: None,
                 spread_container_fallback: None,
+                spread_changed: true,
                 shift_read: None,
                 old_folder_pin_keys: HashSet::new(),
                 folder_pin_paths: Vec::new(),
@@ -992,6 +998,7 @@ mod tests {
             current_rating_key: None,
             spread_container_path: Some(PathBuf::from("c:/books/book.zip")),
             spread_container_fallback: None,
+            spread_changed: true,
             shift_read: None,
             old_folder_pin_keys: HashSet::new(),
             folder_pin_paths: Vec::new(),
@@ -1085,6 +1092,7 @@ mod tests {
                     current_rating_key: None,
                     spread_container_path: Some(nested.clone()),
                     spread_container_fallback: Some(root.clone()),
+                    spread_changed: true,
                     shift_read: None,
                     old_folder_pin_keys: HashSet::new(),
                     folder_pin_paths: Vec::new(),
@@ -1224,6 +1232,7 @@ mod tests {
                 current_rating_key: None,
                 spread_container_path: None,
                 spread_container_fallback: None,
+                spread_changed: true,
                 shift_read: None,
                 old_folder_pin_keys: HashSet::new(),
                 folder_pin_paths: Vec::new(),
@@ -1294,6 +1303,7 @@ mod tests {
                 current_rating_key: None,
                 spread_container_path: None,
                 spread_container_fallback: None,
+                spread_changed: true,
                 shift_read: None,
                 old_folder_pin_keys: HashSet::new(),
                 folder_pin_paths: vec![effective],
@@ -1321,6 +1331,55 @@ mod tests {
             context.video_items.as_ref().unwrap(),
             &vec![(4, video, 123)],
             "pin削除でも通常サムネ再生成対象に残す"
+        );
+    }
+
+    #[test]
+    fn spread1430_refresh_skips_unchanged_spread_but_loads_other_container_preferences() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = PathBuf::from("c:/books/unchanged.zip");
+        let db = crate::spread_db::SpreadDb::open_at(&temp.path().join("spread.db")).unwrap();
+        db.set_final_cover_spread_preference(
+            &path,
+            None,
+            crate::settings::FinalCoverSpreadPreference::On,
+        )
+        .unwrap();
+        let request = ContextRequest {
+            pin_materialization: Default::default(),
+            context_id: ViewerContextId::for_test(0),
+            items_generation: 1,
+            items: Vec::new(),
+            current_rating_key: None,
+            spread_container_path: Some(path),
+            spread_container_fallback: None,
+            spread_changed: false,
+            shift_read: None,
+            old_folder_pin_keys: HashSet::new(),
+            folder_pin_paths: Vec::new(),
+            folder_pin_aliases: Vec::new(),
+        };
+        let result = run(
+            temp.path().to_path_buf(),
+            vec![request],
+            ImportChangedSections {
+                container_state: true,
+                ..Default::default()
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let state = result
+            .contexts
+            .into_iter()
+            .next()
+            .unwrap()
+            .container_state
+            .unwrap();
+        assert!(state.spread.is_none());
+        assert_eq!(
+            state.final_cover_spread_preference,
+            crate::settings::FinalCoverSpreadPreference::On
         );
     }
 }

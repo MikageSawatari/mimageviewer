@@ -26,7 +26,7 @@ fn page_edit_admission_accepted_book_open_and_dfs_wait_until_navigation_finishes
         let route = if slideshow {
             BookTargetRoute::Slideshow { slice: None }
         } else {
-            BookTargetRoute::FullscreenNavigation
+            BookTargetRoute::FullscreenNavigation { slice: None }
         };
         app.book_composition_permission.open = OpenPermission::Ready {
             intent: intent(&app, route),

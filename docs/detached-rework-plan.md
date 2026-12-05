@@ -1458,6 +1458,86 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
+
+- 正本: [編集ツールの入場排他](local-adjustment-layer-v1.1.0-plan.md)。実装は `4e47c1c78`。
+- 触れた範囲: 連動 F12 と共有する `handle_fs_key_input_with_operation` の入場条件、補正パネルと各ツールの入口、非同期完了 (`complete_conceal_mode_entry`、補正レイヤー描画後の `EnterConceal` の両経路、`resume_original_material_entry`) の排他判定を共通化した。
+- 変えないもの: detached の述語、viewport の生成・配送・寿命、context 交換。既存モードフィールドの所有も変えない (`local_adjust_mode` だけ bundle と交換し、他の 5 モードは foreground 所有)。
+- 判断理由: モードを作る境界で他ツールとの排他を守り、同じ pass の複数入力と非同期完了に同じ判断を適用する構造的修正。待ち時間・retry・症状を隠す guard は足していない。同じツールでの見開きページ切替は許可する。
+- 合意: 独立レビュー (Sol / xhigh、r1、対象 `4e47c1c78`) は「症状パッチではなく構造的修正」と判断し、設計担当 ClaudeCode も同意している (本追記の依頼で共有された結果)。
+
+### 2026-12-05: 固定 Esc の入力共有部品で native 押下も claim (§1.723、fix-723-shift-esc-claim、2026-12-05 master 取り込み)
+
+- 利用者承認の案 A と修飾条件の訂正に基づき、`keyboard_input::consume_fullscreen_raw_key` の固定 Esc と全画面・編集終了系の直接 consume を `consume_fixed_escape(ctx, viewport)` に集約。egui の消費成功時に、その viewport の native press / repeat も `matches_logically(NONE)` と同条件で claim する。Shift / Alt は無視し、Ctrl / Command は対象外。
+- detached の述語・viewport の経路・生成・寿命・context 所属は変更しない。共有部品の入力所有境界で二重配送を終端し、待機・retry・新しい状態を足さない。loading shell / viewport navigation gap の全修飾 `key_pressed(Escape)` は挙動を変えず残す。詳細な入口棚卸しは [キーカスタマイズ実装プラン §1.723](key-customization-impl-plan.md#1723-固定-esc-の-egui--native-claim-2026-12-05)。
+- `section1723_` の handler / viewport / 警告回帰を追加。関連テスト 20 件成功 (nextest)。独立レビュー (Sol / xhigh) は ACCEPT、「症状パッチではなく構造的修正」への合意は AGREE (設計担当 ClaudeCode も同意)。製品の実行時の確認は未実施。
+
+### 2026-12-04: 複数ウィンドウの「一覧を開く」を main の一覧移動へ通す (§1.938、ブランチ mixed-archive-938)
+
+- 正本: [設計 r3 と記録](mixed-archive-list-open-938-plan.md)。直下に画像とフォルダが混ざる書庫は、複数ウィンドウでは別窓で直下の画像だけの本になり、中のフォルダへ一覧から届かなかった (観測者: サブ PC の Claude、公開済み v5.9.0)。利用者決定 (2026-12-04) は、開き方を変えず「一覧を開く」を複数ウィンドウでも使えるようにすること。
+- detached に触れる範囲: main の明示コマンドの入口 `open_grid_container_with_mode` (src/app.rs) で、ZIP / PDF の行に対して detached の入口 `open_grid_container_in_detached_book_context_with_auto_fullscreen` を呼ぶ条件を「ページを開く」(`auto_fs` が真) のときだけに絞った。「一覧を開く」は detached の入口を呼ばず、フル機能ウィンドウと同じ既存の main の一覧移動を通る。無効の判定 `explicit_grid_container_open_disabled_reason` は開き方付きになり、複数ウィンドウで無効なのは「ページを開く」だけ (今までどおりトーストだけで状態を変えない)。
+- 変えないもの: detached の述語、viewport の生成・配送・寿命、placement、context の取り付けと bundle の構造、別窓の入力処理。App・bundle に新しい bool / Option / pending は足していない。開いている別窓は「一覧を開く」の後もそのまま残る (兄弟 context の不変はテスト `src/app/mixed_archive_list_open_tests.rs` で確認)。
+- 同じブランチの共通の開く経路の変更 (5f8f45ffd): main の dispatcher で、受理した要求の `auto_fullscreen` で `pending_auto_fs_open` を置き換える (以前は真のときだけ立てていた)。古い予約が「一覧を開く」を別窓のページ表示に変えていたため。dispatcher の呼び出し元 9 か所と予約の producer を照合し、置き換えに頼らない入口が無いことを確認した ([§1.853 の追補](ui-sync-853-plan.md))。
+- 合意 (設計): 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a24111-3047-7510-af83-3243535352c0`) r1 の質問 4 で、レビュー担当の言葉:「提示設計は detached 側の述語／viewport 経路を変更せず実装できます。」「症状パッチではない、という主張に合意します。」r3 (f1962f325) で ACCEPT。
+- 合意 (実装): 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装担当とは別のセッション `01a24169-c6cd-7ab0-96ac-77a7bf8e9998`、対象 `f1962f325..5f8f45ffd`) は ACCEPT。レビュー担当の言葉:「detached 述語・viewport・寿命の変更はなく、症状パッチには当たりません。」設計担当 ClaudeCode も同意する。関連テスト 432 件・本体 lib 全件 23,262 件成功 (52af5ea06)。実機の確認はサブ PC で実施待ち。
+
+### 2026-12-04: ★固定のフォルダ読み込み結果を同期 open の前に扱う (§1.996 段1)
+
+- `snapshot_ops.rs` の `snapshot_load_grid_with_scan` が `FolderOpenOutcome` を返し、
+  読書側は `Loaded` の場合だけ既存の同期 open／ZIP・PDF の deferred reopen へ進む。
+  `Ignored`／`Refused` と一般の分類・変換への受理は snapshot の読書結果として
+  `SnapshotEntryOpen::Refused` を返す。後者の一覧読み込み自体は既存の継続が完了を持つ。
+- 全 fullscreen 呼び出し元の拒否処理を既存の
+  `finish_required_fullscreen_folder_scan_failure` に揃える。内容の close 後は
+  `RequestFailed` でロック・sequence・情報パネル・類似検索の要求を終え、
+  fullscreen が残る入口拒否は `Superseded` で扱う。読み込み側の拒否通知を重複させない。
+  `ui_fullscreen.rs::finish_fs_navigation_sequence` は、下位 loader が既にロックを解放した
+  場合も、表示ページのない終了済み viewer の情報パネルを終了する。走査失敗時にも
+  同じ終了契約を適用し、ロックがあった場合だけの後始末にしない。
+- 非メイン経路には、投影中の detached viewer context と、main の履歴保存を抑止する
+  経路を含む。`DetachedPhysical` scope も worker／本の main 履歴経路を使わない。
+  この共通処理の変更は detached にも効くが、context の投影・述語・viewport・窓の寿命・
+  placement・focus の仕組みは変更しない。
+- 設計担当の今回の方針に実装担当も同意する。must_use の結果を型で扱い、受理されていない
+  一覧の item を開くことを止め、既存の終了境界へ接続する構造的な修正であり、症状パッチではない。
+  状態の組み合わせを増やす専用 continuation・復元・pending・flag は追加しない。
+- close の順序は維持するため、読み込みが拒否された読書は一覧に戻る。
+  非メインの EPUB などが一般の分類へ進む場合も一覧で完了し、snapshot の target／
+  スライドショー再開は引き継がない。専用 continuation の拡張は段1の対象外とした既知の制限。
+- 実際の別 context で拒否と分類を確認する headless 回帰を `worker_913` に追加。
+  cargo は利用者指示により fmt だけとし、コンパイル・テスト・実機確認・独立レビューは未実施。
+- 2026-12-05 追記: 設計担当がコンパイルと関連テスト (844 件成功) を流し、独立レビュー
+  (GPT-6.1 Sol / xhigh、実装者と別) は P1〜P3 なしで ACCEPT。レビュー担当も「読み込み結果を型で
+  伝播し、未受理の一覧から旧 item を開く原因を除く構造的修正で、症状パッチではない」に同意した
+  (設計担当 ClaudeCode と合わせて双方の合意)。段 2 込みの本体 lib 全件は `warnings-996` の
+  e32eb78a2 で 23,248 件中 23,246 件成功、残る 2 件は段 2 の取り込み名変更による nextest の
+  gpu グループ外れで 44a7347bc で解消 (コードの失敗ではない)。実機確認は未実施。
+- 同じブランチの段 2 (通常のビルドの警告の整理) は、detached 由来の警告 54 件 (`detached_*.rs`・
+  `viewer_context_registry.rs`・`app.rs` の detached 項目・`multiwindow_scenario_tests.rs` など) を
+  凍結に従い変更せず残した。リワーク側で未使用の項目を整理するときの一覧 (e32eb78a2 時点の行):
+  - `app.rs`: `DetachedActivationTargetState` の import、`DeferredDetachedImageWindowEvent::Frame.pixels_per_point`、
+    `DetachedRightDragCancelReason::PrimaryButtonPressed`、`queue_deferred_detached_window_activation`、
+    `DetachedBookContextStart::ScannedFolder`、`DetachedPlacementObservationAuthority` と `from_host_visibility`・`label`、
+    `BookmarkViewState::origin_grid_mut`、`adopt_collection_surface_for_physical_load`、
+    `teardown_paused_media_bundles_for_window_ids`、`execute_detached_grid_item_open_plan`、
+    `native_video_placement_to_viewer_presentation`、`active_detached_placement_observation_authority`、`close_fullscreen_now`
+  - `app/depth_view.rs`: `commit_viewer_presentation_deferred_feedback`
+  - `app/detached_activation.rs`・`app/detached_activation_gesture.rs`・`app/multiwindow_scenario_tests.rs`: egui の
+    非推奨 `Id::new` (7 か所)、`ControlBoundary::Native`・`CancelAfterPressed`、テストの pointer 入力の `EventResponse`
+  - `app/detached_placement.rs`: `observe_detached_window_host_placement`
+  - `app/detached_window_manager.rs`: `DetachedActivationIntent::ActivateOnly`、`set_host_awaiting_unzoom`、
+    `registered_hwnds`、`queue_deferred_activation`、`has_activation_intent`、`claimed_hwnds`
+  - `app/gamepad_input.rs`: `apply_ring_picker_state`。`app/native_video.rs`: `apply_video_presentation_switched`。
+    `app/startup_ops.rs`: `open_bookmark_book_in_detached_context`
+  - `app/viewer_context_registry.rs`: `panorama_state`、`raw_pages`、`epub_convert`、`pending_context_async_owners`、
+    `fs_lanczos_cache`、`selected`、`send_thumbnail_for_test`、`split_current_context_preserving_main_grid`、
+    `split_materialized_physical_context_for_detached_scope`、`close_and_retire_context`
+  - `app/tests.rs`: `detached_backend_hwnd_adoption_requires_current_logical_lifetime` の `retire_viewport` の戻り値
+  - `displayed_image_transform.rs`: `VisibleRegionRequest::full` (detached の backstop)
+  - `key_input.rs`: `NativeDetachedInputSource::hwnd`、`NativeDetachedInputEvent::sequence`
+  - `ui_dialogs/collections.rs`: `CollectionAddOrigin::Manager`、`ClassificationTarget::Relink`、
+    `CollectionDialogOperation::Name`・`ExportSnapshot` (変えると凍結中の detached の分岐に及ぶため)
+
 ### 2026-12-04: 合成フォルダサムネイルの回転失効を非マウント owner にも適用（§1.873 P2-1）
 
 - `app/cover_rotation.rs` のマウント中の保持素材の照合と、

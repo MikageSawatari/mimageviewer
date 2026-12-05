@@ -2637,6 +2637,7 @@ pub fn draw_music_icon(painter: &egui::Painter, inner: egui::Rect, dark: bool) -
     bounds
 }
 
+#[cfg(test)]
 pub(crate) fn music_icon_bounds(inner: egui::Rect) -> egui::Rect {
     music_icon_shapes(inner, true)
         .iter()

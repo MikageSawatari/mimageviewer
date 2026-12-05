@@ -60,6 +60,7 @@ pub(crate) struct RegistrationEnvironment {
 }
 
 impl RegistrationEnvironment {
+    #[cfg(not(test))]
     pub(crate) fn capture() -> Result<Self, String> {
         let env_path = |name| std::env::var_os(name).map(PathBuf::from);
         Ok(Self {

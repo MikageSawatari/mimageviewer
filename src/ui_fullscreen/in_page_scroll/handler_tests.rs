@@ -1370,7 +1370,7 @@ fn focused_text_input_keeps_new_action_and_up_down_away_from_the_canvas() {
     let mut app = app(&ctx, SpreadMode::Single);
     app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsPageNScrollNext = F24\n");
     seed(&ctx, &mut app);
-    let id = egui::Id::new("page-scroll-front-text");
+    let id = egui::Id::unique("page-scroll-front-text");
     let mut text = String::new();
     frame(&ctx, vec![], |ui, _| {
         crate::ime_focus::add_singleline(ui, &mut text, None, |edit| edit.id(id)).request_focus();

@@ -484,7 +484,7 @@ mod footprint_tests {
 
     #[test]
     fn model_footprint_editing_confirmation_keeps_actions_visible_on_small_viewports() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)

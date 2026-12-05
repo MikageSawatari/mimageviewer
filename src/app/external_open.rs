@@ -125,6 +125,7 @@ pub(crate) enum ViewerOpenSelection {
 /// A request can change routing origin without losing its correlation or selection policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ViewerOpenAdoption {
+    #[cfg(test)]
     MainNew,
     #[default]
     ContextContinuation,
@@ -145,25 +146,27 @@ impl ViewerOpenAdoption {
     }
 
     pub(crate) fn is_main_new(self) -> bool {
-        matches!(
-            self,
-            Self::MainNew
-                | Self::Requested {
-                    origin: ViewerOpenOrigin::MainNew | ViewerOpenOrigin::MainPrepared,
-                    ..
-                }
-        )
+        match self {
+            #[cfg(test)]
+            Self::MainNew => true,
+            Self::Requested {
+                origin: ViewerOpenOrigin::MainNew | ViewerOpenOrigin::MainPrepared,
+                ..
+            } => true,
+            _ => false,
+        }
     }
 
     pub(crate) fn needs_main_preparation(self) -> bool {
-        matches!(
-            self,
-            Self::MainNew
-                | Self::Requested {
-                    origin: ViewerOpenOrigin::MainNew,
-                    ..
-                }
-        )
+        match self {
+            #[cfg(test)]
+            Self::MainNew => true,
+            Self::Requested {
+                origin: ViewerOpenOrigin::MainNew,
+                ..
+            } => true,
+            _ => false,
+        }
     }
 
     /// Carry the completed handoff through hydration without a second old-reader close.
@@ -187,6 +190,7 @@ impl ViewerOpenAdoption {
             Self::Requested {
                 request, origin, ..
             } => (request, origin),
+            #[cfg(test)]
             Self::MainNew => (ViewerOpenRequest::preferences(), ViewerOpenOrigin::MainNew),
             Self::ContextContinuation => (
                 ViewerOpenRequest::preferences(),

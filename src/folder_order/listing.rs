@@ -157,6 +157,13 @@ impl FolderOrderState {
     }
 
     /// Refresh adopts the same context's snapshot without rolling its revision back.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain revision-preserving listing adoption as a production correctness/lifecycle API; its caller integration is reviewed separately"
+        )
+    )]
     pub(crate) fn adopt_listing(
         &mut self,
         input: FolderOrderListingInput,

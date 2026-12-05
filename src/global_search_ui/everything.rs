@@ -71,7 +71,7 @@ pub(crate) enum SearchProducer {
     Everything {
         intent: EverythingIntent,
         request_run: u64,
-        local_lease: Option<crate::remote_ipc::session::LocalModalLease>,
+        _local_lease: Option<crate::remote_ipc::session::LocalModalLease>,
         cancel: crate::everything_ipc::CancelHandle,
         submitted: SubmittedEverything,
         context: crate::app::ViewerContextId,
@@ -361,7 +361,7 @@ impl App {
         self.global_search.pending = Some(SearchProducer::Everything {
             intent: EverythingIntent::Query,
             request_run: self.global_search.run_sequence,
-            local_lease,
+            _local_lease: local_lease,
             cancel,
             submitted,
             context: self.virtual_list_context_id(),
@@ -643,7 +643,7 @@ impl App {
         self.global_search.pending = Some(SearchProducer::Everything {
             intent: EverythingIntent::Return,
             request_run: self.global_search.run_sequence,
-            local_lease,
+            _local_lease: local_lease,
             cancel,
             submitted,
             context: self.virtual_list_context_id(),

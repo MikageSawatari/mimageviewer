@@ -153,6 +153,7 @@ pub(crate) enum BookCover {
     Readable(ResolvedBookCover),
     VideoFrame {
         cover_ref: String,
+        #[cfg(test)]
         signature_path: PathBuf,
         signature: FileSignature,
     },
@@ -283,6 +284,7 @@ pub(crate) fn resolve_logical_book_cover(
             signature,
         }) => BookCover::VideoFrame {
             cover_ref: format!("{}#frame={pts}", relative_ref(book_path, &path)),
+            #[cfg(test)]
             signature_path: path,
             signature,
         },

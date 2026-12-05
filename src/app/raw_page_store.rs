@@ -176,7 +176,7 @@ pub(crate) enum RawPresentation {
         event: RawPresentationEvent,
         started_at: std::time::Instant,
     },
-    Presented(RawPresentationEvent),
+    Presented,
 }
 
 /// Entry and state leave their generation maps together before snapshot rebuild.
@@ -216,10 +216,7 @@ pub(crate) enum RawPageRecord {
         started_at: std::time::Instant,
     },
     Page(RawPageState),
-    SourceFailed {
-        item_key: String,
-        error: RawError,
-    },
+    SourceFailed,
 }
 
 fn discard_record(record: &mut RawPageRecord) {
@@ -320,17 +317,11 @@ impl RawPageStore {
         }
         id
     }
-    pub(crate) fn source_failed(&mut self, idx: usize, request_id: u64, error: RawError) {
-        if let Some(RawPageRecord::Resolving {
-            item_key,
-            request_id: id,
-            ..
-        }) = self.pages.get(&idx)
+    pub(crate) fn source_failed(&mut self, idx: usize, request_id: u64) {
+        if let Some(RawPageRecord::Resolving { request_id: id, .. }) = self.pages.get(&idx)
             && *id == request_id
         {
-            let item_key = item_key.clone();
-            self.pages
-                .insert(idx, RawPageRecord::SourceFailed { item_key, error });
+            self.pages.insert(idx, RawPageRecord::SourceFailed);
         }
     }
 
@@ -401,7 +392,7 @@ impl RawPageStore {
         };
         let page = match record {
             RawPageRecord::Resolving { .. } => return RawPageLoadState::PreviewPending,
-            RawPageRecord::SourceFailed { .. } => return RawPageLoadState::Terminal,
+            RawPageRecord::SourceFailed => return RawPageLoadState::Terminal,
             RawPageRecord::Page(page) => page,
         };
         if page.stage == RawInstalledStage::Developed {
@@ -590,7 +581,7 @@ impl RawPageStore {
                         RawDevelopPhase::Preparing { .. } | RawDevelopPhase::Submitted { .. }
                     )
             }
-            RawPageRecord::SourceFailed { .. } => false,
+            RawPageRecord::SourceFailed => false,
         })
     }
     pub(crate) fn park(&mut self) {
@@ -3120,7 +3111,7 @@ impl App {
                 ),
             ],
         );
-        page.presented = RawPresentation::Presented(event);
+        page.presented = RawPresentation::Presented;
     }
 
     pub(crate) fn raw_prefetch_indicator(&mut self, current: usize) -> Option<FsPrefetchIndicator> {

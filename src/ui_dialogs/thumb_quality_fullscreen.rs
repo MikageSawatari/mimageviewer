@@ -306,8 +306,10 @@ mod cvd_surface_tests {
             let mut probe = self.0.lock().unwrap();
             probe.layout = Some(layout);
             probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
-            let layer =
-                egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("miv_cvd_sim_indicator"));
+            let layer = egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::unique("miv_cvd_sim_indicator"),
+            );
             probe.label_rows = ui.ctx().graphics(|graphics| {
                 graphics
                     .get(layer)

@@ -2,11 +2,13 @@ pub mod brightness;
 pub mod executor;
 pub mod raw_decoder;
 
+#[cfg(test)]
+pub use raw_decoder::{AppliedBrightness, RawUnsupportedReason};
+
 pub use executor::{RawDevelopExecutor, RawPriority, RawTicket, RawTicketState};
 pub use raw_decoder::{
-    AppliedBrightness, RawBrightness, RawDevelopOutput, RawDevelopScale, RawDevelopSupport,
-    RawError, RawInfo, RawOwnedSource, RawPreview, RawPreviewInfo, RawPreviewUnavailableReason,
-    RawSource, RawSourceFingerprint, RawUnsupportedReason,
+    RawBrightness, RawDevelopOutput, RawDevelopScale, RawDevelopSupport, RawError, RawInfo,
+    RawOwnedSource, RawPreview, RawPreviewUnavailableReason, RawSource, RawSourceFingerprint,
 };
 
 #[derive(Clone)]

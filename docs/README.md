@@ -98,6 +98,7 @@
 | [post-v3.8.0-priority-work.md](post-v3.8.0-priority-work.md) | v3.8.0公開後の優先修正。§1.208動画音声モード、§1.209サイドカー取り込み、類似索引改善、CIの担当・不変条件・検収判断 |
 | [post-v3.10.0-development.md](post-v3.10.0-development.md) | v3.10.0後の修正・sort・コレクション開発順と、不在中の隔離検証 |
 | [folder-tree-sort-plan.md](folder-tree-sort-plan.md) | §2.25 ツリー専用の並び順と、展開・現在位置を保持するworker再列挙の設計。§2.24の一覧サイズ順に先行 |
+| [folder-tree-children-indicator-plan.md](folder-tree-children-indicator-plan.md) | §1.941 左ツリーで子フォルダの有無を見分ける。描画範囲の閉じた行だけを早期終了で確認し、矢印を node の列挙から導く。親の列挙の採用で確かめ直す鮮度・展開優先・同時数・資格照合と設計レビュー r1〜r5 |
 | [folder-tree-refresh-plan.md](folder-tree-refresh-plan.md) | §1.686 外部変更とツリー再照合。§9.5の一覧受理通知＋再参加を採用し、展開枝監視は見送り。typed node所有・完全membership・表示中断/復帰・scroll保持と§10の検証記録 |
 | [collection-spec-proposal.md](collection-spec-proposal.md) | §1.118 名前付きコレクションの初期仕様案と、その後の利用者判断の記録。現在の操作仕様はマニュアル、実装状態は実装計画 §23 を参照 |
 | [collection-implementation-plan.md](collection-implementation-plan.md) | コレクションの保存・管理UI・一覧・再生・Remoteを触るとき。actorと各画面の所有境界、出荷前修正の実装・検収台帳 |
@@ -230,6 +231,7 @@
 | [single-export-thumbnail-plan.md](single-export-thumbnail-plan.md) | §1.888 1 枚の書き出しの EXIF IFD1 除去、PNG Raw profile の共通処理、残る縮小画像の警告。export-888 で実装済み・master 未統合・実機未確認。設計・実装の独立レビュー ACCEPT。44dcac70f は共有 runner の lib (`save_with_metadata::` / `export_batch::tests::` / `ui_dialogs::export_batch::tests::` / `export_dialog::`) 139 件と `export_integration` 23 件が成功 |
 | [batch-export-plan.md](batch-export-plan.md) | **§1.362 段 A〜C のコード・回帰テスト追加、段 C のコンパイル・自動検証未実行**。グリッド選択の一括エクスポート (Ctrl+E) の出力選択・文字/画像の透かし・ロゴ確認と上書き保護、保存形式のプリセット。プリセットは設定一式の値を保存・呼び出し・削除し、設定の持ち運びから除外する |
 | [image-combine-plan.md](image-combine-plan.md) | §1.904 画像の結合。配置・ラベル・描画、専用worker・ダイアログ・一覧入口・設定とプリセット・保存通知。stage Cはcombine.dbへの構成保存・索引・やり直し・置き換え |
+| [flipbook-995-plan.md](flipbook-995-plan.md) | §1.995 パラパラ再生。選択した 2〜1000 枚の画像・ZIP 内画像・PDF ページ・スタックメンバーを全コマ準備して再生する。時刻による位置計算、止めた画像の保持、GPU 予算・worker・固定入力・アプリ全体のモーダルの設計 |
 | [sns-split-export-plan.md](sns-split-export-plan.md) | **P1〜P6 実装済み (2026-09-01)**。1 枚の絵を X / Instagram のカルーセル投稿用に 2〜20 枚へ切り分けて書き出す。`CropSettings` / `export_crop.db` には保存しない**一度きりのモード**として分離し、グループ矩形の操作だけを既存の `CropRect` と共有する。比率固定リサイズは反対辺 / 反対角を固定する共通挙動。**X の隙間を実測** (PC ブラウザ 1.588% / iOS アプリ 1.869% / モバイル Web 2.652%、隙間の絶対値は環境ごとに違う) し、枠幅比 **1.7% 固定**を採用。投稿先は X (3:4 / 1.7%) と Instagram (4:5 / 0%) の 2 択のみ。書き出しはパネルボタンから `ExportEntry` に crop を足し、既存の 1 スナップショット→N ファイル経路へ載せる。2x2 グリッドと縦並びは非対象 |
 | [clipboard-edited-copy-plan.md](clipboard-edited-copy-plan.md) | **§1.261 実装済み・レビュー前 (2026-10-28)**。右クリック「編集を反映した画像をコピー」。Ctrl+E と同じ source + 編集 snapshot の worker 合成を、焼き込み段の設定 (`bake_stage_clipboard`) まで通して CF_DIB へ置く。既存の「画像をクリップボードにコピー」は残す。job は 1 本、mIV 世代と OS のクリップボード世代で後のコピーを上書きしない |
 

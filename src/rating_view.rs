@@ -181,6 +181,7 @@ pub(crate) fn spawn_rating_view_build(
     }
 }
 
+#[cfg(test)]
 fn build_rating_view_rows(
     db_path: PathBuf,
     stars: u8,

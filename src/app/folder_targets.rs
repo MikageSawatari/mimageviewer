@@ -376,7 +376,7 @@ fn draw_folder_targets(
     let mut action = DialogAction::None;
     let caption = request.purpose == FolderTargetPurpose::Caption;
     let width = 500.0_f32.min((ctx.content_rect().width() - 48.0).max(180.0));
-    egui::Modal::new(egui::Id::new("ai_folder_targets")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("ai_folder_targets")).show(ctx, |ui| {
         ui.set_width(width);
         ui.heading(if caption { "AI 説明文を作る" } else { "AI でタグを付ける" });
         let height = (ctx.content_rect().height() - 118.0).max(40.0);

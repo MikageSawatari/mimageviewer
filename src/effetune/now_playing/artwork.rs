@@ -78,6 +78,7 @@ pub(super) fn prepare(
 ) -> Result<Option<EncodedArt>, String> {
     check(cancel)?;
     let (settings, sidecar, raw_executor, io, video, pinned) = match &input.artwork {
+        #[cfg(test)]
         NowPlayingArtworkSource::None => return Ok(None),
         NowPlayingArtworkSource::Audio {
             settings,

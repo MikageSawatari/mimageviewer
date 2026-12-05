@@ -208,6 +208,7 @@ impl AudioTrackSelection {
 
     /// UI thread only. Admission and demux lane closure share one lock. The
     /// caller publishes the seek after an accepted request returns.
+    #[cfg(test)]
     pub(crate) fn request(&self, stream_index: usize) -> AudioTrackRequestOutcome {
         self.request_with_choice(stream_index).0
     }

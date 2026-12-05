@@ -436,6 +436,7 @@ fn paint_fitted_strip_text_centered(
     Some(shape_rect)
 }
 
+#[cfg(test)]
 fn paint_fitted_strip_text_left_centered(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -10230,7 +10231,7 @@ mod cvd_tests {
         );
         overlay
             .egui_ctx
-            .memory(|memory| memory.area_rect(egui::Id::new("miv_cvd_sim_indicator")))
+            .memory(|memory| memory.area_rect(egui::Id::unique("miv_cvd_sim_indicator")))
             .expect("the current frame painted the passive indicator Area")
     }
 
@@ -22491,6 +22492,7 @@ fn compute_video_visual_transform(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn compute_video_visual_transform_for_surface(
     surface_w: u32,
     surface_h: u32,

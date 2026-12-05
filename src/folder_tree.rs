@@ -884,11 +884,6 @@ fn next_sibling_or_ancestor_sibling(
     }
 }
 
-/// path の最も深い最後の子孫フォルダを返す（子がなければ path 自身）。
-pub(crate) fn last_descendant_dir(path: &Path, opts: FolderTreeOptions) -> PathBuf {
-    last_descendant_dir_with_context(path, opts.clone(), None, None)
-}
-
 pub(crate) fn last_descendant_dir_with_context(
     path: &Path,
     opts: FolderTreeOptions,

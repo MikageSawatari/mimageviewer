@@ -259,6 +259,7 @@ macro_rules! preferences_policy {
                 Some(Stage1Change {key:key.clone(),label:old.label.clone(),before:old.value.clone(),after:new.value.clone(),lines})
             }).collect()
         }
+        #[cfg(test)]
         pub(crate) const STAGE1_MARKED_ANCHORS: &[(&str, &str)] = &[
             $( (stringify!($marked_field), $export_anchor), )*
             $( $( (stringify!($excluded), $anchor), )? )*
@@ -421,6 +422,7 @@ preferences_policy! {
         thumb_show_type_icon: bool => ("サムネイルに種類アイコンを表示する", |_, _raw| true, plain, plain);
         thumb_container_icon_kinds: crate::grid_item::ContainerIconKinds => ("種類のアイコンで表示する項目", |_, _raw| true, plain, plain);
         thumb_name_prioritize_width: bool => ("ファイル名の表示幅を優先する", |_, _raw| true, plain, plain);
+        thumb_show_image_names: bool => ("画像のファイル名を表示する", |_, _raw| true, plain, plain);
         selection_info_display_mode: SelectionInfoDisplayMode => ("選択項目の情報表示", |v, _raw| !matches!(v, SelectionInfoDisplayMode::Unknown), plain, plain);
         thumb_tooltip_show_filename: bool => ("サムネイルツールチップ：ファイル名", |_, _| true, plain, plain);
         thumb_tooltip_show_image_dimensions: bool => ("サムネイルツールチップ：画像サイズ", |_, _| true, plain, plain);
@@ -440,6 +442,9 @@ preferences_policy! {
         skip_recycle_bin_delete_confirmation: bool => ("ごみ箱への削除確認を省略", |_, _| true, plain, plain);
         rating_sort_unrated_position: crate::rating_sort::RatingSortUnratedPosition => ("未評価項目の位置", |_, _| true, plain, plain);
         slideshow_interval_secs: f32 => ("スライドショーの間隔", |v, _raw| (0.5..=30.0).contains(v) && raw_range(_raw, 0.5, 30.0), plain, plain);
+        flipbook_fps: u32 => ("パラパラ再生の速さ", |v, _raw| crate::flipbook::model::normalize_flipbook_fps(*v) == *v, plain, plain);
+        flipbook_mode: crate::flipbook::model::FlipbookMode => ("パラパラ再生のモード", |_, _raw| true, plain, plain);
+        flipbook_order: crate::flipbook::model::FlipbookOrder => ("パラパラ再生の順", |_, _raw| true, plain, plain);
         slideshow_continuous_wait_secs: f32 => ("連結スライドショーの待機時間", |v, _raw| (0.1..=30.0).contains(v) && raw_range(_raw, 0.1, 30.0), plain, plain);
         slideshow_continuous_scroll_secs: f32 => ("連結スライドショーの移動時間", |v, _raw| (0.0..=5.0).contains(v) && raw_range(_raw, 0.0, 5.0), plain, plain);
         slideshow_continuous_scroll_percent: u32 => ("連結スライドショーの移動量", |v, _raw| (1..=100).contains(v), plain, plain);
@@ -675,6 +680,7 @@ preferences_policy! {
         sort_order => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         rating_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         tag_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        facet_tag_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         subfolder_expansion_order => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         subfolder_expansion_max_depth => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         subfolder_expansion_filter_kinds => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -1646,6 +1652,7 @@ mod tests {
         settings.thumb_show_page_count = !settings.thumb_show_page_count;
         settings.thumb_show_resume_meter = !settings.thumb_show_resume_meter;
         settings.thumb_name_prioritize_width = !settings.thumb_name_prioritize_width;
+        settings.thumb_show_image_names = !settings.thumb_show_image_names;
         settings.thumb_name_font_scale_percent = if settings.thumb_name_font_scale_percent == 200 {
             100
         } else {
@@ -1698,6 +1705,9 @@ mod tests {
         } else {
             30.0
         };
+        settings.flipbook_fps = 24;
+        settings.flipbook_mode = crate::flipbook::model::FlipbookMode::PingPong;
+        settings.flipbook_order = crate::flipbook::model::FlipbookOrder::Shuffle;
         settings.slideshow_continuous_wait_secs = if settings.slideshow_continuous_wait_secs == 30.0
         {
             0.1
@@ -3135,20 +3145,20 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 546); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color.
+        assert_eq!(entries.len(), 551); // Includes the facet tag popup's display order and §1.998 image thumbnail filenames.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            186 // Includes the video margin color, seek page label position and application icon color; §1.873 adds folder_thumb_layout.
+            190 // §1.998 adds image thumbnail filenames.
         );
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            360 // Includes the environment-specific AI upscale resident limit and the AI sidecar permission.
+            361 // Includes the facet tag popup's display order.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -3156,6 +3166,11 @@ mod tests {
             entries
                 .iter()
                 .any(|(key, reason)| *key == "thumb_name_prioritize_width" && reason.is_none())
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|(key, reason)| *key == "thumb_show_image_names" && reason.is_none())
         );
         for key in [
             "show_toolbar_search_container",
@@ -3216,7 +3231,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 184); // §1.873 adds the folder thumbnail layout export; §1.970 adds the application icon color.
+        assert_eq!(wire.len(), 188); // §1.998 adds the thumbnail image-name preference.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -3356,6 +3371,93 @@ mod tests {
     }
 
     #[test]
+    fn flipbook_stage1_enum_candidates_validate_and_report_readable_changes() {
+        use crate::flipbook::model::{FlipbookMode, FlipbookOrder};
+        let before = Settings::default();
+        let rows = capture_stage1(&before, false, false);
+        for (key, expected, before_label) in [
+            (
+                "flipbook_mode",
+                FlipbookMode::ALL.map(|value| (json!(value), value.label())),
+                before.flipbook_mode.label(),
+            ),
+            (
+                "flipbook_order",
+                FlipbookOrder::ALL.map(|value| (json!(value), value.label())),
+                before.flipbook_order.label(),
+            ),
+        ] {
+            let row = rows.iter().find(|row| row.key == key).unwrap();
+            let choices = row.choices.as_ref().expect("flipbook enum choices");
+            assert_eq!(choices.len(), expected.len());
+            for (choice, (value, label)) in choices.iter().zip(expected) {
+                assert_eq!(choice.value, value);
+                assert_eq!(choice.label, label);
+                let changes = json!({key: value});
+                let after = stage1_validate(&before, changes.as_object().unwrap()).unwrap();
+                assert_eq!(serde_json::to_value(&after).unwrap()[key], choice.value);
+                let report = stage1_changes(&before, &after, &[key.to_owned()]);
+                assert_eq!(report.len(), 1);
+                assert_eq!(
+                    report[0].lines,
+                    vec![(String::new(), before_label.to_owned(), label.to_owned())]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flipbook_display_preferences_transfer_and_preferences_commit() {
+        use crate::flipbook::model::{FlipbookMode, FlipbookOrder};
+        let keys = ["flipbook_fps", "flipbook_mode", "flipbook_order"];
+        for key in keys {
+            assert!(classifications().contains(&(key, None)));
+            assert!(wire_keys().contains(&key));
+        }
+        let source = Settings {
+            flipbook_fps: 24,
+            flipbook_mode: FlipbookMode::Once,
+            flipbook_order: FlipbookOrder::Reverse,
+            ..Default::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let mut draft = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut draft);
+        assert!(report.issues.is_empty());
+        let mut live = Settings::default();
+        crate::ui_dialogs::preferences::prepare_preferences_settings_for_commit(
+            &mut draft, &mut live,
+        );
+        assert_eq!(draft.flipbook_fps, 24);
+        assert_eq!(draft.flipbook_mode, FlipbookMode::Once);
+        assert_eq!(draft.flipbook_order, FlipbookOrder::Reverse);
+        let report = parse_preferences(&document(json!({})))
+            .unwrap()
+            .apply_to(&mut draft);
+        assert_eq!(report.accepted_count, 0);
+        assert_eq!(draft.flipbook_fps, 24);
+        assert_eq!(draft.flipbook_mode, FlipbookMode::Once);
+        assert_eq!(draft.flipbook_order, FlipbookOrder::Reverse);
+        for (key, value) in [
+            ("flipbook_fps", json!(0)),
+            ("flipbook_fps", json!(7)),
+            ("flipbook_fps", json!(61)),
+            ("flipbook_mode", json!("FutureMode")),
+            ("flipbook_order", json!("FutureOrder")),
+        ] {
+            let report = parse_preferences(&document(json!({key:value})))
+                .unwrap()
+                .apply_to(&mut draft);
+            assert_eq!(report.issues.len(), 1, "{key}");
+            assert_eq!(draft.flipbook_fps, 24);
+            assert_eq!(draft.flipbook_mode, FlipbookMode::Once);
+            assert_eq!(draft.flipbook_order, FlipbookOrder::Reverse);
+        }
+    }
+
+    #[test]
     fn image_combine_paths_and_presets_are_excluded_from_transfer() {
         let entries = classifications();
         let wire = wire_keys();
@@ -3394,6 +3496,7 @@ mod tests {
             thumb_name_font_scale_percent: 175,
             thumb_name_max_lines: 4,
             thumb_name_prioritize_width: true,
+            thumb_show_image_names: true,
             ..Settings::default()
         };
         let exported = export_preferences(&source).unwrap();
@@ -3405,6 +3508,7 @@ mod tests {
         assert_eq!(destination.thumb_name_font_scale_percent, 175);
         assert_eq!(destination.thumb_name_max_lines, 4);
         assert!(destination.thumb_name_prioritize_width);
+        assert!(destination.thumb_show_image_names);
         assert!(
             report
                 .changed_fields
@@ -3423,12 +3527,19 @@ mod tests {
                 .iter()
                 .any(|field| field == "サムネイル一覧の名前の最大行数")
         );
+        assert!(
+            report
+                .changed_fields
+                .iter()
+                .any(|field| field == "画像のファイル名を表示する")
+        );
         parse_preferences(INITIAL_V1)
             .unwrap()
             .apply_to(&mut destination);
         assert_eq!(destination.thumb_name_font_scale_percent, 175);
         assert_eq!(destination.thumb_name_max_lines, 4);
         assert!(destination.thumb_name_prioritize_width);
+        assert!(destination.thumb_show_image_names);
 
         for (field, invalid) in [
             ("thumb_name_font_scale_percent", json!(99)),
@@ -3442,6 +3553,9 @@ mod tests {
             ("thumb_name_prioritize_width", json!("true")),
             ("thumb_name_prioritize_width", json!(1)),
             ("thumb_name_prioritize_width", Value::Null),
+            ("thumb_show_image_names", json!("true")),
+            ("thumb_show_image_names", json!(1)),
+            ("thumb_show_image_names", Value::Null),
         ] {
             let report = parse_preferences(&document(json!({field: invalid})))
                 .unwrap()
@@ -3450,11 +3564,31 @@ mod tests {
             assert_eq!(destination.thumb_name_font_scale_percent, 175);
             assert_eq!(destination.thumb_name_max_lines, 4);
             assert!(destination.thumb_name_prioritize_width);
+            assert!(destination.thumb_show_image_names);
         }
-        parse_preferences(&document(json!({"thumb_name_prioritize_width": false})))
-            .unwrap()
-            .apply_to(&mut destination);
+        parse_preferences(&document(json!({
+            "thumb_name_prioritize_width": false,
+            "thumb_show_image_names": false
+        })))
+        .unwrap()
+        .apply_to(&mut destination);
         assert!(!destination.thumb_name_prioritize_width);
+        assert!(!destination.thumb_show_image_names);
+        let rows = capture_stage1(&Settings::default(), false, false);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "thumb_show_image_names")
+            .unwrap();
+        assert_eq!(row.value, json!(false));
+        for enabled in [true, false] {
+            let changes = json!({"thumb_show_image_names": enabled});
+            let candidate = stage1_validate(&source, changes.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.thumb_show_image_names, enabled);
+        }
+        for invalid in [json!("true"), json!(1), Value::Null] {
+            let changes = json!({"thumb_show_image_names": invalid});
+            assert!(stage1_validate(&source, changes.as_object().unwrap()).is_err());
+        }
     }
 
     #[test]
@@ -3936,6 +4070,33 @@ mod tests {
             .unwrap()
             .apply_to(&mut destination);
         assert!(destination.cache_book_cover_only);
+    }
+
+    #[test]
+    fn facet_tag_sort_remains_local_view_setting() {
+        let mut destination = Settings {
+            facet_tag_sort: crate::settings::FacetTagSort::Count,
+            ..Settings::default()
+        };
+        assert!(
+            classifications()
+                .iter()
+                .any(|(key, reason)| { *key == "facet_tag_sort" && reason.is_some() })
+        );
+        assert!(!wire_keys().contains(&"facet_tag_sort"));
+        let exported = export_preferences(&destination).unwrap();
+        let value: Value = serde_json::from_str(&exported.json).unwrap();
+        assert!(value["preferences"].get("facet_tag_sort").is_none());
+
+        let before = destination.clone();
+        parse_preferences(&document(json!({"facet_tag_sort": "Name"})))
+            .unwrap()
+            .apply_to(&mut destination);
+        assert_excluded_unchanged(&before, &destination);
+        assert_eq!(
+            destination.facet_tag_sort,
+            crate::settings::FacetTagSort::Count
+        );
     }
 
     #[test]

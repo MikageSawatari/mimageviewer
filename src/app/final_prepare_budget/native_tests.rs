@@ -43,7 +43,7 @@ fn ready_for_mode(
     for idx in 0..4 {
         app.rotation_cache
             .insert(idx, crate::rotation_db::Rotation::None);
-        app.ensure_final_composite_texture(ctx, idx).unwrap();
+        let _texture_172 = app.ensure_final_composite_texture(ctx, idx).unwrap();
     }
     frame(ctx, |ui, ctx| {
         draw_current_without_sources(&mut app, ui, ctx)
@@ -174,7 +174,7 @@ fn d3_4b_root_hook_waits_for_backing_without_claim_then_normal_prepare_hits() {
             page.smoothing_percent,
             page.anime_source_limit,
         ),
-        NativePrewarmQuery::Hit(_)
+        NativePrewarmQuery::Hit { .. }
     ));
     let prepared = app.prepare_fullscreen_paint_resource(
         &resource,
@@ -235,7 +235,7 @@ fn d3_4b_activity_and_changed_inputs_do_not_claim_and_quiet_opportunity_resumes(
         RegistrationState::Available
     );
     assert_eq!(app.fs_lanczos_cache.outputs().count(), 0);
-    app.ensure_final_composite_texture(&ctx, 1).unwrap();
+    let _texture_173 = app.ensure_final_composite_texture(&ctx, 1).unwrap();
     deliver(&app, &ctx);
     capture(&mut app, &ctx, 412);
     app.finalize_speculative_gpu_output(&ctx, 412, 1);
@@ -455,7 +455,7 @@ fn back_current_two(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     // selection dependent on HashMap iteration instead of the intended source.
     app.final_composite_cache
         .retain(|key, _| key.edit_key.idx != 3);
-    app.ensure_final_composite_texture(ctx, 3).unwrap();
+    let _texture_174 = app.ensure_final_composite_texture(ctx, 3).unwrap();
     frame(ctx, |ui, ctx| {
         draw_current_without_sources(&mut app, ui, ctx)
     });
@@ -510,7 +510,7 @@ fn back_next_native_pending_and_unknown_block_previous_cpu_and_registration() {
                 crate::adjustment::PostFilter::None;
             app.final_composite_cache
                 .retain(|key, _| key.edit_key.idx != 3);
-            app.ensure_final_composite_texture(&ctx, 3).unwrap();
+            let _texture_175 = app.ensure_final_composite_texture(&ctx, 3).unwrap();
             if unknown {
                 app.rotation_cache.remove(&3);
             }

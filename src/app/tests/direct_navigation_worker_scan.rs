@@ -327,13 +327,13 @@ fn direct_navigation_worker_admission_after_real_dfs_poll_retires_sequence() {
 }
 
 #[test]
-fn direct_navigation_worker_admission_takes_and_retires_global_fullscreen_reservation() {
+fn direct_navigation_worker_admission_rejects_and_retires_stale_fullscreen_reservation() {
     let mut app = setup_app();
     let target = folder(&app, "target");
     app.pending_auto_fs_open = true;
     open(&mut app, target);
-    // §1.853 §6.3: the accepted request now owns a pre-existing reservation so
-    // cancellation cannot leave it for the next unrelated directory load.
+    // §1.938: this explicit-list request owns auto_fullscreen=false. An older App
+    // reservation must neither become this request's intent nor survive admission.
     assert!(!app.pending_auto_fs_open);
     assert!(matches!(
         app.folder_pane_open_pending.as_ref().unwrap().purpose,
@@ -344,11 +344,11 @@ fn direct_navigation_worker_admission_takes_and_retires_global_fullscreen_reserv
     else {
         unreachable!();
     };
-    assert!(call.auto_fullscreen);
+    assert!(!call.auto_fullscreen);
     app.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
     assert!(
         !app.pending_auto_fs_open,
-        "the cancelled request retires its reservation"
+        "cancelling the list request must not restore the stale reservation"
     );
 }
 
@@ -1468,9 +1468,16 @@ fn section1853_policy_rescan_keeps_same_continuation_token_clock_and_admission()
         let chosen = folder(&app, "policy-target/chosen");
         app.load_folder_and_finish_for_test(origin.clone());
         app.select_after_load = Some(AfterLoadSelection::Name("chosen".into()));
-        app.pending_auto_fs_open = true;
+        // The request carries its own page-open intent; no legacy App reservation
+        // is prepended. The mixed target remains a list even with folder books on.
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings.auto_fullscreen_image_folders = true;
+        assert!(!app.pending_auto_fs_open);
         let scans = folder_scan::caller_scan_count_for_test();
-        open(&mut app, target.clone());
+        assert!(matches!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(target.clone(), true),
+            FolderOpenOutcome::Classifying
+        ));
         let pending = app.folder_pane_open_pending.as_mut().unwrap();
         let mut result = pending
             .rx
@@ -1482,6 +1489,7 @@ fn section1853_policy_rescan_keeps_same_continuation_token_clock_and_admission()
         let FolderOpenScanPurpose::DirectNavigation(call) = &pending.purpose else {
             panic!("direct continuation");
         };
+        assert!(call.auto_fullscreen);
         let continuation_address = &**call as *const DirectNavigationContinuation;
         let saved_navigation = call.navigation.clone();
         let saved_intent = call.restore_intent.clone();

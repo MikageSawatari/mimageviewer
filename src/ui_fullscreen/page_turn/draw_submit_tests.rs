@@ -317,6 +317,9 @@ fn page_turn_mainwindow_submits_visible_vacant_leaf_both_directions() {
         );
 
         for target in [8, 6] {
+            // Admission and every intermediate render must use the same motion time.
+            let now = Instant::now();
+            let test_clock = clock_tests::TestClock::at(now);
             let forward = target == 8;
             take_test_events();
             let operation = ViewerOperationId::Pointer {
@@ -395,7 +398,7 @@ fn page_turn_mainwindow_submits_visible_vacant_leaf_both_directions() {
                     panic!("effect must remain active at {progress}");
                 };
                 *clock = MotionClock::Running {
-                    start_at: Instant::now() - offer.duration.mul_f32(progress),
+                    start_at: now - offer.duration.mul_f32(progress),
                 };
                 time += 0.01;
                 let frame = capture(&mut app, &ctx, time, |_, _| {});
@@ -490,6 +493,8 @@ fn page_turn_mainwindow_submits_visible_vacant_leaf_both_directions() {
                     "black front must uncover new9 progressively: {black_counts:?}"
                 );
             }
+            // The completion check below deliberately uses an already-expired real clock.
+            drop(test_clock);
             let PresentationState::Turning { clock, offer, .. } =
                 &mut app.page_turn_presentation.state
             else {

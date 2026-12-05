@@ -158,3 +158,67 @@ fn suppression_906_main_grid_video_open_does_not_toggle_second_click() {
 fn suppression_906_stack_grid_video_open_does_not_toggle_second_click() {
     grid_video_open(true);
 }
+
+#[test]
+fn vst_visible_901_native_click_uses_actual_editor_visibility() {
+    use crate::video::dsp::visible_editor_tests::EditorWindow;
+    let _input = crate::key_input::lock_test_input();
+    for saved_toggle in [true, false] {
+        for visible in [false, true] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            app.settings.vst3_enabled = true;
+            app.settings.vst3_gui_visible = saved_toggle;
+            app.fullscreen_idx = Some(0);
+            app.fs_focus_regained_at = None;
+            let ready = crate::video::VideoPlayer::stream_ready_disconnected_for_test(
+                app.tmp.path().join("vst-visible-901.mp4"),
+            );
+            ready.set_playing(true);
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(ready),
+                    load_seq: 1,
+                },
+            );
+            let editor = EditorWindow::new();
+            editor.register(&app.dsp_bridge);
+            editor.set_visible(visible);
+            native_left(&mut app, &ctx, true, false, 90101);
+            native_left(&mut app, &ctx, false, false, 90102);
+            assert_eq!(
+                player(&app).intent_playing(),
+                visible,
+                "saved_toggle={saved_toggle}, actual_visible={visible}"
+            );
+            assert_eq!(app.settings.vst3_gui_visible, saved_toggle);
+        }
+    }
+}
+
+#[test]
+fn vst_visible_901_native_saved_show_without_editors_allows_playback_click() {
+    let _input = crate::key_input::lock_test_input();
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    app.settings.vst3_enabled = true;
+    app.settings.vst3_gui_visible = true;
+    app.fullscreen_idx = Some(0);
+    app.fs_focus_regained_at = None;
+    let ready = crate::video::VideoPlayer::stream_ready_disconnected_for_test(
+        app.tmp.path().join("vst-visible-901.mp4"),
+    );
+    ready.set_playing(true);
+    app.fs_cache.insert(
+        0,
+        FsCacheEntry::Video {
+            player: Box::new(ready),
+            load_seq: 1,
+        },
+    );
+    native_left(&mut app, &ctx, true, false, 90103);
+    native_left(&mut app, &ctx, false, false, 90104);
+    assert!(!player(&app).intent_playing());
+    assert!(app.settings.vst3_gui_visible);
+}

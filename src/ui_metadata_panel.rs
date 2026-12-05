@@ -1428,6 +1428,7 @@ fn similar_difference_line(
     )
 }
 
+#[cfg(test)]
 fn similar_location_line(hit: &crate::similar_index::QueryHit) -> String {
     let Some(target) = crate::similar_index::target_for_hit(hit) else {
         return hit.item_key.clone();

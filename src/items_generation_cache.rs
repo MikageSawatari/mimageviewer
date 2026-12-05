@@ -440,6 +440,7 @@ impl<T> ItemsGenerationVec<T> {
         self.iter().count()
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.iter().next().is_none()
     }

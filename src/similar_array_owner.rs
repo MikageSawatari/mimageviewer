@@ -17,8 +17,8 @@ static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 /// Only the store worker can construct product base-I/O authority.
 pub(crate) struct BaseAccess(());
 impl BaseAccess {
-    /// Only disposable fixtures and standalone dev-tools copies may bypass the running owner.
-    #[cfg(any(test, feature = "dev-tools"))]
+    /// Only disposable test fixtures may bypass the running owner.
+    #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self(())
     }
@@ -1414,7 +1414,6 @@ mod tests {
             assert_eq!(
                 db.load_base_search_rows(crate::similar_db::current_hash_version())
                     .unwrap()
-                    .records
                     .len(),
                 if phase == OwnerPhase::BeforeRead {
                     2

@@ -68,7 +68,7 @@ fn draw_music_left_panel_tabs(
 #[cfg(test)]
 mod transcript_session_tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn music_transcript_composite_harness(
         dark: bool,

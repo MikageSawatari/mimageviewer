@@ -1713,7 +1713,6 @@ pub(crate) mod test_support {
 
     pub(crate) struct ControlledPipeline {
         pub(crate) owner: Arc<TrtWorkerLifecycleOwner>,
-        pub(crate) fail: Arc<AtomicBool>,
         pub(crate) infer_calls: Arc<AtomicUsize>,
         pub(crate) starts: Arc<AtomicUsize>,
         spawner: Arc<super::tests::QueuedSpawner>,
@@ -1850,13 +1849,12 @@ pub(crate) mod test_support {
         let spawner = super::tests::QueuedSpawner::new();
         let FakePipeline {
             owner,
-            fail,
+            fail: _,
             infer_calls,
             starts,
         } = pipeline_with_spawner(spawner.clone());
         ControlledPipeline {
             owner,
-            fail,
             infer_calls,
             starts,
             spawner,

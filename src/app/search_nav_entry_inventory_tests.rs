@@ -350,6 +350,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | GridAddToActiveBook
         | GridAddToCollectionTarget
         | GridCombineSelection
+        | GridFlipbook
         | GridCombineReopen
         | GridExportSelection
         | GridColumnCount1
@@ -758,6 +759,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | TagsManagePinned
         | ConvertToZip
         | ToolsCombineImages
+        | ToolsFlipbook
         | ToolsCombineReopen
         | ToolsCreateAiCaptions
         | ToolsCreateAutoTags

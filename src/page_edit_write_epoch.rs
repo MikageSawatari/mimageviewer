@@ -240,6 +240,7 @@ impl EditWriteEpoch {
     /// A missing notice means overflow, injection, or a panicking publisher. The reader must
     /// re-prepare the entire installed order rather than guessing which key changed.
     #[track_caller]
+    #[cfg(test)]
     pub fn notices_since(&self, completed: u64) -> Option<Vec<WriteNotice>> {
         let owner = self.owner_for_read();
         let notices = owner

@@ -555,7 +555,7 @@ fn source_texture_sharing_context_reload_leaves_parked_sibling_unchanged() {
     let seed = |owner: &mut App| {
         owner.items = vec![GridItem::Image(PathBuf::from("C:/shared/same.jpg"))];
         super::source_texture_test_support::seed(owner, &ctx, 0);
-        owner.ensure_final_composite_texture(&ctx, 0).unwrap();
+        let _texture_191 = owner.ensure_final_composite_texture(&ctx, 0).unwrap();
     };
     let a = app.build_window_context_for_test(28101, seed);
     let b = app.build_window_context_for_test(28102, seed);

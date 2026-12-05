@@ -1431,7 +1431,7 @@ pub(crate) struct PreferencesState {
     pub(crate) browser_integration_view: crate::browser_integration::View,
     pub(crate) browser_integration_action: Option<crate::browser_integration::Action>,
     pub clipboard_capture_default_output_dir: Option<PathBuf>,
-    pub clipboard_capture_folder_task:
+    clipboard_capture_folder_task:
         Option<mpsc::Receiver<Result<ClipboardCaptureFolderResult, String>>>,
     pub clipboard_capture_folder_message: Option<String>,
     pub clipboard_capture_startup_failed: bool,
@@ -3145,7 +3145,7 @@ impl App {
 
     /// Install a same-frame commit draft without querying display-only state.
     /// The caller must admit the request before installing it, then call
-    /// `apply_preferences_dialog` before returning to the UI loop.
+    /// `commit_preferences_dialog` before returning to the UI loop.
     pub(crate) fn install_headless_preferences_state(&mut self, candidate: Settings) {
         debug_assert!(self.pref_state.is_none());
         let mut state = self.preferences_commit_state();
@@ -3223,7 +3223,27 @@ impl App {
         self.show_preferences = true;
     }
 
+    pub(crate) fn admit_global_settings_commit(&self) -> bool {
+        // Check admission under Remote's session lock, but commit outside it.
+        // Admission through commit is synchronous on the UI thread. In production,
+        // only service_remote_session_requests on that thread calls finish_acquire,
+        // so RemoteActive cannot begin between this check and the commit.
+        self.remote_session_handle()
+            .is_none_or(|session| session.with_local_composition_admission(|| ()).is_ok())
+    }
+
     pub(crate) fn apply_preferences_dialog(&mut self, ctx: &egui::Context) {
+        if !self.admit_global_settings_commit() {
+            self.show_feedback_warning("mIV Remote の使用中は設定を変更できません".into());
+            return;
+        }
+        self.commit_preferences_dialog(ctx);
+    }
+
+    /// Commit a draft already admitted on the UI thread, without returning to
+    /// the UI loop between admission and commit. UI entry points use
+    /// `apply_preferences_dialog` to admit the request first.
+    pub(crate) fn commit_preferences_dialog(&mut self, ctx: &egui::Context) {
         if self.agent_registration_dialog_open() {
             return;
         }
@@ -8706,6 +8726,111 @@ mod tests {
         assert_eq!(app.items_generation, generation);
         assert_eq!(app.selected, Some(1));
         assert_eq!(app.grid_scroll, scroll);
+    }
+
+    #[test]
+    fn thumb_image_names_preferences_toggle_ok_saves_and_cancel_preserves_grid_style() {
+        use crate::thumb_overlay_layout::ThumbnailNameStyle;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        assert!(!ThumbnailNameStyle::from_settings(&harness.state().settings).include_image_names);
+        let generation = harness.state().items_generation;
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        assert!(harness.state().preferences_dialog_has_unsaved_changes());
+        assert!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_show_image_names
+        );
+        assert!(!harness.state().settings.thumb_show_image_names);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(harness.state().settings.thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert!(db.load_into_settings().unwrap().thumb_show_image_names);
+
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let layout = crate::app::layout_cell_overlays(
+                ui.painter(),
+                egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(240.0, 180.0)),
+                Default::default(),
+                0,
+                &crate::grid_item::GridItem::Image("photos/sakura.png".into()),
+                &crate::grid_item::ThumbnailState::Pending,
+                &[],
+                None,
+                None,
+                false,
+                crate::settings::VideoThumbnailIndicator::default(),
+                crate::settings::AudioThumbnailIndicator::default(),
+                false,
+                None,
+                None,
+                None,
+                false,
+                ThumbnailNameStyle::from_settings(&harness.state().settings),
+                false,
+                false,
+            );
+            assert_eq!(layout.bottom_left.filename.unwrap().text, "sakura.png");
+        });
+        drop(crate::test_ui::headless_paint_output(output));
+
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        assert!(
+            !harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_show_image_names
+        );
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(3);
+        harness.get_by_label("破棄して閉じる").click();
+        harness.run_steps(3);
+        assert!(ThumbnailNameStyle::from_settings(&harness.state().settings).include_image_names);
+        assert!(db.load_into_settings().unwrap().thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
+
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness
+            .get_by_label("画像のファイル名を表示する")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("画像のファイル名を表示する").click();
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().settings.thumb_show_image_names);
+        assert!(!db.load_into_settings().unwrap().thumb_show_image_names);
+        assert_eq!(harness.state().items_generation, generation);
     }
 
     #[test]

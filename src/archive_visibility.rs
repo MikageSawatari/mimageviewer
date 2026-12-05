@@ -357,7 +357,7 @@ mod tests {
 
 /// A projection warning travels with the worker result, never with persistent registrations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArchiveVisibilityNotice {
+pub enum ArchiveVisibilityNotice {
     LegacyConvertedCache,
 }
 

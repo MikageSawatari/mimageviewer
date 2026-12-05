@@ -1169,6 +1169,7 @@ nodeは成功cacheと排他的な走査状態を持ち、private Receiverの寿�
 | ワーカー | 所有・通信 | 責務 |
 | --- | --- | --- |
 | `folder-pane-scan` | pane nodeごとのprivate mpsc/cancel、1 pump開始4件・採用4件まで | 実directory直下列挙・分類・hidden投影・6sort・membershipをworkerで確定。Queued残存中もUIは各passで短いrepaintを要求。需要離脱/options/reload/表示中断/Dropで取消し、UIはjoinしない。失敗は旧cache+row警告+logで終端し、同表示機会のretryをしない |
+| `folder-pane-scan` (子の有無の確認、§1.941) | 同じnode所有・private mpsc/cancel。描画範囲の閉じた行だけ、demandの走査が無いときに表示順で開始し、生存thread数で同時2本まで | 表示される子を1つ見つけたら打ち切り「子あり」、無ければ空の完全な列挙、entry上限超過は不明。採用はnode 1つの書き換え (空の完全な列挙だけ従来のprune・cursor修復)。描画範囲・現在のツリーから外れたら取消。鮮度は親の列挙の採用で確かめ直す。詳細は[子の有無の設計](folder-tree-children-indicator-plan.md) |
 
 ### 一覧の遅延catalogと検索pool（§1.668、§1.741）
 
@@ -1602,7 +1603,10 @@ Smartの表の統合では両方を同一snapshotへ進め、準備も通常一�
 AtRest / Retiring / Smart退避への通知配布は撤去し、表とbatchはcontextとともに移動する。
 snapshotの元一覧・固定一覧も素材と表を対で戻す。復帰・swapは共有ストアへ変異を発行しない。
 素材はworkerが実際に読んだ書庫のbindingを運び、CPU画像待ちの後の採用直前・判定確定・
-保持一覧復元で確定sourceと照合する。詳細は[表紙計画§31](cover-crop-plan.md)。
+保持一覧復元で確定sourceと照合する。§1.820 では同じ表の公開点で、利用可能な読み取り元 (`load_path()` がある状態) の公開 key に項目の書庫 key
+または素材の binding が依存する idle upgrade 対象外の記憶も解除する。Legacy の binding が無い行を
+項目で拾い、一致する Loaded の texture と無関係な印は保つ。Pending / Unavailable 中は印を維持し、毎フレームの再評価は足さない。
+詳細は[表紙計画§31](cover-crop-plan.md)。
 
 pin root の cascade 結果は `converted_archive_pin_root_states` に root 単位で保持する。root が batch
 候補になるのは、同 generation / 同 `folder_thumb_depth` で未走査か、記録済み archive key にまだ

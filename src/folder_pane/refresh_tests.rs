@@ -5,7 +5,7 @@ fn p(path: &str) -> PathBuf {
 }
 fn synthetic_tree(root: &Path, children: Vec<PathBuf>) -> FolderPaneState {
     let mut state = FolderPaneState::test_tree(root, children);
-    state.scan_backend = Some(Arc::new(|_, _, _| Err("synthetic fixture scan".into())));
+    state.scan_backend = Some(Arc::new(|_, _, _, _| Err("synthetic fixture scan".into())));
     state
 }
 fn listing(options: FolderPaneListingOptions, children: Vec<PathBuf>) -> CachedListing {
@@ -140,19 +140,18 @@ fn folder_pane_passive_cursor_repair_keeps_follow_origin_without_reviving_a_miss
 }
 
 struct Reply {
-    tx: mpsc::Sender<Result<CachedListing, String>>,
+    tx: mpsc::Sender<ScanCompletion>,
     cancel: Arc<AtomicBool>,
 }
 impl Reply {
-    fn send(
-        &self,
-        result: Result<CachedListing, String>,
-    ) -> Result<(), mpsc::SendError<Result<CachedListing, String>>> {
+    fn send(&self, result: Result<CachedListing, String>) -> Result<(), ()> {
         // Match the production worker's pre-send cancellation boundary.
         if self.cancel.load(Ordering::Relaxed) {
-            return Err(mpsc::SendError(result));
+            return Err(());
         }
-        self.tx.send(result)
+        self.tx
+            .send(result.map(ScanResult::Listing).into())
+            .map_err(|_| ())
     }
 }
 
@@ -166,6 +165,7 @@ fn pending(state: &mut FolderPaneState, path: &Path) -> Reply {
             cancel: cancel.clone(),
             rx,
             options: state.listing_options,
+            kind: ScanKind::Listing,
         },
         FollowUp::None,
     );
@@ -229,8 +229,11 @@ fn dirty_after_send_and_repeated_dirty_coalesce_without_adopting_the_old_reply()
         NodeScan::Running(_, FollowUp::Recheck)
     ));
     // Keep the follow-up deterministic rather than racing a filesystem error.
-    state.scan_backend = Some(Arc::new(|_, options, _| {
-        Ok(listing(options, vec![p(r"C:\data\fresh")]))
+    state.scan_backend = Some(Arc::new(|_, options, _, _| {
+        Ok(ScanResult::Listing(listing(
+            options,
+            vec![p(r"C:\data\fresh")],
+        )))
     }));
     state.poll_pending();
     assert_eq!(state.test_children(&root), vec![old]);
@@ -371,7 +374,7 @@ fn sort_hidden_refresh_preserves_manual_expansion_cursor_and_cached_rows_until_s
     state.active_key = Some(key_for(&active));
     state.selection.position_mut().cursor = Some(manual.clone());
     state.cursor_scroll = FolderPaneCursorScroll::Idle;
-    state.scan_backend = Some(Arc::new(|_, _, _| Err("not yet verified".into())));
+    state.scan_backend = Some(Arc::new(|_, _, _, _| Err("not yet verified".into())));
     let mut options = state.listing_options;
     options.sort_order = FolderTreeSortOrder::DateDesc;
     options.show_hidden_files = true;
@@ -678,7 +681,9 @@ fn hundreds_of_expanded_parents_queue_with_a_bounded_start_and_no_idle_work() {
         state.poll_pending();
         assert!(!state.has_pending());
     }
-    state.scan_backend = Some(Arc::new(|_, options, _| Ok(listing(options, vec![]))));
+    state.scan_backend = Some(Arc::new(|_, options, _, _| {
+        Ok(ScanResult::Listing(listing(options, vec![])))
+    }));
     for branch in &branches {
         state.observe_accepted_folder(branch);
     }
@@ -704,11 +709,11 @@ fn blocked_scan_runs_off_ui_and_cancel_hide_drive_and_other_inputs_return_withou
     let (tx, rx) = mpsc::channel();
     let e = entered.clone();
     let r = release.clone();
-    state.scan_backend = Some(Arc::new(move |_, options, _| {
+    state.scan_backend = Some(Arc::new(move |_, options, _, _| {
         tx.send(std::thread::current().id()).unwrap();
         e.wait();
         r.wait();
-        Ok(listing(options, vec![]))
+        Ok(ScanResult::Listing(listing(options, vec![])))
     }));
     state.observe_accepted_folder(&root);
     state.start_queued();

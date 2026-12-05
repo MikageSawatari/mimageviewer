@@ -21,7 +21,7 @@ fn primary_semantic_907_keeps_press_position_after_same_pass_release() {
             );
             let response = ui.interact(
                 viewport(),
-                egui::Id::new("907-primary-semantic-canvas"),
+                egui::Id::unique("907-primary-semantic-canvas"),
                 egui::Sense::click_and_drag(),
             );
             let input = FsWheelFrameSemanticInput::capture(app, ui.ctx(), &response);

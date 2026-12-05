@@ -443,7 +443,7 @@ pub(super) enum NativeVideoAdjustmentTab {
 #[cfg(test)]
 mod transcript_tab_tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     #[test]
     fn native_transcript_tab_is_always_visible_and_routes_selection() {
         let mut harness = crate::test_ui::builder()
@@ -577,9 +577,7 @@ pub(super) fn draw_native_video_left_panel(
                     egui::Sense::click(),
                 );
                 draw_overlay_button_bg(&painter, rect, response.hovered(), *panel_tab == tab);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                });
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -8643,7 +8641,7 @@ pub(crate) mod tests {
 
     #[test]
     fn native_transcript_missing_composite_keeps_tab_notice_and_right_summary_visible() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         for dark in [true, false] {
             let mut harness = native_transcript_composite_harness(dark, true);
             harness.run_steps(6);

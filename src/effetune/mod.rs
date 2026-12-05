@@ -13,6 +13,13 @@ use serde_json::Value;
 
 use crate::video::dsp::{DspBridge, GuiFailure};
 
+#[cfg_attr(
+    feature = "portable",
+    expect(
+        dead_code,
+        reason = "Core portable bundle resolution uses the fixed bundle directory instead of generation pointers; encode_pointer remains used by unit tests and the independent launcher source inclusion, while read_generation is unused in all core portable builds"
+    )
+)]
 pub(crate) mod bundle_location;
 pub mod composition;
 pub(crate) mod gui_gate;

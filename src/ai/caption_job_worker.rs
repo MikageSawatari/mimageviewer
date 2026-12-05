@@ -618,6 +618,7 @@ fn process_item(
 }
 
 /// Outer errors are fatal DB failures; inner errors belong to just this image.
+#[cfg(test)]
 fn decode_input(
     config: &CaptionWorkerConfig,
     rotation: Option<&RotationDb>,

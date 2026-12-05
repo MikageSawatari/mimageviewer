@@ -832,6 +832,7 @@ fn decode_marker_thumbnail(webp: &[u8]) -> Option<egui::ColorImage> {
     ))
 }
 
+#[cfg(test)]
 fn book_grid_item(
     bookmark: &crate::book_bookmarks::BookBookmark,
     archive_cache: Option<&crate::archive_cache::ArchiveCacheDb>,
@@ -1129,6 +1130,10 @@ pub enum PendingBookOpenStage {
 pub struct PendingBookOpen {
     pub request_id: BookmarkOpenRequestId,
     pub bookmark: crate::book_bookmarks::BookBookmark,
+    #[expect(
+        dead_code,
+        reason = "PendingBookOpen retains the EPUB read lease until bookmark opening completes or is cancelled; dropping it early releases the backing archive"
+    )]
     pub(crate) bookmark_source: crate::pdf_loader::LeasedEpubPath,
     pub relative_page_provenance: Option<crate::book_bookmarks::RelativePageProvenance>,
     pub started_at: std::time::Instant,

@@ -530,11 +530,13 @@ impl Drop for EpubRangeLease {
 /// A store operation may rewrite exact keys, slash descendants and virtual
 /// entries below these paths. Only overlapping leases and books wait. Never
 /// invoke this while holding an individual book guard.
+#[cfg(test)]
 pub(crate) fn with_epub_pin_coverage<T>(paths: &[PathBuf], action: impl FnOnce() -> T) -> T {
     let _lease = acquire_epub_pin_coverage(paths);
     action()
 }
 
+#[cfg(test)]
 pub(crate) fn acquire_epub_pin_coverage(paths: &[PathBuf]) -> EpubRangeLease {
     let coverage = paths
         .iter()

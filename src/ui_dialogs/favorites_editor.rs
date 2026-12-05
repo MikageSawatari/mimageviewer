@@ -1782,7 +1782,7 @@ mod tests {
         use crate::settings::{
             FavoriteCoverAutoCropPreference, FavoriteEntry, FavoriteViewState, SortOrder,
         };
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
 
         // Both removal effects together, then the view-state-only sibling route.
         for preference in [
@@ -1946,7 +1946,7 @@ mod tests {
     fn favorite_cover_auto_crop_combo_saves_and_reloads_loaded_books_with_scoped_requests() {
         use crate::grid_item::{GridItem, ThumbnailState};
         use crate::settings::{FavoriteCoverAutoCropPreference, FavoriteEntry};
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         use std::sync::{Arc, Condvar, Mutex};
 
         let mut app = crate::app::setup_app_for_test();

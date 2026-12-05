@@ -32,8 +32,12 @@ enum BookTargetRoute {
         resume_notice: Option<BookResumeNotice>,
         viewer_adoption: super::ViewerOpenAdoption,
     },
-    FullscreenNavigation,
-    ContinuousSeek,
+    FullscreenNavigation {
+        slice: Option<crate::page_split::PageSlice>,
+    },
+    ContinuousSeek {
+        slice: Option<crate::page_split::PageSlice>,
+    },
     ZipDfs(BookDfsContinuation),
     DeferredBook(Box<DeferredFsReopen>),
     Slideshow {
@@ -72,7 +76,10 @@ impl OpenIntent {
         &self,
         mut demand: Vec<PresentationOccurrence>,
     ) -> Vec<PresentationOccurrence> {
-        if let BookTargetRoute::Slideshow { slice: Some(slice) } = &self.route {
+        if let BookTargetRoute::Slideshow { slice: Some(slice) }
+        | BookTargetRoute::FullscreenNavigation { slice: Some(slice) }
+        | BookTargetRoute::ContinuousSeek { slice: Some(slice) } = &self.route
+        {
             let slice = match slice {
                 crate::page_split::PageSlice::Full => PresentationSlice::Full,
                 crate::page_split::PageSlice::Left => PresentationSlice::Left,
@@ -89,7 +96,10 @@ impl OpenIntent {
         demand
     }
     fn clear_skipped_source_slice(&mut self) {
-        if let BookTargetRoute::Slideshow { slice } = &mut self.route {
+        if let BookTargetRoute::Slideshow { slice }
+        | BookTargetRoute::FullscreenNavigation { slice }
+        | BookTargetRoute::ContinuousSeek { slice } = &mut self.route
+        {
             *slice = None;
         }
     }
@@ -807,6 +817,13 @@ impl App {
             permission.map(|state| &state.occurrences),
         )
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retain the presentation permission query in production; current runtime calls book_presentation_allowed directly"
+        )
+    )]
     pub(crate) fn book_presentation_current(
         &self,
         demand: &[PresentationOccurrence],
@@ -1363,6 +1380,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_fullscreen_open(
         &mut self,
         idx: usize,
@@ -1381,6 +1399,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_fullscreen_open_with_metadata_boundary(
         &mut self,
         idx: usize,
@@ -1401,6 +1420,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_book_composition_fullscreen_open_with_notice(
         &mut self,
         idx: usize,
@@ -1423,6 +1443,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_book_composition_fullscreen_open_with_adoption(
         &mut self,
         idx: usize,
@@ -1447,6 +1468,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn defer_book_composition_fullscreen_open_with_adoption_and_landing(
         &mut self,
         idx: usize,
@@ -1500,6 +1522,7 @@ impl App {
             landing,
         )
     }
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_navigation_open(
         &mut self,
         idx: usize,
@@ -1515,6 +1538,7 @@ impl App {
             contract,
             purpose,
             None,
+            None,
         )
     }
 
@@ -1526,6 +1550,7 @@ impl App {
         contract: FsPageLoadContract,
         purpose: BookTargetPurpose,
         landing: Option<crate::ui_fullscreen::FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) -> bool {
         self.defer_book_composition_target_route_with_landing(
             idx,
@@ -1533,7 +1558,7 @@ impl App {
             materialization,
             contract,
             purpose,
-            BookTargetRoute::FullscreenNavigation,
+            BookTargetRoute::FullscreenNavigation { slice },
             Vec::new(),
             landing,
         )
@@ -1566,6 +1591,7 @@ impl App {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_wrapped_navigation(
         &mut self,
         idx: usize,
@@ -1579,6 +1605,7 @@ impl App {
             purpose,
             navigation_origin,
             None,
+            None,
         )
     }
 
@@ -1589,14 +1616,15 @@ impl App {
         purpose: BookTargetPurpose,
         navigation_origin: Vec<crate::book_resume_db::ReadingPosition>,
         landing: Option<crate::ui_fullscreen::FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
     ) -> bool {
         let route = if self
             .fullscreen_idx
             .is_some_and(|current| self.continuous_reading_active_for_idx(current))
         {
-            BookTargetRoute::ContinuousSeek
+            BookTargetRoute::ContinuousSeek { slice }
         } else {
-            BookTargetRoute::FullscreenNavigation
+            BookTargetRoute::FullscreenNavigation { slice }
         };
         self.defer_book_composition_target_route_with_landing(
             idx,
@@ -1650,11 +1678,22 @@ impl App {
         }
         false
     }
+    #[cfg(test)]
     pub(crate) fn defer_book_composition_continuous_seek(
         &mut self,
         idx: usize,
         contract: FsPageLoadContract,
         purpose: BookTargetPurpose,
+    ) -> bool {
+        self.defer_book_composition_continuous_seek_with_slice(idx, contract, purpose, None)
+    }
+
+    pub(crate) fn defer_book_composition_continuous_seek_with_slice(
+        &mut self,
+        idx: usize,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        slice: Option<crate::page_split::PageSlice>,
     ) -> bool {
         self.defer_book_composition_target_route(
             idx,
@@ -1662,7 +1701,7 @@ impl App {
             FsOpenMaterialization::Eager,
             contract,
             purpose,
-            BookTargetRoute::ContinuousSeek,
+            BookTargetRoute::ContinuousSeek { slice },
             Vec::new(),
         )
     }
@@ -2019,7 +2058,8 @@ impl App {
                     && route == accepted.route
                     && matches!(
                         &route,
-                        BookTargetRoute::FullscreenNavigation | BookTargetRoute::ContinuousSeek
+                        BookTargetRoute::FullscreenNavigation { .. }
+                            | BookTargetRoute::ContinuousSeek { .. }
                     )) =>
             {
                 Some(accepted)
@@ -2034,7 +2074,8 @@ impl App {
                 intent: accepted, ..
             } if matches!(
                 &route,
-                BookTargetRoute::FullscreenOpen { .. } | BookTargetRoute::FullscreenNavigation
+                BookTargetRoute::FullscreenOpen { .. }
+                    | BookTargetRoute::FullscreenNavigation { .. }
             ) && matches!(&accepted.route, BookTargetRoute::Slideshow { .. }) =>
             {
                 Some(accepted)
@@ -2073,7 +2114,7 @@ impl App {
             }
             if !matches!(
                 route,
-                BookTargetRoute::FullscreenNavigation
+                BookTargetRoute::FullscreenNavigation { .. }
                     | BookTargetRoute::ZipDfs(_)
                     | BookTargetRoute::DeferredBook(_)
                     | BookTargetRoute::Slideshow { .. }
@@ -2090,7 +2131,7 @@ impl App {
             self.publish_qualified_book_candidates(&candidates);
             self.book_composition_permission.open = match intent.route {
                 BookTargetRoute::FullscreenOpen { .. } => OpenPermission::Idle,
-                BookTargetRoute::ContinuousSeek if intent.navigation_origin.is_empty() => {
+                BookTargetRoute::ContinuousSeek { .. } if intent.navigation_origin.is_empty() => {
                     OpenPermission::Idle
                 }
                 _ => OpenPermission::Resuming { intent, candidates },
@@ -2322,8 +2363,8 @@ impl App {
                             // no book permission; keep its normal landing route.
                             if matches!(
                                 intent.route,
-                                BookTargetRoute::FullscreenNavigation
-                                    | BookTargetRoute::ContinuousSeek
+                                BookTargetRoute::FullscreenNavigation { .. }
+                                    | BookTargetRoute::ContinuousSeek { .. }
                             ) && self.items.get(target).is_some()
                                 && self.presentation_candidate(target).is_none()
                             {
@@ -2416,7 +2457,7 @@ impl App {
                 *viewer_adoption,
                 intent.landing,
             ),
-            BookTargetRoute::FullscreenNavigation => self
+            BookTargetRoute::FullscreenNavigation { slice } => self
                 .complete_book_navigation_target_with_landing(
                     ctx,
                     intent.idx,
@@ -2424,10 +2465,15 @@ impl App {
                     intent.contract,
                     intent.purpose,
                     intent.landing,
+                    *slice,
                 ),
-            BookTargetRoute::ContinuousSeek => {
-                self.seek_to_continuous_page_with_contract(ctx, intent.idx, intent.contract)
-            }
+            BookTargetRoute::ContinuousSeek { slice } => self
+                .seek_to_continuous_page_with_contract_and_slice(
+                    ctx,
+                    intent.idx,
+                    intent.contract,
+                    *slice,
+                ),
             BookTargetRoute::ZipDfs(continuation) => {
                 self.complete_book_zip_dfs_target(ctx, intent.idx, *continuation)
             }

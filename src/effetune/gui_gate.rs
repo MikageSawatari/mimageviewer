@@ -191,6 +191,7 @@ impl GuiGate {
             .minimized_sequence
             .fetch_add(1, Ordering::AcqRel);
     }
+    #[cfg(test)]
     pub(crate) fn remote(&self) -> u64 {
         self.state().remote.load(Ordering::Acquire)
     }

@@ -4329,6 +4329,11 @@ cargo test -p mimageviewer --test ui_snapshot
   sidecar/XMP対象・製本ページflagをworkerで用意する。現在設定は既存settings_dbから読む。
   ZIPは共有readのidentity-only入口を追加し、葉の画像を展開しない。入れ子ZIPのbytes読取は既存64MiB上限/取消を保つ。
   既存 `read_zip` の画像bytes経路とUI/searchの解釈は不変。PDFは無記名のsizes読取を使い、実IPCが戻るまでpermitを保つ。
+- §1.992 (2026-12-04): `add_tags` / `remove_tags` の不正タグは全件を一つの bad_request にまとめ、
+  入力の番号 (1 始まり)・正規化済みの名前・空/64文字超過/空白の理由を示す。名前は先頭64文字と省略記号まで、
+  改行・制御文字は表示時に空白へ置換する。空白の連続を `_` 一つへ直した例は、規則に適合するときだけ添える。
+  タグ規則・schema・wire は変更せず、拒否は設定読取・path 検査・書き込みの前に確定する。
+  10タグの全件診断・長さ上限・add/remove共通拒否境界の回帰を追加したが、今回のコンパイル・テスト・独立レビューは未実施。
 - Appはclaim後に許可と全blocking stateを副作用なしで検査する。RemoteのLocal確認と受理の確定だけを
   `with_local_composition_admission` の中で行い、DB/公開/recordはlock外。起動中・改名統合(タグのみ)・製本処理・
   Append Undo・メタ情報処理・rename移行・sidecar復元・構成編集/保存・文書modalに理由つきで拒否する。

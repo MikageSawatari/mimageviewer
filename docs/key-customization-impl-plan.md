@@ -1,5 +1,16 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
+ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
+ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。
+
+§1.995: `GridFlipbook` (ini: `grid_flipbook`) を Grid / Press・既定キーなしで追加する。
+操作カスタマイズの一覧・キーからの候補・ヘルプ・既定 ini は既存の action inventory に載せる。
+再生モーダル内の Space・クリック・矢印・Home / End・ホイール・Enter / Escape は固定入力とし、
+局所操作のため新しい KeyContext は設けない。ポップアップとフォーカス中 widget を優先し、
+処理したキーは egui / native の両経路で消費する。詳細は [キー仕様](keymap-spec.md#パラパラ再生-1995) と
+[パラパラ再生の設計](flipbook-995-plan.md) §9。
+
 §1.978: `ToolsShowAutoTagProgress`（「AI のタグ付けの作成状況」）を
 `ToolsCreateAutoTags` の直後に置く。メニューだけの操作（`action: None`）で、
 KeyAction・既定キーは追加しない。表示・非表示・順序の編集は既存メニューと同じ。
@@ -267,6 +278,41 @@ Remoteの旧`SetSpread`は型付き受付で最新構成との一致を検証し
   別ページに分ける。
 
 ---
+
+## §1.723 固定 Esc の egui / native claim (2026-12-05)
+
+利用者判断は案 A。固定 Esc による Shift+Esc / Alt+Esc の閉じる操作を維持し、
+消費した egui 押下と同じ viewport の native 押下を `keyboard_input::consume_fixed_escape` が所有する。
+`matches_logically(NONE)` と同じく Shift / Alt だけを無視し、Ctrl / Command は拒否する。
+egui の消費成功時だけ native の同条件の press / repeat を取り除き、release と兄弟入力は残す。
+予約警告 (`binding_conflicts`) と画面別予約表示 (`reserved_labels_for_screen`) は
+`ReservedBinding::matches_chord` から同じ修飾条件を参照する。矢印等の完全一致は維持する。
+
+入口・consumer の棚卸し:
+
+- main / 別 viewport の静止画・音楽、crop / SNS 分割は既存の
+  `consume_fullscreen_raw_key` / raw-key permit から共有 helper へ渡す。
+  detached の述語・配送先・viewport の生成や寿命は変更しない。
+- 直接 `consume_key(NONE, Escape)` する製品コード11か所のうち8か所を共通化した。
+  `ui_fullscreen.rs` の embedded navigation gap、native 動画 backdrop、範囲コピー取消、
+  local adjust 終了、動画 seek strip / tile 終了の6か所と、`ui_erase.rs` / `ui_conceal.rs` の各1か所。
+  既存の外側 gate・優先順・閉じる処理はそのまま。
+- 残す3か所は `ui_text.rs`（`dialog_escape_pressed` 後の注釈選択解除・終了）、
+  `ui_dialogs/quick_folder_missing.rs`（移動確認）、`ui_music_panels.rs`（音量解析中のモーダル取消）。
+  ダイアログ・文字入力の Esc は対象外。`ui_depth_export_tests.rs` の1か所も書き出しダイアログのテスト用入力として残す。
+- OS の Win32 edge と egui Key event が二重配送の producer。試験用 synthetic 入力も同じ配送を通る。
+  keymap の Undo / FsBackToList 等は native を先に読む consumer で、固定 Esc の claim 後は再利用できない。
+  先に keymap Action が取得する経路では既存の `consume_owned_chord` が両方を消費するため、順序を入れ替えない。
+- native presenter の独立した `NativeVideoKeyEvent` と gamepad の `handle_gamepad_back` / ring dispatch、
+  Remote の UI request はこの egui / KeySlot の二重配送を作らない。専用受付は変更しない。
+  detached loading shell / viewport navigation gap の `key_pressed(Escape)` は全修飾を受ける読取専用の取消で、
+  本 helper に置換すると Ctrl 付きの挙動が変わるため対象外（後段に通常 keymap handler はない）。
+
+回帰テストは `section1723_` 接頭辞で、実ハンドラの Undo=Shift+Esc / Alt+Esc、
+Ctrl+Z と Esc、Ctrl+Esc、FsBackToList、viewport 別の claim・repeat・release、
+egui 消費なしの native 保持、予約警告・画面別予約表示を検査する。
+修正前に主要な再現テストを追加した。利用者指示で cargo のビルド・テストは未実行。
+実行での確認と検収は設計担当が行う。
 
 ## 描画用の派生値の保持（§1.808 / §1.811）
 

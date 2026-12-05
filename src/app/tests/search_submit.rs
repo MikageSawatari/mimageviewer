@@ -48,7 +48,6 @@ fn render_search(app: &mut App, ctx: &egui::Context, kind: Option<Kind>, pinned:
                 Some(Kind::Local) => app.render_search_bar(root),
                 Some(Kind::Metadata | Kind::Everything) => app.render_global_search_bar(root),
                 None => app.render_tag_view_bar(root),
-                _ => unreachable!(),
             }
         }
     });
