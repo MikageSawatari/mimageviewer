@@ -669,7 +669,7 @@ impl App {
         }
 
         // ESC: 選択中があればまず解除、無ければモード終了
-        let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let esc = crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         if esc {
             if self.conceal_tool == ConcealTool::Polygon && !self.conceal_lasso_points.is_empty() {
                 self.conceal_lasso_points.clear();

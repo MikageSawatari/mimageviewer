@@ -565,8 +565,11 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 
 ### 1.723 Undo を Shift+Esc に割り当てると、固定の Esc と Undo が同じ押下を二重に使う (2026-11-07)
 
-- 状態: **未着手**。§1.681 の独立レビューで判明 (コード読み。実機では未確認)。既定のキー割り当てでは起きない。
+- 状態: **修正・回帰テスト追加済み、未取り込み（ビルド・テスト未実行）**。§1.681 の独立レビューで判明 (コード読み。実機では未確認)。既定のキー割り当てでは起きない。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。固定 Esc は `consume_fullscreen_raw_key` → egui の `consume_key` (論理一致で Shift / Alt を無視) で egui のイベントだけを消費し、Win32 KeySlot の押下は残る。後段の `handle_meta_undo_keys` → `consume_owned_chord` が native の押下を完全一致で照合して Undo が成立し、その後 esc で閉じる (推論)。キー割り当ての衝突検査 (`keymap.rs`) は完全一致なので Shift+Esc を警告しない。FsBackToList など、固定 Esc より後で消費する Action も同型。案 A (今の挙動を保つ): egui 側を消費したら同じ viewport の native の押下も同じ論理条件で claim し、直接 `consume_key(NONE, Escape)` している箇所をまとめ、衝突の警告を論理一致に広げる (入力の部品は detached の viewport と共有、キー設定の警告表示が増える)。案 B (完全一致): Shift+Esc / Alt+Esc で閉じる出荷済みの挙動が無くなる。相談。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-723-shift-esc-claim、未取り込み): `src/keyboard_input.rs::consume_fullscreen_raw_key` が egui だけを消費し、`src/keymap.rs::consume_owned_chord` が残った native 押下を再利用する原因に対し、`consume_fixed_escape(ctx, viewport)` で同じ viewport の押下も claim。Shift / Alt だけを無視し、Ctrl / Command は対象外。固定 Esc の直接消費8か所と予約警告・予約表示を同条件へ統一。
+  テスト: `section1723_modified_escape_closes_without_undo_in_fullscreen_handler`、`section1723_ctrl_z_undo_and_plain_escape_close_stay_separate`、`section1723_ctrl_escape_remains_assignable_in_fullscreen_handler`、`section1723_fixed_escape_does_not_also_dispatch_back_to_list`。
+  共有部品 / 警告: `section1723_fullscreen_escape_claim_is_logical_and_viewport_local`、`section1723_fixed_escape_claim_requires_egui_consumption`、`section1723_reserved_escape_warnings_and_screen_labels_use_logical_modifiers`。cargo のビルド・テストは未実行。実行での確認は設計担当が行う。
 - 原因 (コード、親 `edfc660f7` でも成立): フルスクリーンの固定 Esc は `consume_key(NONE, Escape)` の論理一致で Shift+Esc の egui イベントも消費するが、
   native の KeySlot は残す。同じ handler の後段でメタ Undo が残った native 押下を取り、その後に閉じる操作も適用されるため、1 回の押下で Undo と閉じるが両方動く。
   フォーカスの無い ApplicationShortcut で旧来から起きる。§1.681 で非テキスト FocusedUi にも Undo を通したため、その範囲にも広がった。

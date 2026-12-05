@@ -29048,7 +29048,7 @@ impl App {
             && ctx.input(|i| i.viewport().close_requested());
         let escape_pressed = !self.sidecar_restore_blocks_projected_context()
             && !self.ime_input_active(ctx)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         let cancel = close_requested || escape_pressed;
 
         egui::CentralPanel::default()
@@ -34868,7 +34868,7 @@ impl App {
                 && ctx.input(|i| i.viewport().close_requested());
             let escape_pressed = !self.sidecar_restore_blocks_projected_context()
                 && !self.ime_input_active(ctx)
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
             if (close_requested || escape_pressed) && !normalize_cancelled_this_frame {
                 close_fs = true;
             }
@@ -37854,7 +37854,7 @@ impl App {
         }
 
         if self.capture_region_selection.is_some() {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id()) {
                 self.capture_region_selection = None;
                 self.show_feedback_toast("範囲コピーをキャンセルしました".to_string());
                 ctx.request_repaint();
@@ -38123,7 +38123,7 @@ impl App {
                     return action;
                 }
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id()) {
                 if self.cancel_local_adjust_canvas_edit_from_shortcut() {
                     self.show_feedback_toast("編集中の図形操作を解除しました".to_string());
                     ctx.request_repaint();
@@ -63954,13 +63954,13 @@ impl App {
         // (タイルモード = video_tile_* は native presenter 前提の Windows 専用機能)
         #[cfg(windows)]
         let escape_for_seek_strip = self.video_seek_strip_is_open()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         #[cfg(not(windows))]
         let escape_for_seek_strip = false;
         #[cfg(windows)]
         let escape_for_tile = !escape_for_seek_strip
             && self.video_tile_mode_active
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
         #[cfg(not(windows))]
         let escape_for_tile = false;
 

@@ -1,5 +1,16 @@
 # キー / マウス操作仕様 (静止画 vs 動画)
 
+## 固定 Esc の入力所有 (§1.723)
+
+全画面・編集モードの固定 Esc は、従来どおり egui の `matches_logically(NONE)` で判定する。
+Shift / Alt の有無だけを無視し、Ctrl / Command 付きは対象外。固定 Esc を消費したら、
+`consume_fixed_escape(ctx, viewport)` が同じ viewport の native KeySlot の押下・repeat も
+同条件で claim し、後段の Undo・FsBackToList などへ同じ押下を渡さない。
+egui で消費できない場合は native を claim しない。release・他のキー・兄弟 viewport は残す。
+既存の IME・文字入力・modal・raw-key permit と consumer の処理順は変更しない。
+予約キーの衝突警告と画面別の予約表示も同じ論理条件を使い、Shift+Esc / Alt+Esc を警告する。
+他のキーの完全一致は維持する。ダイアログ・注釈の文字入力・IME 用の Esc はこの変更の対象外。
+
 ## パラパラ再生 (§1.995)
 
 一覧の「パラパラ再生...」は `GridFlipbook` (ini: `grid_flipbook`) の Grid / Press 操作で、
