@@ -694,13 +694,24 @@ fn panel_edges(raster: &Raster) -> Vec<usize> {
             }
         }
     }
-    let mut candidates: Vec<_> = support
-        .into_iter()
-        .enumerate()
-        .filter(|&(_, n)| n as f64 / raster.height as f64 >= 0.9)
-        .map(|(i, n)| (n, i + 1))
-        .collect();
-    // Match the prototype's deterministic stronger-first, rightmost-first tie.
+    let mut candidates = Vec::new();
+    let mut start = 0;
+    while start < support.len() {
+        let n = support[start];
+        let mut end = start + 1;
+        while end < support.len() && support[end] == n {
+            end += 1;
+        }
+        if n as f64 / raster.height as f64 >= 0.9 {
+            // One candidate per equal-support plateau removes the seven-column
+            // window's rightward bias. For even lengths choose the left center.
+            // support[i] describes the boundary between columns i and i + 1.
+            let x = start + (end - start - 1) / 2 + 1;
+            candidates.push((n, x));
+        }
+        start = end;
+    }
+    // Preserve stronger-first and rightmost-first between disjoint plateaus.
     candidates.sort_unstable_by(|a, b| b.cmp(a));
     let gap = 2.max(raster.width / 50);
     let mut picked = Vec::new();
