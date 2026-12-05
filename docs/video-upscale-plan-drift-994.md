@@ -555,3 +555,28 @@ seek の着地・key の時刻・GOP の形に関する問題がまとめて無�
   - P3 案 A の初期化と通知が二重になる → manifest の作り直しだけにし、削除・通知は `ensure_plan` に 1 回だけ任せる形に直した。
   - P3 回帰テストの境界 → §11.4 のテストの一覧に追加。
 - 報告者の原因が C1 / C1' と確定したわけではない (レビューも同じ注記)。
+
+### 11.8 実装 (案 A、v5.14.0)
+
+- 決定: 2026-12-05、利用者「入れる」(統括経由)。master (`96b07e296`) を取り込んでから実装。`src/video/upscale/` は v5.13.0 の後に変更なし。
+- 実装 (Codex GPT-6.1 Sol / high): `deed2d29d`・`4db903778`。`run_segmented_video_only` で、読み込んだ manifest の計画が旧方式
+  (計画なし、または `SequentialDecode` 以外) で、照合が型付きの `SettingsMismatch` を返したときだけ、ログを 1 行出して
+  `create_initial_manifest(job)` で作り直す。削除と通知は `ensure_plan` が 1 回だけ行う。`StaleSource` と新方式は変えない。
+- 回帰テスト (調査用テストを製品のテストに直したもの):
+  - `sequential_legacy_manifest_changed_settings_restarts_with_current_settings`: 旧方式 3 種と計画なし x 設定違い 3 通り。
+    通知 1 回、AI に全 48 枚 (全復号と一致)、今回の設定と新方式の manifest、進み具合の初期化、旧 worker の `.part` の削除、
+    元動画・完成済みの出力・sidecar が残る。
+  - `sequential_legacy_manifest_same_settings_restarts_from_first_frame`、`sequential_legacy_manifest_stale_source_fails_and_preserves_data`
+    (大きさ・内容・拡張子違いの同じ名前の動画 x 設定違い。失敗し、途中データは変わらない)、
+    `sequential_new_manifest_changed_settings_fails_before_decode_and_preserves_data`、`sequential_invalid_manifest_fails_without_resetting_data`、
+    `job.rs` の `legacy_done_segments_are_not_reusable_or_recovered_as_completed_publish`。
+  - 旧形式の manifest は、v5.12.0 と同じく `plan.segments` に Done に対応する予定のセグメントを持たせる (実装レビューの指摘)。
+- テスト (2026-12-05 23:52、run-heavy、nextest、`video::upscale::` と `ui_dialogs::video_upscale::`): 121 件すべて成功 (121.3 秒)。
+  一番長いのは既存の `sequential_long_gop` (118.8 秒) と新しい設定違いのテスト (85.4 秒)。nextest の打ち切り (300 秒) より短い。
+- 独立実装レビュー (別の Sol / xhigh): 1 回目 ACCEPT WITH CHANGES (P2 返信案の「だけ」の断定、P3 旧形式のテスト素材の予定セグメント、
+  P3 マニュアルの書き分け) → `4db903778`・`9e663a9a2` で対応 → 2 回目 ACCEPT WITH CHANGES (P3 マニュアルを版ではなくデータの形式で書き分ける)
+  → 3 回目 **ACCEPT** (指摘なし)。
+- マニュアル (`htdocs/mimageviewer/manual/video.html` の動画アップスケールの節): 続きから処理できない古い形式の途中データは、倍率・品質を変えて
+  登録し直しても最初から処理し直すこと、続きから処理できる途中データの設定違いは今までどおり失敗することを書き分けた。
+- CHANGELOG: master にまだ v5.14.0 の節が無いため、1 行の案を共有ノートの `changelog-draft-v5140-upscale-984b.md` に置いた (統括が公開時にまとめる)。
+- 実機確認は未実施。旧版 (v5.12.0 以前) の作業フォルダが要るので、利用者の手元での再現は手間が大きい。確認は調査用テストと同じ経路の回帰テストで代える。
