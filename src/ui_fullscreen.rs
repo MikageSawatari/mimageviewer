@@ -143,6 +143,9 @@ mod display_basis_tests;
 mod final_demand_topology_tests;
 #[cfg(test)]
 mod next_final_demand_tests;
+pub(crate) mod operation_script_page_state;
+#[cfg(test)]
+mod operation_script_page_state_tests;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10677,6 +10680,19 @@ impl ContinuousReadingUnitSpec {
     /// 表示位置ちょうどの段か。左右まで一致するものだけ真。
     fn is_step(&self, idx: usize, slice: crate::page_split::PageSlice) -> bool {
         self.anchor_idx == idx && self.slice == slice
+    }
+
+    /// Split halves share an item index. All consumers must prefer the exact
+    /// step before falling back to a navigation page inside a spread unit.
+    fn position_for(
+        units: &[Self],
+        idx: usize,
+        slice: crate::page_split::PageSlice,
+    ) -> Option<usize> {
+        units
+            .iter()
+            .position(|unit| unit.is_step(idx, slice))
+            .or_else(|| units.iter().position(|unit| unit.contains_idx(idx)))
     }
 }
 
@@ -22342,16 +22358,16 @@ impl App {
         {
             return None;
         }
-        if !nav.contains(&anchor_idx) {
+        // The installed inverse index covers exactly this token's nav. Cover
+        // supplements are composed later and do not add navigation positions.
+        let Some(unit_pos) = cache.unit_position(anchor_idx) else {
             self.peek_rotation(anchor_idx)?;
             return Some(self.facet_outside_composition(anchor_idx));
-        }
+        };
         let final_cover = self.final_cover_spread_enabled_for_current_book();
         let placement = self.spread_singleton_display_endpoint_settings();
         let alone = self.page_alone_enabled_for_current_book();
-        let needs_complete =
-            spread_composition_requires_complete(self.spread_mode, final_cover, placement, alone);
-        let eligible = if needs_complete && self.spread_complete_book_context_eligible() {
+        let eligible = if self.spread_display_composition_requires_complete_book() {
             cache.complete_page_permutation?
         } else {
             false
@@ -22362,7 +22378,7 @@ impl App {
         }
         self.spread_display_composition_for_cached_unit(
             &cache.units,
-            cache.unit_position(anchor_idx)?,
+            unit_pos,
             anchor_idx,
             final_cover,
             placement,
@@ -22477,13 +22493,22 @@ impl App {
     ) -> (bool, crate::settings::SingletonSpreadEndpointSettings, bool) {
         let final_cover_enabled = self.final_cover_spread_enabled_for_current_book();
         let singleton_placement_enabled = self.spread_singleton_display_endpoint_settings();
-        let eligible = spread_composition_requires_complete(
-            self.spread_mode,
-            final_cover_enabled,
-            singleton_placement_enabled,
-            self.page_alone_enabled_for_current_book(),
-        ) && self.spread_complete_book_eligible(nav);
+        let eligible = self.spread_display_composition_requires_complete_book()
+            && self.spread_complete_book_eligible(nav);
         (final_cover_enabled, singleton_placement_enabled, eligible)
+    }
+
+    /// Only policies that depend on the whole book need a complete-list proof.
+    /// Keep cold composition and resident readers on the same eligibility gate.
+    fn spread_display_composition_requires_complete_book(&self) -> bool {
+        self.spread_mode.is_spread()
+            && spread_composition_requires_complete(
+                self.spread_mode,
+                self.final_cover_spread_enabled_for_current_book(),
+                self.spread_singleton_display_endpoint_settings(),
+                self.page_alone_enabled_for_current_book(),
+            )
+            && self.spread_complete_book_context_eligible()
     }
 
     pub(crate) fn page_turn_prefetch_targets(
@@ -22922,19 +22947,18 @@ impl App {
         if self.slideshow_playing && cache.image_unit_positions.len() != cache.units.len() {
             return None;
         }
-        // Single has no endpoint/cover composition policy. For spreads, absence
-        // of the installed complete-list proof is unknown, never assumed false.
-        let eligible =
-            if self.spread_mode.is_spread() && self.spread_complete_book_context_eligible() {
-                cache.complete_page_permutation?
-            } else {
-                false
-            };
-        let page_alone = if self.spread_mode.has_cover() && eligible {
-            self.page_alone_enabled_for_current_book()
+        // Missing proof is unknown only when the active composition needs it.
+        // Ordinary spreads can reuse their installed units without this proof.
+        let eligible = if self.spread_display_composition_requires_complete_book() {
+            cache.complete_page_permutation?
         } else {
-            Default::default()
+            false
         };
+        let page_alone = effective_spread_page_alone(
+            self.spread_mode,
+            self.page_alone_enabled_for_current_book(),
+            eligible,
+        );
         if token.page_alone != page_alone {
             return None;
         }
@@ -23202,10 +23226,8 @@ impl App {
         dir: i32,
         wrap: bool,
     ) -> FsPageNav {
-        let at = steps
-            .iter()
-            .position(|step| step.source_idx == fs_idx && step.slice == self.fullscreen_page_slice)
-            .or_else(|| crate::page_split::landing_step(steps, fs_idx));
+        let at =
+            crate::page_split::current_step_position(steps, fs_idx, self.fullscreen_page_slice);
         let Some(at) = at else {
             return FsPageNav::Delta(dir);
         };
@@ -35348,7 +35370,24 @@ impl App {
             return FsPageNav::Delta(base_delta);
         }
         let units = self.build_spread_display_units_for_nav(nav);
-        let Some((unit_pos, _)) = find_spread_display_unit(&units, fs_idx) else {
+        Self::spread_page_nav_from_position(
+            &units,
+            self.spread_display_units_cache.unit_position(fs_idx),
+            base_delta,
+            wrap,
+        )
+    }
+
+    /// Resolve manual navigation and script boundaries from the same installed
+    /// inverse unit position, without scanning the navigation or unit lists.
+    fn spread_page_nav_from_position(
+        units: &[SpreadDisplayUnit],
+        unit_pos: Option<usize>,
+        base_delta: i32,
+        wrap: bool,
+    ) -> FsPageNav {
+        let dir = base_delta.signum();
+        let Some(unit_pos) = unit_pos else {
             return FsPageNav::Delta(base_delta);
         };
         let target_unit_pos = unit_pos as i32 + dir;
@@ -37683,75 +37722,6 @@ impl App {
         } else {
             build_nav_indices(&self.items, self.current_reader_order())
         }
-    }
-
-    /// Read the adopted display-unit proof without hydrating or repairing it.
-    fn operation_script_display_unit_indices(&self, idx: usize) -> Option<Vec<usize>> {
-        self.items.get(idx)?;
-        if !self.spread_mode.is_spread() {
-            return Some(vec![idx]);
-        }
-        self.resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Current)
-            .flatten()
-            .map(|composition| {
-                composition
-                    .pages_in_screen_order(self.spread_mode)
-                    .iter()
-                    .map(|page| page.idx)
-                    .collect()
-            })
-    }
-
-    pub(crate) fn operation_script_image_page_state(
-        &self,
-        idx: usize,
-    ) -> (Option<Vec<usize>>, Option<bool>, Option<bool>) {
-        if self.spread_mode.is_spread() {
-            // The existing resident proof validates context, nav, topology and rotation
-            // epochs without loading or repairing anything. Missing proof stays unknown.
-            let pages = self.operation_script_display_unit_indices(idx);
-            let first = self
-                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Previous)
-                .map(|previous| previous.is_none());
-            let last = self
-                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Next)
-                .map(|next| next.is_none());
-            return (pages, first, last);
-        }
-        let nav = self.operation_script_navigation_indices();
-        let first_item = nav.first().copied() == Some(idx);
-        let last_item = nav.last().copied() == Some(idx);
-        let (first, last) = if let Some(direction) = self.split_direction_now() {
-            let slice = self.fullscreen_page_slice;
-            let split = if slice.is_half() {
-                Some(true)
-            } else {
-                self.rotation_cache
-                    .get(&idx)
-                    .copied()
-                    .or_else(|| self.prepared_composed_rotation(idx))
-                    .and_then(|rotation| match self.split_decision(idx, rotation) {
-                        SplitDecision::DimensionsUnknown => None,
-                        SplitDecision::Split { .. } => Some(true),
-                        _ => Some(false),
-                    })
-            };
-            (
-                if !first_item {
-                    Some(false)
-                } else {
-                    split.map(|split| !split || slice == direction.first())
-                },
-                if !last_item {
-                    Some(false)
-                } else {
-                    split.map(|split| !split || slice == direction.second())
-                },
-            )
-        } else {
-            (Some(first_item), Some(last_item))
-        };
-        (Some(vec![idx]), first, last)
     }
 
     fn handle_fs_key_input_with_operation(
@@ -51316,11 +51286,8 @@ impl App {
 
         // 同じ元ページの段が 2 つ並ぶので、まず左右まで一致する段を探す。
         // 見つからない (分割していない / 見開きで idx が 2 ページ目) 場合だけ元 index で拾う。
-        let slice = self.fullscreen_page_slice;
-        let pos = image_units
-            .iter()
-            .position(|unit| unit.is_step(idx, slice))
-            .or_else(|| image_units.iter().position(|unit| unit.contains_idx(idx)))?;
+        let pos =
+            ContinuousReadingUnitSpec::position_for(&image_units, idx, self.fullscreen_page_slice)?;
         image_units[pos] = image_units[pos]
             .clone()
             .with_navigation_anchor(idx)
@@ -52314,7 +52281,9 @@ impl App {
         }
         let current_pos = self
             .fullscreen_idx
-            .and_then(|idx| units.iter().position(|unit| unit.contains_idx(idx)))
+            .and_then(|idx| {
+                ContinuousReadingUnitSpec::position_for(units, idx, self.fullscreen_page_slice)
+            })
             .unwrap_or_else(|| visible_positions.first().copied().unwrap_or(0))
             .min(units.len() - 1);
         let mut visible_positions = visible_positions
@@ -53014,10 +52983,10 @@ impl App {
                 ContinuousPresentationResult::Display(FsNavigatorTextureSources::default())
             };
         };
-        let current_pos = units
-            .iter()
-            .position(|unit| unit.contains_idx(fs_idx))
-            .unwrap_or(0);
+        let continuous_boundary_owner = self.capture_continuous_boundary_owner();
+        let current_pos =
+            ContinuousReadingUnitSpec::position_for(&units, fs_idx, self.fullscreen_page_slice)
+                .unwrap_or(0);
         let admitted_sources = pages.iter().map(|page| page.idx()).collect::<HashSet<_>>();
         let pass_through_target_pages = matches!(
             page_turn_decision.paint_source(),
@@ -53334,9 +53303,18 @@ impl App {
             // timed auto advance は必ず上の typed transition を経由する。
             None => Some(crate::app::HistoryTrigger::UserChosen),
         };
+        // Reuse the drawing owner's existing nearest lookup. While an animated
+        // scroll defers adoption, the boundary stays unknown rather than adding
+        // another whole-book lookup for scripts.
+        let nearest_position = reanchor_trigger
+            .as_ref()
+            .and_then(|_| vertical_reading_nearest_position(&offsets, self.fs_vertical_scroll));
+        let boundary_edges = (
+            self.fs_vertical_scroll <= scroll_range.0,
+            self.fs_vertical_scroll >= scroll_range.1,
+        );
         if let Some(history_trigger) = reanchor_trigger
-            && let Some(new_pos) =
-                vertical_reading_nearest_position(&offsets, self.fs_vertical_scroll)
+            && let Some(new_pos) = nearest_position
             && new_pos != current_pos
             && let Some(unit) = units.get(new_pos)
             && !unit.presentation.is_empty()
@@ -53350,6 +53328,20 @@ impl App {
                 new_idx,
                 new_slice,
                 history_trigger,
+            );
+        }
+        if let Some(owner) = continuous_boundary_owner
+            && let Some(position) = nearest_position
+            && let Some(unit) = units.get(position)
+        {
+            self.record_continuous_boundary(
+                ctx,
+                owner,
+                unit,
+                position,
+                units.len(),
+                boundary_edges.0,
+                boundary_edges.1,
             );
         }
         if continuous_reading_needs_repaint(
@@ -108643,6 +108635,12 @@ mod operation_script_fullscreen_tests {
         assert_eq!(last, Some(true));
 
         app.spread_mode = SpreadMode::SplitLtr;
+        // The source pages are portrait. A retained quarter-turn makes them
+        // genuinely split-capable; a stale half alone must not establish that.
+        for idx in 0..4 {
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::Cw90);
+        }
         app.fullscreen_idx = Some(0);
         app.fullscreen_page_slice = crate::page_split::PageSlice::Left;
         assert_eq!(
