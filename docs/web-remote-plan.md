@@ -1679,9 +1679,17 @@ video_viewer_entry_rejected が 0 件でも、その手前のどの route が実
 > 画素を変える本体側の**全体設定** (末尾表紙、「自動余白カットを標準で有効にする」(§1.216) など) も
 > 1 行目の扱いで、generation には入れない。container は `RemoteReadingSettings` をページ要求ごとに
 > settings_kv から読み、表示トリムは本別の保存値 (`follow_global / none / auto / manual`) と
-> この全体設定を本体と同じ resolver で解決する。既知の穴: 開いておいた環境設定の OK と Remote 取得が
-> 同じ frame に重なると、確定が取得の後になる経路がある (2026-10-28 の §1.216 設計レビューで指摘、
-> 全体設定に共通。[バックログ §1.630](next-release-backlog.md))。
+> この全体設定を本体と同じ resolver で解決する。開いておいた環境設定の OK と Remote 取得が
+> 同じ frame に重なる既知の穴は、2026-12-05 に確定入口の共通受付確認で塞いだ (ブランチ
+> `fix-630-prefs-remote-admission`、未取り込み)。環境設定と MCP は共通の `admit_global_settings_commit` で
+> Local のときだけ、1 回の確定につき 1 回受け付ける。UI は受付つきの `apply_preferences_dialog` を使い、
+> 拒否時は通知して下書きを残す。MCP は `admit_agent_settings_write` での受付後、再確認せず確定本体の
+> `commit_preferences_dialog` を呼ぶ。受付から確定までは UI スレッドで同期に処理し、取得完了も同じ
+> スレッドの `service_remote_session_requests` だけが行う。その間に IPC スレッドから BeginAcquire が入り
+> AcquiringRemote になっても、確定は RemoteActive より前に終わり、取得は確定後の設定を引き継ぐ。
+> MCP で再確認すると受理済みの下書きが残り、下書き消費の assertion を壊すため、2 回目の確認は行わない。
+> この順序を含む headless 回帰を追加し、Rust のビルド・テストと実機確認は未実施。
+> [バックログ §1.630](next-release-backlog.md)。
 >
 > この分担は [briefs/codex-remote-session-epoch-addendum.md](briefs/codex-remote-session-epoch-addendum.md)
 > 「セッションを版の正本にする / 切断されたら明示的に再接続するまで止まる」で確定した。

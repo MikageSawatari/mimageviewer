@@ -6429,6 +6429,7 @@ mod tests {
         let revision = app.book_append_undo_revision;
         let handle = SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
+        crate::app::tests::wait_startup_book_io_settled_for_test(&app);
         let acquired = handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
             client_id: "append-acquire-first".into(),
             peer: mimageviewer_ipc::SessionPeerInfo {

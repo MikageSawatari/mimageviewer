@@ -173,12 +173,7 @@ impl App {
         if self.modal_dialog_block_reason().is_some() || self.pref_state.is_some() {
             return Err(AgentError::new(ErrorCode::Busy, DIALOG_BUSY));
         }
-        // Linearize admission only; commits and notifications must not hold
-        // Remote's session lock. The root UI owns the rest of this frame.
-        if self
-            .remote_session_handle()
-            .is_some_and(|session| session.with_local_composition_admission(|| ()).is_err())
-        {
+        if !self.admit_global_settings_commit() {
             return Err(AgentError::new(
                 ErrorCode::Busy,
                 "リモート操作中は設定を変更できません",
@@ -231,7 +226,14 @@ impl App {
         self.install_headless_preferences_state(candidate);
         let started = std::time::Instant::now();
         let saved_generation = crate::settings::save_generation();
-        self.apply_preferences_dialog(ctx);
+        // admit_agent_settings_write already admitted this commit. Admission
+        // through commit is synchronous on the UI thread, and production
+        // finish_acquire runs only in service_remote_session_requests there.
+        // An IPC-thread BeginAcquire may start AcquiringRemote meanwhile, but
+        // this commit still finishes before RemoteActive, so acquisition observes
+        // the committed settings. Rechecking would instead retain the admitted
+        // draft and break the consumption assertion below.
+        self.commit_preferences_dialog(ctx);
         if crate::settings::save_generation() == saved_generation {
             crate::logger::log("agent_ipc: set_settings: Preferences settings could not be saved");
             self.show_feedback_warning("AI による設定変更を保存できませんでした".into());

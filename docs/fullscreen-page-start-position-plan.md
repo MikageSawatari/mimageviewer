@@ -637,10 +637,13 @@ cargo check -p mimageviewer --bin mimageviewer-core --jobs 4
 ### 9.7 再レビュー結果と残件 (2026-11-09、設計担当)
 
 e9099ac8f の独立再レビュー (GPT-6.1 Sol / xhigh): P2-1 / P2-2 は解消、追加の P1 / P2 なし、master へ入れてよい。
-残件 P3 (診断のみ、未対応): canonical completion が面積 0 のページを受理するようになったため、演出開始直後に拡大・パンで
+残件 P3 (診断のみ、2026-12-05 に対応した・未取り込み・実行確認待ち、§1.749): canonical completion が面積 0 のページを受理するようになったため、演出開始直後に拡大・パンで
 片側を画面外へ出して取り消すと、まだ見えていないページにも `first_visible` (`visible_area=0`) と `fully_visible` が
 記録される (page_turn.rs の completion event の `visible_pages`)。完了・再開の条件は正しく、通常操作は止まらない。
-直すなら、可視性イベントの mask を receipt の実面積から求め、全ページが見えていない取消着地では `fully_visible` を出さない。
+`SubmissionPlugin::output_hook` で採用 receipt の面積 > 0 と event mask の積から canonical の可視 mask を求めるよう対応した。
+取消着地は実際に見えるページだけ `first_visible` を記録し、その提出で全ページが見えた場合だけ `fully_visible` と `canonical_visible` を立てる。
+正常完走の `finish` / `fully_visible` と操作の完了条件は維持した。追加テストは `canceled_spread_visibility_uses_adopted_canonical_page_areas` と
+`canonical_finish_preserves_completion_with_offscreen_spread_page`。既存の `completion_placement_tests` 2 件も拡張した。実行での確認は設計担当が行う。
 
 ### 9.8 依頼 27 追補: ページ構成切替時の読み始め (2026-11-09)
 

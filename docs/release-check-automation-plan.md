@@ -258,8 +258,9 @@ Windowsの待機開始時刻はwinit 0.30.13がAboutToWait返却直後に取る�
 既存ログの frame 1 tail が `early_return=true` / `request_repaint` / `delay_ms=0`、pre-grid がなく、
 outer update が100ms以下であること、同区間に一意の `startup.first_frame` があることを確認する。
 他の early-return と区別するため、一意の `startup.indexer_manager_new` の計測開始が
-frame 1 update 内（開始側のms丸め許容1ms）にあり、その完了 t が update 終了より1ms超後であることも要求する
-（perf event t のms丸めを考慮し、overlay guard 時点で init worker が未完了だったことを確認）。
+frame 1 update 内（開始側のms丸め許容1ms）にあり、丸めない完了 `end_t` が update 終了より厳密に後であることも要求する。
+`end_t` のない旧ログだけは完了 `t` が update 終了より1ms超後であることを要求する。非数値の `end_t` や `end_t > t + 0.0005`（1ms丸めの上限）の矛盾は既知と判定しない。
+`t` は完了後に別途採時するため、worker の中断で `end_t` より遅れる時間差には上限を設けない。
 最初の測定操作は folder-load / navigation / search / 明示 first-AI の有効区間の最小 start_t とし、
 gap 終了がそれより厳密に前であることを要求する。初期 command-line folder load は起動区間。
 証跡が欠ける場合、frame 2以降、測定操作開始以降、更新自体の停止には新カテゴリを適用しない。

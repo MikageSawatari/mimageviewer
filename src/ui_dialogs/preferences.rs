@@ -3145,7 +3145,7 @@ impl App {
 
     /// Install a same-frame commit draft without querying display-only state.
     /// The caller must admit the request before installing it, then call
-    /// `apply_preferences_dialog` before returning to the UI loop.
+    /// `commit_preferences_dialog` before returning to the UI loop.
     pub(crate) fn install_headless_preferences_state(&mut self, candidate: Settings) {
         debug_assert!(self.pref_state.is_none());
         let mut state = self.preferences_commit_state();
@@ -3223,7 +3223,27 @@ impl App {
         self.show_preferences = true;
     }
 
+    pub(crate) fn admit_global_settings_commit(&self) -> bool {
+        // Check admission under Remote's session lock, but commit outside it.
+        // Admission through commit is synchronous on the UI thread. In production,
+        // only service_remote_session_requests on that thread calls finish_acquire,
+        // so RemoteActive cannot begin between this check and the commit.
+        self.remote_session_handle()
+            .is_none_or(|session| session.with_local_composition_admission(|| ()).is_ok())
+    }
+
     pub(crate) fn apply_preferences_dialog(&mut self, ctx: &egui::Context) {
+        if !self.admit_global_settings_commit() {
+            self.show_feedback_warning("mIV Remote の使用中は設定を変更できません".into());
+            return;
+        }
+        self.commit_preferences_dialog(ctx);
+    }
+
+    /// Commit a draft already admitted on the UI thread, without returning to
+    /// the UI loop between admission and commit. UI entry points use
+    /// `apply_preferences_dialog` to admit the request first.
+    pub(crate) fn commit_preferences_dialog(&mut self, ctx: &egui::Context) {
         if self.agent_registration_dialog_open() {
             return;
         }

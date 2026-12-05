@@ -58,6 +58,7 @@ pub(crate) enum SnsSplitEntryError {
     ImageLoading,
     RawDevelopmentPending,
     NavigationPending,
+    OtherEditToolActive,
 }
 
 impl SnsSplitEntryError {
@@ -66,6 +67,7 @@ impl SnsSplitEntryError {
             Self::Rotated => SNS_SPLIT_ROTATION_DISABLED_REASON,
             Self::RawDevelopmentPending => "RAW の現像が終わると編集できます",
             Self::ImageLoading => "[SNS 分割] 画像読み込み待ち",
+            Self::OtherEditToolActive => "編集中のツールを終了してから実行してください",
             Self::NavigationPending => {
                 crate::app::page_edit_admission::PAGE_EDIT_NAVIGATION_PENDING_NOTICE
             }
@@ -760,6 +762,9 @@ impl App {
     }
 
     pub(crate) fn enter_sns_split_mode(&mut self, fs_idx: usize) -> Result<(), SnsSplitEntryError> {
+        if !self.page_edit_tool_entry_allowed(crate::app::PageEditTool::SnsSplit) {
+            return Err(SnsSplitEntryError::OtherEditToolActive);
+        }
         if !self.page_edit_mode_navigation_entry_allowed() {
             return Err(SnsSplitEntryError::NavigationPending);
         }

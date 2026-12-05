@@ -713,6 +713,11 @@ UIでSQLiteを読む、現在mountの本から推測する、列生成で全本�
 サムネ/通常prefetchは従来どおりで、画像取得とfullscreen提示の許可を同一視しない。
 飛ばしたページを「読んだ」と記録せず、保存通知で既存表示を回収するlive refreshはしない。
 
+§1.831 (2026-12-05、fix-831-deferred-slice、未取り込み): 確認待ちの手動 Split / slice 付き Wrap は、待ちなしと同じ側へ着地する。
+FullscreenNavigation / ContinuousSeek の typed route が `Option<PageSlice>` を所有し、許可需要・内部再照合・再開まで運ぶ。
+同期と再開の側の確定は受理済み target に対する共通 helper に集約し、Hidden で別 source へ移るときは側を消去する。
+置換・取消・世代 / context の退役は既存 OpenIntent の寿命に従う。実装・未実行テストの記録は [スクロールとページ送りの設計 §11](fullscreen-scroll-page-turn-plan.md#11-実装記録)。
+
 保存で現在anchorがHiddenになる**全更新対象Book context** (editor元窓、同一本の兄弟、parked/退避Bookの
 後の復帰を含む) は同じ着地規則を使う (Q5決定)。結果列はQ16で保存時更新の対象外。
 結果列の現在画像は即移動せず、後のopen/nav/退避fullscreen復帰の新規提示時だけ照合する。
