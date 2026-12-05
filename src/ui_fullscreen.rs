@@ -77,6 +77,8 @@ mod depth_focus_tests;
 #[cfg(all(test, windows))]
 mod depth_main_window_tests;
 #[cfg(test)]
+mod depth_panel_tests;
+#[cfg(test)]
 mod depth_slideshow_tests;
 #[cfg(test)]
 mod depth_tests;
@@ -818,6 +820,16 @@ impl FsCloseClickSurface {
 struct FsTopMenuEligibility {
     image: bool,
     panorama: bool,
+}
+
+/// Frame-local inputs and requests; saved panel visibility belongs to Settings.
+#[derive(Default)]
+struct FsDepthBarControls {
+    active: bool,
+    allowed: bool,
+    panel_visible: bool,
+    pressed: bool,
+    panel_pressed: bool,
 }
 
 impl FsTopMenuEligibility {
@@ -31617,7 +31629,12 @@ impl App {
                             let shift_view = self.spread_shift_hud_view();
                             let depth_active = self.fs_exclusive_view.is_depth();
                             let depth_allowed = self.depth_entry_allowed(fs_idx).is_ok();
-                            let mut depth_pressed = false;
+                            let mut depth_controls = FsDepthBarControls {
+                                active: depth_active,
+                                allowed: depth_allowed,
+                                panel_visible: !self.settings.depth_parallax.panel_hidden,
+                                ..Default::default()
+                            };
                             let mut view_trim_mode_edit = self.view_trim_mode;
                             Self::draw_fs_hover_bar(
                                 ui,
@@ -31691,7 +31708,7 @@ impl App {
                                 self.frame_counter,
                                 (!extracted_result).then_some(&shift_view),
                                 frame_close_response.take(),
-                            Some((depth_active, depth_allowed, &mut depth_pressed)),
+                            Some(&mut depth_controls),
 );
                             if view_trim_mode_edit != self.view_trim_mode {
                                 if view_trim_mode_edit && self.fs_exclusive_view.is_plane_view() {
@@ -31755,8 +31772,11 @@ impl App {
                                 );
                             }
                             // 360 度パノラマビュー: トグル
-                            if depth_pressed {
+                            if depth_controls.pressed {
                                 self.toggle_depth_parallax(ctx, fs_idx);
+                            }
+                            if depth_controls.panel_pressed {
+                                self.toggle_depth_panel(ctx);
                             }
                             if panorama_pressed {
                                 self.toggle_panorama_mode(fs_idx);
@@ -37455,7 +37475,7 @@ impl App {
                     return false;
                 }
                 if self.fs_exclusive_view.is_depth() {
-                    self.toggle_depth_panel();
+                    self.toggle_depth_panel(ctx);
                 } else {
                     if self.adjustment_mode.is_open() {
                         crate::ime_focus::record_side_panel_close(
@@ -43448,12 +43468,10 @@ impl App {
                     .hover_pos()
                     .is_some_and(|p| seek_panel_interactive && seek_panel_rect.contains(p))
             });
-        let cursor_in_depth_panel = self.fs_exclusive_view.is_depth()
-            && matches!(&self.fs_exclusive_view, crate::fs_exclusive_view::FsExclusiveView::Depth(state) if state.panel_visible)
-            && ctx
-                .input(|input| input.pointer.hover_pos())
+        let cursor_in_depth_panel =
+            ctx.input(|input| input.pointer.hover_pos())
                 .is_some_and(|point| {
-                    ctx.data(|data| data.get_temp::<egui::Rect>(self.depth_panel_rect_id()))
+                    self.visible_depth_panel_rect(ctx)
                         .is_some_and(|rect| rect.contains(point))
                 });
         let cursor_in_panel = cursor_in_depth_panel
@@ -45986,9 +46004,11 @@ impl App {
         }
     }
 
-    fn visible_depth_panel_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+    pub(crate) fn visible_depth_panel_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         match &self.fs_exclusive_view {
-            crate::fs_exclusive_view::FsExclusiveView::Depth(state) if state.panel_visible => {
+            crate::fs_exclusive_view::FsExclusiveView::Depth(_)
+                if !self.settings.depth_parallax.panel_hidden =>
+            {
                 ctx.data(|data| data.get_temp(self.depth_panel_rect_id()))
             }
             _ => None,
@@ -57618,7 +57638,7 @@ impl App {
         touch_target_frame: u64,
         shift_view: Option<&SpreadShiftHudView>,
         pre_resolved_close: Option<BarButtonResponse>,
-        mut depth_controls: Option<(bool, bool, &mut bool)>,
+        mut depth_controls: Option<&mut FsDepthBarControls>,
     ) {
         let menu_eligibility =
             FsTopMenuEligibility::new(is_video, panorama_active, panorama_mode_active);
@@ -57715,7 +57735,7 @@ impl App {
         };
         let depth_active = depth_controls
             .as_ref()
-            .is_some_and(|(active, _, _)| *active);
+            .is_some_and(|controls| controls.active);
         let close_tooltip = if depth_active {
             "3D 写真を終了 (フルスクリーンを閉じるには Esc)"
         } else if panorama_active {
@@ -57726,8 +57746,8 @@ impl App {
         let close_resp = close_resp.hover_tip_dark(close_tooltip);
         if close_resp.clicked() {
             if depth_active {
-                if let Some((_, _, pressed)) = depth_controls.as_mut() {
-                    **pressed = true;
+                if let Some(controls) = depth_controls.as_mut() {
+                    controls.pressed = true;
                 }
             } else if panorama_active {
                 // 360 モード中は × → 360 解除 (toggle_panorama_mode が OFF 経路に入る)。
@@ -58250,21 +58270,21 @@ impl App {
 
         // 📖 表示モードボタン (画像のみ。動画では非表示)
         // 360 モード中も非表示 (360 は強制 Single)。
-        if let Some((active, allowed, pressed)) = depth_controls.as_mut() {
+        if let Some(controls) = depth_controls.as_mut() {
             let response = draw_bar_button(
                 ui,
                 next_x,
                 bar_rect.min.y + BAR_BUTTON_MARGIN,
                 "fs_depth_parallax_btn",
-                |hovered| bar_button_bg(hovered && *allowed, *active),
-                *active,
+                |hovered| bar_button_bg(hovered && controls.allowed, controls.active),
+                controls.active,
                 |painter, center, _| {
                     painter.text(
                         center,
                         egui::Align2::CENTER_CENTER,
                         "3D",
                         egui::FontId::proportional(14.0),
-                        if *allowed || *active {
+                        if controls.allowed || controls.active {
                             egui::Color32::WHITE
                         } else {
                             egui::Color32::from_gray(90)
@@ -58278,13 +58298,42 @@ impl App {
             } else {
                 format!("3D 写真 [{shortcut}]")
             });
-            if response.clicked() && (*allowed || *active) {
-                **pressed = true;
+            if response.clicked() && (controls.allowed || controls.active) {
+                controls.pressed = true;
             }
             if response.hovered() {
                 *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
+            if controls.active {
+                let response = draw_bar_button(
+                    ui,
+                    next_x,
+                    bar_rect.min.y + BAR_BUTTON_MARGIN,
+                    "fs_depth_panel_btn",
+                    |hovered| bar_button_bg(hovered, controls.panel_visible),
+                    controls.panel_visible,
+                    draw_depth_panel_icon,
+                );
+                let label = if controls.panel_visible {
+                    "3D 写真の設定パネルを隠す"
+                } else {
+                    "3D 写真の設定パネルを表示"
+                };
+                let keys = keymap.chord_labels(KeyAction::FsToggleMetadata).join(" / ");
+                let response = response.hover_tip_dark(if keys.is_empty() {
+                    label.to_owned()
+                } else {
+                    format!("{label} [{keys}]")
+                });
+                if response.clicked() {
+                    controls.panel_pressed = true;
+                }
+                if response.hovered() {
+                    *page_nav = FsPageNavRequest::default();
+                }
+                next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
+            }
         }
         let spread_active = spread_mode.is_spread() || !reading_flow.is_paged();
         let sm = *spread_mode;
@@ -60189,9 +60238,7 @@ impl App {
         // bottom and must not compete with the waiting message on small screens.
         available.min.y = available.min.y.max(full_rect.top() + 160.0);
         available.max.y = available.max.y.min(full_rect.bottom() - 48.0);
-        if state.panel_visible
-            && let Some(panel) =
-                ctx.data(|data| data.get_temp::<egui::Rect>(self.depth_panel_rect_id()))
+        if let Some(panel) = self.visible_depth_panel_rect(ctx)
             && panel.intersects(available)
         {
             available.max.x = available.max.x.min(panel.left() - 12.0);

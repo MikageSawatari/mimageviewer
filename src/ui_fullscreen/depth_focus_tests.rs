@@ -96,7 +96,7 @@ fn depth_collapsed_panel_next_pass_routes_mouse_ctrl_hover_and_touch_in_both_pre
                             ctx.root_ui(|ui| (viewport.viewport_ui_cb)(ui));
                             child_panel.set(
                                 ctx.data(|d| d.get_temp(panel_id))
-                                    .unwrap(),
+                                    .unwrap_or(egui::Rect::NOTHING),
                             );
                         },
                     );
@@ -135,7 +135,7 @@ fn depth_collapsed_panel_next_pass_routes_mouse_ctrl_hover_and_touch_in_both_pre
                             if !fullscreen {
                                 panel.set(
                                     ctx.data(|d| d.get_temp(panel_id))
-                                        .unwrap(),
+                                        .unwrap_or(egui::Rect::NOTHING),
                                 );
                             }
                         },
@@ -264,7 +264,7 @@ fn depth_collapsed_panel_next_pass_routes_mouse_ctrl_hover_and_touch_in_both_pre
                                 modifiers: egui::Modifiers::NONE,
                             }]);
                         }
-                        assert!(matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(state) if state.panel_visible == visible));
+                        assert!(matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(_) if !app.settings.depth_parallax.panel_hidden == visible));
                         assert!(app.settings.depth_parallax.panel_collapsed);
                         assert_eq!(app.feedback_toasts_for_test.len(), 1, "hide once; show silently");
                     }

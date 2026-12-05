@@ -8,8 +8,8 @@ std::thread_local! {
 }
 
 fn hide_panel(app: &mut App) {
-    if let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view {
-        state.panel_visible = false;
+    if app.fs_exclusive_view.is_depth() {
+        app.settings.depth_parallax.panel_hidden = true;
     }
 }
 

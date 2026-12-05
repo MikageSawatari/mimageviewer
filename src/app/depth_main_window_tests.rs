@@ -822,10 +822,10 @@ fn depth_linked_child_entry_panel_keys_and_dpi_use_the_current_pass_geometry() {
             );
             viewer.frame(&mut app, key(egui::Key::I));
             assert!(
-                matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(s) if !s.panel_visible)
+                matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(_) if app.settings.depth_parallax.panel_hidden)
             );
             viewer.frame(&mut app, key(egui::Key::Tab));
-            assert!(matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(s) if s.panel_visible));
+            assert!(matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(_) if !app.settings.depth_parallax.panel_hidden));
         }
         viewer.frame(&mut app, vec![egui::Event::PointerGone]);
         app.cursor_last_activity =

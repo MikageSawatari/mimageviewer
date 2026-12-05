@@ -8915,7 +8915,7 @@ impl App {
         {
             match &action {
                 RingActionId::ImageToggleMetadata => {
-                    self.toggle_depth_panel();
+                    self.toggle_depth_panel(ctx);
                     ctx.request_repaint();
                     return None;
                 }

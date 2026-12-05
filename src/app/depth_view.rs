@@ -1160,6 +1160,7 @@ impl App {
     }
 
     fn enter_depth_parallax(&mut self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.remove::<egui::Rect>(self.depth_panel_rect_id()));
         let mut state = DepthViewState::new(self.edit_request_owner_context());
         #[cfg(windows)]
         if let Some(renderer) = &self.wgpu_render_state {
@@ -1170,18 +1171,22 @@ impl App {
         ctx.request_repaint();
     }
 
-    pub(crate) fn toggle_depth_panel(&mut self) {
-        if let FsExclusiveView::Depth(state) = &mut self.fs_exclusive_view {
-            state.panel_visible = !state.panel_visible;
-            if !state.panel_visible {
-                let key = self
-                    .keymap
-                    .first_chord_label(crate::keymap::KeyAction::FsToggleMetadata);
-                self.show_feedback_toast(match key {
-                    Some(key) => {
-                        format!("3D 写真のパネルを隠しました。{key} でもう一度表示します")
+    pub(crate) fn toggle_depth_panel(&mut self, ctx: &egui::Context) {
+        if self.fs_exclusive_view.is_depth() {
+            self.settings.depth_parallax.panel_hidden = !self.settings.depth_parallax.panel_hidden;
+            self.settings.depth_parallax.normalize();
+            self.settings.save();
+            // The next draw supplies fresh bounds, including when showing again.
+            ctx.data_mut(|data| data.remove::<egui::Rect>(self.depth_panel_rect_id()));
+            // Retire the hidden Area's previous-pass hit targets in this frame,
+            // just as collapsing the panel retires its former body.
+            ctx.request_discard("depth panel hidden/shown");
+            if self.settings.depth_parallax.panel_hidden {
+                self.show_feedback_toast(match self.depth_panel_toggle_keys() {
+                    Some(keys) => {
+                        format!("3D 写真のパネルを隠しました。{keys} か上部バーのボタンでもう一度表示します")
                     }
-                    None => "3D 写真のパネルを隠しました".to_owned(),
+                    None => "3D 写真のパネルを隠しました。上部バーのボタンでもう一度表示します".to_owned(),
                 });
             }
         }
@@ -1227,7 +1232,7 @@ impl App {
     ) -> bool {
         #[cfg(windows)]
         {
-            let panel_rect_id = self.depth_panel_rect_id();
+            let panel = self.visible_depth_panel_rect(ctx);
             let current = self
                 .fullscreen_idx
                 .map(|idx| (idx, self.current_edit_result_key(idx)));
@@ -1252,10 +1257,6 @@ impl App {
             {
                 return false;
             }
-            let panel = state
-                .panel_visible
-                .then(|| ctx.data(|data| data.get_temp::<egui::Rect>(panel_rect_id)))
-                .flatten();
             let (pointer, dt, visible) = ctx.input(|input| {
                 (
                     input.pointer.hover_pos(),
@@ -1381,10 +1382,7 @@ impl App {
         if self.depth_entry_allowed(fs_idx).is_err() {
             return None;
         }
-        let FsExclusiveView::Depth(state) = &self.fs_exclusive_view else {
-            return None;
-        };
-        if !state.panel_visible {
+        if !self.fs_exclusive_view.is_depth() || self.settings.depth_parallax.panel_hidden {
             return None;
         }
         let status = self.depth_panel_status();
