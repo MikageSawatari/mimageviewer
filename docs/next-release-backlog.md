@@ -563,11 +563,14 @@ skip sample / pre-skip が適用された音声サンプルと frame PTS の関�
 
 ### 1.788 ページ一覧などの raw click の判定が、1 frame の中の別の操作の位置を使い得る — 独立レビューの指摘 (2026-11-15、§1.767 第 2 段)
 
-- 状態: 未着手。§1.767 第 2 段の 3 回目の独立レビュー (Sol xhigh) で見つかった既存の問題。実機では未観測で、ソースの照合による。
+- 状態: **保留 (2026-12-05、利用者判断: v5.14.0 の公開後に設計し直す)**。ブランチ fix-788-release-point-click (worktree G:\home\mimageviewer-triagefix19) は取り込まずに残す。以前の状態: 未着手。§1.767 第 2 段の 3 回目の独立レビュー (Sol xhigh) で見つかった既存の問題。実機では未観測で、ソースの照合による。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) detached 凍結。「この frame にクリックがあったか」(`button_clicked`、frame 全体の bool) と frame の最後の `interact_pos` を組み合わせる形なので、同じ batch に Up(H) → Move(T) が入ると H のクリックが T に当たり、逆にクリックが落ちる。§1.767 (81406ab92) は egui にクリックの解放点の API を足してシークバーだけ直した。残る箇所: `ui_page_overview.rs` の `primary_click_in_drawn_rect` (戻る・列数・↑↓・セル選択・溝のスクロール)、ページ一覧の ×、補正パネルのブックマーク行、フォルダペインの右クリック貼り付けメニュー (外側のクリックで閉じる判定も同型)。ページ一覧は detached 窓 (active / passive) でも同じ描画関数を通るので、直すには凍結の決まりの手続きが要る。直し方はクリックの解放点ごとに判定する helper を共用する形で、通常のクリックの見え方は変わらない。
 - 内容: frame 全体の `button_clicked` / `primary_clicked` / `any_click` と、frame の最後の `interact_pos` での hit-test を組み合わせている箇所がある。`src/ui_page_overview.rs` の `primary_click_in_drawn_rect` (ページ選択・戻る・列数)、`src/ui_fullscreen/page_overview.rs` の `draw_page_overview_window_close` (×)、vendor egui の `Response::clicked_elsewhere`・`container_clicked`・`container_secondary_clicked`。1 つの入力 batch の中で、H を離す → 別の位置で押す → 窓の外で離す → T へ戻る、が起きると、H のクリックの資格が T のページ選択や × に流用される。位置ありの release でも同じ形 (同じ batch の中で Up(H) → Down → Up(Y)) になる。
 - 起き得る条件: UI スレッドが長く止まり、その間の入力が 1 batch にまとまったとき。
 - 直し方の方向: クリックの資格と、そのクリック自身の解放点での hit-test を結び付ける。batch 全体の取消にはしない。実 `egui_winit::State` から通す回帰を足す。詳細はブランチ `feat-767-stage2` の docs/positionless-release-consumer-audit.md 「既知の残り」。
+- 経緯 2026-12-05 (担当: 確認セッション。コード読みとテスト、製品の実行時の観測なし): raw click を各クリックの解放点で判定し、popup のトグルボタン (動画 HUD の速度ボタンなど) へのクリックを外側で閉じる判定から除くため、`src/ui_helpers.rs` の helper が押下の所有 (前の pass の `pointer_button_targets()` の owner) を Held(Button / Other) として自前で追う形で実装した (vendor/egui は不変)。独立レビュー (Sol xhigh) の r2〜r5 で、毎回 helper の所有と egui のクリックの資格が食い違う別の入力の列が見つかった: r2 現在の rect での再判定、r3 secondary 始点の集約捕捉を primary が引き継ぐ、r4 移動で資格を失った primary が別ボタンの押下で復活する、r5 集約 owner の不一致を資格の失効として扱い、隣り合うボタンの間の 5px の移動で pass のまとめ方だけで開く / 開かないが変わる (r5 で構造への合意が DISAGREE)。いずれもレビュー担当のソース照合で、実行の観測なし。
+- Astra の結論 (2026-12-05、gpt-6-astra / medium の追加確認): helper に条件を足し続ける方式は入力判定の実質的な複製になるので勧めない。「同じ pass でトグルが成立したら外側判定をしない」案は状態が最小だが、承認済みの「外側で押してボタンへ動いただけでは開かない」を撤回し、同じ pass の別の外側クリックも無視する。推奨は、押下の所有とクリックの資格 (移動・時間の超過、取消、終端による不可逆の失効) を 1 つの gesture として vendor/egui の producer で一元管理し、解放ごとに公開する形。原文は確認セッションの scratchpad (codex-astra788.txt)。
+- 次: v5.14.0 の公開後に、vendor/egui で押下の所有とクリックの資格を一元化する形で設計からやり直す (設計書の独立レビューから。vendor の変更なので本体 lib 全件の対象)。今のブランチの設計書 docs/release-point-click-788-plan.md と r2〜r5 の入力の列は、回帰テストの材料として使う。
 - 関連: §1.767 第 2 段 (位置なしの release、81406ab92)。規模 / 優先度: Small〜Medium / P3。
 
 ### 1.743 検索の合成 catalog で、ZIP 内画像・PDF ページの行が書庫をまたいで再利用され得る (2026-11-09)
