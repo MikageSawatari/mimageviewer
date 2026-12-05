@@ -2354,7 +2354,9 @@ fn show_ai_facet_choices<R>(
     choice_count: usize,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    if choice_count <= AI_FACET_MENU_VISIBLE_ROWS {
+    let natural_height = ai_facet_choice_body_height(ui, choice_count);
+    let max_height = menu_scroll_body_max_height(ui);
+    if choice_count <= AI_FACET_MENU_VISIBLE_ROWS && natural_height <= max_height {
         return ui
             .scope(|ui| {
                 ui.set_width(AI_FACET_MENU_WIDTH);
@@ -2363,22 +2365,34 @@ fn show_ai_facet_choices<R>(
             .inner;
     }
 
-    let body_height = ai_facet_choice_body_height(ui, choice_count);
+    let body_height = natural_height.min(max_height);
     ui.allocate_ui_with_layout(
         egui::vec2(AI_FACET_MENU_WIDTH, body_height),
         egui::Layout::top_down(egui::Align::LEFT),
         |ui| {
             ui.set_min_height(body_height);
             ui.set_width(AI_FACET_MENU_WIDTH);
-            egui::ScrollArea::vertical()
+            let output = egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
                     ..Default::default()
                 })
                 .max_height(body_height)
+                .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
-                .show(ui, add_contents)
-                .inner
+                .show(ui, add_contents);
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("ai_facet_choice_scroll_layout"),
+                    (
+                        output.inner_rect,
+                        output.content_size,
+                        output.state.clamped_offset(),
+                    ),
+                )
+            });
+            output.inner
         },
     )
     .inner
@@ -2405,7 +2419,9 @@ fn show_virtualized_facet_choice_rows(
     choice_count: usize,
     mut add_row: impl FnMut(&mut egui::Ui, usize),
 ) {
-    if choice_count <= FACET_CHOICE_MENU_VISIBLE_ROWS {
+    let natural_height = facet_choice_body_height(ui, choice_count);
+    let max_height = menu_scroll_body_max_height(ui);
+    if choice_count <= FACET_CHOICE_MENU_VISIBLE_ROWS && natural_height <= max_height {
         ui.scope(|ui| {
             ui.set_width(width);
             for idx in 0..choice_count {
@@ -2418,7 +2434,7 @@ fn show_virtualized_facet_choice_rows(
     let spacing = ui.spacing();
     // show_rows adds item_spacing itself; the drawing allocates only row_h.
     let row_h = spacing.interact_size.y.max(22.0);
-    let body_height = facet_choice_body_height(ui, choice_count);
+    let body_height = natural_height.min(max_height);
     ui.allocate_ui_with_layout(
         egui::vec2(width, body_height),
         egui::Layout::top_down(egui::Align::LEFT),
@@ -2431,6 +2447,7 @@ fn show_virtualized_facet_choice_rows(
                     ..Default::default()
                 })
                 .max_height(body_height)
+                .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
                 .show_rows(ui, row_h, choice_count, |ui, row_range| {
                     ui.set_width(width);
@@ -2660,7 +2677,7 @@ mod sticky_settings_menu_header_tests {
 }
 
 // Area repositions a popup inside content_rect, but does not constrain its content.
-// Leave the column menu's placement slack around the anchor. total_margin includes
+// Leave placement slack around the anchor. total_margin includes
 // menu padding, outer margin and stroke; the cursor includes all preceding row gaps.
 fn menu_scroll_body_max_height(ui: &egui::Ui) -> f32 {
     let frame_height = ui
@@ -25757,6 +25774,224 @@ mod facet_filter_bar_tests {
             assert_eq!(app.visible_indices, before_visible);
             assert_eq!(app.facet_tag_counts_cache, before_counts);
         }
+    }
+
+    fn facet_choice_scroll_layout(
+        ctx: &egui::Context,
+        key: &'static str,
+    ) -> Option<crate::test_ui::scroll_layout::ScrollLayout> {
+        ctx.data(|data| {
+            data.get_temp::<(egui::Rect, egui::Vec2, egui::Vec2)>(egui::Id::unique(key))
+        })
+        .map(
+            |(inner, content, offset)| crate::test_ui::scroll_layout::ScrollLayout {
+                inner,
+                content,
+                offset,
+            },
+        )
+    }
+
+    fn painted_facet_choice_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+    ) -> Option<egui::Rect> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|shape| find(&shape.shape, label))
+    }
+
+    fn assert_facet_tag_menu_height(height: f32, choice_count: usize, scrolls: bool) {
+        use crate::test_ui::scroll_layout::HeightExpectation;
+        use egui_kittest::kittest::Queryable;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let mut app = setup_app_for_test();
+        app.settings.facet_filter = Default::default();
+        app.settings.facet_tag_sort = FacetTagSort::Name;
+        app.settings.tags.clear();
+        app.facet_tag_search_query.clear();
+        app.facet_tag_counts_cache = Some((
+            (0..choice_count)
+                .map(|idx| (format!("tag-{idx:02}"), 1))
+                .collect(),
+            0,
+        ));
+        let app = Rc::new(RefCell::new(app));
+        let wheel_remaining = Rc::new(Cell::new(false));
+        let draw_wheel_remaining = Rc::clone(&wheel_remaining);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, height))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    assert!(!app.borrow_mut().draw_facet_tag_menu(ui));
+                    draw_wheel_remaining.set(ui.input(|input| {
+                        input.raw_scroll_delta != egui::Vec2::ZERO
+                            || input.smooth_scroll_delta != egui::Vec2::ZERO
+                            || input
+                                .events
+                                .iter()
+                                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                    }));
+                });
+            });
+        harness.run();
+        harness.get_by_label("タグ").click();
+        harness.run();
+        let viewport = harness.ctx.content_rect();
+        let pixels_per_point = harness.ctx.pixels_per_point();
+        let tolerance = 1.0 / pixels_per_point;
+        let before = facet_choice_scroll_layout(&harness.ctx, "facet_choice_scroll_layout");
+        if !scrolls {
+            assert!(
+                before.is_none(),
+                "a fitting short list must not create a ScrollArea"
+            );
+            for idx in 0..choice_count {
+                let rect = painted_facet_choice_rect(
+                    &harness.output().shapes,
+                    &format!("#tag-{idx:02} (1)"),
+                )
+                .expect("all short-list candidates must be painted");
+                assert!(viewport.expand(tolerance).contains_rect(rect), "{rect:?}");
+            }
+            return;
+        }
+        let before = before.expect("overflowing candidates must create a ScrollArea");
+        before.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        let sort_header = harness.get_by_label("並び:").rect();
+        assert!(sort_header.bottom() <= before.inner.top() + tolerance);
+        let last_label = format!("#tag-{:02} (1)", choice_count - 1);
+        assert!(
+            painted_facet_choice_rect(&harness.output().shapes, &last_label)
+                .is_none_or(|rect| !before.inner.expand(tolerance).contains_rect(rect))
+        );
+
+        harness.hover_at(before.inner.center());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.step();
+        assert!(
+            !wheel_remaining.get(),
+            "popup wheel must not reach the grid"
+        );
+        harness.run();
+        let after = facet_choice_scroll_layout(&harness.ctx, "facet_choice_scroll_layout").unwrap();
+        after.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        after.assert_scrolled_to_end(before, pixels_per_point);
+        let last = painted_facet_choice_rect(&harness.output().shapes, &last_label)
+            .expect("last candidate must be painted after scrolling");
+        assert!(
+            after.inner.expand(tolerance).contains_rect(last),
+            "last candidate clipped: {last:?}"
+        );
+        assert_eq!(harness.get_by_label("並び:").rect(), sort_header);
+    }
+
+    #[test]
+    fn facet_tag_menu_short_window_scrolls_to_last_candidate() {
+        for count in [10, 26] {
+            assert_facet_tag_menu_height(360.0, count, true);
+        }
+    }
+
+    #[test]
+    fn facet_tag_menu_tall_window_keeps_short_list_unscrolled() {
+        for count in [10, FACET_CHOICE_MENU_VISIBLE_ROWS] {
+            assert_facet_tag_menu_height(900.0, count, false);
+        }
+    }
+
+    fn assert_ai_facet_menu_height(height: f32, choice_count: usize, scrolls: bool) {
+        use crate::test_ui::scroll_layout::HeightExpectation;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, height))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    let (response, _) = egui::containers::menu::MenuButton::new("AIモデル")
+                        .config(sticky_facet_menu_config())
+                        .ui(ui, |ui| {
+                            prepare_ai_facet_menu_popup(ui);
+                            ui.label("すべて");
+                            ui.separator();
+                            show_ai_facet_choices(ui, choice_count, |ui| {
+                                for idx in 0..choice_count {
+                                    ui.checkbox(&mut false, format!("model-{idx:02}"));
+                                }
+                            });
+                        });
+                    suppress_menu_button_wheel_passthrough(ui.ctx(), &response);
+                });
+            });
+        harness.run();
+        harness.get_by_label("AIモデル").click();
+        harness.run();
+        let viewport = harness.ctx.content_rect();
+        let pixels_per_point = harness.ctx.pixels_per_point();
+        let tolerance = 1.0 / pixels_per_point;
+        let before = facet_choice_scroll_layout(&harness.ctx, "ai_facet_choice_scroll_layout");
+        if !scrolls {
+            assert!(
+                before.is_none(),
+                "a fitting AI list must not create a ScrollArea"
+            );
+            for idx in 0..choice_count {
+                let rect = harness.get_by_label(&format!("model-{idx:02}")).rect();
+                assert!(viewport.expand(tolerance).contains_rect(rect), "{rect:?}");
+            }
+            return;
+        }
+        let before = before.expect("overflowing AI candidates must create a ScrollArea");
+        before.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        harness.hover_at(before.inner.center());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.run();
+        let after =
+            facet_choice_scroll_layout(&harness.ctx, "ai_facet_choice_scroll_layout").unwrap();
+        after.assert_height(HeightExpectation::Scrolls, viewport, pixels_per_point);
+        after.assert_scrolled_to_end(before, pixels_per_point);
+        let last = harness
+            .get_by_label(&format!("model-{:02}", choice_count - 1))
+            .rect();
+        assert!(
+            after.inner.expand(tolerance).contains_rect(last),
+            "last AI candidate clipped: {last:?}"
+        );
+    }
+
+    #[test]
+    fn ai_facet_menu_short_window_scrolls_to_last_candidate() {
+        for (height, count) in [(120.0, 10), (180.0, 10), (180.0, 20)] {
+            assert_ai_facet_menu_height(height, count, true);
+        }
+    }
+
+    #[test]
+    fn ai_facet_menu_tall_window_keeps_short_list_unscrolled() {
+        assert_ai_facet_menu_height(900.0, 10, false);
     }
 
     #[test]
