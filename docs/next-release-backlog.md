@@ -911,7 +911,7 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 
 ### 1.418 名前に拡張子を含む実フォルダを、本の分類が書庫 / 文書として扱う — §1.417 のコードレビューで発見 (2026-10-23)
 
-- 状態: **実装済み、未取り込み・検証待ち**。コード調査 (Codex 独立レビュー、§1.417 第 1 回コードレビュー P2)。実行時の観測は未確認。
+- 状態: **修正済み・未取り込み (ブランチ fix-418-extension-folders、2026-12-06)。設計担当が 92505a12c で nextest の関連 689 件を実行し全件成功。取り込みは利用者判断待ち (方向追従 ON の一部の入口で分類の往復が 1 回増える件、下の「残課題」)**。コード調査 (Codex 独立レビュー、§1.417 第 1 回コードレビュー P2)。実行時の観測は未確認。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。`ProjectionRecipe::for_physical` (`book_materialization.rs`) と `physical_page_order_locked` (app.rs) は拡張子だけで判定し、ディレクトリかどうかを見ない。§1.849 の 77773f47a で走査済みのディレクトリを分けたが、bb8fbfe2d で「§1.418 の先送りを維持」として取り消され、`book_preferred_loaded_extension_named_folders_do_not_write_or_record_undo` が今の挙動を固定している。直し方は採用時の走査済みの種類 (`folder_signature.is_some()`) を型で渡す形 (新しいファイル照会は不要)。直すと実フォルダ `x.zip` 等の見開きの既定・並べ替え・本を優先する評価・Remote の判定が変わるので相談。
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 原因は `ProjectionRecipe::for_physical` / `physical_page_order_locked` の拡張子による再分類。採用済み走査の種類を `PhysicalSourceKind` で投影・並べ替え・Remoteへ渡す。
   実フォルダは通常フォルダと同じ資格で扱い、既存の由来情報を再利用する。同期I/O・detached述語・viewport経路は追加・変更しない。
