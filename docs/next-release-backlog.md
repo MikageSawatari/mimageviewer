@@ -77,7 +77,10 @@
   - 2026-12-04 の設計担当判断で、`Loaded` だけ既存の読書 open へ進め、その他は snapshot の読書を終了する範囲に限定。close の順序は維持し、拒否後は一覧に戻る。一般の分類／変換は一覧として継続し、非メイン EPUB の target・スライドショー再開を運ぶ拡張は対象外（既知の制限、別項目化は統括判断）。結果の返却・各 caller の終了処理・grid の bool・テストの assertion を修正。実装記録は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録)。コンパイル・テストは共有 runner へ引き継ぐ。
 - 段 2 (通常のビルドの警告、約 430 件): 使っていない関数・メソッド・フィールド・型が約 400 件。ほかに egui の非推奨 API (`Id` の作り方) 22 件、未使用の import 10 件、型の公開範囲の食い違い (`more private than the item`) 24 件。消すのは、本当に使っていないコードだけにする。テスト専用や将来用のコードは `#[cfg(test)]` へ移すか、理由を書いて残す。
 - 段 3 (clippy の書き方の指摘、約 6,000 件): 多い順に collapsible_if 708 件、too_many_arguments 437 件、field_reassign_with_default 409 件、let_unit_value 352 件、needless_borrow 233 件、large_enum_variant 140 件。一括で書き換えると、並行するブランチと大量に衝突する。合わない規則は workspace の lint 設定で止め、残りは機械的に直せるもの (`cargo clippy --fix`) から少しずつ進める。進め方 (いつ・どの範囲で) は着手時に決める。
+  - 2026-12-05 夜の利用者判断 (統括の推奨に「おすすめどおり」): **今は着手しない。v5.14.0 の公開と付箋ボード (§1.975) の master 取り込みの後に行う。**
 - 再発防止: 段 1・段 2 が片付いたら、新しい warning を増やさない検査を足す。たとえば pre-push や CI で、件数が基準を超えたら止める。今の pre-push は clippy を流すだけで、warning では止まらない。
+  - 2026-12-05 夜の利用者判断: 統括へ出した案 A で実装する。既存の pre-push に、`cargo check --all-targets --features test-script` の警告を「ファイル + lint 名 + 項目名」で数え、基準ファイル (detached 凍結の 54 件と vendor の分) に無いものが出たら push を止める検査を足す。ブランチ `warn-gate-996` で進める。
+  - 同じ判断で、dev-tools の bin 4 本は 1 本ずつ使う意味を調べて直すか消す。疑い 2 件 (`CacheMaintPending.cancel`・旧 AudioTap) は続けて調べ、実害があれば原因を直し、使われていないだけなら整理する。
 - 注意: 大きな機械的変更になるので、master 取り込みの前後で関連ブランチとの衝突を確かめる。共有の土台 (App 全体) を変えるので、本体 lib 全件の対象にする。
 
 ### 1.995 選んだ複数の静止画を、パラパラ漫画のように動画として再生する — 利用者要望 (2026-12-04)
