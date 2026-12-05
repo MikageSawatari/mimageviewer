@@ -1487,7 +1487,10 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 2026-12-06 追補: `input_regression_tests.rs` の上書きは既存の KeymapSettings の API へ、未消費キューの検査は pressed_key_down / consume_key_edges へ変更。`drain_root_turn_keys` の native 排出件数は消費 API の matched_count から得る。
   R20(g) の Ordinary の公開操作の列挙と Full / A→D の実行・終了の比較、FX1 / FX2、R17b(iii) の直接登録 + ROOT Ctrl、実 ZIP の親一覧への帰還、検索条件と未送信 draft を伴う全 update の回帰を追加した (実テスト名は正本 §10.1)。
   `pipeline_debug.rs::start_pipeline_debug_export`、`ui_dialogs/context_menu.rs::execute_copy_key_action`、`ui_fullscreen.rs::try_save_image_capture_to_file` は `ui_fullscreen/root_key_effect_probe.rs` の cfg(test) の明示的な記録中だけ外部出力を受ける。共有 fixture の再公開も cfg(test, windows) のみ。製品の処理順・detached 述語・viewport 経路は変えていない。
-  R23(d) の「演出中も検索欄へ文字が入る」は、既存の main 全画面中の検索欄の無効化と食い違うため未解決。述語やテストの期待は変更せず、正本 §10.4 に根拠を記録した。今回の修正の cargo・再レビューは未実施。
+  R23(d) は設計担当の判断 2026-12-06 により「前提の誤りのため外す」。main 全画面中の検索欄は既存の述語で無効のため、演出中の TextEdit の全 update 要求を外し、TextInput の所有を排出しない単体回帰は維持する (正本 §10.4)。
+
+- 2026-12-06 追加のビルドエラーへの対応: de6dd9e14 は App のテストから private の page_turn_has_continuation を呼び E0624 (実行 0 件)。`archive_inner_book_s1.rs` の assertion を既存の cfg(test) の `continuation_operation_for_test().is_none()` へ変更し、製品の公開範囲は変えていない。
+  呼び出しの可視性・引数・型・借用のソース照合と、detached 演出中の ROOT が A / D / 排出の対象外であることのコード確認は正本 §10.5。別窓の bundle は復元され、main が一覧なら ROOT の frame 入力は None なので検索欄の入力は今回の排出に届かない。製品コード・述語・viewport 経路は未変更。cargo・commit・再レビューは未実施。
 
 ### 2026-12-05: 編集ツールの入場排他 (§1.915、ブランチ fix-915-edit-mode-exclusion)
 

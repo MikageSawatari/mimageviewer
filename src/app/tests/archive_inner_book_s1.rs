@@ -184,7 +184,11 @@ fn page_turn_root_897_book_parent_return_with_live_fullscreen_idx_drops_root_key
         FullscreenCloseState::LiveZipListReturn(_)
     ));
     assert_eq!(app.book_bookmark_request_seq, requests);
-    assert!(!app.page_turn_has_continuation());
+    assert!(
+        app.page_turn_presentation
+            .continuation_operation_for_test()
+            .is_none()
+    );
     assert!(!crate::key_input::pressed_key_down(
         egui::ViewportId::ROOT,
         |_| true
