@@ -107,7 +107,7 @@
 
 ### 1.996 Rust の warning を整理する (must_use の無視・未使用コード・clippy の書き方の指摘) — v5.13.0 の push の出力から、利用者判断 (2026-12-04)
 
-- 状態: **段1・段2 は master へ取り込み (ce5983fa6、2026-12-05、統括。master be020ceed の本体 lib 全件 23,397 件成功)。ブランチ `warnings-996` で完了 (ac17e5d08・e32eb78a2・44a7347bc、独立レビューはどちらも ACCEPT、本体 lib 全件は e32eb78a2 で 23,246 件成功、残る 2 件は nextest の gpu グループの追従漏れで 44a7347bc で解消)。master への取り込みは統括。段3と再発防止の検査は未着手。v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
+- 状態: **段1・段2 は master へ取り込み (ce5983fa6、2026-12-05、統括。master be020ceed の本体 lib 全件 23,397 件成功)。ブランチ `warnings-996` で完了 (ac17e5d08・e32eb78a2・44a7347bc、独立レビューはどちらも ACCEPT、本体 lib 全件は e32eb78a2 で 23,246 件成功、残る 2 件は nextest の gpu グループの追従漏れで 44a7347bc で解消)。master への取り込みは統括。再発防止の検査と後続の整理はブランチ `warn-gate-996` で実装済み (pre-push の警告増加の検査、dev-tools の bin、疑い 2 件の整理、lib 全件の前の非テストの check)、独立レビュー ACCEPT・関連テスト成功 (2026-12-06)、master への取り込み待ち。段3 は v5.14.0 の公開と付箋ボード (§1.975) の master 取り込みの後に行う。v5.14.0 で進める (利用者 2026-12-04「バックログに積んで、次のv5.14.0で進められれば」)**。
 - 段 2 の結果 (2026-12-05): `-p mimageviewer` の `--lib --bins`・`--all-targets`・`--features test-script`・`portable`・`manual-e2e` でエラー 0。残る警告は detached 凍結の 54 件 (一覧は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録) の §1.996 段1 の記録) と vendor (tantivy・egui-winit) だけ。`--features dev-tools` の bin 4 本 (gpu_lanczos_spike・normalize_scan_test・normalize_scan_bench・gen_bucket_figures) は master の時点でコンパイルできない (段 2 とは無関係、未対応)。別に調べる疑い: `CacheMaintPending.cancel` を立てる側が無い、旧 AudioTap の lifecycle が片側だけ使われている (どちらも `expect` の reason に記録)。
 - 経緯: v5.13.0 の `git push` (pre-push の clippy と build、`dda5b660b`) の出力に warning が大量に出ていると利用者が気づいた。件数は統括がその出力を集計したもの。
   - clippy: 本体 lib 2,520 件、lib のテスト 3,804 件 (うち 2,191 件は重複)、`local-adjust-core` 177 件、`comic-core` と `musicvideo-core` が 19 件ずつ、ほかの crate は数件ずつ。
@@ -116,7 +116,12 @@
   - 2026-12-04 の設計担当判断で、`Loaded` だけ既存の読書 open へ進め、その他は snapshot の読書を終了する範囲に限定。close の順序は維持し、拒否後は一覧に戻る。一般の分類／変換は一覧として継続し、非メイン EPUB の target・スライドショー再開を運ぶ拡張は対象外（既知の制限、別項目化は統括判断）。結果の返却・各 caller の終了処理・grid の bool・テストの assertion を修正。実装記録は [detached 計画 §11](detached-rework-plan.md#11-リワーク外からの変更記録)。コンパイル・テストは共有 runner へ引き継ぐ。
 - 段 2 (通常のビルドの警告、約 430 件): 使っていない関数・メソッド・フィールド・型が約 400 件。ほかに egui の非推奨 API (`Id` の作り方) 22 件、未使用の import 10 件、型の公開範囲の食い違い (`more private than the item`) 24 件。消すのは、本当に使っていないコードだけにする。テスト専用や将来用のコードは `#[cfg(test)]` へ移すか、理由を書いて残す。
 - 段 3 (clippy の書き方の指摘、約 6,000 件): 多い順に collapsible_if 708 件、too_many_arguments 437 件、field_reassign_with_default 409 件、let_unit_value 352 件、needless_borrow 233 件、large_enum_variant 140 件。一括で書き換えると、並行するブランチと大量に衝突する。合わない規則は workspace の lint 設定で止め、残りは機械的に直せるもの (`cargo clippy --fix`) から少しずつ進める。進め方 (いつ・どの範囲で) は着手時に決める。
+  - 2026-12-05 夜の利用者判断 (統括の推奨に「おすすめどおり」): **今は着手しない。v5.14.0 の公開と付箋ボード (§1.975) の master 取り込みの後に行う。**
 - 再発防止: 段 1・段 2 が片付いたら、新しい warning を増やさない検査を足す。たとえば pre-push や CI で、件数が基準を超えたら止める。今の pre-push は clippy を流すだけで、warning では止まらない。
+  - 2026-12-05 夜の利用者判断: 統括へ出した案 A で実装する。既存の pre-push に、`cargo check --all-targets --features test-script` の警告を「ファイル + lint 名 + 項目名」で数え、基準ファイル (detached 凍結の 54 件と vendor の分) に無いものが出たら push を止める検査を足す。ブランチ `warn-gate-996` で進める。
+  - 同じ判断で、dev-tools の bin 4 本は 1 本ずつ使う意味を調べて直すか消す。疑い 2 件 (`CacheMaintPending.cancel`・旧 AudioTap) は続けて調べ、実害があれば原因を直し、使われていないだけなら整理する。
+  - 2026-12-06 の結果 (`warn-gate-996`、独立レビューはすべて ACCEPT): 最新の master を取り込み、今日の取り込み (§1.995・本の高速化・fix-831) で増えた非テストの警告 7 件と、段 2 が detached 凍結の 1 行として残していた app.rs のテスト専用 wrapper 10 件を整理した。警告の検査は primary span ごとに数える (rustc がまとめる `multiple methods are never used` に項目が増えても止まる)。基準 `scripts/warning-baseline.txt` (v2) は detached 凍結の分と vendor の 72 件。6 構成の check はエラー 0、関連テスト 772 件成功。pre-push は約 61〜69 秒増える ([計測](git-workflow.md))。lib 全件の前の非テストの check は約 17 秒。
+  - 続きの実装 (2026-12-05、`warn-gate-996`、共有 runner 検証待ち): pre-push の rustc warning 増加検査と合成 fixture テスト、dev-tools の bin 3 本の現行 API 追従、旧 Lanczos spike bin の撤去、未使用の `CacheMaintPending.cancel` と旧 AudioTap 一式の撤去。spike の lib module は内部テスト 4 件が使うため保持し、製品使用の WGSL も維持した。warning 基準はコメントだけを用意し、設計担当が実ビルドの `python scripts/check_rust_warnings.py --update` で生成する。コンパイル・Rust テストは実装担当では実行しない。
 - 注意: 大きな機械的変更になるので、master 取り込みの前後で関連ブランチとの衝突を確かめる。共有の土台 (App 全体) を変えるので、本体 lib 全件の対象にする。
 
 ### 1.995 選んだ複数の静止画を、パラパラ漫画のように動画として再生する — 利用者要望 (2026-12-04)

@@ -1,4 +1,4 @@
-﻿# ブリーフ: GPU Lanczos3 の製品統合 (v2.11.0 段階4)
+# ブリーフ: GPU Lanczos3 の製品統合 (v2.11.0 段階4)
 
 対象: v2.11.0。実装 = Codex Sol / レビュー・検収 = ClaudeCode。
 
@@ -125,6 +125,7 @@ spike では level 0 直接経路が **最大 1 階調差 / MAE 0.019〜0.030** 
 
 - [dot-by-dot-and-downscale-plan.md](dot-by-dot-and-downscale-plan.md) — **正本**
 - [brief-v2.11.0-lanczos-spike.md](brief-v2.11.0-lanczos-spike.md) — 段階3 のブリーフ
-- `src/gpu_lanczos_spike.rs` / `.wgsl` — spike の実装 (dev-tools gated)
-- `src/bin/gpu_lanczos_spike.rs` — 計測・CPU 参照比較の probe
+- `src/gpu_lanczos_spike.rs` — spike の実装 (`cfg(any(test, feature = "dev-tools"))`)。§1.996 では内部の lib テスト 4 件が使うため残した
+- `src/gpu_lanczos_spike.wgsl` — 製品の `src/gpu_lanczos.rs` も直接使用する shader。§1.996 でも維持
+- `src/bin/gpu_lanczos_spike.rs` — 計測・CPU 参照比較の probe。製品統合済みで製品側にも計測テストがあるため、§1.996 で bin と Cargo 登録を撤去
 - `src/displayed_image_transform.rs` — `paint_texture` の分離点

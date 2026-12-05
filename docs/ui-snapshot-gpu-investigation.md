@@ -191,6 +191,8 @@ D3D12 composition swapchain へ接続する。現在の frame 経路に root wgp
 import / GL interop はない。`src/lib.rs` の「root が Vulkan なら動画 CPU readback」という
 旧コメントは現行の無条件 `GpuVideoDevice::new` と一致しないため訂正した。
 独立開発ツール `gpu_lanczos_spike` (DX12)、`vst3-host-tester` (Glow) は製品実行経路ではない。
+後記 (§1.996): `gpu_lanczos_spike` の計測 bin と Cargo 登録は、製品統合済みで製品側にも計測テストがあるため撤去した。
+spike の lib module は内部テスト 4 件が使うため残し、製品でも使う WGSL も維持した。
 
 ### 修正する所有境界と、masking でない理由
 

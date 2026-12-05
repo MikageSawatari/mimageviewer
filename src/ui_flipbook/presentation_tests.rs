@@ -930,7 +930,7 @@ fn flipbook_actual_ui_canvas_click_keeps_controls_and_popup_above_the_image() {
         h.ctx.layer_id_at(close),
         Some(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("flipbook_controls")
+            egui::Id::unique("flipbook_controls")
         ))
     );
     let combo = h
@@ -954,7 +954,7 @@ fn flipbook_actual_ui_canvas_click_keeps_controls_and_popup_above_the_image() {
     let layer = h.ctx.layer_id_at(choice).unwrap();
     assert_eq!(layer.order, egui::Order::Foreground);
     assert_ne!(layer, canvas_layer());
-    assert_ne!(layer.id, egui::Id::new("flipbook_controls"));
+    assert_ne!(layer.id, egui::Id::unique("flipbook_controls"));
     assert_eq!(
         Some(layer.id),
         egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT)

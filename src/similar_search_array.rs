@@ -61,6 +61,7 @@ const BASE_FORMAT_VERSION: u32 = 1;
 const BASE_HEADER_LEN: usize = 96;
 const BASE_RECORD_LEN: usize = 48;
 const IO_RECORDS: usize = 16 * 1024;
+#[cfg(test)]
 const CONVERT_CANCEL_INTERVAL: usize = 1 << 10;
 const MAX_CHANGES_BEFORE_COMPACTION: usize = 65_536;
 const MIN_CHANGES_BEFORE_COMPACTION: usize = 1_024;
@@ -92,6 +93,7 @@ const _: () =
     assert!(size_of::<[u8; 32]>() + size_of::<SearchRecordMeta>() <= size_of::<SearchRecord>());
 
 impl BaseArray {
+    #[cfg(test)]
     pub(crate) fn from_records(
         records: impl IntoIterator<Item = SearchRecord>,
         store_id: [u8; 16],
@@ -108,6 +110,7 @@ impl BaseArray {
         }
     }
 
+    #[cfg(test)]
     fn from_records_checked<E>(
         records: impl IntoIterator<Item = SearchRecord>,
         store_id: [u8; 16],
@@ -134,6 +137,7 @@ impl BaseArray {
         self.signatures.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn signatures(&self) -> &[[u8; 32]] {
         &self.signatures
     }

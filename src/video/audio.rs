@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded};
 
 use super::audio_diagnostics::AudioDiagnostics;
 use super::audio_stretch::TimeStretcher;
@@ -156,10 +156,6 @@ pub struct AudioOutput {
     /// A/V sync drift 計装用 atomic bundle。`clear_buffer` で `audio_out.buffer_clear` を
     /// emit するために保持する (callback / pump へは spawn 時に Arc clone を渡す)。
     diagnostics: Arc<AudioDiagnostics>,
-    /// mIV Remote の streaming session が audio tap を着脱するための制御口。
-    /// producer は常に audio-pump であり、session は [`AudioTapLease`] を所有する。
-    #[allow(dead_code)] // 増分 5 で streaming session から接続する。
-    audio_tap: AudioTapController,
     #[cfg(windows)]
     dsp_control: Option<Arc<LocalDspControl>>,
 }
@@ -189,8 +185,6 @@ impl AudioOutput {
         }));
         let (shutdown_tx, shutdown_rx) = bounded(1);
         std::mem::forget(shutdown_rx);
-        let (command_tx, command_rx) = unbounded();
-        std::mem::forget(command_rx);
         Self {
             stream: None,
             buffer,
@@ -200,10 +194,6 @@ impl AudioOutput {
             sample_rate,
             stream_id: 0,
             diagnostics: Arc::new(AudioDiagnostics::new(std::time::Instant::now())),
-            audio_tap: AudioTapController {
-                command_tx,
-                next_owner_id: Arc::new(AtomicU64::new(1)),
-            },
             #[cfg(windows)]
             dsp_control: None,
         }
@@ -449,9 +439,7 @@ impl AudioOutput {
     ) -> Self {
         let mut output = Self::connected_without_output_for_test(sample_rate);
         let (shutdown_tx, shutdown_rx) = bounded(1);
-        let (tap_tx, tap_rx) = unbounded();
         output.shutdown_tx = shutdown_tx;
-        output.audio_tap.command_tx = tap_tx;
         let buffer = Arc::clone(&output.buffer);
         let cancel = Arc::clone(&output.cancel);
         let diagnostics = Arc::clone(&output.diagnostics);
@@ -465,7 +453,6 @@ impl AudioOutput {
                 engine_event_tx,
                 engine_state,
                 diagnostics,
-                tap_rx,
                 #[cfg(windows)]
                 None,
                 #[cfg(windows)]
@@ -602,15 +589,6 @@ impl AudioOutput {
                 ],
             );
         }
-    }
-
-    /// audio-pump の post-processing tap を着脱するための controller を返す。
-    ///
-    /// controller 自体は音声を所有しない。streaming session が `attach` の戻り値である
-    /// [`AudioTapLease`] と receiver を所有し、lease drop で同じ owner だけを detach する。
-    #[allow(dead_code)] // 増分 5 で streaming session から接続する。
-    pub(crate) fn audio_tap_controller(&self) -> AudioTapController {
-        self.audio_tap.clone()
     }
 }
 
@@ -815,160 +793,6 @@ fn estimate_processed_frequency_hz(samples: &[f32], sample_rate: u32) -> Option<
     }
     let span = last_crossing? - first_crossing?;
     (span > 0.0).then_some((crossings - 1) as f64 * f64::from(sample_rate) / span)
-}
-
-#[derive(Clone)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The legacy realtime audio tap still owns the production controller, pump channel and detach lease; current Remote uses clockless processing, and retiring the complete old tap lifecycle is a separate pending design decision"
-    )
-)]
-pub(crate) struct AudioTapController {
-    command_tx: Sender<AudioTapCommand>,
-    next_owner_id: Arc<AtomicU64>,
-}
-
-/// streaming session が所有する audio tap attachment。
-/// owner id により、古い session の Drop が新しい session の tap を外すことはない。
-pub(crate) struct AudioTapLease {
-    owner_id: u64,
-    command_tx: Sender<AudioTapCommand>,
-    #[allow(dead_code)] // Increment 6 VideoStreamState will expose tap backpressure telemetry.
-    dropped: Arc<AtomicU64>,
-}
-
-enum AudioTapCommand {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The legacy realtime audio tap still owns the production controller, pump channel and detach lease; current Remote uses clockless processing, and retiring the complete old tap lifecycle is a separate pending design decision"
-        )
-    )]
-    Attach(ActiveAudioTap),
-    Detach(u64),
-}
-
-struct ActiveAudioTap {
-    owner_id: u64,
-    payload_tx: Sender<ProcessedChunk>,
-    dropped: Arc<AtomicU64>,
-}
-
-impl AudioTapController {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The legacy realtime audio tap still owns the production controller, pump channel and detach lease; current Remote uses clockless processing, and retiring the complete old tap lifecycle is a separate pending design decision"
-        )
-    )]
-    pub(crate) fn attach(
-        &self,
-        capacity: usize,
-    ) -> Result<(AudioTapLease, Receiver<ProcessedChunk>), &'static str> {
-        if capacity == 0 {
-            return Err("audio tap capacity must be non-zero");
-        }
-        let owner_id = self.next_owner_id.fetch_add(1, Ordering::Relaxed);
-        let (payload_tx, payload_rx) = bounded(capacity);
-        let dropped = Arc::new(AtomicU64::new(0));
-        self.command_tx
-            .send(AudioTapCommand::Attach(ActiveAudioTap {
-                owner_id,
-                payload_tx,
-                dropped: Arc::clone(&dropped),
-            }))
-            .map_err(|_| "audio pump is no longer running")?;
-        Ok((
-            AudioTapLease {
-                owner_id,
-                command_tx: self.command_tx.clone(),
-                dropped,
-            },
-            payload_rx,
-        ))
-    }
-}
-
-impl AudioTapLease {
-    #[allow(dead_code)] // Increment 6 VideoStreamState will expose tap backpressure telemetry.
-    pub(crate) fn dropped(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for AudioTapLease {
-    fn drop(&mut self) {
-        let _ = self
-            .command_tx
-            .try_send(AudioTapCommand::Detach(self.owner_id));
-    }
-}
-
-/// 唯一の production tap 点から呼ぶ。command と payload のどちらも non-blocking。
-/// 未接続時は chunk を変更せず allocation もしない。接続時だけ、PC 再生 queue と
-/// streaming worker の独立所有に必要な payload Vec の clone を 1 回行う。
-fn refresh_audio_tap(command_rx: &Receiver<AudioTapCommand>, active: &mut Option<ActiveAudioTap>) {
-    while let Ok(command) = command_rx.try_recv() {
-        match command {
-            AudioTapCommand::Attach(tap) => *active = Some(tap),
-            AudioTapCommand::Detach(owner_id)
-                if active.as_ref().is_some_and(|tap| tap.owner_id == owner_id) =>
-            {
-                *active = None;
-            }
-            AudioTapCommand::Detach(_) => {}
-        }
-    }
-}
-
-enum PreparedAudioTapChunk {
-    NotConnected,
-    Full,
-    Payload(ProcessedChunk),
-}
-
-fn prepare_audio_tap_chunk(
-    active: &Option<ActiveAudioTap>,
-    chunk: &ProcessedChunk,
-) -> PreparedAudioTapChunk {
-    let Some(tap) = active.as_ref() else {
-        return PreparedAudioTapChunk::NotConnected;
-    };
-    if tap.payload_tx.is_full() {
-        return PreparedAudioTapChunk::Full;
-    }
-    PreparedAudioTapChunk::Payload(chunk.clone())
-}
-
-fn publish_prepared_audio_tap_chunk(
-    active: &mut Option<ActiveAudioTap>,
-    prepared: PreparedAudioTapChunk,
-) {
-    let Some(tap) = active.as_ref() else {
-        return;
-    };
-    let payload = match prepared {
-        PreparedAudioTapChunk::NotConnected => return,
-        PreparedAudioTapChunk::Full => {
-            tap.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        PreparedAudioTapChunk::Payload(payload) => payload,
-    };
-    match tap.payload_tx.try_send(payload) {
-        Ok(()) => {}
-        Err(crossbeam_channel::TrySendError::Full(_)) => {
-            tap.dropped.fetch_add(1, Ordering::Relaxed);
-        }
-        Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
-            tap.dropped.fetch_add(1, Ordering::Relaxed);
-            *active = None;
-        }
-    }
 }
 
 /// 共有 ring buffer (Mutex 保護)。**raw / processed 2 段構造** (Codex 助言 2026-05)。
@@ -1719,11 +1543,6 @@ pub(crate) fn start(
 
     let cancel = Arc::new(AtomicBool::new(false));
     let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
-    let (audio_tap_command_tx, audio_tap_command_rx) = unbounded();
-    let audio_tap = AudioTapController {
-        command_tx: audio_tap_command_tx,
-        next_owner_id: Arc::new(AtomicU64::new(1)),
-    };
 
     // ── pump thread: audio_rx → raw_pending → (VST process) → processed → buffer ──
     let pump_buffer = buffer.clone();
@@ -1766,7 +1585,6 @@ pub(crate) fn start(
                 pump_engine_event_tx,
                 pump_engine_state,
                 pump_diagnostics,
-                audio_tap_command_rx,
                 #[cfg(windows)]
                 pump_dsp_chain,
                 #[cfg(windows)]
@@ -1871,7 +1689,6 @@ pub(crate) fn start(
         sample_rate,
         stream_id,
         diagnostics,
-        audio_tap,
         #[cfg(windows)]
         dsp_control,
     })
@@ -1988,7 +1805,6 @@ fn run_pump(
     engine_event_tx: crate::video::EngineEventSender,
     engine_state: Arc<AtomicU8>,
     diagnostics: Arc<AudioDiagnostics>,
-    audio_tap_command_rx: Receiver<AudioTapCommand>,
     #[cfg(windows)] dsp_chain: Option<AudioDspChain>,
     #[cfg(windows)] dsp_control: Option<Arc<LocalDspControl>>,
 ) {
@@ -2058,7 +1874,6 @@ fn run_pump(
     let mut was_preroll_suspended = clock.audio_preroll_suspended();
 
     let mut activated = false;
-    let mut active_audio_tap = None;
     let mut last_seen_seek_serial: u64 = 0;
     // T07 (v0.9.0): VST3 bridge wedge auto-disable のための連続失敗カウンタ。
     // `process_block` が連続 N 回 (= 約 N * block_duration ms の停滞) 失敗したら
@@ -3028,11 +2843,6 @@ fn run_pump(
             let processed_frequency_hz =
                 estimate_processed_frequency_hz(&chunk.samples, sample_rate);
 
-            refresh_audio_tap(&audio_tap_command_rx, &mut active_audio_tap);
-            // tap 接続時だけ samples を clone する。cpal callback と共有する AudioBuffer
-            // mutex の外なので、この allocation が PC 側の drain を待たせることはない。
-            let prepared_audio_tap = prepare_audio_tap_chunk(&active_audio_tap, &chunk);
-
             #[cfg(all(test, windows))]
             if matches!(
                 block_mode.as_ref(),
@@ -3095,7 +2905,6 @@ fn run_pump(
             if !committed {
                 continue;
             }
-            publish_prepared_audio_tap_chunk(&mut active_audio_tap, prepared_audio_tap);
             if let Some((processed_secs, chunk_secs)) = cap_exceeded {
                 crate::logger::log(format!(
                     "[audio-pump] processed cap exceeded: {processed_secs:.3}s + {chunk_secs:.3}s > {:.3}s target \
@@ -4161,7 +3970,6 @@ mod tests {
             event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
         let pump = {
             let buffer = Arc::clone(&buffer);
             let cancel = Arc::clone(&cancel);
@@ -4176,7 +3984,6 @@ mod tests {
                     event_tx,
                     playing_state(),
                     make_diag(),
-                    tap_rx,
                     Some(chain),
                     Some(control),
                 );
@@ -4249,7 +4056,6 @@ mod tests {
             event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
         let pump_buffer = Arc::clone(&buffer);
         let pump_cancel = Arc::clone(&cancel);
         let pump = std::thread::spawn(move || {
@@ -4262,7 +4068,6 @@ mod tests {
                 event_tx,
                 playing_state(),
                 make_diag(),
-                tap_rx,
                 Some(chain),
                 Some(control),
             );
@@ -4721,7 +4526,6 @@ mod tests {
                 event_tx,
                 Arc::new(crate::video::VideoUiWake::default()),
             );
-            let (_tap_tx, tap_rx) = unbounded();
             let cancel = Arc::new(AtomicBool::new(false));
             let worker = {
                 let (clock, buffer, cancel) = (clock.clone(), buffer.clone(), cancel.clone());
@@ -4735,7 +4539,6 @@ mod tests {
                         event_tx,
                         playing_state(),
                         make_diag(),
-                        tap_rx,
                         #[cfg(windows)]
                         None,
                         #[cfg(windows)]
@@ -4971,7 +4774,6 @@ mod tests {
             event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = {
             let (clock, buffer, cancel) = (clock.clone(), buffer.clone(), cancel.clone());
@@ -4985,7 +4787,6 @@ mod tests {
                     event_tx,
                     playing_state(),
                     make_diag(),
-                    tap_rx,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -5134,7 +4935,6 @@ mod tests {
         let diagnostics = make_diag();
         let pump_cancel = Arc::new(AtomicBool::new(false));
         let (shutdown_tx, shutdown_rx) = bounded(1);
-        let (tap_tx, tap_rx) = unbounded();
         let pump = {
             let rx = handles.audio_rx.clone();
             let buffer = Arc::clone(&buffer);
@@ -5152,7 +4952,6 @@ mod tests {
                     engine_event_tx,
                     state,
                     diagnostics,
-                    tap_rx,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -5240,7 +5039,6 @@ mod tests {
         let _ = shutdown_tx.try_send(());
         demux_cancel.store(true, Ordering::Release);
         pump.join().unwrap();
-        drop(tap_tx);
     }
 
     fn disconnected_pump_releases_eof_gate(loop_enabled: bool) {
@@ -5277,7 +5075,6 @@ mod tests {
             raw_event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
         let pump = {
             let buffer = Arc::clone(&buffer);
             let cancel = Arc::clone(&cancel);
@@ -5293,7 +5090,6 @@ mod tests {
                     event_tx,
                     state,
                     diagnostics,
-                    tap_rx,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -5402,7 +5198,6 @@ mod tests {
             raw_event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
         let state = Arc::new(AtomicU8::new(state_code::BUFFERING));
         let worker = {
             let clock = Arc::clone(&clock);
@@ -5418,7 +5213,6 @@ mod tests {
                     event_tx,
                     state,
                     diagnostics,
-                    tap_rx,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -5520,7 +5314,6 @@ mod tests {
             raw_event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
         let state = Arc::new(AtomicU8::new(state_code::BUFFERING));
         let worker = {
             let clock = Arc::clone(&clock);
@@ -5536,7 +5329,6 @@ mod tests {
                     event_tx,
                     state,
                     diagnostics,
-                    tap_rx,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -5623,7 +5415,6 @@ mod tests {
             raw_event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
         let (done_tx, done_rx) = bounded(1);
         clock.note_audio_worker_exit();
         let pump = {
@@ -5641,7 +5432,6 @@ mod tests {
                     event_tx,
                     state,
                     make_diag(),
-                    tap_rx,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -5682,63 +5472,11 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_tap_preserves_playback_chunk_bit_for_bit_and_allocation() {
-        let (_command_tx, command_rx) = unbounded();
-        let mut active = None;
-        let samples = vec![0.0, -0.0, 0.25, -0.5, f32::from_bits(0x7fc0_0001)];
-        let expected_bits = samples
-            .iter()
-            .map(|sample| sample.to_bits())
-            .collect::<Vec<_>>();
-        let chunk = make_chunk(samples, 3.25, 96_000.0);
-        let samples_ptr = chunk.samples.as_ptr();
-        let samples_capacity = chunk.samples.capacity();
-
-        refresh_audio_tap(&command_rx, &mut active);
-        let prepared = prepare_audio_tap_chunk(&active, &chunk);
-        publish_prepared_audio_tap_chunk(&mut active, prepared);
-        let mut playback = std::collections::VecDeque::with_capacity(1);
-        playback.push_back(chunk);
-
-        let output = playback.pop_front().unwrap();
-        assert_eq!(output.samples.as_ptr(), samples_ptr);
-        assert_eq!(output.samples.capacity(), samples_capacity);
-        assert_eq!(
-            output
-                .samples
-                .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>(),
-            expected_bits
-        );
-    }
-
-    #[test]
-    fn remote_local_mute_does_not_change_post_dsp_tap_payload() {
-        let clock = make_clock();
-        let _mute = clock.acquire_remote_local_output_mute();
-        assert_eq!(clock.output_volume(), 0.0);
-
-        let expected = vec![0.25, -0.5, 0.75, -1.0];
-        let chunk = make_chunk(expected.clone(), 2.0, 96_000.0);
-        let (payload_tx, payload_rx) = bounded(1);
-        let mut active = Some(ActiveAudioTap {
-            owner_id: 1,
-            payload_tx,
-            dropped: Arc::new(AtomicU64::new(0)),
-        });
-        let prepared = prepare_audio_tap_chunk(&active, &chunk);
-        publish_prepared_audio_tap_chunk(&mut active, prepared);
-
-        assert_eq!(payload_rx.recv().unwrap().samples, expected);
-        assert_eq!(chunk.samples, vec![0.25, -0.5, 0.75, -1.0]);
-    }
-
-    #[test]
     fn remote_local_mute_keeps_playing_callback_as_processed_consumer() {
         let buf = make_buffer(48_000);
         let clock = make_clock();
         let _mute = clock.acquire_remote_local_output_mute();
+        assert_eq!(clock.output_volume(), 0.0);
         let samples_per_sec = buf.lock().unwrap().samples_per_sec;
         buf.lock()
             .unwrap()
@@ -5771,7 +5509,6 @@ mod tests {
             raw_event_tx,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        let (_tap_tx, tap_rx) = unbounded();
 
         let pump = {
             let buffer = Arc::clone(&buffer);
@@ -5789,7 +5526,6 @@ mod tests {
                     event_tx,
                     engine_state,
                     diagnostics,
-                    tap_rx,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -5869,62 +5605,6 @@ mod tests {
         cancel.store(true, Ordering::Release);
         let _ = shutdown_tx.try_send(());
         pump.join().unwrap();
-    }
-
-    #[test]
-    fn dropping_audio_tap_lease_detaches_and_restores_allocation_free_playback_path() {
-        let (command_tx, command_rx) = unbounded();
-        let controller = AudioTapController {
-            command_tx,
-            next_owner_id: Arc::new(AtomicU64::new(1)),
-        };
-        let (lease, payload_rx) = controller.attach(1).unwrap();
-        let mut active = None;
-        refresh_audio_tap(&command_rx, &mut active);
-        drop(lease);
-        refresh_audio_tap(&command_rx, &mut active);
-
-        let chunk = make_chunk(vec![0.25, -0.25], 0.0, 96_000.0);
-        assert!(matches!(
-            prepare_audio_tap_chunk(&active, &chunk),
-            PreparedAudioTapChunk::NotConnected
-        ));
-        assert!(matches!(
-            payload_rx.try_recv(),
-            Err(crossbeam_channel::TryRecvError::Disconnected)
-        ));
-    }
-
-    #[test]
-    fn full_tap_never_blocks_playback_and_counts_drop() {
-        let (payload_tx, payload_rx) = bounded(1);
-        payload_tx
-            .try_send(make_chunk(vec![1.0, -1.0], 0.0, 96_000.0))
-            .unwrap();
-        let dropped = Arc::new(AtomicU64::new(0));
-        let active = Some(ActiveAudioTap {
-            owner_id: 7,
-            payload_tx,
-            dropped: Arc::clone(&dropped),
-        });
-        let (done_tx, done_rx) = bounded(1);
-
-        std::thread::spawn(move || {
-            let mut active = active;
-            let chunk = make_chunk(vec![0.25, -0.25], 0.1, 96_000.0);
-            let prepared = prepare_audio_tap_chunk(&active, &chunk);
-            publish_prepared_audio_tap_chunk(&mut active, prepared);
-            let mut playback = std::collections::VecDeque::new();
-            playback.push_back(chunk);
-            done_tx.send(playback.pop_front().unwrap()).unwrap();
-        });
-
-        let playback_chunk = done_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("full tap path must not wait for receiver capacity");
-        assert_eq!(playback_chunk.samples, vec![0.25, -0.25]);
-        assert_eq!(dropped.load(Ordering::Relaxed), 1);
-        assert_eq!(payload_rx.len(), 1);
     }
 
     fn make_audio_frame(seek_serial: u64) -> AudioFrame {

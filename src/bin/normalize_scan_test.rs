@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use mimageviewer::video::normalize_scanner::{
-    NormalizeScanProgress, scan_audio_loudness, scan_audio_loudness_with_provisional,
+    NormalizeScanError, NormalizeScanProgress, scan_audio_loudness,
+    scan_audio_loudness_with_provisional,
 };
 
 struct Options {
@@ -46,29 +47,39 @@ fn main() {
         opts.target_milli,
         opts.provisional_after_secs
     );
+    let stream_index = default_audio_stream_index(path);
     let t0 = Instant::now();
     let mut provisional_count = 0_u32;
-    let result = if let Some(after_secs) = opts.provisional_after_secs {
-        let mut on_provisional = |r: mimageviewer::video::normalize_types::NormalizeResult| {
-            provisional_count += 1;
-            println!(
-                "\n=== provisional #{} at {:.2}s wall ===",
-                provisional_count,
-                t0.elapsed().as_secs_f64()
-            );
-            print_result(&r);
-        };
-        scan_audio_loudness_with_provisional(
-            path,
-            opts.target_milli,
-            cancel,
-            progress.clone(),
-            after_secs,
-            &mut on_provisional,
-        )
-    } else {
-        scan_audio_loudness(path, opts.target_milli, cancel, progress.clone())
-    };
+    let result = stream_index.and_then(|stream_index| {
+        if let Some(after_secs) = opts.provisional_after_secs {
+            let mut on_provisional = |r: mimageviewer::video::normalize_types::NormalizeResult| {
+                provisional_count += 1;
+                println!(
+                    "\n=== provisional #{} at {:.2}s wall ===",
+                    provisional_count,
+                    t0.elapsed().as_secs_f64()
+                );
+                print_result(&r);
+            };
+            scan_audio_loudness_with_provisional(
+                path,
+                stream_index,
+                opts.target_milli,
+                cancel,
+                progress.clone(),
+                after_secs,
+                &mut on_provisional,
+            )
+        } else {
+            scan_audio_loudness(
+                path,
+                stream_index,
+                opts.target_milli,
+                cancel,
+                progress.clone(),
+            )
+        }
+    });
     let elapsed = t0.elapsed();
 
     println!(
@@ -89,6 +100,17 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+fn default_audio_stream_index(path: &Path) -> Result<usize, NormalizeScanError> {
+    let input = ffmpeg_the_third::format::input(path)
+        .map_err(|e| NormalizeScanError::Ffmpeg(format!("open input: {e}")))?;
+    // Match the player's default audio selection; stream 0 may be video.
+    input
+        .streams()
+        .best(ffmpeg_the_third::media::Type::Audio)
+        .map(|stream| stream.index())
+        .ok_or(NormalizeScanError::NoAudio)
 }
 
 fn parse_options() -> Result<Options, String> {

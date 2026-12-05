@@ -43424,6 +43424,7 @@ impl App {
     /// `archive_source_override` 付きで開く (RAR 等と同じ pending_nav 経路)。
     /// `auto_fullscreen` はグリッドの自動フルスクリーン予約を取り下げて提案に
     /// 置き換えた場合に true (変換完了後に 1 ページ目を自動フルスクリーン表示)。
+    #[cfg(test)]
     fn offer_zip_foreign_archive_conversion(
         &mut self,
         zip_path: &Path,
@@ -44104,6 +44105,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     pub fn load_pdf_as_folder(&mut self, pdf_path: PathBuf) {
         let _ = self.load_pdf_as_folder_owned(
             pdf_path,
@@ -54367,6 +54369,7 @@ impl App {
     /// `poll_rename_migration_pending` が拾って in-memory キャッシュを引き直す。
     /// ジョブはジャーナルにも書かれ、終了 / クラッシュ / トレイ Exit を跨いでも次回起動時に
     /// 再実行される。通常終了は `on_exit`、App drop は writer の Drop が最新 snapshot を flush する。
+    #[cfg(test)]
     pub(crate) fn spawn_rename_key_migration(
         &mut self,
         old_path: std::path::PathBuf,
@@ -82386,6 +82389,7 @@ impl App {
     /// The path generation ledger is App-global while display caches remain
     /// context-local, so detached and main contexts converge without sharing a
     /// mutable cache instance.
+    #[cfg(test)]
     pub(crate) fn write_user_rating_shared(
         &mut self,
         key: &str,
@@ -82397,6 +82401,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(test)]
     fn write_user_rating_shared_deferred(
         &mut self,
         key: &str,
@@ -90794,6 +90799,7 @@ impl App {
     /// sidecar ミラーを書く」順序でこの境界を守っていた。非同期でも順序は同じで、
     /// ミラーを書くのは [`Self::apply_local_adjust_write_completion`] が `Committed` を
     /// 受け取ったときだけ。ここでは**メモリと presence だけ**を進める。
+    #[cfg(test)]
     pub(crate) fn set_local_adjust_layers_for_idx(
         &mut self,
         idx: usize,
@@ -90854,6 +90860,7 @@ impl App {
     /// 完了は必ず古い順に届く。受理された古い完了を「新しい要求が控えているから」と
     /// 捨てると、その新しい要求が失敗したときに**正本には古い内容があるのに sidecar には
     /// 何も無い**状態で止まる (2026-08-31 Codex P2)。
+    #[cfg(test)]
     pub(crate) fn apply_local_adjust_write_completion(
         &mut self,
         completion: crate::local_adjust_write_worker::LocalAdjustWriteCompletion,
@@ -94921,6 +94928,7 @@ impl App {
         self.insert_retained_final_ai_with_used_upscale(idx, key, edit_size, pixels, true)
     }
 
+    #[cfg(test)]
     fn insert_retained_final_ai_with_used_upscale(
         &mut self,
         idx: usize,
@@ -94969,6 +94977,7 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn insert_retained_final_ai_with_key(
         &mut self,
         idx: usize,
@@ -102607,6 +102616,7 @@ impl App {
     ///
     /// Gated like every other display texture: this is a fallback the resolvers hand off to, so
     /// without a check of its own it becomes the way a stale picture reaches the screen.
+    #[cfg(test)]
     pub(crate) fn ensure_passthrough_rendition(
         &mut self,
         ctx: &egui::Context,

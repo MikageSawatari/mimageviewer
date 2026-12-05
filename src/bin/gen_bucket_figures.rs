@@ -519,7 +519,8 @@ fn save_figure(
 
     let encoded = webp::Encoder::from_rgb(&rgb, width as u32, height as u32).encode(WEBP_QUALITY);
     let output_path = output_dir.join(filename);
-    fs::write(&output_path, encoded.as_ref())?;
+    let encoded_bytes: &[u8] = encoded.as_ref();
+    fs::write(&output_path, encoded_bytes)?;
     let counts: Vec<_> = panels.iter().map(RenderedPanel::mask_count).collect();
     println!(
         "{}: {}x{}, mask pixels {:?}",

@@ -1537,6 +1537,17 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   - `key_input.rs`: `NativeDetachedInputSource::hwnd`、`NativeDetachedInputEvent::sequence`
   - `ui_dialogs/collections.rs`: `CollectionAddOrigin::Manager`、`ClassificationTarget::Relink`、
     `CollectionDialogOperation::Name`・`ExportSnapshot` (変えると凍結中の detached の分岐に及ぶため)
+- 2026-12-05 補足 (§1.996 の pre-push 警告検査の基準づくり): 上の 54 件は警告の行数で、非テストの `src/app.rs` の
+  `multiple methods are never used` は 1 行で 21 メソッドを含んでいた。そのうち detached と関係のないテスト専用の
+  wrapper 10 件 (`load_pdf_as_folder`・`offer_zip_foreign_archive_conversion`・`spawn_rename_key_migration`・
+  `write_user_rating_shared`(`_deferred`)・`set_local_adjust_layers_for_idx`・`apply_local_adjust_write_completion`・
+  `insert_retained_final_ai_with_used_upscale`・`insert_retained_final_ai_with_key`・`ensure_passthrough_rendition`) は
+  `warn-gate-996` の 9085037ff で `#[cfg(test)]` にした (detached の述語・viewport 経路には触れていない)。同じ警告に残るのは、
+  上の一覧の app.rs の項目に加えて `pause_current_active_viewer_context`・
+  `start_active_detached_book_context_from_scanned_folder_with_restore`・`park_active_detached_context_as_live_media`・
+  `save_detached_viewer_placement_from_logical_rect_with_source`・`activate_existing_detached_viewer_for_grid_open` と、
+  `cfg(not(windows))` の本番呼び出しがある `apply_jump_to_physical_folder_ready`。これらは基準ファイル
+  (`scripts/warning-baseline.txt`) に残し、リワーク側で整理する。
 
 ### 2026-12-04: 合成フォルダサムネイルの回転失効を非マウント owner にも適用（§1.873 P2-1）
 

@@ -136,11 +136,6 @@ pub(crate) enum CacheMaintResult {
 pub(crate) struct CacheMaintPending {
     pub task: CacheMaintTask,
     pub rx: mpsc::Receiver<CacheMaintResult>,
-    #[expect(
-        dead_code,
-        reason = "A cancellation writer appears to be missing; retain the worker cancellation owner while that separate lifecycle issue is investigated"
-    )]
-    pub cancel: Arc<AtomicBool>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -503,7 +498,6 @@ pub(crate) fn spawn(
         String,
     >,
 ) -> CacheMaintPending {
-    let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     let deletion = if matches!(task, CacheMaintTask::Stats) {
         None
@@ -524,7 +518,7 @@ pub(crate) fn spawn(
                 let _ = tx.send(CacheMaintResult::Error(format!(
                     "キャッシュを整理中です: {error}"
                 )));
-                return CacheMaintPending { task, rx, cancel };
+                return CacheMaintPending { task, rx };
             }
         }
     };
@@ -664,7 +658,7 @@ pub(crate) fn spawn(
             "worker を開始できません: {e}"
         )));
     }
-    CacheMaintPending { task, rx, cancel }
+    CacheMaintPending { task, rx }
 }
 
 /// One completed physical inventory job on the existing heavy queue. The caller

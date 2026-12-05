@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ffmpeg_the_third as ffmpeg;
-use mimageviewer::video::normalize_scanner::{NormalizeScanProgress, scan_audio_loudness};
+use mimageviewer::video::normalize_scanner::{
+    NormalizeScanError, NormalizeScanProgress, scan_audio_loudness,
+};
 
 const DEFAULT_TARGET_MILLI: i32 = -14_000;
 const DEFAULT_SAMPLE: usize = 8;
@@ -342,8 +344,17 @@ fn scan_one(idx: usize, worker_id: usize, path: PathBuf, target_milli: i32) -> B
     let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(NormalizeScanProgress::default());
+    let stream_index = default_audio_stream_index(&path);
     let t0 = Instant::now();
-    let result = scan_audio_loudness(&path, target_milli, cancel, Arc::clone(&progress));
+    let result = stream_index.and_then(|stream_index| {
+        scan_audio_loudness(
+            &path,
+            stream_index,
+            target_milli,
+            cancel,
+            Arc::clone(&progress),
+        )
+    });
     let elapsed = t0.elapsed();
     let duration_ms = progress.duration_ms.load(Ordering::Acquire);
     let pts_processed_ms = progress.pts_processed_ms.load(Ordering::Acquire);
@@ -378,6 +389,17 @@ fn scan_one(idx: usize, worker_id: usize, path: PathBuf, target_milli: i32) -> B
             error: Some(e.to_string()),
         },
     }
+}
+
+fn default_audio_stream_index(path: &Path) -> Result<usize, NormalizeScanError> {
+    let input = ffmpeg::format::input(path)
+        .map_err(|e| NormalizeScanError::Ffmpeg(format!("open input: {e}")))?;
+    // Match the player's default audio selection; stream 0 may be video.
+    input
+        .streams()
+        .best(ffmpeg::media::Type::Audio)
+        .map(|stream| stream.index())
+        .ok_or(NormalizeScanError::NoAudio)
 }
 
 fn print_result_line(done: usize, total: usize, result: &BenchResult) {

@@ -2141,7 +2141,8 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
   (Phase 8.K で 500ms から下げた、典型的 audio_buf hover 帯に合わせた)
 - remote headless player も同じ default device、audio pump、cpal callback を起動する。
   remote local mute は `output_volume` だけを 0 にし、Playing 中の processed queue 消費と
-  audio PTS 更新は継続する。Remote audio tap は processed push 直前なので mute の上流にある
+  audio PTS 更新は継続する。配信音声は独立した時計なし worker が生成するため、ローカル mute の
+  影響を受けない。接続者の無い旧 Remote audio tap は §1.996 で撤去した
 - Remote AAC encoder は session attach 時の source 位置を映像と共通の原点にする。PDC 補正後の
   初期 `ProcessedChunk` が原点前から始まる場合、完全に前の区間は drop、原点を跨ぐ区間は
   sample 単位で先頭だけを trim し、保持 sample の実 source PTS を共通 timeline へ写す。

@@ -10,7 +10,7 @@
 | 型・借用・依存関係だけ早く確認 | `cargo check -p mimageviewer --bin mimageviewer-core` | 本体 core |
 | 変更したモジュールのテスト | `cargo test -p mimageviewer --lib <filter>` | 本体の指定テストだけ実行 |
 | 変更ファイルから反復テストを選ぶ | `.\scripts\test-focused.ps1` | nextest、選択を毎回表示、0件一致は非ゼロ |
-| 本体lib全件と成功結果の再利用 | `.\scripts\test-lib-full.ps1` | nextest、同じ内容・条件の成功台帳があれば実行を省略 |
+| 本体lib全件と成功結果の再利用 | `.\scripts\test-lib-full.ps1` | 非テストのlib/bins check → nextest。同じ内容・条件で両方成功した台帳があれば省略 |
 | 診断用の窓固定・入力観測のテスト | `cargo test -p mimageviewer --lib <filter> --features test-script` | `test_script` / `native_ui_smoke`等の対象。通常core checkも別に行う |
 | 実アプリ用の軽量ビルド | `.\scripts\build-dev.ps1` | core・remote・EPUB worker・MCP adapter・music-video editor を `dev-runtime` でビルド |
 | 自動操作用の使い捨て環境を準備 | `.\scripts\prepare-portable-smoke.ps1 -TestScript` | 診断portableを別出力先でbuildし、固定sandboxへ配置。起動はしない |
@@ -386,9 +386,22 @@ nextest対象外のworkspace doctestは同じfeatureで別段の `cargo test --d
   `-Force` だけが有効な同一結果を再実行する指定で、ファイルハッシュのキャッシュも使わず再計算する
   （実行前・実行後の照合とも）。既定の成功閾値は実行9,000件以上。
   ignore以外の全件を選び、default filter・retry・fail-fastによる取りこぼしを防ぐ。
+  MISS／`-Force` のときは nextest の前に `cargo check -p mimageviewer --lib --bins` を1回流し、
+  `cfg(test)` で隠れる本番コードのコンパイル不整合も検出する。`-Features`／`-NoDefaultFeatures` は
+  checkにも同じ値を渡す。checkは通常のdev profile、nextestは指定のCargo profileを使う。
+  出力をそのまま表示し、終了時に `[test-lib-full] non-test check: <秒>s` を表示する。
+  check失敗（起動できない場合も含む）は**終了コード6**で止め、nextestを始めない。
+  台帳・ログの準備に失敗して通常実行へ進む経路でも、このcheckを先に通す。
+  非テストcheckの所要時間実測（§1.996、2026-12-05、設計担当が共有runnerで計測）: `src/lib.rs` を1つ触った直後（依存は
+  ビルド済み）で17.3秒・17.8秒（2回）。全件の約17分に対して1分未満の追加。cleanや依存の作り直しが要る状態ではもっと掛かる。
 - 台帳と各実行のcommand・JUnit・stdout/stderrは `target/test-lib-full/`。
   同じworktreeの読み取り専用レビューから参照可能。別worktreeとの共有はしない。
   JUnitの件数整合・exit 0・閾値を検査し、失敗・0件・実行中の入力変更を再利用しない。
+  receiptのcommand識別子は `nextest-run-v2-with-non-test-check` とし、checkの引数もキーへ含める。
+  非テストcheckを含まない旧 `nextest-run-v1` の成功記録は再利用しないため、更新後は同じ条件でも
+  一度MISSになる。新方式でcheckと全件の両方が成功した同一条件のHITだけ、checkとnextestの両方を省く
+  （HITより前のviewer context監査・DLL準備は従来どおり）。`-Force`でcheckが失敗した場合も、以前の
+  同条件の成功記録は再利用しない。
   台帳が書けなくても通常のテストは実行し、記録失敗は警告だけにする。
   stdout/stderrは受信した文字列をchunkごとにflushして保存するため、停止中もSLOW行とテスト名を確認できる。
   LF／CRLF／末尾改行なしを変換せず、戻り値の全文とlogの内容を一致させる。
@@ -441,6 +454,10 @@ nextest対象外のworkspace doctestは同じfeatureで別段の `cargo test --d
 台帳HIT前の監査と監査失敗時の台帳非記録も検査する。
 `powershell -NoProfile -File scripts/test-test-tools.ps1 -AuditOnly` はlauncherをmockし、
 監査のコマンド・順序・失敗後の打ち切り・起動例外だけをCargoなしで検査する。
+`powershell -NoProfile -File scripts/test-test-tools.ps1 -LibPreflightOnly` は
+`test-lib-preflight.ps1` の模擬fixtureだけを流し、Cargoを起動せずに非テストcheckの成功／失敗、
+feature共有、旧receiptのMISS・新receiptのHIT、`-Force`失敗時の無効化、台帳準備失敗時の経路を検査する。
+このfixtureは通常の `test-test-tools.ps1` にも含み、ログを `target/test-lib-preflight-*/` に残す。
 実子processの末尾改行なし・LF・CRLF・stdout/stderr交互出力・複数buffer分の出力を、
 従来のReadToEndAsync経路と逐次経路の戻り値・disk logで照合する。
 終了前のSLOW行と改行前の部分出力が両logへflushされることも通知で検査する。
