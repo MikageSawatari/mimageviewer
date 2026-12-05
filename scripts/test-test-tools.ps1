@@ -1,11 +1,16 @@
 # Behavioral regression suite using real Git/nextest and a disposable tiny crate.
 # -AuditOnly tests the audit helper with a mock launcher; no Cargo is started.
+# -LibPreflightOnly tests the library wrapper with mocks; no Cargo is started.
 # No commits, application launches, normal profile data, or tool installations.
 [CmdletBinding()]
-param([switch] $Benchmark, [switch] $AuditOnly)
+param([switch] $Benchmark, [switch] $AuditOnly, [switch] $LibPreflightOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'test-tools-common.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($LibPreflightOnly) {
+    & (Join-Path $PSScriptRoot 'test-lib-preflight.ps1')
+    exit $LASTEXITCODE
+}
 function Test-MivViewerContextAudit {
     # Shadow the process launcher in this scope; no Cargo process can start.
     $calls = New-Object 'System.Collections.Generic.List[string]'
@@ -43,6 +48,8 @@ function Test-MivViewerContextAudit {
 }
 Test-MivViewerContextAudit
 if ($AuditOnly) { exit 0 }
+& (Join-Path $PSScriptRoot 'test-lib-preflight.ps1')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $PSScriptRoot 'test-setup-test-dlls.ps1')
 $fixture = Join-Path $repo ('target/test-tools-regression-' + [guid]::NewGuid().ToString('N'))
 [void] [IO.Directory]::CreateDirectory((Join-Path $fixture 'src'))

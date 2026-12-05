@@ -1,4 +1,4 @@
-# Run all main-library tests with nextest and reuse a verified success receipt.
+# Check non-test targets, then run all library tests or reuse a verified receipt.
 [CmdletBinding()]
 param(
     [string[]] $Features = @(),
@@ -17,6 +17,7 @@ $auditExit = Invoke-MivViewerContextAudit $RepoRoot
 if ($auditExit -ne 0) { exit $auditExit }
 & (Join-Path $PSScriptRoot 'setup-test-dlls.ps1') -RepoRoot $RepoRoot -CargoProfile $CargoProfile
 $featureArgs = @(Get-MivFeatureArguments $Features -NoDefaultFeatures:$NoDefaultFeatures)
+$nonTestCheckArgs = @('check', '-p', 'mimageviewer', '--lib', '--bins') + $featureArgs
 $selection = @('-p', 'mimageviewer', '--lib', '-E', 'all()')
 $store = Join-Path $RepoRoot 'target/test-lib-full'
 $sourceId = $null
@@ -25,7 +26,8 @@ try {
     $sourceId = Get-MivSourceId $RepoRoot -ForceHash:$Force
     $environmentId = Get-MivEnvironmentId $RepoRoot
     $runtimeId = Get-MivNativeRuntimeId $RepoRoot $CargoProfile
-    $commandId = @('nextest-run-v1') + $selection + $featureArgs + @($CargoProfile, $NextestProfile, 'ignore-default-filter', 'run-ignored=default', 'retries=0', 'fail-fast=false')
+    # Old receipts did not verify cfg(not(test)); never reuse them for this gate.
+    $commandId = @('nextest-run-v2-with-non-test-check') + $nonTestCheckArgs + @('then-nextest') + $selection + $featureArgs + @($CargoProfile, $NextestProfile, 'ignore-default-filter', 'run-ignored=default', 'retries=0', 'fail-fast=false')
     $key = Get-MivTextHash (($commandId -join "`n") + "`n$sourceId`n$environmentId`n$runtimeId")
     $receiptPath = Join-Path $store ($key + '.json')
     if (-not $Force -and [IO.File]::Exists($receiptPath)) {
@@ -50,6 +52,30 @@ if ($key -and [IO.File]::Exists($receiptPath)) {
     # A failed forced rerun must not leave an older success reusable.
     try { [IO.File]::Delete($receiptPath) }
     catch { Write-Warning "Cannot invalidate prior receipt; do not reuse it after this rerun: $_"; $key = $null }
+}
+# Keep this before ledger preparation so the no-ledger fallback also checks.
+Write-Host "[test-lib-full] cargo $($nonTestCheckArgs -join ' ')"
+$checkWatch = [Diagnostics.Stopwatch]::StartNew()
+$checkExit = 1
+Push-Location $RepoRoot
+try {
+    $savedErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    # Native stderr must remain visible without becoming a terminating PS5 error.
+    # Leave failure set if Cargo cannot start and LASTEXITCODE is not updated.
+    $LASTEXITCODE = 1
+    & cargo @nonTestCheckArgs
+    $checkExit = $LASTEXITCODE
+} catch { Write-Host "[test-lib-full] Cannot complete non-test check: $_" }
+finally {
+    $ErrorActionPreference = $savedErrorActionPreference
+    Pop-Location
+    $checkWatch.Stop()
+    Write-Host ('[test-lib-full] non-test check: {0}s' -f $checkWatch.Elapsed.TotalSeconds.ToString('F1', [Globalization.CultureInfo]::InvariantCulture))
+}
+if ($checkExit -ne 0) {
+    Write-Host '[test-lib-full] FAIL: non-test build did not pass; fix it and rerun. Library tests were not started.'
+    exit 6
 }
 try { $run = New-MivTestRun $RepoRoot 'test-lib-full' $NextestProfile }
 catch {
