@@ -23,7 +23,7 @@ use crate::settings::{
     DetailsColumnId, DetailsColumnWidth, DetailsRowStyle, DetailsSelectionBarMode,
     DetailsSizeDisplayMode, DetailsSortKey, FacetCalendarDate, FacetDatePreset,
     FacetDurationPreset, FacetEditFlag, FacetItemKind, FacetSizePreset, FacetSizeUnit,
-    FacetSizeValue, FacetTagMode, GridClickSelectionMode, GridViewMode,
+    FacetSizeValue, FacetTagMode, FacetTagSort, GridClickSelectionMode, GridViewMode,
 };
 use crate::tag_view::{TagViewMenuChoice, tag_view_menu_sections};
 
@@ -2390,6 +2390,13 @@ fn facet_choice_body_height(ui: &egui::Ui, choice_count: usize) -> f32 {
     let rows = choice_count.min(FACET_CHOICE_MENU_VISIBLE_ROWS).max(1) as f32;
     let gaps = (rows - 1.0).max(0.0) * spacing.item_spacing.y;
     row_h * rows + gaps + spacing.item_spacing.y * 2.0 + 4.0
+}
+
+/// Input is already in tag-key order; stable count sorting preserves that order for ties.
+fn sort_facet_tag_choices<T>(choices: &mut [T], sort: FacetTagSort, count: impl Fn(&T) -> usize) {
+    if sort == FacetTagSort::Count {
+        choices.sort_by_key(|choice| std::cmp::Reverse(count(choice)));
+    }
 }
 
 fn show_virtualized_facet_choice_rows(
@@ -17181,7 +17188,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                     let auto_context = self.auto_tag_read_context();
                     let query_key = crate::tags_db::normalize_tag_key(&self.facet_tag_search_query);
-                    let auto_choices = auto_counts
+                    let mut auto_choices = auto_counts
                         .into_iter()
                         .filter_map(|(tag, count)| {
                             facet_auto_tag_choice(tag, count, &query_key, auto_context.as_ref())
@@ -17308,12 +17315,32 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             &mut self.facet_tag_search_query,
                         );
                     });
+                    let mut sort = self.settings.facet_tag_sort;
+                    ui.horizontal(|ui| {
+                        ui.label("並び:");
+                        ui.selectable_value(
+                            &mut sort,
+                            FacetTagSort::Name,
+                            FacetTagSort::Name.label(),
+                        );
+                        ui.selectable_value(
+                            &mut sort,
+                            FacetTagSort::Count,
+                            FacetTagSort::Count.label(),
+                        );
+                    });
+                    if sort != self.settings.facet_tag_sort {
+                        self.settings.facet_tag_sort = sort;
+                        self.settings.save();
+                    }
                     ui.separator();
                     if choices.is_empty() && auto_choices.is_empty() {
                         ui.label("タグ候補なし");
                     } else {
                         let choice_count = choices.len() + auto_choices.len();
-                        let choices = choices.into_iter().collect::<Vec<_>>();
+                        let mut choices = choices.into_iter().collect::<Vec<_>>();
+                        sort_facet_tag_choices(&mut choices, sort, |(_, (_, count))| *count);
+                        sort_facet_tag_choices(&mut auto_choices, sort, |(_, _, count)| *count);
                         show_virtualized_facet_choice_rows(
                             ui,
                             TAG_FACET_MENU_WIDTH,
@@ -25623,6 +25650,114 @@ mod content_category_facet_tests {
 #[cfg(test)]
 mod facet_filter_bar_tests {
     use super::*;
+
+    #[test]
+    fn facet_tag_sort_name_preserves_input_order() {
+        let mut choices = [("z", 0), ("a", 9), ("b", 3)];
+        let original = choices;
+        sort_facet_tag_choices(&mut choices, FacetTagSort::Name, |_| {
+            panic!("name order must not inspect counts")
+        });
+        assert_eq!(choices, original);
+    }
+
+    #[test]
+    fn facet_tag_sort_count_descending_places_zero_candidates_last() {
+        let mut choices = [("a", 0), ("b", 2), ("c", 7), ("d", 0), ("e", 1)];
+        sort_facet_tag_choices(&mut choices, FacetTagSort::Count, |(_, count)| *count);
+        assert_eq!(choices, [("c", 7), ("b", 2), ("e", 1), ("a", 0), ("d", 0)]);
+    }
+
+    #[test]
+    fn facet_tag_sort_count_preserves_input_order_for_ties() {
+        // Display names need not have the same order as the input's normalized tag keys.
+        let mut choices = [("z", 2), ("a", 2), ("y", 3), ("b", 3)];
+        sort_facet_tag_choices(&mut choices, FacetTagSort::Count, |(_, count)| *count);
+        assert_eq!(choices, [("y", 3), ("b", 3), ("z", 2), ("a", 2)]);
+    }
+
+    #[test]
+    fn facet_tag_sort_count_keeps_manual_and_ai_groups_separate() {
+        let mut manual = [("a", 1), ("b", 4)];
+        let mut auto = [("ai_a", 3), ("ai_b", 9)];
+        sort_facet_tag_choices(&mut manual, FacetTagSort::Count, |(_, count)| *count);
+        sort_facet_tag_choices(&mut auto, FacetTagSort::Count, |(_, count)| *count);
+        assert_eq!(
+            manual.into_iter().chain(auto).collect::<Vec<_>>(),
+            [("b", 4), ("a", 1), ("ai_b", 9), ("ai_a", 3)]
+        );
+    }
+
+    #[test]
+    fn facet_tag_sort_menu_changes_order_without_refiltering() {
+        use egui_kittest::kittest::Queryable;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let mut app = setup_app_for_test();
+        app.settings.facet_filter = Default::default();
+        app.settings.facet_filter.tags.insert("alpha".into());
+        app.settings.facet_filter.auto_tags.insert("zz_ai".into());
+        app.settings.facet_tag_sort = FacetTagSort::Name;
+        app.settings.tags.clear();
+        app.facet_tag_search_query.clear();
+        app.facet_tag_counts_cache = Some((
+            BTreeMap::from([("alpha".into(), 1), ("beta".into(), 3), ("gamma".into(), 3)]),
+            0,
+        ));
+        let before_filter = app.settings.facet_filter.clone();
+        let before_visible = app.visible_indices.clone();
+        let before_counts = app.facet_tag_counts_cache.clone();
+        let app = Rc::new(RefCell::new(app));
+        let draw_app = Rc::clone(&app);
+        let changed = Rc::new(Cell::new(false));
+        let draw_changed = Rc::clone(&changed);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 600.0))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    // The bar uses this return value to decide whether to refilter.
+                    let changed = draw_app.borrow_mut().draw_facet_tag_menu(ui);
+                    draw_changed.set(draw_changed.get() || changed);
+                });
+            });
+        harness.run();
+        harness.get_by_label("タグ (2)").click();
+        harness.run();
+
+        let painted_rows = |shapes: &[egui::epaint::ClippedShape]| {
+            let mut text = String::new();
+            for shape in shapes {
+                collect_shape_text(&shape.shape, &mut text);
+            }
+            text.lines()
+                .filter(|line| {
+                    (line.starts_with('#') || line.starts_with("AI #")) && line.ends_with(')')
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let name_order = ["#alpha (1)", "#beta (3)", "#gamma (3)", "AI #zz_ai (0)"];
+        assert_eq!(painted_rows(&harness.output().shapes), name_order);
+        for (sort, expected) in [
+            (
+                FacetTagSort::Count,
+                ["#beta (3)", "#gamma (3)", "#alpha (1)", "AI #zz_ai (0)"],
+            ),
+            (FacetTagSort::Name, name_order),
+        ] {
+            harness.get_by_label(sort.label()).click();
+            harness.run();
+            assert_eq!(app.borrow().settings.facet_tag_sort, sort);
+            assert_eq!(painted_rows(&harness.output().shapes), expected);
+            assert!(!changed.get(), "display order must not trigger refiltering");
+            let app = app.borrow();
+            assert_eq!(app.settings.facet_filter, before_filter);
+            assert_eq!(app.visible_indices, before_visible);
+            assert_eq!(app.facet_tag_counts_cache, before_counts);
+        }
+    }
 
     #[test]
     fn auto_tag_facet_choices_match_both_languages_in_every_name_mode() {

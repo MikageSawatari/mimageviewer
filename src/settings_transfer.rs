@@ -679,6 +679,7 @@ preferences_policy! {
         sort_order => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         rating_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         tag_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        facet_tag_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         subfolder_expansion_order => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         subfolder_expansion_max_depth => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         subfolder_expansion_filter_kinds => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -3142,7 +3143,7 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 549); // §1.995 adds three flipbook display preferences.
+        assert_eq!(entries.len(), 550); // Includes the facet tag popup's display order.
         assert_eq!(
             entries
                 .iter()
@@ -3155,7 +3156,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            360 // Includes the environment-specific AI upscale resident limit and the AI sidecar permission.
+            361 // Includes the facet tag popup's display order.
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -4030,6 +4031,33 @@ mod tests {
             .unwrap()
             .apply_to(&mut destination);
         assert!(destination.cache_book_cover_only);
+    }
+
+    #[test]
+    fn facet_tag_sort_remains_local_view_setting() {
+        let mut destination = Settings {
+            facet_tag_sort: crate::settings::FacetTagSort::Count,
+            ..Settings::default()
+        };
+        assert!(
+            classifications()
+                .iter()
+                .any(|(key, reason)| { *key == "facet_tag_sort" && reason.is_some() })
+        );
+        assert!(!wire_keys().contains(&"facet_tag_sort"));
+        let exported = export_preferences(&destination).unwrap();
+        let value: Value = serde_json::from_str(&exported.json).unwrap();
+        assert!(value["preferences"].get("facet_tag_sort").is_none());
+
+        let before = destination.clone();
+        parse_preferences(&document(json!({"facet_tag_sort": "Name"})))
+            .unwrap()
+            .apply_to(&mut destination);
+        assert_excluded_unchanged(&before, &destination);
+        assert_eq!(
+            destination.facet_tag_sort,
+            crate::settings::FacetTagSort::Count
+        );
     }
 
     #[test]
