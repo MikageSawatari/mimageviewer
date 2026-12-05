@@ -268,7 +268,7 @@
 
 ### 1.897 紙めくりの演出中に ROOT にフォーカスがあると、全画面のキーが処理されない可能性 (§1.341 の転送の分岐が子 viewport の描画中は常に偽) — §1.363 段 3 の作業から (2026-11-25)
 
-- 状態: **修正済み・未取り込み (08eda063a の関連 nextest 1851 件すべて成功、追加 R23(d) は 2ea13de17 で受付 / 描画の境界の fixture が失敗、修正後は未実行) (ブランチ fix-897-root-keys-as-values、実機での観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
+- 状態: **修正済み・未取り込み (a5e65f5d1 の関連 nextest 378 件すべて成功、製品コードは 08eda063a の関連 1851 件成功から不変。独立実装レビュー ACCEPT) (ブランチ fix-897-root-keys-as-values、実機での観測なし)、収録版未定**。script-363 の担当の報告: §1.341 の、ROOT から転送されたキーの分岐 (`viewport_id` の比較) は、egui の Context の clone が同じ状態を共有するため子 viewport の描画中は常に偽になる。転送が起きるのは紙めくりの演出の間だけなので、その間に ROOT にフォーカスがあると、スクリプトに限らず通常のキーも処理されない可能性。この分岐を通る前提のテストが段 3 の作業中に実際に落ちた。詳細は共有メモ script-363-impl.md の末尾。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (a) 原因はコードで確定 + (d) detached 凍結。egui の Context は Arc 共有で `viewport_id()` は viewport stack の先頭なので (vendor/egui `context.rs` 751 行)、immediate viewport の子 pass の中では ROOT の比較 (`ui_fullscreen.rs` 29656 行付近) は常に偽。`input()` も子の入力を読むので、`begin_page_turn_viewer_frame` のループも ROOT のキーを見ていない。演出中に ROOT にフォーカスがあると ROOT pass は handled を返し、キー (Esc を含む) はどこにも消費されない (推論)。既存の転送テストは別々の Context を 2 つ作っていて本番の形と違う。直し方は ROOT のキーを値として運ぶ形だが、描画 / viewport の経路が detached と共有なので、凍結の決まり (ClaudeCode と Codex の構造修正への合意 + detached-rework-plan.md への記録) が要る。見え方は変わらない (落ちていたキーが処理される)。
 - 判断 2026-12-05 (利用者、統括経由): **Q5 で直す**。演出中も ROOT のキーは ROOT の pass の中で処理する (全画面を描く前に終了キー、描いた後に残りのキー。全画面の結果は戻り値で受ける)。ROOT で処理したキーの結果が 1 フレーム遅れて描かれることは了承済み。案 A (ROOT のキーを値として運び、全画面の pass で処理する) の、キー入力の共通部品への変更は行わない。設計は docs/page-turn-root-keys-897-plan.md (ブランチ fix-897-root-keys-as-values)。
 - 対応 2026-12-05 (担当: 確認セッション、ブランチ `fix-897-root-keys-as-values`、未取り込み): 原因は `src/ui_fullscreen.rs::fullscreen_root_input_for_frame` が共有 Context の clone を子 pass へ渡し、`begin_page_turn_viewer_frame` と描画中の ROOT 分岐が子の入力を読んでいたこと。
@@ -282,7 +282,8 @@
 - R23(d) の観測修正 2026-12-06: a14730ce0 の関連 378 件中 377 件成功、追加の 1 件だけ owner ID の比較で失敗。共通の begin-pass で Esc が focus を外し、App が前フレームの focus フラグから NULL / Focused を cache する順序を、実検索欄の ID と取り違えていた。begin-pass の helper ID と同じ pass の App cache を別々に厳密比較し、各キーの assertion に during_turn とキーを追加 (正本 §10.10)。製品コードは未変更。
 - R23(d) の fixture 修正 2026-12-06: 3645554d8 の関連 378 件中 377 件成功。通常側の全キー / Esc は通過し、演出側の最初の tick で失敗。簡易 seed の白い下地と実描画の黒い下地が不一致で正当に演出を終了していた。R23(d) の準備・実 wheel の開始・継続を同じ全体 update の実描画へ揃え、演出中のクリック / キー / barrier の期待は保ち、同じ Started tracker の継続も検査 (正本 §10.11)。製品コードは未変更。
 - R23(d) の受付 / 描画の境界の修正 2026-12-06: 2ea13de17 の関連 378 件中 377 件成功。実経路は子の描画後に ROOT が wheel を受け付けて Offered を作り、次の子の出力採用で Started になる。fixture は両段を同一 tick と仮定していた。Offered を厳密検査した上で次の owning pass を 1 回描き、同じ tracker の Started と origin を要求する (正本 §10.12)。期待の緩和・retry・時刻の延長・製品コードの変更は無し。
-- 次: 設計担当が受付 / 描画の境界を修正した回帰の nextest と指摘対応の確認を行う。修正後は未実行で、追加差分のレビュー結果は未受領。検証バイナリの build は未実施。
+- 確認 2026-12-06: a5e65f5d1 で page_turn_root_897 / operation_script の関連 nextest 378 件すべて成功 (設計担当が実行)。独立実装レビュー (Sol / xhigh) は構造的合意 AGREE、判定 ACCEPT (a5e65f5d1)。Esc の NULL owner は app.rs の共通処理が作る既存の値で、期待として受け入れることも妥当と判定。
+- 次: 統括が master へ取り込む (v5.14.0 には入れない)。取り込み後の lib 全件は統括。実機での観測なし、検証バイナリの build は未実施。
 
 ### 1.896 メインウィンドウの native 動画の全画面で、長押しの右クリックメニューが出ない可能性 — §1.363 段 3 の作業から (2026-11-25)
 
