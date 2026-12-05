@@ -123,6 +123,11 @@ impl Drop for MenuCapture {
 
 fn fixture() -> (crate::app::AppTestEnvForTest, egui::Context) {
     let ctx = egui::Context::default();
+    // Match the app creator in lib.rs: register input observers before the
+    // first pass, so detached drawing reads the begin-pass snapshot rather
+    // than trying to reconstruct input after the drawing owners consumed it.
+    crate::key_input::install_operation_input_plugin(&ctx);
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let mut app = crate::app::setup_app_for_test();
     let path = app.tmp.path().join("menu.mp4");
@@ -144,6 +149,11 @@ fn fixture() -> (crate::app::AppTestEnvForTest, egui::Context) {
         Some(crate::ring_shortcut::RightDragMode::Disabled);
     app.settings.page_turn_animation_enabled = false;
     app.settings.audio_normalize_enabled = false;
+    // This fixture models the ordinary video canvas with VST GUIs hidden.
+    // Settings::default leaves vst3_gui_visible=true, while
+    // handle_native_video_mouse_button deliberately suppresses playback clicks
+    // in that state. Keep that product gate and the toggle assertion unchanged.
+    app.settings.vst3_gui_visible = false;
     (app, ctx)
 }
 
@@ -164,6 +174,7 @@ fn button(button: NativeVideoMouseButton, down: bool) -> NativeVideoMouseButtonE
 }
 
 fn render(app: &mut App, ctx: &egui::Context) {
+    app.frame_counter += 1;
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -171,6 +182,7 @@ fn render(app: &mut App, ctx: &egui::Context) {
                 egui::vec2(900.0, 700.0),
             )),
             focused: true,
+            time: Some(app.frame_counter as f64 / 30.0),
             ..Default::default()
         },
         |ui| app.render_fullscreen_viewport(ui),
@@ -180,11 +192,16 @@ fn render(app: &mut App, ctx: &egui::Context) {
 
 fn assert_next_left_click_toggles_playback(app: &mut App, ctx: &egui::Context) {
     assert!(app.fs_context_menu_idx.is_none());
+    assert!(
+        !app.settings.vst3_gui_visible,
+        "the ordinary video canvas must own playback clicks"
+    );
     let playing = app.fs_video_player(0).unwrap().intent_playing();
     app.handle_native_video_mouse_button(ctx, 0, button(NativeVideoMouseButton::Left, true));
     assert!(app.native_video_pointer_down.is_some());
     let _clock = freeze_press_elapsed(app, NativeVideoMouseButton::Left, Duration::from_millis(10));
     app.handle_native_video_mouse_button(ctx, 0, button(NativeVideoMouseButton::Left, false));
+    assert!(app.native_video_pointer_down.is_none());
     assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !playing);
 }
 
