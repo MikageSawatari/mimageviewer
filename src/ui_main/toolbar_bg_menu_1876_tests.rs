@@ -215,6 +215,32 @@ fn section1748_address_band_primary_click_focuses_field_above_and_below() {
 }
 
 #[test]
+fn section1748_address_band_next_pass_left_arrow_keeps_focus() {
+    let mut harness = address_band_harness(1576.0, true);
+    let rect = address_rect(&harness);
+    let neighbor = harness.get_by_label("場所▼").rect();
+    assert!(neighbor.right() < rect.left());
+    assert!(neighbor.y_range().intersects(rect.y_range()));
+    let pos = egui::pos2(rect.center().x, rect.top() - 1.0);
+    primary_click(&mut harness, pos);
+    let id = egui::Id::unique("folder_address_input");
+    assert!(harness.ctx.memory(|memory| memory.has_focus(id)));
+    let passes = harness.state().toolbar_passes;
+    harness.event(egui::Event::Key {
+        key: egui::Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert_eq!(harness.state().toolbar_passes, passes + 1);
+    assert!(harness.ctx.memory(|memory| memory.has_focus(id)));
+    assert!(harness.state().app.address_has_focus);
+    assert_no_background_menu(&harness);
+}
+
+#[test]
 fn section1748_address_band_does_not_extend_into_neighbor_gaps() {
     for right in [false, true] {
         let mut harness = address_band_harness(1576.0, true);

@@ -78,6 +78,7 @@
 
 ## 4. 簡素化の検討
 
+- §1.748 の独立レビュー REVISE の P2 (2026-12-05) をコードで確認し修正。release 後の `request_focus` → `set_focus_lock_filter` では前 pass のフォーカス条件を満たさず、直後の矢印入力が `end_pass` で隣の部品へフォーカスを移し得た。空の描画 pass を挟むテストはこの条件を隠していた。新規フォーカスに初期 filter を設定する既存の公開 API が無いため、vendored egui に `Memory::request_focus_with_filter` を追加し、helper からフォーカスと矢印の filter を同時に設定する。既存 API の前 pass 条件は維持し、通常の `request_focus` は default filter で同じ動作を保つ。press 時点で取る案は長押し時にもフォーカスが入る変更になるため採らず、帯の release 時の要求を維持する。要求直後の次 pass に ← を送る helper・本体 toolbar の回帰と、Memory API の回帰を追加した。待ち・retry・追加状態・detached の述語・viewport 経路は変更しない。cargo・テスト・実機確認と再レビューは未実施。
 - 「前フレームの矩形を保持し、縮んだときだけ切る」といった状態を足さず、egui の Ui 背景 sense へ
   寄せて保持している矩形の役割を 1 つ減らす (`toolbar_content_rect` は他用途の読み取りだけになる)。
 - 案 B (吸い寄せを保つ): 背景を hover だけにし、secondary click / 長押しのフレームで、ポインタが背景の中にあり

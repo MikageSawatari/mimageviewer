@@ -515,12 +515,21 @@ fn lock_singleline_arrows(ctx: &egui::Context, id: egui::Id) {
 }
 
 /// Apply an accepted focus request after a helper-managed field's layout is known.
-/// Keep the same arrow lock and viewport focus contract as `show_singleline`'s
-/// explicit request, without redrawing the editor or changing its cursor state.
+/// Install the arrow filter atomically with focus: set_focus_lock_filter requires
+/// focus in the previous pass and cannot lock a release-time acquisition yet.
+/// Keep the viewport focus contract and cursor state without a settling pass.
 pub fn request_singleline_focus(response: &egui::Response) {
     let ctx = &response.ctx;
-    response.request_focus();
-    lock_singleline_arrows(ctx, response.id);
+    ctx.memory_mut(|memory| {
+        memory.request_focus_with_filter(
+            response.id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
     remember_text_focus(ctx, response.id, TextInputDiagnosticKeyPolicy::Standard);
 }
 
