@@ -258,9 +258,13 @@
 
 ### 1.901 VST の編集画面を出している間は、全画面のクリックがすべてフォーカス復帰の扱いになり、従来のクリック送りが効かない可能性 — §1.899 の設計から (2026-11-25)
 
-- 状態: **未着手・未確認 (コード読み、実行時の観測なし)、収録版未定**。dblclick-899 の担当の報告 (設計書 fullscreen-double-click-close-plan.md §12.7 (b)): クリック時に VST の編集画面が表示中だと、F2 の止め (押したフレームでハンドラごと早期 return) に毎回入るため、従来モードでもクリック送りが効かない見込み。
+- 状態: **修正済み・未取り込み (ブランチ fix-901-vst-visible-click、2026-12-05)**。以前の状態: 未着手・未確認 (コード読み、実行時の観測なし)、収録版未定。dblclick-899 の担当の報告 (設計書 fullscreen-double-click-close-plan.md §12.7 (b)): クリック時に VST の編集画面が表示中だと、F2 の止め (押したフレームでハンドラごと早期 return) に毎回入るため、従来モードでもクリック送りが効かない見込み。
 - 確認 2026-12-05 (担当: 確認セッション、master 1afeb7ba7 のコード読みと、書いた場合はテストの実行。製品の実行時の観測なし): 分類 (d) 相談。主張はコードと合う: `ui_fullscreen.rs` の focus_restore_click は `previous_foreign_foreground || vst_gui_visible` で、VST の項は前面の窓に関係なく設定値 (`vst3_enabled && vst3_gui_visible`) だけで決まる。ただしこれは出荷済みの意図した設計 (c0ab12e19、`docs/vst3-integration.md` 45-50 行「VST GUI 表示中は背景クリックをフォーカス復帰として抑止」)。追加の気付き (推測): `vst3_gui_visible` は実際に窓が見えているかではなく一斉表示トグルの保存値で、全画面を閉じると false に戻るが、各編集画面を × で閉じた後・動画から静止画への移動では戻らないので、編集画面が無いのにクリック送りが止まり得る。直すなら、設定値でなく DspBridge の実際に見えている slot で判定する案が最小。出荷済みの操作が変わり、detached と共有のハンドラなので相談。
-- 次: VST の編集画面を出したまま全画面でクリック送りが効くかを実機で確かめる。効かなければ、止める条件を「前面が別の窓になった直後」に限る形を設計する。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-901-vst-visible-click、未取り込み): `ui_fullscreen.rs` の `focus_restore_click` と `app/native_video.rs` の背景クリックが保存値 `vst3_gui_visible` を実際の表示と取り違えていた。案 B に従い両方を `DspBridge::has_visible_editor` へ接続。
+  `video/dsp/mod.rs` の既存 snapshot に全登録 editor HWND→PID を同じ revision で載せ、lock 外の OS 可視・非最小化・生存/PID 照合で判定する。保存トグル・foreground 判定・detached 述語/viewport・C++ は変更しない。
+  回帰: `vst_visible_901_still_click_uses_actual_editor_visibility` / `vst_visible_901_native_click_uses_actual_editor_visibility` と編集画面なし・登録の寿命の検査。cargo ビルド・テストは未実施。実行での確認は設計担当が行う。
+  追補 2026-12-05: 一括表示の後続 attach 待ちで先に見えた窓の公開が遅れる指摘を確認し、各 HWND の登録直後へ公開を追加。回帰 `vst_visible_901_show_all_publishes_first_editor_before_later_attach_finishes` を追加。Remote が同じユーザー VST bridge を共有する記述も訂正。cargo・実機は未実施。
+- 次: 設計担当が `vst_visible_901`・既存の F2/クリック回帰を実行し、実機で編集画面の 0 個 / 1 個以上と、個別に閉じた後・非表示・動画から静止画への移動を確認する。編集画面が見えている間のクリック抑止は維持する。
 
 ### 1.897 紙めくりの演出中に ROOT にフォーカスがあると、全画面のキーが処理されない可能性 (§1.341 の転送の分岐が子 viewport の描画中は常に偽) — §1.363 段 3 の作業から (2026-11-25)
 

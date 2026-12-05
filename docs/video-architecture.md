@@ -828,6 +828,9 @@ raise 経路で **allowlist 判定**):
 - **skip**: VST plugin の右クリックメニュー / file dialog / 独自 popup (`GetLastActivePopup(editor)`
   で検出)、mIV の設定ダイアログ等の未登録 mIV HWND、別 process
 
+背景クリックの VST による抑止は静止画と native 動画の両方で `DspBridge::has_visible_editor()` を使う (§1.901、未取り込み・実行未確認)。
+保存トグルでなく、既存 snapshot の全登録 container HWND→PID と OS の現在の可視・非最小化を読む。
+DSP inner lock・同期 IPC は入力側へ足さず、既存 foreground 判定・detached 述語/viewport と、編集画面が見えている間の抑止は維持する。
 詳細は [vst3-integration.md](vst3-integration.md) の "Fullscreen focus handoff" 節を参照。
 
 **Geometry / DPI / UI 表示倍率の同期**: presenter HWND の `WM_WINDOWPOSCHANGED` →

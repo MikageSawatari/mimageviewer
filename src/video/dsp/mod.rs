@@ -5,8 +5,8 @@
 //! - **C++ bridge プロセス** (`mimageviewer-vst3-host.exe`) を `include_bytes!` で
 //!   メイン exe に埋め込み、初回 VST3 enable 時に
 //!   `%APPDATA%\mimageviewer\vst3\` に展開する (PDFium / Susie ワーカーと同パターン)。
-//! - **DspBridge** は 1 本のチェーンを所有する。ローカル再生ではアプリ lifetime の
-//!   singleton、時計なしリモート配信ではセッション lifetime の別インスタンスを使う。
+//! - **DspBridge** は 1 本のチェーンを所有する。ユーザー VST のアプリ lifetime の
+//!   singleton をローカル再生と時計なしリモート配信で共有し、音響調整は別インスタンスを持つ。
 //! - **プラグインチェーン**: 全スロットを 1 bridge プロセス内で順番に処理する。
 //!   bypass=true のスロットはスキップし、チェーン全体の音声 IPC は 1 roundtrip。
 //! - 音声経路への結線は [`super::audio`] の audio-pump スレッドで行う。
@@ -19,6 +19,8 @@ pub mod extract;
 pub(crate) mod foreground;
 pub mod gui;
 pub mod scanner;
+#[cfg(test)]
+pub(crate) mod visible_editor_tests;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -245,10 +247,13 @@ pub enum GuiFailure {
     Attach(String),
 }
 
-/// Visible editor registration published as one immutable value. Readers clone
+/// Editor registrations and the visibility allowlist published atomically. Readers clone
 /// the Arc under a short lock and release it before querying any HWND.
 #[derive(Debug, Default)]
 pub(crate) struct EditorUiSnapshot {
+    /// All registered editor containers, including hidden/requested-hidden ones.
+    /// Visibility itself is read from Win32, never inferred from a show request.
+    pub(crate) registered_hwnd_pids: std::collections::HashMap<u64, u32>,
     pub(crate) hwnds: std::collections::HashSet<u64>,
     pub(crate) hwnd_pids: std::collections::HashMap<u64, u32>,
     pub(crate) bridge_pids: std::collections::HashSet<u32>,
@@ -717,6 +722,32 @@ impl DspBridge {
         Arc::clone(&self.editor_ui_snapshot)
     }
 
+    /// Whether this chain currently has a visible, restored editor container.
+    /// Clone the shared identity before native queries; never take the DSP inner
+    /// lock or send IPC to the plugin process from the input handler.
+    pub(crate) fn has_visible_editor(&self) -> bool {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        };
+        let editors = read_editor_ui_snapshot(&self.editor_ui_snapshot);
+        editors
+            .registered_hwnd_pids
+            .iter()
+            .any(|(&raw, &expected_pid)| {
+                let hwnd = HWND(raw as *mut _);
+                let mut pid = 0;
+                unsafe {
+                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    raw != 0
+                        && pid == expected_pid
+                        && IsWindow(Some(hwnd)).as_bool()
+                        && IsWindowVisible(hwnd).as_bool()
+                        && !IsIconic(hwnd).as_bool()
+                }
+            })
+    }
+
     /// HUD raise hook を登録する。引数のクロージャは `set_all_guis_topmost` 等の
     /// 末尾で発火される。クロージャ側は latest-value latch の更新だけを行い、
     /// 非ブロッキングで返ること (worker thread から呼ばれる可能性があるため)。
@@ -754,8 +785,9 @@ impl DspBridge {
     ///    GUI worker と UI thread の refresh が前後しても古い capture は publish しない。
     fn refresh_editor_hwnds_snapshot(&self) {
         // Step 1: revision と HWND capture を同じ inner lock で順序づける。
-        let (revision, candidates, bridge_pids): (
+        let (revision, candidates, registered_candidates, bridge_pids): (
             u64,
+            Vec<(u64, u32)>,
             Vec<(u64, u32)>,
             std::collections::HashSet<u32>,
         ) = {
@@ -766,6 +798,7 @@ impl DspBridge {
             (
                 self.editor_snapshot_revision.fetch_add(1, Ordering::AcqRel) + 1,
                 Self::editor_snapshot_candidates(&inner),
+                Self::registered_editor_snapshot_candidates(&inner),
                 Self::bridge_snapshot_candidates(&inner),
             )
         };
@@ -788,6 +821,7 @@ impl DspBridge {
         let filtered: Vec<(u64, u32)> = candidates.clone();
 
         let next = EditorUiSnapshot {
+            registered_hwnd_pids: registered_candidates.iter().copied().collect(),
             hwnds: filtered.iter().map(|(hwnd, _)| *hwnd).collect(),
             hwnd_pids: filtered.iter().copied().collect(),
             bridge_pids: bridge_pids.clone(),
@@ -805,7 +839,8 @@ impl DspBridge {
             self.editor_snapshot_revision.load(Ordering::Acquire),
             &candidates,
             &Self::editor_snapshot_candidates(&inner),
-        ) || bridge_pids != Self::bridge_snapshot_candidates(&inner)
+        ) || registered_candidates != Self::registered_editor_snapshot_candidates(&inner)
+            || bridge_pids != Self::bridge_snapshot_candidates(&inner)
         {
             return;
         }
@@ -818,6 +853,15 @@ impl DspBridge {
             .iter()
             .filter(|s| s.gui_hwnd != 0 && s.gui_visible)
             .map(|s| (s.gui_hwnd, s.bridge.process_id()))
+            .collect()
+    }
+
+    fn registered_editor_snapshot_candidates(inner: &DspBridgeInner) -> Vec<(u64, u32)> {
+        inner
+            .slots
+            .iter()
+            .filter(|slot| slot.gui_hwnd != 0)
+            .map(|slot| (slot.gui_hwnd, slot.bridge.process_id()))
             .collect()
     }
 
@@ -1924,7 +1968,9 @@ impl DspBridge {
     }
 
     pub fn attach_slot_gui_hidden(&self, idx: usize) -> Result<(), String> {
-        self.ensure_slot_gui_attached(idx, false, true)
+        let result = self.ensure_slot_gui_attached(idx, false, true);
+        self.refresh_editor_hwnds_snapshot();
+        result
     }
 
     pub fn set_slot_gui_remote_session_checked(
@@ -2410,6 +2456,11 @@ impl DspBridge {
             slot.gui_resize_session_active = false;
         }
         drop(inner);
+        // Publish each attached container before any later IPC (including the
+        // next slot's attach). A show-all worker may already have shown this
+        // editor while the remainder of the chain is still being attached.
+        // Both the IPC guard and inner lock are released before publication.
+        self.refresh_editor_hwnds_snapshot();
         // 新規作成時も「現在の topmost desired state」を反映
         // (= フルスクリーン中に作った HWND にも TOPMOST が必ず付く、Codex P3 対応)。
         if visible {
@@ -3228,6 +3279,8 @@ impl DspBridge {
             }
             slot.gui_hwnd = hwnd_u64;
         }
+        drop(inner);
+        self.refresh_editor_hwnds_snapshot();
     }
 
     /// 指定 idx の bridge への参照を取得して fn を実行する。

@@ -668,6 +668,8 @@ pub struct Bridge {
     #[cfg(test)]
     fake_commands: Option<std::sync::mpsc::Sender<serde_json::Value>>,
     #[cfg(test)]
+    fake_process_id: Option<u32>,
+    #[cfg(test)]
     fake_command_threads: Mutex<Vec<String>>,
     /// 同期 event 受信用 channel。spawn 時に起動した event-pump スレッドが
     /// stdout を読んで非同期 (LatencyChanged / ResetDone) 以外の event をここに流す。
@@ -846,6 +848,10 @@ impl Bridge {
         }
     }
     pub fn process_id(&self) -> u32 {
+        #[cfg(test)]
+        if let Some(pid) = self.fake_process_id {
+            return pid;
+        }
         self.child().map_or(0, Child::id)
     }
 
@@ -1084,6 +1090,8 @@ impl Bridge {
             stdin: Mutex::new(Some(stdin)),
             #[cfg(test)]
             fake_commands: None,
+            #[cfg(test)]
+            fake_process_id: None,
             #[cfg(test)]
             fake_command_threads: Mutex::new(Vec::new()),
             event_rx,

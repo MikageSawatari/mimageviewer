@@ -569,7 +569,7 @@ fn overflow_all_states_prevent_cursor_auto_hide_until_closed() {
 #[test]
 fn overflow_focus_reclaim_touch_uses_the_same_outside_tap_dismissal() {
     let _input = crate::key_input::lock_test_input();
-    // Headless focus provider: no real focus request or native window is used.
+    // Headless focus provider; the empty-region editor never activates or receives input.
     let _focus = crate::test_native_focus::scoped(11, 11, true);
     for state in STATES {
         for outside in [
@@ -582,6 +582,9 @@ fn overflow_focus_reclaim_touch_uses_the_same_outside_tap_dismissal() {
             app.fs_overflow_panel_state = state;
             app.settings.vst3_enabled = true;
             app.settings.vst3_gui_visible = true;
+            let editor = crate::video::dsp::visible_editor_tests::EditorWindow::new();
+            editor.register(&app.dsp_bridge);
+            editor.set_visible(true);
             let pos = outside
                 .unwrap_or_else(|| fs_overflow_panel_rect(viewport(), state).unwrap().center());
             let chrome = app.still_touch_chrome_is_latched(&ctx);
