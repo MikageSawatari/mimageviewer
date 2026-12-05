@@ -3230,7 +3230,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 187); // §1.995 adds three flipbook display preferences.
+        assert_eq!(wire.len(), 188); // §1.998 adds the thumbnail image-name preference.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
