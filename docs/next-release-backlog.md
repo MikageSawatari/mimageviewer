@@ -372,8 +372,12 @@
 
 ### 1.831 本の構成の確認で保留された Split / slice 付きの Wrap が、再開すると slice を失う — §1.823〜1.826 の作業から (2026-11-20)
 
-- 状態: **未着手・原因未確認、収録版未定**。scroll-823 (§1.823〜1.826) の作業中に、範囲外の既存の問題として報告された。通常のページ送りでも同じ形で起きるとのこと (scroll-823 の報告、コードからの見立てで実機未確認)。
+- 状態: **修正済み・未取り込み (ブランチ fix-831-deferred-slice、2026-12-05)**。以前の状態: 未着手・原因未確認、収録版未定。scroll-823 (§1.823〜1.826) の作業中に、範囲外の既存の問題として報告された。通常のページ送りでも同じ形で起きるとのこと (scroll-823 の報告、コードからの見立てで実機未確認)。
 - 確認 2026-12-05 (担当: 確認セッション、master 8ffa6df92 のコード読み (調査担当のサブエージェント)。テスト・製品の実行での観測なし): 分類 (a) + (d) 相談。同期の Split / Wrap (`ui_fullscreen.rs` の FsPageNav::Split・Wrap の処理) は着地の後に slice を設定するが、確認待ちの保持者 (`book_composition_permission.rs` の OpenIntent と BookTargetRoute::FullscreenNavigation) は slice を持たず、再開 (`complete_book_navigation_target_with_landing`) も slice を設定しない。open の受理が Full に戻し、`reconcile_fullscreen_page_slice` が先頭の側を選ぶので、前のページの後半へ戻る送りが前半に入る (推論、設計書 `fullscreen-scroll-page-turn-plan.md` §4.4.1 の 7 と一致)。Slideshow とページめくりのバリアは slice を保持している。直し方は FullscreenNavigation に slice を持たせ、着地後の slice の確定を 1 か所にまとめる形。確認待ちを挟んだ送りの入る側が変わる (待たない送りと同じになる) ので相談。テストの骨子は `src/app/tests/manual_nav_wrap_book.rs` の helper で作れる。
+- 対応 2026-12-05 (担当: 確認セッション、ブランチ fix-831-deferred-slice、未取り込み): 原因は `book_composition_permission.rs::BookTargetRoute` の FullscreenNavigation / ContinuousSeek が slice を持たず、`resume_qualified_book_target` が側を復元しないこと (コード読み)。
+  両経路へ `Option<PageSlice>` を載せ、同期 Split / Wrap と再開の着地を `ui_fullscreen.rs::finish_book_navigation_slice` に集約。Hidden の読み飛ばし・要求の置換・取消・世代変更は既存 owner と一緒に slice を破棄する。
+  テストは `manual_nav_split_previous_keeps_last_slice_after_checking_and_without_wait`、`manual_nav_wrap_keeps_slice_after_checking_and_without_wait` ほか、連結読み・置換・取消・古い許可の再照合 (設計書 §11 末尾に列挙)。
+  実行での確認は設計担当が行う。
 - 内容: 本の構成の表示許可の確認 (book composition permission) で保留になった送りのうち、Split (ページの分割) や slice 付きの Wrap (端で次の本 / ページへ回り込む送り) は、許可が下りて再開するときに slice (表示中のページの片側) の情報を落とす。
 - 経路 (scroll-823 がブランチ scroll-823-826 の 4645c54fb のコードを読んで確かめたもの、実機未確認): 別画像への `FsPageNav::Split(step)` は、`src/ui_fullscreen.rs` の `handle_fs_navigation_with_render_perf` で `land_still_page_navigation_target[_with_landing]` によって `step.source_idx` へ入る。左右の側は、入場の直後に `if self.fullscreen_idx == Some(step.source_idx) { self.set_fullscreen_page_slice_for_display_unit(step.slice) }` で決める (master も同じ形)。
 - 本の構成の確認 (`src/app/book_composition_permission.rs`) で入場が保留されると、その場では `fullscreen_idx` が変わらないので側は設定されない。保留の保持者 `OpenIntent` は idx・世代・開き方などを持つが slice を持たないので、再開 (`resume_qualified_book_target`) は idx だけで開き、側を失う (例: 前のページの後半へ戻る送りが前半に入る)。slice 付きの `FsPageNav::Wrap` も同じ。
