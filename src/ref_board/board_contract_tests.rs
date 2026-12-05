@@ -1067,7 +1067,7 @@ impl Platform for MenuPlatform {
         assert!(driver.engine.try_borrow_mut().is_ok());
         assert!(driver.host.try_borrow_mut().is_ok());
         assert!(
-            driver.service.open_manager_requested(),
+            driver.service.open_main_requested(),
             "request must precede activation"
         );
         self.0.menu_finish.borrow_mut().push("activate");
@@ -1142,7 +1142,7 @@ impl Platform for MenuPlatform {
         crate::ref_board::hotkey_runtime::finish_menu_selection(
             &selected,
             || self.0.menu_finish.borrow_mut().push("restore"),
-            || driver.request_open_manager(),
+            |kind| driver.request_open_main(kind),
             || self.0.menu_finish.borrow_mut().push("hide"),
         );
         Ok(selected)
@@ -1412,34 +1412,36 @@ fn take_notice_for_delivery(fixture: &Fixture) -> SourcedNotice {
 }
 
 #[test]
-fn manager_hotkey_menu_activates_before_hide_without_restoring_even_when_changes_stop() {
-    let fixture = Fixture::new();
-    fixture
-        .driver
-        .service
-        .register_main_window(MainWindowTarget {
-            hwnd: 1,
-            placement: crate::tray::new_placement_slot(),
-            context: egui::Context::default(),
-        });
-    fixture.driver.dispatch_event(Event::ChangesStopped);
-    *fixture.trace.menu.borrow_mut() = Some(Box::new(|entries, _| {
-        entries
+fn open_main_hotkey_menu_activates_requested_kind_before_hide_without_restoring() {
+    for kind in [OpenMain::Manager, OpenMain::Settings] {
+        let fixture = Fixture::new();
+        fixture
+            .driver
+            .service
+            .register_main_window(MainWindowTarget {
+                hwnd: 1,
+                placement: crate::tray::new_placement_slot(),
+                context: egui::Context::default(),
+            });
+        fixture.driver.dispatch_event(Event::ChangesStopped);
+        *fixture.trace.menu.borrow_mut() = Some(Box::new(move |entries, _| {
+            entries
             .iter()
             .find(|entry| {
                 matches!(
                     entry.action,
-                    crate::ref_board::hotkey_runtime::MenuAction::OpenManager
+                    crate::ref_board::hotkey_runtime::MenuAction::OpenMain(selected) if selected == kind
                 )
             })
             .unwrap()
             .id
-    }));
-    fixture.command(Command::MenuKey);
-    assert_eq!(*fixture.trace.menu_finish.borrow(), ["activate", "hide"]);
-    assert!(fixture.driver.service.take_open_manager_request());
-    assert!(!fixture.driver.service.take_open_manager_request());
-    assert!(!fixture.driver.has_panicked());
+        }));
+        fixture.command(Command::MenuKey);
+        assert_eq!(*fixture.trace.menu_finish.borrow(), ["activate", "hide"]);
+        assert_eq!(fixture.driver.service.take_open_main_request(), Some(kind));
+        assert!(!fixture.driver.service.take_open_main_request().is_some());
+        assert!(!fixture.driver.has_panicked());
+    }
 }
 
 #[test]
@@ -1450,7 +1452,9 @@ fn board_item_and_cancelled_menus_restore_before_hide_without_manager_request() 
             if item_menu {
                 assert!(!entries.iter().any(|entry| matches!(
                     entry.action,
-                    crate::ref_board::hotkey_runtime::MenuAction::OpenManager
+                    crate::ref_board::hotkey_runtime::MenuAction::OpenMain(
+                        crate::ref_board::service::OpenMain::Manager
+                    )
                 )));
             }
             selected
@@ -1464,7 +1468,7 @@ fn board_item_and_cancelled_menus_restore_before_hide_without_manager_request() 
             fixture.command(Command::MenuKey);
         }
         assert_eq!(*fixture.trace.menu_finish.borrow(), ["restore", "hide"]);
-        assert!(!fixture.driver.service.take_open_manager_request());
+        assert!(!fixture.driver.service.take_open_main_request().is_some());
         if selected != 0 {
             assert_eq!(
                 fixture
@@ -2711,6 +2715,42 @@ fn clipboard_dib() -> crate::clipboard_capture::data::RawClipboardData {
         dib: Some(dib),
         ..Default::default()
     }
+}
+
+#[test]
+fn successful_added_facts_survive_delayed_app_poll_and_exclude_load_duplicate_and_failure() {
+    let fixture = Fixture::new();
+    assert!(
+        !fixture.driver.service.take_item_added(),
+        "Loaded is not Added"
+    );
+    fixture.command(Command::Duplicate(fixture.item));
+    fixture.settle();
+    assert!(!fixture.driver.service.take_item_added());
+    let preparation = ExternalPreparation::install(&fixture);
+    for _ in 0..2 {
+        let read = delayed_read(&fixture);
+        read.finish(Ok(clipboard_dib()));
+        fixture.driver.drive();
+        preparation.wait(&fixture);
+    }
+    assert_eq!(fixture.trace.windows.borrow().len(), 4);
+    assert!(
+        fixture.driver.service.take_item_added(),
+        "App may poll after several Adds"
+    );
+    assert!(!fixture.driver.service.take_item_added());
+    drop(preparation);
+    let preparation = ExternalPreparation::with_first_budget(&fixture, Some(0));
+    let read = delayed_read(&fixture);
+    read.finish(Ok(clipboard_dib()));
+    fixture.driver.drive();
+    preparation.wait(&fixture);
+    assert_eq!(fixture.trace.windows.borrow().len(), 4);
+    assert!(
+        !fixture.driver.service.take_item_added(),
+        "budget refusal is not successful Added"
+    );
 }
 
 struct ExternalPreparation {

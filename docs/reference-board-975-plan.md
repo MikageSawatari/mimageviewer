@@ -447,11 +447,17 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 ### 9.3 OS 全体のホットキー (利用者決定 2026-12-02)
 
 mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類を用意する。
+入口とホットキーの見直し C (§14.18) により、既定は全操作無効。保存用の候補キーは Z / X / C / V / A / S とする。
+旧文字列の有効な割当は引き継ぎ、無効化したキーも候補を保持する。以下は C 適用後の仕様。
 
 | 種類 | 既定 | 押したときの動作 |
 | --- | --- | --- |
-| **付箋ボードのメニュー** | **<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>** (利用者決定 2026-12-03、Q14。修飾キーを全部押し、キーボードの端の Z なので位置で覚えられる。調べた範囲で重なりが見つからなかった) | マウスの位置に小さなメニューを出す: 画面外の付箋があるときの「画面外の付箋を引き寄せる (N 枚)」(<kbd>G</kbd>)、「すべての付箋をこの画面に集める」(<kbd>A</kbd>)、「付箋を手前に出す」(<kbd>F</kbd>) (各表示条件は §11.1)、付箋を隠す / 出す (<kbd>H</kbd>)、見るだけにする / 動かせるようにする (<kbd>M</kbd>)、区切り線、ボードの一覧 (<kbd>1</kbd>〜<kbd>9</kbd> で選ぶ。0 件なら「ボードがありません」)、区切り線、「ボードの管理…」(<kbd>B</kbd>、0 件でも表示)。1 文字キーで選べるので、慣れれば「ホットキー → H」の 2 打で操作できる |
-| **直接のホットキー** | **割り当てなし** | 付箋を出す / 隠す、見るだけ / 動かせるを切り替える、次のボード、前のボード。メニューを出さずにすぐ実行する。**前面のアプリからフォーカスを奪わない** |
+| **付箋ボードのメニュー** | **無効** (候補 Ctrl+Shift+Alt+Z) | 先頭の押せない「mImageViewer 付箋ボード」、設定、区切り線、引き寄せ・集める・手前へ (Ready と件数・topmost の条件)、出す / 隠す、モード、区切り線、ボード一覧 (0 件なら押せない表示)、区切り線、管理。生成アクセスキーはなし。登録成功した操作だけ右側にキーを出す |
+| **直接のホットキー** | **全操作無効** (候補 Ctrl+Shift+Alt+X / V / A / S) | 付箋を出す / 隠す、見るだけ / 動かせるを切り替える、前 / 次のボード。メニューを出さずにすぐ実行する。**前面のアプリからフォーカスを奪わない**。取り込みの候補 C は A 実装まで灰色・未登録 |
+
+`board_menu_items(snapshot)` が native / ツール両メニューの項目・順・条件・登録結果由来のキー表示を一括で決める。
+ツール側は見出しだけ省き、native 側はボード名の & を && にエスケープしてキーをタブ右寄せにする。
+未読込・利用不可でも設定は常に表示し、board の操作部分だけを状態表示に置き換える。範囲の取り込みは A 実装まで両メニューに出さない。
 
 #### メニューの窓と前面
 - メニューは前面化が必要なので、出している間は前面のアプリからフォーカスが移る。排他的な全画面のゲームはフォーカスの移動で最小化されることがあるので、
@@ -461,17 +467,17 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   (ホットキーの処理の中では前面化が許される)。`Empty` / `Hidden` / 見るだけの間も同じ窓を使う。
 - 通常の項目・キャンセル・付箋の右クリックメニューでは、メニューを閉じた後、**メニュー用の窓がまだ前面で、覚えた窓がまだ有効なときだけ** 1 回だけ前面を戻す。外側のクリックや Alt+Tab で利用者が別の窓を選んで
   閉じた場合は、その選択を取り消さない。戻せなくても再試行しない。
-- 「ボードの管理…」だけは前の窓へ戻さず、メニュー用の窓を隠す前に共通の `activate_main_window` へ前面を渡す。
-  `TrackPopupMenu` の戻り値は復帰・hide の前に `MenuSelection::Board(Command) / OpenManager / None` へ解決する。
+- 「ボードの管理…」「付箋ボードの設定…」は前の窓へ戻さず、メニュー用の窓を隠す前に共通の `activate_main_window` へ前面を渡す。
+  `TrackPopupMenu` の戻り値は復帰・hide の前に `MenuSelection::Board(Command) / OpenMain(Manager | Settings) / None` へ解決する。
   本番入口は `Driver::open_menu`。App 向け操作を board の Command にしないため、書き込み停止中も管理画面への入口は残る。
 - App は main HWND・既存と同じ `PlacementSlot`・Context が揃った後、一つの `MainWindowTarget` として service に登録する。
-  board はその値を短い lock で clone して解放し、要求の AtomicBool を立ててから activate、最後に ROOT へ repaint を要求する。
+  board はその値を短い lock で clone して解放し、要求の単一 AtomicU8 (0 / Manager / Settings) を公開してから activate、最後に ROOT へ repaint を要求する。
   未登録・前面化の拒否は製品ログのみで、待機・再試行はしない。
 - 新しい明示的なメイン窓の hide は、未消費の管理要求を取り消す。activate 直後にも実 HWND が非表示ならログを残して取り消す。
   単なる非表示の観測は取消とせず、activate 前の App が先行した間は要求を保つ。タイマー・待機・再試行は加えない。
-- App は要求を peek し、実際の main HWND が可視になってから `swap(false)` で一度消費する。トレイの後処理・外部 ShowWindow 検出の通常復元より先に `PreserveForeground` で復元を同期する。
-  既存の管理画面 (Name / Delete を含む) は保持し、ほかの共通 modal / Remote 中は消費して開かず、通知・保留はしない。
-  受け付けたらメイン所有の通常全画面だけを既存の終了経路で閉じ、`open_ref_board_manager` を呼ぶ。F12 の状態・寿命には触れない。
+- App は要求を peek し、実際の main HWND が可視になってから `swap(0)` で一度消費する。トレイの後処理・外部 ShowWindow 検出の通常復元より先に `PreserveForeground` で復元を同期する。
+  既存の同じ画面の draft (管理の Name / Delete、設定の hotkeys) は保持し、ほかの共通 modal / Remote 中は消費して開かず、通知・保留はしない。
+  受け付けたらメイン所有の通常全画面だけを既存の終了経路で閉じ、要求された画面を開く。F12 の状態・寿命には触れない。
 
 #### メニューと手の操作の所有
 - 付箋ボードの native modal loop (ホットキーのメニュー・付箋の右クリックメニュー) は**同時に 1 つだけ**。開く前に進行中の手の操作 (`Gesture`) を取り消して capture を放す。
@@ -479,7 +485,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   終了の要求は、`EndMenu` でメニューを先に閉じてから通常の状態遷移へ渡す。メニューを重ねて出さない。
 
 #### 設定の置き場所 (利用者決定 2026-12-03)
-- **ホットキーは「操作カスタマイズ」(keymap) に入れず、環境設定の「付箋ボード」の専用の設定にする**。
+- **ホットキーは「操作カスタマイズ」(keymap) に入れず、独立の「設定 > 付箋ボードの設定…」で編集する** (C、§14.18)。環境設定の旧ページは撤去する。
   mIV の外でも効くキーは、mIV の中の操作 (`KeyAction`) とは入力の経路も意味も違うため。`KeyAction` / `KeyContext` は追加しない。
   [keymap-spec.md](keymap-spec.md) の「固定入力 / KeyAction 対象外の整理」に、OS 全体のホットキーを専用の設定にした理由を記録する。
 - 値は `Settings` の付箋ボード用の項目 (5 つの操作それぞれの「なし / 修飾キー + キー」) に持つ。ほかの環境設定と同じく、OK で確定し、
@@ -491,7 +497,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
   Windows は版ごとに Win の組み合わせを足している。例: Win+M = すべて最小化、Win+Shift+M = 戻す、Win+Alt+M = マイクの切り替え。[Windows のショートカット一覧](https://support.microsoft.com/en-us/help/12445/windows-keyboard-shortcuts)) と、英字 A〜Z、上段の数字 0〜9 (修飾キーが 1 つ以上必要)、F1〜F11・F13〜F24 (修飾なしでも可)。
   **F12 は修飾の有無にかかわらず選べない** (OS の予約)。記号・JIS 固有のキー・テンキー・Enter などは選べない (配列で意味が変わる、同じ VK に複数の物理キーが当たるため)。
 - **有効な設定値は「なし」か、上の規則を満たす組み合わせだけ**とする (型: `なし | (修飾キーの組, キー)`、検証の関数を 1 つ持つ)。
-  - 環境設定の画面: 英数字を選んでいる間は、最後に残った修飾キーのチェックを外せない。修飾キーが無い状態で英数字に切り替えたら Ctrl を付ける。
+  - 独立の設定画面: 英数字を選んでいる間は、最後に残った修飾キーのチェックを外せない。修飾キーが無い状態で英数字に切り替えたら Ctrl を付ける。
   - 設定の取り込み (`settings_transfer`): 既存の値の検証に同じ関数を加え、規則に合わない値は取り込まない (既存の検証の失敗と同じ扱い)。
     書き出しの分類 (`settings_transfer` の網羅的な分類) に、付箋ボードのホットキーを環境設定の項目として明示的に加える。
   - MCP の設定変更 (`set_settings`): 既存の `stage1_validate` で同じ関数を使って拒否する。通常の環境設定の確定 (`apply_preferences_dialog`) と同じ経路を通る。
@@ -501,6 +507,8 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - 設定の世代の復元は、既存どおり mIV の終了後の次回起動で反映される。起動時にも同じ送信の処理を呼ぶので、復元した設定もそこで登録される。
 
 #### P2a の設定側の実装 (2026-12-03)
+
+以下は当時の実装記録。文字列保存・旧ページ・既定キー・移行なしの扱いは C (§14.18) で更新した。
 
 - `Settings.ref_board_hotkeys` は `menu` / `toggle_display` / `toggle_mode` / `next_board` / `previous_board` の文字列を持つ JSON オブジェクトとして、既存の `settings_kv` に保存する。`none` や `Ctrl+Shift+Alt+Z` など、解析・検証と既定値は `hotkey.rs` に集約したまま使う。未リリースなので移行なし。
 - 保存用の `StoredHotkey` は元の JSON を保持し、不正な値を読み込んだらログへ記録する。有効値の取得時だけその操作を `Hotkey::None` として扱い、単なる画面の表示や別の設定の保存では元の値を書き換えない。取り込み・MCP は同じ解析と検証で項目全体を拒否する。
@@ -3002,6 +3010,86 @@ ref_board::board_thread::driver::contracts::memos::removing_another_item_preserv
 既存の `external_cancel_and_focus_loss_follow_fifo_without_resurrecting_closed_resources` も session の取消と focus 到着の両順序を検査する。
 nextest filter: `test(/ref_board::board_thread::driver::contracts::memos::/)`。関連全体: `test(/ref_board::/)`。
 cargo は引数なし fmt のみ。ビルド・テスト・実機確認・コミットは行わない。追加の型・関数・可視性・cfg・入力定数は定義と照合する。
+
+### 14.18 入口とホットキーの見直し C (2026-12-06)
+
+正本 `brief-fusen-975-entry-and-hotkeys.md` §1〜6・§9 と設計レビュー原文を読み、§9 と今回の利用者指示を優先した。
+指示書 §5 の記録番号は §14.19 だが、今回の依頼どおり本節を §14.18 とする。A の取り込み処理・D の履歴設定は追加しない。
+付箋ボードは未リリースだが試用版の利用者の保存済み割当があるため、一律初期化は行わない。
+
+| §9 | 実装 |
+| --- | --- |
+| 9.1 保存 | 操作ごとの HotkeyEntry は enabled と StoredHotkey の key。保存用の候補は Ctrl+Shift+Alt+Z / X / C / V / A / S、既定はすべて無効。runtime Hotkeys::default も全て None。旧文字列は各 entry の読み込み分岐で有効に引き継ぎ、旧 none は無効＋候補へ。不正 key は生 JSON と enabled を保持、壊れた entry はその操作だけ既定へ。capture_region は runtime の型へ渡さず OS 登録しない |
+| 9.2 起動 | 有効キーまたは保存済み Shown の従来条件、ツール submenu を開いた時の EnsureStarted を維持。設定を開くだけでは service を起動しない。キーを全無効にしても起動済み board を Dormant に戻さない |
+| 9.3 共通メニュー | board_menu_items(snapshot) が全項目・順・Ready/件数/topmost/availability の条件・登録成功したキー表示を所有。描画側は判断しない。生成アクセスキーを撤去、ボード名の & は raw のまま持ち native 側だけ && にする。見出しは native だけ。設定は未読込/使用不可でも表示。取り込み項目は追加しない |
+| 9.4 設定画面 | SettingsDraft { hotkeys: RefBoardHotkeys } だけを App が持つ。D の項目を後でこの型へ足せる。既存キー選択部品の wheel 終端・修飾キー検証を移設し、各行に有効 checkbox と登録状態を追加。取り込み行全体は無効。結果は操作・試したキー・Win32 error_code に対応し、draft が違えば OK で登録する表示。OK は install_preferences_settings 経由で保存と ApplyHotkeys、取消は両方なし。旧環境設定ページ・検索 anchor は撤去し、転送/MCP の項目と既存の確定経路は残す |
+| 9.5 OpenMain | None / Manager / Settings を AtomicU8 の一所有枠にする。native menu は選択解決 → 公開 → activate → owner hide。App は可視の同一標本で swap(0)、トレイの後処理より先に PreserveForeground。同じ画面の draft を保持し、別 modal / Remote は消費して拒否。明示 hide・終了・activate 直後の非表示による取消を共通化し、技術的 cloak は取り消さない。通常全画面の既存終了経路を共用し、detached の述語・寿命・viewport 経路は変更しない |
+| 9.6 初回案内 | reducer が成功した Added を処理した時だけ ItemAdded 効果。Driver は service に未消費の事実を通知し、App の遅延 poll まで coalesce する。board に案内済みの印は置かない。App は RAM の ref_board_hotkey_hint_shown を先に立て、案内を一度だけ既存の通知経路へ出す。poll から Settings::save を呼ばない |
+| 9.7 ボタンなし | FirstItemHint の文言を notices.rs へ集約。既存の native / toast の表示先判定を通し、通知の入力とクリック消去を変更しない |
+| 9.8 ツールからの取り込み | 今回は A の処理・項目を追加しない。将来の実装場所は共通メニュー関数。最小化・hide・DwmFlush・取得処理は追加しない |
+| 9.9 見るだけの案内 | 頻度は維持。必ずツール/トレイでの戻し方を案内し、登録に成功したキーだけ添える。設定先の文言を独立画面へ更新 |
+| 9.10 テスト | 下記の pure・登録層・本番 Driver/prepare/store・App・実 UI のテストを追加/移設。コンパイルと実行は設計担当へ引継ぎ |
+
+設定画面は default_pos、既存 visual の文字/警告色、common_modal_dialog_open、dialog_enter_pressed / dialog_escape_pressed を使う。
+本文を ScrollArea に入れ、OK / キャンセルは外に置く。1093×614 での操作矩形の検査を追加した。
+「設定」メニューには SettingsRefBoard を加え、ツール内の選択も型付きで同じ App の入口へ渡す。新しい KeyAction・既定のキー割当は追加しない。
+
+印は Settings::overwrite_non_preferences_from と install_preferences_settings で live 側を保ち、転送/MCP の網羅的な分類でも内部記録として編集対象外にする。
+終了は既存 on_exit_inner → persist_window_state_and_flush(ProcessIsStopping) → Settings::save の通常保存を通る。
+新しい保存 worker・保存待ち・再試行は加えない。強制終了で未保存なら次回もう一度だけ案内する。
+MCP/設定転送のキー値の検証は従来の完全な値の検証を維持し、新しい entry 形式のテストへ更新した。
+
+変更ファイル:
+
+- `src/ref_board/board_menu.rs` (新規共通定義)、`hotkey.rs` / `hotkey_preferences.rs` / `hotkey_preferences_tests.rs` (新規テスト分離)、`hotkey_runtime.rs`。
+- `src/ref_board/service.rs` / `board_native.rs` / `board_driver.rs` / `board_state.rs` / `notices.rs` / `mod.rs`、`board_contract_tests.rs` / `board_state_tests.rs`。
+- `src/ui_dialogs/ref_board_settings.rs` / `ref_board_settings_tests.rs` (新規)、`ref_board.rs` / `ref_board_tests.rs` / `mod.rs`。
+- `src/ui_dialogs/preferences.rs` / `preferences/pages.rs` / `preferences/search_index.rs` / `preferences/ref_board_tests.rs`: 旧ページ撤去、共通の確定経路は維持、キー部品とその UI テストは新画面へ移設、wheel の部品テストは維持。
+- `src/settings.rs` / `settings_db.rs` / `settings_transfer.rs` / `settings_transfer/stage1.rs`: 新保存形式、案内の内部印と分類、旧ページの存在しない anchor の撤去。
+- `src/app.rs` / `app/logic_service.rs` / `ui_main.rs` / `ui_tools_menu.rs` / `keymap.rs` / `lib.rs`: App の所有・poll・設定メニュー・fixture の公開先。
+- `src/single_instance.rs` / `tray.rs` / `tray_integration.rs`: 既存の取消・復元抑止を OpenMain の両種類へ一般化。
+- 本計画書 §9.3 / §14.18、`docs/keymap-spec.md`。Cargo.toml の features 追加なし。htdocs と detached の実装は変更しない。
+
+追加テスト (完全名、未実行):
+
+```text
+ref_board::hotkey_preferences::tests::defaults_disabled_candidates_roundtrip_and_unimplemented_capture_never_resolves
+ref_board::hotkey_preferences::tests::legacy_assignments_and_none_are_read_per_entry_without_resetting_siblings
+ref_board::hotkey_preferences::tests::invalid_key_raw_values_survive_and_malformed_entries_alone_use_defaults
+ref_board::board_menu::tests::shortcuts_use_only_successful_snapshot_registrations_and_capture_is_absent
+ref_board::board_menu::tests::disabled_entries_and_unimplemented_capture_never_reach_os_registration
+ref_board::board_thread::driver::contracts::successful_added_facts_survive_delayed_app_poll_and_exclude_load_duplicate_and_failure
+ui_dialogs::ref_board::tests::first_added_hint_is_app_owned_once_and_preferences_ok_cannot_roll_back_the_mark
+ui_dialogs::ref_board::tests::open_main_both_kinds_share_visibility_hide_modal_remote_and_fullscreen_rules
+ui_dialogs::ref_board::tests::tools_menu_uses_shared_rows_for_availability_loading_modes_and_literal_ampersands
+ui_dialogs::ref_board_settings::tests::registration_results_follow_draft_key_enabled_and_attempted_operation
+ui_dialogs::ref_board_settings::tests::settings_open_preserves_draft_and_does_not_start_board_cancel_does_not_apply
+ui_dialogs::ref_board_settings::tests::settings_controls_and_footer_fit_small_window_and_ok_applies_enabled_key
+ui_dialogs::ref_board_settings::tests::same_open_main_settings_request_keeps_draft_and_manager_request_does_not_replace_it
+ui_tools_menu::tests::board_settings_entry_routes_to_the_settings_menu_command_even_before_board_load
+```
+
+移設テストの新しい完全名:
+
+```text
+ui_dialogs::ref_board_settings::tests::ref_board_hotkeys_ui_cannot_remove_last_modifier_for_letters_or_digits
+ui_dialogs::ref_board_settings::tests::ref_board_hotkeys_ui_adds_ctrl_when_selecting_alphanumeric_without_modifiers
+ui_dialogs::ref_board_settings::tests::ref_board_hotkeys_ui_render_and_cancel_retain_invalid_saved_value
+```
+
+更新/改名: `ref_board::hotkey::tests::runtime_defaults_are_all_disabled`、
+`ref_board::board_thread::driver::contracts::open_main_hotkey_menu_activates_requested_kind_before_hide_without_restoring`、
+既存の起動・登録失敗・メニュー並び・見るだけ案内・DB/転送/MCP の設定試験。
+Added の既存 reducer 試験は窓を作らない場合にも新しい事実通知だけを検査するよう更新し、窓の採用条件を維持した。
+
+nextest 関連 filter: `test(/ref_board/) | test(/settings_transfer::/) | test(/ui_tools_menu::/) | test(/keymap::/)`。
+UI snapshot の更新対象: `ref_board_hotkeys_preferences_light` / `ref_board_hotkeys_preferences_dark` /
+`ref_board_hotkeys_preferences_registration_result_light` (既存の fixture 名は保ち、独立設定の部品へ差替え)。
+設計担当が `UPDATE_SNAPSHOTS=1` で更新する。実装担当は PNG を生成/更新しない。
+
+未確認: コンパイル・自動テスト・snapshot の更新、実 RegisterHotKey の競合理由、実 HWND の activate/可視化/前面復帰、
+小画面・高倍率・IME・native/egui メニューの実表示と通知。cargo は引数なし fmt のみ、製品起動・ビルド・テスト・コミットなし。
+UI glyph lint と型・可視性・cfg・呼出し元・登録定数の静的な照合を行う。レビュー結果は記録しない。
 
 ## 15. 実装前のスパイク (未確認事項)
 

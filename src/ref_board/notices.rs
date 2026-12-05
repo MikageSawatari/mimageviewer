@@ -197,6 +197,7 @@ impl RefBoardNotification {
     /// The single owner of both App toast and native notice wording.
     pub(crate) fn app_message(&self) -> Option<String> {
         Some(match self {
+            Self::FirstItemHint => "ホットキーを設定すると、ほかのソフトの上からも付箋ボードを操作できます。mIV のメニューの「設定 > 付箋ボードの設定…」で設定できます".into(),
             Self::Board(Notification::OverBudget) => {
                 "画像が多すぎるため、付箋を追加できません".into()
             }
@@ -240,16 +241,17 @@ impl RefBoardNotification {
             Self::ViewOnly => {
                 let menu = registered_key(snapshot, HotkeyAction::Menu);
                 let direct = registered_key(snapshot, HotkeyAction::ToggleMode);
-                let routes = match (&menu, &direct) {
-                    (Some(menu), Some(direct)) => format!("{menu} のメニュー、または {direct}"),
-                    (Some(menu), None) => format!("{menu} のメニュー"),
-                    (None, Some(direct)) => direct.clone(),
-                    (None, None) => "トレイ、またはメインのツールの付箋ボード".into(),
+                let mut text = "見るだけにしました。戻すには、ツールの付箋ボード、またはトレイのメニューを使ってください".to_string();
+                let keys = match (menu, direct) {
+                    (Some(menu), Some(direct)) => Some(format!("{menu} のメニュー / {direct}")),
+                    (Some(menu), None) => Some(format!("{menu} のメニュー")),
+                    (None, Some(direct)) => Some(direct),
+                    _ => None,
                 };
-                let mut text = format!("見るだけにしました。戻すには {routes} を使ってください");
-                if menu.is_none() || direct.is_none() {
-                    text.push_str("。トレイやメインのツールの付箋ボードからも戻せます。環境設定の「付箋ボード」でキーを設定できます");
+                if let Some(keys) = keys {
+                    text.push_str(&format!("。登録済みのキー ({keys}) からも戻せます"));
                 }
+                text.push_str("。「設定 > 付箋ボードの設定…」でキーを設定できます");
                 text
             }
             _ => self.app_message().expect("ordinary notice has shared text"),
@@ -561,8 +563,9 @@ mod tests {
         RefBoardSnapshot {
             hotkeys: vec![HotkeyRegistration {
                 action: HotkeyAction::Menu,
-                key: Hotkeys::default().menu,
+                key: "Ctrl+Shift+Alt+Z".parse().unwrap(),
                 registered,
+                error_code: None,
             }],
             ..Default::default()
         }
@@ -616,6 +619,7 @@ mod tests {
             action: HotkeyAction::ToggleMode,
             key: "Ctrl+M".parse().unwrap(),
             registered: Some(true),
+            error_code: None,
         });
         let notice = RefBoardNotification::ViewOnly;
         let both = notice.message(&snapshot);
@@ -627,7 +631,7 @@ mod tests {
         assert!(direct_only.contains("Ctrl+M"));
         assert!(!direct_only.contains("Ctrl+Shift+Alt+Z"));
         assert!(direct_only.contains("トレイ"));
-        assert!(direct_only.contains("環境設定の「付箋ボード」"));
+        assert!(direct_only.contains("設定 > 付箋ボードの設定…"));
         snapshot.hotkeys[1].registered = Some(false);
         assert!(!notice.message(&snapshot).contains("Ctrl+M"));
     }

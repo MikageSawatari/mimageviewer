@@ -563,7 +563,7 @@ fn run_tray_thread(
         let event_tx = event_tx.clone();
         let ctx = egui_ctx.clone();
         move || {
-            ref_board_service.cancel_open_manager_request();
+            ref_board_service.cancel_open_main_request();
             quit_flag.store(true, Ordering::SeqCst);
             let hwnd = make_hwnd(hwnd_raw);
             // 常に eframe の通常 close 経路を通って on_exit / Drop を走らせる。

@@ -7344,13 +7344,14 @@ mod tests {
             .ref_board_hotkeys
             .toggle_display
             .set("F13".parse().unwrap());
+        settings.ref_board_hotkeys.toggle_display.enabled = true;
         db.save_full(&settings).unwrap();
         assert_eq!(
             db.load_into_settings().unwrap().ref_board_hotkeys,
             settings.ref_board_hotkeys
         );
         let mut raw = serde_json::to_value(&settings.ref_board_hotkeys).unwrap();
-        raw["menu"] = serde_json::json!("F12");
+        raw["menu"]["key"] = serde_json::json!("F12");
         let raw_text = raw.to_string();
         db.inner
             .lock()
@@ -7387,6 +7388,28 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
             raw
+        );
+        let legacy = serde_json::json!({"menu":"Ctrl+Shift+Alt+Z", "toggle_display":"none", "toggle_mode":{"broken":true}});
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value=?1 WHERE key='ref_board_hotkeys'",
+                [legacy.to_string()],
+            )
+            .unwrap();
+        let legacy = db.load_into_settings().unwrap().ref_board_hotkeys;
+        assert!(legacy.menu.enabled);
+        assert_eq!(legacy.resolved().menu.to_string(), "Ctrl+Shift+Alt+Z");
+        assert!(!legacy.toggle_display.enabled);
+        assert_eq!(
+            legacy.toggle_display.effective().to_string(),
+            "Ctrl+Shift+Alt+X"
+        );
+        assert_eq!(
+            legacy.toggle_mode,
+            crate::ref_board::hotkey_preferences::RefBoardHotkeys::default().toggle_mode
         );
     }
 

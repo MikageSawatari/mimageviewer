@@ -2069,7 +2069,7 @@ fn stale_a_b_a_loads_and_adds_during_loading_are_discarded() {
         placement,
         result: AddResult::Added(row(ITEM)),
     });
-    assert!(add.effects.is_empty());
+    assert_eq!(add.effects, [Effect::ItemAdded]);
     let current = loaded(add.state);
     assert_eq!(current.effects.len(), 1);
     assert!(
@@ -2101,7 +2101,7 @@ fn add_reply_uses_accepted_destination_after_switch_or_hide_without_reshowing() 
             result: AddResult::Added(row(ITEM)),
         });
         assert_eq!(reply.state.display, display);
-        assert!(reply.effects.is_empty());
+        assert_eq!(reply.effects, [Effect::ItemAdded]);
     }
 }
 
@@ -2116,12 +2116,15 @@ fn multiple_placements_keep_every_request_and_ready_reply_creates_each_window() 
     });
     assert_eq!(
         one.effects,
-        vec![Effect::CreateItemWindow {
-            workspace: A,
-            item: ItemId(11),
-            mode: OperationMode::Movable,
-            topmost: true
-        }]
+        vec![
+            Effect::ItemAdded,
+            Effect::CreateItemWindow {
+                workspace: A,
+                item: ItemId(11),
+                mode: OperationMode::Movable,
+                topmost: true
+            }
+        ]
     );
     let two = one.state.reduce_checked(Event::Added {
         placement: second,
@@ -2129,12 +2132,15 @@ fn multiple_placements_keep_every_request_and_ready_reply_creates_each_window() 
     });
     assert_eq!(
         two.effects,
-        vec![Effect::CreateItemWindow {
-            workspace: A,
-            item: ItemId(12),
-            mode: OperationMode::Movable,
-            topmost: true
-        }]
+        vec![
+            Effect::ItemAdded,
+            Effect::CreateItemWindow {
+                workspace: A,
+                item: ItemId(12),
+                mode: OperationMode::Movable,
+                topmost: true
+            }
+        ]
     );
 }
 
@@ -2154,7 +2160,7 @@ fn hidden_placement_shows_at_acceptance_but_not_on_later_reply() {
         result: AddResult::Added(row(ITEM)),
     });
     assert_eq!(reply.state.display, RuntimeDisplayState::Hidden(A));
-    assert!(reply.effects.is_empty());
+    assert_eq!(reply.effects, [Effect::ItemAdded]);
 }
 
 #[test]

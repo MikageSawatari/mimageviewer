@@ -5195,6 +5195,8 @@ pub struct Settings {
     /// OS-global board shortcuts are preferences, separate from the application keymap.
     #[serde(default)]
     pub(crate) ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
+    #[serde(default)]
+    pub(crate) ref_board_hotkey_hint_shown: bool,
     #[serde(default = "default_grid_cols")]
     pub grid_cols: usize,
     #[serde(default)]
@@ -8687,6 +8689,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             ref_board_hotkeys: Default::default(),
+            ref_board_hotkey_hint_shown: false,
             grid_cols: default_grid_cols(),
             grid_view_mode: GridViewMode::default(),
             grid_click_selection_mode: GridClickSelectionMode::default(),
@@ -11744,6 +11747,7 @@ impl Settings {
     /// `src` 側は Vec / String など大きいフィールドは `std::mem::take` で奪うので、
     /// 呼出後は空の既定値になる (呼出元はすぐ `*self = state.settings` で捨てる想定)。
     pub fn overwrite_non_preferences_from(&mut self, src: &mut Settings) {
+        self.ref_board_hotkey_hint_shown = src.ref_board_hotkey_hint_shown;
         self.export_batch_presets = std::mem::take(&mut src.export_batch_presets);
         self.combine_presets = std::mem::take(&mut src.combine_presets);
         self.combine_options = src.combine_options.take();

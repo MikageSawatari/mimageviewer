@@ -566,6 +566,7 @@ pub(crate) enum Notification {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
+    ItemAdded,
     NotifyMemoFailure {
         error: String,
     },
@@ -1640,32 +1641,39 @@ impl BoardState {
                     });
                 }
             }
-            Event::Added { placement, result } => match result {
-                _ if !self.workspaces.contains(&placement.workspace) => {}
-                AddResult::Added(item)
-                    if self.rendering != RenderRecovery::Disabled
-                        && self.display
-                            == (RuntimeDisplayState::Shown {
-                                workspace: placement.workspace,
-                                phase: ShownPhase::Ready,
-                            }) =>
+            Event::Added { placement, result } => {
+                if self.workspaces.contains(&placement.workspace)
+                    && matches!(&result, AddResult::Added(_))
                 {
-                    effects.push(Effect::CreateItemWindow {
-                        workspace: placement.workspace,
-                        item: item.id,
-                        mode: self.mode,
-                        topmost: self.is_topmost(placement.workspace),
-                    });
-                    if let Some(shown) = ShownItem::from_row(&item) {
-                        self.shown.push(shown);
+                    effects.push(Effect::ItemAdded);
+                }
+                match result {
+                    _ if !self.workspaces.contains(&placement.workspace) => {}
+                    AddResult::Added(item)
+                        if self.rendering != RenderRecovery::Disabled
+                            && self.display
+                                == (RuntimeDisplayState::Shown {
+                                    workspace: placement.workspace,
+                                    phase: ShownPhase::Ready,
+                                }) =>
+                    {
+                        effects.push(Effect::CreateItemWindow {
+                            workspace: placement.workspace,
+                            item: item.id,
+                            mode: self.mode,
+                            topmost: self.is_topmost(placement.workspace),
+                        });
+                        if let Some(shown) = ShownItem::from_row(&item) {
+                            self.shown.push(shown);
+                        }
                     }
+                    AddResult::WorkspaceMissing => {
+                        effects.push(Effect::Notify(Notification::WorkspaceMissing))
+                    }
+                    AddResult::OverBudget => effects.push(Effect::Notify(Notification::OverBudget)),
+                    AddResult::Added(_) => {}
                 }
-                AddResult::WorkspaceMissing => {
-                    effects.push(Effect::Notify(Notification::WorkspaceMissing))
-                }
-                AddResult::OverBudget => effects.push(Effect::Notify(Notification::OverBudget)),
-                AddResult::Added(_) => {}
-            },
+            }
             Event::WorkspaceCreated { reason, workspace } => {
                 self.created(reason, workspace, effects)
             }

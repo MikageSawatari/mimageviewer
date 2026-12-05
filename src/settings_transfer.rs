@@ -565,9 +565,9 @@ preferences_policy! {
         book_nav_resume: ResumeMode => ("移動時の本の位置復元", |_, _| true, plain, plain);
         music_open_resume: ResumeMode => ("音声を開くときの位置復元", |_, _| true, plain, plain);
         music_nav_resume: ResumeMode => ("移動時の音声の位置復元", |_, _| true, plain, plain);
+        ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys => ("付箋ボードのホットキー", |v, _| v.is_valid(), plain, plain);
     }
     prefs_export {
-        ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys => @prefs("付箋ボードのホットキー", "ref-board/hotkeys", |v, _| v.is_valid(), plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_copyright: f32 => @prefs("作品名のしきい値", "ai-tagging/threshold-copyright", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -937,6 +937,7 @@ preferences_policy! {
         audio_normalize_enabled => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         audio_normalize_target_lufs_milli => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         last_seen_version => "初回/学習/通知/保存版の内部記録";
+        ref_board_hotkey_hint_shown => "付箋ボードの初回案内の内部記録";
         whats_new_acknowledged_version => "初回/学習/通知/保存版の内部記録";
     }
 }
@@ -1147,7 +1148,7 @@ mod tests {
                 "previous_board",
             ] {
                 let mut hotkeys = serde_json::to_value(&source.ref_board_hotkeys).unwrap();
-                hotkeys[operation] = invalid.clone();
+                hotkeys[operation]["key"] = invalid.clone();
                 let before = destination.ref_board_hotkeys.clone();
                 let report = parse_preferences(&document(json!({"ref_board_hotkeys": hotkeys})))
                     .unwrap()

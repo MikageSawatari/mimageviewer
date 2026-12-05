@@ -179,10 +179,7 @@ pub(crate) struct Hotkeys {
 impl Default for Hotkeys {
     fn default() -> Self {
         Self {
-            menu: Hotkey::Chord {
-                modifiers: Modifiers::new(true, true, true),
-                key: Key::Z,
-            },
+            menu: Hotkey::None,
             toggle_display: Hotkey::None,
             toggle_mode: Hotkey::None,
             next_board: Hotkey::None,
@@ -210,10 +207,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_assign_only_ctrl_shift_alt_z_menu() {
+    fn runtime_defaults_are_all_disabled() {
         let defaults = Hotkeys::default();
-        assert_eq!(defaults.menu.to_string(), "Ctrl+Shift+Alt+Z");
-        assert!(defaults.any_enabled());
+        assert_eq!(defaults.menu, Hotkey::None);
+        assert!(!defaults.any_enabled());
         assert_eq!(
             [
                 defaults.toggle_display,
@@ -259,7 +256,7 @@ mod tests {
     #[test]
     fn registration_maps_native_numbers_and_always_disables_repeat() {
         assert_eq!(
-            Hotkeys::default().menu.registration(),
+            "Ctrl+Shift+Alt+Z".parse::<Hotkey>().unwrap().registration(),
             Ok(Some((0x4007, 0x5a)))
         );
         assert_eq!(

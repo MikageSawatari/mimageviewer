@@ -524,7 +524,7 @@ pub use ui_dialogs::preferences::draw_video_bar_visibility_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_thumbnail_indicator_settings_snapshot_fixture;
 #[doc(hidden)]
-pub use ui_dialogs::preferences::{
+pub use ui_dialogs::ref_board_settings::{
     draw_ref_board_hotkeys_registration_result_snapshot_fixture,
     draw_ref_board_hotkeys_snapshot_fixture,
 };

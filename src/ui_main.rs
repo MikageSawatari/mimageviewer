@@ -11731,6 +11731,7 @@ impl App {
                                     MenuCommandId::ToolsCombineImages => self.open_image_combine_dialog(ctx),
                                     MenuCommandId::ToolsCombineReopen => self.open_image_combine_reopen_context_dialog(ctx, self.selected, false),
                                     MenuCommandId::ToolsRefBoard => self.open_ref_board_manager(),
+                                    MenuCommandId::SettingsRefBoard => self.open_ref_board_settings(),
                                     MenuCommandId::ToolsCreateAiCaptions => self.request_create_ai_captions(ctx, false),
                                     MenuCommandId::ToolsCreateAutoTags => self.request_auto_tags_from_ui(ctx, false),
                                     MenuCommandId::ToolsShowAutoTagProgress => self.show_auto_tag_progress = true,
@@ -12147,6 +12148,12 @@ impl App {
                                                 .clicked()
                                             {
                                                 self.show_operation_customize = true;
+                                                ui.close();
+                                            }
+                                        }
+                                        MenuCommandId::SettingsRefBoard => {
+                                            if ui.button(self.keymap.menu_command_label(MenuCommandId::SettingsRefBoard)).clicked() {
+                                                self.open_ref_board_settings();
                                                 ui.close();
                                             }
                                         }

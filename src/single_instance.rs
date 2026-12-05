@@ -796,7 +796,7 @@ pub(crate) fn spawn_activation_listener(
                             "single_instance::activate",
                         );
                     } else if r.0 == WAIT_OBJECT_0.0 + 1 && handles.shutdown != 0 {
-                        ref_board_service.cancel_open_manager_request();
+                        ref_board_service.cancel_open_main_request();
                         crate::logger::log(
                             "single_instance: shutdown event signaled — requesting clean exit",
                         );

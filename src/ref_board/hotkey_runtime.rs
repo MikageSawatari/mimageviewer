@@ -55,6 +55,7 @@ impl Registrations {
             .into_iter()
             .enumerate()
             .map(|(index, (action, key))| {
+                let mut error_code = None;
                 let registered = match key.registration() {
                     Ok(None) => None,
                     Ok(Some((modifiers, vk))) => {
@@ -62,6 +63,7 @@ impl Registrations {
                         self.attempted.push(id);
                         let result = registrar.register(id, modifiers, vk);
                         if let Err(error) = result {
+                            error_code = Some(error);
                             crate::logger::log(format!(
                                 "[RefBoard] RegisterHotKey {action:?} {key}: GetLastError={error}"
                             ));
@@ -81,6 +83,7 @@ impl Registrations {
                     action,
                     key,
                     registered,
+                    error_code,
                 }
             })
             .collect();
@@ -114,7 +117,7 @@ pub(super) struct MenuEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum MenuAction {
     Command(Command),
-    OpenManager,
+    OpenMain(OpenMain),
     Disabled,
     Submenu(Vec<MenuEntry>),
     Separator,
@@ -160,103 +163,43 @@ impl MenuEntry {
 }
 
 pub(super) fn menu_entries(snapshot: &RefBoardSnapshot) -> Vec<MenuEntry> {
-    let shown = matches!(snapshot.display, Some(RuntimeDisplayState::Shown { .. }));
-    let mut entries = Vec::new();
-    if matches!(
-        snapshot.display,
-        Some(RuntimeDisplayState::Shown {
-            phase: ShownPhase::Ready,
-            ..
+    use super::board_menu::{BoardMenuAction as A, BoardMenuKind as K, board_menu_items};
+    board_menu_items(snapshot)
+        .into_iter()
+        .map(|row| {
+            let action = match row.kind {
+                K::Header | K::Disabled => MenuAction::Disabled,
+                K::Separator => MenuAction::Separator,
+                K::Action(A::OpenMain(kind)) => MenuAction::OpenMain(kind),
+                K::Action(action) => MenuAction::Command(match action {
+                    A::Recall => Command::RecallOffscreen,
+                    A::Gather => Command::GatherAll,
+                    A::BringToFront => Command::BringToFront,
+                    A::ToggleDisplay => Command::ToggleDisplay,
+                    A::ToggleMode => Command::ToggleMode,
+                    A::Switch(id) => Command::Switch(id),
+                    A::OpenMain(_) => unreachable!(),
+                }),
+            };
+            let mut label = row.label.replace('&', "&&");
+            if let Some(shortcut) = row.shortcut {
+                label.push('\t');
+                label.push_str(&shortcut);
+            }
+            MenuEntry {
+                id: row.id,
+                label,
+                checked: row.checked,
+                action,
+            }
         })
-    ) && snapshot.shown_item_count > 0
-    {
-        if snapshot.offscreen_item_count > 0 {
-            entries.push(MenuEntry {
-                id: 3,
-                label: format!(
-                    "画面外の付箋を引き寄せる ({} 枚) (&G)",
-                    snapshot.offscreen_item_count
-                ),
-                checked: false,
-                action: MenuAction::Command(Command::RecallOffscreen),
-            });
-        }
-        entries.push(MenuEntry {
-            id: 4,
-            label: "すべての付箋をこの画面に集める (&A)".into(),
-            checked: false,
-            action: MenuAction::Command(Command::GatherAll),
-        });
-    }
-    if snapshot.can_bring_to_front() {
-        entries.push(MenuEntry::leaf(
-            5,
-            "付箋を手前に出す (&F)",
-            false,
-            Some(Command::BringToFront),
-        ));
-    }
-    entries.extend([
-        MenuEntry {
-            id: 1,
-            label: if shown {
-                "付箋を隠す (&H)"
-            } else {
-                "付箋を出す (&H)"
-            }
-            .into(),
-            checked: false,
-            action: MenuAction::Command(Command::ToggleDisplay),
-        },
-        MenuEntry {
-            id: 2,
-            label: if snapshot.mode == OperationMode::Movable {
-                "見るだけにする (&M)"
-            } else {
-                "動かせるようにする (&M)"
-            }
-            .into(),
-            checked: false,
-            action: MenuAction::Command(Command::ToggleMode),
-        },
-    ]);
-    entries.push(MenuEntry::separator());
-    if snapshot.workspaces.is_empty() {
-        entries.push(MenuEntry {
-            id: 6,
-            label: "ボードがありません".into(),
-            checked: false,
-            action: MenuAction::Disabled,
-        });
-    } else {
-        for (index, ws) in snapshot.workspaces.iter().enumerate() {
-            let name = ws.name.replace('&', "&&");
-            entries.push(MenuEntry {
-                id: index as u32 + 6,
-                label: if index < 9 {
-                    format!("{name} (&{})", index + 1)
-                } else {
-                    name
-                },
-                checked: snapshot.display.and_then(|display| display.selected()) == Some(ws.id),
-                action: MenuAction::Command(Command::Switch(ws.id)),
-            });
-        }
-    }
-    entries.push(MenuEntry::separator());
-    entries.push(MenuEntry {
-        id: 6 + snapshot.workspaces.len().max(1) as u32,
-        label: "ボードの管理… (&B)".into(),
-        checked: false,
-        action: MenuAction::OpenManager,
-    });
-    entries
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum MenuSelection {
     Board(Command),
-    OpenManager,
+    OpenMain(OpenMain),
     None,
 }
 
@@ -269,7 +212,7 @@ pub(super) fn menu_selection(entries: &[MenuEntry], id: u32) -> MenuSelection {
             MenuAction::Command(command) if entry.id == id => {
                 return MenuSelection::Board(command.clone());
             }
-            MenuAction::OpenManager if entry.id == id => return MenuSelection::OpenManager,
+            MenuAction::OpenMain(kind) if entry.id == id => return MenuSelection::OpenMain(*kind),
             MenuAction::Submenu(children) => {
                 let selected = menu_selection(children, id);
                 if selected != MenuSelection::None {
@@ -293,11 +236,11 @@ pub(super) fn menu_command(entries: &[MenuEntry], id: u32) -> Option<Command> {
 pub(super) fn finish_menu_selection(
     selection: &MenuSelection,
     restore: impl FnOnce(),
-    open_manager: impl FnOnce(),
+    open_main: impl FnOnce(OpenMain),
     hide: impl FnOnce(),
 ) {
-    if matches!(selection, MenuSelection::OpenManager) {
-        open_manager();
+    if let MenuSelection::OpenMain(kind) = selection {
+        open_main(*kind);
     } else {
         restore();
     }
@@ -325,12 +268,7 @@ mod tests {
     fn manager_menu_separators_zero_boards_and_access_keys_are_unambiguous() {
         for count in [0, 1, 9, 12] {
             let snapshot = RefBoardSnapshot {
-                display: Some(RuntimeDisplayState::Shown {
-                    workspace: WorkspaceId(1),
-                    phase: ShownPhase::Ready,
-                }),
-                shown_item_count: 1,
-                offscreen_item_count: 1,
+                availability: Availability::Available,
                 workspaces: (0..count)
                     .map(|id| Workspace {
                         id: WorkspaceId(id),
@@ -342,35 +280,30 @@ mod tests {
                 ..Default::default()
             };
             let entries = menu_entries(&snapshot);
-            let mode = entries.iter().position(|entry| entry.id == 2).unwrap();
+            assert!(matches!(entries[0].action, MenuAction::Disabled));
+            assert_eq!(
+                menu_selection(&entries, entries[1].id),
+                MenuSelection::OpenMain(OpenMain::Settings)
+            );
+            let mode = entries.iter().position(|r| r.id == 2).unwrap();
             assert!(matches!(entries[mode + 1].action, MenuAction::Separator));
             assert!(matches!(
                 entries[entries.len() - 2].action,
                 MenuAction::Separator
             ));
-            let manager = entries.last().unwrap();
-            assert_eq!(manager.label, "ボードの管理… (&B)");
             assert_eq!(
-                menu_selection(&entries, manager.id),
-                MenuSelection::OpenManager
+                menu_selection(&entries, entries.last().unwrap().id),
+                MenuSelection::OpenMain(OpenMain::Manager)
             );
-            assert_eq!(menu_command(&entries, manager.id), None);
-            let mut keys = std::collections::HashSet::new();
-            for entry in &entries {
-                let mut chars = entry.label.chars().peekable();
-                while let Some(ch) = chars.next() {
-                    if ch == '&' {
-                        let key = chars.next().unwrap();
-                        if key != '&' {
-                            assert!(
-                                keys.insert(key.to_ascii_uppercase()),
-                                "duplicate access key {key}"
-                            );
-                        }
-                    }
+            for row in &entries {
+                assert!(!row.label.contains("(&"));
+                if row
+                    .command()
+                    .is_some_and(|c| matches!(c, Command::Switch(_)))
+                {
+                    assert!(row.label.contains("&&"));
                 }
             }
-            assert!(keys.contains(&'B'));
         }
     }
 
@@ -432,6 +365,7 @@ mod tests {
         for mode in [OperationMode::Movable, OperationMode::ViewOnly] {
             for offscreen in [0, 1, 7] {
                 let snapshot = RefBoardSnapshot {
+                    availability: Availability::Available,
                     display: Some(RuntimeDisplayState::Shown {
                         workspace: WorkspaceId(1),
                         phase: ShownPhase::Ready,
@@ -449,18 +383,18 @@ mod tests {
                 };
                 let entries = menu_entries(&snapshot);
                 let gather = entries.iter().find(|entry| entry.id == 4).unwrap();
-                assert_eq!(gather.label, "すべての付箋をこの画面に集める (&A)");
+                assert_eq!(gather.label, "すべての付箋をこの画面に集める");
                 assert_eq!(menu_command(&entries, gather.id), Some(Command::GatherAll));
                 if offscreen == 0 {
                     assert_eq!(menu_command(&entries, 3), None);
-                    assert_eq!(entries[0].id, 4);
+                    assert_eq!(entries[3].id, 4);
                 } else {
                     assert_eq!(
-                        entries[0].label,
-                        format!("画面外の付箋を引き寄せる ({offscreen} 枚) (&G)")
+                        entries[3].label,
+                        format!("画面外の付箋を引き寄せる ({offscreen} 枚)")
                     );
                     assert_eq!(
-                        menu_command(&entries, entries[0].id),
+                        menu_command(&entries, entries[3].id),
                         Some(Command::RecallOffscreen)
                     );
                 }
@@ -490,6 +424,7 @@ mod tests {
             }),
         ] {
             let snapshot = RefBoardSnapshot {
+                availability: Availability::Available,
                 display,
                 shown_item_count: if matches!(
                     display,
@@ -536,6 +471,7 @@ mod tests {
         let mut registrations = Registrations::default();
         let mut registrar = Registrar::default();
         let keys = Hotkeys {
+            menu: "Ctrl+Shift+Alt+Z".parse().unwrap(),
             toggle_mode: "F13".parse().unwrap(),
             ..Hotkeys::default()
         };
@@ -551,6 +487,7 @@ mod tests {
         snapshot.hotkeys = statuses;
         assert_eq!(snapshot.hotkeys[2].key, keys.toggle_mode);
         assert_eq!(snapshot.hotkeys[2].registered, Some(false));
+        assert_eq!(snapshot.hotkeys[2].error_code, Some(1409));
         assert_eq!(
             notices,
             [RefBoardNotification::HotkeyFailed {
@@ -584,7 +521,10 @@ mod tests {
             ..Default::default()
         };
         apply_hotkeys(
-            Hotkeys::default(),
+            Hotkeys {
+                menu: "Ctrl+Shift+Alt+Z".parse().unwrap(),
+                ..Hotkeys::default()
+            },
             &mut registrations,
             &mut registrar,
             &mut snapshot,
@@ -597,21 +537,23 @@ mod tests {
             service.drain_notifications(),
             [RefBoardNotification::HotkeyFailed {
                 action: HotkeyAction::Menu,
-                key: Hotkeys::default().menu
+                key: "Ctrl+Shift+Alt+Z".parse().unwrap()
             }]
         );
     }
 
     #[test]
     fn menu_models_cover_visibility_modes_zero_one_nine_and_ten_boards() {
+        use super::super::board_menu::{BoardMenuKind, board_menu_items};
         for count in [0, 1, 9, 12] {
             for shown in [false, true] {
                 for mode in [OperationMode::Movable, OperationMode::ViewOnly] {
                     let snapshot = RefBoardSnapshot {
+                        availability: Availability::Available,
                         display: Some(if shown {
                             RuntimeDisplayState::Shown {
                                 workspace: WorkspaceId(1),
-                                phase: super::super::board_state::ShownPhase::Ready,
+                                phase: ShownPhase::Ready,
                             }
                         } else {
                             RuntimeDisplayState::Hidden(WorkspaceId(1))
@@ -625,46 +567,37 @@ mod tests {
                                 topmost: false,
                             })
                             .collect(),
-                        ..RefBoardSnapshot::default()
+                        ..Default::default()
                     };
                     let entries = menu_entries(&snapshot);
-                    assert_eq!(entries.len(), 5 + (count as usize).max(1));
-                    assert!(matches!(entries[2].action, MenuAction::Separator));
-                    assert!(matches!(
-                        entries[entries.len() - 2].action,
-                        MenuAction::Separator
-                    ));
-                    assert_eq!(
-                        menu_selection(&entries, entries.last().unwrap().id),
-                        MenuSelection::OpenManager
-                    );
-                    assert!(entries[0].label.ends_with("(&H)"));
-                    assert_eq!(entries[0].label.contains("隠す"), shown);
-                    assert!(entries[1].label.ends_with("(&M)"));
-                    assert_eq!(
-                        entries[1].label.contains("見るだけに"),
-                        mode == OperationMode::Movable
-                    );
+                    let rows = board_menu_items(&snapshot);
+                    assert_eq!(entries.len(), rows.len());
+                    assert_eq!(entries.len(), 8 + (count as usize).max(1));
+                    for (entry, row) in entries.iter().zip(rows) {
+                        assert_eq!(entry.id, row.id);
+                        assert_eq!(entry.label, row.label.replace('&', "&&"));
+                        assert_eq!(entry.checked, row.checked);
+                        assert_eq!(
+                            matches!(entry.action, MenuAction::Separator),
+                            matches!(row.kind, BoardMenuKind::Separator)
+                        );
+                    }
                     assert_eq!(menu_command(&entries, 1), Some(Command::ToggleDisplay));
                     assert_eq!(menu_command(&entries, 2), Some(Command::ToggleMode));
-                    assert_eq!(menu_command(&entries, 0), None);
-                    if count == 0 {
-                        assert_eq!(menu_command(&entries, 5), None);
-                        assert_eq!(entries[3].label, "ボードがありません");
-                    } else {
-                        assert!(entries[3].checked);
-                        for (index, entry) in entries[3..3 + count as usize].iter().enumerate() {
-                            assert!(entry.label.contains("&&"));
-                            if index < 9 {
-                                assert!(entry.label.ends_with(&format!("(&{})", index + 1)));
-                            } else {
-                                assert!(!entry.label.contains("(&"));
-                            }
-                            assert_eq!(
-                                menu_command(&entries, entry.id),
-                                Some(Command::Switch(WorkspaceId(index as i64 + 1)))
-                            );
-                        }
+                    assert_eq!(
+                        entries
+                            .iter()
+                            .find(|e| e.id == 1)
+                            .unwrap()
+                            .label
+                            .contains("隠す"),
+                        shown
+                    );
+                    for index in 0..count {
+                        assert_eq!(
+                            menu_command(&entries, index as u32 + 6),
+                            Some(Command::Switch(WorkspaceId(index + 1)))
+                        );
                     }
                 }
             }

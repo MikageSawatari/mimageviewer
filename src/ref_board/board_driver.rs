@@ -657,6 +657,7 @@ impl Driver {
                     self.platform.edge_hint(None);
                 }
             }
+            Action::Effect(Effect::ItemAdded) => self.service.item_added(),
             Action::WithNoticeSource(..) => unreachable!(),
             Action::DropPathsReady(batch) => {
                 if batch.skipped {
@@ -1099,15 +1100,15 @@ impl Driver {
                     Event::Command(command).with_notice_source(NoticeSource::menu(owner)),
                 ));
             }
-            Ok(MenuSelection::OpenManager | MenuSelection::None) => {}
+            Ok(MenuSelection::OpenMain(_) | MenuSelection::None) => {}
             Err(error) => crate::logger::log(format!("[RefBoard] menu: {error}")),
         }
         self.accept(Input::Event(Event::MenuClosed(owner)));
     }
 
-    pub fn request_open_manager(self: &Rc<Self>) {
+    pub fn request_open_main(self: &Rc<Self>, kind: super::super::service::OpenMain) {
         self.service
-            .request_open_manager_with(|target| self.platform.activate_main(target, self));
+            .request_open_main_with(kind, |target| self.platform.activate_main(target, self));
     }
 
     pub fn cleanup(&self) {

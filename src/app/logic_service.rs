@@ -9,7 +9,7 @@ impl App {
         self.edit_preview_repaint_ctx = Some(ctx.clone());
         self.poll_cover_rotation_cache(ctx);
         self.service_capture_main_window(ctx, frame);
-        self.poll_ref_board_manager_request(ctx);
+        self.poll_ref_board_main_request(ctx);
         if self.settings.minimize_to_tray_on_close || self.tray_controller.is_some() {
             self.service_tray_requests(ctx);
         }

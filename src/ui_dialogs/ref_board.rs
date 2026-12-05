@@ -35,8 +35,8 @@ pub(crate) fn draw_tools_submenu(
     ui: &mut egui::Ui,
     label: String,
     service: &RefBoardService,
-) -> bool {
-    let mut manage = false;
+) -> Option<crate::ref_board::service::OpenMain> {
+    let mut manage = None;
     let response = ui.menu_button(label, |ui| {
         let first = ui.ctx().data_mut(|data| {
             let was_open = data.get_temp::<bool>(menu_latch_id()).unwrap_or(false);
@@ -66,94 +66,36 @@ fn draw_board_menu(
     ui: &mut egui::Ui,
     snapshot: &RefBoardSnapshot,
     mut dispatch: impl FnMut(ServiceCommand),
-) -> bool {
-    if snapshot.availability == Availability::Unloaded {
-        ui.add_enabled(false, egui::Button::new("読み込み中…"));
-        return false;
-    }
-    if snapshot.availability == Availability::Unavailable {
-        ui.add_enabled(
-            false,
-            egui::Button::new("このセッションでは付箋ボードを使えません"),
-        );
-        return false;
-    }
-    let shown = matches!(snapshot.display, Some(RuntimeDisplayState::Shown { .. }));
-    if shown
-        && snapshot.offscreen_item_count > 0
-        && ui
-            .button(format!(
-                "画面外の付箋を引き寄せる ({} 枚)",
-                snapshot.offscreen_item_count
-            ))
-            .clicked()
-    {
-        dispatch(ServiceCommand::RecallOffscreen);
-        ui.close();
-    }
-    if shown
-        && snapshot.shown_item_count > 0
-        && ui.button("すべての付箋をこの画面に集める").clicked()
-    {
-        dispatch(ServiceCommand::GatherAll);
-        ui.close();
-    }
-    if snapshot.can_bring_to_front() && ui.button("付箋を手前に出す").clicked() {
-        dispatch(ServiceCommand::BringToFront);
-        ui.close();
-    }
-    if shown && snapshot.shown_item_count > 0 {
-        ui.separator();
-    }
-    if ui
-        .button(if shown {
-            "付箋を隠す"
-        } else {
-            "付箋を出す"
-        })
-        .clicked()
-    {
-        dispatch(if shown {
-            ServiceCommand::Hide
-        } else {
-            ServiceCommand::Show
-        });
-        ui.close();
-    }
-    if ui
-        .button(if snapshot.mode == OperationMode::Movable {
-            "見るだけにする"
-        } else {
-            "動かせるようにする"
-        })
-        .clicked()
-    {
-        dispatch(ServiceCommand::SetMode(
-            if snapshot.mode == OperationMode::Movable {
-                OperationMode::ViewOnly
-            } else {
-                OperationMode::Movable
-            },
-        ));
-        ui.close();
-    }
-    ui.separator();
-    let selected = snapshot.display.and_then(RuntimeDisplayState::selected);
-    for workspace in &snapshot.workspaces {
-        if ui
-            .selectable_label(selected == Some(workspace.id), &workspace.name)
-            .clicked()
-        {
-            dispatch(ServiceCommand::Switch(workspace.id));
-            ui.close();
+) -> Option<crate::ref_board::service::OpenMain> {
+    use crate::ref_board::board_menu::{
+        BoardMenuAction as A, BoardMenuKind as K, board_menu_items,
+    };
+    let mut open = None;
+    for row in board_menu_items(snapshot) {
+        match row.kind {
+            K::Header => continue,
+            K::Separator => {
+                ui.separator();
+            }
+            K::Disabled => {
+                ui.add_enabled(false, egui::Button::new(row.label));
+            }
+            K::Action(action) => {
+                let mut button = egui::Button::new(row.label).selected(row.checked);
+                if let Some(key) = row.shortcut {
+                    button = button.shortcut_text(key);
+                }
+                if ui.add(button).clicked() {
+                    match action {
+                        A::OpenMain(kind) => open = Some(kind),
+                        action => dispatch(action.service_command().unwrap()),
+                    }
+                    ui.close();
+                }
+            }
         }
     }
-    ui.separator();
-    let manage = ui.button("ボードの管理…").clicked();
-    if manage {
-        ui.close();
-    }
-    manage
+    open
 }
 
 impl crate::app::App {
@@ -201,6 +143,12 @@ impl crate::app::App {
         self.ref_board_service.set_main_visible(visible);
         self.ref_board_service
             .set_notification_duration(self.settings.notification_duration);
+        if self.ref_board_service.take_item_added() && !self.settings.ref_board_hotkey_hint_shown {
+            // The App is the only owner. Normal settings saves (including exit)
+            // persist this mark; notification polling performs no settings I/O.
+            self.settings.ref_board_hotkey_hint_shown = true;
+            self.ref_board_service.notify_first_item_hint();
+        }
         let snapshot = self.ref_board_service.snapshot();
         for notice in self.ref_board_service.drain_notices() {
             crate::logger::log(format!("[RefBoard] {:?}", notice.notice));
@@ -217,8 +165,8 @@ impl crate::app::App {
         }
     }
 
-    pub(crate) fn poll_ref_board_manager_request(&mut self, ctx: &egui::Context) {
-        if !self.ref_board_service.open_manager_requested() {
+    pub(crate) fn poll_ref_board_main_request(&mut self, ctx: &egui::Context) {
+        if !self.ref_board_service.open_main_requested() {
             return;
         }
         #[cfg(windows)]
@@ -230,19 +178,22 @@ impl crate::app::App {
         });
         #[cfg(not(windows))]
         let visible = self.window_visible;
-        self.poll_ref_board_manager_request_with_visibility(ctx, visible);
+        self.poll_ref_board_main_request_with_visibility(ctx, visible);
     }
 
     /// The same sampled native visibility is used by external ShowWindow reconciliation.
     /// Publication precedes native activation; do not acknowledge restoration early.
-    pub(crate) fn poll_ref_board_manager_request_with_visibility(
+    pub(crate) fn poll_ref_board_main_request_with_visibility(
         &mut self,
         ctx: &egui::Context,
         visible: bool,
     ) {
-        if !visible || !self.ref_board_service.take_open_manager_request() {
+        if !visible {
             return;
         }
+        let Some(kind) = self.ref_board_service.take_open_main_request() else {
+            return;
+        };
         self.sync_after_restore_with_policy(
             ctx,
             crate::window_activation::MainRestorePolicy::PreserveForeground,
@@ -268,7 +219,10 @@ impl crate::app::App {
             #[cfg(not(windows))]
             self.close_fullscreen();
         }
-        self.open_ref_board_manager();
+        match kind {
+            crate::ref_board::service::OpenMain::Manager => self.open_ref_board_manager(),
+            crate::ref_board::service::OpenMain::Settings => self.open_ref_board_settings(),
+        }
     }
 
     pub(crate) fn ref_board_manager_visible(&self) -> bool {

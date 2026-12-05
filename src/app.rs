@@ -19832,6 +19832,7 @@ pub struct App {
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
     pub(crate) ref_board_manager: crate::ui_dialogs::ref_board::ManagerState,
+    pub(crate) ref_board_settings: Option<crate::ui_dialogs::ref_board_settings::SettingsDraft>,
     #[cfg(windows)]
     pub(crate) folder_target_request: Option<Box<folder_targets::FolderTargetRequest>>,
     #[cfg(windows)]
@@ -22708,6 +22709,7 @@ impl App {
                 ref_board_hotkeys_for_service,
             ),
             ref_board_manager: Default::default(),
+            ref_board_settings: None,
             #[cfg(windows)]
             folder_target_request: None,
             #[cfg(windows)]
@@ -25045,6 +25047,7 @@ impl App {
             self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
             self.ref_board_manager_visible() => "ref_board_manager",
+            self.ref_board_settings.is_some() => "ref_board_settings",
             self.show_archive_cache_manager => "archive_cache_manager",
             self.show_epub_cache_manager => "epub_cache_manager",
             self.show_metadata_cleanup => "metadata_cleanup",
@@ -36074,7 +36077,7 @@ impl App {
     ) {
         // Activation may have completed since the earlier frame poll.
         // Consume using this exact sample before ordinary restore synchronization.
-        self.poll_ref_board_manager_request_with_visibility(ctx, is_visible_now);
+        self.poll_ref_board_main_request_with_visibility(ctx, is_visible_now);
         if is_visible_now && !self.window_visible {
             crate::logger::log("tray: detected external ShowWindow — running sync_after_restore");
             self.sync_after_restore(ctx);
@@ -106667,6 +106670,7 @@ impl App {
         self.show_rotation_reset_confirm_dialog(ctx);
         self.show_folder_order_reset_confirm_dialog(ctx);
         self.show_ref_board_manager(ctx);
+        self.show_ref_board_settings(ctx);
         self.show_reading_history_clear_confirm_dialog(ctx);
         self.show_cover_crop_dialog(ctx);
         let context_nav = self.show_context_menu(ctx);

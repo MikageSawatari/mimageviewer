@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct StoredHotkey(serde_json::Value);
 
 impl StoredHotkey {
+    fn from_raw(raw: serde_json::Value) -> Self {
+        let value = Self(raw);
+        if let Err(error) = value.parse() {
+            crate::logger::log(format!(
+                "[RefBoard] Invalid hotkey {:?}: {error:?}; using none, retaining stored value",
+                value.0
+            ));
+        }
+        value
+    }
     fn parse(&self) -> Result<Hotkey, HotkeyError> {
         self.0.as_str().ok_or(HotkeyError::InvalidText)?.parse()
     }
@@ -33,36 +43,93 @@ impl From<Hotkey> for StoredHotkey {
 
 impl<'de> Deserialize<'de> for StoredHotkey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Self(serde_json::Value::deserialize(deserializer)?);
-        if let Err(error) = value.parse() {
-            crate::logger::log(format!(
-                "[RefBoard] Invalid hotkey {:?}: {error:?}; using none, retaining stored value",
-                value.0
-            ));
-        }
-        Ok(value)
+        Ok(Self::from_raw(serde_json::Value::deserialize(
+            deserializer,
+        )?))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct HotkeyEntry {
+    pub enabled: bool,
+    pub key: StoredHotkey,
+}
+impl HotkeyEntry {
+    pub fn effective(&self) -> Hotkey {
+        self.key.effective()
+    }
+    pub fn set(&mut self, key: Hotkey) {
+        self.key.set(key);
+    }
+    fn active(&self) -> Hotkey {
+        if self.enabled {
+            self.effective()
+        } else {
+            Hotkey::None
+        }
+    }
+    fn candidate(key: &str) -> Self {
+        Self {
+            enabled: false,
+            key: key.parse::<Hotkey>().unwrap().into(),
+        }
+    }
+    fn read(value: Option<&serde_json::Value>, default: Self) -> Self {
+        match value {
+            Some(serde_json::Value::String(text)) if text == "none" => default,
+            Some(value @ serde_json::Value::String(_)) => Self {
+                enabled: true,
+                key: StoredHotkey::from_raw(value.clone()),
+            },
+            Some(serde_json::Value::Object(map)) => {
+                match (map.get("enabled").and_then(|v| v.as_bool()), map.get("key")) {
+                    (Some(enabled), Some(key)) => Self {
+                        enabled,
+                        key: StoredHotkey::from_raw(key.clone()),
+                    },
+                    _ => default,
+                }
+            }
+            _ => default,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct RefBoardHotkeys {
-    pub menu: StoredHotkey,
-    pub toggle_display: StoredHotkey,
-    pub toggle_mode: StoredHotkey,
-    pub next_board: StoredHotkey,
-    pub previous_board: StoredHotkey,
+    pub menu: HotkeyEntry,
+    pub toggle_display: HotkeyEntry,
+    pub capture_region: HotkeyEntry,
+    pub toggle_mode: HotkeyEntry,
+    pub next_board: HotkeyEntry,
+    pub previous_board: HotkeyEntry,
+}
+
+impl<'de> Deserialize<'de> for RefBoardHotkeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let defaults = Self::default();
+        // Read each entry independently; a malformed sibling must not reset Settings.
+        Ok(Self {
+            menu: HotkeyEntry::read(value.get("menu"), defaults.menu),
+            toggle_display: HotkeyEntry::read(value.get("toggle_display"), defaults.toggle_display),
+            capture_region: HotkeyEntry::read(value.get("capture_region"), defaults.capture_region),
+            toggle_mode: HotkeyEntry::read(value.get("toggle_mode"), defaults.toggle_mode),
+            next_board: HotkeyEntry::read(value.get("next_board"), defaults.next_board),
+            previous_board: HotkeyEntry::read(value.get("previous_board"), defaults.previous_board),
+        })
+    }
 }
 
 impl Default for RefBoardHotkeys {
     fn default() -> Self {
-        let defaults = Hotkeys::default();
         Self {
-            menu: defaults.menu.into(),
-            toggle_display: defaults.toggle_display.into(),
-            toggle_mode: defaults.toggle_mode.into(),
-            next_board: defaults.next_board.into(),
-            previous_board: defaults.previous_board.into(),
+            menu: HotkeyEntry::candidate("Ctrl+Shift+Alt+Z"),
+            toggle_display: HotkeyEntry::candidate("Ctrl+Shift+Alt+X"),
+            capture_region: HotkeyEntry::candidate("Ctrl+Shift+Alt+C"),
+            toggle_mode: HotkeyEntry::candidate("Ctrl+Shift+Alt+V"),
+            next_board: HotkeyEntry::candidate("Ctrl+Shift+Alt+S"),
+            previous_board: HotkeyEntry::candidate("Ctrl+Shift+Alt+A"),
         }
     }
 }
@@ -72,111 +139,26 @@ impl RefBoardHotkeys {
         [
             &self.menu,
             &self.toggle_display,
+            &self.capture_region,
             &self.toggle_mode,
             &self.next_board,
             &self.previous_board,
         ]
         .into_iter()
-        .all(|value| value.parse().is_ok())
+        .all(|value| value.key.parse().is_ok())
     }
 
     pub fn resolved(&self) -> Hotkeys {
         Hotkeys {
-            menu: self.menu.effective(),
-            toggle_display: self.toggle_display.effective(),
-            toggle_mode: self.toggle_mode.effective(),
-            next_board: self.next_board.effective(),
-            previous_board: self.previous_board.effective(),
+            menu: self.menu.active(),
+            toggle_display: self.toggle_display.active(),
+            toggle_mode: self.toggle_mode.active(),
+            next_board: self.next_board.active(),
+            previous_board: self.previous_board.active(),
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::settings::Settings;
-    use serde_json::json;
-
-    #[test]
-    fn ref_board_hotkeys_defaults_roundtrip_and_preferences_own_the_edited_value() {
-        let missing: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.ref_board_hotkeys.resolved(), Hotkeys::default());
-        let missing_children: Settings =
-            serde_json::from_value(json!({"ref_board_hotkeys": {}})).unwrap();
-        assert_eq!(
-            missing_children.ref_board_hotkeys,
-            missing.ref_board_hotkeys
-        );
-        let mut draft = missing.clone();
-        draft.ref_board_hotkeys.menu.set(Hotkey::None);
-        draft
-            .ref_board_hotkeys
-            .toggle_display
-            .set("Ctrl+D1".parse().unwrap());
-        draft
-            .ref_board_hotkeys
-            .toggle_mode
-            .set("F13".parse().unwrap());
-        draft
-            .ref_board_hotkeys
-            .next_board
-            .set("Alt+F24".parse().unwrap());
-        draft
-            .ref_board_hotkeys
-            .previous_board
-            .set("Shift+A".parse().unwrap());
-        let expected = json!({"menu": "none", "toggle_display": "Ctrl+D1", "toggle_mode": "F13", "next_board": "Alt+F24", "previous_board": "Shift+A"});
-        let roundtrip: Settings =
-            serde_json::from_value(serde_json::to_value(&draft).unwrap()).unwrap();
-        assert_eq!(
-            serde_json::to_value(&roundtrip.ref_board_hotkeys).unwrap(),
-            expected
-        );
-        let mut live = missing;
-        draft.overwrite_non_preferences_from(&mut live);
-        assert_eq!(draft.ref_board_hotkeys, roundtrip.ref_board_hotkeys);
-    }
-
-    #[test]
-    fn ref_board_hotkeys_invalid_values_are_disabled_without_rewriting_saved_input() {
-        for invalid in [
-            json!("A"),
-            json!("D0"),
-            json!("F12"),
-            json!("Ctrl+F12"),
-            json!("Ctrl+Unknown"),
-            json!(null),
-            json!(42),
-        ] {
-            for operation in [
-                "menu",
-                "toggle_display",
-                "toggle_mode",
-                "next_board",
-                "previous_board",
-            ] {
-                let mut raw = serde_json::to_value(RefBoardHotkeys::default()).unwrap();
-                raw[operation] = invalid.clone();
-                let settings: Settings =
-                    serde_json::from_value(json!({"ref_board_hotkeys": raw})).unwrap();
-                assert!(!settings.ref_board_hotkeys.is_valid());
-                let resolved = settings.ref_board_hotkeys.resolved();
-                let actual = match operation {
-                    "menu" => resolved.menu,
-                    "toggle_display" => resolved.toggle_display,
-                    "toggle_mode" => resolved.toggle_mode,
-                    "next_board" => resolved.next_board,
-                    _ => resolved.previous_board,
-                };
-                assert_eq!(actual, Hotkey::None);
-                if operation != "menu" {
-                    assert_eq!(resolved.menu, Hotkeys::default().menu);
-                }
-                assert_eq!(
-                    serde_json::to_value(&settings).unwrap()["ref_board_hotkeys"],
-                    raw
-                );
-            }
-        }
-    }
-}
+#[path = "hotkey_preferences_tests.rs"]
+mod tests;

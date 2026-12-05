@@ -456,7 +456,7 @@ fn create_menu(entries: &[MenuEntry]) -> Result<Menu, String> {
             let flags = flags
                 | if !matches!(
                     &entry.action,
-                    MenuAction::Command(_) | MenuAction::OpenManager
+                    MenuAction::Command(_) | MenuAction::OpenMain(_)
                 ) {
                     MF_GRAYED
                 } else {
@@ -521,7 +521,7 @@ impl MenuLoop for NativeMenu<'_> {
                     }
                 }
             },
-            || self.driver.request_open_manager(),
+            |kind| self.driver.request_open_main(kind),
             || unsafe {
                 let _ = ShowWindow(owner, SW_HIDE);
             },

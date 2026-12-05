@@ -18,7 +18,112 @@ fn queue_manager_request(service: &RefBoardService, ctx: &egui::Context) {
         placement: crate::tray::new_placement_slot(),
         context: ctx.clone(),
     });
-    service.request_open_manager_with(|_| true);
+    service.request_open_main_with(crate::ref_board::service::OpenMain::Manager, |_| true);
+}
+
+#[test]
+fn first_added_hint_is_app_owned_once_and_preferences_ok_cannot_roll_back_the_mark() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    let candidate = app.settings.preferences_snapshot();
+    app.install_headless_preferences_state(candidate);
+    app.show_preferences = true;
+    assert!(app.common_modal_dialog_open());
+    app.feedback_toasts_for_test.clear();
+    for _ in 0..3 {
+        app.ref_board_service.item_added_for_test();
+    }
+    app.poll_ref_board_notifications(&ctx, true);
+    assert!(app.settings.ref_board_hotkey_hint_shown);
+    assert_eq!(app.feedback_toasts_for_test.len(), 1);
+    assert!(
+        !crate::settings::Settings::load().ref_board_hotkey_hint_shown,
+        "poll must not synchronously save settings"
+    );
+    app.apply_preferences_dialog(&ctx);
+    assert!(app.settings.ref_board_hotkey_hint_shown);
+    app.ref_board_service.item_added_for_test();
+    app.poll_ref_board_notifications(&ctx, true);
+    assert_eq!(app.feedback_toasts_for_test.len(), 1);
+    // Existing normal/exit persistence writes the RAM mark, with no save in poll.
+    app.settings.save();
+    let saved = crate::settings::Settings::load();
+    assert!(saved.ref_board_hotkey_hint_shown);
+}
+
+#[test]
+fn open_main_both_kinds_share_visibility_hide_modal_remote_and_fullscreen_rules() {
+    use crate::ref_board::service::OpenMain;
+    let _guard = crate::key_input::lock_test_input();
+    for kind in [OpenMain::Manager, OpenMain::Settings] {
+        for route in 0..7 {
+            let ctx = egui::Context::default();
+            let mut app = unprepared_spread_app();
+            app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+            if route == 1 {
+                app.show_preferences = true;
+            }
+            if route == 2 {
+                let handle = crate::remote_ipc::session::SessionHandle::new();
+                app.set_remote_session_handle(handle.clone());
+                handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                    client_id: "board-open-main".into(),
+                    peer: mimageviewer_ipc::SessionPeerInfo {
+                        connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                        device_name: None,
+                    },
+                });
+            }
+            let service = app.ref_board_service.clone();
+            service.register_main_window(crate::ref_board::service::MainWindowTarget {
+                hwnd: 1,
+                placement: crate::tray::new_placement_slot(),
+                context: ctx.clone(),
+            });
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                service.request_open_main_with(kind, |_| {
+                    if route == 3 {
+                        app.tray_controller =
+                            Some(crate::tray::TrayController::controller_for_test());
+                        app.hide_to_tray(ctx);
+                    }
+                    route != 4
+                });
+                app.poll_ref_board_main_request_with_visibility(ctx, false);
+                assert_eq!(service.open_main_requested(), !matches!(route, 3 | 4));
+                if route == 5 {
+                    #[cfg(windows)]
+                    app.sync_native_video_main_cloak_with(true, Some(1), |_, _| Ok(()));
+                    assert!(
+                        service.open_main_requested(),
+                        "technical cloak is not user hide"
+                    );
+                }
+                if route == 6 {
+                    service.retire();
+                }
+                app.poll_ref_board_main_request_with_visibility(ctx, true);
+            });
+            let accepted = matches!(route, 0 | 5);
+            assert_eq!(
+                app.ref_board_manager_visible(),
+                accepted && kind == OpenMain::Manager
+            );
+            assert_eq!(
+                app.ref_board_settings.is_some(),
+                accepted && kind == OpenMain::Settings
+            );
+            assert_eq!(app.fullscreen_idx, if accepted { None } else { Some(0) });
+            assert!(!service.open_main_requested());
+            assert!(output.viewport_output.values().all(|viewport| {
+                !viewport
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Focus))
+            }));
+            output.drop_without_applying_deltas();
+        }
+    }
 }
 
 fn retained_media_modal_app() -> crate::app::AppTestEnvForTest {
@@ -63,17 +168,14 @@ fn ref_board_hotkey_manager_waits_for_native_visibility_during_activation_withou
                 egui::ViewportBuilder::default(),
                 |_, _| {},
             );
-            service.request_open_manager_with(|_| {
-                assert!(
-                    service.open_manager_requested(),
-                    "published before activate"
-                );
+            service.request_open_main_with(crate::ref_board::service::OpenMain::Manager, |_| {
+                assert!(service.open_main_requested(), "published before activate");
                 // App runs before ShowWindow inside the substituted activate.
-                app.poll_ref_board_manager_request_with_visibility(ctx, visible.get());
+                app.poll_ref_board_main_request_with_visibility(ctx, visible.get());
                 app.reconcile_main_window_visibility(ctx, visible.get());
                 assert!(!app.window_visible, "a hidden HWND is not restored");
                 assert!(
-                    service.open_manager_requested(),
+                    service.open_main_requested(),
                     "hidden poll must not consume"
                 );
                 events.send(crate::tray::TrayEvent::OpenRequested).unwrap();
@@ -89,16 +191,16 @@ fn ref_board_hotkey_manager_waits_for_native_visibility_during_activation_withou
                     // external-ShowWindow sync can focus the retained media.
                     app.reconcile_main_window_visibility(ctx, visible.get());
                 } else {
-                    app.poll_ref_board_manager_request_with_visibility(ctx, visible.get());
+                    app.poll_ref_board_main_request_with_visibility(ctx, visible.get());
                     app.reconcile_main_window_visibility(ctx, visible.get());
                 }
                 assert!(app.window_visible);
-                assert!(!service.open_manager_requested());
+                assert!(!service.open_main_requested());
                 visible.get()
             });
             // The post-activation ROOT wake may poll again; the modal rejection
             // is consumed and must neither reopen nor activate the media.
-            app.poll_ref_board_manager_request_with_visibility(ctx, visible.get());
+            app.poll_ref_board_main_request_with_visibility(ctx, visible.get());
             app.reconcile_main_window_visibility(ctx, visible.get());
         });
         assert!(!app.ref_board_manager_visible());
@@ -127,19 +229,19 @@ fn ref_board_hotkey_manager_explicit_hide_cancels_request_before_normal_tray_res
         app.tray_controller = Some(controller);
         app.window_visible = !already_hidden;
         queue_manager_request(&app.ref_board_service, &ctx);
-        assert!(app.ref_board_service.open_manager_requested());
+        assert!(app.ref_board_service.open_main_requested());
         let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
             app.hide_to_tray(ctx);
             assert!(!app.window_visible);
-            assert!(!app.ref_board_service.open_manager_requested());
-            app.poll_ref_board_manager_request_with_visibility(ctx, false);
+            assert!(!app.ref_board_service.open_main_requested());
+            app.poll_ref_board_main_request_with_visibility(ctx, false);
             app.reconcile_main_window_visibility(ctx, false);
             assert!(!app.ref_board_manager_visible());
 
             events.send(crate::tray::TrayEvent::OpenRequested).unwrap();
             app.poll_tray_events(ctx);
             app.reconcile_main_window_visibility(ctx, true);
-            app.poll_ref_board_manager_request_with_visibility(ctx, true);
+            app.poll_ref_board_main_request_with_visibility(ctx, true);
             assert!(
                 app.window_visible,
                 "normal tray restore is no longer suppressed"
@@ -150,7 +252,7 @@ fn ref_board_hotkey_manager_explicit_hide_cancels_request_before_normal_tray_res
             );
 
             queue_manager_request(&app.ref_board_service, ctx);
-            app.poll_ref_board_manager_request_with_visibility(ctx, true);
+            app.poll_ref_board_main_request_with_visibility(ctx, true);
             assert!(
                 app.ref_board_manager_visible(),
                 "a fresh request is still accepted"
@@ -168,7 +270,7 @@ fn ref_board_hotkey_manager_technical_video_cloak_preserves_request_and_opens_ma
     let mut app = unprepared_spread_app();
     app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
     queue_manager_request(&app.ref_board_service, &ctx);
-    assert!(app.ref_board_service.open_manager_requested());
+    assert!(app.ref_board_service.open_main_requested());
     let calls = std::cell::Cell::new(0);
     // Drive the production cloak success path without changing a real HWND.
     app.sync_native_video_main_cloak_with(true, Some(1), |hwnd, cloaked| {
@@ -178,16 +280,16 @@ fn ref_board_hotkey_manager_technical_video_cloak_preserves_request_and_opens_ma
         Ok(())
     });
     assert_eq!(calls.get(), 1);
-    assert!(app.ref_board_service.open_manager_requested());
+    assert!(app.ref_board_service.open_main_requested());
     assert!(!app.ref_board_manager_visible());
     assert_eq!(app.fullscreen_idx, Some(0));
-    app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+    app.poll_ref_board_main_request_with_visibility(&ctx, true);
     assert!(app.ref_board_manager_visible());
     assert_eq!(
         app.fullscreen_idx, None,
         "existing fullscreen close path ran"
     );
-    assert!(!app.ref_board_service.open_manager_requested());
+    assert!(!app.ref_board_service.open_main_requested());
 }
 
 #[test]
@@ -195,22 +297,22 @@ fn ref_board_hotkey_manager_consumes_requests_and_preserves_name_and_delete() {
     let ctx = egui::Context::default();
     let mut app = crate::app::setup_app_for_test();
     queue_manager_request(&app.ref_board_service, &ctx);
-    app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+    app.poll_ref_board_main_request_with_visibility(&ctx, true);
     assert!(matches!(app.ref_board_manager, ManagerState::List));
-    assert!(!app.ref_board_service.take_open_manager_request());
+    assert!(!app.ref_board_service.take_open_main_request().is_some());
     app.ref_board_manager = ManagerState::Name {
         workspace: Some(WorkspaceId(7)),
         text: "editing".into(),
         focus: false,
     };
     queue_manager_request(&app.ref_board_service, &ctx);
-    app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+    app.poll_ref_board_main_request_with_visibility(&ctx, true);
     assert!(
         matches!(&app.ref_board_manager, ManagerState::Name { text, focus: false, .. } if text == "editing")
     );
     app.ref_board_manager = ManagerState::Delete(WorkspaceId(7));
     queue_manager_request(&app.ref_board_service, &ctx);
-    app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+    app.poll_ref_board_main_request_with_visibility(&ctx, true);
     assert!(matches!(
         app.ref_board_manager,
         ManagerState::Delete(WorkspaceId(7))
@@ -239,12 +341,12 @@ fn ref_board_hotkey_manager_discards_requests_during_other_modal_or_remote() {
             assert!(app.common_modal_dialog_open());
         }
         queue_manager_request(&app.ref_board_service, &ctx);
-        app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+        app.poll_ref_board_main_request_with_visibility(&ctx, true);
         assert!(!app.ref_board_manager_visible());
-        assert!(!app.ref_board_service.take_open_manager_request());
+        assert!(!app.ref_board_service.take_open_main_request().is_some());
         assert!(app.ref_board_service.drain_notices().is_empty());
         app.show_preferences = false;
-        app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+        app.poll_ref_board_main_request_with_visibility(&ctx, true);
         assert!(
             !app.ref_board_manager_visible(),
             "request must not be deferred"
@@ -265,7 +367,7 @@ fn ref_board_hotkey_manager_closes_main_fullscreen_and_preserves_f12() {
         let detached = presentation == crate::app::ViewerPresentation::DetachedWindow;
         app.viewer_presentation = presentation;
         queue_manager_request(&app.ref_board_service, &ctx);
-        app.poll_ref_board_manager_request_with_visibility(&ctx, true);
+        app.poll_ref_board_main_request_with_visibility(&ctx, true);
         assert!(app.ref_board_manager_visible());
         assert_eq!(app.fullscreen_idx, if detached { Some(0) } else { None });
         if detached {
@@ -303,7 +405,7 @@ fn ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessi
                     |_, _| {},
                 );
             }
-            app.poll_ref_board_manager_request_with_visibility(ctx, true);
+            app.poll_ref_board_main_request_with_visibility(ctx, true);
             app.poll_tray_events(ctx);
         });
         assert!(app.window_visible);
@@ -323,7 +425,7 @@ fn ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessi
     let source = include_str!("../app/logic_service.rs");
     assert!(
         source
-            .find("self.poll_ref_board_manager_request(ctx)")
+            .find("self.poll_ref_board_main_request(ctx)")
             .unwrap()
             < source.find("self.service_tray_requests(ctx)").unwrap()
     );
@@ -334,7 +436,7 @@ fn ref_board_hotkey_manager_restore_precedes_and_survives_tray_open_postprocessi
         .unwrap();
     assert!(
         reconcile
-            .find("self.poll_ref_board_manager_request_with_visibility(ctx, is_visible_now)")
+            .find("self.poll_ref_board_main_request_with_visibility(ctx, is_visible_now)")
             .unwrap()
             < reconcile.find("self.sync_after_restore(ctx)").unwrap()
     );
@@ -360,6 +462,64 @@ fn snapshot() -> RefBoardSnapshot {
         }],
         display: Some(RuntimeDisplayState::Hidden(WorkspaceId(7))),
         ..Default::default()
+    }
+}
+
+#[test]
+fn tools_menu_uses_shared_rows_for_availability_loading_modes_and_literal_ampersands() {
+    use crate::ref_board::board_menu::{BoardMenuKind, board_menu_items};
+    for availability in [
+        Availability::Unloaded,
+        Availability::Unavailable,
+        Availability::Available,
+        Availability::ChangesStopped,
+    ] {
+        for phase in [0, 1, 2] {
+            let mut state = snapshot();
+            state.availability = availability;
+            state.workspaces[0].name = "資料 & A".into();
+            state.display = Some(match phase {
+                0 => RuntimeDisplayState::Hidden(WorkspaceId(7)),
+                1 => RuntimeDisplayState::Shown {
+                    workspace: WorkspaceId(7),
+                    phase: ShownPhase::Loading(crate::ref_board::board_state::Ticket(1)),
+                },
+                _ => RuntimeDisplayState::Shown {
+                    workspace: WorkspaceId(7),
+                    phase: ShownPhase::Ready,
+                },
+            });
+            state.mode = if phase == 2 {
+                OperationMode::ViewOnly
+            } else {
+                OperationMode::Movable
+            };
+            state.shown_item_count = 3;
+            state.offscreen_item_count = 1;
+            let rows = board_menu_items(&state);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui(move |ui| {
+                    draw_board_menu(ui, &state, |_| {});
+                });
+            harness.run_steps(2);
+            let mut previous: Option<egui::Rect> = None;
+            for row in rows {
+                if matches!(row.kind, BoardMenuKind::Header | BoardMenuKind::Separator) {
+                    continue;
+                }
+                let node = harness.get_by_label(&row.label);
+                assert_eq!(
+                    node.accesskit_node().is_disabled(),
+                    matches!(row.kind, BoardMenuKind::Disabled)
+                );
+                if let Some(above) = previous {
+                    assert!(above.bottom() <= node.rect().top());
+                }
+                previous = Some(node.rect());
+            }
+            assert!(harness.query_by_label("mImageViewer 付箋ボード").is_none());
+        }
     }
 }
 
@@ -1009,11 +1169,8 @@ fn ref_board_menu_commands_and_counts_are_derived_from_snapshot() {
             harness.run();
         }
         let sent = commands.borrow();
-        assert!(matches!(&sent[0], ServiceCommand::Hide) == shown);
-        assert!(
-            matches!(&sent[1], ServiceCommand::SetMode(OperationMode::ViewOnly))
-                == (mode == OperationMode::Movable)
-        );
+        assert!(matches!(&sent[0], ServiceCommand::ToggleDisplay));
+        assert!(matches!(&sent[1], ServiceCommand::ToggleMode));
         assert!(matches!(&sent[2], ServiceCommand::Switch(WorkspaceId(7))));
         drop(sent);
         if shown {

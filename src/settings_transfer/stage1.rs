@@ -1092,7 +1092,7 @@ mod tests {
             "next_board",
             "previous_board",
         ] {
-            hotkeys[operation] = json!("Ctrl+Shift+Alt+Z");
+            hotkeys[operation] = json!({"enabled":true, "key":"Ctrl+Shift+Alt+Z"});
         }
         let candidate =
             stage1_validate(&settings, &change("ref_board_hotkeys", hotkeys.clone())).unwrap();
@@ -1116,7 +1116,7 @@ mod tests {
                 "previous_board",
             ] {
                 let mut invalid_hotkeys = hotkeys.clone();
-                invalid_hotkeys[operation] = invalid.clone();
+                invalid_hotkeys[operation]["key"] = invalid.clone();
                 assert!(
                     stage1_validate(&settings, &change("ref_board_hotkeys", invalid_hotkeys))
                         .is_err()
@@ -1205,7 +1205,7 @@ mod tests {
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(export.len(), 185); // §1.873 adds folder_thumb_layout; §1.970 adds the application icon color; §1.975 adds the board hotkeys.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 66);
         assert_eq!(rows.len(), 244); // §1.873 adds the exported layout row, without a marked anchor; §1.970 adds the icon color row; §1.975 adds the board hotkeys row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");

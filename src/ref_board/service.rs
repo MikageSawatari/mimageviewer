@@ -11,7 +11,7 @@ use crate::settings::NotificationDuration;
 use std::{
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -109,6 +109,14 @@ pub(crate) struct HotkeyRegistration {
     pub key: Hotkey,
     /// None means disabled; false means attempted registration failed.
     pub registered: Option<bool>,
+    pub error_code: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum OpenMain {
+    Manager = 1,
+    Settings = 2,
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +162,7 @@ impl RefBoardSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RefBoardNotification {
+    FirstItemHint,
     Board(board_state::Notification),
     HotkeyFailed {
         action: HotkeyAction,
@@ -287,7 +296,8 @@ pub(super) struct Shared {
     receiver: Mutex<mpsc::Receiver<SourcedNotice>>,
     repaint: Mutex<Option<egui::Context>>,
     main_target: Mutex<Option<MainWindowTarget>>,
-    open_manager: AtomicBool,
+    open_main: AtomicU8,
+    item_added: AtomicBool,
     pub store: Option<StoreClient>,
     pub preparation: PreparationControl,
     prepare_worker: Mutex<Option<PrepareWorker>>,
@@ -354,7 +364,8 @@ impl RefBoardService {
             receiver: Mutex::new(receiver),
             repaint: Mutex::new(None),
             main_target: Mutex::new(None),
-            open_manager: AtomicBool::new(false),
+            open_main: AtomicU8::new(0),
+            item_added: AtomicBool::new(false),
             store,
             preparation: PreparationControl::default(),
             prepare_worker: Mutex::new(None),
@@ -513,36 +524,62 @@ impl RefBoardService {
     pub(crate) fn register_main_window(&self, target: MainWindowTarget) {
         *self.0.main_target.lock().unwrap() = Some(target);
     }
-    pub(crate) fn request_open_manager_with(
+    pub(crate) fn request_open_main_with(
         &self,
+        kind: OpenMain,
         activate: impl FnOnce(&MainWindowTarget) -> bool,
     ) {
         let target = self.0.main_target.lock().unwrap().clone();
         let Some(target) = target else {
-            crate::logger::log("[RefBoard] cannot open manager: main window not registered");
+            crate::logger::log("[RefBoard] cannot open board dialog: main window not registered");
             return;
         };
         // Native restoration can wake App. Publish first; hold no mutex across it.
-        self.0.open_manager.store(true, Ordering::Release);
+        self.0.open_main.store(kind as u8, Ordering::Release);
         if !activate(&target) {
             crate::logger::log(
-                "[RefBoard] open manager: main window still hidden after activation; request cancelled",
+                "[RefBoard] open board dialog: main window still hidden after activation; request cancelled",
             );
-            self.cancel_open_manager_request();
+            self.cancel_open_main_request();
         }
         target.context.request_repaint_of(egui::ViewportId::ROOT);
     }
-    pub(crate) fn cancel_open_manager_request(&self) {
-        self.0.open_manager.store(false, Ordering::Release);
+    pub(crate) fn cancel_open_main_request(&self) {
+        self.0.open_main.store(0, Ordering::Release);
     }
-    pub(crate) fn take_open_manager_request(&self) -> bool {
-        self.0.open_manager.swap(false, Ordering::AcqRel)
+    pub(crate) fn take_open_main_request(&self) -> Option<OpenMain> {
+        match self.0.open_main.swap(0, Ordering::AcqRel) {
+            1 => Some(OpenMain::Manager),
+            2 => Some(OpenMain::Settings),
+            _ => None,
+        }
     }
-    pub(crate) fn open_manager_requested(&self) -> bool {
-        self.0.open_manager.load(Ordering::Acquire)
+    pub(crate) fn open_main_requested(&self) -> bool {
+        self.0.open_main.load(Ordering::Acquire) != 0
     }
     pub fn drain_notices(&self) -> Vec<SourcedNotice> {
         self.0.receiver.lock().unwrap().try_iter().collect()
+    }
+    pub(super) fn item_added(&self) {
+        // A pending fact, not a board-owned "already guided" flag.
+        self.0.item_added.store(true, Ordering::Release);
+        let context = self.0.repaint.lock().unwrap().clone();
+        if let Some(context) = context {
+            context.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+    pub(crate) fn take_item_added(&self) -> bool {
+        self.0.item_added.swap(false, Ordering::AcqRel)
+    }
+    #[cfg(test)]
+    pub(crate) fn item_added_for_test(&self) {
+        self.item_added();
+    }
+    pub(crate) fn notify_first_item_hint(&self) {
+        self.notify_from(
+            RefBoardNotification::FirstItemHint,
+            NoticeSource::MainWindow,
+        );
     }
     #[cfg(test)]
     pub fn drain_notifications(&self) -> Vec<RefBoardNotification> {
@@ -571,6 +608,7 @@ impl RefBoardService {
         self.main_visible()
     }
     pub fn retire(&self) {
+        self.cancel_open_main_request();
         self.0.admission.lock().unwrap().lifecycle = Lifecycle::Retired;
         self.0.preparation.cancel(true);
     }
@@ -777,14 +815,17 @@ mod tests {
             for _ in 0..2 {
                 wakes.lock().unwrap().clear();
                 for _ in 0..2 {
-                    service.request_open_manager_with(|_| {
-                        assert!(service.0.open_manager.load(Ordering::Acquire));
-                        assert!(service.0.main_target.try_lock().is_ok());
-                        true
-                    });
+                    service.request_open_main_with(
+                        crate::ref_board::service::OpenMain::Manager,
+                        |_| {
+                            assert!(service.open_main_requested());
+                            assert!(service.0.main_target.try_lock().is_ok());
+                            true
+                        },
+                    );
                 }
-                assert!(service.take_open_manager_request());
-                assert!(!service.take_open_manager_request());
+                assert!(service.take_open_main_request().is_some());
+                assert!(!service.take_open_main_request().is_some());
                 let wakes = wakes.lock().unwrap();
                 assert!(!wakes.is_empty());
                 assert!(wakes.iter().all(|id| *id == egui::ViewportId::ROOT));
@@ -801,26 +842,26 @@ mod tests {
             placement: crate::tray::new_placement_slot(),
             context: egui::Context::default(),
         });
-        service.request_open_manager_with(|_| {
-            assert!(service.open_manager_requested());
+        service.request_open_main_with(crate::ref_board::service::OpenMain::Manager, |_| {
+            assert!(service.open_main_requested());
             false
         });
-        assert!(!service.open_manager_requested());
-        assert!(!service.take_open_manager_request());
+        assert!(!service.open_main_requested());
+        assert!(!service.take_open_main_request().is_some());
 
-        service.request_open_manager_with(|_| {
+        service.request_open_main_with(crate::ref_board::service::OpenMain::Manager, |_| {
             // A new explicit hide during native activation also wins when
             // activation's final visibility sample happens to be true.
-            service.cancel_open_manager_request();
+            service.cancel_open_main_request();
             true
         });
         assert!(
-            !service.open_manager_requested(),
+            !service.open_main_requested(),
             "completion must not republish"
         );
-        service.request_open_manager_with(|_| true);
-        assert!(service.take_open_manager_request());
-        assert!(!service.take_open_manager_request());
+        service.request_open_main_with(crate::ref_board::service::OpenMain::Manager, |_| true);
+        assert!(service.take_open_main_request().is_some());
+        assert!(!service.take_open_main_request().is_some());
     }
 
     #[test]
@@ -1042,7 +1083,15 @@ mod tests {
     fn startup_shown_or_enabled_hotkey_starts_and_none_hidden_stays_dormant() {
         for (shown, keys, expected) in [
             (true, none(), true),
-            (false, Hotkeys::default(), true),
+            (
+                false,
+                Hotkeys {
+                    menu: "F13".parse().unwrap(),
+                    ..Hotkeys::default()
+                },
+                true,
+            ),
+            (false, Hotkeys::default(), false),
             (false, none(), false),
         ] {
             let temp = tempfile::tempdir().unwrap();
