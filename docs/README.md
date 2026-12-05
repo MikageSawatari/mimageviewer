@@ -124,6 +124,7 @@
 | [next-version-background-color-plan.md](next-version-background-color-plan.md) | 画像・本の余白色と透過画像内背景を分離する設計、回転・別窓・連結の描画契約 |
 | [tray-residency-cpu-spin-investigation.md](tray-residency-cpu-spin-investigation.md) | v2.10.0 のトレイ格納後 main-thread CPU spin の計装結果、producer / consumer、eframe scheduler 根本修正 |
 | [virtual-folders.md](virtual-folders.md) | ZIP/PDF 関連を触るとき。**通常画像との分岐チェックリスト** |
+| [epub-cover-thumbnail-794-plan.md](epub-cover-thumbnail-794-plan.md) | **§1.794 設計中**。未変換の EPUB の本のタイルに、変換 worker の `cover` モードで選んだ表紙画像を出す (変換済みは今までどおり PDF の先頭ページ)。表紙の選び方・音声ジャケットのカタログ行の流用・規模の見積もり |
 | [container-type-icon-plan.md](container-type-icon-plan.md) | §1.697 一覧のフォルダ・書庫・PDF を代表画像ではなく種類アイコンで表示する設定。対象の種類と一覧、要求を省く範囲と省かない利用者、描画の状態置き換え、OFF 時は現在の一覧の NoArt を Pending へ戻す |
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
