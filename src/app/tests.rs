@@ -22242,6 +22242,14 @@ mod phase_c_key_tests {
             None,
         );
         assert!(req.epub_pin_fallback.is_some());
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &req.path,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
+        assert!(matches!(
+            crate::thumb_loader::prepare_load_request_stamp(&req),
+            Err(crate::thumb_loader::PrepareRequestError::NotConverted)
+        ));
         let (tx, rx) = std::sync::mpsc::channel();
         crate::thumb_loader::process_load_request(
             &mut req.clone(),

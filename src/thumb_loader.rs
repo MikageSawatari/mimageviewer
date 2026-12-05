@@ -8950,6 +8950,10 @@ mod tests {
                 .unwrap();
             let epub = root.join("updated.epub");
             std::fs::write(&epub, b"no converted generation").unwrap();
+            let _unconverted = crate::pdf_loader::fail_epub_for_test(
+                &epub,
+                crate::pdf_loader::PdfReadError::NotConverted,
+            );
             let base =
                 folder_thumb_auto_cache_key_for_path(&root, false, SortOrder::Numeric, 3).unwrap();
             let fallback = LoadRequest {
@@ -9016,6 +9020,10 @@ mod tests {
             request_id: ThumbnailRequestId::Registered(112),
             ..Default::default()
         };
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &request.path,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
         let (messages, done) = collect_protocol_messages(&mut request, None, None, 1);
         assert_eq!(done, 1);
         assert_eq!(messages.len(), 2);
@@ -15188,6 +15196,22 @@ mod tests {
         }
     }
 
+    fn unconverted_epub_cover_request(
+        root: &Path,
+        no_art: bool,
+    ) -> (LoadRequest, crate::pdf_loader::TestEpubFailure) {
+        let req = cached_epub_cover_request(root, no_art);
+        let guard = crate::pdf_loader::fail_epub_for_test(
+            &req.path,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
+        assert!(matches!(
+            prepare_load_request_stamp(&req),
+            Err(PrepareRequestError::NotConverted)
+        ));
+        (req, guard)
+    }
+
     fn run_epub_cover_request(
         req: &LoadRequest,
     ) -> (
@@ -15226,7 +15250,7 @@ mod tests {
     #[test]
     fn marked_unconverted_epub_tile_uses_final_unrotatable_art_without_pdf_cache_writes() {
         let root = tempfile::tempdir().unwrap();
-        let mut req = cached_epub_cover_request(root.path(), false);
+        let (mut req, _unconverted) = unconverted_epub_cover_request(root.path(), false);
         for key in [
             "pdfthumb:book.epub".to_owned(),
             format!("pdfthumb:{}", req.path.display()),
@@ -15255,7 +15279,7 @@ mod tests {
     #[test]
     fn extracted_epub_cover_bypasses_parent_row_writeback() {
         let root = tempfile::tempdir().unwrap();
-        let mut req = cached_epub_cover_request(root.path(), false);
+        let (mut req, _unconverted) = unconverted_epub_cover_request(root.path(), false);
         let EpubCoverRequest::Prepared {
             cache_dir,
             admission,
@@ -15285,7 +15309,7 @@ mod tests {
     #[test]
     fn unmarked_epub_page_does_not_use_saved_cover() {
         let root = tempfile::tempdir().unwrap();
-        let mut req = cached_epub_cover_request(root.path(), false);
+        let (mut req, _unconverted) = unconverted_epub_cover_request(root.path(), false);
         req.epub_cover = EpubCoverRequest::Disabled;
         assert!(run_epub_cover_request(&req).0.pixels().is_none());
     }
@@ -15310,7 +15334,7 @@ mod tests {
     #[test]
     fn epub_book_pin_uses_automatic_cover_only_after_not_converted() {
         let root = tempfile::tempdir().unwrap();
-        let fallback = cached_epub_cover_request(root.path(), false);
+        let (fallback, _unconverted) = unconverted_epub_cover_request(root.path(), false);
         let req = LoadRequest {
             epub_cover: EpubCoverRequest::Disabled,
             pdf_page: Some(7),
@@ -15323,7 +15347,7 @@ mod tests {
     #[test]
     fn marked_epub_out_of_keep_uses_cancel_terminal() {
         let root = tempfile::tempdir().unwrap();
-        let mut req = cached_epub_cover_request(root.path(), false);
+        let (mut req, _unconverted) = unconverted_epub_cover_request(root.path(), false);
         req.idx = 1;
         assert!(run_epub_cover_request(&req).0.is_canceled());
     }
@@ -15355,7 +15379,7 @@ mod tests {
     #[test]
     fn marked_epub_no_cover_keeps_existing_icon_terminal() {
         let root = tempfile::tempdir().unwrap();
-        let req = cached_epub_cover_request(root.path(), true);
+        let (req, _unconverted) = unconverted_epub_cover_request(root.path(), true);
         let (message, map) = run_epub_cover_request(&req);
         assert!(message.pixels().is_none());
         assert!(!message.is_canceled());
@@ -15365,7 +15389,7 @@ mod tests {
     #[test]
     fn epub_resolution_distinguishes_not_converted_from_other_errors() {
         let root = tempfile::tempdir().unwrap();
-        let req = cached_epub_cover_request(root.path(), false);
+        let (req, _unconverted) = unconverted_epub_cover_request(root.path(), false);
         assert!(matches!(
             prepare_load_request_stamp(&req),
             Err(PrepareRequestError::NotConverted)
@@ -15375,7 +15399,7 @@ mod tests {
     #[test]
     fn unconverted_epub_tile_uses_icon_fallback_without_recording_failure() {
         let temp = tempfile::tempdir().unwrap();
-        let req = cached_epub_cover_request(temp.path(), true);
+        let (req, _unconverted) = unconverted_epub_cover_request(temp.path(), true);
         let cache_map = std::sync::RwLock::new(std::collections::HashMap::new());
         let (tx, rx) = std::sync::mpsc::channel();
         let gen_done = Arc::new(AtomicUsize::new(0));

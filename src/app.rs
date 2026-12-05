@@ -110209,7 +110209,17 @@ fn apply_folder_thumb_pin(
         ) && pdf_page.is_some()
             && pdf_stamp_policy_for_path(&resolved.abs_path)
                 == crate::thumb_loader::PdfStampPolicy::ResolveInWorker))
-        .then(|| Box::new(base_req.clone()));
+        .then(|| {
+            let mut fallback = base_req.clone();
+            if matches!(container_kind, ContainerKindForPin::PdfFile) {
+                // A book's unresolved EPUB pin falls back to unrotatable
+                // extracted art. Its automatic page-0 scope is not a rotation
+                // dependency of the exact pin. Folder fallbacks keep their
+                // automatic cover scope for the existing recursive union.
+                fallback.cover_scope = None;
+            }
+            Box::new(fallback)
+        });
     let cover_scope = {
         use crate::cover_source_scope::CoverSourceScope as S;
         let scope = match resolved.kind {
@@ -114648,6 +114658,7 @@ mod epub_cover_request_tests {
                     assert_eq!(fallback.pdf_page, Some(0));
                     assert!(fallback.cover_crop.is_none());
                     assert!(fallback.pinned_page_adjustment_key.is_none());
+                    assert!(fallback.cover_scope.is_none());
                 } else {
                     assert!(req.epub_pin_fallback.is_none());
                 }
@@ -114706,6 +114717,105 @@ mod epub_cover_request_tests {
                 panic!("every pool entry prepares automatic EPUB work")
             };
             assert!(Arc::ptr_eq(io_sem, &app.content_identity_fallback_io_sem));
+        }
+    }
+
+    #[test]
+    fn epub_book_pin_fallback_has_no_page_rotation_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.epub");
+        std::fs::write(&source, b"request assembly only").unwrap();
+        let pins = HashMap::from([(
+            crate::path_key::normalize_keep_drive(&source),
+            crate::folder_thumb_pins::FolderPinSource::PdfPage {
+                pdf_rel: String::new(),
+                page: 2,
+            }
+            .into(),
+        )]);
+        for full_path in [false, true] {
+            let req = request(&GridItem::PdfFile(source.clone()), full_path, &pins);
+            let fallback = req.epub_pin_fallback.as_ref().expect("book fallback");
+            assert!(matches!(fallback.epub_cover, EpubCoverRequest::Automatic));
+            assert!(fallback.cover_scope.is_none());
+            for (page, expected) in [(0, false), (2, true), (3, false)] {
+                let mut prepared = req.clone();
+                prepared.prepare_cover_refresh(&std::collections::BTreeMap::from([(
+                    crate::edit_source::page_key_for_pdf(&source, page),
+                    crate::rotation_db::Rotation::Cw90,
+                )]));
+                assert_eq!(
+                    prepared.refresh_legacy_cover, expected,
+                    "page={page}, full_path={full_path}"
+                );
+                assert!(
+                    prepared
+                        .epub_pin_fallback
+                        .as_ref()
+                        .unwrap()
+                        .cover_scope
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn folder_epub_pin_fallback_keeps_automatic_cover_rotation_union() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let source = folder.join("book.epub");
+        let cover = folder.join("cover.png");
+        std::fs::write(&source, b"request assembly only").unwrap();
+        std::fs::write(&cover, b"folder cover metadata only").unwrap();
+        let pins = HashMap::from([(
+            crate::path_key::normalize_keep_drive(&folder),
+            crate::folder_thumb_pins::FolderPinSource::PdfPage {
+                pdf_rel: "book.epub".into(),
+                page: 2,
+            }
+            .into(),
+        )]);
+        for full_path in [false, true] {
+            let req = request(&GridItem::Folder(folder.clone()), full_path, &pins);
+            let fallback = req.epub_pin_fallback.as_ref().expect("folder fallback");
+            assert!(matches!(fallback.epub_cover, EpubCoverRequest::Disabled));
+            assert!(fallback.cover_scope.is_some());
+            for (key, expected) in [
+                (crate::adjustment_db::normalize_path(&cover), true),
+                (crate::edit_source::page_key_for_pdf(&source, 2), true),
+                (
+                    crate::adjustment_db::normalize_path(&root.path().join("other/cover.png")),
+                    false,
+                ),
+            ] {
+                let mut prepared = req.clone();
+                prepared.prepare_cover_refresh(&std::collections::BTreeMap::from([(
+                    key.clone(),
+                    crate::rotation_db::Rotation::Cw90,
+                )]));
+                assert_eq!(
+                    prepared.refresh_legacy_cover, expected,
+                    "key={key}, full_path={full_path}"
+                );
+                assert_eq!(
+                    prepared
+                        .epub_pin_fallback
+                        .as_ref()
+                        .unwrap()
+                        .refresh_legacy_cover,
+                    expected
+                );
+                assert!(
+                    prepared
+                        .epub_pin_fallback
+                        .as_ref()
+                        .unwrap()
+                        .cover_scope
+                        .is_some()
+                );
+            }
         }
     }
 }

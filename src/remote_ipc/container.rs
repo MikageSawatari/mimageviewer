@@ -14678,6 +14678,10 @@ pub(super) mod tests {
         let epub = root.path().join("unconverted-cover.epub");
         std::fs::write(&epub, b"synthetic source").unwrap();
         save_remote_epub_cover_fixture(&epub, false);
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &epub,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
         let engine = ContainerEngine::new(crate::settings::Settings::default());
         let response = engine.thumbnail(
             &mimageviewer_ipc::ThumbnailRequest {
@@ -14714,6 +14718,10 @@ pub(super) mod tests {
         let epub = root.path().join("no-cover.epub");
         std::fs::write(&epub, b"synthetic source").unwrap();
         save_remote_epub_cover_fixture(&epub, true);
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &epub,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
         let engine = ContainerEngine::new(crate::settings::Settings::default());
         let response = engine.thumbnail(
             &mimageviewer_ipc::ThumbnailRequest {
@@ -14736,6 +14744,10 @@ pub(super) mod tests {
         let epub = root.path().join("page-request.epub");
         std::fs::write(&epub, b"synthetic source").unwrap();
         save_remote_epub_cover_fixture(&epub, false);
+        let _unconverted = crate::pdf_loader::fail_epub_for_test(
+            &epub,
+            crate::pdf_loader::PdfReadError::NotConverted,
+        );
         let engine = ContainerEngine::new(crate::settings::Settings::default());
         let response = engine.thumbnail(
             &mimageviewer_ipc::ThumbnailRequest {

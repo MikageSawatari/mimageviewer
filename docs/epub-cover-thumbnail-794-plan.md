@@ -1,6 +1,6 @@
 # 未変換の EPUB から表紙サムネイルを作る (§1.794) 設計
 
-- 状態: **実装済み (レビュー待ち)**。第 3 版の設計を実装。独立設計レビュー第 3 回で ACCEPT。コンパイル・テストは共有 runner で確認待ち (収録版は利用者が決める)。
+- 状態: **実装済み (再検証待ち)**。第 3 版の設計を実装。独立設計レビュー第 3 回で ACCEPT。設計担当の共有 runner で HEAD `cc278ed59` はコンパイル成功・worker 96 件成功。関連 lib の 9 件の失敗への修正を反映し、再実行待ち (§13)。収録版は利用者が決める。
 - 正本のバックログ: [next-release-backlog.md §1.794](next-release-backlog.md)。
 - 前提の設計: [EPUB → PDF 組み込み設計](epub-pdf-integration-plan.md) (以下「組み込み設計」)。
 - 行番号は master `2a97505b3` のもの。
@@ -198,7 +198,10 @@ mimageviewer-epub-pdf cover <in.epub>
   コンテナが EPUB の `PdfFile` のときも、印の付いたピン無しのタイル要求を `epub_pin_fallback` に入れる**
   (`app.rs:110195` の条件に足す)。ピンが解決できない (未変換) ときだけ代替要求へ進み、抽出画像になる。
   変換済みならピンが今までどおり効く。**ピンの記録・切り抜きの記録は変えない**。
+  `ContainerKindForPin::PdfFile` の代替要求は、生成時に `cover_scope = None` とする。
+  抽出画像は回転不可なので、自動 page 0 の回転範囲を本自身の正確なピンの範囲へ union しない。
   フォルダのピン (コンテナがフォルダ) の代替要求はフォルダの自動の代表の要求で、印を持たない (例外 A は今のまま)。
+  `ContainerKindForPin::Folder` の代替要求は回転可能な画像を含み得るため、既存の `cover_scope` と再帰 union を維持する。
 - worker は印のある要求で `NotConverted` のとき、生成器へ進む。結果は:
   - 画像 → `ThumbMsgPayload::Pixels`。`cover: CoverIdentity::Unrotatable` (回転・切り抜きの対象外、§4.7)、
     `auto_material: NotAutomatic`、`source_dims` は表紙画像の寸法。
@@ -558,7 +561,7 @@ cover 起動だけ Job のプロセスメモリ上限 512 MiB と既存 10 秒�
 | `docs/architecture-overview.md` | 新モジュールと責務の説明 |
 | `docs/epub-cover-thumbnail-794-plan.md` | 実装済み(レビュー待ち)・入口表・検証引き継ぎ |
 
-### 追加テストの全一覧 (90 件、未実行)
+### 追加テストの全一覧 (92 件、今回追加 2 件は未実行。共有 runner の結果は §13)
 
 worker の3件の CLI 試験は `cover_cli` integration test binary。以下は crate 名を除くモジュールパス。
 
@@ -649,6 +652,8 @@ worker の3件の CLI 試験は `cover_cli` integration test binary。以下は 
 - `app::epub_cover_request_tests::apply_folder_thumb_pin_attaches_marked_fallback_only_to_epub_books`
 - `app::epub_cover_request_tests::folder_epub_page_pin_retains_unmarked_folder_automatic_fallback`
 - `app::epub_cover_request_tests::common_pool_attachment_prepares_epub_tiles_and_pinned_fallbacks`
+- `app::epub_cover_request_tests::epub_book_pin_fallback_has_no_page_rotation_scope`
+- `app::epub_cover_request_tests::folder_epub_pin_fallback_keeps_automatic_cover_rotation_union`
 - `remote_ipc::container::tests::remote_unconverted_epub_cover_returns_cached_webp_without_pdf_rows`
 - `remote_ipc::container::tests::remote_unconverted_epub_without_cover_retains_placeholder_error`
 - `remote_ipc::container::tests::remote_unconverted_epub_page_thumbnail_does_not_read_cover`
@@ -690,3 +695,31 @@ native_test_args の試験用 PowerShell 子で 512 MiB を超える確保を試
 
 共有 runner の対象は worker 全件と `epub_convert`・`job_process` (§11 の filter)。利用者の指定により、
 実装担当はコンパイル・試験・製品起動を行わず、最後に引数なしの `cargo fmt` を実行して引き継ぐ。
+
+## 13. 共有 runner の失敗修正 (第 4 回)
+
+設計担当の実行報告: HEAD `cc278ed59` はコンパイル成功、worker 96 件すべて成功。
+本体 lib の関連 filter は 1,315 件中 1,306 成功・9 失敗。以下はその報告と source inspection に基づく
+修正であり、実装担当はコンパイル・試験・製品起動を行っていない。今回の差分は共有 runner で再検証待ち。
+
+- A: テストでは `EPUB_GATE` が未初期化なので、既定の解決失敗は `EpubUnavailable`。
+  `thumb_loader::tests::unconverted_epub_cover_request` は既存の `fail_epub_for_test(NotConverted)` を
+  設定し、型付き結果を事前に検査して要求と guard を返す。未変換を調べる各試験が guard を終端まで保持する。
+  Remote の 3 件も同じ既存 seam を明示する。製品の `EpubUnavailable` 判定は変更しない。
+- A の追加点検: `unmarked_epub_page_does_not_use_saved_cover`・`marked_epub_no_cover_keeps_existing_icon_terminal`・
+  `unconverted_epub_tile_uses_icon_fallback_without_recording_failure` も、利用不可経路でたまたま通り得たため修正。
+  `cover_auto_epub_fallback_off_keeps_stage_one_base_row`・`epub_fallback_worker_uses_outer_request_correlation_and_completes_once`・
+  `missing_epub_page_pin_falls_back_to_folder_representative_in_worker` も未変換の原因を明示する。
+  利用不可・変換済みのピン・Remote の既存エラー区別は、既にそれぞれ専用 seam を使うため維持する。
+- B: `apply_folder_thumb_pin` が代替要求を生成する境界で、既存の `ContainerKindForPin::PdfFile` にだけ
+  `cover_scope = None` を指定する。新たな bool は追加せず、`Folder` の代替要求は変更しない。
+  共通の `prepare_cover_refresh` の union 処理と既存の `app/cover_scope_tests.rs` は変更しない。
+  本自身のページ 0・2・3 の回転範囲と Folder 自動表紙の union を、通常鍵・full-path 鍵で追加検査する (§11 の新規 2 件)。
+
+今回の関連 filter (共有 runner で実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/thumb_loader::/) + test(/remote_ipc::container::tests::remote_.*epub/) + test(/app::epub_cover_request_tests::/) + test(/app::cover_scope_tests::/) + test(/missing_epub_page_pin_falls_back_to_folder_representative_in_worker/)'
+```
+
+既存の `nested_archive_pin_fallback_unions_folder_cover_and_propagates_refresh` も Folder の union の回帰対象として維持する。
