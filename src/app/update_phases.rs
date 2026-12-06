@@ -1992,7 +1992,6 @@ impl App {
         // されない (= マウス動かすまで反応しない問題)。ゲートのうち最短の残り時間で
         // 再描画を予約する (Codex P2 + 2026-05 ユーザー報告)。
         if self.settings.thumb_aspect_auto && self.auto_aspect.switches_done < 2 {
-            const STREAK_DURATION: std::time::Duration = std::time::Duration::from_millis(750);
             const INPUT_IDLE_GUARD: std::time::Duration = std::time::Duration::from_millis(500);
             const SWITCH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -2010,12 +2009,20 @@ impl App {
             // なる (Codex P2 2026-05)。expired ならどうせ他 gate 解除時の評価で
             // 拾われるか、新サムネ着弾時の poll_thumbnails で拾われる。
             if let Some((_, since, _)) = self.auto_aspect.streak {
+                let first_undecided =
+                    self.auto_aspect.current.is_none() && self.auto_aspect.switches_done == 0;
+                let (streak_duration, _) = crate::auto_aspect::streak_requirements(first_undecided);
                 let elapsed = since.elapsed();
-                if elapsed < STREAK_DURATION {
-                    update_wait(STREAK_DURATION - elapsed);
+                if elapsed < streak_duration {
+                    update_wait(streak_duration - elapsed);
                 }
             }
-            if let Some(t) = self.last_input_at {
+            if let Some(t) = self.last_input_at
+                && self
+                    .auto_aspect
+                    .generation_started_at
+                    .is_none_or(|started| t > started)
+            {
                 let elapsed = now.duration_since(t);
                 if elapsed < INPUT_IDLE_GUARD {
                     update_wait(INPUT_IDLE_GUARD - elapsed);

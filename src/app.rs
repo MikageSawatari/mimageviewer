@@ -24190,9 +24190,10 @@ impl App {
     /// 6 段ゲート:
     /// 1. Auto モード ON
     /// 2. 切替上限 (`switches_done < 2`)
-    /// 3. 入力 idle (`last_input_at + 500ms` 経過)
+    /// 3. 世代開始より後の入力の idle (`last_input_at + 500ms` 経過)。開始時刻なしは全入力対象
     /// 4. サンプル下限到達 (`min_samples_for`)
-    /// 5. 連勝継続 (`750ms` または `+8 サンプル`)
+    /// 5. 初回未確定は全件の判定材料が揃えば即決、それ以外は `200ms` または `+4 サンプル`。
+    ///    確定後・キャッシュ復元後は `750ms` または `+8 サンプル` の連勝継続
     /// 6. cooldown (`last_switch_at + 2 秒` 経過)
     ///
     /// `immediate=true` の場合は **入力 idle ゲート (3) と連勝継続ゲート (5) を
@@ -24210,10 +24211,15 @@ impl App {
         }
         let now = std::time::Instant::now();
 
-        // Gate 3: 入力 idle 500ms。immediate=true (seed / 「自動」クリック直後) はパス。
+        // Gate 3: 世代開始より後の入力だけ idle 500ms を待つ。reset 前は全入力対象。
+        // immediate=true (seed / 「自動」クリック直後) はパス。
         const INPUT_IDLE_GUARD: std::time::Duration = std::time::Duration::from_millis(500);
         if !immediate
             && let Some(t) = self.last_input_at
+            && self
+                .auto_aspect
+                .generation_started_at
+                .is_none_or(|started| t > started)
             && now.duration_since(t) < INPUT_IDLE_GUARD
         {
             return;
@@ -24307,30 +24313,41 @@ impl App {
             return;
         };
 
-        // Gate 5: 連勝継続判定。同じ候補が「750ms または +8 サンプル」勝ち続けたら採用。
-        // immediate=true (seed / 「自動」クリック直後) は streak を待たず即採用。
-        const STREAK_DURATION: std::time::Duration = std::time::Duration::from_millis(750);
-        const STREAK_SAMPLES_DELTA: usize = 8;
+        // Gate 5: 初回未確定は全件到着 / 終端なら即決、それ以外は 200ms / +4。
+        // 確定後 (キャッシュ復元含む) は 750ms / +8。immediate は連勝を待たない。
         let cur_samples = samples.len();
-        let streak_ok = if immediate {
-            true
+        let first_undecided =
+            self.auto_aspect.current.is_none() && self.auto_aspect.switches_done == 0;
+        let rule = if immediate {
+            "immediate"
+        } else if first_undecided
+            && (cur_samples >= eligible_total || self.auto_aspect_thumbnails_terminal())
+        {
+            "all_ready"
         } else {
-            match self.auto_aspect.streak {
+            let (streak_duration, streak_samples_delta) =
+                crate::auto_aspect::streak_requirements(first_undecided);
+            let streak_ok = match self.auto_aspect.streak {
                 Some((cand, since, samples_at_start)) if cand == new_aspect => {
                     let elapsed = now.duration_since(since);
                     let delta = cur_samples.saturating_sub(samples_at_start);
-                    elapsed >= STREAK_DURATION || delta >= STREAK_SAMPLES_DELTA
+                    elapsed >= streak_duration || delta >= streak_samples_delta
                 }
                 _ => {
                     // 候補が変わった or 初登場 → streak を新規開始
                     self.auto_aspect.streak = Some((new_aspect, now, cur_samples));
                     false
                 }
+            };
+            if !streak_ok {
+                return;
+            }
+            if first_undecided {
+                "first_streak"
+            } else {
+                "streak"
             }
         };
-        if !streak_ok {
-            return;
-        }
 
         // ── 切替を適用 ──
         let old = current;
@@ -24352,11 +24369,12 @@ impl App {
         self.auto_aspect.streak = None;
         self.save_auto_aspect_cache(new_aspect, cur_samples, eligible_total);
         crate::logger::log(format!(
-            "  auto_aspect: switched {} -> {} (samples={}, switches_done={})",
+            "  auto_aspect: switched {} -> {} (samples={}, switches_done={}, rule={})",
             old.label(),
             new_aspect.label(),
             cur_samples,
-            self.auto_aspect.switches_done
+            self.auto_aspect.switches_done,
+            rule
         ));
     }
 

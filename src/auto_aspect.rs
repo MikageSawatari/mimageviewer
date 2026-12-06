@@ -23,7 +23,24 @@
 
 use crate::settings::ThumbAspect;
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const FIRST_DECISION_STREAK_DURATION: Duration = Duration::from_millis(200);
+const FIRST_DECISION_STREAK_SAMPLES_DELTA: usize = 4;
+const STREAK_DURATION: Duration = Duration::from_millis(750);
+const STREAK_SAMPLES_DELTA: usize = 8;
+
+/// 初回の未確定と確定後で使う連勝要件。判定と再描画予約で共有する。
+pub fn streak_requirements(first_undecided: bool) -> (Duration, usize) {
+    if first_undecided {
+        (
+            FIRST_DECISION_STREAK_DURATION,
+            FIRST_DECISION_STREAK_SAMPLES_DELTA,
+        )
+    } else {
+        (STREAK_DURATION, STREAK_SAMPLES_DELTA)
+    }
+}
 
 /// サムネイル比率の自動選択のランタイム状態。
 ///
@@ -33,6 +50,9 @@ use std::time::Instant;
 pub struct AutoAspectState {
     /// このフォルダの items 世代。世代が変わったら全リセット。
     pub items_generation: u64,
+    /// 世代を reset した時刻。入力ゲートはこれより後の入力だけを数える。
+    /// None は reset 前の保守側の状態で、全入力を数える。
+    pub generation_started_at: Option<Instant>,
     /// 集計済みサンプル: idx -> ratio (h/w)。重複追加防止のため idx キー。
     pub samples: HashMap<usize, f32>,
     /// 確定済み (or 仮確定) の自動比率。None なら未確定。
@@ -46,8 +66,8 @@ pub struct AutoAspectState {
     /// 直近切替時刻 (cooldown 判定用)。
     pub last_switch_at: Option<Instant>,
     /// 連勝中の候補とその継続情報。
-    /// `(候補, 連勝開始時刻, 連勝開始時のサンプル数)` — 切替条件「750ms または
-    /// +8 サンプルで同候補が勝ち続ける」を判定する。
+    /// `(候補, 連勝開始時刻, 連勝開始時のサンプル数)` — 初回未確定は 200ms / +4、
+    /// 確定後は 750ms / +8 で同候補が勝ち続けることを判定する。
     pub streak: Option<(ThumbAspect, Instant, usize)>,
 }
 
@@ -55,6 +75,7 @@ impl Default for AutoAspectState {
     fn default() -> Self {
         Self {
             items_generation: 0,
+            generation_started_at: None,
             samples: HashMap::new(),
             current: None,
             cached_sample_gate: None,
@@ -69,6 +90,7 @@ impl AutoAspectState {
     /// 新しいフォルダに移ったときの全リセット。
     pub fn reset_for_new_generation(&mut self, generation: u64) {
         self.items_generation = generation;
+        self.generation_started_at = Some(Instant::now());
         self.samples.clear();
         self.current = None;
         self.cached_sample_gate = None;
@@ -438,6 +460,9 @@ mod tests {
     #[test]
     fn auto_state_reset_for_new_generation_clears_everything() {
         let mut s = AutoAspectState::default();
+        assert_eq!(s.generation_started_at, None);
+        let old_started = Instant::now() - Duration::from_secs(3);
+        s.generation_started_at = Some(old_started);
         s.samples.insert(0, 1.5);
         s.samples.insert(1, 0.5);
         s.current = Some(ThumbAspect::Portrait2x3);
@@ -449,6 +474,7 @@ mod tests {
         s.reset_for_new_generation(42);
 
         assert_eq!(s.items_generation, 42);
+        assert!(s.generation_started_at.unwrap() > old_started);
         assert!(s.samples.is_empty());
         assert_eq!(s.current, None);
         assert_eq!(s.cached_sample_gate, None);
@@ -461,6 +487,8 @@ mod tests {
     fn auto_state_reset_decision_only_keeps_samples() {
         let mut s = AutoAspectState::default();
         s.items_generation = 7;
+        let started = Instant::now() - Duration::from_secs(3);
+        s.generation_started_at = Some(started);
         s.samples.insert(0, 1.5);
         s.samples.insert(1, 1.5);
         s.current = Some(ThumbAspect::Portrait2x3);
@@ -473,6 +501,7 @@ mod tests {
 
         // samples / items_generation は活きる
         assert_eq!(s.items_generation, 7);
+        assert_eq!(s.generation_started_at, Some(started));
         assert_eq!(s.samples.len(), 2);
         // 決定状態だけリセット
         assert_eq!(s.current, None);

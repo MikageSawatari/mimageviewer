@@ -104,6 +104,7 @@ pub(super) fn backend_window_for_test(
 }
 mod ai_runtime_fixture;
 mod app_data_dir_template;
+mod auto_aspect_first_decision;
 mod auto_aspect_s1;
 mod book_close_s1;
 mod close_nav_801;
@@ -54382,6 +54383,7 @@ mod favorite_adjustment_defaults_tests {
         let mut app = setup_app();
         let now = std::time::Instant::now();
         app.auto_aspect.items_generation = 42;
+        app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect
             .samples
             .insert(3, ThumbAspect::Portrait3x4.height_ratio());
@@ -54398,6 +54400,10 @@ mod favorite_adjustment_defaults_tests {
 
         app.with_viewer_context(original, |mounted| {
             assert_eq!(mounted.auto_aspect.items_generation, 42);
+            assert_eq!(
+                mounted.auto_aspect.generation_started_at,
+                Some(now - Duration::from_secs(3))
+            );
             assert_eq!(mounted.auto_aspect.current, Some(ThumbAspect::Portrait3x4));
             assert_eq!(mounted.auto_aspect.cached_sample_gate, Some(9));
             assert_eq!(mounted.auto_aspect.switches_done, 1);
@@ -91437,6 +91443,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_binding_for_test(Some(window_id));
         app.begin_active_detached_session(window_id, DetachedSource::Video);
         app.auto_aspect.items_generation = 77;
+        app.auto_aspect.generation_started_at = Some(now - Duration::from_secs(3));
         app.auto_aspect.samples.insert(0, 1.5);
         app.auto_aspect.current = Some(ThumbAspect::Portrait3x4);
         app.auto_aspect.cached_sample_gate = Some(12);
@@ -91448,6 +91455,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(app.fullscreen_idx, None);
         assert_eq!(app.auto_aspect.items_generation, 77);
+        assert_eq!(
+            app.auto_aspect.generation_started_at,
+            Some(now - Duration::from_secs(3))
+        );
         assert_eq!(app.auto_aspect.current, Some(ThumbAspect::Portrait3x4));
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(12));
         assert_eq!(app.auto_aspect.switches_done, 1);
@@ -105726,6 +105737,7 @@ mod smart_folder_transition_tests {
         let saved_offset = 900.0;
         let saved_switch_at = std::time::Instant::now();
         app.auto_aspect.items_generation = app.items_generation;
+        app.auto_aspect.generation_started_at = Some(saved_switch_at - Duration::from_secs(3));
         app.auto_aspect
             .samples
             .insert(selected, saved_aspect.height_ratio());
@@ -105771,6 +105783,10 @@ mod smart_folder_transition_tests {
         assert_eq!(app.auto_aspect.cached_sample_gate, Some(7));
         assert_eq!(app.auto_aspect.switches_done, 1);
         assert_eq!(app.auto_aspect.last_switch_at, Some(saved_switch_at));
+        assert_eq!(
+            app.auto_aspect.generation_started_at,
+            Some(saved_switch_at - Duration::from_secs(3))
+        );
         assert_eq!(
             app.auto_aspect.streak,
             Some((saved_aspect, saved_switch_at, 1))
