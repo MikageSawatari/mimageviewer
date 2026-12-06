@@ -124,6 +124,9 @@ impl TopBarNameViewer {
         // Route events only. The display choice is exclusively the production pass's local.
         let embedded = app.fullscreen_embedded_still_active();
         let expected_child = app.fullscreen_viewport_id();
+        let retires_child = embedded
+            && app.fs_viewport_shown
+            && !app.active_detached_session_owns_visible_fullscreen_viewport();
         let root_events = if embedded {
             events
         } else {
@@ -136,10 +139,26 @@ impl TopBarNameViewer {
             |ui| app.render_fullscreen_viewport(ui),
         ));
         let lines = if embedded {
-            assert!(
-                self.child_paint.borrow().is_none(),
-                "embedded pass must paint ROOT"
+            // The production embedded branch paints ROOT first, then invokes the old
+            // child's empty callback to submit Visible(false). That callback is not
+            // the viewer's paint output; keep reading this pass's ROOT shapes.
+            let hidden_child = self.child_paint.borrow_mut().take();
+            assert_eq!(
+                hidden_child.is_some(),
+                retires_child,
+                "only an existing fullscreen child should receive the hide callback"
             );
+            if let Some((viewport, hidden_lines)) = hidden_child {
+                assert_eq!(viewport, expected_child);
+                assert!(
+                    hidden_lines.is_empty(),
+                    "retired child must not paint a bar: {hidden_lines:?}"
+                );
+                assert!(
+                    !app.fs_viewport_shown,
+                    "the old child must be hidden after ROOT paint"
+                );
+            }
             Self::bar_text(&output)
         } else {
             let (viewport, lines) = self

@@ -3149,13 +3149,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 552); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, and §1.995 flipbook export options.
+        assert_eq!(entries.len(), 553); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, and §1.1006 top-bar name display.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            190 // §1.998 adds image thumbnail filenames.
+            191 // §1.998 adds image thumbnail filenames; §1.1006 adds top-bar name display.
         );
         assert_eq!(
             entries

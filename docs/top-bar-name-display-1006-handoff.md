@@ -32,6 +32,13 @@
 ## runner の選択
 
 実装担当は cargo のビルド・check・clippy・テストを一切実行していない。
+共有 runner の 1673 件中 2 件失敗への追補後は、まず次の 3 件を再実行する。
+最初の 2 件は失敗したテスト、最後の 1 件は同じ `TopBarNameViewer` を使う環境設定の回帰。
+
+```text
+-E 'test(/all_settings_fields_are_classified|top_bar_name_f11_keeps_pass_selection_until_next_pass_in_both_directions|top_bar_name_display_preferences_ok_updates_bar_cancel_preserves_and_db_roundtrips/)'
+```
+
 2026-12-07 の追補は、まず次の lib filter を使う（引数追従した既存の深度 HUD fixture を含む）。
 
 ```text
@@ -52,7 +59,8 @@
 
 共有 runner が新規 PNG 2 枚を生成したとの統括の報告があり、2026-12-07 の着手時に未コミットの 2 ファイルを確認した。
 統括が狭幅画像でラベルの縦崩れを観測したため renderer を修正した。実装担当は PNG を編集・削除していない。
-共有 runner で両方を `UPDATE_SNAPSHOTS=1` により作り直し、明暗・長い選択肢・狭幅の折り返しを目視した後、更新指定なしで比較する。
+その後、統括から関連 1673 件中 1671 件成功・2 件失敗、snapshot 2 枚は再生成・目視で問題なしとの報告を受けた。
+この再追補は設定行の描画を変えず、PNG は変更しない。実装担当によるテスト実行・画像の目視ではない。
 既存の閲覧表示ページ全体を描く fixture についても、今回の行追加による差分を確認する。
 interactive 実機検証・検証バイナリは今回の実装担当の実行範囲に含めていない。
 
@@ -200,6 +208,36 @@ snapshot の 300pt は、通常の環境設定の最小ウィンドウより狭�
 `PREFERENCES_MIN_WIDTH=624`、左ツリー 180pt・間隔 8pt なので、右領域は margin / scrollbar 前で 436pt。
 実本文はさらに Window margin と常設 scrollbar の分だけ狭くなる。追加回帰のもう一方は、この 436pt に
 製品の Window frame と scrollbar を適用して最小窓の本文を模す。300pt の定義はそのまま維持する。
+
+## 1673 件の runner 結果後の再追補
+
+統括の実行報告では、`settings_transfer::tests::all_settings_fields_are_classified` は分類数が
+期待 552 に対して実際 553、F11 の回帰は fixture の `embedded pass must paint ROOT` で失敗した。
+ほかの 1671 件は成功との報告。今回変更したファイルは `src/settings_transfer.rs`、
+`src/ui_fullscreen/top_bar_name_tests.rs` とこの引き継ぎ文書のみ。
+
+- 設定分類: §1.1006 の export 対象 1 件を反映して総数を 553、reason=None を 191 に更新し、コメントにも §1.1006 を記載。
+  reason=Some は 362、wire key 数は 189 のまま。macro の一覧をソース上で数え直すと
+  export 188 + group 3 + exclude 362 = 553、reason=None は 188 + 3、wire は 188 + 合成キー 1 になる。
+- F11 fixture: 「embedded なら child callback が無い」という前提が誤りだった。
+  本番の `render_fullscreen_viewport_with_outcome` は `src/ui_fullscreen.rs:32344` で ROOT を描いた後、
+  既存の専用 viewport があれば `:32351` の `hide_embedded_still_viewport_if_shown` を呼ぶ。
+  同関数の `:34942` の `show_viewport_immediate` は Visible(false) を配送するための空の callback で、バーは描かない。
+  したがって全画面 → ウィンドウの次の pass にも ROOT の描画はあるが、同じ pass に旧 child の callback もある。
+- fixture は pass 開始時に既存の hide 条件を読み、必要なときだけ空の child callback があること、
+  その viewport ID が旧 fullscreen と一致すること、上部バーの文字が無いこと、最後に旧 viewport が非表示になることを検査する。
+  名前は引き続き ROOT の出力から採取し、fullscreen pass は実 child の出力から採取する。
+  受付 pass は以前の表示、次の pass は新しい表示という既存の文字列 assertion は変更していない。
+  描画の無い pass を飛ばす処理・待機・追加フレームは入れていない。
+
+変更したテストの完全名は次の 2 件。同じ fixture を使う環境設定の回帰も、上記 filter で再確認する。
+
+```text
+settings_transfer::tests::all_settings_fields_are_classified
+ui_fullscreen::top_bar_name_tests::top_bar_name_f11_keeps_pass_selection_until_next_pass_in_both_directions
+```
+
+製品の表示選択・F11 処理・viewport の寿命や隠す処理は変更していない。この再追補も実行による確認は共有 runner の担当。
 
 ## 設計との差・判断・別件
 
