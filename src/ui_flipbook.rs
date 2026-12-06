@@ -1112,11 +1112,14 @@ fn ui_flipbook(
     // Remove repeat-only deliveries before focused buttons or popup widgets
     // can act on them. Export text fields retain editing repeats, while Escape
     // must not dismiss settings after the same held press cancelled a job.
-    if !crate::ime_focus::ime_input_active(ctx) {
+    if export_modal_at_start {
+        if crate::keyboard_input::popup_escape_pressed(ctx)
+            && !crate::keyboard_input::popup_escape_pressed_with_repeat(ctx, false)
+        {
+            crate::keyboard_input::claim_popup_escape(ctx);
+        }
+    } else if !crate::ime_focus::ime_input_active(ctx) {
         for key in [egui::Key::Space, egui::Key::Enter, egui::Key::Escape] {
-            if export_modal_at_start && key != egui::Key::Escape {
-                continue;
-            }
             if local_key_pressed(ctx, key, true) && !local_key_pressed(ctx, key, false) {
                 crate::keyboard_input::claim_local_key(ctx, key, true);
             }
