@@ -7,7 +7,7 @@
 ## AI 連携の動画・音声・横のファイル (§1.957、実装済み・検証待ち)
 
 メタ情報・XMP・JSON/TXT の読み取り、FFmpeg open、catalog の照会と保存は既存 agent 読み取り worker 内で行う。
-権限チェックはメモリ上の選択を既存の即時保存へ渡し、UI からファイルの存在確認や解析を始めない。
+権限チェックの変更はメモリ上の設定と `SettingsDb` の軽量な live 許可へ即時反映し、SQLite への永続化は単一 worker (`agent-permission-save`) へ逃がす (§1.988、§4 参照)。UI からファイルの存在確認や解析、同期保存を始めない。
 横のファイルの許可が OFF なら worker 側でも検出しない。完成行ごとの publish と既存の応答期限を使い、
 UI へ同期 fallback・追加の join・待機を持ち込まない。I/O permit は Normal、1 件の予算は要求の残り時間にも従う。
 `agent/media_tags` は件数・cache hit / read / failure・合計時間だけを記録し、ファイル名や本文は残さない。
@@ -776,6 +776,8 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 ---
 
 ## 4. 新機能追加時のチェックリスト
+
+AI 連携 (MCP) の許可の保存 (§1.988、実装済み・検証待ち) は、`commit_agent_permissions` でメモリ上の `Settings` と `SettingsDb::live_agent_permission` (SQLite ロックと分離したメモリ専用ロック) を即時更新し、次の MCP 要求と実行中応答の再照合へ新しい許可と epoch をすぐ反映する。SQLite への書き込みは `App` がダイアログ寿命から独立して所有する単一 worker (`AgentPermissionSaver`、`agent-permission-save` スレッド、`Mutex + Condvar` の最新値スロット) へ委譲し、UI スレッドでの同期 I/O・`SettingsDb::inner` 待ち・`SETTINGS_WRITE_GATE` 待ち・終了時 join を行わない。worker は `save_browser_integration_worker` と同じ枠組みの `save_agent_permission_worker` 経由で `SETTINGS_WRITE_GATE` を取り、後続変更や終了で古くなった要求をゲート内でスキップしてから 9 キーだけを 1 transaction で保存する (`SAVE_GENERATION` は進めず、初回バックアップと保存抑止方針を維持)。終了時は `Settings::save()` より前に saver を閉じて旧要求の上書きを防ぐ。まれな書き込み失敗・worker 切断はログと警告トーストのみで終え、再試行・自動ロールバック・UI 同期 fallback は行わない (ダイアログを閉じた後も root の poll で通知を拾う)。`agent/permission_save` に所要 `ms` と成否 `ok` を記録する。コンパイル・自動テスト・実機計測は統括での確認待ち。
 
 左ツリーの子フォルダの有無 (§1.941) は、描画範囲の key と現在の行集合の照合、node 状態からの矢印の導出だけを UI に置く。
 閉じた行の確認は既存の `folder-pane-scan` thread で `read_dir` + `entry.file_type()` を使い、表示される子を 1 つ見つけたら打ち切る。

@@ -286,6 +286,21 @@ pub(crate) fn log_diag(msg: &str) {
 /// 直列化を担い、`with_db` 経由でアクセスする。
 pub struct SettingsDb {
     inner: Mutex<Inner>,
+    /// Short-locked in-memory owner of the live AI integration permission snapshot
+    /// and its revocation epoch (never held across SQLite I/O).
+    ///
+    /// Initialized from SQLite whenever a `SettingsDb` handle is opened or created,
+    /// updated synchronously on the UI thread via `publish_live_agent_permission`
+    /// and after successful `save_full` commits, and read exclusively by
+    /// `load_agent_permission` so authorization checks never fall back to SQLite.
+    live_agent_permission: Mutex<(PermissionSnapshot, u64)>,
+}
+
+/// Test-only RAII guard holding `SettingsDb::inner` so cross-module tests can
+/// verify in-memory permission reads never wait on SQLite I/O.
+#[cfg(test)]
+pub(crate) struct InnerLockGuardForTest<'a> {
+    _guard: std::sync::MutexGuard<'a, Inner>,
 }
 
 // Allocate distinct permission epochs across reopened DB handles as well as commits.
@@ -456,8 +471,6 @@ impl RemoteListingSettings {
 
 struct Inner {
     conn: Connection,
-    /// Protected by the same mutex as permission reads and successful commits.
-    agent_permission_epoch: u64,
     /// VST3 chain (= `Settings::vst3_plugins`) の **直近 commit 成功時** の中身。
     /// `None` = 未確認 (= 起動直後 / load 前)。現在値と `vst3_chain_unchanged` で
     /// 等しければ DB と in-memory は同じ内容なので DELETE+INSERT をスキップする。
@@ -711,14 +724,20 @@ impl SettingsDb {
             return Err(SettingsDbError::AlreadyBootstrapped);
         }
         init_schema(&conn).map_err(|e| classify_rusqlite_error_for_open(e, "init_schema"))?;
+        let initial_permission = read_agent_permission(&conn).map_err(|e| match e {
+            SettingsDbError::Rusqlite(err) => {
+                classify_rusqlite_error_for_open(err, "read_agent_permission")
+            }
+            other => other,
+        })?;
 
         Ok(Self {
             inner: Mutex::new(Inner {
                 conn,
-                agent_permission_epoch: next_agent_permission_epoch(),
                 last_saved_vst3_chain: None,
                 last_saved_vst3_slots: None,
             }),
+            live_agent_permission: Mutex::new((initial_permission, next_agent_permission_epoch())),
         })
     }
 
@@ -1059,13 +1078,63 @@ impl SettingsDb {
             .map(|(snapshot, _)| snapshot.level)
     }
 
-    /// Read permission and its revocation epoch together. A worker must compare
-    /// the admitted epoch before returning data, even when the level is ReadOnly
-    /// again after an intervening disable. Unrelated settings saves keep the epoch.
+    /// Read permission and its revocation epoch together from the initialized
+    /// in-memory owner without locking `inner` or reading SQLite. A worker must
+    /// compare the admitted epoch before returning data, even when the level is
+    /// ReadOnly again after an intervening disable. Unrelated settings saves keep
+    /// the epoch.
     pub fn load_agent_permission(&self) -> Result<(PermissionSnapshot, u64), SettingsDbError> {
-        let inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
-        let snapshot = read_agent_permission(&inner.conn)?;
-        Ok((snapshot, inner.agent_permission_epoch))
+        let live = self
+            .live_agent_permission
+            .lock()
+            .map_err(|_| SettingsDbError::Poisoned)?;
+        Ok(*live)
+    }
+
+    /// Test helper: acquire the SQLite `inner` mutex directly so cross-module
+    /// tests can verify in-memory permission reads never wait on SQLite I/O.
+    #[cfg(test)]
+    pub(crate) fn lock_inner_for_test(&self) -> InnerLockGuardForTest<'_> {
+        InnerLockGuardForTest {
+            _guard: self.inner.lock().unwrap(),
+        }
+    }
+
+    /// Publish a new live permission snapshot in memory without touching SQLite or
+    /// locking `inner`. Advances the permission epoch whenever the snapshot changes.
+    pub(crate) fn publish_live_agent_permission(&self, snapshot: PermissionSnapshot) -> u64 {
+        let mut live = self
+            .live_agent_permission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if live.0 == snapshot {
+            return live.1;
+        }
+        let epoch = next_agent_permission_epoch();
+        *live = (snapshot, epoch);
+        epoch
+    }
+
+    /// Worker-only agent permission write; updates only the 9 permission keys in
+    /// one transaction without overwriting unrelated settings.
+    ///
+    /// Live authorization reads stay on `live_agent_permission`, so committing to
+    /// SQLite never switches the read source or overwrites a newer in-memory state.
+    pub(crate) fn save_agent_permission(
+        &self,
+        snapshot: PermissionSnapshot,
+    ) -> Result<(), SettingsDbError> {
+        let mut inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
+        if !existing_bootstrap_marker_present(&inner.conn)?
+            || !singleton_endpoint_marker_present(&inner.conn)?
+        {
+            return Err(SettingsDbError::SaveSuppressed);
+        }
+        read_singleton_endpoint_settings(&inner.conn)?;
+        let tx = inner.conn.transaction()?;
+        write_agent_permission_kv(&tx, snapshot)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Remote の集約系 worker が現在の共有並び順だけを読む。
@@ -1121,18 +1190,7 @@ impl SettingsDb {
             }
             read_singleton_endpoint_settings(&inner.conn)?;
         }
-        let agent_permission_changed = read_agent_permission(&inner.conn)?
-            != PermissionSnapshot {
-                level: settings.agent_level,
-                thumbnails: settings.agent_show_thumbnails,
-                gps: settings.agent_show_gps,
-                sidecars: settings.agent_show_sidecars,
-                ai_captions: settings.agent_show_ai_captions,
-                auto_tags: settings.agent_show_auto_tags,
-                transcripts: settings.agent_show_transcripts,
-                current_view: settings.agent_show_current_view,
-                settings: settings.agent_allow_settings,
-            };
+        let new_agent_permission = agent_permission_from_settings(settings);
 
         // 1. 事前の差分判定 (transaction 外)。共有 `Arc` の同一性で見るので O(行数)。
         let chain_changed = inner
@@ -1256,8 +1314,14 @@ impl SettingsDb {
         tx.commit()?;
 
         // 4. commit 成功してから「直近保存した中身」を更新する。
-        if agent_permission_changed {
-            inner.agent_permission_epoch = next_agent_permission_epoch();
+        {
+            let mut live = self
+                .live_agent_permission
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if live.0 != new_agent_permission {
+                *live = (new_agent_permission, next_agent_permission_epoch());
+            }
         }
         // clone は `Arc` の参照カウント加算だけで、state chunk は複製されない。
         if chain_changed {
@@ -1424,13 +1488,14 @@ impl SettingsDb {
         let conn = Connection::open_in_memory()?;
         apply_pragmas(&conn)?;
         init_schema(&conn)?;
+        let initial_permission = read_agent_permission(&conn)?;
         Ok(Self {
             inner: Mutex::new(Inner {
                 conn,
-                agent_permission_epoch: next_agent_permission_epoch(),
                 last_saved_vst3_chain: None,
                 last_saved_vst3_slots: None,
             }),
+            live_agent_permission: Mutex::new((initial_permission, next_agent_permission_epoch())),
         })
     }
 }
@@ -3453,6 +3518,65 @@ fn apply_remote_listing_setting(
     Ok(())
 }
 
+fn agent_permission_from_settings(settings: &Settings) -> PermissionSnapshot {
+    PermissionSnapshot {
+        level: settings.agent_level,
+        thumbnails: settings.agent_show_thumbnails,
+        gps: settings.agent_show_gps,
+        sidecars: settings.agent_show_sidecars,
+        ai_captions: settings.agent_show_ai_captions,
+        auto_tags: settings.agent_show_auto_tags,
+        transcripts: settings.agent_show_transcripts,
+        current_view: settings.agent_show_current_view,
+        settings: settings.agent_allow_settings,
+    }
+}
+
+fn write_agent_permission_kv(
+    tx: &rusqlite::Transaction<'_>,
+    snapshot: PermissionSnapshot,
+) -> Result<(), SettingsDbError> {
+    for (key, value) in [
+        ("agent_level", serde_json::to_string(&snapshot.level)?),
+        (
+            "agent_show_thumbnails",
+            serde_json::to_string(&snapshot.thumbnails)?,
+        ),
+        ("agent_show_gps", serde_json::to_string(&snapshot.gps)?),
+        (
+            "agent_show_sidecars",
+            serde_json::to_string(&snapshot.sidecars)?,
+        ),
+        (
+            "agent_show_ai_captions",
+            serde_json::to_string(&snapshot.ai_captions)?,
+        ),
+        (
+            "agent_show_auto_tags",
+            serde_json::to_string(&snapshot.auto_tags)?,
+        ),
+        (
+            "agent_show_transcripts",
+            serde_json::to_string(&snapshot.transcripts)?,
+        ),
+        (
+            "agent_show_current_view",
+            serde_json::to_string(&snapshot.current_view)?,
+        ),
+        (
+            "agent_allow_settings",
+            serde_json::to_string(&snapshot.settings)?,
+        ),
+    ] {
+        tx.execute(
+            "INSERT INTO settings_kv(key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+    }
+    Ok(())
+}
+
 fn read_agent_permission(conn: &Connection) -> Result<PermissionSnapshot, SettingsDbError> {
     Ok(PermissionSnapshot {
         level: read_settings_kv_typed(conn, "agent_level", AgentLevel::default)?,
@@ -4644,6 +4768,22 @@ pub(crate) fn set_global_db(data_dir: &Path, db: Option<Arc<SettingsDb>>) {
     set_save_suppressed(suppress);
 }
 
+/// Publish a new live AI integration permission snapshot into the active global
+/// `SettingsDb` without blocking on SQLite I/O or triggering a lazy DB boot.
+pub(crate) fn publish_live_agent_permission(snapshot: PermissionSnapshot) {
+    let db_arc: Option<Arc<SettingsDb>> = {
+        let guard = GLOBAL_DB.lock().unwrap_or_else(|p| p.into_inner());
+        let current_dir = crate::data_dir::get();
+        match guard.as_ref() {
+            Some((dir, arc)) if dir == &current_dir => Some(Arc::clone(arc)),
+            _ => None,
+        }
+    };
+    if let Some(db) = db_arc {
+        db.publish_live_agent_permission(snapshot);
+    }
+}
+
 /// グローバル `SettingsDb` ハンドルを使って closure を実行する。
 ///
 /// **Phase 2 以降**: `boot_settings_db` が予め global を populate しているので、
@@ -4765,6 +4905,18 @@ pub(crate) fn take_global_db_for_mutation(
     permit.validate()?;
     set_global_db(data_dir, None);
     Ok(())
+}
+
+/// Test helper: clone the active global `SettingsDb` handle for the current
+/// test `data_dir` without acquiring a settings-family lease.
+#[cfg(test)]
+pub(crate) fn global_db_for_test() -> Arc<SettingsDb> {
+    let guard = GLOBAL_DB.lock().unwrap();
+    let current_dir = crate::data_dir::get();
+    match guard.as_ref() {
+        Some((dir, arc)) if dir == &current_dir => Arc::clone(arc),
+        _ => panic!("global SettingsDb is not initialized for current test data_dir"),
+    }
 }
 
 /// テスト用: グローバル DB ハンドルをクリアする。
@@ -5030,6 +5182,8 @@ mod tests {
                 [],
             )
             .unwrap();
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
         let missing = db.load_agent_permission().unwrap().0;
         assert_eq!(missing.level, AgentLevel::ReadAndOpen);
         assert!(!missing.thumbnails);
@@ -5079,6 +5233,8 @@ mod tests {
                 [],
             )
             .unwrap();
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
         assert!(!db.load_agent_permission().unwrap().0.sidecars);
         assert!(!db.load_into_settings().unwrap().agent_show_sidecars);
     }
@@ -5170,6 +5326,8 @@ mod tests {
         let loaded = db.load_agent_permission().unwrap();
         assert!(!loaded.0.current_view && !loaded.0.settings);
         db.inner.lock().unwrap().conn.execute("DELETE FROM settings_kv WHERE key IN ('agent_show_current_view','agent_allow_settings')", []).unwrap();
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
         let loaded = db.load_into_settings().unwrap();
         assert!(!loaded.agent_show_current_view && !loaded.agent_allow_settings);
         let loaded = db.load_agent_permission().unwrap().0;
@@ -5200,8 +5358,239 @@ mod tests {
     }
 
     #[test]
+    fn live_agent_permission_and_partial_save_preserve_epoch_and_unrelated_settings() {
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let initial = Settings {
+            grid_cols: 7,
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&initial).unwrap();
+        let before = db.load_agent_permission().unwrap();
+
+        let next = PermissionSnapshot {
+            level: AgentLevel::Organize,
+            thumbnails: true,
+            gps: true,
+            sidecars: true,
+            ai_captions: true,
+            auto_tags: true,
+            transcripts: true,
+            current_view: true,
+            settings: true,
+        };
+        let live_epoch = db.publish_live_agent_permission(next);
+        assert_ne!(live_epoch, before.1);
+        // Live permission takes effect in memory immediately before SQLite write.
+        assert_eq!(db.load_agent_permission().unwrap(), (next, live_epoch));
+        assert_eq!(
+            db.load_into_settings().unwrap().agent_level,
+            AgentLevel::ReadOnly
+        );
+
+        // Persisting the same snapshot settles SQLite without advancing epoch again,
+        // and preserves unrelated settings.
+        db.save_agent_permission(next).unwrap();
+        assert_eq!(db.load_agent_permission().unwrap(), (next, live_epoch));
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.grid_cols, 7);
+        assert_eq!(agent_permission_from_settings(&loaded), next);
+
+        // Publishing a newer snapshot while an older snapshot commits must not
+        // clobber the live overlay.
+        let newer = PermissionSnapshot {
+            level: AgentLevel::Disabled,
+            ..next
+        };
+        let newer_epoch = db.publish_live_agent_permission(newer);
+        assert_ne!(newer_epoch, live_epoch);
+        db.save_agent_permission(next).unwrap();
+        assert_eq!(db.load_agent_permission().unwrap(), (newer, newer_epoch));
+
+        // Round-trip back to the DB value still preserves the newly published epoch.
+        let roundtrip_epoch = db.publish_live_agent_permission(next);
+        assert_ne!(roundtrip_epoch, live_epoch);
+        assert_ne!(roundtrip_epoch, newer_epoch);
+        db.save_agent_permission(next).unwrap();
+        assert_eq!(db.load_agent_permission().unwrap(), (next, roundtrip_epoch));
+    }
+
+    #[test]
+    fn load_agent_permission_completes_without_sqlite_inner_lock_after_reopen_and_saves() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let initial = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            agent_show_thumbnails: true,
+            agent_show_sidecars: true,
+            ..Settings::default()
+        };
+        {
+            let db = SettingsDb::create_new(dir.path()).unwrap();
+            db.save_full(&initial).unwrap();
+        }
+
+        // Reopen without calling `publish_live_agent_permission()`.
+        // Under the old design (HEAD^), `live_agent_permission` stayed `None` after
+        // `open`, `save_full`, and `save_agent_permission`, so holding `inner`
+        // caused `load_agent_permission()` to block and time out at every stage below.
+        let db = Arc::new(SettingsDb::open(dir.path()).unwrap());
+        let load_while_inner_locked = |stage: &str| -> (PermissionSnapshot, u64) {
+            let inner_guard = db.inner.lock().unwrap();
+            let reader_db = Arc::clone(&db);
+            let (tx, rx) = mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let _ = tx.send(reader_db.load_agent_permission());
+            });
+            let result = rx.recv_timeout(Duration::from_secs(2));
+            // Release `inner` before joining/asserting so a regression never hangs.
+            drop(inner_guard);
+            reader.join().unwrap();
+            result
+                .unwrap_or_else(|_| {
+                    panic!("load_agent_permission must not wait on SQLite inner lock ({stage})")
+                })
+                .unwrap()
+        };
+
+        // 1. Immediately after reopen, before any publish.
+        let admitted = load_while_inner_locked("immediately after reopen without publish");
+        assert_eq!(admitted.0.level, AgentLevel::ReadOnly);
+        assert!(admitted.0.thumbnails && admitted.0.sidecars);
+
+        // 2. After `save_full` commits to SQLite.
+        let updated = Settings {
+            agent_show_sidecars: false,
+            ..initial
+        };
+        db.save_full(&updated).unwrap();
+        let after_save_full = load_while_inner_locked("after save_full");
+        assert_eq!(after_save_full.0.level, AgentLevel::ReadOnly);
+        assert!(after_save_full.0.thumbnails && !after_save_full.0.sidecars);
+        assert_ne!(after_save_full.1, admitted.1);
+
+        // 3. After `publish_live_agent_permission` + `save_agent_permission`.
+        let shrunk = PermissionSnapshot {
+            thumbnails: false,
+            ..after_save_full.0
+        };
+        let shrunk_epoch = db.publish_live_agent_permission(shrunk);
+        assert_ne!(shrunk_epoch, after_save_full.1);
+        db.save_agent_permission(shrunk).unwrap();
+        let after_partial_save = load_while_inner_locked("after save_agent_permission");
+        assert_eq!(after_partial_save, (shrunk, shrunk_epoch));
+    }
+
+    #[test]
+    fn load_agent_permission_observes_concurrent_shrink_without_sqlite_fallback() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let initial = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            agent_show_thumbnails: true,
+            agent_show_sidecars: true,
+            ..Settings::default()
+        };
+        {
+            let db = SettingsDb::create_new(dir.path()).unwrap();
+            db.save_full(&initial).unwrap();
+        }
+
+        // Reopen so the handle starts purely from the on-disk DB with zero prior
+        // `publish_live_agent_permission()` calls (the state where HEAD^ had
+        // `live_agent_permission == None`).
+        //
+        // No hook is placed inside `load_agent_permission()`: in the single-owner
+        // design there is no gap between checking `live` and reading SQLite (a hook
+        // before locking `live` would also observe `Some(shrunk)` in HEAD^, while a
+        // hook after reading `*live` would run after the snapshot was already copied).
+        // Instead, holding `inner` directly exposes HEAD^'s exact race:
+        //   1. `reader_before` sees `live == None`, releases `live`, and stalls on `inner`.
+        //   2. `publish_live_agent_permission(shrunk)` completes without locking `inner`.
+        //   3. Releasing `inner` lets `reader_before` read the stale pre-shrink SQLite row.
+        // Under the single-owner design, `reader_before` completes immediately before
+        // the shrink without touching `inner`, and `reader_after` immediately observes
+        // `(shrunk, shrunk_epoch)` while `inner` is still held and SQLite is unchanged.
+        let db = Arc::new(SettingsDb::open(dir.path()).unwrap());
+        let admitted = db.load_agent_permission().unwrap();
+        assert_eq!(admitted.0.level, AgentLevel::ReadOnly);
+        assert!(admitted.0.thumbnails && admitted.0.sidecars);
+
+        let shrunk = PermissionSnapshot {
+            thumbnails: false,
+            sidecars: false,
+            ..admitted.0
+        };
+
+        let inner_guard = db.inner.lock().unwrap();
+
+        let pre_db = Arc::clone(&db);
+        let (pre_tx, pre_rx) = mpsc::channel();
+        let reader_before = std::thread::spawn(move || {
+            let _ = pre_tx.send(pre_db.load_agent_permission());
+        });
+        let pre_result = pre_rx.recv_timeout(Duration::from_secs(2));
+
+        // Shrink permission in memory while `inner` is still held and SQLite has
+        // not been written yet.
+        let pub_db = Arc::clone(&db);
+        let (pub_tx, pub_rx) = mpsc::channel();
+        let publisher = std::thread::spawn(move || {
+            let _ = pub_tx.send(pub_db.publish_live_agent_permission(shrunk));
+        });
+        let shrunk_epoch_result = pub_rx.recv_timeout(Duration::from_secs(2));
+
+        let post_db = Arc::clone(&db);
+        let (post_tx, post_rx) = mpsc::channel();
+        let reader_after = std::thread::spawn(move || {
+            let _ = post_tx.send(post_db.load_agent_permission());
+        });
+        let post_result = post_rx.recv_timeout(Duration::from_secs(2));
+
+        // Release `inner` before joining and asserting so a regression never hangs.
+        drop(inner_guard);
+        reader_before.join().unwrap();
+        publisher.join().unwrap();
+        reader_after.join().unwrap();
+
+        let shrunk_epoch = shrunk_epoch_result
+            .expect("publish_live_agent_permission must not wait on SQLite inner lock");
+        assert_ne!(shrunk_epoch, admitted.1);
+
+        let pre_observed = pre_result
+            .unwrap_or_else(|_| {
+                let late = pre_rx.try_recv().ok();
+                panic!(
+                    "load_agent_permission stalled on SQLite inner lock across shrink \
+                     (HEAD^ live==None race; late return after inner release: {late:?})"
+                );
+            })
+            .unwrap();
+        assert_eq!(pre_observed, admitted);
+
+        let post_observed = post_result
+            .expect("load_agent_permission after shrink must not wait on SQLite inner lock")
+            .unwrap();
+        assert_eq!(post_observed, (shrunk, shrunk_epoch));
+        assert_ne!(post_observed, admitted);
+
+        // SQLite still holds the pre-shrink values until the worker persists them,
+        // and persisting does not advance epoch a second time or roll it back.
+        let on_disk = db.load_into_settings().unwrap();
+        assert!(on_disk.agent_show_thumbnails && on_disk.agent_show_sidecars);
+        db.save_agent_permission(shrunk).unwrap();
+        assert_eq!(db.load_agent_permission().unwrap(), (shrunk, shrunk_epoch));
+    }
+
+    #[test]
     fn agent_level_missing_key_disables_and_invalid_value_returns_error() {
-        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
         let settings = Settings {
             agent_level: AgentLevel::ReadOnly,
             ..Settings::default()
@@ -5213,6 +5602,8 @@ mod tests {
             .conn
             .execute("DELETE FROM settings_kv WHERE key = 'agent_level'", [])
             .unwrap();
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
         assert_eq!(db.load_agent_level().unwrap(), AgentLevel::Disabled);
         assert_eq!(
             db.load_into_settings().unwrap().agent_level,
@@ -5228,8 +5619,9 @@ mod tests {
                 [r#""future_permission""#],
             )
             .unwrap();
+        drop(db);
         assert!(matches!(
-            db.load_agent_level(),
+            SettingsDb::open(dir.path()),
             Err(SettingsDbError::Incompatible(_))
         ));
     }

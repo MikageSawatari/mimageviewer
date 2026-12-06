@@ -9394,6 +9394,41 @@ pub(crate) fn save_browser_integration_worker(
     Ok(())
 }
 
+/// Worker-only partial save for AI integration permissions.
+/// Serializes with full `Settings::save` via `SETTINGS_WRITE_GATE`, retains the
+/// ordinary first-user-save backup and save-suppression policy, and skips writing
+/// if `should_skip()` reports that a newer change or shutdown superseded it.
+pub(crate) fn save_agent_permission_worker(
+    snapshot: PermissionSnapshot,
+    should_skip: impl Fn() -> bool,
+) -> Result<(), String> {
+    let _write = SETTINGS_WRITE_GATE
+        .lock()
+        .map_err(|_| "設定の書き込みを開始できません。")?;
+    if should_skip() {
+        return Ok(());
+    }
+    if MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed) || crate::settings_db::save_suppressed()
+    {
+        return Err("設定の保存が抑止されています。".into());
+    }
+    let data_dir = crate::data_dir::get();
+    let rotate = !BACKUP_DONE_THIS_SESSION.swap(true, Ordering::Relaxed);
+    crate::settings_db::with_db_result(|db| {
+        if rotate && let Err(error) = db.rotate_backups(&data_dir) {
+            settings_diag_log(&format!(
+                "settings: rotate_backups failed (continuing with agent permission save): {error}"
+            ));
+        }
+        db.save_agent_permission(snapshot)
+    })
+    .map_err(|e| e.to_string())?;
+    // SAVE_GENERATION certifies a *full* Settings save. A partial agent permission
+    // write must not make existing deferred writers mistake unrelated dirty fields
+    // for saved.
+    Ok(())
+}
+
 /// 直近までに成功した `Settings::save()` の世代。詳細は [`SAVE_GENERATION`]。
 pub(crate) fn save_generation() -> u64 {
     SAVE_GENERATION.load(Ordering::Relaxed)
@@ -12427,6 +12462,51 @@ mod tests {
         crate::settings_db::set_save_suppressed(true);
         assert!(save_browser_integration_worker(false, &None).is_err());
         assert_eq!(save_generation(), before + 1);
+        crate::settings_db::set_save_suppressed(false);
+        reset_backup_state_for_test();
+    }
+
+    #[test]
+    fn agent988_permission_partial_worker_keeps_full_save_stamp_first_backup_and_skips_stale() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        reset_backup_state_for_test();
+        let db =
+            std::sync::Arc::new(crate::settings_db::SettingsDb::create_new(guard.path()).unwrap());
+        let initial = Settings::default();
+        db.save_full(&initial).unwrap();
+        crate::settings_db::set_global_db(guard.path(), Some(db.clone()));
+
+        let before = save_generation();
+        let skipped = PermissionSnapshot {
+            level: AgentLevel::Organize,
+            thumbnails: true,
+            ..PermissionSnapshot::default()
+        };
+        save_agent_permission_worker(skipped, || true).unwrap();
+        assert_eq!(save_generation(), before);
+        assert_eq!(
+            db.load_into_settings().unwrap().agent_level,
+            AgentLevel::Disabled
+        );
+        assert!(!guard.path().join("settings.db.bak1").exists());
+
+        let updated = PermissionSnapshot {
+            level: AgentLevel::ReadAndOpen,
+            thumbnails: true,
+            sidecars: true,
+            ..PermissionSnapshot::default()
+        };
+        save_agent_permission_worker(updated, || false).unwrap();
+        assert_eq!(save_generation(), before);
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.agent_level, AgentLevel::ReadAndOpen);
+        assert!(loaded.agent_show_thumbnails);
+        assert!(loaded.agent_show_sidecars);
+        assert!(guard.path().join("settings.db.bak1").exists());
+
+        crate::settings_db::set_save_suppressed(true);
+        assert!(save_agent_permission_worker(PermissionSnapshot::default(), || false).is_err());
+        assert_eq!(save_generation(), before);
         crate::settings_db::set_save_suppressed(false);
         reset_backup_state_for_test();
     }
