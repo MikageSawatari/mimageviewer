@@ -42,3 +42,35 @@ pixels at those positions with the previous pixels and compare the entire
 sequence, including after segment resume. FFmpeg CLI decoding of the damaged
 file reports seven `InvalidData` packet-submission errors; verification against
 the bundled DLLs belongs to the Rust tests on the shared runner.
+
+## mjpeg-interlaced-clean.avi / mjpeg-interlaced-damaged.avi
+
+Both are 13,804 bytes, six video packets at 30000/1001 fps, with no audio.
+Each `00dc` packet contains two separate 640x240 baseline JPEGs, one per field.
+The AVI main header, stream rectangle and bitmap header specify 640x480.
+The changing gray level distinguishes the alternating lines of the two fields.
+
+Regenerate with FFmpeg CLI 9.0.2 and Python 3:
+
+```powershell
+python make_interlaced_mjpeg.py
+```
+
+The script runs this FFmpeg command, captures the JPEGs in memory, then writes
+the small RIFF AVI header, six two-JPEG chunks, and the index itself:
+
+```powershell
+ffmpeg -hide_banner -loglevel error -f lavfi -i "nullsrc=size=640x240:rate=30000/1001,geq=lum='32+N*15':cb=128:cr=128" -frames:v 12 -c:v mjpeg -q:v 31 -pix_fmt yuvj420p -threads:v 1 -f image2pipe pipe:1
+```
+
+For the damaged copy, packet 3's second JPEG keeps its SOF0 marker but the
+height bytes are set from 240 to 0. This reliably makes the CLI report
+`Error submitting packet to decoder: Invalid data found when processing input`.
+Erasing that field's entire header instead can silently discard the field and
+does not exercise this error path. Both copies retain the same chunk sizes.
+
+CLI decoding of the clean input returns six 640x480 frames while reporting
+`interlaced_frame=0`, reproducing why output-frame flags cannot identify these
+two-field packets. Rust tests check the decoded height and alternating field
+lines, and require an error without replacement on the damaged input. Execution
+against the bundled DLLs is left to the shared runner.

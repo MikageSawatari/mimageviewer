@@ -5,9 +5,12 @@
 `video::upscale::paths` が manifest のファイル名による作業フォルダの所有判定を一元化する。
 完了・中止・明示削除と開始前／登録前の worker が同じ判定を使い、内容の同一性検査とは分ける。
 登録画面は出力の存在・所有競合を含む preflight の snapshot だけを読む。
-`SequentialVideoInput` は直前のプログレッシブ MJPEG を `av_frame_ref` で保持し、内蔵 `mjpeg` の
+`SequentialVideoInput` は、最初の JPEG の SOF の高さと開始時のコンテナの高さを比べて補完の資格を一度だけ決める。
+フレームのインターレースの印は使わず、読取不能・高さ不明・2フィールドの入力では補完しない。
+直前のプログレッシブ MJPEG を `av_frame_ref` で保持し、内蔵 `mjpeg` の
 先頭成功後の送信 `InvalidData` だけを1枚の複製へ変える。実行内の補完枚数を通知し、永続項目は足さない。
 AI 初期化を含む失敗の文言は既存の `failure_detail` に残す。
+別の元動画を実行中で出力先が同じ場合、削除要求はキューの変更前に拒否する。
 詳細と未実行テストの引き継ぎは [動画アップスケール計画 §12](video-upscale-plan-drift-994.md)。
 
 ## 未変換 EPUB の表紙 (§1.794)

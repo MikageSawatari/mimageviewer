@@ -16,8 +16,7 @@ pub(super) struct SequentialVideoInput {
     decoder: ffmpeg::decoder::Video,
     stream_index: usize,
     draining: bool,
-    builtin_mjpeg: bool,
-    all_progressive: bool,
+    mjpeg_layout: MjpegFrameLayout,
     previous_frame: Option<ffmpeg::frame::Video>,
     replaced_frames: u64,
 }
@@ -44,21 +43,27 @@ impl SequentialVideoInput {
             .decoder()
             .video()
             .map_err(|e| format!("動画デコーダを開けません: {e}"))?;
-        let builtin_mjpeg = unsafe {
+        let mjpeg_layout = unsafe {
             let raw = &*decoder.as_ptr();
-            !raw.codec.is_null()
+            let builtin_mjpeg = !raw.codec.is_null()
                 && is_builtin_mjpeg_decoder(
                     raw.codec_id,
                     std::ffi::CStr::from_ptr((*raw.codec).name).to_bytes(),
-                )
+                );
+            // Capture before send_packet can change the decoder dimensions.
+            let container_height = if raw.coded_height == 0 {
+                raw.height
+            } else {
+                raw.coded_height
+            };
+            MjpegFrameLayout::new(builtin_mjpeg, container_height)
         };
         Ok(Self {
             input,
             decoder,
             stream_index,
             draining: false,
-            builtin_mjpeg,
-            all_progressive: true,
+            mjpeg_layout,
             previous_frame: None,
             replaced_frames: 0,
         })
@@ -97,10 +102,7 @@ impl SequentialVideoInput {
             let mut frame = ffmpeg::frame::Video::empty();
             match self.decoder.receive_frame(&mut frame) {
                 Ok(()) => {
-                    self.all_progressive &= unsafe {
-                        (*frame.as_ptr()).flags & ffmpeg::ffi::AV_FRAME_FLAG_INTERLACED as i32 == 0
-                    };
-                    if self.builtin_mjpeg && self.all_progressive {
+                    if self.mjpeg_layout == MjpegFrameLayout::Progressive {
                         self.previous_frame = Some(reference_video_frame(&frame)?);
                     } else {
                         self.previous_frame = None;
@@ -121,10 +123,11 @@ impl SequentialVideoInput {
                             continue;
                         }
                         // No seek and no rescale to decoder.time_base().
+                        self.mjpeg_layout
+                            .observe_packet(packet.data().unwrap_or_default());
                         if let Err(e) = self.decoder.send_packet(&packet) {
                             if can_replace_mjpeg_packet(
-                                self.builtin_mjpeg,
-                                self.all_progressive,
+                                self.mjpeg_layout,
                                 self.previous_frame.is_some(),
                                 e,
                             ) {
@@ -161,13 +164,90 @@ fn is_builtin_mjpeg_decoder(codec_id: ffmpeg::ffi::AVCodecID, name: &[u8]) -> bo
     codec_id == ffmpeg::ffi::AVCodecID::AV_CODEC_ID_MJPEG && name == b"mjpeg"
 }
 
+/// MJPEG's output AVFrame flags cannot identify fields: mjpegdec unrefs the
+/// picture after setting them. Decide once from the first JPEG SOF instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MjpegFrameLayout {
+    Unclassified { container_height: u32 },
+    Progressive,
+    NotEligible,
+}
+
+impl MjpegFrameLayout {
+    fn new(builtin_mjpeg: bool, container_height: i32) -> Self {
+        if builtin_mjpeg && container_height > 0 {
+            Self::Unclassified {
+                container_height: container_height as u32,
+            }
+        } else {
+            Self::NotEligible
+        }
+    }
+
+    fn observe_packet(&mut self, packet: &[u8]) {
+        let Self::Unclassified { container_height } = *self else {
+            return;
+        };
+        *self = match jpeg_first_sof_height(packet) {
+            Some(height)
+                if height > 0 && u64::from(height) * 4 >= u64::from(container_height) * 3 =>
+            {
+                Self::Progressive
+            }
+            _ => Self::NotEligible,
+        };
+    }
+}
+
+/// Walk length-delimited JPEG headers only. Never search entropy-coded pixels
+/// (or APP payloads) for bytes that merely look like SOF markers.
+fn jpeg_first_sof_height(packet: &[u8]) -> Option<u16> {
+    if !packet.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut offset = 2;
+    loop {
+        if *packet.get(offset)? != 0xff {
+            return None;
+        }
+        while *packet.get(offset)? == 0xff {
+            offset += 1;
+        }
+        let marker = *packet.get(offset)?;
+        offset += 1;
+        match marker {
+            0x00 | 0xd8 | 0xd9 | 0xda => return None,
+            0x01 | 0xd0..=0xd7 => continue, // Standalone markers have no length.
+            _ => {}
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *packet.get(offset)?,
+            *packet.get(offset + 1)?,
+        ]));
+        if length < 2 {
+            return None;
+        }
+        let segment = packet.get(offset..offset.checked_add(length)?)?;
+        // SOF0/1/2/3 and SOF48: the SOF cases decoded by bundled mjpegdec.
+        if matches!(marker, 0xc0..=0xc3 | 0xf7) {
+            if segment.len() < 8
+                || segment[7] == 0
+                || segment.len() < 8 + 3 * usize::from(segment[7])
+            {
+                return None;
+            }
+            return Some(u16::from_be_bytes([segment[3], segment[4]]));
+        }
+        offset += length;
+    }
+}
+
 fn can_replace_mjpeg_packet(
-    builtin_mjpeg: bool,
-    all_progressive: bool,
+    layout: MjpegFrameLayout,
     has_previous: bool,
     error: ffmpeg::Error,
 ) -> bool {
-    builtin_mjpeg && all_progressive && has_previous && error == ffmpeg::Error::InvalidData
+    layout == MjpegFrameLayout::Progressive && has_previous && error == ffmpeg::Error::InvalidData
 }
 
 /// Hold a buffer reference, never Video::clone()'s full pixel copy.

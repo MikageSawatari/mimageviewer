@@ -115,6 +115,18 @@ impl App {
     }
 
     pub(crate) fn request_video_upscale_artifact_delete(&mut self, target_path: PathBuf) {
+        // Reject before changing the queue: a different source may publish to
+        // this same output while a deletion worker is checking its old sidecar.
+        if self.video_upscale_running.as_ref().is_some_and(|running| {
+            !same_upscale_target_ci(&running.source_path, &target_path)
+                && same_path_ci(
+                    &derived_video_path_for(&running.source_path),
+                    &derived_video_path_for(&target_path),
+                )
+        }) {
+            self.show_feedback_toast("[同じ名前の別の動画のアップスケールを実行中のため削除できません。中止するか、終わってから削除してください]".to_owned());
+            return;
+        }
         let running_same_source = self
             .video_upscale_running
             .as_ref()
@@ -1427,6 +1439,127 @@ mod tests {
         assert!(!output.exists());
         assert!(!derived_sidecar_path_for(&owner).exists());
         assert!(!work.exists());
+    }
+
+    #[test]
+    fn other_source_sharing_running_output_cannot_delete_files_or_queue_tasks() {
+        let (mut app, dir, id) = queued_failure_app();
+        let running_source = dir.path().join("movie.mkv");
+        let selected_source = dir.path().join("movie.mp4");
+        std::fs::write(&running_source, b"running source").unwrap();
+        write_sidecar_for(&selected_source);
+        let work = write_owned_work_dir(&running_source);
+        app.video_upscale_queue.mark_state(id, TaskState::Running);
+        app.video_upscale_queue.push_task(
+            selected_source.clone(),
+            manifest_path_for(&selected_source),
+            VideoUpscaleOptions::default(),
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (_tx, rx) = mpsc::channel();
+        app.video_upscale_running = Some(VideoUpscaleRunningTask {
+            task_id: id,
+            source_path: running_source.clone(),
+            cancel: cancel.clone(),
+            pause: Arc::new(AtomicBool::new(false)),
+            paused_idle: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(VideoUpscaleProgressShared::new(None)),
+            rx,
+            after_cancel: VideoUpscaleAfterCancel::CleanupWorkDir,
+        });
+        let queue = app.video_upscale_queue.clone();
+        let files: Vec<_> = [
+            running_source,
+            selected_source.clone(),
+            derived_video_path_for(&selected_source),
+            derived_sidecar_path_for(&selected_source),
+            work.join(crate::video::upscale::paths::MANIFEST_FILE_NAME),
+            work.join("segments/000000.mkv"),
+        ]
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+        let targets = if cfg!(windows) {
+            vec![selected_source, dir.path().join("MOVIE.MP4")]
+        } else {
+            vec![selected_source]
+        };
+        for target in targets {
+            app.request_video_upscale_artifact_delete(target);
+            assert!(app.video_upscale_delete_pending.is_empty());
+            assert_eq!(app.video_upscale_queue, queue);
+            assert!(!cancel.load(Ordering::Relaxed));
+            assert!(matches!(
+                app.video_upscale_running.as_ref().unwrap().after_cancel,
+                VideoUpscaleAfterCancel::CleanupWorkDir
+            ));
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().unwrap().0,
+                "[同じ名前の別の動画のアップスケールを実行中のため削除できません。中止するか、終わってから削除してください]"
+            );
+            for (path, before) in &files {
+                assert_eq!(&std::fs::read(path).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn running_source_and_output_deletion_cancel_before_starting_worker() {
+        for select_output in [false, true] {
+            let (mut app, dir, id) = queued_failure_app();
+            app.current_folder = None;
+            let source = dir.path().join("movie.mkv");
+            write_sidecar_for(&source);
+            let work = write_owned_work_dir(&source);
+            let output = derived_video_path_for(&source);
+            let target = if select_output {
+                output.clone()
+            } else {
+                source.clone()
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = mpsc::channel();
+            app.video_upscale_queue.mark_state(id, TaskState::Running);
+            app.video_upscale_running = Some(VideoUpscaleRunningTask {
+                task_id: id,
+                source_path: source.clone(),
+                cancel: cancel.clone(),
+                pause: Arc::new(AtomicBool::new(false)),
+                paused_idle: Arc::new(AtomicBool::new(false)),
+                progress: Arc::new(VideoUpscaleProgressShared::new(None)),
+                rx,
+                after_cancel: VideoUpscaleAfterCancel::CleanupWorkDir,
+            });
+            app.request_video_upscale_artifact_delete(target.clone());
+            assert!(cancel.load(Ordering::Relaxed));
+            assert_eq!(app.video_upscale_queue.tasks[0].state, TaskState::Canceling);
+            assert!(
+                matches!(&app.video_upscale_running.as_ref().unwrap().after_cancel,
+                VideoUpscaleAfterCancel::DeleteArtifacts { target_path } if target_path == &target)
+            );
+            assert!(app.video_upscale_delete_pending.is_empty());
+            assert!(output.exists() && work.exists());
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().unwrap().0,
+                "[変換中止後にアップスケールを削除]"
+            );
+            tx.send(VideoUpscaleMessage::Finished(Err("cancelled".into())))
+                .unwrap();
+            app.poll_video_upscale_running_result();
+            assert_eq!(app.video_upscale_delete_pending.len(), 1);
+            let result = app
+                .video_upscale_delete_pending
+                .remove(0)
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            assert!(!result.retained_other && result.errors.is_empty());
+            assert!(app.video_upscale_queue.tasks.is_empty());
+            assert!(source.exists());
+            assert!(!output.exists() && !work.exists());
+        }
     }
 
     #[test]

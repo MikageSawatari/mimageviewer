@@ -49,35 +49,171 @@ fn mjpeg_replacement_is_limited_to_builtin_progressive_after_first_frame() {
     ] {
         assert!(!is_builtin_mjpeg_decoder(id, name));
     }
-    for builtin in [false, true] {
-        for progressive in [false, true] {
-            for previous in [false, true] {
-                assert_eq!(
-                    can_replace_mjpeg_packet(
-                        builtin,
-                        progressive,
-                        previous,
-                        ffmpeg::Error::InvalidData
-                    ),
-                    builtin && progressive && previous
-                );
-            }
+    for layout in [
+        MjpegFrameLayout::Unclassified {
+            container_height: 480,
+        },
+        MjpegFrameLayout::Progressive,
+        MjpegFrameLayout::NotEligible,
+    ] {
+        for previous in [false, true] {
+            assert_eq!(
+                can_replace_mjpeg_packet(layout, previous, ffmpeg::Error::InvalidData),
+                layout == MjpegFrameLayout::Progressive && previous
+            );
         }
     }
     assert!(!can_replace_mjpeg_packet(
-        true,
-        true,
+        MjpegFrameLayout::Progressive,
         true,
         ffmpeg::Error::Eof
     ));
     assert!(!can_replace_mjpeg_packet(
-        true,
-        true,
+        MjpegFrameLayout::Progressive,
         true,
         ffmpeg::Error::Other {
             errno: FFMPEG_EAGAIN
         }
     ));
+}
+
+fn jpeg_sof_header(marker: u8, height: u16) -> Vec<u8> {
+    let [high, low] = height.to_be_bytes();
+    vec![
+        0xff, 0xd8, 0xff, marker, 0, 11, 8, high, low, 2, 128, 1, 1, 0x11, 0,
+    ]
+}
+
+#[test]
+fn mjpeg_sof_height_classifies_progressive_half_height_and_unknown() {
+    for marker in [0xc0, 0xc1, 0xc2, 0xc3, 0xf7] {
+        for (height, expected) in [
+            (480, MjpegFrameLayout::Progressive),
+            (360, MjpegFrameLayout::Progressive),
+            (359, MjpegFrameLayout::NotEligible),
+            (240, MjpegFrameLayout::NotEligible),
+            (0, MjpegFrameLayout::NotEligible),
+        ] {
+            let packet = jpeg_sof_header(marker, height);
+            assert_eq!(jpeg_first_sof_height(&packet), Some(height));
+            let mut layout = MjpegFrameLayout::new(true, 480);
+            layout.observe_packet(&packet);
+            assert_eq!(layout, expected);
+        }
+    }
+    for (builtin, height) in [(false, 480), (true, 0), (true, -1)] {
+        let mut layout = MjpegFrameLayout::new(builtin, height);
+        layout.observe_packet(&jpeg_sof_header(0xc0, 480));
+        assert_eq!(layout, MjpegFrameLayout::NotEligible);
+    }
+    let mut layout = MjpegFrameLayout::new(true, i32::MAX);
+    layout.observe_packet(&jpeg_sof_header(0xc0, u16::MAX));
+    assert_eq!(layout, MjpegFrameLayout::NotEligible);
+}
+
+#[test]
+fn mjpeg_sof_reader_skips_app_payload_and_stops_before_entropy() {
+    let fake = jpeg_sof_header(0xc0, 240);
+    let actual = jpeg_sof_header(0xc0, 480);
+    let mut packet = vec![0xff, 0xd8, 0xff, 0xe1];
+    packet.extend_from_slice(&u16::try_from(fake.len() + 2).unwrap().to_be_bytes());
+    packet.extend_from_slice(&fake);
+    packet.extend_from_slice(&actual[2..]);
+    assert_eq!(jpeg_first_sof_height(&packet), Some(480));
+    let mut entropy = vec![0xff, 0xd8, 0xff, 0xda, 0, 2];
+    entropy.extend_from_slice(&actual[2..]);
+    assert_eq!(jpeg_first_sof_height(&entropy), None);
+    let mut fill = actual.clone();
+    fill.insert(2, 0xff);
+    assert_eq!(jpeg_first_sof_height(&fill), Some(480));
+}
+
+#[test]
+fn mjpeg_sof_missing_truncated_or_malformed_header_disables_replacement() {
+    let packet = jpeg_sof_header(0xc0, 480);
+    for length in 0..packet.len() {
+        assert_eq!(
+            jpeg_first_sof_height(&packet[..length]),
+            None,
+            "length={length}"
+        );
+        let mut layout = MjpegFrameLayout::new(true, 480);
+        layout.observe_packet(&packet[..length]);
+        assert_eq!(layout, MjpegFrameLayout::NotEligible);
+    }
+    for invalid in [
+        vec![0xff, 0xd8, 0xff, 0xd9],
+        vec![0xff, 0xd8, 0xff, 0xe1, 0, 1],
+        vec![0xff, 0xd8, 0xff, 0x00],
+    ] {
+        assert_eq!(jpeg_first_sof_height(&invalid), None);
+    }
+    let mut no_components = packet;
+    no_components[11] = 0;
+    assert_eq!(jpeg_first_sof_height(&no_components), None);
+}
+
+#[test]
+fn mjpeg_sof_layout_decision_is_not_replaced_by_later_fields_or_packets() {
+    for (first, expected) in [
+        (jpeg_sof_header(0xc0, 480), MjpegFrameLayout::Progressive),
+        (jpeg_sof_header(0xc0, 240), MjpegFrameLayout::NotEligible),
+        (vec![], MjpegFrameLayout::NotEligible),
+    ] {
+        let mut layout = MjpegFrameLayout::new(true, 480);
+        layout.observe_packet(&first);
+        for later in [jpeg_sof_header(0xc0, 240), jpeg_sof_header(0xc0, 480)] {
+            layout.observe_packet(&later);
+            assert_eq!(layout, expected);
+        }
+    }
+    let mut packet = jpeg_sof_header(0xc0, 240);
+    packet.extend_from_slice(&jpeg_sof_header(0xc0, 480));
+    assert_eq!(jpeg_first_sof_height(&packet), Some(240));
+}
+
+#[test]
+fn mjpeg_two_field_frames_decode_at_container_height_without_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = fixture_job(dir.path(), "mjpeg-interlaced-clean.avi");
+    let mut source = SequentialVideoInput::open(&job.source_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut frames = 0;
+    while let Some(frame) = source.next_frame(&cancel).unwrap() {
+        assert_eq!((frame.width(), frame.height()), (640, 480));
+        assert_ne!(
+            frame.data(0)[0],
+            frame.data(0)[frame.stride(0)],
+            "both fields must be decoded into alternate lines"
+        );
+        assert_eq!(source.mjpeg_layout, MjpegFrameLayout::NotEligible);
+        assert!(source.previous_frame.is_none());
+        frames += 1;
+    }
+    assert_eq!(frames, 6);
+    assert_eq!(source.replaced_frames, 0);
+}
+
+#[test]
+fn mjpeg_second_field_invalid_data_fails_without_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = fixture_job(dir.path(), "mjpeg-interlaced-damaged.avi");
+    let mut source = SequentialVideoInput::open(&job.source_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    for _ in 0..2 {
+        let frame = source.next_frame(&cancel).unwrap().unwrap();
+        assert_eq!(frame.height(), 480);
+    }
+    let error = source
+        .next_frame(&cancel)
+        .err()
+        .expect("second field must fail instead of being filled");
+    assert!(
+        error.contains("動画パケットのデコード投入に失敗しました"),
+        "{error}"
+    );
+    assert_eq!(source.mjpeg_layout, MjpegFrameLayout::NotEligible);
+    assert_eq!(source.replaced_frames, 0);
 }
 
 #[test]
