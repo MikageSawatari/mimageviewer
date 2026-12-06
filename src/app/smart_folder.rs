@@ -10700,25 +10700,34 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn assert_smart_pdf_grid_open_418(enter: bool) {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("grid.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+        install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+        crate::app::tests::source_kind_open_418::drive_grid_open_418(&mut app, enter);
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        assert!(matches!(
+            app.smart_folder_transition.as_ref().unwrap().phase,
+            SmartFolderTransitionPhase::ChildPreflight {
+                child: SmartPhysicalPreflight::Pdf { .. },
+                ..
+            }
+        ));
+        pool.take().complete(2);
+    }
+
+    #[cfg(windows)]
     #[test]
-    fn smart_pdf_grid_enter_and_double_click_keep_row_file_proof_418() {
-        for enter in [false, true] {
-            let mut app = crate::app::tests::phase_c_support::setup_app();
-            let path = app.tmp.path().join("grid.pdf");
-            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-            let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
-            install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
-            crate::app::tests::source_kind_open_418::drive_grid_open_418(&mut app, enter);
-            assert!(app.top_level_grid_view.open_path_classification().is_none());
-            assert!(matches!(
-                app.smart_folder_transition.as_ref().unwrap().phase,
-                SmartFolderTransitionPhase::ChildPreflight {
-                    child: SmartPhysicalPreflight::Pdf { .. },
-                    ..
-                }
-            ));
-            pool.take().complete(2);
-        }
+    fn smart_pdf_grid_enter_keeps_row_file_proof_418() {
+        assert_smart_pdf_grid_open_418(true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn smart_pdf_grid_double_click_keeps_row_file_proof_418() {
+        assert_smart_pdf_grid_open_418(false);
     }
 
     #[cfg(windows)]
@@ -10795,55 +10804,63 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn assert_smart_pdf_named_folder_grid_and_reload_418(enter: bool) {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("grid.pdf");
+        std::fs::create_dir(&path).unwrap();
+        image::RgbImage::new(8, 16)
+            .save(path.join("page.png"))
+            .unwrap();
+        install_proof_grid_418(&mut app, GridItem::Folder(path.clone()));
+        crate::app::tests::source_kind_open_418::drive_grid_open_418(&mut app, enter);
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        let scan =
+            super::super::folder_scan::scan_directory_with_settings(&path, &app.settings).unwrap();
+        let transition = app.smart_folder_transition.as_mut().unwrap();
+        assert!(matches!(
+            transition.phase,
+            SmartFolderTransitionPhase::ChildPreflight {
+                child: SmartPhysicalPreflight::Folder { .. },
+                ..
+            }
+        ));
+        let SmartFolderTransitionPhase::ChildPreflight { root, .. } =
+            std::mem::replace(&mut transition.phase, SmartFolderTransitionPhase::Retired)
+        else {
+            unreachable!();
+        };
+        transition.phase = SmartFolderTransitionPhase::ChildReady {
+            root,
+            child: SmartPhysicalReady::Folder(scan),
+        };
+        app.poll_smart_folder(&egui::Context::default());
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&path));
+        assert_eq!(
+            app.current_physical_source_kind(),
+            super::super::PhysicalSourceKind::Directory
+        );
+        app.reload_current_physical_list();
+        assert!(matches!(
+            app.smart_folder_transition.as_ref().unwrap().phase,
+            SmartFolderTransitionPhase::ChildPreflight {
+                child: SmartPhysicalPreflight::Folder { .. },
+                ..
+            }
+        ));
+        assert!(app.pdf_enumerate_pending.is_none());
+    }
+
+    #[cfg(windows)]
     #[test]
-    fn smart_pdf_named_folder_grid_and_reload_keep_directory_proof_418() {
-        for enter in [false, true] {
-            let mut app = crate::app::tests::phase_c_support::setup_app();
-            let path = app.tmp.path().join("grid.pdf");
-            std::fs::create_dir(&path).unwrap();
-            image::RgbImage::new(8, 16)
-                .save(path.join("page.png"))
-                .unwrap();
-            install_proof_grid_418(&mut app, GridItem::Folder(path.clone()));
-            crate::app::tests::source_kind_open_418::drive_grid_open_418(&mut app, enter);
-            assert!(app.top_level_grid_view.open_path_classification().is_none());
-            let scan =
-                super::super::folder_scan::scan_directory_with_settings(&path, &app.settings)
-                    .unwrap();
-            let transition = app.smart_folder_transition.as_mut().unwrap();
-            assert!(matches!(
-                transition.phase,
-                SmartFolderTransitionPhase::ChildPreflight {
-                    child: SmartPhysicalPreflight::Folder { .. },
-                    ..
-                }
-            ));
-            let SmartFolderTransitionPhase::ChildPreflight { root, .. } =
-                std::mem::replace(&mut transition.phase, SmartFolderTransitionPhase::Retired)
-            else {
-                unreachable!();
-            };
-            transition.phase = SmartFolderTransitionPhase::ChildReady {
-                root,
-                child: SmartPhysicalReady::Folder(scan),
-            };
-            app.poll_smart_folder(&egui::Context::default());
-            app.finish_page_identity_preparation_for_test();
-            assert_eq!(app.current_folder.as_ref(), Some(&path));
-            assert_eq!(
-                app.current_physical_source_kind(),
-                super::super::PhysicalSourceKind::Directory
-            );
-            app.reload_current_physical_list();
-            assert!(matches!(
-                app.smart_folder_transition.as_ref().unwrap().phase,
-                SmartFolderTransitionPhase::ChildPreflight {
-                    child: SmartPhysicalPreflight::Folder { .. },
-                    ..
-                }
-            ));
-            assert!(app.pdf_enumerate_pending.is_none());
-        }
+    fn smart_pdf_named_folder_grid_enter_and_reload_keep_directory_proof_418() {
+        assert_smart_pdf_named_folder_grid_and_reload_418(true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn smart_pdf_named_folder_grid_double_click_and_reload_keep_directory_proof_418() {
+        assert_smart_pdf_named_folder_grid_and_reload_418(false);
     }
 
     #[cfg(windows)]

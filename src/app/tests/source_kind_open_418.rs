@@ -8,21 +8,40 @@ pub(in crate::app) fn drive_grid_open_418(app: &mut App, enter: bool) {
     app.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = Enter\n");
     app.settings.grid_click_selection_mode = crate::settings::GridClickSelectionMode::Explorer;
     app.settings.grid_open_selected_item_on_click = false;
+    assert!(
+        app.items.get(0).is_some(),
+        "the input needs a published row"
+    );
+    assert!(
+        app.visible_indices.contains(&0),
+        "the selected row must be visible"
+    );
+    assert!(
+        app.grid_item_input_allowed(),
+        "the fixture must admit grid input"
+    );
+    assert!(
+        !app.smart_folder_opening_pending(),
+        "no earlier open may own the fixture"
+    );
+    let _ = app.take_grid_container_open_accept_count_for_test();
     let ctx = egui::Context::default();
     let mut nav = None;
     if enter {
-        ctx.begin_pass(egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        });
-        nav = app.handle_keyboard(&ctx);
-        ctx.end_pass().textures_delta.clear();
+        let mut output = ctx.run_pass(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| nav = app.handle_keyboard(ctx),
+        );
+        output.textures_delta.clear();
     } else {
         let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(120.0, 120.0));
         for frame in 0..5 {
@@ -35,27 +54,45 @@ pub(in crate::app) fn drive_grid_open_418(app: &mut App, enter: bool) {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            ctx.begin_pass(egui::RawInput {
-                time: Some(frame as f64 * 0.04),
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                events,
-                ..Default::default()
-            });
-            ctx.root_ui(|root_ui| {
-                egui::CentralPanel::default().show(root_ui, |ui| {
-                    let next = app.snapshot_grid_cell_input_for_test(ui, 0, rect);
-                    if next.is_some() {
-                        assert!(nav.is_none(), "one double-click must admit one open");
-                        nav = next;
-                    }
-                });
-            });
-            ctx.end_pass().textures_delta.clear();
+            // begin_pass/end_pass alone never advance cumulative_frame_nr. Grid
+            // ownership intentionally ignores repeated passes of the same frame.
+            // Match ratingnav649_pointer_clicks_for_test's full frame lifecycle.
+            let frame_nr = ctx.cumulative_frame_nr();
+            let mut output = ctx.run_pass(
+                egui::RawInput {
+                    time: Some(frame as f64 * 0.04),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(200.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.root_ui(|root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            let next = app.snapshot_grid_cell_input_for_test(ui, 0, rect);
+                            if next.is_some() {
+                                assert!(nav.is_none(), "one double-click must admit one open");
+                                nav = next;
+                            }
+                        });
+                    })
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(
+                ctx.cumulative_frame_nr(),
+                frame_nr + 1,
+                "each input batch must be a new frame, not a replayed pass"
+            );
         }
     }
+    assert_eq!(
+        app.take_grid_container_open_accept_count_for_test(),
+        1,
+        "the real Enter/double-click handler must reach the shared container entry exactly once"
+    );
     match nav {
         Some(crate::ui_main::AddressBarNav::GridVirtual(intent)) => {
             assert!(app.start_grid_virtual_open(intent));
@@ -63,59 +100,76 @@ pub(in crate::app) fn drive_grid_open_418(app: &mut App, enter: bool) {
         Some(crate::ui_main::AddressBarNav::GridFolder(intent)) => {
             assert!(app.start_grid_folder_open(intent));
         }
-        None => {} // Smart owns the admitted request inside the input handler.
+        None => assert!(
+            app.smart_folder_opening_pending(),
+            "None is valid only when Smart owns the open accepted inside the input handler"
+        ),
         Some(other) => panic!("unexpected grid route: {other:?}"),
     }
 }
 
+fn assert_pdf_grid_open_418(enter: bool) {
+    let mut app = phase_c_support::setup_app();
+    app.settings.auto_fullscreen_zip_pdf = false;
+    app.settings.follow_document_reading_direction = true;
+    let pdf = app.tmp.path().join("grid.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    let parent = app.tmp.path().to_path_buf();
+    app.current_folder = Some(parent);
+    app.install_new_items(vec![GridItem::PdfFile(pdf.clone())], vec![None]);
+    app.finish_page_identity_preparation_for_test();
+    app.rebuild_visible_indices();
+    drive_grid_open_418(&mut app, enter);
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
+    pool.take().complete(2);
+}
+
 #[test]
-fn pdf_grid_enter_and_double_click_keep_row_file_proof_418() {
-    for enter in [false, true] {
+fn pdf_grid_enter_keeps_row_file_proof_418() {
+    assert_pdf_grid_open_418(true);
+}
+
+#[test]
+fn pdf_grid_double_click_keeps_row_file_proof_418() {
+    assert_pdf_grid_open_418(false);
+}
+
+fn assert_extension_named_folder_grid_open_418(enter: bool) {
+    for name in ["grid.pdf", "grid.epub"] {
         let mut app = phase_c_support::setup_app();
-        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.auto_fullscreen_image_folders = false;
         app.settings.follow_document_reading_direction = true;
-        let pdf = app.tmp.path().join("grid.pdf");
-        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        let folder = app.tmp.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let image = folder.join("page.png");
+        image::RgbImage::new(8, 16).save(&image).unwrap();
         let parent = app.tmp.path().to_path_buf();
         app.current_folder = Some(parent);
-        app.install_new_items(vec![GridItem::PdfFile(pdf.clone())], vec![None]);
+        app.install_new_items(vec![GridItem::Folder(folder.clone())], vec![None]);
         app.finish_page_identity_preparation_for_test();
         app.rebuild_visible_indices();
         drive_grid_open_418(&mut app, enter);
-        assert!(app.top_level_grid_view.open_path_classification().is_none());
-        assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
-        pool.take().complete(2);
+        app.finish_physical_navigation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+        assert_eq!(
+            app.current_physical_source_kind(),
+            PhysicalSourceKind::Directory
+        );
+        assert_eq!(app.items, [GridItem::Image(image)]);
+        assert!(app.pdf_enumerate_pending.is_none());
     }
 }
 
 #[test]
-fn extension_named_folder_grid_enter_and_double_click_remain_directory_418() {
-    for enter in [false, true] {
-        for name in ["grid.pdf", "grid.epub"] {
-            let mut app = phase_c_support::setup_app();
-            app.settings.auto_fullscreen_image_folders = false;
-            app.settings.follow_document_reading_direction = true;
-            let folder = app.tmp.path().join(name);
-            std::fs::create_dir(&folder).unwrap();
-            let image = folder.join("page.png");
-            image::RgbImage::new(8, 16).save(&image).unwrap();
-            let parent = app.tmp.path().to_path_buf();
-            app.current_folder = Some(parent);
-            app.install_new_items(vec![GridItem::Folder(folder.clone())], vec![None]);
-            app.finish_page_identity_preparation_for_test();
-            app.rebuild_visible_indices();
-            drive_grid_open_418(&mut app, enter);
-            app.finish_physical_navigation_for_test();
-            assert_eq!(app.current_folder.as_ref(), Some(&folder));
-            assert_eq!(
-                app.current_physical_source_kind(),
-                PhysicalSourceKind::Directory
-            );
-            assert_eq!(app.items, [GridItem::Image(image)]);
-            assert!(app.pdf_enumerate_pending.is_none());
-        }
-    }
+fn extension_named_folder_grid_enter_remains_directory_418() {
+    assert_extension_named_folder_grid_open_418(true);
+}
+
+#[test]
+fn extension_named_folder_grid_double_click_remains_directory_418() {
+    assert_extension_named_folder_grid_open_418(false);
 }
 
 #[test]

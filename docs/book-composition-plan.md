@@ -691,11 +691,15 @@ File証拠がなく既存warm probeでも種類を確定できないPDFはPdfSou
 通常raw EPUBのmasterからあるgeneric分類は、この条件とは別に維持する。
 
 追加回帰（製品の入力handler、または採用済みSmartのreload入口から検査）:
-- `pdf_grid_enter_and_double_click_keep_row_file_proof_418`
-- `extension_named_folder_grid_enter_and_double_click_remain_directory_418`
-- `smart_pdf_grid_enter_and_double_click_keep_row_file_proof_418`
+- `pdf_grid_enter_keeps_row_file_proof_418`
+- `pdf_grid_double_click_keeps_row_file_proof_418`
+- `extension_named_folder_grid_enter_remains_directory_418`
+- `extension_named_folder_grid_double_click_remains_directory_418`
+- `smart_pdf_grid_enter_keeps_row_file_proof_418`
+- `smart_pdf_grid_double_click_keeps_row_file_proof_418`
 - `smart_document_reload_keeps_adopted_file_proof_418`
-- `smart_pdf_named_folder_grid_and_reload_keep_directory_proof_418`
+- `smart_pdf_named_folder_grid_enter_and_reload_keep_directory_proof_418`
+- `smart_pdf_named_folder_grid_double_click_and_reload_keep_directory_proof_418`
 - `smart_dfs_keeps_root_file_proof_and_classifies_unknown_descendant_418`
 - `snapshot_pdf_file_and_page_keep_native_file_proof_418`
 - `non_main_required_pdf_page_keeps_file_proof_418`
@@ -732,6 +736,47 @@ rawの実directory.pdfはworkerでDirectoryを確定して開き、対照の実f
 入力fixtureは既存5passの押下/離し・時刻を変えず、同じpassで登録したcell streamをdispatchする。
 pass出力のtextures_delta.clearも維持する。新しいwait/retry/sleepや製品用pending/guardを足さない。
 実行での確認は設計担当が行う。今回cargo・製品起動・commitは未実施。
+
+5dc175362のグリッドfixture再調査（2026-12-07、未取り込み・実行未確認）:
+設計担当報告2386件中2382成功・4失敗。拒否順を含む製品修正は成功群に入り、独立レビューACCEPTとの報告。
+前回は登録後のdispatcherを補ったが、eguiのpassとframeの違いを見落としていた。
+4テストとも `for enter in [false, true]` の先頭double-clickでpanicするため、
+この出力からEnterも実行して失敗したとは判断できない。今回、両入力を最後まで別々に追跡した。
+
+| 入力経路 | Noneになる条件・到達点（行番号は調査時の5dc175362） |
+| --- | --- |
+| 共通準備 | 行の公開/identity完了・visible_indicesへの包含・選択0・grid focusを既に設定済み。grid_item_input_blockはfilename_stack_ui.rs:2411、選択/visibleの前提は新helperのassertでも確認する |
+| Enterの受付 | A:63513 handle_keyboard。viewport/focus permit（keyboard_input.rs:355）、pending search、text/modal、detached editing、pane focus、grid input gateが拒否ならNone。fresh Contextのfocus許可は既存テスト同様に得られる |
+| Enterのkey/行 | GridOpenSelectedはkeymap.rs:7795の有効なEnter binding。pressed_chordのowner/viewport/native precedence/chord一致は同:11119。A:63958のcurrent_grid_order非空、A:64209のキー分岐、A:2979のselected/履歴/ZipDir/stack/detached分岐を通る。fixtureのFolder/PdfFileと一覧を開く設定に、Enter固有の拒否条件は確認されなかった |
+| pointerの最初のpass | begin_pass/end_passだけではcumulative_frame_nrは0のまま。vendor/egui/src/context.rs:1271のrun_dynだけがframeを進め、end_pass:3459はpass数しか進めない。move-onlyの最初のpassがui_main.rs:21294でProcessed(0)を記録する |
+| pointerの決定的なNone | 次のpress/releaseもframe=0なのでui_main.rs:21253–21256の同frame処理済み判定でreturn None。event抽出/クリックpair/開く受付より前で止まる。同:20318–20327のpress witnessも最初の空のまま更新されない |
+| pointerの通常経路 | cell登録ui_main.rs:20474以降→background:21237→press widget/有効状態/前passのrect照合:21326→pair判定A:16860（時刻制限A:16681）→cell dispatcher ui_main.rs:20752。今回はpair時刻やvisibleの失敗に到達していない |
+| 共通の開く受付 | collection_grid.rs:1529。行不正、detached parking拒否、Smartの内部受付でNoneになり得る。Smartが新しいtransitionを所有する成功時のNoneと、何も始まらないNoneを区別する。それ以外はGridVirtual:1604／GridFolder:1617を返す |
+| 受付後 | AddressBarNavからA:39879 start_grid_folder_open／A:39933 start_grid_virtual_openへ。以降のmodal/scope/owner、種類・File/Directory、native/Pdf preflightの検査は変更しない |
+
+既存の成功経路と照合:
+- pointer: `ratingnav649_pointer_clicks_for_test`（ui_main.rs:92）は同じmove/press/release/press/releaseを
+  `ctx.run_pass`（:125）で5frameとして流す。呼出元の成功テストは
+  `ratingnav649_folder_double_click_name` / `_date_desc`（app/list_order_ratingnav649_tests.rs:745/:751）、
+  ZIPの `ratingnav649_zip_double_click_name` / `_date_desc`（同:733/:735）。
+  実一覧のload/identity完了:277–278、行選択:306、受付回数検査:26–37、dispatch:68–93。
+- Enter: `ratingnav649_zip_enter_name` / `_date_desc`（同:731/:732）、
+  `ratingnav649_folder_enter_auto_open_with_rating_filter` / `_without_rating_filter`（同:450/:455）。
+  こちらの共通key helperはapp/list_order_tests.rs:48の単一begin_pass/end_passでも成功する。
+- PDFを含む両入力: `section1473_pdf`（app/tests/history_parent_1473.rs:911）、
+  Folder/ZIPの `section1473_folder` / `section1473_zip`（同:897/:907）。
+  key helper:458はrun_pass、実Enter:804、返った要求のdispatch:809、採用先/ページ検査:823。
+- grid handlerのpositive test `list_order_double_click_captures_folder_zip_pdf_and_conversion_before_open`
+  （ui_main.rs:34783）もkittestのframeを進め、warmup後に2クリックして実受付を確認する。
+
+修正はtest-only: drive_grid_open_418を両入力ともrun_passに揃え、各pointer batchでframeが1進むことをassertする。
+5batch・既存の時刻・press/release順を維持し、textures_delta.clearも維持する。製品の同frame抑止は変更しない。
+既存の共通container入口のカウンタをresetして1回到達をassertする（Acceptedとは別の計数）。
+その後、返ったNavのstart成功、または新規Smart pendingと元のchild種類/pending検査で受付成功を確認する。
+Noneを無条件で成功扱いしない。4つの集約testを入力別8testへ分離し、一方のpanicで他方の結果が隠れない形にした。
+File/Directory・採用先・並べ替え/見開き設定・reload・偽poolの期待は維持する。
+今回製品コード・待ち時間・retry/sleep・guardは変更しない。cargo・製品起動・commitは未実施。
+実行での確認は設計担当が行う。
 
 残した拡張子判定の棚卸し（`is_open_as_container` / `is_virtual_folder` /
 `is_paged_document_path` と書庫拡張子判定を再検索）:

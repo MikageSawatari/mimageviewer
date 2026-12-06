@@ -830,6 +830,9 @@ v4.10.0 (2026-10-30 公開) で出荷し、本書から外した項目のうち�
 - 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告43f2c37ccの2157件中8失敗を切り分け。既存§1.940はr4の共通classified受付の拒否順の退行。種類確定後のFileTypeExcludedをscope/current-ownerより先へ戻し、未知PDFの分類とDirectory優先は維持する。
   新規7件はfixture不足。test-only grid helperへ登録後の共通dispatcherを接続し、warmの採用完了・requiredの表示中readerを整える。DirectoryのClassifyingは通常走査と確認し、typed Directory continuationと採用後の期待もassertする。既存テストの期待は変更しない。
   追加回帰: `excluded_unknown_pdf_classifies_directory_before_file_refusal_418`。各8件の根拠をbook-composition-plan §3.1へ記録。新しい同期I/O・待ち時間/retry/sleep・detached述語/viewport変更はない。実行での確認は設計担当が行う。cargo・製品起動・commitは未実施。
+- 対応 2026-12-07 (担当: 確認セッション、ブランチ fix-418-extension-folders、未取り込み): 設計担当報告5dc175362の2386件中4失敗を再調査。5回のbegin_pass/end_passが全てframe 0のままで、最初のProcessed(0)により後続クリックがui_main.rs:21253でNoneとなるfixture違反を特定。Enterは先頭double-clickのpanic後に未実行で、失敗観測とは扱わない。
+  成功例ratingnav649/section1473の手順に合わせrun_passでframeを進める。時刻・5batchは変えず、共通入口1回・Nav/Smart所有もassertし、4集約testを入力別8testへ分離。経路の全拒否条件と成功例の名前/参照はbook-composition-plan §3.1へ記録。期待は弱めない。
+  製品の拒否順・File/Directory・owner/stage/intent、同frame抑止は変更しない。今回cargo・製品起動・commitは未実施。実行での確認は設計担当が行う。
 - 原因 (修正前のコード確認): 開く処理は分類済みの種類 (`OpenPathKind::Directory`) で実フォルダ `book.zip` / `book.pdf` を
   フォルダとして開くが、採用時の `ProjectionRecipe::for_physical()` (src/app/book_materialization.rs) と
   `physical_page_order_locked()` (src/app.rs、Remote の src/remote_ipc/container.rs と共有) は名前の拡張子
