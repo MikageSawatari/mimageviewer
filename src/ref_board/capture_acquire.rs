@@ -6,7 +6,6 @@ use super::{
         CaptureRect, Desktop, Output, Rotation, checked_desktop_bytes, checked_mapped_bytes,
         checked_pixel_bytes, normalize_bgra,
     },
-    prepare_worker::PreparationToken,
 };
 use std::{sync::Arc, time::Instant};
 use windows::{
@@ -90,13 +89,13 @@ struct AdapterPlan {
 
 /// Allocate no pixel/staging buffers until all full physical monitor rectangles
 /// have been checked together. Work-area rectangles are deliberately not used.
-fn enumerate(token: &PreparationToken) -> Result<Vec<AdapterPlan>, String> {
+fn enumerate(ensure_current: &dyn Fn() -> Result<(), String>) -> Result<Vec<AdapterPlan>, String> {
     let factory: IDXGIFactory1 =
         unsafe { CreateDXGIFactory1() }.map_err(|e| api("CreateDXGIFactory1 capture", e))?;
     let mut plans = Vec::new();
     let mut adapter_index = 0;
     loop {
-        token.ensure_current()?;
+        ensure_current()?;
         let adapter = match unsafe { factory.EnumAdapters1(adapter_index) } {
             Ok(adapter) => adapter,
             Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
@@ -106,7 +105,7 @@ fn enumerate(token: &PreparationToken) -> Result<Vec<AdapterPlan>, String> {
         let mut outputs = Vec::new();
         let mut output_index = 0;
         loop {
-            token.ensure_current()?;
+            ensure_current()?;
             let output = match unsafe { adapter.EnumOutputs(output_index) } {
                 Ok(output) => output,
                 Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
@@ -172,15 +171,11 @@ struct DesktopFrame<'a> {
 /// frame. Empty frames are released without inspecting their texture.
 struct FrameSource<'a> {
     duplication: &'a IDXGIOutputDuplication,
-    token: &'a PreparationToken,
     started: Instant,
 }
 impl<'a> Source for FrameSource<'a> {
     type Frame = DesktopFrame<'a>;
 
-    fn ensure_current(&mut self) -> Result<(), String> {
-        self.token.ensure_current()
-    }
     fn elapsed(&mut self) -> std::time::Duration {
         self.started.elapsed()
     }
@@ -227,9 +222,9 @@ fn capture_output(
     plan: &OutputPlan,
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
-    token: &PreparationToken,
+    ensure_current: &dyn Fn() -> Result<(), String>,
 ) -> Result<Output, String> {
-    token.ensure_current()?;
+    ensure_current()?;
     // The original DuplicateOutput contract supplies BGRA8, including for HDR
     // desktops; it does not promise accurate HDR tone mapping. Still inspect the
     // actual texture and reject other formats instead of reinterpreting bytes.
@@ -250,12 +245,11 @@ fn capture_output(
         };
         let mut source = FrameSource {
             duplication: &duplication,
-            token,
             started,
         };
-        wait_for_desktop(&mut source, &mut timing.stats)?
+        wait_for_desktop(&mut source, &mut timing.stats, ensure_current)?
     };
-    token.ensure_current()?;
+    ensure_current()?;
     let resource = frame
         .resource
         .as_ref()
@@ -293,7 +287,7 @@ fn capture_output(
             .map_err(|e| api("CreateTexture2D capture staging", e))?;
         let staging = staging.ok_or("capture staging texture is null")?;
         unsafe { context.CopyResource(&staging, &texture) };
-        token.ensure_current()?;
+        ensure_current()?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
             .map_err(|e| api("Map capture staging", e))?;
@@ -301,7 +295,7 @@ fn capture_output(
             context,
             texture: &staging,
         };
-        token.ensure_current()?;
+        ensure_current()?;
         let length = checked_mapped_bytes(desc.Width, desc.Height, mapped.RowPitch as usize)?;
         if mapped.pData.is_null() {
             return Err("capture staging data is null".into());
@@ -318,23 +312,25 @@ fn capture_output(
         )?
     };
     frame.guard.release()?;
-    token.ensure_current()?;
+    ensure_current()?;
     Ok(Output {
         rect: plan.rect,
         bgra,
     })
 }
 
-pub(super) fn acquire(token: &PreparationToken) -> Result<Arc<Desktop>, String> {
+pub(super) fn acquire(
+    ensure_current: &dyn Fn() -> Result<(), String>,
+) -> Result<Arc<Desktop>, String> {
     let _timing = Timing::new("capture_acquire_total");
-    token.ensure_current()?;
+    ensure_current()?;
     let plans = {
         let _timing = Timing::new("capture_enumerate");
-        enumerate(token)?
+        enumerate(ensure_current)?
     };
     let mut outputs = Vec::new();
     for plan in &plans {
-        token.ensure_current()?;
+        ensure_current()?;
         // Exactly one device and immediate context per adapter, reused by all
         // attached outputs of that adapter, then dropped on this worker.
         let (device, context) = {
@@ -362,13 +358,13 @@ pub(super) fn acquire(token: &PreparationToken) -> Result<Arc<Desktop>, String> 
             )
         };
         for output in &plan.outputs {
-            outputs.push(capture_output(output, &device, &context, token)?);
+            outputs.push(capture_output(output, &device, &context, ensure_current)?);
         }
     }
     // A topology change can happen before overlays exist (and therefore before
     // their WM_DISPLAYCHANGE). Never put the old snapshot on newly arranged
     // monitors. This is one validation pass, not an acquisition retry.
-    let current = enumerate(token)?;
+    let current = enumerate(ensure_current)?;
     let before: Vec<_> = plans
         .iter()
         .flat_map(|a| a.outputs.iter().map(|o| (o.rect, o.rotation)))
@@ -382,7 +378,7 @@ pub(super) fn acquire(token: &PreparationToken) -> Result<Arc<Desktop>, String> 
     }
     let desktop = Desktop { outputs };
     desktop.validate()?;
-    token.ensure_current()?;
+    ensure_current()?;
     Ok(Arc::new(desktop))
 }
 
@@ -414,7 +410,8 @@ mod tests {
         );
         let _dpi = DpiGuard(previous);
         let control = PreparationControl::default();
-        let desktop = acquire(&control.token()).expect("production desktop acquisition");
+        let token = control.token();
+        let desktop = acquire(&|| token.ensure_current()).expect("production desktop acquisition");
         let mut any_nonzero = false;
         for output in &desktop.outputs {
             let mut nonzero = 0u64;

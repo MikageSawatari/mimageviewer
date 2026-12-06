@@ -81,7 +81,7 @@ fn show(f: &Fixture, entrance: Entrance, desktop: Arc<Desktop>) -> RequestId {
     let job = start(f, entrance);
     let read_request = job.completion.id;
     assert_eq!(
-        job.completion.menu,
+        job.completion.is_menu(),
         matches!(entrance, Entrance::NativeMenu)
     );
     assert!(f.trace.capture_shown.borrow().is_empty());
@@ -336,7 +336,7 @@ fn native_menu_waits_for_the_acquired_frame_and_discards_unused_pixels_on_exit()
             "menu cannot appear before capture"
         );
         let job = f.trace.capture_jobs.borrow_mut().pop().unwrap();
-        assert!(job.completion.menu);
+        assert!(job.completion.is_menu());
         assert!(
             job.completion.started.is_some(),
             "perf retains acquire-to-menu start"
@@ -1271,6 +1271,10 @@ fn canceled_prefetch_success_or_invalid_terminal_cannot_close_a_newer_busy_nativ
             ));
             let ends = trace.menu_ends.get();
             driver.service.drain_notifications();
+            assert!(
+                job.completion.ensure_current().is_err(),
+                "old menu lifetime must not revive in the new session"
+            );
             job.finish(Ok(desktop));
             driver.drive();
             assert!(weak.upgrade().is_none());
@@ -1320,3 +1324,179 @@ fn canceled_prefetch_success_or_invalid_terminal_cannot_close_a_newer_busy_nativ
 
 #[path = "capture_lifetime_contract_tests.rs"]
 mod lifetimes;
+
+// Substitute only AcquireNextFrame/its clock. ReadJob supplies the production
+// request predicate to the very same wait loop used by capture_acquire.
+#[derive(Clone, Copy)]
+enum CancelWaitReply {
+    EmptyFrame,
+    ImageFrame,
+    Timeout,
+}
+struct CancelWaitFrame(Rc<Cell<usize>>);
+impl Drop for CancelWaitFrame {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+struct CancelWaitSource<'a> {
+    cancel: Option<Box<dyn FnOnce() + 'a>>,
+    reply: CancelWaitReply,
+    waits: Rc<Cell<usize>>,
+    releases: Rc<Cell<usize>>,
+}
+impl crate::ref_board::capture_frame_wait::Source for CancelWaitSource<'_> {
+    type Frame = CancelWaitFrame;
+    fn elapsed(&mut self) -> Duration {
+        Duration::from_millis(1)
+    }
+    fn acquire(
+        &mut self,
+        _: u32,
+    ) -> Result<crate::ref_board::capture_frame_wait::Acquisition<Self::Frame>, String> {
+        use crate::ref_board::capture_frame_wait::Acquisition;
+        self.waits.set(self.waits.get() + 1);
+        self.cancel
+            .take()
+            .expect("must not acquire again after request cancellation")();
+        Ok(match self.reply {
+            CancelWaitReply::Timeout => Acquisition::Timeout,
+            CancelWaitReply::EmptyFrame | CancelWaitReply::ImageFrame => Acquisition::Frame {
+                last_present_time: if matches!(self.reply, CancelWaitReply::ImageFrame) {
+                    1
+                } else {
+                    0
+                },
+                frame: CancelWaitFrame(self.releases.clone()),
+            },
+        })
+    }
+    fn release(&mut self, frame: Self::Frame) -> Result<(), String> {
+        drop(frame);
+        Ok(())
+    }
+}
+
+fn canceled_production_wait(
+    f: &Fixture,
+    job: ReadJob,
+    reply: CancelWaitReply,
+    cancel: impl FnOnce(),
+) {
+    use crate::ref_board::capture_frame_wait::{WaitStats, wait_for_desktop};
+    let token = job.completion.token.clone();
+    let waits = Rc::new(Cell::new(0));
+    let releases = Rc::new(Cell::new(0));
+    let permit_still_held = Cell::new(false);
+    let outputs_started = Cell::new(0);
+    let readbacks = Cell::new(0);
+    let error = RefCell::new(None);
+    let mut source = CancelWaitSource {
+        cancel: Some(Box::new(|| {
+            cancel();
+            permit_still_held.set(f.driver.capture_reads.acquire().is_none());
+        })),
+        reply,
+        waits: waits.clone(),
+        releases: releases.clone(),
+    };
+    let mut stats = WaitStats::default();
+    job.run(|current| {
+        // Two outputs, so cancellation must also prevent starting output two.
+        for _ in 0..2 {
+            outputs_started.set(outputs_started.get() + 1);
+            match wait_for_desktop(&mut source, &mut stats, current) {
+                Ok(frame) => {
+                    readbacks.set(readbacks.get() + 1);
+                    drop(frame);
+                }
+                Err(failure) => {
+                    *error.borrow_mut() = Some(failure.clone());
+                    return Err(failure);
+                }
+            }
+        }
+        Ok(pixels(4, 3))
+    });
+    // Assertions are outside ReadJob's catch_unwind, so a failed assertion or
+    // unexpected extra acquisition cannot be mistaken for a successful test.
+    assert_eq!(
+        error.borrow().as_deref(),
+        Some("capture request invalidated")
+    );
+    assert_eq!(waits.get(), 1);
+    assert_eq!(outputs_started.get(), 1);
+    assert_eq!(readbacks.get(), 0);
+    assert_eq!(
+        releases.get(),
+        usize::from(!matches!(reply, CancelWaitReply::Timeout))
+    );
+    assert!(permit_still_held.get());
+    assert!(f.driver.capture_reads.acquire().is_some());
+    assert!(
+        token.ensure_current().is_ok(),
+        "request cancellation must not cancel other preparation"
+    );
+    f.driver.drive();
+    assert!(f.driver.service.drain_notifications().is_empty());
+    assert!(!f.driver.has_panicked());
+}
+
+#[test]
+fn direct_capture_hide_cancels_the_production_frame_wait_without_invalidating_the_preparation_generation()
+ {
+    for entrance in [Entrance::DirectHotkey, Entrance::ToolsMenu] {
+        for reply in [
+            CancelWaitReply::EmptyFrame,
+            CancelWaitReply::ImageFrame,
+            CancelWaitReply::Timeout,
+        ] {
+            let f = Fixture::new();
+            let job = start(&f, entrance);
+            f.driver.service.drain_notifications();
+            canceled_production_wait(&f, job, reply, || {
+                f.driver
+                    .dispatch_event(Event::ExternalCommand(Command::Hide));
+            });
+            assert_eq!(capture_request(&f), None);
+        }
+    }
+}
+
+#[test]
+fn menu_key_hide_and_switch_cancel_the_production_frame_wait_without_releasing_its_permit_early() {
+    #[derive(Clone, Copy)]
+    enum Exit {
+        MenuKey,
+        Hide,
+        Switch,
+    }
+    for exit in [Exit::MenuKey, Exit::Hide, Exit::Switch] {
+        for reply in [
+            CancelWaitReply::EmptyFrame,
+            CancelWaitReply::ImageFrame,
+            CancelWaitReply::Timeout,
+        ] {
+            let f = Fixture::new();
+            let job = start(&f, Entrance::NativeMenu);
+            f.driver.service.drain_notifications();
+            let command = match exit {
+                Exit::MenuKey => Command::MenuKey,
+                Exit::Hide => Command::Hide,
+                Exit::Switch => Command::Switch(f.other),
+            };
+            canceled_production_wait(&f, job, reply, || {
+                if matches!(command, Command::MenuKey) {
+                    f.command(command);
+                } else {
+                    f.driver.dispatch_event(Event::ExternalCommand(command));
+                }
+            });
+            assert_eq!(
+                f.driver.engine.borrow().state.as_ref().unwrap().modal(),
+                &ModalState::None
+            );
+            assert!(f.trace.menu_owners.borrow().is_empty());
+        }
+    }
+}

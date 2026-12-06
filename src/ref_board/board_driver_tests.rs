@@ -178,7 +178,7 @@ impl Platform for TestPlatform {
         job: crate::ref_board::capture_read::ReadJob,
         driver: &Rc<Driver>,
     ) {
-        if job.completion.menu {
+        if job.completion.is_menu() {
             assert!(
                 matches!(
                     driver.engine.borrow().state.as_ref().unwrap().modal(),

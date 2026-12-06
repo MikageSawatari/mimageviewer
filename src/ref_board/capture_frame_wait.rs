@@ -20,7 +20,6 @@ pub(super) enum Acquisition<F> {
 pub(super) trait Source {
     /// A guard that releases on unwinding or after a subsequent read failure.
     type Frame;
-    fn ensure_current(&mut self) -> Result<(), String>;
     fn elapsed(&mut self) -> Duration;
     fn acquire(&mut self, wait_ms: u32) -> Result<Acquisition<Self::Frame>, String>;
     fn release(&mut self, frame: Self::Frame) -> Result<(), String>;
@@ -38,12 +37,15 @@ fn remaining_wait(elapsed: Duration) -> Result<u32, String> {
 
 /// Only returns a guard for LastPresentTime != 0 within the fixed budget.
 /// No fallback, duplication recreation, or new deadline after timeout/empty input.
+/// The caller supplies the request predicate (not just a preparation generation)
+/// independently from the replaceable DXGI source, before/after every wait.
 pub(super) fn wait_for_desktop<S: Source>(
     source: &mut S,
     stats: &mut WaitStats,
+    ensure_current: &dyn Fn() -> Result<(), String>,
 ) -> Result<S::Frame, String> {
     loop {
-        source.ensure_current()?;
+        ensure_current()?;
         let wait_ms = remaining_wait(source.elapsed())?;
         stats.waits += 1;
         match source.acquire(wait_ms)? {
@@ -57,9 +59,8 @@ pub(super) fn wait_for_desktop<S: Source>(
                 }
                 // Cancellation/deadline can occur during AcquireNextFrame.
                 // Even then the newly acquired frame must be released once.
-                let current = source
-                    .ensure_current()
-                    .and_then(|()| remaining_wait(source.elapsed()).map(|_| ()));
+                let current =
+                    ensure_current().and_then(|()| remaining_wait(source.elapsed()).map(|_| ()));
                 if let Err(error) = current {
                     let _ = source.release(frame);
                     return Err(error);
@@ -124,7 +125,7 @@ mod tests {
     struct Fake {
         steps: VecDeque<Step>,
         now: Duration,
-        cancelled: bool,
+        cancelled: Rc<Cell<bool>>,
         trace: Rc<Trace>,
         waits: Vec<u32>,
         fail_release: bool,
@@ -134,7 +135,7 @@ mod tests {
             Self {
                 steps: steps.into_iter().collect(),
                 now: Duration::ZERO,
-                cancelled: false,
+                cancelled: Rc::default(),
                 trace: Rc::default(),
                 waits: vec![],
                 fail_release: false,
@@ -152,13 +153,6 @@ mod tests {
     }
     impl Source for Fake {
         type Frame = Guard;
-        fn ensure_current(&mut self) -> Result<(), String> {
-            if self.cancelled {
-                Err("cancelled".into())
-            } else {
-                Ok(())
-            }
-        }
         fn elapsed(&mut self) -> Duration {
             self.now
         }
@@ -173,7 +167,7 @@ mod tests {
                     cancel,
                 } => {
                     self.now = Duration::from_millis(at_ms);
-                    self.cancelled = cancel;
+                    self.cancelled.set(cancel);
                     self.trace.held.set(true);
                     Ok(Acquisition::Frame {
                         last_present_time: present,
@@ -186,7 +180,7 @@ mod tests {
                 }
                 Step::Timeout { at_ms, cancel } => {
                     self.now = Duration::from_millis(at_ms);
-                    self.cancelled = cancel;
+                    self.cancelled.set(cancel);
                     Ok(Acquisition::Timeout)
                 }
                 Step::Error(error) => Err(error.into()),
@@ -200,6 +194,16 @@ mod tests {
                 Ok(())
             }
         }
+    }
+    fn wait(source: &mut Fake, stats: &mut WaitStats) -> Result<Guard, String> {
+        let cancelled = source.cancelled.clone();
+        wait_for_desktop(source, stats, &|| {
+            if cancelled.get() {
+                Err("cancelled".into())
+            } else {
+                Ok(())
+            }
+        })
     }
     fn frame(id: u8, at_ms: u64, present: i64) -> Step {
         Step::Frame {
@@ -220,7 +224,7 @@ mod tests {
     fn empty_then_image_reads_only_the_image_and_releases_each_acquired_frame_once() {
         let mut source = Fake::new([frame(1, 1, 0), frame(2, 6, 42)]);
         let mut stats = WaitStats::default();
-        let image = wait_for_desktop(&mut source, &mut stats).unwrap();
+        let image = wait(&mut source, &mut stats).unwrap();
         assert_eq!(*source.trace.released.borrow(), [1]);
         assert_eq!(source.read_and_release(image, false).unwrap(), 2);
         assert_eq!(*source.trace.read.borrow(), [2]);
@@ -239,7 +243,7 @@ mod tests {
     fn empty_then_timeout_then_image_succeeds_without_restarting_the_budget() {
         let mut source = Fake::new([frame(1, 5, 0), timeout(255), frame(2, 260, 1)]);
         let mut stats = WaitStats::default();
-        let image = wait_for_desktop(&mut source, &mut stats).unwrap();
+        let image = wait(&mut source, &mut stats).unwrap();
         source.read_and_release(image, false).unwrap();
         assert_eq!(*source.trace.read.borrow(), [2]);
         assert_eq!(*source.trace.released.borrow(), [1, 2]);
@@ -265,7 +269,7 @@ mod tests {
             });
             let mut source = Fake::new(steps);
             let mut stats = WaitStats::default();
-            assert!(wait_for_desktop(&mut source, &mut stats).is_err());
+            assert!(wait(&mut source, &mut stats).is_err());
             assert!(source.trace.read.borrow().is_empty());
             assert_eq!(
                 *source.trace.released.borrow(),
@@ -294,7 +298,7 @@ mod tests {
             let mut source = Fake::new([step]);
             let mut stats = WaitStats::default();
             assert_eq!(
-                wait_for_desktop(&mut source, &mut stats).err().as_deref(),
+                wait(&mut source, &mut stats).err().as_deref(),
                 Some("cancelled")
             );
             assert_eq!(stats.waits, 1);
@@ -305,10 +309,10 @@ mod tests {
             );
         }
         let mut source = Fake::new([]);
-        source.cancelled = true;
+        source.cancelled.set(true);
         let mut stats = WaitStats::default();
         assert_eq!(
-            wait_for_desktop(&mut source, &mut stats).err().as_deref(),
+            wait(&mut source, &mut stats).err().as_deref(),
             Some("cancelled")
         );
         assert_eq!(stats.waits, 0);
@@ -319,7 +323,7 @@ mod tests {
         let mut source = Fake::new([frame(1, 2, 0), Step::Error("ACCESS_LOST")]);
         let mut stats = WaitStats::default();
         assert_eq!(
-            wait_for_desktop(&mut source, &mut stats).err().as_deref(),
+            wait(&mut source, &mut stats).err().as_deref(),
             Some("ACCESS_LOST")
         );
         assert_eq!(stats.waits, 2);
@@ -331,7 +335,7 @@ mod tests {
     fn remaining_budget_caps_each_wait_and_late_image_is_released_without_reading() {
         let mut source = Fake::new([timeout(850), frame(1, 1000, 7)]);
         let mut stats = WaitStats::default();
-        assert!(wait_for_desktop(&mut source, &mut stats).is_err());
+        assert!(wait(&mut source, &mut stats).is_err());
         assert_eq!(source.waits, [250, 150]);
         assert_eq!(*source.trace.released.borrow(), [1]);
         assert!(source.trace.read.borrow().is_empty());
@@ -342,11 +346,11 @@ mod tests {
     fn read_failure_unwind_and_release_failure_never_release_twice() {
         let mut source = Fake::new([frame(1, 1, 1)]);
         let mut stats = WaitStats::default();
-        let image = wait_for_desktop(&mut source, &mut stats).unwrap();
+        let image = wait(&mut source, &mut stats).unwrap();
         assert!(source.read_and_release(image, true).is_err());
         assert_eq!(*source.trace.released.borrow(), [1]);
         let mut source = Fake::new([frame(1, 1, 1)]);
-        let image = wait_for_desktop(&mut source, &mut WaitStats::default()).unwrap();
+        let image = wait(&mut source, &mut WaitStats::default()).unwrap();
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 let _held = image;
@@ -357,7 +361,7 @@ mod tests {
         assert_eq!(*source.trace.released.borrow(), [1]);
         let mut source = Fake::new([frame(1, 1, 0)]);
         source.fail_release = true;
-        assert!(wait_for_desktop(&mut source, &mut WaitStats::default()).is_err());
+        assert!(wait(&mut source, &mut WaitStats::default()).is_err());
         assert_eq!(*source.trace.released.borrow(), [1]);
         assert_eq!(source.waits.len(), 1);
     }

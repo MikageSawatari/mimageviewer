@@ -7,7 +7,7 @@ use super::{
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -31,30 +31,53 @@ impl Drop for ReadPermit {
 }
 
 #[derive(Clone)]
+pub(super) enum ReadScope {
+    Capture,
+    /// The MenuSession is the sole strong owner. A worker must never keep the
+    /// menu alive, including while a native AcquireNextFrame call is blocked.
+    Menu(Weak<()>),
+}
+
+#[derive(Clone)]
 pub(super) struct Completion {
     pub id: RequestId,
     pub token: PreparationToken,
     pub reply: BoardReply,
-    pub menu: bool,
+    pub scope: ReadScope,
     pub source: super::notices::NoticeSource,
     pub started: Option<Instant>,
 }
 impl Completion {
+    pub fn is_menu(&self) -> bool {
+        matches!(self.scope, ReadScope::Menu(_))
+    }
+
+    /// Used throughout native acquisition and at completion. Generation alone
+    /// does not invalidate a released capture reservation or a closed menu.
+    pub fn ensure_current(&self) -> Result<(), String> {
+        self.token.ensure_current()?;
+        let current = match &self.scope {
+            ReadScope::Capture => self.token.capture_is_current(self.id),
+            ReadScope::Menu(lifetime) => lifetime.upgrade().is_some(),
+        };
+        current
+            .then_some(())
+            .ok_or_else(|| "capture request invalidated".into())
+    }
+
     /// Only a current completion enters the ordinary FIFO. The reply is Weak;
     /// neither a canceled read nor an exited board retains the desktop pixels.
     pub fn finish(&self, result: Result<Arc<Desktop>, String>) -> bool {
-        if self.token.ensure_current().is_err()
-            || (!self.menu && !self.token.capture_is_current(self.id))
-        {
+        if self.ensure_current().is_err() {
             // Retire only this acquisition. A canceled worker may finish while
             // a newer menu already owns the modal.
-            return self.menu
+            return self.is_menu()
                 && self
                     .reply
                     .enqueue(super::service::Input::MenuReadClosed(self.id));
         }
         self.reply
-            .capture_read(self.id, self.menu, self.started, self.source, result)
+            .capture_read(self.id, self.is_menu(), self.started, self.source, result)
     }
 }
 
@@ -73,16 +96,15 @@ impl ReadJob {
     pub fn finish(self, result: Result<Arc<Desktop>, String>) -> bool {
         self.completion.finish(result)
     }
-    pub fn run(self, read: impl FnOnce(&PreparationToken) -> Result<Arc<Desktop>, String>) {
+    pub fn run(
+        self,
+        read: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<Arc<Desktop>, String>,
+    ) {
         let timing = super::board_perf::Span::new(super::board_perf::Kind::CaptureAcquire);
         let caught = catch_unwind(AssertUnwindSafe(|| {
-            self.completion.token.ensure_current()?;
-            if !self.completion.menu
-                && !self.completion.token.capture_is_current(self.completion.id)
-            {
-                return Err("capture request invalidated".into());
-            }
-            read(&self.completion.token)
+            let ensure_current = || self.completion.ensure_current();
+            ensure_current()?;
+            read(&ensure_current)
         }));
         let outcome = match &caught {
             Ok(Ok(_)) => "ok",
@@ -127,7 +149,7 @@ mod tests {
             id: RequestId(1),
             token: control.token(),
             reply: RefBoardService::inert().reply(),
-            menu: false,
+            scope: ReadScope::Capture,
             source: super::super::notices::NoticeSource::Board,
             started: None,
         }
@@ -167,6 +189,57 @@ mod tests {
             drop(body);
             Err(std::io::Error::other("fake spawn failure"))
         });
+        assert!(gate.acquire().is_some());
+    }
+
+    #[test]
+    fn released_capture_request_stops_before_read_without_canceling_a_new_reservation() {
+        let control = PreparationControl::default();
+        assert!(control.begin_capture(RequestId(1), |_| {}));
+        let completion = completion(&control);
+        control.release_clipboard(RequestId(1));
+        assert!(control.begin_capture(RequestId(2), |_| {}));
+        let token = control.token();
+        let gate = ReadGate::default();
+        let job = ReadJob::new(completion, gate.acquire().unwrap());
+        assert!(gate.acquire().is_none());
+        let entered = std::cell::Cell::new(false);
+        job.run(|_| {
+            entered.set(true);
+            Err("unexpected read".into())
+        });
+        assert!(!entered.get());
+        assert!(token.ensure_current().is_ok());
+        assert!(token.capture_is_current(RequestId(2)));
+        assert!(gate.acquire().is_some());
+    }
+
+    #[test]
+    fn closed_menu_request_stops_before_read_without_canceling_an_existing_reservation() {
+        let control = PreparationControl::default();
+        assert!(control.begin_capture(RequestId(2), |_| {}));
+        let mut completion = completion(&control);
+        let lifetime = Arc::new(());
+        completion.scope = ReadScope::Menu(Arc::downgrade(&lifetime));
+        assert!(completion.ensure_current().is_ok());
+        drop(lifetime);
+        let next_menu = Arc::new(());
+        let mut next = completion.clone();
+        next.id = RequestId(3);
+        next.scope = ReadScope::Menu(Arc::downgrade(&next_menu));
+        assert!(next.ensure_current().is_ok());
+        assert!(completion.ensure_current().is_err());
+        let gate = ReadGate::default();
+        let job = ReadJob::new(completion, gate.acquire().unwrap());
+        assert!(gate.acquire().is_none());
+        let entered = std::cell::Cell::new(false);
+        job.run(|_| {
+            entered.set(true);
+            Err("unexpected read".into())
+        });
+        assert!(!entered.get());
+        assert!(control.token().capture_is_current(RequestId(2)));
+        assert!(next.ensure_current().is_ok());
         assert!(gate.acquire().is_some());
     }
 }

@@ -118,10 +118,46 @@ struct MenuSession {
     phase: MenuPhase,
 }
 
+struct ActiveMenu {
+    session: MenuSession,
+    read_lifetime: std::sync::Arc<()>,
+}
+
+/// The menu and the acquisition's request lifetime have one owner. Returning a
+/// copy of its metadata never prolongs acquisition after the menu is canceled.
+#[derive(Default)]
+struct MenuSlot(RefCell<Option<ActiveMenu>>);
+impl MenuSlot {
+    fn get(&self) -> Option<MenuSession> {
+        self.0.borrow().as_ref().map(|menu| menu.session)
+    }
+    fn set(&self, session: Option<MenuSession>) {
+        let mut slot = self.0.borrow_mut();
+        if let (Some(active), Some(session)) = (slot.as_mut(), session) {
+            if active.session.request == session.request {
+                active.session = session;
+                return;
+            }
+        }
+        *slot = session.map(|session| ActiveMenu {
+            session,
+            read_lifetime: std::sync::Arc::new(()),
+        });
+    }
+    fn read_scope(&self, request: RequestId) -> super::super::capture_read::ReadScope {
+        let slot = self.0.borrow();
+        let menu = slot
+            .as_ref()
+            .filter(|menu| menu.session.request == request)
+            .expect("menu acquisition owns its matching session");
+        super::super::capture_read::ReadScope::Menu(std::sync::Arc::downgrade(&menu.read_lifetime))
+    }
+}
+
 pub(crate) struct Driver {
     clipboard_reads: super::super::clipboard_read::ReadGate,
     capture_reads: super::super::capture_read::ReadGate,
-    menu: Cell<Option<MenuSession>>,
+    menu: MenuSlot,
     pub engine: RefCell<Engine>,
     receiver: RefCell<mpsc::Receiver<Input>>,
     host: RefCell<Box<dyn ItemWindowHost>>,
@@ -155,7 +191,7 @@ impl Driver {
         Rc::new(Self {
             clipboard_reads: Default::default(),
             capture_reads: Default::default(),
-            menu: Cell::new(None),
+            menu: MenuSlot::default(),
             engine: RefCell::new(engine),
             receiver: RefCell::new(receiver),
             host: RefCell::new(host),
@@ -1369,7 +1405,11 @@ impl Driver {
     fn start_capture_read(self: &Rc<Self>, id: RequestId, menu: bool, source: NoticeSource) {
         let completion = super::super::capture_read::Completion {
             id,
-            menu,
+            scope: if menu {
+                self.menu.read_scope(id)
+            } else {
+                super::super::capture_read::ReadScope::Capture
+            },
             source,
             started: super::super::board_perf::enabled().then(std::time::Instant::now),
             token: self.service.0.preparation.token(),
@@ -1490,6 +1530,7 @@ impl Driver {
     }
 
     pub fn cleanup(self: &Rc<Self>) {
+        self.menu.set(None);
         self.platform.end_capture();
         self.host.borrow_mut().discard_draws();
         self.service.0.preparation.cancel(true);

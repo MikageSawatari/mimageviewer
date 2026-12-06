@@ -3274,7 +3274,7 @@ UI snapshot 更新対象: `ref_board_hotkeys_preferences_light`、`ref_board_hot
 | 9.2 受付 | 下表の capture_available が直接入口・両メニューの共通判断。Service の要求 ID を効果結果として予約し、開始時の宛先を固定。Empty では store worker に作成を依頼してその応答の board だけを採用する。外部 Hide/Switch/終了等では状態を先に取消し、遅い取得・座標・失敗を捨てる。メニューは取得待ちから native 表示中まで論理的に Open。外部 Hide/Switch は従来どおり deferred に保持し、取得結果到着時・Capture 選択時に共通の reducer 観測で画像を失効させ、MenuClosed 後に外部操作を適用する |
 | 9.3 画素・所有 | PreparationControl の一枠を RasterResource とし、Clipboard の読取/bytes と Capture の読取/Desktop を型で分ける。確定した material は Weak Desktop・output・物理 rect・履歴 metadata のみ。要求 ID が一致する終端だけが資源を解放する。取得 worker は別の単一 permit・Weak BoardReply・現在性 token。論理取消では permit を解放せず、worker の終了で解放する |
 | メニューの一時画像 | prefetch は配置依頼ではなく、取得結果 → native メニューのローカル Arc として保持する。Clipboard が処理中でもメニューの事前取得は行うが、Capture の選択は受付表で無効。取り込みを選んだ場合だけ adapter の要求 ID 付き seed を経て共有資源枠へ移す。それ以外はメニュー終了で最後の参照を落とし、worker/FIFO/deferred に置かない。seed は採用・拒否・取消・cleanup で解放する |
-| 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。DuplicateOutput 後、出力ごとの一つの 1000ms の期限内で AcquireNextFrame を呼ぶ。各待機は残り時間以下・最大250ms、毎回 token を確認する。LastPresentTime != 0 の frame だけを読み、0 は texture を読まず ReleaseFrame して次を待つ。WAIT_TIMEOUT も期限内だけ継続し、期限切れ・他のエラーは取得失敗。期限延長・duplication の再作成はしない。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
+| 9.3 DXGI | adapter ごとに D3D11 device、output ごとに duplication を作り、worker 内だけで取得・解放する。DuplicateOutput 後、出力ごとの一つの 1000ms の期限内で AcquireNextFrame を呼ぶ。各待機は残り時間以下・最大250ms。全体の世代に加え、直接取り込みは capture_is_current(request)、メニューは当該 MenuSession の寿命を、列挙・各待機の前後・読出し・出力間・完了で共通の判定から確認する。LastPresentTime != 0 の frame だけを読み、0 は texture を読まず ReleaseFrame して次を待つ。WAIT_TIMEOUT も期限内だけ継続し、期限切れ・他のエラーは取得失敗。期限延長・duplication の再作成はしない。BGRA8 UNORM 以外は拒否し、別方式へ切り替えない。RowPitch・rotation・負座標は純粋関数で検査。取得前後の output rect/rotation を照合し、取得後の WM_DISPLAYCHANGE でも選択/事前取得中のメニューを取り消す |
 | 9.3 重ね窓 | モニター全面の物理 rect は rcWork と別の CaptureRect。GDI の静止 DIB を一度作り、暗い全面と明るい選択領域を描く。native は物理座標の Down/Move/Up/Cancel/構成変更/失敗を post するだけで、WndProc 内で drive しない。CaptureSelect の開始効果で通知とヒントを実際に隠し、選択中の新しい通知も表示しない。受付済み Added/Raised が topmost の画像・メモを作る場合も、既存の WM_WINDOWPOSCHANGED の置き直し境界で選択中の Capture overlay を最上位へ戻す (focus は変更しない)。論理終了は即時。押下を所有する native 入力窓は共通の Draining 寿命へ移し、対応 UP を処理してから破棄する (第2回の対応参照) |
 | 9.3 確定・配置 | 開始モニターの半開 rect 内で選択を clamp。Esc・右ボタンの解放・ゼロ面積は取消。左右 DOWN では確定/取消による窓の破棄を行わず、UP を overlay が処理してから post する。確定後、prepare worker で選択部分だけ BGRA→RGBA とし、PNG を経由しない。Driver が対象の現モニター情報を収集し、ExactRect は初期縮小/clamp を通さず物理位置を保つ。8192 超は従来の store 縮小と等方 scale を用い、他辺の丸め誤差を許す |
 | D との接続 | CaptureUp の採用効果を adapter が受けた時点で設定・地方時・Kind::Capture を固定する。prepare の現在 token 下で展開成功を採用し、元 RGBA の Arc を store と履歴で共有する。deliver → 保存 → ACK の順は D のまま。キャンセルした選択・メニューの未使用画像は履歴にならない |
@@ -3495,6 +3495,35 @@ ref_board::capture_acquire::tests::production_capture_reports_nonzero_desktop_im
 実機診断は ignore のままとし、設計担当が明示的に実行する場合だけ
 `--run-ignored only -E 'test(ref_board::capture_acquire::tests::production_capture_reports_nonzero_desktop_image_statistics)'`
 を指定する。実装担当は引数なし cargo fmt と静的確認のみ。ビルド・テスト・実機診断・コミットは未実施。
+
+#### 黒画像修正の独立レビュー指摘への対応: 要求単位の取消
+
+`e14f739c7` の指摘を確認した。世代だけの確認では、Hide による資源枠解放やメニュー終了後も
+frame 待機を続け得た。`capture_read::Completion::ensure_current` に要求の判定を集約し、
+`ReadJob::run` → 本番 `capture_acquire::acquire` → 共通 `wait_for_desktop` へ同じ判定を渡す。
+DXGI を差し替える Source から現在性の責務を外し、偽 Source でも本番の要求判定を通す。
+直接取り込みは既存 `capture_is_current(request)`、メニューは `MenuSlot` 内の当該セッションが
+一つだけ所有する寿命の Weak で判定する。metadata のコピーや worker の Completion clone は寿命を延ばさない。
+同じ要求の Acquiring→Native では寿命を維持し、終了・置換・cleanup・所有者の破棄で失効する。
+古い要求の終端は引き続き要求 ID で照合し、新しいメニューを閉じない。
+PreparationControl 全体の cancel は代用しない。取消後は取得済み frame を一度解放して終了し、
+次の Acquire・読出し・別出力へ進まない。permit は論理取消時でなく ReadJob の実処理終了で解放する。
+
+変更: `capture_acquire.rs` / `capture_frame_wait.rs` / `capture_read.rs`、寿命を渡す `board_driver.rs`、
+該当契約テストと既存 driver テストの `is_menu()` 呼出し、本節。追加の UI 文言・Cargo feature はない。
+追加テスト (未実行):
+
+```text
+ref_board::capture_read::tests::released_capture_request_stops_before_read_without_canceling_a_new_reservation
+ref_board::capture_read::tests::closed_menu_request_stops_before_read_without_canceling_an_existing_reservation
+ref_board::board_thread::driver::contracts::captures::direct_capture_hide_cancels_the_production_frame_wait_without_invalidating_the_preparation_generation
+ref_board::board_thread::driver::contracts::captures::menu_key_hide_and_switch_cancel_the_production_frame_wait_without_releasing_its_permit_early
+```
+
+既存 `ref_board::board_thread::driver::contracts::captures::canceled_prefetch_success_or_invalid_terminal_cannot_close_a_newer_busy_native_menu`
+にも、新しいメニュー内で旧要求の現在性が復活しない検査を追加した。
+nextest filter: `test(/ref_board::capture_read::/) | test(/ref_board::capture_frame_wait::/) | test(/ref_board::board_thread::driver::contracts::captures::/) | test(/ref_board::board_thread::driver::tests::/)`。
+引数なし cargo fmt と静的確認のみ実施し、ビルド・テスト・実 DXGI・コミットは行わない。
 
 ## 15. 実装前のスパイク (未確認事項)
 
