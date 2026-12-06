@@ -176,9 +176,13 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 - 2026-12-05: 5ch 新スレ >>14 の要望をバックログに記録。2026-12-06 に v5.15.0 へ入れると利用者が決定。
 - 2026-12-06: 本書 r1 (推奨案の前提)。同日、Q1・Q2 の利用者決定と ZipPla の調査を反映して r2。2026-12-07 に Q3 の決定を反映し、Sol の設計レビュー r1 を反映して r3、確認レビュー r2 を反映して r4 (編集開始は同じ描画での差し替えをやめ、クリックの次の描画から入力欄にする)。
 
-## 11. 実装記録（2026-12-07、共有 runner 確認待ち）
+## 11. 実装記録（2026-12-07、共有 runner 再確認待ち）
 
-- 独立実装レビュー r1（Sol / xhigh、ACCEPT WITH CHANGES）を利用者から受領。P2 2件に対応し、フォールバック入力も実フォーカス・既存復帰契約・メニュー所有で維持するよう §2.1／§2.2 を修正。「…」と候補メニューの仮想行のキー処理を共通化した。App の状態や永続データは増やさず、祖先メニューのスクロール状態は実 popup の寿命にだけ束縛する。実入力の追加6テストと runner filter は [引き継ぎ](breadcrumb-999-handoff.md) の r1 追補を参照。修正後の独立レビュー・コンパイル・テストの結果は未受領。
+- HEAD `8fdc2fc9f` の共有 runner 結果を利用者から受領。コンパイル、egui-ime 33件、統合 snapshot は成功。関連 lib 366件のうち15件が失敗し、snapshot PNG の見た目は利用者が確認済み。今回の修正後のコンパイル・テストは未実行。原因・完全なテスト名・filter は [引き継ぎの runner 失敗追補](breadcrumb-999-handoff.md) に記録。
+- テストのフォント初期化を既存 `ui_fonts::configure_fonts` に統一。実フォルダ `photos.zip` は既存の物理履歴 preflight の採用まで待つようテストを修正し、採用済みの種別を使う製品規則は維持。親ボタンの配置検査は入力域から編集を開始し、200% の幅検査は zoom 適用後の pass に viewport を設定する。
+- 履歴 ▼ の ↓ が背面一覧へ先に届く不具合は、既存の popup 所有判定を App の raw 操作と keymap の入口でも使って修正。行にフォーカスを要求する前の候補・祖先メニューも同じ境界で保護する。IME helper のフォーカス復帰は、残っている矢印方向の解除とフィルタ付き取得を初回・復帰・retry・予約で共通化。新しい状態や永続データは増やさず、§2 の操作・表示条件を変更しない。
+
+- 独立実装レビュー r1（Sol / xhigh、ACCEPT WITH CHANGES）を利用者から受領。P2 2件に対応し、フォールバック入力も実フォーカス・既存復帰契約・メニュー所有で維持するよう §2.1／§2.2 を修正。「…」と候補メニューの仮想行のキー処理を共通化した。App の状態や永続データは増やさず、祖先メニューのスクロール状態は実 popup の寿命にだけ束縛する。実入力の追加6テストと runner filter は [引き継ぎ](breadcrumb-999-handoff.md) の r1 追補を参照。修正後の独立レビュー結果は未受領。
 
 - 設定・DB は追加していない。`address_breadcrumb_edit` と `breadcrumb_listings` は main の一時状態だけ。編集開始は release pass に全文選択を store し、id 版 IME helper で focus filter と文字入力契約を同時登録する。TextEdit は次 pass から描く。
 - 最終階層の種別は既存の ZIP nav・変換元 override・EPUB lease・採用済みの directory scan/mtime・PDF rows/Document projection から導出する。拡張子や追加 syscall では判定しない。
@@ -188,4 +192,4 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 - TextEdit の suffix と不可分だった履歴 ▼ には、階層表示を保ったまま開ける `ui_history_field::show_button` を追加。選択は既存 `RecentFolder`、上下は端で停止、Enter は選択、文字入力の予約は作らない。入力欄表示の既存 suffix と予約経路は維持する。
 - 非同期列挙は `folder_tree` の Ctrl ナビと候補判定・同名整理・ソートを共有する。隠し除外と read_dir の Err はパンくず側だけに適用し、Ctrl ナビの既存規則は変えない。ROOT の共通末尾で描かなかった dir の取消・破棄を行う。
 - 実装担当が作業中に別コンテキストで行った自己確認 (正式の独立レビューではない) で、P2 2件 (履歴付き横間隔の予約漏れ、ZIP early-mount の末端誤判定) と履歴 helper の接続を直した。これはビルド・テスト・実機での確認を意味しない。
-- §7 の単体・列挙・実入力・メニュー・幅・回帰のテストと snapshot 定義を追加。`cargo fmt` と UI グリフ検査は実施。利用者の指定により cargo のビルド・テスト・check・clippy、製品 exe の起動、commit・ブランチ操作は実施していない。PNG 生成と実行結果は共有 runner に引き継ぐ。
+- §7 の単体・列挙・実入力・メニュー・幅・回帰のテストと snapshot 定義を追加。`cargo fmt` と UI グリフ検査は実施。利用者の指定により実装側では cargo のビルド・テスト・check・clippy、製品 exe の起動、commit・ブランチ操作は実施していない。共有 runner の既受領結果と今回の再実行対象は本節冒頭・引き継ぎを参照。

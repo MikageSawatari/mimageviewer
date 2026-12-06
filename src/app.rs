@@ -67628,6 +67628,8 @@ impl App {
         self.keyboard_owner_for_pass(ctx)
             .blocks_legacy_main_shortcuts()
             || crate::ui_history_field::owns_pending_focus(ctx)
+            // Main raw navigation runs before popup widgets can consume keys.
+            || crate::keyboard_input::popup_owns_keyboard(ctx)
     }
 
     pub(crate) fn collect_shell_clipboard_paths(

@@ -48,6 +48,7 @@ struct Frames {
     env: AppTestEnv,
     backend: eframe::HeadlessEpiIntegration,
     ctx: egui::Context,
+    nodes: Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>,
     _observations: probe::Session,
 }
 
@@ -87,6 +88,7 @@ impl Frames {
             env,
             backend: eframe::HeadlessEpiIntegration::new(ctx.clone()),
             ctx,
+            nodes: Vec::new(),
             _observations: probe::Session::new(),
         };
         // Settle first-pass toolbar measurement before observing input transitions.
@@ -122,9 +124,11 @@ impl Frames {
             .get_mut(&egui::ViewportId::ROOT)
             .unwrap()
             .focused = Some(true);
-        self.backend
-            .update(&mut self.env.app, raw)
-            .drop_without_applying_deltas();
+        let mut output = self.backend.update(&mut self.env.app, raw);
+        if let Some(tree) = output.platform_output.accesskit_update.take() {
+            self.nodes = tree.nodes;
+        }
+        output.drop_without_applying_deltas();
     }
 
     fn rect(&self, id: egui::Id) -> Option<egui::Rect> {
@@ -137,6 +141,18 @@ impl Frames {
                 .find(|widget| widget.id == id)
                 .map(|widget| widget.rect)
         })
+    }
+
+    fn button_rect(&self, label: &str) -> egui::Rect {
+        let (node, _) = self
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::Role::Button && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing button: {label}"));
+        // TreeUpdate contains the original local egui ID, as in facet_835.
+        let id = unsafe { egui::Id::from_high_entropy_bits(node.0) };
+        self.rect(id)
+            .expect("button must have a current widget rect")
     }
 
     fn assert_focus_contract(&self) {
@@ -625,8 +641,9 @@ fn adopted_directory_kind_wins_over_zip_suffix_and_conversion_uses_source_kind()
     let folder = app.tmp.path().join("photos.zip");
     std::fs::create_dir(&folder).unwrap();
     app.load_folder(folder.clone());
-    app.settle_open_path_classification_for_test();
-    app.finish_direct_navigation_scan_for_test();
+    // Native ZIP paths enter the physical-history preflight owner, which
+    // classifies this real directory before adopting its listing.
+    super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
     app.finish_page_identity_preparation_for_test();
     assert_eq!(app.effective_folder(), Some(folder));
     assert!(app.address_breadcrumb_last_is_folder());
@@ -779,6 +796,79 @@ fn breadcrumb_history_opens_without_edit_or_focus_reservation_and_navigates_rece
     h.env.finish_direct_navigation_scan_for_test();
     h.env.finish_page_identity_preparation_for_test();
     assert_eq!(h.env.effective_folder(), Some(target));
+}
+
+#[test]
+fn breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus() {
+    for menu in ["history", "children", "overflow"] {
+        let mut h = Frames::new();
+        let mut folder = h.env.current_folder.clone().unwrap();
+        if menu == "children" {
+            std::fs::create_dir(folder.join("child")).unwrap();
+        } else if menu == "overflow" {
+            for depth in 0..80 {
+                folder.push(format!("ancestor{depth:03}"));
+            }
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in ["a.png", "b.png", "c.png"] {
+                image::RgbImage::new(2, 2).save(folder.join(name)).unwrap();
+            }
+        }
+        h.env.load_folder_and_finish_for_test(folder.clone());
+        h.env.active_quick_folder_slot = None;
+        h.env.recent_folders = vec![h.env.tmp.path().to_path_buf()];
+        h.env.settings.show_address_bar_history_menu = true;
+        for _ in 0..3 {
+            h.tick(Vec::new());
+        }
+        let label = match menu {
+            "history" => "入力履歴".to_owned(),
+            "children" => format!(
+                "子の場所: {}",
+                folder.file_name().unwrap().to_string_lossy()
+            ),
+            "overflow" => "…".to_owned(),
+            _ => unreachable!(),
+        };
+        let rect = h.button_rect(&label);
+        h.tick(click(rect.center(), egui::PointerButton::Primary));
+        h.tick(Vec::new());
+        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}");
+        let selected = h.env.selected;
+        let generation = h.env.items_generation;
+        h.tick(key_pair(egui::Key::ArrowDown, egui::Modifiers::NONE));
+        assert_eq!(
+            h.env.selected, selected,
+            "{menu} must own Down before its rows draw"
+        );
+        assert_eq!(h.env.items_generation, generation, "{menu}");
+        assert_eq!(h.env.current_folder, Some(folder), "{menu}");
+        assert!(h.env.checked.is_empty(), "{menu}");
+        assert!(h.env.fullscreen_idx.is_none(), "{menu}");
+    }
+}
+
+#[test]
+fn breadcrumb_history_unselected_enter_closes_only_menu_without_opening_grid() {
+    let mut h = Frames::new();
+    h.env.settings.show_address_bar_history_menu = true;
+    h.env.active_quick_folder_slot = None;
+    h.env.recent_folders = vec![h.env.tmp.path().to_path_buf()];
+    h.tick(Vec::new());
+    let selected = h.env.selected;
+    let generation = h.env.items_generation;
+    let folder = h.env.current_folder.clone();
+    let rect = h.button_rect("入力履歴");
+    h.tick(click(rect.center(), egui::PointerButton::Primary));
+    h.tick(Vec::new());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.tick(key_pair(egui::Key::Enter, egui::Modifiers::NONE));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.env.selected, selected);
+    assert_eq!(h.env.items_generation, generation);
+    assert_eq!(h.env.current_folder, folder);
+    assert!(h.env.fullscreen_idx.is_none());
+    assert!(!h.env.direct_navigation_scan_pending());
 }
 
 #[test]

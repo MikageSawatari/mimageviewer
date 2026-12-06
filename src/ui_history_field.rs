@@ -191,7 +191,10 @@ mod breadcrumb_button_tests {
         let owner = Id::unique("breadcrumb_history_test");
         let mut h = crate::test_ui::builder()
             .with_size(egui::vec2(800.0, 360.0))
-            .with_context_setup(crate::ime_focus::install_ime_input_policy)
+            .with_context_setup(|ctx| {
+                crate::ime_focus::install_ime_input_policy(ctx);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
             .build_ui_state(
                 move |ui, picked: &mut Option<usize>| {
                     let choice = show_button(

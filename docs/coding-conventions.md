@@ -143,6 +143,10 @@ focus 復帰は `lost_focus()`、pointer 無しの key press、他 widget の fo
 helper の retry は viewport / widget ごとに次 pass 限りで、`lost_focus()` 以外の同条件を満たし
 欄が focus を持たない場合だけ使う。初回要求用の呼び出し側 latch には書き込まない。
 pointer 入力や他 widget への正当な focus 移動を優先する。
+helper の初回取得・復帰・retry・受理済み予約の実体化は、保留中の矢印方向を
+`move_focus(None)` で解除し、`request_focus_with_filter` で矢印フィルタと同時に
+フォーカスを取得する。描画中の `has_focus()` だけでなく、end-pass と次 pass でも
+欄にフォーカスが残ることを検査する。
 
 履歴の▼からの予約はAppの既存 `pending_text_input_focus` だけに保持する。IME helperの
 `activate_reserved_focus` が受理済みの予約を描画前に実フォーカスへ渡し、begin-passの矢印移動を終端する。

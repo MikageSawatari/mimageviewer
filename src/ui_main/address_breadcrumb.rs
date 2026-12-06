@@ -852,6 +852,7 @@ mod tests {
                 .collect();
             let expected = segments[if overflow { 0 } else { 2 }].path.clone();
             let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(200.0, 200.0))
                 .build_ui_state(
                     |ui, state: &mut (Vec<BreadcrumbSegment>, Option<PathBuf>)| {
@@ -973,6 +974,7 @@ mod tests {
             },
         );
         let harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(640.0, 400.0))
             .build_ui_state(
                 draw_menu_fixture,
@@ -1015,6 +1017,7 @@ mod tests {
             })
             .collect();
         let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(200.0, 400.0))
             .build_ui_state(
                 draw_menu_fixture,
@@ -1403,6 +1406,7 @@ mod tests {
     #[test]
     fn breadcrumb_minimum_width_keeps_actual_controls_and_edit_region_inside_bar() {
         let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
         for last_is_real_folder in [false, true] {
             for extra_width in [0.0, 1.0, 24.0, 180.0] {
                 ctx.run_ui(

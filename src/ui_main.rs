@@ -39387,6 +39387,13 @@ mod section207_tests {
             let button = harness.get_by_label(PHYSICAL_PARENT_ACTION_LABEL);
             assert!(!button.accesskit_node().is_disabled());
             assert!(harness.ctx.content_rect().contains_rect(button.rect()));
+            // Keep testing the full editor's existing minimum after activating
+            // it through the physical-folder address bar's input region.
+            harness.get_by_label("場所を入力").click();
+            harness.run();
+            let button = harness.get_by_label(PHYSICAL_PARENT_ACTION_LABEL);
+            assert!(!button.accesskit_node().is_disabled());
+            assert!(harness.ctx.content_rect().contains_rect(button.rect()));
             let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
             assert!(input.width() >= crate::ui_toolbar_layout::ADDRESS_INPUT_MIN_WIDTH);
             app.borrow_mut().reset_toolbar_customization();

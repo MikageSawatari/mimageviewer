@@ -109,7 +109,7 @@ impl NamePartDialog {
     }
 
     fn input_id() -> egui::Id {
-        egui::Id::new("name_part_text")
+        egui::Id::unique("name_part_text")
     }
 
     /// Selection is owned here, not by an unfocused TextEdit (which collapses it).
@@ -173,7 +173,7 @@ fn draw_name_part_window(
     let position = screen.min + egui::vec2(24.0, 24.0);
     let width = (screen.width() - 64.0).clamp(160.0, 540.0);
     egui::Window::new("名前の一部を使う")
-        .id(egui::Id::new("name_part_dialog"))
+        .id(egui::Id::unique("name_part_dialog"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -280,7 +280,7 @@ fn draw_name_part_window(
                 #[cfg(test)]
                 ctx.data_mut(|data| {
                     data.insert_temp(
-                        egui::Id::new("name_part_words_geometry"),
+                        egui::Id::unique("name_part_words_geometry"),
                         crate::test_ui::scroll_layout::ScrollLayout::from_output(&words),
                     )
                 });
@@ -447,7 +447,7 @@ impl App {
 
 #[doc(hidden)]
 pub fn draw_name_part_snapshot_fixture(ctx: &egui::Context) {
-    let id = egui::Id::new("name_part_snapshot_fixture");
+    let id = egui::Id::unique("name_part_snapshot_fixture");
     let name = "[作者あいうえお] シリーズの名前 第03話";
     let mut state = ctx
         .data_mut(|data| data.get_temp::<((usize, usize), Option<(usize, usize)>)>(id))

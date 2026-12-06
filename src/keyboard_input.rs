@@ -788,7 +788,9 @@ pub(crate) fn cache_keyboard_owner(ctx: &egui::Context, owner: KeyboardOwner) {
 }
 
 pub(crate) fn keymap_owner_blocks_shortcuts(ctx: &egui::Context) -> bool {
-    if crate::ui_history_field::owns_pending_focus(ctx) {
+    // A pointer-opened menu may not focus a row yet. It still owns shortcuts
+    // before its contents draw; widget-local menu keys bypass this app gate.
+    if popup_owns_keyboard(ctx) || crate::ui_history_field::owns_pending_focus(ctx) {
         return true;
     }
     cached_keyboard_owner(ctx)
@@ -836,6 +838,38 @@ mod tests {
 
     fn scope(surface: ShortcutSurface) -> ShortcutScope {
         ShortcutScope::new(egui::ViewportId::ROOT, surface)
+    }
+
+    #[test]
+    fn retained_popup_blocks_keymap_before_it_requests_widget_focus() {
+        let ctx = egui::Context::default();
+        for focused_ui in [false, true] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let owner = if focused_ui {
+                    KeyboardOwner::FocusedUi {
+                        viewport: egui::ViewportId::ROOT,
+                        widget_id: egui::Id::unique("non-text-control"),
+                    }
+                } else {
+                    KeyboardOwner::ApplicationShortcut {
+                        scope: scope(ShortcutSurface::Main),
+                    }
+                };
+                cache_keyboard_owner(ui.ctx(), owner);
+                let baseline = keymap_owner_blocks_shortcuts(ui.ctx());
+                assert_eq!(baseline, owner.blocks_legacy_keymap_shortcuts());
+                assert!(
+                    !owner.blocks_legacy_main_shortcuts(),
+                    "non-text controls keep their ordinary grid route"
+                );
+                egui::Popup::open_id(ui.ctx(), egui::Id::unique("retained-menu"));
+                assert!(popup_owns_keyboard(ui.ctx()));
+                assert!(keymap_owner_blocks_shortcuts(ui.ctx()));
+                egui::Popup::close_all(ui.ctx());
+                assert_eq!(keymap_owner_blocks_shortcuts(ui.ctx()), baseline);
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     fn snapshot() -> KeyboardOwnershipSnapshot {

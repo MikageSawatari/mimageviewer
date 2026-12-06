@@ -246,6 +246,11 @@ fn breadcrumb_geometry_harness(zoom: f32) -> Harness<'static, State> {
         app.recent_folders = vec![app.tmp.path().to_path_buf()];
     }
     harness.ctx.set_zoom_factor(zoom);
+    // Apply the zoom before supplying a new size: egui's zoom-change pass
+    // replaces RawInput::screen_rect with the rescaled previous viewport.
+    // kittest consumes that size once, so later steps cannot restore it.
+    harness.step();
+    assert_eq!(harness.ctx.zoom_factor(), zoom);
     harness
 }
 

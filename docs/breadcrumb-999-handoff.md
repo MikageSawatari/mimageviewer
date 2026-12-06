@@ -1,9 +1,87 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。commit `144307c3b` の共有 runner コンパイルで検出した egui API 不整合の修正に続き、独立実装レビュー r1 の P2 2件を修正した。修正後のコンパイル・テスト・再レビューは確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。HEAD `8fdc2fc9f` の共有 runner ではコンパイル成功、関連 lib 366件中15件失敗、egui-ime 33件と統合 snapshot は成功と利用者から報告を受領した。以下の修正後のコンパイル・テスト・再レビューは確認待ち。
+
+## 追補: HEAD 8fdc2fc9f の runner 失敗への対応
+
+利用者から提示された `999-test-failures.txt` を確認した。以下は実装者による原因調査・修正・vendor ソース照合であり、新しい独立レビュー結果ではない。既存の snapshot PNG は共有 runner が生成し、利用者が見た目を確認済み。この作業では PNG を変更していない。
+
+### 原因と直した側
+
+| 分類 | 原因・判断 | 修正 |
+| --- | --- | --- |
+| A: グリフ不足11件 | 新しい headless UI fixture が egui の既定フォントだけで描画していた。製品の記号選択の誤りではない。 | **テスト側**。`src/ui_main/address_breadcrumb.rs` の3つの Harness と直接 Context の幅テスト、`src/ui_history_field.rs` の breadcrumb fixture に既存 `ui_fonts::configure_fonts` を設定。▼は既存の履歴欄、▶・▼は既存のフォルダツリーと同じ字なので製品文言は変更しない。 |
+| B1: 実フォルダ `photos.zip` が未採用 | native ZIP の入口は既存の物理履歴 preflight owner を通る。テストは別 owner の open classification / direct scan だけを待ち、採用前に検査していた（`src/app.rs` の `path_needs_open_classification`、`src/app/collection_navigation.rs` の preflight metadata）。 | **テスト側**。既存 `phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test` で該当 owner の採用まで完了させる。effective_folder と実フォルダ／変換元の種別の期待は維持。製品の採用済み種別判定は変更しない。 |
+| B2: 履歴の↓で一覧の選択も動く | **製品の入力所有の不具合**。App の `handle_keyboard` は toolbar 描画より先。pointer で開くメニューは行のフォーカスを必ずしも取得しないので、従来の text/owner 判定だけでは↓が先に背面へ届く。Enter も keymap 経由で背面を開き得る。 | `src/app.rs::shortcuts_blocked_by_text_input` と `src/keyboard_input.rs::keymap_owner_blocks_shortcuts` で、既存 `popup_owns_keyboard`（retained / 今 pass）を使う。popup を新しい状態や Modal owner に再分類せず、通常の非メニュー FocusedUi の挙動は維持。既存の選択不変の期待は維持し、履歴・候補・祖先と未選択 Enter の回帰を追加。 |
+| B3: IME helper 復帰後に別 ID へフォーカス | **製品 helper の不具合**。between-pass の focus loss は egui の2-frame `lost_focus` 範囲内だが、begin-pass が矢印の移動方向を予約する。復帰時の通常 `request_focus` は方向を解除せずフィルタも既定へ戻すため、end-pass に別 widget へ動く（`vendor/egui/src/memory/mod.rs:887`・`935`・`635`）。 | `crates/egui-ime/src/lib.rs` の取得境界を共通化し、初回要求・復帰・retry・予約で `move_focus(None)` と `request_focus_with_filter` を一緒に実行。Standard / Sensitive の診断方針と pointer／他 widget／Enter／Esc による復帰可否は維持。App の folder_address_input への一致の期待は変更しない。4方向×2方針で end-pass と次 pass の保持を検査する3テストを追加。 |
+| C1: 親ボタン検査に TextInput がない | 階層ボタン表示が正しく出ている場面で旧テストが TextInput を直接探していた。 | **テスト側**。「場所を入力」をクリックして編集へ入り、親ボタンの有効性・矩形包含と入力欄の最小幅を再検査。親ボタンの表示切替・既定へ戻す目的と既存の期待を維持。 |
+| C2: 200% の viewport 幅 | `Context::begin_pass` は倍率変更を反映する際、前の viewport の倍率換算値で入力 screen_rect を上書きする（`vendor/egui/src/context.rs:486`）。fixture が同じ pass に set_size を与えていた。 | **テスト側**。倍率を適用する `harness.step()` と倍率確認を先に行い、その後で viewport を設定。1093×614の100%／200%、各配置境界、実ボタンの包含・hit の期待は維持。製品の幅計算は変更しない。 |
+| D: §1.1000 の非推奨 Id::new | root ID の旧 constructor が追加されていた。 | `src/ui_dialogs/name_part.rs` の4箇所と `layout_tests.rs` の1箇所を `Id::unique` に置換。vendor の旧 constructor は unique の alias なので ID の値は変わらない（`vendor/egui/src/id.rs:100`）。warning baseline は変更しない。 |
+
+### 今回の変更ファイル
+
+- `crates/egui-ime/src/lib.rs` / `crates/egui-ime/src/tests.rs`: フォーカス取得境界の修正と3件の回帰テスト。
+- `src/app.rs` / `src/keyboard_input.rs`: popup 所有時の描画前の入力抑止と1件の回帰テスト。
+- `src/app/tests/address_breadcrumb_tests.rs`: 採用完了待ちの修正、実ボタンを AccessKit label から押す fixture、popup の2件の回帰テスト。
+- `src/ui_main/address_breadcrumb.rs` / `src/ui_history_field.rs`: テストのフォント初期化。
+- `src/ui_main.rs` / `src/ui_main/toolbar_bg_menu_1876_tests.rs`: 既存親ボタンテストと倍率 fixture の追従。
+- `src/ui_dialogs/name_part.rs` / `src/ui_dialogs/name_part/layout_tests.rs`: 非推奨 ID constructor の5箇所の置換。
+- `docs/coding-conventions.md` / `docs/keymap-spec.md` / `docs/breadcrumb-999-plan.md` / 本書: 取得・popup 所有の契約、原因と検証引き継ぎの更新。
+
+設計との差: 操作・表示条件・永続データは変更なし。共有のフォーカス取得／popup 所有境界を修正したため、場所欄以外の既存 IME・keymap の回帰も runner の対象に含める。vendor の公開 `Memory::request_focus_with_filter`（`947`）・`move_focus`（`979`）、`Popup::open_id`／`close_all`、AccessKit の TreeUpdate / NodeId と既存 `facet_835` の観測方法を照合した。今回の追加範囲に非公開 API や非推奨 `Id::new` は加えていない。
+
+### 今回追加・変更したテストの完全名
+
+新規（egui-ime package の3件と mimageviewer lib の3件）:
+
+- `tests::initial_focus_request_cancels_cardinal_traversal_and_locks_next_pass`
+- `tests::focus_recovery_cancels_cardinal_traversal_and_locks_next_pass`
+- `tests::focus_retry_cancels_cardinal_traversal_and_locks_next_pass`
+- `keyboard_input::tests::retained_popup_blocks_keymap_before_it_requests_widget_focus`
+- `app::tests::address_breadcrumb_tests::breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus`
+- `app::tests::address_breadcrumb_tests::breadcrumb_history_unselected_enter_closes_only_menu_without_opening_grid`
+
+直接変更または共通 fixture の修正で追従:
+
+- `app::tests::address_breadcrumb_tests::adopted_directory_kind_wins_over_zip_suffix_and_conversion_uses_source_kind`
+- `ui_main::section207_tests::physical_parent_folder_menu_toggle_controls_toolbar_and_resets_to_hidden`
+- `ui_main::toolbar_bg_menu_1876_tests::section1999_breadcrumb_compound_history_fits_small_viewport_and_layout_boundaries`
+- `ui_main::address_breadcrumb::tests::breadcrumb_segment_and_overflow_items_return_their_physical_paths`
+- `ui_main::address_breadcrumb::tests::breadcrumb_overflow_keyboard_crosses_visible_edges_and_reopens_at_start`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_folder_click_navigates_and_closes_parent`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_folder_enter_navigates_instead_of_entering_submenu`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_right_arrow_opens_submenu_and_leaf_click_closes_chain`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_adopts_pending_result_without_ui_enumeration`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_loading_failure_and_empty_are_disabled_rows`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_adoption_reveals_current_once_then_preserves_user_scroll`
+- `ui_main::address_breadcrumb::tests::breadcrumb_menu_keyboard_repeatedly_moves_past_virtualized_edges`
+- `ui_main::address_breadcrumb::tests::breadcrumb_minimum_width_keeps_actual_controls_and_edit_region_inside_bar`
+- `ui_history_field::breadcrumb_button_tests::breadcrumb_history_keyboard_stops_at_ends_and_enter_selects`
+- `ui_dialogs::name_part::layout_tests::name_part_many_words_scroll_to_last_word_without_moving_fixed_controls`（共通 geometry ID の非推奨 constructor 置換）
+
+製品側を修正し、期待を維持した既存の失敗2件:
+
+- `app::tests::address_breadcrumb_tests::breadcrumb_history_opens_without_edit_or_focus_reservation_and_navigates_recent`
+- `app::tests::address_breadcrumb_tests::fallback_matching_path_keeps_editor_for_helper_focus_recovery`
+
+App fixture の AccessKit 観測は同 module の他のテストにも共通で適用。完全な一覧は下の初回実装・r1 の記録を参照する。
+
+### 今回の runner filter と未確認
+
+以下は runner に渡すコマンドであり、この作業では実行していない。共有入力の修正を含むため、既存の keymap・typing・IME の関連範囲も含める。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(ui_main::address_breadcrumb::tests::) | test(ui_history_field::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::section207_tests::) | test(ui_main::toolbar_bg_menu_1876_tests::) | test(keyboard_input::) | test(keymap::) | test(app::pinned_search::history_tests::) | test(app::tests::typing::) | test(ime_focus::) | test(ui_dialogs::name_part::)'
+cargo nextest run -p egui-ime --lib
+cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folder_address_breadcrumb_light)'
+```
+
+統合 snapshot は既に成功し PNG も確認済みなので、再生成は不要。上の integration filter は同じ baseline での比較用。今回の `cargo fmt`（引数なし）と `git diff --check` は成功。追加行を rg / diff で照合し、非推奨 `Id::new` の追加なし、warning baseline と PNG の変更なしを確認した。製品の UI 文言・グリフは変更していない。修正後のコンパイル・テスト・warning gate・実機 IME・独立レビューは未確認。cargo のビルド・テスト・check・clippy、製品 exe、commit・ブランチ操作は実行していない。
 
 ## 追補: 独立実装レビュー r1 の P2 2件への対応
+
+この節と次のコンパイルエラー追補は、それぞれの修正当時の記録。最新の runner 結果と再実行対象は冒頭の追補を参照。
 
 利用者から渡された `999-impl-review-r1.md`（Sol / xhigh、総合判定 ACCEPT WITH CHANGES）を全文確認した。以下は指摘への実装修正と実装者のソース照合であり、修正後の独立レビュー結果ではない。
 
@@ -79,7 +157,7 @@ snapshot は PNG 生成・確認が未実施なら、後述の `UPDATE_SNAPSHOTS
 - `src/app/tests/typing/mod.rs` / `dialogs.rs` / `addr_click_after_fs_close.rs`: 階層表示時は入力域をクリックし、release pass の契約と次 pass の TextEdit を分けて検査。期待を弱めず、設計どおり Address の readiness を frame 4 に変更。
 - `src/app/pinned_search/history_tests.rs`: 編集中の履歴 pointer 検査は入力域から開始。未フォーカスの TextEdit の予約検査は未確定パスの説明・入力状態を明示し、元の予約保護検査を維持。
 - `src/ui_main/toolbar_bg_menu_1876_tests.rs`: 階層名・矢印の右クリック、入力欄のメニュー、履歴込みの小画面・配置境界の実 geometry 検査。`src/ui_main.rs` 内の既存 full-editor 配置2件も入力域のクリックへ追従。
-- `tests/ui_snapshot.rs`: `folder_address_breadcrumb_light` の定義のみ。PNG は未生成。
+- `tests/ui_snapshot.rs`: `folder_address_breadcrumb_light` の定義。PNG は共有 runner が生成・比較済みで、利用者の目視確認も完了。
 - `htdocs/mimageviewer/manual/grid.html` / `docs/spec.md`: 場所欄の操作説明。マニュアルにバージョン固有表記・実装用語は追加していない。
 - `docs/ui-responsiveness.md` / `docs/ui-snapshot-policy.md` / `docs/architecture-overview.md` / `docs/async-architecture.md` / `docs/keymap-spec.md`: 応答性・所有境界・snapshot 引き継ぎ・固定入力の記録。
 - `docs/breadcrumb-999-plan.md` / `docs/next-release-backlog.md` / 本書: 実装記録・バックログの状況と実行待ちの引き継ぎ。
@@ -95,8 +173,8 @@ snapshot は PNG 生成・確認が未実施なら、後述の `UPDATE_SNAPSHOTS
 ## 実施済み・未確認
 
 - 実施済み: `cargo fmt`（引数なし）、`git diff --check`、`python scripts/check_ui_glyphs.py`（危険なグリフ0件）。
-- 利用者の明示指示により、実装側では cargo の build・test・check・clippy は実行していない。初回共有 runner のコンパイル失敗への修正は上の追補に記録。修正後のコンパイルとすべてのテストの成否は再確認待ち。
-- snapshot の PNG 生成・比較・目視確認は共有 runner に依頼する。
+- 利用者の明示指示により、実装側では cargo の build・test・check・clippy は実行していない。HEAD `8fdc2fc9f` のコンパイル成功、関連 lib 366件中15件失敗、egui-ime 33件と統合 snapshot の成功を利用者から受領。今回の修正後のコンパイル・テスト・warning gate は再確認待ち。
+- snapshot の PNG は共有 runner で生成・比較済みで、利用者が見た目を確認済み。作業開始時から untracked の PNG をそのまま保持し、今回変更していない。
 - 製品 exe は起動していない。検証バイナリも、ビルド禁止の指示に従い未作成。実機の IME・マウス・ネットワーク先の応答性は未確認。
 - commit・ブランチ操作はしていない。既存 ignored の coalesced-input 2件は ignored のまま、期待は維持。
 
@@ -110,13 +188,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folde
 cargo nextest run -p egui-ime --lib
 ```
 
-snapshot は最初に新しい baseline を生成して目視確認する必要がある。
-
-```powershell
-$env:UPDATE_SNAPSHOTS = '1'
-cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::folder_address_breadcrumb_light)'
-Remove-Item Env:UPDATE_SNAPSHOTS
-```
+snapshot の新 baseline の生成・目視確認は完了。再比較は既存の PNG を使い、`UPDATE_SNAPSHOTS` は設定しない。
 
 関連テストが成功した後の共通 gate は `docs/development-build-and-test.md` の台帳と再利用条件に従う。既存 ignored の2件は上の通常 filter では実行されない。
 

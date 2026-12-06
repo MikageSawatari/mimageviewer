@@ -194,7 +194,7 @@ fn name_part_small_screen_long_names_keep_every_control_visible_and_clickable() 
 
 fn words_geometry(h: &Harness<'_, LayoutState>) -> ScrollLayout {
     h.ctx
-        .data(|data| data.get_temp(egui::Id::new("name_part_words_geometry")))
+        .data(|data| data.get_temp(egui::Id::unique("name_part_words_geometry")))
         .expect("words scroll geometry")
 }
 
