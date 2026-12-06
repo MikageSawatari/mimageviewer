@@ -118732,3 +118732,6 @@ mod prepared_search_adoption;
 
 #[path = "tests/image_combine_equal_refresh.rs"]
 mod image_combine_equal_refresh;
+
+#[path = "tests/address_breadcrumb_tests.rs"]
+mod address_breadcrumb_tests;

@@ -27,6 +27,8 @@ use crate::settings::{
 };
 use crate::tag_view::{TagViewMenuChoice, tag_view_menu_sections};
 
+pub(crate) mod address_breadcrumb;
+
 #[cfg(test)]
 #[path = "ui_main_folder_order_drag_tests.rs"]
 mod folder_order_drag_tests;
@@ -856,6 +858,8 @@ pub(crate) enum AddressBarNav {
     AddressInput(LocationJumpTarget),
     /// Physical target submitted through the address field Enter action.
     AddressEnterPhysical(PathBuf),
+    /// Physical target selected from a location breadcrumb.
+    Breadcrumb(PathBuf),
     #[cfg(test)]
     Favorite(PathBuf),
     /// Favorite selected by the worker-enabled input producers.
@@ -14935,8 +14939,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 && field.enabled()
                 && scope_resp.response.interact_pointer_pos().is_some_and(|pos| band.contains(pos))
             {
-                crate::ime_focus::request_singleline_focus(field);
-                self.address_has_focus = field.has_focus();
+                if field.id == egui::Id::unique("folder_address_breadcrumb_input") {
+                    self.begin_address_breadcrumb_edit(ctx);
+                    self.address_has_focus = false;
+                } else {
+                    crate::ime_focus::request_singleline_focus(field);
+                    self.address_has_focus = field.has_focus();
+                }
             }
             // 全行の空白でセクション表示メニューを開く。「既定に戻す」は出さない。
             show_sticky_context_menu(&scope_resp.response, |ui| {
@@ -18458,6 +18467,59 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
     // ── フォルダバー ─────────────────────────────────────────────────
 
+    pub(crate) fn begin_address_breadcrumb_edit(&mut self, ctx: &egui::Context) {
+        use egui::text::{CCursor, CCursorRange};
+        self.address_breadcrumb_edit = Some(address_breadcrumb::AddressBreadcrumbEdit {
+            entry_address: self.address.clone(),
+            entry_folder: self.effective_folder(),
+            entry_items_generation: self.items_generation,
+        });
+        let id = egui::Id::unique("folder_address_input");
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(0),
+            CCursor::new(self.address.chars().count()),
+        )));
+        state.store(ctx, id);
+        crate::ime_focus::request_singleline_focus_id(ctx, id);
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn finish_address_breadcrumb_edit(&mut self) {
+        if let Some(edit) = self.address_breadcrumb_edit.take()
+            && edit.entry_folder == self.effective_folder()
+            && edit.entry_items_generation == self.items_generation
+        {
+            self.address = edit.entry_address;
+        }
+    }
+
+    /// Adopted listing state determines the final arrow, never its suffix or a syscall.
+    pub(crate) fn address_breadcrumb_last_is_folder(&self) -> bool {
+        if self.zip_nav.is_some()
+            || self.archive_source_override.is_some()
+            || self.display_epub_source.is_some()
+            || self.zip_enumerate_pending.as_ref().is_some_and(|pending| {
+                self.current_folder
+                    .as_ref()
+                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, &pending.zip_path))
+            })
+        {
+            return false;
+        }
+        // Directory scan proof wins even for directories named photos.zip or book.pdf.
+        if self.current_folder_signature.is_some() || self.current_folder_last_mtime.is_some() {
+            return true;
+        }
+        !matches!(self.items.first(), Some(GridItem::PdfPage { .. }))
+            && !matches!(
+                &self.projection_recipe,
+                crate::app::book_materialization::ProjectionRecipe::Book(
+                    crate::app::book_materialization::BookScope::Document(_)
+                )
+            )
+    }
+
     /// フォルダバーを描画し、Enter や履歴ボタンで確定されたナビゲーションを返す。
     fn render_address_bar(
         &mut self,
@@ -18468,6 +18530,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let ctx = &ui.ctx().clone();
 
         let enter_pressed = self.dialog_enter_pressed(ctx);
+        let escape_pressed = self.dialog_escape_pressed(ctx);
+        let address_id = egui::Id::unique("folder_address_input");
+        // A menu-only Escape must not also abandon the edit after the popup closes.
+        let edit_menu_owned_escape =
+            crate::keyboard_input::popup_owned_escape_at_pass_start(ctx, address_id.with("popup"));
+        let edit_menu_escape =
+            edit_menu_owned_escape && crate::keyboard_input::popup_escape_pressed(ctx);
         let effective_folder = self.effective_folder();
         let has_current = effective_folder.is_some();
         let parent_action = self.grid_parent_action();
@@ -18504,6 +18573,24 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.global_search.active || self.favsearch.active || self.tag_view.active;
         let local_search_active =
             self.show_search_bar || self.search_filter.is_some() || self.search_pending.is_some();
+        let breadcrumb_segments = if self.address_breadcrumb_edit.is_none()
+            && !ctx.memory(|memory| memory.has_focus(address_id))
+            && crate::ime_focus::recovering_text_input(ctx) != Some(address_id)
+            && !egui::Popup::is_id_open(ctx, address_id.with("popup"))
+            && !edit_menu_owned_escape
+            && !search_active
+            && !local_search_active
+            && !snapshot_active
+        {
+            effective_folder
+                .as_ref()
+                .filter(|path| self.address == path.to_string_lossy())
+                .map(|path| {
+                    address_breadcrumb::segments(path, self.address_breadcrumb_last_is_folder())
+                })
+        } else {
+            None
+        };
         // 検索の仮想階層でドリルイン中か (= ⬆ で 1 段戻れる / ▲▼ で前後ヒットへ
         // 動ける状態。最上位ではこれらを disabled にする条件)。
         let search_drilled_in = search_active && parent_action_available;
@@ -18559,8 +18646,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let mut open_preferences = None;
         let mut open_omitted_list = false;
         // Measure the same visible controls in the folder bar's normal style.
-        let mut widths = crate::ui_toolbar_layout::FolderBarWidth::with_history_input(
+        let address_minimum = if breadcrumb_segments.is_some() {
+            address_breadcrumb::minimum_width(ui, self.address_breadcrumb_last_is_folder())
+                + if self.settings.show_address_bar_history_menu {
+                    ui.spacing().item_spacing.x
+                } else {
+                    0.0
+                }
+        } else {
+            crate::ui_toolbar_layout::FolderBarWidth::with_input().width()
+        };
+        let mut widths = crate::ui_toolbar_layout::FolderBarWidth::with_address_minimum(
             ui,
+            address_minimum,
             self.settings.show_address_bar_history_menu,
         );
         widths.label(ui, "フォルダ:");
@@ -18646,8 +18744,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 right_widths.space(4.0);
             }
         }
-        let mut input_widths = crate::ui_toolbar_layout::FolderBarWidth::with_history_input(
+        let mut input_widths = crate::ui_toolbar_layout::FolderBarWidth::with_address_minimum(
             ui,
+            address_minimum,
             self.settings.show_address_bar_history_menu,
         );
         if let Some(suffix) = self.snapshot_path_suffix() {
@@ -18945,6 +19044,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         | AddressBarNav::DriveJump(_)
                                         | AddressBarNav::AddressInput(_)
                                         | AddressBarNav::AddressEnterPhysical(_)
+                                        | AddressBarNav::Breadcrumb(_)
                                         | AddressBarNav::WorkerFavorite(_)
                                         | AddressBarNav::RecentFolder(_)
                                         | AddressBarNav::SavedGroupReady(_),
@@ -19378,6 +19478,63 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 .iter()
                                                 .map(|path| path.to_string_lossy().into_owned())
                                                 .collect();
+                                            if let Some(segments) = breadcrumb_segments.as_ref() {
+                                                let history =
+                                                    self.settings.show_address_bar_history_menu;
+                                                let reserved = if history {
+                                                    crate::ui_history_field::reserved_width(ui)
+                                                        + ui.spacing().item_spacing.x
+                                                } else {
+                                                    0.0
+                                                };
+                                                let width =
+                                                    (ui.available_width() - reserved).max(0.0);
+                                                let options = crate::folder_tree::FolderTreeOptions::from_settings(&self.settings);
+                                                let rendered = ui.allocate_ui_with_layout(
+                                                    egui::vec2(width, ui.spacing().interact_size.y),
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        address_breadcrumb::show(
+                                                            ui,
+                                                            segments,
+                                                            &mut self.breadcrumb_listings,
+                                                            &options,
+                                                            self.settings.show_hidden_files,
+                                                        )
+                                                    },
+                                                );
+                                                if let Some(path) = rendered.inner.navigation {
+                                                    result = Some(AddressBarNav::Breadcrumb(path));
+                                                }
+                                                let response = rendered.inner.edit_response;
+                                                if response.clicked()
+                                                    || response.secondary_clicked()
+                                                    || response.drag_stopped()
+                                                {
+                                                    self.begin_address_breadcrumb_edit(ctx);
+                                                }
+                                                self.address_has_focus = false;
+                                                input_response = Some(response);
+                                                if history {
+                                                    ui.add_space(ui.spacing().icon_spacing);
+                                                }
+                                                if let Some(index) = crate::ui_history_field::show_button(
+                                                    ui, address_id, &history_entries,
+                                                    crate::ui_history_field::HistoryFieldOptions {
+                                                        visible: history,
+                                                        availability: Ok(()),
+                                                        min_popup_width: Some((ctx.content_rect().width() * 0.72).clamp(560.0, 1100.0)),
+                                                        monospace: true,
+                                                        tooltip: "最近開いたフォルダ",
+                                                        focus_pending: false,
+                                                    },
+                                                ) && let Some(path) = history_paths.get(index).and_then(|path| resolve_folder_bar_nav_path(path)) {
+                                                    result = Some(AddressBarNav::RecentFolder(path));
+                                                }
+                                                return;
+                                            }
                                             let focus_pending = self.history_input_focus_pending(
                                                 ctx,
                                                 egui::Id::unique("folder_address_input"),
@@ -19412,6 +19569,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             let resp = output.response.response;
                                             input_response = Some(resp.clone());
                                             if let Some(index) = picked {
+                                                self.address_breadcrumb_edit = None;
                                                 self.finish_text_input_submit(ctx, resp.id);
                                                 if let Some(path) =
                                                     history_paths.get(index).and_then(|path| {
@@ -19432,6 +19590,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 && (field.submit_requested
                                                     || resp.lost_focus() && enter_pressed)
                                             {
+                                                self.address_breadcrumb_edit = None;
                                                 self.finish_text_input_submit(ctx, resp.id);
                                                 self.address_has_focus = false;
                                                 let address_text = self.address.trim();
@@ -19474,6 +19633,18 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                         ));
                                                     }
                                                 }
+                                            }
+                                            if edit_menu_escape {
+                                                crate::ime_focus::request_singleline_focus(&resp);
+                                                self.address_has_focus = true;
+                                            } else if self.address_breadcrumb_edit.is_some()
+                                                && !resp.context_menu_opened()
+                                                && (escape_pressed || !resp.has_focus())
+                                            {
+                                                self.finish_address_breadcrumb_edit();
+                                                self.finish_text_input_submit(ctx, resp.id);
+                                                self.address_has_focus = false;
+                                                ctx.request_repaint();
                                             }
                                         },
                                     );
@@ -39239,6 +39410,13 @@ mod section207_tests {
             let button = harness.get_by_label(PHYSICAL_PARENT_ACTION_LABEL);
             assert!(!button.accesskit_node().is_disabled());
             assert!(harness.ctx.content_rect().contains_rect(button.rect()));
+            // Keep testing the full editor's existing minimum after activating
+            // it through the physical-folder address bar's input region.
+            harness.get_by_label("場所を入力").click();
+            harness.run();
+            let button = harness.get_by_label(PHYSICAL_PARENT_ACTION_LABEL);
+            assert!(!button.accesskit_node().is_disabled());
+            assert!(harness.ctx.content_rect().contains_rect(button.rect()));
             let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
             assert!(input.width() >= crate::ui_toolbar_layout::ADDRESS_INPUT_MIN_WIDTH);
             app.borrow_mut().reset_toolbar_customization();
@@ -40252,6 +40430,12 @@ mod section207_tests {
                         "folder-reported-{width}-zoom{zoom}-row{new_row}.png"
                     )))
                     .unwrap();
+                // This assertion targets the existing full editor layout. Activate it
+                // through the breadcrumb input region when a real folder is shown.
+                if harness.query_by_label("場所を入力").is_some() {
+                    harness.get_by_label("場所を入力").click();
+                    harness.run();
+                }
                 let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
                 let left = harness.get_by_label("場所▼").rect();
                 let precedes = |a: egui::Rect, b: egui::Rect| {
@@ -40404,6 +40588,12 @@ mod section207_tests {
                                 render.borrow_mut().render_toolbar(root_ui);
                             });
                         harness.run();
+                        // This assertion targets the existing full editor layout. Activate it
+                        // through the breadcrumb input region when a real folder is shown.
+                        if harness.query_by_label("場所を入力").is_some() {
+                            harness.get_by_label("場所を入力").click();
+                            harness.run();
+                        }
                         let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
                         assert!(
                             input.width() >= crate::ui_toolbar_layout::ADDRESS_INPUT_MIN_WIDTH,

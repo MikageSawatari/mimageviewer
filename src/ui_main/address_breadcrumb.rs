@@ -1,0 +1,1597 @@
+//! Main address-bar breadcrumbs. Filesystem work belongs exclusively to the
+//! short-lived listing workers; drawing and cleanup never wait for them.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
+
+use egui::{Key, PointerButton, Response, Ui};
+
+use crate::folder_tree::FolderTreeOptions;
+
+pub(crate) struct AddressBreadcrumbEdit {
+    pub entry_address: String,
+    pub entry_folder: Option<PathBuf>,
+    pub entry_items_generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BreadcrumbSegment {
+    pub path: PathBuf,
+    pub name: String,
+    pub has_submenu: bool,
+}
+
+/// Components retain the platform's prefix spelling, including UNC and
+/// verbatim prefixes. RootDir is folded into the prefix's navigation target.
+pub(crate) fn segments(path: &Path, last_is_real_folder: bool) -> Vec<BreadcrumbSegment> {
+    let mut result: Vec<BreadcrumbSegment> = Vec::new();
+    let mut target = PathBuf::new();
+    for component in path.components() {
+        target.push(component.as_os_str());
+        if component == Component::RootDir && !result.is_empty() {
+            result.last_mut().unwrap().path = target.clone();
+            continue;
+        }
+        result.push(BreadcrumbSegment {
+            path: target.clone(),
+            name: component.as_os_str().to_string_lossy().into_owned(),
+            has_submenu: true,
+        });
+    }
+    if let Some(last) = result.last_mut() {
+        last.has_submenu = last_is_real_folder;
+    }
+    result
+}
+
+const INPUT_MIN_WIDTH: f32 = 48.0;
+const CURRENT_MIN_WIDTH: f32 = 32.0;
+const MENU_MAX_WIDTH: f32 = 420.0;
+
+fn text_button_width(ui: &Ui, text: &str) -> f32 {
+    egui::WidgetText::from(text)
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        )
+        .size()
+        .x
+        + ui.spacing().button_padding.x * 2.0
+}
+
+/// Minimum for the outer folder-tail layout, excluding its history suffix.
+pub(crate) fn minimum_width(ui: &Ui, last_is_real_folder: bool) -> f32 {
+    text_button_width(ui, "…")
+        + ui.spacing().item_spacing.x
+        + CURRENT_MIN_WIDTH
+        + if last_is_real_folder {
+            text_button_width(ui, "▶")
+        } else {
+            0.0
+        }
+        + ui.spacing().item_spacing.x
+        + INPUT_MIN_WIDTH
+}
+
+#[derive(Debug)]
+struct WidthLayout {
+    first_visible: usize,
+    current_width: f32,
+    input_width: f32,
+}
+
+fn fit_widths(widths: &[f32], arrows: &[f32], width: f32, gap: f32, overflow: f32) -> WidthLayout {
+    assert!(!widths.is_empty());
+    let last = widths.len() - 1;
+    let budget = (width - INPUT_MIN_WIDTH - gap).max(0.0);
+    let full: f32 = widths
+        .iter()
+        .zip(arrows)
+        .map(|(name, arrow)| name + arrow)
+        .sum::<f32>()
+        + gap * last as f32;
+    if full <= budget {
+        return WidthLayout {
+            first_visible: 0,
+            current_width: widths[last],
+            input_width: width - full - gap,
+        };
+    }
+    // Reserve overflow before choosing the visible suffix: hiding another
+    // ancestor must never push the current location or input out of the bar.
+    let overflow_width = if last > 0 { overflow + gap } else { 0.0 };
+    let current_width = widths[last].min((budget - overflow_width - arrows[last]).max(0.0));
+    let mut used = current_width + arrows[last];
+    let mut first_visible = last;
+    while first_visible > 0 {
+        let previous = first_visible - 1;
+        let reserve = if previous > 0 { overflow + gap } else { 0.0 };
+        let candidate = used + gap + widths[previous] + arrows[previous];
+        if candidate + reserve > budget {
+            break;
+        }
+        used = candidate;
+        first_visible = previous;
+    }
+    let hidden_width = if first_visible > 0 {
+        overflow + gap
+    } else {
+        0.0
+    };
+    WidthLayout {
+        first_visible,
+        current_width,
+        input_width: (width - used - hidden_width - gap).max(0.0),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BreadcrumbEntry {
+    path: PathBuf,
+    name: String,
+    has_submenu: bool,
+}
+
+struct ReadyListing {
+    entries: Vec<BreadcrumbEntry>,
+    scroll: MenuScrollState,
+}
+
+#[derive(Clone, Default)]
+struct MenuScrollState {
+    /// Set only at adoption or an offscreen keyboard step, never on repaint.
+    scroll_offset: Option<f32>,
+    pending_focus_row: Option<usize>,
+}
+
+/// The overflow owns only UI state, for exactly its actual popup lifetime.
+#[derive(Clone)]
+struct OverflowMenuState {
+    popup_id: egui::Id,
+    scroll: MenuScrollState,
+}
+
+enum BreadcrumbListingState {
+    Pending {
+        cancel: Arc<AtomicBool>,
+        rx: mpsc::Receiver<Result<Vec<BreadcrumbEntry>, String>>,
+    },
+    Ready(ReadyListing),
+    Failed(String),
+}
+
+struct BreadcrumbListing {
+    seen_frame: u64,
+    state: BreadcrumbListingState,
+}
+
+impl Drop for BreadcrumbListing {
+    fn drop(&mut self) {
+        if let BreadcrumbListingState::Pending { cancel, .. } = &self.state {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Lifetime is one chain of open menus. Settings are captured once, and stale
+/// submenus are canceled at the ROOT pass boundary, including fullscreen/modal.
+pub(crate) struct BreadcrumbListings {
+    options: FolderTreeOptions,
+    show_hidden_files: bool,
+    by_dir: HashMap<PathBuf, BreadcrumbListing>,
+}
+
+impl BreadcrumbListings {
+    fn new(options: &FolderTreeOptions, show_hidden_files: bool) -> Self {
+        Self {
+            options: options.clone(),
+            show_hidden_files,
+            by_dir: HashMap::new(),
+        }
+    }
+
+    fn request(&mut self, ctx: &egui::Context, path: &Path, depth: usize) {
+        if self.by_dir.contains_key(path) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let options = self.options.clone();
+        let show_hidden = self.show_hidden_files;
+        let worker_path = path.to_path_buf();
+        let ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("breadcrumb-scan".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let result = crate::folder_tree::sorted_nav_candidates_listing(
+                    &worker_path,
+                    options,
+                    show_hidden,
+                    Some(&worker_cancel),
+                )
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|(path, has_submenu)| {
+                            let name = path
+                                .file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                                .into_owned();
+                            BreadcrumbEntry {
+                                path,
+                                name,
+                                has_submenu,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|error| error.to_string());
+                if let Err(error) = &result
+                    && !worker_cancel.load(Ordering::Relaxed)
+                {
+                    crate::logger::log(format!(
+                        "nav/breadcrumb_list: {}: {error}",
+                        worker_path.display()
+                    ));
+                }
+                if crate::perf::is_enabled() {
+                    crate::perf::event(
+                        "nav",
+                        "breadcrumb_list",
+                        Some(&worker_path.to_string_lossy()),
+                        0,
+                        &[
+                            ("count", result.as_ref().map_or(0, Vec::len).into()),
+                            ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                            ("ok", result.is_ok().into()),
+                            ("cancelled", worker_cancel.load(Ordering::Relaxed).into()),
+                            ("depth", depth.into()),
+                        ],
+                    );
+                }
+                if !worker_cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send(result);
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            });
+        let state = match spawn {
+            Ok(_) => BreadcrumbListingState::Pending { cancel, rx },
+            Err(error) => {
+                crate::logger::log(format!("nav/breadcrumb_list: worker start: {error}"));
+                BreadcrumbListingState::Failed(error.to_string())
+            }
+        };
+        self.by_dir.insert(
+            path.to_path_buf(),
+            BreadcrumbListing {
+                seen_frame: 0,
+                state,
+            },
+        );
+    }
+}
+
+/// Must be called at the common ROOT tail, even when the address bar is absent.
+pub(crate) fn cleanup(listings: &mut Option<BreadcrumbListings>, pass: u64) {
+    if let Some(active) = listings {
+        active
+            .by_dir
+            .retain(|_, listing| listing.seen_frame == pass);
+        if active.by_dir.is_empty() {
+            *listings = None;
+        }
+    }
+}
+
+fn record_open(path: &Path, source: &str) {
+    if crate::perf::is_enabled() {
+        crate::perf::event(
+            "nav",
+            "breadcrumb_open",
+            Some(&path.to_string_lossy()),
+            0,
+            &[("source", source.into())],
+        );
+    }
+}
+
+fn menu_config(ui: &Ui) -> egui::containers::menu::MenuConfig {
+    let visuals = crate::os_theme::popup_visuals_for_ui(ui);
+    egui::containers::menu::MenuConfig::new().style(move |style: &mut egui::Style| {
+        style.visuals = visuals.clone();
+        egui::containers::menu::menu_style(style);
+    })
+}
+
+fn set_menu_width(ui: &mut Ui) {
+    ui.set_width(MENU_MAX_WIDTH.min((ui.ctx().content_rect().width() - 32.0).max(64.0)));
+}
+
+fn plain_pressed(ctx: &egui::Context, key: Key) -> bool {
+    ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event,
+        egui::Event::Key { key: candidate, pressed: true, modifiers, .. }
+        if *candidate == key && modifiers.is_none())
+        })
+    })
+}
+
+fn next_offscreen_row(
+    row: usize,
+    range: &std::ops::Range<usize>,
+    count: usize,
+    key: Key,
+) -> Option<usize> {
+    match key {
+        Key::ArrowDown if row + 1 == range.end && row + 1 < count => Some(row + 1),
+        Key::ArrowUp if row == range.start && row > 0 => Some(row - 1),
+        _ => None,
+    }
+}
+
+struct MenuRowNavigation {
+    row_height: f32,
+    row_stride: f32,
+    pending_focus_row: Option<usize>,
+    pending_step: Option<(usize, Key)>,
+}
+
+impl MenuScrollState {
+    fn begin(&mut self, ui: &mut Ui, salt: egui::IdSalt) -> (egui::ScrollArea, MenuRowNavigation) {
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let row_height = ui
+            .spacing()
+            .interact_size
+            .y
+            .max(ui.text_style_height(&egui::TextStyle::Button));
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(salt)
+            .max_height(ui.ctx().content_rect().height() * 0.6)
+            .auto_shrink([false, true]);
+        if let Some(offset) = self.scroll_offset.take() {
+            area = area.vertical_scroll_offset(offset);
+        }
+        (
+            area,
+            MenuRowNavigation {
+                row_height,
+                row_stride: row_height + ui.spacing().item_spacing.y,
+                pending_focus_row: self.pending_focus_row.take(),
+                pending_step: None,
+            },
+        )
+    }
+
+    fn finish(
+        &mut self,
+        rows: MenuRowNavigation,
+        output: &egui::scroll_area::ScrollAreaOutput<()>,
+    ) {
+        if let Some((target, key)) = rows.pending_step {
+            self.pending_focus_row = Some(target);
+            self.scroll_offset = Some(if key == Key::ArrowDown {
+                output.state.clamped_offset().y + rows.row_stride
+            } else {
+                (output.state.clamped_offset().y - rows.row_stride).max(0.0)
+            });
+        }
+    }
+}
+
+impl MenuRowNavigation {
+    /// show_rows overscans, so use the real clip as well as its row range.
+    /// Both menus must cancel egui's deferred move before scheduling our own.
+    fn handle_response(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        row: usize,
+        visible: &std::ops::Range<usize>,
+        count: usize,
+    ) {
+        if self.pending_focus_row == Some(row) {
+            response.request_focus();
+        }
+        if !response.has_focus() {
+            return;
+        }
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            let target = next_offscreen_row(row, visible, count, key).or_else(|| match key {
+                Key::ArrowDown
+                    if row + 1 < count
+                        && response.rect.bottom() + self.row_stride > ui.clip_rect().bottom() =>
+                {
+                    Some(row + 1)
+                }
+                Key::ArrowUp
+                    if row > 0 && response.rect.top() - self.row_stride < ui.clip_rect().top() =>
+                {
+                    Some(row - 1)
+                }
+                _ => None,
+            });
+            if plain_pressed(ui.ctx(), key)
+                && let Some(target) = target
+            {
+                ui.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::NONE, key);
+                });
+                ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                self.pending_step = Some((target, key));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
+fn draw_directory(
+    ui: &mut Ui,
+    dir: &Path,
+    segments: &[BreadcrumbSegment],
+    listings: &mut BreadcrumbListings,
+    depth: usize,
+    navigation: &mut Option<PathBuf>,
+) {
+    listings.request(ui.ctx(), dir, depth);
+    // Keep the parent entry locally while recursively drawing children. No
+    // reference into the map survives an insertion or child-menu render.
+    let mut listing = listings.by_dir.remove(dir).unwrap();
+    listing.seen_frame = ui.ctx().cumulative_pass_nr();
+    let next = segments
+        .windows(2)
+        .find(|pair| crate::folder_tree::path_eq(&pair[0].path, dir))
+        .map(|pair| &pair[1].path);
+    let row_height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Button));
+    let row_stride = row_height + ui.spacing().item_spacing.y;
+    if let BreadcrumbListingState::Pending { rx, .. } = &listing.state {
+        let received = match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("列挙処理が終了しました".into())),
+        };
+        if let Some(result) = received {
+            listing.state = match result {
+                Ok(entries) => {
+                    let current = next.and_then(|next| {
+                        entries
+                            .iter()
+                            .position(|entry| crate::folder_tree::path_eq(&entry.path, next))
+                    });
+                    BreadcrumbListingState::Ready(ReadyListing {
+                        entries,
+                        scroll: MenuScrollState {
+                            scroll_offset: Some(current.unwrap_or(0) as f32 * row_stride),
+                            pending_focus_row: None,
+                        },
+                    })
+                }
+                Err(error) => BreadcrumbListingState::Failed(error),
+            };
+        }
+    }
+    set_menu_width(ui);
+    match &mut listing.state {
+        BreadcrumbListingState::Pending { .. } => {
+            ui.add_enabled(false, egui::Button::new("読み込み中…"));
+        }
+        BreadcrumbListingState::Failed(error) => {
+            ui.add_enabled(
+                false,
+                egui::Button::new(format!("開けません: {error}")).truncate(),
+            )
+            .on_hover_text(error.as_str());
+        }
+        BreadcrumbListingState::Ready(ready) if ready.entries.is_empty() => {
+            ui.add_enabled(false, egui::Button::new("フォルダがありません"));
+        }
+        BreadcrumbListingState::Ready(ready) => {
+            let (area, mut rows) = ready
+                .scroll
+                .begin(ui, egui::IdSalt::new(("breadcrumb_scroll", dir)));
+            #[cfg(test)]
+            let mut drawn_rows = 0..0;
+            let count = ready.entries.len();
+            let output = area.show_rows(ui, rows.row_height, count, |ui, visible| {
+                #[cfg(test)]
+                {
+                    drawn_rows = visible.clone();
+                }
+                for row in visible.clone() {
+                    let entry = &ready.entries[row];
+                    ui.push_id((&entry.path, "breadcrumb_entry"), |ui| {
+                        let enter = plain_pressed(ui.ctx(), Key::Enter);
+                        let selected =
+                            next.is_some_and(|next| crate::folder_tree::path_eq(&entry.path, next));
+                        let button = egui::Button::selectable(
+                            selected,
+                            (
+                                entry.name.as_str(),
+                                egui::Atom::grow(),
+                                if entry.has_submenu { "▶" } else { "" },
+                            ),
+                        )
+                        .truncate();
+                        let response = ui
+                            .add_sized([ui.available_width(), row_height], button)
+                            .on_hover_text(entry.path.to_string_lossy());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                ui.is_enabled(),
+                                selected,
+                                &entry.name,
+                            )
+                        });
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::unique(("breadcrumb_test_row", &entry.path)),
+                                (response.id, response.rect),
+                            )
+                        });
+                        rows.handle_response(ui, &response, row, &visible, count);
+                        let enter = response.has_focus() && enter;
+                        if response.clicked_by(PointerButton::Primary) || enter {
+                            if enter {
+                                ui.input_mut(|input| {
+                                    input.consume_key(egui::Modifiers::NONE, Key::Enter);
+                                });
+                            }
+                            record_open(&entry.path, "menu");
+                            *navigation = Some(entry.path.clone());
+                            ui.close();
+                            return;
+                        }
+                        if entry.has_submenu && navigation.is_none() {
+                            egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
+                                draw_directory(
+                                    ui,
+                                    &entry.path,
+                                    segments,
+                                    listings,
+                                    depth + 1,
+                                    navigation,
+                                );
+                            });
+                        }
+                    });
+                }
+            });
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique(("breadcrumb_test_scroll", dir)),
+                    (
+                        output.state.clamped_offset().y,
+                        output.inner_rect,
+                        drawn_rows,
+                    ),
+                )
+            });
+            ready.scroll.finish(rows, &output);
+        }
+    }
+    listings.by_dir.insert(dir.to_path_buf(), listing);
+}
+
+pub(crate) struct BreadcrumbOutput {
+    pub navigation: Option<PathBuf>,
+    pub edit_response: Response,
+}
+
+/// The parent keeps the existing history suffix at the right edge and starts
+/// editing after this returns, so no TextEdit receives the activation pointer.
+pub(crate) fn show(
+    ui: &mut Ui,
+    segments: &[BreadcrumbSegment],
+    listings: &mut Option<BreadcrumbListings>,
+    options: &FolderTreeOptions,
+    show_hidden_files: bool,
+) -> BreadcrumbOutput {
+    assert!(!segments.is_empty());
+    let available = ui.available_width();
+    let height = ui.spacing().interact_size.y;
+    let gap = ui.spacing().item_spacing.x;
+    let overflow_width = text_button_width(ui, "…");
+    let arrow_width = text_button_width(ui, "▶");
+    let widths: Vec<_> = segments
+        .iter()
+        .map(|segment| text_button_width(ui, &segment.name))
+        .collect();
+    let arrows: Vec<_> = segments
+        .iter()
+        .map(|segment| {
+            if segment.has_submenu {
+                arrow_width
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let layout = fit_widths(&widths, &arrows, available, gap, overflow_width);
+    let mut navigation = None;
+    let mut edit_response = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if layout.first_visible > 0 {
+            let config = menu_config(ui);
+            let state_id = ui.next_auto_id().with("breadcrumb_overflow_scroll_state");
+            let previous = ui
+                .ctx()
+                .data(|data| data.get_temp::<OverflowMenuState>(state_id));
+            let mut scroll = previous
+                .filter(|state| egui::Popup::is_id_open(ui.ctx(), state.popup_id))
+                .map(|state| state.scroll)
+                // ScrollArea also retains its own state. A new popup session
+                // explicitly starts at the top instead of inheriting that offset.
+                .unwrap_or_else(|| MenuScrollState {
+                    scroll_offset: Some(0.0),
+                    ..Default::default()
+                });
+            let (button, popup) = egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("…").min_size([overflow_width, height].into()),
+            )
+            .config(config)
+            .ui(ui, |ui| {
+                // Constrain the popup before show_rows creates its viewport.
+                // Widening only its content would put row centers outside the
+                // viewport and make ordinary pointer clicks miss the rows.
+                set_menu_width(ui);
+                let (area, mut rows) =
+                    scroll.begin(ui, egui::IdSalt::new("breadcrumb_overflow_scroll"));
+                #[cfg(test)]
+                let mut drawn_rows = 0..0;
+                let output =
+                    area.show_rows(ui, rows.row_height, layout.first_visible, |ui, range| {
+                        #[cfg(test)]
+                        {
+                            drawn_rows = range.clone();
+                        }
+                        for index in range.clone() {
+                            let segment = &segments[index];
+                            let response = ui
+                                .add_sized(
+                                    [ui.available_width(), rows.row_height],
+                                    egui::Button::new(&segment.name).truncate(),
+                                )
+                                .on_hover_text(segment.path.to_string_lossy());
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::unique((
+                                        "breadcrumb_test_overflow_row",
+                                        &segment.path,
+                                    )),
+                                    (response.id, response.rect),
+                                )
+                            });
+                            rows.handle_response(
+                                ui,
+                                &response,
+                                index,
+                                &range,
+                                layout.first_visible,
+                            );
+                            let enter = response.has_focus() && plain_pressed(ui.ctx(), Key::Enter);
+                            if response.clicked() || enter {
+                                if enter {
+                                    ui.input_mut(|input| {
+                                        input.consume_key(egui::Modifiers::NONE, Key::Enter);
+                                    });
+                                }
+                                record_open(&segment.path, "overflow");
+                                navigation = Some(segment.path.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("breadcrumb_test_overflow_scroll"),
+                        (
+                            output.state.clamped_offset().y,
+                            output.inner_rect,
+                            drawn_rows,
+                        ),
+                    )
+                });
+                scroll.finish(rows, &output);
+            });
+            let popup_id = egui::Popup::default_response_id(&button);
+            let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+            ui.ctx().data_mut(|data| {
+                if open {
+                    data.insert_temp(state_id, OverflowMenuState { popup_id, scroll });
+                } else {
+                    data.remove::<OverflowMenuState>(state_id);
+                }
+            });
+            if popup.is_some() {
+                crate::wheel_input::consume_popup_wheel_input(ui.ctx());
+            }
+            ui.add_space(gap);
+        }
+        for (index, segment) in segments.iter().enumerate().skip(layout.first_visible) {
+            ui.push_id((&segment.path, "breadcrumb_segment"), |ui| {
+                let width = if index + 1 == segments.len() {
+                    layout.current_width
+                } else {
+                    widths[index]
+                };
+                let response = ui
+                    .add_sized([width, height], egui::Button::new(&segment.name).truncate())
+                    .on_hover_text(segment.path.to_string_lossy());
+                if response.clicked() {
+                    record_open(&segment.path, "segment");
+                    navigation = Some(segment.path.clone());
+                }
+                if segment.has_submenu {
+                    let config = menu_config(ui);
+                    let (arrow, popup) = egui::containers::menu::MenuButton::from_button(
+                        egui::Button::new("▶").min_size([arrow_width, height].into()),
+                    )
+                    .config(config)
+                    .ui(ui, |ui| {
+                        let active = listings.get_or_insert_with(|| {
+                            BreadcrumbListings::new(options, show_hidden_files)
+                        });
+                        draw_directory(ui, &segment.path, segments, active, 0, &mut navigation);
+                    });
+                    if popup.is_some() {
+                        // A submenu is drawn inside its parent's show_rows
+                        // callback. Let every ScrollArea finish before clearing
+                        // the wheel; a child must not steal its parent's delta.
+                        crate::wheel_input::consume_popup_wheel_input(ui.ctx());
+                    }
+                    arrow.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            format!("子の場所: {}", segment.name),
+                        )
+                    });
+                    arrow.on_hover_text(segment.path.to_string_lossy());
+                }
+            });
+            ui.add_space(gap);
+        }
+        let (rect, _) =
+            ui.allocate_exact_size([layout.input_width, height].into(), egui::Sense::hover());
+        let response = ui.interact(
+            rect,
+            egui::Id::unique("folder_address_breadcrumb_input"),
+            egui::Sense::click_and_drag(),
+        );
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            ui.visuals().text_edit_bg_color(),
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let response = response.on_hover_cursor(egui::CursorIcon::Text);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "場所を入力")
+        });
+        edit_response = Some(response);
+    });
+    if navigation.is_some() {
+        egui::Popup::close_all(ui.ctx());
+        *listings = None;
+    }
+    BreadcrumbOutput {
+        navigation,
+        edit_response: edit_response.unwrap(),
+    }
+}
+
+/// Pure product renderer used by the address-bar snapshot (no App or I/O).
+pub fn draw_snapshot_fixture(ui: &mut Ui) {
+    let mut listings = None;
+    let parts = segments(Path::new(r"C:\Pictures\旅行\2026"), true);
+    let _ = show(
+        ui,
+        &parts,
+        &mut listings,
+        &FolderTreeOptions::default(),
+        false,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn breadcrumb_new_request_enumerates_on_worker_instead_of_ui_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("child")).unwrap();
+        let ctx = egui::Context::default();
+        let before = crate::folder_tree::breadcrumb_listing_call_count_for_test();
+        let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+        listings.request(&ctx, dir.path(), 0);
+        assert_eq!(
+            crate::folder_tree::breadcrumb_listing_call_count_for_test(),
+            before
+        );
+        let BreadcrumbListingState::Pending { rx, .. } = &listings.by_dir[dir.path()].state else {
+            panic!("worker did not start");
+        };
+        let entries = rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap()
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, dir.path().join("child"));
+        assert!(entries[0].has_submenu);
+        assert_eq!(
+            crate::folder_tree::breadcrumb_listing_call_count_for_test(),
+            before
+        );
+    }
+
+    #[test]
+    fn breadcrumb_segment_and_overflow_items_return_their_physical_paths() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for overflow in [false, true] {
+            let segments: Vec<_> = ["long ancestor one", "long ancestor two", "current"]
+                .iter()
+                .scan(PathBuf::new(), |path, name| {
+                    path.push(name);
+                    Some(BreadcrumbSegment {
+                        path: path.clone(),
+                        name: (*name).into(),
+                        has_submenu: false,
+                    })
+                })
+                .collect();
+            let expected = segments[if overflow { 0 } else { 2 }].path.clone();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(200.0, 200.0))
+                .build_ui_state(
+                    |ui, state: &mut (Vec<BreadcrumbSegment>, Option<PathBuf>)| {
+                        let output = show(
+                            ui,
+                            &state.0,
+                            &mut None,
+                            &FolderTreeOptions::default(),
+                            false,
+                        );
+                        if output.navigation.is_some() {
+                            state.1 = output.navigation;
+                        }
+                    },
+                    (segments, None),
+                );
+            h.run();
+            if overflow {
+                h.get_by_label("…").click();
+                h.run_steps(3);
+                assert!(egui::Popup::is_any_open(&h.ctx));
+                let (id, _) = h
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                            "breadcrumb_test_overflow_row",
+                            &expected,
+                        )))
+                    })
+                    .unwrap();
+                let row = h.ctx.read_response(id).unwrap();
+                let (_, viewport, _) = h
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<(f32, egui::Rect, std::ops::Range<usize>)>(
+                            egui::Id::unique("breadcrumb_test_overflow_scroll"),
+                        )
+                    })
+                    .unwrap();
+                assert!(row.enabled() && row.sense.senses_click());
+                assert!(h.ctx.content_rect().contains_rect(row.rect));
+                assert!(viewport.contains_rect(row.rect));
+                assert!(row.interact_rect.contains(row.rect.center()));
+                h.get_by_label("long ancestor one").click();
+            } else {
+                h.get_by_label("current").click();
+            }
+            h.run();
+            assert_eq!(h.state().1.as_ref(), Some(&expected));
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+        }
+    }
+
+    struct MenuFixture {
+        segments: Vec<BreadcrumbSegment>,
+        listings: Option<BreadcrumbListings>,
+        picked: Vec<PathBuf>,
+        calls_on_ui: usize,
+        wheel_after: bool,
+    }
+
+    fn draw_menu_fixture(ui: &mut Ui, fixture: &mut MenuFixture) {
+        let before = crate::folder_tree::breadcrumb_listing_call_count_for_test();
+        let output = show(
+            ui,
+            &fixture.segments,
+            &mut fixture.listings,
+            &FolderTreeOptions::default(),
+            false,
+        );
+        fixture.calls_on_ui +=
+            crate::folder_tree::breadcrumb_listing_call_count_for_test() - before;
+        if let Some(path) = output.navigation {
+            fixture.picked.push(path);
+        }
+        fixture.wheel_after = ui.input(|input| {
+            input.smooth_scroll_delta != egui::Vec2::ZERO
+                || input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+        });
+    }
+
+    fn menu_fixture(
+        entries: usize,
+        pending: bool,
+    ) -> (
+        Harness<'static, MenuFixture>,
+        mpsc::Sender<Result<Vec<BreadcrumbEntry>, String>>,
+    ) {
+        let root = PathBuf::from("root");
+        let (tx, rx) = mpsc::channel();
+        let children: Vec<_> = (0..entries)
+            .map(|index| BreadcrumbEntry {
+                path: root.join(format!("child{index:03}")),
+                name: format!("child{index:03}"),
+                has_submenu: true,
+            })
+            .collect();
+        let mut listings = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+        // Child requests are also injected: these headless UI tests never need
+        // to enumerate disk or create an actual listing worker.
+        for child in &children {
+            listings.by_dir.insert(
+                child.path.clone(),
+                BreadcrumbListing {
+                    seen_frame: 0,
+                    state: BreadcrumbListingState::Ready(ReadyListing {
+                        entries: vec![BreadcrumbEntry {
+                            path: child.path.join("leaf.zip"),
+                            name: "leaf.zip".into(),
+                            has_submenu: false,
+                        }],
+                        scroll: MenuScrollState {
+                            scroll_offset: Some(0.0),
+                            pending_focus_row: None,
+                        },
+                    }),
+                },
+            );
+        }
+        let state = if pending {
+            BreadcrumbListingState::Pending {
+                cancel: Arc::new(AtomicBool::new(false)),
+                rx,
+            }
+        } else {
+            BreadcrumbListingState::Ready(ReadyListing {
+                entries: children.clone(),
+                scroll: MenuScrollState {
+                    scroll_offset: Some(0.0),
+                    pending_focus_row: None,
+                },
+            })
+        };
+        listings.by_dir.insert(
+            root.clone(),
+            BreadcrumbListing {
+                seen_frame: 0,
+                state,
+            },
+        );
+        let harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 400.0))
+            .build_ui_state(
+                draw_menu_fixture,
+                MenuFixture {
+                    segments: vec![BreadcrumbSegment {
+                        path: root,
+                        name: "root".into(),
+                        has_submenu: true,
+                    }],
+                    listings: Some(listings),
+                    picked: Vec::new(),
+                    calls_on_ui: 0,
+                    wheel_after: false,
+                },
+            );
+        if pending {
+            tx.send(Ok(children)).unwrap();
+        }
+        (harness, tx)
+    }
+
+    fn open_menu(h: &mut Harness<'_, MenuFixture>) {
+        h.get_by_label("子の場所: root").click();
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn breadcrumb_overflow_keyboard_crosses_visible_edges_and_reopens_at_start() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let parts: Vec<_> = (0..80)
+            .scan(PathBuf::new(), |path, row| {
+                let name = format!("long ancestor {row:03}");
+                path.push(&name);
+                Some(BreadcrumbSegment {
+                    path: path.clone(),
+                    name,
+                    has_submenu: false,
+                })
+            })
+            .collect();
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(200.0, 400.0))
+            .build_ui_state(
+                draw_menu_fixture,
+                MenuFixture {
+                    segments: parts,
+                    listings: None,
+                    picked: Vec::new(),
+                    calls_on_ui: 0,
+                    wheel_after: false,
+                },
+            );
+        h.run();
+        h.get_by_label("…").click();
+        h.run_steps(3);
+
+        fn scroll(h: &Harness<'_, MenuFixture>) -> (f32, egui::Rect, std::ops::Range<usize>) {
+            h.ctx
+                .data(|data| data.get_temp(egui::Id::unique("breadcrumb_test_overflow_scroll")))
+                .unwrap()
+        }
+        fn row_response(h: &Harness<'_, MenuFixture>, row: usize) -> Response {
+            let path = &h.state().segments[row].path;
+            let (id, _) = h
+                .ctx
+                .data(|data| {
+                    data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                        "breadcrumb_test_overflow_row",
+                        path,
+                    )))
+                })
+                .expect("target ancestor must be drawn");
+            h.ctx.read_response(id).unwrap()
+        }
+        fn visible_rows(h: &Harness<'_, MenuFixture>) -> Vec<usize> {
+            let (_, rect, rows) = scroll(h);
+            rows.filter(|&row| {
+                rect.expand(1.0 / h.ctx.pixels_per_point())
+                    .contains_rect(row_response(h, row).rect)
+            })
+            .collect()
+        }
+        fn assert_focused_visible(h: &Harness<'_, MenuFixture>, row: usize) {
+            let response = row_response(h, row);
+            assert!(response.has_focus(), "ancestor {row} must retain focus");
+            assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(response.id));
+            assert!(
+                scroll(h)
+                    .1
+                    .expand(1.0 / h.ctx.pixels_per_point())
+                    .contains_rect(response.rect),
+                "ancestor {row} must be completely visible"
+            );
+        }
+
+        let mut row = *visible_rows(&h).last().unwrap();
+        let initial_end = scroll(&h).2.end;
+        assert!(
+            row + 1 < initial_end,
+            "fixture must contain an overscan row"
+        );
+        let initial_focus = row_response(&h, row).id;
+        h.ctx
+            .memory_mut(|memory| memory.request_focus(initial_focus));
+        for _ in 0..12 {
+            h.key_press(Key::ArrowDown);
+            h.step();
+            h.run_steps(2);
+            row += 1;
+            assert_focused_visible(&h, row);
+        }
+        assert!(
+            row >= initial_end,
+            "keyboard must leave the initial virtualized range"
+        );
+        assert!(scroll(&h).0 > 0.0);
+        row = visible_rows(&h)[0];
+        assert!(row >= 8);
+        let initial_focus = row_response(&h, row).id;
+        h.ctx
+            .memory_mut(|memory| memory.request_focus(initial_focus));
+        let before_up = scroll(&h).0;
+        for _ in 0..8 {
+            h.key_press(Key::ArrowUp);
+            h.step();
+            h.run_steps(2);
+            row -= 1;
+            assert_focused_visible(&h, row);
+        }
+        assert!(scroll(&h).0 < before_up);
+        let chosen = h.state().segments[row].path.clone();
+        h.key_press(Key::Enter);
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().picked, [chosen]);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        h.get_by_label("…").click();
+        h.run_steps(3);
+        assert_eq!(
+            scroll(&h).0,
+            0.0,
+            "closed popup must discard pending focus and offset"
+        );
+        assert!(scroll(&h).2.contains(&0));
+        assert!(h.state().listings.is_none());
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_menu_folder_click_navigates_and_closes_parent() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(3, false);
+        open_menu(&mut h);
+        h.get_by_label("child000").click();
+        h.run_steps(3);
+        assert_eq!(h.state().picked, [PathBuf::from("root").join("child000")]);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(h.state().listings.is_none());
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_menu_folder_enter_navigates_instead_of_entering_submenu() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(3, false);
+        open_menu(&mut h);
+        let child = PathBuf::from("root").join("child000");
+        let (id, _) = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                    "breadcrumb_test_row",
+                    &child,
+                )))
+            })
+            .unwrap();
+        h.ctx.memory_mut(|memory| memory.request_focus(id));
+        h.key_press(Key::Enter);
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().picked, [child]);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+    }
+
+    #[test]
+    fn breadcrumb_menu_right_arrow_opens_submenu_and_leaf_click_closes_chain() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(3, false);
+        open_menu(&mut h);
+        let child = PathBuf::from("root").join("child000");
+        let (id, _) = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                    "breadcrumb_test_row",
+                    &child,
+                )))
+            })
+            .unwrap();
+        h.ctx.memory_mut(|memory| memory.request_focus(id));
+        h.key_press(Key::ArrowRight);
+        h.step();
+        h.run_steps(3);
+        assert!(h.state().picked.is_empty());
+        h.get_by_label("leaf.zip").click();
+        h.run_steps(3);
+        assert_eq!(h.state().picked, [child.join("leaf.zip")]);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_menu_adopts_pending_result_without_ui_enumeration() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(3, true);
+        open_menu(&mut h);
+        assert!(h.query_by_label("child000").is_some());
+        assert!(matches!(
+            h.state().listings.as_ref().unwrap().by_dir[Path::new("root")].state,
+            BreadcrumbListingState::Ready(_)
+        ));
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_menu_loading_failure_and_empty_are_disabled_rows() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(0, false);
+        let (tx, rx) = mpsc::channel();
+        h.state_mut()
+            .listings
+            .as_mut()
+            .unwrap()
+            .by_dir
+            .get_mut(Path::new("root"))
+            .unwrap()
+            .state = BreadcrumbListingState::Pending {
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        };
+        open_menu(&mut h);
+        assert!(h.query_by_label("読み込み中…").is_some());
+        tx.send(Err("test denied".into())).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label("開けません: test denied").is_some());
+        assert!(h.state().picked.is_empty());
+        assert_eq!(h.state().calls_on_ui, 0);
+
+        let (mut empty, _tx) = menu_fixture(0, false);
+        open_menu(&mut empty);
+        assert!(empty.query_by_label("フォルダがありません").is_some());
+    }
+
+    fn menu_scroll(h: &Harness<'_, MenuFixture>) -> (f32, egui::Rect, std::ops::Range<usize>) {
+        h.ctx
+            .data(|data| {
+                data.get_temp(egui::Id::unique((
+                    "breadcrumb_test_scroll",
+                    Path::new("root"),
+                )))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn breadcrumb_menu_adoption_reveals_current_once_then_preserves_user_scroll() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(80, true);
+        // Keep the hovered submenu beside its parent, so the wheel below is
+        // deliberately delivered to the parent rather than an overlapping child.
+        h.set_size(egui::vec2(1093.0, 614.0));
+        h.step();
+        h.state_mut().segments.push(BreadcrumbSegment {
+            path: PathBuf::from("root").join("child040"),
+            name: "child040".into(),
+            has_submenu: false,
+        });
+        open_menu(&mut h);
+        let (initial_offset, _, rows) = menu_scroll(&h);
+        assert!(initial_offset > 0.0);
+        assert!(rows.contains(&40));
+        let path = PathBuf::from("root").join("child041");
+        let (id, _) = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                    "breadcrumb_test_row",
+                    &path,
+                )))
+            })
+            .unwrap();
+        let row = h.ctx.read_response(id).unwrap();
+        let point = row.rect.center();
+        h.hover_at(point);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("leaf.zip").is_some(),
+            "hover must draw a child menu"
+        );
+        assert!(menu_scroll(&h).1.contains(point));
+        assert_eq!(h.ctx.layer_id_at(point), Some(row.layer_id));
+        assert_eq!(menu_scroll(&h).0, initial_offset);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 60.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.step();
+        h.run_steps(3);
+        let after_wheel = menu_scroll(&h).0;
+        assert!(after_wheel < initial_offset);
+        assert!(!h.state().wheel_after);
+        h.run_steps(3);
+        // Residual smooth-wheel input may advance further; adoption must not
+        // restore the initial location on those later passes.
+        assert!(menu_scroll(&h).0 <= after_wheel);
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_menu_keyboard_repeatedly_moves_past_virtualized_edges() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let (mut h, _tx) = menu_fixture(80, false);
+        open_menu(&mut h);
+
+        fn row_response(h: &Harness<'_, MenuFixture>, row: usize) -> egui::Response {
+            let path = PathBuf::from("root").join(format!("child{row:03}"));
+            let (id, _) = h
+                .ctx
+                .data(|data| {
+                    data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::unique((
+                        "breadcrumb_test_row",
+                        &path,
+                    )))
+                })
+                .expect("the target row must have been drawn");
+            h.ctx
+                .read_response(id)
+                .expect("the target row must have a current response")
+        }
+
+        fn fully_visible_rows(h: &Harness<'_, MenuFixture>) -> Vec<usize> {
+            let (_, inner_rect, rows) = menu_scroll(h);
+            let tolerance = 1.0 / h.ctx.pixels_per_point();
+            rows.filter(|&row| {
+                inner_rect
+                    .expand(tolerance)
+                    .contains_rect(row_response(h, row).rect)
+            })
+            .collect()
+        }
+
+        fn assert_focused_row_is_visible(h: &Harness<'_, MenuFixture>, row: usize) {
+            let response = row_response(h, row);
+            let (_, inner_rect, _) = menu_scroll(h);
+            let tolerance = 1.0 / h.ctx.pixels_per_point();
+            assert!(response.has_focus(), "row {row} must retain keyboard focus");
+            assert!(
+                inner_rect.expand(tolerance).contains_rect(response.rect),
+                "focused row {row} must be fully visible: response={:?}, inner_rect={inner_rect:?}",
+                response.rect
+            );
+            // Called after the key pass and settling passes: validate the
+            // final public focus owner, including deferred direction movement.
+            assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(response.id));
+        }
+
+        // show_rows includes an overscan row below the viewport. Start at the
+        // last actually visible row, then let consecutive keys move focus;
+        // never teleport focus into overscan between individual key presses.
+        let mut row = *fully_visible_rows(&h).last().expect("a fully visible row");
+        let initial_rendered_end = menu_scroll(&h).2.end;
+        assert!(
+            row + 1 < initial_rendered_end,
+            "fixture must include a clipped or overscan row"
+        );
+        let initial_focus = row_response(&h, row).id;
+        h.ctx
+            .memory_mut(|memory| memory.request_focus(initial_focus));
+        let initial_offset = menu_scroll(&h).0;
+        for _ in 0..12 {
+            h.key_press(Key::ArrowDown);
+            h.step();
+            h.run_steps(2);
+            row += 1;
+            assert_focused_row_is_visible(&h, row);
+        }
+        assert!(
+            row >= initial_rendered_end,
+            "consecutive keys must cross the initial virtualized range"
+        );
+        assert!(menu_scroll(&h).0 > initial_offset);
+
+        // Repeat the same contract from the first fully visible row at the
+        // scrolled position. One initial focus placement is followed solely
+        // by Up input, checking the focused response against the real viewport.
+        row = fully_visible_rows(&h)[0];
+        assert!(
+            row >= 8,
+            "downward navigation must leave room for repeated upward steps"
+        );
+        let initial_focus = row_response(&h, row).id;
+        h.ctx
+            .memory_mut(|memory| memory.request_focus(initial_focus));
+        let offset_before_up = menu_scroll(&h).0;
+        for _ in 0..8 {
+            h.key_press(Key::ArrowUp);
+            h.step();
+            h.run_steps(2);
+            row -= 1;
+            assert_focused_row_is_visible(&h, row);
+        }
+        assert!(menu_scroll(&h).0 < offset_before_up);
+        assert!(h.state().picked.is_empty());
+        assert_eq!(h.state().calls_on_ui, 0);
+    }
+
+    #[test]
+    fn breadcrumb_width_keeps_input_and_reserves_overflow_before_suffix() {
+        let layout = fit_widths(&[60.0, 60.0, 60.0], &[20.0; 3], 210.0, 4.0, 24.0);
+        assert_eq!(layout.first_visible, 2);
+        assert_eq!(layout.current_width, 60.0);
+        assert!(layout.input_width >= INPUT_MIN_WIDTH);
+        let narrow = fit_widths(&[60.0, 250.0], &[20.0; 2], 160.0, 4.0, 24.0);
+        assert_eq!(narrow.first_visible, 1);
+        assert_eq!(narrow.current_width, 60.0);
+        assert_eq!(narrow.input_width, INPUT_MIN_WIDTH);
+    }
+
+    #[test]
+    fn breadcrumb_width_all_segments_and_single_long_root() {
+        let full = fit_widths(&[40.0, 50.0], &[20.0, 0.0], 300.0, 4.0, 24.0);
+        assert_eq!(full.first_visible, 0);
+        assert_eq!(full.current_width, 50.0);
+        assert_eq!(full.input_width, 182.0);
+        let root = fit_widths(&[500.0], &[20.0], 120.0, 4.0, 24.0);
+        assert_eq!(root.first_visible, 0);
+        assert_eq!(root.current_width, 48.0);
+        assert_eq!(root.input_width, INPUT_MIN_WIDTH);
+    }
+
+    #[test]
+    fn breadcrumb_minimum_width_keeps_actual_controls_and_edit_region_inside_bar() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        for last_is_real_folder in [false, true] {
+            for extra_width in [0.0, 1.0, 24.0, 180.0] {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 150.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            let width = minimum_width(ui, last_is_real_folder) + extra_width;
+                            ui.set_width(width);
+                            let bar = ui.available_rect_before_wrap();
+                            let parts: Vec<_> = (0..8)
+                                .map(|index| BreadcrumbSegment {
+                                    path: PathBuf::from(format!("root/segment{index}")),
+                                    name: format!("a very long directory name {index}"),
+                                    has_submenu: index < 7 || last_is_real_folder,
+                                })
+                                .collect();
+                            let output =
+                                show(ui, &parts, &mut None, &FolderTreeOptions::default(), false);
+                            assert!(output.edit_response.rect.width() + 0.01 >= INPUT_MIN_WIDTH);
+                            assert!(output.edit_response.rect.right() <= bar.right() + 0.5);
+                            assert!(output.edit_response.rect.left() >= bar.left());
+                            assert!(output.navigation.is_none());
+                        });
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn breadcrumb_components_drive_unc_verbatim_trailing_and_book_leaf() {
+        let root = segments(Path::new(r"C:\"), true);
+        assert_eq!(root.len(), 1);
+        assert_eq!(root[0].name, "C:");
+        assert_eq!(root[0].path, PathBuf::from(r"C:\"));
+        let deep = segments(Path::new(r"C:\pictures\trip\"), true);
+        assert_eq!(
+            deep.iter()
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>(),
+            ["C:", "pictures", "trip"]
+        );
+        assert_eq!(deep[2].path, PathBuf::from(r"C:\pictures\trip"));
+        let unc = segments(Path::new(r"\\server\share\album"), true);
+        assert_eq!(unc[0].name, r"\\server\share");
+        assert_eq!(unc.len(), 2);
+        let verbatim = segments(Path::new(r"\\?\C:\photos\book.7z"), false);
+        assert_eq!(verbatim.len(), 3);
+        assert!(verbatim[1].has_submenu);
+        assert!(!verbatim[2].has_submenu);
+        for leaf in ["book.zip", "book.pdf", "book.epub", "photos.zip"] {
+            let path = PathBuf::from(r"C:\").join(leaf);
+            assert!(!segments(&path, false).last().unwrap().has_submenu);
+            assert!(segments(&path, true).last().unwrap().has_submenu);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_cleanup_cancels_only_unseen_requests_and_drop_cancels_rest() {
+        let (tx, rx) = mpsc::channel();
+        let stale_cancel = Arc::new(AtomicBool::new(false));
+        let (live_tx, live_rx) = mpsc::channel();
+        let live_cancel = Arc::new(AtomicBool::new(false));
+        let mut active = BreadcrumbListings::new(&FolderTreeOptions::default(), false);
+        active.by_dir.insert(
+            PathBuf::from("stale"),
+            BreadcrumbListing {
+                seen_frame: 8,
+                state: BreadcrumbListingState::Pending {
+                    cancel: stale_cancel.clone(),
+                    rx,
+                },
+            },
+        );
+        active.by_dir.insert(
+            PathBuf::from("live"),
+            BreadcrumbListing {
+                seen_frame: 9,
+                state: BreadcrumbListingState::Pending {
+                    cancel: live_cancel.clone(),
+                    rx: live_rx,
+                },
+            },
+        );
+        let mut listings = Some(active);
+        cleanup(&mut listings, 9);
+        assert!(stale_cancel.load(Ordering::Relaxed));
+        assert!(!live_cancel.load(Ordering::Relaxed));
+        assert_eq!(listings.as_ref().unwrap().by_dir.len(), 1);
+        cleanup(&mut listings, 10);
+        assert!(listings.is_none());
+        assert!(live_cancel.load(Ordering::Relaxed));
+        drop((tx, live_tx));
+    }
+
+    #[test]
+    fn breadcrumb_virtual_menu_repeated_keyboard_steps_cross_visible_edges() {
+        assert_eq!(
+            next_offscreen_row(9, &(0..10), 100, Key::ArrowDown),
+            Some(10)
+        );
+        assert_eq!(
+            next_offscreen_row(10, &(1..11), 100, Key::ArrowDown),
+            Some(11)
+        );
+        assert_eq!(
+            next_offscreen_row(20, &(20..30), 100, Key::ArrowUp),
+            Some(19)
+        );
+        assert_eq!(
+            next_offscreen_row(19, &(19..29), 100, Key::ArrowUp),
+            Some(18)
+        );
+        assert_eq!(next_offscreen_row(4, &(0..10), 100, Key::ArrowDown), None);
+        assert_eq!(
+            next_offscreen_row(99, &(90..100), 100, Key::ArrowDown),
+            None
+        );
+        assert_eq!(next_offscreen_row(0, &(0..10), 100, Key::ArrowUp), None);
+    }
+}

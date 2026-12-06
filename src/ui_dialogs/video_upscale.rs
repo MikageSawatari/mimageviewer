@@ -1260,7 +1260,7 @@ mod tests {
 
     #[test]
     fn task_window_failed_label_and_bar_show_actual_tooltips() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         fn paints(shape: &egui::epaint::Shape, text: &str) -> bool {
             match shape {
                 egui::epaint::Shape::Text(shape) => shape.galley.text().contains(text),

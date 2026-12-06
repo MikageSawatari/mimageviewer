@@ -8549,7 +8549,7 @@ mod search_by_name_menu_tests {
 
     #[test]
     fn use_name_part_egui_menu_click_retires_owner_and_opens_the_dialog() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         let mut app = fixture(false);
         app.selected = Some(0);
         let mut harness = crate::test_ui::builder()

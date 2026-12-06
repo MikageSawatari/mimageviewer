@@ -1181,6 +1181,17 @@ fn search_history_popup_light() {
 }
 
 #[test]
+fn folder_address_breadcrumb_light() {
+    snapshot_with_theme_at_size(
+        "folder_address_breadcrumb_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(560.0, 100.0),
+        None,
+        mimageviewer::draw_address_breadcrumb_snapshot_fixture,
+    );
+}
+
+#[test]
 fn folder_address_history_light() {
     snapshot_with_theme_at_size(
         "folder_address_history_light",
