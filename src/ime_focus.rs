@@ -139,6 +139,7 @@ fn diagnostic_owner_phase(owner: Option<crate::keyboard_input::KeyboardOwner>) -
             crate::keyboard_input::TextInputPhase::ImeComposing => "ImeComposing",
         },
         Some(crate::keyboard_input::KeyboardOwner::Modal) => "Modal",
+        Some(crate::keyboard_input::KeyboardOwner::MainPopup { .. }) => "MainPopup",
         Some(crate::keyboard_input::KeyboardOwner::FocusedUi { .. }) => "FocusedUi",
         Some(crate::keyboard_input::KeyboardOwner::ApplicationShortcut { .. }) => {
             "ApplicationShortcut"

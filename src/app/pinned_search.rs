@@ -852,10 +852,9 @@ impl App {
             || self.any_dialog_open()
             || self.common_modal_dialog_open()
             || self.ime_input_active(ctx)
-            || matches!(
-                self.keyboard_owner_for_pass(ctx),
-                crate::keyboard_input::KeyboardOwner::Modal
-            )
+            || self
+                .keyboard_owner_for_pass(ctx)
+                .blocks_main_shortcut_phase()
         {
             return false;
         }
@@ -910,6 +909,7 @@ impl App {
             || matches!(
                 self.keyboard_owner_for_pass(ctx),
                 KeyboardOwner::Modal
+                    | KeyboardOwner::MainPopup { .. }
                     | KeyboardOwner::FocusedUi { .. }
                     | KeyboardOwner::ApplicationShortcut {
                         scope: ShortcutScope {

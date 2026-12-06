@@ -125,6 +125,10 @@ App の発行入口を共通化し、メタUndo / 固定Redo、消しゴム・�
 action の再割り当て・none、native / egui の同一入力のconsumeは既存経路を共有する。
 一般の `blocks_legacy_keymap_shortcuts` と `FullscreenRawKeyPermit` は変更しない。
 
+§1.999 の main popup 所有は、この旧 owner 群と別の `KeyboardOwner::MainPopup` とする。
+ROOT/Main だけを snapshot で分類し、shortcut phase・keymap・raw 一覧操作・各 permit を同じ owner で止める。
+MainPopup には編集履歴 permit も発行せず、上記 §1.681 の旧 owner の許可規則と viewer の popup 処理は維持する。
+
 §1.714/§1.715（2026-11-05）: AI説明文作成と作成状況を「ツール」メニューへ追加。
 新しいKeyAction・既定キーは追加しない。進捗窓のEscは非モーダル窓内の固定操作で、表示だけを閉じる。
 旧Convert/Video設定の一度限りの整理はMenuLayoutSettingsの共通serde境界が所有する。

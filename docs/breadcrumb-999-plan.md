@@ -178,6 +178,8 @@ App::breadcrumb_listings: Option<BreadcrumbListings>
 
 ## 11. 実装記録（2026-12-07、共有 runner 再確認待ち）
 
+- gate fix round 2（HEAD `6a07d81ea`）: 前回の入口調査は `handle_keyboard` の外にある Global／一覧 shortcut phase、Everything、Delete を保護できていなかった。既存 pass owner に ROOT/Main 限定の `MainPopup` を追加し、App が採取する一時的な popup 観測から純粋関数で選ぶ。既存の keymap／main／shortcut permit／編集履歴の各投影と shortcut phase が同じ owner を使い、App gate の別個の popup 判定は撤去。閲覧 surface は ROOT の埋め込みを含め除外し、既存の全画面規則は変更しない。ツールバー dropdown 等の未フォーカス popup にあった既存の漏れも対象となり、開いている間の Ctrl+O・F12・検索・Delete 等は止まる。履歴／候補／祖先の pointer-opened・未フォーカス状態を実 App で検査するテストと、閉鎖後の再開、owner の scope／各投影の検査を追加した。詳細な入口別照合・歴史比較・filter は [引き継ぎ](breadcrumb-999-handoff.md)。本節の前回追補にある「App gate だけで十分」は、この追加修正で置き換える。
+
 - 共通 keymap gate の回帰修正（HEAD `fe8fb3505`）: e75f96a10 で加えた一律の popup 拒否を `keymap_owner_blocks_shortcuts` から除去。場所欄メニューの raw ↓ と `GridOpenSelected` はどちらも `App::handle_keyboard` の既存 popup 拒否より後なので、その一覧入力 owner だけで保護できる。ROOT の埋め込み閲覧もあるため viewport ID だけの例外は加えず、閲覧側の既存のナビゲーション制限・seek-strip early return を維持した。unit test を実契約へ修正し、場所欄の履歴・候補・祖先メニューには F24 へ割り当て直した GridOpenSelected の非発火も追加検査。製品側の他の popup gate 呼出しも一覧操作の境界にあることを確認した。今回の修正後の実行結果は未確認。過去の記録にある App と共通 keymap の両方での popup 拒否は、この修正で App の一覧入力入口だけへ戻す。詳細・filter は [引き継ぎ](breadcrumb-999-handoff.md) を参照。
 
 - fix round 4: HEAD `e75f96a10` の共有 runner は関連 lib 605件中603件成功・2件失敗、egui-ime 36件と snapshot 5件成功、warning gate 失敗。再帰した子メニューが親 ScrollArea より先に wheel を消費する不具合を、最上位 popup 描画後に消費する形へ修正。「…」の仮想行だけを420幅へ拡幅してクリック中心を clip 外へ出していた不具合を、候補メニューと同じ viewport 制約付き幅の外側適用へ修正した。入力到達と行の包含を検査して元のテスト期待を維持。不要な NodeT import 3箇所も除去。今回の修正後の実行結果は未確認。詳細は [引き継ぎ](breadcrumb-999-handoff.md) の round 4 追補を参照。

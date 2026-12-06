@@ -881,6 +881,7 @@ TextEdit は常に自分の Undo を所有し、ROOT の modeless VST3 パネル
 | `ApplicationShortcut` / `Modal` / `Unclaimed` / `TextInput::PendingFocus` | TextEdit 非フォーカスなら旧来どおり発行。popup の有無によらない |
 | `TextInput::Focused` / `FocusRecovery` / `ImeComposing` | 旧来どおり発行しない |
 | `FocusedUi` | 非テキストかつ、その viewport に egui popup が開いていないときだけ追加で発行 |
+| `MainPopup`（§1.999） | ROOT/Main のメニューが所有するため発行しない。上記の旧 owner の規則と viewer の popup 規則は維持 |
 
 実際の modal、入力配送先、離散入力の証明は従来どおり各呼び出し元の外側 gate が扱う。
 ROOT で `Modal` と分類される非モーダル VST3 管理パネルは fullscreen の外側 gate では許可される。
@@ -1265,11 +1266,17 @@ claim は backend frame 内の再 pass でも保持し、edge は消費しない
 上下矢印は候補の移動で、仮想化された可視範囲の端ではスクロールと次行のフォーカスを
 一緒に進める。場所欄への新しいグローバルキー操作は追加せず、Tab の全体方針も維持する。
 pointer で開いたメニューは行がまだフォーカスを持たなくてもキーを所有する。
-App の一覧入力の入口で、既存の retained / 今 pass の popup 所有判定により raw 操作と
-Grid の keymap 操作を止める。メニュー内の固定キー処理は継続し、背面の選択移動・項目を開く操作へ漏らさない。
-共通の `keymap_owner_blocks_shortcuts` は popup の存在だけで拒否せず、キャッシュ済みの入力 owner に従う。
+ROOT の Main surface は、既存の retained / 今 pass の egui popup の観測から pass owner
+`MainPopup` を選ぶ。ダイアログの Modal に続く優先順位で、TextInput・FocusedUi・ApplicationShortcut より優先する。
+一覧の shortcut phase、共通 keymap、raw 操作、clipboard、Everything の permit は同じ owner に従い、
+Global 操作・Delete・チェック・検索・結合等も背面へ漏らさない。部品内の固定キー処理は継続する。
+この規則はパンくずだけでなく、ツールバーの dropdown・egui の背景メニュー・filter popup にも適用する。
+開いている間は Ctrl+O・F12・検索・Delete・一覧操作の shortcut を実行しない。項目のクリック／Enter・
+メニュー内の矢印・Esc は維持し、閉鎖後の次 pass で通常の owner 判定へ戻る。
+共通の `keymap_owner_blocks_shortcuts` が全 viewport の popup を再観測して一律に拒否することはしない。
 ROOT に埋め込まれた閲覧画面を含め、閲覧中の popup は閲覧側のナビゲーション制限や seek-strip の
 early return が所有する。回転メニュー等で従来許可している回転・ズーム・ページ概要のキーまで一律に止めない。
+従来の入力欄に付いた履歴▼は独自 Area と既存の TextInput／予約契約を引き続き使う。
 
 代表サムネの手動範囲（§1.764）は利用者決定により、本のタイルと本の中のページ一覧の
 右クリックメニューだけを入口とし、キー割り当てを追加しない。範囲のドラッグ・handle 操作は

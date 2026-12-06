@@ -1,7 +1,75 @@
 # §1.999 場所の階層ボタン 実装引き継ぎ
 
 2026-12-07 / worktree `G:\home\mimageviewer-ui5150` / branch `ui-requests-5150`。
-正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `fe8fb3505`（master `499b58229` を merge 済み）の共通 keymap gate 回帰修正。以下のソース修正後のコンパイル・テストは共有 runner の確認待ち。
+正本 [設計 r6](breadcrumb-999-plan.md) に沿った実装を反映した。最新の依頼は HEAD `6a07d81ea` の gate fix round 2。下記のソース修正後のコンパイル・テストは共有 runner の確認待ち。
+
+## 追補: gate fix round 2（HEAD 6a07d81ea）
+
+### 入口ごとの確認
+
+前回は `handle_keyboard` の中の保護だけを根拠に、App gate で十分と判断していた。別 phase と独立 handler の調査が不足していた。今回、提示された各入口と、§1.999 前のコード（`144307c3b^`）を照合した。以下はソース確認であり、実行結果ではない。
+
+| 入口 | 6a07d81ea の確認結果 | 今回の接続 |
+| --- | --- | --- |
+| `handle_keyboard`（raw 矢印・GridOpenSelected・通常の一覧操作） | `src/app.rs:63598` の App gate で保護されていた。 | App gate は `MainPopup` の main 投影で拒否。別途 popup を読む OR は削除。 |
+| folder pane の固定キー | 同 gate より後。 | 同じ owner による拒否を継承。 |
+| 名前スタック切替・refresh | 同 handler の中。 | 同上。 |
+| `input_main_grid_shortcuts` | `src/app/update_phases.rs:948` 以降は Modal だけの全体拒否。Ctrl+O（1224付近）、F12（1040付近）、検索、チェック、表示切替へ進めた。 | owner の `blocks_main_shortcut_phase()` で Modal と MainPopup を拒否。popup の個別条件は足さない。 |
+| Everything の拒否通知／dispatch | `src/global_search_ui/everything/shortcut.rs:9`・`46` は Main の `shortcut_permit()` を使うが、ApplicationShortcut(Main) のままでは permit が発行されていた。 | MainPopup は shortcut permit を発行しない。同 consumer のコードは変更不要。 |
+| image_combine の新規／再編集 | `src/app/update_phases.rs:1133`・`1145` 付近で keymap を消費。busy helper だけでは新規入口を保護できなかった。 | phase と共通 keymap が同じ MainPopup で拒否。combine の入口に個別 guard は足さない。 |
+| clipboard／通常コピー | `grid_clipboard_requests` の App gate で保護済み。 | 同じ main owner の投影で維持。 |
+| 一覧 Undo／Redo | `handle_keyboard` 内で保護済み。専用 permit は一般 keymap の外にもある。 | MainPopup の編集履歴 permit も不許可。他 owner の従来規則は維持。 |
+| `handle_delete_key` | `src/ui_dialogs/context_menu.rs:2964` 付近は viewer・address focus・dialog・項目種別だけを拒否し、未フォーカス popup では GridDelete を `pressed_action` に渡せた。 | 共通 keymap 投影が MainPopup を拒否。Delete handler 自体への追加 guard は不要。 |
+| pending 検索／tag submit | Modal を個別に見る main の入力確定経路も確認。 | 同じ owner の phase 拒否を使い、MainPopup 中の背面 submit を許さない。 |
+
+### §1.999 前との比較
+
+- **旧アドレス履歴▼の通常の開閉には同じ漏れはない。** `144307c3b^:src/ui_history_field.rs:358` で未フォーカスなら `focus_requested` を返し、`src/ui_main.rs:19400` で既存の pending text focus を予約。`ui_history_field.rs:101` の `owns_pending_focus` と、取得後の TextInput が main／keymap を止める。復帰・予約もなく未フォーカスのままなら同 `376` で履歴を閉じる。独自 Area の従来経路は今回も変更しない。
+- **新しい階層表示の履歴・候補・祖先には漏れる状態が新たに生じる。** TextEdit やその予約を作らず pointer からメニューを開く設計なので、未フォーカスでも有効に開き続ける。6a07d81ea では owner が ApplicationShortcut(Main) のままだった。
+- **未フォーカスの既存ツールバー dropdown／egui popup にも漏れはあった。** 旧 `keyboard_ownership_snapshot` は any_dialog と folder-pane paste menu だけを Modal にし（`144307c3b^:src/app.rs:24916`）、旧共通 keymap も popup を見ていない（`src/keyboard_input.rs:790`）。列数 ComboBox（旧 `src/ui_main.rs:14123`）等は一般の egui popup を開くだけで text 予約や App modal を作らないため、未フォーカスなら同じ独立入口へ到達できる。e75f96a10 の一律 gate はこれを一時的に隠していたが、viewer も拒否するため維持できない。
+- **App が所有する通常のグリッド右クリックメニューは既に保護されていた。** `context_menu_idx` は旧 `src/app.rs:25327` で common modal の理由となり、shortcut phase の Modal と Delete の any_dialog gate が拒否する。一方、App modal を作らないツールバー背景などの egui context menu は未フォーカスなら dropdown と同じ。TextEdit の context menu は既存の TextInput／復帰契約がある間は保護されていた。filter popup も App modal／text focus で既に保護される状態と、それらがない egui popup の状態を区別する。
+
+### 一つの main surface owner に統合
+
+`KeyboardOwner::MainPopup { viewport }` を追加。`App::keyboard_ownership_snapshot` が retained / 今 pass の egui popup の有無を一度採取し、純粋関数 `decide_keyboard_owner` が **ROOT＋ShortcutSurface::Main** のときだけ MainPopup を選ぶ。優先順位は Modal → MainPopup → TextInput → FocusedUi → ApplicationShortcut／Unclaimed。観測用 bool は既存 snapshot の一時的な入力値であり、App の field や popup 用の並列 cache は追加していない。唯一の保存先は従来の viewport/pass の KeyboardOwner cache。
+
+MainPopup は main と keymap の互換投影を拒否し、shortcut／fullscreen raw／編集履歴の permit を出さない。shortcut phase と main の検索確定経路もこの owner を読む。Delete・Everything・clipboard・combine の各入口へ popup 条件を散らしていない。egui のイベントは消費せず、メニュー内の矢印・Enter・Esc、クリック、内部 TextEdit は部品自身が扱う。閉じた pass はその pass の owner を保持し、次 pass の通常観測で戻る。
+
+ROOT でも埋め込み viewer は既存 `keyboard_shortcut_surface` が Fullscreen を返すため除外。detached／別 viewport も Fullscreen なので除外。既存の `fs_navigation_front_menu_presented` と SeekStripPopup の early return、viewer の Modal／text 判定は変更しない。`page_overview` の変更は snapshot の追加 field を Fullscreen 用に false とする形状追従のみで、述語・viewport 配送・popup 処理を変えていない。
+
+### 他の main popup に及ぶ動作変更
+
+- ツールバー dropdown、背景の egui context menu、filter popup が開いている間は、未フォーカスでも Ctrl+O、F12、検索、チェック／列数等の表示切替、Delete、結合、一覧 Undo／Redo 等の main keyboard shortcut は発火しない。以前通る場合があった経路を main owner で止める変更。
+- それらのメニュー内の項目クリック／Enter、↑↓、Esc、popup 内 TextEdit の入力は維持。MainPopup の判定は main の keyboard entry に対するもので、メニュー項目からの明示コマンド dispatch は止めない。
+- 旧アドレス入力履歴▼と App modal のグリッド context menu は従来の保護を維持。全画面・detached・ROOT embedded viewer の shortcut 規則は変更しない。
+
+### 変更ファイルとテスト
+
+- `src/keyboard_input.rs`: MainPopup、snapshot の一時観測、純粋な scope 判定、各投影・permit と確定所有の追従、unit coverage。
+- `src/app.rs`: popup 観測を owner snapshot へ移し、App の独立 OR を撤去。
+- `src/app/update_phases.rs` / `src/app/pinned_search.rs`: phase／main の確定が同じ owner を扱うよう追従。
+- `src/ime_focus.rs`: 新 owner の診断名。入力 helper の動作は変更なし。
+- `src/app/tests/address_breadcrumb_tests.rs`: pointer-opened、未フォーカスの fixture を共有し、実 App の独立入口を検査。
+- `src/keymap.rs` / `src/app/book_append_producer_tests.rs` / `src/app/tag_view_list_order_tests.rs` / `src/ui_fullscreen/page_overview.rs` / `src/ui_fullscreen/in_page_scroll/settings_input_tests.rs`: 既存 snapshot literal に field を追加。page_overview の一箇所だけ製品側の Fullscreen snapshot、他はテストの形状追従。
+- `docs/breadcrumb-999-plan.md` / 本書 / `docs/keymap-spec.md` / `docs/key-customization-impl-plan.md` / `docs/architecture-overview.md`: owner の契約と引き継ぎを更新。設定・永続データ・製品 UI 文言は増やしていない。
+
+追加・変更したテストの完全名:
+
+- 新規 `app::tests::address_breadcrumb_tests::breadcrumb_popups_block_independent_global_delete_and_grid_shortcut_entries`
+- 新規 `keyboard_input::tests::main_popup_claim_is_scoped_and_blocks_all_shortcut_projections`
+- 既存 `app::tests::address_breadcrumb_tests::breadcrumb_popups_keep_arrow_keys_out_of_grid_before_row_focus`（fixture 共有と owner の検査。F24／↓／状態不変の期待は維持）
+- 既存 `keyboard_input::tests::shortcut_permit_is_issued_only_by_application_shortcut_owner`（MainPopup の不許可を追加）
+- 既存 `keyboard_input::tests::edit_history_key_permit_covers_every_owner_phase_popup_and_text_focus`（MainPopup の4条件すべて不許可を追加）
+
+実入力テストは履歴／候補／祖先の3種類を実ボタンの pointer click で開き、フォーカスを持たない pass で MainPopup を確認する。Ctrl+O・Delete・Ctrl+A・F12・Ctrl+F・Ctrl+R・テスト内で割り当て直した結合2操作を送る。binding の一致を先に検査し、action probe の非発火と、dialog／削除確認／検索／結合／一覧選択・世代・場所・checked の不変を検査。Esc で閉じ、Ctrl+A が再開することも検査する。既存のメニュー Enter／上下／Esc／typing の期待は弱めていない。
+
+### runner への引き継ぎ
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(keyboard_input::) | test(app::tests::address_breadcrumb_tests::) | test(ui_main::address_breadcrumb::tests::) | test(ui_history_field::) | test(app::pinned_search::) | test(global_search_ui::everything::shortcut::tests::) | test(app::tests::typing::) | test(app::tests::edit_history_1681::) | test(app::gamepad_input::overview_viewer_chrome_tests::) | test(ui_fullscreen::front_popup_input_tests::) | test(ui_fullscreen::page_turn::input_regression_tests::root_897::)'
+```
+
+新しい owner が独立入口へ及ぶため、上記の後に `scripts/test-lib-full.ps1` の lib full と warning gate を確認する。今回のコンパイル・テストは未実行。cargo・製品 exe・commit・ブランチ操作は行っていない。ローカルでは cargo を介さない `rustfmt --edition 2024` と `git diff --check` が成功。owner の exhaustive match／投影と snapshot 初期化箇所を rg・ソースで照合し、全 snapshot block に追加観測 field があること、warning baseline と PNG を変更していないことを確認した。Popup の public API・viewport ごとの retained state・公開 ViewportId constructor も vendor で確認した。これらはコンパイル・テスト・warning gate の成功を意味しない。
 
 ## 追補: 一律の popup keymap gate の回帰修正（HEAD fe8fb3505）
 
