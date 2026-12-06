@@ -538,6 +538,51 @@ fn auto_aspect_favorite_verbatim_alias_reselection_keeps_input_origin() {
 
 #[cfg(windows)]
 #[test]
+fn auto_aspect_dot_favorite_and_quick_folder_reselection_preserve_origin() {
+    for quick_folder in [false, true] {
+        let mut env = fixture(1);
+        env.settings.auto_fullscreen_image_folders = false;
+        let root = aspect_route_source(&env);
+        env.load_folder_and_finish_for_test(root.clone());
+        let selected = root.join(".");
+        // Keep the noncanonical spelling in the request, rather than normalizing the test away.
+        assert!(selected.as_os_str().to_string_lossy().ends_with(r"\."));
+        if quick_folder {
+            env.set_quick_folder_slot_target(QuickFolderSlotId::A, selected.clone());
+            env.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+        }
+        let started = Instant::now() - Duration::from_secs(2);
+        env.auto_aspect.generation_started_at = Some(started);
+        env.last_input_at = Some(Instant::now());
+        let generation = env.items_generation;
+        if quick_folder {
+            assert!(env.start_quick_folder_slot_switch(QuickFolderSlotId::A, selected));
+            super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(
+                &mut env,
+            );
+        } else {
+            env.dispatch_main_input_nav_immediate(
+                crate::ui_main::AddressBarNav::WorkerFavorite(selected),
+                false,
+            );
+            let pending = env
+                .folder_pane_open_pending
+                .as_ref()
+                .expect("favorite enters the real scan route");
+            assert!(pending.path.as_os_str().to_string_lossy().ends_with(r"\."));
+            assert_eq!(
+                pending.navigation.as_ref().unwrap().auto_aspect_reset_cause,
+                AutoAspectResetCause::Reload
+            );
+            env.finish_direct_navigation_scan_for_test();
+        }
+        env.finish_page_identity_preparation_for_test();
+        assert_aspect_reload_guard(&mut env, started, generation);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn auto_aspect_favorite_volume_namespace_carries_reload_through_adoption() {
     let mut env = fixture(1);
     env.settings.auto_fullscreen_image_folders = false;
